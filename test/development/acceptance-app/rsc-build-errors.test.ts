@@ -15,7 +15,7 @@ runRscBuildErrorsTests(({ next }) => {
       '// export function getServerSideProps',
       'export function getServerSideProps'
     )
-    await session.patch(pageFile, uncomment)
+    await session.write(pageFile, uncomment)
 
     await session.waitForRedbox()
     expect(await session.getRedboxSource()).toInclude(
@@ -56,7 +56,7 @@ runRscBuildErrorsTests(({ next }) => {
     const pageFile = 'app/swc/use-client/page.js'
     const content = await next.readFile(pageFile)
     const uncomment = content.replace("// 'use client'", "'use client'")
-    await session.patch(pageFile, uncomment)
+    await session.write(pageFile, uncomment)
 
     await session.waitForRedbox()
     expect(await session.getRedboxSource()).toInclude(
@@ -77,7 +77,7 @@ runRscBuildErrorsTests(({ next }) => {
       "// import { Component } from 'react'",
       "import { Component } from 'react'"
     )
-    await session.patch(pageFile, uncomment)
+    await session.write(pageFile, uncomment)
 
     await session.waitForRedbox()
     expect(await session.getRedboxSource()).toInclude(
@@ -94,7 +94,7 @@ runRscBuildErrorsTests(({ next }) => {
     const { session } = sandbox
     const file = 'app/client-with-errors/dynamic/page.js'
     const content = await next.readFile(file)
-    await session.patch(
+    await session.write(
       file,
       content.replace('() => <p>hello dynamic world</p>', 'undefined')
     )
@@ -113,7 +113,7 @@ runRscBuildErrorsTests(({ next }) => {
     )
     const { session } = sandbox
     // Remove "use client"
-    await session.patch(
+    await session.write(
       'app/server-with-errors/error-file/error.js',
       'export default function Error() {}'
     )
@@ -166,7 +166,7 @@ runRscBuildErrorsTests(({ next }) => {
     )
     const { session } = sandbox
     // Empty file
-    await session.patch('app/server-with-errors/error-file/error.js', '')
+    await session.write('app/server-with-errors/error-file/error.js', '')
 
     await session.waitForRedbox()
     await expect(session.getRedboxSource()).resolves.toMatch(

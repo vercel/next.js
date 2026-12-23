@@ -10,6 +10,7 @@ import {
   type ExportPathMap,
   type TurbopackLoaderItem,
   type TurbopackOptions,
+  type TurbopackModuleFederationOptions,
   type TurbopackRuleConfigItem,
   type TurbopackRuleConfigCollection,
   type TurbopackRuleCondition,
@@ -164,6 +165,98 @@ const zTurbopackRuleConfigCollection: zod.ZodType<TurbopackRuleConfigCollection>
     zTurbopackRuleConfigItem,
     z.array(z.union([zTurbopackLoaderItem, zTurbopackRuleConfigItem])),
   ])
+
+const zTurbopackModuleFederationScript = z.string().refine((external) => {
+  const separator = external.indexOf('@')
+  return separator > 0 && separator < external.length - 1
+}, 'Module Federation script remotes must use "globalName@url"')
+
+const zTurbopackModuleFederationScriptList = z
+  .array(zTurbopackModuleFederationScript)
+  .min(1)
+
+const zTurbopackModuleFederationRemoteConfig = z.union([
+  zTurbopackModuleFederationScript,
+  zTurbopackModuleFederationScriptList,
+  z.strictObject({
+    external: z.union([
+      zTurbopackModuleFederationScript,
+      zTurbopackModuleFederationScriptList,
+    ]),
+    shareScope: z.string().optional(),
+  }),
+])
+
+const zTurbopackModuleFederationSharedConfig = z.union([
+  z.string(),
+  z.strictObject({
+    eager: z.boolean().optional(),
+    import: z.union([z.string(), z.literal(false)]).optional(),
+    shareKey: z.string().optional(),
+    shareScope: z.string().optional(),
+    version: z.string().optional(),
+  }),
+])
+
+const zTurbopackModuleFederationConfig: zod.ZodType<TurbopackModuleFederationOptions> =
+  z
+    .strictObject({
+      name: z.string().min(1).optional(),
+      remotes: z
+        .union([
+          z.record(z.string().min(1), zTurbopackModuleFederationRemoteConfig),
+          z.array(
+            z.union([
+              zTurbopackModuleFederationScript,
+              z.record(
+                z.string().min(1),
+                zTurbopackModuleFederationRemoteConfig
+              ),
+            ])
+          ),
+        ])
+        .optional(),
+      shared: z
+        .union([
+          z.record(z.string(), zTurbopackModuleFederationSharedConfig),
+          z.array(
+            z.union([
+              z.string(),
+              z.record(z.string(), zTurbopackModuleFederationSharedConfig),
+            ])
+          ),
+        ])
+        .optional(),
+      shareScope: z.string().optional(),
+      remoteType: z.literal('script').optional(),
+    })
+    .superRefine(({ remotes, shareScope = 'default' }, ctx) => {
+      if (!Array.isArray(remotes)) return
+
+      const scopes = new Map<string, string>()
+      remotes.forEach((item, index) => {
+        const entries =
+          typeof item === 'string'
+            ? ([[item.split('@', 1)[0], item]] as const)
+            : Object.entries(item)
+        for (const [alias, remote] of entries) {
+          const scope =
+            typeof remote === 'object' && !Array.isArray(remote)
+              ? (remote.shareScope ?? shareScope)
+              : shareScope
+          const previous = scopes.get(alias)
+          if (previous !== undefined && previous !== scope) {
+            ctx.addIssue({
+              code: 'custom',
+              path: ['remotes', index],
+              message: `Module Federation remote '${alias}' uses conflicting share scopes`,
+            })
+          } else {
+            scopes.set(alias, scope)
+          }
+        }
+      })
+    })
 
 const zTurbopackConfig: zod.ZodType<TurbopackOptions> = z.strictObject({
   rules: z.record(z.string(), zTurbopackRuleConfigCollection).optional(),
@@ -443,6 +536,7 @@ export const experimentalSchema = {
   turbopackRemoveUnusedExports: z.boolean().optional(),
   turbopackScopeHoisting: z.boolean().optional(),
   turbopackSharedRuntime: z.boolean().optional(),
+  turbopackModuleFederation: zTurbopackModuleFederationConfig.optional(),
   turbopackChunking: z
     .object({
       clusters: z.array(z.array(z.instanceof(RegExp))).optional(),

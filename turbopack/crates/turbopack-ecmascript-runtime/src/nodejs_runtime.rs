@@ -31,6 +31,9 @@ pub async fn get_nodejs_runtime_code(
 
     let mut code = CodeBuilder::new(false, source_map_generation_options);
     code.push_code(&*shared_runtime_utils_code.await?)?;
+    code.push_code(
+        &*embed_static_code(asset_context, rcstr!("shared/runtime/module-federation.ts")).await?,
+    )?;
     if include_async_module_runtime {
         code.push_code(
             &*embed_static_code(asset_context, rcstr!("shared/runtime/async-module.ts")).await?,

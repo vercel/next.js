@@ -78,6 +78,95 @@ export function createAsyncLocalStorage<
  * the same realm keep separate storages. Their store shapes might not be
  * compatible.
  */
+const COMBINED_SLOT_NAMES = new Set([
+  'action-async-storage',
+  'work-async-storage',
+  'work-unit-async-storage',
+])
+
+type CombinedRequestFrame = {
+  'action-async-storage'?: unknown
+  'work-async-storage'?: unknown
+  'work-unit-async-storage'?: unknown
+}
+
+function getOrCreateCombinedAls(): AsyncLocalStorage<CombinedRequestFrame> {
+  const key = Symbol.for(
+    `@next/combined-request-als@${process.env.__NEXT_VERSION}`
+  )
+  const globalStore = globalThis as typeof globalThis & {
+    [key: symbol]: AsyncLocalStorage<CombinedRequestFrame> | undefined
+  }
+  return (globalStore[key] ??= createAsyncLocalStorage<CombinedRequestFrame>())
+}
+
+class SlottedAsyncLocalStorage<
+  Store extends {},
+> implements AsyncLocalStorage<Store> {
+  constructor(
+    private readonly backing: AsyncLocalStorage<CombinedRequestFrame>,
+    private readonly slot: keyof CombinedRequestFrame
+  ) {}
+
+  disable(): void {
+    this.backing.disable()
+  }
+
+  getStore(): Store | undefined {
+    const frame = this.backing.getStore()
+    return frame ? (frame[this.slot] as Store | undefined) : undefined
+  }
+
+  run<R, TArgs extends any[]>(
+    store: Store,
+    callback: (...args: TArgs) => R,
+    ...args: TArgs
+  ): R {
+    const current = this.backing.getStore()
+    const next: CombinedRequestFrame = current
+      ? { ...current, [this.slot]: store }
+      : { [this.slot]: store }
+    return this.backing.run(next, callback, ...args)
+  }
+
+  exit<R, TArgs extends any[]>(
+    callback: (...args: TArgs) => R,
+    ...args: TArgs
+  ): R {
+    const current = this.backing.getStore()
+    if (!current || current[this.slot] === undefined) {
+      return callback(...args)
+    }
+    const next: CombinedRequestFrame = { ...current, [this.slot]: undefined }
+    return this.backing.run(next, callback, ...args)
+  }
+
+  enterWith(store: Store): void {
+    const current = this.backing.getStore()
+    const next: CombinedRequestFrame = current
+      ? { ...current, [this.slot]: store }
+      : { [this.slot]: store }
+    this.backing.enterWith(next)
+  }
+}
+
+export function runWithRequestStores<R>(
+  actionStore: unknown,
+  workUnitStore: unknown,
+  workStore: unknown,
+  callback: () => R
+): R {
+  const backing = getOrCreateCombinedAls()
+  return backing.run(
+    {
+      'action-async-storage': actionStore,
+      'work-unit-async-storage': workUnitStore,
+      'work-async-storage': workStore,
+    },
+    callback
+  )
+}
+
 export function getOrCreateGlobalAsyncLocalStorage<Store extends {}>(
   name: string
 ): AsyncLocalStorage<Store> {
@@ -87,7 +176,20 @@ export function getOrCreateGlobalAsyncLocalStorage<Store extends {}>(
     [key: symbol]: AsyncLocalStorage<Store> | undefined
   }
 
-  return (globalStore[key] ??= createAsyncLocalStorage<Store>())
+  if (globalStore[key]) {
+    return globalStore[key]!
+  }
+
+  if (COMBINED_SLOT_NAMES.has(name)) {
+    const slotted = new SlottedAsyncLocalStorage<Store>(
+      getOrCreateCombinedAls(),
+      name as keyof CombinedRequestFrame
+    )
+    globalStore[key] = slotted
+    return slotted
+  }
+
+  return (globalStore[key] = createAsyncLocalStorage<Store>())
 }
 
 export function bindSnapshot<T extends (...args: any[]) => any>(

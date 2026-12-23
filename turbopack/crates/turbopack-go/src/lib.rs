@@ -530,6 +530,21 @@ struct ModuleReplacement {
     new: Requirement,
 }
 
+/// Resolves `.` and `..` in an absolute path without reading the file system.
+fn normalize_lexically(path: &Path) -> PathBuf {
+    let mut normalized = PathBuf::new();
+    for part in path.components() {
+        match part {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                normalized.pop();
+            }
+            part => normalized.push(part),
+        }
+    }
+    normalized
+}
+
 /// Resolves a directory replacement's target, relative to the main module, inside the source
 /// boundary. In a monorepo the boundary is the workspace root, so a module in an application
 /// directory can map a package installed in the workspace's `node_modules`. Only directory
@@ -544,17 +559,8 @@ fn replacement_directory(
         "versioned Go module replacements are not supported in this release: {}",
         replacement.old.path
     );
-    // Normalize lexically; source path validation rejects symlinks when inputs are tracked.
-    let mut directory = PathBuf::new();
-    for part in project.join(&replacement.new.path).components() {
-        match part {
-            std::path::Component::CurDir => {}
-            std::path::Component::ParentDir => {
-                directory.pop();
-            }
-            part => directory.push(part),
-        }
-    }
+    // Source path validation rejects symlinks when inputs are tracked.
+    let directory = normalize_lexically(&project.join(&replacement.new.path));
     // An application can depend on a module at a workspace ancestor. Contain
     // it within the source boundary, but do not map another module onto the
     // main module's own directory.
@@ -749,15 +755,20 @@ fn source_diagnostic(
         };
         message = message.replace(&format!("/{virtual_directory}"), &source);
     }
+    let overlay = overlay.map(normalize_lexically);
     message
         .lines()
         .map(|line| {
             if let Some(end) = line.find(".go:") {
                 let name = Path::new(&line[..end + 3]);
                 // Go can resolve relative line directives against the replacement file's
-                // directory instead of reporting them verbatim.
+                // directory instead of reporting them verbatim. Go 1.27 then prints the result
+                // relative to the project if that is shorter.
+                let resolved = normalize_lexically(&project.join(name));
                 let name = overlay
-                    .and_then(|overlay| name.strip_prefix(overlay).ok())
+                    .as_deref()
+                    .filter(|_| name.has_root() || name.starts_with(".."))
+                    .and_then(|overlay| resolved.strip_prefix(overlay).ok())
                     .unwrap_or(name);
                 // Line directives already name the source directory. Unlike `diagnostic`,
                 // this can recognize paths containing spaces without treating prose as a path.
@@ -1971,6 +1982,14 @@ mod tests {
                 .join("route.go")
                 .display()
                 .to_string(),
+            module_path(Path::new("../tmp/overlay"), directory)
+                .join("route.go")
+                .display()
+                .to_string(),
+            module_path(&project.join("../tmp/overlay"), directory)
+                .join("route.go")
+                .display()
+                .to_string(),
             "app/_next_go_route/route.go".to_owned(),
         ] {
             assert_eq!(
@@ -1984,11 +2003,26 @@ mod tests {
                 expected.replace('\\', "/")
             );
         }
-        let message = format!("cannot compile {directory}/route.go: invalid input");
+        let name = format!("../tmp/overlay/{directory}/route.go");
         assert_eq!(
-            source_diagnostic(&message, project, &aliases, None),
-            message
+            source_diagnostic(
+                &format!("{name}:2:14: undefined: missing"),
+                project,
+                &aliases,
+                Some(Path::new("/tmp/other/../overlay")),
+            )
+            .replace('\\', "/"),
+            expected.replace('\\', "/")
         );
+        for message in [
+            format!("cannot compile {directory}/route.go: invalid input"),
+            format!("cannot open ../../{name}: permission denied"),
+        ] {
+            assert_eq!(
+                source_diagnostic(&message, project, &aliases, Some(overlay)),
+                message
+            );
+        }
     }
 
     #[test]

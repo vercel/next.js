@@ -33,6 +33,7 @@ pub async fn get_next_server_transforms_rules(
     foreign_code: bool,
     next_runtime: NextRuntime,
     encryption_key: ResolvedVc<RcStr>,
+    elide_pages_ssr_false_loader: bool,
 ) -> Result<Vec<ModuleRule>> {
     let mut rules = vec![];
 
@@ -171,8 +172,15 @@ pub async fn get_next_server_transforms_rules(
 
     if !foreign_code {
         rules.push(
-            get_next_dynamic_transform_rule(true, is_server_components, is_app_dir, mode, mdx_rs)
-                .await?,
+            get_next_dynamic_transform_rule(
+                /* is_server_compiler= */ true,
+                is_server_components,
+                is_app_dir,
+                elide_pages_ssr_false_loader,
+                mode,
+                mdx_rs,
+            )
+            .await?,
         );
 
         rules.push(get_next_cjs_optimizer_rule(mdx_rs).await?);

@@ -12,12 +12,23 @@ import { gunzipSync } from 'node:zlib'
 import compression from 'next/dist/compiled/compression'
 import { recursiveReadDir } from '../lib/recursive-readdir'
 import { HTML_CONTENT_TYPE_HEADER } from '../lib/constants'
+import { RSC_CONTENT_TYPE_HEADER } from '../client/components/app-router-headers'
+import {
+  computeCacheBustingSearchParam,
+  computeLegacyCacheBustingSearchParam,
+} from '../shared/lib/router/utils/cache-busting-search-param'
 import RenderResult from './render-result'
 import { sendRenderResult } from './send-payload'
+import FileSystemCache from './lib/incremental-cache/file-system-cache'
+import { nodeFs } from './lib/node-fs-methods'
+import { getRouteCacheKey } from './lib/route-cache-key'
+import { CachedRouteKind, IncrementalCacheKind } from './response-cache'
+import { RouteKind } from './route-kind'
 import {
   buildProductionStaticAssetIndex,
   buildProductionStaticRouteIndex,
   canServeStaticRouteFast,
+  resolveStaticRouteFile,
   serveStatic,
   serveStaticAssetFast,
   serveStaticRouteFast,
@@ -709,51 +720,244 @@ describe('production static file delivery', () => {
     expect(lmRes.body).toBe('{"ok":true}')
   })
 
-  it('excludes routes that already have a persisted route-cache override from the startup index', () => {
+  it.each([
+    ['/revalidated', 'revalidated'],
+    ['/', 'index'],
+    ['/index/a', 'index/index/a'],
+  ])('skips overridden %s without a build cache key', (pathname, file) => {
     const serverDir = path.join(tmpDir, '.next-persisted', 'server')
-    fs.mkdirSync(path.join(serverDir, 'app'), { recursive: true })
-    fs.writeFileSync(
-      path.join(serverDir, 'app', 'revalidated.html'),
-      '<html>stale build</html>'
-    )
+    const buildFile = path.join(serverDir, 'app', `${file}.html`)
+    fs.mkdirSync(path.dirname(buildFile), { recursive: true })
+    fs.writeFileSync(buildFile, '<html>stale build</html>')
     fs.writeFileSync(
       path.join(serverDir, 'app', 'fresh.html'),
       '<html>fresh build</html>'
     )
     // Simulate a persisted IncrementalCache override under server/route-cache/<kind>/<hash>/$/
-    const overrideDir = path.join(
+    const overrideFile = path.join(
       serverDir,
       'route-cache',
       'APP_PAGE',
       'deadbeef',
-      '$'
+      '$',
+      `${file}.html`
     )
-    fs.mkdirSync(overrideDir, { recursive: true })
+    fs.mkdirSync(path.dirname(overrideFile), { recursive: true })
+    fs.writeFileSync(overrideFile, '<html>regenerated</html>')
+
+    const buildIndex = () =>
+      buildProductionStaticRouteIndex({
+        serverDir,
+        prerenderRoutes: {
+          [pathname]: {
+            routeType: 'page',
+            response: 'complete',
+            initialRevalidateSeconds: false,
+          },
+          '/fresh': {
+            routeType: 'page',
+            response: 'complete',
+            initialRevalidateSeconds: false,
+          },
+        },
+        generateEtags: true,
+        poweredByHeader: true,
+      })
+
+    const index = buildIndex()
+    expect(index.has(pathname)).toBe(false)
+    expect(index.has('/fresh')).toBe(true)
+    fs.unlinkSync(overrideFile)
+    expect(buildIndex().get(pathname)?.fsPath).toBe(buildFile)
+  })
+
+  it('keeps unmodified promoted build seeds indexed across restarts while excluding runtime overrides', async () => {
+    const serverDir = path.join(tmpDir, '.next-promoted', 'server')
+    fs.mkdirSync(path.join(serverDir, 'app', 'api'), { recursive: true })
+    fs.mkdirSync(path.join(serverDir, 'pages'), { recursive: true })
+
+    const appOwner = {
+      kind: RouteKind.APP_PAGE,
+      sourceRoute: '/app-static/page',
+    } as const
+    const appKey = getRouteCacheKey('/app-static', appOwner)
     fs.writeFileSync(
-      path.join(overrideDir, 'revalidated.html'),
-      '<html>regenerated</html>'
+      path.join(serverDir, 'app', 'app-static.html'),
+      '<html>app seed</html>'
+    )
+    fs.writeFileSync(
+      path.join(serverDir, 'app', 'app-static.rsc'),
+      'app seed rsc'
+    )
+    fs.writeFileSync(
+      path.join(serverDir, 'app', 'app-static.meta'),
+      JSON.stringify({
+        headers: { 'x-nextjs-prerender': '1' },
+        routeCache: { key: appKey, owner: appOwner, isFallback: false },
+      })
     )
 
-    const index = buildProductionStaticRouteIndex({
-      serverDir,
-      prerenderRoutes: {
-        '/revalidated': {
-          routeType: 'page',
-          response: 'complete',
-          initialRevalidateSeconds: false,
-        },
-        '/fresh': {
-          routeType: 'page',
-          response: 'complete',
-          initialRevalidateSeconds: false,
-        },
+    const pagesOwner = {
+      kind: RouteKind.PAGES,
+      sourceRoute: '/pages-static',
+    } as const
+    const pagesKey = getRouteCacheKey('/pages-static', pagesOwner)
+    fs.writeFileSync(
+      path.join(serverDir, 'pages', 'pages-static.html'),
+      '<html>pages seed</html>'
+    )
+    fs.writeFileSync(
+      path.join(serverDir, 'pages', 'pages-static.json'),
+      JSON.stringify({ pageProps: { v: 1 } })
+    )
+    fs.writeFileSync(
+      path.join(serverDir, 'pages', 'pages-static.meta'),
+      JSON.stringify({
+        routeCache: { key: pagesKey, owner: pagesOwner, isFallback: false },
+      })
+    )
+
+    const routeOwner = {
+      kind: RouteKind.APP_ROUTE,
+      sourceRoute: '/api/static-route/route',
+    } as const
+    const routeKey = getRouteCacheKey('/api/static-route', routeOwner)
+    fs.writeFileSync(
+      path.join(serverDir, 'app', 'api', 'static-route.body'),
+      '{"ok":true}'
+    )
+    fs.writeFileSync(
+      path.join(serverDir, 'app', 'api', 'static-route.meta'),
+      JSON.stringify({
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+        routeCache: { key: routeKey, owner: routeOwner, isFallback: false },
+      })
+    )
+
+    const fsCache = new FileSystemCache({
+      _requestHeaders: {},
+      flushToDisk: true,
+      fs: nodeFs,
+      serverDistDir: serverDir,
+      revalidatedTags: [],
+      maxMemoryCacheSize: 0,
+    })
+
+    // Read-only hits promote all three seeds into server/route-cache.
+    expect(
+      await fsCache.get(appKey, {
+        kind: IncrementalCacheKind.APP_PAGE,
+        isFallback: false,
+      })
+    ).not.toBeNull()
+    expect(
+      await fsCache.get(pagesKey, {
+        kind: IncrementalCacheKind.PAGES,
+        isFallback: false,
+      })
+    ).not.toBeNull()
+    expect(
+      await fsCache.get(routeKey, {
+        kind: IncrementalCacheKind.APP_ROUTE,
+        isFallback: false,
+      })
+    ).not.toBeNull()
+    expect(fs.existsSync(path.join(serverDir, `${appKey}.html`))).toBe(true)
+    expect(fs.existsSync(path.join(serverDir, `${pagesKey}.html`))).toBe(true)
+    expect(fs.existsSync(path.join(serverDir, `${routeKey}.body`))).toBe(true)
+
+    // An unrelated owner writing to the same pathname must not evict /app-static.
+    const foreignKey = getRouteCacheKey('/app-static', {
+      kind: RouteKind.PAGES,
+      sourceRoute: '/[...slug]',
+    })
+    await fsCache.set(
+      foreignKey,
+      {
+        kind: CachedRouteKind.PAGES,
+        html: '<html>foreign catch-all</html>',
+        pageData: {},
+        headers: undefined,
+        status: 200,
       },
+      {
+        isFallback: false,
+        cacheControl: { revalidate: false, expire: undefined },
+      }
+    )
+
+    const prerenderRoutes = {
+      '/app-static': {
+        routeType: 'page',
+        response: 'complete',
+        initialRevalidateSeconds: false as const,
+      },
+      '/pages-static': {
+        initialRevalidateSeconds: false as const,
+        dataRoute: '/_next/data/build/pages-static.json',
+      },
+      '/api/static-route': {
+        routeType: 'route',
+        response: 'complete',
+        initialRevalidateSeconds: false as const,
+      },
+    }
+
+    const promotedIndex = buildProductionStaticRouteIndex({
+      serverDir,
+      prerenderRoutes,
       generateEtags: true,
       poweredByHeader: true,
     })
+    expect(promotedIndex.has('/app-static')).toBe(true)
+    expect(promotedIndex.has('/pages-static')).toBe(true)
+    expect(promotedIndex.has('/api/static-route')).toBe(true)
 
-    expect(index.has('/revalidated')).toBe(false)
-    expect(index.has('/fresh')).toBe(true)
+    // Modifying the promoted payload bytes (e.g. a crashed write) fails closed.
+    const promotedPagesPath = path.join(serverDir, `${pagesKey}.html`)
+    const originalPagesHtml = fs.readFileSync(promotedPagesPath, 'utf8')
+    fs.writeFileSync(
+      promotedPagesPath,
+      originalPagesHtml.replace('seed', 'edit')
+    )
+    expect(
+      buildProductionStaticRouteIndex({
+        serverDir,
+        prerenderRoutes,
+        generateEtags: true,
+        poweredByHeader: true,
+      }).has('/pages-static')
+    ).toBe(false)
+    fs.writeFileSync(promotedPagesPath, originalPagesHtml)
+
+    // A runtime FileSystemCache.set() removes meta.routeCache and excludes the
+    // route even when the regenerated HTML happens to be byte-identical.
+    await fsCache.set(
+      appKey,
+      {
+        kind: CachedRouteKind.APP_PAGE,
+        html: '<html>app seed</html>',
+        rscData: Buffer.from('app seed rsc'),
+        postponed: undefined,
+        headers: { 'x-nextjs-prerender': '1' },
+        status: 200,
+        segmentData: undefined,
+      },
+      {
+        isFallback: false,
+        cacheControl: { revalidate: false, expire: undefined },
+      }
+    )
+    const afterSetIndex = buildProductionStaticRouteIndex({
+      serverDir,
+      prerenderRoutes,
+      generateEtags: true,
+      poweredByHeader: true,
+    })
+    expect(afterSetIndex.has('/app-static')).toBe(false)
+    expect(afterSetIndex.has('/pages-static')).toBe(true)
+    expect(afterSetIndex.has('/api/static-route')).toBe(true)
   })
 
   it('honors wildcard If-None-Match: * on GET and HEAD even when generateEtags is false', async () => {
@@ -931,5 +1135,362 @@ describe('production static file delivery', () => {
       expect(fallback.headers['x-delivered']).toBeUndefined()
       expect(fallback.headers.etag).toBeUndefined()
     }
+  })
+
+  it('indexes immutable App Page .rsc and lazy .segments/*.segment.rsc with exact headers, _rsc validation, and bypasses', async () => {
+    const serverDir = path.join(tmpDir, '.next-rsc', 'server')
+    const segmentsDir = path.join(serverDir, 'app', 'app-static.segments')
+    fs.mkdirSync(path.join(serverDir, 'app', 'api'), { recursive: true })
+    fs.mkdirSync(path.join(serverDir, 'pages'), { recursive: true })
+    fs.mkdirSync(path.join(segmentsDir, 'app-static'), { recursive: true })
+
+    const rscPayload = '0:{"b":"build-123","t":{"t":{"s":"__PAGE__"}}}\n'
+    const treeSegmentPayload = '0:{"b":"build-123","t":{"t":{"s":""}}}\n'
+    const pageSegmentPayload =
+      '0:{"b":"build-123","t":{"t":{"s":"__PAGE__","d":{"r":"hello"}}}}\n'
+
+    fs.writeFileSync(
+      path.join(serverDir, 'app', 'app-static.html'),
+      '<!DOCTYPE html><html><body>App Static</body></html>'
+    )
+    fs.writeFileSync(path.join(serverDir, 'app', 'app-static.rsc'), rscPayload)
+    fs.writeFileSync(
+      path.join(segmentsDir, '_tree.segment.rsc'),
+      treeSegmentPayload
+    )
+    fs.writeFileSync(
+      path.join(segmentsDir, 'app-static', '__PAGE__.segment.rsc'),
+      pageSegmentPayload
+    )
+    fs.writeFileSync(
+      path.join(serverDir, 'app', 'app-static.meta'),
+      JSON.stringify({
+        headers: {
+          'x-nextjs-stale-time': '300',
+          'x-nextjs-prerender': '1',
+          'x-next-prelude-metadata': '0',
+          'x-next-cache-tags': '_N_T_/layout,_N_T_/app-static',
+        },
+        segmentPaths: ['/_tree', '/app-static/__PAGE__'],
+      })
+    )
+    fs.writeFileSync(
+      path.join(serverDir, 'app', 'api', 'static-route.body'),
+      '{"ok":true}'
+    )
+    fs.writeFileSync(
+      path.join(serverDir, 'pages', 'pages-static.html'),
+      '<!DOCTYPE html><html><body>Pages Static</body></html>'
+    )
+
+    const index = buildProductionStaticRouteIndex({
+      serverDir,
+      prerenderRoutes: {
+        '/app-static': {
+          routeType: 'page',
+          response: 'complete',
+          initialRevalidateSeconds: false,
+          prefetchDataRoute: '/app-static.rsc',
+        },
+        '/api/static-route': {
+          routeType: 'route',
+          response: 'complete',
+          initialRevalidateSeconds: false,
+        },
+        '/pages-static': {
+          initialRevalidateSeconds: false,
+          dataRoute: '/_next/data/build/pages-static.json',
+        },
+      },
+      generateEtags: true,
+      poweredByHeader: true,
+      deploymentId: 'dpl_test123',
+    })
+
+    const appRoute = index.get('/app-static')!
+    expect(appRoute.rsc).toBeDefined()
+    // Segment files are discovered lazily on first request, not at startup.
+    expect(appRoute.segments).toBeUndefined()
+    expect(appRoute.segmentPaths?.has('/_tree')).toBe(true)
+
+    const compress = compression()
+    let resolveOpts: Parameters<typeof resolveStaticRouteFile>[3] = {
+      validateRSCRequestHeaders: true,
+    }
+    server = http.createServer(async (req, res) => {
+      const rawUrl = req.url || '/'
+      const queryStart = rawUrl.indexOf('?')
+      const pathname = queryStart === -1 ? rawUrl : rawUrl.slice(0, queryStart)
+      const rawQuery =
+        queryStart === -1 ? undefined : rawUrl.slice(queryStart + 1)
+      const route = index.get(pathname)
+      const file = route
+        ? resolveStaticRouteFile(req, route, rawQuery, resolveOpts)
+        : null
+      if (!file) {
+        res.statusCode = 299
+        res.end('fallback')
+        return
+      }
+      await serveStaticRouteFast(req, res, file, {
+        hasCompression: true,
+        beforeDeliver: () => {
+          // @ts-expect-error not express req/res
+          compress(req, res, () => {})
+        },
+      })
+    })
+    const url = await listen(server)
+
+    // Bare RSC: 1 with ?_rsc hits fast path with exact RSC headers.
+    const bareRsc = await request(`${url}/app-static?_rsc`, 'GET', {
+      rsc: '1',
+    })
+    expect(bareRsc.status).toBe(200)
+    expect(bareRsc.body).toBe(rscPayload)
+    expect(bareRsc.headers['content-type']).toBe(RSC_CONTENT_TYPE_HEADER)
+    expect(bareRsc.headers['content-length']).toBe(
+      String(Buffer.byteLength(rscPayload))
+    )
+    expect(bareRsc.headers['x-nextjs-cache']).toBe('HIT')
+    expect(bareRsc.headers['x-nextjs-prerender']).toBe('1')
+    expect(bareRsc.headers['x-nextjs-stale-time']).toBe('300')
+    expect(bareRsc.headers['x-nextjs-deployment-id']).toBe('dpl_test123')
+    expect(bareRsc.headers['cache-control']).toBe('s-maxage=31536000')
+    expect(bareRsc.headers.vary).toContain('rsc')
+    expect(bareRsc.headers['x-powered-by']).toBeUndefined()
+    expect(bareRsc.headers.etag).toBeUndefined()
+    expect(bareRsc.headers['x-next-prelude-metadata']).toBeUndefined()
+    expect(bareRsc.headers['x-next-cache-tags']).toBeUndefined()
+    expect(bareRsc.headers['x-nextjs-postponed']).toBeUndefined()
+
+    // HTML response on the same entry still carries x-powered-by, etag, and x-next-prelude-metadata.
+    const htmlRes = await request(`${url}/app-static`, 'GET')
+    expect(htmlRes.status).toBe(200)
+    expect(htmlRes.headers['content-type']).toBe(HTML_CONTENT_TYPE_HEADER)
+    expect(htmlRes.headers['x-powered-by']).toBe('Next.js')
+    expect(htmlRes.headers.etag).toBeTruthy()
+    expect(htmlRes.headers['x-next-prelude-metadata']).toBe('0')
+    expect(htmlRes.headers['x-nextjs-deployment-id']).toBeUndefined()
+
+    // HEAD on .rsc returns 200 headers with empty body.
+    const headRsc = await request(`${url}/app-static?_rsc`, 'HEAD', {
+      rsc: '1',
+    })
+    expect(headRsc.status).toBe(200)
+    expect(headRsc.headers['content-type']).toBe(RSC_CONTENT_TYPE_HEADER)
+    expect(headRsc.headers['content-length']).toBe(
+      String(Buffer.byteLength(rscPayload))
+    )
+    expect(headRsc.body).toBe('')
+
+    // Missing, wrong, or duplicate _rsc falls back when validateRSCRequestHeaders is true.
+    expect(
+      (await request(`${url}/app-static`, 'GET', { rsc: '1' })).status
+    ).toBe(299)
+    expect(
+      (await request(`${url}/app-static?_rsc=wrong`, 'GET', { rsc: '1' }))
+        .status
+    ).toBe(299)
+    expect(
+      (await request(`${url}/app-static?_rsc=&_rsc=`, 'GET', { rsc: '1' }))
+        .status
+    ).toBe(299)
+
+    // Non-'1' RSC header falls back so BaseServer serves HTML.
+    expect(
+      (await request(`${url}/app-static?_rsc`, 'GET', { rsc: '0' })).status
+    ).toBe(299)
+
+    // Real client Link navigation with Next-Router-State-Tree + Next-URL + extra search params.
+    const stateTree = encodeURIComponent(
+      JSON.stringify(['', { children: ['__PAGE__', {}] }])
+    )
+    const navHash = await computeCacheBustingSearchParam(
+      undefined,
+      undefined,
+      stateTree,
+      '/home'
+    )
+    const navRes = await request(
+      `${url}/app-static?tab=2&_rsc=${navHash}`,
+      'GET',
+      {
+        rsc: '1',
+        'next-router-state-tree': stateTree,
+        'next-url': '/home',
+      }
+    )
+    expect(navRes.status).toBe(200)
+    expect(navRes.body).toBe(rscPayload)
+
+    // Legacy non-secure-context hexHash is also accepted.
+    const legacyNavHash = computeLegacyCacheBustingSearchParam(
+      undefined,
+      undefined,
+      stateTree,
+      '/home'
+    )
+    const legacyNavRes = await request(
+      `${url}/app-static?_rsc=${legacyNavHash}`,
+      'GET',
+      {
+        rsc: '1',
+        'next-router-state-tree': stateTree,
+        'next-url': '/home',
+      }
+    )
+    expect(legacyNavRes.status).toBe(200)
+    expect(legacyNavRes.body).toBe(rscPayload)
+
+    // Segment prefetch (/_tree and /app-static/__PAGE__) returns x-nextjs-postponed: 2 without .meta headers.
+    const treeHash = await computeCacheBustingSearchParam(
+      '1',
+      '/_tree',
+      undefined,
+      '/home'
+    )
+    const treeRes = await request(`${url}/app-static?_rsc=${treeHash}`, 'GET', {
+      rsc: '1',
+      'next-router-prefetch': '1',
+      'next-router-segment-prefetch': '/_tree',
+      'next-url': '/home',
+    })
+    expect(treeRes.status).toBe(200)
+    expect(treeRes.body).toBe(treeSegmentPayload)
+    expect(treeRes.headers['content-type']).toBe(RSC_CONTENT_TYPE_HEADER)
+    expect(treeRes.headers['x-nextjs-postponed']).toBe('2')
+    expect(treeRes.headers['x-nextjs-prerender']).toBe('1')
+    expect(treeRes.headers['x-nextjs-cache']).toBe('HIT')
+    expect(treeRes.headers['x-nextjs-deployment-id']).toBe('dpl_test123')
+    expect(treeRes.headers['x-nextjs-stale-time']).toBeUndefined()
+    expect(treeRes.headers['x-powered-by']).toBeUndefined()
+    expect(appRoute.segments?.get('/_tree')).toBeDefined()
+
+    const pageSegHash = await computeCacheBustingSearchParam(
+      '1',
+      '/app-static/__PAGE__',
+      undefined,
+      undefined
+    )
+    const pageSegRes = await request(
+      `${url}/app-static?_rsc=${pageSegHash}`,
+      'GET',
+      {
+        rsc: '1',
+        'next-router-prefetch': '1',
+        'next-router-segment-prefetch': '/app-static/__PAGE__',
+      }
+    )
+    expect(pageSegRes.status).toBe(200)
+    expect(pageSegRes.body).toBe(pageSegmentPayload)
+    expect(pageSegRes.headers['x-nextjs-postponed']).toBe('2')
+
+    // Unknown segment, path traversal, runtime prefetch ('2'), or segment header without prefetch: 1 fall back.
+    for (const headers of [
+      {
+        rsc: '1',
+        'next-router-prefetch': '1',
+        'next-router-segment-prefetch': '/missing',
+      },
+      {
+        rsc: '1',
+        'next-router-prefetch': '1',
+        'next-router-segment-prefetch': '/../app-static',
+      },
+      {
+        rsc: '1',
+        'next-router-prefetch': '2',
+        'next-router-state-tree': stateTree,
+      },
+      {
+        rsc: '1',
+        'next-router-segment-prefetch': '/_tree',
+      },
+    ]) {
+      const hash = await computeCacheBustingSearchParam(
+        headers['next-router-prefetch'] as '1' | '2' | undefined,
+        headers['next-router-segment-prefetch'],
+        headers['next-router-state-tree'],
+        undefined
+      )
+      const res = await request(
+        `${url}/app-static?_rsc=${hash}`,
+        'GET',
+        headers
+      )
+      expect(res.status).toBe(299)
+    }
+
+    // Non-App-Page routes (Pages SSG, force-static App Routes) fall back on RSC: 1.
+    expect(
+      (await request(`${url}/pages-static?_rsc`, 'GET', { rsc: '1' })).status
+    ).toBe(299)
+    expect(
+      (await request(`${url}/api/static-route?_rsc`, 'GET', { rsc: '1' }))
+        .status
+    ).toBe(299)
+
+    // With validateRSCRequestHeaders: false, missing _rsc is fast-served.
+    resolveOpts = { validateRSCRequestHeaders: false }
+    const noParamRes = await request(`${url}/app-static`, 'GET', { rsc: '1' })
+    expect(noParamRes.status).toBe(200)
+    expect(noParamRes.body).toBe(rscPayload)
+
+    // With cacheComponents, HTML-limited bots and instant testing cookie bypass fast path.
+    resolveOpts = {
+      validateRSCRequestHeaders: true,
+      cacheComponents: true,
+      exposeTestingApiInProductionBuild: true,
+    }
+    expect(
+      (
+        await request(`${url}/app-static?_rsc`, 'GET', {
+          rsc: '1',
+          'user-agent': 'Discordbot',
+        })
+      ).status
+    ).toBe(299)
+    expect(
+      (
+        await request(`${url}/app-static?_rsc`, 'GET', {
+          rsc: '1',
+          cookie: 'next-instant-navigation-testing=1',
+        })
+      ).status
+    ).toBe(299)
+
+    // With cacheComponents: true, routes without prefetchDataRoute skip .rsc indexing,
+    // and routes with postponed state in .meta are excluded entirely.
+    fs.writeFileSync(
+      path.join(serverDir, 'app', 'postponed.html'),
+      '<html>shell</html>'
+    )
+    fs.writeFileSync(
+      path.join(serverDir, 'app', 'postponed.meta'),
+      JSON.stringify({ postponed: '{"state":1}' })
+    )
+    const pprIndex = buildProductionStaticRouteIndex({
+      serverDir,
+      prerenderRoutes: {
+        '/app-static': {
+          routeType: 'page',
+          response: 'complete',
+          initialRevalidateSeconds: false,
+          prefetchDataRoute: null,
+        },
+        '/postponed': {
+          routeType: 'page',
+          response: 'complete',
+          initialRevalidateSeconds: false,
+        },
+      },
+      generateEtags: true,
+      poweredByHeader: true,
+      cacheComponents: true,
+    })
+    expect(pprIndex.get('/app-static')?.rsc).toBeUndefined()
+    expect(pprIndex.get('/app-static')?.segmentPaths?.has('/_tree')).toBe(true)
+    expect(pprIndex.has('/postponed')).toBe(false)
   })
 })

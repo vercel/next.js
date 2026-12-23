@@ -63,6 +63,9 @@ function writeDocumentCookie(
   document.cookie = cookie
 }
 
+let lastCookieOptions: { domain?: string | null; path?: string | null } | null =
+  null
+
 function writeCookieValue(value: InstantCookie): void {
   if (typeof cookieStore === 'undefined') {
     return
@@ -89,6 +92,7 @@ function writeCookieValue(value: InstantCookie): void {
   const lockAtCall = lockState
   cookieStore.get(NEXT_INSTANT_TEST_COOKIE).then((existing: any) => {
     if (existing && lockState === lockAtCall && lockAtCall !== null) {
+      lastCookieOptions = { domain: existing.domain, path: existing.path }
       writeDocumentCookie(value, existing)
     }
   })
@@ -454,7 +458,16 @@ export function startListeningForInstantNavigationCookie(): void {
         // hydrated) would carry the stale cookie, be served the shell again,
         // and re-enter instant mode with no scope left to release it.
         if (typeof document !== 'undefined') {
-          document.cookie = `${NEXT_INSTANT_TEST_COOKIE}=; Path=/; Max-Age=0`
+          const path = lastCookieOptions?.path ?? '/'
+          const domain = lastCookieOptions?.domain
+          lastCookieOptions = null
+          document.cookie = `${NEXT_INSTANT_TEST_COOKIE}=; Path=${path}; Max-Age=0`
+          if (domain) {
+            document.cookie = `${NEXT_INSTANT_TEST_COOKIE}=; Path=${path}; Domain=${domain}; Max-Age=0`
+          }
+          if (path !== '/') {
+            document.cookie = `${NEXT_INSTANT_TEST_COOKIE}=; Path=/; Max-Age=0`
+          }
         }
         refreshOnInstantNavigationUnlock()
         return
