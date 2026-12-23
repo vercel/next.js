@@ -3,6 +3,7 @@ import type { Server } from 'http'
 import type { Page as PlaywrightPage } from 'playwright'
 import stripAnsi from 'strip-ansi'
 import { nextTestSetup } from 'e2e-utils'
+import { writeHostSharePackages } from './shared-provider-fixture'
 import { findPort, retry, startStaticServer } from 'next-test-utils'
 
 const webpack = require('next/dist/compiled/webpack/webpack')
@@ -487,48 +488,7 @@ export { remoteShared }
 async function writeSharedProvider(
   next: ReturnType<typeof nextTestSetup>['next']
 ) {
-  // Use a package provider so the remote's strict range exercises inference.
-  await next.patchFile(
-    'node_modules/shared-value/package.json',
-    JSON.stringify({ name: 'shared-value', version: '1.2.0', main: 'index.js' })
-  )
-  await next.patchFile(
-    'node_modules/shared-value/index.js',
-    `exports.value = 'Turbopack host sharing'
-     exports.default = 'an own property, not the CommonJS default import'
-     exports.self = () => module.exports`
-  )
-  for (const [name, filename, source] of [
-    [
-      'federation-shared-class',
-      'index.cjs',
-      `module.exports = class SharedClass {
-         message = 'class from Turbopack host sharing'
-         static self() { return module.exports }
-       }`,
-    ],
-    [
-      'federation-shared-marked',
-      'index.cjs',
-      `Object.defineProperty(exports, '__esModule', { value: true })
-       exports.default = 'marked CommonJS'
-       exports.self = () => module.exports`,
-    ],
-    [
-      'federation-shared-esm',
-      'index.mjs',
-      `export let value = await Promise.resolve('before')
-       export function update() { value = 'after' }
-       export function reset() { value = 'before' }
-       export default 'live ESM'`,
-    ],
-  ]) {
-    await next.patchFile(
-      `node_modules/${name}/package.json`,
-      JSON.stringify({ name, version: '1.0.0', main: filename })
-    )
-    await next.patchFile(`node_modules/${name}/${filename}`, source)
-  }
+  await writeHostSharePackages(next)
   for (const [name, version, value] of [
     ['default-shared', '1.0.0', 'default shared fallback'],
     ['alias-share', '1.0.0', 'wrong provider from node_modules'],
