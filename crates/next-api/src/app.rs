@@ -3673,7 +3673,7 @@ impl AppEndpoint {
                     .get_chunk_groups_for_module(Vc::upcast(*page))
                     .await?
                     .iter()
-                    .any(|group| group.id == page_group_id);
+                    .any(|&group| group == page_group_id);
                 if page_is_shared_group {
                     rsc_entry_availability_info = rsc_entry_availability_info
                         .with_chunk_group(module_graphs.full, page_group)
@@ -3698,7 +3698,7 @@ impl AppEndpoint {
                 rsc_entry_availability_info = rsc_entry_availability_info
                     .with_chunk_group(
                         module_graphs.full,
-                        ChunkGroupKey::clone(&*server_utilities_group.id.key().await?),
+                        ChunkGroupKey::clone(&*server_utilities_group.key().await?),
                     )
                     .await?;
             }
@@ -4210,7 +4210,7 @@ impl AppEndpoint {
                             )
                             .await?;
                         match &*merged {
-                            Some(group) => Some(ChunkGroupKey::clone(&*group.id.key().await?)),
+                            Some(group) => Some(ChunkGroupKey::clone(&*group.key().await?)),
                             None => bail!(
                                 "could not find a graph-derived shared merged group for the \
                                  server utilities of {}",
