@@ -281,7 +281,7 @@ A trailing `// eslint-disable-line` takes the reason after `--` instead. `@next/
 
 ## GitHub Pull Requests
 
-**Public repository:** Do not include Vercel-internal or private details in source code, tests, fixtures, docs, commit messages, or GitHub PR titles, descriptions, and comments. This includes private repository names, app paths, internal URLs, and nonpublic implementation or verification details—even for publicly known products. Before publishing, check both the diff and the GitHub text. Use a generic description such as “verified against a local Next.js app.” If you’re unsure whether a detail is public, omit it and ask privately.
+**This is a public repository.** Do not include Vercel-internal or private details in source code, tests, fixtures, docs, commit messages, or GitHub PR titles, descriptions, and comments. This includes private repository names, app paths, internal URLs, and nonpublic implementation or verification details—even for publicly known products. Before publishing, check both the diff and the GitHub text. Use a generic description such as “verified against a local Next.js app.” If you’re unsure whether a detail is public, omit it and ask privately.
 
 Check and see if you are creating a fork PR or a branch PR.
 Branch PRs are PRs where the branch is part of the `vercel/next.js` repository. These PRs are created by Vercel employees.
