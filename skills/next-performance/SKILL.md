@@ -20,8 +20,9 @@ Default: diagnose. Edit only on explicit request.
   to inspect it. `list` returns structured summaries with flags such as
   `hasOpenTelemetryActivity`. `get` returns the complete request, including any
   OpenTelemetry span categories, attributes, and events.
-  Pass `--url` if lockfile discovery cannot find a custom dev server. The server
-  retains up to 500 completed requests.
+  If you know the URL of the running dev server, pass `--url <url>` to both
+  commands to skip lockfile discovery. Otherwise, omit `--url` and let the CLI
+  discover the server. The server retains up to 500 completed requests.
   If it reports that Request Insights is disabled, say so and ask before
   setting `experimental.requestInsights: true` in `next.config`. Once the user
   agrees, restart the same development command, wait until it is ready, and
