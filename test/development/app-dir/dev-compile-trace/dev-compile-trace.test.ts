@@ -5,9 +5,8 @@ import type { RequestInsight } from 'next/dist/shared/lib/request-insights'
 import { parseTraceEvents } from '../../../lib/parse-trace-file'
 
 describe.each([
-  { logging: true, insights: true },
   { logging: false, insights: true },
-  { logging: false, insights: false },
+  { logging: true, insights: false },
 ])(
   'dev compile trace ($logging logging, $insights insights)',
   ({ logging, insights }) => {

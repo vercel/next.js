@@ -65,6 +65,7 @@ describe('background Request Insights', () => {
         expect.any(Number)
       )
     })
+    const latency = await browser.eval('window.__hmrLatency')
     await retry(async () => {
       const snapshot = (await (
         await next.fetch('/_next/development/request-insights')
@@ -75,9 +76,16 @@ describe('background Request Insights', () => {
           request.route === 'client-hmr-latency' &&
           request.startTime >= editStartedAt - 10
       )
-      expect(hmr).toBeDefined()
-      expect(hmr!.completedAt).toEqual(expect.any(Number))
-      expect(hmr!.spans).toHaveLength(1)
+      expect(hmr).toMatchObject({
+        completedAt: expect.any(Number),
+        durationMs: latency,
+        spans: [
+          expect.objectContaining({
+            name: 'client-hmr-latency',
+            durationMs: latency,
+          }),
+        ],
+      })
     })
     await browser.close()
   })
