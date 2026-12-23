@@ -61,10 +61,10 @@ struct Map(FxHashMap<u32, u32>);
 #[turbo_tasks::function]
 async fn make_map(inputs: ResolvedVc<Inputs>, m: u32) -> Result<Vc<Map>> {
     let inputs = inputs.await?;
-    let values = *inputs.values.get();
+    let values = inputs.values.get();
     let mut map: FxHashMap<u32, u32> = (0..2 * m).map(|key| (key, values + key)).collect();
-    *map.get_mut(&0).unwrap() += *inputs.one.get();
-    map.insert(2 * m, *inputs.unread.get());
+    *map.get_mut(&0).unwrap() += inputs.one.get();
+    map.insert(2 * m, inputs.unread.get());
     Ok(Vc::cell(map))
 }
 
@@ -98,7 +98,7 @@ async fn reader(
 ) -> Result<Vc<u64>> {
     let _ = index;
     EXECUTIONS[test as usize].fetch_add(1, Ordering::SeqCst);
-    let first = (*inputs.await?.shift.get() % 2) * m;
+    let first = (inputs.await?.shift.get() % 2) * m;
     let mut sum = 0u64;
     if mode == Mode::KeyedReader as u8 {
         let map = map.keyed_reader().await?;
@@ -151,7 +151,7 @@ async fn maybe_readers(
     mode: u8,
 ) -> Result<Vc<u64>> {
     let len = make_map(*inputs, m).await?.len() as u64;
-    if *inputs.await?.enabled.get() {
+    if inputs.await?.enabled.get() {
         Ok(readers_sum(*inputs, test, n, m, mode))
     } else {
         Ok(Vc::cell(len))

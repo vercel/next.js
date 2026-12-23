@@ -101,7 +101,7 @@ async fn gated_emit_all(
     input: ResolvedVc<Input>,
     gates: TransientInstance<Gates>,
 ) -> Result<Vc<()>> {
-    let count = *input.await?.count.get();
+    let count = input.await?.count.get();
     if gates.armed.load(Ordering::Acquire) {
         gates.emitter_started.send_replace(true);
         wait_for(&gates.collector_waiting).await;
@@ -128,7 +128,7 @@ async fn gated_collector(
     gates: TransientInstance<Gates>,
 ) -> Result<Vc<u32>> {
     gates.executions.fetch_add(1, Ordering::AcqRel);
-    let _ = *input.await?.count.get();
+    let _ = input.await?.count.get();
     let armed = gates.armed.load(Ordering::Acquire);
     if armed {
         wait_for(&gates.emitter_started).await;
