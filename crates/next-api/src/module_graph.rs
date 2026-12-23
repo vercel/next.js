@@ -994,8 +994,9 @@ impl Issue for StaticFederationSsrImportIssue {
 
     async fn description(&self) -> Result<Option<StyledString>> {
         Ok(Some(StyledString::Text(rcstr!(
-            "Load the remote in browser-only code, for example from a Client Component using \
-             next/dynamic with ssr: false, or dynamically import the remote in useEffect."
+            "In browser-only code such as useEffect, dynamically import the remote specifier \
+             itself, not a local module that statically imports it. To load a component with a \
+             static remote import, use next/dynamic with ssr: false for that component."
         ))))
     }
 }

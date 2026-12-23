@@ -5,12 +5,30 @@ use turbo_tasks_fs::{FileJsonContent, FileSystemPath};
 use turbopack_core::{
     reference_type::{EcmaScriptModulesReferenceSubType, ReferenceType},
     resolve::{
-        FindContextFileResult, find_context_file, options::ResolveOptions, package_json,
-        parse::Request, resolve,
+        FindContextFileResult, ResolveResult, find_context_file, options::ResolveOptions,
+        package_json, parse::Request, resolve,
     },
     source::Source,
 };
 use turbopack_resolve::ecmascript::apply_esm_specific_options;
+
+pub async fn resolve_provider_import(
+    project_path: &FileSystemPath,
+    import: RcStr,
+    resolve_options: ResolvedVc<ResolveOptions>,
+) -> Result<ResolvedVc<ResolveResult>> {
+    let reference_type =
+        ReferenceType::EcmaScriptModules(EcmaScriptModulesReferenceSubType::DynamicImport);
+    resolve(
+        project_path.clone(),
+        reference_type.clone(),
+        Request::parse_string(import),
+        apply_esm_specific_options(*resolve_options, &reference_type),
+    )
+    .await?
+    .to_resolved()
+    .await
+}
 
 /// Infer the version from the package that provides the resolved import, not the
 /// package that happens to be installed under the original request name.
@@ -19,20 +37,12 @@ pub async fn infer_provider_version(
     import: RcStr,
     resolve_options: ResolvedVc<ResolveOptions>,
 ) -> Result<RcStr> {
-    let request = Request::parse_string(import);
+    let request = Request::parse_string(import.clone());
     if !matches!(&*request.await?, Request::Module { .. }) {
         // Relative files are local providers, not individual versioned packages.
         return Ok(rcstr!("0"));
     }
-    let reference_type =
-        ReferenceType::EcmaScriptModules(EcmaScriptModulesReferenceSubType::DynamicImport);
-    let result = resolve(
-        project_path.clone(),
-        reference_type.clone(),
-        request,
-        apply_esm_specific_options(*resolve_options, &reference_type),
-    )
-    .await?;
+    let result = resolve_provider_import(project_path, import, resolve_options).await?;
     let Some(source) = result.await?.first_source() else {
         return Ok(rcstr!("0"));
     };

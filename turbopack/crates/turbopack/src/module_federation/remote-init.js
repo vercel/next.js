@@ -2,6 +2,18 @@
 // imports and the Turbopack script-loading intrinsic in the generated module.
 const hasOwnProperty = Object.prototype.hasOwnProperty
 
+export function requireEagerProvider(wrapper, key) {
+  // The generated wrapper exports the factory only once it has evaluated.
+  // An async wrapper returns the runtime's promise instead of that factory.
+  if (typeof wrapper.default === 'function') return wrapper.default
+
+  // Do not await the module, but handle any eventual evaluation rejection.
+  void Promise.resolve(wrapper).catch(() => {})
+  throw new Error(
+    `Module Federation shared provider '${key}' requires asynchronous module evaluation and cannot be eager. Set eager: false for this share.`
+  )
+}
+
 export function createRemoteGetter(
   federation,
   shareScope,

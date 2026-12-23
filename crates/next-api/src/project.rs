@@ -2007,7 +2007,9 @@ impl Project {
                 .turbo_nested_async_chunking(self.next_mode(), true),
             shared_runtime: self.next_config().turbo_shared_runtime(self.next_mode()),
             external_browser_runtime: self.next_config().enable_external_browser_runtime(),
-            support_module_federation: self.next_config().turbopack_module_federation_enabled(),
+            support_module_federation: self
+                .next_config()
+                .turbopack_module_federation_has_remotes(self.project_path().owned().await?),
             per_page_module_graph: self.per_page_module_graph(),
             lazy_dynamic_imports: self
                 .next_config()

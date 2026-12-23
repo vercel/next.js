@@ -992,10 +992,10 @@ export interface ExperimentalConfig {
   turbopackSharedRuntime?: boolean
 
   /**
-   * Enables webpack-compatible Module Federation for Turbopack client bundles.
-   * Static remote imports are not supported in server-rendered code. In App Router
-   * Client Components or Pages Router pages, load remotes in `useEffect` or use
-   * `dynamic(() => import('remote/component'), { ssr: false })`.
+   * Enables a webpack-compatible Module Federation host for Turbopack browser bundles.
+   * Static remote imports are not supported in server-rendered code. Dynamically
+   * import the remote specifier directly in `useEffect`, or use `next/dynamic`
+   * with `{ ssr: false }` for a component that imports the remote statically.
    *
    * @experimental
    */

@@ -1,18 +1,17 @@
 /// <reference path="./runtime-base.ts" />
 /// <reference path="../../../shared/runtime/runtime-utils.ts" />
+/// <reference path="../../../shared/runtime/async-module.ts" />
 
-// This source is only emitted in federation-enabled browser runtimes.
-const sharedCommonJsValues = (federationCommonJsValues = new WeakMap<
-  EsmNamespaceObject,
-  Exports
->())
-
-// Share providers expose the original CommonJS exports, not their import()
-// wrappers. Keep real ESM namespaces as-is, including live bindings.
-browserContextPrototype.J = function getFederationSharedValue(namespace) {
-  return sharedCommonJsValues.has(namespace)
-    ? sharedCommonJsValues.get(namespace)
-    : namespace
+// Only provider factories call this. A CommonJS value may itself be a promise
+// or thenable; only the runtime's async-module marker identifies an evaluated
+// ESM namespace that must be read through the static import.
+browserContextPrototype.J = function getFederationSharedValue(raw, namespace) {
+  return raw !== null &&
+    typeof raw === 'object' &&
+    typeof isAsyncModuleExt === 'function' &&
+    isAsyncModuleExt(raw)
+    ? namespace
+    : raw
 }
 
 // This source is only emitted in federation-enabled browser runtimes. Preserve
