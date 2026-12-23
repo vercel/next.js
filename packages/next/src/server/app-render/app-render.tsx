@@ -2479,8 +2479,6 @@ type PreparedAppPageRender = {
 
 type GenerateRequestId = (requestUrl: string) => string | Promise<string>
 
-const generateRenderRequestId = (): string => crypto.randomUUID()
-
 const generatePrerenderRequestId: GenerateRequestId = async (requestUrl) => {
   return Buffer.from(
     await crypto.subtle.digest('SHA-1', Buffer.from(requestUrl))
@@ -3183,7 +3181,7 @@ async function renderToHTMLOrFlightImpl(
     interpolatedParams,
     fallbackRouteParams,
     routeMatch,
-    generateRenderRequestId,
+    () => crypto.randomUUID(),
     getMissingPrefetchHintPolicy(
       renderOpts.isBuildTimePrerendering ?? false,
       false,
@@ -5121,7 +5119,7 @@ async function runDevValidationTrace<T>(
   }
 
   const identity = {
-    requestId: generateRenderRequestId(),
+    requestId: crypto.randomUUID(),
     htmlRequestId: ctx.htmlRequestId,
     url: ctx.url.href,
   }
