@@ -1,4 +1,5 @@
 import { trace } from '../../trace'
+import { startCompilePathSpan } from './compile-trace'
 import { beginDevActivity } from '../lib/trace/dev-activity'
 import { normalizeSpanStoreAttributes } from '../lib/trace/span-attributes'
 import type { Socket } from 'net'
@@ -66,8 +67,6 @@ import {
   clearModuleContext,
 } from '../lib/render-server'
 import { denormalizePagePath } from '../../shared/lib/page-path/denormalize-page-path'
-import { trace, type Span } from '../../trace'
-import { formatCompileTrigger } from '../../shared/lib/format-compile-trigger'
 import {
   AssetMapper,
   type ChangeSubscriptions,
@@ -558,11 +557,11 @@ export async function createHotReloaderTurbopack(
     require('../lib/install-code-frame') as typeof import('../lib/install-code-frame')
   installCodeFrameSupport()
 
-  let compileSpan: Span | undefined
+  let finishCompileSpan: (() => void) | undefined
   function stopCompileSpan() {
-    const span = compileSpan
-    compileSpan = undefined
-    span?.stop()
+    const finish = finishCompileSpan
+    finishCompileSpan = undefined
+    finish?.()
   }
 
   const building = new Set<object>()
@@ -916,9 +915,7 @@ export async function createHotReloaderTurbopack(
     building.add(build)
     if (isFirst) {
       if (id && id !== 'initial') {
-        compileSpan = trace('compile-path', undefined, {
-          trigger: formatCompileTrigger(id),
-        })
+        finishCompileSpan = startCompilePathSpan(id)
       }
       consoleStore.setState(
         {

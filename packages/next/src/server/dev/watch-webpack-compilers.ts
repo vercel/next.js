@@ -7,8 +7,7 @@ import { COMPILER_NAMES } from '../../shared/lib/constants'
 import type { CompilerNameValues } from '../../shared/lib/constants'
 import formatWebpackMessages from '../../shared/lib/format-webpack-messages'
 import { teardownTraceSubscriber } from '../../build/swc'
-import { formatCompileTrigger } from '../../shared/lib/format-compile-trigger'
-import { trace, type Span } from '../../trace'
+import { startCompilePathSpan } from './compile-trace'
 
 const compilerNames = [
   COMPILER_NAMES.client,
@@ -30,7 +29,7 @@ export function watchCompilers(
   server: webpack.Compiler,
   edgeServer: webpack.Compiler
 ) {
-  let compileSpan: Span | undefined
+  let finishCompileSpan: (() => void) | undefined
   const compilers = {
     [COMPILER_NAMES.client]: client,
     [COMPILER_NAMES.server]: server,
@@ -48,10 +47,8 @@ export function watchCompilers(
 
   function publishLoading() {
     // Keep the first route trigger for the lifetime of this batch.
-    if (!compileSpan && trigger && trigger !== 'initial') {
-      compileSpan = trace('compile-path', undefined, {
-        trigger: formatCompileTrigger(trigger),
-      })
+    if (!finishCompileSpan && trigger && trigger !== 'initial') {
+      finishCompileSpan = startCompilePathSpan(trigger)
     }
     consoleStore.setState(
       {
@@ -66,9 +63,9 @@ export function watchCompilers(
   }
 
   function stopCompileSpan() {
-    const span = compileSpan
-    compileSpan = undefined
-    span?.stop()
+    const finish = finishCompileSpan
+    finishCompileSpan = undefined
+    finish?.()
   }
 
   publishLoading()

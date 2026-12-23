@@ -318,15 +318,6 @@ export async function initialize(opts: {
       : trace('setup-dev-bundler')
     const { beginDevActivity, withDevActivity } =
       require('./trace/dev-activity') as typeof import('./trace/dev-activity')
-    const { setDevCompileObserver } =
-      require('../../build/output/store') as typeof import('../../build/output/store')
-    if (config.experimental.requestInsights) {
-      setDevCompileObserver(
-        (trigger) =>
-          beginDevActivity('compile-path', { attributes: { trigger } })?.finish
-      )
-      opts.onDevServerCleanup?.(async () => setDevCompileObserver(undefined))
-    }
     const setupActivity = beginDevActivity('setup-dev-bundler', {
       parent: opts.devStartup?.activity,
     })
