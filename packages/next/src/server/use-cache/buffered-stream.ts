@@ -2,10 +2,12 @@
  * Single-reader stream fan-out backed by a shared chunk buffer.
  *
  * A single reader drains the upstream `ReadableStream` once into `chunks` and
- * pushes each chunk live to any active consumer streams. Additional consumers
- * (such as intra-request or cross-request dedupe joiners) replay already
- * buffered chunks and then receive subsequent chunks as they arrive — avoiding
- * chained `ReadableStream.tee()` calls and `Uint8Array` chunk cloning.
+ * pushes an isolated copy (`chunk.slice()`) of each chunk live to any active
+ * consumer streams. Additional consumers (such as intra-request or
+ * cross-request dedupe joiners) replay copies of already buffered chunks and
+ * then receive copies of subsequent chunks as they arrive — avoiding chained
+ * `ReadableStream.tee()` state machines while preserving binary-result
+ * isolation when React Flight returns a `Uint8Array` view into a chunk.
  */
 export class BufferedStream {
   public readonly chunks: Uint8Array[] = []
@@ -19,7 +21,7 @@ export class BufferedStream {
   push(chunk: Uint8Array): void {
     this.chunks.push(chunk)
     for (const controller of this.consumers) {
-      controller.enqueue(chunk)
+      controller.enqueue(chunk.slice())
     }
   }
 
@@ -48,7 +50,7 @@ export class BufferedStream {
     return new ReadableStream<Uint8Array>({
       start: (controller) => {
         for (let i = 0; i < chunks.length; i++) {
-          controller.enqueue(chunks[i])
+          controller.enqueue(chunks[i].slice())
         }
         if (this.hasError) {
           controller.error(this.error)

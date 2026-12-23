@@ -3,21 +3,19 @@ import {
   tryEncodePlainCacheKeyParts,
 } from './plain-cache-key'
 
-// Load React's Flight client directly to assert byte-for-byte cache key parity
-// with `encodeReply`.
+// Load React's Flight client directly to assert byte-for-byte cache key and
+// temporary-reference parity with `encodeReply`.
 const { encodeReply, createTemporaryReferenceSet } =
   (require('next/dist/compiled/react-server-dom-webpack/cjs/react-server-dom-webpack-client.node.production.js') as typeof import('next/dist/compiled/react-server-dom-webpack/cjs/react-server-dom-webpack-client.node.production.js'))
 
-async function encodeWithReact(value: unknown): Promise<string | FormData> {
-  return encodeReply(value, {
-    temporaryReferences: createTemporaryReferenceSet(),
-  })
-}
-
 describe('plain-cache-key', () => {
   describe('byte-for-byte parity with React encodeReply and round-trip decode', () => {
-    const cases: Array<[string, readonly unknown[]]> = [
-      ['empty args', ['id', [], ['build', '16.4.6']]],
+    const cases: Array<[string, readonly unknown[], readonly unknown[]]> = [
+      [
+        'empty args',
+        ['id', [], ['build', '16.4.6']],
+        ['id', [], ['build', '16.4.6']],
+      ],
       [
         'primitives and plain objects',
         [
@@ -25,9 +23,14 @@ describe('plain-cache-key', () => {
           [0, 'flag-1', false, true, null, 42, -3.14, { targetingKey: 'warm' }],
           ['build-id', '16.4.6'],
         ],
+        [
+          '80abc',
+          [0, 'flag-1', false, true, null, 42, -3.14, { targetingKey: 'warm' }],
+          ['build-id', '16.4.6'],
+        ],
       ],
       [
-        'undefined in objects and arrays',
+        'undefined in objects (deleted) and arrays (kept as undefined slot)',
         [
           'id',
           [
@@ -36,14 +39,25 @@ describe('plain-cache-key', () => {
           ],
           ['b'],
         ],
+        [
+          'id',
+          [{ key: 'flag-0', defaultValue: false }, [1, undefined, 'x']],
+          ['b'],
+        ],
       ],
       [
         'sparse array holes',
         // eslint-disable-next-line no-sparse-arrays
         ['id', [[1, , 3]], ['b']],
+        ['id', [[1, undefined, 3]], ['b']],
       ],
       [
         'dollar-prefixed strings and literal $undefined',
+        [
+          'id',
+          ['$foo', '$$bar', 'a$b', '$undefined', '$$undefined', '$', '$$'],
+          ['b'],
+        ],
         [
           'id',
           ['$foo', '$$bar', 'a$b', '$undefined', '$$undefined', '$', '$$'],
@@ -63,10 +77,22 @@ describe('plain-cache-key', () => {
           ],
           ['b'],
         ],
+        [
+          'id',
+          [
+            'quote"here',
+            'back\\slash',
+            'line\nbreak\t\r\x00',
+            'emoji 🚀 café',
+            { 'k"1': 'v\\1', 'a:b': { nested: '$val' } },
+          ],
+          ['b'],
+        ],
       ],
       [
         'symbol keys are ignored like JSON.stringify / encodeReply',
         ['id', [{ [Symbol('ignored')]: 1, kept: 'ok' }], ['b']],
+        ['id', [{ kept: 'ok' }], ['b']],
       ],
       [
         'batch of 100 flag descriptors with undefined options',
@@ -83,28 +109,119 @@ describe('plain-cache-key', () => {
           ],
           ['code-hash', '16.4.6'],
         ],
+        [
+          '80a1b2c3',
+          [
+            0,
+            Array.from({ length: 100 }, (_, i) => ({
+              key: `flag-${i}`,
+              defaultValue: i % 2 === 1,
+            })),
+            { targetingKey: 'warm' },
+          ],
+          ['code-hash', '16.4.6'],
+        ],
       ],
     ]
 
-    it.each(cases)('%s', async (_name, input) => {
+    it.each(cases)('%s', async (_name, input, expectedDecoded) => {
+      const fastTempRefs = createTemporaryReferenceSet()
+      const fast = tryEncodePlainCacheKeyParts(input, fastTempRefs)
+      expect(fast).not.toBeNull()
+
+      const reactTempRefs = createTemporaryReferenceSet()
+      const reactEncoded = await encodeReply(input, {
+        temporaryReferences: reactTempRefs,
+      })
+      expect(typeof reactEncoded).toBe('string')
+      expect(fast!.encoded).toBe(reactEncoded)
+      expect(Array.from(fastTempRefs.entries())).toStrictEqual(
+        Array.from(reactTempRefs.entries())
+      )
+
+      const serverTempRefs = new WeakMap<object, string>()
+      const decoded = decodePlainCacheKeyParts<unknown[]>(fast!, serverTempRefs)
+      expect(decoded).toStrictEqual(expectedDecoded)
+    })
+
+    it('deletes undefined-valued own properties on objects while keeping array elements', () => {
+      const input = [
+        'id',
+        [
+          {
+            options: undefined,
+            key: 'flag',
+            nested: { a: undefined, b: '$x' },
+          },
+          [1, undefined, 3],
+        ],
+        ['b'],
+      ] as const
       const fast = tryEncodePlainCacheKeyParts(input)
       expect(fast).not.toBeNull()
 
-      const reactEncoded = await encodeWithReact(input)
-      expect(typeof reactEncoded).toBe('string')
-      expect(fast!.encoded).toBe(reactEncoded)
+      const decoded = decodePlainCacheKeyParts<
+        [
+          string,
+          [
+            {
+              key: string
+              options?: unknown
+              nested: { a?: unknown; b: string }
+            },
+            unknown[],
+          ],
+          string[],
+        ]
+      >(fast!)!
 
-      const decoded = decodePlainCacheKeyParts<unknown[]>(fast!)
-      expect(decoded).toEqual(
-        // Sparse array holes decode as explicit `undefined` elements and symbol
-        // keys are omitted, matching `encodeReply` / `decodeReply`.
-        _name === 'sparse array holes'
-          ? ['id', [[1, undefined, 3]], ['b']]
-          : _name ===
-              'symbol keys are ignored like JSON.stringify / encodeReply'
-            ? ['id', [{ kept: 'ok' }], ['b']]
-            : input
+      const obj = decoded[1][0]
+      expect(Object.keys(obj)).toEqual(['key', 'nested'])
+      expect(Object.hasOwn(obj, 'options')).toBe(false)
+      expect(Object.keys(obj.nested)).toEqual(['b'])
+      expect(Object.hasOwn(obj.nested, 'a')).toBe(false)
+      expect(obj.nested.b).toBe('$x')
+
+      const arr = decoded[1][1]
+      expect(arr).toHaveLength(3)
+      expect(1 in arr).toBe(true)
+      expect(arr[1]).toBeUndefined()
+    })
+
+    it('populates server temporaryReferences matching decodeReply paths and skips colon keys', () => {
+      const input = [
+        'id',
+        [{ params: { item: 'known' }, 'a:b': { skipped: true } }],
+        ['b'],
+      ] as const
+      const fast = tryEncodePlainCacheKeyParts(input)
+      expect(fast).not.toBeNull()
+
+      const serverTempRefs = new WeakMap<object, string>()
+      const decoded = decodePlainCacheKeyParts<
+        [
+          string,
+          [{ params: { item: string }; 'a:b': { skipped: boolean } }],
+          string[],
+        ]
+      >(fast!, serverTempRefs)!
+
+      expect(serverTempRefs.get(decoded)).toBe('0')
+      expect(serverTempRefs.get(decoded[1])).toBe('0:1')
+      expect(serverTempRefs.get(decoded[1][0])).toBe('0:1:0')
+      expect(serverTempRefs.get(decoded[1][0].params)).toBe('0:1:0:params')
+      expect(serverTempRefs.get(decoded[1][0]['a:b'])).toBeUndefined()
+      expect(serverTempRefs.get(decoded[2])).toBe('0:2')
+    })
+
+    it('clears client temporaryReferences when bailing out to encodeReply', () => {
+      const tempRefs = createTemporaryReferenceSet()
+      const fast = tryEncodePlainCacheKeyParts(
+        ['id', [{ ok: true }, new Date(0)], ['b']],
+        tempRefs
       )
+      expect(fast).toBeNull()
+      expect(tempRefs.size).toBe(0)
     })
 
     it('returns a fresh mutation-isolated clone on decode', () => {
@@ -119,7 +236,7 @@ describe('plain-cache-key', () => {
 
       const decoded1 = decodePlainCacheKeyParts<
         [string, [typeof entity], string[]]
-      >(encoded!)
+      >(encoded!)!
       expect(decoded1[1][0]).toEqual({
         targetingKey: 'warm',
         nested: { a: [1, 2] },
@@ -129,7 +246,7 @@ describe('plain-cache-key', () => {
       decoded1[1][0].targetingKey = 'mutated-again'
       const decoded2 = decodePlainCacheKeyParts<
         [string, [typeof entity], string[]]
-      >(encoded!)
+      >(encoded!)!
       expect(decoded2[1][0].targetingKey).toBe('warm')
     })
 

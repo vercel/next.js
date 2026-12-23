@@ -18,7 +18,10 @@ function quoteJsonString(value: string): string {
  * Fast-path encoder for `"use cache"` cache key parts (`[id, args, implPart]`)
  * that produces the exact byte-for-byte wire format of React Flight's
  * `encodeReply(cacheKeyParts, { temporaryReferences })` when every value in
- * the tree is plain JSON or `undefined`.
+ * the tree is plain JSON or `undefined`, while also populating the client
+ * `temporaryReferences` map with the exact `"$0:..."` paths that `encodeReply`
+ * records (so cached entries returning input objects as `$T` references decode
+ * identically whether filled by `encodeReply` or this fast path).
  *
  * Returns `null` on any non-plain value (Promises/thenables, React elements,
  * `Date`, `Map`, `Set`, binary data, functions, symbols, bigints, non-finite
@@ -27,12 +30,24 @@ function quoteJsonString(value: string): string {
  * cycles) so the caller falls back to `encodeReply`.
  */
 export function tryEncodePlainCacheKeyParts<T extends readonly unknown[]>(
-  cacheKeyParts: T
+  cacheKeyParts: T,
+  temporaryReferences?: unknown
 ): PlainEncodedCacheKey | null {
+  let clientTempRefs: Map<string, unknown> | undefined
+  if (temporaryReferences !== undefined) {
+    if (!(temporaryReferences instanceof Map)) {
+      return null
+    }
+    clientTempRefs = temporaryReferences
+  }
+
   const seen = new Set<object>()
   let needsRevive = false
 
-  function encodeValue(value: unknown): string | null {
+  function encodeValue(
+    value: unknown,
+    refPath: string | undefined
+  ): string | null {
     if (value === null) {
       return 'null'
     }
@@ -64,6 +79,9 @@ export function tryEncodePlainCacheKeyParts<T extends readonly unknown[]>(
           return null
         }
         seen.add(value)
+        if (clientTempRefs !== undefined && refPath !== undefined) {
+          clientTempRefs.set(refPath, value)
+        }
 
         if (Array.isArray(value)) {
           if (Object.getPrototypeOf(value) !== Array.prototype) {
@@ -79,7 +97,9 @@ export function tryEncodePlainCacheKeyParts<T extends readonly unknown[]>(
             if (i > 0) {
               out += ','
             }
-            const encodedItem = encodeValue(value[i])
+            const childRef =
+              refPath !== undefined ? refPath + ':' + i : undefined
+            const encodedItem = encodeValue(value[i], childRef)
             if (encodedItem === null) {
               return null
             }
@@ -114,7 +134,13 @@ export function tryEncodePlainCacheKeyParts<T extends readonly unknown[]>(
           if (key === '__proto__') {
             return null
           }
-          const encodedItem = encodeValue(record[key])
+          // Matches React's processReply: keys containing ':' are not entered
+          // into temporaryReferences.
+          const childRef =
+            refPath !== undefined && key.indexOf(':') === -1
+              ? refPath + ':' + key
+              : undefined
+          const encodedItem = encodeValue(record[key], childRef)
           if (encodedItem === null) {
             return null
           }
@@ -131,64 +157,114 @@ export function tryEncodePlainCacheKeyParts<T extends readonly unknown[]>(
     }
   }
 
-  const encoded = encodeValue(cacheKeyParts)
+  const encoded = encodeValue(cacheKeyParts, '$0')
   if (encoded === null) {
+    clientTempRefs?.clear()
     return null
   }
   return { encoded, needsRevive }
 }
 
-function revivePlainValue(value: unknown): unknown {
-  if (typeof value === 'string') {
-    if (value === '$undefined') {
-      return undefined
-    }
-    if (value.length > 0 && value.charCodeAt(0) === 36 /* '$' */) {
-      return value.slice(1)
+function finalizeDecodedValue(
+  value: unknown,
+  revive: boolean,
+  serverTempRefs: WeakMap<WeakKey, unknown> | undefined,
+  refPath: string | undefined
+): unknown {
+  if (value === null || typeof value !== 'object') {
+    if (revive && typeof value === 'string') {
+      if (value === '$undefined') {
+        return undefined
+      }
+      if (value.length > 0 && value.charCodeAt(0) === 36 /* '$' */) {
+        return value.slice(1)
+      }
     }
     return value
   }
-  if (value !== null && typeof value === 'object') {
-    if (Array.isArray(value)) {
-      for (let i = 0; i < value.length; i++) {
-        const item = value[i]
-        if (typeof item === 'string') {
-          if (item === '$undefined') {
-            value[i] = undefined
-          } else if (item.length > 0 && item.charCodeAt(0) === 36 /* '$' */) {
-            value[i] = item.slice(1)
-          }
-        } else if (item !== null && typeof item === 'object') {
-          revivePlainValue(item)
+
+  if (serverTempRefs !== undefined && refPath !== undefined) {
+    serverTempRefs.set(value, refPath)
+  }
+
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i++) {
+      const item = value[i]
+      if (revive && typeof item === 'string') {
+        if (item === '$undefined') {
+          value[i] = undefined
+        } else if (item.length > 0 && item.charCodeAt(0) === 36 /* '$' */) {
+          value[i] = item.slice(1)
         }
+      } else if (item !== null && typeof item === 'object') {
+        finalizeDecodedValue(
+          item,
+          revive,
+          serverTempRefs,
+          refPath !== undefined ? refPath + ':' + i : undefined
+        )
       }
-    } else {
-      const record = value as Record<string, unknown>
-      for (const key in record) {
-        if (!Object.hasOwn(record, key)) {
-          continue
+    }
+  } else {
+    const record = value as Record<string, unknown>
+    for (const key in record) {
+      if (!Object.hasOwn(record, key)) {
+        continue
+      }
+      const item = record[key]
+      if (revive && typeof item === 'string') {
+        if (item === '$undefined') {
+          // Matches React's decodeReply (JSON.parse reviver returning undefined
+          // deletes the own property on objects while keeping array slots).
+          delete record[key]
+        } else if (item.length > 0 && item.charCodeAt(0) === 36 /* '$' */) {
+          record[key] = item.slice(1)
         }
-        const item = record[key]
-        if (typeof item === 'string') {
-          if (item === '$undefined') {
-            record[key] = undefined
-          } else if (item.length > 0 && item.charCodeAt(0) === 36 /* '$' */) {
-            record[key] = item.slice(1)
-          }
-        } else if (item !== null && typeof item === 'object') {
-          revivePlainValue(item)
-        }
+      } else if (item !== null && typeof item === 'object') {
+        finalizeDecodedValue(
+          item,
+          revive,
+          serverTempRefs,
+          refPath !== undefined && key.indexOf(':') === -1
+            ? refPath + ':' + key
+            : undefined
+        )
       }
     }
   }
+
   return value
 }
 
 /**
  * Decodes a string produced by `tryEncodePlainCacheKeyParts`, returning a fresh
- * mutation-isolated copy identical to `decodeReply`.
+ * mutation-isolated copy matching React's `decodeReply` (including deleting
+ * `undefined`-valued own properties on objects and populating the server
+ * `temporaryReferences` WeakMap when provided).
+ *
+ * Returns `null` if a non-`WeakMap` `temporaryReferences` is passed so the
+ * caller can fall back to `decodeReply`.
  */
-export function decodePlainCacheKeyParts<T>(plainKey: PlainEncodedCacheKey): T {
+export function decodePlainCacheKeyParts<T>(
+  plainKey: PlainEncodedCacheKey,
+  temporaryReferences?: unknown
+): T | null {
+  let serverTempRefs: WeakMap<WeakKey, unknown> | undefined
+  if (temporaryReferences !== undefined) {
+    if (!(temporaryReferences instanceof WeakMap)) {
+      return null
+    }
+    serverTempRefs = temporaryReferences
+  }
+
   const parsed: unknown = JSON.parse(plainKey.encoded)
-  return (plainKey.needsRevive ? revivePlainValue(parsed) : parsed) as T
+  if (!plainKey.needsRevive && serverTempRefs === undefined) {
+    return parsed as T
+  }
+  return finalizeDecodedValue(
+    parsed,
+    plainKey.needsRevive,
+    serverTempRefs,
+    '0'
+  ) as T
 }

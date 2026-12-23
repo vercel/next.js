@@ -1347,7 +1347,7 @@ async function collectResult(
       if (workStore.invalidDynamicUsageError) {
         controller.error(workStore.invalidDynamicUsageError)
       } else if (idx < buffer.length) {
-        controller.enqueue(buffer[idx++])
+        controller.enqueue(buffer[idx++].slice())
       } else if (errors.length > 0) {
         // TODO: Should we use AggregateError here?
         controller.error(errors[0])
@@ -1468,13 +1468,20 @@ async function generateCacheEntryImpl(
   timeoutError: UseCacheTimeoutError | undefined,
   deadlockError: UseCacheDeadlockError | undefined
 ): Promise<GenerateCacheEntryResult> {
-  const temporaryReferences =
-    plainCacheKey === null ? createServerTemporaryReferenceSet() : undefined
+  const temporaryReferences = createServerTemporaryReferenceSet()
   const outerWorkUnitStore = cacheContext.outerWorkUnitStore
 
-  const [, args] =
+  const plainDecoded =
     plainCacheKey !== null
-      ? decodePlainCacheKeyParts<CacheKeyParts>(plainCacheKey)
+      ? decodePlainCacheKeyParts<CacheKeyParts>(
+          plainCacheKey,
+          temporaryReferences
+        )
+      : null
+
+  const [, args] =
+    plainDecoded !== null
+      ? plainDecoded
       : typeof encodedArguments === 'string'
         ? await decodeReply<CacheKeyParts>(
             encodedArguments,
@@ -2534,6 +2541,8 @@ export async function cache(
     args.unshift(boundArgs)
   }
 
+  const temporaryReferences = createClientTemporaryReferenceSet()
+
   // The base serialized cache key doesn't include runtime env var state or the
   // cookies and headers that private caches are allowed to read. Env var state
   // only scopes the cache handler because the RDC must reuse entries across
@@ -2548,16 +2557,11 @@ export async function cache(
     await computeCacheKeyImplementationPart(workStore, workUnitStore, id)
   const cacheKeyParts: CacheKeyParts = [id, args, implementationPart]
 
-  let temporaryReferences:
-    | ReturnType<typeof createClientTemporaryReferenceSet>
-    | undefined
-  const encodeCacheKeyParts = () => {
-    temporaryReferences = createClientTemporaryReferenceSet()
-    return encodeReply(cacheKeyParts, {
+  const encodeCacheKeyParts = () =>
+    encodeReply(cacheKeyParts, {
       temporaryReferences,
       signal: hangingInputAbortSignal,
     })
-  }
 
   let encodedCacheKeyParts: FormData | string
   let plainCacheKey: PlainEncodedCacheKey | null = null
@@ -2613,7 +2617,10 @@ export async function cache(
     case 'unstable-cache':
     case 'build-time-generator':
     case undefined:
-      plainCacheKey = tryEncodePlainCacheKeyParts(cacheKeyParts)
+      plainCacheKey = tryEncodePlainCacheKeyParts(
+        cacheKeyParts,
+        temporaryReferences
+      )
       if (plainCacheKey !== null) {
         encodedCacheKeyParts = plainCacheKey.encoded
       } else {

@@ -12,6 +12,15 @@ async function readAll(stream: ReadableStream<Uint8Array>): Promise<string> {
   return out + decoder.decode()
 }
 
+async function readFirstChunk(
+  stream: ReadableStream<Uint8Array>
+): Promise<Uint8Array> {
+  const reader = stream.getReader()
+  const { value } = await reader.read()
+  await reader.cancel()
+  return value!
+}
+
 describe('BufferedStream', () => {
   const encoder = new TextEncoder()
 
@@ -35,6 +44,26 @@ describe('BufferedStream', () => {
     expect(r2).toBe('hello world')
     expect(r3).toBe('hello world')
     expect(buffered.chunks).toHaveLength(2)
+  })
+
+  it('isolates chunk buffers across concurrent consumers, late joiners, and retained chunks', async () => {
+    const buffered = new BufferedStream()
+    const consumer1 = buffered.createStream()
+    const consumer2 = buffered.createStream()
+
+    buffered.push(new Uint8Array([10, 20, 30]))
+    buffered.close()
+
+    const chunk1 = await readFirstChunk(consumer1)
+    chunk1[0] = 99
+
+    const chunk2 = await readFirstChunk(consumer2)
+    const lateConsumer = buffered.createStream()
+    const chunk3 = await readFirstChunk(lateConsumer)
+
+    expect(Array.from(chunk2)).toEqual([10, 20, 30])
+    expect(Array.from(chunk3)).toEqual([10, 20, 30])
+    expect(Array.from(buffered.chunks[0])).toEqual([10, 20, 30])
   })
 
   it('propagates errors to active and future consumers', async () => {
