@@ -18,7 +18,7 @@ export function registerGetRequestInsightsTool(server: McpServer) {
     'get_request_insights',
     {
       description:
-        'List recent Request Insights or inspect a retained request by ID. Useful for debugging slow renders, server fetches, cache behavior, and request timelines without an external OTEL collector. Requires experimental.requestInsights to be enabled.',
+        'List recent Request Insights or inspect a retained request by ID. Useful for debugging slow renders, server fetches, cache behavior, and request timelines without an external OTEL collector. Request Insights is enabled by default in next dev unless experimental.requestInsights is set to false.',
       inputSchema: {
         requestId: z.string().optional(),
         htmlRequestId: z.string().optional(),
