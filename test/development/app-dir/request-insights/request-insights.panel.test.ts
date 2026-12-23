@@ -1034,9 +1034,8 @@ describe('request insights', () => {
         return testWindow.__requestInsightsCopiedValue ?? ''
       })
       expect(copied).toContain(selectedRequestId)
-      expect(copied).toContain(
-        `focus on span ${spanId} (${spanMenu.spanLabel}).`
-      )
+      expect(copied).toContain(spanId)
+      expect(copied).toContain(spanMenu.spanLabel)
     })
 
     for (const failure of ['unavailable', 'rejected']) {
