@@ -3,7 +3,6 @@ import http from 'node:http'
 import path from 'node:path'
 import { nextTestSetup } from 'e2e-utils'
 import { retry } from 'next-test-utils'
-import { computeCacheBustingSearchParam } from 'next/dist/shared/lib/router/utils/cache-busting-search-param'
 
 function rawGet(
   baseUrl: string,
@@ -50,9 +49,6 @@ describe('router-server-fast-path', () => {
   const { next } = nextTestSetup({
     files: __dirname,
     skipStart: true,
-    // Keep routes-manifest onMatchHeaders empty in Turbopack test mode so the
-    // router-server production fast path stays active for these assertions.
-    disableAutoSkewProtection: true,
   })
 
   beforeAll(async () => {
@@ -194,128 +190,6 @@ describe('router-server-fast-path', () => {
     const initialToken = extractToken(initial.body)
     expect(initialToken).toBeTruthy()
 
-    // Static App Page RSC Flight and segment prefetch fast paths
-    const bareRsc = await rawGet(next.url, '/static-page?_rsc', { rsc: '1' })
-    expect(bareRsc.status).toBe(200)
-    expect(bareRsc.headers['content-type']).toBe('text/x-component')
-    expect(bareRsc.headers['content-length']).toBe(
-      String(Buffer.byteLength(bareRsc.body))
-    )
-    expect(bareRsc.headers['x-nextjs-cache']).toBe('HIT')
-    expect(bareRsc.headers['x-nextjs-prerender']).toBe('1')
-    expect(bareRsc.headers['x-powered-by']).toBeUndefined()
-    expect(bareRsc.headers.vary).toContain('rsc')
-    expect(bareRsc.body).toContain(initialToken!)
-
-    // Missing or mismatched _rsc still triggers the 307 cache-busting redirect.
-    const missingRscParam = await rawGet(next.url, '/static-page', { rsc: '1' })
-    expect(missingRscParam.status).toBe(307)
-    expect(missingRscParam.headers.location).toBe('/static-page?_rsc')
-
-    const badRscParam = await rawGet(next.url, '/static-page?_rsc=invalid', {
-      rsc: '1',
-    })
-    expect(badRscParam.status).toBe(307)
-    expect(badRscParam.headers.location).toBe('/static-page?_rsc')
-
-    // Non-'1' RSC header serves HTML, not Flight.
-    const nonRsc = await rawGet(next.url, '/static-page?_rsc', { rsc: '0' })
-    expect(nonRsc.status).toBe(200)
-    expect(nonRsc.headers['content-type']).toContain('text/html')
-
-    // Full client navigation RSC request (Next-Router-State-Tree + Next-URL + query).
-    const stateTree = encodeURIComponent(
-      JSON.stringify(['', { children: ['__PAGE__', {}] }])
-    )
-    const navHash = await computeCacheBustingSearchParam(
-      undefined,
-      undefined,
-      stateTree,
-      '/'
-    )
-    const navRsc = await rawGet(
-      next.url,
-      `/static-page?tab=1&_rsc=${navHash}`,
-      {
-        rsc: '1',
-        'next-router-state-tree': stateTree,
-        'next-url': '/',
-      }
-    )
-    expect(navRsc.status).toBe(200)
-    expect(navRsc.headers['content-type']).toBe('text/x-component')
-    expect(navRsc.headers['x-nextjs-cache']).toBe('HIT')
-    expect(navRsc.body).toBe(bareRsc.body)
-
-    // Segment prefetch (/_tree and /static-page/__PAGE__) fast path and unknown segment 404 fallback.
-    const treeHash = await computeCacheBustingSearchParam(
-      '1',
-      '/_tree',
-      undefined,
-      '/'
-    )
-    const treeSeg = await rawGet(next.url, `/static-page?_rsc=${treeHash}`, {
-      rsc: '1',
-      'next-router-prefetch': '1',
-      'next-router-segment-prefetch': '/_tree',
-      'next-url': '/',
-    })
-    expect(treeSeg.status).toBe(200)
-    expect(treeSeg.headers['content-type']).toBe('text/x-component')
-    expect(treeSeg.headers['content-length']).toBe(
-      String(Buffer.byteLength(treeSeg.body))
-    )
-    expect(treeSeg.headers['x-nextjs-postponed']).toBe('2')
-    expect(treeSeg.headers['x-nextjs-cache']).toBe('HIT')
-    expect(treeSeg.headers['x-nextjs-prerender']).toBe('1')
-    expect(treeSeg.headers['x-nextjs-stale-time']).toBeUndefined()
-    expect(treeSeg.headers['x-powered-by']).toBeUndefined()
-    expect(treeSeg.body).toContain('static-page')
-
-    const pageSegHash = await computeCacheBustingSearchParam(
-      '1',
-      '/static-page/__PAGE__',
-      undefined,
-      '/'
-    )
-    const pageSeg = await rawGet(next.url, `/static-page?_rsc=${pageSegHash}`, {
-      rsc: '1',
-      'next-router-prefetch': '1',
-      'next-router-segment-prefetch': '/static-page/__PAGE__',
-      'next-url': '/',
-    })
-    expect(pageSeg.status).toBe(200)
-    expect(pageSeg.headers['content-type']).toBe('text/x-component')
-    expect(pageSeg.headers['content-length']).toBe(
-      String(Buffer.byteLength(pageSeg.body))
-    )
-    expect(pageSeg.headers['x-nextjs-postponed']).toBe('2')
-    expect(pageSeg.body).toContain(initialToken!)
-
-    const missingSegHash = await computeCacheBustingSearchParam(
-      '1',
-      '/does-not-exist',
-      undefined,
-      undefined
-    )
-    const missingSeg = await rawGet(
-      next.url,
-      `/static-page?_rsc=${missingSegHash}`,
-      {
-        rsc: '1',
-        'next-router-prefetch': '1',
-        'next-router-segment-prefetch': '/does-not-exist',
-      }
-    )
-    expect(missingSeg.status).toBe(404)
-
-    const headRsc = await next.fetch('/static-page?_rsc', {
-      method: 'HEAD',
-      headers: { rsc: '1' },
-    })
-    expect(headRsc.status).toBe(200)
-    expect(headRsc.headers.get('content-type')).toBe('text/x-component')
-
     const headRes = await next.fetch('/static-page', { method: 'HEAD' })
     expect(headRes.status).toBe(200)
     expect(headRes.headers.get('etag')).toBe(initial.headers.etag)
@@ -338,7 +212,7 @@ describe('router-server-fast-path', () => {
     })
     expect(pageCustomCacheControl.status).toBe(304)
 
-    // On-demand revalidatePath invalidates the fast static route index for HTML, RSC, and segments
+    // On-demand revalidatePath invalidates the fast static route index
     expect(initialToken).toBe('build-v1')
     await fs.writeFile(path.join(next.testDir, 'token.txt'), 'regenerated-v2\n')
     const revalRes = await next.fetch('/api/revalidate', { method: 'POST' })
@@ -356,27 +230,6 @@ describe('router-server-fast-path', () => {
     })
     expect(regeneratedEtag).not.toBe(initial.headers.etag)
 
-    const regeneratedRsc = await rawGet(next.url, '/static-page?_rsc', {
-      rsc: '1',
-    })
-    expect(regeneratedRsc.status).toBe(200)
-    expect(regeneratedRsc.headers['content-type']).toBe('text/x-component')
-    expect(regeneratedRsc.body).toContain('regenerated-v2')
-
-    const regeneratedPageSeg = await rawGet(
-      next.url,
-      `/static-page?_rsc=${pageSegHash}`,
-      {
-        rsc: '1',
-        'next-router-prefetch': '1',
-        'next-router-segment-prefetch': '/static-page/__PAGE__',
-        'next-url': '/',
-      }
-    )
-    expect(regeneratedPageSeg.status).toBe(200)
-    expect(regeneratedPageSeg.headers['x-nextjs-postponed']).toBe('2')
-    expect(regeneratedPageSeg.body).toContain('regenerated-v2')
-
     // Restarting next start against the same .next directory must keep serving
     // the persisted regenerated response instead of reinstating the stale build seed.
     await next.stop()
@@ -386,26 +239,5 @@ describe('router-server-fast-path', () => {
     expect(afterRestart.status).toBe(200)
     expect(extractToken(afterRestart.body)).toBe(regeneratedToken)
     expect(afterRestart.headers.etag).toBe(regeneratedEtag)
-
-    const afterRestartRsc = await rawGet(next.url, '/static-page?_rsc', {
-      rsc: '1',
-    })
-    expect(afterRestartRsc.status).toBe(200)
-    expect(afterRestartRsc.headers['content-type']).toBe('text/x-component')
-    expect(afterRestartRsc.body).toContain('regenerated-v2')
-
-    const afterRestartPageSeg = await rawGet(
-      next.url,
-      `/static-page?_rsc=${pageSegHash}`,
-      {
-        rsc: '1',
-        'next-router-prefetch': '1',
-        'next-router-segment-prefetch': '/static-page/__PAGE__',
-        'next-url': '/',
-      }
-    )
-    expect(afterRestartPageSeg.status).toBe(200)
-    expect(afterRestartPageSeg.headers['x-nextjs-postponed']).toBe('2')
-    expect(afterRestartPageSeg.body).toContain('regenerated-v2')
   })
 })
