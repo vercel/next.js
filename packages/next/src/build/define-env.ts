@@ -187,11 +187,13 @@ export function getDefineEnv({
     ),
     'process.env.__NEXT_REQUEST_INSIGHTS':
       dev && !!config.experimental.requestInsights,
-    'process.env.__NEXT_REQUEST_INSIGHTS_MAX_REQUESTS':
+    // Turbopack substitutes env values in the precompiled DevTools bundle.
+    'process.env.__NEXT_REQUEST_INSIGHTS_MAX_REQUESTS': String(
       typeof config.experimental.requestInsights === 'object'
         ? (config.experimental.requestInsights.maxRequests ??
-          MAX_LIVE_COMPLETED_REQUEST_INSIGHTS)
-        : MAX_LIVE_COMPLETED_REQUEST_INSIGHTS,
+            MAX_LIVE_COMPLETED_REQUEST_INSIGHTS)
+        : MAX_LIVE_COMPLETED_REQUEST_INSIGHTS
+    ),
     'process.env.__NEXT_USE_CACHE': isUseCacheEnabled,
     'process.env.__NEXT_USE_NODE_STREAMS': isEdgeServer ? false : true,
     'process.env.__NEXT_SEQUENTIAL_TASK_SCHEDULING':
