@@ -231,6 +231,34 @@ if [ "$CURRENT_NODE" != "v${TARGET_VER}" ]; then
   corepack enable
 fi
 
+# test/lib/next-modes/base.ts strips every PATH entry containing
+# `node_modules/.bin` before spawning `pnpm next`. If `pnpm` is still only
+# reachable via a `node_modules/.bin` directory (e.g. when the host Node
+# version already matched TARGET_VER), expose it via a clean directory so
+# isolated tests can still spawn `pnpm`.
+PNPM_BIN="$(command -v pnpm || true)"
+if [ -n "$PNPM_BIN" ]; then
+  CLEAN_PATH="$(node -e '
+    const path = require("path");
+    process.stdout.write(
+      (process.env.PATH || "")
+        .split(path.delimiter)
+        .filter((part) => !part.includes(path.join("node_modules", ".bin")))
+        .join(path.delimiter)
+    );
+  ')"
+  if ! PATH="$CLEAN_PATH" command -v pnpm >/dev/null 2>&1; then
+    PNPM_BIN="$(node -e 'process.stdout.write(require("path").resolve(process.argv[1]))' "$PNPM_BIN")"
+    mkdir -p /tmp/vercel-ci-bin
+    cat > /tmp/vercel-ci-bin/pnpm <<EOF
+#!/usr/bin/env bash
+exec "$PNPM_BIN" "\$@"
+EOF
+    chmod +x /tmp/vercel-ci-bin/pnpm
+    export PATH="/tmp/vercel-ci-bin:$PATH"
+  fi
+fi
+
 wait "$DEPS_PID"
 wait "$PW_PID"
 if [ -n "$GO_PID" ]; then
