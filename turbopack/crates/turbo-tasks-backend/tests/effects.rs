@@ -210,7 +210,7 @@ impl TestInput {
 async fn producer_operation(input: ResolvedVc<TestInput>) -> Result<()> {
     let input = input.await?;
     let shared = input.shared.clone();
-    let spec = input.spec.get().clone();
+    let spec = input.spec.get();
     // Track `tick` so callers can force a producer rerun without mutating `spec`.
     let _tick: u64 = input.tick.get();
     for (key, value_hash) in spec.pairs {
@@ -904,7 +904,7 @@ struct VersionCounters {
 
 #[turbo_tasks::function]
 async fn current_version(input: ResolvedVc<VersionInput>) -> Result<Vc<Version>> {
-    Ok(Version(*input.await?.version.get()).cell())
+    Ok(Version(input.await?.version.get()).cell())
 }
 
 /// An effect whose capture reads a cell that can change without its producer rerunning.

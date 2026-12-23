@@ -245,7 +245,8 @@ impl Version for FileHashVersion {
 }
 
 /// This is a dummy wrapper type to (incorrectly) implement [`OperationValue`] (required by
-/// [`State`]), because the [`Version`] trait is not (yet?) a subtype of [`OperationValue`].
+/// [`TransientState`]), because the [`Version`] trait is not (yet?) a subtype of
+/// [`OperationValue`].
 #[derive(Debug, Eq, PartialEq, NonLocalValue, OperationValue)]
 struct VersionRef(
     // TODO: Remove this exemption if `Version` becomes a subtype of `OperationValue`.
@@ -261,7 +262,8 @@ pub struct VersionState {
 
 #[turbo_tasks::value_impl]
 impl VersionState {
-    #[turbo_tasks::function]
+    // `session_dependent` because it reads the `TransientState`, which is lost with the session.
+    #[turbo_tasks::function(session_dependent)]
     pub fn get(&self) -> Vc<Box<dyn Version>> {
         TraitRef::cell(self.version.get().0.clone())
     }

@@ -365,7 +365,7 @@ async fn read_step_operation(step: ResolvedVc<Step>) -> Result<Vc<u32>> {
 
 #[turbo_tasks::function]
 async fn read_step(step: Vc<Step>) -> Result<Vc<u32>> {
-    Ok(Vc::cell(*step.await?.get()))
+    Ok(Vc::cell(step.await?.get()))
 }
 
 // Internally, this function uses `PersistentTaskType`.

@@ -419,7 +419,7 @@ async fn select_producer(
     selector: ResolvedVc<Selector>,
     constant: ResolvedVc<Constant>,
 ) -> Result<Vc<u32>> {
-    if *selector.await?.get() {
+    if selector.await?.get() {
         Ok(Vc::cell(u32::MAX))
     } else {
         Ok(diamond_target(*constant, 0))
@@ -434,7 +434,7 @@ async fn select_dependent(
     selector: ResolvedVc<Selector>,
     target: ResolvedVc<u32>,
 ) -> Result<Vc<u32>> {
-    if *selector.await?.get() {
+    if selector.await?.get() {
         Ok(Vc::cell(u32::MAX))
     } else {
         Ok(Vc::cell(*diamond_reader(*target).await?))

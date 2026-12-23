@@ -23,7 +23,7 @@ use crate::{
     utils::{StringifyJs, StringifyModuleId},
 };
 
-#[turbo_tasks::value]
+#[turbo_tasks::value(serialization = "skip", evict = "never")]
 pub struct LazyCompilationState {
     active: State<bool>,
 }
