@@ -48,7 +48,7 @@ import type {
   ServerResponse as HTTPServerResponse,
 } from 'http'
 import type { ProxyMatcher } from '../build/analysis/get-page-static-info'
-import type { TLSSocket } from 'tls'
+import { setForwardedHeaders } from './lib/router-utils/request-origin'
 import type { PathnameNormalizer } from './normalizers/request/pathname-normalizer'
 import type { InstrumentationModule } from './instrumentation/types'
 
@@ -1118,19 +1118,12 @@ export default abstract class Server<
 
       // Update the `x-forwarded-*` headers.
       const { originalRequest = null } = isNodeNextRequest(req) ? req : {}
-      const xForwardedProto = originalRequest?.headers['x-forwarded-proto']
-      const isHttps = xForwardedProto
-        ? xForwardedProto === 'https'
-        : !!(originalRequest?.socket as TLSSocket)?.encrypted
-
-      req.headers['x-forwarded-host'] ??= req.headers['host'] ?? this.hostname
-      req.headers['x-forwarded-port'] ??= this.port
-        ? this.port.toString()
-        : isHttps
-          ? '443'
-          : '80'
-      req.headers['x-forwarded-proto'] ??= isHttps ? 'https' : 'http'
-      req.headers['x-forwarded-for'] ??= originalRequest?.socket?.remoteAddress
+      setForwardedHeaders(
+        req.headers,
+        originalRequest,
+        this.hostname,
+        this.port
+      )
 
       // This should be done before any normalization of the pathname happens as
       // it captures the initial URL.
@@ -2456,8 +2449,8 @@ export default abstract class Server<
   }
 
   protected setVaryHeader(
-    req: ServerRequest,
-    res: ServerResponse,
+    req: ServerRequest | IncomingMessage,
+    res: ServerResponse | HTTPServerResponse,
     isAppPath: boolean,
     resolvedPathname: string
   ): void {

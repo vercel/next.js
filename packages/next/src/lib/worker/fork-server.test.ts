@@ -209,6 +209,15 @@ function isAlive(pid: number): boolean {
   }
 }
 
+/** Clean up a process that may be stopped or already gone. */
+function forceKill(pid: number): void {
+  try {
+    process.kill(pid, 'SIGKILL')
+  } catch {
+    // Already gone.
+  }
+}
+
 async function waitFor(condition: () => boolean, what: string): Promise<void> {
   const deadline = Date.now() + 10_000
   while (!condition()) {
@@ -326,6 +335,35 @@ describe('ForkServerWorkerProcess exit', () => {
     } finally {
       consoleError.mockRestore()
     }
+  })
+
+  it('does not claim the exit of a worker it failed to kill', async () => {
+    const { worker, channel, events } = createWorker()
+    // Sending a signal fails e.g. when the worker is already gone.
+    const kill = jest.spyOn(worker, 'kill').mockReturnValue(false)
+    const consoleError = jest
+      .spyOn(console, 'error')
+      .mockImplementation(() => {})
+    try {
+      channel.write('not json\n')
+      await new Promise((resolve) => setImmediate(resolve))
+      expect(kill).toHaveBeenCalledWith('SIGKILL')
+    } finally {
+      consoleError.mockRestore()
+    }
+    worker._exit(null, 'SIGKILL')
+    expect(events).toEqual([{ exit: [null, 'SIGKILL'] }])
+    expect(worker.killedByForkServer).toBe(false)
+  })
+
+  it('keeps claiming a worker it killed when a later kill fails', () => {
+    const { worker } = createWorker()
+    const kill = jest.spyOn(worker, 'kill').mockReturnValue(true)
+    worker._killFromForkServer()
+    kill.mockReturnValue(false)
+    worker._killFromForkServer()
+    expect(kill).toHaveBeenCalledTimes(2)
+    expect(worker.killedByForkServer).toBe(true)
   })
 
   it('does not kill a worker that closed its side of the message pipe', async () => {
@@ -605,6 +643,38 @@ describeUnix('ForkServer', () => {
     expect(await forkedExit).toEqual([0, null])
   })
 
+  it.each([
+    { name: 'its kill fails', channelFailed: false },
+    { name: 'an earlier kill failed too', channelFailed: true },
+  ])(
+    'claims a started worker when the helper is lost and $name',
+    async ({ channelFailed }) => {
+      const worker = spawn()
+      worker.send({ cmd: 'echo', value: 1 })
+      await nextMessage(worker, 'echo')
+      const kill = jest.spyOn(worker, 'kill').mockReturnValue(false)
+      const consoleError = jest
+        .spyOn(console, 'error')
+        .mockImplementation(() => {})
+      try {
+        // Stop the worker, so it can't exit on its own when its channel closes.
+        process.kill(worker.pid!, 'SIGSTOP')
+        if (channelFailed) {
+          worker['_channel']!.destroy(new Error('broken channel'))
+          await waitFor(() => kill.mock.calls.length === 1, 'the first kill')
+        }
+        const exit = nextEvent(worker, 'exit')
+        process.kill(server.pid!, 'SIGKILL')
+        expect(await exit).toEqual([null, 'SIGKILL'])
+        expect(kill).toHaveBeenCalledTimes(channelFailed ? 2 : 1)
+        expect(worker.killedByForkServer).toBe(true)
+      } finally {
+        consoleError.mockRestore()
+        forceKill(worker.pid!)
+      }
+    }
+  )
+
   it('forks workers it had not started yet when the helper is lost', async () => {
     // Stop the helper so it can't handle the spawn request, then kill it.
     process.kill(server.pid!, 'SIGSTOP')
@@ -743,6 +813,36 @@ describeUnix('WorkerPool with a fork server', () => {
       methods: ['wait'],
     })
     await pool.shutdown()
+  })
+
+  it('reports a worker the fork server failed to kill as an external kill', async () => {
+    const onExternalKill = jest.fn()
+    const spawnWorker = jest.spyOn(server, 'spawn')
+    const pool = createPool({ maxWorkers: 1, onExternalKill })
+    const pid = await pool.dispatch('hold', [])
+    const worker: WorkerProcess = spawnWorker.mock.results[0].value
+    const kill = jest.spyOn(worker, 'kill').mockReturnValue(false)
+    const consoleError = jest
+      .spyOn(console, 'error')
+      .mockImplementation(() => {})
+    try {
+      const call = pool.dispatch('wait', [])
+      // Stop the worker, so it can't exit on its own when its channel closes.
+      process.kill(pid as number, 'SIGSTOP')
+      worker['_channel']!.destroy(new Error('broken channel'))
+      await waitFor(() => kill.mock.calls.length === 1, 'the failed kill')
+      process.kill(pid as number, 'SIGKILL')
+      await expect(call).rejects.toMatchObject({
+        signal: 'SIGKILL',
+        killedByPool: false,
+      })
+      expect(onExternalKill).toHaveBeenCalledTimes(1)
+    } finally {
+      consoleError.mockRestore()
+      kill.mockRestore()
+      forceKill(pid as number)
+      await pool.shutdown()
+    }
   })
 
   it('provides process.send() to code in the worker', async () => {

@@ -139,7 +139,7 @@
         "TURBO_TEAM",
         "TURBO_API",
       ],
-      "tags": ["ci:cpus:16"],
+      "tags": ["ci:cpus:32"],
     },
   },
 }

@@ -168,8 +168,6 @@ const externals = {
   '/baseline-browser-mapping(/.*)/': 'baseline-browser-mapping$1',
 
   postcss: 'postcss',
-  // Ensure latest version is used
-  'postcss-safe-parser': 'next/dist/compiled/postcss-safe-parser',
 
   // sass-loader
   // (also responsible for these dependencies in package.json)
@@ -184,17 +182,6 @@ const externals = {
 
   punycode: 'punycode/',
   // TODO: Add @swc/helpers to externals once @vercel/ncc switch to swc-loader
-}
-externals['node-html-parser'] = 'next/dist/compiled/node-html-parser'
-export async function ncc_node_html_parser(task, opts) {
-  await task
-    .source(relative(__dirname, require.resolve('node-html-parser')))
-    .ncc({
-      packageName: 'node-html-parser',
-      externals,
-      target: 'es5',
-    })
-    .target('src/compiled/node-html-parser')
 }
 
 externals['@vercel/routing-utils'] = 'next/dist/compiled/@vercel/routing-utils'
@@ -447,15 +434,6 @@ export async function ncc_node_data_uri_to_buffer(task, opts) {
     .target('src/compiled/data-uri-to-buffer')
 }
 
-externals['css.escape'] = 'next/dist/compiled/css.escape'
-externals['next/dist/compiled/css.escape'] = 'next/dist/compiled/css.escape'
-export async function ncc_node_cssescape(task, opts) {
-  await task
-    .source(relative(__dirname, require.resolve('css.escape')))
-    .ncc({ packageName: 'css.escape', externals })
-    .target('src/compiled/css.escape')
-}
-
 externals['shell-quote'] = 'next/dist/compiled/shell-quote'
 externals['next/dist/compiled/shell-quote'] = 'next/dist/compiled/shell-quote'
 export async function ncc_node_shell_quote(task, opts) {
@@ -540,40 +518,6 @@ export async function ncc_edge_runtime_primitives() {
     require.resolve('@edge-runtime/primitives/types/index.d.ts'),
     join(dest, 'index.d.ts')
   )
-}
-
-externals['@edge-runtime/ponyfill'] =
-  'next/dist/compiled/@edge-runtime/ponyfill'
-export async function ncc_edge_runtime_ponyfill(task, opts) {
-  const indexFile = await fs.readFile(
-    require.resolve('@edge-runtime/ponyfill/src/index.js'),
-    'utf8'
-  )
-  const dest = 'src/compiled/@edge-runtime/ponyfill'
-  await fs.mkdir(dest, { recursive: true })
-  await fs.writeFile(
-    join(dest, 'index.js'),
-    indexFile.replace(
-      `require('@edge-runtime/primitives')`,
-      `require(${JSON.stringify(externals['@edge-runtime/primitives'])})`
-    )
-  )
-  await fs.cp(
-    require.resolve('@edge-runtime/ponyfill/src/index.d.ts'),
-    join(dest, 'index.d.ts')
-  )
-
-  const pkg = await readJson(
-    require.resolve('@edge-runtime/ponyfill/package.json')
-  )
-
-  await writeJson(join(dest, 'package.json'), {
-    name: '@edge-runtime/ponyfill',
-    version: pkg.version,
-    main: './index.js',
-    types: './index.d.ts',
-    license: pkg.license,
-  })
 }
 
 externals['edge-runtime'] = 'next/dist/compiled/edge-runtime'
@@ -1419,12 +1363,6 @@ export async function ncc_postcss_flexbugs_fixes(task, opts) {
     .ncc({ packageName: 'postcss-flexbugs-fixes', externals })
     .target('src/compiled/postcss-flexbugs-fixes')
 }
-export async function ncc_postcss_safe_parser(task, opts) {
-  await task
-    .source(relative(__dirname, require.resolve('postcss-safe-parser')))
-    .ncc({ packageName: 'postcss-safe-parser', externals })
-    .target('src/compiled/postcss-safe-parser')
-}
 externals['postcss-preset-env'] = 'next/dist/compiled/postcss-preset-env'
 export async function ncc_postcss_preset_env(task, opts) {
   await task
@@ -1910,17 +1848,6 @@ export async function ncc_sass_loader(task, opts) {
     .target('src/compiled/sass-loader')
 }
 externals['schema-utils'] = 'MISSING_VERSION schema-utils version not specified'
-externals['schema-utils2'] = 'next/dist/compiled/schema-utils2'
-export async function ncc_schema_utils2(task, opts) {
-  await task
-    .source(relative(__dirname, require.resolve('schema-utils2')))
-    .ncc({
-      packageName: 'schema-utils',
-      bundleName: 'schema-utils2',
-      externals,
-    })
-    .target('src/compiled/schema-utils2')
-}
 externals['schema-utils3'] = 'next/dist/compiled/schema-utils3'
 export async function ncc_schema_utils3(task, opts) {
   await task
@@ -2049,13 +1976,6 @@ export async function ncc_tar(task, opts) {
     .target('src/compiled/tar')
 }
 
-externals['terser'] = 'next/dist/compiled/terser'
-export async function ncc_terser(task, opts) {
-  await task
-    .source(relative(__dirname, require.resolve('terser')))
-    .ncc({ packageName: 'terser', externals })
-    .target('src/compiled/terser')
-}
 externals['text-table'] = 'next/dist/compiled/text-table'
 export async function ncc_text_table(task, opts) {
   await task
@@ -2108,33 +2028,7 @@ export async function ncc_web_vitals(task, opts) {
     .ncc({ packageName: 'web-vitals', externals, target: 'es5', esm: false })
     .target('src/compiled/web-vitals')
 }
-externals['web-vitals-attribution'] =
-  'next/dist/compiled/web-vitals-attribution'
-export async function ncc_web_vitals_attribution(task, opts) {
-  await task
-    .source(
-      relative(
-        __dirname,
-        resolve(require.resolve('web-vitals'), '../web-vitals.attribution.js')
-      )
-    )
-    .ncc({
-      packageName: 'web-vitals',
-      bundleName: 'web-vitals-attribution',
-      externals,
-      target: 'es5',
-      esm: false,
-    })
-    .target('src/compiled/web-vitals-attribution')
-}
 externals['webpack-sources'] = 'error webpack-sources version not specified'
-externals['webpack-sources1'] = 'next/dist/compiled/webpack-sources1'
-export async function ncc_webpack_sources1(task, opts) {
-  await task
-    .source(relative(__dirname, require.resolve('webpack-sources1')))
-    .ncc({ packageName: 'webpack-sources1', externals, target: 'es5' })
-    .target('src/compiled/webpack-sources1')
-}
 externals['webpack-sources3'] = 'next/dist/compiled/webpack-sources3'
 export async function ncc_webpack_sources3(task, opts) {
   await task
@@ -2167,7 +2061,6 @@ export async function ncc_mini_css_extract_plugin(task, opts) {
         ...externals,
         './index': './index.js',
         'schema-utils': externals['schema-utils3'],
-        'webpack-sources': externals['webpack-sources1'],
       },
     })
     .target('src/compiled/mini-css-extract-plugin')
@@ -2356,7 +2249,6 @@ export async function ncc(task, opts) {
     .parallel(
       [
         'ncc_safe_stable_stringify',
-        'ncc_node_html_parser',
         'ncc_napirs_triples',
         'ncc_p_limit',
         'ncc_p_queue',
@@ -2368,7 +2260,6 @@ export async function ncc(task, opts) {
         'ncc_node_anser',
         'ncc_node_stacktrace_parser',
         'ncc_node_data_uri_to_buffer',
-        'ncc_node_cssescape',
         'ncc_node_shell_quote',
         'ncc_acorn',
         'ncc_async_retry',
@@ -2429,7 +2320,6 @@ export async function ncc(task, opts) {
         'ncc_neo_async',
         'ncc_ora',
         'ncc_path_to_regexp',
-        'ncc_postcss_safe_parser',
         'ncc_postcss_flexbugs_fixes',
         'ncc_postcss_preset_env',
         'ncc_postcss_scss',
@@ -2439,7 +2329,6 @@ export async function ncc(task, opts) {
         'ncc_postcss_modules_values',
         'ncc_postcss_value_parser',
         'ncc_icss_utils',
-        'ncc_schema_utils2',
         'ncc_schema_utils3',
         'ncc_semver',
         'ncc_send',
@@ -2455,14 +2344,11 @@ export async function ncc(task, opts) {
         'ncc_vercel_blob',
         'ncc_nft',
         'ncc_tar',
-        'ncc_terser',
         'ncc_text_table',
         'ncc_unistore',
         'ncc_watchpack',
         'ncc_web_vitals',
-        'ncc_web_vitals_attribution',
         'ncc_webpack_bundle5',
-        'ncc_webpack_sources1',
         'ncc_webpack_sources3',
         'ncc_write_file_atomic',
         'ncc_ws',
@@ -2489,7 +2375,6 @@ export async function ncc(task, opts) {
       'ncc_sass_loader',
       'ncc_edge_runtime_cookies',
       'ncc_edge_runtime_primitives',
-      'ncc_edge_runtime_ponyfill',
       'ncc_edge_runtime',
       'ncc_busboy',
       'ncc_mswjs_interceptors',
