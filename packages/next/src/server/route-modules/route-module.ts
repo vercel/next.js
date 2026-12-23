@@ -139,7 +139,6 @@ const dynamicImportEsmDefault = (id: string) =>
   )
 
 let isInstrumentationRegistered = false
-let installedProcessErrorHandlersOption: boolean | undefined
 
 /**
  * RouteModule is the base class for all route modules. This class should be
@@ -1344,19 +1343,14 @@ export abstract class RouteModule<
     }
 
     if (process.env.NEXT_RUNTIME !== 'edge') {
-      const removeListeners = Boolean(
-        nextConfig.experimental.removeUncaughtErrorAndRejectionListeners
-      )
-      if (
-        this.isDev ||
-        installedProcessErrorHandlersOption !== removeListeners
-      ) {
-        const { installProcessErrorHandlers } =
-          require('../node-environment-extensions/process-error-handlers') as typeof import('../node-environment-extensions/process-error-handlers')
+      const { installProcessErrorHandlers } =
+        require('../node-environment-extensions/process-error-handlers') as typeof import('../node-environment-extensions/process-error-handlers')
 
-        installProcessErrorHandlers(removeListeners)
-        installedProcessErrorHandlersOption = removeListeners
-      }
+      installProcessErrorHandlers(
+        Boolean(
+          nextConfig.experimental.removeUncaughtErrorAndRejectionListeners
+        )
+      )
     }
 
     let resolvedPathname = normalizedSrcPage

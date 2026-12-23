@@ -22,6 +22,7 @@ import { RouteModule } from './route-module'
 import { RouteKind } from '../route-kind'
 import type { AppRouteRouteDefinition } from '../route-definitions/app-route-route-definition'
 import { getPrerenderManifestRoutePath } from '../../shared/lib/page-path/prerender-manifest-route-path'
+import { isUnhandledRejectionListenerRegistered } from '../node-environment-extensions/process-error-handlers'
 
 class TestRouteModule extends RouteModule<AppRouteRouteDefinition, unknown> {
   public handle(): Promise<Response> {
@@ -199,5 +200,44 @@ describe('RouteModule.prepare optimizations', () => {
     expect(result).toBeDefined()
     expect(result!.isDraftMode).toBe(true)
     expect(result!.previewData).toEqual({})
+  })
+
+  it('restores the unhandledRejection listener on warm production requests if removed externally', async () => {
+    const srcPage = '/api/error-handlers/route'
+    const { projectDir, distDir } = createFixtureProject(srcPage)
+    tempDirs.push(projectDir)
+    jest.spyOn(process, 'cwd').mockReturnValue(projectDir)
+
+    const routeModule = new TestRouteModule({
+      definition: {
+        kind: RouteKind.APP_ROUTE,
+        page: srcPage,
+        pathname: '/api/error-handlers',
+        filename: 'route.ts',
+        bundlePath: 'app/api/error-handlers/route',
+      },
+      userland: {},
+      distDir,
+      relativeProjectDir: '',
+    })
+
+    const firstReq = createMockReqRes('/api/error-handlers')
+    await routeModule.prepare(firstReq.req, firstReq.res, { srcPage })
+    expect(isUnhandledRejectionListenerRegistered()).toBe(true)
+
+    const listenerKey = Symbol.for('next.unhandledRejectionListener')
+    const listener = (
+      globalThis as typeof globalThis & {
+        [key: symbol]: NodeJS.UnhandledRejectionListener | undefined
+      }
+    )[listenerKey]
+    expect(listener).toBeDefined()
+
+    process.removeListener('unhandledRejection', listener!)
+    expect(isUnhandledRejectionListenerRegistered()).toBe(false)
+
+    const secondReq = createMockReqRes('/api/error-handlers')
+    await routeModule.prepare(secondReq.req, secondReq.res, { srcPage })
+    expect(isUnhandledRejectionListenerRegistered()).toBe(true)
   })
 })
