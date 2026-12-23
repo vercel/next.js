@@ -155,31 +155,20 @@ pub async fn get_client_resolve_options_context(
     next_config: Vc<NextConfig>,
     execution_context: Vc<ExecutionContext>,
 ) -> Result<Vc<ResolveOptionsContext>> {
-    let provider_resolve_options = if next_config
+    let federation = next_config
         .turbopack_module_federation(project_path.clone())
-        .await?
-        .remotes
-        .is_empty()
+        .await?;
+    let provider_resolve_options = if federation.remotes.is_empty() && federation.shared.is_empty()
     {
         None
     } else {
-        // Resolve providers with the client rules, but without the federation aliases
-        // that are about to be backed by these options.
-        let base_resolve_context = get_client_resolve_options_context_with_federation(
+        Some(get_federation_provider_resolve_options(
             project_path.clone(),
             ty.clone(),
             mode,
             next_config,
             execution_context,
-            None,
-        );
-        let runtime_import_map = turbopack_ecmascript_runtime::turbopack_runtime_import_map()
-            .to_resolved()
-            .await?;
-        Some(
-            resolve_options(project_path.clone(), base_resolve_context)
-                .with_extended_import_map(*runtime_import_map),
-        )
+        ))
     };
     Ok(get_client_resolve_options_context_with_federation(
         project_path,
@@ -189,6 +178,28 @@ pub async fn get_client_resolve_options_context(
         execution_context,
         provider_resolve_options,
     ))
+}
+
+/// Resolve providers with the client rules, without the federation aliases
+/// that depend on these options.
+#[turbo_tasks::function]
+pub fn get_federation_provider_resolve_options(
+    project_path: FileSystemPath,
+    ty: ClientContextType,
+    mode: Vc<NextMode>,
+    next_config: Vc<NextConfig>,
+    execution_context: Vc<ExecutionContext>,
+) -> Vc<ResolveOptions> {
+    let base_resolve_context = get_client_resolve_options_context_with_federation(
+        project_path.clone(),
+        ty,
+        mode,
+        next_config,
+        execution_context,
+        None,
+    );
+    let runtime_import_map = turbopack_ecmascript_runtime::turbopack_runtime_import_map();
+    resolve_options(project_path, base_resolve_context).with_extended_import_map(runtime_import_map)
 }
 
 #[turbo_tasks::function]

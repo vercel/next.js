@@ -16,25 +16,64 @@ const FederatedWrapper = dynamic(() => import('./federated-wrapper'), {
 export function RemoteMessage() {
   const [message, setMessage] = useState('loading')
   const [aliasedProvider, setAliasedProvider] = useState('loading')
+  const [hostShared, setHostShared] = useState('loading')
+  const [shared, setShared] = useState('loading')
+  const [remoteShared, setRemoteShared] = useState('loading')
+  const [strictError, setStrictError] = useState('loading')
+  const [fallback, setFallback] = useState('loading')
+  const [defaultShared, setDefaultShared] = useState('loading')
   const [workerMessage, setWorkerMessage] = useState('loading')
   const [scriptCount, setScriptCount] = useState('loading')
   const [remoteExports, setRemoteExports] = useState('loading')
   const [sharedCommonJs, setSharedCommonJs] = useState('loading')
+  const [consumedCommonJs, setConsumedCommonJs] = useState('loading')
+  const [providerVersions, setProviderVersions] = useState('loading')
 
   useEffect(() => {
-    const remoteEntry = `${process.env.NEXT_PUBLIC_MF_REMOTE_ORIGIN}/browser/remoteEntry`
-    // Insert the remote entry first. Federation should attach to this in-flight script rather
-    // than adding a duplicate tag.
-    if (
-      !Array.from(document.scripts).some((script) => script.src === remoteEntry)
-    ) {
-      const script = document.createElement('script')
-      script.src = remoteEntry
-      document.head.appendChild(script)
-    }
-    // @ts-expect-error -- provided by Module Federation at runtime
-    import('catalog/message').then((module) => {
-      setMessage(module.message ?? `missing export: ${JSON.stringify(module)}`)
+    async function load() {
+      const remoteEntry = `${process.env.NEXT_PUBLIC_MF_REMOTE_ORIGIN}/browser/remoteEntry`
+      // Federation should attach to this in-flight script instead of adding a duplicate.
+      if (
+        !Array.from(document.scripts).some(
+          (script) => script.src === remoteEntry
+        )
+      ) {
+        const script = document.createElement('script')
+        script.src = remoteEntry
+        document.head.appendChild(script)
+      }
+
+      // Exercise the shared keys before loading the message expose, without
+      // serializing independent dev lazy-compilation requests.
+      const [
+        fallbackModule,
+        defaultSharedModule,
+        hostSharedModule,
+        sharedModule,
+        strictMismatch,
+      ] = await Promise.all([
+        import('local-fallback'),
+        import('default-shared'),
+        import('shared-value'),
+        import('remote-shared'),
+        import('strict-remote-shared').then(
+          () => 'strict version unexpectedly accepted',
+          (error: Error) => error.message
+        ),
+      ])
+      setFallback(fallbackModule.value)
+      setDefaultShared(defaultSharedModule.value)
+      setHostShared(hostSharedModule.value)
+      setShared(sharedModule.value)
+      setStrictError(strictMismatch)
+      const [remote, versions] = await Promise.all([
+        // @ts-expect-error -- provided by Module Federation at runtime
+        import('catalog/message'),
+        import('catalog/versions'),
+      ])
+      setMessage(remote.message ?? `missing export: ${JSON.stringify(remote)}`)
+      setRemoteShared(remote.remoteShared)
+      setProviderVersions(versions.getProviderVersions().join(';'))
       setScriptCount(
         String(
           Array.from(document.scripts).filter(
@@ -42,7 +81,8 @@ export function RemoteMessage() {
           ).length
         )
       )
-    })
+    }
+    load().catch((error) => setMessage(`error: ${error.stack ?? error}`))
 
     import('catalog/alias-message').then(
       (remote) => setAliasedProvider(`${remote.value} | ${remote.localValue}`),
@@ -71,6 +111,20 @@ export function RemoteMessage() {
       (error: Error) => setSharedCommonJs(error.message)
     )
 
+    Promise.all([
+      import('shared-class-consumer'),
+      import('shared-object-consumer'),
+    ])
+      .then(([klass, object]) => {
+        const classIdentity =
+          typeof klass.self === 'function' && klass.default === klass.self()
+        const objectIdentity = object.default === object.self()
+        setConsumedCommonJs(
+          `${classIdentity} | ${objectIdentity} | ${object.value}`
+        )
+      })
+      .catch((error: Error) => setConsumedCommonJs(error.message))
+
     const worker = new Worker(
       new URL('./federation-worker.ts', import.meta.url),
       { type: 'classic' }
@@ -88,10 +142,18 @@ export function RemoteMessage() {
       <p id="aliased-provider">{aliasedProvider}</p>
       <RemoteComponent />
       <FederatedWrapper />
+      <p id="host-shared-message">{hostShared}</p>
+      <p id="shared-message">{shared}</p>
+      <p id="remote-shared-message">{remoteShared}</p>
+      <p id="strict-error">{strictError}</p>
+      <p id="fallback-message">{fallback}</p>
+      <p id="default-shared-message">{defaultShared}</p>
       <p id="worker-message">{workerMessage}</p>
       <p id="remote-script-count">{scriptCount}</p>
       <p id="remote-exports">{remoteExports}</p>
       <p id="shared-commonjs">{sharedCommonJs}</p>
+      <p id="consumed-commonjs">{consumedCommonJs}</p>
+      <p id="provider-versions">{providerVersions}</p>
     </>
   )
 }

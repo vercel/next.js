@@ -22,7 +22,7 @@ use next_core::{
     },
     next_client::{
         ClientContextType, get_client_module_options_context, get_client_resolve_options_context,
-        get_client_runtime_entries,
+        get_client_runtime_entries, get_federation_provider_resolve_options,
     },
     next_client_reference::{
         ClientReferenceGraphResult, ClientReferenceType, NextCssClientReferenceTransition,
@@ -79,8 +79,8 @@ use turbopack_core::{
     reference::all_assets_from_entries,
     reference_type::{CommonJsReferenceSubType, CssReferenceSubType, ReferenceTypeCondition},
     resolve::{
-        FindContextFileResult, ResolveErrorMode, origin::PlainResolveOrigin, parse::Request,
-        pattern::Pattern,
+        FindContextFileResult, ResolveErrorMode, options::ResolveOptions,
+        origin::PlainResolveOrigin, parse::Request, pattern::Pattern,
     },
     source_pos::SourcePos,
     virtual_output::VirtualOutputAsset,
@@ -643,6 +643,20 @@ impl AppProject {
         // compilation proxy chunks. Emit its normal async chunks instead.
         options.ecmascript.lazy_compilation = false;
         Ok(options.cell())
+    }
+
+    #[turbo_tasks::function]
+    pub(crate) async fn federation_provider_resolve_options(
+        self: Vc<Self>,
+    ) -> Result<Vc<ResolveOptions>> {
+        let project = self.project();
+        Ok(get_federation_provider_resolve_options(
+            project.project_path().owned().await?,
+            self.client_ty().owned().await?,
+            project.next_mode(),
+            project.next_config(),
+            project.execution_context(),
+        ))
     }
 
     #[turbo_tasks::function]

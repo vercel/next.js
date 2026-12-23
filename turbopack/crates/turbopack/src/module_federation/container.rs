@@ -1,15 +1,19 @@
 use anyhow::Result;
 use turbo_tasks::ResolvedVc;
 use turbo_tasks_fs::{FileContent, FileSystemPath};
-use turbopack_core::{asset::AssetContent, source::Source, virtual_source::VirtualSource};
+use turbopack_core::{
+    asset::AssetContent, resolve::options::ResolveOptions, source::Source,
+    virtual_source::VirtualSource,
+};
 use turbopack_ecmascript::utils::StringifyJs;
 
-use crate::module_federation::config::ModuleFederationConfig;
+use crate::module_federation::{config::ModuleFederationConfig, shared::resolve_shared_provider};
 
 /// Creates the virtual entry module for a webpack-compatible global container.
 pub async fn module_federation_container_source(
     project_path: FileSystemPath,
     config: &ModuleFederationConfig,
+    provider_resolve_options: ResolvedVc<ResolveOptions>,
 ) -> Result<ResolvedVc<Box<dyn Source>>> {
     config.validate()?;
     let name = config
@@ -31,11 +35,12 @@ pub async fn module_federation_container_source(
         ));
     }
     let mut registrations = Vec::new();
-    for shared in &config.shared {
-        let Some(import) = &shared.import else {
+    for (index, shared) in config.shared.iter().enumerate() {
+        let Some(provider) =
+            resolve_shared_provider(&project_path, index, shared, provider_resolve_options).await?
+        else {
             continue;
         };
-        let version = shared.version.as_deref().unwrap_or("0");
         registrations.push(format!(
             r#"
   const versions_{index} = shareScope[{key}] ||= Object.create(null);
@@ -46,8 +51,8 @@ pub async fn module_federation_container_source(
   }};"#,
             index = registrations.len(),
             key = StringifyJs(&shared.share_key),
-            version = StringifyJs(version),
-            import = StringifyJs(import),
+            version = StringifyJs(&provider.version),
+            import = StringifyJs(&provider.request),
             name = StringifyJs(name),
             eager = shared.eager,
         ));

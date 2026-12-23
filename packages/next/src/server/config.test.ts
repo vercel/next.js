@@ -578,7 +578,7 @@ describe('loadConfig', () => {
     })
   })
 
-  describe('turbopack module federation host configuration', () => {
+  describe('turbopack module federation configuration', () => {
     const parse = (turbopackModuleFederation: Record<string, unknown>) =>
       configSchema.safeParse({ experimental: { turbopackModuleFederation } })
 
@@ -608,14 +608,23 @@ describe('loadConfig', () => {
       expect(parse(producer).success).toBe(false)
     })
 
-    it.each([
-      { shared: { react: { singleton: true } } },
-      { shared: { react: { strictVersion: true } } },
-      { shared: { react: { packageName: 'react' } } },
-      { shared: { react: { requiredVersion: '^19' } } },
-      { shared: { react: { version: false } } },
-    ])('rejects options this host cannot implement: %j', (config) => {
-      expect(parse(config).success).toBe(false)
+    it('accepts consumer negotiation and unversioned provider options', () => {
+      expect(
+        parse({
+          shared: {
+            react: {
+              packageName: 'react',
+              requiredVersion: '^19',
+              singleton: true,
+              strictVersion: true,
+            },
+            renderer: { requiredVersion: false, version: false },
+          },
+        }).success
+      ).toBe(true)
+      expect(parse({ shared: { react: { version: true } } }).success).toBe(
+        false
+      )
     })
 
     it('validates the effective share scope of duplicate script remotes', () => {
