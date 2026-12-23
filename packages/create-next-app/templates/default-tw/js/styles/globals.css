@@ -23,3 +23,9 @@ body {
   background: var(--background);
   color: var(--foreground);
 }
+
+#__next {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+}
