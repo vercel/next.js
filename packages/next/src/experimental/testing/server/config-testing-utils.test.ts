@@ -128,6 +128,35 @@ describe('config-testing-utils', () => {
       )
     })
 
+    it('handles redirect with params from has', async () => {
+      const response = await unstable_getResponseFromNextConfig({
+        url: 'https://nextjs.org/profile',
+        cookies: { user: 'ada' },
+        nextConfig: {
+          async redirects() {
+            return [
+              {
+                source: '/profile',
+                destination: '/users/:user',
+                permanent: false,
+                has: [
+                  {
+                    type: 'cookie',
+                    key: 'user',
+                    value: '(?<user>.+)',
+                  },
+                ],
+              },
+            ]
+          },
+        },
+      })
+      expect(response.status).toEqual(307)
+      expect(response.headers.get('location')).toEqual(
+        'https://nextjs.org/users/ada'
+      )
+    })
+
     it('redirects take precedence over rewrites', async () => {
       const response = await unstable_getResponseFromNextConfig({
         url: 'https://nextjs.org/test/foo',
@@ -191,6 +220,34 @@ describe('config-testing-utils', () => {
       expect(response.headers.get('x-custom-header')).toEqual('custom-value')
     })
 
+    it('handles rewrite with params from has', async () => {
+      const response = await unstable_getResponseFromNextConfig({
+        url: 'https://nextjs.org/docs/intro',
+        headers: { 'x-locale': 'it' },
+        nextConfig: {
+          async rewrites() {
+            return [
+              {
+                source: '/docs/:slug',
+                destination: 'https://example.com/:locale/docs/:slug',
+                has: [
+                  {
+                    type: 'header',
+                    key: 'x-locale',
+                    value: '(?<locale>en|it)',
+                  },
+                ],
+              },
+            ]
+          },
+        },
+      })
+      expect(isRewrite(response)).toEqual(true)
+      expect(getRewrittenUrl(response)).toEqual(
+        'https://example.com/it/docs/intro'
+      )
+    })
+
     it('beforeFiles rewrites take precedence over afterFiles and fallback', async () => {
       const response = await unstable_getResponseFromNextConfig({
         url: 'https://nextjs.org/test/subpath',
@@ -245,6 +302,63 @@ describe('config-testing-utils', () => {
         },
       })
       expect(response.headers.get('x-custom-header')).toEqual('custom-value')
+    })
+
+    it('replaces path params in keys and values', async () => {
+      const response = await unstable_getResponseFromNextConfig({
+        url: 'https://nextjs.org/blog/first-post',
+        nextConfig: {
+          async headers() {
+            return [
+              {
+                source: '/blog/:slug',
+                headers: [
+                  {
+                    key: 'x-slug',
+                    value: ':slug',
+                  },
+                  {
+                    key: 'x-slug-:slug',
+                    value: 'custom-value',
+                  },
+                ],
+              },
+            ]
+          },
+        },
+      })
+      expect(response.headers.get('x-slug')).toEqual('first-post')
+      expect(response.headers.get('x-slug-first-post')).toEqual('custom-value')
+    })
+
+    it('replaces params from has in values', async () => {
+      const response = await unstable_getResponseFromNextConfig({
+        url: 'https://nextjs.org/test',
+        headers: { 'x-authorized': 'yes' },
+        nextConfig: {
+          async headers() {
+            return [
+              {
+                source: '/test',
+                has: [
+                  {
+                    type: 'header',
+                    key: 'x-authorized',
+                    value: '(?<authorized>yes|true)',
+                  },
+                ],
+                headers: [
+                  {
+                    key: 'x-another-header',
+                    value: ':authorized',
+                  },
+                ],
+              },
+            ]
+          },
+        },
+      })
+      expect(response.headers.get('x-another-header')).toEqual('yes')
     })
   })
 
