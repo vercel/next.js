@@ -249,42 +249,10 @@ export function getServerUtils({
     defaultRouteMatches = dynamicRouteMatcher(page) as ParsedUrlQuery
   }
 
-  const hasRewrites = Boolean(
-    rewrites.beforeFiles?.length ||
-    rewrites.afterFiles?.length ||
-    rewrites.fallback?.length
-  )
-  const rewriteMatchers = hasRewrites
-    ? new Map<DeepReadonly<Rewrite>, ReturnType<typeof getPathMatch>>()
-    : undefined
-
-  function getRewriteMatcher(rewrite: DeepReadonly<Rewrite>) {
-    let matcher = rewriteMatchers!.get(rewrite)
-    if (!matcher) {
-      matcher = getPathMatch(rewrite.source + (trailingSlash ? '(/)?' : ''), {
-        removeUnnamedParams: true,
-        strict: true,
-        sensitive: !!caseSensitive,
-      })
-      rewriteMatchers!.set(rewrite, matcher)
-    }
-    return matcher
-  }
-
   function handleRewrites(
     req: BaseNextRequest | IncomingMessage,
     parsedUrl: DeepReadonly<NextUrlWithParsedQuery>
   ) {
-    if (!hasRewrites) {
-      return {
-        rewriteParams: {} as Record<string, string>,
-        rewrittenParsedUrl: {
-          ...parsedUrl,
-          query: { ...parsedUrl.query },
-        } as NextUrlWithParsedQuery,
-      }
-    }
-
     // Here we deep clone the parsedUrl to avoid mutating the original. We also
     // cast this to a mutable type so we can mutate it within this scope.
     const rewrittenParsedUrl = structuredClone(
@@ -302,7 +270,14 @@ export function getServerUtils({
     }
 
     const checkRewrite = (rewrite: DeepReadonly<Rewrite>): boolean => {
-      const matcher = getRewriteMatcher(rewrite)
+      const matcher = getPathMatch(
+        rewrite.source + (trailingSlash ? '(/)?' : ''),
+        {
+          removeUnnamedParams: true,
+          strict: true,
+          sensitive: !!caseSensitive,
+        }
+      )
 
       if (!rewrittenParsedUrl.pathname) return false
 
