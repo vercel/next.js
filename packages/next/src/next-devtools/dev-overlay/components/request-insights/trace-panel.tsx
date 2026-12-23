@@ -320,7 +320,12 @@ export function Trace({
           {inspectedItem ? (
             <TraceInspector
               item={inspectedItem}
-              onClose={() => setInspectedItemId(null)}
+              onClose={() => {
+                setInspectedItemId(null)
+                // The inspector unmounts with focus inside it; Escape on body
+                // would close the whole panel.
+                traceRowsRef.current?.focus()
+              }}
               range={range}
             />
           ) : null}
@@ -356,6 +361,8 @@ function TraceInspector({
         }
       }}
       role="region"
+      // Clicking into the details must keep Escape scoped to the inspector.
+      tabIndex={-1}
     >
       <div className="request-insights-trace-inspector-header">
         <div>
