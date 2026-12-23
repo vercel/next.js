@@ -128,7 +128,7 @@ func TestAWorkerThatCannotBeReachedHandsTheBodyToNode(t *testing.T) {
 func TestNodeCanRefuseAnUploadHandedToIt(t *testing.T) {
 	fx := startWithoutWorker(t)
 	c := fx.connect(t)
-	c.send("POST /api/echo?refuse HTTP/1.1\r\nHost: example.com\r\nTransfer-Encoding: chunked\r\n\r\n1\r\nx\r\n")
+	c.send("POST /api/echo?refuse=1 HTTP/1.1\r\nHost: example.com\r\nTransfer-Encoding: chunked\r\n\r\n1\r\nx\r\n")
 	if res, body := c.response(); res.StatusCode != http.StatusForbidden || body != "no" {
 		t.Errorf("%d %q", res.StatusCode, body)
 	}
