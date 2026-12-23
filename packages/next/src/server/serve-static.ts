@@ -1,3 +1,4 @@
+import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { type IncomingMessage, ServerResponse } from 'node:http'
@@ -6,9 +7,29 @@ import send from 'next/dist/compiled/send'
 import { encodeURIPath } from '../shared/lib/encode-uri-path'
 import { normalizePathSep } from '../shared/lib/page-path/normalize-path-sep'
 import { generateETag } from './lib/etag'
-import { NEXT_CACHE_TAGS_HEADER } from '../lib/constants'
+import {
+  NEXT_CACHE_TAGS_HEADER,
+  NEXT_NAV_DEPLOYMENT_ID_HEADER,
+  RSC_SEGMENT_SUFFIX,
+  RSC_SEGMENTS_DIR_SUFFIX,
+  RSC_SUFFIX,
+} from '../lib/constants'
+import {
+  NEXT_DID_POSTPONE_HEADER,
+  NEXT_INSTANT_TEST_COOKIE,
+  NEXT_IS_PRERENDER_HEADER,
+  NEXT_PRELUDE_METADATA_HEADER,
+  NEXT_ROUTER_PREFETCH_STATIC,
+  RSC_CONTENT_TYPE_HEADER,
+} from '../client/components/app-router-headers'
+import {
+  CACHE_BUSTING_SEARCH_PARAM_DIGEST_BYTES,
+  computeLegacyCacheBustingSearchParam,
+  createCacheBustingSearchParamInput,
+} from '../shared/lib/router/utils/cache-busting-search-param'
 import { isInterceptionRouteAppPath } from '../shared/lib/router/utils/interception-routes'
 import { ROUTE_CACHE_DIRECTORY } from './lib/route-cache-key'
+import { shouldServeStreamingMetadata } from './lib/streaming-metadata'
 
 // TODO: Remove this once "send" has updated the "mime", or next.js use custom version of "mime"
 // Although "mime" has already add avif in version 2.4.7, "send" is still using mime@1.6.0
@@ -245,7 +266,7 @@ export function buildProductionStaticAssetIndex(opts: {
 
 const RESOLVED_VOID = Promise.resolve()
 
-type StaticFile = StaticAssetMeta | StaticRouteMeta
+type StaticFile = StaticAssetMeta | StaticRouteFile
 
 interface StaticFileOptions {
   hasCompression?: boolean
@@ -426,14 +447,37 @@ export interface StaticRouteInvalidator {
   onRevalidateTag(tags: string | string[]): void
 }
 
+export interface StaticRscFileMeta {
+  fsPath: string
+  size: number
+  etag: undefined
+  rawHeaders200: string[]
+  rawHeaders304: string[]
+}
+
+export type StaticRouteFile = StaticRouteMeta | StaticRscFileMeta
+
 export interface StaticRouteMeta {
   pathname: string
   fsPath: string
   size: number
   etag: string | undefined
   cacheTags: Set<string> | undefined
+  couldBeIntercepted: boolean
   rawHeaders200: string[]
   rawHeaders304: string[]
+  rsc?: StaticRscFileMeta
+  segmentBaseDir?: string
+  segmentPaths?: Set<string>
+  segmentRawHeadersTemplate?: string[]
+  segments?: Map<string, StaticRscFileMeta | null>
+}
+
+export interface ResolveStaticRouteOptions {
+  validateRSCRequestHeaders?: boolean
+  cacheComponents?: boolean
+  exposeTestingApiInProductionBuild?: boolean
+  htmlLimitedBots?: string
 }
 
 const APP_ROUTER_VARY =
@@ -448,6 +492,119 @@ const INTERNAL_PRERENDER_META_HEADERS = new Set([
   'keep-alive',
   'date',
 ])
+
+function buildPrerenderRawHeaders(opts: {
+  vary: string | undefined
+  deploymentId?: string
+  includePrerenderHeader?: boolean
+  sourceHeaders: Record<string, string | string[]> | undefined
+  excludePreludeMetadata?: boolean
+  poweredByHeader?: boolean
+  etag?: string
+  contentType?: string
+  contentLength: number
+}): { rawHeaders200: string[]; rawHeaders304: string[] } {
+  const rawHeaders200: string[] = []
+  const rawHeaders304: string[] = []
+  const seenLower = new Set<string>()
+
+  const addHeader = (name: string, value: string, includeIn304: boolean) => {
+    const lower = name.toLowerCase()
+    if (seenLower.has(lower)) return
+    seenLower.add(lower)
+    rawHeaders200.push(lower, value)
+    if (includeIn304) {
+      rawHeaders304.push(lower, value)
+    }
+  }
+
+  const appendVary = (extra: string) => {
+    const varyIndex = rawHeaders200.indexOf('vary')
+    if (varyIndex === -1) {
+      addHeader('vary', extra, true)
+      return
+    }
+    const existing = rawHeaders200[varyIndex + 1]
+    const existingTokens = new Set(
+      existing.split(',').map((t) => t.trim().toLowerCase())
+    )
+    const toAdd: string[] = []
+    for (const token of extra.split(',')) {
+      const trimmed = token.trim()
+      if (trimmed && !existingTokens.has(trimmed.toLowerCase())) {
+        existingTokens.add(trimmed.toLowerCase())
+        toAdd.push(trimmed)
+      }
+    }
+    if (toAdd.length === 0) return
+    const merged = `${existing}, ${toAdd.join(', ')}`
+    rawHeaders200[varyIndex + 1] = merged
+    const notModifiedVaryIndex = rawHeaders304.indexOf('vary')
+    if (notModifiedVaryIndex !== -1) {
+      rawHeaders304[notModifiedVaryIndex + 1] = merged
+    }
+  }
+
+  if (opts.vary) {
+    addHeader('vary', opts.vary, true)
+  }
+  if (opts.deploymentId) {
+    addHeader(NEXT_NAV_DEPLOYMENT_ID_HEADER, opts.deploymentId, true)
+  }
+  addHeader('x-nextjs-cache', 'HIT', true)
+  if (opts.includePrerenderHeader) {
+    addHeader(NEXT_IS_PRERENDER_HEADER, '1', false)
+  }
+
+  if (opts.sourceHeaders) {
+    for (const [key, value] of Object.entries(opts.sourceHeaders)) {
+      const lower = key.toLowerCase()
+      if (INTERNAL_PRERENDER_META_HEADERS.has(lower)) continue
+      if (
+        opts.excludePreludeMetadata &&
+        lower === NEXT_PRELUDE_METADATA_HEADER
+      ) {
+        continue
+      }
+      if (lower === 'vary') {
+        if (typeof value === 'string') {
+          appendVary(value)
+        } else if (Array.isArray(value)) {
+          for (let i = 0; i < value.length; i++) {
+            appendVary(value[i])
+          }
+        }
+        continue
+      }
+      if (typeof value === 'string' || typeof value === 'number') {
+        addHeader(
+          lower,
+          String(value),
+          lower === 'cache-control' || lower === 'etag'
+        )
+      } else if (Array.isArray(value)) {
+        for (let i = 0; i < value.length; i++) {
+          rawHeaders200.push(lower, value[i])
+        }
+        seenLower.add(lower)
+      }
+    }
+  }
+
+  if (opts.poweredByHeader) {
+    addHeader('x-powered-by', 'Next.js', true)
+  }
+  addHeader('cache-control', STATIC_CACHE_CONTROL, true)
+  if (opts.etag) {
+    addHeader('etag', opts.etag, true)
+  }
+  if (opts.contentType) {
+    addHeader('content-type', opts.contentType, false)
+  }
+  rawHeaders200.push('content-length', String(opts.contentLength))
+
+  return { rawHeaders200, rawHeaders304 }
+}
 
 /**
  * Collects normalized pathnames that already have a persisted runtime override
@@ -517,6 +674,7 @@ export function buildProductionStaticRouteIndex(opts: {
       routeType?: string
       response?: string
       dataRoute?: string | null
+      prefetchDataRoute?: string | null
       allowQuery?: string[]
       initialHeaders?: Record<string, string | string[]>
     }
@@ -524,6 +682,8 @@ export function buildProductionStaticRouteIndex(opts: {
   generateEtags: boolean
   poweredByHeader: boolean
   interceptionRoutePatterns?: readonly RegExp[]
+  cacheComponents?: boolean
+  deploymentId?: string
 }): Map<string, StaticRouteMeta> {
   const index = new Map<string, StaticRouteMeta>()
   const persistedOverrides = collectPersistedRouteCacheOverrides(opts.serverDir)
@@ -578,15 +738,21 @@ export function buildProductionStaticRouteIndex(opts: {
 
     let metaHeaders: Record<string, string | string[]> | undefined
     let metaStatus: number | undefined
+    let metaPostponed: string | undefined
+    let metaSegmentPaths: string[] | undefined
     try {
       if (fs.existsSync(metaPath)) {
         const parsedMeta = JSON.parse(fs.readFileSync(metaPath, 'utf8')) as {
           status?: number
           headers?: Record<string, string | string[]>
+          postponed?: string
+          segmentPaths?: string[]
           routeCache?: { key?: string }
         }
         metaStatus = parsedMeta.status
         metaHeaders = parsedMeta.headers
+        metaPostponed = parsedMeta.postponed
+        metaSegmentPaths = parsedMeta.segmentPaths
         const routeCacheKey = parsedMeta.routeCache?.key
         if (
           routeCacheKey &&
@@ -599,6 +765,7 @@ export function buildProductionStaticRouteIndex(opts: {
       continue
     }
     if (metaStatus !== undefined && metaStatus !== 200) continue
+    if (metaPostponed !== undefined) continue
 
     // Untagged entries are evicted on any tag revalidation.
     let cacheTags: Set<string> | undefined
@@ -622,101 +789,90 @@ export function buildProductionStaticRouteIndex(opts: {
       }
     }
 
-    const rawHeaders200: string[] = []
-    const rawHeaders304: string[] = []
-    const seenLower = new Set<string>()
-
-    const addHeader = (name: string, value: string, includeIn304: boolean) => {
-      const lower = name.toLowerCase()
-      if (seenLower.has(lower)) return
-      seenLower.add(lower)
-      rawHeaders200.push(lower, value)
-      if (includeIn304) {
-        rawHeaders304.push(lower, value)
-      }
-    }
-
-    const appendVary = (extra: string) => {
-      const varyIndex = rawHeaders200.indexOf('vary')
-      if (varyIndex === -1) {
-        addHeader('vary', extra, true)
-        return
-      }
-      const existing = rawHeaders200[varyIndex + 1]
-      const existingTokens = new Set(
-        existing.split(',').map((t) => t.trim().toLowerCase())
-      )
-      const toAdd: string[] = []
-      for (const token of extra.split(',')) {
-        const trimmed = token.trim()
-        if (trimmed && !existingTokens.has(trimmed.toLowerCase())) {
-          existingTokens.add(trimmed.toLowerCase())
-          toAdd.push(trimmed)
-        }
-      }
-      if (toAdd.length === 0) return
-      const merged = `${existing}, ${toAdd.join(', ')}`
-      rawHeaders200[varyIndex + 1] = merged
-      const notModifiedVaryIndex = rawHeaders304.indexOf('vary')
-      if (notModifiedVaryIndex !== -1) {
-        rawHeaders304[notModifiedVaryIndex + 1] = merged
-      }
-    }
-
-    if (isAppRouter) {
-      const couldBeIntercepted =
-        isAppPage &&
-        (isInterceptionRouteAppPath(pathname) ||
-          Boolean(
-            opts.interceptionRoutePatterns?.some((re) => re.test(pathname))
-          ))
-      addHeader(
-        'vary',
-        couldBeIntercepted ? APP_ROUTER_INTERCEPTABLE_VARY : APP_ROUTER_VARY,
-        true
-      )
-    }
-    addHeader('x-nextjs-cache', 'HIT', true)
-
-    // Copy non-internal prerender metadata headers (e.g. x-nextjs-prerender,
-    // x-nextjs-stale-time, content-type for static App Routes).
+    const couldBeIntercepted =
+      isAppPage &&
+      (isInterceptionRouteAppPath(pathname) ||
+        Boolean(
+          opts.interceptionRoutePatterns?.some((re) => re.test(pathname))
+        ))
+    const appVary = isAppRouter
+      ? couldBeIntercepted
+        ? APP_ROUTER_INTERCEPTABLE_VARY
+        : APP_ROUTER_VARY
+      : undefined
     const sourceHeaders = metaHeaders ?? route.initialHeaders
-    if (sourceHeaders) {
-      for (const [key, value] of Object.entries(sourceHeaders)) {
-        const lower = key.toLowerCase()
-        if (INTERNAL_PRERENDER_META_HEADERS.has(lower)) continue
-        if (lower === 'vary') {
-          if (typeof value === 'string') {
-            appendVary(value)
-          } else if (Array.isArray(value)) {
-            for (let i = 0; i < value.length; i++) {
-              appendVary(value[i])
+
+    const { rawHeaders200, rawHeaders304 } = buildPrerenderRawHeaders({
+      vary: appVary,
+      sourceHeaders,
+      poweredByHeader: isHtmlPage && opts.poweredByHeader,
+      etag,
+      contentType: isHtmlPage ? 'text/html; charset=utf-8' : undefined,
+      contentLength: stat.size,
+    })
+
+    // Pre-index immutable App Page `.rsc` payloads and record `.meta` segment
+    // paths (resolved lazily on first prefetch hit to avoid startup stat churn).
+    let rsc: StaticRscFileMeta | undefined
+    let segmentBaseDir: string | undefined
+    let segmentPaths: Set<string> | undefined
+    let segmentRawHeadersTemplate: string[] | undefined
+
+    if (isAppPage) {
+      // With Cache Components, app-page-runtime treats RSC requests as dynamic
+      // unless the build emitted a complete static RSC payload (prefetchDataRoute).
+      if (!opts.cacheComponents || Boolean(route.prefetchDataRoute)) {
+        const rscFsPath = basePath + RSC_SUFFIX
+        try {
+          const rscStat = fs.statSync(rscFsPath)
+          if (rscStat.isFile() && rscStat.size <= MAX_FAST_STATIC_FILE_SIZE) {
+            const rscHeaders = buildPrerenderRawHeaders({
+              vary: appVary,
+              deploymentId: opts.deploymentId,
+              includePrerenderHeader: true,
+              sourceHeaders,
+              excludePreludeMetadata: true,
+              contentType: RSC_CONTENT_TYPE_HEADER,
+              contentLength: rscStat.size,
+            })
+            rsc = {
+              fsPath: rscFsPath,
+              size: rscStat.size,
+              etag: undefined,
+              rawHeaders200: rscHeaders.rawHeaders200,
+              rawHeaders304: [],
             }
           }
-          continue
+        } catch {}
+      }
+
+      if (Array.isArray(metaSegmentPaths) && metaSegmentPaths.length > 0) {
+        segmentBaseDir = basePath + RSC_SEGMENTS_DIR_SUFFIX
+        segmentPaths = new Set(metaSegmentPaths)
+        // app-page-runtime returns segment prefetch hits before copying `.meta`
+        // headers (each segment encodes its own staleTime in the payload) and
+        // marks per-segment cache support with `x-nextjs-postponed: 2`.
+        segmentRawHeadersTemplate = ['vary', appVary!]
+        if (opts.deploymentId) {
+          segmentRawHeadersTemplate.push(
+            NEXT_NAV_DEPLOYMENT_ID_HEADER,
+            opts.deploymentId
+          )
         }
-        if (typeof value === 'string') {
-          addHeader(lower, value, lower === 'cache-control' || lower === 'etag')
-        } else if (Array.isArray(value)) {
-          for (let i = 0; i < value.length; i++) {
-            rawHeaders200.push(lower, value[i])
-          }
-          seenLower.add(lower)
-        }
+        segmentRawHeadersTemplate.push(
+          'x-nextjs-cache',
+          'HIT',
+          NEXT_IS_PRERENDER_HEADER,
+          '1',
+          NEXT_DID_POSTPONE_HEADER,
+          '2',
+          'cache-control',
+          STATIC_CACHE_CONTROL,
+          'content-type',
+          RSC_CONTENT_TYPE_HEADER
+        )
       }
     }
-
-    if (isHtmlPage && opts.poweredByHeader) {
-      addHeader('x-powered-by', 'Next.js', true)
-    }
-    addHeader('cache-control', STATIC_CACHE_CONTROL, true)
-    if (etag) {
-      addHeader('etag', etag, true)
-    }
-    if (isHtmlPage) {
-      addHeader('content-type', 'text/html; charset=utf-8', false)
-    }
-    rawHeaders200.push('content-length', String(stat.size))
 
     index.set(pathname, {
       pathname,
@@ -724,53 +880,299 @@ export function buildProductionStaticRouteIndex(opts: {
       size: stat.size,
       etag,
       cacheTags,
+      couldBeIntercepted,
       rawHeaders200,
       rawHeaders304,
+      rsc,
+      segmentBaseDir,
+      segmentPaths,
+      segmentRawHeadersTemplate,
     })
   }
 
   return index
 }
 
-export function canServeStaticRouteFast(req: IncomingMessage): boolean {
-  if (!canServeFullFile(req)) return false
+function extractRscQueryParam(rawQuery: string | undefined): string | null {
+  if (!rawQuery) return null
+  // Fast path: `_rsc` or `_rsc=<hash>` as the sole query parameter.
+  if (!rawQuery.includes('&')) {
+    if (rawQuery === '_rsc' || rawQuery === '_rsc=') return ''
+    if (rawQuery.startsWith('_rsc=')) {
+      const value = rawQuery.slice(5)
+      if (!value.includes('%') && !value.includes('+')) {
+        return value
+      }
+      return new URLSearchParams(rawQuery).get('_rsc')
+    }
+    return null
+  }
+
+  let match: string | null = null
+  let needsDecode = false
+  let start = 0
+  while (start <= rawQuery.length) {
+    let end = rawQuery.indexOf('&', start)
+    if (end === -1) end = rawQuery.length
+    const len = end - start
+    if (len === 4 && rawQuery.startsWith('_rsc', start)) {
+      if (match !== null) return null
+      match = ''
+    } else if (len >= 5 && rawQuery.startsWith('_rsc=', start)) {
+      if (match !== null) return null
+      match = rawQuery.slice(start + 5, end)
+      if (match.includes('%') || match.includes('+')) {
+        needsDecode = true
+      }
+    }
+    start = end + 1
+  }
+  if (match === null) return null
+  return needsDecode ? new URLSearchParams(rawQuery).get('_rsc') : match
+}
+
+function matchesRscCacheBustingParam(
+  actualHash: string | null,
+  prefetchHeader: typeof NEXT_ROUTER_PREFETCH_STATIC | undefined,
+  segmentPrefetchHeader: string | undefined,
+  stateTreeHeader: string | string[] | undefined,
+  nextUrlHeader: string | string[] | undefined
+): boolean {
+  if (actualHash === null) return false
+  const input = createCacheBustingSearchParamInput(
+    prefetchHeader,
+    segmentPrefetchHeader,
+    stateTreeHeader,
+    nextUrlHeader
+  )
+  if (input === null) {
+    return actualHash === ''
+  }
+  const expectedHash = crypto
+    .createHash('sha256')
+    .update(input)
+    .digest()
+    .subarray(0, CACHE_BUSTING_SEARCH_PARAM_DIGEST_BYTES)
+    .toString('base64url')
+  if (actualHash === expectedHash) return true
+  return (
+    computeLegacyCacheBustingSearchParam(
+      prefetchHeader,
+      segmentPrefetchHeader,
+      stateTreeHeader,
+      nextUrlHeader
+    ) === actualHash
+  )
+}
+
+function resolveStaticSegmentFile(
+  route: StaticRouteMeta,
+  segmentPath: string
+): StaticRscFileMeta | null {
+  if (
+    !route.segmentPaths ||
+    !route.segmentBaseDir ||
+    !route.segmentRawHeadersTemplate ||
+    !route.segmentPaths.has(segmentPath)
+  ) {
+    return null
+  }
+  route.segments ??= new Map()
+  const cached = route.segments.get(segmentPath)
+  if (cached !== undefined) return cached
+
+  const fsPath = path.join(
+    route.segmentBaseDir,
+    segmentPath + RSC_SEGMENT_SUFFIX
+  )
+  if (!fsPath.startsWith(route.segmentBaseDir + path.sep)) {
+    route.segments.set(segmentPath, null)
+    return null
+  }
+
+  let stat: fs.Stats
+  try {
+    stat = fs.statSync(fsPath)
+  } catch {
+    route.segments.set(segmentPath, null)
+    return null
+  }
+  if (!stat.isFile() || stat.size > MAX_FAST_STATIC_FILE_SIZE) {
+    route.segments.set(segmentPath, null)
+    return null
+  }
+
+  const entry: StaticRscFileMeta = {
+    fsPath,
+    size: stat.size,
+    etag: undefined,
+    rawHeaders200: [
+      ...route.segmentRawHeadersTemplate,
+      'content-length',
+      String(stat.size),
+    ],
+    rawHeaders304: [],
+  }
+  route.segments.set(segmentPath, entry)
+  return entry
+}
+
+function hasCommonStaticRouteBypass(
+  req: IncomingMessage,
+  rawQuery: string | undefined,
+  opts?: ResolveStaticRouteOptions
+): boolean {
+  if (!canServeFullFile(req)) return true
   const headers = req.headers
   if (
-    headers['rsc'] !== undefined ||
     headers['next-action'] !== undefined ||
-    headers['next-router-prefetch'] !== undefined ||
-    headers['next-router-segment-prefetch'] !== undefined ||
-    headers['next-router-state-tree'] !== undefined ||
-    headers['next-url'] !== undefined ||
+    headers['next-hmr-refresh'] !== undefined ||
     headers['x-nextjs-data'] !== undefined ||
     headers['x-prerender-revalidate'] !== undefined ||
     headers['x-next-revalidated-tags'] !== undefined ||
-    headers['x-middleware-subrequest'] !== undefined
+    headers['x-middleware-subrequest'] !== undefined ||
+    headers['x-now-route-matches'] !== undefined ||
+    headers['next-resume'] !== undefined ||
+    headers['x-next-resume-state-length'] !== undefined
   ) {
-    return false
+    return true
   }
   const contentType = headers['content-type']
   if (
     typeof contentType === 'string' &&
     contentType.startsWith('multipart/form-data')
   ) {
-    return false
+    return true
   }
   const cookie = headers.cookie
-  if (
-    typeof cookie === 'string' &&
-    (cookie.includes('__prerender_bypass') ||
-      cookie.includes('__next_preview_data'))
-  ) {
-    return false
+  if (typeof cookie === 'string') {
+    if (
+      cookie.includes('__prerender_bypass') ||
+      cookie.includes('__next_preview_data')
+    ) {
+      return true
+    }
+    if (
+      opts?.cacheComponents &&
+      opts.exposeTestingApiInProductionBuild &&
+      cookie.includes(`${NEXT_INSTANT_TEST_COOKIE}=`)
+    ) {
+      return true
+    }
   }
-  return true
+  if (opts?.cacheComponents) {
+    const userAgent = headers['user-agent']
+    if (
+      typeof userAgent === 'string' &&
+      userAgent.length > 0 &&
+      !shouldServeStreamingMetadata(userAgent, opts.htmlLimitedBots)
+    ) {
+      return true
+    }
+    if (
+      process.env.__NEXT_EXPERIMENTAL_STATIC_SHELL_DEBUGGING === '1' &&
+      rawQuery?.includes('__nextppronly')
+    ) {
+      return true
+    }
+  }
+  return false
+}
+
+export function resolveStaticRouteFile(
+  req: IncomingMessage,
+  route: StaticRouteMeta,
+  rawQuery?: string,
+  opts?: ResolveStaticRouteOptions
+): StaticRouteFile | null {
+  if (hasCommonStaticRouteBypass(req, rawQuery, opts)) {
+    return null
+  }
+  const headers = req.headers
+  const rscHeader = headers['rsc']
+
+  if (rscHeader !== '1') {
+    if (
+      rawQuery !== undefined ||
+      rscHeader !== undefined ||
+      headers['next-router-prefetch'] !== undefined ||
+      headers['next-router-segment-prefetch'] !== undefined ||
+      headers['next-router-state-tree'] !== undefined ||
+      headers['next-url'] !== undefined
+    ) {
+      return null
+    }
+    return route
+  }
+
+  if (!route.rsc && !route.segmentPaths) {
+    return null
+  }
+
+  const nextUrlHeader = headers['next-url']
+  if (route.couldBeIntercepted && nextUrlHeader !== undefined) {
+    return null
+  }
+
+  const prefetchHeader = headers['next-router-prefetch']
+  if (
+    prefetchHeader !== undefined &&
+    prefetchHeader !== NEXT_ROUTER_PREFETCH_STATIC
+  ) {
+    return null
+  }
+
+  const segmentPrefetchHeader = headers['next-router-segment-prefetch']
+  if (segmentPrefetchHeader !== undefined) {
+    if (
+      prefetchHeader !== NEXT_ROUTER_PREFETCH_STATIC ||
+      typeof segmentPrefetchHeader !== 'string'
+    ) {
+      return null
+    }
+  }
+
+  const target =
+    typeof segmentPrefetchHeader === 'string'
+      ? resolveStaticSegmentFile(route, segmentPrefetchHeader)
+      : (route.rsc ?? null)
+  if (!target) {
+    return null
+  }
+
+  if (opts?.validateRSCRequestHeaders !== false) {
+    if (
+      !matchesRscCacheBustingParam(
+        extractRscQueryParam(rawQuery),
+        prefetchHeader,
+        segmentPrefetchHeader,
+        headers['next-router-state-tree'],
+        nextUrlHeader
+      )
+    ) {
+      return null
+    }
+  }
+
+  return target
+}
+
+export function canServeStaticRouteFast(req: IncomingMessage): boolean {
+  if (hasCommonStaticRouteBypass(req, undefined)) return false
+  const headers = req.headers
+  return (
+    headers['rsc'] === undefined &&
+    headers['next-router-prefetch'] === undefined &&
+    headers['next-router-segment-prefetch'] === undefined &&
+    headers['next-router-state-tree'] === undefined &&
+    headers['next-url'] === undefined
+  )
 }
 
 export function serveStaticRouteFast(
   req: IncomingMessage,
   res: ServerResponse,
-  route: StaticRouteMeta,
+  route: StaticRouteFile,
   opts?: Omit<StaticFileOptions, 'preserveExistingHeaders'>
 ): Promise<void> {
   return sendStaticFile(req, res, route, opts)
