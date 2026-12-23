@@ -1,8 +1,7 @@
-package main
+package tests
 
 import (
 	"bufio"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -16,16 +15,21 @@ import (
 
 	"github.com/klauspost/compress/gzhttp"
 
+	"github.com/vercel/next.js/packages/next/src/server/switchyard/dispatch"
 	"github.com/vercel/next.js/packages/next/src/server/switchyard/httpserver"
+	"github.com/vercel/next.js/packages/next/src/server/switchyard/router"
+	"github.com/vercel/next.js/packages/next/src/server/switchyard/services/goworker"
 	"github.com/vercel/next.js/packages/next/src/server/switchyard/services/node"
 )
-
-const testToken = "switchyard-test-token"
 
 // directFixture is Switchyard with a stub Node and a stub route.go worker.
 type directFixture struct {
 	addr       string
-	switchyard *switchyard
+	dispatch   *dispatch.Dispatcher
+	goworker   *goworker.Forwarder
+	table      *router.Table
+	settings   *goworker.Settings
+	workers    map[string]*goworker.Worker
 	workerAddr string
 	node       chan *http.Request // requests Node saw
 	worker     chan *http.Request
@@ -82,14 +86,17 @@ func startDirectWithTimeout(t *testing.T, requestTimeout time.Duration, worker h
 		t.Fatal(err)
 	}
 	public := ln.Addr().(*net.TCPAddr)
-	fx.switchyard = newSwitchyard(node.New(nodeServer.Listener.Addr().String(), public, 4*time.Second, testToken), public, 4*time.Second)
+	toNode := node.New(nodeServer.Listener.Addr().String(), public, 4*time.Second, testToken)
+	fx.dispatch = dispatch.New(toNode)
+	fx.goworker = goworker.New(toNode, public, 4*time.Second)
+	fx.workers = map[string]*goworker.Worker{}
 	clients := &node.Clients{}
-	srv := httpserver.New(fx.switchyard.dispatch, clients.Connected, clients.Left, 4*time.Second, time.Minute, requestTimeout, 16<<10)
+	srv := httpserver.New(fx.dispatch, clients.Connected, clients.Left, 4*time.Second, time.Minute, requestTimeout, 16<<10)
 	go srv.Serve(httpserver.Listener{Listener: ln})
 	t.Cleanup(func() { srv.Close() })
 	fx.addr = ln.Addr().String()
 
-	fx.switchyard.apply(controlMessage{Event: "table", Table: json.RawMessage(testTable)})
+	fx.useTable(t, testTable)
 	fx.announce(fx.workerAddr, "/api/echo/route", "/api/users/[id]/route")
 	return fx
 }
@@ -107,10 +114,33 @@ func startWithoutWorker(t *testing.T) *directFixture {
 
 func (fx *directFixture) announce(address string, pages ...string) {
 	for _, page := range pages {
-		fx.switchyard.apply(controlMessage{Event: "worker", Page: page,
-			Route:   strings.TrimSuffix(page, "/route"),
-			Address: address, TokenHeader: "x-next-internal-go-token", Token: "secret"})
+		fx.workers[page] = &goworker.Worker{Address: address, TokenHeader: "X-Next-Internal-Go-Token",
+			Token: []string{"secret"}, MatchedPath: []string{strings.TrimSuffix(page, "/route")}}
 	}
+	fx.update()
+}
+
+// useTable gives Switchyard a new route table.
+func (fx *directFixture) useTable(t *testing.T, data string) {
+	t.Helper()
+	var err error
+	if fx.table, err = router.Load([]byte(data)); err != nil {
+		t.Fatal(err)
+	}
+	if fx.settings, err = goworker.LoadSettings([]byte(data)); err != nil {
+		t.Fatal(err)
+	}
+	fx.update()
+}
+
+// update gives dispatch the table and the workers' handlers, as bootstrap does
+// after a control message.
+func (fx *directFixture) update() {
+	handlers := map[string]http.Handler{}
+	for page, worker := range fx.workers {
+		handlers[page] = fx.goworker.Handler(fx.settings, worker)
+	}
+	fx.dispatch.Update(fx.table, handlers)
 }
 
 // raw sends head over a new connection and returns the whole response.
@@ -298,7 +328,7 @@ func TestAnEmptyBodyOfUnknownLengthGetsContentLengthZero(t *testing.T) {
 	// Node's middleware sends it chunked instead; through gzhttp it gets
 	// Content-Length: 0 too.
 	for _, compress := range []string{`"compress":true`, `"compress":false`} {
-		fx.switchyard.apply(controlMessage{Event: "table", Table: json.RawMessage(strings.Replace(testTable, `"compress":true`, compress, 1))})
+		fx.useTable(t, strings.Replace(testTable, `"compress":true`, compress, 1))
 		res := fx.raw(t, "GET /api/echo HTTP/1.1\r\nAccept-Encoding: gzip")
 		if !strings.Contains(res, "\r\nContent-Length: 0\r\n") || strings.Contains(res, "chunked") {
 			t.Errorf("%s: response %q", compress, res)
@@ -350,7 +380,7 @@ func TestARequestTheWorkerAlreadyGotIsNotHandedToNode(t *testing.T) {
 
 func TestNodesInternalHeadersAreStrippedWithoutATableDirectBlock(t *testing.T) {
 	fx := startDirect(t, func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "go") })
-	fx.switchyard.apply(controlMessage{Event: "table", Table: json.RawMessage(`{"contract":{"version":2},"maxHeaderBytes":16384,"goExact":{"/api/echo":"/api/echo/route"}}`)})
+	fx.useTable(t, `{"contract":{"version":2},"maxHeaderBytes":16384,"goExact":{"/api/echo":"/api/echo/route"}}`)
 	fx.raw(t, "GET /api/echo HTTP/1.1\r\nX-Next-Internal-Forged: 1")
 	if got := (<-fx.worker).Header.Get("X-Next-Internal-Forged"); got != "" {
 		t.Errorf("worker got X-Next-Internal-Forged: %q", got)
