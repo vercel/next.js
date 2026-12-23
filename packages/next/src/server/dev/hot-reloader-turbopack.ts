@@ -1992,7 +1992,7 @@ export async function createHotReloaderTurbopack(
           : null
         const reactTimings = createBrowserReactTimingReceiver(
           htmlRequestId,
-          isRequestInsightsEnabled()
+          allowRequestInsights
         )
 
         // Clients with a request ID are inferred App Router clients. If Cache
