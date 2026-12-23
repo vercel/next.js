@@ -974,8 +974,11 @@ if (process.env.NEXT_PRIVATE_WORKER && process.send) {
             String(memoryUsage.heapUsed)
           )
           if (devServerSessionSpan) {
-            const { getSessionAttributes } =
-              require('../../trace/session') as typeof import('../../trace/session')
+            // Only next dev starts this worker. The standalone server never
+            // needs the tooling session metadata module.
+            const { getSessionAttributes } = require(
+              /* turbopackIgnore: true */ '../../trace/session'
+            ) as typeof import('../../trace/session')
             const { traceGlobals } =
               require('../../trace/shared') as typeof import('../../trace/shared')
             const metadata = getSessionAttributes(

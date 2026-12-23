@@ -201,9 +201,7 @@ async function registerInstrumentation(
     return
   } else {
     if (process.env.__NEXT_DEV_SERVER) {
-      const { enableReporting } =
-        require('../trace/local-span-replay.node') as typeof import('../trace/local-span-replay.node')
-      enableReporting()
+      enableToolingReporting()
     }
   }
 }
@@ -235,8 +233,15 @@ export async function registerToolingBuildInstrumentation(
     })()
     await toolingBuildRegistration
   }
-  const { enableReporting } =
-    require('../trace/local-span-replay.node') as typeof import('../trace/local-span-replay.node')
+  enableToolingReporting()
+}
+
+function enableToolingReporting() {
+  // Only next dev and the build coordinator drain tooling spans. The
+  // production server loads this module for ordinary request instrumentation.
+  const { enableReporting } = require(
+    /* turbopackIgnore: true */ '../trace/local-span-replay.node'
+  ) as typeof import('../trace/local-span-replay.node')
   enableReporting()
 }
 
