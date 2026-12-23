@@ -92,6 +92,8 @@
     "build:docs": "taskr release_docs",
     "build:devtools": "taskr release_devtools",
     "build:code": "taskr release_code",
+    "prune:code": "node taskfile-release.js code",
+    "prune:devtools": "node taskfile-release.js devtools",
     "types": "tsc --project tsconfig.build.json --declaration --emitDeclarationOnly --stripInternal --declarationDir dist",
     "typescript": "tsc --noEmit",
     "ncc-compiled": "taskr ncc",
