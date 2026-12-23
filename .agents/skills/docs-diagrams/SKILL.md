@@ -54,16 +54,16 @@ Copy `scripts/` into a scratch folder outside the repo and add `diagrams/<name>.
 
 ```js
 export default {
-  name: "my-diagram", // must equal the mdx srcLight basename
+  name: 'my-diagram', // must equal the mdx srcLight basename
   width: 1600, // what the mdx declares
   height: 700,
   draw(t, lib, { width, height }) {
-    const k = width / 1600;
-    const s = [];
+    const k = width / 1600
+    const s = []
     // compose lib primitives here, laid out from a few named constants
-    return s.join("\n");
+    return s.join('\n')
   },
-};
+}
 ```
 
 `lib.mjs` has the shapes the docs are built from:
