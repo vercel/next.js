@@ -4,9 +4,8 @@
 // does the serving itself. It imports nothing from net/http, so any HTTP
 // implementation can call it.
 //
-// Today the only decision is whether a request can go straight to a route.go
-// handler, skipping Node. Decide says yes only for requests Node would pass to
-// that handler unchanged; for everything else it answers "Node".
+// Decide selects a route.go worker for requests Node would pass through
+// unchanged. It selects the Node server for requests that need Node's routing.
 package router
 
 import (

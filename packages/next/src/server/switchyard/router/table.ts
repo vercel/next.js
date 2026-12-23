@@ -197,7 +197,7 @@ function ineligibleReason(
 }
 
 // Unreserved characters only, the set `plain` in Switchyard's
-// router/decide.go accepts in a request path.
+// router/node_server.go accepts in a request path.
 const PLAIN_SEGMENT = /^[A-Za-z0-9\-._~]+$/
 
 /**
