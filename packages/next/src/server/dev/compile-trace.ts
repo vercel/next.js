@@ -2,7 +2,9 @@ import { formatCompileTrigger } from '../../shared/lib/format-compile-trigger'
 import { Span } from '../../trace'
 import { beginDevActivity } from '../lib/trace/dev-activity'
 
-export function startCompilePathSpan(trigger: string): () => void {
+export type CompileOutcome = 'ok' | 'error' | 'interrupted'
+
+export function startCompilePathSpan(trigger: string) {
   const attributes = { trigger: formatCompileTrigger(trigger) }
   const startTime = process.hrtime.bigint()
   const wallStartTimeMs = Date.now()
@@ -18,9 +20,14 @@ export function startCompilePathSpan(trigger: string): () => void {
     attributes,
     startTime: wallStartTimeMs,
   })
-  return () => {
+  return (outcome: CompileOutcome) => {
     const stopTime = process.hrtime.bigint()
     span.stop(stopTime)
-    activity?.finish('ok', wallStartTimeMs + Number(stopTime - startTime) / 1e6)
+    if (outcome !== 'interrupted') {
+      activity?.finish(
+        outcome,
+        wallStartTimeMs + Number(stopTime - startTime) / 1e6
+      )
+    }
   }
 }
