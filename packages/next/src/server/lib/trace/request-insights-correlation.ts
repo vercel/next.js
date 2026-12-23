@@ -13,15 +13,6 @@ export type DebugRequestIdentity = RequestInsightIdentity & {
   debugRequestId?: string
 }
 
-export type RequestInsightDebugContext = {
-  identity: DebugRequestIdentity & { requestId: string }
-  parent: LocalSpanParent | undefined
-  browserTimings: BrowserReactTimingState
-  // Live requests, queued writes, and journal entries each hold a reference.
-  retain(): void
-  release(): void
-}
-
 export type RequestInsightIdentity = Readonly<{
   requestId?: string
   parentRequestId?: string
@@ -32,14 +23,23 @@ export type RequestInsightIdentity = Readonly<{
   url?: string
 }>
 
+type Correlation = {
+  debugKey: string
+  identity: DebugRequestIdentity & { requestId: string }
+  parent: LocalSpanParent | undefined
+  browserTimings: BrowserReactTimingState
+}
+
+type DebugIndexEntry = { requestIds: Set<string>; ambiguous: boolean }
+
 export class RequestInsightCorrelations {
   private retainedBrowserTimingBytes = 0
-  private readonly requests = new Map<
-    string,
-    { contexts: Map<string, RequestInsightDebugContext>; ambiguous: boolean }
-  >()
+  private readonly requests = new Map<string, Correlation>()
+  // Lookups are indexed by the owning document and the browser's supplied ID.
+  // Once ambiguous, a key stays ambiguous until its last member is removed.
+  private readonly debugIndex = new Map<string, DebugIndexEntry>()
 
-  register(identity: DebugRequestIdentity & { requestId: string }) {
+  register(identity: DebugRequestIdentity & { requestId: string }): void {
     const debugRequestId =
       identity.debugRequestId ??
       (identity.requestId === identity.htmlRequestId
@@ -50,64 +50,79 @@ export class RequestInsightCorrelations {
       !identity.htmlRequestId ||
       getRequestInsightRelation(identity).kind !== 'request'
     )
-      return undefined
+      return
 
-    const debugKey = `${identity.htmlRequestId}:${debugRequestId}`
-    let entry = this.requests.get(debugKey)
+    const { requestId, htmlRequestId } = identity
+    const debugKey = `${htmlRequestId}:${debugRequestId}`
+    const existing = this.requests.get(requestId)
+    if (existing?.debugKey === debugKey) {
+      existing.identity = identity
+      return
+    }
+    if (existing) this.remove(requestId)
+
+    let entry = this.debugIndex.get(debugKey)
     if (!entry) {
-      entry = { contexts: new Map(), ambiguous: false }
-      this.requests.set(debugKey, entry)
+      entry = { requestIds: new Set(), ambiguous: false }
+      this.debugIndex.set(debugKey, entry)
     }
-    let context = entry.contexts.get(identity.requestId)
-    if (!context) {
-      if (entry.contexts.size > 0) entry.ambiguous = true
-      let references = 0
-      const contexts = entry.contexts
-      const browserTimings: BrowserReactTimingState = {
-        decoders: new Map(),
-        recordCount: 0,
-        byteLength: 0,
-        reserve: (bytes) => {
-          if (
-            browserTimings.byteLength + bytes >
-              MAX_BROWSER_REACT_TIMING_REQUEST_BYTES ||
-            this.retainedBrowserTimingBytes + bytes >
-              MAX_BROWSER_REACT_TIMING_TOTAL_BYTES
-          ) {
-            return false
-          }
-          this.retainedBrowserTimingBytes += bytes
-          browserTimings.byteLength += bytes
-          return true
-        },
-        exhausted: false,
-        partialReported: false,
-      }
-      context = {
-        identity,
-        parent: undefined,
-        browserTimings,
-        retain() {
-          references++
-        },
-        release: () => {
-          if (--references === 0) {
-            this.retainedBrowserTimingBytes -= browserTimings.byteLength
-            contexts.delete(identity.requestId)
-            if (contexts.size === 0) this.requests.delete(debugKey)
-          }
-        },
-      }
-      contexts.set(identity.requestId, context)
+    if (entry.requestIds.size > 0) entry.ambiguous = true
+    entry.requestIds.add(requestId)
+
+    const browserTimings: BrowserReactTimingState = {
+      decoders: new Map(),
+      recordCount: 0,
+      byteLength: 0,
+      reserve: (bytes) => {
+        if (
+          this.requests.get(requestId)?.browserTimings !== browserTimings ||
+          browserTimings.byteLength + bytes >
+            MAX_BROWSER_REACT_TIMING_REQUEST_BYTES ||
+          this.retainedBrowserTimingBytes + bytes >
+            MAX_BROWSER_REACT_TIMING_TOTAL_BYTES
+        )
+          return false
+        this.retainedBrowserTimingBytes += bytes
+        browserTimings.byteLength += bytes
+        return true
+      },
+      exhausted: false,
+      partialReported: false,
     }
-    context.identity = identity
-    context.retain()
-    return context
+    this.requests.set(requestId, {
+      debugKey,
+      identity,
+      parent: undefined,
+      browserTimings,
+    })
+  }
+
+  remove(requestId: string): void {
+    const context = this.requests.get(requestId)
+    if (!context) return
+    this.requests.delete(requestId)
+    this.retainedBrowserTimingBytes -= context.browserTimings.byteLength
+    const entry = this.debugIndex.get(context.debugKey)
+    if (entry) {
+      entry.requestIds.delete(requestId)
+      if (entry.requestIds.size === 0) this.debugIndex.delete(context.debugKey)
+    }
+  }
+
+  clear(): void {
+    this.requests.clear()
+    this.debugIndex.clear()
+    this.retainedBrowserTimingBytes = 0
+  }
+
+  getByRequestId(requestId: string) {
+    return this.requests.get(requestId)
   }
 
   get(debugRequestId: string, htmlRequestId: string) {
-    const entry = this.requests.get(`${htmlRequestId}:${debugRequestId}`)
+    const entry = this.debugIndex.get(`${htmlRequestId}:${debugRequestId}`)
     if (!entry || entry.ambiguous) return undefined
-    return entry.contexts.values().next().value
+    const requestId = entry.requestIds.values().next().value
+    return requestId === undefined ? undefined : this.requests.get(requestId)
   }
 }
