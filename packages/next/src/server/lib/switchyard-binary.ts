@@ -5,8 +5,8 @@ import { SWITCHYARD_BINARY_ENV } from './switchyard-env'
 /**
  * Where `next start --experimental-new-server` gets the Switchyard executable.
  * The launcher only needs a path to a program that speaks the CLI contract in
- * src/server/switchyard/main.go; how that program is produced can change by
- * adding a source here.
+ * src/server/switchyard/bootstrap/main.go; how that program is produced can
+ * change by adding a source here.
  *
  *   override  __NEXT_EXPERIMENTAL_SWITCHYARD_BINARY=<path>
  *             (tests, CI, local builds)
@@ -22,7 +22,7 @@ export type SwitchyardBinary =
   | { source: 'bundled'; path: string }
   | { source: 'package'; path: string }
 
-const HOW_TO_GET_ONE = `Set ${SWITCHYARD_BINARY_ENV} to a switchyard build (\`go build\` in packages/next/src/server/switchyard), or build next with NEXT_BUILD_SWITCHYARD=1, which needs the Go version in that directory's go.mod.`
+const HOW_TO_GET_ONE = `Set ${SWITCHYARD_BINARY_ENV} to a switchyard build (\`go build -o switchyard ./bootstrap\` in packages/next/src/server/switchyard), or build next with NEXT_BUILD_SWITCHYARD=1, which needs the Go version in that directory's go.mod.`
 
 function swcPackageNames(
   platform: NodeJS.Platform,
