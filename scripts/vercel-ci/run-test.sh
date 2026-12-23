@@ -22,9 +22,9 @@ DEFAULT_TEST_CONCURRENCY=8
 case "$SUITE" in
   cache-components-dev|turbopack-dev)
     # Dev suites run concurrent next dev servers + Playwright browsers with
-    # tight 3-5s UI assertions; 6 workers avoids CPU/RAM contention on 16
-    # x86_64 vCPUs / 32 GB RAM.
-    DEFAULT_TEST_CONCURRENCY=6
+    # tight 3-10s cold-compilation assertions; 4 workers x 4 NEXT_TEST_WORKER_CPUS
+    # gives each worker 4 dedicated, non-overlapping vCPUs on 16-vCPU / 32 GB runners.
+    DEFAULT_TEST_CONCURRENCY=4
     ;;
 esac
 export TEST_CONCURRENCY="${TEST_CONCURRENCY:-$DEFAULT_TEST_CONCURRENCY}"
