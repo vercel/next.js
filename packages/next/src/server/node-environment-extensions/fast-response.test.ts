@@ -454,32 +454,57 @@ describe('FastResponse', () => {
       Symbol.for('next.nativeResponse')
     ]!
 
-    // SharedArrayBuffer-backed Uint8Array is not a WebIDL BufferSource and
-    // falls through to USVString conversion ("65,66" + text/plain).
+    const expectMatchesNative = async (body: unknown) => {
+      let nativeRes: Response | undefined
+      let nativeErr: unknown
+      try {
+        nativeRes = new NativeResponse(body as BodyInit)
+      } catch (err) {
+        nativeErr = err
+      }
+
+      let fastRes: Response | undefined
+      let fastErr: unknown
+      try {
+        fastRes = new Response(body as BodyInit)
+      } catch (err) {
+        fastErr = err
+      }
+
+      if (nativeErr !== undefined) {
+        expect(fastErr).toBeDefined()
+        expect((fastErr as Error).name).toBe((nativeErr as Error).name)
+        expect((fastErr as Error).message).toBe((nativeErr as Error).message)
+      } else {
+        expect(fastErr).toBeUndefined()
+        expect(fastRes!.headers.get('content-type')).toBe(
+          nativeRes!.headers.get('content-type')
+        )
+        expect(await fastRes!.text()).toBe(await nativeRes!.text())
+        expect(
+          (fastRes as unknown as Record<symbol, (() => unknown) | undefined>)[
+            Symbol.for('next.response.fastSend')
+          ]?.()
+        ).toBeUndefined()
+      }
+    }
+
+    // SharedArrayBuffer-backed Uint8Array is not a WebIDL BufferSource:
+    // Node 20/22 throws TypeError while Node 24+ falls through to USVString
+    // ("65,66" + text/plain). Delegating to NativeResponse matches both.
     const sab = new SharedArrayBuffer(2)
     const sabView = new Uint8Array(sab)
     sabView[0] = 65
     sabView[1] = 66
+    await expectMatchesNative(sabView)
 
-    const nativeSabRes = new NativeResponse(sabView as unknown as BodyInit)
-    const fastSabRes = new Response(sabView as unknown as BodyInit)
-    expect(fastSabRes.headers.get('content-type')).toBe(
-      nativeSabRes.headers.get('content-type')
-    )
-    expect(await fastSabRes.text()).toBe(await nativeSabRes.text())
-    expect(
-      (fastSabRes as unknown as Record<symbol, (() => unknown) | undefined>)[
-        Symbol.for('next.response.fastSend')
-      ]?.()
-    ).toBeUndefined()
-
-    // Regular ArrayBuffer-backed Uint8Array still delivers raw bytes ("AB")
+    // Regular ArrayBuffer-backed Uint8Array still uses fast path and delivers raw bytes ("AB")
     const plainView = new Uint8Array([65, 66])
     const plainRes = new Response(plainView)
     expect(plainRes.headers.get('content-type')).toBeNull()
     expect(await plainRes.text()).toBe('AB')
 
-    // Detached ArrayBuffer and Uint8Array match native empty-body handling
+    // Detached ArrayBuffer and Uint8Array match native behavior
     const ab1 = new ArrayBuffer(2)
     const ab2 = new ArrayBuffer(2)
     const detachedView = new Uint8Array(ab2)
@@ -489,16 +514,11 @@ describe('FastResponse', () => {
     ) {
       ;(ab1 as ArrayBuffer & { transfer: () => void }).transfer()
       ;(ab2 as ArrayBuffer & { transfer: () => void }).transfer()
-      const detachedAbRes = new Response(ab1)
-      expect(detachedAbRes.headers.get('content-type')).toBeNull()
-      expect(await detachedAbRes.text()).toBe('')
-
-      const detachedU8Res = new Response(detachedView)
-      expect(detachedU8Res.headers.get('content-type')).toBeNull()
-      expect(await detachedU8Res.text()).toBe('')
+      await expectMatchesNative(ab1)
+      await expectMatchesNative(detachedView)
     }
 
-    // Out-of-bounds Uint8Array on a shrunk resizable ArrayBuffer matches native
+    // Out-of-bounds Uint8Array on a shrunk resizable ArrayBuffer matches native behavior
     const rab = new ArrayBuffer(8, { maxByteLength: 16 })
     const oobView = new Uint8Array(rab, 4, 4)
     if (
@@ -506,9 +526,7 @@ describe('FastResponse', () => {
       'function'
     ) {
       ;(rab as ArrayBuffer & { resize: (n: number) => void }).resize(2)
-      const oobRes = new Response(oobView)
-      expect(oobRes.headers.get('content-type')).toBeNull()
-      expect(await oobRes.text()).toBe('')
+      await expectMatchesNative(oobView)
     }
   })
 })
