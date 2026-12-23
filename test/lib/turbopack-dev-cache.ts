@@ -1,3 +1,4 @@
+import type { Dirent } from 'fs'
 import fs from 'fs/promises'
 import path from 'path'
 import type { NextInstance } from './next-modes/base'
@@ -25,7 +26,9 @@ async function latestCommittedTableWrite(dir: string): Promise<number> {
   // Walk the tree manually: `Dirent.parentPath` is missing on some of the
   // Node.js versions the tests run on.
   let latest = 0
-  const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => [])
+  const entries = await fs
+    .readdir(dir, { withFileTypes: true })
+    .catch((): Dirent[] => [])
   const current = entries.find(
     (entry) => entry.isFile() && entry.name === 'CURRENT'
   )
