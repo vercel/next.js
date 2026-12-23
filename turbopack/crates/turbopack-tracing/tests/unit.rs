@@ -172,6 +172,9 @@ static ALLOC: turbo_tasks_malloc::TurboMalloc = turbo_tasks_malloc::TurboMalloc;
 #[case::module_create_require_named_require("module-create-require-named-require")]
 #[case::module_create_require_namespace_alias("module-create-require-namespace-alias")]
 #[case::module_create_require_no_mixed("module-create-require-no-mixed")]
+// A package in an outer `node_modules` must not add targets next to the nearest version of the
+// same package, even when only one of the two has conditional `exports`.
+#[case::module_resolution_nearest_package("module-resolution-nearest-package")]
 // #[case::module_register("module-register")]
 // #[case::module_require("module-require")]
 #[case::module_sync_catchall("module-sync-catchall")]
