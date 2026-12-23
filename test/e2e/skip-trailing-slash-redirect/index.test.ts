@@ -1,5 +1,8 @@
+import { once } from 'events'
+import { createServer, type Server } from 'http'
+import type { AddressInfo } from 'net'
 import { FileRef, nextTestSetup, isNextDeploy, isNextStart } from 'e2e-utils'
-import { check, fetchViaHTTP } from 'next-test-utils'
+import { check, fetchViaHTTP, retry } from 'next-test-utils'
 import {
   NEXT_HMR_REFRESH_HEADER,
   NEXT_ROUTER_PREFETCH_HEADER,
@@ -14,10 +17,38 @@ import cheerio from 'cheerio'
 // TODO(deploy-test-completion): Remove this suite from the deploy manifest.
 // It was excluded as a known deploy failure without a documented root cause.
 describe('skip-trailing-slash-redirect', () => {
-  const { next } = nextTestSetup({
+  const { next, skipped } = nextTestSetup({
     files: new FileRef(join(__dirname, 'app')),
     dependencies: {},
+    skipStart: !isNextDeploy,
   })
+
+  if (!isNextDeploy && !skipped) {
+    let externalServer: Server | undefined
+    beforeAll(async () => {
+      externalServer = createServer((_req, res) => {
+        res.setHeader('Connection', 'close')
+        res.writeHead(200, { 'content-type': 'text/html' })
+        res.end(
+          '<!doctype html><html><body><h1>Example Domain</h1></body></html>'
+        )
+      })
+      await once(externalServer.listen(0, '127.0.0.1'), 'listening')
+      const { port } = externalServer.address() as AddressInfo
+      next.env.TEST_EXTERNAL_ORIGIN = `http://127.0.0.1:${port}`
+      await next.start()
+    })
+    afterAll(async () => {
+      if (!externalServer) {
+        return
+      }
+      const closing = externalServer
+      externalServer = undefined
+      await new Promise<void>((resolve, reject) =>
+        closing.close((err) => (err ? reject(err) : resolve()))
+      )
+    })
+  }
 
   // the tests below are run in both pages and app dir to ensure the behavior is the same
   // the other cases aren't added to this block since they are either testing pages-specific behavior
@@ -226,7 +257,9 @@ describe('skip-trailing-slash-redirect', () => {
     expect(await res.text()).toContain('Example Domain')
 
     if (!isNextDeploy) {
-      await check(() => next.cliOutput, /missing-id rewrite/)
+      await retry(() => {
+        expect(next.cliOutput).toContain('missing-id rewrite')
+      })
       expect(next.cliOutput).toContain('/_next/data/missing-id/hello.json')
     }
   })

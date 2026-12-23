@@ -27,19 +27,39 @@ function recordOutputs(dir, manifest, { exclude } = {}) {
   fs.writeFileSync(manifest, JSON.stringify(files(dir, { exclude }).sort()))
 }
 
-function pruneDir(dir, expected, prefix = '') {
+function pruneDir(dir, expected, { exclude = [], prefix = '' } = {}) {
+  let entries
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true })
+  } catch (err) {
+    if (err && err.code === 'ENOENT') return 0
+    throw err
+  }
   let remaining = 0
-  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+  for (const entry of entries) {
     const full = path.join(dir, entry.name)
     const file = prefix + entry.name
     if (entry.isDirectory()) {
-      if (pruneDir(full, expected, file + '/') === 0) {
-        fs.rmdirSync(full)
+      const dirPrefix = file + '/'
+      if (exclude.includes(dirPrefix)) {
+        remaining++
+        continue
+      }
+      if (pruneDir(full, expected, { exclude, prefix: dirPrefix }) === 0) {
+        try {
+          fs.rmdirSync(full)
+        } catch (err) {
+          if (!err || err.code !== 'ENOENT') throw err
+        }
       } else {
         remaining++
       }
     } else if (!expected.has(file)) {
-      fs.unlinkSync(full)
+      try {
+        fs.unlinkSync(full)
+      } catch (err) {
+        if (!err || err.code !== 'ENOENT') throw err
+      }
     } else {
       remaining++
     }
@@ -47,19 +67,55 @@ function pruneDir(dir, expected, prefix = '') {
   return remaining
 }
 
-function pruneDist() {
-  const read = (manifest) => JSON.parse(fs.readFileSync(manifest, 'utf8'))
-  const expected = new Set([
-    ...read('.next-build/code.json'),
-    ...read('.next-build/docs.json').map((file) => 'docs/' + file),
-    ...read('.next-build/devtools.json').map(
-      (file) => 'compiled/next-devtools/' + file
-    ),
-  ])
-  pruneDir('dist', expected)
+const VALID_TARGETS = new Set(['code', 'docs', 'devtools'])
+
+function pruneDist(targets = ['code', 'docs', 'devtools'], rootDir = '.') {
+  for (const target of targets) {
+    if (!VALID_TARGETS.has(target)) {
+      throw new Error(`Unknown next build prune target: ${target}`)
+    }
+  }
+  const read = (manifest) =>
+    JSON.parse(fs.readFileSync(path.join(rootDir, manifest), 'utf8'))
+  const selected = new Set(targets)
+  if (selected.has('code')) {
+    const expected = new Set(read('.next-build/code.json'))
+    const exclude = []
+    if (selected.has('docs')) {
+      for (const file of read('.next-build/docs.json')) {
+        expected.add('docs/' + file)
+      }
+    } else {
+      exclude.push('docs/')
+    }
+    if (selected.has('devtools')) {
+      for (const file of read('.next-build/devtools.json')) {
+        expected.add('compiled/next-devtools/' + file)
+      }
+    } else {
+      exclude.push('compiled/next-devtools/')
+    }
+    const distDir = path.join(rootDir, 'dist')
+    if (fs.existsSync(distDir)) {
+      pruneDir(distDir, expected, { exclude })
+    }
+    return
+  }
+  if (selected.has('docs')) {
+    const docsDir = path.join(rootDir, 'dist/docs')
+    if (fs.existsSync(docsDir)) {
+      pruneDir(docsDir, new Set(read('.next-build/docs.json')))
+    }
+  }
+  if (selected.has('devtools')) {
+    const devtoolsDir = path.join(rootDir, 'dist/compiled/next-devtools')
+    if (fs.existsSync(devtoolsDir)) {
+      pruneDir(devtoolsDir, new Set(read('.next-build/devtools.json')))
+    }
+  }
 }
 
-module.exports = { recordOutputs }
+module.exports = { pruneDist, recordOutputs }
 
 if (require.main === module) {
   if (!process.env.TURBO_HASH) {
@@ -67,5 +123,6 @@ if (require.main === module) {
       'Run `pnpm build` or `pnpm build --filter=next` instead of `pnpm --filter=next build`.'
     )
   }
-  pruneDist()
+  const targets = process.argv.slice(2)
+  pruneDist(targets.length > 0 ? targets : undefined)
 }

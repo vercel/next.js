@@ -49,6 +49,15 @@ async function main() {
     }
 
     debug('closing Next server...')
+    if (process.env.TEST_CHECK_CLOSE_TRACE === '1') {
+      const { flushAllTraces, trace } = await import('next/dist/trace/index.js')
+      const { setDevTraceFlushEnabled } =
+        await import('next/dist/trace/report/to-json.js')
+      // Leave only the marker buffered for close(), with the timer stopped.
+      setDevTraceFlushEnabled(false)
+      flushAllTraces()
+      trace('before-custom-close').stop()
+    }
     await nextServer.close()
 
     debug('cleanup finished')
