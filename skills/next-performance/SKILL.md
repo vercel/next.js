@@ -23,11 +23,13 @@ Default: diagnose. Edit only on explicit request.
   If you know the URL of the running dev server, pass `--url <url>` to both
   commands to skip lockfile discovery. Otherwise, omit `--url` and let the CLI
   discover the server. The server retains up to 500 completed requests.
-  If it reports that Request Insights is disabled, say so and ask before
-  removing `experimental.requestInsights: false` from `next.config`. Once the
-  user agrees, restart the same development command, wait until it is ready,
-  and reproduce the affected request once. State that an unrecorded original
-  request cannot be recovered.
+  If it reports that Request Insights is disabled, the app set
+  `experimental.requestInsights: false`; older Next.js versions instead report
+  it is not enabled, because recording there is opt-in. Say which, and ask
+  before removing the `false` or adding `experimental.requestInsights: true` to
+  `next.config`. Once the user agrees, restart the same development command,
+  wait until it is ready, and reproduce the affected request once. State that
+  an unrecorded original request cannot be recovered.
   Read the result with **Reading a dev timeline** below.
 
 - **Browser:** For slow startup or navigation, or excess client JavaScript, use
