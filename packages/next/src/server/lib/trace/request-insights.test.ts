@@ -8,6 +8,7 @@ import {
   recordRequestInsightMatchedRoute,
   registerRequestInsightsExporter,
   recordRequestInsightSource,
+  setRequestInsightsMaxRequests,
   startRequestInsight,
   subscribeRequestInsights,
 } from './request-insights'
@@ -615,8 +616,7 @@ describe('request insights', () => {
   })
 
   it('applies a configured completed limit without evicting the latest page requests', () => {
-    const originalMaxRequests = process.env.__NEXT_REQUEST_INSIGHTS_MAX_REQUESTS
-    process.env.__NEXT_REQUEST_INSIGHTS_MAX_REQUESTS = '1'
+    setRequestInsightsMaxRequests(1)
     try {
       for (const [requestId, isRsc] of [
         ['page', false],
@@ -644,7 +644,7 @@ describe('request insights', () => {
         getRequestInsightsSnapshot().requests.map(({ requestId }) => requestId)
       ).toEqual(['page', 'rsc'])
     } finally {
-      restoreEnv('__NEXT_REQUEST_INSIGHTS_MAX_REQUESTS', originalMaxRequests)
+      setRequestInsightsMaxRequests()
     }
   })
 
