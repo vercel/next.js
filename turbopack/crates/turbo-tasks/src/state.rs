@@ -352,10 +352,12 @@ impl<T> State<T> {
         // The invalidator set is persisted along with the value, so registering a new reader
         // changes this state's persisted form just as a `set` does. Done outside `mutate`, eviction
         // could drop the only copy that knows about the reader, and it would never be invalidated
-        // again.
-        self.mutate(|inner| inner.add_invalidator(invalidator));
-        // Read the value only after registering, so a `set` in between invalidates this reader.
-        self.get_untracked()
+        // again. The value is read under the same lock, so no `set` can happen in between and
+        // invalidate this reader for a value that it has already seen.
+        self.mutate(|inner| {
+            inner.add_invalidator(invalidator);
+            inner.value.clone()
+        })
     }
 
     /// Gets a copy of the current value of the state. Untracked.
