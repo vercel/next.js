@@ -530,7 +530,7 @@ struct ModuleReplacement {
     new: Requirement,
 }
 
-/// Resolves `.` and `..` without reading the file system.
+/// Resolves `.` and `..` in an absolute path without reading the file system.
 fn normalize_lexically(path: &Path) -> PathBuf {
     let mut normalized = PathBuf::new();
     for part in path.components() {
@@ -763,13 +763,12 @@ fn source_diagnostic(
                 let name = Path::new(&line[..end + 3]);
                 // Go can resolve relative line directives against the replacement file's
                 // directory instead of reporting them verbatim. Go 1.27 then prints the result
-                // relative to the project.
-                let resolved = (name.is_absolute() || name.starts_with(".."))
-                    .then(|| normalize_lexically(&project.join(name)));
-                let name = resolved
+                // relative to the project if that is shorter.
+                let resolved = normalize_lexically(&project.join(name));
+                let name = overlay
                     .as_deref()
-                    .zip(overlay.as_deref())
-                    .and_then(|(resolved, overlay)| resolved.strip_prefix(overlay).ok())
+                    .filter(|_| name.has_root() || name.starts_with(".."))
+                    .and_then(|overlay| resolved.strip_prefix(overlay).ok())
                     .unwrap_or(name);
                 // Line directives already name the source directory. Unlike `diagnostic`,
                 // this can recognize paths containing spaces without treating prose as a path.
