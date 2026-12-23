@@ -1,6 +1,10 @@
-import { filterRequestInsightsHmrMessage } from 'next/dist/server/dev/request-insights-hmr'
+import {
+  createRequestInsightsResyncHandler,
+  filterRequestInsightsHmrMessage,
+} from 'next/dist/server/dev/request-insights-hmr'
 import {
   HMR_MESSAGE_SENT_TO_BROWSER as HMR,
+  type HmrMessageSentToBrowser,
   type SyncMessage,
 } from 'next/dist/server/dev/hot-reloader-types'
 import { isRequestInsightsHmrAllowed } from 'next/dist/server/lib/router-utils/block-cross-site-dev'
@@ -84,6 +88,7 @@ describe('Request Insights HMR message filtering', () => {
     const sync: SyncMessage = {
       ...ordinarySync,
       requestInsights: { requests: [{ ...insight, spanWindowStart: 0 }] },
+      requestInsightsResync: true,
     }
     expect(filterRequestInsightsHmrMessage(sync, false)).toStrictEqual(
       ordinarySync
@@ -93,13 +98,17 @@ describe('Request Insights HMR message filtering', () => {
   })
 
   it('only passes Request Insights updates to eligible connections', () => {
-    const messages = [
+    const messages: HmrMessageSentToBrowser[] = [
       { type: HMR.REQUEST_INSIGHTS_UPDATE, insight },
       {
         type: HMR.REQUEST_INSIGHTS_WINDOW_UPDATE,
         insight: { ...insight, spanWindowStart: 0 },
       },
-    ] as const
+      {
+        type: HMR.REQUEST_INSIGHTS_SNAPSHOT,
+        snapshot: { requests: [{ ...insight, spanWindowStart: 0 }] },
+      },
+    ]
     for (const message of messages) {
       expect(filterRequestInsightsHmrMessage(message, false)).toBeNull()
       expect(filterRequestInsightsHmrMessage(message, true)).toBe(message)
@@ -107,4 +116,11 @@ describe('Request Insights HMR message filtering', () => {
     const building = { type: HMR.BUILDING } as const
     expect(filterRequestInsightsHmrMessage(building, false)).toBe(building)
   })
+})
+
+it('does not enable Request Insights recovery on an ineligible socket', () => {
+  const send = jest.fn()
+  const resync = createRequestInsightsResyncHandler(false, send)
+  resync?.()
+  expect(send).not.toHaveBeenCalled()
 })
