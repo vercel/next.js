@@ -4202,22 +4202,22 @@ impl AppEndpoint {
                     let derived_group = if !has_server_utils {
                         None
                     } else {
+                        let entry_id = ChunkGroupId::new(entry_chunk_group.clone()).await?;
                         let merged = chunk_group_info
                             .get_shared_merged_chunk_group(
-                                ChunkGroupId::new(entry_chunk_group.clone()).await?,
+                                entry_id,
                                 NEXT_SERVER_UTILITY_MERGE_TAG.clone(),
                             )
                             .await?;
                         match &*merged {
                             Some(group) => Some(ChunkGroupKey::clone(&*group.id.key().await?)),
-                            None => None,
+                            None => bail!(
+                                "could not find a graph-derived shared merged group for the \
+                                 server utilities of {}",
+                                entry_id.debug_str().await?
+                            ),
                         }
                     };
-
-                    ensure!(
-                        !has_server_utils || derived_group.is_some(),
-                        "could not find a graph-derived shared merged group for server utilities"
-                    );
 
                     let mut combined_chunk_group = ChunkGroupResult::empty_resolved();
                     if let Some(group) = derived_group {
