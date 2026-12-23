@@ -5,7 +5,7 @@ import type {
   Span,
   SpanContext,
   SpanOptions,
-} from 'next/dist/compiled/@opentelemetry/api'
+} from '@opentelemetry/api'
 import {
   isLocalSpanRecordingEnabled,
   isLocalSpanSinkActive,

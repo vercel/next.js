@@ -1,8 +1,4 @@
-import type {
-  Span,
-  SpanContext,
-  SpanOptions,
-} from 'next/dist/compiled/@opentelemetry/api'
+import type { Span, SpanContext, SpanOptions } from '@opentelemetry/api'
 import type { TraceEvent, ReportingSpanSelection } from '../../../trace/types'
 import { getTraceClock } from './local-span-clock.node'
 import { reportToolingMeasurements } from './local-span-metrics.node'

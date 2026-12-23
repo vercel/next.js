@@ -773,7 +773,7 @@ describe('experimental tooling OTel', () => {
           )
           await next.patchFile(
             'app/page.tsx',
-            "export default function Page() { throw new Error('tooling-prerender-failure') }"
+            "export default function Page(): never { throw new Error('tooling-prerender-failure') }"
           )
         } else {
           await next.patchFile('next.config.ts', (source) =>
