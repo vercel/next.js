@@ -1091,4 +1091,64 @@ if (process.argv[2] === 'lint' && !existsSync('lint')) {
   )
 }
 
-program.parse(process.argv)
+function normalizeRequestInsightsGetArgv(argv: string[]): string[] {
+  if (argv[2] !== 'experimental-request-insights' || argv[3] !== 'get') {
+    return argv
+  }
+
+  const options: string[] = []
+  const positionals: string[] = []
+  let hasDashDash = false
+
+  for (let i = 4; i < argv.length; i++) {
+    const arg = argv[i]
+
+    if (arg === '--') {
+      hasDashDash = true
+      positionals.push(...argv.slice(i + 1))
+      break
+    }
+
+    if (arg === '-h' || arg === '--help' || arg === '--json') {
+      options.push(arg)
+      continue
+    }
+
+    if (arg === '--url') {
+      if (i + 1 >= argv.length || argv[i + 1] === '--') {
+        return argv
+      }
+      options.push(arg, argv[++i])
+      continue
+    }
+
+    if (arg.startsWith('--url=')) {
+      options.push(arg)
+      continue
+    }
+
+    // Treat the first non-option token as `<request-id>` even when it starts
+    // with `-` (for example legacy nanoid IDs) so Commander does not parse it
+    // as an option flag; keep any subsequent `-*` tokens as options so unknown
+    // flags are still rejected.
+    if (positionals.length === 0) {
+      positionals.push(arg)
+      continue
+    }
+
+    if (arg.startsWith('-')) {
+      options.push(arg)
+      continue
+    }
+
+    positionals.push(arg)
+  }
+
+  if (hasDashDash || !positionals[0]?.startsWith('-')) {
+    return argv
+  }
+
+  return [...argv.slice(0, 4), ...options, '--', ...positionals]
+}
+
+program.parse(normalizeRequestInsightsGetArgv(process.argv))

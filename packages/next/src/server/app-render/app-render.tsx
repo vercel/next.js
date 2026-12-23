@@ -120,6 +120,7 @@ import { isRedirectError } from '../../client/components/redirect-error'
 import { getImplicitTags, type ImplicitTags } from '../lib/implicit-tags'
 import { AppRenderSpan, NextNodeServerSpan } from '../lib/trace/constants'
 import {
+  createRequestInsightsId,
   getRequestInsightsIdentity,
   runWithRequestInsightsIdentity,
 } from '../lib/trace/request-insights-identity'
@@ -2479,15 +2480,7 @@ type PreparedAppPageRender = {
 
 type GenerateRequestId = (requestUrl: string) => string | Promise<string>
 
-const generateRenderRequestId = (): string => {
-  if (process.env.NEXT_RUNTIME === 'edge') {
-    return crypto.randomUUID()
-  } else {
-    return (
-      require('next/dist/compiled/nanoid') as typeof import('next/dist/compiled/nanoid')
-    ).nanoid()
-  }
-}
+const generateRenderRequestId = (): string => createRequestInsightsId()
 
 const generatePrerenderRequestId: GenerateRequestId = async (requestUrl) => {
   return Buffer.from(

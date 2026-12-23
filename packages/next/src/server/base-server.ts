@@ -108,7 +108,6 @@ import {
   NEXT_URL,
   NEXT_ROUTER_STATE_TREE_HEADER,
 } from '../client/components/app-router-headers'
-import { nanoid } from 'next/dist/compiled/nanoid'
 import { LocaleRouteNormalizer } from './normalizers/locale-route-normalizer'
 import { isAppPageRouteDefinition } from './route-definitions/app-page-route-definition'
 import { PagesNormalizers } from './normalizers/built/pages'
@@ -1040,7 +1039,6 @@ export default abstract class Server<
       requestIdHeader: req.headers[NEXT_REQUEST_ID_HEADER],
       htmlRequestIdHeader: req.headers[NEXT_HTML_REQUEST_ID_HEADER],
       url: req.url,
-      createRequestId: nanoid,
     })
     const isMiddlewareInvoke = getRequestMeta(req, 'middlewareInvoke') === true
     const requestInsightsIdentity: RequestInsightsIdentity = isMiddlewareInvoke

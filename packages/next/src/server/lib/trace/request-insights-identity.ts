@@ -20,18 +20,38 @@ export type RequestInsightsIdentity = Readonly<{
   url: string | undefined
 }>
 
+const REQUEST_ID_ALPHABET =
+  '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz'
+
+let cachedNodeRequestIdGenerator: (() => string) | undefined
+
+// Use alphanumeric IDs in Node.js so Request Insights IDs never start with `-`
+// and collide with CLI option parsing (Edge UUIDs already begin with hex).
+export function createRequestInsightsId(): string {
+  if (process.env.NEXT_RUNTIME === 'edge') {
+    return crypto.randomUUID()
+  } else {
+    if (!cachedNodeRequestIdGenerator) {
+      const { customAlphabet } =
+        require('next/dist/compiled/nanoid') as typeof import('next/dist/compiled/nanoid')
+      cachedNodeRequestIdGenerator = customAlphabet(REQUEST_ID_ALPHABET, 21)
+    }
+    return cachedNodeRequestIdGenerator()
+  }
+}
+
 export function resolveRequestInsightsIdentity({
   previousIdentity,
   requestIdHeader,
   htmlRequestIdHeader,
   url,
-  createRequestId,
+  createRequestId = createRequestInsightsId,
 }: {
   previousIdentity: RequestInsightsIdentity | undefined
   requestIdHeader: string | string[] | undefined
   htmlRequestIdHeader: string | string[] | undefined
   url: string | undefined
-  createRequestId: () => string
+  createRequestId?: () => string
 }): RequestInsightsIdentity {
   if (previousIdentity) {
     return previousIdentity

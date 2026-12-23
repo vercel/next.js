@@ -15,6 +15,7 @@ import {
   type SpanStoreRecord,
 } from './span-store'
 import {
+  createRequestInsightsId,
   resolveRequestInsightsIdentity,
   runWithRequestInsightsIdentity,
 } from './request-insights-identity'
@@ -1143,5 +1144,21 @@ describe('request insights', () => {
         )
       )
     ).not.toContain('sk_live_SENTINEL')
+  })
+
+  it('generates CLI-safe alphanumeric request IDs by default', () => {
+    for (let index = 0; index < 200; index++) {
+      const id = createRequestInsightsId()
+      expect(id).toMatch(/^[A-Za-z0-9]{21}$/)
+    }
+
+    const identity = resolveRequestInsightsIdentity({
+      previousIdentity: undefined,
+      requestIdHeader: undefined,
+      htmlRequestIdHeader: undefined,
+      url: '/',
+    })
+    expect(identity.requestId).toMatch(/^[A-Za-z0-9]{21}$/)
+    expect(identity.htmlRequestId).toBe(identity.requestId)
   })
 })
