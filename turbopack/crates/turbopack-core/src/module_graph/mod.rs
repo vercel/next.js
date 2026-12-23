@@ -2636,7 +2636,7 @@ pub mod tests {
         module_graph::{
             chunk_group_info::{
                 AsyncLoaderRelevantChunkGroups, AsyncLoaderRelevantChunkGroupsMap, ChunkGroup,
-                ChunkGroupKey, ChunkGroupKind, EntryHeuristics, chunk_group_at,
+                ChunkGroupId, ChunkGroupKey, EntryHeuristics, chunk_group_at,
             },
             module_batch::{ModuleBatchGroup, ModuleOrBatch},
         },
@@ -4452,9 +4452,9 @@ pub mod tests {
                 .await?
                 .iter()
             {
-                let kind = match &group.kind {
-                    ChunkGroupKind::Entry => "entry",
-                    ChunkGroupKind::Async(_) => "async",
+                let kind = match &*group.id.key().await? {
+                    ChunkGroupKey::Entry(_) => "entry",
+                    ChunkGroupKey::Async(_) => "async",
                     _ => "other",
                 };
                 let chunk_group = chunk_group_info
@@ -4611,11 +4611,13 @@ pub mod tests {
             let name = |m: &ResolvedVc<Box<dyn Module>>| names[m].to_string();
             let info = setup.chunk_group_info.clone();
             let chunk_groups = info.chunk_groups.await?;
+            let parents = info.chunk_group_id_to_index.await?;
             let chunking_heuristics = info.chunking_heuristics.await?;
 
             // Describe chunk groups by name, independent of their index.
             fn describe(
                 info: &[ChunkGroup],
+                parents: &FxHashMap<ChunkGroupId, u32>,
                 index: usize,
                 names: &FxHashMap<ResolvedVc<Box<dyn Module>>, RcStr>,
             ) -> String {
@@ -4626,17 +4628,14 @@ pub mod tests {
                         .collect::<Vec<_>>()
                         .join(",")
                 };
-                match chunk_group_at(info, index).unwrap() {
-                    ChunkGroup::Entry(modules) => format!("entry {}", list(modules)),
-                    ChunkGroup::Async(module) => format!("async {}", names[module]),
-                    ChunkGroup::IsolatedMerged {
-                        parent,
-                        merge_tag,
-                        entries,
-                    } => format!(
+                let chunk_group = chunk_group_at(info, index).unwrap();
+                match chunk_group.key() {
+                    ChunkGroupKey::Entry(modules) => format!("entry {}", list(modules)),
+                    ChunkGroupKey::Async(module) => format!("async {}", names[module]),
+                    ChunkGroupKey::IsolatedMerged { parent, merge_tag } => format!(
                         "isolated merged {merge_tag} [{}] of ({})",
-                        list(entries),
-                        describe(info, *parent, names)
+                        list(&chunk_group.entries().collect::<Vec<_>>()),
+                        describe(info, parents, parents[parent] as usize, names)
                     ),
                     other => panic!("unexpected chunk group {other:?}"),
                 }
@@ -4649,7 +4648,7 @@ pub mod tests {
                 .map(|(module, groups)| {
                     let mut groups = groups
                         .iter()
-                        .map(|i| describe(&chunk_groups, i as usize, names))
+                        .map(|i| describe(&chunk_groups, &parents, i as usize, names))
                         .collect::<Vec<_>>();
                     groups.sort();
                     (name(module), groups)
@@ -4685,7 +4684,7 @@ pub mod tests {
             let mut heuristics = (0..chunk_groups.len())
                 .map(|i| {
                     (
-                        describe(&chunk_groups, i, names),
+                        describe(&chunk_groups, &parents, i, names),
                         chunking_heuristics.clusters[i].clone(),
                         chunking_heuristics.priority_routes.contains(i as u32),
                     )
@@ -4779,8 +4778,10 @@ pub mod tests {
             let names = &setup.module_to_name;
             let info = setup.chunk_group_info.clone();
             let chunk_groups = info.chunk_groups.await?;
-            let describe = |index: u32| match chunk_group_at(&chunk_groups, index as usize) {
-                Ok(ChunkGroup::Entry(modules)) => format!(
+            let describe = |index: u32| match chunk_group_at(&chunk_groups, index as usize)
+                .map(|chunk_group| chunk_group.key())
+            {
+                Ok(ChunkGroupKey::Entry(modules)) => format!(
                     "entry {}",
                     modules
                         .iter()
@@ -4915,34 +4916,29 @@ pub mod tests {
             let names = &setup.module_to_name;
             let info = setup.chunk_group_info.clone();
             let chunk_groups = info.chunk_groups.await?;
+            let parents = info.chunk_group_id_to_index.await?;
 
             fn describe(
                 info: &[ChunkGroup],
+                parents: &FxHashMap<ChunkGroupId, u32>,
                 index: usize,
                 names: &FxHashMap<ResolvedVc<Box<dyn Module>>, RcStr>,
             ) -> String {
-                match chunk_group_at(info, index).unwrap() {
-                    ChunkGroup::Entry(modules) => format!(
-                        "entry {}",
-                        modules
-                            .iter()
-                            .map(|m| names[m].to_string())
-                            .collect::<Vec<_>>()
-                            .join(",")
-                    ),
-                    ChunkGroup::Async(module) => format!("async {}", names[module]),
-                    ChunkGroup::IsolatedMerged {
-                        parent,
-                        merge_tag,
-                        entries,
-                    } => format!(
+                let list = |modules: &[ResolvedVc<Box<dyn Module>>]| {
+                    modules
+                        .iter()
+                        .map(|m| names[m].to_string())
+                        .collect::<Vec<_>>()
+                        .join(",")
+                };
+                let chunk_group = chunk_group_at(info, index).unwrap();
+                match chunk_group.key() {
+                    ChunkGroupKey::Entry(modules) => format!("entry {}", list(modules)),
+                    ChunkGroupKey::Async(module) => format!("async {}", names[module]),
+                    ChunkGroupKey::IsolatedMerged { parent, merge_tag } => format!(
                         "isolated merged {merge_tag} [{}] of ({})",
-                        entries
-                            .iter()
-                            .map(|m| names[m].to_string())
-                            .collect::<Vec<_>>()
-                            .join(","),
-                        describe(info, *parent, names)
+                        list(&chunk_group.entries().collect::<Vec<_>>()),
+                        describe(info, parents, parents[parent] as usize, names)
                     ),
                     other => panic!("unexpected chunk group {other:?}"),
                 }
@@ -4955,7 +4951,7 @@ pub mod tests {
                 .map(|(module, groups)| {
                     let mut groups = groups
                         .iter()
-                        .map(|i| describe(&chunk_groups, i as usize, names))
+                        .map(|i| describe(&chunk_groups, &parents, i as usize, names))
                         .collect::<Vec<_>>();
                     groups.sort();
                     (names[module].to_string(), groups)
@@ -5190,10 +5186,11 @@ pub mod tests {
             .collect::<FxHashMap<_, _>>();
         let info = module_graph.chunk_group_info().await?;
         let chunk_groups = info.chunk_groups.await?;
+        let parents = info.chunk_group_id_to_index.await?;
         let describe = |groups: &Bitset| {
             let mut groups = groups
                 .iter()
-                .map(|index| describe_chunk_group(&chunk_groups, index as usize, &names))
+                .map(|index| describe_chunk_group(&chunk_groups, &parents, index as usize, &names))
                 .collect::<Vec<_>>();
             groups.sort();
             groups
@@ -5306,24 +5303,23 @@ pub mod tests {
 
     fn describe_chunk_group(
         info: &[ChunkGroup],
+        parents: &FxHashMap<ChunkGroupId, u32>,
         index: usize,
         names: &FxHashMap<ResolvedVc<Box<dyn Module>>, RcStr>,
     ) -> String {
         let name = |module: &ResolvedVc<Box<dyn Module>>| names[module].to_string();
-        match chunk_group_at(info, index).unwrap() {
-            ChunkGroup::Entry(modules) => format!(
+        match chunk_group_at(info, index).unwrap().key() {
+            ChunkGroupKey::Entry(modules) => format!(
                 "entry {}",
                 modules.iter().map(name).collect::<Vec<_>>().join(",")
             ),
-            ChunkGroup::Async(module) => format!("async {}", name(module)),
-            ChunkGroup::Shared(module) => format!("shared {}", name(module)),
-            ChunkGroup::Isolated(module) => format!("isolated {}", name(module)),
-            ChunkGroup::Collected(module) => format!("collected {}", name(module)),
-            ChunkGroup::SharedMerged {
-                parent, merge_tag, ..
-            } => format!(
+            ChunkGroupKey::Async(module) => format!("async {}", name(module)),
+            ChunkGroupKey::Shared(module) => format!("shared {}", name(module)),
+            ChunkGroupKey::Isolated(module) => format!("isolated {}", name(module)),
+            ChunkGroupKey::Collected(module) => format!("collected {}", name(module)),
+            ChunkGroupKey::SharedMerged { parent, merge_tag } => format!(
                 "shared merged {merge_tag} of ({})",
-                describe_chunk_group(info, *parent, names)
+                describe_chunk_group(info, parents, parents[parent] as usize, names)
             ),
             other => panic!("unexpected chunk group {other:?}"),
         }
@@ -6135,7 +6131,7 @@ pub mod tests {
         let chunk_group = chunk_group_info
             .get_chunk_group(ChunkGroupKey::Async(a))
             .await?;
-        assert!(matches!(chunk_group, ChunkGroup::Async(m) if m == a));
+        assert!(matches!(chunk_group.key(), ChunkGroupKey::Async(m) if *m == a));
         Ok(ChunkGroupReadsTestResult {
             groups_of_a,
             loader_groups_of_a,
