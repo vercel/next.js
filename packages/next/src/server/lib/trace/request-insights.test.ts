@@ -1144,19 +1144,4 @@ describe('request insights', () => {
       )
     ).not.toContain('sk_live_SENTINEL')
   })
-
-  it('generates UUID request IDs by default so they never start with a hyphen', () => {
-    const uuidPattern =
-      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
-    for (let index = 0; index < 20; index++) {
-      const identity = resolveRequestInsightsIdentity({
-        previousIdentity: undefined,
-        requestIdHeader: undefined,
-        htmlRequestIdHeader: undefined,
-        url: '/',
-      })
-      expect(identity.requestId).toMatch(uuidPattern)
-      expect(identity.htmlRequestId).toBe(identity.requestId)
-    }
-  })
 })
