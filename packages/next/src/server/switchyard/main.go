@@ -1,7 +1,7 @@
 // switchyard owns `next start`'s public port and forwards requests, unchanged,
 // to the Node server on a private loopback port. Once Node sends it a route
 // table, it sends route.go requests that Node would pass on unchanged straight
-// to their Go workers instead (direct.go, and the routing package for the
+// to their Go workers instead (direct.go, and the router package for the
 // decision).
 //
 // Contract with Node (packages/next/src/server/lib/switchyard.ts):

@@ -16,12 +16,12 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/vercel/next.js/packages/next/src/server/switchyard/routing"
+	"github.com/vercel/next.js/packages/next/src/server/switchyard/router"
 )
 
 // switchyard is the public handler. Each request goes either to Node, exactly
 // as in step 1, or straight to a route.go worker when Node's route table says
-// Node would have sent it there unchanged (see the routing package).
+// Node would have sent it there unchanged (see the router package).
 //
 //	client ──► switchyard ──► Node              (default)
 //	                    └───► route.go worker   (direct)
@@ -39,7 +39,7 @@ type switchyard struct {
 // directState is what Switchyard knows from Node: the route table, what Node
 // changes on the way to and from a worker, and the workers that are ready.
 type directState struct {
-	table *routing.Table
+	table *router.Table
 	// Request headers Node removes, by canonical name, and prefixes of the
 	// canonical names it removes ("X-Next-Internal-").
 	strip         map[string]bool
@@ -81,7 +81,7 @@ func (s *directState) choose(r *http.Request) *goUpstream {
 	if s.table == nil {
 		return nil
 	}
-	d := s.table.Decide(routing.Request{
+	d := s.table.Decide(router.Request{
 		Method:   r.Method,
 		Target:   r.RequestURI,
 		Proto:    r.Proto,
@@ -148,7 +148,7 @@ func (f *switchyard) apply(msg controlMessage) {
 // loadTable reads the route table: the routing part, and the "direct" part
 // that says what Node changes on the way to and from a worker.
 func (s *directState) loadTable(data []byte) error {
-	table, err := routing.Load(data)
+	table, err := router.Load(data)
 	if err != nil {
 		return err
 	}
@@ -282,7 +282,7 @@ func (f *switchyard) newDirectProxy(public *net.TCPAddr, upstreamIdle time.Durat
 		// (native-route-proxy.ts) never resends; the request fails and Node
 		// answers its error page. So a GET handler that does its work and
 		// then crashes can run twice here. Requests Go would also resend for
-		// their Idempotency-Key header go to Node (routing.headersNodeHandles).
+		// their Idempotency-Key header go to Node (router.headersNodeHandles).
 		//
 		// Known difference, also on the way to Node: a client's
 		// "Content-Length: 0" on GET, HEAD, DELETE or OPTIONS isn't passed on.

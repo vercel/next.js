@@ -1,4 +1,4 @@
-package routing
+package router
 
 import (
 	"encoding/json"
