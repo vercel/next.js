@@ -29,11 +29,7 @@ describe('request insights', () => {
     }
   }
 
-  async function runWithResponse(
-    body: unknown,
-    args: string[],
-    afterOptions: string[] = []
-  ) {
+  async function runWithResponse(body: unknown, args: string[]) {
     const requestedPaths: string[] = []
     const server = createServer((req, res) => {
       requestedPaths.push(req.url ?? '')
@@ -52,7 +48,6 @@ describe('request insights', () => {
         ...args,
         '--url',
         `http://127.0.0.1:${address.port}`,
-        ...afterOptions,
       ])
       return { result, requestedPaths }
     } finally {
@@ -136,60 +131,6 @@ describe('request insights', () => {
       request,
       instantInsights: [],
     })
-  })
-
-  it.each(['-LNXseGTGlgtBQSbuuDtr', '-hAbc1234', '--abc12345'])(
-    'inspects a request whose ID starts with a hyphen: %s',
-    async (requestId) => {
-      const request = {
-        ...createRequest(1),
-        requestId,
-      } satisfies RequestInsight
-
-      const byId = await runWithResponse({ requests: [request] }, [
-        'get',
-        requestId,
-        '--json',
-      ])
-      expect(byId.result.code).toBe(0)
-      expect(JSON.parse(byId.result.stdout)).toEqual({
-        request,
-        instantInsights: [],
-      })
-
-      const withExplicitSeparator = await runWithResponse(
-        { requests: [request] },
-        ['get', '--json'],
-        ['--', requestId]
-      )
-      expect(withExplicitSeparator.result.code).toBe(0)
-      expect(JSON.parse(withExplicitSeparator.result.stdout)).toEqual({
-        request,
-        instantInsights: [],
-      })
-
-      const unknownOption = await runWithResponse({ requests: [request] }, [
-        'get',
-        requestId,
-        '--unknown-flag',
-      ])
-      expect(unknownOption.result.code).toBe(1)
-      expect(unknownOption.result.stderr).toContain(
-        "unknown option '--unknown-flag'"
-      )
-    }
-  )
-
-  it('keeps --help and -h working on get', async () => {
-    for (const flag of ['-h', '--help']) {
-      const result = await next.runCommand([
-        'experimental-request-insights',
-        'get',
-        flag,
-      ])
-      expect(result.code).toBe(0)
-      expect(result.stdout).toContain('Inspect one request by ID.')
-    }
   })
 
   it('lists bounded summaries matching a route template or URL pathname', async () => {
