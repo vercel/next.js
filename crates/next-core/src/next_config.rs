@@ -1630,10 +1630,10 @@ pub const EDGE_CHUNKING_CONFIG_OPTION_NAMES: ChunkingConfigOptionNames =
     };
 
 /// The chunking config for JS in development, used by the client, Node.js server and edge server
-/// chunking contexts. Shared code is split by chunk groups to avoid duplication, the chunks are
-/// further split into app code and vendor packages, and small chunks are merged. The sizes are of
-/// unminified chunk items. Requests are cheap in development, since chunks are served locally and
-/// uncompressed.
+/// chunking contexts, and by the chunking context for build-time JS evaluation in all modes. Shared
+/// code is split by chunk groups to avoid duplication, the chunks are further split into app code
+/// and vendor packages, and small chunks are merged. The sizes are of unminified chunk items.
+/// Requests are cheap in development, since chunks are served locally and uncompressed.
 pub fn dev_ecmascript_chunking_config() -> ChunkingConfig {
     ChunkingConfig {
         min_chunk_size: 10_000,

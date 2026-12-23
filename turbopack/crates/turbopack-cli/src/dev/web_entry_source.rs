@@ -6,9 +6,7 @@ use turbo_tasks_fs::FileSystemPath;
 use turbopack_browser::{BrowserChunkingContext, react_refresh::assert_can_resolve_react_refresh};
 use turbopack_cli_utils::runtime_entry::{RuntimeEntries, RuntimeEntry};
 use turbopack_core::{
-    chunk::{
-        ChunkableModule, ChunkingConfig, ChunkingContext, EvaluatableAsset, SourceMapSourceType,
-    },
+    chunk::{ChunkableModule, ChunkingContext, EvaluatableAsset, SourceMapSourceType},
     context::AssetContext,
     environment::Environment,
     file_source::FileSource,
@@ -38,6 +36,7 @@ use crate::{
         get_client_resolve_options_context,
     },
     embed_js::embed_file_path,
+    util::dev_ecmascript_chunking_config,
 };
 
 #[turbo_tasks::function]
@@ -62,23 +61,9 @@ pub async fn get_client_chunking_context(
         .source_map_source_type(SourceMapSourceType::AbsoluteFileUri)
         .dynamic_chunk_content_loading(true)
         .nested_async_availability(true)
-        // Splits shared code by chunk groups to avoid duplication, splits the chunks into app code
-        // and vendor packages, and merges small chunks. The sizes are of unminified chunk items.
-        // Requests are cheap in development, since chunks are served locally and uncompressed.
         .chunking_config(
             Vc::<EcmascriptChunkType>::default().to_resolved().await?,
-            ChunkingConfig {
-                min_chunk_size: 10_000,
-                max_chunk_count_per_group: 60,
-                max_merge_chunk_size: 100_000,
-                max_chunk_size: 1_000_000,
-                request_cost: Some(10_000),
-                generate_component_chunks: false,
-                split_shared: true,
-                split_vendor_packages: true,
-                merge_small: true,
-                ..Default::default()
-            },
+            dev_ecmascript_chunking_config(),
         )
         .build(),
     ))
