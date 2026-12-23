@@ -240,7 +240,8 @@ export class WebpackHotMiddleware {
         devIndicatorServerState.disabledUntil = 0
       }
 
-      this.publish({
+      // SYNC initializes this connection. Existing tabs already receive live updates.
+      this.publishToClient(client, {
         type: HMR_MESSAGE_SENT_TO_BROWSER.SYNC,
         hash: stats.hash!,
         errors: [...(stats.errors || []), ...(middlewareStats.errors || [])],
