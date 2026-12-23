@@ -96,6 +96,10 @@ the ancillary files retain the cache's existing multi-file write semantics.
 Custom handlers continue to receive only opaque scoped keys and are never
 queried with the historical pathname.
 
+Each runtime entry records the build id of the server that wrote it. When a
+newer build is copied over the same folder, the filesystem cache treats entries
+of the older build as absent, so it reads the new build's seed or renders again.
+
 ## Deployment behavior
 
 The classic and PPR HTTP suites retain deployment coverage. Vercel already

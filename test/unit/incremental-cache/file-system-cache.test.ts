@@ -285,6 +285,69 @@ describe('FileSystemCache route-scoped build seeds', () => {
     )
   })
 
+  it('reuses a runtime entry only in the build that stored it', async () => {
+    const key = getRouteCacheKey(pathname, owner)
+    // Every server gets its own copy of the folder, as the build id is read once.
+    const startServer = async (
+      name: string,
+      buildId: string,
+      copyOf?: string
+    ) => {
+      const distDir = join(serverDistDir, name)
+      await fs.mkdir(join(distDir, 'server'), { recursive: true })
+      if (copyOf) {
+        await fs.cp(join(serverDistDir, copyOf), distDir, { recursive: true })
+      }
+      await fs.writeFile(join(distDir, 'BUILD_ID'), buildId)
+      return new FileSystemCache({
+        _requestHeaders: {},
+        flushToDisk: true,
+        fs: nodeFs,
+        serverDistDir: join(distDir, 'server'),
+        revalidatedTags: [],
+        maxMemoryCacheSize: 0,
+      })
+    }
+    const createPage = (html: string) => ({
+      kind: CachedRouteKind.PAGES as const,
+      html,
+      pageData: {},
+      headers: undefined,
+      status: 200,
+    })
+
+    const first = await startServer('first', 'build-a')
+    await first.set(key, createPage('build a'), { isFallback: false })
+
+    const restarted = await startServer('restarted', 'build-a', 'first')
+    expect((await restarted.get(key, getContext))?.value).toMatchObject({
+      html: 'build a',
+    })
+
+    const next = await startServer('next', 'build-b', 'first')
+    expect(await next.get(key, getContext)).toBeNull()
+    await next.set(key, createPage('build b'), { isFallback: false })
+    expect((await next.get(key, getContext))?.value).toMatchObject({
+      html: 'build b',
+    })
+  })
+
+  it('prefers the build seed to a runtime entry from another build', async () => {
+    const { key } = await writeSeed()
+    await createCache().get(key, getContext)
+    const scoped = join(serverDistDir, key)
+    const meta = JSON.parse(await fs.readFile(`${scoped}.meta`, 'utf8'))
+    await fs.writeFile(`${scoped}.html`, 'other build html')
+    await fs.writeFile(
+      `${scoped}.meta`,
+      JSON.stringify({ ...meta, routeCacheBuildId: 'other-build' })
+    )
+
+    expect((await createCache().get(key, getContext))?.value).toMatchObject({
+      html: 'build html',
+    })
+  })
+
   it('verifies ownership, promotes all files, and preserves seed age', async () => {
     const modified = new Date(Date.now() - 60_000)
     const { base, key } = await writeSeed({ modified })
