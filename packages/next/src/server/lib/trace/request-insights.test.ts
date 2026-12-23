@@ -21,12 +21,25 @@ import {
   runWithRequestInsightsIdentity,
 } from './request-insights-identity'
 import {
-  createRequestInsightWindowDeltas,
   MAX_LIVE_COMPLETED_REQUEST_INSIGHTS,
   type RequestInsight,
   type RequestInsightWindowDelta,
 } from '../../../shared/lib/request-insights'
-import { updateRequestInsights } from '../../../next-devtools/dev-overlay/shared'
+import {
+  applyRequestInsightsUpdate,
+  createRequestInsightWindowDeltas,
+  type LiveRequestInsight,
+} from '../../../shared/lib/request-insights-live'
+
+function applyWindowUpdate(
+  requests: LiveRequestInsight[],
+  delta: RequestInsightWindowDelta
+) {
+  const result = applyRequestInsightsUpdate(requests, 'window', delta)
+  if (result.kind === 'gap')
+    throw new Error('Unexpected gap in Request Insights journal')
+  return result.kind === 'applied' ? result.requests : requests
+}
 
 function recordSpan(span: Omit<SpanStoreRecord, 'timestamp' | 'category'>) {
   recordStoreSpan({ category: 'application', ...span })
@@ -73,7 +86,7 @@ describe('request insights', () => {
             cursor
           )) {
             updates.push(delta)
-            liveRequests = updateRequestInsights(liveRequests, delta)!
+            liveRequests = applyWindowUpdate(liveRequests, delta)
           }
         }
       )
@@ -1141,7 +1154,7 @@ describe('request insights', () => {
         // Normal rollover sends just the new record, not the retained window.
         expect(delta.reset).toBeUndefined()
         expect(delta.spans.length + delta.fetches.length).toBeLessThanOrEqual(1)
-        requests = updateRequestInsights(requests, delta)!
+        requests = applyWindowUpdate(requests, delta)
         frames++
       }
     })
@@ -1194,7 +1207,7 @@ describe('request insights', () => {
           128
         )
         if (delta.reset) resetOffsets.push(delta.spanOffset)
-        requests = updateRequestInsights(requests, delta)!
+        requests = applyWindowUpdate(requests, delta)
       }
     })
     recordSpan({ name: 'first', requestId })

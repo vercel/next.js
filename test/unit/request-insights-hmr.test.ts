@@ -9,6 +9,7 @@ import {
 } from 'next/dist/server/dev/hot-reloader-types'
 import { isRequestInsightsHmrAllowed } from 'next/dist/server/lib/router-utils/block-cross-site-dev'
 import type { RequestInsightDelta } from 'next/dist/shared/lib/request-insights'
+import { createRequestInsightsConnection } from 'next/dist/client/dev/hot-reloader/app/request-insights-connection'
 
 describe('Request Insights HMR eligibility', () => {
   const hmrPath = '/dev/_next/hmr'
@@ -74,6 +75,40 @@ describe('Request Insights HMR message filtering', () => {
     spans: [],
     fetches: [],
   }
+
+  it.each([false, true])(
+    'pauses deltas and only accepts one recovery reply (valid: %s)',
+    (valid) => {
+      const dispatch = {
+        onRequestInsightsSnapshot: jest
+          .fn()
+          .mockReturnValueOnce(true)
+          .mockReturnValue(valid),
+        onRequestInsightsUpdate: jest
+          .fn()
+          .mockReturnValueOnce(false)
+          .mockReturnValue(true),
+      }
+      const request = jest.fn(() => true)
+      const socket = createRequestInsightsConnection(dispatch, request)
+      const snapshot = { requests: [{ ...insight, spanWindowStart: 0 }] }
+      socket.sync(snapshot, true)
+      socket.recover(snapshot) // unsolicited
+      socket.update('legacy', insight)
+      socket.update('legacy', insight) // not applied while awaiting snapshot
+      expect(dispatch.onRequestInsightsUpdate).toHaveBeenCalledTimes(1)
+      expect(dispatch.onRequestInsightsSnapshot).toHaveBeenCalledTimes(1)
+      expect(request).toHaveBeenCalledTimes(1)
+      socket.recover(snapshot)
+      socket.recover(snapshot)
+      socket.update('legacy', insight)
+      expect(dispatch.onRequestInsightsUpdate).toHaveBeenCalledTimes(
+        valid ? 2 : 1
+      )
+      expect(dispatch.onRequestInsightsSnapshot).toHaveBeenCalledTimes(2)
+      expect(request).toHaveBeenCalledTimes(1)
+    }
+  )
 
   it('keeps ordinary SYNC fields and does not mutate the shared snapshot', () => {
     const ordinarySync: SyncMessage = {
