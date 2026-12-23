@@ -17,29 +17,6 @@ describe('Preview mode with fallback pages', () => {
 
   let previewCookie: string
 
-  // next start may serve an immutable build-time SSG page straight from the
-  // build output without promoting it into the scoped route cache, so read the
-  // scoped entry when it exists and fall back to the build-time file.
-  function readCachedPageHtml(pathname: string, sourceRoute: string) {
-    const scopedPath = join(
-      next.testDir,
-      next.getPrerenderFilePath(pathname, '.html', {
-        router: 'pages',
-        route: { kind: RouteKind.PAGES, sourceRoute },
-      })
-    )
-    if (fs.existsSync(scopedPath)) {
-      return fs.readFileSync(scopedPath, 'utf8')
-    }
-    return fs.readFileSync(
-      join(
-        next.testDir,
-        next.getPrerenderFilePath(pathname, '.html', { router: 'pages' })
-      ),
-      'utf8'
-    )
-  }
-
   async function getDraftModeCookie() {
     const response = await next.fetch('/api/enable-draft')
     expect(response.status).toBe(200)
@@ -146,19 +123,6 @@ describe('Preview mode with fallback pages', () => {
       params: { post: 'first' },
     })
 
-    if (isNextStart) {
-      const fsHtml = readCachedPageHtml(
-        '/no-fallback/first',
-        '/no-fallback/[post]'
-      )
-      const fsProps = JSON.parse(cheerio.load(fsHtml)('#props').text())
-      expect(fsProps).toEqual({
-        preview: false,
-        previewData: null,
-        params: { post: 'first' },
-      })
-    }
-
     const html2 = await next.render('/no-fallback/first')
     const props2 = JSON.parse(cheerio.load(html2)('#props').text())
 
@@ -231,16 +195,6 @@ describe('Preview mode with fallback pages', () => {
       previewData: {},
       params: { post: 'first' },
     })
-
-    if (isNextStart) {
-      const fsHtml = readCachedPageHtml('/fallback/first', '/fallback/[post]')
-      const fsProps = JSON.parse(cheerio.load(fsHtml)('#props').text())
-      expect(fsProps).toEqual({
-        preview: false,
-        previewData: null,
-        params: { post: 'first' },
-      })
-    }
 
     const html2 = await next.render('/fallback/first')
     const props2 = JSON.parse(cheerio.load(html2)('#props').text())

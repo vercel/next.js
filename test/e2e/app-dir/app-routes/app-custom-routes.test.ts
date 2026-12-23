@@ -77,35 +77,38 @@ describe('app-custom-routes', () => {
 
   describe('works with generateStaticParams correctly', () => {
     it.each([
-      '/static/first/data.json',
-      '/static/second/data.json',
-      '/static/three/data.json',
-    ])('responds correctly on %s', async (path) => {
+      { path: '/static/first/data.json', generatedAtRuntime: false },
+      { path: '/static/second/data.json', generatedAtRuntime: false },
+      { path: '/static/three/data.json', generatedAtRuntime: true },
+    ])('responds correctly on $path', async ({ path, generatedAtRuntime }) => {
       expect(JSON.parse(await next.render(basePath + path))).toEqual({
         params: { slug: path.split('/', 3)[2] },
         now: expect.any(Number),
       })
-      if (isNextStart) {
-        // Paths generated at runtime land in the scoped route cache. next start
-        // may serve build-time paths straight from the build output without
-        // promoting them, so accept the build-time file for those.
-        const readCacheEntry = async (extension: '.body' | '.meta') =>
-          (await next
-            .readFile(
-              next.getPrerenderFilePath(path, extension, {
+      // Only paths generated at runtime write a route cache entry. Build-time
+      // paths can be served straight from the build output.
+      if (isNextStart && generatedAtRuntime) {
+        await check(async () => {
+          expect(
+            await next.readFile(
+              next.getPrerenderFilePath(path, '.body', {
                 route: {
                   kind: RouteKind.APP_ROUTE,
                   sourceRoute: '/static/[slug]/data.json/route',
                 },
               })
             )
-            .catch(() => '')) ||
-          (await next
-            .readFile(next.getPrerenderFilePath(path, extension))
-            .catch(() => ''))
-        await check(async () => {
-          expect(await readCacheEntry('.body')).toBeTruthy()
-          expect(await readCacheEntry('.meta')).toBeTruthy()
+          ).toBeTruthy()
+          expect(
+            await next.readFile(
+              next.getPrerenderFilePath(path, '.meta', {
+                route: {
+                  kind: RouteKind.APP_ROUTE,
+                  sourceRoute: '/static/[slug]/data.json/route',
+                },
+              })
+            )
+          ).toBeTruthy()
           return 'success'
         }, 'success')
       }
