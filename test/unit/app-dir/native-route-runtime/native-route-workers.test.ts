@@ -3,6 +3,7 @@ import { EventEmitter } from 'events'
 import { promises as fs } from 'fs'
 import http from 'http'
 import type { AddressInfo } from 'net'
+import { basename } from 'path'
 import { PassThrough } from 'stream'
 import {
   NativeRouteManager,
@@ -49,11 +50,13 @@ describe('native route worker events', () => {
       else holdReadiness = ready
       return child as unknown as childProcess.ChildProcess
     })
-    // Each entry names its own executable, so each gets its own worker.
-    jest.spyOn(fs, 'readFile').mockImplementation(async (file) =>
-      JSON.stringify({
-        executable: String(file).endsWith('b.native.json') ? 'b' : 'a',
-        route: String(file).endsWith('b.native.json') ? '/b' : '/a',
+    // Only b needs a different executable. The wrong entry names a's route.
+    jest.spyOn(fs, 'readFile').mockImplementation(async (file) => {
+      const name = basename(String(file), '.native.json')
+      if (name === 'missing') throw new Error('missing descriptor')
+      return JSON.stringify({
+        executable: name === 'b' ? 'b' : 'a',
+        route: name === 'wrong' ? '/a' : '/' + name,
         goos: process.platform === 'win32' ? 'windows' : process.platform,
         goarch:
           process.arch === 'x64'
@@ -62,7 +65,7 @@ describe('native route worker events', () => {
               ? '386'
               : process.arch,
       })
-    )
+    })
     events = []
     manager = new NativeRouteManager(__dirname, false, (event) =>
       events.push(event)
@@ -131,6 +134,43 @@ describe('native route worker events', () => {
       { event: 'gone', address: address(), token: tokens[0] },
     ])
     expect(events).toEqual([announced('/a', tokens[1])])
+  })
+
+  it('announces only validated siblings and replaces them together on restart', async () => {
+    const read = jest.mocked(fs.readFile)
+    manager = new NativeRouteManager(
+      __dirname,
+      false,
+      (event) => events.push(event),
+      ['a', 'b', 'c', 'wrong', 'missing'].map((name) => ({
+        page: '/' + name,
+        pathname: '/' + name,
+        entry: name + '.native.json',
+      }))
+    )
+    expect(read).not.toHaveBeenCalled()
+    expect(children).toHaveLength(0)
+    const requests = await Promise.all([get('a'), get('a')])
+    expect(requests.map(({ status }) => status)).toEqual([200, 200])
+    expect(events).toEqual([
+      announced('/a', tokens[0]),
+      announced('/c', tokens[0]),
+    ])
+    expect(read).toHaveBeenCalledTimes(5)
+    await get('c')
+    expect(read).toHaveBeenCalledTimes(5)
+    expect(children).toHaveLength(1)
+
+    exit(children[0])
+    await get('c')
+    expect(events.slice(2)).toEqual([
+      { event: 'gone', address: address(), token: tokens[0] },
+      announced('/a', tokens[1]),
+      announced('/c', tokens[1]),
+    ])
+    // The missing descriptor can be read again on a real request.
+    expect((await get('missing')).status).toBe(500)
+    expect(read).toHaveBeenCalledTimes(7)
   })
 
   it('announces each page once per worker', async () => {
