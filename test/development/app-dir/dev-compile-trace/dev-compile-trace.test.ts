@@ -88,7 +88,10 @@ describe.each([
 describe('dev compile trace after a compilation error', () => {
   const { next } = nextTestSetup({
     files: __dirname,
-    env: { NEXT_EXIT_TIMEOUT_MS: '30000' },
+    env: {
+      NEXT_EXIT_TIMEOUT_MS: '30000',
+      TEST_ENABLE_REQUEST_INSIGHTS: '1',
+    },
   })
 
   it('closes the failed compile span and records the next cold route', async () => {
@@ -99,6 +102,24 @@ describe('dev compile trace after a compilation error', () => {
     expect((await next.fetch('/broken')).status).toBe(500)
     await next.deleteFile('app/broken/page.tsx')
     expect(await next.render('/')).toContain('hello world')
+    await retry(async () => {
+      const response = await next.fetch('/_next/development/request-insights')
+      expect(response.ok).toBe(true)
+      const { requests } = (await response.json()) as {
+        requests: RequestInsight[]
+      }
+      const compileStatuses = (route: string) =>
+        requests
+          .filter((request) => request.url === route)
+          .flatMap((request) => request.spans)
+          .filter(
+            (span) => span.attributes?.['next.span_type'] === 'compile-path'
+          )
+          .map((span) => span.status)
+      // The error response can also cause a successful fallback compilation.
+      expect(compileStatuses('/broken')).toContain('error')
+      expect(compileStatuses('/')).toEqual(['ok'])
+    })
     await next.stop('SIGTERM')
 
     await retry(async () => {
