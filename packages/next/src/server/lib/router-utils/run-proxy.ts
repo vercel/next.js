@@ -9,7 +9,7 @@ import { addRequestMeta } from '../../request-meta'
 
 const debug = setupDebug('next:router-server:resolve-routes')
 
-type ProxyResult = {
+export type ProxyResult = {
   status: number
   headers: Headers
   bodyStream?: ReadableStream
