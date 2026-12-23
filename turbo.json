@@ -1530,8 +1530,7 @@
         "@next/mcp#build",
         "@next/routing#build",
         "@next/third-parties#build",
-        "@next/swc#ci:build-native",
-        "//#ci:fetch-test-timings"
+        "@next/swc#ci:build-native"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -1589,8 +1588,7 @@
         "@next/mcp#build",
         "@next/routing#build",
         "@next/third-parties#build",
-        "@next/swc#ci:build-native",
-        "//#ci:fetch-test-timings"
+        "@next/swc#ci:build-native"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -1648,8 +1646,7 @@
         "@next/mcp#build",
         "@next/routing#build",
         "@next/third-parties#build",
-        "@next/swc#ci:build-native",
-        "//#ci:fetch-test-timings"
+        "@next/swc#ci:build-native"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -1707,8 +1704,7 @@
         "@next/mcp#build",
         "@next/routing#build",
         "@next/third-parties#build",
-        "@next/swc#ci:build-native",
-        "//#ci:fetch-test-timings"
+        "@next/swc#ci:build-native"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -1766,8 +1762,7 @@
         "@next/mcp#build",
         "@next/routing#build",
         "@next/third-parties#build",
-        "@next/swc#ci:build-native",
-        "//#ci:fetch-test-timings"
+        "@next/swc#ci:build-native"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -1825,8 +1820,7 @@
         "@next/mcp#build",
         "@next/routing#build",
         "@next/third-parties#build",
-        "@next/swc#ci:build-native",
-        "//#ci:fetch-test-timings"
+        "@next/swc#ci:build-native"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -1884,8 +1878,7 @@
         "@next/mcp#build",
         "@next/routing#build",
         "@next/third-parties#build",
-        "@next/swc#ci:build-native",
-        "//#ci:fetch-test-timings"
+        "@next/swc#ci:build-native"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -1943,8 +1936,7 @@
         "@next/mcp#build",
         "@next/routing#build",
         "@next/third-parties#build",
-        "@next/swc#ci:build-native",
-        "//#ci:fetch-test-timings"
+        "@next/swc#ci:build-native"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -2002,8 +1994,7 @@
         "@next/mcp#build",
         "@next/routing#build",
         "@next/third-parties#build",
-        "@next/swc#ci:build-native",
-        "//#ci:fetch-test-timings"
+        "@next/swc#ci:build-native"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -2061,8 +2052,7 @@
         "@next/mcp#build",
         "@next/routing#build",
         "@next/third-parties#build",
-        "@next/swc#ci:build-native",
-        "//#ci:fetch-test-timings"
+        "@next/swc#ci:build-native"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -2120,8 +2110,7 @@
         "@next/mcp#build",
         "@next/routing#build",
         "@next/third-parties#build",
-        "@next/swc#ci:build-native",
-        "//#ci:fetch-test-timings"
+        "@next/swc#ci:build-native"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -2179,8 +2168,7 @@
         "@next/mcp#build",
         "@next/routing#build",
         "@next/third-parties#build",
-        "@next/swc#ci:build-native",
-        "//#ci:fetch-test-timings"
+        "@next/swc#ci:build-native"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -2238,8 +2226,7 @@
         "@next/mcp#build",
         "@next/routing#build",
         "@next/third-parties#build",
-        "@next/swc#ci:build-native",
-        "//#ci:fetch-test-timings"
+        "@next/swc#ci:build-native"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -2301,8 +2288,7 @@
         "@next/mcp#build",
         "@next/routing#build",
         "@next/third-parties#build",
-        "@next/swc#ci:build-native",
-        "//#ci:fetch-test-timings"
+        "@next/swc#ci:build-native"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -2364,8 +2350,7 @@
         "@next/mcp#build",
         "@next/routing#build",
         "@next/third-parties#build",
-        "@next/swc#ci:build-native",
-        "//#ci:fetch-test-timings"
+        "@next/swc#ci:build-native"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -2427,8 +2412,7 @@
         "@next/mcp#build",
         "@next/routing#build",
         "@next/third-parties#build",
-        "@next/swc#ci:build-native",
-        "//#ci:fetch-test-timings"
+        "@next/swc#ci:build-native"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -2490,8 +2474,7 @@
         "@next/mcp#build",
         "@next/routing#build",
         "@next/third-parties#build",
-        "@next/swc#ci:build-native",
-        "//#ci:fetch-test-timings"
+        "@next/swc#ci:build-native"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -2553,8 +2536,7 @@
         "@next/mcp#build",
         "@next/routing#build",
         "@next/third-parties#build",
-        "@next/swc#ci:build-native",
-        "//#ci:fetch-test-timings"
+        "@next/swc#ci:build-native"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -2616,8 +2598,7 @@
         "@next/mcp#build",
         "@next/routing#build",
         "@next/third-parties#build",
-        "@next/swc#ci:build-native",
-        "//#ci:fetch-test-timings"
+        "@next/swc#ci:build-native"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -2679,8 +2660,7 @@
         "@next/mcp#build",
         "@next/routing#build",
         "@next/third-parties#build",
-        "@next/swc#ci:build-native",
-        "//#ci:fetch-test-timings"
+        "@next/swc#ci:build-native"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -2742,8 +2722,7 @@
         "@next/mcp#build",
         "@next/routing#build",
         "@next/third-parties#build",
-        "@next/swc#ci:build-native",
-        "//#ci:fetch-test-timings"
+        "@next/swc#ci:build-native"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -2805,8 +2784,7 @@
         "@next/mcp#build",
         "@next/routing#build",
         "@next/third-parties#build",
-        "@next/swc#ci:build-native",
-        "//#ci:fetch-test-timings"
+        "@next/swc#ci:build-native"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -2868,8 +2846,7 @@
         "@next/mcp#build",
         "@next/routing#build",
         "@next/third-parties#build",
-        "@next/swc#ci:build-native",
-        "//#ci:fetch-test-timings"
+        "@next/swc#ci:build-native"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -2931,8 +2908,7 @@
         "@next/mcp#build",
         "@next/routing#build",
         "@next/third-parties#build",
-        "@next/swc#ci:build-native",
-        "//#ci:fetch-test-timings"
+        "@next/swc#ci:build-native"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",

@@ -15,6 +15,8 @@ export IS_TURBOPACK_TEST=1
 export __NEXT_EXPERIMENTAL_STRICT_ROUTE_TYPES=true
 export RUST_BACKTRACE=1
 
+bash scripts/vercel-ci/fetch-test-timings.sh
+
 # Limit Go build parallelism for concurrent native Go route tests, matching
 # .github/workflows/build_reusable.yml (limitGoBuildParallelism: true).
 if [ -z "${TURBOPACK_GO:-}" ] && [ "$(nproc)" -gt 4 ]; then
