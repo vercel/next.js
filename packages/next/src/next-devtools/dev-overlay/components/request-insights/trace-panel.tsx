@@ -11,8 +11,6 @@ import {
 import { ContextMenu } from '@base-ui-components/react/context-menu'
 import type { RequestInsight } from '../../../shared/request-insights'
 import { useDevOverlayContext } from '../../../dev-overlay.browser'
-import { openInEditor } from '../../utils/use-open-in-editor'
-import { getOriginalStackFrames } from '../../../shared/stack-frame'
 import { Tooltip } from '../tooltip/tooltip'
 import { formatDuration } from '../../../../shared/lib/format-duration'
 import { getRequestInsightSpanAgentPrompt } from './request-label'
@@ -54,49 +52,6 @@ export function Trace({
   const [isTraceFocused, setIsTraceFocused] = useState(false)
   const [isTraceTooltipOpen, setIsTraceTooltipOpen] = useState(false)
   const traceRowsRef = useRef<HTMLDivElement>(null)
-  const openingLocationRef = useRef(false)
-  const locationGenerationRef = useRef(0)
-  const [locationMessage, setLocationMessage] = useState<string | null>(null)
-  useEffect(() => {
-    const generation = locationGenerationRef.current
-    return () => {
-      locationGenerationRef.current = generation + 1
-    }
-  }, [request.requestId])
-  const openReactLocation = useCallback(async (item: TraceItem) => {
-    const source = item.reactTiming?.source
-    if (!source || openingLocationRef.current) return
-    openingLocationRef.current = true
-    const generation = locationGenerationRef.current
-    const kind = item.reactTiming?.kind === 'await' ? 'Await' : 'Render'
-    setLocationMessage(`Opening ${kind.toLowerCase()} location…`)
-    try {
-      const [result] = await getOriginalStackFrames([source], 'server', true)
-      if (generation !== locationGenerationRef.current) return
-      const frame = result?.originalStackFrame
-      if (
-        result?.error ||
-        result?.ignored ||
-        result?.external ||
-        !frame?.file ||
-        frame.line1 == null ||
-        frame.column1 == null
-      ) {
-        setLocationMessage(`${kind} location unavailable.`)
-        return
-      }
-      const opened = await openInEditor(frame)
-      if (generation === locationGenerationRef.current)
-        setLocationMessage(
-          opened ? null : `Could not open ${kind.toLowerCase()} location.`
-        )
-    } catch {
-      if (generation === locationGenerationRef.current)
-        setLocationMessage(`Could not open ${kind.toLowerCase()} location.`)
-    } finally {
-      openingLocationRef.current = false
-    }
-  }, [])
   const shouldScrollActiveItemIntoViewRef = useRef(false)
   const traceId = useId()
   const itemLabel = title === 'Trace' ? 'span' : 'interval'
@@ -170,12 +125,7 @@ export function Trace({
         safeActiveItemIndex !== -1
       ) {
         event.preventDefault()
-        const item = items[safeActiveItemIndex]
-        if (event.key === 'Enter' && item.reactTiming?.source) {
-          void openReactLocation(item)
-        } else {
-          setInspectedItemId(item.id)
-        }
+        setInspectedItemId(items[safeActiveItemIndex].id)
         return
       }
 
@@ -193,13 +143,7 @@ export function Trace({
       setHoveredItemId(null)
       setActiveItemId(items[nextIndex]?.id ?? null)
     },
-    [
-      activeItemIndex,
-      inspectedItem,
-      items,
-      openReactLocation,
-      safeActiveItemIndex,
-    ]
+    [activeItemIndex, inspectedItem, items, safeActiveItemIndex]
   )
   const handleTracePointerMove = useCallback(
     (event: PointerEvent<HTMLDivElement>) => {
@@ -238,11 +182,6 @@ export function Trace({
           {items.length === 1 ? '' : 's'} · {formatDuration(range.durationMs)}
         </div>
       </div>
-      {locationMessage ? (
-        <p role="status" className="request-insights-section-note">
-          {locationMessage}
-        </p>
-      ) : null}
       <div className="request-insights-trace-viewport">
         <div
           className="request-insights-trace"
@@ -301,19 +240,10 @@ export function Trace({
               {items.map((item, index) => {
                 const position = getTracePosition(item, range)
                 const description = getTraceItemDescription(item, range)
-                let sourceTitle: string | undefined
-                let accessibleDescription = description
-                if (item.reactTiming?.source) {
-                  const locationKind =
-                    item.reactTiming.kind === 'await' ? 'await' : 'render'
-                  sourceTitle = `Open ${locationKind} location`
-                  accessibleDescription = `${description}. Press Enter to open ${locationKind} location.`
-                }
 
                 return (
                   <TraceSpanContextMenu
                     item={item}
-                    onOpenReactLocation={openReactLocation}
                     key={item.id}
                     onOpenChange={(open) => {
                       setContextMenuItemId((openItemId) => {
@@ -328,7 +258,7 @@ export function Trace({
                     shadowRoot={shadowRoot}
                   >
                     <div
-                      aria-label={accessibleDescription}
+                      aria-label={description}
                       aria-selected={
                         isTraceFocused && index === safeActiveItemIndex
                       }
@@ -340,16 +270,9 @@ export function Trace({
                       data-trace-item-id={item.id}
                       data-trace-index={index}
                       id={`${traceId}-item-${index}`}
-                      onClick={(event) => {
+                      onClick={() => {
                         setActiveItemId(item.id)
-                        if (
-                          event.target instanceof Element &&
-                          event.target.closest('[data-react-source-link]')
-                        ) {
-                          void openReactLocation(item)
-                        } else {
-                          setInspectedItemId(item.id)
-                        }
+                        setInspectedItemId(item.id)
                       }}
                       onContextMenu={() => setActiveItemId(item.id)}
                       ref={
@@ -361,10 +284,6 @@ export function Trace({
                     >
                       <span
                         className="request-insights-span-name"
-                        data-react-source-link={
-                          item.reactTiming?.source ? '' : undefined
-                        }
-                        title={sourceTitle}
                         style={{ paddingLeft: `${item.depth * 14 + 4}px` }}
                       >
                         <span className="request-insights-span-label">
@@ -533,7 +452,6 @@ function TraceSpanContextMenu({
   children,
   item,
   onOpenChange,
-  onOpenReactLocation,
   open,
   request,
   shadowRoot,
@@ -541,7 +459,6 @@ function TraceSpanContextMenu({
   children: ReactElement<Record<string, unknown>>
   item: TraceItem
   onOpenChange: (open: boolean) => void
-  onOpenReactLocation?: (item: TraceItem) => Promise<void>
   open: boolean
   request: RequestInsight
   shadowRoot: ShadowRoot
@@ -552,18 +469,6 @@ function TraceSpanContextMenu({
   }
 
   const label = item.fullLabel ?? item.label
-  let openLocationItem
-  if (item.reactTiming?.source && onOpenReactLocation) {
-    const locationKind = item.reactTiming.kind === 'await' ? 'await' : 'render'
-    openLocationItem = (
-      <ContextMenu.Item
-        className="request-insights-context-item"
-        onClick={() => void onOpenReactLocation(item)}
-      >
-        Open {locationKind} location
-      </ContextMenu.Item>
-    )
-  }
 
   return (
     <ContextMenu.Root onOpenChange={onOpenChange} open={open}>
@@ -598,7 +503,6 @@ function TraceSpanContextMenu({
               getValue={() => spanId}
               label="Copy span ID"
             />
-            {openLocationItem}
             <RequestContextMenuItem
               getValue={() =>
                 getRequestInsightSpanAgentPrompt(
@@ -621,7 +525,5 @@ function getTraceItemDescription(
   range: ReturnType<typeof getTraceRange>
 ): string {
   const position = getTracePosition(item, range)
-  const timing = `${item.fullLabel ?? item.label} · +${formatDuration(position.offsetMs)} · ${formatDuration(item.durationMs)}`
-  const componentPath = item.reactTiming?.componentPath
-  return componentPath ? `${timing}\nOwner path: ${componentPath}` : timing
+  return `${item.fullLabel ?? item.label} · +${formatDuration(position.offsetMs)} · ${formatDuration(item.durationMs)}`
 }

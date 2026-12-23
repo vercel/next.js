@@ -11,20 +11,7 @@ describe('request insights', () => {
   // Request Insights receives React timings only over Turbopack's HMR socket.
   // @force-gate turbopack
   it('expands React timings separately and preserves span inspection', async () => {
-    const editorRequests: URL[] = []
-    let mappingRequests = 0
-    const browser = await next.browser('/', {
-      async beforePageLoad(page) {
-        await page.route('**/__nextjs_launch-editor**', async (route) => {
-          editorRequests.push(new URL(route.request().url()))
-          await route.fulfill({ status: 204 })
-        })
-        page.on('request', (request) => {
-          if (request.url().includes('/__nextjs_original-stack-frames'))
-            mappingRequests++
-        })
-      },
-    })
+    const browser = await next.browser('/')
     await openRequestInsightsPanel(browser)
     const group = browser
       .locator('nextjs-portal .request-insights-react-toggle')
@@ -43,40 +30,6 @@ describe('request insights', () => {
     await retry(async () => {
       expect(await intervals.count()).toBeGreaterThan(0)
     })
-    const greeting = browser.locator(
-      'nextjs-portal [data-react-kind="component"]:has-text("render Greeting")'
-    )
-    expect(mappingRequests).toBe(0)
-    await greeting.locator('[data-react-source-link]').click()
-    await retry(async () => {
-      expect(editorRequests).toHaveLength(1)
-    })
-    expect(editorRequests[0].searchParams.get('file')).toMatch(
-      /app\/page\.tsx$/
-    )
-    expect(editorRequests[0].searchParams.get('line1')).toBe('6')
-    expect(
-      Number(editorRequests[0].searchParams.get('column1'))
-    ).toBeGreaterThan(0)
-    await greeting.click({ button: 'right' })
-    await browser
-      .locator('nextjs-portal .request-insights-context-menu')
-      .getByText('Open render location', { exact: true })
-      .click()
-    await retry(async () => {
-      expect(editorRequests).toHaveLength(2)
-    })
-    expect(editorRequests[1].search).toBe(editorRequests[0].search)
-    await browser
-      .locator(
-        'nextjs-portal .request-insights-react-pass .request-insights-trace-rows'
-      )
-      .focus()
-    await browser.keydown('Enter')
-    await retry(async () => {
-      expect(editorRequests).toHaveLength(3)
-    })
-    expect(editorRequests[2].search).toBe(editorRequests[0].search)
     const interval = intervals.first()
     const spanId = await interval.getAttribute('data-trace-item-id')
     await interval.hover()
@@ -113,7 +66,7 @@ describe('request insights', () => {
 
   // Request Insights receives React timings only over Turbopack's HMR socket.
   // @force-gate turbopack
-  it('records browser-decoded React timings for initial loads, navigation and action responses', async () => {
+  it('attributes React performance measures to initial loads, navigation and action responses', async () => {
     type BrowserRequest = {
       requestId: string
       htmlRequestId: string
@@ -122,7 +75,17 @@ describe('request insights', () => {
     let navigation: BrowserRequest | undefined
     let action: BrowserRequest | undefined
     const browser = await next.browser('/decoder-observations', {
-      beforePageLoad(page) {
+      async beforePageLoad(page) {
+        await page.addInitScript(() => {
+          const values: unknown[] = []
+          Reflect.set(window, '__riMeasures', values)
+          new PerformanceObserver((list) => {
+            for (const entry of list.getEntries()) {
+              const detail = (entry as PerformanceMeasure).detail?.react
+              if (detail) values.push([entry.name, detail])
+            }
+          }).observe({ type: 'measure' })
+        })
         page.on('request', (request) => {
           if (
             new URL(request.url()).pathname !==
@@ -170,6 +133,14 @@ describe('request insights', () => {
       expect(identity.requestId).toBeTruthy()
       expect(identity.htmlRequestId).toBeTruthy()
       await retry(async () => {
+        expect(await browser.eval('window.__riMeasures')).toContainEqual([
+          expect.stringContaining('DecoderObservedContent'),
+          expect.objectContaining({
+            version: 1,
+            requestId: identity.requestId,
+            kind: 'component',
+          }),
+        ])
         const snapshot = await readSnapshot()
         const matches = snapshot.requests.filter(
           (entry) =>
@@ -282,6 +253,40 @@ describe('request insights', () => {
     await waitForNoRedbox(browser)
   })
 
+
+  // Webpack can decode React Flight but doesn't transport browser timings.
+  // @force-gate !turbopack
+  it('does not collect browser React timings under webpack', async () => {
+    const timingMessages: string[] = []
+    const browser = await next.browser('/decoder-observations', {
+      beforePageLoad(page) {
+        page.on('websocket', (socket) => {
+          socket.on('framesent', ({ payload }) => {
+            if (
+              typeof payload === 'string' &&
+              payload.includes('react-debug-timings')
+            ) {
+              timingMessages.push(payload)
+            }
+          })
+        })
+      },
+    })
+    await browser.elementById('decoder-navigation').click()
+    expect(await browser.elementById('decoder-generation').text()).not.toBe('')
+    const { requests }: { requests: RequestInsight[] } = await next
+      .fetch('/_next/development/request-insights')
+      .then((response) => response.json())
+    const request = requests.find(
+      ({ route, kind }) =>
+        route === '/decoder-observations/destination' && kind === 'request'
+    )
+    expect(request).toBeDefined()
+    expect(
+      request!.spans.some(({ attributes }) => attributes?.['next.rsc.kind'])
+    ).toBe(false)
+    expect(timingMessages).toEqual([])
+  })
 
   async function openRequestInsightsPanel(
     browser: Awaited<ReturnType<typeof next.browser>>

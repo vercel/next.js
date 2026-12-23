@@ -4,14 +4,6 @@ export type ReactTimingRecord = {
   name: string
   environment: string
   outcome?: 'completed' | 'errored' | 'aborted'
-  ownerName?: string
-  componentPath?: string
-  source?: {
-    file: string
-    methodName: string
-    line: number
-    column: number
-  }
   startTime: number
   durationMs: number
 }
