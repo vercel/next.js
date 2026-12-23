@@ -333,8 +333,10 @@ function toTimingsMap(hash) {
 /**
  * Fetches the timings of every variant, plus the legacy shared map as a
  * fallback, in the versioned format consumed by `normalizeTimings`.
- * Returns `null` when no timings are available at all. Also prunes expired
- * variants from the index (see MAINTAIN_VARIANTS_SCRIPT).
+ * Returns `null` when no KV client is configured, an empty version-2 snapshot
+ * when a healthy KV store has no timings yet, and throws when KV reads fail
+ * without returning any timing data. Also prunes expired variants from the
+ * index (see MAINTAIN_VARIANTS_SCRIPT).
  *
  * @param {any} client KV client
  * @param {typeof retryKVOperation} retry
@@ -347,6 +349,7 @@ async function fetchTestTimings(client, retry) {
 
   /** @type {Record<string, Record<string, number>>} */
   let variants = {}
+  let variantFetchFailed = false
   try {
     variants = await retry(async () => {
       /** @type {string[]} */
@@ -364,6 +367,7 @@ async function fetchTestTimings(client, retry) {
       return result
     }, 'fetch variant timings')
   } catch (err) {
+    variantFetchFailed = true
     console.log('Failed to fetch variant timings:', err.message)
   }
 
@@ -382,17 +386,22 @@ async function fetchTestTimings(client, retry) {
 
   /** @type {Record<string, number>} */
   let legacy = {}
+  let legacyFetchFailed = false
   try {
     legacy = toTimingsMap(
       await retry(() => client.get(KV_TIMINGS_KEY), 'fetch legacy timings')
     )
   } catch (err) {
+    legacyFetchFailed = true
     console.log('Failed to fetch legacy timings:', err.message)
   }
 
   if (Object.keys(variants).length === 0 && Object.keys(legacy).length === 0) {
+    if (variantFetchFailed || legacyFetchFailed) {
+      throw new Error('Failed to fetch timing data from KV store')
+    }
     console.log('No timing data found in KV store')
-    return null
+    return { version: 2, variants: {}, legacy: {} }
   }
   return { version: 2, variants, legacy }
 }
