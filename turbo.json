@@ -800,14 +800,13 @@
         "!test/unit/**"
       ],
       "passThroughEnv": [
-        "VERCEL_CI_PLAYWRIGHT_IMAGE",
         "TURBO_TOKEN",
         "TURBO_TEAM",
         "TURBO_API",
         "KV_REST_API_URL",
         "KV_REST_API_TOKEN"
       ],
-      "tags": ["ci", "ci:cpus:16"]
+      "tags": ["ci", "ci:cpus:16", "ci:os:ubuntu"]
     },
     "//#ci:test-cache-components-dev:2": {
       "dependsOn": [
@@ -861,14 +860,13 @@
         "!test/unit/**"
       ],
       "passThroughEnv": [
-        "VERCEL_CI_PLAYWRIGHT_IMAGE",
         "TURBO_TOKEN",
         "TURBO_TEAM",
         "TURBO_API",
         "KV_REST_API_URL",
         "KV_REST_API_TOKEN"
       ],
-      "tags": ["ci", "ci:cpus:16"]
+      "tags": ["ci", "ci:cpus:16", "ci:os:ubuntu"]
     },
     "//#ci:test-cache-components-dev:3": {
       "dependsOn": [
@@ -922,14 +920,13 @@
         "!test/unit/**"
       ],
       "passThroughEnv": [
-        "VERCEL_CI_PLAYWRIGHT_IMAGE",
         "TURBO_TOKEN",
         "TURBO_TEAM",
         "TURBO_API",
         "KV_REST_API_URL",
         "KV_REST_API_TOKEN"
       ],
-      "tags": ["ci", "ci:cpus:16"]
+      "tags": ["ci", "ci:cpus:16", "ci:os:ubuntu"]
     },
     "//#ci:test-cache-components-dev:4": {
       "dependsOn": [
@@ -983,14 +980,13 @@
         "!test/unit/**"
       ],
       "passThroughEnv": [
-        "VERCEL_CI_PLAYWRIGHT_IMAGE",
         "TURBO_TOKEN",
         "TURBO_TEAM",
         "TURBO_API",
         "KV_REST_API_URL",
         "KV_REST_API_TOKEN"
       ],
-      "tags": ["ci", "ci:cpus:16"]
+      "tags": ["ci", "ci:cpus:16", "ci:os:ubuntu"]
     },
     "//#ci:test-cache-components-dev:5": {
       "dependsOn": [
@@ -1044,14 +1040,13 @@
         "!test/unit/**"
       ],
       "passThroughEnv": [
-        "VERCEL_CI_PLAYWRIGHT_IMAGE",
         "TURBO_TOKEN",
         "TURBO_TEAM",
         "TURBO_API",
         "KV_REST_API_URL",
         "KV_REST_API_TOKEN"
       ],
-      "tags": ["ci", "ci:cpus:16"]
+      "tags": ["ci", "ci:cpus:16", "ci:os:ubuntu"]
     },
     "//#ci:test-cache-components-dev:6": {
       "dependsOn": [
@@ -1105,14 +1100,13 @@
         "!test/unit/**"
       ],
       "passThroughEnv": [
-        "VERCEL_CI_PLAYWRIGHT_IMAGE",
         "TURBO_TOKEN",
         "TURBO_TEAM",
         "TURBO_API",
         "KV_REST_API_URL",
         "KV_REST_API_TOKEN"
       ],
-      "tags": ["ci", "ci:cpus:16"]
+      "tags": ["ci", "ci:cpus:16", "ci:os:ubuntu"]
     },
     "//#ci:test-cache-components-prod:1": {
       "dependsOn": [
@@ -1170,14 +1164,13 @@
         "!test/unit/**"
       ],
       "passThroughEnv": [
-        "VERCEL_CI_PLAYWRIGHT_IMAGE",
         "TURBO_TOKEN",
         "TURBO_TEAM",
         "TURBO_API",
         "KV_REST_API_URL",
         "KV_REST_API_TOKEN"
       ],
-      "tags": ["ci", "ci:cpus:16"]
+      "tags": ["ci", "ci:cpus:16", "ci:os:ubuntu"]
     },
     "//#ci:test-cache-components-prod:2": {
       "dependsOn": [
@@ -1235,14 +1228,13 @@
         "!test/unit/**"
       ],
       "passThroughEnv": [
-        "VERCEL_CI_PLAYWRIGHT_IMAGE",
         "TURBO_TOKEN",
         "TURBO_TEAM",
         "TURBO_API",
         "KV_REST_API_URL",
         "KV_REST_API_TOKEN"
       ],
-      "tags": ["ci", "ci:cpus:16"]
+      "tags": ["ci", "ci:cpus:16", "ci:os:ubuntu"]
     },
     "//#ci:test-cache-components-prod:3": {
       "dependsOn": [
@@ -1300,14 +1292,13 @@
         "!test/unit/**"
       ],
       "passThroughEnv": [
-        "VERCEL_CI_PLAYWRIGHT_IMAGE",
         "TURBO_TOKEN",
         "TURBO_TEAM",
         "TURBO_API",
         "KV_REST_API_URL",
         "KV_REST_API_TOKEN"
       ],
-      "tags": ["ci", "ci:cpus:16"]
+      "tags": ["ci", "ci:cpus:16", "ci:os:ubuntu"]
     },
     "//#ci:test-cache-components-prod:4": {
       "dependsOn": [
@@ -1365,14 +1356,13 @@
         "!test/unit/**"
       ],
       "passThroughEnv": [
-        "VERCEL_CI_PLAYWRIGHT_IMAGE",
         "TURBO_TOKEN",
         "TURBO_TEAM",
         "TURBO_API",
         "KV_REST_API_URL",
         "KV_REST_API_TOKEN"
       ],
-      "tags": ["ci", "ci:cpus:16"]
+      "tags": ["ci", "ci:cpus:16", "ci:os:ubuntu"]
     },
     "//#ci:test-cache-components-prod:5": {
       "dependsOn": [
@@ -1430,14 +1420,13 @@
         "!test/unit/**"
       ],
       "passThroughEnv": [
-        "VERCEL_CI_PLAYWRIGHT_IMAGE",
         "TURBO_TOKEN",
         "TURBO_TEAM",
         "TURBO_API",
         "KV_REST_API_URL",
         "KV_REST_API_TOKEN"
       ],
-      "tags": ["ci", "ci:cpus:16"]
+      "tags": ["ci", "ci:cpus:16", "ci:os:ubuntu"]
     },
     "//#ci:test-cache-components-prod:6": {
       "dependsOn": [
@@ -1495,14 +1484,13 @@
         "!test/unit/**"
       ],
       "passThroughEnv": [
-        "VERCEL_CI_PLAYWRIGHT_IMAGE",
         "TURBO_TOKEN",
         "TURBO_TEAM",
         "TURBO_API",
         "KV_REST_API_URL",
         "KV_REST_API_TOKEN"
       ],
-      "tags": ["ci", "ci:cpus:16"]
+      "tags": ["ci", "ci:cpus:16", "ci:os:ubuntu"]
     },
     "//#ci:test-cache-components-prod:7": {
       "dependsOn": [
@@ -1560,14 +1548,13 @@
         "!test/unit/**"
       ],
       "passThroughEnv": [
-        "VERCEL_CI_PLAYWRIGHT_IMAGE",
         "TURBO_TOKEN",
         "TURBO_TEAM",
         "TURBO_API",
         "KV_REST_API_URL",
         "KV_REST_API_TOKEN"
       ],
-      "tags": ["ci", "ci:cpus:16"]
+      "tags": ["ci", "ci:cpus:16", "ci:os:ubuntu"]
     }
   },
   "ui": "tui"

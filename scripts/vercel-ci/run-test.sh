@@ -19,6 +19,7 @@ export NEXT_TEST_PREFER_OFFLINE=1
 export NEXT_JUNIT_TEST_REPORT=true
 export NEXT_TURBOPACK_IO_CONCURRENCY=64
 export TEST_CONCURRENCY="${TEST_CONCURRENCY:-8}"
+export NEXT_TEST_WORKER_CPUS="${NEXT_TEST_WORKER_CPUS:-4}"
 export BASELINE_BROWSER_MAPPING_IGNORE_OLD_DATA=1
 export RUST_BACKTRACE=0
 export GITHUB_STEP_SUMMARY="${GITHUB_STEP_SUMMARY:-/tmp/github-step-summary.md}"
@@ -134,8 +135,7 @@ case "$SUITE" in
       exit 1
     fi
     export VERCEL_CI_NEED_GO=1
-    export VERCEL_CI_NEED_BUILD_TOOLS=1
-    exec bash scripts/vercel-ci/run-playwright.sh "$NODE_VER" bash scripts/vercel-ci/run-cache-components.sh dev "$1"
+    exec bash scripts/vercel-ci/run-chromium-ubuntu.sh "$NODE_VER" bash scripts/vercel-ci/run-cache-components.sh dev "$1"
     ;;
   cache-components-prod)
     if [ $# -lt 1 ]; then
@@ -143,8 +143,7 @@ case "$SUITE" in
       exit 1
     fi
     export VERCEL_CI_NEED_GO=1
-    export VERCEL_CI_NEED_BUILD_TOOLS=1
-    exec bash scripts/vercel-ci/run-playwright.sh "$NODE_VER" bash scripts/vercel-ci/run-cache-components.sh prod "$1"
+    exec bash scripts/vercel-ci/run-chromium-ubuntu.sh "$NODE_VER" bash scripts/vercel-ci/run-cache-components.sh prod "$1"
     ;;
   *)
     echo "Unknown Vercel CI suite: $SUITE" >&2

@@ -1,0 +1,179 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Runs Chromium-only Playwright test suites natively on Vercel CI's Ubuntu
+# runner (`ci:os:ubuntu`) without pulling the multi-browser Playwright Docker
+# image. The `vercel-ci-ubuntu` base image already preinstalls g++, make,
+# python3, git, curl, tar, xz, and util-linux (taskset), so setup only needs
+# the requested Node version, Chromium headless shell + shared libs, optional
+# Go, libnss-myhostname (for RFC 6761 *.localhost resolution), and a
+# hardlink-compatible pnpm store.
+
+if [ $# -lt 2 ]; then
+  echo "Usage: $0 <node-version> <command...>" >&2
+  exit 1
+fi
+
+NODE_VER="$1"
+shift
+
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+cd "$REPO_ROOT"
+
+# Avoid VM hostname overriding `HOSTNAME: "::"` in test/lib/next-test-utils.ts.
+unset HOSTNAME
+git config --global --add safe.directory "$REPO_ROOT" || true
+git config --global user.name "vercel-ci-bot" || true
+git config --global user.email "infra+ci@vercel.com" || true
+touch "${GITHUB_STEP_SUMMARY:-/tmp/github-step-summary.md}"
+
+SUDO=""
+if [ "$(id -u)" -ne 0 ] && command -v sudo >/dev/null 2>&1; then
+  SUDO="sudo"
+fi
+
+ARCH="$(uname -m)"
+case "$ARCH" in
+  x86_64)
+    NODE_ARCH=x64
+    GO_ARCH=amd64
+    ;;
+  aarch64|arm64)
+    NODE_ARCH=arm64
+    GO_ARCH=arm64
+    ;;
+  *)
+    echo "Unsupported arch: $ARCH" >&2
+    exit 1
+    ;;
+esac
+
+# Capture host pnpm store path before switching PATH to the target Node version.
+HOST_PNPM_STORE=""
+if command -v pnpm >/dev/null 2>&1; then
+  HOST_PNPM_STORE="$(pnpm store path 2>/dev/null | tail -n 1 || true)"
+fi
+
+# 1. Background: install minimal apt packages (certutil for trust-ci-ca.sh,
+#    libnss-myhostname for *.localhost resolution) and Chromium shared libs.
+DEPS_PID=""
+(
+  APT_PKGS=()
+  if [ -n "${SSL_CERT_FILE:-}" ] && [ -f "${SSL_CERT_FILE}" ] && ! command -v certutil >/dev/null 2>&1; then
+    APT_PKGS+=(libnss3-tools)
+  fi
+  if ! dpkg -s libnss-myhostname >/dev/null 2>&1; then
+    APT_PKGS+=(libnss-myhostname)
+  fi
+  if [ ${#APT_PKGS[@]} -gt 0 ]; then
+    $SUDO apt-get update -qq
+    DEBIAN_FRONTEND=noninteractive $SUDO apt-get install -y -qq --no-install-recommends "${APT_PKGS[@]}" >/dev/null
+  fi
+  if [ -f /etc/nsswitch.conf ] && ! grep -Eq '^hosts:.*\bmyhostname\b' /etc/nsswitch.conf; then
+    $SUDO sed -i 's/^hosts:[[:space:]]*files/hosts: files myhostname/' /etc/nsswitch.conf
+  fi
+  DEBIAN_FRONTEND=noninteractive $SUDO env "PATH=$PATH" ./node_modules/.bin/playwright install-deps chromium >/dev/null
+) &
+DEPS_PID=$!
+
+# 2. Background: download Chromium headless shell (no apt-get, overlaps DEPS_PID).
+PW_PID=""
+(
+  ./node_modules/.bin/playwright install --only-shell chromium >/dev/null
+) &
+PW_PID=$!
+
+# 3. Background: download Go when requested.
+GO_PID=""
+GO_DIR="/tmp/vercel-ci-go"
+if [ "${VERCEL_CI_NEED_GO:-}" = "1" ] && ! command -v go >/dev/null 2>&1; then
+  (
+    rm -rf "$GO_DIR"
+    mkdir -p "$GO_DIR"
+    curl --retry 3 -fsSL "https://go.dev/dl/go1.24.4.linux-${GO_ARCH}.tar.gz" \
+      | tar -xz -C "$GO_DIR"
+  ) &
+  GO_PID=$!
+fi
+
+# 4. Background: ensure isolated test installs can hard-link from the pnpm store
+#    instead of copying every package across filesystems.
+PNPM_STORE_ENV_FILE="/tmp/vercel-ci-pnpm-store.env"
+rm -f "$PNPM_STORE_ENV_FILE"
+PNPM_STORE_PID=""
+if [[ "$HOST_PNPM_STORE" = /* ]] && [ -d "$HOST_PNPM_STORE" ]; then
+  (
+    PROBE_SRC="$(mktemp "$HOST_PNPM_STORE/.hardlink-probe.XXXXXX")"
+    PROBE_DIR="$(mktemp -d /tmp/pnpm-hardlink-probe.XXXXXX)"
+    if ln "$PROBE_SRC" "$PROBE_DIR/link" 2>/dev/null; then
+      rm -f "$PROBE_SRC"
+      rm -rf "$PROBE_DIR"
+      printf 'export pnpm_config_store_dir=%q\n' "$(dirname "$HOST_PNPM_STORE")" > "$PNPM_STORE_ENV_FILE"
+    else
+      rm -f "$PROBE_SRC"
+      rm -rf "$PROBE_DIR"
+      # /tmp and the pnpm store are on different filesystems. Copy the store to
+      # /tmp/.pnpm-store (matching GHA's tmpfs optimization) when /tmp has >=4GiB
+      # free; otherwise place isolated test dirs on the store's filesystem so
+      # hard links still succeed without copying.
+      TMP_AVAIL_KB="$(df -kP /tmp | awk 'NR==2 {print $4}')"
+      if [ "${TMP_AVAIL_KB:-0}" -ge 4194304 ]; then
+        FIXTURE_STORE="/tmp/.pnpm-store"
+        rm -rf "$FIXTURE_STORE"
+        mkdir -p "$FIXTURE_STORE"
+        cp -a "$HOST_PNPM_STORE" "$FIXTURE_STORE/"
+        printf 'export pnpm_config_store_dir=%q\n' "$FIXTURE_STORE" > "$PNPM_STORE_ENV_FILE"
+      else
+        SAME_FS_TMP="$(dirname "$(dirname "$HOST_PNPM_STORE")")/.next-test-tmp"
+        mkdir -p "$SAME_FS_TMP"
+        printf 'export pnpm_config_store_dir=%q\nexport NEXT_TEST_DIR=%q\n' \
+          "$(dirname "$HOST_PNPM_STORE")" "$SAME_FS_TMP" > "$PNPM_STORE_ENV_FILE"
+      fi
+    fi
+  ) &
+  PNPM_STORE_PID=$!
+fi
+
+# 5. Foreground: install pinned Node version into /tmp (keeps host /usr/local intact).
+TARGET_VER="$NODE_VER"
+if [[ "$TARGET_VER" != *.*.* ]]; then
+  TARGET_VER="$(curl --retry 3 -fsSL https://nodejs.org/dist/index.json | node -e '
+    const major = process.argv[1];
+    const releases = JSON.parse(require("fs").readFileSync(0, "utf8"));
+    const match = releases.find((r) => r.version.startsWith("v" + major + "."));
+    if (!match) process.exit(1);
+    process.stdout.write(match.version.slice(1));
+  ' "$TARGET_VER")"
+fi
+
+CURRENT_NODE="$(node -v 2>/dev/null || true)"
+if [ "$CURRENT_NODE" != "v${TARGET_VER}" ]; then
+  NODE_DIR="/tmp/vercel-ci-node-${TARGET_VER}"
+  if [ ! -x "${NODE_DIR}/bin/node" ]; then
+    rm -rf "$NODE_DIR"
+    mkdir -p "$NODE_DIR"
+    curl --retry 3 -fsSL "https://nodejs.org/dist/v${TARGET_VER}/node-v${TARGET_VER}-linux-${NODE_ARCH}.tar.xz" \
+      | tar -xJ -C "$NODE_DIR" --strip-components=1
+  fi
+  export PATH="${NODE_DIR}/bin:$PATH"
+  # Install corepack@0.34.7 into the pinned Node prefix so `pnpm` lives under
+  # /tmp/vercel-ci-node-.../bin (not node_modules/.bin, which base.ts strips).
+  npm install -g corepack@0.34.7 >/dev/null 2>&1
+  corepack enable
+fi
+
+wait "$DEPS_PID"
+wait "$PW_PID"
+if [ -n "$GO_PID" ]; then
+  wait "$GO_PID"
+  export PATH="${GO_DIR}/go/bin:$PATH"
+fi
+if [ -n "$PNPM_STORE_PID" ]; then
+  wait "$PNPM_STORE_PID"
+  if [ -f "$PNPM_STORE_ENV_FILE" ]; then
+    # shellcheck disable=SC1090
+    source "$PNPM_STORE_ENV_FILE"
+  fi
+fi
+
+exec bash scripts/vercel-ci/trust-ci-ca.sh "$@"

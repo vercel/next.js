@@ -19,6 +19,7 @@ const core = require('@actions/core')
 const { getTestFilter } = require('./test/get-test-filter')
 const { buildTestReport } = require('./scripts/test-report')
 const { passedTestKey, TestProfile } = require('./test/lib/test-result-cache')
+const { resolveWorkerCpuPlan } = require('./test/lib/test-worker-affinity')
 
 const { getDefaultTestDependencies } = require('./test/lib/default-test-deps')
 
@@ -1174,6 +1175,16 @@ ${ENDGROUP}`)
   }
 
   const sema = new Sema(options.concurrency, { capacity: testRuns.length })
+  const workerSlots = Array.from({ length: options.concurrency }, (_, i) => i)
+  const workerCpuPlan = resolveWorkerCpuPlan({
+    workerCpusRaw: process.env.NEXT_TEST_WORKER_CPUS,
+    concurrency: options.concurrency,
+  })
+  if (workerCpuPlan) {
+    console.log(
+      `Pinning each test worker to ${workerCpuPlan.workerCpus}/${workerCpuPlan.totalCpus} CPUs via taskset`
+    )
+  }
   const outputSema = new Sema(1, { capacity: testRuns.length })
   const jestPath = path.join(
     __dirname,
@@ -1217,7 +1228,8 @@ ${ENDGROUP}`)
     /** @type {TestRun} */ testRun,
     isFinalRun,
     isRetry,
-    /** @type {string | undefined} */ testDirectory
+    /** @type {string | undefined} */ testDirectory,
+    /** @type {number | undefined} */ workerSlot
   ) =>
     new Promise((resolve, reject) => {
       const start = new Date().getTime()
@@ -1337,7 +1349,16 @@ ${ENDGROUP}`)
       // cancellation handler exits the process.
       if (cancelSignal) return
 
-      const child = spawn(jestPath, args, {
+      const workerCpuList =
+        workerCpuPlan && workerSlot !== undefined
+          ? workerCpuPlan.slotCpuLists[workerSlot]
+          : undefined
+      const spawnCmd = workerCpuList ? 'taskset' : jestPath
+      const spawnArgs = workerCpuList
+        ? ['-c', workerCpuList, jestPath, ...args]
+        : args
+
+      const child = spawn(spawnCmd, spawnArgs, {
         stdio: ['ignore', 'pipe', 'pipe'],
         env: {
           ...process.env,
@@ -1479,7 +1500,10 @@ ${ENDGROUP}`)
     }
   }
 
-  const runTest = async (/** @type {TestRun} */ testRun) => {
+  const runTest = async (
+    /** @type {TestRun} */ testRun,
+    /** @type {number | undefined} */ workerSlot
+  ) => {
     const testDirectory = testRunsDirectory
       ? await fsp.mkdtemp(path.join(testRunsDirectory, 'run-'))
       : undefined
@@ -1503,7 +1527,8 @@ ${ENDGROUP}`)
           testRun,
           i === numRetries,
           i > 0,
-          testDirectory
+          testDirectory,
+          workerSlot
         )
         timings.push({
           file: testRun.file,
@@ -1607,10 +1632,14 @@ ${ENDGROUP}`)
       // TODO: Use explicit resource management instead of this acquire/release
       // pattern once CI runs with Node.js 24+.
       await sema.acquire()
+      const workerSlot = workerSlots.pop()
 
       try {
-        await runTest(testRun)
+        await runTest(testRun, workerSlot)
       } finally {
+        if (workerSlot !== undefined) {
+          workerSlots.push(workerSlot)
+        }
         sema.release()
       }
     })
