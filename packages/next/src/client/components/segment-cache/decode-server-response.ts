@@ -97,8 +97,9 @@ export function createNavigationSeed(
   now: number,
   // Null when the response is not an overlay over existing client state —
   // per-segment prefetch responses, whose root-anchored tree covers its own
-  // spine. Must be non-null when transportData is null (there'd be nothing
-  // to convert otherwise).
+  // spine. Those only pass a tree to check a predicted route against (see
+  // treeDivergedFromBase). Must be non-null when transportData is null
+  // (there'd be nothing to convert otherwise).
   currentTree: FlightRouterState | null,
   transportData: PartialTransportData | null,
   // The response's root vary params (its `r` field): the root params
@@ -450,20 +451,14 @@ function decodeTransportNode(
 
   if (compareBase !== undefined && !acc.treeDivergedFromBase) {
     // Every transport node echoes the segment's identity, even "skipped"
-    // ones, so each position can be compared against the base.
-    const transportSegment = node.s
-    if (typeof transportSegment !== 'string' && transportSegment.k == null) {
-      // The server omitted the param value for the client to parse from the
-      // URL (see resolveTransportSegment). Nothing to compare; the children
-      // are still checked.
-    } else {
-      const baseSegment = compareBase[0]
-      if (originalSegment === DEFAULT_SEGMENT_KEY) {
-        // A default filled in by the server is not a claim about the
-        // position's identity.
-      } else if (!doSegmentsMatch(baseSegment, originalSegment)) {
-        acc.treeDivergedFromBase = true
-      }
+    // ones, so each position can be compared against the base. If the server
+    // omitted a param value, it was already parsed from the rendered pathname
+    // (see resolveTransportSegment).
+    if (originalSegment === DEFAULT_SEGMENT_KEY) {
+      // A default filled in by the server is not a claim about the position's
+      // identity.
+    } else if (!doSegmentsMatch(compareBase[0], originalSegment)) {
+      acc.treeDivergedFromBase = true
     }
   }
 
