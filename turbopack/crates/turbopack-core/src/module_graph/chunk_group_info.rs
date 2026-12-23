@@ -56,9 +56,10 @@ pub struct ChunkGroupSets(FxHashMap<ChunkGroupSetId, Box<[ChunkGroupId]>>);
     Decode,
 )]
 pub struct IdentHashSum {
+    /// A wrapping sum of hashes, so it uses all of its bits.
     #[bincode(fixint)]
     pub sum: u64,
-    #[bincode(fixint)]
+    /// A small count, which is shorter as a varint.
     pub count: u64,
 }
 
