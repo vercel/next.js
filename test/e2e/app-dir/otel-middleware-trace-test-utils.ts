@@ -1,4 +1,7 @@
 import { randomBytes } from 'crypto'
+import { once } from 'events'
+import { createServer, type Server } from 'http'
+import type { AddressInfo } from 'net'
 import path from 'path'
 import { isNextDeploy, isNextDev, nextTestSetup } from 'e2e-utils'
 import type { NextInstance } from 'e2e-utils'
@@ -331,7 +334,7 @@ async function getDevValidationTree(
     )
     expect(found).toHaveLength(1)
     return found[0]
-  })
+  }, 10_000)
   const root = await retry(() => {
     const found = endEvents().filter((event) =>
       event.links?.some(
@@ -388,14 +391,46 @@ function getTestEnv(isTurbopack: boolean, middlewareExport: string) {
 // Spans that don't cover all spans below them are badged (see
 // `printSpanTree`): self-hosted, next-server's middleware-invoke request span
 // ends before the render it is the parent of.
+function setupLocalExternalOrigin(next: NextInstance, skipped: boolean) {
+  if (isNextDeploy || skipped) {
+    return
+  }
+  let server: Server | undefined
+  beforeAll(async () => {
+    server = createServer((_req, res) => {
+      res.setHeader('Connection', 'close')
+      res.writeHead(200, { 'content-type': 'text/html' })
+      res.end(
+        '<!doctype html><html><body><h1>Example Domain</h1></body></html>'
+      )
+    })
+    await once(server.listen(0, '127.0.0.1'), 'listening')
+    const { port } = server.address() as AddressInfo
+    next.env.TEST_EXTERNAL_ORIGIN = `http://127.0.0.1:${port}`
+    await next.start()
+  })
+  afterAll(async () => {
+    if (!server) {
+      return
+    }
+    const closing = server
+    server = undefined
+    await new Promise<void>((resolve, reject) =>
+      closing.close((err) => (err ? reject(err) : resolve()))
+    )
+  })
+}
+
 export function describeMiddlewareTrace(variant: keyof typeof VARIANTS) {
   const { name, file, exportName } = VARIANTS[variant]
   describe(`otel-middleware-trace - ${name}`, () => {
-    const { next, isTurbopack } = nextTestSetup({
+    const { next, isTurbopack, skipped } = nextTestSetup({
       files: fixture,
       overrideFiles: overrideFiles(file, exportName),
       dependencies: DEPENDENCIES,
+      skipStart: !isNextDeploy,
     })
+    setupLocalExternalOrigin(next, skipped)
     const env = getTestEnv(isTurbopack, exportName)
     const traceTest = useTraceTests(next)
 
@@ -2264,17 +2299,19 @@ export function describeCustomServerMiddlewareTrace(
   const describeCustomServer = isNextDeploy ? describe.skip : describe
   const suiteName = `otel-middleware-trace - custom server with ${name}`
   describeCustomServer(suiteName, () => {
-    const { next, isTurbopack } = nextTestSetup({
+    const { next, isTurbopack, skipped } = nextTestSetup({
       files: fixture,
       overrideFiles: overrideFiles(file, exportName),
       dependencies: { ...DEPENDENCIES, 'get-port': '5.1.1' },
       startCommand: 'node custom-server.js',
       serverReadyPattern: /- Local:/,
+      skipStart: !isNextDeploy,
       env: {
         NEXT_TELEMETRY_DISABLED: '1',
         NODE_ENV: isNextDev ? 'development' : 'production',
       },
     })
+    setupLocalExternalOrigin(next, skipped)
     const env = getTestEnv(isTurbopack, exportName)
     const traceTest = useTraceTests(next)
 

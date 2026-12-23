@@ -6,6 +6,7 @@
 
 pub mod evaluate_context;
 pub mod global_module_ids;
+pub mod module_federation;
 pub mod module_options;
 pub mod runtime_asset_context;
 pub mod transition;
@@ -1079,7 +1080,8 @@ impl AssetContext for ModuleAssetContext {
             reference_type.clone(),
             request,
             resolve_options,
-        );
+        )
+        .await?;
 
         let mut result = self.process_resolve_result(*result.to_resolved().await?, reference_type);
         let this = self.await?;

@@ -8,7 +8,7 @@ use anyhow::{Result, bail};
 use bytes::Bytes;
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
-use tokio::sync::Notify;
+use tokio::sync::{Barrier, Notify};
 use turbo_rcstr::RcStr;
 use turbo_tasks::{OperationVc, Vc};
 use turbo_tasks_fs::{FileSystemPath, VirtualFileSystem};
@@ -283,14 +283,18 @@ async fn test_pool_concurrent_operations() {
         assert_eq!(stats.cold_operation_count, 2);
 
         // Both processes are now idle. Run two operations concurrently — they
-        // should each pick up one of the idle processes.
+        // should each pick up one of the idle processes. Neither may finish before the other
+        // has a process, or both could use the same one.
+        let both_started = Barrier::new(2);
         let (r1, r2) = tokio::join!(
             async {
                 let mut op = pool.operation().await.unwrap();
+                both_started.wait().await;
                 send_recv(&mut op, serde_json::json!({"task": "a"})).await
             },
             async {
                 let mut op = pool.operation().await.unwrap();
+                both_started.wait().await;
                 send_recv(&mut op, serde_json::json!({"task": "b"})).await
             }
         );

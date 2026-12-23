@@ -64,6 +64,7 @@ pub async fn children_from_module_references(
         for &module in reference
             .resolve_reference()
             .await?
+            .await?
             .primary_modules()
             .await?
             .iter()

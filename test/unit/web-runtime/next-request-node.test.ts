@@ -1,7 +1,13 @@
 // this file must not use the edge-runtime env setup
 // so that we test node runtime properly
 import { expectTypeOf } from 'expect-type'
-import { NextRequest } from 'next/dist/server/web/spec-extension/request'
+import { NextURL } from 'next/dist/server/web/next-url'
+import util from 'node:util'
+import type { IncomingMessage } from 'node:http'
+import {
+  NextRequest,
+  createLazyNodeNextRequest,
+} from 'next/dist/server/web/spec-extension/request'
 
 it('should have 1 required parameter for constructor', () => {
   expect(NextRequest.length).toBe(1)
@@ -56,4 +62,192 @@ it('should handle Request with body', () => {
 
   expect(nextRequest.body).toBeTruthy()
   expect(nextRequest.method).toBe('POST')
+})
+
+it('preserves url when nextUrl is mutated before the first url read', () => {
+  const req = new NextRequest('https://example.com/original?a=1')
+  const nextUrl = req.nextUrl
+  nextUrl.pathname = '/mutated'
+  expect(req.nextUrl).toBe(nextUrl)
+  expect(req.url).toBe('https://example.com/original?a=1')
+})
+
+it('uses the original host header to resolve the domain locale', () => {
+  const domain = { domain: 'fr.example.com', defaultLocale: 'fr' }
+  const req = new NextRequest('https://example.com/fr/page', {
+    headers: { host: 'fr.example.com:8080' },
+    nextConfig: {
+      i18n: { locales: ['en', 'fr'], defaultLocale: 'en', domains: [domain] },
+    },
+  })
+  req.headers.set('host', 'example.com')
+
+  expect(req.nextUrl.domainLocale).toEqual(domain)
+  expect(req.url).toBe('https://example.com/page')
+})
+
+it('uses the base path and default locale from construction', () => {
+  const nextConfig = {
+    basePath: '/shop',
+    i18n: { locales: ['en', 'nl'], defaultLocale: 'en' },
+  }
+  const req = new NextRequest('https://example.com/shop/en/page', {
+    nextConfig,
+  })
+  nextConfig.basePath = '/other'
+  nextConfig.i18n.defaultLocale = 'nl'
+
+  expect(req.url).toBe('https://example.com/shop/page')
+  expect(req.nextUrl.basePath).toBe('/shop')
+  expect(req.nextUrl.defaultLocale).toBe('en')
+  expect(req.nextUrl.pathname).toBe('/page')
+})
+
+it('keeps url independent of a nextUrl override in either access order', () => {
+  class CustomRequest extends NextRequest {
+    get nextUrl() {
+      const url = super.nextUrl.clone()
+      url.pathname = '/custom'
+      return url
+    }
+  }
+
+  const url = 'https://example.com/original'
+  const urlFirst = new CustomRequest(url)
+  expect(urlFirst.url).toBe(url)
+  expect(urlFirst.nextUrl.pathname).toBe('/custom')
+
+  const nextUrlFirst = new CustomRequest(url)
+  expect(nextUrlFirst.nextUrl.pathname).toBe('/custom')
+  expect(nextUrlFirst.url).toBe(url)
+})
+
+it('serializes the normalized url lazily and only once when read first', () => {
+  const serialize = jest.spyOn(NextURL.prototype, 'toString')
+  try {
+    const req = new NextRequest('https://127.0.0.1/page')
+    expect(serialize).not.toHaveBeenCalled()
+    expect(req.url).toBe('https://localhost/page')
+    expect(req.nextUrl.pathname).toBe('/page')
+    expect(req.url).toBe('https://localhost/page')
+    expect(serialize).toHaveBeenCalledTimes(1)
+  } finally {
+    serialize.mockRestore()
+  }
+})
+
+it('preserves lazy Node NextRequest headers identity, cookies sync, and util.inspect across materialization', async () => {
+  const fakeReq = {
+    method: 'GET',
+    headers: { host: 'example.com', cookie: 'a=1', 'x-init': 'yes' },
+  } as unknown as IncomingMessage
+  const req = createLazyNodeNextRequest(
+    fakeReq,
+    null,
+    'https://example.com/api',
+    () => new AbortController().signal
+  )
+
+  const headersRef = req.headers
+  expect(headersRef.get('x-init')).toBe('yes')
+  expect(req.cookies.get('a')?.value).toBe('1')
+  expect(util.inspect(headersRef)).toContain('x-init')
+  expect(util.inspect(req)).toContain('https://example.com/api')
+
+  // Materialize via clone() and verify earlier headersRef and cookies stay live
+  const cloned = req.clone()
+  expect(cloned.headers.get('x-init')).toBe('yes')
+
+  headersRef.set('x-after', 'live')
+  req.cookies.set('b', '2')
+  expect(req.headers).toBe(headersRef)
+  expect(req.headers.get('x-after')).toBe('live')
+  expect(req.headers.get('cookie')).toContain('b=2')
+  expect(req.clone().headers.get('x-after')).toBe('live')
+})
+
+it('supports every Request.prototype getter (including duplex, isReloadNavigation, isHistoryNavigation) on lazy Node NextRequest', () => {
+  const fakeReq = {
+    method: 'GET',
+    headers: { host: 'example.com' },
+  } as unknown as IncomingMessage
+  const lazyReq = createLazyNodeNextRequest(
+    fakeReq,
+    null,
+    'https://example.com/api',
+    () => new AbortController().signal
+  )
+  const nativeReq = new NextRequest('https://example.com/api', {
+    headers: { host: 'example.com' },
+  })
+
+  expect((lazyReq as unknown as Record<string, unknown>).duplex).toBe(
+    (nativeReq as unknown as Record<string, unknown>).duplex
+  )
+  expect(
+    (lazyReq as unknown as Record<string, unknown>).isReloadNavigation
+  ).toBe((nativeReq as unknown as Record<string, unknown>).isReloadNavigation)
+  expect(
+    (lazyReq as unknown as Record<string, unknown>).isHistoryNavigation
+  ).toBe((nativeReq as unknown as Record<string, unknown>).isHistoryNavigation)
+
+  for (const key of Object.getOwnPropertyNames(Request.prototype)) {
+    const desc = Object.getOwnPropertyDescriptor(Request.prototype, key)
+    if (!desc?.get) continue
+    expect(
+      () => (lazyReq as unknown as Record<string, unknown>)[key]
+    ).not.toThrow()
+  }
+})
+
+it('preserves lazy Node NextRequest signal identity and abort propagation across materialization', () => {
+  const controller = new AbortController()
+  const fakeReq = {
+    method: 'GET',
+    headers: { host: 'example.com' },
+  } as unknown as IncomingMessage
+  const req = createLazyNodeNextRequest(
+    fakeReq,
+    null,
+    'https://example.com/api',
+    () => controller.signal
+  )
+
+  const signalBefore = req.signal
+  let abortCount = 0
+  const onAbort = () => {
+    abortCount++
+  }
+  signalBefore.addEventListener('abort', onAbort)
+
+  // Materialize via clone() and verify req.signal keeps the exact same AbortSignal identity
+  const cloned = req.clone()
+  expect(req.signal).toBe(signalBefore)
+
+  // Listeners registered before materialization can still be removed via req.signal
+  req.signal.removeEventListener('abort', onAbort)
+
+  let postCloneAborted = false
+  req.signal.addEventListener('abort', () => {
+    postCloneAborted = true
+  })
+  controller.abort('client-disconnected')
+
+  expect(abortCount).toBe(0)
+  expect(postCloneAborted).toBe(true)
+  expect(req.signal.aborted).toBe(true)
+  expect(cloned.signal.aborted).toBe(true)
+
+  // When materialization happens before req.signal is read, signal identity still stays stable
+  const controller2 = new AbortController()
+  const req2 = createLazyNodeNextRequest(
+    fakeReq,
+    null,
+    'https://example.com/api',
+    () => controller2.signal
+  )
+  req2.clone()
+  const s1 = req2.signal
+  const s2 = req2.signal
+  expect(s2).toBe(s1)
 })

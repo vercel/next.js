@@ -36,7 +36,7 @@ use crate::{
     raw_module::RawModule,
     reference_type::ReferenceType,
     resolve::{
-        error::{handle_resolve_error, resolve_error_severity},
+        error::{handle_resolve_result, resolve_error_severity},
         node::{node_cjs_resolve_options, node_esm_resolve_options},
         options::{
             ConditionValue, ImportMapResult, ResolveInPackage, ResolveIntoPackage, ResolveModules,
@@ -1764,17 +1764,12 @@ pub async fn resolve_raw(
     Ok(merge_results(results))
 }
 
-#[turbo_tasks::function]
+/// Resolves `request` from `lookup_path`, running the before- and after-resolve plugins.
+///
+/// Not a task of its own: the result is mostly forwarded from `resolve_internal`, which is cached
+/// without the `reference_type`, so caching here would add a task per reference type for little
+/// work.
 pub async fn resolve(
-    lookup_path: FileSystemPath,
-    reference_type: ReferenceType,
-    request: Vc<Request>,
-    options: Vc<ResolveOptions>,
-) -> Result<Vc<ResolveResult>> {
-    resolve_inline(lookup_path, reference_type, request, options).await
-}
-
-pub async fn resolve_inline(
     lookup_path: FileSystemPath,
     reference_type: ReferenceType,
     request: Vc<Request>,
@@ -1851,33 +1846,39 @@ pub async fn url_resolve(
         reference_type.clone(),
         rel_request,
         resolve_options,
-    );
+    )
+    .await?;
+    // A failure of the fallback resolve is reported by `handle_resolve_result` below, so it isn't
+    // propagated with `?`.
     let result =
         if rel_result.await?.is_unresolvable() && rel_request.to_resolved().await? != request {
-            let result = resolve(
+            match resolve(
                 origin_path_parent,
                 reference_type.clone(),
                 *request,
                 resolve_options,
-            );
-            if resolve_options.await?.collect_affecting_sources {
-                result.with_affecting_sources(
-                    rel_result
-                        .await?
-                        .get_affecting_sources()
-                        .map(|src| *src)
-                        .collect(),
-                )
-            } else {
-                result
+            )
+            .await
+            {
+                Ok(result) if resolve_options.await?.collect_affecting_sources => Ok(result
+                    .with_affecting_sources(
+                        rel_result
+                            .await?
+                            .get_affecting_sources()
+                            .map(|src| *src)
+                            .collect(),
+                    )),
+                result => result,
             }
         } else {
-            rel_result
+            Ok(rel_result)
         };
-    let result = origin_ref
-        .asset_context()
-        .process_resolve_result(result, reference_type.clone());
-    handle_resolve_error(
+    let result = result.map(|result| {
+        origin_ref
+            .asset_context()
+            .process_resolve_result(result, reference_type.clone())
+    });
+    handle_resolve_result(
         result,
         reference_type,
         origin_path,
@@ -2148,8 +2149,13 @@ async fn resolve_internal_inline(
                         }
                         PatternMatch::Directory(matched_pattern, path) => {
                             results.push(
-                                resolve_into_folder(path.clone(), options)
-                                    .with_request(matched_pattern.clone()),
+                                resolve_into_folder(
+                                    path.clone(),
+                                    options,
+                                    query.clone(),
+                                    fragment.clone(),
+                                )
+                                .with_request(matched_pattern.clone()),
                             );
                         }
                     }
@@ -2391,6 +2397,8 @@ async fn resolve_internal_inline(
 async fn resolve_into_folder(
     package_path: FileSystemPath,
     options: Vc<ResolveOptions>,
+    query: RcStr,
+    fragment: RcStr,
 ) -> Result<Vc<ResolveResult>> {
     let options_value = options.await?;
 
@@ -2418,7 +2426,13 @@ async fn resolve_into_folder(
                         {
                             continue;
                         }
-                        let request = Request::parse_string(normalized_request);
+                        let mut request = Request::parse_string(normalized_request);
+                        if !query.is_empty() {
+                            request = request.with_query(query.clone());
+                        }
+                        if !fragment.is_empty() {
+                            request = request.with_fragment(fragment.clone());
+                        }
 
                         // main field will always resolve not fully specified
                         let options = if options_value.fully_specified {
@@ -2470,7 +2484,9 @@ async fn resolve_into_folder(
         ),
     };
 
-    let request = Request::parse(pattern);
+    let request = Request::parse(pattern)
+        .with_query(query)
+        .with_fragment(fragment);
     let result = resolve_internal_inline(package_path.clone(), request, options)
         .await?
         .with_request(rcstr!("."));
@@ -2776,11 +2792,34 @@ async fn resolve_relative_request(
     let mut results: Vec<Vc<ResolveResult>> = results.into_iter().map(|r| r.into_cell()).collect();
 
     // Directory matches must be resolved AFTER file matches
+    let mut dir_keys = FxHashSet::default();
     for m in matches.iter() {
         if let PatternMatch::Directory(matched_pattern, path) = m {
-            results.push(
-                resolve_into_folder(path.clone(), options).with_request(matched_pattern.clone()),
-            );
+            // Undo `AddedFragment` / `AddedExtension` / `ReplacedExtension` so every valid
+            // `(request_key, fragment)` interpretation is produced (including dynamic patterns
+            // matching literal `#` directory names). Deduplicate only per directory so an empty
+            // directory cannot suppress later fallback directories before `merge_results` checks
+            // which candidates actually resolved.
+            dir_keys.clear();
+            let mut matched_any = false;
+            for (undone_pattern, dir_fragment) in modifications
+                .iter()
+                .flat_map(|t| t.undo(matched_pattern, &fragment, path_pattern))
+            {
+                matched_any = true;
+                if dir_keys.insert(undone_pattern.clone()) {
+                    results.push(
+                        resolve_into_folder(path.clone(), options, query.clone(), dir_fragment)
+                            .with_request(undone_pattern),
+                    );
+                }
+            }
+            if !matched_any {
+                results.push(
+                    resolve_into_folder(path.clone(), options, query.clone(), fragment.clone())
+                        .with_request(matched_pattern.clone()),
+                );
+            }
         }
     }
 
@@ -3097,6 +3136,7 @@ async fn resolve_into_package(
                         conditions,
                         unspecified_conditions,
                         query,
+                        fragment,
                         ExportImport::Export,
                     )
                     .await?,
@@ -3115,8 +3155,12 @@ async fn resolve_into_package(
     let matches_root = path.is_match("");
     let matches_root_with_slash = path.is_match("/");
     if matches_root || matches_root_with_slash {
-        let root_result =
-            resolve_into_folder(package_path.clone(), options.with_fully_specified(false));
+        let root_result = resolve_into_folder(
+            package_path.clone(),
+            options.with_fully_specified(false),
+            query.clone(),
+            fragment.clone(),
+        );
         if matches_root {
             results.push(root_result);
         }
@@ -3383,6 +3427,33 @@ async fn apply_conditions(
     }
 }
 
+fn lookup_exports_imports_field<'a>(
+    exports_imports_field: &'a AliasMap<SubpathValue>,
+    req: &'a Pattern,
+    conditions: &BTreeMap<RcStr, ConditionValue>,
+    unspecified_conditions: &ConditionValue,
+    results: &mut Vec<ReplacedSubpathValueResult<'a, 'a>>,
+) -> Result<bool> {
+    let mut conditions_state = FxHashMap::default();
+    for value in exports_imports_field.lookup(req) {
+        let value = value?;
+        if value.output.add_results(
+            value.prefix,
+            value.key,
+            conditions,
+            unspecified_conditions,
+            &mut conditions_state,
+            results,
+        ) != TerminalState::Unset
+        {
+            // A definitive match was found (results added or import blocked);
+            // stop iterating over further alias entries.
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 async fn handle_exports_imports_field(
     package_path: FileSystemPath,
     package_json_path: FileSystemPath,
@@ -3392,33 +3463,54 @@ async fn handle_exports_imports_field(
     conditions: &BTreeMap<RcStr, ConditionValue>,
     unspecified_conditions: &ConditionValue,
     query: RcStr,
+    fragment: RcStr,
     ty: ExportImport,
 ) -> Result<Vc<ResolveResult>> {
-    let mut results = Vec::new();
-    let mut conditions_state = FxHashMap::default();
-
     if !query.is_empty() {
         path.push(query.into());
     }
-    let req = path;
 
-    let values = exports_imports_field.lookup(&req);
-    for value in values {
-        let value = value?;
-        if value.output.add_results(
-            value.prefix,
-            value.key,
+    let req_with_fragment = if !fragment.is_empty() {
+        let mut pat = path.clone();
+        pat.push(fragment.clone().into());
+        Some(pat)
+    } else {
+        None
+    };
+
+    let mut results = Vec::new();
+    let (req, fallback_fragment) = if let Some(req_with_fragment) = req_with_fragment.as_ref() {
+        let matched = lookup_exports_imports_field(
+            exports_imports_field,
+            req_with_fragment,
             conditions,
             unspecified_conditions,
-            &mut conditions_state,
             &mut results,
-        ) != TerminalState::Unset
-        {
-            // A definitive match was found (results added or import blocked);
-            // stop iterating over further alias entries.
-            break;
+        )?;
+        if matched || !results.is_empty() {
+            (req_with_fragment, RcStr::default())
+        } else {
+            // Fall back to resolving with query only and preserve the fragment on the
+            // resolved target request.
+            lookup_exports_imports_field(
+                exports_imports_field,
+                &path,
+                conditions,
+                unspecified_conditions,
+                &mut results,
+            )?;
+            (&path, fragment)
         }
-    }
+    } else {
+        lookup_exports_imports_field(
+            exports_imports_field,
+            &path,
+            conditions,
+            unspecified_conditions,
+            &mut results,
+        )?;
+        (&path, RcStr::default())
+    };
 
     let mut resolved_results = Vec::new();
     for ReplacedSubpathValueResult {
@@ -3440,7 +3532,11 @@ async fn handle_exports_imports_field(
                     }
                     ExportImport::Import => result_path.clone(),
                 };
-                let request = *Request::parse(request).to_resolved().await?;
+                let mut request = Request::parse(request);
+                if !fallback_fragment.is_empty() {
+                    request = request.with_fragment(fallback_fragment.clone());
+                }
+                let request = *request.to_resolved().await?;
 
                 let resolve_result = Box::pin(resolve_internal_inline(
                     package_path.clone(),
@@ -3545,6 +3641,7 @@ async fn resolve_package_internal_with_imports_field(
         Pattern::Constant(specifier.clone()),
         conditions,
         unspecified_conditions,
+        RcStr::default(),
         RcStr::default(),
         ExportImport::Import,
     )
@@ -4335,6 +4432,7 @@ mod tests {
                 Request::parse(pattern),
                 node_cjs_resolve_options(),
             )
+            .await?
             .await?;
             let mut entries = Vec::new();
             for (key, item) in &result.primary {
@@ -4352,6 +4450,360 @@ mod tests {
                 .read_strongly_consistent()
                 .await?;
             assert_eq!(&*result, &expected);
+            anyhow::Ok(())
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_folder_and_package_main_preserve_query_and_fragment() {
+        let scratch = tempfile::tempdir().unwrap();
+        let dir_path = scratch.path().join("dir");
+        create_dir_all(&dir_path).unwrap();
+        std::fs::write(dir_path.join("index.js"), "").unwrap();
+
+        let hash_dir_path = scratch.path().join("literal#dir");
+        create_dir_all(&hash_dir_path).unwrap();
+        std::fs::write(hash_dir_path.join("index.js"), "").unwrap();
+
+        let hash_ext_dir_path = scratch.path().join("literal#ext.js");
+        create_dir_all(&hash_ext_dir_path).unwrap();
+        std::fs::write(hash_ext_dir_path.join("index.js"), "").unwrap();
+
+        create_dir_all(scratch.path().join("empty-dir")).unwrap();
+        let fallback_hash_dir_path = scratch.path().join("empty-dir#bar");
+        create_dir_all(&fallback_hash_dir_path).unwrap();
+        std::fs::write(fallback_hash_dir_path.join("index.js"), "").unwrap();
+
+        create_dir_all(scratch.path().join("empty-ext")).unwrap();
+        let fallback_ext_dir_path = scratch.path().join("empty-ext.js");
+        create_dir_all(&fallback_ext_dir_path).unwrap();
+        std::fs::write(fallback_ext_dir_path.join("index.js"), "").unwrap();
+
+        let pkg_path = scratch.path().join("node_modules/pkg");
+        create_dir_all(&pkg_path).unwrap();
+        std::fs::write(pkg_path.join("package.json"), r#"{"main":"./main.js"}"#).unwrap();
+        std::fs::write(pkg_path.join("main.js"), "").unwrap();
+
+        let pkg_main_query = scratch.path().join("node_modules/pkg-main-query");
+        create_dir_all(&pkg_main_query).unwrap();
+        std::fs::write(
+            pkg_main_query.join("package.json"),
+            r#"{"main":"./main.js?from-main#hash"}"#,
+        )
+        .unwrap();
+        std::fs::write(pkg_main_query.join("main.js"), "").unwrap();
+
+        let canonical = std::fs::canonicalize(scratch.path()).unwrap();
+        let path = RcStr::from(canonical.to_str().unwrap());
+        let tt = turbo_tasks::TurboTasks::new(TurboTasksBackend::new(
+            BackendOptions::default(),
+            noop_backing_storage(),
+        ));
+
+        #[turbo_tasks::value(transparent)]
+        struct ResolvedIdents(Vec<(String, String, String)>);
+
+        #[turbo_tasks::function(operation, root)]
+        async fn resolve_idents_operation(
+            path: RcStr,
+            requests: Vec<RcStr>,
+        ) -> Result<Vc<ResolvedIdents>> {
+            let fs = DiskFileSystem::new(rcstr!("temp"), Vc::cell(path));
+            let lookup_path = fs.root().owned().await?;
+            let mut out = Vec::with_capacity(requests.len());
+            for req in requests {
+                let result = resolve(
+                    lookup_path.clone(),
+                    ReferenceType::CommonJs(Default::default()),
+                    Request::parse_string(req),
+                    node_cjs_resolve_options(),
+                )
+                .await?
+                .await?;
+                let Some(source) = result.first_source() else {
+                    out.push((String::new(), String::new(), String::new()));
+                    continue;
+                };
+                let ident = source.ident().await?;
+                out.push((
+                    ident.path.path.to_string(),
+                    ident.query.to_string(),
+                    ident.fragment.to_string(),
+                ));
+            }
+            Ok(Vc::cell(out))
+        }
+
+        tt.run_once(async move {
+            let result = resolve_idents_operation(
+                path,
+                vec![
+                    rcstr!("./dir?q=1#frag"),
+                    rcstr!("./literal#dir"),
+                    rcstr!("./literal#ext"),
+                    rcstr!("./empty-dir#bar"),
+                    rcstr!("./empty-ext"),
+                    rcstr!("pkg?q=2#h"),
+                    rcstr!("pkg-main-query"),
+                    rcstr!("pkg-main-query?override"),
+                ],
+            )
+            .read_strongly_consistent()
+            .await?;
+            assert_eq!(
+                &*result,
+                &vec![
+                    (
+                        "dir/index.js".to_string(),
+                        "?q=1".to_string(),
+                        "#frag".to_string()
+                    ),
+                    (
+                        "literal#dir/index.js".to_string(),
+                        String::new(),
+                        String::new()
+                    ),
+                    (
+                        "literal#ext.js/index.js".to_string(),
+                        String::new(),
+                        String::new()
+                    ),
+                    (
+                        "empty-dir#bar/index.js".to_string(),
+                        String::new(),
+                        String::new()
+                    ),
+                    (
+                        "empty-ext.js/index.js".to_string(),
+                        String::new(),
+                        String::new()
+                    ),
+                    (
+                        "node_modules/pkg/main.js".to_string(),
+                        "?q=2".to_string(),
+                        "#h".to_string()
+                    ),
+                    (
+                        "node_modules/pkg-main-query/main.js".to_string(),
+                        "?from-main".to_string(),
+                        "#hash".to_string()
+                    ),
+                    (
+                        "node_modules/pkg-main-query/main.js".to_string(),
+                        "?override".to_string(),
+                        "#hash".to_string()
+                    ),
+                ]
+            );
+            anyhow::Ok(())
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_dynamic_directory_literal_hash_undo() {
+        let scratch = tempfile::tempdir().unwrap();
+        let hash_dir_path = scratch.path().join("dirs/foo#a");
+        create_dir_all(&hash_dir_path).unwrap();
+        std::fs::write(hash_dir_path.join("index.js"), "").unwrap();
+
+        let canonical = std::fs::canonicalize(scratch.path()).unwrap();
+        let path = RcStr::from(canonical.to_str().unwrap());
+        let tt = turbo_tasks::TurboTasks::new(TurboTasksBackend::new(
+            BackendOptions::default(),
+            noop_backing_storage(),
+        ));
+
+        #[turbo_tasks::value(transparent)]
+        struct DynamicDirIdents(Vec<(Option<String>, String, String)>);
+
+        #[turbo_tasks::function(operation, root)]
+        async fn resolve_dynamic_dir_operation(path: RcStr) -> Result<Vc<DynamicDirIdents>> {
+            let fs = DiskFileSystem::new(rcstr!("temp"), Vc::cell(path));
+            let lookup_path = fs.root().owned().await?;
+            let pattern = Pattern::Concatenation(vec![
+                Pattern::Constant(rcstr!("./dirs/")),
+                Pattern::Dynamic,
+                Pattern::Constant(rcstr!("#a")),
+            ]);
+            let result = resolve(
+                lookup_path,
+                ReferenceType::CommonJs(Default::default()),
+                Request::parse(pattern),
+                node_cjs_resolve_options(),
+            )
+            .await?
+            .await?;
+            let mut out = Vec::new();
+            for (key, item) in &result.primary {
+                if let ResolveResultItem::Source(source) = item {
+                    let ident = source.ident().await?;
+                    out.push((
+                        key.request.as_ref().map(|r| r.to_string()),
+                        ident.path.path.to_string(),
+                        ident.fragment.to_string(),
+                    ));
+                }
+            }
+            Ok(Vc::cell(out))
+        }
+
+        tt.run_once(async move {
+            let result = resolve_dynamic_dir_operation(path)
+                .read_strongly_consistent()
+                .await?;
+            assert_eq!(
+                &*result,
+                &vec![
+                    (
+                        Some("./dirs/foo#a/index.js".to_string()),
+                        "dirs/foo#a/index.js".to_string(),
+                        "#a".to_string(),
+                    ),
+                    (
+                        Some("./dirs/foo#a/index".to_string()),
+                        "dirs/foo#a/index.js".to_string(),
+                        "#a".to_string(),
+                    ),
+                    (
+                        Some("./dirs/foo#a".to_string()),
+                        "dirs/foo#a/index.js".to_string(),
+                        "#a".to_string(),
+                    ),
+                    (
+                        Some("./dirs/foo".to_string()),
+                        "dirs/foo#a/index.js".to_string(),
+                        String::new(),
+                    ),
+                    (
+                        Some("./dirs/foo#a/".to_string()),
+                        "dirs/foo#a/index.js".to_string(),
+                        "#a".to_string(),
+                    ),
+                ]
+            );
+            anyhow::Ok(())
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_exports_field_query_and_fragment() {
+        let scratch = tempfile::tempdir().unwrap();
+        let pkg_path = scratch.path().join("node_modules/exported");
+        create_dir_all(&pkg_path).unwrap();
+        std::fs::write(
+            pkg_path.join("package.json"),
+            r#"{
+                "exports": {
+                    ".": "./index.js",
+                    "./sub": "./index.js",
+                    "./queried?q=1": "./index.js",
+                    "./fragmented": "./index.js",
+                    "./fragmented#h": "./fragmented.js",
+                    "./both?q=1#h": "./index.js",
+                    "./blocked": "./index.js",
+                    "./blocked#h": null,
+                    "./wild/*": "./*.js",
+                    "./target-both": "./index.js?from-export#exported"
+                }
+            }"#,
+        )
+        .unwrap();
+        std::fs::write(pkg_path.join("index.js"), "").unwrap();
+        std::fs::write(pkg_path.join("fragmented.js"), "").unwrap();
+
+        let canonical = std::fs::canonicalize(scratch.path()).unwrap();
+        let path = RcStr::from(canonical.to_str().unwrap());
+        let tt = turbo_tasks::TurboTasks::new(TurboTasksBackend::new(
+            BackendOptions::default(),
+            noop_backing_storage(),
+        ));
+
+        #[turbo_tasks::value(transparent)]
+        struct ExportsIdents(Vec<Option<(String, String, String)>>);
+
+        #[turbo_tasks::function(operation, root)]
+        async fn resolve_exports_operation(
+            path: RcStr,
+            requests: Vec<RcStr>,
+        ) -> Result<Vc<ExportsIdents>> {
+            let fs = DiskFileSystem::new(rcstr!("temp"), Vc::cell(path));
+            let lookup_path = fs.root().owned().await?;
+            let mut out = Vec::with_capacity(requests.len());
+            for req in requests {
+                let result = resolve(
+                    lookup_path.clone(),
+                    ReferenceType::CommonJs(Default::default()),
+                    Request::parse_string(req),
+                    node_cjs_resolve_options(),
+                )
+                .await?
+                .await?;
+                out.push(match result.first_source() {
+                    Some(source) => {
+                        let ident = source.ident().await?;
+                        Some((
+                            ident.path.path.to_string(),
+                            ident.query.to_string(),
+                            ident.fragment.to_string(),
+                        ))
+                    }
+                    None => None,
+                });
+            }
+            Ok(Vc::cell(out))
+        }
+
+        tt.run_once(async move {
+            let result = resolve_exports_operation(
+                path,
+                vec![
+                    rcstr!("exported"),
+                    rcstr!("exported?q=1"),
+                    rcstr!("exported#h"),
+                    rcstr!("exported/sub#h"),
+                    rcstr!("exported/sub?q=1#h"),
+                    rcstr!("exported/queried?q=1"),
+                    rcstr!("exported/queried?q=1#h"),
+                    rcstr!("exported/fragmented#h"),
+                    rcstr!("exported/both?q=1#h"),
+                    rcstr!("exported/blocked#h"),
+                    rcstr!("exported/wild/index?q=1#h"),
+                    rcstr!("exported/target-both"),
+                    rcstr!("exported/target-both#caller"),
+                ],
+            )
+            .read_strongly_consistent()
+            .await?;
+            let idx = "node_modules/exported/index.js".to_string();
+            let fragmented = "node_modules/exported/fragmented.js".to_string();
+            assert_eq!(
+                &*result,
+                &vec![
+                    Some((idx.clone(), String::new(), String::new())),
+                    None,
+                    Some((idx.clone(), String::new(), "#h".to_string())),
+                    Some((idx.clone(), String::new(), "#h".to_string())),
+                    None,
+                    Some((idx.clone(), String::new(), String::new())),
+                    Some((idx.clone(), String::new(), "#h".to_string())),
+                    Some((fragmented, String::new(), String::new())),
+                    Some((idx.clone(), String::new(), String::new())),
+                    None,
+                    Some((idx.clone(), "?q=1".to_string(), "#h.js".to_string())),
+                    Some((
+                        idx.clone(),
+                        "?from-export".to_string(),
+                        "#exported".to_string()
+                    )),
+                    Some((idx, "?from-export".to_string(), "#caller".to_string())),
+                ]
+            );
             anyhow::Ok(())
         })
         .await

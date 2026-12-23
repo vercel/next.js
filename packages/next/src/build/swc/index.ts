@@ -42,6 +42,7 @@ import type {
   WrittenEndpoint,
 } from './types'
 import { runLoaderWorkerPool } from './loaderWorkerPool'
+import { getWasmImportSpecifier } from './wasm-import-specifier'
 
 type RawBindings = typeof import('./generated-native')
 type RawWasmBindings = typeof import('./generated-wasm') & {
@@ -1373,14 +1374,8 @@ async function loadWasmRawBindings(importPath = ''): Promise<RawWasmBindings> {
   } else {
     for (let pkg of ['@next/swc-wasm-nodejs', '@next/swc-wasm-web']) {
       try {
-        let pkgPath = pkg
-
-        if (importPath) {
-          // the import path must be exact when not in node_modules
-          pkgPath = path.join(importPath, pkg, 'wasm.js')
-        }
         const importedRawBindings = await import(
-          pathToFileURL(pkgPath).toString()
+          getWasmImportSpecifier(pkg, importPath)
         )
         let rawBindings
         if (pkg === '@next/swc-wasm-web') {

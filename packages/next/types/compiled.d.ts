@@ -44,14 +44,6 @@ declare module 'next/dist/compiled/superstruct' {
   export type Describe<T> = any
 }
 
-declare module 'next/dist/compiled/amphtml-validator' {
-  export type Validator = {
-    validateString(html: string): Promise<any>
-  }
-  export function getInstance(validatorPath: string): Promise<Validator>
-  export type ValidationError = any
-}
-
 declare module 'react-server-dom-webpack/server'
 declare module 'react-server-dom-webpack/static'
 
