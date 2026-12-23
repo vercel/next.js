@@ -4142,7 +4142,14 @@ async function computeCacheKeyImplementationPart(
     // The env var state is added to the cache handler key separately so it
     // doesn't affect RDC lookups between rendering phases.
     return {
-      implementationPart: [durability.codeHash, nextVersion],
+      // Development bundles (`next dev`, `next build --debug-prerender`) can
+      // produce the same code hash as production bundles, but their entries
+      // carry dev-only data such as Flight debug info. Keep them apart, so a
+      // cache handler shared between both never serves one to the other.
+      implementationPart:
+        process.env.NODE_ENV === 'production'
+          ? [durability.codeHash, nextVersion]
+          : [durability.codeHash, nextVersion, 'development'],
       runtimeEnvVarStateHash,
     }
   } else {
