@@ -20,9 +20,6 @@ const { getTestFilter } = require('./test/get-test-filter')
 const { buildTestReport } = require('./scripts/test-report')
 const { passedTestKey, TestProfile } = require('./test/lib/test-result-cache')
 const { resolveWorkerCpuPlan } = require('./test/lib/test-worker-affinity')
-const {
-  fetchOrCreateTimingsSnapshot,
-} = require('./test/lib/test-timings-snapshot')
 
 const { getDefaultTestDependencies } = require('./test/lib/default-test-deps')
 
@@ -30,7 +27,6 @@ let argv = require('yargs/yargs')(process.argv.slice(2))
   .string('type')
   .string('test-pattern')
   .string('timings-data')
-  .string('timings-snapshot-key')
   .boolean('timings')
   .boolean('write-timings')
   .number('retries')
@@ -749,7 +745,6 @@ async function main() {
     debug: argv.debug ?? core.isDebug(),
     timings: argv.timings ?? false,
     writeTimings: argv.writeTimings ?? false,
-    timingsSnapshotKey: argv.timingsSnapshotKey ?? '',
     group: argv.group ?? false,
     testPattern: argv.testPattern ?? false,
     type: argv.type ?? false,
@@ -900,16 +895,7 @@ async function main() {
 
     if (!prevTimings && !options.requireTimings) {
       try {
-        prevTimings =
-          options.timingsSnapshotKey && kvClient
-            ? await fetchOrCreateTimingsSnapshot({
-                client: kvClient,
-                retry: retryKVOperation,
-                snapshotKey: options.timingsSnapshotKey,
-                fetchLiveTimings: () =>
-                  fetchTestTimings(kvClient, retryKVOperation),
-              })
-            : await fetchTestTimings(kvClient, retryKVOperation)
+        prevTimings = await fetchTestTimings(kvClient, retryKVOperation)
         if (prevTimings) {
           console.log('Fetched previous timings data successfully from KV')
         } else {
