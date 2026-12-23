@@ -1,11 +1,9 @@
 import dynamic from 'next/dynamic'
-import { useEffect, useState } from 'react'
+import { createElement, useEffect, useState } from 'react'
 
-const RemoteComponent = dynamic(
-  // @ts-expect-error -- provided by Module Federation at runtime
-  () => import('catalog/component'),
-  { ssr: false }
-)
+const RemoteComponent = dynamic(() => import('catalog/component'), {
+  ssr: false,
+})
 const FederatedWrapper = dynamic(() => import('../app/federated-wrapper'), {
   ssr: false,
 })
@@ -18,7 +16,7 @@ export default function Page() {
   }, [])
   return (
     <>
-      <RemoteComponent />
+      <RemoteComponent createElement={createElement} />
       <FederatedWrapper />
       <p id="pages-federated-effect">{message}</p>
     </>

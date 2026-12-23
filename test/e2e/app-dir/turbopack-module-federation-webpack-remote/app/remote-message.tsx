@@ -1,13 +1,12 @@
 'use client'
 
 import dynamic from 'next/dynamic'
-import { useEffect, useState } from 'react'
+import { createElement, useEffect, useState } from 'react'
 
-const RemoteComponent = dynamic(
-  // @ts-expect-error -- provided by Module Federation at runtime
-  () => import('catalog/component'),
-  { ssr: false, loading: () => <p>loading remote component</p> }
-)
+const RemoteComponent = dynamic(() => import('catalog/component'), {
+  ssr: false,
+  loading: () => <p>loading remote component</p>,
+})
 
 const FederatedWrapper = dynamic(() => import('./federated-wrapper'), {
   ssr: false,
@@ -86,7 +85,7 @@ export function RemoteMessage() {
     <>
       <p id="remote-message">{message}</p>
       <p id="aliased-provider">{aliasedProvider}</p>
-      <RemoteComponent />
+      <RemoteComponent createElement={createElement} />
       <FederatedWrapper />
       <p id="worker-message">{workerMessage}</p>
       <p id="remote-script-count">{scriptCount}</p>

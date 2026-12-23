@@ -15,6 +15,14 @@ declare module 'stalledCatalog/message' {
   export const message: string
 }
 
+declare module 'catalog/component' {
+  import { createElement, type ReactElement } from 'react'
+
+  export default function WebpackRemoteComponent(props: {
+    createElement: typeof createElement
+  }): ReactElement
+}
+
 declare module 'catalog/callable' {
   export default function callable(): string
 }
