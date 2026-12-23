@@ -356,8 +356,8 @@ const analyzeCommand = program
         }
       })
       .catch(async (error) => {
-        await flushTelemetry()
         console.error(error)
+        await flushTelemetry()
         process.exit(1)
       })
   })
