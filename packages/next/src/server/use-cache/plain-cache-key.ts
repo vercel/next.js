@@ -97,9 +97,26 @@ export function tryEncodePlainCacheKeyParts<T extends readonly unknown[]>(
             if (i > 0) {
               out += ','
             }
+            const descriptor = Object.getOwnPropertyDescriptor(value, i)
+            let item: unknown
+            if (descriptor === undefined) {
+              // Bail out if an inherited index property exists on Array.prototype
+              // (which could be an accessor); otherwise it's a sparse hole.
+              if (i in value) {
+                return null
+              }
+              item = undefined
+            } else if (
+              descriptor.get !== undefined ||
+              descriptor.set !== undefined
+            ) {
+              return null
+            } else {
+              item = descriptor.value
+            }
             const childRef =
               refPath !== undefined ? refPath + ':' + i : undefined
-            const encodedItem = encodeValue(value[i], childRef)
+            const encodedItem = encodeValue(item, childRef)
             if (encodedItem === null) {
               return null
             }
@@ -134,13 +151,24 @@ export function tryEncodePlainCacheKeyParts<T extends readonly unknown[]>(
           if (key === '__proto__') {
             return null
           }
+          // Never invoke getters speculatively before knowing the entire tree
+          // is plain (a sibling bailout would otherwise re-invoke them in
+          // encodeReply).
+          const descriptor = Object.getOwnPropertyDescriptor(record, key)
+          if (
+            descriptor === undefined ||
+            descriptor.get !== undefined ||
+            descriptor.set !== undefined
+          ) {
+            return null
+          }
           // Matches React's processReply: keys containing ':' are not entered
           // into temporaryReferences.
           const childRef =
             refPath !== undefined && key.indexOf(':') === -1
               ? refPath + ':' + key
               : undefined
-          const encodedItem = encodeValue(record[key], childRef)
+          const encodedItem = encodeValue(descriptor.value, childRef)
           if (encodedItem === null) {
             return null
           }

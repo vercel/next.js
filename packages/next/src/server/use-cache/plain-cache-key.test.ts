@@ -6,7 +6,7 @@ import {
 // Load React's Flight client directly to assert byte-for-byte cache key and
 // temporary-reference parity with `encodeReply`.
 const { encodeReply, createTemporaryReferenceSet } =
-  (require('next/dist/compiled/react-server-dom-webpack/cjs/react-server-dom-webpack-client.node.production.js') as typeof import('next/dist/compiled/react-server-dom-webpack/cjs/react-server-dom-webpack-client.node.production.js'))
+  require('next/dist/compiled/react-server-dom-webpack/cjs/react-server-dom-webpack-client.node.production.js') as typeof import('next/dist/compiled/react-server-dom-webpack/cjs/react-server-dom-webpack-client.node.production.js')
 
 describe('plain-cache-key', () => {
   describe('byte-for-byte parity with React encodeReply and round-trip decode', () => {
@@ -222,6 +222,47 @@ describe('plain-cache-key', () => {
       )
       expect(fast).toBeNull()
       expect(tempRefs.size).toBe(0)
+    })
+
+    it('bails out without invoking object or array getters', async () => {
+      let objectReads = 0
+      const withObjectGetter = {
+        get value() {
+          return ++objectReads
+        },
+        date: new Date(0),
+      }
+      const tempRefs1 = createTemporaryReferenceSet()
+      expect(
+        tryEncodePlainCacheKeyParts(
+          ['id', [withObjectGetter], ['b']],
+          tempRefs1
+        )
+      ).toBeNull()
+      expect(objectReads).toBe(0)
+      expect(tempRefs1.size).toBe(0)
+
+      // Subsequent fallback to encodeReply observes exactly one getter read.
+      const encoded = await encodeReply(['id', [withObjectGetter], ['b']], {
+        temporaryReferences: tempRefs1,
+      })
+      expect(typeof encoded).toBe('string')
+      expect(objectReads).toBe(1)
+
+      let arrayReads = 0
+      const withArrayGetter: unknown[] = []
+      Object.defineProperty(withArrayGetter, 0, {
+        enumerable: true,
+        get() {
+          return ++arrayReads
+        },
+      })
+      const tempRefs2 = createTemporaryReferenceSet()
+      expect(
+        tryEncodePlainCacheKeyParts(['id', [withArrayGetter], ['b']], tempRefs2)
+      ).toBeNull()
+      expect(arrayReads).toBe(0)
+      expect(tempRefs2.size).toBe(0)
     })
 
     it('returns a fresh mutation-isolated clone on decode', () => {
