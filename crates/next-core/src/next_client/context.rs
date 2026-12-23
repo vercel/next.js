@@ -697,7 +697,7 @@ pub async fn get_client_chunking_context(
             .dynamic_chunk_content_loading(true)
             // A manifest chunk keeps a lazily compiled import's URL stable across activation.
             .manifest_chunks(*lazy_dynamic_imports.await?)
-            .dev_chunking_config(
+            .chunking_config(
                 Vc::<EcmascriptChunkType>::default().to_resolved().await?,
                 dev_ecmascript_chunking_config(),
             );

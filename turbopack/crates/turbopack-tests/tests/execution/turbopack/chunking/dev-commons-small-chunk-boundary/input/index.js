@@ -1,4 +1,4 @@
-import { countChunksContaining, chunkModules } from '../../chunk-files.js'
+import { countChunksContaining } from '../../chunk-files.js'
 
 it('emits a shared module once when only one sibling has a big vendor bucket', async () => {
   const a = await import('./a.js')

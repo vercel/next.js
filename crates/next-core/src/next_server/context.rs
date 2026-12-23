@@ -1188,7 +1188,7 @@ pub async fn get_server_chunking_context_with_client_assets(
             )
             .module_merging(*scope_hoisting.await?);
     } else {
-        builder = builder.dev_chunking_config(
+        builder = builder.chunking_config(
             Vc::<EcmascriptChunkType>::default().to_resolved().await?,
             dev_ecmascript_chunking_config(),
         );
@@ -1283,7 +1283,7 @@ pub async fn get_server_chunking_context(
     if next_mode.is_development() {
         builder = builder
             .source_map_source_type(SourceMapSourceType::AbsoluteFileUri)
-            .dev_chunking_config(
+            .chunking_config(
                 Vc::<EcmascriptChunkType>::default().to_resolved().await?,
                 dev_ecmascript_chunking_config(),
             );

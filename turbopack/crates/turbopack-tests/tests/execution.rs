@@ -354,21 +354,32 @@ struct TestOptions {
     minify: bool,
     #[serde(default)]
     production_chunking: bool,
-    /// Enables commons chunking for development chunking (see
-    /// `ChunkingContext::dev_chunking_configs`). Defaults to a min chunk size of 10 000, a max
-    /// chunk count per group of 60, a max chunk size of 1 000 000 and a request cost of 10 000,
-    /// overridden by `min_chunk_size`, `max_chunk_count_per_group`, `max_chunk_size` and
-    /// `request_cost` when set.
+    /// Sets an ecmascript chunking config for unminified code: a min chunk size of 10 000, a max
+    /// chunk count per group of 60, a max merge chunk size of 100 000, a max chunk size of
+    /// 1 000 000, a request cost of 10 000, and `split_shared`, `split_vendor_packages` and
+    /// `merge_small` enabled. Overridden by `min_chunk_size`, `max_chunk_count_per_group`,
+    /// `max_chunk_size`, `request_cost`, `split_shared`, `split_vendor_packages` and `merge_small`
+    /// when set. Without `production_chunking` or `dev_chunking`, all chunk items of a chunk type
+    /// are put into a single chunk.
     #[serde(default)]
-    dev_commons_chunking: bool,
+    dev_chunking: bool,
+    /// Overrides `split_shared` of the `dev_chunking` config.
+    #[serde(default)]
+    split_shared: Option<bool>,
+    /// Overrides `split_vendor_packages` of the `dev_chunking` config.
+    #[serde(default)]
+    split_vendor_packages: Option<bool>,
+    /// Overrides `merge_small` of the `dev_chunking` config.
+    #[serde(default)]
+    merge_small: Option<bool>,
     /// `max_chunk_size` of the ecmascript chunking config when `production_chunking` or
-    /// `dev_commons_chunking` is enabled.
+    /// `dev_chunking` is enabled.
     #[serde(default)]
     max_chunk_size: usize,
-    /// Overrides `min_chunk_size` (default `2000`, or `10000` for `dev_commons_chunking`).
+    /// Overrides `min_chunk_size` (default `2000`, or `10000` for `dev_chunking`).
     #[serde(default)]
     min_chunk_size: Option<usize>,
-    /// Overrides `max_chunk_count_per_group` (default `40`, or `60` for `dev_commons_chunking`).
+    /// Overrides `max_chunk_count_per_group` (default `40`, or `60` for `dev_chunking`).
     #[serde(default)]
     max_chunk_count_per_group: Option<usize>,
     /// A tiny request cost makes merging different chunk groups unbeneficial.
@@ -427,7 +438,10 @@ impl Default for TestOptions {
             infer_module_side_effects: default_true(),
             minify: false,
             production_chunking: false,
-            dev_commons_chunking: false,
+            dev_chunking: false,
+            split_shared: None,
+            split_vendor_packages: None,
+            merge_small: None,
             max_chunk_size: 0,
             min_chunk_size: None,
             max_chunk_count_per_group: None,
@@ -807,9 +821,9 @@ async fn run_test_operation(prepared_test: ResolvedVc<PreparedTest>) -> Result<V
             )
             .nested_async_availability(true);
     }
-    if options.dev_commons_chunking {
-        // Sizes for development, where chunk items are not minified.
-        builder = builder.dev_chunking_config(
+    if options.dev_chunking {
+        // Sizes for unminified chunk items.
+        builder = builder.chunking_config(
             Vc::<EcmascriptChunkType>::default().to_resolved().await?,
             ChunkingConfig {
                 min_chunk_size: options.min_chunk_size.unwrap_or(10_000),
@@ -821,6 +835,9 @@ async fn run_test_operation(prepared_test: ResolvedVc<PreparedTest>) -> Result<V
                     1_000_000
                 },
                 request_cost: Some(options.request_cost.unwrap_or(10_000)),
+                split_shared: options.split_shared.unwrap_or(true),
+                split_vendor_packages: options.split_vendor_packages.unwrap_or(true),
+                merge_small: options.merge_small.unwrap_or(true),
                 ..Default::default()
             },
         );

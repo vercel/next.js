@@ -1257,11 +1257,6 @@ impl ChunkingContext for UseCacheContentHashChunkingContext {
     }
 
     #[turbo_tasks::function]
-    fn dev_chunking_configs(self: Vc<Self>) -> Result<Vc<ChunkingConfigs>> {
-        bail!("dev_chunking_configs should not be called in UseCacheContentHashChunkingContext")
-    }
-
-    #[turbo_tasks::function]
     fn source_map_source_type(&self) -> Vc<SourceMapSourceType> {
         self.inner.source_map_source_type()
     }

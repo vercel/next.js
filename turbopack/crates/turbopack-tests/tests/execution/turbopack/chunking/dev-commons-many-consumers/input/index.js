@@ -1,4 +1,4 @@
-import { countChunksContaining, chunkModules } from '../../chunk-files.js'
+import { countChunksContaining } from '../../chunk-files.js'
 
 const loaders = [
   () => import('./module-0.js'),

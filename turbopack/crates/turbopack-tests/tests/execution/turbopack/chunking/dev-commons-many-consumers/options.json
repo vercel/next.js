@@ -1,5 +1,5 @@
 {
-  "devCommonsChunking": true,
+  "devChunking": true,
   "scopeHoisting": false,
   "minChunkSize": 1000
 }
