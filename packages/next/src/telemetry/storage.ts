@@ -41,7 +41,7 @@ function getStorageDirectory(distDir: string): string | undefined {
   const isLikelyEphemeral = ciEnvironment.isCI || isDockerFunction()
 
   if (isLikelyEphemeral) {
-    return path.join(distDir, 'cache')
+    return path.resolve(distDir, 'cache')
   }
 
   return undefined
@@ -61,6 +61,7 @@ export class Telemetry {
 
   private conf: Conf<any> | null
   private preferencesConf: Conf<any> | null
+  private consentConfs: (Conf<any> | null)[]
   private distDir: string
   private projectDir: string
   private loadProjectId: undefined | string | Promise<string>
@@ -87,9 +88,8 @@ export class Telemetry {
     const storageDirectory = getStorageDirectory(distDir)
 
     this.conf = createConf(storageDirectory)
-    // The CLI, dev server, and build can use different cache directories.
-    // Read the preference from the project cache while keeping
-    // ephemeral identifiers in their existing caches.
+    // Keep ephemeral identifiers in the output cache, but honor opt-outs
+    // saved by `next telemetry disable` in the invoking or target directory.
     const preferencesDirectory =
       storageDirectory === undefined
         ? undefined
@@ -98,6 +98,19 @@ export class Telemetry {
       storageDirectory === preferencesDirectory
         ? this.conf
         : createConf(preferencesDirectory)
+    this.consentConfs = [this.conf]
+    if (this.preferencesConf !== this.conf) {
+      this.consentConfs.push(this.preferencesConf)
+    }
+    if (storageDirectory !== undefined) {
+      const invokingCache = path.join(process.cwd(), 'cache')
+      if (
+        invokingCache !== preferencesDirectory &&
+        invokingCache !== storageDirectory
+      ) {
+        this.consentConfs.push(createConf(invokingCache))
+      }
+    }
     this.sessionId = randomBytes(32).toString('hex')
     this.queue = new Set()
 
@@ -158,13 +171,11 @@ export class Telemetry {
   }
 
   private get isDisabled(): boolean {
-    if (!!this.NEXT_TELEMETRY_DISABLED || !this.conf || !this.preferencesConf) {
-      return true
-    }
     return (
-      this.preferencesConf.get(TELEMETRY_KEY_ENABLED, true) === false ||
-      (this.preferencesConf !== this.conf &&
-        this.conf.get(TELEMETRY_KEY_ENABLED, true) === false)
+      Boolean(this.NEXT_TELEMETRY_DISABLED) ||
+      this.consentConfs.some(
+        (conf) => !conf || conf.get(TELEMETRY_KEY_ENABLED, true) === false
+      )
     )
   }
 
