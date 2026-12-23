@@ -159,6 +159,7 @@ async function readNormalizedNFT(next, name) {
            "/node_modules/next/dist/build/swc/loaderWorkerPool.js",
            "/node_modules/next/dist/build/swc/options.js",
            "/node_modules/next/dist/build/swc/types.js",
+           "/node_modules/next/dist/build/swc/wasm-import-specifier.js",
            "/node_modules/next/dist/build/utils.js",
            "/node_modules/next/dist/client/*",
            "/node_modules/next/dist/compiled/@edge-runtime/cookies/index.js",
