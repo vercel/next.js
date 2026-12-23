@@ -42,13 +42,13 @@ use crate::{
     dyn_task_inputs::DynTaskInputsStorage,
     event::{Event, EventDescriptor, EventListener},
     id::{ExecutionId, LocalTaskId, TraitTypeId},
+    interior_mutation::InteriorMutator,
     keyed::{KeyedEq, key_hash},
     local_task_tracker::LocalTaskTracker,
     macro_helpers::NativeFunction,
     message_queue::{CompilationEvent, CompilationEventQueue},
     priority_runner::{Claimable, Executor, PriorityRunner},
     registry,
-    serialization_invalidation::SerializationInvalidator,
     spawn::JoinHandle,
     task::local_task::{LocalTask, LocalTaskSpec, LocalTaskType},
     task_statistics::TaskStatisticsApi,
@@ -136,7 +136,9 @@ pub trait TurboTasksApi: TurboTasksCallApi + Sync + Send {
         reasons: Vec<StaticOrArc<dyn InvalidationReason>>,
     );
 
-    fn invalidate_serialization(&self, task: TaskId);
+    /// Runs `mutate` as a change to data owned by `task` that the backend must persist, and
+    /// invalidates the tasks it returns. See [`Backend::mutate_interior`].
+    fn mutate_interior(&self, task: TaskId, mutate: &mut dyn FnMut() -> SmallVec<[TaskId; 4]>);
 
     fn try_read_task_output(
         &self,
@@ -986,6 +988,9 @@ struct CurrentTaskStateHandle {
 
 struct CurrentTaskStateInner {
     current_task_id: Option<TaskId>,
+    /// Whether the executed function is `session_dependent`. Set when the execution starts, see
+    /// [`assert_session_dependent_or_transient`].
+    is_session_dependent: AtomicBool,
     /// Counter of [`Vc::keyed_reader`](crate::Vc::keyed_reader) and
     /// [`Vc::lazy_reader`](crate::Vc::lazy_reader) reads in this execution, used to give every
     /// [`CellKeyKind::Provisional`] dependency a unique id.
@@ -1017,6 +1022,7 @@ impl CurrentTaskStateHandle {
         Self {
             inner: Arc::new(CurrentTaskStateInner {
                 current_task_id: state.task_id,
+                is_session_dependent: AtomicBool::new(false),
                 provisional_read_counter: AtomicU32::new(0),
                 alive_provisional_read_refs: AtomicU32::new(0),
                 deferred_error: Mutex::new(None),
@@ -1937,9 +1943,18 @@ impl<B: Backend> Executor<TurboTasks<B>, ScheduledTask, TaskPriority> for TurboT
                                 return None;
                             }
 
-                            let TaskExecutionSpec { future, span } = this
+                            let TaskExecutionSpec {
+                                future,
+                                span,
+                                is_session_dependent,
+                            } = this
                                 .backend
                                 .try_start_task_execution(task_id, priority, &*this)?;
+                            if is_session_dependent {
+                                CURRENT_TASK_STATE.with(|ts| {
+                                    ts.inner.is_session_dependent.store(true, Ordering::Relaxed)
+                                });
+                            }
 
                             // When a reader claimed this task and is polling it inline, let it
                             // record the outcome on this span rather than its own.
@@ -2272,8 +2287,8 @@ impl<B: Backend + 'static> TurboTasksApi for TurboTasks<B> {
         self.backend.invalidate_tasks(tasks, self);
     }
 
-    fn invalidate_serialization(&self, task: TaskId) {
-        self.backend.invalidate_serialization(task, self);
+    fn mutate_interior(&self, task: TaskId, mutate: &mut dyn FnMut() -> SmallVec<[TaskId; 4]>) {
+        self.backend.mutate_interior(task, mutate, self)
     }
 
     #[track_caller]
@@ -2734,12 +2749,12 @@ pub fn mark_finished() {
     });
 }
 
-/// Returns a [`SerializationInvalidator`] that can be used to invalidate the
-/// serialization of the current task cells.
+/// Returns an [`InteriorMutator`] with which a value created by the current task can mutate its
+/// interior while keeping the task's persisted cells in sync.
 ///
 /// Also marks the current task as stateful when the `verify_determinism` feature is enabled,
 /// since State allocation implies interior mutability.
-pub fn get_serialization_invalidator() -> SerializationInvalidator {
+pub fn get_interior_mutator() -> InteriorMutator {
     CURRENT_TASK_STATE.with(|cell| {
         let CurrentTaskState {
             task_id,
@@ -2753,11 +2768,11 @@ pub fn get_serialization_invalidator() -> SerializationInvalidator {
         }
         let Some(task_id) = *task_id else {
             panic!(
-                "get_serialization_invalidator() can only be used in the context of a turbo_tasks \
-                 task execution"
+                "get_interior_mutator() can only be used in the context of a turbo_tasks task \
+                 execution"
             );
         };
-        SerializationInvalidator::new(task_id)
+        InteriorMutator::new(task_id)
     })
 }
 
@@ -2768,6 +2783,29 @@ pub fn mark_invalidator() {
         } = &mut *cell.write().unwrap();
         *has_invalidator = true;
     })
+}
+
+/// Panics when the current task is persisted, but its function is not
+/// [`session_dependent`][macro@crate::function]. Such a task is reused in later sessions, so it
+/// must not read something that doesn't survive a session. `operation` names the read in the
+/// message.
+///
+/// Does nothing outside of a task.
+pub(crate) fn assert_session_dependent_or_transient(operation: &str) {
+    let _ = CURRENT_TASK_STATE.try_with(|ts| {
+        let Some(task) = ts.current_task_id() else {
+            return;
+        };
+        if task.is_transient() || ts.inner.is_session_dependent.load(Ordering::Relaxed) {
+            return;
+        }
+        panic!(
+            "{operation} was called in {}, which is persisted, but not `session_dependent`. After \
+             a restart it would be reused and never invalidated. Use \
+             `#[turbo_tasks::function(session_dependent)]`.",
+            turbo_tasks().get_task_name(task)
+        );
+    });
 }
 
 /// Marks the current task as stateful. This is used to indicate that the task
