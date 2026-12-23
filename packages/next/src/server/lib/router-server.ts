@@ -491,6 +491,13 @@ export async function initialize(opts: {
           return
         }
 
+        if (req.method === 'POST') {
+          development?.bundler.recordRequestInsightsUsage()
+          res.statusCode = 204
+          res.end()
+          return
+        }
+
         res.statusCode = 200
         res.end(JSON.stringify(getRequestInsightsSnapshot()))
         return

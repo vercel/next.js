@@ -37,7 +37,7 @@ describe('request insights', () => {
       '--json',
     ])
     expect(json.code).toBe(0)
-    expect(JSON.parse(json.cliOutput)).toHaveProperty('requests')
+    expect(JSON.parse(json.stdout)).toHaveProperty('requests')
   })
 
   it('keeps outer server and app render spans on the same request', async () => {
