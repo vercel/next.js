@@ -605,7 +605,7 @@ impl AppProject {
     }
 
     #[turbo_tasks::function]
-    async fn client_module_context(self: Vc<Self>) -> Result<Vc<ModuleAssetContext>> {
+    pub(crate) async fn client_module_context(self: Vc<Self>) -> Result<Vc<ModuleAssetContext>> {
         let transitions = [
             (
                 rcstr!("next-dynamic"),
@@ -630,6 +630,34 @@ impl AppProject {
             Layer::new_with_user_friendly_name(
                 rcstr!("app-client"),
                 rcstr!("Client Component Browser"),
+            ),
+        ))
+    }
+
+    #[turbo_tasks::function]
+    async fn federation_expose_module_options_context(
+        self: Vc<Self>,
+    ) -> Result<Vc<ModuleOptionsContext>> {
+        let mut options = self.client_module_options_context().owned().await?;
+        // A separately served container cannot activate the app client's lazy
+        // compilation proxy chunks. Emit its normal async chunks instead.
+        options.ecmascript.lazy_compilation = false;
+        Ok(options.cell())
+    }
+
+    #[turbo_tasks::function]
+    pub(crate) async fn federation_expose_module_context(
+        self: Vc<Self>,
+    ) -> Result<Vc<ModuleAssetContext>> {
+        let client = self.client_module_context().await?;
+        Ok(ModuleAssetContext::new(
+            *client.transitions,
+            *client.compile_time_info,
+            self.federation_expose_module_options_context(),
+            *client.resolve_options_context,
+            Layer::new_with_user_friendly_name(
+                rcstr!("app-client-federation-expose"),
+                rcstr!("Federated Client Module"),
             ),
         ))
     }

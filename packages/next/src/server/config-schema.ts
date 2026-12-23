@@ -198,10 +198,21 @@ const zTurbopackModuleFederationSharedConfig = z.union([
   }),
 ])
 
+const zTurbopackModuleFederationExposeConfig = z.union([
+  z.string(),
+  z.array(z.string()),
+  z.strictObject({
+    import: z.union([z.string(), z.array(z.string())]),
+    name: z.string().optional(),
+  }),
+])
+
 const zTurbopackModuleFederationConfig: zod.ZodType<TurbopackModuleFederationOptions> =
   z
     .strictObject({
       name: z.string().min(1).optional(),
+      // Safe relative output paths are validated by Turbopack's normalization.
+      filename: z.string().optional(),
       remotes: z
         .union([
           z.record(z.string().min(1), zTurbopackModuleFederationRemoteConfig),
@@ -212,6 +223,17 @@ const zTurbopackModuleFederationConfig: zod.ZodType<TurbopackModuleFederationOpt
                 z.string().min(1),
                 zTurbopackModuleFederationRemoteConfig
               ),
+            ])
+          ),
+        ])
+        .optional(),
+      exposes: z
+        .union([
+          z.record(z.string(), zTurbopackModuleFederationExposeConfig),
+          z.array(
+            z.union([
+              z.string(),
+              z.record(z.string(), zTurbopackModuleFederationExposeConfig),
             ])
           ),
         ])
@@ -230,32 +252,41 @@ const zTurbopackModuleFederationConfig: zod.ZodType<TurbopackModuleFederationOpt
       shareScope: z.string().optional(),
       remoteType: z.literal('script').optional(),
     })
-    .superRefine(({ remotes, shareScope = 'default' }, ctx) => {
-      if (!Array.isArray(remotes)) return
-
-      const scopes = new Map<string, string>()
-      remotes.forEach((item, index) => {
-        const entries =
-          typeof item === 'string'
-            ? ([[item.split('@', 1)[0], item]] as const)
-            : Object.entries(item)
-        for (const [alias, remote] of entries) {
-          const scope =
-            typeof remote === 'object' && !Array.isArray(remote)
-              ? (remote.shareScope ?? shareScope)
-              : shareScope
-          const previous = scopes.get(alias)
-          if (previous !== undefined && previous !== scope) {
-            ctx.addIssue({
-              code: 'custom',
-              path: ['remotes', index],
-              message: `Module Federation remote '${alias}' uses conflicting share scopes`,
-            })
-          } else {
-            scopes.set(alias, scope)
+    .superRefine((config, context) => {
+      const { remotes, shareScope = 'default' } = config
+      if (Array.isArray(remotes)) {
+        const scopes = new Map<string, string>()
+        remotes.forEach((item, index) => {
+          const entries =
+            typeof item === 'string'
+              ? ([[item.split('@', 1)[0], item]] as const)
+              : Object.entries(item)
+          for (const [alias, remote] of entries) {
+            const scope =
+              typeof remote === 'object' && !Array.isArray(remote)
+                ? (remote.shareScope ?? shareScope)
+                : shareScope
+            const previous = scopes.get(alias)
+            if (previous !== undefined && previous !== scope) {
+              context.addIssue({
+                code: 'custom',
+                path: ['remotes', index],
+                message: `Module Federation remote '${alias}' uses conflicting share scopes`,
+              })
+            } else {
+              scopes.set(alias, scope)
+            }
           }
-        }
-      })
+        })
+      }
+      if (config.exposes && !config.name) {
+        context.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['name'],
+          message:
+            'Module Federation exposes require a non-empty container name',
+        })
+      }
     })
 
 const zTurbopackConfig: zod.ZodType<TurbopackOptions> = z.strictObject({
