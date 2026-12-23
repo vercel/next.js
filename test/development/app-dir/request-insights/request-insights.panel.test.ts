@@ -1,10 +1,7 @@
 import { nextTestSetup } from 'e2e-utils'
-import {
-  retry,
-  toggleDevToolsIndicatorPopover,
-  waitForNoRedbox,
-} from 'next-test-utils'
+import { retry } from 'next-test-utils'
 import { REQUEST_INSIGHT_REQUEST_SPAN_TYPE } from 'next/dist/shared/lib/request-insights'
+import { openRequestInsightsPanel } from './request-insights-panel-utils'
 import type { RequestInsight } from './request-insights.types'
 
 describe('request insights', () => {
@@ -112,7 +109,10 @@ describe('request insights', () => {
 
     await expectObservation(initial, 'GET', htmlRequestId)
     await browser.elementById('decoder-navigation').click()
-    const generation = await browser.elementById('decoder-generation').text()
+    // The first client navigation also compiles the cold destination route.
+    const generation = await browser
+      .waitForElementByCss('#decoder-generation', 30_000)
+      .text()
     await expectObservation(destination, 'GET', debugIds.get('GET'))
     await browser.elementById('decoder-rerender').click()
     await retry(async () => {
@@ -122,7 +122,6 @@ describe('request insights', () => {
     })
     await expectObservation(destination, 'POST', debugIds.get('POST'))
   })
-
 
   // Webpack can decode React Flight but doesn't transport browser timings.
   // @force-gate !turbopack
@@ -151,24 +150,6 @@ describe('request insights', () => {
     expect(await browser.elementById('decoder-generation').text()).not.toBe('')
     expect(timingMessages).toEqual([])
   })
-
-  async function openRequestInsightsPanel(
-    browser: Awaited<ReturnType<typeof next.browser>>
-  ) {
-    await toggleDevToolsIndicatorPopover(browser)
-    await browser.elementByCss('[data-request-insights]').click()
-    await browser.waitForElementByCss('.request-insights-list-toolbar')
-    // The panel selector menu stays mounted for its exit animation and its
-    // click-outside handler would close the freshly opened panel. Wait for
-    // it to fully unmount before interacting with the panel.
-    await retry(async () => {
-      const selectorMenuGone = await browser.eval(() => {
-        const root = document.querySelector('nextjs-portal')?.shadowRoot
-        return !root?.querySelector('#nextjs-dev-tools-menu')
-      })
-      expect(selectorMenuGone).toBe(true)
-    })
-  }
 
   async function patchRequestInsightsConfig(patch: {
     showInternal?: boolean
