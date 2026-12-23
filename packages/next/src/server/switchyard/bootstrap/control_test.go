@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/vercel/next.js/packages/next/src/server/switchyard/contracts"
 	"github.com/vercel/next.js/packages/next/src/server/switchyard/services/goworker"
 )
 
@@ -25,9 +26,13 @@ func TestReadControlSkipsBadLinesAndStopsAtEOF(t *testing.T) {
 	}
 }
 
+const enabledTable = `{"contract":{"version":"` + contracts.TableVersion + `"},"basePath":"","maxHeaderBytes":16384,"compress":false,
+"nodePrefixes":[],"nodeRequestHeaders":[],"nodeExact":[],"goExact":{"/api/echo":"/api/echo/route"},"dynamic":[],
+"direct":{"stripRequestHeaders":["x-name"],"stripRequestHeaderPrefixes":[]}}`
+
 func TestApplyKeepsTheTableAndWorkersNodeReports(t *testing.T) {
 	f := newSwitchyard(http.NotFoundHandler(), &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 3000}, time.Second)
-	f.apply(controlMessage{Event: "table", Table: json.RawMessage(`{"contract":{"version":2},"maxHeaderBytes":16384,"goExact":{"/api/echo":"/api/echo/route"}}`)})
+	f.apply(controlMessage{Event: "table", Table: json.RawMessage(enabledTable)})
 	f.apply(controlMessage{Event: "worker", Page: "/api/echo/route",
 		Address: "127.0.0.1:51300", TokenHeader: "x-next-internal-go-token", Token: "secret"})
 	s := f.state
@@ -41,9 +46,13 @@ func TestApplyKeepsTheTableAndWorkersNodeReports(t *testing.T) {
 
 	// A table Switchyard can't read keeps the previous one.
 	for _, unreadable := range []string{
-		`{"contract":{"version":2}}`,
-		// The router can read this one; the settings can't be read.
-		`{"contract":{"version":2},"maxHeaderBytes":16384,"compress":"yes"}`,
+		strings.Replace(enabledTable, contracts.TableVersion, "different", 1),
+		strings.Replace(enabledTable, "16384", "0", 1),
+		strings.Replace(enabledTable, "false", `"yes"`, 1),
+		strings.Replace(enabledTable, "/api/echo/route", "", 1),
+		strings.Replace(enabledTable, `"dynamic":[]`, `"dynamic":[{"path":[""]}]`, 1),
+		strings.Replace(enabledTable, `"dynamic":[]`, `"dynamic":[{"path":[{"rest":"a","min":1},"x"]}]`, 1),
+		strings.Replace(enabledTable, `"dynamic":[]`, `"dynamic":[{"path":[{"param":"id","suffix":".json"}]}]`, 1),
 	} {
 		f.apply(controlMessage{Event: "table", Table: json.RawMessage(unreadable)})
 		if f.state.table != s.table || f.state.settings != s.settings {
@@ -79,8 +88,8 @@ func TestARequestSeesOneTableWithItsSettingsWhileTablesAlternate(t *testing.T) {
 			Address: worker.Listener.Addr().String(), TokenHeader: "x-next-internal-go-token", Token: name})
 	}
 	applyTable := func(name string) {
-		f.apply(controlMessage{Event: "table", Table: json.RawMessage(fmt.Sprintf(
-			`{"contract":{"version":2},"maxHeaderBytes":16384,"goExact":{"/api/echo":%q},"direct":{"stripRequestHeaders":["x-%s"]}}`, name, name))})
+		table := strings.NewReplacer("/api/echo/route", name, "x-name", "x-"+name).Replace(enabledTable)
+		f.apply(controlMessage{Event: "table", Table: json.RawMessage(table)})
 	}
 	applyTable("a")
 
@@ -125,7 +134,7 @@ func TestFirstRequestGoesToNodeUntilTheWorkerIsAnnounced(t *testing.T) {
 	}))
 	t.Cleanup(worker.Close)
 	f := newSwitchyard(toNode, &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 3000}, time.Second)
-	f.apply(controlMessage{Event: "table", Table: json.RawMessage(`{"contract":{"version":2},"maxHeaderBytes":16384,"goExact":{"/api/echo":"/api/echo/route"}}`)})
+	f.apply(controlMessage{Event: "table", Table: json.RawMessage(enabledTable)})
 	announced := controlMessage{Event: "worker", Page: "/api/echo/route", Route: "/api/echo",
 		Address: worker.Listener.Addr().String(), TokenHeader: "x-next-internal-go-token", Token: "secret"}
 	request := func() string {

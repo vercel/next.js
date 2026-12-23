@@ -11,6 +11,7 @@ import { INTERNAL_HEADERS } from '../../lib/server-ipc/utils'
 import { RouteKind } from '../../route-kind'
 import { getSegmentParam } from '../../../shared/lib/router/utils/get-segment-param'
 import { INTERCEPTION_ROUTE_MARKERS } from '../../../shared/lib/router/utils/interception-routes'
+import type { Table, Route, Segment } from '../contracts/table.generated'
 
 /**
  * The route table Node sends Switchyard (src/server/switchyard/router). It
@@ -23,33 +24,7 @@ import { INTERCEPTION_ROUTE_MARKERS } from '../../../shared/lib/router/utils/int
  * redirects or rewrites, i18n, or an instrumentation hook, whose tracing
  * direct requests would skip.
  */
-export type SwitchyardRouteTable =
-  | Readonly<{ contract: { version: 2 }; reason: string }>
-  | Readonly<{
-      contract: { version: 2 }
-      basePath: string
-      maxHeaderBytes: number
-      compress: boolean
-      nodePrefixes: readonly string[]
-      nodeRequestHeaders: readonly string[]
-      nodeExact: readonly string[]
-      goExact: Readonly<Record<string, string>>
-      dynamic: ReadonlyArray<{ path: readonly PatternEntry[]; go?: string }>
-      /**
-       * How Switchyard sends a direct request and its response, for the
-       * host's HTTP code. The router package reads only the fields above.
-       */
-      direct: Readonly<{
-        stripRequestHeaders: readonly string[]
-        stripRequestHeaderPrefixes: readonly string[]
-      }>
-    }>
-
-/** One segment of a route pattern, as in the router contract spec (9.1). */
-export type PatternEntry =
-  | string
-  | Readonly<{ param: string }>
-  | Readonly<{ rest: string; min: 0 | 1 }>
+export type SwitchyardRouteTable = Table
 
 export type SwitchyardRouteTableInput = Readonly<{
   goRoutes: boolean
@@ -82,13 +57,11 @@ export type SwitchyardRouteTableInput = Readonly<{
   maxHeaderBytes: number
 }>
 
-const VERSION = 2
-
 export function buildSwitchyardRouteTable(
   input: SwitchyardRouteTableInput
 ): SwitchyardRouteTable {
   const reason = ineligibleReason(input)
-  if (reason) return { contract: { version: VERSION }, reason }
+  if (reason) return { reason }
 
   // Headers added when a rule matches (a deploymentId adds two). Their
   // sources carry no basePath, and Node matches them against the full path.
@@ -100,7 +73,7 @@ export function buildSwitchyardRouteTable(
     if (rule.source.startsWith('/_next/')) continue
     const header = rule.has?.find((condition) => condition.type === 'header')
     if (!header?.key) {
-      return { contract: { version: VERSION }, reason: 'headers' }
+      return { reason: 'headers' }
     }
     nodeRequestHeaders.add(header.key.toLowerCase())
   }
@@ -113,7 +86,7 @@ export function buildSwitchyardRouteTable(
     else nodeExact.add(pathname)
   }
 
-  const dynamic: Array<{ path: readonly PatternEntry[]; go?: string }> = []
+  const dynamic: Route[] = []
   for (const route of input.dynamicRoutes) {
     // Pages data routes only match /_next/data/..., which always goes to Node.
     if (route.dataRouteRegex) continue
@@ -123,7 +96,6 @@ export function buildSwitchyardRouteTable(
     // route.go routes included.
     if (!pattern) {
       return {
-        contract: { version: VERSION },
         reason: `unsupported route pattern ${route.page}`,
       }
     }
@@ -136,11 +108,10 @@ export function buildSwitchyardRouteTable(
   }
 
   if (Object.keys(goExact).length === 0 && !dynamic.some((route) => route.go)) {
-    return { contract: { version: VERSION }, reason: 'no route.go routes' }
+    return { reason: 'no route.go routes' }
   }
 
   return {
-    contract: { version: VERSION },
     basePath: input.basePath,
     maxHeaderBytes: input.maxHeaderBytes,
     compress: input.compress,
@@ -208,10 +179,10 @@ const PLAIN_SEGMENT = /^[A-Za-z0-9\-._~]+$/
  * isn't one of the forms Switchyard can match exactly as Node does. Segments
  * are read with getSegmentParam, the parser the router itself uses.
  */
-export function patternOf(page: string): PatternEntry[] | undefined {
+export function patternOf(page: string): Segment[] | undefined {
   if (page === '/') return []
   const segments = page.split('/').slice(1)
-  const pattern: PatternEntry[] = []
+  const pattern: Segment[] = []
   for (const [i, segment] of segments.entries()) {
     // Interception markers ("(..)photo", "(.)[id]") come with rewrites of
     // their own. getSegmentParam strips the marker before reading the
