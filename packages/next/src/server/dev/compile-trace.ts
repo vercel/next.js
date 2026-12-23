@@ -1,5 +1,5 @@
 import { formatCompileTrigger } from '../../shared/lib/format-compile-trigger'
-import { Span } from '../../trace'
+import { trace } from '../../trace'
 import { beginDevActivity } from '../lib/trace/dev-activity'
 
 export type CompileOutcome = 'ok' | 'error' | 'interrupted'
@@ -8,9 +8,7 @@ export function startCompilePathSpan(trigger: string) {
   const attributes = { trigger: formatCompileTrigger(trigger) }
   const startTime = process.hrtime.bigint()
   const wallStartTimeMs = Date.now()
-  const span = new Span({
-    name: 'compile-path',
-    attrs: attributes,
+  const span = trace('compile-path', undefined, attributes, {
     startTime,
     wallStartTimeMs,
   })
