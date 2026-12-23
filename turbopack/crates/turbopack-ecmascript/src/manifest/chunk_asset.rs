@@ -146,7 +146,9 @@ impl ManifestAsyncModule {
             if ResolvedVc::try_downcast_type::<LazyCompilationProxyModule>(self.inner).is_some() {
                 self.availability_info.modules_ident().await?
             } else {
-                self.availability_info.ident().await?
+                self.availability_info
+                    .async_loader_ident(ResolvedVc::upcast(self.inner))
+                    .await?
             },
         ))
     }

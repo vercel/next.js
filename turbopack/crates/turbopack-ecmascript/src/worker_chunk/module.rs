@@ -448,8 +448,10 @@ impl EcmascriptChunkPlaceable for WorkerLoaderModule {
         // or chunks holding differently pruned loaders get the same output path (e.g. a
         // self-spawning worker's entry chunk in the page-spawned and in the nested chunk group).
         //
-        // `AvailabilityInfo::ident()` covers the available chunk groups. What it leaves out is
-        // determined by them for web worker loaders (see `make_chunk_group`):
+        // `AvailabilityInfo::modules_ident()` covers the modules and async loaders that the
+        // available chunk groups make available, which is what the worker's chunks are pruned
+        // against. What it leaves out is determined by the available chunk groups for web worker
+        // loaders (see `make_chunk_group`):
         // - `in_web_worker` is set for every web worker loader.
         // - The entry group is always absent: a page-spawned loader gets
         //   `AvailabilityInfo::root()`, only `Entry` chunk groups set an entry group, and those are
@@ -460,7 +462,7 @@ impl EcmascriptChunkPlaceable for WorkerLoaderModule {
         // `ident()`.
         let this = self.await?;
         Ok(
-            if let Some(availability_ident) = this.availability_info.ident().await? {
+            if let Some(availability_ident) = this.availability_info.modules_ident().await? {
                 self.ident()
                     .owned()
                     .await?
