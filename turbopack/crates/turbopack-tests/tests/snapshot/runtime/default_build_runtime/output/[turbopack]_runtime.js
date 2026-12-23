@@ -462,13 +462,18 @@ function createNS(raw) {
         return Object.create(null);
     }
 }
+// Initialized only by the federation-enabled browser runtime. Keep provenance
+// out of the namespace itself so normal import() results are unchanged.
+let federationCommonJsValues;
 function esmImport(id) {
     const module = getOrInstantiateModuleFromParent(id, this.m);
     // any ES module has to have `module.namespaceObject` defined.
     if (module.namespaceObject) return module.namespaceObject;
     // only ESM can be an async module, so we don't need to worry about exports being a promise here.
     const raw = module.exports;
-    return module.namespaceObject = interopEsm(raw, createNS(raw), raw && raw.__esModule);
+    const namespace = interopEsm(raw, createNS(raw), raw && raw.__esModule);
+    federationCommonJsValues?.set(namespace, raw);
+    return module.namespaceObject = namespace;
 }
 contextPrototype.i = esmImport;
 function asyncLoader(moduleId) {
@@ -695,6 +700,24 @@ function applyModuleFactoryName(factory) {
         value: 'module evaluation'
     });
 }
+/// <reference path="./runtime-utils.ts" />
+// Every federation module in this runtime shares the same state. Other runtimes
+// may define different providers for the same scope and must not share it.
+contextPrototype.B = {
+    shareScopes: Object.create(null),
+    initScopes: Object.create(null),
+    remoteInitializations: Object.create(null),
+    toNamespace (value) {
+        const namespace = value;
+        if (namespace?.__esModule || namespace?.[Symbol.toStringTag] === 'Module') {
+            return value;
+        }
+        // A federated proxy awaits its factory at module scope. The async-module
+        // wrapper supplies the namespace promise before esmImport can apply its
+        // normal CJS conversion, so apply that same conversion to the settled value.
+        return interopEsm(value, createNS(value));
+    }
+};
 /// <reference path="../shared/runtime/runtime-utils.ts" />
 /// A 'base' utilities to support runtime can have externals.
 /// Currently this is for node.js / edge runtime both.
@@ -907,8 +930,10 @@ function requireChunk(chunkPath, sourceModuleId) {
 }
 contextPrototype.l = loadChunkAsync;
 function loadChunkAsyncByUrl(chunkUrl) {
-    const path1 = url.fileURLToPath(new URL(chunkUrl, RUNTIME_ROOT));
-    return loadChunkAsync.call(this, path1);
+    // Node's chunk loader only reads local files. The browser's optional
+    // load-event flag does not change how Node loads a chunk from disk.
+    const file = new URL(chunkUrl, url.pathToFileURL(RUNTIME_ROOT + path.sep));
+    return loadChunkAsync.call(this, url.fileURLToPath(file));
 }
 contextPrototype.L = loadChunkAsyncByUrl;
 // Shared runtime primitive: the root that on-disk chunk paths are resolved

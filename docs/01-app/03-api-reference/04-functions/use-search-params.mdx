@@ -184,6 +184,8 @@ export default function Page() {
 > - If you intend the route to be dynamically rendered, prefer using the [`connection`](/docs/app/api-reference/functions/connection) function first in a Server Component to wait for an incoming request, this excludes everything below from prerendering. See what makes a route dynamic in the [Dynamic Rendering guide](/docs/app/glossary#dynamic-rendering).
 > - If you're already in a Server Component Page, consider using the [`searchParams` prop](/docs/app/api-reference/file-conventions/page#searchparams-optional) and passing the values to Client Components.
 > - You can also pass the Page [`searchParams` prop](/docs/app/api-reference/file-conventions/page#searchparams-optional) directly to a Client Component and unwrap it with React's `use()`. Although this will suspend, so the Client Component should be wrapped with a `Suspense` boundary.
+> - On a page load, the prerendered HTML contains the `Suspense` fallback, not the values from the URL. To update the DOM before the first paint, see [Preventing flash before hydration](/docs/app/guides/preventing-flash-before-hydration).
+> - To show a pending state while a navigation updates the search params, see [pending feedback](/docs/app/guides/interactive-apps#step-3-filter-with-pending-feedback) for an example.
 
 ### Dynamic Rendering
 

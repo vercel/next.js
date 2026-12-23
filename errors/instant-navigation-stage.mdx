@@ -119,6 +119,7 @@ The earlier prefetch contains the fallback instead of the deferred content. A pe
 ### Gotchas
 
 - The boundary must be above the component that awaits the navigation stage API. Adding a boundary inside that component does not catch the suspension.
+- If your `fallback` or [`loading.js`](/docs/app/api-reference/file-conventions/loading) also calls `prefetch()` or `navigation()`, the loading UI has to wait for that stage too. Move the call into the content you're loading or [add a `<Suspense>` boundary inside the fallback](/docs/app/guides/instant-navigation#when-a-fallback-suspends).
 - Navigation stage APIs cannot run inside a `use cache`, `use cache: private`, or [`unstable_cache`](/docs/app/api-reference/functions/unstable_cache) scope. Put the cache directive on a function called after the stage boundary.
 - Static prerenders resolve both functions because the work runs once and is shared. Next.js still requires a boundary so the route remains valid if it later needs a runtime App Shell.
 

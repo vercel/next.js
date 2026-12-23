@@ -1463,16 +1463,23 @@ pub async fn compute_chunk_group_info(
             }
         }
 
-        let entry_chunk_group_keys = entries
-            .iter()
-            .flat_map(|&chunk_group| {
-                let chunk_group_key =
-                    entry_to_chunk_group_id(chunk_group.clone(), &mut chunk_groups_map);
-                chunk_group
-                    .entries()
-                    .map(move |e| (e, chunk_group_key.clone()))
-            })
-            .collect::<FxHashMap<_, _>>();
+        // The chunk groups each entry module starts. A module can be an entry of several chunk
+        // groups (e.g. a shared runtime module listed in many entry groups), and it (and every
+        // module it imports) has to be part of all of them, so keep every key, in entry order.
+        let mut entry_chunk_group_keys: FxHashMap<
+            ResolvedVc<Box<dyn Module>>,
+            OrderedAutoSet<ChunkGroupKey>,
+        > = FxHashMap::default();
+        for &chunk_group in &entries {
+            let chunk_group_key =
+                entry_to_chunk_group_id(chunk_group.clone(), &mut chunk_groups_map);
+            for e in chunk_group.entries() {
+                entry_chunk_group_keys
+                    .entry(e)
+                    .or_default()
+                    .insert(chunk_group_key.clone());
+            }
+        }
 
         // `inherits_from[source]` is the set of chunk groups that inherit heuristics from `source`.
         let mut inherits_from: FxHashMap<u32, Bitset> = FxHashMap::default();
@@ -1582,7 +1589,7 @@ pub async fn compute_chunk_group_info(
                                     merge_tag: merge_tag.clone(),
                                 });
                             ChunkGroupInheritance::ChunkGroup(Either::Right(Either::Right(
-                                chunk_groups,
+                                Either::Right(chunk_groups),
                             )))
                         }
                         ChunkingType::Traced { .. } => {
@@ -1613,13 +1620,13 @@ pub async fn compute_chunk_group_info(
                         }
                     }
                 } else {
-                    ChunkGroupInheritance::ChunkGroup(Either::Left(std::iter::once(
-                        // TODO remove clone
+                    ChunkGroupInheritance::ChunkGroup(Either::Right(Either::Right(Either::Left(
                         entry_chunk_group_keys
                             .get(&node)
                             .context("Module chunk group not found")?
-                            .clone(),
-                    )))
+                            .iter()
+                            .cloned(),
+                    ))))
                 };
 
                 Ok(match chunk_groups {

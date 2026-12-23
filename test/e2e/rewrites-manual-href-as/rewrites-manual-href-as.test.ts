@@ -15,53 +15,70 @@ describe('rewrites manual href/as', () => {
 
     await browser.elementByCss('#to-modal').click()
 
-    expect(await browser.elementByCss('#index').text()).toBe('index page')
-    expect(await browser.hasElementByCssSelector('#modal')).toBeTruthy()
-    expect(await browser.eval('window.beforeNav')).toBe(1)
-    expect(JSON.parse(await browser.elementByCss('#query').text())).toEqual({
-      imageId: '123',
+    await retry(async () => {
+      expect(await browser.elementByCss('#index').text()).toBe('index page')
+      expect(await browser.hasElementByCssSelector('#modal')).toBeTruthy()
+      expect(JSON.parse(await browser.elementByCss('#query').text())).toEqual({
+        imageId: '123',
+      })
     })
+    expect(await browser.eval('window.beforeNav')).toBe(1)
 
     await browser
       .elementByCss('#to-preview')
       .click()
       .waitForElementByCss('#preview')
 
-    expect(await browser.elementByCss('#preview').text()).toBe('preview page')
-    expect(await browser.eval('window.beforeNav')).toBe(1)
-    expect(JSON.parse(await browser.elementByCss('#query').text())).toEqual({
-      slug: '123',
+    await retry(async () => {
+      expect(await browser.elementByCss('#preview').text()).toBe('preview page')
+      expect(JSON.parse(await browser.elementByCss('#query').text())).toEqual({
+        slug: '123',
+      })
     })
+    expect(await browser.eval('window.beforeNav')).toBe(1)
 
-    await browser.back()
+    await browser.back().waitForElementByCss('#index')
 
     await browser
       .elementByCss('#to-another')
       .click()
       .waitForElementByCss('#another')
 
-    expect(await browser.elementByCss('#another').text()).toBe('another page')
+    await retry(async () => {
+      expect(await browser.elementByCss('#another').text()).toBe('another page')
+      expect(JSON.parse(await browser.elementByCss('#query').text())).toEqual(
+        {}
+      )
+    })
     expect(await browser.eval('window.beforeNav')).toBe(1)
-    expect(JSON.parse(await browser.elementByCss('#query').text())).toEqual({})
 
-    await browser.back()
-
-    await browser.elementByCss('#to-rewrite-me').click()
-
-    expect(await browser.elementByCss('#another').text()).toBe('another page')
-    expect(await browser.eval('window.beforeNav')).toBe(1)
-    expect(JSON.parse(await browser.elementByCss('#query').text())).toEqual({})
-
-    await browser.back()
+    await browser.back().waitForElementByCss('#index')
 
     await browser
-      .elementByCss('#to-index-as-rewrite')
+      .elementByCss('#to-rewrite-me')
       .click()
-      .waitForElementByCss('#index')
+      .waitForElementByCss('#another')
 
-    expect(await browser.elementByCss('#index').text()).toBe('index page')
+    await retry(async () => {
+      expect(await browser.elementByCss('#another').text()).toBe('another page')
+      expect(JSON.parse(await browser.elementByCss('#query').text())).toEqual(
+        {}
+      )
+    })
     expect(await browser.eval('window.beforeNav')).toBe(1)
-    expect(JSON.parse(await browser.elementByCss('#query').text())).toEqual({})
+
+    await browser.back().waitForElementByCss('#index')
+
+    await browser.elementByCss('#to-index-as-rewrite').click()
+
+    await retry(async () => {
+      expect(await browser.eval('window.location.pathname')).toBe('/rewrite-me')
+      expect(await browser.elementByCss('#index').text()).toBe('index page')
+      expect(JSON.parse(await browser.elementByCss('#query').text())).toEqual(
+        {}
+      )
+    })
+    expect(await browser.eval('window.beforeNav')).toBe(1)
   })
 
   it('should allow manual href/as on dynamic page', async () => {
@@ -75,23 +92,27 @@ describe('rewrites manual href/as', () => {
       .click()
       .waitForElementByCss('#index')
 
-    expect(await browser.elementByCss('#index').text()).toBe('index page')
-    expect(await browser.hasElementByCssSelector('#modal')).toBeTruthy()
-    expect(await browser.eval('window.beforeNav')).toBe(1)
-    expect(JSON.parse(await browser.elementByCss('#query').text())).toEqual({
-      imageId: '123',
+    await retry(async () => {
+      expect(await browser.elementByCss('#index').text()).toBe('index page')
+      expect(await browser.hasElementByCssSelector('#modal')).toBeTruthy()
+      expect(JSON.parse(await browser.elementByCss('#query').text())).toEqual({
+        imageId: '123',
+      })
     })
+    expect(await browser.eval('window.beforeNav')).toBe(1)
 
     await browser
       .elementByCss('#to-preview')
       .click()
       .waitForElementByCss('#preview')
 
-    expect(await browser.elementByCss('#preview').text()).toBe('preview page')
-    expect(await browser.eval('window.beforeNav')).toBe(1)
-    expect(JSON.parse(await browser.elementByCss('#query').text())).toEqual({
-      slug: '123',
+    await retry(async () => {
+      expect(await browser.elementByCss('#preview').text()).toBe('preview page')
+      expect(JSON.parse(await browser.elementByCss('#query').text())).toEqual({
+        slug: '123',
+      })
     })
+    expect(await browser.eval('window.beforeNav')).toBe(1)
 
     await browser.elementByCss('#to-preview').click()
 
@@ -109,29 +130,40 @@ describe('rewrites manual href/as', () => {
       .click()
       .waitForElementByCss('#another')
 
-    expect(await browser.elementByCss('#another').text()).toBe('another page')
-    expect(await browser.eval('window.beforeNav')).toBe(1)
-    expect(JSON.parse(await browser.elementByCss('#query').text())).toEqual({})
-
-    await browser.back().waitForElementByCss('#preview')
-    await browser.elementByCss('#to-rewrite-me').click()
-
-    expect(await browser.elementByCss('#another').text()).toBe('another page')
-    expect(await browser.eval('window.beforeNav')).toBe(1)
-    expect(JSON.parse(await browser.elementByCss('#query').text())).toEqual({})
-
-    await browser.back().waitForElementByCss('#preview')
-
-    await browser
-      .elementByCss('#to-preview-as-rewrite')
-      .click()
-      .waitForElementByCss('#preview')
-
-    expect(await browser.elementByCss('#preview').text()).toBe('preview page')
-    expect(await browser.eval('window.beforeNav')).toBe(1)
-    expect(JSON.parse(await browser.elementByCss('#query').text())).toEqual({
-      slug: '321',
+    await retry(async () => {
+      expect(await browser.elementByCss('#another').text()).toBe('another page')
+      expect(JSON.parse(await browser.elementByCss('#query').text())).toEqual(
+        {}
+      )
     })
+    expect(await browser.eval('window.beforeNav')).toBe(1)
+
+    await browser.back().waitForElementByCss('#preview')
+    await browser
+      .elementByCss('#to-rewrite-me')
+      .click()
+      .waitForElementByCss('#another')
+
+    await retry(async () => {
+      expect(await browser.elementByCss('#another').text()).toBe('another page')
+      expect(JSON.parse(await browser.elementByCss('#query').text())).toEqual(
+        {}
+      )
+    })
+    expect(await browser.eval('window.beforeNav')).toBe(1)
+
+    await browser.back().waitForElementByCss('#preview')
+
+    await browser.elementByCss('#to-preview-as-rewrite').click()
+
+    await retry(async () => {
+      expect(await browser.eval('window.location.pathname')).toBe('/rewrite-me')
+      expect(await browser.elementByCss('#preview').text()).toBe('preview page')
+      expect(JSON.parse(await browser.elementByCss('#query').text())).toEqual({
+        slug: '321',
+      })
+    })
+    expect(await browser.eval('window.beforeNav')).toBe(1)
 
     await browser.back().waitForElementByCss('#preview')
 
@@ -140,9 +172,13 @@ describe('rewrites manual href/as', () => {
       .click()
       .waitForElementByCss('#news')
 
-    expect(await browser.elementByCss('#news').text()).toBe('news page')
-    expect(await browser.elementByCss('#asPath').text()).toBe('/blog')
+    await retry(async () => {
+      expect(await browser.elementByCss('#news').text()).toBe('news page')
+      expect(await browser.elementByCss('#asPath').text()).toBe('/blog')
+      expect(JSON.parse(await browser.elementByCss('#query').text())).toEqual(
+        {}
+      )
+    })
     expect(await browser.eval('window.beforeNav')).toBe(1)
-    expect(JSON.parse(await browser.elementByCss('#query').text())).toEqual({})
   })
 })

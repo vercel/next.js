@@ -18,149 +18,7 @@ const exec = promisify(execOrig)
 const core = require('@actions/core')
 const { getTestFilter } = require('./test/get-test-filter')
 const { buildTestReport } = require('./scripts/test-report')
-
-// --- Test profile and result caching via actions cache ---
-// On CI retry attempts, skip tests that already passed on this commit.
-// A job can run the same file in both dev and start mode. Only reuse a
-// passing result in the mode that recorded it.
-function passedTestKey(file) {
-  return `${process.env.NEXT_TEST_MODE || 'default'}:${file}`
-}
-
-class TestProfile {
-  // Env vars that always affect test behavior (non-NEXT prefixed).
-  static EXTRA_ENV_VARS = [
-    'IS_WEBPACK_TEST',
-    'IS_TURBOPACK_TEST',
-    'TURBOPACK_DEV',
-    'TURBOPACK_BUILD',
-    'BROWSER_NAME',
-    'DEVICE_NAME',
-  ]
-
-  // NEXT_* / __NEXT* vars that are operational, not behavioral.
-  static IGNORED_VARS = new Set([
-    'NEXT_TELEMETRY_DISABLED',
-    'NEXT_TEST_JOB',
-    'NEXT_JUNIT_TEST_REPORT',
-    'NEXT_TEST_PREFER_OFFLINE',
-    'NEXT_CI_RUNNER',
-    'NEXT_E2E_TEST_TIMEOUT',
-    'NEXT_TURBOPACK_IO_CONCURRENCY',
-    'NEXT_TEST_PASSED_FILE',
-    'NEXT_TEST_BROWSER_WS_ENDPOINT',
-    'TURBO_TASKS_AVAILABLE_PARALLELISM',
-  ])
-
-  // All key=value pairs identifying this test profile, sorted by key.
-  // Used for the diagnostic `log()` output. Computed once at construction
-  // from a snapshot of process.env. The actual cache key for the workflow
-  // is `input_step_key` (see `.github/workflows/build_reusable.yml`).
-  entries
-  // NEXT_*/__NEXT* vars that matched the pattern but were ignored.
-  ignoredVars
-  cachingEnabled
-
-  constructor({ group = '', type = '', testPattern = '', runCount = 1 } = {}) {
-    this.cachingEnabled = !!(
-      process.env.CI &&
-      process.env.GITHUB_SHA &&
-      !process.env.NEXT_FLAKE_DETECTION &&
-      !process.env.NEXT_TEST_SKIP_RESULT_CACHE &&
-      runCount === 1
-    )
-
-    // Snapshot env at construction time so dynamic vars set during the run
-    // (e.g. NEXT_TEST_STARTER, NEXT_TEST_PKG_PATHS) don't pollute the key.
-    const env = { ...process.env }
-
-    // Collect env vars that affect test behavior
-    const vars = new Map()
-    for (const v of TestProfile.EXTRA_ENV_VARS) {
-      if (env[v]) vars.set(v, env[v])
-    }
-    const ignored = []
-    for (const key of Object.keys(env)) {
-      if (
-        (key.startsWith('NEXT_') || key.startsWith('__NEXT')) &&
-        !key.startsWith('NEXT_SKIP_')
-      ) {
-        if (TestProfile.IGNORED_VARS.has(key)) {
-          ignored.push(key)
-        } else {
-          vars.set(key, env[key])
-        }
-      }
-    }
-    this.ignoredVars = ignored.sort()
-
-    // Build the single sorted entries list used for hashing, logging, and descriptions.
-    const branch =
-      process.env.GITHUB_HEAD_REF || process.env.GITHUB_REF_NAME || ''
-    const map = new Map([
-      ['os', process.platform],
-      ['branch', branch],
-      ['sha', process.env.GITHUB_SHA || ''],
-      ['node', process.versions.node.split('.')[0]],
-    ])
-    if (group) map.set('group', group)
-    if (type) map.set('type', type)
-    if (testPattern) map.set('testPattern', testPattern)
-    for (const [k, v] of [...vars.entries()].sort((a, b) =>
-      a[0].localeCompare(b[0])
-    )) {
-      map.set(k, v)
-    }
-    this.entries = [...map.entries()]
-  }
-
-  get description() {
-    return this.entries
-      .map(([k, v]) => (k === 'sha' ? `sha=${v?.slice(0, 10)}` : `${k}=${v}`))
-      .join(' | ')
-  }
-
-  log() {
-    console.log(`\nTest profile:`)
-    for (const [k, v] of this.entries) {
-      console.log(`  ${k}=${k === 'sha' ? v?.slice(0, 10) : v}`)
-    }
-    if (this.ignoredVars.length > 0) {
-      console.log(`  Ignored: ${this.ignoredVars.join(', ')}`)
-    }
-    console.log(`  Caching: ${this.cachingEnabled ? 'enabled' : 'disabled'}`)
-    console.log('')
-  }
-
-  // Read the passed-tests file (restored from cache by the workflow
-  // before this script runs). Returns a Set of mode:file keys. Empty
-  // Set on miss / parse error — best-effort by design.
-  loadPassedTests() {
-    if (!this.cachingEnabled) return new Set()
-    const file = process.env.NEXT_TEST_PASSED_FILE
-    if (!file) return new Set()
-    try {
-      const data = fs.readFileSync(file, 'utf8')
-      // The file is created (in append mode) before any test runs, so it's
-      // empty when no test passed (or none ran at all) in the earlier
-      // attempt.
-      if (data === '') {
-        return new Set()
-      }
-      // Tolerate a partial trailing line from a hard kill mid-append by
-      // requiring an explicit '\0' terminator. Lines without it are
-      // dropped.
-      const lines = data.split('\0')
-      return new Set(data.endsWith('\0') ? lines : lines.slice(0, -1))
-    } catch (err) {
-      // ENOENT is the normal "no prior attempt" path — silent.
-      if (err && err.code !== 'ENOENT') {
-        console.log(`Test result cache: failed to load (${err.message})`)
-      }
-      return new Set()
-    }
-  }
-}
+const { passedTestKey, TestProfile } = require('./test/lib/test-result-cache')
 
 const { getDefaultTestDependencies } = require('./test/lib/default-test-deps')
 
@@ -610,12 +468,6 @@ const testFilters = {
   unit: new RegExp('^(test/unit|packages/.*/src|packages/next-codemod)'),
   e2e: 'test/e2e/',
 }
-
-const mockTrace = () => ({
-  traceAsyncFn: (fn) => fn(mockTrace()),
-  traceFn: (fn) => fn(mockTrace()),
-  traceChild: () => mockTrace(),
-})
 
 // which types we have configured to run separate
 // `examples/` additionally excludes test files inside example apps, which run
@@ -1089,6 +941,10 @@ async function main() {
     })
 
   let defaultTiming = 1
+  /** @param {TestFile} test */
+  const getSeconds = (test) =>
+    resolveTiming(testTimings, timingsVariant, test.file)?.seconds
+
   if (typeof argv.timingsData === 'string') {
     // An explicit flat `{ [file]: seconds }` map (e.g. from Storm's
     // `--timings-file`). It describes the current run, so it becomes this
@@ -1103,9 +959,6 @@ async function main() {
         ),
       },
     })
-    /** @param {TestFile} test */
-    const getSeconds = (test) =>
-      resolveTiming(testTimings, timingsVariant, test.file)?.seconds
     const knownTimings = tests
       .map(getSeconds)
       .filter((time) => time !== undefined && time > 0)
@@ -1167,11 +1020,42 @@ async function main() {
       )
 
       const curGroupIdx = groupPos - 1
-      tests = groups[curGroupIdx]
+      // Filtering can leave the assignment loop above with no tests to group.
+      tests = groups[curGroupIdx] ?? []
+
+      // Space out competing Go builds within a shard, keeping explicit Storm
+      // schedules intact. Like the Go cache warm-up, identify fixtures by a
+      // go.mod next to the test rather than by their directory names.
+      if (process.env.IS_TURBOPACK_TEST && !argv.timingsData) {
+        const goTests = []
+        const otherTests = []
+        for (const test of tests) {
+          const dir = path.dirname(path.resolve(__dirname, test.file))
+          if (fs.existsSync(path.join(dir, 'go.mod'))) {
+            goTests.push(test)
+          } else {
+            otherTests.push(test)
+          }
+        }
+        if (goTests.length > 1) {
+          // Fill the earliest slots with the longest builds. Keep discovery
+          // order for ties and leave the order of unrelated suites alone.
+          goTests.sort(
+            (a, b) =>
+              (getSeconds(b) ?? defaultTiming) -
+              (getSeconds(a) ?? defaultTiming)
+          )
+          const stride = tests.length / goTests.length
+          goTests.forEach((test, i) => {
+            otherTests.splice(Math.floor(i * stride), 0, test)
+          })
+          tests = otherTests
+        }
+      }
 
       console.log(
         'Current group previous accumulated times:',
-        Math.round(groupTimes[curGroupIdx]) + 's'
+        Math.round(groupTimes[curGroupIdx] ?? 0) + 's'
       )
     } else {
       if (options.requireTimings) {
@@ -1196,10 +1080,6 @@ async function main() {
         )
       }
     }
-  }
-
-  if (!tests) {
-    tests = []
   }
 
   if (tests.length === 0) {
@@ -1237,7 +1117,6 @@ ${ENDGROUP}`)
     } else {
       console.log(`${GROUP}Creating shared Next.js install`)
       const { installDir, pkgPaths } = await createNextInstall({
-        parentSpan: mockTrace(),
         dependencies: getDefaultTestDependencies(),
       })
 
@@ -1253,10 +1132,12 @@ ${ENDGROUP}`)
     }
   }
 
-  // best-effort, don't spawn a browser for unit tests, if we don't spawn a
-  // browser but should've, that's okay, `next-webdriver` will still set it up
+  // best-effort, don't spawn a browser for unit tests (or suites that opt out
+  // because they never open a browser); if we don't spawn a browser but
+  // should've, that's okay, `next-webdriver` will still set it up
   if (
     !options.dry &&
+    !process.env.NEXT_TEST_SKIP_SHARED_BROWSER &&
     ((options.type && options.type !== 'unit') ||
       tests.some((test) => !testFilters.unit.test(test.file)))
   ) {
@@ -1806,6 +1687,11 @@ ${ENDGROUP}`)
     }
   }
 
+  // Windows and Switchyard run both bundlers in one job. Only the failing
+  // invocation knows whether the canary alert should name webpack.
+  if (hadFailures && process.env.IS_WEBPACK_TEST && process.env.GITHUB_OUTPUT) {
+    core.setOutput('webpack_failed', true)
+  }
   return hadFailures
 }
 

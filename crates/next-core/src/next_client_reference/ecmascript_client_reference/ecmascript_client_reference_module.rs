@@ -405,7 +405,7 @@ impl EcmascriptClientReference {
 
 #[turbo_tasks::value_impl]
 impl ModuleReference for EcmascriptClientReference {
-    #[turbo_tasks::function]
+    #[turbo_tasks::plain_function]
     fn resolve_reference(&self) -> Vc<ModuleResolveResult> {
         *ModuleResolveResult::module(self.module)
     }

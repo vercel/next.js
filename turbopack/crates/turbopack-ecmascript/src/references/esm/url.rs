@@ -78,16 +78,14 @@ impl UrlAssetReference {
         }
     }
 
-    pub(crate) fn get_referenced_asset(
-        self: Vc<Self>,
-    ) -> impl Future<Output = Result<ReferencedAsset>> {
-        ReferencedAsset::from_resolve_result(self.resolve_reference())
+    pub(crate) async fn get_referenced_asset(self: Vc<Self>) -> Result<ReferencedAsset> {
+        ReferencedAsset::from_resolve_result(self.resolve_reference().await?).await
     }
 }
 
 #[turbo_tasks::value_impl]
 impl ModuleReference for UrlAssetReference {
-    #[turbo_tasks::function]
+    #[turbo_tasks::plain_function]
     fn resolve_reference(&self) -> Vc<ModuleResolveResult> {
         url_resolve(
             *self.origin,

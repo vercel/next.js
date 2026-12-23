@@ -52,7 +52,7 @@ fi
 
 # Update `next dev` snapshots for both Turbopack and Webpack.
 if [ "$DEV" = true ]; then
-  pnpm test-dev "${STANDARD_TESTS[@]}" --projects jest.config.* -u
+  pnpm test-dev "${STANDARD_TESTS[@]}" "$SCRIPT_DIR/sync-dynamic-request.test.ts" --projects jest.config.* -u
 fi
 
 # The `next start` snapshots can't be created for both prerender modes at the
