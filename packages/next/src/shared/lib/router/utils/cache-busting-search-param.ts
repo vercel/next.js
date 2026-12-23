@@ -15,7 +15,12 @@ function encodeCacheBustingSearchParam(bytes: Uint8Array): string {
     binary += String.fromCharCode(bytes[i])
   }
 
-  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+  // The value is an opaque cache key that is only ever compared for equality,
+  // so the character set is free as long as it stays URL-safe. Base64url maps
+  // `+` to `-`, and a digest can contain consecutive dashes (`--`), which
+  // SQL-injection WAF rules read as a comment marker and block (#103723). Use
+  // `~`, another RFC 3986 unreserved character, instead.
+  return btoa(binary).replace(/\+/g, '~').replace(/\//g, '_').replace(/=+$/, '')
 }
 
 function normalizeCacheBustingInput(
