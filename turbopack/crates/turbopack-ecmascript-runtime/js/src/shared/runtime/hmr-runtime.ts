@@ -88,7 +88,6 @@ type ModuleEffect =
  * Records parent-child relationship when a module imports another.
  * Should be called during module instantiation.
  */
-// eslint-disable-next-line @typescript-eslint/no-unused-vars
 function trackModuleImport(
   parentModule: ModuleWithDirection,
   childModuleId: ModuleId,
@@ -104,6 +103,20 @@ function trackModuleImport(
     childModule.parents.push(parentModule.id)
   }
 }
+
+/**
+ * {@link esmLink} that also records the parent-child relationship, like
+ * instantiating the module does.
+ */
+function devEsmLink(
+  this: TurbopackBaseContext<HotModule>,
+  id: ModuleId
+): EsmNamespaceObject {
+  const namespace = esmLink.call(this, id)
+  trackModuleImport(this.m as HotModule, id, moduleCache.get(id))
+  return namespace
+}
+contextPrototype.I = devEsmLink
 
 function formatDependencyChain(dependencyChain: ModuleId[]): string {
   return `Dependency chain: ${dependencyChain.join(' -> ')}`
@@ -172,7 +185,10 @@ function getAffectedModuleEffects(
     if (
       // The module is not in the cache. Since this is a "modified" update,
       // it means that the module was never instantiated before.
-      !module || // The module accepted itself without invalidating globalThis.
+      !module ||
+      // The same applies to a module that is only reserved.
+      module.reserved ||
+      // The module accepted itself without invalidating globalThis.
       // TODO is that right?
       (hotState.selfAccepted && !hotState.selfInvalidated)
     ) {
@@ -563,6 +579,11 @@ function disposePhase(
   const outdatedModuleParents = new Map<ModuleId, Array<ModuleId>>()
   for (const moduleId of outdatedModules) {
     const oldModule = moduleCache.get(moduleId)
+    // A reserved module never ran, so nothing of it is outdated. Keep its record,
+    // since modules that linked it hold its namespace.
+    if (oldModule?.reserved) {
+      continue
+    }
     if (oldModule) {
       outdatedModuleParents.set(moduleId, oldModule.parents)
     }
@@ -669,7 +690,13 @@ function createDevModule(
   }
 
   // The module object becomes a HotModule once `hot` is assigned.
-  const module = createModuleWithDirection(moduleId) as HotModule
+  const module =
+    takeReservedModule(moduleCache, moduleId) ??
+    (createModuleWithDirection(moduleId) as HotModule)
+  // Modules that linked a reserved module are already recorded as its parents.
+  for (const parentId of module.parents) {
+    if (!parents.includes(parentId)) parents.push(parentId)
+  }
   module.parents = parents
   module.hot = hot
 

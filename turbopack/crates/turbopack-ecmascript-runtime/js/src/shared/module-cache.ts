@@ -14,6 +14,15 @@ declare const __turbopack_context__: { c: Map<ModuleId, unknown>; m: Module }
 const moduleCache = __turbopack_context__.c
 
 /**
+ * Whether `id` is only reserved: the runtime created its record, but the module
+ * was not instantiated yet, so it must not be visible in `require.cache`.
+ */
+function isReserved(id: ModuleId): boolean {
+  // Entries can be anything, since user code can assign to `require.cache`.
+  return (moduleCache.get(id) as Module | undefined | null)?.reserved === true
+}
+
+/**
  * Property keys always reach a `Proxy` trap as strings, but `ModuleId` is
  * `string | number` and the id kind is fixed for a build: either every id is a
  * number or every id is a string. Detect this by testing our own id.
@@ -36,7 +45,8 @@ export const cache: Record<string, unknown> = new Proxy(
   {
     get(_target, key) {
       if (typeof key !== 'string') return undefined
-      return moduleCache.get(toKey(key))
+      const id = toKey(key)
+      return isReserved(id) ? undefined : moduleCache.get(id)
     },
     set(_target, key, value) {
       if (typeof key !== 'string') return false
@@ -44,22 +54,29 @@ export const cache: Record<string, unknown> = new Proxy(
       return true
     },
     has(_target, key) {
-      return typeof key === 'string' && moduleCache.has(toKey(key))
+      if (typeof key !== 'string') return false
+      const id = toKey(key)
+      return moduleCache.has(id) && !isReserved(id)
     },
     deleteProperty(_target, key) {
       if (typeof key !== 'string') return false
-      moduleCache.delete(toKey(key))
+      const id = toKey(key)
+      // Modules that linked a reserved module hold its namespace, so its record
+      // has to stay.
+      if (!isReserved(id)) moduleCache.delete(id)
       return true
     },
     ownKeys() {
-      return Array.from(moduleCache.keys(), String)
+      return Array.from(moduleCache.keys())
+        .filter((id) => !isReserved(id))
+        .map(String)
     },
     // `ownKeys` alone is not enough: `Object.keys()` filters by enumerability, so
     // it invokes this trap for every key returned above.
     getOwnPropertyDescriptor(_target, key) {
       if (typeof key !== 'string') return undefined
       const id = toKey(key)
-      if (!moduleCache.has(id)) return undefined
+      if (!moduleCache.has(id) || isReserved(id)) return undefined
       return {
         value: moduleCache.get(id),
         writable: true,

@@ -1135,6 +1135,32 @@ pub async fn chunk_item_content_with_code_from(
     ))
 }
 
+/// Whether `module` splits its imports of ES modules into a link and an evaluation
+/// (`TURBOPACK_LINK` and `TURBOPACK_EVALUATE`) instead of one `TURBOPACK_IMPORT`.
+///
+/// A namespace variable assigned by `TURBOPACK_IMPORT` stays `undefined` until the imported module
+/// has finished evaluating. In an evaluation cycle, another module can call one of this module's
+/// functions while one of its imports is still evaluating, and that function would then read
+/// `undefined` instead of the namespace. Linking every import before evaluating any of them avoids
+/// that, like ESM's link and evaluation phases.
+///
+/// Only done for modules that may be in a cycle (circuit breakers, which includes every module
+/// when export usage wasn't analyzed), and not with scope hoisting or for async modules.
+async fn link_esm_imports(
+    chunking_context: Vc<Box<dyn ChunkingContext>>,
+    scope_hoisting_context: ScopeHoistingContext<'_>,
+    module: ResolvedVc<Box<dyn EcmascriptChunkPlaceable>>,
+    is_async: bool,
+) -> Result<bool> {
+    if is_async || !matches!(scope_hoisting_context, ScopeHoistingContext::None) {
+        return Ok(false);
+    }
+    Ok(chunking_context
+        .module_export_usage(*ResolvedVc::upcast(module))
+        .await?
+        .is_circuit_breaker)
+}
+
 impl EcmascriptModuleContentOptions {
     async fn merged_code_gens(
         &self,
@@ -1206,6 +1232,17 @@ impl EcmascriptModuleContentOptions {
                 exports_code_gen,
             ];
 
+            let link_imports = !(part_references.is_empty() && esm_references.is_empty())
+                && link_esm_imports(
+                    **chunking_context,
+                    scope_hoisting_context,
+                    *module,
+                    // The module is async exactly when it has async module info, see
+                    // `AsyncModule::module_options`.
+                    async_module_info.is_some(),
+                )
+                .await?;
+
             let part_code_gens = part_references
                 .iter()
                 .map(|r| {
@@ -1213,6 +1250,7 @@ impl EcmascriptModuleContentOptions {
                         **chunking_context,
                         scope_hoisting_context,
                         &subsumed_imports.namespaces,
+                        link_imports,
                     )
                 })
                 .try_join()
@@ -1225,6 +1263,7 @@ impl EcmascriptModuleContentOptions {
                         **chunking_context,
                         scope_hoisting_context,
                         &subsumed_imports,
+                        link_imports,
                     )
                 })
                 .try_join()

@@ -47,7 +47,8 @@ function instantiateModule(
     throw new Error(factoryNotAvailableMessage(id, sourceType, sourceData))
   }
 
-  const module: Module = createModuleObject(id)
+  const module: Module =
+    takeReservedModule(moduleCache, id) ?? createModuleObject(id)
   const exports = module.exports
 
   moduleCache.set(id, module)

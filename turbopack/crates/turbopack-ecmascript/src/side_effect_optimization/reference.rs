@@ -6,6 +6,7 @@ use swc_core::{
     ecma::ast::{Ident, Lit},
     quote,
 };
+use turbo_rcstr::RcStr;
 use turbo_tasks::{NonLocalValue, ResolvedVc, ValueToString, Vc};
 use turbopack_core::{
     chunk::{ChunkingContext, ChunkingType, ModuleChunkItemIdExt},
@@ -18,7 +19,9 @@ use crate::{
     ScopeHoistingContext,
     chunk::EcmascriptChunkPlaceable,
     code_gen::{CodeGeneration, CodeGenerationHoistedStmt, HoistedStmtKey},
-    references::esm::base::{ReferencedAsset, ReferencedAssetIdent},
+    references::esm::base::{
+        ReferencedAsset, ReferencedAssetIdent, has_in_place_namespace, linked_import_stmts,
+    },
     rename::module::EcmascriptModuleRenameModule,
     runtime_functions::TURBOPACK_IMPORT,
     side_effect_optimization::{
@@ -165,6 +168,9 @@ impl EcmascriptModulePartReference {
         scope_hoisting_context: ScopeHoistingContext<'_>,
         // Namespace variables a compact re-export registration already imports for itself.
         subsumed_namespaces: &FxHashSet<(String, Option<SyntaxContext>)>,
+        // Whether imports of ES modules are split into a link and an evaluation, see
+        // `link_esm_imports` where this is decided for the importing module.
+        link_imports: bool,
     ) -> Result<CodeGeneration> {
         let this = self.await?;
 
@@ -232,13 +238,25 @@ impl EcmascriptModulePartReference {
                         return Ok(CodeGeneration::hoisted_stmts(result));
                     }
                     let (sym, ctxt) = namespace_key;
-                    let key = HoistedStmtKey::Deduplicated(sym.as_str().into());
+                    let key: RcStr = sym.as_str().into();
                     let name = Ident::new(sym.into(), DUMMY_SP, ctxt.unwrap_or_default());
 
                     let id = module.chunk_item_id(chunking_context).await?;
 
+                    if link_imports && has_in_place_namespace(module).await? {
+                        let (link, evaluate) = linked_import_stmts(name, &id, key, DUMMY_SP);
+                        result.push(evaluate);
+                        return Ok(CodeGeneration::new(
+                            vec![],
+                            result,
+                            vec![link],
+                            vec![],
+                            vec![],
+                        ));
+                    }
+
                     result.push(CodeGenerationHoistedStmt::new(
-                        key,
+                        HoistedStmtKey::Deduplicated(key),
                         quote!(
                             "var $name = $turbopack_import($id);" as Stmt,
                             name = name,

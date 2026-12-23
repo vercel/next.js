@@ -1,0 +1,4 @@
+{
+  "removeUnusedExports": false,
+  "scopeHoisting": false
+}

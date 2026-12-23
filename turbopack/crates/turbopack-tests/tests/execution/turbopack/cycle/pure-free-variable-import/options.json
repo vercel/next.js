@@ -1,0 +1,5 @@
+{
+  "minify": true,
+  "removeUnusedExports": false,
+  "scopeHoisting": false
+}
