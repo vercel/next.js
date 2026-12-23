@@ -2,6 +2,10 @@
  * @jest-environment node
  */
 
+import { beginDevActivity } from './dev-activity'
+import { trace as traceToFile } from '../../../trace/trace'
+import { reporter } from '../../../trace/report'
+
 import type {
   Context,
   ContextManager,
@@ -23,11 +27,12 @@ import {
   isLocalSpanRecordingEnabled,
   runWithLocalSpanSink,
   setSpanRecorderForTest,
+  setLocalSpanExporter,
   type SpanStoreRecord,
 } from './span-store'
 import {
-  registerLocalSpanRecorder,
   traceLocalSpan,
+  registerLocalSpanRecorder,
 } from './local-span-recorder'
 import {
   AppRouteRouteModuleSpan,
@@ -41,6 +46,13 @@ import {
   RouteModuleSpan,
 } from './constants'
 import {
+  clearRequestInsightsForTest,
+  getRequestInsightsSnapshot,
+  registerRequestInsightsExporter,
+  startRequestInsight,
+} from './request-insights'
+import { runWithRequestInsightsIdentity } from './request-insights-identity'
+import {
   BubbledError,
   recordSpanError,
   SpanKind,
@@ -51,6 +63,7 @@ import {
 
 const customContextKey = createContextKey('next.tracer.test.custom-context')
 const originalDevServer = process.env.__NEXT_DEV_SERVER
+const originalRequestInsights = process.env.__NEXT_REQUEST_INSIGHTS
 const originalOtelVerbose = process.env.NEXT_OTEL_VERBOSE
 const spanRecords: SpanStoreRecord[] = []
 
@@ -1257,6 +1270,150 @@ describe('local span recording', () => {
         }
       }
     })
+  })
+})
+
+describe('background request insights', () => {
+  beforeEach(() => {
+    context.disable()
+    process.env.__NEXT_DEV_SERVER = '1'
+    process.env.__NEXT_REQUEST_INSIGHTS = 'true'
+    registerLocalSpanRecorder()
+    registerRequestInsightsExporter()
+    clearRequestInsightsForTest()
+  })
+
+  afterEach(() => {
+    context.disable()
+    if (originalRequestInsights === undefined)
+      delete process.env.__NEXT_REQUEST_INSIGHTS
+    else process.env.__NEXT_REQUEST_INSIGHTS = originalRequestInsights
+    if (originalDevServer === undefined) delete process.env.__NEXT_DEV_SERVER
+    else process.env.__NEXT_DEV_SERVER = originalDevServer
+    clearRequestInsightsForTest()
+    setLocalSpanExporter(undefined)
+  })
+
+  it('keeps concurrent compilation and late completion on the originating request', async () => {
+    const identities = ['first', 'second'].map((requestId) => ({
+      requestId,
+      htmlRequestId: requestId,
+      url: `/${requestId}`,
+    }))
+    for (const identity of identities) startRequestInsight(identity)
+    const spans = await Promise.all(
+      identities.map((identity) =>
+        runWithRequestInsightsIdentity(identity, async () => {
+          await Promise.resolve()
+          const activity = beginDevActivity(identity.url, {
+            type: 'compile-path',
+          })
+          expect(activity).toBeDefined()
+          return activity!
+        })
+      )
+    )
+    runWithRequestInsightsIdentity(identities[1], () => spans[0].finish())
+    runWithRequestInsightsIdentity(identities[0], () => spans[1].finish())
+    const { requests } = getRequestInsightsSnapshot()
+    expect(requests).toHaveLength(2)
+    for (const identity of identities) {
+      const request = requests.find(
+        (entry) => entry.requestId === identity.requestId
+      )!
+      expect(request.kind).toBe('request')
+      expect(request.spans).toHaveLength(1)
+      expect(request.spans[0].name).toBe(identity.url)
+    }
+  })
+
+  it('gives unrelated background compilations separate activities', () => {
+    beginDevActivity('first compilation', { type: 'compile-path' })?.finish()
+    beginDevActivity('second compilation', { type: 'compile-path' })?.finish()
+    const { requests } = getRequestInsightsSnapshot()
+    expect(requests).toHaveLength(2)
+    expect(new Set(requests.map((request) => request.requestId)).size).toBe(2)
+    expect(requests.every((request) => request.completedAt !== undefined)).toBe(
+      true
+    )
+  })
+
+  it('keeps background HMR separate from its completed startup parent', () => {
+    const startup = beginDevActivity('start-dev-server')!
+    startup.finish()
+    beginDevActivity('background-task', { parent: startup })?.finish()
+    const { requests } = getRequestInsightsSnapshot()
+    expect(requests.map((request) => request.route)).toEqual([
+      'start-dev-server',
+      'background-task',
+    ])
+    expect(requests.every((request) => request.completedAt !== undefined)).toBe(
+      true
+    )
+  })
+
+  it('keeps setup under startup and completes only the root once', () => {
+    const startup = beginDevActivity('start-dev-server', { startTime: 100 })!
+    const setup = beginDevActivity('setup-dev-bundler', {
+      parent: startup,
+      startTime: 120,
+    })!
+    setup.finish('ok', 140)
+    const unfinished = getRequestInsightsSnapshot().requests
+    expect(unfinished).toHaveLength(1)
+    expect(unfinished[0].completedAt).toBeUndefined()
+    startup.finish('ok', 150)
+    startup.finish('error', 160)
+    const [row] = getRequestInsightsSnapshot().requests
+    expect(row).toMatchObject({
+      kind: 'background',
+      completedAt: 150,
+      durationMs: 50,
+    })
+    expect(row.spans).toHaveLength(2)
+    const root = row.spans.find((span) => span.name === 'start-dev-server')!
+    const child = row.spans.find((span) => span.name === 'setup-dev-bundler')!
+    expect(root).toMatchObject({ spanId: expect.any(String), status: 'ok' })
+    expect(child).toMatchObject({
+      parentSpanId: root.spanId,
+      traceId: root.traceId,
+    })
+  })
+
+  it('keeps file reporting and Request Insights records independent', () => {
+    const report = jest.spyOn(reporter, 'report').mockImplementation(() => {})
+    try {
+      const file = traceToFile('file-only')
+      beginDevActivity('dev-only', { startTime: 100 })?.finish('ok', 110)
+      file.stop()
+      expect(report).toHaveBeenCalledTimes(1)
+      expect(report).toHaveBeenCalledWith(
+        expect.objectContaining({ name: 'file-only', id: file.getId() })
+      )
+      const [row] = getRequestInsightsSnapshot().requests
+      expect(row.spans).toEqual([
+        expect.objectContaining({
+          name: 'dev-only',
+          startTime: 100,
+          durationMs: 10,
+          spanId: expect.any(String),
+        }),
+      ])
+    } finally {
+      report.mockRestore()
+    }
+  })
+
+  it('does not start an activity outside the dev server', () => {
+    delete process.env.__NEXT_DEV_SERVER
+    expect(beginDevActivity('compile-path')).toBeUndefined()
+    expect(getRequestInsightsSnapshot().requests).toEqual([])
+  })
+
+  it('keeps request insights disabled unless opted in', () => {
+    delete process.env.__NEXT_REQUEST_INSIGHTS
+    expect(beginDevActivity('compile-path')).toBeUndefined()
+    expect(getRequestInsightsSnapshot().requests).toEqual([])
   })
 })
 
