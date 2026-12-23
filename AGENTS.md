@@ -450,7 +450,7 @@ Use skills for conditional, deep workflows. Keep baseline iteration/build/test p
 - `$pr-status-triage` - use whenever asked about CI failures, PR reviews, or PR status (incl. reading canary CI)
 - `$create-pr` - branch, commit, push, and draft PR creation workflow
 - `$rebase-pr` - rebase a PR onto canary or restack dependent PRs safely
-- `$deploy-release-test` - validate a commit preview package and trigger the full `test_e2e_deploy_release.yml` suite
+- `$deploy-release-test` - validate a commit preview package and trigger `test_e2e_deploy_release.yml` (Turbopack adapter suite by default; Webpack and non-adapter opt-in)
 - `$backport-pr` - cherry-pick merged PRs from `canary` to `releases/lts/active` or `releases/lts/maintenance`
 - `$flags` - feature-flag wiring across config/schema/define-env/runtime env
 - `$dce-edge` - DCE-safe `require()` patterns and edge/runtime constraints

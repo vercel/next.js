@@ -89,7 +89,7 @@ impl EcmascriptModulePartReference {
 
 #[turbo_tasks::value_impl]
 impl ModuleReference for EcmascriptModulePartReference {
-    #[turbo_tasks::function]
+    #[turbo_tasks::plain_function]
     async fn resolve_reference(&self) -> Result<Vc<ModuleResolveResult>> {
         let module = match self.mode {
             EcmascriptModulePartReferenceMode::Synthesize => {
@@ -177,7 +177,8 @@ impl EcmascriptModulePartReference {
         {
             return Ok(CodeGeneration::empty());
         }
-        let referenced_asset = ReferencedAsset::from_resolve_result(self.resolve_reference());
+        let referenced_asset =
+            ReferencedAsset::from_resolve_result(self.resolve_reference().await?);
         let referenced_asset = referenced_asset.await?;
 
         let ReferencedAsset::Some(module) = referenced_asset else {

@@ -2970,12 +2970,16 @@ impl NextConfig {
         )
     }
 
+    /// The name of the `globalThis[...]` queue that chunks are pushed onto and that the browser
+    /// runtime drains. This is the single place that applies the default, so that everything
+    /// pushing onto the queue agrees with the runtime.
     #[turbo_tasks::function]
-    pub fn turbopack_chunk_loading_global(&self) -> Vc<Option<RcStr>> {
+    pub fn turbopack_chunk_loading_global(&self) -> Vc<RcStr> {
         Vc::cell(
             self.turbopack
                 .as_ref()
-                .and_then(|t| t.chunk_loading_global.clone()),
+                .and_then(|t| t.chunk_loading_global.clone())
+                .unwrap_or_else(|| rcstr!("TURBOPACK")),
         )
     }
 

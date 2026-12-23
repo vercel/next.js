@@ -1,6 +1,6 @@
 /* eslint-env jest */
 
-import { retry, waitFor } from 'next-test-utils'
+import { retry } from 'next-test-utils'
 import path from 'path'
 import { nextTestSetup } from 'e2e-utils'
 
@@ -86,16 +86,18 @@ describe('Client navigation with shallow routing', () => {
     expect(scrollPosition).toBeGreaterThan(3000)
 
     await browser.elementByCss('#increase').click()
-    await waitFor(500)
+    await retry(async () => {
+      expect(await browser.elementByCss('#counter').text()).toBe('Counter: 1')
+    })
     const newScrollPosition = await browser.eval('window.pageYOffset')
 
     expect(newScrollPosition).toBe(scrollPosition)
 
     await browser.elementByCss('#increase2').click()
-    await waitFor(500)
-    const newScrollPosition2 = await browser.eval('window.pageYOffset')
-
-    expect(newScrollPosition2).toBe(0)
+    await retry(async () => {
+      expect(await browser.elementByCss('#counter').text()).toBe('Counter: 2')
+      expect(await browser.eval('window.pageYOffset')).toBe(0)
+    })
 
     await browser.eval(() =>
       document.querySelector('#invalidShallow').scrollIntoView()
@@ -105,9 +107,9 @@ describe('Client navigation with shallow routing', () => {
     expect(scrollPositionDown).toBeGreaterThan(3000)
 
     await browser.elementByCss('#invalidShallow').click()
-    await waitFor(500)
-    const newScrollPosition3 = await browser.eval('window.pageYOffset')
-
-    expect(newScrollPosition3).toBe(0)
+    await browser.waitForElementByCss('.nav-home')
+    await retry(async () => {
+      expect(await browser.eval('window.pageYOffset')).toBe(0)
+    })
   })
 })

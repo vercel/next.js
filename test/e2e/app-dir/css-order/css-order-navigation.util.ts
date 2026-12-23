@@ -13,9 +13,22 @@ export const CSS_ORDER_MODES = process.env.IS_TURBOPACK_TEST
   ? TURBO_MODES
   : WEBPACK_MODES_LOOSE
 
-export function runCssOrderTests(value: CssChunkingValue) {
-  const { next, isNextDev } = nextTestSetup(options(value))
+export function runCssOrderTests(
+  value: CssChunkingValue,
+  group: 'basic' | 'other' = 'other'
+) {
+  const { next, isNextDev, isTurbopack, isRspack } = nextTestSetup(
+    options(value)
+  )
+  // Pairs never cross groups. Keep the largest group in its own dev worker.
+  const split = isNextDev && !isTurbopack && !isRspack
   for (const ordering of allPairs) {
+    if (
+      split &&
+      (PAGES[ordering[0]].group === 'basic') !== (group === 'basic')
+    ) {
+      continue
+    }
     const name = `should load correct styles navigating ${ordering.join(
       ' -> '
     )}`

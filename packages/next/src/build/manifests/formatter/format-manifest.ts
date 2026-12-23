@@ -1,8 +1,8 @@
 /**
- * Formats the manifest depending on the environment variable
- * `NODE_ENV`. If it's set to `development`, it will return a pretty printed
- * JSON string, otherwise it will return a minified JSON string.
+ * Serializes a manifest that `next build` writes. Production build output is
+ * written as compact JSON to keep it small; it's not meant to be read by
+ * humans.
  */
 export function formatManifest<T extends object>(manifest: T): string {
-  return JSON.stringify(manifest, null, 2)
+  return JSON.stringify(manifest)
 }

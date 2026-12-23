@@ -125,11 +125,26 @@ function createWriterFromResponse(
 
 export async function streamToNodeResponse(
   readable: ReadableStream<Uint8Array>,
-  res: ServerResponse
+  res: ServerResponse,
+  waitUntilForEnd?: Promise<unknown>,
+  buffered = false
 ): Promise<void> {
-  if (res.errored || res.destroyed) return
+  // Observe rejection immediately, even if the producer is still streaming or
+  // the client disconnects. Report it only after writing the body.
+  const pending = waitUntilForEnd?.then(
+    () => undefined,
+    (err) => new Error('failed to pipe response', { cause: err })
+  )
+  if (res.errored || res.destroyed || res.writableFinished) return
 
-  const reader = readable.getReader()
+  let reader: ReadableStreamDefaultReader<Uint8Array>
+  try {
+    reader = readable.getReader()
+  } catch (err) {
+    // A locked stream failed before any bytes were committed. Let the route
+    // send an error response rather than destroying the socket.
+    throw new Error('failed to pipe response', { cause: err })
+  }
   let resolveDrain: (() => void) | null = null
   let closed = false
   const waitForDrain = () =>
@@ -151,16 +166,25 @@ export async function streamToNodeResponse(
   res.on('drain', onDrain)
   res.once('close', onClose)
 
+  let finalChunk: Uint8Array | undefined
   try {
     let chunk = await reader.read()
+    let next: ReadableStreamReadResult<Uint8Array> | undefined
     if (!chunk.done && !closed) {
-      // Node ignores body writes for these responses, so flush headers explicitly.
-      if (
-        res.req.method === 'HEAD' ||
-        res.statusCode < 200 ||
-        res.statusCode === 204 ||
-        res.statusCode === 304
-      ) {
+      // Only look ahead on a known finite string/JSON stream. Never delay a
+      // live stream's first byte or hold back the body while waiting for work.
+      if (buffered && !pending) {
+        next = await reader.read()
+        if (closed) return
+        if (next.done) {
+          finalChunk = chunk.value
+          chunk = next
+        }
+      }
+
+      if (!chunk.done) {
+        // zlib may not emit bytes before a producer error destroys the socket.
+        // Commit streaming headers on the first chunk, just as pipeTo did.
         res.flushHeaders()
       }
       getTracer().trace(
@@ -172,25 +196,15 @@ export async function streamToNodeResponse(
 
     while (!chunk.done && !closed) {
       const ok = res.write(chunk.value)
-      // Flush partial compressed output.
       if ('flush' in res && typeof res.flush === 'function') {
         res.flush()
       }
       if (!ok && !closed) {
         await waitForDrain()
       }
-      chunk = await reader.read()
+      chunk = next ?? (await reader.read())
+      next = undefined
     }
-
-    if (closed || res.writableFinished) return
-
-    const finished = new Promise<void>((resolve) => {
-      res.once('finish', resolve)
-      res.once('close', resolve)
-    })
-    // `compression` wraps res.end(), so don't pass a callback.
-    res.end()
-    await finished
   } catch (err) {
     // Let bytes that were already produced reach the client first.
     res.socket?.uncork()
@@ -204,6 +218,48 @@ export async function streamToNodeResponse(
     res.off('close', onClose)
     reader.releaseLock()
   }
+
+  if (closed || res.writableFinished || res.destroyed) return
+
+  // A disconnect after EOF must also release the sender. Leave committed
+  // responses intact so the route can report a rejection and end them cleanly.
+  if (pending) {
+    const disconnected = createPromiseWithResolvers<void>()
+    res.once('close', disconnected.resolve)
+    try {
+      const failure = await Promise.race([pending, disconnected.promise])
+      if (res.writableFinished || res.destroyed || res.closed) return
+      if (failure && !isAbortError(failure.cause)) throw failure
+    } finally {
+      res.off('close', disconnected.resolve)
+    }
+  }
+
+  // The compression middleware commits headers before Node's end(chunk) can
+  // compute the length. It removes this header if it actually compresses.
+  if (
+    buffered &&
+    !pending &&
+    !res.headersSent &&
+    !res.hasHeader('content-length') &&
+    !res.hasHeader('transfer-encoding') &&
+    !res.hasHeader('trailer')
+  ) {
+    res.setHeader('Content-Length', finalChunk?.byteLength ?? 0)
+  }
+
+  const finished = new Promise<void>((resolve) => {
+    const onDone = () => {
+      res.off('finish', onDone)
+      res.off('close', onDone)
+      resolve()
+    }
+    res.once('finish', onDone)
+    res.once('close', onDone)
+  })
+  // `compression` wraps res.end(), so don't pass a callback.
+  res.end(finalChunk)
+  await finished
 }
 
 export async function pipeToNodeResponse(

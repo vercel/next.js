@@ -35,9 +35,9 @@ impl EsmModuleIdAssetReference {
 
 #[turbo_tasks::value_impl]
 impl ModuleReference for EsmModuleIdAssetReference {
-    #[turbo_tasks::function]
-    fn resolve_reference(&self) -> Vc<ModuleResolveResult> {
-        self.inner.resolve_reference()
+    #[turbo_tasks::plain_function]
+    async fn resolve_reference(&self) -> Result<Vc<ModuleResolveResult>> {
+        self.inner.resolve_reference().await
     }
 
     fn chunking_type(&self) -> Option<ChunkingType> {
