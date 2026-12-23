@@ -50,6 +50,7 @@ export const enum HMR_MESSAGE_SENT_TO_BROWSER {
   REQUEST_PAGE_METADATA = 'requestPageMetadata',
   REQUEST_INSIGHTS_UPDATE = 'requestInsightsUpdate',
   REQUEST_INSIGHTS_WINDOW_UPDATE = 'requestInsightsWindowUpdate',
+  REQUEST_INSIGHTS_SNAPSHOT = 'requestInsightsSnapshot',
 
   // Binary messages:
   REACT_DEBUG_CHUNK = 0,
@@ -62,6 +63,7 @@ export const enum HMR_MESSAGE_SENT_TO_SERVER {
   RUNTIME_ERRORS = 'runtimeErrors',
   MCP_PAGE_METADATA_RESPONSE = 'mcp-page-metadata-response',
   PING = 'ping',
+  REQUEST_INSIGHTS_RESYNC = 'requestInsightsResync',
 }
 
 export interface ServerErrorMessage {
@@ -99,6 +101,7 @@ export interface SyncMessage {
   devIndicator: DevIndicatorServerState
   devToolsConfig?: DevToolsConfig
   requestInsights?: RequestInsightsSnapshot | RequestInsightsWindowSnapshot
+  requestInsightsResync?: true
 }
 
 export interface BuiltMessage {
@@ -275,6 +278,11 @@ export interface RequestInsightsWindowUpdateMessage {
   insight: RequestInsightWindowDelta
 }
 
+export interface RequestInsightsSnapshotMessage {
+  type: HMR_MESSAGE_SENT_TO_BROWSER.REQUEST_INSIGHTS_SNAPSHOT
+  snapshot: RequestInsightsWindowSnapshot
+}
+
 export interface VulnerabilityInsightMessage {
   type: HMR_MESSAGE_SENT_TO_BROWSER.VULNERABILITY_INSIGHT
   hasVulnerabilityInsight: boolean
@@ -317,6 +325,7 @@ export type HmrMessageSentToBrowser =
   | CacheIndicatorMessage
   | RequestInsightsUpdateMessage
   | RequestInsightsWindowUpdateMessage
+  | RequestInsightsSnapshotMessage
   | VulnerabilityInsightMessage
   | VersionInfoMessage
 
