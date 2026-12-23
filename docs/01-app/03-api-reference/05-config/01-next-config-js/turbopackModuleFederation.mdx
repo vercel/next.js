@@ -1,0 +1,214 @@
+---
+title: turbopackModuleFederation
+description: Configure Module Federation for Turbopack.
+---
+
+The experimental `turbopackModuleFederation` option configures [Module Federation](https://webpack.js.org/concepts/module-federation/) as a first-class Turbopack feature.
+
+> **Good to know**:
+>
+> - This option is experimental and only applies when using Turbopack.
+> - Federated imports and exposed modules are currently supported in client components. They are not supported in Server Components, Route Handlers, or the Edge runtime.
+> - Compared to webpack Turbopack currently supports only `script` remote type and global containers. Other remote and library types are not supported.
+> - Changes to a remote or exposed module are available after reloading the browser. Next.js automatically restarts the development server when the federation configuration changes.
+
+## Consuming a remote
+
+Configure each remote using `globalName@url` syntax:
+
+```ts filename="next.config.ts" switcher
+import type { NextConfig } from 'next'
+
+const nextConfig: NextConfig = {
+  experimental: {
+    turbopackModuleFederation: {
+      name: 'storefront',
+      remotes: {
+        catalog: 'catalog@https://catalog.example.com/remoteEntry.js',
+      },
+    },
+  },
+}
+
+export default nextConfig
+```
+
+```js filename="next.config.js" switcher
+/** @type {import('next').NextConfig} */
+const nextConfig = {
+  experimental: {
+    turbopackModuleFederation: {
+      name: 'storefront',
+      remotes: {
+        catalog: 'catalog@https://catalog.example.com/remoteEntry.js',
+      },
+    },
+  },
+}
+
+module.exports = nextConfig
+```
+
+Import the exposed module from a client component:
+
+```tsx filename="app/product.tsx" switcher
+'use client'
+
+import dynamic from 'next/dynamic'
+
+const Product = dynamic(() => import('catalog/product'), {
+  ssr: false,
+  loading: () => <p>Loading</p>,
+})
+
+export function ProductBoundary() {
+  return <Product />
+}
+```
+
+```jsx filename="app/product.js" switcher
+'use client'
+
+import dynamic from 'next/dynamic'
+
+const Product = dynamic(() => import('catalog/product'), {
+  ssr: false,
+  loading: () => <p>Loading</p>,
+})
+
+export function ProductBoundary() {
+  return <Product />
+}
+```
+
+A static remote import cannot enter the server-rendering graph, even through another module. In the Pages Router, use `next/dynamic` with a literal `ssr: false` for a browser-only component. In either router, use an effect for remote values that do not need to render on the server.
+
+A remote can be an existing webpack application created with `ModuleFederationPlugin`, or another Next.js application using this option. Remote entries may load additional chunks; Turbopack resolves those chunk URLs relative to the remote entry, including when the producer is hosted on another origin.
+
+The URL after `globalName@` is passed to the runtime loader. It can be an absolute URL, a server-relative URL such as `/remoteEntry.js`, or a `file://` URL when the execution environment supports it. Classic Web Workers are supported; webpack remotes intended for a worker must use a worker-compatible target and chunk loader (for example `target: 'webworker'` with `chunkLoading: 'import-scripts'`). Module workers are not supported yet.
+
+You can provide an ordered list of remote entry URLs. Turbopack tries each entry in order and reports the combined failures if none loads:
+
+```js filename="next.config.js"
+module.exports = {
+  experimental: {
+    turbopackModuleFederation: {
+      remotes: {
+        catalog: [
+          'catalog@https://primary.example.com/remoteEntry.js',
+          'catalog@https://fallback.example.com/remoteEntry.js',
+        ],
+      },
+    },
+  },
+}
+```
+
+In the array form of `remotes`, repeated script aliases also become fallbacks in configuration order. All entries for an alias must use the same effective `shareScope`.
+
+## Exposing modules
+
+Set a container `name`, a `filename`, and the modules to expose. The unhashed remote entry is served from `/_next/static/<filename>`. Its content-hashed lazy chunks use the isolated `/_next/static/chunks/mf/` directory.
+
+```ts filename="next.config.ts" switcher
+import type { NextConfig } from 'next'
+
+const nextConfig: NextConfig = {
+  experimental: {
+    turbopackModuleFederation: {
+      name: 'catalog',
+      filename: 'catalogRemote.js',
+      exposes: {
+        './product': './app/product.tsx',
+      },
+    },
+  },
+}
+
+export default nextConfig
+```
+
+```js filename="next.config.js" switcher
+/** @type {import('next').NextConfig} */
+const nextConfig = {
+  experimental: {
+    turbopackModuleFederation: {
+      name: 'catalog',
+      filename: 'catalogRemote.js',
+      exposes: {
+        './product': './app/product.js',
+      },
+    },
+  },
+}
+
+module.exports = nextConfig
+```
+
+The filename defaults to `<name>.js`. Whether set explicitly or derived from `name`, it must be a relative path using `/` separators, with no `..` segments, query string, or fragment. Set `filename` explicitly if the container name would not produce a valid path. Exposed modules are loaded lazily from separate chunks.
+
+## Sharing modules
+
+The `shared` option uses webpack-compatible share keys and configuration:
+
+```js filename="next.config.js"
+module.exports = {
+  experimental: {
+    turbopackModuleFederation: {
+      name: 'storefront',
+      remotes: {
+        catalog: 'catalog@https://catalog.example.com/remoteEntry.js',
+      },
+      shared: {
+        react: {
+          singleton: true,
+          requiredVersion: '^19.0.0',
+        },
+      },
+    },
+  },
+}
+```
+
+Shared entries support `eager`, `import`, `packageName`, `requiredVersion`, `shareKey`, `shareScope`, `singleton`, `strictVersion`, and `version`. Before choosing a provider, Turbopack initializes every configured remote in the entry's share scope so a compatible higher remote version can win over the host fallback.
+
+In an app without remotes, `shared` can still resolve an explicitly configured local fallback for a browser import. Expose-only containers can also register shared providers for their hosts.
+
+When `version` is omitted, Turbopack infers it from the package backing the resolved provider import. This includes aliases and the client resolver's package conditions. A local or unversioned provider registers as `"0"`. Use `packageName` to select a different package for inference, supply an explicit version string, or set `version: false` to register `"0"` without inference. This does not change the consumer's `requiredVersion`.
+
+When `requiredVersion` is omitted, Next.js looks for the package in the project's `optionalDependencies`, `dependencies`, `peerDependencies`, and `devDependencies`, in that order. Only a supported version range is inferred. Other dependency specifiers, such as Git URLs, tarball URLs, or workspace references, are not included in client output. Set `requiredVersion` explicitly to constrain such a dependency, or set `requiredVersion: false` to disable the range constraint. Set `import: false` to require another container to provide the module.
+
+A key ending in `/` shares package subpaths. For example, `'design-system/'` also matches `design-system/button`.
+
+> **Sharing limitations**:
+>
+> - Version ranges support comparators, caret and tilde ranges, partial and `x` ranges, `||` unions, hyphen ranges, and prerelease ordering. Uncommon range syntax may differ from webpack.
+> - Shared namespace bindings are copied when crossing from webpack to Turbopack. Later mutations to an exported binding are not observed as a live binding.
+
+## Migrating from webpack
+
+Move the options passed to webpack's `ModuleFederationPlugin` into `experimental.turbopackModuleFederation`:
+
+```js filename="next.config.js"
+module.exports = {
+  experimental: {
+    turbopackModuleFederation: {
+      name: 'storefront',
+      remotes: {
+        catalog: 'catalog@https://catalog.example.com/remoteEntry.js',
+      },
+      shared: {
+        react: { singleton: true },
+      },
+    },
+  },
+}
+```
+
+The `library` and `runtime` plugin options are not supported. Turbopack emits a global container and manages its runtime directly.
+
+## Runtime behavior and limitations
+
+- Federation is browser-only. Remote imports in Server Components, Route Handlers, or Edge code report a compile error and fail `next build`. Static remote imports in server-rendered App Router Client Components and Pages Router pages also report a compile error. Load remotes in `useEffect` or in a component loaded with `next/dynamic` and `ssr: false`.
+- In development, changes to a separately built remote become visible after rebuilding the remote and reloading the browser. Cross-bundler HMR is not propagated.
+- Only webpack's `script` remote transport and global containers are supported. ESM, CommonJS, promise, AMD, UMD, and SystemJS remote transports are rejected.
