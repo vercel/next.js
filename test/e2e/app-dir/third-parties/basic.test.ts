@@ -67,6 +67,18 @@ describe('@next/third-parties basic usage', () => {
       ).toBe(true)
     })
 
+    const scriptFetchPriority = await browser
+      .elementByCss('script#_next-gtm')
+      .getAttribute('fetchpriority')
+    expect(scriptFetchPriority).toBe('low')
+
+    const preloadFetchPriority = await browser
+      .elementByCss(
+        'link[href^="https://www.googletagmanager.com/gtm.js?id=GTM-XYZ"]'
+      )
+      .getAttribute('fetchpriority')
+    expect(preloadFetchPriority).toBe('low')
+
     const dataLayer = await browser.eval('window.dataLayer')
     expect(dataLayer).toContainEqual(
       expect.objectContaining({
