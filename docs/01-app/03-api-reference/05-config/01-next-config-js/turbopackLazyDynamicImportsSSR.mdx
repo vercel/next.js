@@ -67,6 +67,7 @@ The option also applies to `import()` calls in Server Components, Route Handlers
 > **Good to know:**
 >
 > - The option defaults to `true` and only affects the Node.js runtime with Turbopack during `next dev`. It does not change production builds.
+> - When the file system cache is enabled, a target that server rendering has reached is no longer deferred after restarting `next dev`.
 > - To defer client-side dynamic imports until the browser requests them, use [`turbopackLazyDynamicImports`](/docs/app/api-reference/config/next-config-js/turbopackLazyDynamicImports).
 
 ## Version History
