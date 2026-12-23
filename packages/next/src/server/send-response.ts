@@ -290,6 +290,7 @@ export function sendResponseSyncOrAsync(
             false,
             req.method,
             detached,
+            true,
             true
           )
         }
@@ -471,7 +472,8 @@ export async function sendResponse(
           false,
           req.method,
           false,
-          canCoalesce
+          canCoalesce,
+          true
         )
         return
       }
