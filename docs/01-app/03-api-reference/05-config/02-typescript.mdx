@@ -137,9 +137,7 @@ You can use TypeScript and import types in your Next.js configuration by using `
 ```ts filename="next.config.ts"
 import type { NextConfig } from 'next'
 
-const nextConfig: NextConfig = {
-  /* config options here */
-}
+const nextConfig: NextConfig = {/* config options here */}
 
 export default nextConfig
 ```
@@ -152,9 +150,7 @@ When using the `next.config.js` file, you can add some type checking in your IDE
 // @ts-check
 
 /** @type {import('next').NextConfig} */
-const nextConfig = {
-  /* config options here */
-}
+const nextConfig = {/* config options here */}
 
 module.exports = nextConfig
 ```
@@ -219,8 +215,7 @@ Next.js will generate a link definition in `.next/types` that contains informati
 
 > **Good to know**: If you set up your project without `create-next-app`, ensure the generated Next.js types are included by adding `.next/types/**/*.ts` to the `include` array in your `tsconfig.json`:
 
-{/* prettier-ignore-start */}
-
+{/* prettier-ignore */}
 ```json filename="tsconfig.json" highlight={4}
 {
   "include": [
@@ -232,9 +227,8 @@ Next.js will generate a link definition in `.next/types` that contains informati
   "exclude": ["node_modules"]
 }
 ```
-{/* prettier-ignore-end */}
 
-Currently, support includes any string literal, including dynamic segments. For non-literal strings, you need to manually cast with `as Route`. The example below shows both `next/link` and `next/navigation` usage:
+Next.js validates route literals, including template literals with dynamic segments. If TypeScript only knows the href as a `string`, you can assert its type with `as Route`.
 
 ```tsx filename="app/example-client.tsx"
 'use client'
@@ -347,6 +341,43 @@ export function Nav() {
   )
 }
 ```
+
+#### Query strings with `typedRoutes`
+
+Typed routes support query strings and hash fragments. If `/foo` is a valid route, the literal `/foo?q=hi#there` is valid too. String concatenation widens the result to `string`, and TypeScript can also widen a template literal returned from a helper. Use `as const` on the returned template literal so `typedRoutes` can still check the pathname.
+
+```tsx filename="app/products/page.tsx"
+import Link from 'next/link'
+
+function pageHref(page: number) {
+  const params = new URLSearchParams({ page: String(page) })
+  return `/products?${params.toString()}` as const
+}
+
+export default function ProductsPage() {
+  return <Link href={pageHref(2)}>Next page</Link>
+}
+```
+
+You can also declare the helper's return type explicitly, for example as `` `/products?${string}` ``.
+
+For a static pathname, you can also annotate the variable with `Route`. Use `satisfies Route` to check the URL while keeping the template literal's inferred type.
+
+```ts
+import type { Route } from 'next'
+
+const params = new URLSearchParams({ page: '2' })
+const href: Route = `/products?${params.toString()}`
+const checkedHref = `/products?${params.toString()}` satisfies Route
+```
+
+<AppOnly>
+
+In the App Router, you can update search params on the current route with a query-only URL such as `` `?${params.toString()}` ``. See [Updating `searchParams`](/docs/app/api-reference/functions/use-search-params#updating-searchparams) for examples with `Link` and `router.push`.
+
+</AppOnly>
+
+`Link` also accepts a [URL object](/docs/app/api-reference/components/link#href-required). Its `pathname` is typed as a plain `string`, so `typedRoutes` skips pathname validation for that form.
 
 > **How does it work?**
 >

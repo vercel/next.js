@@ -26,7 +26,7 @@ pub static NEXT_SERVER_UTILITY_MERGE_TAG: RcStr = rcstr!("next-server-utility");
 
 #[turbo_tasks::value_impl]
 impl ModuleReference for NextServerUtilityModuleReference {
-    #[turbo_tasks::function]
+    #[turbo_tasks::plain_function]
     fn resolve_reference(&self) -> Vc<ModuleResolveResult> {
         *ModuleResolveResult::module(self.asset)
     }
@@ -44,6 +44,7 @@ impl ModuleReference for NextServerUtilityModuleReference {
             export: ExportUsage::Passthrough {
                 namespace_object_may_escape: true,
             },
+            required: false,
         }
     }
 }

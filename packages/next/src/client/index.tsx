@@ -715,8 +715,8 @@ function doRender(input: RenderRouteInfo): Promise<any> {
         looseToArray<HTMLStyleElement>(
           document.querySelectorAll('style[data-n-href]')
         )
-      const currentHrefs: string[] = currentStyleTags.map(
-        (tag) => tag.getAttribute('data-n-href')!
+      const currentHrefs: string[] = currentStyleTags.map((tag) =>
+        tag.getAttribute('data-n-href')!
       )
 
       // Toggle `<style>` tags on or off depending on if they're needed:

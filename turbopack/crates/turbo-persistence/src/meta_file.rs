@@ -18,7 +18,7 @@ use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Ref, big_endian as 
 #[cfg(feature = "mmap")]
 use crate::mmap_helper::advise_mmap_for_persistence;
 use crate::{
-    AccessMode, Compression, FamilyConfig, QueryKey,
+    AccessMode, Compression, FamilyConfig, KeyHash, QueryKey,
     db::BatchGetResolved,
     lookup_entry::LookupValue,
     shard::ShardBits,
@@ -322,6 +322,8 @@ pub struct MetaFile {
     family: u32,
     /// Compression recorded for this family.
     compression: Compression,
+    /// Key hashing strategy recorded for this family.
+    key_hash: KeyHash,
     /// Stored separately from [`MetaEntry`] so that lookups can operate over a denser data
     /// structure that's hotter in cache.
     hash_ranges: Box<[StaticSortedFileRange]>,
@@ -399,18 +401,27 @@ impl MetaFile {
             value if value == Compression::Zstd3 as u8 => Compression::Zstd3,
             value => bail!("Invalid compression algorithm {value}"),
         };
+        let key_hash = reader.read_u8()?;
+        let key_hash = KeyHash::from_u8(key_hash)
+            .with_context(|| format!("Invalid key hash strategy {key_hash}"))?;
         let shard_bits = reader.read_u8()?;
         let shard_bits = ShardBits::try_new(shard_bits)
             .with_context(|| format!("Invalid shard bits {shard_bits}"))?;
         if let Some(configs) = family_configs {
             let configured = configs
                 .get(family as usize)
-                .with_context(|| format!("No configuration for family {family}"))?
-                .compression;
+                .with_context(|| format!("No configuration for family {family}"))?;
             ensure!(
-                compression == configured,
+                compression == configured.compression,
                 "Compression configuration mismatch for family {family}: meta file uses \
-                 {compression:?}, runtime config uses {configured:?}"
+                 {compression:?}, runtime config uses {:?}",
+                configured.compression
+            );
+            ensure!(
+                key_hash == configured.key_hash,
+                "KeyHash configuration mismatch for family {family}: meta file uses {key_hash:?}, \
+                 runtime config uses {:?}",
+                configured.key_hash
             );
         }
         let obsolete_count = reader.read_u32::<BE>()?;
@@ -451,7 +462,7 @@ impl MetaFile {
 
             let amqf_bytes = amqf_data
                 .get(start_of_amqf_data_offset as usize..end_of_amqf_data_offset as usize)
-                .expect("AMQF data out of bounds");
+                .context("AMQF data out of bounds")?;
             // Deserialize the filter borrowing from the stable backing, then erase the lifetime.
             let amqf: qfilter::FilterRef<'_> =
                 postcard::from_bytes(amqf_bytes).with_context(|| {
@@ -487,6 +498,7 @@ impl MetaFile {
             sequence_number,
             family,
             compression,
+            key_hash,
             hash_ranges: hash_ranges.into_boxed_slice(),
             entries: entries.into_boxed_slice(),
             obsolete_entries: Vec::new(),
@@ -538,6 +550,10 @@ impl MetaFile {
 
     pub fn compression(&self) -> Compression {
         self.compression
+    }
+
+    pub fn key_hash(&self) -> KeyHash {
+        self.key_hash
     }
 
     /// The on-disk size of this meta file in bytes (the length of its memory map).
@@ -644,7 +660,10 @@ impl MetaFile {
         value_block_cache: &BlockCache,
     ) -> Result<MetaLookupResult> {
         let entry = &self.entries[entry_index as usize];
-        if !entry.amqf.contains_fingerprint(key_hash) {
+        if !entry
+            .amqf
+            .contains_fingerprint(self.key_hash.amqf_fingerprint(key_hash))
+        {
             return Ok(MetaLookupResult::QuickFilterMiss);
         }
         Ok(MetaLookupResult::SstLookup(
@@ -730,7 +749,10 @@ impl MetaFile {
                 continue;
             }
             debug_assert!(range.contains(hash), "Key hash out of range");
-            if !entry.amqf.contains_fingerprint(hash) {
+            if !entry
+                .amqf
+                .contains_fingerprint(self.key_hash.amqf_fingerprint(hash))
+            {
                 #[cfg(feature = "stats")]
                 {
                     lookup_result.quick_filter_misses += 1;

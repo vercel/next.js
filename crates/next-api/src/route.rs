@@ -9,7 +9,7 @@ use next_core::{
 };
 use turbo_rcstr::RcStr;
 use turbo_tasks::{
-    Completion, FxIndexSet, JoinIterExt, NonLocalValue, OperationVc, OrderedAutoMap, ResolvedVc,
+    FixintU64, FxIndexSet, JoinIterExt, NonLocalValue, OperationVc, OrderedAutoMap, ResolvedVc,
     TryJoinIterExt, Vc, debug::ValueDebugFormat,
 };
 use turbopack_core::{
@@ -92,10 +92,29 @@ pub trait Endpoint {
     #[turbo_tasks::function]
     fn output(self: Vc<Self>) -> Vc<EndpointOutput>;
     // fn write_to_disk(self: Vc<Self>) -> Vc<EndpointOutputPaths>;
+    /// A version of the endpoint's server side output. Subscribers only check whether it
+    /// changed, so an endpoint without server side output returns a constant.
     #[turbo_tasks::function]
-    fn server_changed(self: Vc<Self>) -> Vc<Completion>;
+    fn server_changed(self: Vc<Self>) -> Vc<FixintU64>;
+    /// A version of the endpoint's client side output. Subscribers only check whether it
+    /// changed, so an endpoint without client side output returns a constant.
     #[turbo_tasks::function]
-    fn client_changed(self: Vc<Self>) -> Vc<Completion>;
+    fn client_changed(self: Vc<Self>) -> Vc<FixintU64>;
+    /// Server side changes to the output of the lazily compiled dynamic import `key`, which
+    /// [`Endpoint::server_changed`] doesn't include. `key` is the import's
+    /// [`activation_key`][turbopack_ecmascript::async_chunk::proxy::activation_key], the
+    /// `lazy-compilation-<hash>` part of the path of its manifest chunk.
+    #[turbo_tasks::function]
+    fn lazy_server_changed(self: Vc<Self>, _key: RcStr) -> Vc<FixintU64> {
+        Vc::cell(0)
+    }
+    /// Client side changes to the output of the lazily compiled dynamic import `key`, which
+    /// [`Endpoint::client_changed`] doesn't include. `key` is as in
+    /// [`Endpoint::lazy_server_changed`].
+    #[turbo_tasks::function]
+    fn lazy_client_changed(self: Vc<Self>, _key: RcStr) -> Vc<FixintU64> {
+        Vc::cell(0)
+    }
     /// The entry modules for the modules graph.
     #[turbo_tasks::function]
     fn entries(self: Vc<Self>) -> Vc<GraphEntries>;
@@ -267,19 +286,23 @@ pub struct Endpoints(Vec<ResolvedVc<Box<dyn Endpoint>>>);
 pub async fn endpoint_write_to_disk(
     endpoint: ResolvedVc<Box<dyn Endpoint>>,
 ) -> Result<Vc<EndpointOutputPaths>> {
+    Ok(*endpoint_write_to_disk_output(*endpoint).await?.output_paths)
+}
+
+#[turbo_tasks::function]
+async fn endpoint_write_to_disk_output(
+    endpoint: ResolvedVc<Box<dyn Endpoint>>,
+) -> Result<Vc<EndpointOutput>> {
     let output_op = output_assets_operation(endpoint);
-    let EndpointOutput {
-        project,
-        output_paths,
-        ..
-    } = *output_op.connect().await?;
+    let output = output_op.connect();
+    let project = output.await?.project;
 
     project
         .emit_all_output_assets(endpoint_output_assets_operation(output_op))
         .as_side_effect()
         .await?;
 
-    Ok(*output_paths)
+    Ok(output)
 }
 
 #[turbo_tasks::function(operation)]
@@ -297,33 +320,59 @@ async fn endpoint_output_assets_operation(
 #[turbo_tasks::function(operation, root)]
 pub async fn endpoint_write_to_disk_operation(
     endpoint: OperationVc<OptionEndpoint>,
-) -> Result<Vc<EndpointOutputPaths>> {
+) -> Result<Vc<WrittenEndpoint>> {
     Ok(if let Some(endpoint) = *endpoint.connect().await? {
-        endpoint_write_to_disk(*endpoint)
+        let output = endpoint_write_to_disk_output(*endpoint).await?;
+        WrittenEndpoint {
+            output_paths: (*output.output_paths.await?).clone(),
+            native_build: output.native_build.clone(),
+        }
+        .cell()
     } else {
-        EndpointOutputPaths::NotFound.cell()
+        WrittenEndpoint {
+            output_paths: EndpointOutputPaths::NotFound,
+            native_build: None,
+        }
+        .cell()
     })
 }
 
 #[turbo_tasks::function(operation, root)]
 pub async fn endpoint_server_changed_operation(
     endpoint: OperationVc<OptionEndpoint>,
-) -> Result<Vc<Completion>> {
+) -> Result<Vc<FixintU64>> {
     Ok(if let Some(endpoint) = *endpoint.connect().await? {
         endpoint.server_changed()
     } else {
-        Completion::new()
+        Vc::cell(0)
     })
 }
 
 #[turbo_tasks::function(operation, root)]
 pub async fn endpoint_client_changed_operation(
     endpoint: OperationVc<OptionEndpoint>,
-) -> Result<Vc<Completion>> {
+) -> Result<Vc<FixintU64>> {
     Ok(if let Some(endpoint) = *endpoint.connect().await? {
         endpoint.client_changed()
     } else {
-        Completion::new()
+        Vc::cell(0)
+    })
+}
+
+#[turbo_tasks::function(operation, root)]
+pub async fn endpoint_lazy_changed_operation(
+    endpoint: OperationVc<OptionEndpoint>,
+    server: bool,
+    key: RcStr,
+) -> Result<Vc<FixintU64>> {
+    Ok(if let Some(endpoint) = *endpoint.connect().await? {
+        if server {
+            endpoint.lazy_server_changed(key)
+        } else {
+            endpoint.lazy_client_changed(key)
+        }
+    } else {
+        Vc::cell(0)
     })
 }
 
@@ -333,6 +382,8 @@ pub struct EndpointOutput {
     pub output_assets: ResolvedVc<OutputAssets>,
     pub output_paths: ResolvedVc<EndpointOutputPaths>,
     pub project: ResolvedVc<Project>,
+    /// Live Go input validation is independent of stable endpoint path metadata.
+    pub native_build: Option<turbopack_go::GoBundleResult>,
     /// The chunks the endpoint's page loads on first load, for the route bundle stats of
     /// production builds. `None` for endpoints that don't render a page, and outside of production
     /// builds.
@@ -357,8 +408,8 @@ pub enum FirstLoadChunks {
 #[derive(Debug, Clone)]
 pub enum EndpointOutputPaths {
     Native {
-        executable_path: RcStr,
-        build: turbopack_go::GoBundleResult,
+        /// The descriptor has a stable path; it names the content-addressed executable.
+        entry_path: RcStr,
     },
     NodeJs {
         /// Relative to the root_path
@@ -372,11 +423,22 @@ pub enum EndpointOutputPaths {
         client_paths: Vec<RcStr>,
     },
     NotFound,
-    /// Keep failed inputs available to request-side validation, without publishing an executable.
-    /// Configuration failures have no compiler inputs to validate.
-    NativeFailed {
-        build: Option<turbopack_go::GoBundleResult>,
-    },
+}
+
+/// A publication result, including live validation state that must not invalidate path metadata.
+#[turbo_tasks::value(shared)]
+#[derive(Debug, Clone)]
+pub struct WrittenEndpoint {
+    pub output_paths: EndpointOutputPaths,
+    pub native_build: Option<turbopack_go::GoBundleResult>,
+}
+
+impl WrittenEndpoint {
+    pub fn native_build_succeeded(&self) -> bool {
+        self.native_build
+            .as_ref()
+            .is_some_and(|build| matches!(build.outcome, turbopack_go::GoBuildOutcome::Success(_)))
+    }
 }
 
 /// The routes as map from pathname to route. (pathname includes the leading
@@ -388,12 +450,10 @@ pub struct Routes(OrderedAutoMap<RcStr, Route>);
 /// JavaScript and edge output require no additional validation.
 pub async fn read_with_validated_endpoint<T, F: Future<Output = Result<T>>>(
     read: impl FnMut() -> F,
-    get_output: impl Fn(&T) -> Option<&EndpointOutputPaths>,
+    get_output: impl Fn(&T) -> Option<&WrittenEndpoint>,
 ) -> Result<T> {
-    turbopack_go::read_with_validated_inputs(read, |value| match get_output(value) {
-        Some(EndpointOutputPaths::Native { build, .. }) => Some(build),
-        Some(EndpointOutputPaths::NativeFailed { build }) => build.as_ref(),
-        _ => None,
+    turbopack_go::read_with_validated_inputs(read, |value| {
+        get_output(value).and_then(|output| output.native_build.as_ref())
     })
     .await
 }

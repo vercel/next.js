@@ -113,9 +113,12 @@ describe('Legacy Image Component basePath Tests', () => {
     const height = 700
     const delta = 250
     const id = 'fixed1'
-    expect(await getSrc(browser, id)).toBe(
-      `/docs/_next/image?url=%2Fdocs%2Fwide.png&w=3840&q=75${dpl}`
-    )
+
+    await retry(async () => {
+      expect(await getSrc(browser, id)).toBe(
+        `/docs/_next/image?url=%2Fdocs%2Fwide.png&w=3840&q=75${dpl}`
+      )
+    })
     expect(await browser.elementById(id).getAttribute('srcset')).toBe(
       `/docs/_next/image?url=%2Fdocs%2Fwide.png&w=1200&q=75${dpl} 1x, /docs/_next/image?url=%2Fdocs%2Fwide.png&w=3840&q=75${dpl} 2x`
     )

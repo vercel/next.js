@@ -51,7 +51,9 @@ pub async fn children_from_module_references(
                 }
             }
             Some(ChunkingType::Async) => rcstr!("async reference"),
-            Some(ChunkingType::Isolated { .. }) => rcstr!("isolated reference"),
+            Some(ChunkingType::Isolated { .. }) | Some(ChunkingType::Worker { .. }) => {
+                rcstr!("isolated reference")
+            }
             Some(ChunkingType::Shared { .. }) => rcstr!("shared reference"),
             Some(ChunkingType::Traced { .. }) => rcstr!("traced reference"),
             Some(ChunkingType::Emitted { .. }) => rcstr!("emitted reference"),
@@ -61,6 +63,7 @@ pub async fn children_from_module_references(
 
         for &module in reference
             .resolve_reference()
+            .await?
             .await?
             .primary_modules()
             .await?

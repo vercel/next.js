@@ -1,3 +1,14 @@
+//! Task graph operations.
+//!
+//! All mutations to the task graph go through the functions and queues defined in this module,
+//! e.g. [`invalidate()`], [`update_cell()`], [`connect_child()`] and the
+//! [`AggregationUpdateQueue`].
+//!
+//! [`ExecuteContext`] provides task locking, lazy restoration from the backing storage, and
+//! scheduling. A top-level context holds an operation guard from the snapshot coordinator, so
+//! snapshots and GC wait while the graph is being changed. [`TaskGuard`] provides access to a
+//! single locked task's storage.
+
 mod aggregation_edge;
 mod aggregation_update;
 mod cleanup_old_edges;
@@ -23,7 +34,7 @@ use turbo_persistence::CacheFileUnreadable;
 use turbo_tasks::{
     CellId, CellKey, DynTaskInputs, FxIndexMap, RawVc, SharedReference, TaskExecutionReason,
     TaskId, TaskPriority, TurboTasks, TurboTasksCallApi, ValueTypePersistence,
-    backend::CachedTaskTypeArc, macro_helpers::NativeFunction,
+    cached_task_type::CachedTaskTypeArc, macro_helpers::NativeFunction,
 };
 
 #[cfg(any(test, feature = "verify_aggregation_graph"))]
@@ -121,6 +132,10 @@ impl TaskLockCounter {
     }
 }
 
+/// Execution environment for graph operations.
+///
+/// Provides task locking, batched restoration from the backing storage, and scheduling. Operations
+/// access task data exclusively through the [`TaskGuard`]s it hands out.
 pub struct ExecuteContext<'e> {
     turbo_tasks: &'e TurboTasks<TurboTasksBackend>,
     gc_collectible: Option<&'e dyn Fn(TaskId)>,
@@ -1415,6 +1430,9 @@ impl<'e> ExecuteContext<'e> {
     }
 }
 
+/// A factory for an [`ExecuteContext`] used on another thread, created by
+/// [`ExecuteContext::child_context`].
+#[derive(Clone, Copy)]
 pub struct ChildExecuteContext<'e> {
     turbo_tasks: &'e TurboTasks<TurboTasksBackend>,
     /// The priority of the task that created this context, resolved on its thread (see
@@ -1437,6 +1455,7 @@ impl<'e> ChildExecuteContext<'e> {
     }
 }
 
+/// Borrowed reference to a task's type (a cached function call or a transient root/once task).
 pub enum TaskTypeRef<'l> {
     Cached(&'l CachedTaskTypeArc),
     Transient(&'l Arc<TransientTask>),
@@ -1460,6 +1479,7 @@ impl Display for TaskTypeRef<'_> {
     }
 }
 
+/// Owned variant of [`TaskTypeRef`].
 #[derive(Debug)]
 pub enum TaskType {
     Cached(CachedTaskTypeArc),
@@ -1475,6 +1495,11 @@ impl Display for TaskType {
     }
 }
 
+/// Access to a single locked task's storage within an operation.
+///
+/// Holds the task's [`StorageWriteGuard`] and provides methods for reading and writing the task's
+/// state. Modifications of persisted fields are tracked so the task is included in the next
+/// snapshot.
 pub struct TaskGuard<'a> {
     task_id: TaskId,
     task: StorageWriteGuard<'a>,
@@ -1774,8 +1799,10 @@ impl<'a> TaskGuard<'a> {
         // We implement this here instead of in the generated code to optimize how mutations are
         // tracked
         self.check_access(SpecificTaskDataCategory::Data);
-        if matches!(persistence, ValueTypePersistence::Persistable(..)) {
-            // Unconditional track when persistable: an insert always changes the data snapshot
+        if matches!(persistence, ValueTypePersistence::Persistable(..))
+            && !self.typed().skip_cell_serialization()
+        {
+            // Unconditional track when persisted: an insert always changes the data snapshot
             // (a fresh cell, or a replaced value). No no-op to undo.
             let _ = self.track_modification(SpecificTaskDataCategory::Data, "cell_data");
         }
@@ -1799,11 +1826,13 @@ impl<'a> TaskGuard<'a> {
         persistence: &ValueTypePersistence,
     ) -> Option<SharedReference> {
         self.check_access(SpecificTaskDataCategory::Data);
-        // Track only when a persistable entry is actually removed (Skip/HashOnly cells contribute
-        // nothing to the data snapshot). Track BEFORE mutating (snapshot mode clones pre-mutation
-        // state), then undo if the entry turned out not to be present — avoiding a redundant
-        // `cell_data_contains` probe.
-        let outcome = if matches!(persistence, ValueTypePersistence::Persistable(..)) {
+        // Track only when a persisted entry is actually removed (Skip/HashOnly cells and cells of
+        // `skip_cell_serialization` tasks contribute nothing to the data snapshot). Track BEFORE
+        // mutating (snapshot mode clones pre-mutation state), then undo if the entry turned out
+        // not to be present — avoiding a redundant `cell_data_contains` probe.
+        let outcome = if matches!(persistence, ValueTypePersistence::Persistable(..))
+            && !self.typed().skip_cell_serialization()
+        {
             self.track_modification(SpecificTaskDataCategory::Data, "cell_data")
         } else {
             TrackOutcome::NoChange
@@ -2031,7 +2060,10 @@ pub use self::{
     },
     connect_child::connect_child,
     connect_children::connect_children,
-    invalidate::{invalidate, make_task_dirty_internal},
+    invalidate::{
+        TasksToSchedule, invalidate, invalidate_without_scheduling,
+        make_task_dirty_without_scheduling,
+    },
     leaf_distance_update::{LeafDistanceUpdateQueue, compute_leaf_distance_update},
     prepare_new_children::prepare_new_children,
     update_cell::update_cell,
@@ -2740,7 +2772,7 @@ mod task_by_type_tests {
     use tempfile::TempDir;
     use turbo_tasks::{
         TaskId, TurboTasks,
-        backend::{CachedTaskType, CachedTaskTypeArc},
+        cached_task_type::CachedTaskTypeArc,
         macro_helpers::{ArgMeta, NativeFunction, into_task_fn},
     };
 
@@ -2767,6 +2799,7 @@ mod task_by_type_tests {
             &into_task_fn(test_fn),
             false,
             false,
+            false,
         )
     );
 
@@ -2777,11 +2810,7 @@ mod task_by_type_tests {
     }
 
     fn task_type() -> CachedTaskTypeArc {
-        CachedTaskTypeArc::new(CachedTaskType {
-            native_fn: &TEST_FN,
-            this: None,
-            arg: Box::new(ARG),
-        })
+        CachedTaskTypeArc::new(&TEST_FN, None, ARG)
     }
 
     /// A backend whose type index on disk names `candidates` for `test_fn(ARG)`, in order. No

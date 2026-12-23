@@ -111,7 +111,7 @@ The viewport remains unavailable until the selected navigation stage, but Next.j
 
 After applying a fix, navigate to the route and confirm the insight no longer appears. The page should paint meaningful UI immediately.
 
-In [`next dev`](/docs/app/api-reference/cli/next#next-dev-options), the error overlay identifies the failing component with a file path and line number. The default [`next build`](/docs/app/api-reference/cli/next#next-build-options) output is shorter. Run `next build --debug-prerender` for full user-frame stack traces or `next build --debug-build-paths /dashboard /settings` to inspect specific routes.
+In [`next dev`](/docs/app/api-reference/cli/next#next-dev-options), the error overlay identifies the failing component with a file path and line number. The default [`next build`](/docs/app/api-reference/cli/next#next-build-options) output is shorter. Run `next build --debug-prerender` for full user-frame stack traces or use [`--debug-build-paths`](/docs/app/guides/building#build-specific-routes) to inspect specific routes.
 
 ## Don't want this validation?
 

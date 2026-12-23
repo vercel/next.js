@@ -29,6 +29,33 @@
         }
       }
     }
+    function prepareDestinationForModule(moduleLoading, nonce, metadata) {
+      metadata = metadata[1];
+      if (null !== moduleLoading)
+        for (var i = 0; i < metadata.length; i++) {
+          var chunk = metadata[i];
+          var JSCompiler_inline_result = moduleLoading.crossOrigin;
+          var JSCompiler_temp_const = ReactDOMSharedInternals.d,
+            JSCompiler_temp_const$jscomp$0 = JSCompiler_temp_const.X;
+          JSCompiler_inline_result =
+            "string" === typeof JSCompiler_inline_result
+              ? "use-credentials" === JSCompiler_inline_result
+                ? JSCompiler_inline_result
+                : ""
+              : void 0;
+          JSCompiler_temp_const$jscomp$0.call(
+            JSCompiler_temp_const,
+            moduleLoading.prefix +
+              ("string" === typeof chunk ? chunk : chunk[0]),
+            {
+              crossOrigin: JSCompiler_inline_result,
+              integrity: void 0,
+              fetchPriority: void 0,
+              nonce: nonce
+            }
+          );
+        }
+    }
     function resolveClientReference(bundlerConfig, metadata) {
       if (bundlerConfig) {
         var moduleExports = bundlerConfig[metadata[0]];
@@ -123,34 +150,48 @@
       if (hasOwnProperty.call(moduleExports, metadata[2]))
         return moduleExports[metadata[2]];
     }
-    function prepareDestinationWithChunks(
-      moduleLoading,
-      chunks,
-      nonce$jscomp$0
-    ) {
-      if (null !== moduleLoading)
-        for (var i = 0; i < chunks.length; i++) {
-          var chunk = chunks[i],
-            nonce = nonce$jscomp$0,
-            JSCompiler_temp_const = ReactDOMSharedInternals.d,
-            JSCompiler_temp_const$jscomp$0 = JSCompiler_temp_const.X;
-          chunk =
-            moduleLoading.prefix +
-            ("string" === typeof chunk ? chunk : chunk[0]);
-          var JSCompiler_inline_result = moduleLoading.crossOrigin;
-          JSCompiler_inline_result =
-            "string" === typeof JSCompiler_inline_result
-              ? "use-credentials" === JSCompiler_inline_result
-                ? JSCompiler_inline_result
-                : ""
-              : void 0;
-          JSCompiler_temp_const$jscomp$0.call(JSCompiler_temp_const, chunk, {
-            crossOrigin: JSCompiler_inline_result,
-            integrity: void 0,
-            fetchPriority: void 0,
-            nonce: nonce
-          });
-        }
+    function dispatchHint(code, model) {
+      var dispatcher = ReactDOMSharedInternals.d;
+      switch (code) {
+        case "D":
+          dispatcher.D(model);
+          break;
+        case "C":
+          "string" === typeof model
+            ? dispatcher.C(model)
+            : dispatcher.C(model[0], model[1]);
+          break;
+        case "L":
+          code = model[0];
+          var as = model[1];
+          3 === model.length
+            ? dispatcher.L(code, as, model[2])
+            : dispatcher.L(code, as);
+          break;
+        case "m":
+          "string" === typeof model
+            ? dispatcher.m(model)
+            : dispatcher.m(model[0], model[1]);
+          break;
+        case "X":
+          "string" === typeof model
+            ? dispatcher.X(model)
+            : dispatcher.X(model[0], model[1]);
+          break;
+        case "S":
+          "string" === typeof model
+            ? dispatcher.S(model)
+            : dispatcher.S(
+                model[0],
+                0 === model[1] ? void 0 : model[1],
+                3 === model.length ? model[2] : void 0
+              );
+          break;
+        case "M":
+          "string" === typeof model
+            ? dispatcher.M(model)
+            : dispatcher.M(model[0], model[1]);
+      }
     }
     function getIteratorFn(maybeIterable) {
       if (null === maybeIterable || "object" !== typeof maybeIterable)
@@ -2244,10 +2285,10 @@
     }
     function initializeModelChunk(chunk) {
       var prevHandler = initializingHandler,
-        prevChunk = initializingChunk;
-      initializingHandler = null;
-      var resolvedModel = chunk.value,
+        prevChunk = initializingChunk,
+        resolvedModel = chunk.value,
         response = chunk.reason[RESPONSE_SYMBOL];
+      initializingHandler = null;
       chunk.status = "blocked";
       chunk.value = null;
       chunk.reason = null;
@@ -2255,51 +2296,54 @@
       initializeDebugChunk(response, chunk);
       try {
         var value = parseModel(response, resolvedModel);
-        resolvedModel = initializingHandler;
-        if (null !== resolvedModel) {
-          if (resolvedModel.errored) {
-            "blocked" === chunk.status &&
-              triggerErrorOnChunk(response, chunk, resolvedModel.reason);
-            return;
+        a: {
+          resolvedModel = initializingHandler;
+          if (null !== resolvedModel) {
+            if (resolvedModel.errored) {
+              "blocked" === chunk.status &&
+                triggerErrorOnChunk(response, chunk, resolvedModel.reason);
+              break a;
+            }
+            resolvedModel.value = value;
+            resolvedModel.chunk = chunk;
           }
-          resolvedModel.value = value;
-          resolvedModel.chunk = chunk;
-        }
-        var listeners = chunk.value,
-          rejectListeners = chunk.reason;
-        chunk.value = null;
-        chunk.reason = null;
-        if (null !== listeners) {
-          for (
-            var cyclic = null, deferred = null, i = 0;
-            i < listeners.length;
-            i++
-          ) {
-            var listener = listeners[i];
-            if (
-              "function" !== typeof listener &&
-              null !== resolveBlockedCycle(chunk, listener)
+          var listeners = chunk.value,
+            rejectListeners = chunk.reason;
+          chunk.value = null;
+          chunk.reason = null;
+          if (null !== listeners) {
+            for (
+              var cyclic = null, deferred = null, i = 0;
+              i < listeners.length;
+              i++
             ) {
+              var listener = listeners[i];
               if (
-                (null === cyclic && (cyclic = []),
-                cyclic.push(listener),
-                null !== rejectListeners)
+                "function" !== typeof listener &&
+                null !== resolveBlockedCycle(chunk, listener)
               ) {
-                var rejectionIdx = rejectListeners.indexOf(listener);
-                -1 !== rejectionIdx && rejectListeners.splice(rejectionIdx, 1);
-              }
-            } else
-              null === deferred && (deferred = []), deferred.push(listener);
+                if (
+                  (null === cyclic && (cyclic = []),
+                  cyclic.push(listener),
+                  null !== rejectListeners)
+                ) {
+                  var rejectionIdx = rejectListeners.indexOf(listener);
+                  -1 !== rejectionIdx &&
+                    rejectListeners.splice(rejectionIdx, 1);
+                }
+              } else
+                null === deferred && (deferred = []), deferred.push(listener);
+            }
+            null !== deferred &&
+              ((chunk.value = deferred), (chunk.reason = rejectListeners));
+            if (null !== cyclic)
+              for (listeners = 0; listeners < cyclic.length; listeners++)
+                fulfillReference(response, cyclic[listeners], value, chunk);
           }
-          null !== deferred &&
-            ((chunk.value = deferred), (chunk.reason = rejectListeners));
-          if (null !== cyclic)
-            for (listeners = 0; listeners < cyclic.length; listeners++)
-              fulfillReference(response, cyclic[listeners], value, chunk);
+          "blocked" === chunk.status &&
+            ((null !== resolvedModel && 0 < resolvedModel.deps) ||
+              initializeBlockedChunk(response, chunk, value, null));
         }
-        "blocked" !== chunk.status ||
-          (null !== resolvedModel && 0 < resolvedModel.deps) ||
-          initializeBlockedChunk(response, chunk, value, null);
       } catch (error) {
         (chunk.status = "rejected"), (chunk.reason = error);
       } finally {
@@ -2469,6 +2513,12 @@
           );
       }
     }
+    function isElementFields(parentObject) {
+      return (
+        parentObject === ELEMENT_FIELDS ||
+        parentObject[0] === REACT_ELEMENT_TYPE
+      );
+    }
     function fulfillReference(response, reference, value, fulfilledChunk) {
       var handler = reference.handler,
         parentObject = reference.parentObject,
@@ -2564,10 +2614,12 @@
           }
         }
         var mappedValue = map(response, value, parentObject, key);
-        "__proto__" !== key && (parentObject[key] = mappedValue);
+        "__proto__" !== key &&
+          parentObject !== ELEMENT_FIELDS &&
+          (parentObject[key] = mappedValue);
         "" === key && null === handler.value && (handler.value = mappedValue);
         if (
-          parentObject[0] === REACT_ELEMENT_TYPE &&
+          isElementFields(parentObject) &&
           "object" === typeof handler.value &&
           null !== handler.value &&
           handler.value.$$typeof === REACT_ELEMENT_TYPE
@@ -2639,7 +2691,7 @@
           (void 0 !== response._debugChannel &&
             response._debugChannel.hasReadable) ||
           "pending" !== referencedChunk.status ||
-          parentObject[0] !== REACT_ELEMENT_TYPE ||
+          !isElementFields(parentObject) ||
           ("4" !== key && "5" !== key)
         )
       )
@@ -2734,12 +2786,14 @@
             bound,
             response._encodeFormAction
           );
-          "__proto__" !== key && (parentObject[key] = resolvedValue);
+          "__proto__" !== key &&
+            parentObject !== ELEMENT_FIELDS &&
+            (parentObject[key] = resolvedValue);
           "" === key &&
             null === handler.value &&
             (handler.value = resolvedValue);
           if (
-            parentObject[0] === REACT_ELEMENT_TYPE &&
+            isElementFields(parentObject) &&
             "object" === typeof handler.value &&
             null !== handler.value &&
             handler.value.$$typeof === REACT_ELEMENT_TYPE
@@ -2830,7 +2884,7 @@
       reference = getChunk(response, id);
       if (
         response._closed &&
-        parentObject[0] === REACT_ELEMENT_TYPE &&
+        isElementFields(parentObject) &&
         ("4" === key || "5" === key)
       ) {
         var missingChunks = response._missingChunks;
@@ -2953,10 +3007,7 @@
             break;
           }
           response = map(response, id, parentObject, key);
-          if (
-            parentObject[0] !== REACT_ELEMENT_TYPE ||
-            ("4" !== key && "5" !== key)
-          )
+          if (!isElementFields(parentObject) || ("4" !== key && "5" !== key))
             isInitializingDebugInfo ||
               transferReferencedDebugInfo(initializingChunk, reference);
           return response;
@@ -3083,8 +3134,8 @@
       if ("$" === value[0]) {
         if ("$" === value)
           return (
-            null !== initializingHandler &&
-              "0" === key &&
+            "0" === key &&
+              null !== initializingHandler &&
               (initializingHandler = {
                 parent: initializingHandler,
                 chunk: null,
@@ -3306,6 +3357,7 @@
       this._closedReason = null;
       this._allowPartialStream = allowPartialStream;
       this._tempRefs = temporaryReferences;
+      this._readerContext = null;
       this._timeOrigin = 0;
       this._pendingInitialRender = null;
       this._pendingChunks = 0;
@@ -3421,12 +3473,22 @@
         response._bundlerConfig,
         clientReferenceMetadata
       );
-      prepareDestinationWithChunks(
-        response._moduleLoading,
-        clientReferenceMetadata[1],
-        response._nonce
-      );
-      if ((model = preloadModule(clientReference))) {
+      model = response._readerContext;
+      null === model
+        ? prepareDestinationForModule(
+            response._moduleLoading,
+            response._nonce,
+            clientReferenceMetadata
+          )
+        : model(
+            prepareDestinationForModule.bind(
+              null,
+              response._moduleLoading,
+              response._nonce,
+              clientReferenceMetadata
+            )
+          );
+      if ((clientReferenceMetadata = preloadModule(clientReference))) {
         if (chunk) {
           releasePendingChunk(response, chunk);
           var blockedChunk = chunk;
@@ -3435,7 +3497,7 @@
           (blockedChunk = new ReactPromise("blocked", null, null)),
             chunks.set(id, blockedChunk);
         resolveChunkDebugInfo(response, streamState, blockedChunk);
-        model.then(
+        clientReferenceMetadata.then(
           function () {
             return resolveModuleChunk(response, blockedChunk, clientReference);
           },
@@ -4929,48 +4991,11 @@
         case 72:
           id = buffer[0];
           streamState = buffer.slice(1);
-          response = parseModel(response, streamState);
-          streamState = ReactDOMSharedInternals.d;
-          switch (id) {
-            case "D":
-              streamState.D(response);
-              break;
-            case "C":
-              "string" === typeof response
-                ? streamState.C(response)
-                : streamState.C(response[0], response[1]);
-              break;
-            case "L":
-              id = response[0];
-              buffer = response[1];
-              3 === response.length
-                ? streamState.L(id, buffer, response[2])
-                : streamState.L(id, buffer);
-              break;
-            case "m":
-              "string" === typeof response
-                ? streamState.m(response)
-                : streamState.m(response[0], response[1]);
-              break;
-            case "X":
-              "string" === typeof response
-                ? streamState.X(response)
-                : streamState.X(response[0], response[1]);
-              break;
-            case "S":
-              "string" === typeof response
-                ? streamState.S(response)
-                : streamState.S(
-                    response[0],
-                    0 === response[1] ? void 0 : response[1],
-                    3 === response.length ? response[2] : void 0
-                  );
-              break;
-            case "M":
-              "string" === typeof response
-                ? streamState.M(response)
-                : streamState.M(response[0], response[1]);
-          }
+          streamState = parseModel(response, streamState);
+          response = response._readerContext;
+          null === response
+            ? dispatchHint(id, streamState)
+            : response(dispatchHint.bind(null, id, streamState));
           break;
         case 69:
           tag = response._chunks;
@@ -5384,8 +5409,8 @@
         reader = stream.getReader();
       reader.read().then(progress).catch(error);
     }
-    var ReactDOM = require("react-dom"),
-      React = require("react"),
+    var React = require("react"),
+      ReactDOM = require("react-dom"),
       decoderOptions = { stream: !0 },
       bind$1 = Function.prototype.bind,
       hasConfirmedEval = !1,
@@ -5505,6 +5530,7 @@
       initializingHandler = null,
       initializingChunk = null,
       isInitializingDebugInfo = !1,
+      ELEMENT_FIELDS = Object.freeze({}),
       EMPTY_REFERENCE_PATH = [],
       mightHaveStaticConstructor = /\bclass\b.*\bstatic\b/,
       MIN_CHUNK_SIZE = 65536,

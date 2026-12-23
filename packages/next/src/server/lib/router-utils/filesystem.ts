@@ -40,6 +40,7 @@ import { pathHasPrefix } from '../../../shared/lib/router/utils/path-has-prefix'
 import { normalizeLocalePath } from '../../../shared/lib/i18n/normalize-locale-path'
 import { removePathPrefix } from '../../../shared/lib/router/utils/remove-path-prefix'
 import { getMiddlewareRouteMatcher } from '../../../shared/lib/router/utils/middleware-route-matcher'
+import { getGoProxyMatcher } from '../native-proxy-matcher'
 import { PageNotFoundError } from '../../../shared/lib/utils'
 import {
   APP_PATH_ROUTES_MANIFEST,
@@ -60,6 +61,10 @@ import { isMetadataRouteFile } from '../../../lib/metadata/is-metadata-route'
 import { PagesNormalizers } from '../../normalizers/built/pages'
 import { AppNormalizers } from '../../normalizers/built/app'
 import { RouteKind } from '../../route-kind'
+import {
+  buildProductionStaticAssetIndex,
+  type StaticAssetMeta,
+} from '../../serve-static'
 import { isAppPageRouteDefinition } from '../../route-definitions/app-page-route-definition'
 import { selectAppPageEntry } from '../../../shared/lib/router/utils/app-paths'
 import { normalizeCatchAllRoutes } from './normalize-catchall-routes'
@@ -204,22 +209,22 @@ export async function setupFsCheck(opts: {
   config: NextConfigRuntime
 }) {
   const getItemsLru = !opts.dev
-    ? new LRUCache<FsOutput | typeof notFound>(FS_LRU_MAX_SIZE, function length(
-        value,
-        key
-      ) {
-        const size = FS_LRU_ENTRY_OVERHEAD + key.length
-        if (value === notFound) {
-          // Negative cache entries only retain their key.
-          return size
+    ? new LRUCache<FsOutput | typeof notFound>(
+        FS_LRU_MAX_SIZE,
+        function length(value, key) {
+          const size = FS_LRU_ENTRY_OVERHEAD + key.length
+          if (value === notFound) {
+            // Negative cache entries only retain their key.
+            return size
+          }
+          return (
+            size +
+            (value.fsPath || '').length +
+            value.itemPath.length +
+            value.type.length
+          )
         }
-        return (
-          size +
-          (value.fsPath || '').length +
-          value.itemPath.length +
-          value.type.length
-        )
-      })
+      )
     : undefined
 
   // routes that have _next/data endpoints (SSG/SSP)
@@ -254,6 +259,9 @@ export async function setupFsCheck(opts: {
   const distDir = path.join(opts.dir, opts.config.distDir)
   const publicFolderPath = path.join(opts.dir, 'public')
   const nextStaticFolderPath = path.join(distDir, 'static')
+  let staticAssetIndex: Map<string, StaticAssetMeta> | undefined
+  let hasLegacyStaticDir = false
+  const edgeFunctions = new Set<string>()
   const legacyStaticFolderPath = path.join(opts.dir, 'static')
   let customRoutes: UnwrapPromise<ReturnType<typeof loadCustomRoutes>> = {
     redirects: [],
@@ -314,8 +322,11 @@ export async function setupFsCheck(opts: {
       )
     }
 
+    let publicFiles: string[] = []
+    let nextStaticFiles: string[] = []
     try {
-      for (const file of await recursiveReadDir(publicFolderPath)) {
+      publicFiles = await recursiveReadDir(publicFolderPath)
+      for (const file of publicFiles) {
         // Ensure filename is encoded and normalized.
         publicFolderItems.add(encodeURIPath(normalizePathSep(file)))
       }
@@ -330,6 +341,7 @@ export async function setupFsCheck(opts: {
         // Ensure filename is encoded and normalized.
         legacyStaticFolderItems.add(encodeURIPath(normalizePathSep(file)))
       }
+      hasLegacyStaticDir = true
       Log.warn(
         `The static directory has been deprecated in favor of the public directory. https://nextjs.org/docs/messages/static-dir-deprecated`
       )
@@ -340,7 +352,8 @@ export async function setupFsCheck(opts: {
     }
 
     try {
-      for (const file of await recursiveReadDir(nextStaticFolderPath)) {
+      nextStaticFiles = await recursiveReadDir(nextStaticFolderPath)
+      for (const file of nextStaticFiles) {
         // Ensure filename is encoded and normalized.
         nextStaticFolderItems.add(
           path.posix.join(
@@ -351,6 +364,17 @@ export async function setupFsCheck(opts: {
       }
     } catch (err) {
       if (opts.config.output !== 'standalone') throw err
+    }
+
+    if (!opts.minimalMode) {
+      staticAssetIndex = buildProductionStaticAssetIndex({
+        publicDir: publicFolderPath,
+        publicFiles,
+        nextStaticDir: nextStaticFolderPath,
+        nextStaticFiles,
+        generateEtags: opts.config.generateEtags !== false,
+        basePath: opts.config.basePath || '',
+      })
     }
 
     const routesManifestPath = path.join(distDir, ROUTES_MANIFEST)
@@ -388,6 +412,12 @@ export async function setupFsCheck(opts: {
     const middlewareManifest = JSON.parse(
       await fs.readFile(middlewareManifestPath, 'utf8').catch(() => '{}')
     ) as MiddlewareManifest
+
+    if (middlewareManifest.functions) {
+      for (const page in middlewareManifest.functions) {
+        edgeFunctions.add(page)
+      }
+    }
 
     const functionsConfigManifest = JSON.parse(
       await fs.readFile(functionsConfigManifestPath, 'utf8').catch(() => '{}')
@@ -551,7 +581,11 @@ export async function setupFsCheck(opts: {
         middlewareManifest.middleware?.['/']?.matchers
       )
     } else if (functionsConfigManifest?.functions['/_middleware']) {
-      middlewareMatcher = getMiddlewareRouteMatcher(
+      const getMatcher =
+        functionsConfigManifest.functions['/_middleware'].runtime === 'go'
+          ? getGoProxyMatcher
+          : getMiddlewareRouteMatcher
+      middlewareMatcher = getMatcher(
         functionsConfigManifest.functions['/_middleware'].matchers ?? [
           { regexp: '.*', originalSource: '/:path*' },
         ]
@@ -682,6 +716,9 @@ export async function setupFsCheck(opts: {
     appFiles,
     pageFiles,
     publicFolderItems,
+    staticAssetIndex,
+    hasLegacyStaticDir,
+    edgeFunctions,
     staticMetadataFiles,
     dynamicRoutes,
     nextDataRoutes,

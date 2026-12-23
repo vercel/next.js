@@ -152,6 +152,16 @@ impl OutputAssetsWithReferenced {
 #[turbo_tasks::value_impl]
 impl OutputAssetsWithReferenced {
     #[turbo_tasks::function]
+    pub fn empty() -> Vc<Self> {
+        OutputAssetsWithReferenced {
+            assets: OutputAssets::empty_resolved(),
+            referenced_assets: OutputAssets::empty_resolved(),
+            references: OutputAssetsReferences::empty_resolved(),
+        }
+        .cell()
+    }
+
+    #[turbo_tasks::function]
     pub fn from_assets(assets: ResolvedVc<OutputAssets>) -> Vc<Self> {
         OutputAssetsWithReferenced {
             assets,
@@ -237,7 +247,7 @@ impl OutputAssetsWithReferenced {
 }
 
 /// Computes the list of all chunk children of a given chunk.
-async fn get_referenced_assets(
+pub async fn get_referenced_assets(
     inner_output_assets: bool,
     input: ExpandOutputAssetsInput,
 ) -> Result<impl Iterator<Item = ExpandOutputAssetsInput>> {

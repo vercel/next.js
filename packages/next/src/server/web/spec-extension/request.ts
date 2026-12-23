@@ -1,10 +1,53 @@
 import type { I18NConfig } from '../../config-shared'
 import { NextURL } from '../next-url'
-import { toNodeOutgoingHttpHeaders, validateURL } from '../utils'
+import { validateURL } from '../utils'
 import { RemovedUAError, RemovedPageError } from '../error'
 import { RequestCookies } from './cookies'
 
 export const INTERNALS = Symbol('internal request')
+
+/**
+ * The headers of a request as `RequestCookies` uses them: it reads the
+ * `cookie` header once, when it is constructed, and sets that header when a
+ * cookie changes. The first read is answered with `cookie`; everything else
+ * goes to `headers`.
+ */
+function withInitialCookie(headers: Headers, cookie: string | null): Headers {
+  let initial = true
+  const view: Pick<Headers, 'get' | 'set' | 'delete'> = {
+    get(name) {
+      if (initial && name === 'cookie') {
+        initial = false
+        return cookie
+      }
+      return headers.get(name)
+    },
+    set(name, value) {
+      headers.set(name, value)
+    },
+    delete(name) {
+      headers.delete(name)
+    },
+  }
+  return view as Headers
+}
+
+function initializeNextUrl(
+  internals: NextRequest[typeof INTERNALS],
+  nextConfig?: RequestInit['nextConfig'],
+  host?: string | null
+) {
+  const nextUrl = new NextURL(internals.url, {
+    headers: host ? { host } : undefined,
+    nextConfig,
+  })
+  // Snapshot the string before exposing the mutable NextURL to callers.
+  if (internals.normalizeUrl) {
+    internals.url = nextUrl.toString()
+  }
+  internals.nextUrl = nextUrl
+  return nextUrl
+}
 
 /**
  * This class extends the [Web `Request` API](https://developer.mozilla.org/docs/Web/API/Request) with additional convenience methods.
@@ -14,9 +57,14 @@ export const INTERNALS = Symbol('internal request')
 export class NextRequest extends Request {
   /** @internal */
   [INTERNALS]: {
-    cookies: RequestCookies
+    /** Created when the cookies are first read. */
+    cookies: RequestCookies | undefined
+    /** The `cookie` header the request had when it was constructed. */
+    cookie: string | null
+    /** The original URL until NextURL normalizes it, if enabled. */
     url: string
-    nextUrl: NextURL
+    normalizeUrl: boolean
+    nextUrl: NextURL | undefined
   }
 
   constructor(input: URL | RequestInfo, init: RequestInit = {}) {
@@ -38,16 +86,19 @@ export class NextRequest extends Request {
     if (input instanceof Request) super(input, init)
     else super(url, init)
 
-    const nextUrl = new NextURL(url, {
-      headers: toNodeOutgoingHttpHeaders(this.headers),
-      nextConfig: init.nextConfig,
-    })
     this[INTERNALS] = {
-      cookies: new RequestCookies(this.headers),
-      nextUrl,
-      url: process.env.__NEXT_NO_MIDDLEWARE_URL_NORMALIZE
-        ? url
-        : nextUrl.toString(),
+      cookies: undefined,
+      cookie: this.headers.get('cookie'),
+      url,
+      normalizeUrl: !process.env.__NEXT_NO_MIDDLEWARE_URL_NORMALIZE,
+      nextUrl: undefined,
+    }
+
+    // Analyze mutable config before it can change. Only domain locale
+    // detection needs the original Host header.
+    const nextConfig = init.nextConfig
+    if (nextConfig) {
+      initializeNextUrl(this[INTERNALS], nextConfig, this.headers.get('host'))
     }
   }
 
@@ -74,11 +125,23 @@ export class NextRequest extends Request {
   }
 
   public get cookies() {
-    return this[INTERNALS].cookies
+    const internals = this[INTERNALS]
+    let cookies = internals.cookies
+    if (cookies === undefined) {
+      // The cookies are parsed when they are first read, not for every
+      // request. They are the cookies of the request as it was constructed:
+      // the header is taken then, so a change to `headers` in between does
+      // not show, as before.
+      cookies = internals.cookies = new RequestCookies(
+        withInitialCookie(this.headers, internals.cookie)
+      )
+    }
+    return cookies
   }
 
   public get nextUrl() {
-    return this[INTERNALS].nextUrl
+    const internals = this[INTERNALS]
+    return internals.nextUrl ?? initializeNextUrl(internals)
   }
 
   /**
@@ -100,7 +163,11 @@ export class NextRequest extends Request {
   }
 
   public get url() {
-    return this[INTERNALS].url
+    const internals = this[INTERNALS]
+    if (internals.nextUrl === undefined && internals.normalizeUrl) {
+      initializeNextUrl(internals)
+    }
+    return internals.url
   }
 }
 

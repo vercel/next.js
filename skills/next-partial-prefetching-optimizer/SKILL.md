@@ -18,7 +18,7 @@ differential, and keep the passing test as regression coverage.
 
 Before making framework changes, read the bundled Optimizing prefetching guide
 at
-`node_modules/next/dist/docs/01-app/02-guides/optimizing-prefetching.md`. If the
+`node_modules/next/dist/docs/app/guides/optimizing-prefetching.md`. Older releases use `01-app/02-guides/`. If the
 bundled guide is unavailable, use the [online
 guide](https://nextjs.org/docs/app/guides/optimizing-prefetching). It is the
 source of truth for prefetch stages, `prefetch={true}`, session-specific UI,

@@ -41,9 +41,8 @@ it('reflect .set into `set-cookie`', async () => {
 })
 
 it('reflect .delete into `set-cookie`', async () => {
-  const { NextResponse } = await import(
-    'next/dist/server/web/spec-extension/response'
-  )
+  const { NextResponse } =
+    await import('next/dist/server/web/spec-extension/response')
 
   const response = new NextResponse()
 
@@ -108,9 +107,8 @@ it('reflect .delete into `set-cookie`', async () => {
 })
 
 it('response.cookie does not modify options', async () => {
-  const { NextResponse } = await import(
-    'next/dist/server/web/spec-extension/response'
-  )
+  const { NextResponse } =
+    await import('next/dist/server/web/spec-extension/response')
 
   const options = { maxAge: 10000 }
   const response = new NextResponse(null, {
@@ -118,4 +116,23 @@ it('response.cookie does not modify options', async () => {
   })
   response.cookies.set('cookieName', 'cookieValue', options)
   expect(options).toEqual({ maxAge: 10000 })
+})
+
+it('keeps the original cookie snapshot while writing through to the response', () => {
+  const response = new NextResponse(null, {
+    headers: [
+      ['set-cookie', 'a=1'],
+      ['set-cookie', 'b=2'],
+    ],
+  })
+  response.headers.delete('set-cookie')
+  expect(response.cookies.get('a')?.value).toBe('1')
+  expect(response.cookies.get('b')?.value).toBe('2')
+
+  const empty = new NextResponse()
+  empty.headers.append('set-cookie', 'coupon=50%25; Path=/')
+  expect(empty.cookies.has('coupon')).toBe(false)
+  expect(empty.headers.get('set-cookie')).toBe('coupon=50%25; Path=/')
+  empty.cookies.set('theme', 'dark')
+  expect(empty.headers.get('set-cookie')).toBe('theme=dark; Path=/')
 })

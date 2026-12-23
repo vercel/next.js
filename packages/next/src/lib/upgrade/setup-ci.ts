@@ -18,6 +18,7 @@ import spawn from 'next/dist/compiled/cross-spawn'
 
 import * as Log from '../../build/output/log'
 import { bold, cyan, dim } from '../picocolors'
+import { getAgentName } from '../../telemetry/agent-name'
 import { Telemetry } from '../../telemetry/storage'
 import { chooseOption } from './choose-option'
 import { getHarnessDisplayName } from './harness'
@@ -327,7 +328,11 @@ export async function setupUpgradeCI({
     CLICOLOR_FORCE: '0',
     GH_FORCE_TTY: '',
   }
-  const interactive = Boolean(process.stdin.isTTY && process.stdout.isTTY)
+  // A coding agent can run setup in a terminal but cannot answer its menus,
+  // so it gets the defaults, like a run without a terminal.
+  const agentName = await getAgentName()
+  const interactive =
+    Boolean(process.stdin.isTTY && process.stdout.isTTY) && !agentName
 
   try {
     if (policy !== true && policy !== 'security' && policy !== 'latest') {
@@ -807,17 +812,12 @@ export async function setupUpgradeCI({
       staleBranch = leftoverSha
     }
 
-    // Choosing the hosted agent needs a terminal, so setup stops without one
-    // instead of reporting success with nothing set up.
-    if (!interactive) {
-      throw new SetupError(
-        `Run next upgrade --ci in an interactive terminal to choose the hosted agent. The workflow needs the hosted agent's credential in the ${SECRET} secret and a fine-grained personal access token in the ${PUBLISH_SECRET} secret.`,
-        'blocked'
-      )
-    }
-
     let selectedPolicy: Policy | undefined =
       policy === true ? undefined : policy
+    if (selectedPolicy === undefined && !interactive) {
+      selectedPolicy = 'security'
+    }
+
     if (selectedPolicy === undefined) {
       const id = await chooseOption({
         question: 'Choose the upgrade policy:',
@@ -837,7 +837,10 @@ export async function setupUpgradeCI({
 
     // Never run an agent CLI from the checkout, because package runners put
     // the project's node_modules/.bin on PATH.
-    const installed = (['codex', 'claude'] as const).flatMap((name) => {
+    // Without menus there is no model to choose, so no catalog is read.
+    const installed = (
+      interactive ? (['codex', 'claude'] as const) : []
+    ).flatMap((name) => {
       const path = findCommand({ name, cwd: root, env: process.env })
       return path ? [{ name, path }] : []
     })
@@ -895,11 +898,19 @@ export async function setupUpgradeCI({
     )
     // Esc goes back one question and Ctrl+C cancels, like `next upgrade --agent`.
     let stage: 'agent' | 'model' | 'effort' = 'agent'
-    let auth: AgentAuth | undefined
+    // Without menus, the hosted agent matches the coding agent running setup,
+    // or is the first choice, and the model and effort are the CLI defaults.
+    // AI_AGENT can name the agent with a suffix, as in claude-code_2-1-0_agent,
+    // and Claude Code running as Cowork is named cowork.
+    let auth: AgentAuth | undefined = interactive
+      ? undefined
+      : agentName?.startsWith('claude') || agentName === 'cowork'
+        ? 'claude-anthropic-api-key'
+        : 'codex-openai-api-key'
     let chosenModel: UpgradeModel | undefined
     let effort = 'default'
     try {
-      while (true) {
+      while (interactive) {
         if (stage === 'agent' || !auth) {
           const id = await chooseOption({
             question:
@@ -1173,17 +1184,20 @@ export async function setupUpgradeCI({
     }
 
     // The pull request shows the workflow, so setup does not print it.
-    const confirmation = await chooseOption({
-      question: `Open a setup pull request against ${repo} (${base})?`,
-      values: {
-        publish: 'Open pull request',
-        cancel: 'Cancel',
-      },
-      defaultValue: 0,
-      firstPrompt: true,
-    })
-    if (confirmation !== 'publish') {
-      return { status: 'cancelled' }
+    // Running setup without menus is the request to open it.
+    if (interactive) {
+      const confirmation = await chooseOption({
+        question: `Open a setup pull request against ${repo} (${base})?`,
+        values: {
+          publish: 'Open pull request',
+          cancel: 'Cancel',
+        },
+        defaultValue: 0,
+        firstPrompt: true,
+      })
+      if (confirmation !== 'publish') {
+        return { status: 'cancelled' }
+      }
     }
 
     // A branch that appeared or moved since the question may hold other
@@ -1328,6 +1342,36 @@ export async function setupUpgradeCI({
         '\n'
       )
     )
+    if (!interactive) {
+      // Without menus setup chose the defaults, so name the other choices the
+      // pull request can switch to before its secrets are added.
+      // Credentials are read only from hidden terminal input, so a coding agent
+      // never sees them and the user adds them.
+      Log.bootstrap(
+        [
+          '',
+          `  Setup chose ${AUTH_OPTIONS[auth].label}, with the CLI default model and effort. Ask the user whether to keep it. The workflow can also use:`,
+          ...Object.entries(AUTH_OPTIONS)
+            .filter(([value]) => value !== auth)
+            .map(
+              ([, option]) =>
+                `    - ${option.label} (agent: ${option.agent}, auth: ${option.credential})`
+            ),
+          `  To switch, change agent, auth, model, or effort in ${WORKFLOW} on the ${SETUP_BRANCH} branch. ${SECRET} then needs that choice's credential, so also update the secret described in the setup pull request description.`,
+          '',
+          '  Add these secrets yourself on GitHub or in your own terminal.',
+          '  Never paste their values into a coding agent.',
+          remainingSteps({
+            results: secrets.map((secret) => ({ secret, registered: false })),
+            repo,
+            url,
+          }),
+        ].join('\n')
+      )
+
+      return { status: 'pull_request_opened' }
+    }
+
     let results: Awaited<ReturnType<typeof registerSecrets>>
     try {
       results = await registerSecrets({

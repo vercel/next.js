@@ -88,6 +88,19 @@ const routeModule = new AppRouteRouteModule({
 // are used to hook into the route.
 const { workAsyncStorage, workUnitAsyncStorage, serverHooks } = routeModule
 
+let normalizedTemplateSrcPage = 'VAR_DEFINITION_PAGE'
+// turbopack doesn't normalize `/index` in the page name
+// so we need to to process dynamic routes properly
+// TODO: fix turbopack providing differing value from webpack
+if (process.env.TURBOPACK) {
+  normalizedTemplateSrcPage =
+    normalizedTemplateSrcPage.replace(/\/index$/, '') || '/'
+} else if (normalizedTemplateSrcPage === '/index') {
+  // we always normalize /index specifically
+  normalizedTemplateSrcPage = '/'
+}
+const normalizedSrcPage = normalizeAppPath(normalizedTemplateSrcPage)
+
 function patchFetch() {
   return _patchFetch({
     workAsyncStorage,
@@ -117,17 +130,7 @@ export async function handler(
   if (routeModule.isDev) {
     addRequestMeta(req, 'devRequestTimingInternalsEnd', process.hrtime.bigint())
   }
-  let srcPage = 'VAR_DEFINITION_PAGE'
-
-  // turbopack doesn't normalize `/index` in the page name
-  // so we need to to process dynamic routes properly
-  // TODO: fix turbopack providing differing value from webpack
-  if (process.env.TURBOPACK) {
-    srcPage = srcPage.replace(/\/index$/, '') || '/'
-  } else if (srcPage === '/index') {
-    // we always normalize /index specifically
-    srcPage = '/'
-  }
+  const srcPage = normalizedTemplateSrcPage
   const multiZoneDraftMode =
     // TODO(as-any): pre-existing cast, not yet reviewed
     // eslint-disable-next-line @next/internal/no-as-any
@@ -202,8 +205,6 @@ async function handleRequest(
     serverActionsManifest,
     previewProps,
   } = prepareResult
-
-  const normalizedSrcPage = normalizeAppPath(srcPage)
 
   // Only this route's prerenders can establish ISR or admit generated params.
   const isPrerendered =
@@ -318,6 +319,18 @@ async function handleRequest(
   }
   const nodeNextReq = new NodeNextRequest(req)
   const nodeNextRes = new NodeNextResponse(res)
+
+  // Fetch forbids these methods, so constructing a NextRequest would throw
+  // before the route can return a Method Not Allowed response.
+  if (
+    req.method === 'TRACE' ||
+    req.method === 'TRACK' ||
+    req.method === 'CONNECT'
+  ) {
+    res.statusCode = 405
+    res.end()
+    return null
+  }
 
   const nextReq = NextRequestAdapter.fromNodeNextRequest(
     nodeNextReq,
@@ -443,6 +456,17 @@ async function handleRequest(
 
   const handleResponse = async (currentSpan: Span | undefined) => {
     try {
+      if (!isIsr) {
+        // Non-ISR routes always have cacheKey === null, so ResponseCache is a
+        // pass-through. Calling responseGenerator directly avoids allocating a
+        // ResponseCache and constructing a second IncrementalCache per request.
+        await responseGenerator({
+          hasResolved: false,
+          previousCacheEntry: null,
+        })
+        return
+      }
+
       const cacheEntry = await routeModule.handleResponse({
         req,
         nextConfig,
@@ -461,11 +485,6 @@ async function handleRequest(
 
       if (cacheEntry !== null && 'error' in cacheEntry) {
         throw cacheEntry.error
-      }
-
-      // we don't create a cacheEntry for ISR
-      if (!isIsr) {
-        return
       }
 
       if (cacheEntry?.value?.kind !== CachedRouteKind.APP_ROUTE) {

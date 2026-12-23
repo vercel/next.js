@@ -137,6 +137,7 @@ describe('native proxy authorization', () => {
 type CapturedOutputs = {
   middleware: { filePath: string }
   appRoutes: Array<{
+    id: string
     pathname: string
     runtime: string
     filePath: string
@@ -166,6 +167,7 @@ describe('adapter Go proxy authorization', () => {
   let goRouteChild: ChildProcess | undefined
   let binaryDirectory: string | undefined
   let origin: string
+  let goRouteId: string
   let goRouteOrigin: string
   let outputs: CapturedOutputs
 
@@ -211,6 +213,7 @@ describe('adapter Go proxy authorization', () => {
     if (!goRoute || goRoute.runtime !== 'go') {
       throw new Error('Missing adapter-built Go route')
     }
+    goRouteId = goRoute.id
     const goRouteBinary = join(
       binaryDirectory,
       process.platform === 'win32' ? 'route.exe' : 'route'
@@ -264,7 +267,9 @@ describe('adapter Go proxy authorization', () => {
     if (rawPath.startsWith('/docs/native-security/go/')) {
       // Adapters dispatch the original URL to the emitted Go route after Proxy
       // continues, rather than the pathname Proxy normalized for authorization.
-      return fetchViaRawHttp(goRouteOrigin, rawPath)
+      return fetchViaRawHttp(goRouteOrigin, rawPath, {
+        headers: { 'x-matched-path': goRouteId },
+      })
     }
     return fetchViaRawHttp(next.url, rawPath)
   }
