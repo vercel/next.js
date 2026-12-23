@@ -86,27 +86,26 @@ describe('app-custom-routes', () => {
         now: expect.any(Number),
       })
       if (isNextStart) {
+        // Paths generated at runtime land in the scoped route cache. next start
+        // may serve build-time paths straight from the build output without
+        // promoting them, so accept the build-time file for those.
+        const readCacheEntry = async (extension: '.body' | '.meta') =>
+          (await next
+            .readFile(
+              next.getPrerenderFilePath(path, extension, {
+                route: {
+                  kind: RouteKind.APP_ROUTE,
+                  sourceRoute: '/static/[slug]/data.json/route',
+                },
+              })
+            )
+            .catch(() => '')) ||
+          (await next
+            .readFile(next.getPrerenderFilePath(path, extension))
+            .catch(() => ''))
         await check(async () => {
-          expect(
-            await next.readFile(
-              next.getPrerenderFilePath(path, '.body', {
-                route: {
-                  kind: RouteKind.APP_ROUTE,
-                  sourceRoute: '/static/[slug]/data.json/route',
-                },
-              })
-            )
-          ).toBeTruthy()
-          expect(
-            await next.readFile(
-              next.getPrerenderFilePath(path, '.meta', {
-                route: {
-                  kind: RouteKind.APP_ROUTE,
-                  sourceRoute: '/static/[slug]/data.json/route',
-                },
-              })
-            )
-          ).toBeTruthy()
+          expect(await readCacheEntry('.body')).toBeTruthy()
+          expect(await readCacheEntry('.meta')).toBeTruthy()
           return 'success'
         }, 'success')
       }
