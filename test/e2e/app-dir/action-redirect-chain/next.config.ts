@@ -4,6 +4,16 @@ const nextConfig: NextConfig = {
   basePath: '/base',
   async redirects() {
     return [
+      {
+        source: '/form/start',
+        destination: '/dashboard?tag=relative',
+        permanent: false,
+      },
+      {
+        source: '/form/root',
+        destination: '/?tag=home',
+        permanent: false,
+      },
       { source: '/start', destination: '/entry', permanent: true },
       {
         source: '/entry',

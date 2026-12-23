@@ -444,15 +444,22 @@ function getActionRedirectPath(
   url: URL,
   basePath: string,
   hash: string,
-  publicOrigin: string | null
+  publicOrigin: string | null,
+  relativeTo?: string
 ) {
   if (!pathHasPrefix(url.pathname, basePath)) return null
-  // Preserve an absolute redirect's explicit base path even when the client
-  // doesn't add it automatically. Never expose the internal fetch origin.
-  const pathname = publicOrigin
+  // Preserve an explicit public origin, never the internal fetch origin.
+  let pathname = publicOrigin
     ? publicOrigin + url.pathname
     : removePathPrefix(url.pathname, basePath)
   if (pathname.startsWith('//')) return null
+
+  if (basePath && relativeTo) {
+    // Let assignLocation resolve from the browser's app root. A proxy may
+    // hide the base path, and the client may not add it automatically.
+    const depth = relativeTo.split('/').filter(Boolean).length
+    pathname = (depth ? '../'.repeat(depth) : './') + pathname.slice(1)
+  }
 
   // Remove the Flight cache key without re-encoding the other parameters.
   const query = url.search
@@ -617,9 +624,8 @@ async function createRedirectRenderResult(
             url,
             basePath,
             hash,
-            basePath && isAbsoluteUrl(redirectUrl)
-              ? appRelativeRedirectUrl.origin
-              : null
+            isAbsoluteUrl(redirectUrl) ? appRelativeRedirectUrl.origin : null,
+            redirectUrl.startsWith('.') ? currentPathname : undefined
           )
           if (path !== null) {
             res.setHeader('x-action-redirect', `${path};${redirectType}`)

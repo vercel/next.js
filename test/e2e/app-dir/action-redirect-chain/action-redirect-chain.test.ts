@@ -3,6 +3,22 @@ import { nextTestSetup } from 'e2e-utils'
 describe('Server Action redirect chains', () => {
   const { next, isTurbopack } = nextTestSetup({ files: __dirname })
 
+  it('keeps a single automatic base path after a relative redirect', async () => {
+    const browser = await next.browser('/base/form')
+    await browser.elementByCss('button[value="relative"]').click()
+    expect(await browser.waitForElementByCss('#server').text()).toBe('relative')
+    expect(await browser.url()).toBe(
+      `${next.url}/base/dashboard?tag=relative#keep`
+    )
+  })
+
+  it('keeps the canonical app root after a relative redirect chain', async () => {
+    const browser = await next.browser('/base/form')
+    await browser.elementByCss('button[value="home"]').click()
+    await browser.waitForElementByCss('button[value="chain"]')
+    expect(await browser.url()).toBe(`${next.url}/base?tag=home#anchor`)
+  })
+
   it.each([
     {
       target: 'chain',
