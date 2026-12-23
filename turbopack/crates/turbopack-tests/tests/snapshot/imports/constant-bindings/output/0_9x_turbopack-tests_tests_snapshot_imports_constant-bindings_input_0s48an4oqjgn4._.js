@@ -1,4 +1,4 @@
-(()=>{"use strict";(globalThis.TURBOPACK||(globalThis.TURBOPACK=[])).push(["output/0_9x_turbopack-tests_tests_snapshot_imports_constant-bindings_input_19687xcjbfqm1._.js","[project]/turbopack/crates/turbopack-tests/tests/snapshot/imports/constant-bindings/input/index.js [test] (ecmascript)",((__turbopack_context__) => {
+(()=>{"use strict";(globalThis.TURBOPACK||(globalThis.TURBOPACK=[])).push(["output/0_9x_turbopack-tests_tests_snapshot_imports_constant-bindings_input_0s48an4oqjgn4._.js","[project]/turbopack/crates/turbopack-tests/tests/snapshot/imports/constant-bindings/input/index.js [test] (ecmascript)",((__turbopack_context__) => {
 
 
 var __TURBOPACK__imported__module__$5b$project$5d2f$turbopack$2f$crates$2f$turbopack$2d$tests$2f$tests$2f$snapshot$2f$imports$2f$constant$2d$bindings$2f$input$2f$reexport$2e$js__$5b$test$5d$__$28$ecmascript$29$__ = __turbopack_context__.i("[project]/turbopack/crates/turbopack-tests/tests/snapshot/imports/constant-bindings/input/reexport.js [test] (ecmascript)");
@@ -44,4 +44,4 @@ __turbopack_context__.S([
 ;
 })]);})()
 
-//# sourceMappingURL=0_9x_turbopack-tests_tests_snapshot_imports_constant-bindings_input_19687xcjbfqm1._.js.map
+//# sourceMappingURL=0_9x_turbopack-tests_tests_snapshot_imports_constant-bindings_input_0s48an4oqjgn4._.js.map

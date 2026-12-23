@@ -1,4 +1,4 @@
-(()=>{"use strict";(globalThis.TURBOPACK||(globalThis.TURBOPACK=[])).push(["output/0_9x_turbopack-tests_tests_snapshot_imports_namespace-call-arrow_input_0-flmv0ff1pbo._.js","[project]/turbopack/crates/turbopack-tests/tests/snapshot/imports/namespace-call-arrow/input/index.js [test] (ecmascript)",((__turbopack_context__) => {
+(()=>{"use strict";(globalThis.TURBOPACK||(globalThis.TURBOPACK=[])).push(["output/0_9x_turbopack-tests_tests_snapshot_imports_namespace-call-arrow_input_1a2yx4tbrus09._.js","[project]/turbopack/crates/turbopack-tests/tests/snapshot/imports/namespace-call-arrow/input/index.js [test] (ecmascript)",((__turbopack_context__) => {
 
 
 var __TURBOPACK__imported__module__$5b$project$5d2f$turbopack$2f$crates$2f$turbopack$2d$tests$2f$tests$2f$snapshot$2f$imports$2f$namespace$2d$call$2d$arrow$2f$input$2f$lib$2e$js__$5b$test$5d$__$28$ecmascript$29$__ = __turbopack_context__.i("[project]/turbopack/crates/turbopack-tests/tests/snapshot/imports/namespace-call-arrow/input/lib.js [test] (ecmascript)");
@@ -56,4 +56,4 @@ __turbopack_context__.s([
 ]);
 })]);})()
 
-//# sourceMappingURL=0_9x_turbopack-tests_tests_snapshot_imports_namespace-call-arrow_input_0-flmv0ff1pbo._.js.map
+//# sourceMappingURL=0_9x_turbopack-tests_tests_snapshot_imports_namespace-call-arrow_input_1a2yx4tbrus09._.js.map

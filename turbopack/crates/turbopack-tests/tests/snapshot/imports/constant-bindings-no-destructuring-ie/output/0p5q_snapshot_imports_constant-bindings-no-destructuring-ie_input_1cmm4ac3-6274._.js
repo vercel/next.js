@@ -1,4 +1,4 @@
-(()=>{"use strict";(globalThis.TURBOPACK||(globalThis.TURBOPACK=[])).push(["output/0p5q_snapshot_imports_constant-bindings-no-destructuring-ie_input_1hs0v3aef9223._.js","[project]/turbopack/crates/turbopack-tests/tests/snapshot/imports/constant-bindings-no-destructuring-ie/input/index.js [test] (ecmascript)",((__turbopack_context__) => {
+(()=>{"use strict";(globalThis.TURBOPACK||(globalThis.TURBOPACK=[])).push(["output/0p5q_snapshot_imports_constant-bindings-no-destructuring-ie_input_1cmm4ac3-6274._.js","[project]/turbopack/crates/turbopack-tests/tests/snapshot/imports/constant-bindings-no-destructuring-ie/input/index.js [test] (ecmascript)",((__turbopack_context__) => {
 
 
 // Internet Explorer doesn't support destructuring, so the bindings captured from one namespace are
@@ -23,4 +23,4 @@ __turbopack_context__.s([
 ]);
 })]);})()
 
-//# sourceMappingURL=0p5q_snapshot_imports_constant-bindings-no-destructuring-ie_input_1hs0v3aef9223._.js.map
+//# sourceMappingURL=0p5q_snapshot_imports_constant-bindings-no-destructuring-ie_input_1cmm4ac3-6274._.js.map

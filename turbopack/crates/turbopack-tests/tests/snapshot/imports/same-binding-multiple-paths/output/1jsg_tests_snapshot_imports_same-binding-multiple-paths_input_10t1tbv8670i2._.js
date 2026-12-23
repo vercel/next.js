@@ -1,4 +1,4 @@
-(()=>{"use strict";(globalThis.TURBOPACK||(globalThis.TURBOPACK=[])).push(["output/1jsg_tests_snapshot_imports_same-binding-multiple-paths_input_2139lcz8ro0ub._.js","[project]/turbopack/crates/turbopack-tests/tests/snapshot/imports/same-binding-multiple-paths/input/index.js [test] (ecmascript)",((__turbopack_context__) => {
+(()=>{"use strict";(globalThis.TURBOPACK||(globalThis.TURBOPACK=[])).push(["output/1jsg_tests_snapshot_imports_same-binding-multiple-paths_input_10t1tbv8670i2._.js","[project]/turbopack/crates/turbopack-tests/tests/snapshot/imports/same-binding-multiple-paths/input/index.js [test] (ecmascript)",((__turbopack_context__) => {
 
 
 // One binding, reached directly and through a re-exporting module under several names. Every
@@ -31,4 +31,4 @@ __turbopack_context__.S([
 ;
 })]);})()
 
-//# sourceMappingURL=1jsg_tests_snapshot_imports_same-binding-multiple-paths_input_2139lcz8ro0ub._.js.map
+//# sourceMappingURL=1jsg_tests_snapshot_imports_same-binding-multiple-paths_input_10t1tbv8670i2._.js.map
