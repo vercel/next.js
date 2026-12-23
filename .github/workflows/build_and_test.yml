@@ -253,6 +253,9 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+  # Default-React shards run on Vercel CI (`//#ci:test-turbopack-dev:*`).
+  # Keep React 18.3.1 coverage here for `canary` pushes and PRs labeled
+  # `run-react-18-tests`.
   test-turbopack-dev:
     name: test turbopack dev
     needs:
@@ -263,17 +266,13 @@ jobs:
         'build-native',
         'fetch-test-timings',
       ]
-    if: ${{ needs.optimize-ci.outputs.skip == 'false' && needs.changes.outputs.standard-tests == 'true' }}
+    if: ${{ needs.optimize-ci.outputs.skip == 'false' && needs.changes.outputs.standard-tests == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'run-react-18-tests')) }}
 
     strategy:
       fail-fast: false
       matrix:
-        exclude:
-          # Excluding React 18 tests unless on `canary` branch until budget is approved.
-          - react: ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'run-react-18-tests') && '18.3.1' }}
         group: [1/7, 2/7, 3/7, 4/7, 5/7, 6/7, 7/7]
-        # Empty value uses default
-        react: ['', '18.3.1']
+        react: ['18.3.1']
     permissions:
       contents: read
       id-token: write
@@ -299,6 +298,9 @@ jobs:
       runs_on_labels: '["ubuntu-latest-16-core-arm-oss"]'
     secrets: inherit
 
+  # Default-React shards run on Vercel CI (`//#ci:test-turbopack-prod:*`).
+  # Keep React 18.3.1 coverage here for `canary` pushes and PRs labeled
+  # `run-react-18-tests`.
   test-turbopack-production:
     name: test turbopack production
     needs:
@@ -309,17 +311,13 @@ jobs:
         'build-native',
         'fetch-test-timings',
       ]
-    if: ${{ needs.optimize-ci.outputs.skip == 'false' && needs.changes.outputs.standard-tests == 'true' }}
+    if: ${{ needs.optimize-ci.outputs.skip == 'false' && needs.changes.outputs.standard-tests == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'run-react-18-tests')) }}
 
     strategy:
       fail-fast: false
       matrix:
-        exclude:
-          # Excluding React 18 tests unless on `canary` branch until budget is approved.
-          - react: ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'run-react-18-tests') && '18.3.1' }}
         group: [1/7, 2/7, 3/7, 4/7, 5/7, 6/7, 7/7]
-        # Empty value uses default
-        react: ['', '18.3.1']
+        react: ['18.3.1']
     permissions:
       contents: read
       id-token: write

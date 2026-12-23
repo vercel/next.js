@@ -2,7 +2,7 @@
 set -euo pipefail
 
 if [ $# -lt 2 ]; then
-  echo "Usage: $0 <unit|next-config-ts-native-ts|firefox-safari|switchyard-prod|cache-components-dev|cache-components-prod> <node-version> [args...]" >&2
+  echo "Usage: $0 <unit|next-config-ts-native-ts|firefox-safari|switchyard-prod|cache-components-dev|cache-components-prod|turbopack-dev|turbopack-prod> <node-version> [args...]" >&2
   exit 1
 fi
 
@@ -144,6 +144,22 @@ case "$SUITE" in
     fi
     export VERCEL_CI_NEED_GO=1
     exec bash scripts/vercel-ci/run-chromium-ubuntu.sh "$NODE_VER" bash scripts/vercel-ci/run-cache-components.sh prod "$1"
+    ;;
+  turbopack-dev)
+    if [ $# -lt 1 ]; then
+      echo "Usage: $0 turbopack-dev <node-version> <group>" >&2
+      exit 1
+    fi
+    export VERCEL_CI_NEED_GO=1
+    exec bash scripts/vercel-ci/run-chromium-ubuntu.sh "$NODE_VER" bash scripts/vercel-ci/run-turbopack.sh dev "$1"
+    ;;
+  turbopack-prod)
+    if [ $# -lt 1 ]; then
+      echo "Usage: $0 turbopack-prod <node-version> <group>" >&2
+      exit 1
+    fi
+    export VERCEL_CI_NEED_GO=1
+    exec bash scripts/vercel-ci/run-chromium-ubuntu.sh "$NODE_VER" bash scripts/vercel-ci/run-turbopack.sh prod "$1"
     ;;
   *)
     echo "Unknown Vercel CI suite: $SUITE" >&2
