@@ -112,11 +112,23 @@ DEPS_PID=""
   if [ -f /etc/nsswitch.conf ] && ! grep -Eq '^hosts:.*\bmyhostname\b' /etc/nsswitch.conf; then
     $SUDO sed -i 's/^hosts:[[:space:]]*files/hosts: files myhostname/' /etc/nsswitch.conf
   fi
-  # Hive's CA hook creates RHEL's /etc/pki/ca-trust/source/anchors/ even on
-  # Ubuntu, which tricks mkcert (`next dev --experimental-https`) into calling
-  # RHEL-only `update-ca-trust` instead of Debian/Ubuntu `update-ca-certificates`.
+  # Hive's CA hook bind-mounts a file under RHEL's /etc/pki/ca-trust/source/anchors/
+  # even on Ubuntu, which tricks mkcert (`next dev --experimental-https`) into
+  # writing its CA there and calling RHEL-only `update-ca-trust extract`. Provide
+  # a shim that mirrors those anchors into /usr/local/share/ca-certificates/ and
+  # runs Debian/Ubuntu's `update-ca-certificates`.
   if command -v update-ca-certificates >/dev/null 2>&1 && ! command -v update-ca-trust >/dev/null 2>&1 && [ -d /etc/pki/ca-trust/source/anchors ]; then
-    $SUDO rm -rf /etc/pki/ca-trust/source/anchors
+    $SUDO tee /usr/local/bin/update-ca-trust >/dev/null <<'SHIM'
+#!/bin/sh
+set -eu
+for f in /etc/pki/ca-trust/source/anchors/*.pem; do
+  [ -f "$f" ] || continue
+  base="$(basename "$f" .pem)"
+  cp "$f" "/usr/local/share/ca-certificates/${base}.crt"
+done
+exec update-ca-certificates
+SHIM
+    $SUDO chmod 755 /usr/local/bin/update-ca-trust
   fi
 ) &
 DEPS_PID=$!
