@@ -134,7 +134,7 @@ import { isWriteable } from './is-writeable'
 import * as Log from './output/log'
 import createSpinner, { finishSpinner } from './spinner'
 import { trace, flushAllTraces, setGlobal, type Span } from '../trace'
-import { readAnalyzeRoutes, writeAnalyzeSnapshot } from './analyze/snapshot'
+import { publishAnalyzeSnapshot } from './analyze/publish-snapshot'
 import {
   detectConflictingPaths,
   printPrerenderMatchers,
@@ -246,7 +246,7 @@ import {
   sortPagesObject,
   sortSortableRouteObjects,
 } from '../shared/lib/router/utils/sortable-routes'
-import { cp, mkdir } from 'fs/promises'
+import { mkdir } from 'fs/promises'
 import {
   createRouteTypesManifest,
   writeRouteTypesManifest,
@@ -5386,25 +5386,14 @@ export default async function build(
       await shutdownPromise
 
       if (NextBuildContext.analyze) {
-        const analyzeDir = path.join(distDir, 'diagnostics/analyze')
-        await cp(path.join(__dirname, '../bundle-analyzer'), analyzeDir, {
-          recursive: true,
-        })
-
-        await mkdir(path.join(analyzeDir, 'data'), {
-          recursive: true,
-        })
-
-        const routes = readAnalyzeRoutes(path.join(analyzeDir, 'data'))
-
-        // Capture this build alongside any prior builds so the analyzer UI
-        // can offer it as a comparison baseline in the future.
-        writeAnalyzeSnapshot({
+        await publishAnalyzeSnapshot({
           projectDir: dir,
-          analyzeDir,
-          routes,
+          distDir,
           appDirOnly,
           noMangling: NextBuildContext.noMangling ?? false,
+          mode: 'build',
+          startedAt: buildStartTime,
+          telemetry,
         })
       }
 
