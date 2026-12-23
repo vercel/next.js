@@ -66,7 +66,8 @@ module.exports = function (task) {
 }
 
 // This function writes a minimal `package.json` file for a compiled package.
-// It defines `name`, `main`, `author`, and `license`. It also defines `types`.
+// It defines `name`, `version`, `main`, `author`, and `license`. It also defines `types`.
+// `version` lets SBOM and vulnerability scanners identify the vendored copy.
 // n.b. types intended for development usage only.
 function writePackageManifest(
   packageName,
@@ -86,7 +87,7 @@ function writePackageManifest(
       cwd: dirname(bundleRequire.resolve(packageName)),
     })
   }
-  let { name, author, license } = require(packagePath)
+  let { name, version, author, license } = require(packagePath)
 
   const compiledPackagePath = join(
     __dirname,
@@ -114,6 +115,7 @@ function writePackageManifest(
           {},
           {
             name: packageJsonName ?? name,
+            ...(version ? { version } : {}),
             main: `${basename(main, '.' + extname(main))}`,
           },
           author ? { author } : undefined,
