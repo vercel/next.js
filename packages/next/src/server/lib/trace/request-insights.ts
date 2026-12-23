@@ -1,5 +1,6 @@
 import type { AttributeValue } from 'next/dist/compiled/@opentelemetry/api'
 import {
+  isReactIncompleteSpan,
   isSameRequestInsightFetch,
   MAX_LIVE_COMPLETED_REQUEST_INSIGHTS,
   MAX_REQUEST_INSIGHT_SPANS,
@@ -182,7 +183,13 @@ class InMemoryRequestInsightsStore {
         this.spanWindowStarts.set(insight, this.getSpanWindowStart(insight) + 1)
         insight.omittedSpans = (insight.omittedSpans ?? 0) + 1
       }
-    } else if (insight.spans.length < MAX_REQUEST_INSIGHT_SPANS) {
+    } else if (
+      insight.spans.length < MAX_REQUEST_INSIGHT_SPANS ||
+      // Keep one warning beyond the ordinary span budget. Appending it
+      // preserves the request root and the live cursor's retained window.
+      (insight.spans.length === MAX_REQUEST_INSIGHT_SPANS &&
+        isReactIncompleteSpan(recordedSpan))
+    ) {
       insight.spans.push(recordedSpan)
     } else {
       insight.omittedSpans = (insight.omittedSpans ?? 0) + 1

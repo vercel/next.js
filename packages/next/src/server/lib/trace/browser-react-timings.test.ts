@@ -1,10 +1,24 @@
 import type * as BrowserTimings from '../../../client/dev/react-render-timing'
+import {
+  getReactTimingGroups,
+  getTraceItems,
+} from '../../../next-devtools/dev-overlay/components/request-insights/trace-viewer'
+import {
+  isValidRequestInsightsSnapshot,
+  updateRequestInsights,
+} from '../../../next-devtools/dev-overlay/shared'
+import {
+  createRequestInsightWindowDeltas,
+  MAX_REQUEST_INSIGHT_SPANS,
+  REACT_INCOMPLETE_SPAN_TYPE,
+} from '../../../shared/lib/request-insights'
 import { createBrowserReactTimingReceiver } from './browser-react-timings'
 import {
   clearRequestInsightsForTest,
   completeRequestInsight,
   getRequestInsightForDebugRequest,
   getRequestInsightsSnapshot,
+  getRequestInsightsWindowSnapshot,
   registerRequestInsightsExporter,
   setRequestInsightRootParent,
   startRequestInsight,
@@ -16,17 +30,15 @@ import {
 } from './span-store'
 import { HMR_MESSAGE_SENT_TO_SERVER } from '../../dev/hot-reloader-types'
 
-const originalDevServer = process.env.__NEXT_DEV_SERVER
-const originalRequestInsights = process.env.__NEXT_REQUEST_INSIGHTS
 const originalObserver = Object.getOwnPropertyDescriptor(
   globalThis,
   'PerformanceObserver'
 )
 
-function start(requestId = 'server-owned', debugRequestId = 'abc') {
+function start(requestId = 'server-owned') {
   startRequestInsight({
     requestId,
-    debugRequestId,
+    debugRequestId: 'abc',
     htmlRequestId: 'document',
   })
 }
@@ -72,12 +84,8 @@ function message(overrides = {}) {
 
 describe('browser React timing transport', () => {
   const spans: SpanStoreRecord[] = []
-  const receivers: ReturnType<typeof createBrowserReactTimingReceiver>[] = []
-
   function receiver(documentId = 'document', enabled = true) {
-    const instance = createBrowserReactTimingReceiver(documentId, enabled)
-    receivers.push(instance)
-    return instance
+    return createBrowserReactTimingReceiver(documentId, enabled)
   }
 
   function startFinishedRequest() {
@@ -87,22 +95,20 @@ describe('browser React timing transport', () => {
   }
 
   beforeEach(() => {
-    process.env.__NEXT_DEV_SERVER = '1'
-    process.env.__NEXT_REQUEST_INSIGHTS = 'true'
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      __NEXT_DEV_SERVER: '1',
+      __NEXT_REQUEST_INSIGHTS: 'true',
+    })
     registerRequestInsightsExporter()
     setSpanRecorderForTest((span) => spans.push(span))
   })
 
   afterEach(() => {
-    receivers.splice(0).forEach((instance) => instance.dispose())
     clearRequestInsightsForTest()
     setSpanRecorderForTest(undefined)
     spans.length = 0
-    if (originalDevServer === undefined) delete process.env.__NEXT_DEV_SERVER
-    else process.env.__NEXT_DEV_SERVER = originalDevServer
-    if (originalRequestInsights === undefined) {
-      delete process.env.__NEXT_REQUEST_INSIGHTS
-    } else process.env.__NEXT_REQUEST_INSIGHTS = originalRequestInsights
+    jest.restoreAllMocks()
     if (originalObserver) {
       Object.defineProperty(globalThis, 'PerformanceObserver', originalObserver)
     } else {
@@ -157,63 +163,58 @@ describe('browser React timing transport', () => {
     expect(spans).toHaveLength(2)
   })
 
-  it('limits browser records for the whole request, across reconnects and time windows', () => {
-    jest.useFakeTimers({ doNotFake: ['performance'] })
-    startFinishedRequest()
-    const first = receiver()
-    for (let batch = 0; batch < 257; batch++) {
-      const records = Array.from(
-        { length: 32 },
-        (_, i) => message({ id: `decoded:${batch * 32 + i}` }).records[0]
-      )
-      first.receive({ ...message(), records }, 32_000)
+  it.each([false, true])(
+    'bounds retention across reconnects and time windows (UTF-8 budget: %s)',
+    (largeRecords) => {
+      jest.useFakeTimers({ doNotFake: ['performance'] })
+      startFinishedRequest()
+      const first = receiver()
+      for (let batch = 0; batch < 257; batch++) {
+        const records = Array.from(
+          { length: 32 },
+          (_, i) =>
+            message({
+              id: `decoded:${batch * 32 + i}`,
+              ...(largeRecords && {
+                name: '界'.repeat(256),
+                environment: '界'.repeat(64),
+              }),
+            }).records[0]
+        )
+        const batchMessage = { ...message(), records }
+        first.receive(
+          batchMessage,
+          Buffer.byteLength(JSON.stringify(batchMessage))
+        )
+      }
+      const timings = spans.slice(0, -1)
+      if (largeRecords) {
+        expect(timings.length).toBeGreaterThan(0)
+        expect(timings.length).toBeLessThan(8192)
+        expect(
+          timings.reduce(
+            (bytes, span) => bytes + Buffer.byteLength(JSON.stringify(span)),
+            0
+          )
+        ).toBeLessThanOrEqual(8 * 1024 * 1024)
+      } else {
+        expect(timings).toHaveLength(8192)
+      }
+      expect(
+        timings.every(({ name }) => name === 'ReactServerComponents.component')
+      ).toBe(true)
+      expect(spans.at(-1)).toMatchObject({
+        name: REACT_INCOMPLETE_SPAN_TYPE,
+        attributes: { 'next.rsc.incomplete_reason': 'budget' },
+      })
+      first.dispose()
+      jest.advanceTimersByTime(60_001)
+      const second = receiver()
+      second.receive({ ...message(), decoderId: '1' }, 1000)
+      second.receive(message({ id: 'decoded:9000' }), 1000)
+      expect(spans).toHaveLength(timings.length + 1)
     }
-    expect(
-      spans.filter((span) => span.name === 'ReactServerComponents.component')
-    ).toHaveLength(8192)
-    expect(
-      spans.filter((span) => span.name === 'ReactServerComponents.incomplete')
-    ).toHaveLength(1)
-    first.dispose()
-    jest.advanceTimersByTime(60_001)
-    const second = receiver()
-    const count = spans.length
-    second.receive({ ...message(), decoderId: '1' }, 1000)
-    second.receive(message({ id: 'decoded:9000' }), 1000)
-    expect(spans).toHaveLength(count)
-  })
-
-  it('bounds retained UTF-8 bytes as well as the number of records', () => {
-    startFinishedRequest()
-    const ingest = receiver()
-    for (let i = 0; i < 8192; i++) {
-      ingest.receive(
-        message({
-          id: `decoded:${i}`,
-          name: '界'.repeat(256),
-          environment: '界'.repeat(64),
-        }),
-        1200
-      )
-    }
-    const timings = spans.filter(
-      (span) => span.name === 'ReactServerComponents.component'
-    )
-    expect(timings.length).toBeGreaterThan(0)
-    expect(timings.length).toBeLessThan(8192)
-    expect(
-      timings.reduce(
-        (bytes, span) => bytes + Buffer.byteLength(JSON.stringify(span)),
-        0
-      )
-    ).toBeLessThanOrEqual(8 * 1024 * 1024)
-    expect(
-      spans.filter((span) => span.name === 'ReactServerComponents.incomplete')
-    ).toHaveLength(1)
-    const count = spans.length
-    receiver().receive({ ...message(), decoderId: '1' }, 1000)
-    expect(spans).toHaveLength(count)
-  })
+  )
 
   it('accepts initial HTML timings only from that document connection', () => {
     startRequestInsight({
@@ -258,6 +259,7 @@ describe('browser React timing transport', () => {
   })
 
   function createObserverHarness() {
+    jest.useFakeTimers({ doNotFake: ['performance'] })
     let deliver!: (entries: object[]) => void
     class TestObserver {
       constructor(callback: (list: { getEntries(): object[] }) => void) {
@@ -295,31 +297,44 @@ describe('browser React timing transport', () => {
     }
   }
 
-  function measures(count: number) {
-    return Array.from({ length: count }, (_, index) =>
-      measure('abc', `Page${index}`)
-    )
-  }
+  it.each([true, false])(
+    'bounds the observer queue (connected: %s)',
+    (connected) => {
+      startFinishedRequest()
+      const ingest = receiver()
+      const { deliver, observeReactTimings, setReactTimingSender } =
+        createObserverHarness()
+      const send = (payload: string) => {
+        expect(payload.length).toBeLessThanOrEqual(64 * 1024)
+        ingest.receive(JSON.parse(payload), payload.length)
+      }
+      if (connected) setReactTimingSender(send)
+      observeReactTimings('abc')
+      const retained = connected ? 300 : 256
+      deliver(
+        Array.from({ length: connected ? retained : retained + 1 }, (_, i) =>
+          measure('abc', `Page${i}`)
+        )
+      )
+      jest.runOnlyPendingTimers()
+      if (!connected) setReactTimingSender(send)
 
-  it('drains a synchronous pass past the queue limit while connected', () => {
-    jest.useFakeTimers({ doNotFake: ['performance'] })
-    startFinishedRequest()
-    const ingest = receiver()
-    const { deliver, observeReactTimings, setReactTimingSender } =
-      createObserverHarness()
-    setReactTimingSender((payload) => {
-      ingest.receive(JSON.parse(payload), payload.length)
-    })
-    observeReactTimings('abc')
-    deliver(measures(300))
-    jest.runOnlyPendingTimers()
-    expect(
-      spans.filter((span) => span.name === 'ReactServerComponents.component')
-    ).toHaveLength(300)
-    expect(
-      spans.some((span) => span.name === 'ReactServerComponents.incomplete')
-    ).toBe(false)
-  })
+      expect(
+        spans.filter(({ name }) => name === 'ReactServerComponents.component')
+      ).toHaveLength(retained)
+      expect(spans).toHaveLength(connected ? retained : retained + 1)
+      if (!connected)
+        expect(
+          spans.find(({ name }) => name === REACT_INCOMPLETE_SPAN_TYPE)
+        ).toMatchObject({
+          parentSpanId: 'server-parent',
+          attributes: {
+            'next.rsc.observation_partial': true,
+            'next.rsc.incomplete_reason': 'transport',
+          },
+        })
+    }
+  )
 
   it('keeps late React timing errors separate from the completed request status', () => {
     startFinishedRequest()
@@ -342,32 +357,62 @@ describe('browser React timing transport', () => {
     expect(after.status).toBe('ok')
   })
 
-  it('marks bounded client transport loss as partial observation', () => {
-    jest.useFakeTimers({ doNotFake: ['performance'] })
-    startFinishedRequest()
-    const ingest = receiver()
-    const { deliver, observeReactTimings, setReactTimingSender } =
-      createObserverHarness()
-    observeReactTimings('abc')
-    deliver(measures(257))
-    jest.runOnlyPendingTimers()
-    setReactTimingSender((payload) => {
-      expect(payload.length).toBeLessThanOrEqual(64 * 1024)
-      ingest.receive(JSON.parse(payload), payload.length)
-    })
-    expect(
-      spans.filter((span) => span.name === 'ReactServerComponents.component')
-    ).toHaveLength(256)
-    expect(
-      spans.find((span) => span.name === 'ReactServerComponents.incomplete')
-    ).toMatchObject({
-      parentSpanId: 'server-parent',
-      attributes: {
-        'next.rsc.observation_partial': true,
-        'next.rsc.incomplete_reason': 'transport',
-      },
-    })
-  })
+  it.each([true, false])(
+    'keeps a late incomplete warning at the completed span cap (has intervals: %s)',
+    (hasIntervals) => {
+      startFinishedRequest()
+      const ingest = receiver()
+      if (hasIntervals) ingest.receive(message(), 1000)
+      const filled = MAX_REQUEST_INSIGHT_SPANS - (hasIntervals ? 2 : 1)
+      for (let i = 0; i < filled; i++) {
+        recordSpan({
+          name: 'work',
+          category: 'nextjs',
+          requestId: 'server-owned',
+        })
+      }
+      const [full] = getRequestInsightsWindowSnapshot().requests
+      const before = { ...full, spans: full.spans.slice() }
+      expect(before.spans).toHaveLength(MAX_REQUEST_INSIGHT_SPANS)
+      expect(before.spans[0].spanId).toBe('server-parent')
+      const partial = { ...message(), records: [], partial: true }
+      ingest.receive(partial, 1000)
+      ingest.dispose()
+      receiver().receive(partial, 1000)
+      recordSpan({
+        name: 'late work',
+        category: 'nextjs',
+        requestId: 'server-owned',
+      })
+
+      const [snapshot] = getRequestInsightsSnapshot().requests
+      const groups = getReactTimingGroups(getTraceItems(snapshot, false))
+      expect(groups).toHaveLength(1)
+      expect(groups[0].incompleteReason).toBe('transport')
+      expect(groups[0].components).toHaveLength(hasIntervals ? 1 : 0)
+      expect(snapshot.status).toBe('ok')
+      expect(snapshot.omittedSpans).toBe(1)
+      expect(snapshot.spans).toHaveLength(MAX_REQUEST_INSIGHT_SPANS + 1)
+      expect(snapshot.spans.slice(0, -1)).toEqual(before.spans)
+
+      const windowSnapshot = getRequestInsightsWindowSnapshot()
+      expect(isValidRequestInsightsSnapshot(windowSnapshot, true)).toBe(true)
+      const [{ spanWindowStart, ...after }] = windowSnapshot.requests
+      const [delta] = createRequestInsightWindowDeltas(after, spanWindowStart, {
+        spanOffset: before.spanWindowStart + before.spans.length,
+        fetchOffset: before.fetches.length,
+      })
+      expect(updateRequestInsights([before], delta)).toEqual([
+        { ...snapshot, spanWindowStart },
+      ])
+      expect(
+        updateRequestInsights([before], {
+          ...delta,
+          spans: before.spans.slice(-1),
+        })
+      ).toBeNull()
+    }
+  )
 
   it('rejects unknown requests, wrong documents and ambiguous reused IDs', () => {
     const ingest = receiver()
@@ -412,7 +457,6 @@ describe('browser React timing transport', () => {
   })
 
   it('keeps late measures attributed while HMR is offline', () => {
-    jest.useFakeTimers({ doNotFake: ['performance'] })
     const { deliver, observeReactTimings, setReactTimingSender } =
       createObserverHarness()
     expect(observeReactTimings('a')).toBe('a')
@@ -431,7 +475,6 @@ describe('browser React timing transport', () => {
   })
 
   it('ignores unregistered and unsupported measures and strips await descriptions', () => {
-    jest.useFakeTimers({ doNotFake: ['performance'] })
     const { deliver, observeReactTimings, setReactTimingSender } =
       createObserverHarness()
     const send = jest.fn()

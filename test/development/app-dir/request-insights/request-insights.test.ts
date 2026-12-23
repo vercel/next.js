@@ -9,6 +9,12 @@ describe('request insights', () => {
     files: __dirname,
   })
 
+  function readSnapshot(): Promise<{ requests: RequestInsight[] }> {
+    return next
+      .fetch('/_next/development/request-insights')
+      .then((res) => res.json())
+  }
+
   it('discovers the running dev server from the project lockfile', async () => {
     // A stale default lock from an earlier run must not shadow `build/dev/lock`.
     await next.patchFile(
@@ -197,13 +203,7 @@ describe('request insights', () => {
 
   it('records route module loading and preparation spans', async () => {
     const existingRequestIds = new Set(
-      (
-        (await next
-          .fetch('/_next/development/request-insights')
-          .then((response) => response.json())) as {
-          requests: RequestInsight[]
-        }
-      ).requests.map((request) => request.requestId)
+      (await readSnapshot()).requests.map((request) => request.requestId)
     )
 
     const response = await next.fetch('/api/source?route-module-spans=1')
@@ -734,42 +734,17 @@ describe('request insights', () => {
           span.attributes?.['next.span_type'] ===
           'AppRender.instantInsights.runValidation'
       )
-      const spansById = new Map(
-        instantInsights?.spans.flatMap((span) =>
-          span.spanId ? [[span.spanId, span] as const] : []
-        )
-      )
-      const isDescendantOfRunValidation = (
-        span: RequestInsight['spans'][number] | undefined
-      ) => {
-        const visited = new Set<string>()
-        let ancestor = span
-        while (
-          ancestor?.parentSpanId &&
-          ancestor.parentSpanId !== runValidationSpan?.spanId
-        ) {
-          expect(visited.has(ancestor.parentSpanId)).toBe(false)
-          visited.add(ancestor.parentSpanId)
-          ancestor = spansById.get(ancestor.parentSpanId)
-        }
-        return ancestor?.parentSpanId === runValidationSpan?.spanId
-      }
-      expect(
-        instantInsights?.spans.filter(
-          (span) =>
-            isDescendantOfRunValidation(span) &&
-            String(span.attributes?.['next.span_type']).startsWith(
-              'ReactServerComponents.'
-            )
-        )
-      ).toEqual([])
+      const isBrowserReactSpan = ({
+        attributes,
+      }: RequestInsight['spans'][number]) =>
+        attributes?.['next.rsc.observation'] === 'decoded'
+      expect(instantInsights?.spans.some(isBrowserReactSpan)).toBe(false)
       if (isTurbopack) {
         expect(
           request?.spans.some(
-            (span) =>
-              span.attributes?.['next.span_type'] ===
-                'ReactServerComponents.component' &&
-              span.attributes?.['next.rsc.observation'] === 'decoded'
+            ({ attributes }) =>
+              attributes?.['next.rsc.kind'] === 'component' &&
+              attributes['next.rsc.observation'] === 'decoded'
           )
         ).toBe(true)
       }
@@ -795,6 +770,27 @@ describe('request insights', () => {
         )
       }
       if (isTurbopack) {
+        const spansById = new Map(
+          instantInsights?.spans.flatMap((span) =>
+            span.spanId ? [[span.spanId, span] as const] : []
+          )
+        )
+        const expectDescendantOfRunValidation = (
+          span: RequestInsight['spans'][number] | undefined
+        ) => {
+          const visited = new Set<string>()
+          let ancestor = span
+          while (
+            ancestor?.parentSpanId &&
+            ancestor.parentSpanId !== runValidationSpan?.spanId
+          ) {
+            expect(visited.has(ancestor.parentSpanId)).toBe(false)
+            visited.add(ancestor.parentSpanId)
+            ancestor = spansById.get(ancestor.parentSpanId)
+          }
+          expect(ancestor?.parentSpanId).toBe(runValidationSpan?.spanId)
+        }
+
         expect(workerLoadSpan).toEqual(
           expect.objectContaining({
             name: 'load route module',
@@ -802,7 +798,7 @@ describe('request insights', () => {
             status: 'ok',
           })
         )
-        expect(isDescendantOfRunValidation(workerLoadSpan)).toBe(true)
+        expectDescendantOfRunValidation(workerLoadSpan)
       } else {
         // The dev validation worker only runs with Turbopack. Do not invent a
         // worker span for the in-process Webpack validation path.
