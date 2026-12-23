@@ -23,9 +23,9 @@ export function getRequestInsightAgentPrompt(
 
 export function getRequestInsightSpanAgentPrompt(
   requestId: string,
-  span: { spanId: string; label: string }
+  spanId: string
 ): string {
-  return `Inspect Request Insights request ${requestId} with the get_request_insights MCP tool and focus on span ${span.spanId} (${span.label}). Explain what the span did, where its time went, and whether its children, fetches, cache behavior, or errors explain the duration.`
+  return `Inspect Request Insights request ${requestId} with the get_request_insights MCP tool and focus on span ${spanId}. Explain what the span did, where its time went, and whether its children, fetches, cache behavior, or errors explain the duration.`
 }
 
 export function getRequestListDisplayUrl(
