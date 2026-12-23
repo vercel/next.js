@@ -1708,10 +1708,10 @@ export async function initialize(opts: {
               : serverPort
                 ? `${proto === 'https' ? httpsOriginPrefix : httpOriginPrefix}${rawUrl}`
                 : rawUrl
-            // Pass the absolute distDir like NextNodeServer does. Without it the
-            // route module falls back to its build-time relative distDir, which
-            // resolves to the wrong place when distDir is outside the project
-            // (for example Nx's `../../dist/apps/<app>/.next`).
+            // `distDir` must be passed like `NextNodeServer` does: the route
+            // module's compiled `distDir` is relative to the project dir at
+            // build time, which differs from the runtime dir when the build
+            // output is relocated (e.g. Nx `outputPath`).
             const requestMeta: RequestMeta = matchedParams
               ? {
                   relativeProjectDir,
@@ -1892,7 +1892,7 @@ export async function initialize(opts: {
     experimentalFeatures,
     cacheComponents: config.cacheComponents,
     partialPrefetching: config.partialPrefetching,
-    mcpServer: development?.config.mcpServer,
+    mcpServer: development?.config.experimental.mcpServer,
     agentRules: config.agentRules,
     agentFeedback: config.experimental.agentFeedback,
     agentUpgrade: development
