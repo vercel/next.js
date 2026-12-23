@@ -14,6 +14,11 @@ import { recursiveReadDir } from '../lib/recursive-readdir'
 import { HTML_CONTENT_TYPE_HEADER } from '../lib/constants'
 import RenderResult from './render-result'
 import { sendRenderResult } from './send-payload'
+import FileSystemCache from './lib/incremental-cache/file-system-cache'
+import { nodeFs } from './lib/node-fs-methods'
+import { getRouteCacheKey } from './lib/route-cache-key'
+import { CachedRouteKind, IncrementalCacheKind } from './response-cache'
+import { RouteKind } from './route-kind'
 import {
   buildProductionStaticAssetIndex,
   buildProductionStaticRouteIndex,
@@ -709,51 +714,244 @@ describe('production static file delivery', () => {
     expect(lmRes.body).toBe('{"ok":true}')
   })
 
-  it('excludes routes that already have a persisted route-cache override from the startup index', () => {
+  it.each([
+    ['/revalidated', 'revalidated'],
+    ['/', 'index'],
+    ['/index/a', 'index/index/a'],
+  ])('skips overridden %s without a build cache key', (pathname, file) => {
     const serverDir = path.join(tmpDir, '.next-persisted', 'server')
-    fs.mkdirSync(path.join(serverDir, 'app'), { recursive: true })
-    fs.writeFileSync(
-      path.join(serverDir, 'app', 'revalidated.html'),
-      '<html>stale build</html>'
-    )
+    const buildFile = path.join(serverDir, 'app', `${file}.html`)
+    fs.mkdirSync(path.dirname(buildFile), { recursive: true })
+    fs.writeFileSync(buildFile, '<html>stale build</html>')
     fs.writeFileSync(
       path.join(serverDir, 'app', 'fresh.html'),
       '<html>fresh build</html>'
     )
     // Simulate a persisted IncrementalCache override under server/route-cache/<kind>/<hash>/$/
-    const overrideDir = path.join(
+    const overrideFile = path.join(
       serverDir,
       'route-cache',
       'APP_PAGE',
       'deadbeef',
-      '$'
+      '$',
+      `${file}.html`
     )
-    fs.mkdirSync(overrideDir, { recursive: true })
+    fs.mkdirSync(path.dirname(overrideFile), { recursive: true })
+    fs.writeFileSync(overrideFile, '<html>regenerated</html>')
+
+    const buildIndex = () =>
+      buildProductionStaticRouteIndex({
+        serverDir,
+        prerenderRoutes: {
+          [pathname]: {
+            routeType: 'page',
+            response: 'complete',
+            initialRevalidateSeconds: false,
+          },
+          '/fresh': {
+            routeType: 'page',
+            response: 'complete',
+            initialRevalidateSeconds: false,
+          },
+        },
+        generateEtags: true,
+        poweredByHeader: true,
+      })
+
+    const index = buildIndex()
+    expect(index.has(pathname)).toBe(false)
+    expect(index.has('/fresh')).toBe(true)
+    fs.unlinkSync(overrideFile)
+    expect(buildIndex().get(pathname)?.fsPath).toBe(buildFile)
+  })
+
+  it('keeps unmodified promoted build seeds indexed across restarts while excluding runtime overrides', async () => {
+    const serverDir = path.join(tmpDir, '.next-promoted', 'server')
+    fs.mkdirSync(path.join(serverDir, 'app', 'api'), { recursive: true })
+    fs.mkdirSync(path.join(serverDir, 'pages'), { recursive: true })
+
+    const appOwner = {
+      kind: RouteKind.APP_PAGE,
+      sourceRoute: '/app-static/page',
+    } as const
+    const appKey = getRouteCacheKey('/app-static', appOwner)
     fs.writeFileSync(
-      path.join(overrideDir, 'revalidated.html'),
-      '<html>regenerated</html>'
+      path.join(serverDir, 'app', 'app-static.html'),
+      '<html>app seed</html>'
+    )
+    fs.writeFileSync(
+      path.join(serverDir, 'app', 'app-static.rsc'),
+      'app seed rsc'
+    )
+    fs.writeFileSync(
+      path.join(serverDir, 'app', 'app-static.meta'),
+      JSON.stringify({
+        headers: { 'x-nextjs-prerender': '1' },
+        routeCache: { key: appKey, owner: appOwner, isFallback: false },
+      })
     )
 
-    const index = buildProductionStaticRouteIndex({
-      serverDir,
-      prerenderRoutes: {
-        '/revalidated': {
-          routeType: 'page',
-          response: 'complete',
-          initialRevalidateSeconds: false,
-        },
-        '/fresh': {
-          routeType: 'page',
-          response: 'complete',
-          initialRevalidateSeconds: false,
-        },
+    const pagesOwner = {
+      kind: RouteKind.PAGES,
+      sourceRoute: '/pages-static',
+    } as const
+    const pagesKey = getRouteCacheKey('/pages-static', pagesOwner)
+    fs.writeFileSync(
+      path.join(serverDir, 'pages', 'pages-static.html'),
+      '<html>pages seed</html>'
+    )
+    fs.writeFileSync(
+      path.join(serverDir, 'pages', 'pages-static.json'),
+      JSON.stringify({ pageProps: { v: 1 } })
+    )
+    fs.writeFileSync(
+      path.join(serverDir, 'pages', 'pages-static.meta'),
+      JSON.stringify({
+        routeCache: { key: pagesKey, owner: pagesOwner, isFallback: false },
+      })
+    )
+
+    const routeOwner = {
+      kind: RouteKind.APP_ROUTE,
+      sourceRoute: '/api/static-route/route',
+    } as const
+    const routeKey = getRouteCacheKey('/api/static-route', routeOwner)
+    fs.writeFileSync(
+      path.join(serverDir, 'app', 'api', 'static-route.body'),
+      '{"ok":true}'
+    )
+    fs.writeFileSync(
+      path.join(serverDir, 'app', 'api', 'static-route.meta'),
+      JSON.stringify({
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+        routeCache: { key: routeKey, owner: routeOwner, isFallback: false },
+      })
+    )
+
+    const fsCache = new FileSystemCache({
+      _requestHeaders: {},
+      flushToDisk: true,
+      fs: nodeFs,
+      serverDistDir: serverDir,
+      revalidatedTags: [],
+      maxMemoryCacheSize: 0,
+    })
+
+    // Read-only hits promote all three seeds into server/route-cache.
+    expect(
+      await fsCache.get(appKey, {
+        kind: IncrementalCacheKind.APP_PAGE,
+        isFallback: false,
+      })
+    ).not.toBeNull()
+    expect(
+      await fsCache.get(pagesKey, {
+        kind: IncrementalCacheKind.PAGES,
+        isFallback: false,
+      })
+    ).not.toBeNull()
+    expect(
+      await fsCache.get(routeKey, {
+        kind: IncrementalCacheKind.APP_ROUTE,
+        isFallback: false,
+      })
+    ).not.toBeNull()
+    expect(fs.existsSync(path.join(serverDir, `${appKey}.html`))).toBe(true)
+    expect(fs.existsSync(path.join(serverDir, `${pagesKey}.html`))).toBe(true)
+    expect(fs.existsSync(path.join(serverDir, `${routeKey}.body`))).toBe(true)
+
+    // An unrelated owner writing to the same pathname must not evict /app-static.
+    const foreignKey = getRouteCacheKey('/app-static', {
+      kind: RouteKind.PAGES,
+      sourceRoute: '/[...slug]',
+    })
+    await fsCache.set(
+      foreignKey,
+      {
+        kind: CachedRouteKind.PAGES,
+        html: '<html>foreign catch-all</html>',
+        pageData: {},
+        headers: undefined,
+        status: 200,
       },
+      {
+        isFallback: false,
+        cacheControl: { revalidate: false, expire: undefined },
+      }
+    )
+
+    const prerenderRoutes = {
+      '/app-static': {
+        routeType: 'page',
+        response: 'complete',
+        initialRevalidateSeconds: false as const,
+      },
+      '/pages-static': {
+        initialRevalidateSeconds: false as const,
+        dataRoute: '/_next/data/build/pages-static.json',
+      },
+      '/api/static-route': {
+        routeType: 'route',
+        response: 'complete',
+        initialRevalidateSeconds: false as const,
+      },
+    }
+
+    const promotedIndex = buildProductionStaticRouteIndex({
+      serverDir,
+      prerenderRoutes,
       generateEtags: true,
       poweredByHeader: true,
     })
+    expect(promotedIndex.has('/app-static')).toBe(true)
+    expect(promotedIndex.has('/pages-static')).toBe(true)
+    expect(promotedIndex.has('/api/static-route')).toBe(true)
 
-    expect(index.has('/revalidated')).toBe(false)
-    expect(index.has('/fresh')).toBe(true)
+    // Modifying the promoted payload bytes (e.g. a crashed write) fails closed.
+    const promotedPagesPath = path.join(serverDir, `${pagesKey}.html`)
+    const originalPagesHtml = fs.readFileSync(promotedPagesPath, 'utf8')
+    fs.writeFileSync(
+      promotedPagesPath,
+      originalPagesHtml.replace('seed', 'edit')
+    )
+    expect(
+      buildProductionStaticRouteIndex({
+        serverDir,
+        prerenderRoutes,
+        generateEtags: true,
+        poweredByHeader: true,
+      }).has('/pages-static')
+    ).toBe(false)
+    fs.writeFileSync(promotedPagesPath, originalPagesHtml)
+
+    // A runtime FileSystemCache.set() removes meta.routeCache and excludes the
+    // route even when the regenerated HTML happens to be byte-identical.
+    await fsCache.set(
+      appKey,
+      {
+        kind: CachedRouteKind.APP_PAGE,
+        html: '<html>app seed</html>',
+        rscData: Buffer.from('app seed rsc'),
+        postponed: undefined,
+        headers: { 'x-nextjs-prerender': '1' },
+        status: 200,
+        segmentData: undefined,
+      },
+      {
+        isFallback: false,
+        cacheControl: { revalidate: false, expire: undefined },
+      }
+    )
+    const afterSetIndex = buildProductionStaticRouteIndex({
+      serverDir,
+      prerenderRoutes,
+      generateEtags: true,
+      poweredByHeader: true,
+    })
+    expect(afterSetIndex.has('/app-static')).toBe(false)
+    expect(afterSetIndex.has('/pages-static')).toBe(true)
+    expect(afterSetIndex.has('/api/static-route')).toBe(true)
   })
 
   it('honors wildcard If-None-Match: * on GET and HEAD even when generateEtags is false', async () => {

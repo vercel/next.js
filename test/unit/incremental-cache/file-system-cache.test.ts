@@ -299,7 +299,10 @@ describe('FileSystemCache route-scoped build seeds', () => {
     const scopedBase = join(serverDistDir, key)
     expect(await fs.readFile(`${scopedBase}.html`, 'utf8')).toBe('build html')
     expect(JSON.parse(await fs.readFile(`${scopedBase}.meta`, 'utf8'))).toEqual(
-      expect.objectContaining({ routeCacheLastModified: modified.getTime() })
+      expect.objectContaining({
+        routeCache: { key, owner, isFallback: false },
+        routeCacheLastModified: modified.getTime(),
+      })
     )
 
     await fs.writeFile(`${base}.html`, 'tampered seed')
@@ -328,9 +331,14 @@ describe('FileSystemCache route-scoped build seeds', () => {
     expect(afterRuntimeWrite?.lastModified).toBeGreaterThanOrEqual(
       beforeRuntimeWrite
     )
-    expect(
-      JSON.parse(await fs.readFile(`${scopedBase}.meta`, 'utf8'))
-    ).toHaveProperty('routeCacheLastModified', afterRuntimeWrite?.lastModified)
+    const runtimeMeta = JSON.parse(
+      await fs.readFile(`${scopedBase}.meta`, 'utf8')
+    )
+    expect(runtimeMeta).toHaveProperty(
+      'routeCacheLastModified',
+      afterRuntimeWrite?.lastModified
+    )
+    expect(runtimeMeta).not.toHaveProperty('routeCache')
   })
 
   it.each([
