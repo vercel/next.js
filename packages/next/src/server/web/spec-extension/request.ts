@@ -617,6 +617,14 @@ for (const method of [
   'bytes',
   'clone',
 ] as const) {
+  if (
+    typeof Request === 'function' &&
+    Request.prototype &&
+    typeof (Request.prototype as unknown as Record<string, unknown>)[method] !==
+      'function'
+  ) {
+    continue
+  }
   Object.defineProperty(LazyNodeNextRequestProto, method, {
     configurable: true,
     writable: true,

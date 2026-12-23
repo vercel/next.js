@@ -626,17 +626,6 @@ if (
       return native.blob()
     }
 
-    bytes(): Promise<Uint8Array<ArrayBuffer>> {
-      const st = this[FAST_STATE_KEY]
-      if (!st) return nativeProto.bytes.call(this)
-      if (st.used || isUnderlyingStreamUnusable(st)) {
-        return Promise.reject(
-          new TypeError('Body is unusable: Body has already been read')
-        )
-      }
-      return materialize(st).bytes()
-    }
-
     formData(): Promise<FormData> {
       const st = this[FAST_STATE_KEY]
       if (!st) return nativeProto.formData.call(this)
@@ -753,6 +742,27 @@ if (
       }
       return native
     },
+  }
+
+  if (
+    typeof (nativeProto as unknown as Record<string, unknown>).bytes ===
+    'function'
+  ) {
+    Object.defineProperty(FastResponse.prototype, 'bytes', {
+      configurable: true,
+      writable: true,
+      enumerable: true,
+      value(this: FastResponse): Promise<Uint8Array<ArrayBuffer>> {
+        const st = this[FAST_STATE_KEY]
+        if (!st) return nativeProto.bytes.call(this)
+        if (st.used || isUnderlyingStreamUnusable(st)) {
+          return Promise.reject(
+            new TypeError('Body is unusable: Body has already been read')
+          )
+        }
+        return materialize(st).bytes()
+      },
+    })
   }
 
   if (

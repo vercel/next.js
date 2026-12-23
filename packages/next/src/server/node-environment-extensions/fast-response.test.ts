@@ -285,4 +285,88 @@ describe('FastResponse', () => {
       expect((methodErr as Error | undefined)?.name).toBe('TypeError')
     }
   })
+
+  it('does not advertise bytes() on FastResponse, FastNextResponse, or lazy NextRequest when the native runtime lacks it', async () => {
+    const NATIVE_RESPONSE_KEY = Symbol.for('next.nativeResponse')
+    const globalObj = globalThis as typeof globalThis & {
+      [NATIVE_RESPONSE_KEY]?: typeof Response
+    }
+    const NativeResponse = globalObj[NATIVE_RESPONSE_KEY]!
+    const origResponse = globalThis.Response
+    const origRequest = globalThis.Request
+    const origFetch = globalThis.fetch
+    const origNativeResponseKey = globalObj[NATIVE_RESPONSE_KEY]
+    const nativeReqProto = Request.prototype
+    const origResBytesEntries: Array<{
+      proto: Record<string, unknown>
+      desc: PropertyDescriptor
+    }> = []
+    for (
+      let p = NativeResponse.prototype as unknown as Record<
+        string,
+        unknown
+      > | null;
+      p && p !== (Object.prototype as unknown as Record<string, unknown>);
+      p = Object.getPrototypeOf(p)
+    ) {
+      const desc = Object.getOwnPropertyDescriptor(p, 'bytes')
+      if (desc) {
+        origResBytesEntries.push({ proto: p, desc })
+      }
+    }
+    const origReqProtoDescs = Object.getOwnPropertyDescriptors(nativeReqProto)
+
+    try {
+      for (const { proto } of origResBytesEntries) {
+        delete proto.bytes
+      }
+      delete (nativeReqProto as unknown as Record<string, unknown>).bytes
+      delete globalObj[NATIVE_RESPONSE_KEY]
+      globalThis.Response = NativeResponse
+
+      jest.isolateModules(() => {
+        void (require('./fast-response.external') as typeof import('./fast-response.external'))
+        const { NextResponse } =
+          require('../web/spec-extension/response') as typeof import('../web/spec-extension/response')
+        const { createLazyNodeNextRequest } =
+          require('../web/spec-extension/request') as typeof import('../web/spec-extension/request')
+
+        expect('bytes' in Response.prototype).toBe(false)
+        const fastText = new Response('ok')
+        const fastJson = Response.json({ ok: true })
+        expect('bytes' in fastText).toBe(false)
+        expect(typeof fastText.bytes).toBe('undefined')
+        expect('bytes' in fastJson).toBe(false)
+        expect(typeof fastJson.bytes).toBe('undefined')
+
+        const fastNextJson = NextResponse.json({ ok: true })
+        const fastNextText = new NextResponse('ok')
+        expect('bytes' in fastNextJson).toBe(false)
+        expect(typeof fastNextJson.bytes).toBe('undefined')
+        expect('bytes' in fastNextText).toBe(false)
+        expect(typeof fastNextText.bytes).toBe('undefined')
+
+        const lazyReq = createLazyNodeNextRequest(
+          {
+            method: 'GET',
+            headers: { host: 'example.com' },
+          } as unknown as import('node:http').IncomingMessage,
+          null,
+          'https://example.com/api',
+          () => new AbortController().signal
+        )
+        expect('bytes' in lazyReq).toBe(false)
+        expect(typeof lazyReq.bytes).toBe('undefined')
+      })
+    } finally {
+      for (const { proto, desc } of origResBytesEntries) {
+        Object.defineProperty(proto, 'bytes', desc)
+      }
+      Object.defineProperties(nativeReqProto, origReqProtoDescs)
+      globalThis.Response = origResponse
+      globalThis.Request = origRequest
+      globalThis.fetch = origFetch
+      globalObj[NATIVE_RESPONSE_KEY] = origNativeResponseKey
+    }
+  })
 })

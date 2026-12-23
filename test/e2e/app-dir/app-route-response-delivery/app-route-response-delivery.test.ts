@@ -104,4 +104,39 @@ describe('app-route-response-delivery', () => {
     expect(cookies.some((c) => c.startsWith('before_clone=1'))).toBe(true)
     expect(cookies.some((c) => c.startsWith('after_clone=2'))).toBe(true)
   })
+
+  it('delivers iterable plain-object HeadersInit and supports Response.prototype calls on fast NextResponse', async () => {
+    const webTextRes = await next.fetch('/api/iterable-headers?kind=response')
+    expect(webTextRes.status).toBe(200)
+    expect(webTextRes.headers.get('x-iterable')).toBe('from-response')
+    expect(await webTextRes.text()).toBe('from-response')
+
+    const webJsonRes = await next.fetch(
+      '/api/iterable-headers?kind=response-json'
+    )
+    expect(webJsonRes.status).toBe(200)
+    expect(webJsonRes.headers.get('x-iterable')).toBe('from-response-json')
+    expect(await webJsonRes.json()).toEqual({ kind: 'response-json' })
+
+    const nextTextRes = await next.fetch('/api/iterable-headers?kind=next')
+    expect(nextTextRes.status).toBe(200)
+    expect(nextTextRes.headers.get('x-iterable')).toBe('from-next')
+    expect(await nextTextRes.text()).toBe('from-next')
+
+    const nextJsonRes = await next.fetch('/api/iterable-headers?kind=next-json')
+    expect(nextJsonRes.status).toBe(200)
+    expect(nextJsonRes.headers.get('x-iterable')).toBe('from-next-json')
+    expect(await nextJsonRes.json()).toEqual({ kind: 'next-json' })
+
+    const protoRes = await next.fetch('/api/iterable-headers?kind=proto')
+    expect(protoRes.status).toBe(200)
+    expect(await protoRes.json()).toEqual({
+      status: 201,
+      header: 'yes',
+      sameHeaders: true,
+      text: '{"ok":true}',
+      clonedText: '{"ok":true}',
+      bodyUsed: true,
+    })
+  })
 })

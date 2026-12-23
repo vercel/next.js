@@ -631,6 +631,13 @@ for (const method of [
   'formData',
   'bytes',
 ] as const) {
+  if (
+    typeof (NativeResponseCtor.prototype as unknown as Record<string, unknown>)[
+      method
+    ] !== 'function'
+  ) {
+    continue
+  }
   Object.defineProperty(FastNextResponseProto, method, {
     configurable: true,
     writable: true,
