@@ -157,6 +157,7 @@ case "$SUITE" in
       echo "Usage: $0 turbopack-dev <node-version> <group>" >&2
       exit 1
     fi
+    export TEST_CONCURRENCY="${TEST_CONCURRENCY:-6}"
     export VERCEL_CI_NEED_GO=1
     exec bash scripts/vercel-ci/run-chromium-ubuntu.sh "$NODE_VER" bash scripts/vercel-ci/run-turbopack.sh dev "$1"
     ;;
@@ -165,6 +166,7 @@ case "$SUITE" in
       echo "Usage: $0 turbopack-prod <node-version> <group>" >&2
       exit 1
     fi
+    export TEST_CONCURRENCY="${TEST_CONCURRENCY:-8}"
     export VERCEL_CI_NEED_GO=1
     exec bash scripts/vercel-ci/run-chromium-ubuntu.sh "$NODE_VER" bash scripts/vercel-ci/run-turbopack.sh prod "$1"
     ;;
