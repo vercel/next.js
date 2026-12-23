@@ -1012,7 +1012,8 @@ struct CurrentTaskStateInner {
 /// [`KeyedReadRef`](crate::KeyedReadRef)s, [`LazyReadRef`](crate::LazyReadRef)s and
 /// [`Vc::keyed_reader`](crate::Vc::keyed_reader) / [`Vc::lazy_reader`](crate::Vc::lazy_reader)
 /// futures.
-const PROVISIONAL_READ_REF_LEAKED: &str = "A `KeyedReadRef` or `LazyReadRef` was not dropped within the task execution that created it. \
+const PROVISIONAL_READ_REF_LEAKED: &str =
+    "A `KeyedReadRef` or `LazyReadRef` was not dropped within the task execution that created it. \
      It (and the `keyed_reader` / `lazy_reader` future) must be dropped before the task function \
      returns, and must not be moved to other threads or tasks.";
 
