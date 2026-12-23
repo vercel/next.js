@@ -530,7 +530,7 @@ export default class DevServer extends Server {
           'memory.heapUsed': String(memoryUsage.heapUsed),
           'memory.heapTotal': String(memoryUsage.heapTotal),
         },
-        { reportToOtel: true }
+        { reportToOtel: true, measurementKind: 'memory-usage' }
       )
       .stop()
     return result

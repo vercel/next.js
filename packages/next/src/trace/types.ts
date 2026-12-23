@@ -1,9 +1,17 @@
 export type SpanId = number
 
+// Only server-side producers select measurements. This is not a span attribute.
+export type ToolingMeasurementKind =
+  | 'memory-usage'
+  | 'server-restart-close-to-memory-threshold'
+  | 'turbopack-persistence'
+  | 'turbopack-compaction'
+
 export type ReportingSpanSelection = {
   id: SpanId
   // External topology only; TraceEvent.parentId keeps the full local hierarchy.
   parentId?: SpanId
+  measurementKind?: ToolingMeasurementKind
 }
 
 export interface TraceState {

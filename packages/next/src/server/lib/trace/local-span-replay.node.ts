@@ -1,5 +1,9 @@
 import type { Span, SpanContext, SpanOptions } from '@opentelemetry/api'
-import type { TraceEvent, ReportingSpanSelection } from '../../../trace/types'
+import type {
+  ReportingSpanSelection,
+  ToolingMeasurementKind,
+  TraceEvent,
+} from '../../../trace/types'
 import { getTraceClock } from './local-span-clock.node'
 import { reportToolingMeasurements } from './local-span-metrics.node'
 import { normalizeTraceAttributes } from './span-attributes'
@@ -24,6 +28,7 @@ export type ReportingStart = {
   parentId?: number
   parent?: ReportingSpanContext
   name: string
+  measurementKind?: ToolingMeasurementKind
   start: bigint
   attributes?: SpanStoreAttributes
   links?: SpanOptions['links']
@@ -168,8 +173,8 @@ function getParentContext(record: ReportingSpan): SpanContext | undefined {
 function startOpenTelemetrySpan(record: ReportingSpan): void {
   if (record.failed || record.span) return
   const metricsOnly =
-    record.name === 'memory-usage' ||
-    record.name === 'server-restart-close-to-memory-threshold'
+    record.measurementKind === 'memory-usage' ||
+    record.measurementKind === 'server-restart-close-to-memory-threshold'
   if (metricsOnly) return
   try {
     const { api, getTracerInstance } =
@@ -217,22 +222,23 @@ function completeOpenTelemetrySpan(
 ): void {
   try {
     const attributes = completionAttributes(completion.attributes)
-    try {
-      const { api } = require('./otel-api') as typeof import('./otel-api')
-      const parent = getParentContext(record)
-      const metricParent =
-        record.reference.context ??
-        parent ??
-        record.session.root?.reference.context
-      reportToolingMeasurements(
-        record.name,
-        attributes,
-        metricParent
-          ? api.trace.setSpanContext(api.ROOT_CONTEXT, metricParent)
-          : api.ROOT_CONTEXT
-      )
-    } catch {
-      warnLoss(record.session)
+    if (record.measurementKind) {
+      try {
+        const { api } = require('./otel-api') as typeof import('./otel-api')
+        const metricParent =
+          record.reference.context ??
+          getParentContext(record) ??
+          record.session.root?.reference.context
+        reportToolingMeasurements(
+          record.measurementKind,
+          attributes,
+          metricParent
+            ? api.trace.setSpanContext(api.ROOT_CONTEXT, metricParent)
+            : api.ROOT_CONTEXT
+        )
+      } catch {
+        warnLoss(record.session)
+      }
     }
 
     if (record.failed) return
@@ -292,7 +298,9 @@ export function replayWorkerEvents(
 ): void {
   if (session.closed || suppressed || selections.length === 0) return
   const target = session
-  const selected = new Map(selections.map(({ id, parentId }) => [id, parentId]))
+  const selected = new Map(
+    selections.map((selection) => [selection.id, selection])
+  )
   const remaining = target.ready
     ? events.length
     : Math.max(0, REPLAY_EVENT_LIMIT - 1 - target.nonRootCount)
@@ -302,15 +310,17 @@ export function replayWorkerEvents(
   target.nonRootCount += batch.length
   if (batch.length < selections.length) warnLoss(target)
   if (batch.length === 0) return
-  const parents = new Map(batch.map(({ id }) => [id, selected.get(id)]))
-  target.queue.push(() => replayWorkerBatch(target, batch, parents))
+  const batchSelections = new Map(
+    batch.map(({ id }) => [id, selected.get(id)!])
+  )
+  target.queue.push(() => replayWorkerBatch(target, batch, batchSelections))
   flush(target)
 }
 
 function replayWorkerBatch(
   target: ReplaySession,
   events: TraceEvent[],
-  parents: ReadonlyMap<number, number | undefined>
+  selections: ReadonlyMap<number, ReportingSpanSelection>
 ): void {
   const batch = new Map(events.map((event) => [event.id, event]))
 
@@ -321,7 +331,8 @@ function replayWorkerBatch(
     if (existing) return existing
     const event = batch.get(id)
     if (!event) return target.records.get(id)
-    const parentId = parents.get(id) ?? event.parentId
+    const selection = selections.get(id)
+    const parentId = selection?.parentId ?? event.parentId
     if (visiting.has(id)) return target.root
     visiting.add(id)
     const parent = parentId === undefined ? undefined : emit(parentId)
@@ -338,6 +349,7 @@ function replayWorkerBatch(
       parent: parent?.reference ?? target.contexts.get(parentId!),
       reference: { id, sessionId: target.id },
       name: event.name,
+      measurementKind: selection?.measurementKind,
       start: epochTime(BigInt(event.timestamp) * BigInt(1_000)),
       attributes: {
         'next.tooling.id': id,

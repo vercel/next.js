@@ -1,14 +1,14 @@
 import type { Attributes, Context } from '@opentelemetry/api'
+import type { ToolingMeasurementKind } from '../../../trace/types'
 
 export function reportToolingMeasurements(
-  name: string,
+  kind: ToolingMeasurementKind,
   attributes: Attributes,
   context: Context
 ): void {
-  const restart = name === 'server-restart-close-to-memory-threshold'
+  const restart = kind === 'server-restart-close-to-memory-threshold'
   const native =
-    name === 'turbopack-persistence' || name === 'turbopack-compaction'
-  if (!native && name !== 'memory-usage' && !restart) return
+    kind === 'turbopack-persistence' || kind === 'turbopack-compaction'
   const { api } = require('./otel-api') as typeof import('./otel-api')
   if (!api.metrics) return
   const meter = api.metrics.getMeter('next.js', process.env.__NEXT_VERSION)
@@ -31,7 +31,7 @@ export function reportToolingMeasurements(
     if (!Number.isFinite(value) || value < 0) continue
     meter
       .createHistogram(`next.tooling.${suffix}`, { unit })
-      .record(value, { operation: name }, context)
+      .record(value, { operation: kind }, context)
   }
   if (restart) {
     meter

@@ -535,7 +535,8 @@ export default class HotReloaderWebpack implements NextJsHotReloaderInterface {
             case 'span-end': {
               traceChild = {
                 name: payload.spanName,
-                reportToOtel: payload.reportToOtel === true,
+                // Other browser observations stay in the local trace.
+                reportToOtel: payload.spanName === 'navigation-to-hydration',
                 startTime:
                   BigInt(Math.floor(payload.startTime)) *
                   MILLISECONDS_IN_NANOSECOND,
@@ -548,8 +549,8 @@ export default class HotReloaderWebpack implements NextJsHotReloaderInterface {
             }
             case 'client-hmr-latency': {
               traceChild = {
-                name: payload.event,
-                reportToOtel: payload.reportToOtel === true,
+                name: 'client-hmr-latency',
+                reportToOtel: true,
                 startTime:
                   BigInt(payload.startTime) * MILLISECONDS_IN_NANOSECOND,
                 endTime: BigInt(payload.endTime) * MILLISECONDS_IN_NANOSECOND,
