@@ -118,12 +118,13 @@ func TestRequestsWithMoreHeaderLinesThanNodeHandlesGoToNode(t *testing.T) {
 		return h
 	}
 	for _, c := range []struct {
-		names int
-		route string
-	}{{999, "/api/echo/route"}, {1000, ""}} {
-		got := table.Decide(Request{Method: "GET", Target: "/api/echo", Proto: "HTTP/1.1", Host: "x", Header: header(c.names)})
+		names   int
+		chunked bool
+		route   string
+	}{{999, false, "/api/echo/route"}, {1000, false, ""}, {999, true, ""}} {
+		got := table.Decide(Request{Method: "GET", Target: "/api/echo", Proto: "HTTP/1.1", Host: "x", Header: header(c.names), Chunked: c.chunked})
 		if got.Route != c.route {
-			t.Errorf("%d headers plus Host: got %+v", c.names, got)
+			t.Errorf("%d headers plus Host, chunked %v: got %+v", c.names, c.chunked, got)
 		}
 	}
 }

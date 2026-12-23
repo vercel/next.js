@@ -82,11 +82,12 @@ func (s *directState) choose(r *http.Request) *goUpstream {
 		return nil
 	}
 	d := s.table.Decide(routing.Request{
-		Method: r.Method,
-		Target: r.RequestURI,
-		Proto:  r.Proto,
-		Host:   r.Host,
-		Header: r.Header,
+		Method:  r.Method,
+		Target:  r.RequestURI,
+		Proto:   r.Proto,
+		Host:    r.Host,
+		Header:  r.Header,
+		Chunked: len(r.TransferEncoding) > 0,
 	})
 	// A route's worker is missing until Node has started it: the first
 	// request to a route goes through Node, which starts it and then

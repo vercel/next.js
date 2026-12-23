@@ -17,6 +17,9 @@ type Request struct {
 	// Header fields by canonical name ("Accept-Encoding"), one entry per
 	// line the client sent, without Host. An http.Header can be passed as is.
 	Header map[string][]string
+	// Whether the request body is chunked. Go's server takes Transfer-Encoding
+	// out of Header, but Node counts that line too.
+	Chunked bool
 }
 
 // Decision is Decide's answer.
@@ -111,11 +114,17 @@ func (t *Table) checkRequest(r Request) string {
 			}
 		}
 	}
-	// One line per name (repeated names go to Node below), plus Host.
-	if len(r.Header)+1 > nodeMaxHeaderLines {
+	// One line per name (repeated names go to Node below), plus Host and,
+	// for a chunked request, the Transfer-Encoding line Go took out.
+	lines := len(r.Header) + 1
+	size := len(r.Method) + len(r.Target) + len(r.Proto) + 4 + len("Host") + len(r.Host) + 4
+	if r.Chunked {
+		lines++
+		size += len("Transfer-Encoding") + len("chunked") + 4
+	}
+	if lines > nodeMaxHeaderLines {
 		return "more header lines than Node handles"
 	}
-	size := len(r.Method) + len(r.Target) + len(r.Proto) + 4 + len("Host") + len(r.Host) + 4
 	for name, values := range r.Header {
 		// Node keeps only the first line of some headers and joins others;
 		// with one line per name both are the same.
