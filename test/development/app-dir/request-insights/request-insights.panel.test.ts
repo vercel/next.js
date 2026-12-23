@@ -969,11 +969,15 @@ describe('request insights', () => {
         )
         return {
           label: popup?.getAttribute('aria-label') ?? '',
+          spanLabel:
+            popup?.querySelector('.request-insights-context-preview strong')
+              ?.textContent ?? '',
           text: popup?.textContent ?? '',
         }
       })
 
       expect(state.label).toMatch(/^Actions for span .+/)
+      expect(state.spanLabel).not.toBe('')
       expect(state.text).toContain('Copy span ID')
       expect(state.text).toContain('Copy agent prompt')
       return state
@@ -1030,7 +1034,9 @@ describe('request insights', () => {
         return testWindow.__requestInsightsCopiedValue ?? ''
       })
       expect(copied).toContain(selectedRequestId)
-      expect(copied).toContain(spanId)
+      expect(copied).toContain(
+        `focus on span ${spanId} (${spanMenu.spanLabel}).`
+      )
     })
 
     for (const failure of ['unavailable', 'rejected']) {
