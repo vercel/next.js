@@ -20,6 +20,9 @@ type Request struct {
 	// Whether the request body is chunked. Go's server takes Transfer-Encoding
 	// out of Header, but Node counts that line too.
 	Chunked bool
+	// Whether a chunked body announces trailers. Go's server takes that
+	// Trailer line out of Header.
+	Trailers bool
 }
 
 // Decision is Decide's answer.
@@ -67,9 +70,8 @@ func (t *Table) Decide(r Request) Decision {
 // fields that Go's proxy and Node's client treat differently. With an
 // Idempotency-Key, Go's client may send a bodyless request again when the
 // worker closes a reused connection before answering; Node's never does.
-// Go's server takes Trailer out of a chunked request's header, so those
-// aren't caught here. Known difference: the handler then sees the trailers'
-// names without values, and through Node neither.
+// A chunked request's Trailer isn't in Header; checkRequest looks at
+// Trailers for it.
 var headersNodeHandles = []string{"Upgrade", "Expect", "Te", "Trailer", "Proxy-Connection", "Idempotency-Key", "X-Idempotency-Key"}
 
 // nodeMaxHeaderLines is how many request header lines Node handles: with
@@ -113,6 +115,9 @@ func (t *Table) checkRequest(r Request) string {
 				return "header " + name
 			}
 		}
+	}
+	if r.Trailers {
+		return "header Trailer"
 	}
 	// One line per name (repeated names go to Node below), plus Host and,
 	// for a chunked request, the Transfer-Encoding line Go took out.

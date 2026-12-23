@@ -109,6 +109,18 @@ func TestRequestsWithABodyGoToTheWorker(t *testing.T) {
 	fx.noNode(t)
 }
 
+func TestAnUploadWithTrailersGoesToNode(t *testing.T) {
+	fx := startDirect(t, echoBody)
+	c := fx.connect(t)
+	c.send(post + "Transfer-Encoding: chunked\r\nTrailer: X-Checksum\r\n\r\n5\r\nhello\r\n0\r\nX-Checksum: abc\r\n\r\n")
+	if _, body := c.response(); body != "node" {
+		t.Fatalf("answer %q", body)
+	}
+	if body, _ := io.ReadAll((<-fx.node).Body); string(body) != "hello" {
+		t.Errorf("Node got the body %q", body)
+	}
+}
+
 func TestAWorkerThatCannotBeReachedHandsTheBodyToNode(t *testing.T) {
 	fx := startWithoutWorker(t)
 	c := fx.connect(t)
