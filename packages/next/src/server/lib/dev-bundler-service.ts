@@ -54,16 +54,14 @@ export class DevBundlerService {
       hotReloader.setReactDebugChannel.bind(hotReloader)
     this.sendErrorsToBrowser = hotReloader.sendErrorsToBrowser.bind(hotReloader)
 
-    if (requestInsightsEnabled) {
-      this.unsubscribeRequestInsights = subscribeRequestInsights(
-        createRequestInsightsPublisher((insight) => {
-          hotReloader.send({
-            type: HMR_MESSAGE_SENT_TO_BROWSER.REQUEST_INSIGHTS_WINDOW_UPDATE,
-            insight,
-          })
+    this.unsubscribeRequestInsights = subscribeRequestInsights(
+      createRequestInsightsPublisher((insight) => {
+        hotReloader.send({
+          type: HMR_MESSAGE_SENT_TO_BROWSER.REQUEST_INSIGHTS_WINDOW_UPDATE,
+          insight,
         })
-      )
-    }
+      })
+    )
   }
 
   public close: NextJsHotReloaderInterface['close'] = () => {
