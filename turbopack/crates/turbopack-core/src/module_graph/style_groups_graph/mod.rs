@@ -364,8 +364,8 @@ async fn collect_chunk_groups(
     let mut next_css_id: usize = 0;
     let mut chunk_groups: Vec<Vec<usize>> = Vec::new();
 
-    for (i, chunk_group) in all_chunk_groups.iter().enumerate() {
-        let ordered_entries = batches_graph.get_ordered_entries(chunk_group, i)?;
+    for (&id, chunk_group) in all_chunk_groups.iter() {
+        let ordered_entries = batches_graph.get_ordered_entries(chunk_group, id)?;
         let mut entries = Vec::with_capacity(chunk_group.entries_count());
         for entry in ordered_entries {
             entries.push(batches_graph.get_entry_index(entry).await?);
