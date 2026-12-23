@@ -143,7 +143,7 @@ describe('switchyard-go direct path', () => {
       expect((await received('/go/echo', browser)).requestURI).toBe('/go/echo')
       const cases: Array<[string, string | undefined]> = [
         ['gzip, deflate, br, zstd', 'gzip'],
-        // gzhttp only sends gzip (switchyard/compress.go).
+        // gzhttp only sends gzip (switchyard/httpserver/compress.go).
         ['deflate', undefined],
         ['br', undefined],
       ]

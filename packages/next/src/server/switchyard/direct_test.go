@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/klauspost/compress/gzhttp"
+
+	"github.com/vercel/next.js/packages/next/src/server/switchyard/httpserver"
 )
 
 // directFixture is Switchyard with a stub Node and a stub route.go worker.
@@ -79,7 +81,7 @@ func startDirectWithTimeout(t *testing.T, requestTimeout time.Duration, worker h
 	public := ln.Addr().(*net.TCPAddr)
 	fx.switchyard = newSwitchyard(newProxy(node.Listener.Addr().String(), public, 4*time.Second, testToken), public, 4*time.Second)
 	srv := newServer(fx.switchyard, 4*time.Second, time.Minute, requestTimeout, 16<<10)
-	go srv.Serve(clientSocketListener{ln})
+	go srv.Serve(httpserver.Listener{Listener: ln})
 	t.Cleanup(func() { srv.Close() })
 	fx.addr = ln.Addr().String()
 
