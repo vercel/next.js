@@ -1,6 +1,7 @@
 import { nextTestSetup } from 'e2e-utils'
 import { retry, waitForNoRedbox } from 'next-test-utils'
 import type { Page } from 'playwright'
+import { openRequestInsightsPanel } from './request-insights-panel-utils'
 import type { RequestInsight } from './request-insights.types'
 
 describe('request insights', () => {
