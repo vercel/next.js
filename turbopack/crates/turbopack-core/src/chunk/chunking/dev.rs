@@ -153,6 +153,64 @@ pub async fn app_vendors_split(
     Ok(())
 }
 
+/// Splits the chunk items of one set of chunk groups by the same heuristics as
+/// [app_vendors_split]: app code and vendor code, vendor code by node_modules package name when
+/// it is large, and parts that are too small are folded together into a remaining part. Unlike
+/// [app_vendors_split], it doesn't split by folder, doesn't create chunks, and doesn't handle
+/// chunk items without a module. The caller limits the size of the resulting chunks instead.
+///
+/// Used for commons chunking in development, see
+/// [`crate::chunk::chunking::production::CandidateMode::DevCommons`].
+pub fn dev_heuristic_buckets(
+    chunk_items: Vec<&ChunkItemOrBatchWithInfo>,
+) -> Result<Vec<Vec<&ChunkItemOrBatchWithInfo>>> {
+    let mut app_chunk_items = Vec::new();
+    let mut vendors_chunk_items = Vec::new();
+    for item in chunk_items {
+        let ChunkItemOrBatchWithInfo::ChunkItem { asset_ident, .. } = &item else {
+            bail!("Batch items are not supported");
+        };
+        if is_app_code(asset_ident) {
+            app_chunk_items.push(item);
+        } else {
+            vendors_chunk_items.push(item);
+        }
+    }
+    let mut buckets = Vec::new();
+    let mut remaining = Vec::new();
+    match chunk_size(&app_chunk_items) {
+        ChunkSize::Small => remaining.extend(app_chunk_items),
+        ChunkSize::Perfect | ChunkSize::Large => buckets.push(app_chunk_items),
+    }
+    match chunk_size(&vendors_chunk_items) {
+        ChunkSize::Small => remaining.extend(vendors_chunk_items),
+        ChunkSize::Perfect => buckets.push(vendors_chunk_items),
+        ChunkSize::Large => {
+            let mut map = FxIndexMap::<_, Vec<_>>::default();
+            for item in vendors_chunk_items {
+                let ChunkItemOrBatchWithInfo::ChunkItem { asset_ident, .. } = &item else {
+                    bail!("Batch items are not supported");
+                };
+                map.entry(package_name(asset_ident)).or_default().push(item);
+            }
+            let mut package_remaining = Vec::new();
+            for list in map.into_values() {
+                match chunk_size(&list) {
+                    ChunkSize::Small => package_remaining.extend(list),
+                    ChunkSize::Perfect | ChunkSize::Large => buckets.push(list),
+                }
+            }
+            if !package_remaining.is_empty() {
+                buckets.push(package_remaining);
+            }
+        }
+    }
+    if !remaining.is_empty() {
+        buckets.push(remaining);
+    }
+    Ok(buckets)
+}
+
 /// Split chunk items by node_modules package name. Continues splitting with
 /// [folder_split] if necessary.
 #[tracing::instrument(level = Level::TRACE, skip_all, fields(name = display(&name)))]

@@ -1,0 +1,4 @@
+{
+  "devCommonsChunking": true,
+  "scopeHoisting": false
+}

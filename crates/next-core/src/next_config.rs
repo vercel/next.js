@@ -1629,6 +1629,22 @@ pub const EDGE_CHUNKING_CONFIG_OPTION_NAMES: ChunkingConfigOptionNames =
         max_merge_chunk_size: None,
     };
 
+/// The chunking config for commons chunking of JS in development (see
+/// `ChunkingContext::dev_chunking_configs`), used by the client, Node.js server and edge server
+/// chunking contexts. The sizes are of unminified chunk items. Requests are cheap in development,
+/// since chunks are served locally and uncompressed.
+pub fn dev_ecmascript_chunking_config() -> ChunkingConfig {
+    ChunkingConfig {
+        min_chunk_size: 10_000,
+        max_chunk_count_per_group: 60,
+        max_merge_chunk_size: 100_000,
+        max_chunk_size: 1_000_000,
+        request_cost: Some(10_000),
+        generate_component_chunks: false,
+        ..Default::default()
+    }
+}
+
 /// Turbopack normalizes the size limits of a chunking config (see [`ChunkingConfig::normalized`]).
 /// Emits a warning when that adjusts the values of `config`, so that the user can fix the
 /// `experimental.turbopackChunking` options.
@@ -3273,6 +3289,21 @@ mod tests {
         let bytes = turbo_bincode::turbo_bincode_encode(&config).unwrap();
         let decoded: NextConfig = turbo_bincode::turbo_bincode_decode(&bytes).unwrap();
         assert_eq!(decoded.experimental.turbopack_module_federation, *original);
+    }
+
+    #[test]
+    fn test_dev_chunking_config() {
+        let config = dev_ecmascript_chunking_config();
+        assert_eq!(config.min_chunk_size, 10_000);
+        assert_eq!(config.max_chunk_count_per_group, 60);
+        assert_eq!(config.max_merge_chunk_size, 100_000);
+        assert_eq!(config.max_chunk_size, 1_000_000);
+        assert_eq!(config.request_cost, Some(10_000));
+        assert!(!config.generate_component_chunks);
+        // The sizes are consistent, so Turbopack doesn't adjust them.
+        let normalized = config.normalized();
+        assert_eq!(normalized.max_chunk_size, config.max_chunk_size);
+        assert_eq!(normalized.max_merge_chunk_size, config.max_merge_chunk_size);
     }
 
     #[test]
