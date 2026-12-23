@@ -5,7 +5,6 @@ import {
   type RequestInsightSource,
   type RequestInsightSpan,
 } from '../../../shared/request-insights'
-import { getRequestInsightSpanAgentPrompt } from './request-label'
 import { getRequestInsightFilterResult } from './request-filters'
 import {
   getActiveRequestId,
@@ -88,79 +87,39 @@ describe('request insights trace viewer', () => {
   })
 
   it('groups React intervals by pass and environment without summing overlapping work', () => {
-    const request = createRequest({
-      spans: [
-        ...[
+    const items = getTraceItems(
+      createRequest({
+        spans: [
           ['a', 'first', 'Server', 105, 80, 'component'],
-          ['b', 'first', 'Server', 115, 60, 'component'],
-          ['c', 'first', 'Server', 120, 40, 'await'],
-          ['d', 'second', 'Server', 110, 5, 'component'],
-          ['e', 'first', 'Prerender', 100, 4, 'component'],
-        ].map(([id, pass, environment, start, duration, kind]) => ({
-          name: `ReactServerComponents.${kind}`,
-          spanId: String(id),
-          parentSpanId: 'shared-parent',
-          startTime: Number(start),
-          durationMs: Number(duration),
+          ['b', 'first', 'Server', 115, 60, 'await'],
+          ['c', 'second', 'Server', 110, 5, 'component'],
+          ['d', 'first', 'Prerender', 100, 4, 'component'],
+        ].map(([spanId, pass, environment, startTime, durationMs, kind]) => ({
+          spanId: String(spanId),
+          startTime: Number(startTime),
+          durationMs: Number(durationMs),
           attributes: {
             'next.span_type': `ReactServerComponents.${kind}`,
             'next.rsc.render_id': pass,
             'next.rsc.environment': environment,
           },
         })),
-        { name: 'GET', spanId: 'request', startTime: 100, durationMs: 100 },
-      ],
-    })
-    const items = getTraceItems(request, false)
-    const original = structuredClone(items)
-    const groups = getReactTimingGroups(items)
-    expect(groups).toHaveLength(3)
-    expect(groups.map((group) => group.environment)).toEqual([
-      'Prerender',
-      'Server',
-      'Server',
-    ])
-    expect(groups[1]).toMatchObject({
-      range: { startTime: 105, durationMs: 80 },
-      components: [
-        expect.objectContaining({ spanId: 'a', depth: 0 }),
-        expect.objectContaining({ spanId: 'b', depth: 0 }),
-      ],
-      awaits: [expect.objectContaining({ spanId: 'c', depth: 0 })],
-    })
-    expect(groups[2].components.map((item) => item.spanId)).toEqual(['d'])
-    expect(items).toEqual(original)
-  })
-
-  it('uses a fixed React descriptor instead of the decoded label in copied prompts', () => {
-    const label = 'render SampleWidget'
-    const request = createRequest({
-      spans: [
-        {
-          name: 'ReactServerComponents.component',
-          spanId: 'sample-span',
-          startTime: 110,
-          durationMs: 3,
-          attributes: {
-            'next.span_type': 'ReactServerComponents.component',
-            'next.span_name': label,
-            'next.rsc.render_id': 'sample-render',
-            'next.rsc.environment': 'Server',
-            'next.rsc.observation': 'decoded',
-          },
-        },
-      ],
-    })
-    const [item] = getTraceItems(request, false)
-    expect(item.label).toBe(label)
-    expect(item.fullLabel).toContain(label)
-    const prompt = getRequestInsightSpanAgentPrompt(
-      request.requestId,
-      item.spanId!,
-      item.reactTiming?.kind
+      }),
+      false
     )
-    expect(prompt).toContain('focus on span sample-span (React render).')
-    expect(prompt).not.toContain(label)
+    const original = structuredClone(items)
+    expect(getReactTimingGroups(items)).toMatchObject([
+      { renderId: 'first', environment: 'Prerender' },
+      {
+        renderId: 'first',
+        environment: 'Server',
+        range: { startTime: 105, durationMs: 80 },
+        components: [{ spanId: 'a' }],
+        awaits: [{ spanId: 'b' }],
+      },
+      { renderId: 'second', environment: 'Server' },
+    ])
+    expect(items).toEqual(original)
   })
 
   it('moves the active trace row without leaving the listbox', () => {

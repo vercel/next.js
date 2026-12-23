@@ -620,6 +620,9 @@ describe('request insights', () => {
       createRequestId: () => 'untraced',
     })
     expect(getRequestInsightsSnapshot().requests).toEqual([])
+    expect(
+      getRequestInsightForDebugRequest('untraced', 'untraced')
+    ).toBeDefined()
     completeRequestInsight(identity)
     expect(
       getRequestInsightForDebugRequest('untraced', 'untraced')
