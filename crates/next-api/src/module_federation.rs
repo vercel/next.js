@@ -49,7 +49,7 @@ impl ModuleFederationEndpoint {
         let config = self
             .project
             .next_config()
-            .turbopack_module_federation(project_path.clone())
+            .turbopack_module_federation_for_client(project_path.clone(), true)
             .await?;
         let source: Vc<Box<dyn Source>> = *module_federation_container_source(
             project_path,

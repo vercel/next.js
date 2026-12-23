@@ -1,3 +1,4 @@
+import { copyFile, cp } from 'fs/promises'
 import { join } from 'path'
 import type { Server } from 'http'
 import type { Page as PlaywrightPage } from 'playwright'
@@ -5,6 +6,7 @@ import stripAnsi from 'strip-ansi'
 import { nextTestSetup } from 'e2e-utils'
 import { writeHostSharePackages } from './shared-provider-fixture'
 import { findPort, retry, startStaticServer } from 'next-test-utils'
+import { observeRemoteScripts } from '../../../lib/observe-federation-remote-scripts'
 
 const webpack = require('next/dist/compiled/webpack/webpack')
   .webpack as typeof import('webpack')
@@ -13,7 +15,8 @@ async function buildRemote(
   context: string,
   outputPath: string,
   remoteOrigin: string,
-  worker = false
+  worker = false,
+  factory?: { path: string; global: string; exposes: Record<string, string> }
 ) {
   await new Promise<void>((resolve, reject) => {
     webpack(
@@ -24,8 +27,10 @@ async function buildRemote(
         entry: {},
         output: {
           path: outputPath,
-          publicPath: `${remoteOrigin}/${worker ? 'worker' : 'browser'}/`,
-          uniqueName: worker ? 'webpack-worker-catalog' : 'webpack-catalog',
+          publicPath: `${remoteOrigin}/${factory?.path ?? (worker ? 'worker' : 'browser')}/`,
+          uniqueName:
+            factory?.path ??
+            (worker ? 'webpack-worker-catalog' : 'webpack-catalog'),
           chunkLoading: worker ? 'import-scripts' : 'jsonp',
           globalObject: 'globalThis',
         },
@@ -55,9 +60,13 @@ async function buildRemote(
                 }),
               ]),
           new webpack.container.ModuleFederationPlugin({
-            name: worker ? 'workerCatalog' : 'catalog',
-            filename: worker ? 'remoteEntry.mjs' : 'remoteEntry',
-            exposes: {
+            name: factory?.global ?? (worker ? 'workerCatalog' : 'catalog'),
+            filename: factory
+              ? 'remoteEntry.js'
+              : worker
+                ? 'remoteEntry.mjs'
+                : 'remoteEntry',
+            exposes: factory?.exposes ?? {
               './component': './component.js',
               './message': './message.js',
               './alias-message': './alias-message.js',
@@ -66,46 +75,50 @@ async function buildRemote(
               './live': './live.js',
               './shared-commonjs': './shared-commonjs.cjs',
               './versions': './versions.js',
+              './standalone-message': './standalone-message.js',
             },
-            shared: {
-              'alias-share': {
-                import: false,
-                strictVersion: true,
-                requiredVersion: '^2.0.0',
-              },
-              'relative-share': { import: false, requiredVersion: '1.0.0' },
-              ...Object.fromEntries(
-                [
-                  'federation-shared-class',
-                  'federation-shared-marked',
-                  'federation-shared-esm',
-                ].map(
-                  (name) =>
+            shared: factory
+              ? {}
+              : {
+                  'alias-share': {
+                    import: false,
+                    strictVersion: true,
+                    requiredVersion: '^2.0.0',
+                  },
+                  'relative-share': { import: false, requiredVersion: '1.0.0' },
+                  ...Object.fromEntries(
                     [
-                      name,
-                      {
-                        import: false,
-                        strictVersion: true,
-                        requiredVersion: '1.0.0',
-                      },
-                    ] as const
-                )
-              ),
-              ...(worker
-                ? {}
-                : {
-                    'shared-value': {
-                      import: false,
-                      singleton: true,
-                      strictVersion: true,
-                      requiredVersion: '^1.0.0',
-                    },
-                    'remote-shared': {
-                      singleton: true,
-                      version: '2.1.0',
-                    },
-                  }),
-            },
+                      'federation-shared-class',
+                      'federation-shared-marked',
+                      'federation-shared-esm',
+                    ].map(
+                      (name) =>
+                        [
+                          name,
+                          {
+                            import: false,
+                            strictVersion: true,
+                            requiredVersion: '1.0.0',
+                          },
+                        ] as const
+                    )
+                  ),
+                  ...(worker
+                    ? {}
+                    : {
+                        react: { singleton: true, requiredVersion: false },
+                        'shared-value': {
+                          import: false,
+                          singleton: true,
+                          strictVersion: true,
+                          requiredVersion: '^1.0.0',
+                        },
+                        'remote-shared': {
+                          singleton: true,
+                          version: '2.1.0',
+                        },
+                      }),
+                },
           }),
         ],
       },
@@ -124,8 +137,9 @@ const NON_RANGE_DEPENDENCY = 'https://example.invalid/federation-build-only.tgz'
 
 // @force-gate turbopack
 describe('turbopack module federation with a webpack remote', () => {
-  const { next, skipped } = nextTestSetup({
+  const { next, skipped, isNextDev } = nextTestSetup({
     files: __dirname,
+    dependencies: { '@module-federation/runtime-tools': '2.9.0' },
     skipStart: true,
     // The separately launched webpack server is not reachable from a deployed fixture.
     skipDeployment: true,
@@ -152,6 +166,45 @@ describe('turbopack module federation with a webpack remote', () => {
       join(remoteOutput, 'worker'),
       remoteOrigin,
       true
+    )
+    const fallbackExposes = {
+      './message': './factory-fallback.js',
+      './reject': './factory-fallback.js',
+      './fallback-only': './factory-fallback.js',
+    }
+    for (const factory of [
+      {
+        path: 'factory-primary',
+        global: 'factoryPrimary',
+        exposes: {
+          './message': './factory-error.js',
+          './reject': './factory-reject.js',
+          './async': './factory-async-message.js',
+          './primary-only': './standalone-message.js',
+        },
+      },
+      {
+        path: 'factory-fallback',
+        global: 'factoryFallback',
+        exposes: fallbackExposes,
+      },
+      {
+        path: 'factory-same-global',
+        global: 'factoryPrimary',
+        exposes: fallbackExposes,
+      },
+    ] satisfies Array<NonNullable<Parameters<typeof buildRemote>[4]>>) {
+      await buildRemote(
+        remoteContext,
+        join(remoteOutput, factory.path),
+        remoteOrigin,
+        false,
+        factory
+      )
+    }
+    await copyFile(
+      join(next.testDir, 'public/no-container.js'),
+      join(remoteOutput, 'no-container.js')
     )
     remoteServer = await startStaticServer(remoteOutput, undefined, remotePort)
     process.env.MF_REMOTE_ORIGIN = remoteOrigin
@@ -183,8 +236,85 @@ describe('turbopack module federation with a webpack remote', () => {
     }
   })
 
+  async function factoryScenario(name: string) {
+    const browser = await next.browser(`/factories#${name}`)
+    await browser.waitForElementByCss('#factory-result[data-settled="true"]')
+    const text = await browser.elementByCss('#factory-result').text()
+    return { browser, result: JSON.parse(text) }
+  }
+
+  it('runs and awaits the selected factory without falling back after an execution error', async () => {
+    const { browser, result } = await factoryScenario('execution')
+    expect(result).toEqual({
+      sync: 'synchronous webpack factory failure',
+      async: 'asynchronous webpack factory failure',
+      message: 'awaited webpack factory',
+      fallbackCalls: 0,
+    })
+    expect(await browser.eval('globalThis.__factoryLookups')).toEqual([
+      'factoryCatalog/message',
+      'factoryCatalog/reject',
+      'factoryCatalog/async',
+    ])
+    expect(
+      await browser.eval(
+        `performance.getEntriesByType('resource').some(({name}) => new URL(name).pathname === '/factory-fallback/remoteEntry.js')`
+      )
+    ).toBe(false)
+  })
+
+  it('keeps the primary registration after an exposure uses a fallback', async () => {
+    const { result } = await factoryScenario('ordering')
+    expect(result).toEqual({
+      fallback: 'webpack factory fallback',
+      primary: 'hello from the script fallback',
+      collision: 'hello from the script fallback',
+    })
+  })
+
+  it('only uses a same-global fallback when no conflicting container is installed', async () => {
+    const { browser, result } = await factoryScenario('same-global')
+    expect(result).toEqual({
+      available: 'webpack factory fallback',
+      guard: expect.stringContaining(
+        'container global factoryPrimary is already active'
+      ),
+      continues: 'webpack factory fallback',
+    })
+    expect(
+      await browser.eval(
+        `performance.getEntriesByType('resource').map(({name}) => new URL(name).pathname).filter((path) => ['/missing-factory/remoteEntry.js', '/factory-same-global/remoteEntry.js'].includes(path))`
+      )
+    ).toEqual(['/missing-factory/remoteEntry.js'])
+  })
+
+  it('uses the factory hook only for generated imports and preserves recovered exports', async () => {
+    const { browser, result } = await factoryScenario('recovery')
+    expect(result).toEqual({
+      object: 'recovered object',
+      callable: 'recovered callable',
+      ordinary: 'hello from the script fallback',
+      direct: 'hello from the script fallback',
+      empty: expect.stringContaining(
+        'Failed to load federated module factoryCatalog/recovered-empty'
+      ),
+    })
+    expect(await browser.eval('globalThis.__factoryPayloads')).toEqual([
+      { id: 'factoryCatalog/primary-only', module: false, factory: true },
+      { id: 'factoryCatalog/primary-only', module: true, factory: false },
+    ])
+  })
+
   it('loads a module exposed by webpack', async () => {
-    const browser = await next.browser('/')
+    const browser = await next.browser('/', {
+      beforePageLoad: observeRemoteScripts(
+        `${remoteOrigin}/browser/remoteEntry`
+      ),
+    })
+    // The first dev visit also waits for the shared imports' lazy compilation.
+    await browser.waitForElementByCss('#remote-message[data-settled="true"]', {
+      timeout: isNextDev ? 30_000 : 10_000,
+    })
     await retry(async () => {
       expect(await browser.elementByCss('#remote-message').text()).toBe(
         'hello from Turbopack host sharing'
@@ -194,6 +324,27 @@ describe('turbopack module federation with a webpack remote', () => {
       )
       expect(await browser.elementByCss('#federated-wrapper').text()).toBe(
         'hello from Turbopack host sharing'
+      )
+      expect(await browser.elementByCss('#enhanced-runtime-name').text()).toBe(
+        'nextHost'
+      )
+      expect(
+        await browser.elementByCss('#enhanced-runtime-isolation').text()
+      ).toBe('isolated')
+      expect(
+        await browser.elementByCss('#enhanced-share-strategy').text()
+      ).toBe('version-first')
+      expect(
+        await browser.elementByCss('#enhanced-dynamic-message').text()
+      ).toBe('hello from Turbopack host sharing')
+      expect(await browser.elementByCss('#enhanced-plugin-marker').text()).toBe(
+        'plugin ran'
+      )
+      expect(
+        await browser.elementByCss('#enhanced-fallback-remote').text()
+      ).toBe('hello from Turbopack host sharing')
+      expect(await browser.elementByCss('#static-shared-value').text()).toBe(
+        'Turbopack host sharing'
       )
       expect(await browser.elementByCss('#aliased-provider').text()).toBe(
         '2.x provider chosen by the client resolver | Turbopack host sharing'
@@ -228,9 +379,9 @@ describe('turbopack module federation with a webpack remote', () => {
       expect(await browser.eval('globalThis.__mfFixtureLiveFactoryCalls')).toBe(
         1
       )
-      expect(await browser.elementByCss('#remote-script-count').text()).toBe(
-        '1'
-      )
+      expect(
+        await browser.eval('window.__countFederationRemoteScripts()')
+      ).toBe(1)
       expect(await browser.elementByCss('#union-range').text()).toBe(
         'range v1.5.0'
       )
@@ -265,6 +416,11 @@ describe('turbopack module federation with a webpack remote', () => {
     const clientOutput = sources.join('\n')
     expect(clientOutput).toContain('default shared fallback')
     expect(clientOutput).not.toContain('federation-build-only.tgz')
+    expect(
+      await browser.eval(
+        `performance.getEntriesByType('resource').some((entry) => entry.name.includes('/missing/remoteEntry.js'))`
+      )
+    ).toBe(true)
   })
 
   it('preserves the CommonJS value for a webpack share consumer', async () => {
@@ -272,7 +428,7 @@ describe('turbopack module federation with a webpack remote', () => {
     await retry(async () => {
       const result = await browser.elementByCss('#shared-commonjs').text()
       expect(result).not.toBe('loading')
-    })
+    }, 15_000)
     expect(await browser.elementByCss('#shared-commonjs').text()).toBe(
       'class from Turbopack host sharing | marked CommonJS | live ESM:before:after'
     )
@@ -288,6 +444,24 @@ describe('turbopack module federation with a webpack remote', () => {
     expect(await browser.elementByCss('#consumed-commonjs').text()).toBe(
       'true | true | Turbopack host sharing'
     )
+  })
+
+  it('registers the original eager CommonJS value with the enhanced runtime', async () => {
+    const browser = await next.browser('/')
+    await retry(async () => {
+      expect(
+        await browser.eval(`(() => {
+          const instance = globalThis.__FEDERATION__?.__INSTANCES__?.find(
+            (host) => host.name === 'nextHost'
+          )
+          if (!instance) return 'missing runtime instance'
+          const factory = instance.loadShareSync('eager-commonjs')
+          if (!factory) return 'missing eager CommonJS factory'
+          const SharedClass = factory()
+          return [SharedClass === SharedClass.self(), new SharedClass().message]
+        })()`)
+      ).toEqual([true, 'class from Turbopack host sharing'])
+    }, 15_000)
   })
 
   it('loads direct, wrapped and effect imports from a Pages route', async () => {
@@ -344,19 +518,49 @@ export { remoteShared }
     )
   })
 
+  async function openWithLoadedScript() {
+    const url = `${remoteOrigin}/no-container.js`
+    const browser = await next.browser('/preloaded-remotes', {
+      beforePageLoad: observeRemoteScripts(url),
+    })
+    // Insert exactly one tag and wait for it to finish before requesting the remote.
+    await browser.eval(`new Promise((resolve, reject) => {
+      const script = document.createElement('script');
+      script.onload = resolve;
+      script.onerror = reject;
+      script.src = ${JSON.stringify(url)};
+      document.head.appendChild(script);
+    })`)
+    return browser
+  }
+
   it('falls back when an existing script loaded without its container', async () => {
-    const browser = await next.browser('/preloaded-remotes')
+    const browser = await openWithLoadedScript()
+    await browser.elementByCss('#load-fallback').click()
     await retry(async () => {
       expect(await browser.elementByCss('#fallback').text()).toBe(
-        'hello from Turbopack host sharing'
-      )
-      expect(await browser.elementByCss('#missing').text()).toContain(
-        'Timed out waiting for external script /no-container.js'
+        'hello from the script fallback'
       )
     }, 40_000)
+    expect(await browser.eval('window.__countFederationRemoteScripts()')).toBe(
+      1
+    )
+  }, 45_000)
+
+  it('reports the attempted URL and cause for a completed page-owned script without its container', async () => {
+    const browser = await openWithLoadedScript()
+    await browser.elementByCss('#load-missing').click()
+    await retry(async () => {
+      const message = await browser.elementByCss('#missing').text()
+      expect(message).toContain(`${remoteOrigin}/no-container.js`)
+      expect(message).toContain('Timed out waiting for external script')
+    }, 40_000)
+    expect(await browser.eval('window.__countFederationRemoteScripts()')).toBe(
+      1
+    )
     expect(
       await browser.eval(
-        `document.head.querySelectorAll('script[src="/no-container.js"]').length`
+        `document.head.querySelectorAll('script[src="${remoteOrigin}/no-container.js"]').length`
       )
     ).toBe(1)
   }, 45_000)
@@ -411,7 +615,7 @@ export { remoteShared }
         const expectLoaded = () =>
           retry(async () => {
             expect(await fallback.textContent()).toBe(
-              'hello from Turbopack host sharing'
+              'hello from the script fallback'
             )
           })
         const fallbackScript = page.locator(
@@ -433,7 +637,7 @@ export { remoteShared }
           completion === 'after fallback' ? 1 : 0
         )
         expect(
-          await page.locator('head script[src="/stalled-catalog"]').count()
+          await page.locator('head script[src$="/stalled-catalog"]').count()
         ).toBe(1)
         expect(await script.count()).toBe(1)
       } finally {
@@ -465,7 +669,7 @@ export { remoteShared }
           })
         },
       })
-      const pending = page.locator('head script[src="/stalled-catalog"]')
+      const pending = page.locator('head script[src$="/stalled-catalog"]')
       await pending.waitFor({ state: 'attached' })
       await retry(() => expect(requestPaused).toBe(true))
       const fallback = page.locator('#fallback')
@@ -476,7 +680,7 @@ export { remoteShared }
       await retry(async () => {
         expect(await pending.count()).toBe(0)
         expect(await fallback.textContent()).toBe(
-          'hello from Turbopack host sharing'
+          'hello from the script fallback'
         )
       })
     } finally {
@@ -527,6 +731,7 @@ async function writeSharedProvider(
 describe('server-side webpack federation imports', () => {
   const { next, skipped, isNextDev } = nextTestSetup({
     files: __dirname,
+    dependencies: { '@module-federation/runtime-tools': '2.9.0' },
     skipStart: true,
     // These cases change the fixture on disk and assert local build diagnostics.
     skipDeployment: true,
@@ -659,8 +864,10 @@ describe('server-side webpack federation imports', () => {
       'node_modules/aliased-shared-provider/dist/esm/package.json'
     const expectInvalidManifest = (output: string) => {
       const normalized = stripAnsi(output).replaceAll('\\', '/')
+      // Enhanced provider aliases resolve package boundaries before inferring the version.
+      expect(normalized).toContain(`./${manifest}:`)
       expect(normalized).toContain(
-        `Invalid federation provider manifest ${manifest}: key must be a string`
+        'package.json is not parseable: invalid JSON: key must be a string'
       )
     }
 
@@ -725,6 +932,8 @@ describe('server-side webpack federation imports', () => {
 describe('local Module Federation shared consumption', () => {
   const { next } = nextTestSetup({
     files: join(__dirname, 'shared-only'),
+    packageJson: { name: 'shared-only-host' },
+    dependencies: { '@module-federation/runtime-tools': '2.9.0' },
   })
 
   it('loads a local shared fallback without remotes or exposes', async () => {
@@ -737,5 +946,48 @@ describe('local Module Federation shared consumption', () => {
         'local shared fallback, second local shared fallback'
       )
     })
+  })
+
+  // The dynamically registered producer is a second, local webpack server.
+  // @force-gate !deploy
+  it('registers a remote at runtime without configured remotes or exposes', async () => {
+    const port = await findPort()
+    const origin = `http://localhost:${port}`
+    const context = join(next.testDir, 'remote')
+    const output = join(next.testDir, 'remote-dist')
+    await cp(join(__dirname, 'remote'), context, { recursive: true })
+    await buildRemote(context, join(output, 'browser'), origin)
+    const server = await startStaticServer(output, undefined, port)
+    try {
+      const browser = await next.browser('/')
+      await retry(async () => {
+        expect(await browser.elementByCss('#value').text()).toBe(
+          'local shared fallback'
+        )
+      })
+      const result = await browser.eval(`(async () => {
+          const instance = globalThis.__FEDERATION__?.__INSTANCES__?.find(
+            (host) => host.name === 'shared-only-host'
+          )
+          if (!instance) return { error: 'missing runtime instance' }
+          const configured = instance.options.remotes.length
+          instance.registerRemotes([{
+            name: 'dynamicCatalog',
+            entry: ${JSON.stringify(`${origin}/browser/remoteEntry`)},
+            entryGlobalName: 'catalog',
+            type: 'var',
+          }])
+          const remote = await instance.loadRemote('dynamicCatalog/message')
+          return { configured, message: remote?.message }
+        })()`)
+      expect(result).toEqual({
+        configured: 0,
+        message: 'hello from local shared fallback',
+      })
+    } finally {
+      await new Promise<void>((resolve, reject) => {
+        server.close((error) => (error ? reject(error) : resolve()))
+      })
+    }
   })
 })

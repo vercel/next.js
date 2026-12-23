@@ -248,12 +248,6 @@ pub async fn get_browser_runtime_code(
     )?;
 
     code.push_code(&*shared_runtime_utils_code.await?)?;
-    if support_module_federation {
-        code.push_code(
-            &*embed_static_code(asset_context, rcstr!("shared/runtime/module-federation.ts"))
-                .await?,
-        )?;
-    }
     if include_async_module_runtime {
         code.push_code(
             &*embed_static_code(asset_context, rcstr!("shared/runtime/async-module.ts")).await?,

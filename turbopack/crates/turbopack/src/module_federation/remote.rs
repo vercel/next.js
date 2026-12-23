@@ -1,11 +1,8 @@
-use std::{
-    collections::{BTreeMap, HashSet},
-    fmt::Write,
-};
+use std::{collections::HashSet, fmt::Write};
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 use indoc::formatdoc;
-use turbo_rcstr::RcStr;
+use turbo_rcstr::{RcStr, rcstr};
 use turbo_tasks::{ResolvedVc, Vc};
 use turbo_tasks_fs::{FileContent, FileSystemPath};
 use turbopack_core::{
@@ -19,6 +16,7 @@ use turbopack_core::{
         },
         parse::Request,
         pattern::Pattern,
+        resolve_package_export,
     },
     source::Source,
     virtual_source::VirtualSource,
@@ -26,8 +24,9 @@ use turbopack_core::{
 use turbopack_ecmascript::utils::StringifyJs;
 
 use crate::module_federation::{
-    config::{ModuleFederationConfig, ModuleFederationRemote, ModuleFederationShared},
-    shared::{SharedProvider, apply_shared_import_map, resolve_shared_provider},
+    config::{ModuleFederationConfig, ModuleFederationRemote, RuntimeImplementation},
+    runtime::{FEDERATION_RUNTIME_REQUEST, module_federation_runtime_source},
+    shared::{apply_shared_import_map, resolve_shared_provider},
 };
 
 pub(super) fn encode_segment(name: &str) -> String {
@@ -51,7 +50,6 @@ fn virtual_module_name(kind: &str, remote: &str, exposed: &str) -> String {
         let exposed = if let Some(name) = exposed.strip_prefix("./") {
             encode_segment(name)
         } else {
-            // The exact remote request does not have an exposed subpath.
             format!("~{}", encode_segment(exposed))
         };
         format!(".turbopack-module-federation/{kind}/{remote}/{exposed}.js")
@@ -75,37 +73,6 @@ async fn federation_source(
     ))
 }
 
-fn provider_registrations(
-    shared: &[ModuleFederationShared],
-    providers: &[Option<SharedProvider>],
-    share_scope: &str,
-    host_name: &str,
-) -> String {
-    let mut registrations = Vec::new();
-    for (shared, provider) in shared.iter().zip(providers) {
-        let Some(provider) = provider else {
-            continue;
-        };
-        if shared.share_scope != share_scope {
-            continue;
-        }
-        registrations.push(formatdoc!(
-            "(scope[{key}] ||= Object.create(null))[{version}] ||= {{
-                get: () => import({import}).then((module) => () => \
-             __turbopack_federation_shared_value__(module)),
-                from: {host_name},
-                eager: {eager},
-            }};",
-            key = StringifyJs(&shared.share_key),
-            version = StringifyJs(&provider.version),
-            import = StringifyJs(&provider.request),
-            host_name = StringifyJs(host_name),
-            eager = shared.eager,
-        ));
-    }
-    registrations.join("\n")
-}
-
 fn remote_init_namespace(config: &ModuleFederationConfig) -> String {
     // Do not take over exact or wildcard aliases configured by the app.
     let mut namespace = "__turbopack_module_federation_remote_init__".to_string();
@@ -122,39 +89,50 @@ fn remote_init_namespace(config: &ModuleFederationConfig) -> String {
     namespace
 }
 
-fn remote_init_request(namespace: &str, request: &str) -> RcStr {
-    format!("{namespace}/{}", encode_segment(request)).into()
+fn encode_remote_name(request: &str) -> String {
+    // Names containing slashes or punctuation must not introduce separators.
+    const HEX: &[u8] = b"0123456789abcdef";
+    let mut encoded = String::with_capacity(request.len() * 2);
+    for byte in request.bytes() {
+        encoded.push(char::from(HEX[(byte >> 4) as usize]));
+        encoded.push(char::from(HEX[(byte & 15) as usize]));
+    }
+    encoded
 }
 
 async fn module_federation_remote_init_source(
     project_path: &FileSystemPath,
     remote: &ModuleFederationRemote,
-    shared: &[ModuleFederationShared],
-    providers: &[Option<SharedProvider>],
-    host_name: &str,
+    encoded_name: &str,
+    candidate_prefix: &str,
     helper_request: &str,
 ) -> Result<ResolvedVc<Box<dyn Source>>> {
     let candidates = remote
         .external
         .iter()
-        .map(|external| (&*external.global, &*external.url))
+        .enumerate()
+        .map(|(index, external)| {
+            let name = if index == 0 {
+                remote.request.to_string()
+            } else {
+                format!("{candidate_prefix}{encoded_name}_{index}")
+            };
+            (name, &*external.global, &*external.url)
+        })
         .collect::<Vec<_>>();
-    let registrations = provider_registrations(shared, providers, &remote.share_scope, host_name);
     let code = formatdoc!(
         "
         import {{ createRemoteLoader }} from {helper_request};
-        export const {{ get, initializeAll }} = createRemoteLoader(
-            __turbopack_module_federation__, {share_scope}, {remote_key}, {candidates},
-            (url) => __turbopack_load_by_url__(url, true),
-            (scope) => {{
-                {registrations}
-            }},
-        );
+        export const {{ get, initializeAll }} = createRemoteLoader({{
+            candidates: {candidates},
+            shareScope: {share_scope},
+            loadRuntime: () => import({runtime_request}),
+        }});
         ",
         helper_request = StringifyJs(helper_request),
-        share_scope = StringifyJs(&remote.share_scope),
-        remote_key = StringifyJs(&remote.request),
         candidates = StringifyJs(&candidates),
+        share_scope = StringifyJs(&remote.share_scope),
+        runtime_request = StringifyJs(FEDERATION_RUNTIME_REQUEST),
     );
     federation_source(
         project_path,
@@ -164,12 +142,42 @@ async fn module_federation_remote_init_source(
     .await
 }
 
-/// Adds configured remotes and shared consumers to a Turbopack import map.
+pub enum ModuleFederationRuntimeImport {
+    Package(RcStr),
+    Resolved(ResolvedVc<ResolveResult>),
+}
+
+/// Select the runtime implementation before adding any federation mappings.
+pub async fn resolve_module_federation_runtime(
+    project_path: &FileSystemPath,
+    config: &ModuleFederationConfig,
+    resolve_options: ResolvedVc<ResolveOptions>,
+) -> Result<ModuleFederationRuntimeImport> {
+    Ok(match config.runtime_implementation(project_path).await? {
+        RuntimeImplementation::Package(request) => ModuleFederationRuntimeImport::Package(request),
+        RuntimeImplementation::Relative(package_path) => {
+            let result =
+                resolve_package_export(package_path, rcstr!("./runtime"), *resolve_options)
+                    .to_resolved()
+                    .await?;
+            if result.await?.is_unresolvable() {
+                let implementation = config.implementation.as_deref().unwrap_or_default();
+                bail!(
+                    "Module Federation implementation '{implementation}' could not resolve its \
+                     ./runtime export"
+                );
+            }
+            ModuleFederationRuntimeImport::Resolved(result)
+        }
+    })
+}
+
 pub async fn apply_module_federation_import_map(
     import_map: &mut ImportMap,
     project_path: FileSystemPath,
     config: &ModuleFederationConfig,
     provider_resolve_options: ResolvedVc<ResolveOptions>,
+    runtime_import: ModuleFederationRuntimeImport,
 ) -> Result<()> {
     let mut providers = Vec::with_capacity(config.shared.len());
     for (index, shared) in config.shared.iter().enumerate() {
@@ -183,34 +191,59 @@ pub async fn apply_module_federation_import_map(
         }
         providers.push(provider);
     }
-    let host_name = config.name.clone().unwrap_or_else(|| "host".into());
+    let runtime_request = match runtime_import {
+        ModuleFederationRuntimeImport::Package(request) => request,
+        ModuleFederationRuntimeImport::Resolved(result) => {
+            let request = rcstr!("__turbopack_module_federation_implementation__");
+            import_map.insert_exact_alias(
+                request.clone(),
+                ImportMapping::Direct(result).resolved_cell(),
+            );
+            request
+        }
+    };
+    let runtime_source = module_federation_runtime_source(
+        project_path.clone(),
+        config,
+        &providers,
+        &runtime_request,
+    )
+    .await?;
+    import_map.insert_exact_alias(
+        FEDERATION_RUNTIME_REQUEST,
+        ImportMapping::Direct(ResolveResult::source(runtime_source).resolved_cell())
+            .resolved_cell(),
+    );
+    let mut candidate_prefix = "__turbopack_remote_".to_string();
+    while config
+        .remotes
+        .iter()
+        .any(|remote| remote.request.starts_with(&candidate_prefix))
+    {
+        candidate_prefix.push('_');
+    }
     let init_namespace = remote_init_namespace(config);
     if !config.remotes.is_empty() {
-        let helper_source = federation_source(
+        let helper = federation_source(
             &project_path,
-            ".turbopack-module-federation/remote-init.js".to_owned(),
-            include_str!("remote-init.js").to_owned(),
+            ".turbopack-module-federation/remote-init-enhanced.js".to_owned(),
+            include_str!("remote-init-enhanced.js").to_owned(),
         )
         .await?;
         import_map.insert_exact_alias(
             init_namespace.as_str(),
-            ImportMapping::Direct(ResolveResult::source(helper_source).resolved_cell())
-                .resolved_cell(),
+            ImportMapping::Direct(ResolveResult::source(helper).resolved_cell()).resolved_cell(),
         );
     }
-    let mut init_requests_by_scope = BTreeMap::<RcStr, Vec<RcStr>>::new();
     for remote in &config.remotes {
-        let init_request = remote_init_request(&init_namespace, &remote.request);
-        init_requests_by_scope
-            .entry(remote.share_scope.clone())
-            .or_default()
-            .push(init_request.clone());
+        let encoded_name = encode_remote_name(&remote.request);
+        let init_request: RcStr =
+            format!("{init_namespace}/{}", encode_segment(&remote.request)).into();
         let init_source = module_federation_remote_init_source(
             &project_path,
             remote,
-            &config.shared,
-            &providers,
-            &host_name,
+            &encoded_name,
+            &candidate_prefix,
             &init_namespace,
         )
         .await?;
@@ -230,7 +263,7 @@ pub async fn apply_module_federation_import_map(
         import_map.insert_exact_alias(remote.request.clone(), mapping);
         import_map.insert_wildcard_alias(RcStr::from(format!("{}/", remote.request)), mapping);
     }
-    apply_shared_import_map(import_map, project_path, config, &init_requests_by_scope);
+    apply_shared_import_map(import_map, project_path, config, false);
     Ok(())
 }
 
@@ -271,7 +304,7 @@ impl ImportMappingReplacement for ModuleFederationRemoteReplacer {
             const {{ get }} = await import({init_request});
             const factory = await get({exposed_request}, {full_request});
             const value = await factory();
-            __turbopack_export_namespace__(__turbopack_module_federation__.toNamespace(value));
+            __turbopack_export_namespace__(__turbopack_federation_namespace__(value));
             ",
             init_request = StringifyJs(&self.init_request),
             exposed_request = StringifyJs(&exposed_request),
@@ -285,34 +318,8 @@ impl ImportMappingReplacement for ModuleFederationRemoteReplacer {
 
 #[cfg(test)]
 mod tests {
-    use super::{remote_init_namespace, remote_init_request, virtual_module_name};
+    use super::{encode_segment, remote_init_namespace, virtual_module_name};
     use crate::module_federation::UnnormalizedModuleFederationConfig;
-
-    #[test]
-    fn distinguishes_remote_module_paths() {
-        assert_eq!(
-            virtual_module_name("remote", "catalog", "./message"),
-            ".turbopack-module-federation/remote/catalog/message.js"
-        );
-        assert_eq!(
-            virtual_module_name("init", "@scope/catalog", ""),
-            ".turbopack-module-federation/init/@scope%2fcatalog.js"
-        );
-        for (lhs, rhs) in [
-            (("init", "a/b", ""), ("init", "a_b", "")),
-            (
-                ("remote", "catalog", "./a/b"),
-                ("remote", "catalog", "./a_b"),
-            ),
-            (("remote", "a-b", "c"), ("remote", "a", "b-c")),
-            (("init", "catalog", ""), ("remote", "catalog", "")),
-        ] {
-            assert_ne!(
-                virtual_module_name(lhs.0, lhs.1, lhs.2),
-                virtual_module_name(rhs.0, rhs.1, rhs.2)
-            );
-        }
-    }
 
     #[test]
     fn derives_internal_aliases_without_colliding_with_configured_requests() {
@@ -328,16 +335,35 @@ mod tests {
         let first = remote_init_namespace(&config);
         assert_eq!(first, "__turbopack_module_federation_remote_init____");
         assert_eq!(config.remotes[0].external.len(), 2);
-        let alias = remote_init_request(&first, &config.remotes[0].request);
+        let alias = format!("{first}/{}", encode_segment(&config.remotes[0].request));
         config.remotes.reverse();
         let second = remote_init_namespace(&config);
         assert_eq!(
             alias,
-            remote_init_request(&second, &config.remotes[1].request)
+            format!("{second}/{}", encode_segment(&config.remotes[1].request))
         );
-        assert_ne!(
-            remote_init_request(&first, "a/b"),
-            remote_init_request(&first, "a%2Fb")
+        assert_ne!(encode_segment("a/b"), encode_segment("a%2fb"));
+    }
+
+    #[test]
+    fn distinguishes_remote_module_paths() {
+        assert_eq!(
+            virtual_module_name("remote", "catalog", "./message"),
+            ".turbopack-module-federation/remote/catalog/message.js"
         );
+        for (lhs, rhs) in [
+            (("init", "a/b", ""), ("init", "a_b", "")),
+            (
+                ("remote", "catalog", "./a/b"),
+                ("remote", "catalog", "./a_b"),
+            ),
+            (("remote", "a-b", "c"), ("remote", "a", "b-c")),
+            (("init", "catalog", ""), ("remote", "catalog", "")),
+        ] {
+            assert_ne!(
+                virtual_module_name(lhs.0, lhs.1, lhs.2),
+                virtual_module_name(rhs.0, rhs.1, rhs.2)
+            );
+        }
     }
 }

@@ -1,9 +1,10 @@
 import type { ChildProcess } from 'child_process'
 import type { Server } from 'http'
-import { mkdir, readFile, rm, symlink, writeFile } from 'fs/promises'
+import { copyFile, mkdir, readFile, rm, symlink, writeFile } from 'fs/promises'
 import { join } from 'path'
 import execa from 'execa'
 import { isNextDeploy, nextTestSetup } from 'e2e-utils'
+import { observeRemoteScripts } from '../../../lib/observe-federation-remote-scripts'
 import {
   fetchViaHTTP,
   findPort,
@@ -78,6 +79,14 @@ async function buildRspack(
   )
 }
 
+function stopStaticServer(server: Server) {
+  return new Promise<void>((resolve, reject) => {
+    server.close((error) => (error ? reject(error) : resolve()))
+    // Enhanced remotes may retain active connections after the browser has closed.
+    server.closeAllConnections()
+  })
+}
+
 describeTurbopack('Turbopack host and Rspack v2 remote', () => {
   const { next, isNextDev } = nextTestSetup({
     files: join(__dirname, '../turbopack-module-federation-webpack-remote'),
@@ -135,6 +144,10 @@ describeTurbopack('Turbopack host and Rspack v2 remote', () => {
       remoteOrigin,
       true
     )
+    await copyFile(
+      join(next.testDir, 'public/no-container.js'),
+      join(remoteOutput, 'no-container.js')
+    )
     remoteServer = await startStaticServer(remoteOutput, undefined, port)
     process.env.MF_REMOTE_ORIGIN = remoteOrigin
     process.env.NEXT_PUBLIC_MF_REMOTE_ORIGIN = remoteOrigin
@@ -162,11 +175,7 @@ describeTurbopack('Turbopack host and Rspack v2 remote', () => {
 
   afterAll(async () => {
     if (remoteServer) {
-      const server = remoteServer
-      await new Promise<void>((resolve, reject) => {
-        server.close((error) => (error ? reject(error) : resolve()))
-        server.closeAllConnections()
-      })
+      await stopStaticServer(remoteServer)
     }
     if (sharedPackage) await rm(sharedPackage, { recursive: true, force: true })
     delete process.env.MF_REMOTE_ORIGIN
@@ -174,7 +183,12 @@ describeTurbopack('Turbopack host and Rspack v2 remote', () => {
   })
 
   it('loads exposed JS, React and worker modules with shared versions', async () => {
-    const browser = await next.browser('/')
+    const browser = await next.browser('/', {
+      beforePageLoad: observeRemoteScripts(
+        `${remoteOrigin}/browser/remoteEntry`
+      ),
+    })
+    await browser.waitForElementByCss('#remote-message[data-settled="true"]')
     await retry(async () => {
       expect(await browser.elementByCss('#remote-message').text()).toBe(
         'hello from Turbopack host sharing'
@@ -206,9 +220,9 @@ describeTurbopack('Turbopack host and Rspack v2 remote', () => {
       expect(await browser.elementByCss('#worker-message').text()).toBe(
         'hello from webpack fallback'
       )
-      expect(await browser.elementByCss('#remote-script-count').text()).toBe(
-        '1'
-      )
+      expect(
+        await browser.eval('window.__countFederationRemoteScripts()')
+      ).toBe(1)
       expect(await browser.elementByCss('#union-range').text()).toBe(
         'range v1.5.0'
       )
@@ -233,6 +247,7 @@ describeTurbopack('Turbopack host and Rspack v2 remote', () => {
 
   it('loads a rebuilt Rspack remote after a browser reload', async () => {
     const browser = await next.browser('/')
+    await browser.waitForElementByCss('#remote-message[data-settled="true"]')
     await retry(async () => {
       expect(await browser.elementByCss('#remote-message').text()).toBe(
         'hello from Turbopack host sharing'
@@ -254,6 +269,7 @@ export { remoteShared }
       remoteOrigin
     )
     await browser.refresh()
+    await browser.waitForElementByCss('#remote-message[data-settled="true"]')
     await retry(async () => {
       expect(await browser.elementByCss('#remote-message').text()).toBe(
         'updated from Turbopack host sharing'
@@ -312,6 +328,7 @@ describeTurbopack('Rspack v2 host and Turbopack remote', () => {
         [join(next.testDir, 'node_modules/next/dist/bin/next'), 'build'],
         {
           cwd: remoteDir,
+          stdio: 'inherit',
           env: {
             ...process.env,
             NEXT_TEST_MODE: undefined,
@@ -350,9 +367,7 @@ describeTurbopack('Rspack v2 host and Turbopack remote', () => {
 
   afterAll(async () => {
     if (rspackHostServer) {
-      await new Promise<void>((resolve, reject) => {
-        rspackHostServer.close((error) => (error ? reject(error) : resolve()))
-      })
+      await stopStaticServer(rspackHostServer)
     }
     if (remoteServer) await killApp(remoteServer)
     delete process.env.MF_REMOTE_URL
@@ -364,6 +379,12 @@ describeTurbopack('Rspack v2 host and Turbopack remote', () => {
       expect(await browser.elementByCss('#webpack-message').text()).toBe(
         'hello from Next.js'
       )
+      expect(await browser.elementByCss('#next-remote-react').text()).toBe(
+        'React hook from Next.js remote'
+      )
+      expect(
+        await browser.elementByCss('#next-remote-shared-value').text()
+      ).toBe('Rspack host shared value')
     }, 15_000)
     const assets = await browser.eval(
       `performance.getEntriesByType('resource').map((entry) => entry.name).filter((name) => name.startsWith(${JSON.stringify(remoteOrigin + '/_next/static/chunks/mf/')}) && !name.endsWith('nextRemote.js'))`

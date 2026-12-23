@@ -197,6 +197,19 @@ pub struct NextConfig {
     // webpack: Option<serde_json::Value>,
 }
 
+// Keep in sync with file:///./../../../packages/next/src/lib/needs-experimental-react.ts
+fn use_react_experimental_config(config: &NextConfig) -> bool {
+    config.experimental.blocking_ssr.unwrap_or(false)
+        || config.experimental.taint.unwrap_or(false)
+        || config.experimental.transition_indicator.unwrap_or(false)
+        || config.experimental.gesture_transition.unwrap_or(false)
+        || config.experimental.hydration_change_event.unwrap_or(false)
+        || config
+            .experimental
+            .external_browser_runtime
+            .unwrap_or(false)
+}
+
 #[derive(
     Clone, Debug, Default, PartialEq, Deserialize, NonLocalValue, OperationValue, Encode, Decode,
 )]
@@ -1731,6 +1744,12 @@ impl Issue for AdjustedChunkingConfigIssue {
     }
 }
 
+pub(crate) fn emit_invalid_module_federation_config(file_path: FileSystemPath, error: RcStr) {
+    InvalidModuleFederationConfigIssue { file_path, error }
+        .resolved_cell()
+        .emit();
+}
+
 #[turbo_tasks::value(shared)]
 struct InvalidModuleFederationConfigIssue {
     file_path: FileSystemPath,
@@ -2293,18 +2312,43 @@ impl NextConfig {
         Ok(match config.normalize() {
             Ok(config) => config,
             Err(error) => {
-                InvalidModuleFederationConfigIssue {
-                    file_path: project_path.join(&self.config_file_name)?,
-                    error: format!("{error:#}").into(),
-                }
-                .resolved_cell()
-                .emit();
+                emit_invalid_module_federation_config(
+                    project_path.join(&self.config_file_name)?,
+                    format!("{error:#}").into(),
+                );
                 // Keep the graph usable for reporting issues without enabling a
                 // partially validated federation configuration.
                 ModuleFederationConfig::default()
             }
         }
         .cell())
+    }
+
+    /// Client-side federation must provide the same React module used by Next's renderer.
+    /// The App Router maps `react` to a vendored package, so resolving the original bare
+    /// dependency as a provider would create a second React instance across a remote boundary.
+    #[turbo_tasks::function]
+    pub async fn turbopack_module_federation_for_client(
+        self: Vc<Self>,
+        project_path: FileSystemPath,
+        app_router: bool,
+    ) -> Result<Vc<ModuleFederationConfig>> {
+        let config = self.turbopack_module_federation(project_path);
+        if !app_router {
+            return Ok(config);
+        }
+        let mut config = config.owned().await?;
+        let react_channel = if *self.use_react_experimental().await? {
+            "-experimental"
+        } else {
+            ""
+        };
+        for shared in &mut config.shared {
+            if shared.request == "react" && shared.import.as_deref() == Some("react") {
+                shared.import = Some(format!("next/dist/compiled/react{react_channel}").into());
+            }
+        }
+        Ok(config.cell())
     }
 
     #[turbo_tasks::function]
@@ -2621,21 +2665,7 @@ impl NextConfig {
 
     #[turbo_tasks::function]
     pub fn use_react_experimental(&self) -> Vc<bool> {
-        // Keep in sync with file:///./../../../packages/next/src/lib/needs-experimental-react.ts
-        let blocking_ssr = self.experimental.blocking_ssr.unwrap_or(false);
-        let taint = self.experimental.taint.unwrap_or(false);
-        let transition_indicator = self.experimental.transition_indicator.unwrap_or(false);
-        let gesture_transition = self.experimental.gesture_transition.unwrap_or(false);
-        let hydration_change_event = self.experimental.hydration_change_event.unwrap_or(false);
-        let external_browser_runtime = self.experimental.external_browser_runtime.unwrap_or(false);
-        Vc::cell(
-            blocking_ssr
-                || taint
-                || transition_indicator
-                || gesture_transition
-                || hydration_change_event
-                || external_browser_runtime,
-        )
+        Vc::cell(use_react_experimental_config(self))
     }
 
     #[turbo_tasks::function]

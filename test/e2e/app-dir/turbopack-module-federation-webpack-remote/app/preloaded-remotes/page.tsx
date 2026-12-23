@@ -8,44 +8,47 @@ export default function Page() {
 
   useEffect(() => {
     const params = new URLSearchParams(location.search)
-    if (params.has('stalled')) {
-      // Leave the page-owned tag in the document, including across effect replays.
-      if (
-        params.has('page-owned') &&
-        !document.head.querySelector('script[data-page-owned]')
-      ) {
-        const script = document.createElement('script')
-        script.async = true
-        script.src = '/stalled-catalog'
-        script.dataset.pageOwned = 'true'
-        document.head.appendChild(script)
-      }
-      import('stalledCatalog/message').then(
-        (remote) => setFallback(remote.message),
-        (error: Error) => setFallback(error.message)
-      )
-      return
-    }
+    if (!params.has('stalled')) return
 
-    const script = document.createElement('script')
-    script.src = '/no-container.js'
-    script.onload = () => {
-      import('preloadedCatalog/message').then(
-        (remote) => setFallback(remote.message),
-        (error: Error) => setFallback(error.message)
-      )
-      import('missingCatalog/message').then(
-        () => setMissing('unexpected container'),
-        (error: Error) => setMissing(error.message)
-      )
+    // Leave the page-owned tag in the document, including across effect replays.
+    if (
+      params.has('page-owned') &&
+      !document.head.querySelector('script[data-page-owned]')
+    ) {
+      const script = document.createElement('script')
+      script.async = true
+      script.src = '/stalled-catalog'
+      script.dataset.pageOwned = 'true'
+      document.head.appendChild(script)
     }
-    script.onerror = () => setMissing('fixture script failed to load')
-    document.head.appendChild(script)
-    return () => script.remove()
+    import('stalledCatalog/standalone-message').then(
+      (remote) => setFallback(remote.message),
+      (error: Error) => setFallback(error.message)
+    )
   }, [])
+
+  function loadFallback() {
+    import('preloadedCatalog/standalone-message').then(
+      (remote) => setFallback(remote.message),
+      (error: Error) => setFallback(error.message)
+    )
+  }
+
+  function loadMissing() {
+    import('missingCatalog/message').then(
+      () => setMissing('unexpected container'),
+      (error: Error) => setMissing(error.message)
+    )
+  }
 
   return (
     <>
+      <button id="load-fallback" onClick={loadFallback}>
+        Load with fallback
+      </button>
+      <button id="load-missing" onClick={loadMissing}>
+        Load without fallback
+      </button>
       <p id="fallback">{fallback}</p>
       <p id="missing">{missing}</p>
     </>

@@ -1,3 +1,11 @@
+const remoteOrigin = process.env.MF_REMOTE_ORIGIN
+const factoryPrimary = `factoryPrimary@${remoteOrigin}/factory-primary/remoteEntry.js`
+const factoryFallback = `factoryFallback@${remoteOrigin}/factory-fallback/remoteEntry.js`
+const factorySameGlobal = `factoryPrimary@${remoteOrigin}/factory-same-global/remoteEntry.js`
+function factories(external) {
+  return { external, shareScope: 'factories' }
+}
+
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   turbopack: {
@@ -6,20 +14,51 @@ const nextConfig = {
   experimental: {
     turbopackModuleFederation: {
       name: 'nextHost',
+      runtimePlugins: [['./runtime-plugin.js', { marker: 'plugin ran' }]],
       remotes: [
-        'preloadedCatalog@/no-container.js',
         {
-          catalog: `catalog@${process.env.MF_REMOTE_ORIGIN}/browser/remoteEntry`,
+          preloadedCatalog: {
+            external: `preloadedCatalog@${process.env.MF_REMOTE_ORIGIN}/no-container.js`,
+            shareScope: 'preloaded',
+          },
+        },
+        {
+          catalog: `catalog@${remoteOrigin}/browser/remoteEntry`,
+          fallbackCatalog: [
+            `missingCatalog@${remoteOrigin}/missing/remoteEntry.js`,
+            `catalog@${remoteOrigin}/browser/remoteEntry`,
+          ],
           workerCatalog: {
             external: `workerCatalog@${process.env.MF_REMOTE_ORIGIN}/worker/remoteEntry.mjs`,
             shareScope: 'worker',
           },
-          preloadedCatalog: `catalog@${process.env.MF_REMOTE_ORIGIN}/browser/remoteEntry`,
-          stalledCatalog: [
-            'stalledCatalog@/stalled-catalog',
-            `catalog@${process.env.MF_REMOTE_ORIGIN}/browser/remoteEntry`,
-          ],
-          missingCatalog: 'missingCatalog@/no-container.js',
+          preloadedCatalog: {
+            external: `catalog@${remoteOrigin}/browser/remoteEntry`,
+            shareScope: 'preloaded',
+          },
+          stalledCatalog: {
+            external: [
+              'stalledCatalog@/stalled-catalog',
+              `catalog@${remoteOrigin}/browser/remoteEntry`,
+            ],
+            shareScope: 'stalled',
+          },
+          factoryCatalog: factories([factoryPrimary, factoryFallback]),
+          sameGlobalAvailable: factories([
+            `factoryFallback@${remoteOrigin}/missing-factory/remoteEntry.js`,
+            factoryFallback,
+          ]),
+          sameGlobalGuarded: factories([factoryPrimary, factorySameGlobal]),
+          sameGlobalContinues: factories([
+            factoryPrimary,
+            factorySameGlobal,
+            factoryFallback,
+          ]),
+          __turbopack_remote_4_1: factories(factoryPrimary),
+          missingCatalog: {
+            external: `missingCatalog@${remoteOrigin}/no-container.js`,
+            shareScope: 'preloaded-missing',
+          },
         },
       ],
       shared: {
@@ -38,6 +77,12 @@ const nextConfig = {
           requiredVersion: '1.2.0',
           strictVersion: true,
         },
+        'eager-commonjs': {
+          import: 'federation-shared-class',
+          version: '1.0.0',
+          eager: true,
+        },
+        react: { singleton: true, eager: true, requiredVersion: false },
         'alias-share': 'alias-share',
         'shared-value': '^1.0.0',
         'unversioned-value': {

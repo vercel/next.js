@@ -9555,6 +9555,7 @@ dependencies = [
  "smallvec",
  "tokio",
  "tracing",
+ "turbo-bincode",
  "turbo-esregex",
  "turbo-rcstr",
  "turbo-tasks",

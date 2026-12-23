@@ -12,7 +12,10 @@ use turbo_tasks_fs::{
     glob::{Glob, GlobOptions},
     to_sys_path,
 };
-use turbopack::module_federation::apply_module_federation_import_map;
+use turbopack::module_federation::{
+    FEDERATION_RUNTIME_REQUEST, apply_module_federation_import_map,
+    resolve_module_federation_runtime,
+};
 use turbopack_core::{
     asset::AssetContent,
     ident::AssetIdent,
@@ -38,7 +41,7 @@ use crate::{
     embed_js::{VIRTUAL_PACKAGE_NAME, next_js_fs},
     mode::NextMode,
     next_client::context::ClientContextType,
-    next_config::{NextConfig, OptionFileSystemPath},
+    next_config::{NextConfig, OptionFileSystemPath, emit_invalid_module_federation_config},
     next_edge::unsupported::NextEdgeUnsupportedModuleReplacer,
     next_font::{
         google::{
@@ -59,16 +62,43 @@ async fn insert_module_federation_aliases(
     import_map: &mut ImportMap,
     project_path: &FileSystemPath,
     next_config: Vc<NextConfig>,
+    app_router: bool,
     provider_resolve_options: ResolvedVc<ResolveOptions>,
 ) -> Result<()> {
     let config = next_config
-        .turbopack_module_federation(project_path.clone())
+        .turbopack_module_federation_for_client(project_path.clone(), app_router)
         .await?;
+    if !config.is_enabled() {
+        return Ok(());
+    }
+    let runtime_import =
+        match resolve_module_federation_runtime(project_path, &config, provider_resolve_options)
+            .await
+        {
+            Ok(runtime_import) => runtime_import,
+            Err(error) => {
+                emit_invalid_module_federation_config(
+                    next_config
+                        .config_file_path(project_path.clone())
+                        .owned()
+                        .await?,
+                    format!("{error:#}").into(),
+                );
+                // Do not install federation aliases. The already scheduled bootstrap
+                // request can be skipped; the configuration issue still fails the build.
+                import_map.insert_exact_alias(
+                    FEDERATION_RUNTIME_REQUEST,
+                    ImportMapping::Ignore.resolved_cell(),
+                );
+                return Ok(());
+            }
+        };
     apply_module_federation_import_map(
         import_map,
         project_path.clone(),
         &config,
         provider_resolve_options,
+        runtime_import,
     )
     .await
 }
@@ -207,8 +237,14 @@ pub async fn get_next_client_import_map(
     .await?;
 
     if let Some(options) = provider_resolve_options {
-        insert_module_federation_aliases(&mut import_map, &project_path, next_config, options)
-            .await?;
+        insert_module_federation_aliases(
+            &mut import_map,
+            &project_path,
+            next_config,
+            matches!(ty, ClientContextType::App { .. }),
+            options,
+        )
+        .await?;
     }
 
     match &ty {

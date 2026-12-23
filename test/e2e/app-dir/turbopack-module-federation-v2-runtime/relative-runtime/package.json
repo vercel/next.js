@@ -1,0 +1,12 @@
+{
+  "name": "relative-runtime",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./runtime": {
+      "browser": "./lib/runtime-browser.js",
+      "default": "./lib/runtime-default.js"
+    },
+    "./webpack-bundler-runtime": "./lib/runtime-default.js"
+  }
+}
