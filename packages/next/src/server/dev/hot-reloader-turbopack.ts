@@ -1,3 +1,6 @@
+import { trace } from '../../trace'
+import { beginDevActivity } from '../lib/trace/dev-activity'
+import { normalizeSpanStoreAttributes } from '../lib/trace/span-attributes'
 import type { Socket } from 'net'
 import { mkdir } from 'fs/promises'
 import { realpathSync } from 'fs'
@@ -2053,18 +2056,27 @@ export async function createHotReloaderTurbopack(
               )
               break
             }
-            case 'client-hmr-latency': // { id, startTime, endTime, page, updatedModules, isPageHidden }
+            case 'client-hmr-latency': {
+              const start = msToNs(parsedData.startTime)
+              const end = msToNs(parsedData.endTime)
+              const attributes = {
+                updatedModules: parsedData.updatedModules,
+                page: parsedData.page,
+                isPageHidden: parsedData.isPageHidden,
+              }
               hotReloaderSpan.manualTraceChild(
                 parsedData.event,
-                msToNs(parsedData.startTime),
-                msToNs(parsedData.endTime),
-                {
-                  updatedModules: parsedData.updatedModules,
-                  page: parsedData.page,
-                  isPageHidden: parsedData.isPageHidden,
-                }
+                start,
+                end,
+                attributes
               )
+              beginDevActivity('client-hmr-latency', {
+                attributes: normalizeSpanStoreAttributes(attributes),
+                standalone: true,
+                startTime: Number(start) / 1e6,
+              })?.finish('ok', Number(end) / 1e6)
               break
+            }
 
             case 'client-error': // { errorCount, clientId }
             case 'client-warning': // { warningCount, clientId }
