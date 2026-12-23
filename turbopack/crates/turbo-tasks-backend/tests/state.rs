@@ -5,7 +5,7 @@
 mod util;
 
 use anyhow::Result;
-use turbo_tasks::{ResolvedVc, State, Vc};
+use turbo_tasks::{ResolvedVc, State, TransientInstance, Vc};
 
 use crate::util::{create_persistence_dir, reopen_tt_without_gc};
 
@@ -70,6 +70,50 @@ async fn state_reader_registered_after_persisting() {
     }
 }
 
+/// A transient reader must not be persisted with the `State`, since its id is meaningless in the
+/// next session. The persisted reader next to it must still be.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn transient_state_reader_is_not_persisted() {
+    let dir = create_persistence_dir("transient_state_reader_is_not_persisted");
+
+    {
+        let tt = reopen_tt_without_gc(&dir);
+        let result = turbo_tasks::run_once(tt.clone(), async move {
+            let state_op = create_state(1);
+            let state_vc = state_op.resolve().strongly_consistent().await?;
+            let transient = compute_transient(state_vc, TransientInstance::new(10));
+            assert_eq!(*transient.read_strongly_consistent().await?, 11);
+
+            // The transient reader is registered within the session.
+            state_op.read_strongly_consistent().await?.set(2);
+            assert_eq!(*transient.read_strongly_consistent().await?, 12);
+            assert_eq!(*compute(state_vc).read_strongly_consistent().await?, 2);
+            anyhow::Ok(())
+        })
+        .await;
+        // Persists the state while both readers are registered. Debug builds panic when a transient
+        // id is encoded.
+        tt.stop_and_wait().await;
+        result.unwrap();
+    }
+
+    {
+        let tt = reopen_tt_without_gc(&dir);
+        let result = turbo_tasks::run_once(tt.clone(), async move {
+            let state_op = create_state(1);
+            let state_vc = state_op.resolve().strongly_consistent().await?;
+            let state = state_op.read_strongly_consistent().await?;
+            assert_eq!(state.get_untracked(), 2, "the state was not persisted");
+            state.set(3);
+            assert_eq!(*compute(state_vc).read_strongly_consistent().await?, 3);
+            anyhow::Ok(())
+        })
+        .await;
+        tt.stop_and_wait().await;
+        result.unwrap();
+    }
+}
+
 #[turbo_tasks::value(transparent)]
 struct Step(State<u32>);
 
@@ -81,4 +125,14 @@ fn create_state(initial: u32) -> Vc<Step> {
 #[turbo_tasks::function(operation, root)]
 async fn compute(input: ResolvedVc<Step>) -> Result<Vc<u32>> {
     Ok(Vc::cell(input.await?.get()))
+}
+
+/// The transient argument makes this a transient task. It has to be used, because unused arguments
+/// are not part of the task's inputs.
+#[turbo_tasks::function(operation, root)]
+async fn compute_transient(
+    input: ResolvedVc<Step>,
+    offset: TransientInstance<u32>,
+) -> Result<Vc<u32>> {
+    Ok(Vc::cell(input.await?.get() + *offset))
 }

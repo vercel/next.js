@@ -20,6 +20,7 @@ use crate::{
 #[derive(Encode, Decode)]
 struct StateInner<T> {
     value: T,
+    #[bincode(with = "persistent_invalidators_bincode")]
     invalidators: AutoSet<Invalidator>,
 }
 
@@ -165,6 +166,46 @@ impl<T> Deref for StateRef<'_, T> {
 
     fn deref(&self) -> &Self::Target {
         &self.inner.value
+    }
+}
+
+/// Encodes only the readers that are persisted themselves. The id of a transient task is
+/// meaningless in another session, where it could refer to an unrelated task.
+mod persistent_invalidators_bincode {
+    use bincode::{
+        BorrowDecode,
+        de::{BorrowDecoder, Decoder},
+        enc::Encoder,
+        error::{DecodeError, EncodeError},
+    };
+
+    use super::*;
+
+    pub fn encode<E: Encoder>(
+        invalidators: &AutoSet<Invalidator>,
+        encoder: &mut E,
+    ) -> Result<(), EncodeError> {
+        if !invalidators.iter().any(|i| i.task.is_transient()) {
+            return invalidators.encode(encoder);
+        }
+        invalidators
+            .iter()
+            .filter(|i| !i.task.is_transient())
+            .copied()
+            .collect::<AutoSet<Invalidator>>()
+            .encode(encoder)
+    }
+
+    pub fn decode<Context, D: Decoder<Context = Context>>(
+        decoder: &mut D,
+    ) -> Result<AutoSet<Invalidator>, DecodeError> {
+        Decode::decode(decoder)
+    }
+
+    pub fn borrow_decode<'de, Context, D: BorrowDecoder<'de, Context = Context>>(
+        decoder: &mut D,
+    ) -> Result<AutoSet<Invalidator>, DecodeError> {
+        BorrowDecode::borrow_decode(decoder)
     }
 }
 
