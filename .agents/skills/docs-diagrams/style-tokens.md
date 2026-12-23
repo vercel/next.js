@@ -45,8 +45,8 @@ Measured from published docs diagrams of every kind listed in SKILL.md. All valu
 The docs use color as a legend, so keep the meaning stable across a diagram and consistent with its neighbours:
 
 - **Gray**: static, prerendered, already there, or not the focus. Skeleton UI is always gray unless it sits inside an accent region. A static _region_ in a bar or grid cell is a stroked `static` card (`panelMuted` fill, `skel` stroke), so it has the same weight as the accent cards beside it; the darker `gray` accent is for mono pills.
-- **Blue, dashed stroke + fill**: not included in static output at this stage; can render at request time (a Suspense hole, `"Request time"`). Use this pairing with solid gray `Static` bars when the diagram is about **static vs. request-time boundaries** (as in `ensure-static-visual.png`).
-- **Blue, solid stroke + fill**: content that has rendered, arrived, or is highlighted as the subject (streamed card, selected `<Link>`, slot A). Use this pairing with gray dashed `Suspense fallback` boxes when the diagram is about **when content renders across stages** (as in `navigation-stage-visual.png` and `partial-prefetching-model.png`).
+- **Blue, dashed stroke + fill**: not included in static output at this stage; can render at request time (a Suspense hole, `"Request time"`). Pair this with solid gray `Static` bars when the diagram shows **static vs. request-time boundaries** (for reference, `ensure-static-visual.png`).
+- **Blue, solid stroke + fill**: content that has rendered, arrived, or is highlighted as the subject (streamed card, selected `<Link>`, slot A). Pair this with gray dashed `Suspense fallback` boxes (and solid gray `static` bars for shell content that is already rendered) when the diagram shows **when content renders across stages** (for reference, `navigation-stage-visual.png` and `partial-prefetching-model.png`).
 - **Gray, dashed stroke, no fill**: a `Suspense fallback` standing in for content that has not rendered yet.
 - **Purple**: a second category next to blue (static vs dynamic regions, slot B, zone C), never a second shade of request-time content.
 - **Red / green**: judgments (not routable / routable). Only in badges and zone boxes.
@@ -89,6 +89,8 @@ Inter comes from Google Fonts in the HTML wrapper (`display=block` so Chrome wai
 **Badges**: letter badge 32px square, radius 8, 2px accent stroke, `badgeFill`. Status pill 34 tall, radius 6, 1.5px stroke, mono text.
 
 **Grid**: column headers 20px/600 `textSubtle` with optional 15px subtitles (header 70 tall with subtitles, 48 without), a right-aligned mono label column, dashed `divider` lines between columns, rows 56 tall with 20px gaps, cells inset 10px from the dividers. All defaults scale with `k`. Cells are `card` / `hole` spans; a `swatchLegend` explains fill styles when the cells carry no text. Under a row of windows, the grid starts 16px below them.
+
+**Compact stage diagrams (1200-wide, windows + self-labeled bars)**: three `256×214` windows separated by `44px` gaps with horizontal `arrow`s centered between them, a right-aligned label column (`16px` / `500`) to the left of the first window, stage titles (`17px` / `600`, optional `13px` subtitle) centered beneath each window, and `38px`-tall bars (`16px` row gap, `14.5px` / `500` left-aligned labels inset `16px`) split at window arrow midpoints (`10px` gap) with no vertical dashed dividers and no separate legend. Inside each compact window, use a minimal header (`left pill + right pill + avatar`) and a 4-square sidebar so the `postCard`, `commentRows`, and `Suspense fallback` regions stay uncluttered. For reference, see `navigation-stage-visual.png` and `ensure-static-visual.png`.
 
 **Text metrics**: there are no font metrics at generation time. `textWidth(str, size, { mono })` is the heuristic (0.52 × size per character for Inter, 0.58 for Geist Mono); size blocks with it rather than a new constant, then measure.
 
