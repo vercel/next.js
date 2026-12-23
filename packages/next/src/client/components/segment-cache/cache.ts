@@ -2629,27 +2629,15 @@ export async function fetchSegmentPrefetchesUsingRuntimeRequest(
   const url = new URL(location.origin + route.canonicalUrl)
   const nextUrl = key.nextUrl
 
-  // When the request tree was derived from a predicted route entry, pass the
-  // node it was predicted from to the write path so the prediction can be
-  // disabled if the server's rendered tree diverges from it. For an entry
-  // the server resolved this is null: a divergence from it says nothing
-  // about route prediction, and its unfulfilled entries take the usual
-  // backoff.
-  let dynamicRequestTree: FlightRouterState
-  let predictedFrom: KnownRoutePart | null
-  if (
-    spawnedEntries.size === 1 &&
-    spawnedEntries.has(route.root.head.requestKey)
-  ) {
-    // Only the head is pending, so ask the server for metadata only: it skips
-    // the segments and renders just the head. The stub is not derived from
-    // the route entry, so divergence from it carries no signal.
-    dynamicRequestTree = MetadataOnlyRequestTree
-    predictedFrom = null
-  } else {
-    dynamicRequestTree = requestTree
-    predictedFrom = route.predictedFrom
-  }
+  // If only the head is pending, ask the server for metadata only: it skips
+  // the segments and renders just the head. The response still describes the
+  // whole route, so below it's compared against the full request tree, not
+  // against this stub, to detect a wrong route prediction.
+  const isMetadataOnlyRequest =
+    spawnedEntries.size === 1 && spawnedEntries.has(route.root.head.requestKey)
+  const dynamicRequestTree = isMetadataOnlyRequest
+    ? MetadataOnlyRequestTree
+    : requestTree
 
   const headers: RequestHeaders = {
     [RSC_HEADER]: '1',
@@ -2865,8 +2853,13 @@ export async function fetchSegmentPrefetchesUsingRuntimeRequest(
       serverData,
       shellResponse,
       prefetchStageResponse?.u,
-      dynamicRequestTree,
-      predictedFrom,
+      requestTree,
+      // When the route was predicted, this is the node it was predicted from,
+      // so the prediction can be disabled if the server's rendered tree
+      // diverges from the request tree. For a route the server resolved this
+      // is null: a divergence from it says nothing about route prediction, and
+      // its unfulfilled entries take the usual backoff.
+      route.predictedFrom,
       // Navigation responses always include the param values in the tree, so
       // there's no pathname to parse them from (nor a need to).
       null,
