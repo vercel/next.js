@@ -234,7 +234,9 @@ describe('experimental tooling OTel', () => {
       it('keeps local files independent while exporting through the application provider', async () => {
         expect(await next.render('/')).toContain('hello world')
         if (isNextDev) {
-          const pagesBrowser = await next.browser('/legacy-pages')
+          const pagesBrowser = await next.browser(
+            '/legacy-pages?source=tooling'
+          )
           expect(await pagesBrowser.elementByCss('p').text()).toBe(
             'pages hydrated'
           )
@@ -273,6 +275,13 @@ describe('experimental tooling OTel', () => {
                 expect.objectContaining({
                   name: 'client-hmr-latency',
                   attributes: expect.objectContaining({ page: '/' }),
+                }),
+                expect.objectContaining({
+                  name: 'navigation-to-hydration',
+                  attributes: expect.objectContaining({
+                    pathname: '/legacy-pages',
+                    query: '?source=tooling',
+                  }),
                 }),
                 expect.objectContaining({ name: 'compile-path' }),
               ])

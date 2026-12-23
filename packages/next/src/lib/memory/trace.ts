@@ -72,9 +72,11 @@ export function traceMemoryUsage(
   const span = parentSpan
     ? parentSpan.traceChild('memory-usage', tracedMemoryUsageAsStrings, {
         reportToOtel: true,
+        measurementKind: 'memory-usage',
       })
     : trace('memory-usage', undefined, tracedMemoryUsageAsStrings, {
         reportToOtel: true,
+        measurementKind: 'memory-usage',
       })
   span.stop()
   if (process.env.EXPERIMENTAL_DEBUG_MEMORY_USAGE) {

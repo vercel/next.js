@@ -46,14 +46,21 @@ export function backgroundLogCompilationEvents(
       if (parentSpan && event.typeName === 'TraceEvent' && event.eventJson) {
         try {
           const data = JSON.parse(event.eventJson)
+          const name: unknown = data.name
+          if (typeof name !== 'string') continue
+          // Tag measurements only at this trusted native producer boundary.
+          const measurementKind =
+            name === 'turbopack-persistence' || name === 'turbopack-compaction'
+              ? name
+              : undefined
           parentSpan.manualTraceChild(
-            data.name,
+            name,
             msToNs(data.startTimeMs),
             msToNs(data.endTimeMs),
             Object.fromEntries(data.attributes ?? []),
-            { reportToOtel: data.reportToOtel === true }
+            { reportToOtel: data.reportToOtel === true, measurementKind }
           )
-          traceMemoryUsage(data.name, parentSpan)
+          traceMemoryUsage(name, parentSpan)
           if (flushEachTraceEvent) {
             flushAllTraces()
           }

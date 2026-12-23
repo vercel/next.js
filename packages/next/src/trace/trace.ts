@@ -14,6 +14,7 @@ import type {
   TraceEvent,
   TraceState,
   ReportingSpanSelection,
+  ToolingMeasurementKind,
 } from './types'
 
 const NANOSECONDS_PER_MICROSECOND = BigInt(1_000)
@@ -97,6 +98,7 @@ export enum SpanStatus {
 type ReportingOptions = {
   reportToOtel?: boolean
   reportingRoot?: boolean
+  measurementKind?: ToolingMeasurementKind
 }
 
 type FileSpanOptions = SpanTiming &
@@ -119,7 +121,7 @@ export class Span extends RecordingSpan {
   private exception?: { type: string; message: string; stack?: string }
 
   constructor(options: FileSpanOptions) {
-    const { name, attrs, parent } = options
+    const { name, attrs, parent, measurementKind } = options
     const parentId =
       parent === null
         ? undefined
@@ -194,7 +196,11 @@ export class Span extends RecordingSpan {
       const id = this.fileId()
       this.selectedId = id
       if (shouldSaveTraceEvents) {
-        savedReportingSpanSelections.push({ id, parentId: selectedParentId })
+        savedReportingSpanSelections.push({
+          id,
+          parentId: selectedParentId,
+          ...(measurementKind && { measurementKind }),
+        })
       }
       reporting = selected.startSpan(
         {
@@ -202,6 +208,7 @@ export class Span extends RecordingSpan {
           parentId: selectedParentId,
           parent: parent?.reportingContext,
           name,
+          measurementKind,
           links: options.links,
           start: selected.epochTime(startTime!),
           attributes: {

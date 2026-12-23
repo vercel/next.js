@@ -383,7 +383,10 @@ export async function startServer(
             'memory.heapSizeLimit': String(memoryRestartStats.heap_size_limit),
             'memory.heapUsed': String(memoryRestartStats.used_heap_size),
           },
-          { reportToOtel: true }
+          {
+            reportToOtel: true,
+            measurementKind: 'server-restart-close-to-memory-threshold',
+          }
         ).stop()
         finalizeDevSession('memory-threshold')
         process.exit(RESTART_EXIT_CODE)

@@ -3,7 +3,7 @@ import type { Span } from 'next/dist/server/lib/trace/tracer'
 import type { Span as FileSpan } from 'next/dist/trace/trace'
 import { runWithLocalSpanSink } from 'next/dist/server/lib/trace/span-store'
 import type { ReadableSpan, Sampler } from '@opentelemetry/sdk-trace'
-import type { TraceEvent } from 'next/dist/trace/types'
+import type { ToolingMeasurementKind, TraceEvent } from 'next/dist/trace/types'
 
 // Real dev/build behavior is covered by test/e2e/app-dir/otel-tooling.
 // Keep only safety conditions that cannot be reliably induced in that fixture.
@@ -324,11 +324,19 @@ describe('tooling OTel safety', () => {
   }
 
   function observe(
-    name: string,
+    measurementKind: ToolingMeasurementKind,
     attributes: Record<string, unknown>,
     parent?: FileSpan
   ) {
-    tracing.recordSpan({ name, attributes, reportToOtel: true }, parent)
+    tracing.recordSpan(
+      {
+        name: measurementKind,
+        attributes,
+        reportToOtel: true,
+        measurementKind,
+      },
+      parent
+    )
   }
 
   function buildRoot(name = 'next-build') {
@@ -803,6 +811,7 @@ describe('tooling OTel safety', () => {
       const readMetrics = installMeterProvider()
       buildRoot()
       const native = child('turbopack-persistence', undefined, {
+        measurementKind: 'turbopack-persistence',
         attributes: { bytes_written: 1 },
       })
       const sampler =
@@ -816,10 +825,12 @@ describe('tooling OTel safety', () => {
       backend.enableReporting()
       native.stop()
       child('turbopack-persistence', undefined, {
+        measurementKind: 'turbopack-persistence',
         attributes: { bytes_written: 2 },
       }).stop()
       observe('turbopack-persistence', { bytes_written: 4 })
       child('server-restart-close-to-memory-threshold', undefined, {
+        measurementKind: 'server-restart-close-to-memory-threshold',
         attributes: { 'memory.heapUsed': 100, 'memory.heapSizeLimit': 200 },
       }).stop()
       backend.closeReporting()
@@ -902,8 +913,12 @@ describe('tooling OTel safety', () => {
     const root = buildRoot()
     backend.enableReporting()
 
-    child('memory-usage', null, { attributes: { 'memory.rss': 100 } }).stop()
+    child('memory-usage', null, {
+      measurementKind: 'memory-usage',
+      attributes: { 'memory.rss': 100 },
+    }).stop()
     child('server-restart-close-to-memory-threshold', null, {
+      measurementKind: 'server-restart-close-to-memory-threshold',
       attributes: { 'memory.heapUsed': 50 },
     }).stop()
     child('parentless-operation', null, {}).stop()
@@ -923,11 +938,13 @@ describe('tooling OTel safety', () => {
   it('records metrics with a late meter provider and no trace provider', async () => {
     backend.enableReporting()
     child('turbopack-persistence', undefined, {
+      measurementKind: 'turbopack-persistence',
       attributes: { bytes_written: 1 },
     }).stop()
 
     const readMetrics = installMeterProvider()
     child('turbopack-persistence', undefined, {
+      measurementKind: 'turbopack-persistence',
       attributes: { bytes_written: 2 },
     }).stop()
     backend.closeReporting()
@@ -938,6 +955,40 @@ describe('tooling OTel safety', () => {
     expect(local.map((event) => event.name)).toEqual([
       'turbopack-persistence',
       'turbopack-persistence',
+    ])
+  })
+
+  it('replays worker measurements only when the worker marks them as such', async () => {
+    const readMetrics = installMeterProvider()
+    installProvider()
+    const root = buildRoot()
+    const rootId = root.getId()
+    const coordinatorState = tracing.exportTraceState()
+
+    tracing.initializeTraceState({
+      ...coordinatorState,
+      defaultParentSpanId: rootId,
+      shouldSaveTraceEvents: true,
+    })
+    // The label alone must not turn an ordinary span into a measurement.
+    child('memory-usage').stop()
+    child('worker-sample', undefined, {
+      measurementKind: 'memory-usage',
+      attributes: { 'memory.rss': 200 },
+    }).stop()
+    const events = tracing.getTraceEvents().slice()
+    const { reportingSpanSelections } = tracing.exportTraceState()
+    tracing.clearTraceEvents()
+
+    tracing.initializeTraceState(coordinatorState)
+    const nextRoot = buildRoot()
+    backend.enableReporting()
+    tracing.recordTraceEvents(events, reportingSpanSelections)
+    nextRoot.stop()
+
+    expectExported('memory-usage', 'next-build')
+    expect(await readMetrics()).toEqual([
+      histogram('memory.rss', 'memory-usage', 1, 200),
     ])
   })
 

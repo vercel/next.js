@@ -2057,7 +2057,11 @@ export async function createHotReloaderTurbopack(
                 msToNs(parsedData.startTime),
                 msToNs(parsedData.endTime),
                 parsedData.attributes,
-                { reportToOtel: parsedData.reportToOtel === true }
+                // Other browser observations stay in the local trace.
+                {
+                  reportToOtel:
+                    parsedData.spanName === 'navigation-to-hydration',
+                }
               )
               break
             }
@@ -2070,11 +2074,11 @@ export async function createHotReloaderTurbopack(
                 isPageHidden: parsedData.isPageHidden,
               }
               hotReloaderSpan.manualTraceChild(
-                parsedData.event,
+                'client-hmr-latency',
                 start,
                 end,
                 attributes,
-                { reportToOtel: parsedData.reportToOtel === true }
+                { reportToOtel: true }
               )
               beginDevActivity('client-hmr-latency', {
                 attributes: normalizeSpanStoreAttributes(attributes),
