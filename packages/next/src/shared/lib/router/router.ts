@@ -20,6 +20,7 @@ import { normalizeLocalePath } from '../i18n/normalize-locale-path'
 import mitt from '../mitt'
 import { getLocationOrigin, getURL, loadGetInitialProps, ST } from '../utils'
 import { isDynamicRoute } from './utils/is-dynamic'
+import { decodeNonAsciiPathname } from './utils/non-ascii-pathname'
 import { parseRelativeUrl } from './utils/parse-relative-url'
 import { getRouteMatcher } from './utils/route-matcher'
 import { getRouteRegex } from './utils/route-regex'
@@ -209,12 +210,23 @@ function resolveDynamicRoute(pathname: string, pages: string[]) {
 
   // handle resolving href for dynamic routes
   if (!pages.includes(cleanPathname)) {
-    // eslint-disable-next-line array-callback-return
+    // Pages are known by their decoded names (e.g. `/тест`), while the
+    // pathname has non-ASCII characters percent-encoded.
+    const unicodePathname = decodeNonAsciiPathname(cleanPathname)
+    if (unicodePathname !== cleanPathname && pages.includes(unicodePathname)) {
+      return unicodePathname
+    }
+
     pages.some((page) => {
-      if (isDynamicRoute(page) && getRouteRegex(page).re.test(cleanPathname)) {
+      if (!isDynamicRoute(page)) {
+        return false
+      }
+      const { re } = getRouteRegex(page)
+      if (re.test(cleanPathname) || re.test(unicodePathname)) {
         pathname = page
         return true
       }
+      return false
     })
   }
   return removeTrailingSlash(pathname)
@@ -1746,7 +1758,16 @@ export default class Router implements BaseRouter {
       const asPathname = parsedAs.pathname
 
       const routeRegex = getRouteRegex(route)
-      routeMatch = getRouteMatcher(routeRegex)(asPathname)
+      const routeMatcher = getRouteMatcher(routeRegex)
+      routeMatch = routeMatcher(asPathname)
+      if (!routeMatch) {
+        // Routes with non-ASCII characters in their static segments only match
+        // after the percent-encoded non-ASCII characters are decoded.
+        const unicodeAsPathname = decodeNonAsciiPathname(asPathname)
+        if (unicodeAsPathname !== asPathname) {
+          routeMatch = routeMatcher(unicodeAsPathname)
+        }
+      }
       const shouldInterpolate = route === asPathname
       const interpolatedAs = shouldInterpolate
         ? interpolateAs(route, asPathname, query)

@@ -40,6 +40,7 @@ import {
   matchHas,
   prepareDestination,
 } from '../../../shared/lib/router/utils/prepare-destination'
+import { decodeNonAsciiPathname } from '../../../shared/lib/router/utils/non-ascii-pathname'
 import type { TLSSocket } from 'tls'
 import {
   NEXT_REWRITTEN_PATH_HEADER,
@@ -317,6 +318,13 @@ export function getResolveRoutes(
         curPathname = curPathname?.substring(config.basePath.length) || '/'
       }
       const localeResult = fsChecker.handleLocale(curPathname || '')
+      // Dynamic routes with non-ASCII characters in their static segments
+      // (e.g. `/тест/[slug]`) only match the request pathname after its
+      // percent-encoded non-ASCII characters are decoded.
+      const unicodePathname = decodeNonAsciiPathname(curPathname || '/')
+      const unicodeLocalePathname = decodeNonAsciiPathname(
+        localeResult.pathname
+      )
 
       for (const route of dynamicRoutes) {
         // when resolving fallback: false the
@@ -332,11 +340,19 @@ export function getResolveRoutes(
           route.kind === RouteKind.APP_ROUTE
         // Pages routes match their locale-normalized pathname. App routes own
         // explicit locale segments and therefore match the literal pathname.
-        const routePathname =
-          isAppRoute && !localePathWasInferred
-            ? curPathname || '/'
-            : localeResult.pathname
-        const params = route.match(routePathname)
+        const useLiteralPathname = isAppRoute && !localePathWasInferred
+        const routePathname = useLiteralPathname
+          ? curPathname || '/'
+          : localeResult.pathname
+        let params = route.match(routePathname)
+        if (!params) {
+          const unicodeRoutePathname = useLiteralPathname
+            ? unicodePathname
+            : unicodeLocalePathname
+          if (unicodeRoutePathname !== routePathname) {
+            params = route.match(unicodeRoutePathname)
+          }
+        }
 
         if (params) {
           const pageOutput = await fsChecker.getItem(

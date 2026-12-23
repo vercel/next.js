@@ -70,6 +70,7 @@ import { getBotType, isBot } from '../shared/lib/router/utils/is-bot'
 import { getRouteRegex } from '../shared/lib/router/utils/route-regex'
 import RenderResult from './render-result'
 import { removeTrailingSlash } from '../shared/lib/router/utils/remove-trailing-slash'
+import { encodeNonAsciiPathname } from '../shared/lib/router/utils/non-ascii-pathname'
 import { denormalizePagePath } from '../shared/lib/page-path/denormalize-page-path'
 import * as Log from '../build/output/log'
 import { getServerUtils } from './server-utils'
@@ -2674,7 +2675,7 @@ export default abstract class Server<
     ) {
       res.setHeader(
         'x-nextjs-matched-path',
-        `${locale ? `/${locale}` : ''}${pathname}`
+        encodeNonAsciiPathname(`${locale ? `/${locale}` : ''}${pathname}`)
       )
     }
 
@@ -3250,7 +3251,7 @@ export default abstract class Server<
 
       res.setHeader(
         'x-nextjs-matched-path',
-        `${locale ? `/${locale}` : ''}${pathname}`
+        encodeNonAsciiPathname(`${locale ? `/${locale}` : ''}${pathname}`)
       )
       res.statusCode = 200
       res.setHeader('Content-Type', JSON_CONTENT_TYPE_HEADER)

@@ -57,6 +57,7 @@ import { normalizePathSep } from '../../../shared/lib/page-path/normalize-path-s
 import { normalizeMetadataRoute } from '../../../lib/metadata/get-metadata-route'
 import { RSCPathnameNormalizer } from '../../normalizers/request/rsc'
 import { encodeURIPath } from '../../../shared/lib/encode-uri-path'
+import { decodeNonAsciiPathname } from '../../../shared/lib/router/utils/non-ascii-pathname'
 import { isMetadataRouteFile } from '../../../lib/metadata/is-metadata-route'
 import { PagesNormalizers } from '../../normalizers/built/pages'
 import { AppNormalizers } from '../../normalizers/built/app'
@@ -879,9 +880,23 @@ export async function setupFsCheck(opts: {
 
         // Only page and app outputs participate in route rendering. Public,
         // static, image, and virtual outputs are served as filesystem assets.
-        const route = isPageOrAppFile
+        let route = isPageOrAppFile
           ? getRouteDefinition(type, curItemPath, locale)
           : undefined
+
+        // Routes are known by their decoded pathnames, while requests for
+        // routes with non-ASCII characters (e.g. `/тест`) arrive
+        // percent-encoded. Only non-ASCII characters are decoded, so an
+        // encoded `/` can't match a nested route.
+        if (isPageOrAppFile && !route) {
+          const unicodeItemPath = decodeNonAsciiPathname(curItemPath)
+          if (unicodeItemPath !== curItemPath) {
+            route = getRouteDefinition(type, unicodeItemPath, locale)
+            if (route) {
+              curItemPath = unicodeItemPath
+            }
+          }
+        }
 
         let matchedItem = items.has(curItemPath)
 
