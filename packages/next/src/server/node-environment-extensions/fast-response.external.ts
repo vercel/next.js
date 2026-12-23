@@ -4,7 +4,7 @@
 // avoiding undici ReadableStream and Headers allocations until materialized.
 
 import stream from 'node:stream'
-import { inspect as nodeInspect, type InspectOptions } from 'node:util'
+import { inspect as nodeInspect, types, type InspectOptions } from 'node:util'
 
 const isStreamDisturbed = (
   stream as typeof stream & {
@@ -388,11 +388,31 @@ if (
     used: boolean
   }
 
+  const typedArrayBufferGet = Object.getOwnPropertyDescriptor(
+    Object.getPrototypeOf(Uint8Array.prototype),
+    'buffer'
+  )!.get!
+
   function isFastBody(body: BodyInit | null | undefined): boolean {
     if (body === undefined || body === null) return true
     if (typeof body === 'string') return true
-    if (body instanceof Uint8Array) return true
-    if (body instanceof ArrayBuffer) return true
+    if (body instanceof Uint8Array) {
+      // Native Fetch BodyInit only treats ArrayBuffer-backed (non-shared) views
+      // as BufferSource; SharedArrayBuffer-backed views fall through to USVString
+      // conversion. Delegate shared, detached, or resizable buffers to NativeResponse.
+      const buf = typedArrayBufferGet.call(body) as ArrayBufferLike & {
+        detached?: boolean
+        resizable?: boolean
+      }
+      return types.isArrayBuffer(buf) && !buf.detached && !buf.resizable
+    }
+    if (body instanceof ArrayBuffer) {
+      const ab = body as ArrayBuffer & {
+        detached?: boolean
+        resizable?: boolean
+      }
+      return !ab.detached && !ab.resizable
+    }
     if (body instanceof ReadableStream) {
       // Delegate locked or already-disturbed streams to NativeResponse so the
       // Fetch spec TypeError is thrown synchronously at construction time.
@@ -552,9 +572,17 @@ if (
         if (!hasBody) {
           storedBody = null
         } else if (body instanceof Uint8Array) {
-          storedBody = new Uint8Array(body)
+          try {
+            storedBody = new Uint8Array(body)
+          } catch {
+            return new NativeResponse(body, init) as unknown as FastResponse
+          }
         } else if (body instanceof ArrayBuffer) {
-          storedBody = new Uint8Array(body.slice(0))
+          try {
+            storedBody = new Uint8Array(body.slice(0))
+          } catch {
+            return new NativeResponse(body, init) as unknown as FastResponse
+          }
         } else {
           storedBody = body as FastBody
         }

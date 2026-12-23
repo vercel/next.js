@@ -448,4 +448,67 @@ describe('FastResponse', () => {
       globalObj[NATIVE_RESPONSE_KEY] = origNativeResponseKey
     }
   })
+
+  it('preserves native BodyInit conversion for SharedArrayBuffer-backed, detached, and resizable byte buffers', async () => {
+    const NativeResponse = (globalThis as Record<symbol, typeof Response>)[
+      Symbol.for('next.nativeResponse')
+    ]!
+
+    // SharedArrayBuffer-backed Uint8Array is not a WebIDL BufferSource and
+    // falls through to USVString conversion ("65,66" + text/plain).
+    const sab = new SharedArrayBuffer(2)
+    const sabView = new Uint8Array(sab)
+    sabView[0] = 65
+    sabView[1] = 66
+
+    const nativeSabRes = new NativeResponse(sabView as unknown as BodyInit)
+    const fastSabRes = new Response(sabView as unknown as BodyInit)
+    expect(fastSabRes.headers.get('content-type')).toBe(
+      nativeSabRes.headers.get('content-type')
+    )
+    expect(await fastSabRes.text()).toBe(await nativeSabRes.text())
+    expect(
+      (fastSabRes as unknown as Record<symbol, (() => unknown) | undefined>)[
+        Symbol.for('next.response.fastSend')
+      ]?.()
+    ).toBeUndefined()
+
+    // Regular ArrayBuffer-backed Uint8Array still delivers raw bytes ("AB")
+    const plainView = new Uint8Array([65, 66])
+    const plainRes = new Response(plainView)
+    expect(plainRes.headers.get('content-type')).toBeNull()
+    expect(await plainRes.text()).toBe('AB')
+
+    // Detached ArrayBuffer and Uint8Array match native empty-body handling
+    const ab1 = new ArrayBuffer(2)
+    const ab2 = new ArrayBuffer(2)
+    const detachedView = new Uint8Array(ab2)
+    if (
+      typeof (ab1 as ArrayBuffer & { transfer?: () => void }).transfer ===
+      'function'
+    ) {
+      ;(ab1 as ArrayBuffer & { transfer: () => void }).transfer()
+      ;(ab2 as ArrayBuffer & { transfer: () => void }).transfer()
+      const detachedAbRes = new Response(ab1)
+      expect(detachedAbRes.headers.get('content-type')).toBeNull()
+      expect(await detachedAbRes.text()).toBe('')
+
+      const detachedU8Res = new Response(detachedView)
+      expect(detachedU8Res.headers.get('content-type')).toBeNull()
+      expect(await detachedU8Res.text()).toBe('')
+    }
+
+    // Out-of-bounds Uint8Array on a shrunk resizable ArrayBuffer matches native
+    const rab = new ArrayBuffer(8, { maxByteLength: 16 })
+    const oobView = new Uint8Array(rab, 4, 4)
+    if (
+      typeof (rab as ArrayBuffer & { resize?: (n: number) => void }).resize ===
+      'function'
+    ) {
+      ;(rab as ArrayBuffer & { resize: (n: number) => void }).resize(2)
+      const oobRes = new Response(oobView)
+      expect(oobRes.headers.get('content-type')).toBeNull()
+      expect(await oobRes.text()).toBe('')
+    }
+  })
 })
