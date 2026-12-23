@@ -37,11 +37,15 @@ export const { GET, POST, DELETE } = mcpRoute({
 })
 ```
 
+Start the dev server with `npx next dev --hostname 127.0.0.1` to listen only on loopback. In another terminal, register the route with Claude Code.
+
 ```bash
-claude mcp add --transport http dice http://localhost:3000/mcp
+claude mcp add --transport http dice http://127.0.0.1:3000/mcp
 ```
 
-`localDev()` accepts local callers under `next dev` and skips in production, so deploying this unchanged answers 401 to every request. To serve the public on purpose, write `auth: none()`.
+`localDev()` checks the request hostname and, when present, the browser origin. Those checks cannot verify the caller's network address. If you share the route over a network or reverse proxy, replace `localDev()` with an [authenticator that verifies credentials](#authentication).
+
+In production, `localDev()` skips. With this as the only auth strategy, the route answers 401. To serve the public on purpose, write `auth: none()`.
 
 Schemas can be Zod 4.2+, any [Standard Schema](https://standardschema.dev) that can produce JSON Schema, or a plain JSON Schema object.
 
@@ -88,7 +92,7 @@ interface SessionAuthContext {
 
 | Export                                   | Behavior                                                                                                 |
 | ---------------------------------------- | -------------------------------------------------------------------------------------------------------- |
-| `localDev()`                             | Accepts local callers under `next dev`. Skips in every production build.                                 |
+| `localDev()`                             | Accepts requests addressed to loopback under `next dev`. Skips in every production build.                |
 | `none()`                                 | Accepts everyone anonymously (`current: null`). Logs a warning when the route loads.                     |
 | `extractBearerToken(header)`             | Parses `Authorization: Bearer <token>`. Throws a 401 on empty, malformed, or repeated headers.           |
 | `UnauthenticatedError`, `ForbiddenError` | Throw from an `AuthFn` to answer 401 / 403. Pass `{ error: "invalid_token" }` for an RFC 6750 challenge. |
