@@ -126,7 +126,21 @@
     "ci:validate-bundled-docs": "bash scripts/vercel-ci/validate-bundled-docs.sh",
     "ci:test-firefox-safari": "bash scripts/vercel-ci/run-test.sh firefox-safari 24",
     "ci:test-switchyard-prod:1": "bash scripts/vercel-ci/run-test.sh switchyard-prod 24 1/2",
-    "ci:test-switchyard-prod:2": "bash scripts/vercel-ci/run-test.sh switchyard-prod 24 2/2"
+    "ci:test-switchyard-prod:2": "bash scripts/vercel-ci/run-test.sh switchyard-prod 24 2/2",
+    "ci:fetch-test-timings": "bash scripts/vercel-ci/fetch-test-timings.sh",
+    "ci:test-cache-components-dev:1": "bash scripts/vercel-ci/run-test.sh cache-components-dev 20.9.0 1/6",
+    "ci:test-cache-components-dev:2": "bash scripts/vercel-ci/run-test.sh cache-components-dev 20.9.0 2/6",
+    "ci:test-cache-components-dev:3": "bash scripts/vercel-ci/run-test.sh cache-components-dev 20.9.0 3/6",
+    "ci:test-cache-components-dev:4": "bash scripts/vercel-ci/run-test.sh cache-components-dev 20.9.0 4/6",
+    "ci:test-cache-components-dev:5": "bash scripts/vercel-ci/run-test.sh cache-components-dev 20.9.0 5/6",
+    "ci:test-cache-components-dev:6": "bash scripts/vercel-ci/run-test.sh cache-components-dev 20.9.0 6/6",
+    "ci:test-cache-components-prod:1": "bash scripts/vercel-ci/run-test.sh cache-components-prod 20.9.0 1/7",
+    "ci:test-cache-components-prod:2": "bash scripts/vercel-ci/run-test.sh cache-components-prod 20.9.0 2/7",
+    "ci:test-cache-components-prod:3": "bash scripts/vercel-ci/run-test.sh cache-components-prod 20.9.0 3/7",
+    "ci:test-cache-components-prod:4": "bash scripts/vercel-ci/run-test.sh cache-components-prod 20.9.0 4/7",
+    "ci:test-cache-components-prod:5": "bash scripts/vercel-ci/run-test.sh cache-components-prod 20.9.0 5/7",
+    "ci:test-cache-components-prod:6": "bash scripts/vercel-ci/run-test.sh cache-components-prod 20.9.0 6/7",
+    "ci:test-cache-components-prod:7": "bash scripts/vercel-ci/run-test.sh cache-components-prod 20.9.0 7/7"
   },
   "peerDependencies": {
     "@next/mcp": "workspace:*",

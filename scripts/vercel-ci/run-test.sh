@@ -2,7 +2,7 @@
 set -euo pipefail
 
 if [ $# -lt 2 ]; then
-  echo "Usage: $0 <unit|next-config-ts-native-ts|firefox-safari|switchyard-prod> <node-version> [args...]" >&2
+  echo "Usage: $0 <unit|next-config-ts-native-ts|firefox-safari|switchyard-prod|cache-components-dev|cache-components-prod> <node-version> [args...]" >&2
   exit 1
 fi
 
@@ -128,6 +128,22 @@ case "$SUITE" in
     fi
     export VERCEL_CI_NEED_GO=1
     exec bash scripts/vercel-ci/run-playwright.sh "$NODE_VER" bash scripts/vercel-ci/run-switchyard-prod.sh "$1"
+    ;;
+  cache-components-dev)
+    if [ $# -lt 1 ]; then
+      echo "Usage: $0 cache-components-dev <node-version> <group>" >&2
+      exit 1
+    fi
+    export VERCEL_CI_NEED_GO=1
+    exec bash scripts/vercel-ci/run-playwright.sh "$NODE_VER" bash scripts/vercel-ci/run-cache-components.sh dev "$1"
+    ;;
+  cache-components-prod)
+    if [ $# -lt 1 ]; then
+      echo "Usage: $0 cache-components-prod <node-version> <group>" >&2
+      exit 1
+    fi
+    export VERCEL_CI_NEED_GO=1
+    exec bash scripts/vercel-ci/run-playwright.sh "$NODE_VER" bash scripts/vercel-ci/run-cache-components.sh prod "$1"
     ;;
   *)
     echo "Unknown Vercel CI suite: $SUITE" >&2
