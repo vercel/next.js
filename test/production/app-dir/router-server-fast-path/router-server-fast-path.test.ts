@@ -1,8 +1,10 @@
 import fs from 'node:fs/promises'
 import http from 'node:http'
 import path from 'node:path'
+import type * as Playwright from 'playwright'
 import { nextTestSetup } from 'e2e-utils'
-import { retry } from 'next-test-utils'
+import { assertNoConsoleErrors, retry } from 'next-test-utils'
+import { createRouterAct } from 'router-act'
 
 function rawGet(
   baseUrl: string,
@@ -193,6 +195,191 @@ describe('router-server-fast-path', () => {
     const initialToken = extractToken(initial.body)
     expect(initialToken).toBeTruthy()
 
+    const buildMeta = JSON.parse(
+      await fs.readFile(
+        path.join(next.testDir, '.next', 'server', 'app', 'static-page.meta'),
+        'utf8'
+      )
+    ) as { routeCache: { key: string } }
+    const promotedHtmlPath = path.join(
+      next.testDir,
+      '.next',
+      'server',
+      `${buildMeta.routeCache.key}.html`
+    )
+
+    type ObservedRscResponse = {
+      status: number
+      url: string
+      reqHeaders: Record<string, string>
+      resHeaders: Record<string, string>
+    }
+
+    async function verifyPrefetchedLinkNavigation(
+      expectedToken: string,
+      opts: { expectFastPath: boolean }
+    ) {
+      let page!: Playwright.Page
+      const observed: ObservedRscResponse[] = []
+      const browser = await next.browser('/nav-hub', {
+        beforePageLoad(p: Playwright.Page) {
+          page = p
+          p.on('response', (response) => {
+            const request = response.request()
+            const reqHeaders = request.headers()
+            if (
+              new URL(request.url()).pathname === '/static-page' &&
+              reqHeaders.rsc === '1'
+            ) {
+              observed.push({
+                status: response.status(),
+                url: request.url(),
+                reqHeaders,
+                resHeaders: response.headers(),
+              })
+            }
+          })
+        },
+      })
+      try {
+        const act = createRouterAct(page)
+        await act(
+          async () => {
+            await browser
+              .elementByCss('input[data-link-accordion="static-prefetch"]')
+              .click()
+          },
+          { includes: expectedToken }
+        )
+
+        const segmentResponses = observed.filter(
+          (entry) =>
+            entry.reqHeaders['next-router-prefetch'] === '1' &&
+            typeof entry.reqHeaders['next-router-segment-prefetch'] === 'string'
+        )
+        expect(segmentResponses.length).toBeGreaterThan(0)
+        for (const entry of segmentResponses) {
+          expect(entry.status).toBe(200)
+          expect(entry.resHeaders['content-type']).toBe('text/x-component')
+          expect(entry.resHeaders['x-nextjs-postponed']).toBe('2')
+          expect(entry.resHeaders['x-nextjs-cache']).toBe('HIT')
+          expect(entry.resHeaders['x-nextjs-prerender']).toBe('1')
+          expect(entry.resHeaders['x-powered-by']).toBeUndefined()
+          if (
+            opts.expectFastPath &&
+            entry.reqHeaders['next-router-segment-prefetch'] === '/_tree'
+          ) {
+            expect(entry.resHeaders['content-length']).toBeTruthy()
+          }
+        }
+
+        // Clicking the prefetched Link must consume the cached segment
+        // responses with zero additional server requests.
+        await act(async () => {
+          await browser.elementByCss('a[href="/static-page"]').click()
+        }, 'no-requests')
+
+        expect(await browser.elementById('token').text()).toBe(expectedToken)
+        await assertNoConsoleErrors(browser)
+      } finally {
+        await browser.close()
+      }
+    }
+
+    async function verifyDirectLinkNavigation(
+      expectedToken: string,
+      opts: { expectFastPath: boolean }
+    ) {
+      let page!: Playwright.Page
+      const observed: ObservedRscResponse[] = []
+      const browser = await next.browser('/nav-hub', {
+        beforePageLoad(p: Playwright.Page) {
+          page = p
+          p.on('response', (response) => {
+            const request = response.request()
+            const reqHeaders = request.headers()
+            if (
+              new URL(request.url()).pathname === '/static-page' &&
+              reqHeaders.rsc === '1'
+            ) {
+              observed.push({
+                status: response.status(),
+                url: request.url(),
+                reqHeaders,
+                resHeaders: response.headers(),
+              })
+            }
+          })
+        },
+      })
+      try {
+        const act = createRouterAct(page)
+        await act(
+          async () => {
+            await browser
+              .elementByCss('input[data-link-accordion="static-direct"]')
+              .click()
+            await browser.elementByCss('a[href="/static-page?tab=1"]').click()
+          },
+          { includes: expectedToken }
+        )
+
+        const navResponses = observed.filter(
+          (entry) =>
+            entry.reqHeaders['next-router-prefetch'] === undefined &&
+            typeof entry.reqHeaders['next-router-state-tree'] === 'string'
+        )
+        expect(navResponses.length).toBeGreaterThan(0)
+        for (const entry of navResponses) {
+          expect(entry.status).toBe(200)
+          expect(new URL(entry.url).searchParams.get('tab')).toBe('1')
+          expect(entry.resHeaders['content-type']).toBe('text/x-component')
+          expect(entry.resHeaders['x-nextjs-cache']).toBe('HIT')
+          expect(entry.resHeaders['x-powered-by']).toBeUndefined()
+          if (opts.expectFastPath) {
+            expect(entry.resHeaders['x-nextjs-prerender']).toBe('1')
+          } else {
+            expect(entry.resHeaders['x-nextjs-prerender']).toBeTruthy()
+          }
+        }
+
+        expect(await browser.elementById('token').text()).toBe(expectedToken)
+        await assertNoConsoleErrors(browser)
+      } finally {
+        await browser.close()
+      }
+    }
+
+    // Exercise both default segment-prefetched Link navigation and non-prefetched
+    // Link navigation through the real client router before any fallback request.
+    // Neither flow should hit FileSystemCache or promote the build seed.
+    await verifyPrefetchedLinkNavigation('build-v1', { expectFastPath: true })
+    await verifyDirectLinkNavigation('build-v1', { expectFastPath: true })
+    await expect(fs.access(promotedHtmlPath)).rejects.toThrow()
+
+    // Non-router HTTP protocol edge cases (missing/bad _rsc 307 redirect,
+    // non-'1' RSC header HTML fallback, HEAD)
+    const missingRscParam = await rawGet(next.url, '/static-page', { rsc: '1' })
+    expect(missingRscParam.status).toBe(307)
+    expect(missingRscParam.headers.location).toBe('/static-page?_rsc')
+
+    const badRscParam = await rawGet(next.url, '/static-page?_rsc=invalid', {
+      rsc: '1',
+    })
+    expect(badRscParam.status).toBe(307)
+    expect(badRscParam.headers.location).toBe('/static-page?_rsc')
+
+    const headRsc = await next.fetch('/static-page?_rsc', {
+      method: 'HEAD',
+      headers: { rsc: '1' },
+    })
+    expect(headRsc.status).toBe(200)
+    expect(headRsc.headers.get('content-type')).toBe('text/x-component')
+
+    const nonRsc = await rawGet(next.url, '/static-page?_rsc', { rsc: '0' })
+    expect(nonRsc.status).toBe(200)
+    expect(nonRsc.headers['content-type']).toContain('text/html')
+
     const headRes = await next.fetch('/static-page', { method: 'HEAD' })
     expect(headRes.status).toBe(200)
     expect(headRes.headers.get('etag')).toBe(initial.headers.etag)
@@ -215,27 +402,13 @@ describe('router-server-fast-path', () => {
     })
     expect(pageCustomCacheControl.status).toBe(304)
 
-    // A read-only RSC request bypasses the fast path and promotes the build seed
-    // into .next/server/route-cache. Restarting next start must keep indexing
-    // /static-page on the fast path instead of mistaking that promoted copy for
-    // an on-demand revalidation override.
-    const rscRes = await rawGet(next.url, '/static-page?_rsc', {
-      rsc: '1',
-    })
-    expect(rscRes.status).toBe(200)
+    // A read-only query-string HTML request bypasses the fast path and promotes
+    // the build seed into .next/server/route-cache. Restarting next start must
+    // keep indexing /static-page on the fast path instead of mistaking that
+    // promoted copy for an on-demand revalidation override.
+    const promoteRes = await rawGet(next.url, '/static-page?promote=1')
+    expect(promoteRes.status).toBe(200)
 
-    const buildMeta = JSON.parse(
-      await fs.readFile(
-        path.join(next.testDir, '.next', 'server', 'app', 'static-page.meta'),
-        'utf8'
-      )
-    ) as { routeCache: { key: string } }
-    const promotedHtmlPath = path.join(
-      next.testDir,
-      '.next',
-      'server',
-      `${buildMeta.routeCache.key}.html`
-    )
     const promotedHtml = await fs.readFile(promotedHtmlPath, 'utf8')
     expect(extractToken(promotedHtml)).toBe('build-v1')
 
@@ -271,7 +444,7 @@ describe('router-server-fast-path', () => {
     const longer = await rawGet(next.url, '/index/index/a')
     expect(extractToken(longer.body)).toBe('index/a:build-v1')
 
-    // On-demand revalidatePath invalidates the fast static route index
+    // On-demand revalidatePath invalidates the fast static route index for HTML, RSC, and segments
     expect(initialToken).toBe('build-v1')
     await fs.writeFile(path.join(next.testDir, 'token.txt'), 'regenerated-v2\n')
     const revalRes = await next.fetch('/api/revalidate', { method: 'POST' })
@@ -293,6 +466,13 @@ describe('router-server-fast-path', () => {
       expect(extractToken(res.body)).toBe('index/a:regenerated-v2')
     })
 
+    await verifyPrefetchedLinkNavigation('regenerated-v2', {
+      expectFastPath: false,
+    })
+    await verifyDirectLinkNavigation('regenerated-v2', {
+      expectFastPath: false,
+    })
+
     // Restarting next start against the same .next directory must keep serving
     // the persisted regenerated response instead of reinstating the stale build seed.
     await next.stop()
@@ -302,6 +482,13 @@ describe('router-server-fast-path', () => {
     expect(afterRestart.status).toBe(200)
     expect(extractToken(afterRestart.body)).toBe(regeneratedToken)
     expect(afterRestart.headers.etag).toBe(regeneratedEtag)
+    await verifyPrefetchedLinkNavigation('regenerated-v2', {
+      expectFastPath: false,
+    })
+    await verifyDirectLinkNavigation('regenerated-v2', {
+      expectFastPath: false,
+    })
+
     const longerAfterRestart = await rawGet(next.url, '/index/index/a')
     expect(extractToken(longerAfterRestart.body)).toBe('index/a:regenerated-v2')
   })
