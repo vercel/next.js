@@ -15,10 +15,11 @@ Default: diagnose. Edit only on explicit request.
 
 - **Server request:** For slow or intermittent App Router requests, keep the
   current development server running. Reproduce the affected request, then use
-  its local `next experimental-request-insights list` to find the page or API
-  request and `get` to inspect it. Pass `--json` to `get` when you need
-  OpenTelemetry span categories, attributes, or events (plain output omits
-  them), and to `list` for summary flags such as `hasOpenTelemetryActivity`.
+  its local `next experimental-request-insights list --json` to find the page
+  or API request and `next experimental-request-insights get <request-id> --json`
+  to inspect it. `list` returns structured summaries with flags such as
+  `hasOpenTelemetryActivity`. `get` returns the complete request, including any
+  OpenTelemetry span categories, attributes, and events.
   Pass `--url` if lockfile discovery cannot find a custom dev server. The server
   retains up to 500 completed requests.
   If it reports that Request Insights is disabled, say so and ask before
