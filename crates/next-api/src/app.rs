@@ -98,7 +98,10 @@ use crate::{
     font::FontManifest,
     go_config::go_entry_config,
     loadable_manifest::create_react_loadable_manifest,
-    module_graph::{ClientReferencesGraphs, NextDynamicGraphs, ServerActionsGraphs},
+    module_graph::{
+        ClientReferencesGraphs, NextDynamicGraphs, ServerActionsGraphs,
+        validate_federation_ssr_imports,
+    },
     nft::{EndpointTraceResult, trace_endpoint},
     nft_json::{NftJsonAsset, app_prerender_manifest_path},
     paths::{
@@ -3363,6 +3366,17 @@ impl AppEndpoint {
         } else {
             (AvailabilityInfo::root(), vec![], None, None)
         };
+
+        if is_app_page
+            && !project
+                .next_config()
+                .turbopack_module_federation(project.project_path().owned().await?)
+                .await?
+                .remotes
+                .is_empty()
+        {
+            validate_federation_ssr_imports(*module_graphs.full).await?;
+        }
 
         let client_references_chunks = get_app_client_references_chunks(
             *client_references,

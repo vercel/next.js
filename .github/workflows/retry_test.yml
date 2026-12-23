@@ -15,9 +15,12 @@ jobs:
     name: retry failed jobs
     permissions:
       actions: write
+      # Read check-run annotations to tell timed-out runs from manually cancelled ones
+      checks: read
+    # Cancelled runs are only retried when a job timed out, see check-failure.
     if: >-
       ${{
-        github.event.workflow_run.conclusion == 'failure' &&
+        (github.event.workflow_run.conclusion == 'failure' || github.event.workflow_run.conclusion == 'cancelled') &&
         (github.event.workflow_run.name != 'build-and-test' || github.event.workflow_run.event == 'push') &&
         github.repository == 'vercel/next.js' &&
         github.event.workflow_run.run_attempt < 3
@@ -25,13 +28,19 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - &check-failure
-        name: Check required job and webpack failures
+        name: Check required job, timeouts and webpack failures
         id: check
         uses: actions/github-script@d746ffe35508b1917358783b479e04febd2b8f71 # v9.0.0
         continue-on-error: true
         with:
           script: |
             const run = context.payload.workflow_run
+            // Only act on a cancelled run when a job timed out (e.g. a hanging
+            // test), not when it was cancelled manually or by concurrency. Skip
+            // by default so that a failed API lookup doesn't revive it.
+            const cancelled = run.conclusion === 'cancelled'
+            if (cancelled) core.setOutput('skip', true)
+
             const requiredJobName = {
               'build-and-test': 'thank you, next',
               'build-and-deploy': 'thank you, build',
@@ -44,6 +53,35 @@ jobs:
                 attempt_number: run.run_attempt,
               }
             )
+
+            async function hasTimedOut(job) {
+              if (job.conclusion !== 'cancelled' && job.conclusion !== 'failure') return false
+              const checkRunId = job.check_run_url?.split('/').pop()
+              if (!checkRunId) return false
+              const annotations = await github.paginate(
+                'GET /repos/{owner}/{repo}/check-runs/{check_run_id}/annotations',
+                { ...context.repo, check_run_id: checkRunId }
+              )
+              return annotations.some(annotation =>
+                annotation.message?.includes('exceeded the maximum execution time')
+              )
+            }
+
+            if (cancelled) {
+              let timedOutJob
+              for (const job of jobs) {
+                if (await hasTimedOut(job)) {
+                  timedOutJob = job
+                  break
+                }
+              }
+              if (!timedOutJob) {
+                console.log('No timed-out job found, ignoring the cancelled run')
+                return
+              }
+              console.log('Job %s timed out: %s', timedOutJob.name, timedOutJob.html_url)
+            }
+
             const required = jobs.find(job => job.name === requiredJobName)
             if (required) {
               console.log("Using conclusion '%s' from %s", required.conclusion, required.html_url)
@@ -58,7 +96,7 @@ jobs:
                 step.name === 'Annotate webpack test failure' && step.conclusion === 'success'
               )
             )
-            // If the API lookup fails, keep retrying/reporting as before.
+            // If the API lookup fails for a failed run, keep retrying/reporting as before.
             core.setOutput('skip', required?.conclusion === 'success' && !webpackFailed)
             if (webpackFailed) core.setOutput('title_prefix', 'Webpack tests failed: ')
       - name: send retry request to GitHub API
@@ -77,11 +115,12 @@ jobs:
     name: report failure to slack
     permissions:
       actions: read
+      checks: read
     # Use the same decision after both retries. Send one canary alert even
     # when several webpack shards or other required jobs also failed.
     if: >-
       ${{
-        github.event.workflow_run.conclusion == 'failure' &&
+        (github.event.workflow_run.conclusion == 'failure' || github.event.workflow_run.conclusion == 'cancelled') &&
         (github.event.workflow_run.name != 'build-and-test' || github.event.workflow_run.event == 'push') &&
         github.event.workflow_run.run_attempt >= 3 &&
         !github.event.workflow_run.head_repository.fork
