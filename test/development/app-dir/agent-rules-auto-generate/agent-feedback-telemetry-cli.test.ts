@@ -30,6 +30,7 @@ describe('agent-feedback CLI with project telemetry opt-out', () => {
     }
     // Model a fresh agent shell that has not exported the project opt-out.
     delete env.NEXT_TELEMETRY_DISABLED
+    delete env.DO_NOT_TRACK
     delete env.__NEXT_PROCESSED_ENV
 
     const preloadArgs = [
@@ -81,6 +82,18 @@ describe('agent-feedback CLI with project telemetry opt-out', () => {
       }
     }
   )
+
+  it('does not contact the remote gate when DO_NOT_TRACK is set in .env.local', async () => {
+    await next.patchFile('.env.local', 'DO_NOT_TRACK=1\n')
+    try {
+      const result = await runFeedbackInstructions()
+      expect(result.exitCode).toBe(0)
+      expect(result.stdout).toBe('')
+      expect(result.stderr).toBe('')
+    } finally {
+      await next.deleteFile('.env.local')
+    }
+  })
 
   it.each(['next_telemetry_disabled', 'Next_Telemetry_Disabled'])(
     'honors native environment casing for the dotenv opt-out %s',
