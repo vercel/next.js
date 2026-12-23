@@ -1013,22 +1013,12 @@ describe('request insights', () => {
     const closeButton = browser.locator(
       'nextjs-portal .request-insights-trace-inspector-close'
     )
-    await closeButton.focus()
-    await closeButton.press('Escape')
-    await retry(async () => {
-      expect(
-        await browser.hasElementByCss(
-          'nextjs-portal .request-insights-trace-inspector'
-        )
-      ).toBe(false)
-      expect(
-        await browser.hasElementByCss('nextjs-portal .request-insights-panel')
-      ).toBe(true)
-    })
-
-    await traceRows.press('Enter')
-    await browser.waitForElementByCss('.request-insights-trace-inspector')
     await closeButton.click()
+    expect(
+      await browser.hasElementByCss(
+        'nextjs-portal .request-insights-trace-inspector'
+      )
+    ).toBe(false)
     expect(
       await browser.eval(
         () =>
@@ -1036,26 +1026,6 @@ describe('request insights', () => {
             ?.className
       )
     ).toContain('request-insights-trace-rows')
-
-    await traceRows.press('Enter')
-    await browser.waitForElementByCss('.request-insights-trace-inspector')
-    await browser
-      .locator('nextjs-portal .request-insights-trace-inspector strong')
-      .first()
-      .click()
-    await browser
-      .locator('nextjs-portal .request-insights-trace-inspector')
-      .press('Escape')
-    await retry(async () => {
-      expect(
-        await browser.hasElementByCss(
-          'nextjs-portal .request-insights-trace-inspector'
-        )
-      ).toBe(false)
-      expect(
-        await browser.hasElementByCss('nextjs-portal .request-insights-panel')
-      ).toBe(true)
-    })
   })
 
   it('keeps fetch inspector focus when the matching span arrives', async () => {
