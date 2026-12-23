@@ -31,7 +31,14 @@ pub(crate) async fn module_federation_runtime_source(
 
     let mut remotes = Vec::new();
     for remote in &config.remotes {
-        if let Some(external) = remote.external.first() {
+        if let Some(manifest) = &remote.manifest {
+            remotes.push(format!(
+                "{{name:{},entry:{},shareScope:{}}}",
+                StringifyJs(&remote.request),
+                StringifyJs(manifest),
+                StringifyJs(&remote.share_scope),
+            ));
+        } else if let Some(external) = remote.external.first() {
             remotes.push(format!(
                 "{{name:{},entry:{},entryGlobalName:{},type:'var',shareScope:{}}}",
                 StringifyJs(&remote.request),
@@ -95,7 +102,7 @@ import {{ init }} from {runtime_request};
 {plugin_imports}{eager_imports}
 const recoveredLoads = new WeakSet();
 const remotes = [{remotes}];
-const generatedScriptRemotes = new WeakSet(remotes);
+const generatedScriptRemotes = new WeakSet(remotes.filter((remote) => 'entryGlobalName' in remote));
 
 function getContainer(globalName) {{
   return Object.prototype.hasOwnProperty.call(globalThis, globalName) ? globalThis[globalName] : undefined;

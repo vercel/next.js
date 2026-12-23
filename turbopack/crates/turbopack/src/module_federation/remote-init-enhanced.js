@@ -1,10 +1,17 @@
 // Imported by each generated remote initialization module. The call site
 // supplies the runtime import so its literal request stays visible to Turbopack.
-export function createRemoteLoader({ candidates, shareScope, loadRuntime }) {
+export function createRemoteLoader({
+  candidates,
+  manifestEntry,
+  remoteName,
+  shareScope,
+  loadRuntime,
+}) {
   async function getRuntime() {
     if (typeof window === 'undefined' && typeof importScripts === 'undefined') {
+      const transport = manifestEntry ? 'Manifest' : 'External script'
       throw new Error(
-        `External script loading is only supported in browser client code: ${candidates[0]?.[2]}`
+        `${transport} loading is only supported in browser client code: ${manifestEntry ?? candidates[0]?.[2]}`
       )
     }
     return loadRuntime()
@@ -29,8 +36,27 @@ export function createRemoteLoader({ candidates, shareScope, loadRuntime }) {
         }
       )
     }
-    const failures = []
     const expose = request === '.' ? '' : '/' + request.replace(/^\.\//, '')
+    if (manifestEntry) {
+      try {
+        const namespace = await runtime.instance.loadRemote(remoteName + expose)
+        if (namespace == null) {
+          throw new Error(
+            `Remote ${remoteName} returned no module for ${request}`
+          )
+        }
+        // The SDK already invoked the factory for a manifest remote.
+        return () => namespace
+      } catch (cause) {
+        const detail = cause instanceof Error ? cause.message : String(cause)
+        throw new Error(
+          `Failed to load federated module ${fullRequest} via manifest ${manifestEntry}: ${detail}`,
+          { cause }
+        )
+      }
+    }
+
+    const failures = []
     const earlierGlobals = new Set()
     for (const [
       index,

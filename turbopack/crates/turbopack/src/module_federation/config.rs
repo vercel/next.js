@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use turbo_rcstr::{RcStr, rcstr};
 use turbo_tasks::{NonLocalValue, OperationValue};
 use turbo_tasks_fs::{FileContent, FileSystemPath};
+use url::Url;
 
 #[derive(
     Clone,
@@ -49,7 +50,8 @@ impl ModuleFederationStringOrStrings {
 )]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct UnnormalizedModuleFederationRemoteOptions {
-    pub external: ModuleFederationStringOrStrings,
+    pub external: Option<ModuleFederationStringOrStrings>,
+    pub manifest: Option<RcStr>,
     pub share_scope: Option<RcStr>,
 }
 
@@ -364,6 +366,7 @@ pub struct ModuleFederationConfig {
 pub struct ModuleFederationRemote {
     pub request: RcStr,
     pub external: Vec<ModuleFederationRemoteExternal>,
+    pub manifest: Option<RcStr>,
     pub share_scope: RcStr,
 }
 
@@ -414,7 +417,7 @@ impl UnnormalizedModuleFederationRemotes {
                             .map_or_else(|| external.clone(), |(global, _)| global.into());
                         vec![(
                             request,
-                            UnnormalizedModuleFederationRemote::String(external),
+                            UnnormalizedModuleFederationRemote::Strings(vec![external]),
                         )]
                     }
                     UnnormalizedModuleFederationRemoteArrayItem::Object(entries) => {
@@ -550,19 +553,40 @@ impl UnnormalizedModuleFederationConfig {
         if let Some(remotes) = self.remotes {
             let mut remote_indexes = BTreeMap::<RcStr, usize>::new();
             for (request, remote) in remotes.into_entries() {
-                let (external, remote_share_scope) = match remote {
-                    UnnormalizedModuleFederationRemote::String(external) => {
-                        (vec![external], share_scope.clone())
+                let (external, manifest, remote_share_scope) = match remote {
+                    UnnormalizedModuleFederationRemote::String(entry) => {
+                        if is_bare_manifest(&entry) {
+                            if !is_manifest_url(&entry) {
+                                bail!(
+                                    "Module Federation bare remote must be an http(s) manifest \
+                                     URL ending in .json without credentials; use globalName@url \
+                                     for scripts"
+                                );
+                            }
+                            (vec![], Some(entry), share_scope.clone())
+                        } else {
+                            (vec![entry], None, share_scope.clone())
+                        }
                     }
                     UnnormalizedModuleFederationRemote::Strings(external) => {
-                        (external, share_scope.clone())
+                        (external, None, share_scope.clone())
                     }
-                    UnnormalizedModuleFederationRemote::Options(options) => (
-                        options.external.into_vec(),
-                        options.share_scope.unwrap_or_else(|| share_scope.clone()),
-                    ),
+                    UnnormalizedModuleFederationRemote::Options(options) => {
+                        let scope = options.share_scope.unwrap_or_else(|| share_scope.clone());
+                        match (options.external, options.manifest) {
+                            (Some(_), Some(_)) => bail!(
+                                "Module Federation remote '{request}' cannot have both external \
+                                 and manifest"
+                            ),
+                            (None, None) => bail!(
+                                "Module Federation remote '{request}' needs external or manifest"
+                            ),
+                            (Some(external), None) => (external.into_vec(), None, scope),
+                            (None, Some(manifest)) => (vec![], Some(manifest), scope),
+                        }
+                    }
                 };
-                if external.is_empty() {
+                if external.is_empty() && manifest.is_none() {
                     bail!("Module Federation remote '{request}' must have at least one external");
                 }
                 let external: Vec<_> = external
@@ -574,6 +598,11 @@ impl UnnormalizedModuleFederationConfig {
                     })?;
                 if let Some(&index) = remote_indexes.get(&request) {
                     let previous = &mut config.remotes[index];
+                    if previous.manifest.is_some() || manifest.is_some() {
+                        bail!(
+                            "Module Federation remote '{request}' cannot repeat a manifest alias"
+                        );
+                    }
                     if previous.share_scope != remote_share_scope {
                         bail!("Module Federation remote '{request}' uses conflicting share scopes");
                     }
@@ -583,6 +612,7 @@ impl UnnormalizedModuleFederationConfig {
                     config.remotes.push(ModuleFederationRemote {
                         request,
                         external,
+                        manifest,
                         share_scope: remote_share_scope,
                     });
                 }
@@ -847,6 +877,21 @@ impl ModuleFederationConfig {
             if remote.request.is_empty() {
                 bail!("Module Federation remote request must not be empty");
             }
+            if let Some(manifest) = &remote.manifest {
+                if !remote.external.is_empty() {
+                    bail!(
+                        "Module Federation remote '{}' cannot have both external and manifest",
+                        remote.request
+                    );
+                }
+                if !is_manifest_url(manifest) {
+                    bail!(
+                        "Module Federation manifest must be an http(s) URL whose pathname ends in \
+                         .json, without credentials"
+                    );
+                }
+                continue;
+            }
             if remote.external.is_empty() {
                 bail!(
                     "Module Federation remote '{}' must have at least one external",
@@ -882,8 +927,29 @@ impl ModuleFederationConfig {
     }
 }
 
+fn is_bare_manifest(value: &str) -> bool {
+    value
+        .get(..5)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("http:"))
+        || value
+            .get(..6)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("https:"))
+}
+
+fn is_manifest_url(value: &str) -> bool {
+    Url::parse(value).is_ok_and(|url| {
+        matches!(url.scheme(), "http" | "https")
+            && url.has_host()
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.path().ends_with(".json")
+    })
+}
+
 fn parse_remote_external(external: &str) -> Result<ModuleFederationRemoteExternal> {
-    let Some((global, url)) = external.split_once('@') else {
+    let Some((global, url)) = external.split_once('@').filter(|(global, url)| {
+        !global.is_empty() && !url.is_empty() && !is_bare_manifest(external)
+    }) else {
         bail!("Module Federation script remote must use 'globalName@url'");
     };
     Ok(ModuleFederationRemoteExternal {
@@ -986,6 +1052,88 @@ mod tests {
         assert_eq!(config.remotes[0].external[1].url, "/remote.js");
         assert_eq!(config.remotes[0].external[2].url, "file:///tmp/remote.js");
         assert_eq!(config.remotes[0].share_scope, "catalog");
+    }
+
+    #[test]
+    fn normalizes_manifest_remotes() {
+        let config: UnnormalizedModuleFederationConfig = serde_json::from_str(
+            r#"{"remotes":{
+                "catalog":"https://catalog.example.com/mf-manifest.json?v=1#hash",
+                "checkout":{"manifest":"http://checkout.example.com/manifest.json?c=1","shareScope":"feature"},
+                "legacy":"legacy@/remoteEntry.js"
+            }}"#,
+        )
+        .unwrap();
+        let config = config.normalize().unwrap();
+        assert_eq!(
+            config.remotes[0].manifest.as_deref(),
+            Some("https://catalog.example.com/mf-manifest.json?v=1#hash")
+        );
+        assert!(config.remotes[0].external.is_empty());
+        assert_eq!(
+            config.remotes[1].manifest.as_deref(),
+            Some("http://checkout.example.com/manifest.json?c=1")
+        );
+        assert_eq!(config.remotes[1].share_scope, "feature");
+        assert_eq!(config.remotes[2].external[0].global, "legacy");
+    }
+
+    #[test]
+    fn rejects_duplicate_manifest_aliases() {
+        for remotes in [
+            r#"[{"catalog":"https://example.com/mf.json"},{"catalog":{"manifest":"https://example.com/fallback.json"}}]"#,
+            r#"[{"catalog":"https://example.com/mf.json"},"catalog@/fallback.js"]"#,
+            r#"["catalog@/first.js",{"catalog":{"manifest":"https://example.com/mf.json"}}]"#,
+        ] {
+            let input: UnnormalizedModuleFederationConfig =
+                serde_json::from_str(&format!(r#"{{"remotes":{remotes}}}"#)).unwrap();
+            assert!(
+                input
+                    .normalize()
+                    .unwrap_err()
+                    .to_string()
+                    .contains("cannot repeat a manifest alias")
+            );
+        }
+    }
+
+    #[test]
+    fn distinguishes_bare_script_and_manifest_diagnostics() {
+        for (value, diagnostic) in [
+            ("no-separator", "globalName@url"),
+            ("catalog@", "globalName@url"),
+            ("@/remote.js", "globalName@url"),
+            (
+                "https://remote.example.com/entry.js",
+                "must be an http(s) manifest",
+            ),
+            (
+                "HTTPS://user:pass@remote.example.com/manifest.json",
+                "must be an http(s) manifest",
+            ),
+        ] {
+            let input: UnnormalizedModuleFederationConfig =
+                serde_json::from_str(&format!(r#"{{"remotes":{{"catalog":"{value}"}}}}"#)).unwrap();
+            let message = format!("{:#}", input.normalize().unwrap_err());
+            assert!(message.contains(diagnostic), "{value}: {message}");
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_manifest_remotes() {
+        for json in [
+            r#"{"remotes":{"catalog":{"manifest":"file:///tmp/manifest.json"}}}"#,
+            r#"{"remotes":{"catalog":{"manifest":"https://remote.example.com/entry.js"}}}"#,
+            r#"{"remotes":{"catalog":{"manifest":"https://remote.example.com/mf.json","external":"catalog@/entry.js"}}}"#,
+            r#"{"remotes":{"catalog":{}}}"#,
+            r#"{"remotes":{"catalog":"https://remote.example.com/entry.js"}}"#,
+            r#"{"remotes":{"catalog":"https://user:pass@remote.example.com/mf.json"}}"#,
+            r#"{"remotes":{"catalog":{"manifest":"https://user:pass@remote.example.com/mf.json"}}}"#,
+        ] {
+            let result = serde_json::from_str::<UnnormalizedModuleFederationConfig>(json)
+                .and_then(|config| config.normalize().map_err(serde::de::Error::custom));
+            assert!(result.is_err(), "{json}");
+        }
     }
 
     #[test]

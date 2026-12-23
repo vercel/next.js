@@ -24,6 +24,15 @@ const nextConfig = {
         },
         {
           catalog: `catalog@${remoteOrigin}/browser/remoteEntry`,
+          ...(process.env.MF_REMOTE_MANIFEST
+            ? {
+                catalogManifest: `${process.env.MF_REMOTE_MANIFEST}?v=1#hash`,
+                catalogObject: {
+                  manifest: `${process.env.MF_REMOTE_MANIFEST}?v=2`,
+                  shareScope: 'default',
+                },
+              }
+            : {}),
           fallbackCatalog: [
             `missingCatalog@${remoteOrigin}/missing/remoteEntry.js`,
             `catalog@${remoteOrigin}/browser/remoteEntry`,

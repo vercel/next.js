@@ -125,12 +125,16 @@ async fn module_federation_remote_init_source(
         import {{ createRemoteLoader }} from {helper_request};
         export const {{ get, initializeAll }} = createRemoteLoader({{
             candidates: {candidates},
+            manifestEntry: {manifest_entry},
+            remoteName: {remote_name},
             shareScope: {share_scope},
             loadRuntime: () => import({runtime_request}),
         }});
         ",
         helper_request = StringifyJs(helper_request),
         candidates = StringifyJs(&candidates),
+        manifest_entry = StringifyJs(&remote.manifest),
+        remote_name = StringifyJs(&remote.request),
         share_scope = StringifyJs(&remote.share_scope),
         runtime_request = StringifyJs(FEDERATION_RUNTIME_REQUEST),
     );
@@ -299,12 +303,18 @@ impl ImportMappingReplacement for ModuleFederationRemoteReplacer {
             return Ok(ImportMapResult::NoEntry.cell());
         };
 
+        // The manifest SDK already executed the remote factory and supplied its namespace.
+        let namespace = if self.remote.manifest.is_some() {
+            "factory()"
+        } else {
+            "__turbopack_federation_namespace__(await factory())"
+        };
         let code = formatdoc!(
             "
             const {{ get }} = await import({init_request});
             const factory = await get({exposed_request}, {full_request});
-            const value = await factory();
-            __turbopack_export_namespace__(__turbopack_federation_namespace__(value));
+            const value = {namespace};
+            __turbopack_export_namespace__(value);
             ",
             init_request = StringifyJs(&self.init_request),
             exposed_request = StringifyJs(&exposed_request),

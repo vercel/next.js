@@ -89,6 +89,17 @@ pub(crate) async fn resolve_shared_provider(
     }))
 }
 
+/// The manifest advertises exactly what the container registers.
+pub async fn shared_provider_version(
+    project_path: &FileSystemPath,
+    shared: &ModuleFederationShared,
+    options: ResolvedVc<ResolveOptions>,
+) -> Result<Option<RcStr>> {
+    Ok(resolve_shared_provider(project_path, 0, shared, options)
+        .await?
+        .map(|provider| provider.version))
+}
+
 async fn shared_fallback_location(
     project_path: &FileSystemPath,
     request: &str,
