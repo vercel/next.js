@@ -127,7 +127,6 @@
     "ci:test-firefox-safari": "bash scripts/vercel-ci/run-test.sh firefox-safari 24",
     "ci:test-switchyard-prod:1": "bash scripts/vercel-ci/run-test.sh switchyard-prod 24 1/2",
     "ci:test-switchyard-prod:2": "bash scripts/vercel-ci/run-test.sh switchyard-prod 24 2/2",
-    "ci:fetch-test-timings": "bash scripts/vercel-ci/fetch-test-timings.sh",
     "ci:test-cache-components-dev:1": "bash scripts/vercel-ci/run-test.sh cache-components-dev 20.9.0 1/6",
     "ci:test-cache-components-dev:2": "bash scripts/vercel-ci/run-test.sh cache-components-dev 20.9.0 2/6",
     "ci:test-cache-components-dev:3": "bash scripts/vercel-ci/run-test.sh cache-components-dev 20.9.0 3/6",
