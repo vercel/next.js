@@ -755,6 +755,7 @@ fn source_diagnostic(
         };
         message = message.replace(&format!("/{virtual_directory}"), &source);
     }
+    let overlay = overlay.map(normalize_lexically);
     message
         .lines()
         .map(|line| {
@@ -763,9 +764,12 @@ fn source_diagnostic(
                 // Go can resolve relative line directives against the replacement file's
                 // directory instead of reporting them verbatim. Go 1.27 then prints the result
                 // relative to the project.
-                let resolved = normalize_lexically(&project.join(name));
-                let name = overlay
-                    .and_then(|overlay| resolved.strip_prefix(overlay).ok())
+                let resolved = (name.is_absolute() || name.starts_with(".."))
+                    .then(|| normalize_lexically(&project.join(name)));
+                let name = resolved
+                    .as_deref()
+                    .zip(overlay.as_deref())
+                    .and_then(|(resolved, overlay)| resolved.strip_prefix(overlay).ok())
                     .unwrap_or(name);
                 // Line directives already name the source directory. Unlike `diagnostic`,
                 // this can recognize paths containing spaces without treating prose as a path.
@@ -2000,11 +2004,26 @@ mod tests {
                 expected.replace('\\', "/")
             );
         }
-        let message = format!("cannot compile {directory}/route.go: invalid input");
+        let name = format!("../tmp/overlay/{directory}/route.go");
         assert_eq!(
-            source_diagnostic(&message, project, &aliases, None),
-            message
+            source_diagnostic(
+                &format!("{name}:2:14: undefined: missing"),
+                project,
+                &aliases,
+                Some(Path::new("/tmp/other/../overlay")),
+            )
+            .replace('\\', "/"),
+            expected.replace('\\', "/")
         );
+        for message in [
+            format!("cannot compile {directory}/route.go: invalid input"),
+            format!("cannot open ../../{name}: permission denied"),
+        ] {
+            assert_eq!(
+                source_diagnostic(&message, project, &aliases, Some(overlay)),
+                message
+            );
+        }
     }
 
     #[test]
