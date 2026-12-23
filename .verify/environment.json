@@ -98,12 +98,30 @@
               "sudo -n env \"HOME=$tmp\" \"PATH=/usr/local/bin:/usr/bin:/bin\" go -C packages/next/src/server/switchyard mod download",
               "sudo -n chmod -R a+rX /usr/local/share/go/pkg/mod"
             ]
+          },
+          {
+            "name": "Build the local Switchyard binary after Turbo prunes dist",
+            "run": "NEXT_BUILD_SWITCHYARD=1 GOPROXY=off pnpm --filter=next exec taskr switchyard"
+          },
+          {
+            "name": "Expose the codemod build under a stable output directory",
+            "run": [
+              "cd packages/next-codemod",
+              "# The verifier inventories ignored paths once. Capture dist/ as a directory, not a list of transform names.",
+              "rm -rf dist",
+              "pnpm build --rootDir . --outDir dist",
+              "# A second package.json with the same name breaks Jest discovery.",
+              "ln -s ../package.json dist/package.json",
+              "if [ -f lib/cra-to-next/gitignore ]; then cp --parents lib/cra-to-next/gitignore dist/; fi"
+            ]
           }
         ],
         "maintenance": [
           {
             "name": "Rebuild changed workspace packages",
             "run": [
+              "# Offline worktrees use the installed pnpm even when their packageManager pin differs.",
+              "export PNPM_CONFIG_PM_ON_FAIL=ignore",
               "snap=\"\"",
               "common=$(git rev-parse --git-common-dir 2>/dev/null || true)",
               "if [ -n \"$common\" ] && [ -r \"$common/review-environment.json\" ]; then",
@@ -121,39 +139,52 @@
               "  pnpm --filter=\"$filter\" build",
               "}",
               "next_inputs_changed=0",
+              "# The minimal server bundles @next/env, so every upstream build invalidates Next.",
               "upstream=(",
-              "  \"packages/next-env:@next/env:0\"",
-              "  \"packages/font:@next/font:1\"",
-              "  \"packages/react-refresh-utils:@next/react-refresh-utils:1\"",
-              "  \"packages/next-polyfill-module:@next/polyfill-module:1\"",
-              "  \"packages/next-polyfill-nomodule:@next/polyfill-nomodule:1\"",
-              "  \"apps/bundle-analyzer:@next/bundle-analyzer-ui:1\"",
+              "  \"packages/next-env:@next/env\"",
+              "  \"packages/font:@next/font\"",
+              "  \"packages/react-refresh-utils:@next/react-refresh-utils\"",
+              "  \"packages/next-polyfill-module:@next/polyfill-module\"",
+              "  \"packages/next-polyfill-nomodule:@next/polyfill-nomodule\"",
+              "  \"apps/bundle-analyzer:@next/bundle-analyzer-ui\"",
               ")",
               "for entry in \"${upstream[@]}\"; do",
-              "  IFS=: read -r dir filter feeds_next <<<\"$entry\"",
+              "  IFS=: read -r dir filter <<<\"$entry\"",
               "  if changed \"$dir\"; then",
               "    rebuild_dist_pkg \"$dir\" \"$filter\"",
-              "    if [ \"$feeds_next\" = 1 ]; then next_inputs_changed=1; fi",
+              "    next_inputs_changed=1",
               "  fi",
               "done",
               "if [ \"$next_inputs_changed\" = 1 ] || changed packages/next; then",
-              "  rm -rf packages/next/dist/compiled",
-              "  if [ -d packages/next/dist ]; then",
-              "    find packages/next/dist \\( -type f -o -type l \\) ! -name '*.d.ts' -delete",
-              "    find packages/next/dist -mindepth 1 -depth -type d -empty -delete",
-              "  fi",
-              "  pnpm --filter=next exec taskr precompile compile",
+              "  rm -rf packages/next/dist",
+              "  NEXT_BUILD_SWITCHYARD=1 GOPROXY=off pnpm --filter=next exec taskr build",
               "elif changed docs errors; then",
               "  pnpm --filter=next exec taskr copy_docs",
               "fi",
               "if changed packages/next-codemod; then",
-              "  while IFS= read -r -d '' file; do",
-              "    case \"/$file/\" in",
-              "      */node_modules/*|*/.turbo/*) ;;",
-              "      *) case \"$file\" in *.js|*.d.ts|*.js.map) rm -f -- \"$file\" ;; esac ;;",
-              "    esac",
-              "  done < <(git ls-files -z -o -i --exclude-standard --directory -- packages/next-codemod)",
-              "  pnpm --filter=@next/codemod build",
+              "  (",
+              "    cd packages/next-codemod",
+              "    rm -rf dist",
+              "    # Keep only the in-place aliases the snapshot can restore. New modules live under dist/.",
+              "    aliases=()",
+              "    while IFS= read -r -d '' file; do",
+              "      case \"/$file/\" in",
+              "        */node_modules/*|*/.turbo/*) continue ;;",
+              "      esac",
+              "      case \"$file\" in",
+              "        *.js|*.d.ts|*.js.map) aliases+=(\"$file\"); rm -f -- \"$file\" ;;",
+              "      esac",
+              "    done < <(git ls-files -z -o -i --exclude-standard --directory -- bin lib transforms)",
+              "    pnpm build --rootDir . --outDir dist",
+              "    # A second package.json with the same name breaks Jest discovery.",
+              "    ln -s ../package.json dist/package.json",
+              "    if [ -f lib/cra-to-next/gitignore ]; then cp --parents lib/cra-to-next/gitignore dist/; fi",
+              "    # Node follows the CLI link and resolves transforms and their helpers from the same tree.",
+              "    for file in \"${aliases[@]}\"; do",
+              "      if [ -f \"dist/$file\" ]; then ln -sr -- \"dist/$file\" \"$file\"; fi",
+              "    done",
+              "    test -L bin/next-codemod.js && test -f bin/next-codemod.js || { echo \"Missing rebuilt codemod CLI\" >&2; exit 1; }",
+              "  )",
               "fi",
               "downstream=(",
               "  \"packages/eslint-plugin-next:@next/eslint-plugin-next\"",
@@ -215,12 +246,19 @@
         ],
         "commands": {
           "build": {
-            "cmd": "pnpm",
-            "args": ["build"]
+            "cmd": "bash",
+            "args": [
+              "-euc",
+              "pnpm build && NEXT_BUILD_SWITCHYARD=1 GOPROXY=off pnpm --filter=next exec taskr switchyard"
+            ]
           },
           "build-next": {
             "cmd": "pnpm",
-            "args": ["--filter=next", "exec", "taskr", "precompile", "compile"]
+            "args": ["--filter=next", "exec", "taskr", "build"],
+            "env": {
+              "NEXT_BUILD_SWITCHYARD": "1",
+              "GOPROXY": "off"
+            }
           },
           "test-unit": {
             "cmd": "pnpm",
@@ -245,7 +283,7 @@
             "args": ["lint"]
           }
         },
-        "guidance": "Both worktrees have dependencies installed and workspace packages built on Node 24, so a repro can import next (including next/dist/...), run `next build` (node packages/next/dist/bin/next build <app>), and run unit tests (pnpm testonly test/unit/<file> or pnpm testonly packages/next/src/<file>). They finish in the background, and the first command run in a worktree waits for that worktree's build, so reading can start at once; a build that is `pending` is still running, the head's first, and this file is rewritten as each is done. Repros run with no network: nothing can be installed or downloaded, and network-dependent unit tests (such as tests fetching external URLs) must be filtered out or reproduced offline. A side whose dependencies are `snapshot` changed pnpm-lock.yaml and has the environment's dependencies, not its own. A side whose build is `rebuilt` had changed workspace packages rebuilt from its own source (with stale JS outputs pruned, and packages/next's JavaScript, bundled docs, and vendored packages updated without regenerating packages/next's .d.ts type declarations); one whose build is `failed` couldn't, and has its dependencies without the rebuilt outputs, so a command that needs them can't find them. Go 1.24 is on the PATH, as the repository's CI installs it, with gcc installed (cgo is on) and Switchyard's Go modules pre-downloaded in the shared GOMODCACHE, so `go test ./...` and `go test -race ./...` work offline in packages/next/src/server/switchyard and zero-dependency Go modules; any external Go module that isn't already cached can't be downloaded. There is no Rust toolchain, so cargo can't run, and Rust is never rebuilt: the SWC bindings are the latest canary release's."
+        "guidance": "Both worktrees have dependencies installed and workspace packages built on Node 24. The head builds first in the background. The first command in a worktree waits for its build; a `pending` build is still running, and this file is updated as each finishes. A `rebuilt` side uses its own changed packages, including Next.js runtime bundles, declarations and the local Switchyard executable when Next is rebuilt. A `failed` side has dependencies but not the rebuilt outputs. A side with `snapshot` dependencies changed pnpm-lock.yaml and uses the environment's dependencies. Repros run offline: filter network-dependent tests and use `pnpm --pm-on-fail=ignore` if the worktree pins a different pnpm version. Import next or next/dist/..., run `node packages/next/dist/bin/next build <app>` or `pnpm testonly <test-file>`. Run codemods via `node packages/next-codemod/bin/next-codemod.js`; for direct JS imports use packages/next-codemod/dist/transforms/ so new files survive a fresh worktree. Go 1.24, gcc and the Switchyard module cache are installed for offline `go test ./...` and `go test -race ./...` in packages/next/src/server/switchyard. Uncached modules cannot be downloaded. There is no Rust toolchain: SWC uses the snapshot's published native bindings."
       }
     ]
   },
@@ -257,6 +295,25 @@
     {
       "name": "next/constants resolves",
       "run": "node -e \"require(process.argv[1])\" next/constants"
+    },
+    {
+      "name": "Next selects the locally built Switchyard executable",
+      "run": [
+        "node -e '",
+        "const fs = require(\"node:fs\");",
+        "const { findSwitchyardBinary } = require(\"next/dist/server/lib/switchyard-binary\");",
+        "const binary = findSwitchyardBinary({ env: {}, platform: process.platform, arch: process.arch, exists: fs.existsSync });",
+        "if (binary.source !== \"bundled\") throw new Error(\"Expected a local Switchyard build: \" + JSON.stringify(binary));",
+        "fs.accessSync(binary.path, fs.constants.X_OK);",
+        "'"
+      ]
+    },
+    {
+      "name": "The codemod output tree is restorable as a directory",
+      "run": [
+        "git ls-files -o -i --exclude-standard --directory -- packages/next-codemod | grep -Fx 'packages/next-codemod/dist/'",
+        "node packages/next-codemod/dist/bin/next-codemod.js --version"
+      ]
     },
     {
       "name": "a unit test passes",
