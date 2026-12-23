@@ -1,12 +1,7 @@
 import cheerio from 'cheerio'
-import { FileRef, nextTestSetup, isNextDev } from 'e2e-utils'
-import { join } from 'path'
+import { nextTestSetup, isNextDev } from 'e2e-utils'
 import { retry } from 'next-test-utils'
-
-const files = {
-  pages: new FileRef(join(__dirname, 'pages')),
-  'next.config.js': new FileRef(join(__dirname, 'next.config.js')),
-}
+import { files } from './test-utils'
 
 describe('Dynamic Optional Routing', () => {
   const { next } = nextTestSetup({ files })
@@ -216,61 +211,4 @@ describe('Dynamic Optional Routing', () => {
       }
     })
   }
-})
-
-describe('Dynamic Optional Routing - build validation', () => {
-  describe.each([
-    {
-      name: 'when optional route has index.js at root',
-      page: 'pages/index.js',
-      fixture: 'dummy-page.js',
-      message:
-        /You cannot define a route with the same specificity as a optional catch-all route/,
-    },
-    {
-      name: 'when optional route has same page at root',
-      page: 'pages/nested.js',
-      fixture: 'dummy-page.js',
-      message:
-        /You cannot define a route with the same specificity as a optional catch-all route/,
-    },
-    {
-      name: 'when mixed with regular catch-all',
-      page: 'pages/nested/[...param].js',
-      fixture: 'dummy-page.js',
-      message: /You cannot use both .+ at the same level/,
-    },
-    {
-      name: 'when optional but no catch-all',
-      page: 'pages/invalid/[[param]].js',
-      fixture: 'dummy-page.js',
-      message: /Optional route parameters are not yet supported/,
-    },
-    {
-      name: 'when param is not explicitly defined',
-      page: 'pages/invalid/[[...slug]].js',
-      fixture: 'missing-param.js',
-      message:
-        'A required parameter (slug) was not provided as an array received undefined in getStaticPaths for /invalid/[[...slug]]',
-    },
-  ])('$name', ({ page, fixture, message }) => {
-    const { next } = nextTestSetup({
-      files: {
-        ...files,
-        [page]: new FileRef(join(__dirname, 'fixtures', fixture)),
-      },
-      skipStart: true,
-    })
-
-    it('should fail to build', async () => {
-      if (isNextDev) {
-        // These build diagnostics also run in the dev test matrix.
-        const { exitCode } = await next.build()
-        expect(exitCode).toBe(1)
-      } else {
-        await expect(next.start()).rejects.toThrow()
-      }
-      expect(next.cliOutput).toMatch(message)
-    }, 240_000)
-  })
 })

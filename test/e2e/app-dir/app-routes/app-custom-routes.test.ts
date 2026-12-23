@@ -1,6 +1,6 @@
 import { RouteKind } from 'next/dist/server/route-kind'
 import { nextTestSetup } from 'e2e-utils'
-import { check, waitFor, retry } from 'next-test-utils'
+import { check, waitFor, retry, fetchViaRawHttp } from 'next-test-utils'
 import { Readable } from 'stream'
 
 import {
@@ -86,27 +86,26 @@ describe('app-custom-routes', () => {
         now: expect.any(Number),
       })
       if (isNextStart) {
+        // Paths generated at runtime land in the scoped route cache. next start
+        // may serve build-time paths straight from the build output without
+        // promoting them, so accept the build-time file for those.
+        const readCacheEntry = async (extension: '.body' | '.meta') =>
+          (await next
+            .readFile(
+              next.getPrerenderFilePath(path, extension, {
+                route: {
+                  kind: RouteKind.APP_ROUTE,
+                  sourceRoute: '/static/[slug]/data.json/route',
+                },
+              })
+            )
+            .catch(() => '')) ||
+          (await next
+            .readFile(next.getPrerenderFilePath(path, extension))
+            .catch(() => ''))
         await check(async () => {
-          expect(
-            await next.readFile(
-              next.getPrerenderFilePath(path, '.body', {
-                route: {
-                  kind: RouteKind.APP_ROUTE,
-                  sourceRoute: '/static/[slug]/data.json/route',
-                },
-              })
-            )
-          ).toBeTruthy()
-          expect(
-            await next.readFile(
-              next.getPrerenderFilePath(path, '.meta', {
-                route: {
-                  kind: RouteKind.APP_ROUTE,
-                  sourceRoute: '/static/[slug]/data.json/route',
-                },
-              })
-            )
-          ).toBeTruthy()
+          expect(await readCacheEntry('.body')).toBeTruthy()
+          expect(await readCacheEntry('.meta')).toBeTruthy()
           return 'success'
         }, 'success')
       }
@@ -574,6 +573,14 @@ describe('app-custom-routes', () => {
   })
 
   describe('error conditions', () => {
+    it('responds with 405 for TRACE before constructing a Fetch request', async () => {
+      // fetch() itself forbids TRACE, so send it through Node's HTTP client.
+      const res = await fetchViaRawHttp(next.url, basePath + '/status/405', {
+        method: 'TRACE',
+      })
+      expect(res.status).toBe(405)
+    })
+
     if (!isNextDeploy) {
       it('responds with 400 (Bad Request) when the requested method is not a valid HTTP method', async () => {
         const res = await next.fetch(basePath + '/status/405', {
@@ -762,6 +769,28 @@ describe('app-custom-routes', () => {
       const res = await next.fetch(basePath + '/top-level-await')
       expect(res.status).toBe(200)
       expect(await res.text()).toBe('hello from top-level await')
+    })
+  })
+
+  describe('dynamic route query placeholder preservation', () => {
+    it('preserves bracketed route placeholders in query values', async () => {
+      const res = await next.fetch(
+        basePath + '/basic/123/search?search=[tenantID]'
+      )
+      expect(res.status).toBe(200)
+      expect(await res.json()).toEqual({
+        params: { tenantID: '123' },
+        search: '[tenantID]',
+      })
+
+      const resWithInternalParam = await next.fetch(
+        basePath + '/basic/123/search?nxtPtenantID=123&search=[tenantID]'
+      )
+      expect(resWithInternalParam.status).toBe(200)
+      expect(await resWithInternalParam.json()).toEqual({
+        params: { tenantID: '123' },
+        search: '[tenantID]',
+      })
     })
   })
 })

@@ -137,8 +137,49 @@ describe('ResponseCache', () => {
           cacheControl: { revalidate: 30, expire: undefined },
         })
       )
+      expect(incrementalCache.set.mock.calls[0][2]).not.toHaveProperty(
+        'isRetainedAfterFailure'
+      )
     }
   )
+
+  it('marks an image retained after a failed revalidation', async () => {
+    const cache = new ResponseCache({ minimalMode: false, route: 'image' })
+    const incrementalCache = mockIncrementalCache()
+    const previous = {
+      value: {
+        kind: CachedRouteKind.IMAGE,
+        buffer: Buffer.from('image'),
+        etag: 'etag',
+        upstreamEtag: 'upstream-etag',
+        extension: 'png',
+      },
+      cacheControl: { revalidate: 14400, expire: undefined },
+      isStale: true,
+    }
+    incrementalCache.get.mockResolvedValue(previous)
+
+    const result = await cache.get(
+      'image-key',
+      async () => {
+        throw new Error('upstream responded 403')
+      },
+      { routeKind: RouteKind.IMAGE, incrementalCache }
+    )
+    expect(result).toMatchObject({ isStale: true, value: previous.value })
+
+    await new Promise((r) => setTimeout(r, 0))
+    expect(incrementalCache.set).toHaveBeenCalledWith(
+      'image-key',
+      previous.value,
+      {
+        kind: IncrementalCacheKind.IMAGE,
+        isFallback: false,
+        cacheControl: { revalidate: 30, expire: undefined },
+        isRetainedAfterFailure: true,
+      }
+    )
+  })
 
   describe('minimal mode LRU population for batched invocations', () => {
     it('should populate LRU for all batched invocationIDs, not just the winner', async () => {
@@ -278,6 +319,66 @@ describe('ResponseCache', () => {
 
       expect(renderCount).toBe(1)
       expect(followUp).not.toBeNull()
+    })
+  })
+
+  describe('abort signals', () => {
+    it('aborts the response generator when the caller aborts', async () => {
+      const cache = new ResponseCache({ minimalMode: false, route })
+      const incrementalCache = mockIncrementalCache()
+      const previous = await fromResponseCacheEntry(makeCacheEntry('cached'))
+      // An expired entry is revalidated before responding, like a miss
+      incrementalCache.get.mockResolvedValue({ ...previous, isStale: -1 })
+
+      const generator = jest.fn(
+        ({ signal }: { signal?: AbortSignal }) =>
+          new Promise<never>((_, reject) => {
+            signal!.addEventListener('abort', () => reject(signal!.reason))
+          })
+      )
+      const a = new AbortController()
+      const result = cache.get('/test', generator, {
+        routeKind: RouteKind.APP_PAGE,
+        incrementalCache,
+        signal: a.signal,
+      })
+      await new Promise((r) => setTimeout(r, 0))
+      expect(generator).toHaveBeenCalledTimes(1)
+
+      a.abort(new Error('left'))
+      await expect(result).rejects.toThrow('left')
+
+      // An abort isn't a failure, so the expired entry isn't extended
+      await new Promise((r) => setTimeout(r, 0))
+      expect(incrementalCache.set).not.toHaveBeenCalled()
+    })
+
+    it("doesn't abort a revalidation after responding with a stale entry", async () => {
+      const cache = new ResponseCache({ minimalMode: false, route })
+      const incrementalCache = mockIncrementalCache()
+      const previous = await fromResponseCacheEntry(makeCacheEntry('cached'))
+      incrementalCache.get.mockResolvedValue({ ...previous, isStale: true })
+
+      let finishRevalidation!: (signal: AbortSignal | undefined) => void
+      const revalidated = new Promise<AbortSignal | undefined>((r) => {
+        finishRevalidation = r
+      })
+      const generator = jest.fn(async ({ signal }) => {
+        finishRevalidation(signal)
+        return makeCacheEntry('revalidated')
+      })
+
+      const a = new AbortController()
+      const result = await cache.get('/test', generator, {
+        routeKind: RouteKind.APP_PAGE,
+        incrementalCache,
+        signal: a.signal,
+      })
+      expect(result).toMatchObject({ isStale: true })
+      a.abort()
+
+      expect(await revalidated).toBeUndefined()
+      expect(generator).toHaveBeenCalledTimes(1)
     })
   })
 })

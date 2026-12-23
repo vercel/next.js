@@ -1,0 +1,149 @@
+{
+  "schemaVersion": 1,
+  "name": "next-js",
+  "description": "Prebuilt Next.js workspace with native SWC and offline Switchyard builds.",
+  "base": { "runtime": "node24" },
+  "resources": { "vcpus": 8 },
+  "workspace": {
+    "setup": [
+      {
+        "name": "Install Go and gcc for Switchyard and its race tests",
+        "run": [
+          "sudo -n dnf install -y -q --setopt=install_weak_deps=False gcc",
+          "sudo -n dnf clean all -q",
+          "case $(uname -m) in",
+          "  x86_64) arch=amd64; sha=1fc94b57134d51669c72173ad5d49fd62afb0f1db9bf3f798fd98ee423f8d730 ;;",
+          "  aarch64) arch=arm64; sha=74d97be1cc3a474129590c67ebf748a96e72d9f3a2b6fef3ed3275de591d49b3 ;;",
+          "  *) echo 'Unsupported Go architecture' >&2; exit 1 ;;",
+          "esac",
+          "archive=$(mktemp)",
+          "trap 'rm -f \"$archive\"' EXIT",
+          "curl -fsSL --max-time 300 -o \"$archive\" https://dl.google.com/go/go1.24.13.linux-$arch.tar.gz",
+          "echo \"$sha  $archive\" | sha256sum -c -",
+          "sudo -n rm -rf /usr/local/go",
+          "sudo -n tar -C /usr/local -xzf \"$archive\"",
+          "sudo -n ln -sf /usr/local/go/bin/{go,gofmt} /usr/local/bin/",
+          "# Offline repros run with a fresh HOME. Share the downloaded modules via Go's defaults.",
+          "sudo -n install -d -o \"$(id -u)\" /usr/local/share/go/pkg/mod",
+          "echo GOMODCACHE=/usr/local/share/go/pkg/mod | sudo -n tee -a /usr/local/go/go.env"
+        ]
+      }
+    ],
+    "env": {
+      "CI": "1",
+      "HUSKY": "0",
+      "NEXT_SKIP_NATIVE_POSTINSTALL": "0",
+      "NEXT_TELEMETRY_DISABLED": "1",
+      "TURBO_TELEMETRY_DISABLED": "1",
+      "TURBO_NO_UPDATE_NOTIFIER": "1",
+      "DO_NOT_TRACK": "1"
+    },
+    "repositories": [
+      {
+        "repository": "vercel/next.js",
+        "ref": "canary",
+        "initialize": [
+          {
+            "name": "Install the repository's pinned pnpm alongside Node",
+            "run": [
+              "pinned=$(node -p \"require('./package.json').packageManager.split('+')[0]\")",
+              "[[ $pinned =~ ^pnpm@[0-9]+[.][0-9]+[.][0-9]+$ ]]",
+              "prefix=$(node -p \"require('node:path').resolve(process.execPath, '../..')\")",
+              "sudo -n env \"PATH=$PATH\" NODE_USE_SYSTEM_CA=1 npm install -g --prefix \"$prefix\" \"$pinned\"",
+              "test \"pnpm@$(pnpm --version)\" = \"$pinned\""
+            ]
+          },
+          "pnpm install --frozen-lockfile",
+          "go -C packages/next/src/server/switchyard mod download",
+          "pnpm build",
+          "NEXT_BUILD_SWITCHYARD=1 GOPROXY=off pnpm --filter=next exec taskr switchyard"
+        ],
+        "maintenance": [
+          {
+            "name": "Rebuild the worktree from the local Turbo cache",
+            "run": [
+              "# Turbo filters PNPM_* from child tasks. Keep them on the installed pnpm, even if the pin changed.",
+              "tmp=$(mktemp -d)",
+              "trap 'rm -rf \"$tmp\"' EXIT",
+              "export HOME=\"$tmp\"",
+              "pnpm --pm-on-fail=ignore config set --global pmOnFail ignore",
+              "# Cache restores overlay existing files. Remove stale outputs, including in-place codemods.",
+              "git clean -qfX -- packages/*/dist apps/bundle-analyzer/{.next,dist} packages/next-codemod/{bin,lib,transforms}",
+              "pnpm build --cache=local:r --cache-dir=.turbo/cache",
+              "# The release build prunes dist, so build the local server last.",
+              "NEXT_BUILD_SWITCHYARD=1 GOPROXY=off pnpm --filter=next exec taskr switchyard"
+            ],
+            "paths": [
+              "packages",
+              "apps/bundle-analyzer",
+              "docs",
+              "errors",
+              "package.json",
+              "pnpm-workspace.yaml",
+              "pnpm-lock.yaml",
+              "turbo.json"
+            ],
+            "outputs": [
+              "apps/bundle-analyzer/dist",
+              "packages/create-next-app/dist",
+              "packages/eslint-config-next/dist",
+              "packages/eslint-plugin-next/dist",
+              "packages/font/dist",
+              "packages/next/dist",
+              "packages/next-codemod",
+              "packages/next-env/dist",
+              "packages/next-mcp/dist",
+              "packages/next-playwright/dist",
+              "packages/next-polyfill-module/dist",
+              "packages/next-polyfill-nomodule/dist",
+              "packages/next-routing/dist",
+              "packages/react-refresh-utils/dist",
+              "packages/third-parties/dist",
+              "packages/tracing-napi/dist"
+            ],
+            "timeoutMs": 180000
+          }
+        ],
+        "guidance": "Run offline with node packages/next/dist/bin/next build <app> or pnpm testonly <test-file>. The first command waits for the worktree build. A failed build leaves dependencies only. Snapshot dependencies reflect canary's lockfile; use pnpm --pm-on-fail=ignore if the pnpm pin differs. Go modules are cached for Switchyard tests, including go test -race ./... in packages/next/src/server/switchyard. SWC uses published native bindings; Rust isn't rebuilt."
+      }
+    ]
+  },
+  "validate": [
+    {
+      "name": "Next loads native SWC and the locally built Switchyard executable",
+      "run": [
+        "node -e '",
+        "const assert = require(\"node:assert/strict\")",
+        "const fs = require(\"node:fs\")",
+        "require(\"next/constants\")",
+        "const { findSwitchyardBinary } = require(\"next/dist/server/lib/switchyard-binary\")",
+        "const binary = findSwitchyardBinary({ env: {}, platform: process.platform, arch: process.arch, exists: fs.existsSync })",
+        "assert.equal(binary.source, \"bundled\")",
+        "fs.accessSync(binary.path, fs.constants.X_OK)",
+        "require(\"next/dist/build/swc\").loadBindings().then(b => assert.equal(b.isWasm, false))",
+        "'"
+      ]
+    },
+    "node packages/next-codemod/bin/next-codemod.js --version",
+    "pnpm testonly test/unit/htmlescape.test.ts",
+    {
+      "name": "Switchyard race tests work offline with a fresh home",
+      "run": [
+        "tmp=$(mktemp -d)",
+        "trap 'rm -rf \"$tmp\"' EXIT",
+        "env -i HOME=\"$tmp\" PATH=/usr/local/bin:/usr/bin:/bin GOPROXY=off go -C packages/next/src/server/switchyard test -race -count=1 ./..."
+      ]
+    }
+  ],
+  "network": {
+    "hosts": [
+      "cdn.amazonlinux.com",
+      "registry.npmjs.org",
+      "codeload.github.com",
+      "dl.google.com",
+      "proxy.golang.org",
+      "sum.golang.org",
+      "storage.googleapis.com"
+    ]
+  }
+}

@@ -10,6 +10,7 @@ import {
   type ExportPathMap,
   type TurbopackLoaderItem,
   type TurbopackOptions,
+  type TurbopackModuleFederationOptions,
   type TurbopackRuleConfigItem,
   type TurbopackRuleConfigCollection,
   type TurbopackRuleCondition,
@@ -21,7 +22,7 @@ import type {
   RouteHas,
   Redirect,
 } from '../lib/load-custom-routes'
-import { SUPPORTED_TEST_RUNNERS_LIST } from '../cli/next-test'
+import { SUPPORTED_TEST_RUNNERS_LIST } from '../shared/lib/constants'
 
 // A custom zod schema for the SizeLimit type
 const zSizeLimit = z.custom<SizeLimit>((val) => {
@@ -165,6 +166,98 @@ const zTurbopackRuleConfigCollection: zod.ZodType<TurbopackRuleConfigCollection>
     z.array(z.union([zTurbopackLoaderItem, zTurbopackRuleConfigItem])),
   ])
 
+const zTurbopackModuleFederationScript = z.string().refine((external) => {
+  const separator = external.indexOf('@')
+  return separator > 0 && separator < external.length - 1
+}, 'Module Federation script remotes must use "globalName@url"')
+
+const zTurbopackModuleFederationScriptList = z
+  .array(zTurbopackModuleFederationScript)
+  .min(1)
+
+const zTurbopackModuleFederationRemoteConfig = z.union([
+  zTurbopackModuleFederationScript,
+  zTurbopackModuleFederationScriptList,
+  z.strictObject({
+    external: z.union([
+      zTurbopackModuleFederationScript,
+      zTurbopackModuleFederationScriptList,
+    ]),
+    shareScope: z.string().optional(),
+  }),
+])
+
+const zTurbopackModuleFederationSharedConfig = z.union([
+  z.string(),
+  z.strictObject({
+    eager: z.boolean().optional(),
+    import: z.union([z.string(), z.literal(false)]).optional(),
+    shareKey: z.string().optional(),
+    shareScope: z.string().optional(),
+    version: z.string().optional(),
+  }),
+])
+
+const zTurbopackModuleFederationConfig: zod.ZodType<TurbopackModuleFederationOptions> =
+  z
+    .strictObject({
+      name: z.string().min(1).optional(),
+      remotes: z
+        .union([
+          z.record(z.string().min(1), zTurbopackModuleFederationRemoteConfig),
+          z.array(
+            z.union([
+              zTurbopackModuleFederationScript,
+              z.record(
+                z.string().min(1),
+                zTurbopackModuleFederationRemoteConfig
+              ),
+            ])
+          ),
+        ])
+        .optional(),
+      shared: z
+        .union([
+          z.record(z.string(), zTurbopackModuleFederationSharedConfig),
+          z.array(
+            z.union([
+              z.string(),
+              z.record(z.string(), zTurbopackModuleFederationSharedConfig),
+            ])
+          ),
+        ])
+        .optional(),
+      shareScope: z.string().optional(),
+      remoteType: z.literal('script').optional(),
+    })
+    .superRefine(({ remotes, shareScope = 'default' }, ctx) => {
+      if (!Array.isArray(remotes)) return
+
+      const scopes = new Map<string, string>()
+      remotes.forEach((item, index) => {
+        const entries =
+          typeof item === 'string'
+            ? ([[item.split('@', 1)[0], item]] as const)
+            : Object.entries(item)
+        for (const [alias, remote] of entries) {
+          const scope =
+            typeof remote === 'object' && !Array.isArray(remote)
+              ? (remote.shareScope ?? shareScope)
+              : shareScope
+          const previous = scopes.get(alias)
+          if (previous !== undefined && previous !== scope) {
+            ctx.addIssue({
+              code: 'custom',
+              path: ['remotes', index],
+              message: `Module Federation remote '${alias}' uses conflicting share scopes`,
+            })
+          } else {
+            scopes.set(alias, scope)
+          }
+        }
+      })
+    })
+
 const zTurbopackConfig: zod.ZodType<TurbopackOptions> = z.strictObject({
   rules: z.record(z.string(), zTurbopackRuleConfigCollection).optional(),
   resolveAlias: z
@@ -220,7 +313,6 @@ export const experimentalSchema = {
   appNavFailHandling: z.boolean().optional(),
   parallelRouteMetadata: z.boolean().optional(),
   coldCacheBadge: z.boolean().optional(),
-  collapseAdapterRoutes: z.boolean().optional(),
   preloadEntriesOnStart: z.boolean().optional(),
   allowedRevalidateHeaderKeys: z.array(z.string()).optional(),
   staleTimes: z
@@ -247,7 +339,6 @@ export const experimentalSchema = {
   craCompat: z.boolean().optional(),
   caseSensitiveRoutes: z.boolean().optional(),
   clientParamParsingOrigins: z.array(z.string()).optional(),
-  cachedNavigations: z.boolean().optional(),
   dynamicOnHover: z.boolean().optional(),
   reactBrowserBailout: z.boolean().optional(),
   useOffline: z.boolean().optional(),
@@ -301,7 +392,6 @@ export const experimentalSchema = {
       z.boolean(),
       z.strictObject({
         nextImage: z.boolean().optional(),
-        imageResponse: z.boolean().optional(),
       }),
     ])
     .optional(),
@@ -421,7 +511,7 @@ export const experimentalSchema = {
     ])
     .optional(),
   turbopackPluginRuntimeStrategy: z
-    .enum(['workerThreads', 'childProcesses', 'forceWorkerThreads'])
+    .enum(['auto', 'workerThreads', 'childProcesses'])
     .optional(),
   turbopackMinify: z
     .union([
@@ -445,8 +535,8 @@ export const experimentalSchema = {
   turbopackRemoveUnusedImports: z.boolean().optional(),
   turbopackRemoveUnusedExports: z.boolean().optional(),
   turbopackScopeHoisting: z.boolean().optional(),
-  turbopackMinifyBeforeChunking: z.boolean().optional(),
   turbopackSharedRuntime: z.boolean().optional(),
+  turbopackModuleFederation: zTurbopackModuleFederationConfig.optional(),
   turbopackChunking: z
     .object({
       clusters: z.array(z.array(z.instanceof(RegExp))).optional(),
@@ -518,9 +608,13 @@ export const experimentalSchema = {
   staticGenerationRetryCount: z.number().int().optional(),
   staticGenerationMaxConcurrency: z.number().int().optional(),
   staticGenerationMinPagesPerWorker: z.number().int().optional(),
+  staticGenerationAdaptive: z.boolean().optional(),
   typedEnv: z.boolean().optional(),
   serverComponentsHmrCache: z.boolean().optional(),
   serverComponentsHmrCancellation: z.boolean().optional(),
+  sequentialTaskScheduling: z
+    .enum(['unstable_timer', 'unstable_immediate', 'unstable_message-port'])
+    .optional(),
   authInterrupts: z.boolean().optional(),
   useCache: z.boolean().optional(),
   durableUseCacheEntries: z.boolean().optional(),
@@ -564,6 +658,7 @@ export const configSchema: zod.ZodType<NextConfig> = z.lazy(() =>
     basePath: z.string().optional(),
     bundlePagesRouterDependencies: z.boolean().optional(),
     cacheComponents: z.boolean().optional(),
+    mcpServer: z.boolean().optional(),
     cacheHandler: z.string().min(1).optional(),
     cacheHandlers: z.record(z.string(), z.string().optional()).optional(),
     cacheLife: z

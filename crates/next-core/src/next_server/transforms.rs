@@ -33,6 +33,7 @@ pub async fn get_next_server_transforms_rules(
     foreign_code: bool,
     next_runtime: NextRuntime,
     encryption_key: ResolvedVc<RcStr>,
+    elide_pages_ssr_false_loader: bool,
 ) -> Result<Vec<ModuleRule>> {
     let mut rules = vec![];
 
@@ -47,6 +48,12 @@ pub async fn get_next_server_transforms_rules(
         rules.push(get_next_modularize_imports_rule(modularize_imports_config, mdx_rs).await?);
     }
     rules.push(get_next_font_transform_rule(mdx_rs).await?);
+
+    // Static image imports produce `StaticImageData` regardless of whether the
+    // image lives in the project or in `node_modules` (matching webpack).
+    if !next_config.image_config().await?.disable_static_images {
+        rules.push(get_next_image_rule().await?);
+    }
 
     if !matches!(context_ty, ServerContextType::AppRSC { .. }) {
         rules.extend([
@@ -165,8 +172,15 @@ pub async fn get_next_server_transforms_rules(
 
     if !foreign_code {
         rules.push(
-            get_next_dynamic_transform_rule(true, is_server_components, is_app_dir, mode, mdx_rs)
-                .await?,
+            get_next_dynamic_transform_rule(
+                /* is_server_compiler= */ true,
+                is_server_components,
+                is_app_dir,
+                elide_pages_ssr_false_loader,
+                mode,
+                mdx_rs,
+            )
+            .await?,
         );
 
         rules.push(get_next_cjs_optimizer_rule(mdx_rs).await?);
@@ -176,8 +190,6 @@ pub async fn get_next_server_transforms_rules(
         // https://github.com/vercel/next.js/blob/a1d0259ea06592c5ca6df882e9b1d0d0121c5083/packages/next/src/build/swc/options.ts#L409
         // rules.push(get_next_optimize_server_react_rule(enable_mdx_rs,
         // optimize_use_state))
-
-        rules.push(get_next_image_rule().await?);
     }
 
     if let NextRuntime::Edge = next_runtime {

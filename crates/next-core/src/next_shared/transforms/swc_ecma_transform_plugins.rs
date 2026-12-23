@@ -27,6 +27,8 @@ mod native_types {
     // Manual impl because `serde_json::Value` doesn't implement `TaskInput`, but `JsonValue` can
     // never contain any `Vc` types.
     impl turbo_tasks::TaskInput for JsonValue {
+        const MAY_NEED_RESOLVE: bool = false;
+
         fn is_transient(&self) -> bool {
             false
         }
@@ -151,7 +153,7 @@ pub async fn get_swc_ecma_transform_rule_impl(
         asset::Asset,
         module::Module,
         reference_type::{CommonJsReferenceSubType, ReferenceType},
-        resolve::{ResolveErrorMode, error::handle_resolve_error, parse::Request, resolve},
+        resolve::{ResolveErrorMode, error::handle_resolve_result, parse::Request, resolve},
     };
     use turbopack_ecmascript_plugins::transform::swc_ecma_transform_plugins::SwcPluginModule;
     use turbopack_resolve::{
@@ -182,14 +184,16 @@ pub async fn get_swc_ecma_transform_rule_impl(
                     .cell(),
                 );
 
-                let plugin_wasm_module_resolve_result = handle_resolve_error(
+                // A failed resolve is reported by `handle_resolve_result`, not propagated.
+                let plugin_wasm_module_resolve_result = handle_resolve_result(
                     resolve(
                         project_path.clone(),
                         ReferenceType::CommonJs(CommonJsReferenceSubType::Undefined),
                         request,
                         resolve_options,
                     )
-                    .as_raw_module_result(),
+                    .await
+                    .map(|result| result.as_raw_module_result()),
                     ReferenceType::CommonJs(CommonJsReferenceSubType::Undefined),
                     // TODO proper error location
                     project_path.clone(),
@@ -206,7 +210,7 @@ pub async fn get_swc_ecma_transform_rule_impl(
                     .first_module()
                     .await?
                 else {
-                    // Ignore unresolvable plugin modules, handle_resolve_error has already emitted
+                    // Ignore unresolvable plugin modules, handle_resolve_result has already emitted
                     // an issue.
                     return Ok(None);
                 };

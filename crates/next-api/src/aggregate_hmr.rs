@@ -4,21 +4,14 @@ use std::{
 };
 
 use anyhow::Result;
-use bincode::{
-    Decode, Encode,
-    de::Decoder,
-    enc::Encoder,
-    error::{DecodeError, EncodeError},
-    impl_borrow_decode,
-};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::Serialize;
 use smallvec::SmallVec;
 use turbo_frozenmap::{FrozenMap, FrozenSet};
 use turbo_rcstr::RcStr;
 use turbo_tasks::{
-    FxIndexMap, FxIndexSet, NonLocalValue, OperationValue, OperationVc, ReadRef, ResolvedVc, State,
-    TransientInstance, TryJoinIterExt, Vc,
+    FxIndexMap, FxIndexSet, NonLocalValue, OperationValue, OperationVc, ReadRef, ResolvedVc,
+    TransientInstance, TransientState, TryJoinIterExt, Vc,
     debug::ValueDebugFormat,
     message_queue::{CompilationEvent, Severity},
     turbo_tasks,
@@ -47,17 +40,8 @@ pub struct ServerHmrChunkList {
 pub struct ServerHmrChunkLists(Vec<ServerHmrChunkList>);
 
 impl ServerHmrChunkLists {
-    pub fn new(chunk_lists: Vec<ServerHmrChunkList>) -> Self {
-        Self(chunk_lists)
-    }
-
     pub fn as_slice(&self) -> &[ServerHmrChunkList] {
         &self.0
-    }
-
-    pub fn retain_entry_paths(&mut self, entry_paths: &FxIndexSet<RcStr>) {
-        self.0
-            .retain(|chunk_list| entry_paths.contains(&chunk_list.relative_path));
     }
 }
 
@@ -65,7 +49,8 @@ impl ServerHmrChunkLists {
 /// pulled since the server modules were last fully re-evaluated, and the modules shipped to the
 /// runtimes since then.
 ///
-/// Held in a project-global `State`.
+/// Held in a project-global `TransientState`: the server runtimes don't outlive the session, so
+/// this starts empty in each session.
 #[derive(Clone, Debug, Default, PartialEq, Eq, NonLocalValue, OperationValue)]
 pub struct ServerHmrLoadedState {
     /// The code a runtime may have installed for a module, by runtime directory (the chunks'
@@ -81,20 +66,6 @@ pub struct ServerHmrLoadedState {
     /// The routes pulled, by entry paths.
     pulled_routes: FxHashSet<FrozenSet<RcStr>>,
 }
-
-impl Encode for ServerHmrLoadedState {
-    fn encode<E: Encoder>(&self, _encoder: &mut E) -> Result<(), EncodeError> {
-        Ok(())
-    }
-}
-
-impl<Context> Decode<Context> for ServerHmrLoadedState {
-    fn decode<D: Decoder<Context = Context>>(_decoder: &mut D) -> Result<Self, DecodeError> {
-        Ok(Self::default())
-    }
-}
-
-impl_borrow_decode!(ServerHmrLoadedState);
 
 /// The output directory of a server runtime's chunks, which identifies the runtime: each runtime
 /// has its own module factories, and updates are routed to a runtime by the directory of their
@@ -542,7 +513,7 @@ async fn read_updates(
 /// every request alternating between routes that disagree.
 async fn outdated_modules(
     route: &ServerHmrRouteModules,
-    loaded: &State<ServerHmrLoadedState>,
+    loaded: &TransientState<ServerHmrLoadedState>,
 ) -> Result<Vec<FxHashSet<ModuleId>>> {
     // Installed code the route doesn't have, with the index of the chunk it is from.
     let mut chunk_versions = FxIndexSet::default();
@@ -598,7 +569,7 @@ pub async fn compute_server_hmr_update(
     chunk_lists: &[ServerHmrChunkList],
     route: &ServerHmrRouteModules,
     entry_paths: FrozenSet<RcStr>,
-    loaded: &State<ServerHmrLoadedState>,
+    loaded: &TransientState<ServerHmrLoadedState>,
 ) -> Result<ServerHmrUpdate> {
     if *TRACE_DIFFING {
         for chunk_list in chunk_lists {
@@ -661,7 +632,7 @@ pub async fn compute_server_hmr_update(
 /// Forgets what the server runtimes have loaded, and optionally records a route's modules as
 /// loaded (the route the runtimes load next).
 pub fn reset_server_hmr_state(
-    loaded: &State<ServerHmrLoadedState>,
+    loaded: &TransientState<ServerHmrLoadedState>,
     route: Option<(&ServerHmrRouteModules, FrozenSet<RcStr>)>,
 ) {
     let mut state = ServerHmrLoadedState::default();

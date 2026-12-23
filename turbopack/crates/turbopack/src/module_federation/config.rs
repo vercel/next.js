@@ -1,0 +1,717 @@
+use std::collections::BTreeMap;
+
+use anyhow::{Context, Result, bail};
+use bincode::{Decode, Encode};
+use semver::VersionReq;
+use serde::{Deserialize, Serialize};
+use turbo_rcstr::RcStr;
+use turbo_tasks::{NonLocalValue, OperationValue};
+
+#[derive(
+    Clone,
+    Debug,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    Encode,
+    Decode,
+    NonLocalValue,
+    OperationValue,
+)]
+#[serde(untagged)]
+pub enum ModuleFederationStringOrStrings {
+    String(RcStr),
+    Strings(Vec<RcStr>),
+}
+
+impl ModuleFederationStringOrStrings {
+    fn into_vec(self) -> Vec<RcStr> {
+        match self {
+            Self::String(value) => vec![value],
+            Self::Strings(values) => values,
+        }
+    }
+}
+
+#[derive(
+    Clone,
+    Debug,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    Encode,
+    Decode,
+    NonLocalValue,
+    OperationValue,
+)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct UnnormalizedModuleFederationRemoteOptions {
+    pub external: ModuleFederationStringOrStrings,
+    pub share_scope: Option<RcStr>,
+}
+
+#[derive(
+    Clone,
+    Debug,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    Encode,
+    Decode,
+    NonLocalValue,
+    OperationValue,
+)]
+#[serde(untagged)]
+pub enum UnnormalizedModuleFederationRemote {
+    String(RcStr),
+    Strings(Vec<RcStr>),
+    Options(UnnormalizedModuleFederationRemoteOptions),
+}
+
+#[derive(
+    Clone,
+    Debug,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    Encode,
+    Decode,
+    NonLocalValue,
+    OperationValue,
+)]
+#[serde(untagged)]
+pub enum UnnormalizedModuleFederationRemoteArrayItem {
+    String(RcStr),
+    Object(BTreeMap<RcStr, UnnormalizedModuleFederationRemote>),
+}
+
+#[derive(
+    Clone,
+    Debug,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    Encode,
+    Decode,
+    NonLocalValue,
+    OperationValue,
+)]
+#[serde(untagged)]
+pub enum UnnormalizedModuleFederationRemotes {
+    Object(BTreeMap<RcStr, UnnormalizedModuleFederationRemote>),
+    Array(Vec<UnnormalizedModuleFederationRemoteArrayItem>),
+}
+
+#[derive(
+    Clone,
+    Debug,
+    Default,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    Encode,
+    Decode,
+    NonLocalValue,
+    OperationValue,
+)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct UnnormalizedModuleFederationSharedOptions {
+    pub import: Option<ModuleFederationSharedImport>,
+    pub share_key: Option<RcStr>,
+    pub share_scope: Option<RcStr>,
+    pub version: Option<RcStr>,
+    pub eager: Option<bool>,
+}
+
+#[derive(
+    Clone,
+    Debug,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    Encode,
+    Decode,
+    NonLocalValue,
+    OperationValue,
+)]
+#[serde(untagged)]
+pub enum ModuleFederationSharedImport {
+    String(RcStr),
+    False(bool),
+}
+
+#[derive(
+    Clone,
+    Debug,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    Encode,
+    Decode,
+    NonLocalValue,
+    OperationValue,
+)]
+#[serde(untagged)]
+pub enum UnnormalizedModuleFederationShared {
+    String(RcStr),
+    Options(UnnormalizedModuleFederationSharedOptions),
+}
+
+#[derive(
+    Clone,
+    Debug,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    Encode,
+    Decode,
+    NonLocalValue,
+    OperationValue,
+)]
+#[serde(untagged)]
+pub enum UnnormalizedModuleFederationSharedArrayItem {
+    String(RcStr),
+    Object(BTreeMap<RcStr, UnnormalizedModuleFederationShared>),
+}
+
+#[derive(
+    Clone,
+    Debug,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    Encode,
+    Decode,
+    NonLocalValue,
+    OperationValue,
+)]
+#[serde(untagged)]
+pub enum UnnormalizedModuleFederationSharedEntries {
+    Object(BTreeMap<RcStr, UnnormalizedModuleFederationShared>),
+    Array(Vec<UnnormalizedModuleFederationSharedArrayItem>),
+}
+
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    Encode,
+    Decode,
+    NonLocalValue,
+    OperationValue,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum ModuleFederationRemoteType {
+    Script,
+}
+
+#[derive(
+    Clone,
+    Debug,
+    Default,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    Encode,
+    Decode,
+    NonLocalValue,
+    OperationValue,
+)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct UnnormalizedModuleFederationConfig {
+    pub name: Option<RcStr>,
+    pub remotes: Option<UnnormalizedModuleFederationRemotes>,
+    pub shared: Option<UnnormalizedModuleFederationSharedEntries>,
+    pub share_scope: Option<RcStr>,
+    pub remote_type: Option<ModuleFederationRemoteType>,
+}
+
+#[turbo_tasks::value(shared)]
+#[derive(Clone, Debug, Default)]
+pub struct ModuleFederationConfig {
+    pub name: Option<RcStr>,
+    pub remotes: Vec<ModuleFederationRemote>,
+    pub shared: Vec<ModuleFederationShared>,
+    pub share_scope: RcStr,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, NonLocalValue)]
+pub struct ModuleFederationRemote {
+    pub request: RcStr,
+    pub external: Vec<ModuleFederationRemoteExternal>,
+    pub share_scope: RcStr,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, NonLocalValue)]
+pub struct ModuleFederationRemoteExternal {
+    pub global: RcStr,
+    pub url: RcStr,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, NonLocalValue)]
+pub struct ModuleFederationShared {
+    pub request: RcStr,
+    pub import: Option<RcStr>,
+    pub required_version: Option<RcStr>,
+    pub share_key: RcStr,
+    pub share_scope: RcStr,
+    pub version: Option<RcStr>,
+    pub eager: bool,
+}
+
+impl UnnormalizedModuleFederationRemotes {
+    fn into_entries(self) -> Vec<(RcStr, UnnormalizedModuleFederationRemote)> {
+        match self {
+            Self::Object(entries) => entries.into_iter().collect(),
+            Self::Array(items) => items
+                .into_iter()
+                .flat_map(|item| match item {
+                    UnnormalizedModuleFederationRemoteArrayItem::String(external) => {
+                        let request = external
+                            .split_once('@')
+                            .map_or_else(|| external.clone(), |(global, _)| global.into());
+                        vec![(
+                            request,
+                            UnnormalizedModuleFederationRemote::String(external),
+                        )]
+                    }
+                    UnnormalizedModuleFederationRemoteArrayItem::Object(entries) => {
+                        entries.into_iter().collect()
+                    }
+                })
+                .collect(),
+        }
+    }
+}
+
+impl UnnormalizedModuleFederationSharedEntries {
+    fn into_entries(self) -> Vec<(RcStr, UnnormalizedModuleFederationShared)> {
+        match self {
+            Self::Object(entries) => entries.into_iter().collect(),
+            Self::Array(items) => items
+                .into_iter()
+                .flat_map(|item| match item {
+                    UnnormalizedModuleFederationSharedArrayItem::String(request) => vec![(
+                        request.clone(),
+                        UnnormalizedModuleFederationShared::String(request),
+                    )],
+                    UnnormalizedModuleFederationSharedArrayItem::Object(entries) => {
+                        entries.into_iter().collect()
+                    }
+                })
+                .collect(),
+        }
+    }
+}
+
+// The range grammar used by the sharing runtime has npm-style alternatives,
+// comparator sets and hyphen ranges. Validate each partial version without
+// mistaking a package name such as `vite` for a range.
+pub(crate) fn shared_dependency_range(specifier: &str) -> Option<&str> {
+    fn partial_version(value: &str) -> bool {
+        let value = value.strip_prefix('v').unwrap_or(value);
+        value.starts_with(|c: char| c.is_ascii_digit() || matches!(c, 'x' | 'X' | '*'))
+            && !value.contains(',')
+            && VersionReq::parse(value).is_ok()
+    }
+
+    let specifier = specifier.trim();
+    specifier
+        .split("||")
+        .all(|group| {
+            let terms: Vec<_> = group.split_ascii_whitespace().collect();
+            if let [from, "-", to] = terms.as_slice() {
+                return partial_version(from) && partial_version(to);
+            }
+            let mut terms = terms.into_iter().peekable();
+            if terms.peek().is_none() {
+                return false;
+            }
+            while let Some(term) = terms.next() {
+                let operand = [">=", "<=", ">", "<", "=", "^", "~>", "~"]
+                    .into_iter()
+                    .find_map(|op| term.strip_prefix(op))
+                    .unwrap_or(term);
+                let operand = if operand.is_empty() {
+                    terms.next().unwrap_or_default()
+                } else {
+                    operand
+                };
+                if !partial_version(operand) {
+                    return false;
+                }
+            }
+            true
+        })
+        .then_some(specifier)
+}
+
+impl UnnormalizedModuleFederationConfig {
+    pub fn normalize(self) -> Result<ModuleFederationConfig> {
+        let share_scope = self.share_scope.unwrap_or_else(|| "default".into());
+        let mut config = ModuleFederationConfig {
+            name: self.name,
+            share_scope: share_scope.clone(),
+            ..Default::default()
+        };
+
+        if let Some(remotes) = self.remotes {
+            let mut remote_indexes = BTreeMap::<RcStr, usize>::new();
+            for (request, remote) in remotes.into_entries() {
+                let (external, remote_share_scope) = match remote {
+                    UnnormalizedModuleFederationRemote::String(external) => {
+                        (vec![external], share_scope.clone())
+                    }
+                    UnnormalizedModuleFederationRemote::Strings(external) => {
+                        (external, share_scope.clone())
+                    }
+                    UnnormalizedModuleFederationRemote::Options(options) => (
+                        options.external.into_vec(),
+                        options.share_scope.unwrap_or_else(|| share_scope.clone()),
+                    ),
+                };
+                if external.is_empty() {
+                    bail!("Module Federation remote '{request}' must have at least one external");
+                }
+                let external: Vec<_> = external
+                    .into_iter()
+                    .map(|external| parse_remote_external(&external))
+                    .collect::<Result<_>>()
+                    .with_context(|| {
+                        format!("Invalid external for Module Federation remote '{request}'")
+                    })?;
+                if let Some(&index) = remote_indexes.get(&request) {
+                    let previous = &mut config.remotes[index];
+                    if previous.share_scope != remote_share_scope {
+                        bail!("Module Federation remote '{request}' uses conflicting share scopes");
+                    }
+                    previous.external.extend(external);
+                } else {
+                    remote_indexes.insert(request.clone(), config.remotes.len());
+                    config.remotes.push(ModuleFederationRemote {
+                        request,
+                        external,
+                        share_scope: remote_share_scope,
+                    });
+                }
+            }
+        }
+
+        if let Some(shared) = self.shared {
+            for (request, shared) in shared.into_entries() {
+                let mut required_version = None;
+                let options = match shared {
+                    UnnormalizedModuleFederationShared::String(import) => {
+                        let import = if import != request {
+                            if let Some(range) = shared_dependency_range(&import) {
+                                required_version = Some(RcStr::from(range));
+                                request.clone()
+                            } else {
+                                if import.trim_start().starts_with(['^', '~', '<', '>', '=']) {
+                                    bail!(
+                                        "Module Federation shared entry '{request}' has an \
+                                         invalid version range"
+                                    );
+                                }
+                                import
+                            }
+                        } else {
+                            import
+                        };
+                        UnnormalizedModuleFederationSharedOptions {
+                            import: Some(ModuleFederationSharedImport::String(import)),
+                            ..Default::default()
+                        }
+                    }
+                    UnnormalizedModuleFederationShared::Options(options) => options,
+                };
+                let import = match options.import {
+                    Some(ModuleFederationSharedImport::String(import)) => Some(import),
+                    Some(ModuleFederationSharedImport::False(false)) => None,
+                    Some(ModuleFederationSharedImport::False(true)) => {
+                        bail!(
+                            "Module Federation shared entry '{request}' import must be a string \
+                             or false"
+                        )
+                    }
+                    None => Some(request.clone()),
+                };
+                config.shared.push(ModuleFederationShared {
+                    request: request.clone(),
+                    import,
+                    required_version,
+                    share_key: options.share_key.unwrap_or_else(|| request.clone()),
+                    share_scope: options.share_scope.unwrap_or_else(|| share_scope.clone()),
+                    version: options.version,
+                    eager: options.eager.unwrap_or(false),
+                });
+            }
+        }
+
+        config.validate()?;
+        Ok(config)
+    }
+}
+
+impl ModuleFederationConfig {
+    pub fn validate(&self) -> Result<()> {
+        if self.name.as_deref().is_some_and(str::is_empty) {
+            bail!("Module Federation host name must not be empty");
+        }
+        if self.remotes.is_empty() && !self.shared.is_empty() {
+            bail!(
+                "Module Federation shared requires at least one remote; add remotes or remove \
+                 shared"
+            );
+        }
+        for remote in &self.remotes {
+            if remote.request.is_empty() {
+                bail!("Module Federation remote request must not be empty");
+            }
+            if remote.external.is_empty() {
+                bail!(
+                    "Module Federation remote '{}' must have at least one external",
+                    remote.request
+                );
+            }
+            for external in &remote.external {
+                if external.global.is_empty() {
+                    bail!(
+                        "Module Federation remote '{}' has an empty global name",
+                        remote.request
+                    );
+                }
+                if external.url.is_empty() {
+                    bail!(
+                        "Module Federation remote '{}' has an empty script URL",
+                        remote.request
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn parse_remote_external(external: &str) -> Result<ModuleFederationRemoteExternal> {
+    let Some((global, url)) = external.split_once('@') else {
+        bail!("Module Federation script remote must use 'globalName@url'");
+    };
+    Ok(ModuleFederationRemoteExternal {
+        global: global.into(),
+        url: url.into(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::module_federation::UnnormalizedModuleFederationConfig;
+
+    #[test]
+    fn merges_duplicate_script_remotes_in_config_order() {
+        let input: UnnormalizedModuleFederationConfig = serde_json::from_str(
+            r#"{
+                "shareScope": "named",
+                "remotes": [
+                    "catalog@/first.js",
+                    {"catalog": ["second@/second.js", "third@/third.js"]},
+                    {"catalog": {"external": "fourth@/fourth.js", "shareScope": "named"}}
+                ]
+            }"#,
+        )
+        .unwrap();
+        let config = input.normalize().unwrap();
+        let [remote] = config.remotes.as_slice() else {
+            panic!("expected one merged remote");
+        };
+        assert_eq!(remote.request.as_str(), "catalog");
+        assert_eq!(remote.share_scope.as_str(), "named");
+        assert_eq!(
+            remote
+                .external
+                .iter()
+                .map(|item| item.url.as_str())
+                .collect::<Vec<_>>(),
+            ["/first.js", "/second.js", "/third.js", "/fourth.js"]
+        );
+    }
+
+    #[test]
+    fn rejects_conflicting_scopes_for_duplicate_script_remotes() {
+        let input: UnnormalizedModuleFederationConfig = serde_json::from_str(
+            r#"{
+                "remotes": [
+                    "catalog@/first.js",
+                    {"catalog": {"external": "catalog@/second.js", "shareScope": "named"}}
+                ]
+            }"#,
+        )
+        .unwrap();
+        let error = input.normalize().unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("remote 'catalog' uses conflicting share scopes")
+        );
+    }
+
+    #[test]
+    fn normalizes_remote_configuration() {
+        let config: UnnormalizedModuleFederationConfig = serde_json::from_str(
+            r#"{
+                "name": "host",
+                "remotes": {
+                    "catalog": {
+                        "external": [
+                            "catalog@https://one.example/remote.js",
+                            "fallback@/remote.js",
+                            "fileRemote@file:///tmp/remote.js"
+                        ],
+                        "shareScope": "catalog"
+                    }
+                }
+            }"#,
+        )
+        .unwrap();
+        let config = config.normalize().unwrap();
+        assert_eq!(config.name.as_deref(), Some("host"));
+        assert_eq!(config.remotes[0].request, "catalog");
+        assert_eq!(config.remotes[0].external[1].global, "fallback");
+        assert_eq!(config.remotes[0].external[1].url, "/remote.js");
+        assert_eq!(config.remotes[0].external[2].url, "file:///tmp/remote.js");
+        assert_eq!(config.remotes[0].share_scope, "catalog");
+    }
+
+    #[test]
+    fn rejects_unsupported_configuration() {
+        assert!(
+            serde_json::from_str::<UnnormalizedModuleFederationConfig>(
+                r#"{"remoteType":"module"}"#
+            )
+            .is_err()
+        );
+        assert!(
+            serde_json::from_str::<UnnormalizedModuleFederationConfig>(
+                r#"{"library":{"type":"var"}}"#
+            )
+            .is_err()
+        );
+        assert!(
+            serde_json::from_str::<UnnormalizedModuleFederationConfig>(
+                r#"{"remotes":{"catalog":{"external":"catalog@/remote.js","unknown":true}}}"#
+            )
+            .is_err()
+        );
+        let empty_url: UnnormalizedModuleFederationConfig =
+            serde_json::from_str(r#"{"remotes":{"catalog":"catalog@"}}"#).unwrap();
+        assert!(empty_url.normalize().is_err());
+    }
+
+    #[test]
+    fn shared_providers_require_a_remote() {
+        for json in [
+            r#"{"name":"host","shared":["react"]}"#,
+            r#"{"remotes":{},"shared":{"react":"^19"}}"#,
+            r#"{"remotes":[],"shared":{"react":{"import":false}}}"#,
+        ] {
+            let input: UnnormalizedModuleFederationConfig = serde_json::from_str(json).unwrap();
+            assert!(
+                input
+                    .normalize()
+                    .unwrap_err()
+                    .to_string()
+                    .contains("shared requires at least one remote"),
+                "{json}"
+            );
+        }
+        for json in [r#"{"shared":[]}"#, r#"{"remotes":[],"shared":{}}"#] {
+            let input: UnnormalizedModuleFederationConfig = serde_json::from_str(json).unwrap();
+            assert!(input.normalize().unwrap().shared.is_empty(), "{json}");
+        }
+    }
+
+    #[test]
+    fn distinguishes_share_ranges_from_import_requests() {
+        let input: UnnormalizedModuleFederationConfig = serde_json::from_str(
+            r#"{
+                "remotes": {"catalog": "catalog@/entry.js"},
+                "shared": [
+                    {"react": "^19.0.0", "pkg": ">=1.2 <2 || 3.x", "wild": "*"},
+                    {"alias": "vite", "local": "./local-provider.js", "scoped": "@scope/pkg"},
+                    {"explicit": {"import": "vite", "version": "2.1.0"}},
+                    "v2-provider"
+                ]
+            }"#,
+        )
+        .unwrap();
+        let config = input.normalize().unwrap();
+        let sharing: Vec<_> = config
+            .shared
+            .iter()
+            .map(|entry| {
+                (
+                    entry.request.as_str(),
+                    entry.import.as_deref(),
+                    entry.required_version.as_deref(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            sharing,
+            [
+                ("pkg", Some("pkg"), Some(">=1.2 <2 || 3.x")),
+                ("react", Some("react"), Some("^19.0.0")),
+                ("wild", Some("wild"), Some("*")),
+                ("alias", Some("vite"), None),
+                ("local", Some("./local-provider.js"), None),
+                ("scoped", Some("@scope/pkg"), None),
+                ("explicit", Some("vite"), None),
+                ("v2-provider", Some("v2-provider"), None),
+            ]
+        );
+        assert_eq!(config.shared[6].version.as_deref(), Some("2.1.0"));
+
+        let invalid: UnnormalizedModuleFederationConfig =
+            serde_json::from_str(r#"{"shared":{"react":"^not-a-version"}}"#).unwrap();
+        assert!(
+            invalid
+                .normalize()
+                .unwrap_err()
+                .to_string()
+                .contains("'react' has an invalid version range")
+        );
+    }
+
+    #[test]
+    fn rejects_options_that_require_container_or_shared_consumer_support() {
+        for unsupported in [
+            r#"{"filename":"remoteEntry.js"}"#,
+            r#"{"exposes":{"./item":"./item.js"}}"#,
+            r#"{"shared":{"react":{"singleton":true}}}"#,
+            r#"{"shared":{"react":{"strictVersion":true}}}"#,
+            r#"{"shared":{"react":{"packageName":"react"}}}"#,
+            r#"{"shared":{"react":{"requiredVersion":"^19"}}}"#,
+            r#"{"shared":{"react":{"version":false}}}"#,
+        ] {
+            assert!(
+                serde_json::from_str::<UnnormalizedModuleFederationConfig>(unsupported).is_err(),
+                "{unsupported}"
+            );
+        }
+    }
+}

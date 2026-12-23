@@ -20,6 +20,7 @@ use turbopack_core::{
     },
     compile_time_defines,
     compile_time_info::{CompileTimeDefines, CompileTimeInfo, FreeVarReferences},
+    emitted_output::EmittedFilesLocation,
     environment::{Environment, ExecutionEnvironment, NodeJsEnvironment, NodeJsVersion},
     issue::IssueSeverity,
     module_graph::{
@@ -45,7 +46,6 @@ use turbopack_resolve::resolve_options_context::{ResolveOptionsContext, TsConfig
 
 use crate::{
     app_structure::CollectedRootParams,
-    chunk_size_defaults::ChunkSizeDefaults,
     mode::NextMode,
     next_build::get_postcss_package_mapping,
     next_config::{
@@ -397,8 +397,15 @@ pub async fn get_server_module_options_context(
     client_environment: ResolvedVc<Environment>,
     enable_tracing: bool,
     source_map_generation_options: Vc<SourceMapGenerationOptions>,
+    emitted_files_location: ResolvedVc<EmittedFilesLocation>,
 ) -> Result<Vc<ModuleOptionsContext>> {
     let next_mode = mode.await?;
+    let elide_pages_ssr_false_loader = matches!(ty, ServerContextType::Pages { .. })
+        && !next_config
+            .turbopack_module_federation(project_path.clone())
+            .await?
+            .remotes
+            .is_empty();
     let mut next_server_rules = get_next_server_transforms_rules(
         next_config,
         ty.clone(),
@@ -406,6 +413,7 @@ pub async fn get_server_module_options_context(
         false,
         next_runtime,
         encryption_key,
+        elide_pages_ssr_false_loader,
     )
     .await?;
     let mut foreign_next_server_rules = get_next_server_transforms_rules(
@@ -415,6 +423,7 @@ pub async fn get_server_module_options_context(
         true,
         next_runtime,
         encryption_key,
+        false,
     )
     .await?;
     let mut internal_custom_rules = get_next_server_internal_transforms_rules(
@@ -440,6 +449,7 @@ pub async fn get_server_module_options_context(
                 .await?,
         ),
         config_location: postcss_config_location,
+        emitted_files_location: Some(emitted_files_location),
         ..Default::default()
     };
     let postcss_foreign_transform_options = PostCssTransformOptions {
@@ -461,12 +471,22 @@ pub async fn get_server_module_options_context(
     // implicitly does by default.
     let mut foreign_conditions = loader_conditions.clone();
     foreign_conditions.insert(WebpackLoaderBuiltinCondition::Foreign);
-    let foreign_enable_webpack_loaders =
-        *webpack_loader_options(project_path.clone(), next_config, foreign_conditions).await?;
+    let foreign_enable_webpack_loaders = *webpack_loader_options(
+        project_path.clone(),
+        next_config,
+        foreign_conditions,
+        *emitted_files_location,
+    )
+    .await?;
 
     // Now creates a webpack rules that applies to all code.
-    let enable_webpack_loaders =
-        *webpack_loader_options(project_path.clone(), next_config, loader_conditions).await?;
+    let enable_webpack_loaders = *webpack_loader_options(
+        project_path.clone(),
+        next_config,
+        loader_conditions,
+        *emitted_files_location,
+    )
+    .await?;
 
     let module_fragments_enabled_for_user_code = *next_config
         .module_fragments_enabled_for_user_code(next_mode.is_development())
@@ -1031,7 +1051,6 @@ pub struct ServerChunkingContextOptions {
     pub source_map_generation_options: Vc<SourceMapGenerationOptions>,
     pub no_mangling: Vc<bool>,
     pub scope_hoisting: Vc<bool>,
-    pub minify_before_chunking: Vc<bool>,
     pub nested_async_chunking: Vc<bool>,
     pub debug_ids: Vc<bool>,
     pub client_root: FileSystemPath,
@@ -1070,7 +1089,6 @@ pub async fn get_server_chunking_context_with_client_assets(
         source_map_generation_options,
         no_mangling,
         scope_hoisting,
-        minify_before_chunking,
         nested_async_chunking,
         debug_ids,
         client_root,
@@ -1138,15 +1156,15 @@ pub async fn get_server_chunking_context_with_client_assets(
         SourceMapSourceType::RelativeUri
     });
     if next_mode.is_production() {
-        let defaults = ChunkSizeDefaults::new(*minify.await?, *minify_before_chunking.await?);
+        // The sizes are of chunk items minified one by one before chunking, which are a few times
+        // smaller than their unminified code: about 40% of what the defaults were tuned for.
         let ecmascript_chunking_config = ChunkingConfig {
             // Server chunks are loaded with require(), not fetched over the network.
-            min_chunk_size: chunking_min_chunk_size.unwrap_or_else(|| defaults.size(4_000)),
+            min_chunk_size: chunking_min_chunk_size.unwrap_or(1_600),
             max_chunk_count_per_group: 0,
-            max_merge_chunk_size: chunking_max_merge_chunk_size
-                .unwrap_or_else(|| defaults.size(100_000)),
-            max_chunk_size: defaults.server_max_chunk_size(chunking_max_chunk_size),
-            request_cost: Some(defaults.request_cost(10_000)),
+            max_merge_chunk_size: chunking_max_merge_chunk_size.unwrap_or(40_000),
+            max_chunk_size: chunking_max_chunk_size.unwrap_or(4_000_000),
+            request_cost: Some(4_000),
             ..Default::default()
         };
         warn_on_adjusted_chunking_config(
@@ -1167,8 +1185,7 @@ pub async fn get_server_chunking_context_with_client_assets(
                     ..Default::default()
                 },
             )
-            .module_merging(*scope_hoisting.await?)
-            .minify_before_chunking(*minify_before_chunking.await?);
+            .module_merging(*scope_hoisting.await?);
     }
 
     Ok(builder.build())
@@ -1193,7 +1210,6 @@ pub async fn get_server_chunking_context(
         source_map_generation_options,
         no_mangling,
         scope_hoisting,
-        minify_before_chunking,
         nested_async_chunking,
         debug_ids,
         client_root,
@@ -1261,15 +1277,15 @@ pub async fn get_server_chunking_context(
     if next_mode.is_development() {
         builder = builder.source_map_source_type(SourceMapSourceType::AbsoluteFileUri);
     } else {
-        let defaults = ChunkSizeDefaults::new(*minify.await?, *minify_before_chunking.await?);
+        // The sizes are of chunk items minified one by one before chunking, which are a few times
+        // smaller than their unminified code: about 40% of what the defaults were tuned for.
         let ecmascript_chunking_config = ChunkingConfig {
             // Server chunks are loaded with require(), not fetched over the network.
-            min_chunk_size: chunking_min_chunk_size.unwrap_or_else(|| defaults.size(4_000)),
+            min_chunk_size: chunking_min_chunk_size.unwrap_or(1_600),
             max_chunk_count_per_group: 0,
-            max_merge_chunk_size: chunking_max_merge_chunk_size
-                .unwrap_or_else(|| defaults.size(100_000)),
-            max_chunk_size: defaults.server_max_chunk_size(chunking_max_chunk_size),
-            request_cost: Some(defaults.request_cost(10_000)),
+            max_merge_chunk_size: chunking_max_merge_chunk_size.unwrap_or(40_000),
+            max_chunk_size: chunking_max_chunk_size.unwrap_or(4_000_000),
+            request_cost: Some(4_000),
             ..Default::default()
         };
         warn_on_adjusted_chunking_config(
@@ -1291,8 +1307,7 @@ pub async fn get_server_chunking_context(
                     ..Default::default()
                 },
             )
-            .module_merging(*scope_hoisting.await?)
-            .minify_before_chunking(*minify_before_chunking.await?);
+            .module_merging(*scope_hoisting.await?);
     }
 
     Ok(builder.build())

@@ -78,10 +78,17 @@ import { denormalizePagePath } from '../shared/lib/page-path/denormalize-page-pa
 import { normalizePagePath } from '../shared/lib/page-path/normalize-page-path'
 import { selectAppPageEntry } from '../shared/lib/router/utils/app-paths'
 import { loadComponents } from './load-components'
-import type { LoadComponentsReturnType } from './load-components'
+import type {
+  GenericComponentMod,
+  LoadComponentsReturnType,
+} from './load-components'
 import isError, { getProperError } from '../lib/is-error'
 import { splitCookiesString, toNodeOutgoingHttpHeaders } from './web/utils'
 import { getMiddlewareRouteMatcher } from '../shared/lib/router/utils/middleware-route-matcher'
+import {
+  getGoProxyMatcher,
+  InvalidGoProxyRequestError,
+} from './lib/native-proxy-matcher'
 import { loadEnvConfig } from '@next/env'
 import { urlQueryToSearchParams } from '../shared/lib/router/utils/querystring'
 import { removeTrailingSlash } from '../shared/lib/router/utils/remove-trailing-slash'
@@ -138,6 +145,7 @@ import {
   RouterServerContextSymbol,
   routerServerGlobal,
 } from './lib/router-utils/router-server-context'
+import { getServerRequestOrigin } from './lib/router-utils/request-origin'
 import { installGlobalBehaviors } from './node-environment-extensions/global-behaviors'
 import { installProcessErrorHandlers } from './node-environment-extensions/process-error-handlers'
 import type { DeepReadonly } from '../shared/lib/deep-readonly'
@@ -231,6 +239,9 @@ export default class NextNodeServer extends BaseServer<
     if (this.renderOpts.nextScriptWorkers) {
       process.env.__NEXT_SCRIPT_WORKERS = JSON.stringify(true)
     }
+    // Precompiled app-render bundles do not receive the app's build-time defines.
+    process.env.__NEXT_SEQUENTIAL_TASK_SCHEDULING =
+      this.nextConfig.experimental.sequentialTaskScheduling ?? 'unstable_timer'
     if (
       (isDev || process.env.__NEXT_DEV_SERVER) &&
       this.nextConfig.experimental.requestInsights
@@ -324,6 +335,8 @@ export default class NextNodeServer extends BaseServer<
     await this.loadCustomCacheHandlers()
 
     for (const page of Object.keys(pagesManifest || {})) {
+      // Allow pending I/O before loading each entry.
+      await new Promise<void>((resolve) => setImmediate(resolve))
       try {
         await loadComponents({
           distDir: this.distDir,
@@ -339,6 +352,7 @@ export default class NextNodeServer extends BaseServer<
     }
 
     for (const page of Object.keys(appPathsManifest || {})) {
+      await new Promise<void>((resolve) => setImmediate(resolve))
       try {
         const { ComponentMod } = await loadComponents<
           AppPageModule | AppRouteModule
@@ -571,6 +585,36 @@ export default class NextNodeServer extends BaseServer<
     })
   }
 
+  private readonly routeModules = new Map<string, GenericComponentMod>()
+
+  /** @internal Invoke the selected Node entrypoint with this server's request lifecycle. */
+  public async invokeRouteModule(
+    filename: string,
+    req: IncomingMessage,
+    res: ServerResponse,
+    requestMeta: RequestMeta
+  ) {
+    // App Routes invoked here skip renderToResponseWithComponents. Apply the
+    // same Vary and Next-URL policy before user code observes the request.
+    if (
+      requestMeta.match?.definition.kind === RouteKind.APP_ROUTE &&
+      requestMeta.invokePath
+    ) {
+      this.setVaryHeader(req, res, true, requestMeta.invokePath)
+    }
+    let entry = this.routeModules.get(filename)
+    if (!entry) {
+      entry = await new NodeModuleLoader().load<GenericComponentMod>(filename)
+      if (!this.isDev && !this.minimalMode) {
+        this.routeModules.set(filename, entry)
+      }
+    }
+    return entry.handler(req, res, {
+      requestMeta,
+      waitUntil: this.getWaitUntil(),
+    })
+  }
+
   protected async runApi(
     req: NodeNextRequest,
     res: NodeNextResponse,
@@ -600,7 +644,6 @@ export default class NextNodeServer extends BaseServer<
     const parsedInitUrl = parseUrl(getRequestMeta(req, 'initURL') || req.url)
     req.url = `${parsedInitUrl.pathname}${parsedInitUrl.search || ''}`
 
-    const loader = new NodeModuleLoader()
     // Dev definitions retain source filenames for watcher bookkeeping. API
     // execution still needs to load the compiled server bundle.
     const modulePath = this.isDev
@@ -610,30 +653,22 @@ export default class NextNodeServer extends BaseServer<
           `${match.definition.bundlePath}.js`
         )
       : match.definition.filename
-    const module = (await loader.load(modulePath)) as {
-      handler: (
-        req: IncomingMessage,
-        res: ServerResponse,
-        ctx: {
-          waitUntil: ReturnType<BaseServer['getWaitUntil']>
-          requestMeta?: RequestMeta
-        }
-      ) => Promise<void>
-    }
     addRequestMeta(
       req.originalRequest,
       'relativeProjectDir',
       relative(process.cwd(), this.dir)
     )
     addRequestMeta(req.originalRequest, 'distDir', this.distDir)
-    await module.handler(req.originalRequest, res.originalResponse, {
-      waitUntil: this.getWaitUntil(),
-      requestMeta: {
+    await this.invokeRouteModule(
+      modulePath,
+      req.originalRequest,
+      res.originalResponse,
+      {
         ...getRequestMeta(req.originalRequest),
         query,
         params: match.params,
-      },
-    })
+      }
+    )
     return true
   }
 
@@ -641,7 +676,8 @@ export default class NextNodeServer extends BaseServer<
     req: NodeNextRequest,
     res: NodeNextResponse,
     paramsResult: import('./image-optimizer').ImageParamsResult,
-    previousCacheEntry?: IncrementalResponseCacheEntry | null
+    previousCacheEntry?: IncrementalResponseCacheEntry | null,
+    signal?: AbortSignal
   ): Promise<{
     buffer: Buffer
     contentType: string
@@ -701,20 +737,23 @@ export default class NextNodeServer extends BaseServer<
             href,
             this.nextConfig.images.dangerouslyAllowLocalIP,
             this.nextConfig.images.maximumResponseBody,
-            this.nextConfig.images.maximumRedirects
+            this.nextConfig.images.maximumRedirects,
+            signal
           )
         : await fetchInternalImage(
             href,
             req.originalRequest,
             res.originalResponse,
             handleInternalReq,
-            this.nextConfig.images
+            this.nextConfig.images,
+            this.nextConfig.images.maximumRedirects,
+            signal
           )
 
       return imageOptimizer(
         imageUpstream,
         paramsResult,
-        getImageOptimizerTransformOptions(this.nextConfig),
+        { ...getImageOptimizerTransformOptions(this.nextConfig), signal },
         { isDev: this.dev, previousCacheEntry }
       )
     }
@@ -962,19 +1001,21 @@ export default class NextNodeServer extends BaseServer<
       }
 
       const cacheKey = ImageOptimizerCache.getCacheKey(paramsResult)
+      const signal = signalFromNodeResponse(res.originalResponse)
 
       try {
         const { getExtension } =
           require('./serve-static') as typeof import('./serve-static')
         const cacheEntry = await this.imageResponseCache.get(
           cacheKey,
-          async ({ previousCacheEntry }) => {
+          async ({ previousCacheEntry, signal: optimizeSignal }) => {
             const { buffer, contentType, maxAge, upstreamEtag, etag } =
               await this.imageOptimizer(
                 req,
                 res,
                 paramsResult,
-                previousCacheEntry
+                previousCacheEntry,
+                optimizeSignal
               )
 
             return {
@@ -992,6 +1033,13 @@ export default class NextNodeServer extends BaseServer<
             routeKind: RouteKind.IMAGE,
             incrementalCache: imageOptimizerCache,
             isFallback: false,
+            // Passing a signal tells the response cache that the work can be
+            // aborted, which is only true for nsio. sharp can't be
+            // interrupted, so aborting it would only let another request
+            // start a duplicate.
+            signal: this.nextConfig.experimental.imgOptSafeMode?.nextImage
+              ? signal
+              : undefined,
           }
         )
 
@@ -1003,6 +1051,11 @@ export default class NextNodeServer extends BaseServer<
           throw new Error(
             'invariant did not get entry from image response cache'
           )
+        }
+
+        if (signal.aborted) {
+          // The client disconnected, so there's nothing to respond to
+          return true
         }
 
         sendResponse(
@@ -1020,6 +1073,10 @@ export default class NextNodeServer extends BaseServer<
         )
         return true
       } catch (err) {
+        if (signal.aborted) {
+          // The client disconnected, so there's nothing to respond to
+          return true
+        }
         if (err instanceof ImageError) {
           res.statusCode = err.statusCode
           res.body(err.message).send()
@@ -1162,7 +1219,8 @@ export default class NextNodeServer extends BaseServer<
           })
           if (handled) return true
         } catch (apiError) {
-          const silenceLog = false
+          // The outer handler logs this error in dev.
+          const silenceLog = this.dev
           await this.instrumentationOnRequestError(
             apiError,
             req,
@@ -1205,7 +1263,11 @@ export default class NextNodeServer extends BaseServer<
           const { formatServerError } =
             require('../lib/format-server-error') as typeof import('../lib/format-server-error')
           formatServerError(err)
-          this.logErrorWithOriginalStack(err)
+          this.logErrorWithOriginalStack(
+            err,
+            undefined,
+            getRequestMeta(req, 'match')?.definition.pathname
+          )
         } else {
           this.logError(err)
         }
@@ -1221,7 +1283,8 @@ export default class NextNodeServer extends BaseServer<
   // Used in development only, overloaded in next-dev-server
   protected logErrorWithOriginalStack(
     _err?: unknown,
-    _type?: 'unhandledRejection' | 'uncaughtException' | 'warning' | 'app-dir'
+    _type?: 'unhandledRejection' | 'uncaughtException' | 'warning' | 'app-dir',
+    _route?: string
   ): void {
     throw new Error(
       'Invariant: logErrorWithOriginalStack can only be called on the development server'
@@ -1529,7 +1592,7 @@ export default class NextNodeServer extends BaseServer<
         { regexp: '.*', originalSource: '/:path*' },
       ]
       return {
-        match: getMiddlewareRouteMatcher(matchers),
+        match: getGoProxyMatcher(matchers),
         matchers,
         page: '/',
         runtime: 'go',
@@ -1832,7 +1895,12 @@ export default class NextNodeServer extends BaseServer<
               ? (request: Request) =>
                   // proxy.go normalizes the URL itself, so it receives the
                   // URL from before the adapter's proxy.ts normalization.
-                  this.nativeProxy!.invokeMiddleware(nativeEntry, request, url)
+                  this.nativeProxy!.invokeMiddleware(
+                    nativeEntry,
+                    request,
+                    url,
+                    params.request.originalRequest.rawHeaders
+                  )
               : undefined) ||
             middlewareModule.proxy ||
             middlewareModule.middleware ||
@@ -1941,13 +2009,20 @@ export default class NextNodeServer extends BaseServer<
       /* non-fatal we can't decode so can't match it */
     }
 
-    if (
-      !(
+    try {
+      if (!(
         middleware.match(normalizedPathname, req, parsedUrl.query) ||
         middleware.match(maybeDecodedPathname, req, parsedUrl.query)
-      )
-    ) {
-      return handleFinished()
+      )) {
+        return handleFinished()
+      }
+    } catch (error) {
+      if (error instanceof InvalidGoProxyRequestError) {
+        res.statusCode = 400
+        res.body('Bad Request').send()
+        return true
+      }
+      throw error
     }
 
     let result: Awaited<
@@ -2090,17 +2165,11 @@ export default class NextNodeServer extends BaseServer<
     isUpgradeReq?: boolean
   ) {
     // Injected in base-server.ts
-    const protocol = req.headers['x-forwarded-proto']?.includes('https')
-      ? 'https'
-      : 'http'
-
-    // When there are hostname and port we build an absolute URL
-    const initUrl =
-      this.fetchHostname && this.port
-        ? `${protocol}://${this.fetchHostname}:${this.port}${req.url}`
-        : this.nextConfig.experimental.trustHostHeader
-          ? `https://${req.headers.host || 'localhost'}${req.url}`
-          : req.url
+    const { initProtocol: protocol, initURL: initUrl } = getServerRequestOrigin(
+      req,
+      this,
+      this.nextConfig.experimental.trustHostHeader
+    )
 
     addRequestMeta(req, 'initURL', initUrl)
     addRequestMeta(req, 'initQuery', { ...parsedUrl.query })
@@ -2289,7 +2358,7 @@ export default class NextNodeServer extends BaseServer<
     }
   }
 
-  protected onServerClose(listener: () => Promise<void>) {
+  public onServerClose(listener: () => Promise<void>) {
     this.cleanupListeners.add(listener)
   }
 

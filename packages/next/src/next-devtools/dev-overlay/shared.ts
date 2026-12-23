@@ -13,12 +13,12 @@ import { parseStack } from '../../server/lib/parse-stack'
 import { isConsoleError } from '../shared/console-error'
 import type { CacheIndicatorState } from './cache-indicator'
 import {
-  getRequestInsightKey,
   MAX_LIVE_COMPLETED_REQUEST_INSIGHTS,
   type RequestInsight,
   type RequestInsightDelta,
   type RequestInsightsSnapshot,
 } from '../shared/request-insights'
+import { getLatestPageRequestIds } from '../shared/request-insights-summary'
 import { readInstantNavCookieState } from './components/instant-navs/instant-nav-cookie'
 import { isBlockingRouteInNavError } from './container/errors'
 import { isDynamicRoute } from '../../shared/lib/router/utils/is-dynamic'
@@ -143,9 +143,8 @@ export function updateRequestInsights(
   currentRequests: readonly RequestInsight[],
   update: RequestInsight | RequestInsightDelta
 ): RequestInsight[] {
-  const insightKey = getRequestInsightKey(update)
   const index = currentRequests.findIndex(
-    (request) => getRequestInsightKey(request) === insightKey
+    (request) => request.requestId === update.requestId
   )
   const previous = currentRequests[index]
   let insight: RequestInsight
@@ -183,22 +182,19 @@ export function updateRequestInsights(
     requests[index] = insight
   }
 
-  let completedCount = requests.reduce(
-    (count, request) => count + (request.completedAt === undefined ? 0 : 1),
-    0
+  const completed = requests.filter(
+    (request) => request.completedAt !== undefined
   )
-  if (completedCount <= MAX_LIVE_COMPLETED_REQUEST_INSIGHTS) {
+  let excess = completed.length - MAX_LIVE_COMPLETED_REQUEST_INSIGHTS
+  if (excess <= 0) {
     return requests
   }
 
+  const retained = getLatestPageRequestIds(completed)
   return requests.filter((request) => {
-    if (
-      request.completedAt === undefined ||
-      completedCount <= MAX_LIVE_COMPLETED_REQUEST_INSIGHTS
-    ) {
-      return true
-    }
-    completedCount--
+    if (request.completedAt === undefined || excess <= 0) return true
+    if (retained.has(request.requestId)) return true
+    excess--
     return false
   })
 }

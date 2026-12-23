@@ -7,7 +7,7 @@ describe('typed-env', () => {
     files: __dirname,
   })
 
-  it('should have env types from next config', async () => {
+  async function expectEnvTypes(dotEnvKey: string) {
     await retry(async () => {
       const envDTS = await next.readFile(`${next.distDir}/types/env.d.ts`)
       // since NODE_ENV is development, env types will
@@ -28,7 +28,7 @@ describe('typed-env', () => {
               /** Loaded from \`.env.development\` */
               FROM_ENV_DEV?: string
               /** Loaded from \`.env\` */
-              FROM_ENV?: string
+              ${dotEnvKey}?: string
               /** Loaded from \`next.config.js\` */
               FROM_NEXT_CONFIG?: string
             }
@@ -38,44 +38,17 @@ describe('typed-env', () => {
       `.trim()
       )
     })
+  }
+
+  it('should have env types from next config', async () => {
+    await expectEnvTypes('FROM_ENV')
   })
 
   it('should rewrite env types if .env is modified', async () => {
-    await retry(async () => {
-      const content = await next.readFile(`${next.distDir}/types/env.d.ts`)
-      expect(content).toContain('FROM_ENV')
-    })
+    await expectEnvTypes('FROM_ENV')
 
-    // modify .env
-    await next.patchFile('.env', 'MODIFIED_ENV="MODIFIED_ENV"')
-
-    // should not include from original .env
-    // e.g. FROM_ENV?: string
-    // but have MODIFIED_ENV?: string
-    await retry(async () => {
-      const content = await next.readFile(`${next.distDir}/types/env.d.ts`)
-      expect(content).toEqual(
-        outdent`
-        // Type definitions for Next.js environment variables
-        declare global {
-          namespace NodeJS {
-            interface ProcessEnv {
-              /** Loaded from \`.env.development.local\` */
-              FROM_ENV_DEV_LOCAL?: string
-              /** Loaded from \`.env.local\` */
-              FROM_ENV_LOCAL?: string
-              /** Loaded from \`.env.development\` */
-              FROM_ENV_DEV?: string
-              /** Loaded from \`.env\` */
-              FROM_ENV?: string
-              /** Loaded from \`next.config.js\` */
-              FROM_NEXT_CONFIG?: string
-            }
-          }
-        }
-        export {}
-      `.trim()
-      )
+    await next.patchFile('.env', 'MODIFIED_ENV="MODIFIED_ENV"', async () => {
+      await expectEnvTypes('MODIFIED_ENV')
     })
   })
 

@@ -84,7 +84,7 @@ impl EsmAsyncAssetReference {
 
 #[turbo_tasks::value_impl]
 impl ModuleReference for EsmAsyncAssetReference {
-    #[turbo_tasks::function]
+    #[turbo_tasks::plain_function]
     async fn resolve_reference(&self) -> Result<Vc<ModuleResolveResult>> {
         if let Some(resolved) = self.resolve_override {
             if self.lazy_compilation
@@ -121,6 +121,7 @@ impl ModuleReference for EsmAsyncAssetReference {
         BindingUsage {
             import: Default::default(),
             export: self.export_usage.clone(),
+            required: false,
         }
     }
 
@@ -168,7 +169,7 @@ impl EsmAsyncAssetReferenceCodeGen {
             *reference.request,
             *reference.origin,
             chunking_context,
-            self.reference.resolve_reference(),
+            self.reference.resolve_reference().await?,
             if chunking_context.chunk_loading().await?.can_split_async() {
                 ResolveType::AsyncChunkLoader
             } else {

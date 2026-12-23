@@ -1,3 +1,14 @@
+//! Task graph operations.
+//!
+//! All mutations to the task graph go through the functions and queues defined in this module,
+//! e.g. [`invalidate()`], [`update_cell()`], [`connect_child()`] and the
+//! [`AggregationUpdateQueue`].
+//!
+//! [`ExecuteContext`] provides task locking, lazy restoration from the backing storage, and
+//! scheduling. A top-level context holds an operation guard from the snapshot coordinator, so
+//! snapshots and GC wait while the graph is being changed. [`TaskGuard`] provides access to a
+//! single locked task's storage.
+
 mod aggregation_edge;
 mod aggregation_update;
 mod cleanup_old_edges;
@@ -10,6 +21,7 @@ mod update_cell;
 mod update_collectible;
 use std::{
     fmt::{Debug, Display, Formatter},
+    marker::PhantomData,
     ops::DerefMut,
     sync::{Arc, OnceLock},
 };
@@ -23,7 +35,7 @@ use turbo_persistence::CacheFileUnreadable;
 use turbo_tasks::{
     CellId, CellKey, DynTaskInputs, FxIndexMap, RawVc, SharedReference, TaskExecutionReason,
     TaskId, TaskPriority, TurboTasks, TurboTasksCallApi, ValueTypePersistence,
-    backend::CachedTaskTypeArc, macro_helpers::NativeFunction,
+    cached_task_type::CachedTaskTypeArc, macro_helpers::NativeFunction,
 };
 
 #[cfg(any(test, feature = "verify_aggregation_graph"))]
@@ -102,6 +114,18 @@ impl TaskLockCounter {
         }
     }
 
+    /// Increment the count from 1 to 2, for a second guard taken while exactly one is held (see
+    /// [`ExecuteContext::task_pair_upgrade`]). Panics if a different number of guards is alive.
+    fn acquire_second(&self) {
+        #[cfg(debug_assertions)]
+        if self.0.fetch_add(1, std::sync::atomic::Ordering::AcqRel) != 1 {
+            panic!(
+                "Concurrent task lock acquisition detected. This is not allowed and indicates a \
+                 bug. It can lead to deadlocks."
+            );
+        }
+    }
+
     /// Decrement the count by 1.
     fn release(&self) {
         #[cfg(debug_assertions)]
@@ -109,6 +133,55 @@ impl TaskLockCounter {
     }
 }
 
+thread_local! {
+    /// Set while this thread runs an interior mutation; see [`InteriorMutationScope`].
+    #[cfg(debug_assertions)]
+    static IN_INTERIOR_MUTATION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Marks the current thread as running an `InteriorMutator::mutate` closure, so that debug builds
+/// can catch the closure calling back into the backend.
+///
+/// The closure usually holds the lock of the interior state (e.g. of a `State`). Encoding a task
+/// takes that lock while holding the task's lock, so taking task locks in the closure could
+/// deadlock.
+///
+/// The flag is thread-local, so the scope is `!Send`: it must be dropped on the thread that
+/// entered it.
+pub(crate) struct InteriorMutationScope(PhantomData<*const ()>);
+
+impl InteriorMutationScope {
+    pub(crate) fn enter() -> Self {
+        #[cfg(debug_assertions)]
+        IN_INTERIOR_MUTATION.with(|flag| {
+            assert!(!flag.get(), "interior mutations must not nest");
+            flag.set(true);
+        });
+        Self(PhantomData)
+    }
+
+    fn debug_assert_not_inside() {
+        #[cfg(debug_assertions)]
+        assert!(
+            !IN_INTERIOR_MUTATION.with(|flag| flag.get()),
+            "turbo-tasks was called from inside an `InteriorMutator::mutate` closure (such as a \
+             `State` update), which must not call back into turbo-tasks: it could deadlock \
+             against a snapshot that encodes the changed value. Do that work before or after."
+        );
+    }
+}
+
+#[cfg(debug_assertions)]
+impl Drop for InteriorMutationScope {
+    fn drop(&mut self) {
+        IN_INTERIOR_MUTATION.with(|flag| flag.set(false));
+    }
+}
+
+/// Execution environment for graph operations.
+///
+/// Provides task locking, batched restoration from the backing storage, and scheduling. Operations
+/// access task data exclusively through the [`TaskGuard`]s it hands out.
 pub struct ExecuteContext<'e> {
     turbo_tasks: &'e TurboTasks<TurboTasksBackend>,
     gc_collectible: Option<&'e dyn Fn(TaskId)>,
@@ -126,6 +199,7 @@ pub struct ExecuteContext<'e> {
 
 impl<'e> ExecuteContext<'e> {
     pub(super) fn new(turbo_tasks: &'e TurboTasks<TurboTasksBackend>) -> Self {
+        InteriorMutationScope::debug_assert_not_inside();
         Self {
             turbo_tasks,
             gc_collectible: None,
@@ -1201,6 +1275,42 @@ impl<'e> ExecuteContext<'e> {
         )
     }
 
+    /// Like [`Self::task_pair`], when the first task is already locked: returns `task` together
+    /// with `task_id2`, without unlocking `task` when possible.
+    ///
+    /// `task_id2` is only try-locked while `task` stays locked, so this can't deadlock with a
+    /// thread that holds `task_id2` and waits for `task`. When that doesn't succeed right away (the
+    /// shard of `task_id2` is locked, or is the shard of `task`; `task_id2` isn't resident, or
+    /// isn't restored for `category`), or `task` isn't restored for `category`, `task` is unlocked
+    /// and this falls back to [`Self::task_pair`]. So, like with dropping `task` and calling
+    /// [`Self::task_pair`], callers can't rely on what they read from `task` before.
+    #[track_caller]
+    pub fn task_pair_upgrade(
+        &mut self,
+        task: TaskGuard<'e>,
+        task_id2: TaskId,
+        category: TaskDataCategory,
+    ) -> (TaskGuard<'e>, TaskGuard<'e>) {
+        // Just handle the common happy path, delegating difficult cases back to `task_pair``
+        if task.task.flags.is_restored(category)
+            && let Some(task2) = self.backend().storage.try_access_mut(task_id2)
+            && task2.flags.is_restored(category)
+        {
+            self.task_lock_counter.acquire_second();
+            #[cfg(debug_assertions)]
+            let task = {
+                let mut task = task;
+                task.category = category;
+                task
+            };
+            let task2 = TaskGuard::new(task2, task_id2, category, self.task_lock_counter.clone());
+            return (task, task2);
+        }
+        let task_id = task.id();
+        drop(task);
+        self.task_pair(task_id, task_id2, category)
+    }
+
     /// Opens two tasks that must **already exist** under a single lock acquisition (to atomically
     /// read/mutate an edge between them). Both ids are opened `MustExist` — an edge only exists
     /// between already-materialized tasks.
@@ -1367,6 +1477,9 @@ impl<'e> ExecuteContext<'e> {
     }
 }
 
+/// A factory for an [`ExecuteContext`] used on another thread, created by
+/// [`ExecuteContext::child_context`].
+#[derive(Clone, Copy)]
 pub struct ChildExecuteContext<'e> {
     turbo_tasks: &'e TurboTasks<TurboTasksBackend>,
     /// The priority of the task that created this context, resolved on its thread (see
@@ -1389,6 +1502,7 @@ impl<'e> ChildExecuteContext<'e> {
     }
 }
 
+/// Borrowed reference to a task's type (a cached function call or a transient root/once task).
 pub enum TaskTypeRef<'l> {
     Cached(&'l CachedTaskTypeArc),
     Transient(&'l Arc<TransientTask>),
@@ -1412,6 +1526,7 @@ impl Display for TaskTypeRef<'_> {
     }
 }
 
+/// Owned variant of [`TaskTypeRef`].
 #[derive(Debug)]
 pub enum TaskType {
     Cached(CachedTaskTypeArc),
@@ -1427,6 +1542,11 @@ impl Display for TaskType {
     }
 }
 
+/// Access to a single locked task's storage within an operation.
+///
+/// Holds the task's [`StorageWriteGuard`] and provides methods for reading and writing the task's
+/// state. Modifications of persisted fields are tracked so the task is included in the next
+/// snapshot.
 pub struct TaskGuard<'a> {
     task_id: TaskId,
     task: StorageWriteGuard<'a>,
@@ -1726,8 +1846,10 @@ impl<'a> TaskGuard<'a> {
         // We implement this here instead of in the generated code to optimize how mutations are
         // tracked
         self.check_access(SpecificTaskDataCategory::Data);
-        if matches!(persistence, ValueTypePersistence::Persistable(..)) {
-            // Unconditional track when persistable: an insert always changes the data snapshot
+        if matches!(persistence, ValueTypePersistence::Persistable(..))
+            && !self.typed().skip_cell_serialization()
+        {
+            // Unconditional track when persisted: an insert always changes the data snapshot
             // (a fresh cell, or a replaced value). No no-op to undo.
             let _ = self.track_modification(SpecificTaskDataCategory::Data, "cell_data");
         }
@@ -1751,11 +1873,13 @@ impl<'a> TaskGuard<'a> {
         persistence: &ValueTypePersistence,
     ) -> Option<SharedReference> {
         self.check_access(SpecificTaskDataCategory::Data);
-        // Track only when a persistable entry is actually removed (Skip/HashOnly cells contribute
-        // nothing to the data snapshot). Track BEFORE mutating (snapshot mode clones pre-mutation
-        // state), then undo if the entry turned out not to be present — avoiding a redundant
-        // `cell_data_contains` probe.
-        let outcome = if matches!(persistence, ValueTypePersistence::Persistable(..)) {
+        // Track only when a persisted entry is actually removed (Skip/HashOnly cells and cells of
+        // `skip_cell_serialization` tasks contribute nothing to the data snapshot). Track BEFORE
+        // mutating (snapshot mode clones pre-mutation state), then undo if the entry turned out
+        // not to be present — avoiding a redundant `cell_data_contains` probe.
+        let outcome = if matches!(persistence, ValueTypePersistence::Persistable(..))
+            && !self.typed().skip_cell_serialization()
+        {
             self.track_modification(SpecificTaskDataCategory::Data, "cell_data")
         } else {
             TrackOutcome::NoChange
@@ -1892,17 +2016,6 @@ impl<'a> TaskGuard<'a> {
         self.task_id
     }
 
-    pub fn invalidate_serialization(&mut self) {
-        // TODO this causes race conditions, since we never know when a value is changed. We can't
-        // "snapshot" the value correctly.
-        // Serialization invalidation is about cell data (e.g. a `State` mutated in place), so only
-        // the Data category is marked modified. Tracking Meta here would be wrong: callers only
-        // restore Data, and persisting an unrestored Meta would overwrite the stored Meta with an
-        // empty one. `track_modification` skips transient tasks and checks the access category.
-        // Unconditional track (no mutation to detect a no-op against): always mark dirty.
-        let _ = self.track_modification(SpecificTaskDataCategory::Data, "invalidate_serialization");
-    }
-
     /// Determine which tasks to prefetch for a task.
     /// Only returns Some once per task.
     /// It returns a set of tasks and which info is needed.
@@ -1983,7 +2096,10 @@ pub use self::{
     },
     connect_child::connect_child,
     connect_children::connect_children,
-    invalidate::{invalidate, make_task_dirty_internal},
+    invalidate::{
+        TasksToSchedule, invalidate, invalidate_without_scheduling,
+        make_task_dirty_without_scheduling,
+    },
     leaf_distance_update::{LeafDistanceUpdateQueue, compute_leaf_distance_update},
     prepare_new_children::prepare_new_children,
     update_cell::update_cell,
@@ -2022,6 +2138,56 @@ mod must_exist_tests {
             .access_mut(id)
             .flags
             .set_restored(category);
+    }
+
+    /// Upgrading a held task to a pair works for tasks in the same shard (which relocks both) and
+    /// in different shards (which keeps the held lock), and both guards write to the right tasks.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn task_pair_upgrade_returns_both_tasks() {
+        let tt = backend();
+        const TASKS: u32 = 256;
+        for id in 1..=TASKS {
+            resident(&tt, persistent(id), TaskDataCategory::All);
+        }
+        let mut ctx = ExecuteContext::new(&tt);
+        for id in 2..=TASKS {
+            let held = ctx.task(persistent(1), TaskDataCategory::Meta);
+            let (mut first, mut second) =
+                ctx.task_pair_upgrade(held, persistent(id), TaskDataCategory::All);
+            assert_eq!(first.id(), persistent(1));
+            assert_eq!(second.id(), persistent(id));
+            first.update_and_get_transient_ref_count(1);
+            second.update_and_get_transient_ref_count(1);
+        }
+        drop(ctx);
+        let storage = &tt.backend().storage;
+        assert_eq!(
+            storage.with_task(persistent(1), |t| t.gc_transient_ref_count()),
+            Some(TASKS - 1)
+        );
+        for id in 2..=TASKS {
+            assert_eq!(
+                storage.with_task(persistent(id), |t| t.gc_transient_ref_count()),
+                Some(1)
+            );
+        }
+    }
+
+    /// When the second task isn't resident, the upgrade falls back to `task_pair`, which keeps its
+    /// existence contract.
+    #[tokio::test(flavor = "multi_thread")]
+    #[should_panic(expected = "task_pair, MustExist")]
+    async fn task_pair_upgrade_rejects_a_missing_second_task() {
+        let tt = backend();
+        let present = persistent(1);
+        resident(&tt, present, TaskDataCategory::All);
+        let mut ctx = ExecuteContext::new(&tt);
+        let held = ctx.task(present, TaskDataCategory::All);
+        let _ = ctx.task_pair_upgrade(
+            held,
+            TaskId::new(TRANSIENT_TASK_BIT | 2).unwrap(),
+            TaskDataCategory::All,
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -2642,7 +2808,7 @@ mod task_by_type_tests {
     use tempfile::TempDir;
     use turbo_tasks::{
         TaskId, TurboTasks,
-        backend::{CachedTaskType, CachedTaskTypeArc},
+        cached_task_type::CachedTaskTypeArc,
         macro_helpers::{ArgMeta, NativeFunction, into_task_fn},
     };
 
@@ -2669,6 +2835,7 @@ mod task_by_type_tests {
             &into_task_fn(test_fn),
             false,
             false,
+            false,
         )
     );
 
@@ -2679,11 +2846,7 @@ mod task_by_type_tests {
     }
 
     fn task_type() -> CachedTaskTypeArc {
-        CachedTaskTypeArc::new(CachedTaskType {
-            native_fn: &TEST_FN,
-            this: None,
-            arg: Box::new(ARG),
-        })
+        CachedTaskTypeArc::new(&TEST_FN, None, ARG)
     }
 
     /// A backend whose type index on disk names `candidates` for `test_fn(ARG)`, in order. No

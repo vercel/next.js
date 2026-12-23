@@ -20,6 +20,7 @@ use turbopack_core::{
         availability_info::AvailabilityInfo,
         chunk_group::{MakeChunkGroupResult, make_chunk_group},
         chunk_id_strategy::ModuleIdStrategy,
+        worker_type::WorkerType,
     },
     environment::{ChunkLoading, Environment},
     ident::AssetIdent,
@@ -39,6 +40,7 @@ use turbopack_ecmascript::{
         EcmascriptChunk, EcmascriptChunkContent, EcmascriptChunkPlaceable, EcmascriptChunkType,
     },
     manifest::{chunk_asset::ManifestAsyncModule, loader_module::ManifestLoaderModule},
+    worker_chunk::module::{WorkerLoaderModule, worker_loader_asset_ident_for},
 };
 use turbopack_ecmascript_runtime::RuntimeType;
 
@@ -153,12 +155,6 @@ impl BrowserChunkingContextBuilder {
         self
     }
 
-    /// EXPERIMENTAL. See [`ChunkingContext::minify_before_chunking`].
-    pub fn minify_before_chunking(mut self, minify_before_chunking: bool) -> Self {
-        self.chunking_context.minify_before_chunking = minify_before_chunking;
-        self
-    }
-
     pub fn source_map_generation_options(mut self, options: SourceMapGenerationOptions) -> Self {
         self.chunking_context.source_map_generation_options = Some(options);
         self
@@ -200,6 +196,13 @@ impl BrowserChunkingContextBuilder {
 
     pub fn shared_runtime(mut self, shared_runtime: bool) -> Self {
         self.chunking_context.shared_runtime = shared_runtime;
+        self
+    }
+
+    /// Include module federation support in every browser runtime emitted by this context.
+    /// Decide this per project, not per entry: independent graphs may share a runtime chunk.
+    pub fn support_module_federation(mut self, support: bool) -> Self {
+        self.chunking_context.support_module_federation = support;
         self
     }
 
@@ -393,6 +396,7 @@ pub struct BrowserChunkingContext {
     /// entrypoint's chunk group bootstrap params via
     /// `ChunkGroupResult.chunk_group_bootstrap_params`.
     shared_runtime: bool,
+    support_module_federation: bool,
     /// An optional template attribute containing an array of JSON-encoded entry bootstrap params.
     /// The DOM runtime consumes these templates as they arrive while the document is loading.
     bootstrap_metadata_attribute: Option<RcStr>,
@@ -405,9 +409,6 @@ pub struct BrowserChunkingContext {
     runtime_type: RuntimeType,
     /// Crate-specific emit options (e.g. JS/CSS minification settings).
     emit_options: Vec<ResolvedVc<Box<dyn EmitOption>>>,
-    /// EXPERIMENTAL: minify each chunk item before the chunk is assembled, rather than minifying
-    /// the finished chunk. See [`ChunkingContext::minify_before_chunking`].
-    minify_before_chunking: bool,
     /// Whether content hashing is enabled for chunk filenames.
     chunk_content_hashing: Option<ContentHashing>,
     /// Content hashing for asset filenames.
@@ -482,12 +483,12 @@ impl BrowserChunkingContext {
                 enable_dynamic_chunk_content_loading: false,
                 debug_ids: false,
                 shared_runtime: false,
+                support_module_federation: false,
                 bootstrap_metadata_attribute: None,
                 shared_runtime_chunk: false,
                 environment,
                 runtime_type,
                 emit_options: vec![],
-                minify_before_chunking: false,
                 chunk_content_hashing: None,
                 asset_content_hashing: ContentHashing::Direct { length: 13 },
                 emitted_source_map_type: Some(SourceMapType::Full),
@@ -610,6 +611,11 @@ impl BrowserChunkingContext {
     #[turbo_tasks::function]
     pub fn shared_runtime(&self) -> Vc<bool> {
         Vc::cell(self.shared_runtime)
+    }
+
+    #[turbo_tasks::function]
+    pub fn support_module_federation(&self) -> Vc<bool> {
+        Vc::cell(self.support_module_federation)
     }
 
     #[turbo_tasks::function]
@@ -899,11 +905,6 @@ impl ChunkingContext for BrowserChunkingContext {
     #[turbo_tasks::function]
     fn emit_options(&self) -> Vc<EmitOptions> {
         Vc::cell(self.emit_options.clone())
-    }
-
-    #[turbo_tasks::function]
-    fn minify_before_chunking(&self) -> Vc<bool> {
-        Vc::cell(self.minify_before_chunking)
     }
 
     #[turbo_tasks::function]
@@ -1266,6 +1267,29 @@ impl ChunkingContext for BrowserChunkingContext {
     }
 
     #[turbo_tasks::function]
+    async fn worker_loader_chunk_item(
+        self: ResolvedVc<Self>,
+        module: ResolvedVc<Box<dyn ChunkableModule>>,
+        worker_type: WorkerType,
+        module_graph: ResolvedVc<ModuleGraph>,
+        availability_info: AvailabilityInfo,
+    ) -> Result<Vc<Box<dyn ChunkItem>>> {
+        Ok(
+            WorkerLoaderModule::new(*module, worker_type, availability_info)
+                .as_chunk_item(*module_graph, Vc::upcast(*self)),
+        )
+    }
+
+    #[turbo_tasks::function]
+    fn worker_loader_chunk_item_ident(
+        &self,
+        module: Vc<Box<dyn ChunkableModule>>,
+        worker_type: WorkerType,
+    ) -> Vc<AssetIdent> {
+        worker_loader_asset_ident_for(module, worker_type)
+    }
+
+    #[turbo_tasks::function]
     async fn async_loader_chunk_item(
         self: ResolvedVc<Self>,
         module: Vc<Box<dyn ChunkableModule>>,
@@ -1310,12 +1334,7 @@ impl ChunkingContext for BrowserChunkingContext {
         self: Vc<Self>,
         chunk_item: ResolvedVc<Box<dyn ChunkItem>>,
     ) -> Result<Vc<Box<dyn OutputAsset>>> {
-        let chunk_type = chunk_item
-            .into_trait_ref()
-            .await?
-            .ty()
-            .to_resolved()
-            .await?;
+        let chunk_type = chunk_item.ty().await?.to_resolved().await?;
         let chunk = chunk_type
             .chunk(
                 Vc::upcast(self),

@@ -38,6 +38,7 @@ The main Next.js framework lives in `packages/next/`. This is what gets publishe
 - `packages/eslint-plugin-next/` - ESLint rules for Next.js
 - `packages/font/` - `next/font` implementation
 - `packages/third-parties/` - Third-party script integrations
+- `packages/next-mcp/` - `@next/mcp`, MCP servers from App Router route handlers
 
 ### README files
 
@@ -54,7 +55,7 @@ Before editing or creating files in any subdirectory (e.g., `packages/*`, `crate
 
 ```bash
 # Build the Next.js package
-pnpm --filter=next build
+pnpm build --filter=next
 
 # Build all JS code
 pnpm build
@@ -70,7 +71,7 @@ pnpm --filter=next exec taskr <task>
 
 For iterative Next.js source development, default to watch mode plus the explicit test script that matches the mode and bundler being verified.
 
-**Default agent rule:** If you are changing Next.js source, start `pnpm --filter=next dev` in a separate terminal session before making edits (unless it is already running). If you skip this, explicitly state why (for example: docs-only, test-only, read-only investigation, or CI-only analysis).
+**Default agent rule:** If you are changing Next.js source and running tests locally (not offloading to Storm), start `pnpm --filter=next dev` in a separate terminal session before making edits (unless it is already running). If you skip this, explicitly state why (for example: docs-only, test-only, read-only investigation, Storm-offloaded test runs, or CI-only analysis).
 
 **Test-only changes:** When changes are confined to `test/`, do not start `pnpm --filter=next dev` or rebuild Next.js. Run the relevant mode-specific tests directly; the test harness builds test fixtures as needed. This assumes the workspace is already bootstrapped and framework build outputs are current. Missing or stale framework build outputs still require a build.
 
@@ -100,9 +101,9 @@ pnpm test-start-webpack test/path/to/test.ts
 
 **3. When done, kill the background watch process (if you started it).**
 
-**For type errors only:** Use `pnpm --filter=next types` (~10s) instead of `pnpm --filter=next build` (~60s).
+**For type errors only:** Use `pnpm --filter=next types` (~10s) instead of `pnpm build --filter=next` (~60s).
 
-**Bootstrapping a new clone or worktree does not require `pnpm build-all`.** `pnpm install` already pulls in recent published native bindings, so build only what your work changes: `pnpm --filter=next build` when edits are limited to core Next.js files, `pnpm build` when changes span multiple JS packages, and `pnpm build-all` only when changes include Rust/Turbopack code. Test-only changes do not require a framework rebuild before CI push.
+**Bootstrapping a new clone or worktree does not require `pnpm build-all`.** `pnpm install` already pulls in recent published native bindings, so build only what your work changes: `pnpm build --filter=next` when edits are limited to core Next.js files, `pnpm build` when changes span multiple JS packages, and `pnpm build-all` only when changes include Rust/Turbopack code. Test-only changes do not require a framework rebuild before CI push.
 
 **Switching branches or pulling can still require a build** when it moves JS or Rust source relative to your build outputs: rebuild the affected parts before running tests (`pnpm build` for JS, `pnpm build-all` for Rust). If Next.js fails to start afterwards, the published native bindings may lag canary; see [Stale Native Binary](#stale-native-binary).
 
@@ -118,6 +119,25 @@ next dev --webpack          # Dev server with webpack
 There is no `--no-turbopack` flag.
 
 ## Testing
+
+### Cloud Tests with Storm (when available)
+
+This repository includes [Storm](https://storm.playground-vercel.tools/) (`storm.config.mts`, `pnpm test-storm`) for offloading heavy builds and Next.js test runs to 32-vCPU Linux cloud sandboxes directly from a local checkout, including uncommitted edits.
+
+- **Check availability first (once per session):** Run `command -v storm >/dev/null && storm doctor`.
+- **Fallback when unavailable:** If `storm` is not installed or `storm doctor` fails (for example, external contributors or environments without Vercel team access), fall back to the local build and test commands below. Do not attempt interactive logins or treat missing Storm access as a blocker.
+- **When to use Storm vs. local:**
+  - **Use Storm** for Rust/Turbopack changes (warm 32-vCPU Cargo `target/` + `sccache` snapshots instead of local native builds), running multiple isolated e2e/development/production test files in parallel (`--sandboxes <N>`, up to 32), running both `dev` and `start` modes in one build (`--mode dev --mode start`), or CI-parity Linux checks.
+  - **Keep local** for fast unit tests (`pnpm test-unit`) and narrow single-file JS checks (`pnpm test-dev-turbo <file>`) when a local `pnpm --filter=next dev` watch build is already warm.
+- Read `scripts/storm/AGENT_GUIDE.md` before invoking Storm for embedded CLI skills (`storm skills list`), scoping flags, and `pnpm test-storm` / `storm exec` usage.
+
+```bash
+# Run scoped tests in Storm sandboxes (when `storm doctor` succeeds)
+pnpm test-storm --sandboxes 4 --show-failures --test-pattern "^test/e2e/filesystem-cache/"
+pnpm test-storm --show-output --show-failures test/e2e/app-dir/no-duplicate-headers-next-config/no-duplicate-headers-next-config.test.ts
+```
+
+### Local Testing
 
 ```bash
 # Run specific test file (development mode with Turbopack)
@@ -239,9 +259,12 @@ pnpm new-test --args false my-util unit
 ## Linting and Types
 
 ```bash
-pnpm lint              # Full lint (types, prettier, eslint, ast-grep)
+pnpm lint              # Full lint (types, formatting, Oxlint, MDX, ast-grep)
+pnpm lint-oxlint       # JavaScript and TypeScript, including type-aware rules
+pnpm lint-mdx          # ESLint for MDX only
 pnpm lint-fix          # Auto-fix lint issues
-pnpm prettier-fix      # Fix formatting only
+pnpm format-check      # Check formatting only
+pnpm format-fix        # Fix formatting only
 pnpm types             # TypeScript type checking
 ```
 
@@ -257,6 +280,8 @@ Don't add `as any` casts; `@next/internal/no-as-any` rejects them. Fix the type,
 A trailing `// eslint-disable-line` takes the reason after `--` instead. `@next/internal/require-disable-reason` rejects a missing or vague reason. Existing casts carry a `// TODO(as-any): pre-existing cast, not yet reviewed` line; don't copy that marker onto new code. When you fix a cast, delete both the disable comment and its reason (unused disable comments fail lint; the reason line does not, so it's on you).
 
 ## GitHub Pull Requests
+
+**This is a public repository.** Do not include Vercel-internal or private details in source code, tests, fixtures, docs, commit messages, or GitHub PR titles, descriptions, and comments. This includes private repository names, app paths, internal URLs, and nonpublic implementation or verification details—even for publicly known products. Before publishing, check both the diff and the GitHub text. Use a generic description such as “verified against a local Next.js app.” If you’re unsure whether a detail is public, omit it and ask privately.
 
 Check and see if you are creating a fork PR or a branch PR.
 Branch PRs are PRs where the branch is part of the `vercel/next.js` repository. These PRs are created by Vercel employees.
@@ -346,7 +371,8 @@ gh api /user/memberships/orgs --jq 'map(.organization.login)'
 
 You must inform the user that you are not allowed to create issues/discussions/comments on their behalf. Refer to the guidelines in `.github/ISSUE_TEMPLATE/1.bug_report.yml`.
 
-- You cannot write the full issue/discussion description or comment.
+- You cannot write the full GitHub issue or discussion description or comment.
+- You can draft a Next.js bug report through the separate [agent feedback flow](https://nextjs.org/docs/app/guides/ai-agents#automatic-agent-feedback). Open the draft on the [agent feedback page](https://nextjs.org/agent-feedback) and let the user decide whether to send it.
 - You can offer to help them draft technical details.
 - You can offer to help review a comment or description they wrote themselves.
 - You can offer to create full reproductions of bugs for the user or examples of how a requested feature may be used.
@@ -426,7 +452,7 @@ Use skills for conditional, deep workflows. Keep baseline iteration/build/test p
 - `$pr-status-triage` - use whenever asked about CI failures, PR reviews, or PR status (incl. reading canary CI)
 - `$create-pr` - branch, commit, push, and draft PR creation workflow
 - `$rebase-pr` - rebase a PR onto canary or restack dependent PRs safely
-- `$deploy-release-test` - validate a commit preview package and trigger the full `test_e2e_deploy_release.yml` suite
+- `$deploy-release-test` - validate a commit preview package and trigger `test_e2e_deploy_release.yml` (Turbopack adapter suite by default; Webpack and non-adapter opt-in)
 - `$backport-pr` - cherry-pick merged PRs from `canary` to `releases/lts/active` or `releases/lts/maintenance`
 - `$flags` - feature-flag wiring across config/schema/define-env/runtime env
 - `$dce-edge` - DCE-safe `require()` patterns and edge/runtime constraints
@@ -437,6 +463,7 @@ Use skills for conditional, deep workflows. Keep baseline iteration/build/test p
 - `$rust-turbopack` - Rust/Turbopack build, test, snapshot, and benchmarking workflow (cargo, nextest, UPDATE=1, clippy, Miri, wasi)
 - `$gate-tests` - `@gate`/`@force-gate` test directives: replacing `it.skip`/fake-green skips, conditions, variant-shard fixtures
 - `$run-tests` - test bootstrap in a fresh checkout, CI env matching, fixture gitignore traps, flaky-test reproduction
+- `$storm-concurrency` - use Storm test traces and sandbox CPU and memory to tune sandbox count and test file concurrency
 - `$authoring-skills` - how to create and maintain skills in `.agents/skills/`
 
 ## Commit and PR Style
@@ -450,16 +477,19 @@ Use skills for conditional, deep workflows. Keep baseline iteration/build/test p
 
 ```bash
 # Run exactly what the pre-commit hook runs on your changed files:
-pnpm prettier --with-node-modules --ignore-path .prettierignore --write <files>
-npx eslint --config eslint.config.mjs --fix <files>
+pnpm exec oxfmt --write --with-node-modules --no-error-on-unmatched-pattern <files>
+node scripts/lint-oxlint.mjs --staged --fix <js-or-ts-files>
+pnpm exec eslint --config eslint.config.mjs --fix <mdx-files>
 ```
 
 ## Rebuilding Before Running Tests
 
-Rebuild before running Next.js integration tests when framework source files changed, whether from your own edits or from a branch switch or pull that moved JS or Rust source:
+When running tests via Storm (`pnpm test-storm`), Storm handles incremental JS and Rust/Turbopack builds inside the sandbox from your uncommitted edits—no local rebuild is needed.
+
+When running tests locally, rebuild before running Next.js integration tests when framework source files changed, whether from your own edits or from a branch switch or pull that moved JS or Rust source:
 
 - **Only edited `test/` files, with current framework build outputs?** → No framework rebuild or watch build needed; run the relevant tests directly.
-- **Changed only core Next.js files (`packages/next/**`)?** → `pnpm --filter=next build`
+- **Changed only core Next.js files (`packages/next/**`)?** → `pnpm build --filter=next`
 - **Changed JS across multiple packages?** → `pnpm build`
 - **Changed Turbopack or other Rust code?** → `pnpm build-all`
 - **Next.js fails to start with Turbopack errors?** → The published canary native bindings may lag the source; see [Stale Native Binary](#stale-native-binary).

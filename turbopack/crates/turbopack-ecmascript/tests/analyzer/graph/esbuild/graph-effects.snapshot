@@ -170,7 +170,7 @@
             ),
         ],
         span: 2725..2739,
-        in_truthiness_context: false,
+        usage: Escapes,
     },
     MemberCall {
         obj: Variable(
@@ -452,7 +452,7 @@
             ),
         ],
         span: 2775..2789,
-        in_truthiness_context: false,
+        usage: Escapes,
     },
     MemberCall {
         obj: Variable(
@@ -730,7 +730,7 @@
                 ),
             ],
         ),
-        kind: If {
+        kind: IfElse {
             then: EffectsBlock {
                 effects: [
                     FreeVar {
@@ -985,83 +985,8 @@
                         in_try: false,
                         new: true,
                     },
-                ],
-                range: Exact(
-                    AstPathId(
-                        46,
-                    ),
-                ),
-            },
-        },
-        ast_path: [
-            Program(
-                Script,
-            ),
-            Script(
-                Body(
-                    7,
-                ),
-            ),
-            Stmt(
-                Decl,
-            ),
-            Decl(
-                Var,
-            ),
-            VarDecl(
-                Decls(
-                    0,
-                ),
-            ),
-            VarDeclarator(
-                Init,
-            ),
-            Expr(
-                Arrow,
-            ),
-            ArrowExpr(
-                Body,
-            ),
-            ArrowFunctionBody(
-                FunctionBody,
-            ),
-            FunctionBody(
-                Stmts(
-                    0,
-                ),
-            ),
-            Stmt(
-                If,
-            ),
-            IfStmt(
-                Test,
-            ),
-        ],
-        span: 2676..3489,
-    },
-    Conditional {
-        condition: Constant(
-            False,
-        ),
-        kind: IfElse {
-            then: EffectsBlock {
-                effects: [
-                    Member {
-                        obj: Variable(
-                            (
-                                "path2",
-                                #2,
-                            ),
-                        ),
-                        prop: Constant(
-                            Str(
-                                Atom(
-                                    "join",
-                                ),
-                            ),
-                        ),
-                        base_effects: [],
-                        ast_path: [
+                    Unreachable {
+                        start_ast_path: [
                             Program(
                                 Script,
                             ),
@@ -1095,7 +1020,7 @@
                             ),
                             FunctionBody(
                                 Stmts(
-                                    1,
+                                    0,
                                 ),
                             ),
                             Stmt(
@@ -1113,71 +1038,41 @@
                                 ),
                             ),
                             Stmt(
-                                Return,
-                            ),
-                            ReturnStmt(
-                                Arg,
-                            ),
-                            Expr(
-                                Array,
-                            ),
-                            ArrayLit(
-                                Elems(
-                                    1,
-                                ),
-                            ),
-                            ExprOrSpread(
-                                Expr,
-                            ),
-                            Expr(
-                                Array,
-                            ),
-                            ArrayLit(
-                                Elems(
-                                    0,
-                                ),
-                            ),
-                            ExprOrSpread(
-                                Expr,
-                            ),
-                            Expr(
-                                Call,
-                            ),
-                            CallExpr(
-                                Callee,
-                            ),
-                            Callee(
-                                Expr,
-                            ),
-                            Expr(
-                                Member,
+                                Throw,
                             ),
                         ],
-                        span: 3526..3536,
-                        in_truthiness_context: false,
                     },
-                    MemberCall {
-                        obj: Variable(
-                            (
-                                "path2",
-                                #2,
-                            ),
+                ],
+                range: Exact(
+                    AstPathId(
+                        46,
+                    ),
+                ),
+            },
+            else: EffectsBlock {
+                effects: [
+                    Conditional {
+                        condition: Constant(
+                            False,
                         ),
-                        prop: Constant(
-                            Str(
-                                Atom(
-                                    "join",
-                                ),
-                            ),
-                        ),
-                        args: [
-                            Value(
-                                FreeVar(
-                                    "__dirname",
-                                ),
-                                [
-                                    FreeVar {
-                                        var: "__dirname",
+                        kind: IfElse {
+                            then: EffectsBlock {
+                                effects: [
+                                    Member {
+                                        obj: Variable(
+                                            (
+                                                "path2",
+                                                #2,
+                                            ),
+                                        ),
+                                        prop: Constant(
+                                            Str(
+                                                Atom(
+                                                    "join",
+                                                ),
+                                            ),
+                                        ),
+                                        base_effects: [],
                                         ast_path: [
                                             Program(
                                                 Script,
@@ -1261,7 +1156,242 @@
                                                 Call,
                                             ),
                                             CallExpr(
-                                                Args(
+                                                Callee,
+                                            ),
+                                            Callee(
+                                                Expr,
+                                            ),
+                                            Expr(
+                                                Member,
+                                            ),
+                                        ],
+                                        span: 3526..3536,
+                                        usage: Escapes,
+                                    },
+                                    MemberCall {
+                                        obj: Variable(
+                                            (
+                                                "path2",
+                                                #2,
+                                            ),
+                                        ),
+                                        prop: Constant(
+                                            Str(
+                                                Atom(
+                                                    "join",
+                                                ),
+                                            ),
+                                        ),
+                                        args: [
+                                            Value(
+                                                FreeVar(
+                                                    "__dirname",
+                                                ),
+                                                [
+                                                    FreeVar {
+                                                        var: "__dirname",
+                                                        ast_path: [
+                                                            Program(
+                                                                Script,
+                                                            ),
+                                                            Script(
+                                                                Body(
+                                                                    7,
+                                                                ),
+                                                            ),
+                                                            Stmt(
+                                                                Decl,
+                                                            ),
+                                                            Decl(
+                                                                Var,
+                                                            ),
+                                                            VarDecl(
+                                                                Decls(
+                                                                    0,
+                                                                ),
+                                                            ),
+                                                            VarDeclarator(
+                                                                Init,
+                                                            ),
+                                                            Expr(
+                                                                Arrow,
+                                                            ),
+                                                            ArrowExpr(
+                                                                Body,
+                                                            ),
+                                                            ArrowFunctionBody(
+                                                                FunctionBody,
+                                                            ),
+                                                            FunctionBody(
+                                                                Stmts(
+                                                                    1,
+                                                                ),
+                                                            ),
+                                                            Stmt(
+                                                                If,
+                                                            ),
+                                                            IfStmt(
+                                                                Cons,
+                                                            ),
+                                                            Stmt(
+                                                                Block,
+                                                            ),
+                                                            BlockStmt(
+                                                                Stmts(
+                                                                    0,
+                                                                ),
+                                                            ),
+                                                            Stmt(
+                                                                Return,
+                                                            ),
+                                                            ReturnStmt(
+                                                                Arg,
+                                                            ),
+                                                            Expr(
+                                                                Array,
+                                                            ),
+                                                            ArrayLit(
+                                                                Elems(
+                                                                    1,
+                                                                ),
+                                                            ),
+                                                            ExprOrSpread(
+                                                                Expr,
+                                                            ),
+                                                            Expr(
+                                                                Array,
+                                                            ),
+                                                            ArrayLit(
+                                                                Elems(
+                                                                    0,
+                                                                ),
+                                                            ),
+                                                            ExprOrSpread(
+                                                                Expr,
+                                                            ),
+                                                            Expr(
+                                                                Call,
+                                                            ),
+                                                            CallExpr(
+                                                                Args(
+                                                                    0,
+                                                                ),
+                                                            ),
+                                                            ExprOrSpread(
+                                                                Expr,
+                                                            ),
+                                                            Expr(
+                                                                Ident,
+                                                            ),
+                                                        ],
+                                                        span: 3537..3546,
+                                                    },
+                                                ],
+                                            ),
+                                            Value(
+                                                Constant(
+                                                    Str(
+                                                        Atom(
+                                                            "..",
+                                                        ),
+                                                    ),
+                                                ),
+                                                [],
+                                            ),
+                                            Value(
+                                                Constant(
+                                                    Str(
+                                                        Atom(
+                                                            "bin",
+                                                        ),
+                                                    ),
+                                                ),
+                                                [],
+                                            ),
+                                            Value(
+                                                Constant(
+                                                    Str(
+                                                        Atom(
+                                                            "esbuild",
+                                                        ),
+                                                    ),
+                                                ),
+                                                [],
+                                            ),
+                                        ],
+                                        ast_path: [
+                                            Program(
+                                                Script,
+                                            ),
+                                            Script(
+                                                Body(
+                                                    7,
+                                                ),
+                                            ),
+                                            Stmt(
+                                                Decl,
+                                            ),
+                                            Decl(
+                                                Var,
+                                            ),
+                                            VarDecl(
+                                                Decls(
+                                                    0,
+                                                ),
+                                            ),
+                                            VarDeclarator(
+                                                Init,
+                                            ),
+                                            Expr(
+                                                Arrow,
+                                            ),
+                                            ArrowExpr(
+                                                Body,
+                                            ),
+                                            ArrowFunctionBody(
+                                                FunctionBody,
+                                            ),
+                                            FunctionBody(
+                                                Stmts(
+                                                    1,
+                                                ),
+                                            ),
+                                            Stmt(
+                                                If,
+                                            ),
+                                            IfStmt(
+                                                Cons,
+                                            ),
+                                            Stmt(
+                                                Block,
+                                            ),
+                                            BlockStmt(
+                                                Stmts(
+                                                    0,
+                                                ),
+                                            ),
+                                            Stmt(
+                                                Return,
+                                            ),
+                                            ReturnStmt(
+                                                Arg,
+                                            ),
+                                            Expr(
+                                                Array,
+                                            ),
+                                            ArrayLit(
+                                                Elems(
+                                                    1,
+                                                ),
+                                            ),
+                                            ExprOrSpread(
+                                                Expr,
+                                            ),
+                                            Expr(
+                                                Array,
+                                            ),
+                                            ArrayLit(
+                                                Elems(
                                                     0,
                                                 ),
                                             ),
@@ -1269,44 +1399,200 @@
                                                 Expr,
                                             ),
                                             Expr(
-                                                Ident,
+                                                Call,
                                             ),
                                         ],
-                                        span: 3537..3546,
+                                        span: 3526..3571,
+                                        in_try: false,
+                                        new: false,
+                                    },
+                                    Unreachable {
+                                        start_ast_path: [
+                                            Program(
+                                                Script,
+                                            ),
+                                            Script(
+                                                Body(
+                                                    7,
+                                                ),
+                                            ),
+                                            Stmt(
+                                                Decl,
+                                            ),
+                                            Decl(
+                                                Var,
+                                            ),
+                                            VarDecl(
+                                                Decls(
+                                                    0,
+                                                ),
+                                            ),
+                                            VarDeclarator(
+                                                Init,
+                                            ),
+                                            Expr(
+                                                Arrow,
+                                            ),
+                                            ArrowExpr(
+                                                Body,
+                                            ),
+                                            ArrowFunctionBody(
+                                                FunctionBody,
+                                            ),
+                                            FunctionBody(
+                                                Stmts(
+                                                    1,
+                                                ),
+                                            ),
+                                            Stmt(
+                                                If,
+                                            ),
+                                            IfStmt(
+                                                Cons,
+                                            ),
+                                            Stmt(
+                                                Block,
+                                            ),
+                                            BlockStmt(
+                                                Stmts(
+                                                    0,
+                                                ),
+                                            ),
+                                            Stmt(
+                                                Return,
+                                            ),
+                                        ],
                                     },
                                 ],
-                            ),
-                            Value(
-                                Constant(
-                                    Str(
-                                        Atom(
-                                            "..",
-                                        ),
+                                range: Exact(
+                                    AstPathId(
+                                        49,
                                     ),
                                 ),
-                                [],
-                            ),
-                            Value(
-                                Constant(
-                                    Str(
-                                        Atom(
-                                            "bin",
+                            },
+                            else: EffectsBlock {
+                                effects: [
+                                    Call {
+                                        func: Variable(
+                                            (
+                                                "generateBinPath",
+                                                #2,
+                                            ),
                                         ),
+                                        args: [],
+                                        ast_path: [
+                                            Program(
+                                                Script,
+                                            ),
+                                            Script(
+                                                Body(
+                                                    7,
+                                                ),
+                                            ),
+                                            Stmt(
+                                                Decl,
+                                            ),
+                                            Decl(
+                                                Var,
+                                            ),
+                                            VarDecl(
+                                                Decls(
+                                                    0,
+                                                ),
+                                            ),
+                                            VarDeclarator(
+                                                Init,
+                                            ),
+                                            Expr(
+                                                Arrow,
+                                            ),
+                                            ArrowExpr(
+                                                Body,
+                                            ),
+                                            ArrowFunctionBody(
+                                                FunctionBody,
+                                            ),
+                                            FunctionBody(
+                                                Stmts(
+                                                    2,
+                                                ),
+                                            ),
+                                            Stmt(
+                                                Return,
+                                            ),
+                                            ReturnStmt(
+                                                Arg,
+                                            ),
+                                            Expr(
+                                                Array,
+                                            ),
+                                            ArrayLit(
+                                                Elems(
+                                                    0,
+                                                ),
+                                            ),
+                                            ExprOrSpread(
+                                                Expr,
+                                            ),
+                                            Expr(
+                                                Call,
+                                            ),
+                                        ],
+                                        span: 3589..3606,
+                                        in_try: false,
+                                        new: false,
+                                    },
+                                    Unreachable {
+                                        start_ast_path: [
+                                            Program(
+                                                Script,
+                                            ),
+                                            Script(
+                                                Body(
+                                                    7,
+                                                ),
+                                            ),
+                                            Stmt(
+                                                Decl,
+                                            ),
+                                            Decl(
+                                                Var,
+                                            ),
+                                            VarDecl(
+                                                Decls(
+                                                    0,
+                                                ),
+                                            ),
+                                            VarDeclarator(
+                                                Init,
+                                            ),
+                                            Expr(
+                                                Arrow,
+                                            ),
+                                            ArrowExpr(
+                                                Body,
+                                            ),
+                                            ArrowFunctionBody(
+                                                FunctionBody,
+                                            ),
+                                            FunctionBody(
+                                                Stmts(
+                                                    2,
+                                                ),
+                                            ),
+                                            Stmt(
+                                                Return,
+                                            ),
+                                        ],
+                                    },
+                                ],
+                                range: StartAfter(
+                                    AstPathId(
+                                        48,
                                     ),
                                 ),
-                                [],
-                            ),
-                            Value(
-                                Constant(
-                                    Str(
-                                        Atom(
-                                            "esbuild",
-                                        ),
-                                    ),
-                                ),
-                                [],
-                            ),
-                        ],
+                            },
+                        },
                         ast_path: [
                             Program(
                                 Script,
@@ -1348,235 +1634,15 @@
                                 If,
                             ),
                             IfStmt(
-                                Cons,
-                            ),
-                            Stmt(
-                                Block,
-                            ),
-                            BlockStmt(
-                                Stmts(
-                                    0,
-                                ),
-                            ),
-                            Stmt(
-                                Return,
-                            ),
-                            ReturnStmt(
-                                Arg,
-                            ),
-                            Expr(
-                                Array,
-                            ),
-                            ArrayLit(
-                                Elems(
-                                    1,
-                                ),
-                            ),
-                            ExprOrSpread(
-                                Expr,
-                            ),
-                            Expr(
-                                Array,
-                            ),
-                            ArrayLit(
-                                Elems(
-                                    0,
-                                ),
-                            ),
-                            ExprOrSpread(
-                                Expr,
-                            ),
-                            Expr(
-                                Call,
+                                Test,
                             ),
                         ],
-                        span: 3526..3571,
-                        in_try: false,
-                        new: false,
-                    },
-                    Unreachable {
-                        start_ast_path: [
-                            Program(
-                                Script,
-                            ),
-                            Script(
-                                Body(
-                                    7,
-                                ),
-                            ),
-                            Stmt(
-                                Decl,
-                            ),
-                            Decl(
-                                Var,
-                            ),
-                            VarDecl(
-                                Decls(
-                                    0,
-                                ),
-                            ),
-                            VarDeclarator(
-                                Init,
-                            ),
-                            Expr(
-                                Arrow,
-                            ),
-                            ArrowExpr(
-                                Body,
-                            ),
-                            ArrowFunctionBody(
-                                FunctionBody,
-                            ),
-                            FunctionBody(
-                                Stmts(
-                                    1,
-                                ),
-                            ),
-                            Stmt(
-                                If,
-                            ),
-                            IfStmt(
-                                Cons,
-                            ),
-                            Stmt(
-                                Block,
-                            ),
-                            BlockStmt(
-                                Stmts(
-                                    0,
-                                ),
-                            ),
-                            Stmt(
-                                Return,
-                            ),
-                        ],
-                    },
-                ],
-                range: Exact(
-                    AstPathId(
-                        49,
-                    ),
-                ),
-            },
-            else: EffectsBlock {
-                effects: [
-                    Call {
-                        func: Variable(
-                            (
-                                "generateBinPath",
-                                #2,
-                            ),
-                        ),
-                        args: [],
-                        ast_path: [
-                            Program(
-                                Script,
-                            ),
-                            Script(
-                                Body(
-                                    7,
-                                ),
-                            ),
-                            Stmt(
-                                Decl,
-                            ),
-                            Decl(
-                                Var,
-                            ),
-                            VarDecl(
-                                Decls(
-                                    0,
-                                ),
-                            ),
-                            VarDeclarator(
-                                Init,
-                            ),
-                            Expr(
-                                Arrow,
-                            ),
-                            ArrowExpr(
-                                Body,
-                            ),
-                            ArrowFunctionBody(
-                                FunctionBody,
-                            ),
-                            FunctionBody(
-                                Stmts(
-                                    2,
-                                ),
-                            ),
-                            Stmt(
-                                Return,
-                            ),
-                            ReturnStmt(
-                                Arg,
-                            ),
-                            Expr(
-                                Array,
-                            ),
-                            ArrayLit(
-                                Elems(
-                                    0,
-                                ),
-                            ),
-                            ExprOrSpread(
-                                Expr,
-                            ),
-                            Expr(
-                                Call,
-                            ),
-                        ],
-                        span: 3589..3606,
-                        in_try: false,
-                        new: false,
-                    },
-                    Unreachable {
-                        start_ast_path: [
-                            Program(
-                                Script,
-                            ),
-                            Script(
-                                Body(
-                                    7,
-                                ),
-                            ),
-                            Stmt(
-                                Decl,
-                            ),
-                            Decl(
-                                Var,
-                            ),
-                            VarDecl(
-                                Decls(
-                                    0,
-                                ),
-                            ),
-                            VarDeclarator(
-                                Init,
-                            ),
-                            Expr(
-                                Arrow,
-                            ),
-                            ArrowExpr(
-                                Body,
-                            ),
-                            ArrowFunctionBody(
-                                FunctionBody,
-                            ),
-                            FunctionBody(
-                                Stmts(
-                                    2,
-                                ),
-                            ),
-                            Stmt(
-                                Return,
-                            ),
-                        ],
+                        span: 3492..3578,
                     },
                 ],
                 range: StartAfter(
                     AstPathId(
-                        48,
+                        45,
                     ),
                 ),
             },
@@ -1615,7 +1681,7 @@
             ),
             FunctionBody(
                 Stmts(
-                    1,
+                    0,
                 ),
             ),
             Stmt(
@@ -1625,7 +1691,7 @@
                 Test,
             ),
         ],
-        span: 3492..3578,
+        span: 2676..3489,
     },
     Call {
         func: Variable(
@@ -1718,7 +1784,7 @@
             ),
         ],
         span: 3671..3682,
-        in_truthiness_context: false,
+        usage: Escapes,
     },
     MemberCall {
         obj: Variable(
@@ -2176,7 +2242,7 @@
             ),
         ],
         span: 1005..1021,
-        in_truthiness_context: false,
+        usage: Escapes,
     },
     Member {
         obj: Variable(
@@ -2255,7 +2321,7 @@
             ),
         ],
         span: 1025..1032,
-        in_truthiness_context: false,
+        usage: Escapes,
     },
     MemberCall {
         obj: Variable(
@@ -2405,7 +2471,7 @@
             ),
         ],
         span: 1038..1051,
-        in_truthiness_context: false,
+        usage: Escapes,
     },
     MemberCall {
         obj: Variable(
@@ -2620,7 +2686,7 @@
                             ),
                         ],
                         span: 1112..1145,
-                        in_truthiness_context: false,
+                        usage: Escapes,
                     },
                 ],
                 range: Exact(
@@ -2705,257 +2771,321 @@
                                 ),
                             ),
                         ),
-                        kind: IfElse {
-                            then: EffectsBlock {
-                                effects: [
-                                    Member {
-                                        obj: Variable(
-                                            (
-                                                "knownUnixlikePackages",
-                                                #2,
+                        kind: IfElseMultiple {
+                            then: [
+                                EffectsBlock {
+                                    effects: [
+                                        Member {
+                                            obj: Variable(
+                                                (
+                                                    "knownUnixlikePackages",
+                                                    #2,
+                                                ),
                                             ),
+                                            prop: Variable(
+                                                (
+                                                    "platformKey",
+                                                    #3,
+                                                ),
+                                            ),
+                                            base_effects: [],
+                                            ast_path: [
+                                                Program(
+                                                    Script,
+                                                ),
+                                                Script(
+                                                    Body(
+                                                        5,
+                                                    ),
+                                                ),
+                                                Stmt(
+                                                    Decl,
+                                                ),
+                                                Decl(
+                                                    Fn,
+                                                ),
+                                                FnDecl(
+                                                    Function,
+                                                ),
+                                                Function(
+                                                    Body,
+                                                ),
+                                                FunctionBody(
+                                                    Stmts(
+                                                        3,
+                                                    ),
+                                                ),
+                                                Stmt(
+                                                    If,
+                                                ),
+                                                IfStmt(
+                                                    Alt,
+                                                ),
+                                                Stmt(
+                                                    If,
+                                                ),
+                                                IfStmt(
+                                                    Cons,
+                                                ),
+                                                Stmt(
+                                                    Block,
+                                                ),
+                                                BlockStmt(
+                                                    Stmts(
+                                                        0,
+                                                    ),
+                                                ),
+                                                Stmt(
+                                                    Expr,
+                                                ),
+                                                ExprStmt(
+                                                    Expr,
+                                                ),
+                                                Expr(
+                                                    Assign,
+                                                ),
+                                                AssignExpr(
+                                                    Right,
+                                                ),
+                                                Expr(
+                                                    Member,
+                                                ),
+                                            ],
+                                            span: 1239..1273,
+                                            usage: Escapes,
+                                        },
+                                    ],
+                                    range: Exact(
+                                        AstPathId(
+                                            12,
                                         ),
-                                        prop: Variable(
-                                            (
-                                                "platformKey",
-                                                #3,
-                                            ),
-                                        ),
-                                        base_effects: [],
-                                        ast_path: [
-                                            Program(
-                                                Script,
-                                            ),
-                                            Script(
-                                                Body(
-                                                    5,
-                                                ),
-                                            ),
-                                            Stmt(
-                                                Decl,
-                                            ),
-                                            Decl(
-                                                Fn,
-                                            ),
-                                            FnDecl(
-                                                Function,
-                                            ),
-                                            Function(
-                                                Body,
-                                            ),
-                                            FunctionBody(
-                                                Stmts(
-                                                    3,
-                                                ),
-                                            ),
-                                            Stmt(
-                                                If,
-                                            ),
-                                            IfStmt(
-                                                Alt,
-                                            ),
-                                            Stmt(
-                                                If,
-                                            ),
-                                            IfStmt(
-                                                Cons,
-                                            ),
-                                            Stmt(
-                                                Block,
-                                            ),
-                                            BlockStmt(
-                                                Stmts(
-                                                    0,
-                                                ),
-                                            ),
-                                            Stmt(
-                                                Expr,
-                                            ),
-                                            ExprStmt(
-                                                Expr,
-                                            ),
-                                            Expr(
-                                                Assign,
-                                            ),
-                                            AssignExpr(
-                                                Right,
-                                            ),
-                                            Expr(
-                                                Member,
-                                            ),
-                                        ],
-                                        span: 1239..1273,
-                                        in_truthiness_context: false,
-                                    },
-                                ],
-                                range: Exact(
-                                    AstPathId(
-                                        12,
                                     ),
-                                ),
-                            },
-                            else: EffectsBlock {
-                                effects: [
-                                    FreeVar {
-                                        var: "Error",
-                                        ast_path: [
-                                            Program(
-                                                Script,
-                                            ),
-                                            Script(
-                                                Body(
-                                                    5,
-                                                ),
-                                            ),
-                                            Stmt(
-                                                Decl,
-                                            ),
-                                            Decl(
-                                                Fn,
-                                            ),
-                                            FnDecl(
-                                                Function,
-                                            ),
-                                            Function(
-                                                Body,
-                                            ),
-                                            FunctionBody(
-                                                Stmts(
-                                                    3,
-                                                ),
-                                            ),
-                                            Stmt(
-                                                If,
-                                            ),
-                                            IfStmt(
-                                                Alt,
-                                            ),
-                                            Stmt(
-                                                If,
-                                            ),
-                                            IfStmt(
-                                                Alt,
-                                            ),
-                                            Stmt(
-                                                Block,
-                                            ),
-                                            BlockStmt(
-                                                Stmts(
-                                                    0,
-                                                ),
-                                            ),
-                                            Stmt(
-                                                Throw,
-                                            ),
-                                            ThrowStmt(
-                                                Arg,
-                                            ),
-                                            Expr(
-                                                New,
-                                            ),
-                                            NewExpr(
-                                                Callee,
-                                            ),
-                                            Expr(
-                                                Ident,
-                                            ),
-                                        ],
-                                        span: 1329..1334,
-                                    },
-                                    Call {
-                                        func: FreeVar(
-                                            "Error",
+                                },
+                                EffectsBlock {
+                                    effects: [],
+                                    range: StartAfter(
+                                        AstPathId(
+                                            11,
                                         ),
-                                        args: [
-                                            Value(
-                                                Concat(
-                                                    3,
-                                                    [
-                                                        Constant(
-                                                            Str(
-                                                                Atom(
-                                                                    "Unsupported platform: ",
+                                    ),
+                                },
+                            ],
+                            else: [
+                                EffectsBlock {
+                                    effects: [
+                                        FreeVar {
+                                            var: "Error",
+                                            ast_path: [
+                                                Program(
+                                                    Script,
+                                                ),
+                                                Script(
+                                                    Body(
+                                                        5,
+                                                    ),
+                                                ),
+                                                Stmt(
+                                                    Decl,
+                                                ),
+                                                Decl(
+                                                    Fn,
+                                                ),
+                                                FnDecl(
+                                                    Function,
+                                                ),
+                                                Function(
+                                                    Body,
+                                                ),
+                                                FunctionBody(
+                                                    Stmts(
+                                                        3,
+                                                    ),
+                                                ),
+                                                Stmt(
+                                                    If,
+                                                ),
+                                                IfStmt(
+                                                    Alt,
+                                                ),
+                                                Stmt(
+                                                    If,
+                                                ),
+                                                IfStmt(
+                                                    Alt,
+                                                ),
+                                                Stmt(
+                                                    Block,
+                                                ),
+                                                BlockStmt(
+                                                    Stmts(
+                                                        0,
+                                                    ),
+                                                ),
+                                                Stmt(
+                                                    Throw,
+                                                ),
+                                                ThrowStmt(
+                                                    Arg,
+                                                ),
+                                                Expr(
+                                                    New,
+                                                ),
+                                                NewExpr(
+                                                    Callee,
+                                                ),
+                                                Expr(
+                                                    Ident,
+                                                ),
+                                            ],
+                                            span: 1329..1334,
+                                        },
+                                        Call {
+                                            func: FreeVar(
+                                                "Error",
+                                            ),
+                                            args: [
+                                                Value(
+                                                    Concat(
+                                                        3,
+                                                        [
+                                                            Constant(
+                                                                Str(
+                                                                    Atom(
+                                                                        "Unsupported platform: ",
+                                                                    ),
                                                                 ),
                                                             ),
-                                                        ),
-                                                        Variable(
-                                                            (
-                                                                "platformKey",
-                                                                #3,
+                                                            Variable(
+                                                                (
+                                                                    "platformKey",
+                                                                    #3,
+                                                                ),
                                                             ),
-                                                        ),
-                                                    ],
+                                                        ],
+                                                    ),
+                                                    [],
                                                 ),
-                                                [],
-                                            ),
-                                        ],
-                                        ast_path: [
-                                            Program(
-                                                Script,
-                                            ),
-                                            Script(
-                                                Body(
-                                                    5,
+                                            ],
+                                            ast_path: [
+                                                Program(
+                                                    Script,
                                                 ),
-                                            ),
-                                            Stmt(
-                                                Decl,
-                                            ),
-                                            Decl(
-                                                Fn,
-                                            ),
-                                            FnDecl(
-                                                Function,
-                                            ),
-                                            Function(
-                                                Body,
-                                            ),
-                                            FunctionBody(
-                                                Stmts(
-                                                    3,
+                                                Script(
+                                                    Body(
+                                                        5,
+                                                    ),
                                                 ),
-                                            ),
-                                            Stmt(
-                                                If,
-                                            ),
-                                            IfStmt(
-                                                Alt,
-                                            ),
-                                            Stmt(
-                                                If,
-                                            ),
-                                            IfStmt(
-                                                Alt,
-                                            ),
-                                            Stmt(
-                                                Block,
-                                            ),
-                                            BlockStmt(
-                                                Stmts(
-                                                    0,
+                                                Stmt(
+                                                    Decl,
                                                 ),
-                                            ),
-                                            Stmt(
-                                                Throw,
-                                            ),
-                                            ThrowStmt(
-                                                Arg,
-                                            ),
-                                            Expr(
-                                                New,
-                                            ),
-                                        ],
-                                        span: 1325..1374,
-                                        in_try: false,
-                                        new: true,
-                                    },
-                                ],
-                                range: Exact(
-                                    AstPathId(
-                                        13,
+                                                Decl(
+                                                    Fn,
+                                                ),
+                                                FnDecl(
+                                                    Function,
+                                                ),
+                                                Function(
+                                                    Body,
+                                                ),
+                                                FunctionBody(
+                                                    Stmts(
+                                                        3,
+                                                    ),
+                                                ),
+                                                Stmt(
+                                                    If,
+                                                ),
+                                                IfStmt(
+                                                    Alt,
+                                                ),
+                                                Stmt(
+                                                    If,
+                                                ),
+                                                IfStmt(
+                                                    Alt,
+                                                ),
+                                                Stmt(
+                                                    Block,
+                                                ),
+                                                BlockStmt(
+                                                    Stmts(
+                                                        0,
+                                                    ),
+                                                ),
+                                                Stmt(
+                                                    Throw,
+                                                ),
+                                                ThrowStmt(
+                                                    Arg,
+                                                ),
+                                                Expr(
+                                                    New,
+                                                ),
+                                            ],
+                                            span: 1325..1374,
+                                            in_try: false,
+                                            new: true,
+                                        },
+                                        Unreachable {
+                                            start_ast_path: [
+                                                Program(
+                                                    Script,
+                                                ),
+                                                Script(
+                                                    Body(
+                                                        5,
+                                                    ),
+                                                ),
+                                                Stmt(
+                                                    Decl,
+                                                ),
+                                                Decl(
+                                                    Fn,
+                                                ),
+                                                FnDecl(
+                                                    Function,
+                                                ),
+                                                Function(
+                                                    Body,
+                                                ),
+                                                FunctionBody(
+                                                    Stmts(
+                                                        3,
+                                                    ),
+                                                ),
+                                                Stmt(
+                                                    If,
+                                                ),
+                                                IfStmt(
+                                                    Alt,
+                                                ),
+                                                Stmt(
+                                                    If,
+                                                ),
+                                                IfStmt(
+                                                    Alt,
+                                                ),
+                                                Stmt(
+                                                    Block,
+                                                ),
+                                                BlockStmt(
+                                                    Stmts(
+                                                        0,
+                                                    ),
+                                                ),
+                                                Stmt(
+                                                    Throw,
+                                                ),
+                                            ],
+                                        },
+                                    ],
+                                    range: Exact(
+                                        AstPathId(
+                                            13,
+                                        ),
                                     ),
-                                ),
-                            },
+                                },
+                            ],
                         },
                         ast_path: [
                             Program(
@@ -3248,6 +3378,7 @@
                             ),
                         ),
                         span: 1513..1516,
+                        target_escapes: true,
                     },
                     DestructuredMember {
                         obj: Call(
@@ -3268,6 +3399,7 @@
                             ),
                         ),
                         span: 1518..1525,
+                        target_escapes: true,
                     },
                     Call {
                         func: Variable(
@@ -3473,7 +3605,7 @@
                             ),
                         ],
                         span: 1602..1617,
-                        in_truthiness_context: false,
+                        usage: Escapes,
                     },
                     MemberCall {
                         obj: FreeVar(
@@ -3879,7 +4011,7 @@
                             ),
                         ],
                         span: 1712..1725,
-                        in_truthiness_context: false,
+                        usage: Escapes,
                     },
                     MemberCall {
                         obj: FreeVar(
@@ -3988,7 +4120,7 @@
                                 ],
                             ),
                         ),
-                        kind: If {
+                        kind: IfElse {
                             then: EffectsBlock {
                                 effects: [
                                     Member {
@@ -4183,7 +4315,7 @@
                                             ),
                                         ],
                                         span: 1758..1773,
-                                        in_truthiness_context: false,
+                                        usage: Escapes,
                                     },
                                     MemberCall {
                                         obj: FreeVar(
@@ -4490,10 +4622,152 @@
                                         in_try: false,
                                         new: true,
                                     },
+                                    Unreachable {
+                                        start_ast_path: [
+                                            Program(
+                                                Script,
+                                            ),
+                                            Script(
+                                                Body(
+                                                    6,
+                                                ),
+                                            ),
+                                            Stmt(
+                                                Decl,
+                                            ),
+                                            Decl(
+                                                Fn,
+                                            ),
+                                            FnDecl(
+                                                Function,
+                                            ),
+                                            Function(
+                                                Body,
+                                            ),
+                                            FunctionBody(
+                                                Stmts(
+                                                    3,
+                                                ),
+                                            ),
+                                            Stmt(
+                                                Try,
+                                            ),
+                                            TryStmt(
+                                                Handler,
+                                            ),
+                                            CatchClause(
+                                                Body,
+                                            ),
+                                            BlockStmt(
+                                                Stmts(
+                                                    1,
+                                                ),
+                                            ),
+                                            Stmt(
+                                                If,
+                                            ),
+                                            IfStmt(
+                                                Cons,
+                                            ),
+                                            Stmt(
+                                                Block,
+                                            ),
+                                            BlockStmt(
+                                                Stmts(
+                                                    0,
+                                                ),
+                                            ),
+                                            Stmt(
+                                                Try,
+                                            ),
+                                            TryStmt(
+                                                Handler,
+                                            ),
+                                            CatchClause(
+                                                Body,
+                                            ),
+                                            BlockStmt(
+                                                Stmts(
+                                                    0,
+                                                ),
+                                            ),
+                                            Stmt(
+                                                Throw,
+                                            ),
+                                        ],
+                                    },
+                                    Unreachable {
+                                        start_ast_path: [
+                                            Program(
+                                                Script,
+                                            ),
+                                            Script(
+                                                Body(
+                                                    6,
+                                                ),
+                                            ),
+                                            Stmt(
+                                                Decl,
+                                            ),
+                                            Decl(
+                                                Fn,
+                                            ),
+                                            FnDecl(
+                                                Function,
+                                            ),
+                                            Function(
+                                                Body,
+                                            ),
+                                            FunctionBody(
+                                                Stmts(
+                                                    3,
+                                                ),
+                                            ),
+                                            Stmt(
+                                                Try,
+                                            ),
+                                            TryStmt(
+                                                Handler,
+                                            ),
+                                            CatchClause(
+                                                Body,
+                                            ),
+                                            BlockStmt(
+                                                Stmts(
+                                                    1,
+                                                ),
+                                            ),
+                                            Stmt(
+                                                If,
+                                            ),
+                                            IfStmt(
+                                                Cons,
+                                            ),
+                                            Stmt(
+                                                Block,
+                                            ),
+                                            BlockStmt(
+                                                Stmts(
+                                                    1,
+                                                ),
+                                            ),
+                                            Stmt(
+                                                Throw,
+                                            ),
+                                        ],
+                                    },
                                 ],
                                 range: Exact(
                                     AstPathId(
                                         28,
+                                    ),
+                                ),
+                            },
+                            else: EffectsBlock {
+                                effects: [],
+                                range: StartAfter(
+                                    AstPathId(
+                                        27,
                                     ),
                                 ),
                             },
@@ -4767,7 +5041,7 @@
                                             ),
                                         ],
                                         span: 2299..2311,
-                                        in_truthiness_context: false,
+                                        usage: Escapes,
                                     },
                                     MemberCall {
                                         obj: Variable(
@@ -4988,7 +5262,7 @@
                                                             ),
                                                         ],
                                                         span: 2312..2327,
-                                                        in_truthiness_context: false,
+                                                        usage: Escapes,
                                                     },
                                                     MemberCall {
                                                         obj: FreeVar(
@@ -5234,7 +5508,7 @@
                                             ),
                                         ],
                                         span: 2367..2376,
-                                        in_truthiness_context: false,
+                                        usage: Escapes,
                                     },
                                     MemberCall {
                                         obj: Variable(
@@ -5413,7 +5687,7 @@
                                                             ),
                                                         ],
                                                         span: 2422..2435,
-                                                        in_truthiness_context: false,
+                                                        usage: Escapes,
                                                     },
                                                     MemberCall {
                                                         obj: Variable(
@@ -5740,7 +6014,7 @@
                                             ),
                                         ],
                                         span: 2463..2476,
-                                        in_truthiness_context: false,
+                                        usage: Escapes,
                                     },
                                     MemberCall {
                                         obj: FreeVar(
@@ -6022,7 +6296,7 @@
                                                             ),
                                                         ],
                                                         span: 2501..2516,
-                                                        in_truthiness_context: false,
+                                                        usage: Escapes,
                                                     },
                                                     MemberCall {
                                                         obj: FreeVar(
@@ -6293,7 +6567,7 @@
                                                             ),
                                                         ],
                                                         span: 2548..2560,
-                                                        in_truthiness_context: false,
+                                                        usage: Escapes,
                                                     },
                                                     MemberCall {
                                                         obj: FreeVar(

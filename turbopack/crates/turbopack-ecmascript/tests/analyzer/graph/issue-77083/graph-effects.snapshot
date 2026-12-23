@@ -14,6 +14,7 @@
                             "assert",
                         ),
                         member: None,
+                        namespace_access: None,
                         ast_path: [
                             Program(
                                 Module,
@@ -77,6 +78,7 @@
                             ),
                         ],
                         span: 108..114,
+                        usage: Escapes,
                     },
                     Call {
                         func: Member(
@@ -278,6 +280,7 @@
             "assert",
         ),
         member: None,
+        namespace_access: None,
         ast_path: [
             Program(
                 Module,
@@ -335,6 +338,7 @@
             ),
         ],
         span: 201..207,
+        usage: Escapes,
     },
     Call {
         func: Member(
@@ -438,6 +442,7 @@
             "assert",
         ),
         member: None,
+        namespace_access: None,
         ast_path: [
             Program(
                 Module,
@@ -487,6 +492,7 @@
             ),
         ],
         span: 222..228,
+        usage: Escapes,
     },
     Call {
         func: Member(

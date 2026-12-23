@@ -16,6 +16,7 @@ import {
 } from './hot-reloader-types'
 import * as Log from '../../build/output/log'
 import { warnAboutEdgeRuntime } from '../../build/warn-about-edge-runtime'
+import { PageNotFoundError } from '../../shared/lib/utils'
 import type { PropagateToWorkersField } from '../lib/router-utils/types'
 import type { TurbopackManifestLoader } from '../../shared/lib/turbopack/manifest-loader'
 import type { AppRoute, Entrypoints, PageRoute } from '../../build/swc/types'
@@ -121,7 +122,7 @@ export type StartBuilding = (
   id: string,
   requestUrl: string | undefined,
   forceRebuild: boolean
-) => () => void
+) => (succeeded: boolean) => void
 
 export type ReadyIds = Set<string>
 
@@ -130,6 +131,7 @@ export type ClientState = {
   messages: Map<string, HmrMessageSentToBrowser>
   turbopackUpdates: TurbopackUpdate[]
   subscriptions: Map<string, AsyncIterator<any>>
+  hmrVersionChecked: boolean
 }
 
 export type ClientStateMap = WeakMap<ws, ClientState>
@@ -151,6 +153,7 @@ type HandleRouteTypeHooks = {
 export async function handleRouteType({
   dev,
   page,
+  entryName,
   pathname,
   route,
   currentEntryIssues,
@@ -164,6 +167,8 @@ export async function handleRouteType({
 }: {
   dev: boolean
   page: string
+  // The key the route was found by in `entrypoints`.
+  entryName: string
   pathname: string
   route: PageRoute | AppRoute
 
@@ -180,6 +185,22 @@ export async function handleRouteType({
   // one-shot compilations (e.g. the compile_route MCP tool).
   hooks?: HandleRouteTypeHooks // dev
 }) {
+  // The route can be removed while it is written. Publishing it afterwards
+  // would bring back the issues, assets and subscriptions its removal cleaned
+  // up.
+  const isListed = () =>
+    route.type === 'page' || route.type === 'page-api'
+      ? entrypoints.page.has(entryName)
+      : entrypoints.app.has(entryName)
+  const assertListed = (cleanupKey?: EntryKey) => {
+    if (!isListed()) {
+      if (cleanupKey) {
+        manifestLoader.delete(cleanupKey)
+      }
+      throw new PageNotFoundError(`route not found ${page}`)
+    }
+  }
+
   switch (route.type) {
     case 'page': {
       const clientKey = getEntryKey('pages', 'client', page)
@@ -234,6 +255,7 @@ export async function handleRouteType({
         await manifestLoader.loadPagesManifest('_document')
 
         const writtenEndpoint = await route.htmlEndpoint.writeToDisk()
+        assertListed()
         hooks?.handleWrittenEndpoint(
           serverKey,
           writtenEndpoint,
@@ -253,6 +275,7 @@ export async function handleRouteType({
         }
         await manifestLoader.loadFontManifest('/_app', 'pages')
         await manifestLoader.loadFontManifest(page, 'pages')
+        assertListed(serverKey)
 
         manifestLoader.writeManifests({
           devRewrites,
@@ -268,7 +291,7 @@ export async function handleRouteType({
           logErrors
         )
       } finally {
-        if (dev) {
+        if (dev && isListed()) {
           // TODO subscriptions should only be caused by the WebSocket connections
           // otherwise we don't known when to unsubscribe and this leaking
           hooks?.subscribeToChanges(
@@ -340,7 +363,17 @@ export async function handleRouteType({
       const key = getEntryKey('pages', 'server', page)
 
       const writtenEndpoint = await route.endpoint.writeToDisk()
+      assertListed()
       hooks?.handleWrittenEndpoint(key, writtenEndpoint, false)
+
+      if (dev) {
+        hooks?.subscribeToChanges(
+          key,
+          /** includeIssues= */ true,
+          route.endpoint,
+          () => undefined
+        )
+      }
 
       const type = writtenEndpoint.value.type
 
@@ -351,6 +384,7 @@ export async function handleRouteType({
       } else {
         manifestLoader.deleteMiddlewareManifest(key)
       }
+      assertListed(key)
 
       manifestLoader.writeManifests({
         devRewrites,
@@ -366,6 +400,7 @@ export async function handleRouteType({
       const key = getEntryKey('app', 'server', page)
 
       const writtenEndpoint = await route.htmlEndpoint.writeToDisk()
+      assertListed()
       hooks?.handleWrittenEndpoint(key, writtenEndpoint, false)
 
       if (dev) {
@@ -376,6 +411,7 @@ export async function handleRouteType({
           getEntryKey('app', 'client', page),
           route.htmlEndpoint
         )
+        assertListed()
         // TODO subscriptions should only be caused by the WebSocket connections
         // otherwise we don't known when to unsubscribe and this leaking
         hooks?.subscribeToChanges(
@@ -430,6 +466,7 @@ export async function handleRouteType({
       const key = getEntryKey('app', 'server', page)
 
       const writtenEndpoint = await route.endpoint.writeToDisk()
+      assertListed()
       hooks?.handleWrittenEndpoint(key, writtenEndpoint, false)
       if (dev) {
         // Advance the hot-reloader's HMR refresh hash whenever this route
@@ -465,6 +502,12 @@ export async function handleRouteType({
         // Native compilation may fail without publishing manifests. Keep the
         // issue subscription above active so source edits can repair the route.
         processIssues(currentEntryIssues, key, writtenEndpoint, true, logErrors)
+        if (dev) {
+          // API requests may have no HMR client to surface compilation warnings.
+          for (const issue of writtenEndpoint.issues) {
+            printNonFatalIssue(issue)
+          }
+        }
       }
 
       manifestLoader.loadAppPathsManifest(page)
@@ -611,6 +654,8 @@ export function hasEntrypointForKey(
 // hooks only used by the dev server.
 type HandleEntrypointsHooks = {
   handleWrittenEndpoint: HandleWrittenEndpoint
+  /** Applies a native proxy's config, or fails closed if no entry was written. */
+  loadNativeMiddleware: (entryPath: string | undefined) => Promise<void>
   propagateServerField: (
     field: PropagateToWorkersField,
     args: any
@@ -703,6 +748,20 @@ export async function handleEntrypoints({
     })
   }
 
+  function withBuildTracking<T>(id: string, build: () => Promise<T>) {
+    return async () => {
+      const finishBuilding = dev.hooks.startBuilding(id, undefined, true)
+      let succeeded = false
+      try {
+        const result = await build()
+        succeeded = true
+        return result
+      } finally {
+        finishBuilding(succeeded)
+      }
+    }
+  }
+
   const { middleware, instrumentation } = value
 
   // We check for explicit true/false, since it's initialized to
@@ -730,24 +789,17 @@ export async function handleEntrypoints({
       name: string,
       prop: 'nodeJs' | 'edge'
     ) => {
-      const prettyName = {
-        nodeJs: 'Node.js',
-        edge: 'Edge',
-      }
-      const finishBuilding = dev.hooks.startBuilding(
-        `instrumentation ${prettyName[prop]}`,
-        undefined,
-        true
-      )
       const key = getEntryKey('root', 'server', name)
-
       const writtenEndpoint = await instrumentation[prop].writeToDisk()
       dev.hooks.handleWrittenEndpoint(key, writtenEndpoint, false)
       processIssues(currentEntryIssues, key, writtenEndpoint, false, logErrors)
-      finishBuilding()
     }
-    await processInstrumentation('instrumentation.nodeJs', 'nodeJs')
-    await processInstrumentation('instrumentation.edge', 'edge')
+    await withBuildTracking('instrumentation Node.js', () =>
+      processInstrumentation('instrumentation.nodeJs', 'nodeJs')
+    )()
+    await withBuildTracking('instrumentation Edge', () =>
+      processInstrumentation('instrumentation.edge', 'edge')
+    )()
     await manifestLoader.loadMiddlewareManifest(
       'instrumentation',
       'instrumentation'
@@ -779,12 +831,7 @@ export async function handleEntrypoints({
       ? PROXY_FILENAME
       : MIDDLEWARE_FILENAME
 
-    async function processMiddleware() {
-      const finishBuilding = dev.hooks.startBuilding(
-        triggerName,
-        undefined,
-        true
-      )
+    const processMiddleware = withBuildTracking(triggerName, async () => {
       const writtenEndpoint = await endpoint.writeToDisk()
       dev.hooks.handleWrittenEndpoint(key, writtenEndpoint, false)
       processIssues(currentEntryIssues, key, writtenEndpoint, false, logErrors)
@@ -797,22 +844,23 @@ export async function handleEntrypoints({
           }
         }
       }
+      // A failed native compile publishes no descriptor. Still update routing
+      // so stale restrictive matchers cannot let requests bypass the proxy.
+      if (writtenEndpoint.value.type === 'native') {
+        await dev.hooks.loadNativeMiddleware(writtenEndpoint.value.entryPath)
+      }
       await manifestLoader.loadMiddlewareManifest('middleware', 'middleware')
       const middlewareConfig =
         manifestLoader.getMiddlewareManifest(key)?.middleware['/']
 
-      if (dev && middlewareConfig) {
+      if (dev && middlewareConfig && writtenEndpoint.value.type !== 'native') {
         dev.serverFields.middleware = {
-          // TODO(as-any): pre-existing cast, not yet reviewed
-          // eslint-disable-next-line @next/internal/no-as-any
-          match: null as any,
           page: '/',
           runtime: 'edge',
           matchers: middlewareConfig.matchers,
         }
       }
-      finishBuilding()
-    }
+    })
     await processMiddleware()
 
     if (dev) {
@@ -820,12 +868,7 @@ export async function handleEntrypoints({
         key,
         /** includeIssues=*/ false,
         endpoint,
-        async () => {
-          const finishBuilding = dev.hooks.startBuilding(
-            triggerName,
-            undefined,
-            true
-          )
+        withBuildTracking(triggerName, async () => {
           await processMiddleware()
           await dev.hooks.propagateServerField(
             'actualMiddlewareFile',
@@ -840,12 +883,10 @@ export async function handleEntrypoints({
             productionRewrites: undefined,
             entrypoints: currentEntrypoints,
           })
-
-          finishBuilding?.()
           return {
             type: HMR_MESSAGE_SENT_TO_BROWSER.MIDDLEWARE_CHANGES,
           }
-        },
+        }),
         () => {
           return {
             type: HMR_MESSAGE_SENT_TO_BROWSER.MIDDLEWARE_CHANGES,

@@ -5,7 +5,13 @@ import { createServer } from 'node:http'
 import httpProxy from 'http-proxy'
 import process from 'node:process'
 
-const dir = dirname(fileURLToPath(import.meta.url))
+// The app directory defaults to this fixture's source directory, which is what
+// the standalone build.mjs/start.mjs debugging scripts use. The test passes
+// its isolated copy instead so that concurrent runs of the suite (e.g. flake
+// detection) don't overwrite each other's builds. Commands run with the app
+// directory as cwd so that `next` resolves from the app's own install, which
+// keeps a single copy of React.
+const defaultDir = dirname(fileURLToPath(import.meta.url))
 
 function getEnv(id, mode) {
   const base = {
@@ -16,6 +22,17 @@ function getEnv(id, mode) {
     // always times out and tests may interact with the page before the
     // React app router is initialized.
     __NEXT_TEST_MODE: 'e2e',
+    // Server Action IDs are salted with the encryption key. Share a stable key
+    // between both deployments so that an action sent by a page from one
+    // deployment is recognized and executed by the other one.
+    NEXT_SERVER_ACTIONS_ENCRYPTION_KEY:
+      'ZGVwbG95bWVudC1za2V3LXRlc3QtZW5jcnlwdGlvbi0=',
+  }
+  if (mode === 'MIXED') {
+    // Deployment 1 uses a deployment ID, deployment 2 only a build ID. This
+    // simulates a zone without skew protection: its responses carry no
+    // x-nextjs-deployment-id header, only the build ID in the RSC payload.
+    mode = id === '1' ? 'DEPLOYMENT_ID' : 'BUILD_ID'
   }
   if (mode === 'BUILD_ID') {
     return {
@@ -32,8 +49,9 @@ function getEnv(id, mode) {
   }
 }
 
-async function spawnNext(id, mode, port, extraEnv = {}) {
+async function spawnNext(id, mode, port, extraEnv, dir) {
   const child = spawn('pnpm', ['next', 'start', '-p', port, dir], {
+    cwd: dir,
     env: {
       ...getEnv(id, mode),
       ...extraEnv,
@@ -60,23 +78,25 @@ async function spawnNext(id, mode, port, extraEnv = {}) {
   })
 }
 
-export function buildNext(id, mode) {
+export function buildNext(id, mode, dir = defaultDir) {
   spawnSync('pnpm', ['next', 'build', dir], {
+    cwd: dir,
     env: getEnv(id, mode),
     stdio: 'inherit',
   })
 }
 
-export function build(mode) {
-  buildNext('1', mode)
-  buildNext('2', mode)
+export function build(mode, dir = defaultDir) {
+  buildNext('1', mode, dir)
+  buildNext('2', mode, dir)
 }
 
 export async function start(
   mainPort = 3000,
   nextPort1 = mainPort + 1,
   nextPort2 = mainPort + 2,
-  mode = 'BUILD_ID'
+  mode = 'BUILD_ID',
+  dir = defaultDir
 ) {
   const extraEnv = {
     TEST_PROXY_ORIGIN: `http://localhost:${mainPort}`,
@@ -85,33 +105,30 @@ export async function start(
   // Start two different Next.js servers, one with BUILD_ID=1 and one
   // with BUILD_ID=2
   const [next1, next2] = await Promise.all([
-    spawnNext('1', mode, nextPort1, extraEnv),
-    spawnNext('2', mode, nextPort2, extraEnv),
+    spawnNext('1', mode, nextPort1, extraEnv, dir),
+    spawnNext('2', mode, nextPort2, extraEnv, dir),
   ])
 
   // Create a proxy server. If search params include `deployment=2`, proxy to
   // to the second next server. Otherwise, proxy to the first.
+  // Requests carrying a `deployment=2` cookie are also served by the second
+  // deployment. This simulates the deployment that served the page becoming
+  // unreachable, so that every later request from an already-open tab is
+  // answered by the newer deployment.
   const proxy = httpProxy.createProxyServer()
 
-  // Simulate deployment skew for deployment ID-based action responses. When a
-  // POST (server action) is handled by deployment 1, inject a foreign
-  // x-nextjs-deployment-id header so the client detects a mismatch and
-  // triggers an MPA navigation. BUILD_ID mode intentionally skips this so the
-  // test exercises the response.b fallback instead.
-  proxy.on('proxyRes', (proxyRes, req) => {
-    if (mode === 'DEPLOYMENT_ID' && req.method === 'POST') {
-      proxyRes.headers['x-nextjs-deployment-id'] = 'foreign-deployment'
-    }
-  })
-
-  const server = createServer((req, res) => {
-    let port = nextPort1
+  const isRoutedToDeployment2 = (req) => {
     if (req.url) {
       const searchParams = new URL(req.url, 'http://localhost').searchParams
       if (searchParams.get('deployment') === '2') {
-        port = nextPort2
+        return true
       }
     }
+    return /(?:^|;\s*)deployment=2(?:;|$)/.test(req.headers.cookie ?? '')
+  }
+
+  const server = createServer((req, res) => {
+    const port = isRoutedToDeployment2(req) ? nextPort2 : nextPort1
     proxy.web(req, res, { target: `http://localhost:${port}` })
   })
 
