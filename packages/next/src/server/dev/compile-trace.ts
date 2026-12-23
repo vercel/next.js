@@ -9,6 +9,7 @@ export function startCompilePathSpan(trigger: string) {
   const startTime = process.hrtime.bigint()
   const wallStartTimeMs = Date.now()
   const span = trace('compile-path', undefined, attributes, {
+    reportToOtel: true,
     startTime,
     wallStartTimeMs,
   })

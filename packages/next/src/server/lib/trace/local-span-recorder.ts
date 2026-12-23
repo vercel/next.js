@@ -200,6 +200,7 @@ export type LocalSpanRecorder = {
   isOpenTelemetryIsolatedSpan: typeof isOpenTelemetryIsolatedSpan
   isLocalSpanRecordingEnabled: typeof isLocalSpanRecordingEnabled
   isLocalSpanSinkActive: typeof isLocalSpanSinkActive
+  sinkOnly: boolean
   runInLocalSpan: typeof runInLocalSpan
   traceLocalSpan: typeof traceLocalSpan
   withLocalSpan: typeof withLocalSpan
@@ -221,6 +222,7 @@ export function registerLocalSpanRecorder({
       ? isLocalSpanSinkActive
       : isLocalSpanRecordingEnabled,
     isLocalSpanSinkActive,
+    sinkOnly,
     runInLocalSpan,
     traceLocalSpan,
     withLocalSpan,

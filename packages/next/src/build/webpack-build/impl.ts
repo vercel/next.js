@@ -28,10 +28,12 @@ import {
 import { createEntrypoints } from '../entries'
 import loadConfig from '../../server/config'
 import {
+  exportTraceState,
   getTraceEvents,
   initializeTraceState,
   setGlobal,
   trace,
+  type Span,
   type TraceEvent,
   type TraceState,
 } from '../../trace'
@@ -78,18 +80,30 @@ export async function webpackBuildImpl(
   buildTraceContext?: BuildTraceContext
   telemetryState?: TelemetryPluginState
 }> {
-  let result: CompilerResult | null = {
+  const nextBuildSpan = NextBuildContext.nextBuildSpan!
+  const runWebpackSpan = nextBuildSpan.traceChild(
+    'run-webpack-compiler',
+    undefined,
+    { reportToOtel: true }
+  )
+  return runWebpackSpan.traceAsyncFn(() =>
+    buildCompiler(compilerName, nextBuildSpan, runWebpackSpan)
+  )
+}
+
+async function buildCompiler(
+  compilerName: keyof typeof COMPILER_INDEXES | null,
+  nextBuildSpan: Span,
+  runWebpackSpan: Span
+) {
+  let result: CompilerResult = {
     warnings: [],
     errors: [],
     stats: [],
   }
-  let webpackBuildStart
-  const nextBuildSpan = NextBuildContext.nextBuildSpan!
   const dir = NextBuildContext.dir!
   const config = NextBuildContext.config!
   process.env.NEXT_COMPILER_NAME = compilerName || 'server'
-
-  const runWebpackSpan = nextBuildSpan.traceChild('run-webpack-compiler')
 
   const hasDeferredEntries =
     config.experimental.deferredEntries &&
@@ -97,7 +111,7 @@ export async function webpackBuildImpl(
 
   // Create entrypoints - exclude deferred entries if configured
   const entrypoints = await nextBuildSpan
-    .traceChild('create-entrypoints')
+    .traceChild('create-entrypoints', undefined, { reportToOtel: true })
     .traceAsyncFn(() =>
       createEntrypoints({
         buildId: NextBuildContext.buildId!,
@@ -219,11 +233,11 @@ export async function webpackBuildImpl(
     )
   }
 
-  webpackBuildStart = process.hrtime()
+  const webpackBuildStart = process.hrtime()
 
   debug(`starting compiler`, compilerName)
   // We run client and server compilation separately to optimize for memory usage
-  await runWebpackSpan.traceAsyncFn(async () => {
+  {
     if (config.experimental.webpackMemoryOptimizations) {
       stringBufferUtils.disableDualStringBufferCaching()
       stringBufferUtils.enterStringInterningRange()
@@ -320,7 +334,7 @@ export async function webpackBuildImpl(
         edgeServerResult?.stats,
       ],
     }
-  })
+  }
   result = nextBuildSpan
     .traceChild('format-webpack-messages')
     .traceFn(() => formatWebpackMessages(result, true)) as CompilerResult
@@ -409,6 +423,7 @@ export async function workerMain(workerData: {
 }): Promise<
   Awaited<ReturnType<typeof webpackBuildImpl>> & {
     debugTraceEvents: TraceEvent[]
+    debugTraceSelections: TraceState['reportingSpanSelections']
   }
 > {
   // Clone the telemetry for worker
@@ -437,7 +452,10 @@ export async function workerMain(workerData: {
   ))
   await installBindings(config.experimental?.useWasmBinary)
   NextBuildContext.nextBuildSpan = trace(
-    `worker-main-${workerData.compilerName}`
+    `worker-main-${workerData.compilerName}`,
+    undefined,
+    { 'next.span_type': 'worker-main' },
+    { reportToOtel: true }
   )
 
   const result = await webpackBuildImpl(workerData.compilerName)
@@ -462,5 +480,9 @@ export async function workerMain(workerData: {
   // Save CPU profile before worker exits
   await saveCpuProfile()
 
-  return { ...result, debugTraceEvents: getTraceEvents() }
+  return {
+    ...result,
+    debugTraceEvents: getTraceEvents(),
+    debugTraceSelections: exportTraceState().reportingSpanSelections,
+  }
 }
