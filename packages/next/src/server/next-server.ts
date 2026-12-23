@@ -1173,14 +1173,8 @@ export default class NextNodeServer extends BaseServer<
         if (!entry) {
           throw new InvariantError('Missing Go route manifest entry')
         }
-        if (!this.nativeRoutes) {
-          const { NativeRouteManager } =
-            require('./lib/native-route.external') as typeof import('./lib/native-route.external')
-          this.nativeRoutes = new NativeRouteManager(this.distDir, this.dev)
-          if (this.nativeRoutePages)
-            this.nativeRoutes.reconcile(this.nativeRoutePages)
-        }
-        await this.nativeRoutes.invoke(
+        const routes = this.switchyardRoutes ?? this.getNativeRoutes()
+        await routes.invoke(
           match.definition.page,
           entry,
           req.originalRequest,
@@ -2369,7 +2363,21 @@ export default class NextNodeServer extends BaseServer<
 
   private nativeRoutePages: ReadonlySet<string> | undefined = undefined
 
+  // With Switchyard, bootstrap owns the route.go workers and drains them at shutdown.
+  private switchyardRoutes?: import('./lib/router-utils/setup-dev-bundler').ServerFields['switchyardRoutes']
   private nativeRoutes: NativeRouteManager | undefined = undefined
+
+  private getNativeRoutes(): NativeRouteManager {
+    if (!this.nativeRoutes) {
+      const { NativeRouteManager } =
+        require('./lib/native-route.external') as typeof import('./lib/native-route.external')
+      this.nativeRoutes = new NativeRouteManager(this.distDir, this.dev)
+      if (this.nativeRoutePages)
+        this.nativeRoutes.reconcile(this.nativeRoutePages)
+    }
+    return this.nativeRoutes
+  }
+
   private nativeProxy: NativeRouteManager | undefined = undefined
 
   async close(): Promise<void> {

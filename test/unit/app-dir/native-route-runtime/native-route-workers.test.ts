@@ -6,7 +6,6 @@ import type { AddressInfo } from 'net'
 import { PassThrough } from 'stream'
 import {
   NativeRouteManager,
-  observeNativeRouteWorkers,
   type NativeRouteWorkerEvent,
 } from 'next/dist/server/lib/native-route.external'
 
@@ -19,6 +18,7 @@ describe('native route worker events', () => {
   let frontServer: http.Server
   let frontPort: number
   let manager: NativeRouteManager
+  let events: NativeRouteWorkerEvent[]
   let children: Array<EventEmitter & { exitCode: number | null }>
   let tokens: string[]
   /** Delays a worker's readiness until the returned function is called. */
@@ -63,7 +63,10 @@ describe('native route worker events', () => {
               : process.arch,
       })
     )
-    manager = new NativeRouteManager(__dirname, false)
+    events = []
+    manager = new NativeRouteManager(__dirname, false, (event) =>
+      events.push(event)
+    )
     frontServer = http.createServer((req, res) => {
       const page = req.url!.slice(1)
       manager
@@ -80,8 +83,6 @@ describe('native route worker events', () => {
   })
 
   afterEach(async () => {
-    // The observer is module-level: clear it so no test depends on order.
-    observeNativeRouteWorkers(undefined)
     for (const child of children) exit(child)
     await manager.close()
     await new Promise((resolve) => frontServer.close(resolve))
@@ -100,12 +101,6 @@ describe('native route worker events', () => {
     return { status: res.status, body: await res.text() }
   }
 
-  function observe() {
-    const events: NativeRouteWorkerEvent[] = []
-    observeNativeRouteWorkers((event) => events.push(event))
-    return events
-  }
-
   const address = () => `127.0.0.1:${workerPort}`
 
   const announced = (page: string, token: string) => ({
@@ -119,16 +114,26 @@ describe('native route worker events', () => {
     token,
   })
 
-  it('announces a worker that started before the observer at its next request', async () => {
+  it('only reports the workers started by its own manager', async () => {
+    const first = manager
+    const other: NativeRouteWorkerEvent[] = []
+    manager = new NativeRouteManager(__dirname, false, (event) =>
+      other.push(event)
+    )
+    expect(children).toHaveLength(0)
+    expect(await get('b')).toEqual({ status: 200, body: 'go' })
+    exit(children[0])
+    await manager.close()
+    manager = first
     expect(await get('a')).toEqual({ status: 200, body: 'go' })
-    const events = observe()
-    expect(events).toEqual([])
-    await get('a')
-    expect(events).toEqual([announced('/a', tokens[0])])
+    expect(other).toEqual([
+      announced('/b', tokens[0]),
+      { event: 'gone', address: address(), token: tokens[0] },
+    ])
+    expect(events).toEqual([announced('/a', tokens[1])])
   })
 
   it('announces each page once per worker', async () => {
-    const events = observe()
     await get('a')
     await get('a')
     await get('b')
@@ -140,7 +145,6 @@ describe('native route worker events', () => {
   })
 
   it('reports a worker gone once, with its token, when it exits', async () => {
-    const events = observe()
     await get('a')
     exit(children[0])
     // exit() returns early once exitCode is set; emit again to check gone is
@@ -153,7 +157,6 @@ describe('native route worker events', () => {
   })
 
   it('reports a retired worker gone once, though it also exits', async () => {
-    const events = observe()
     await get('a')
     // The page left the build: its worker is retired, then exits.
     manager.reconcile(new Set())
@@ -166,7 +169,6 @@ describe('native route worker events', () => {
   })
 
   it('reports nothing for a worker retired while it starts', async () => {
-    const events = observe()
     holdReadiness = () => {}
     const request = get('a')
     while (children.length === 0) {
