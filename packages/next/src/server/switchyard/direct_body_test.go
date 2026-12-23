@@ -51,9 +51,16 @@ func (c *client) response() (*http.Response, string) {
 }
 
 // closed checks that Switchyard ends the connection without another response.
+// io.ReadAll returns a nil error only at the end of the stream, so a read
+// that is still waiting when the deadline passes fails here instead of
+// passing as a closed connection.
 func (c *client) closed() {
 	c.t.Helper()
-	if rest, _ := io.ReadAll(c.in); len(rest) > 0 {
+	rest, err := io.ReadAll(c.in)
+	if err != nil {
+		c.t.Errorf("the connection was not closed: %v", err)
+	}
+	if len(rest) > 0 {
 		c.t.Errorf("after the response: %q", rest)
 	}
 }
