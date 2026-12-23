@@ -383,7 +383,7 @@ pub struct AsyncLoaderRelevantChunkGroupsMap(
 /// invalidate it. Keyed by index, so renumbering the chunk groups changes the affected keys.
 ///
 /// Indexed like every other chunk-group index ([`ChunkGroupInfo::module_chunk_groups`],
-/// [`ChunkGroupInfo::chunk_group_indices`], ...). A keyed `Vec`: read one chunk group with
+/// [`ChunkGroupInfo::chunk_group_id_to_index`], ...). A keyed `Vec`: read one chunk group with
 /// `get(&index)`, where `index` is a `usize`.
 #[turbo_tasks::value(transparent, cell = "keyed")]
 pub struct ChunkGroupsByIndex(Vec<ChunkGroup>);
@@ -987,8 +987,8 @@ impl ChunkGroupKey {
 
 /// A chunk group during the traversal of [`compute_chunk_group_info`]. Like a [`ChunkGroupKey`],
 /// except that a merged chunk group refers to its parent by index: the traversal is synchronous,
-/// and ids are only interned afterwards, in index order (a parent always has a lower index than
-/// its merged chunk groups).
+/// and ids are only interned afterwards, parents before their merged chunk groups (see
+/// [`intern_chunk_group_keys`]).
 #[derive(Debug, Clone, Hash, PartialEq, Eq)]
 enum TraversalKey {
     /// A chunk group that isn't merged.
@@ -1296,7 +1296,7 @@ pub async fn compute_chunk_group_info(
                             emit_to_all_entries: _,
                         } => {
                             // TODO ideally this would get the chunk group bitset of the parent
-                            // ChunkGroup::Entry
+                            // ChunkGroupKey::Entry
                             ChunkGroupInheritance::ChunkGroup(Either::Left(std::iter::once(
                                 TraversalKey::Plain(ChunkGroupKey::Collected(node)),
                             )))

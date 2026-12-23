@@ -179,16 +179,17 @@ impl AvailableChunkGroups {
             }
             .cell());
         }
+        // Only membership matters here, so don't depend on the indices of the chunk groups.
         let to = module_graph
             .chunk_group_info()
-            .chunk_group_id_to_index()
+            .chunk_group_ids_in_graph()
             .keyed_reader()
             .await?;
         let members = self
             .members
             .iter()
             .copied()
-            .filter(|ident| to.contains_key(ident))
+            .filter(|id| to.contains_key(id))
             .collect();
         drop(to);
         Ok(Self {

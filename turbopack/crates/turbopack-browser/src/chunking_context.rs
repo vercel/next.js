@@ -1058,9 +1058,9 @@ impl ChunkingContext for BrowserChunkingContext {
             // The evaluate chunk registers this entry's chunks/modules onto the
             // `globalThis[TURBOPACK]` queue. When `shared_runtime` is enabled we return that chunk
             // group's bootstrap params for the host to inline into the HTML and skip emitting the
-            // per-route evaluate chunk file. Only `ChunkGroup::Entry` groups can be inlined. When
-            // `shared_runtime` is disabled the evaluate chunk itself carries the runtime, so it is
-            // always emitted as an asset.
+            // per-route evaluate chunk file. Only `ChunkGroupKey::Entry` groups can be inlined.
+            // When `shared_runtime` is disabled the evaluate chunk itself carries the runtime, so
+            // it is always emitted as an asset.
             let evaluate_chunk = self
                 .generate_evaluate_chunk(ident, other_assets, entries, *module_graph)
                 .to_resolved()
