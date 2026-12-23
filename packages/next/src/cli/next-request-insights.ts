@@ -1,5 +1,7 @@
-import path from 'path'
-import { readLockfileContent, parseDevServerInfo } from '../build/lockfile'
+import {
+  discoverDevServer,
+  tryParseDevServerUrl,
+} from '../lib/dev-server-discovery'
 import { getProjectDir } from '../lib/get-project-dir'
 import { formatDuration } from '../shared/lib/format-duration'
 import {
@@ -10,14 +12,10 @@ import {
   type RequestInsightWithValidations,
 } from '../shared/lib/request-insights'
 import { summarizeRequestInsight } from '../shared/lib/request-insights-summary'
-import { loadDistDirForDevServer } from '../server/config'
 import { printAndExit } from '../server/lib/utils'
 import { REQUEST_INSIGHTS_DEV_ENDPOINT } from '../shared/lib/constants'
 
 const DEFAULT_FETCH_LIMIT = 5
-const DEFAULT_DEV_DIST_DIR = path.join('.next', 'dev')
-const DEV_SERVER_DISCOVERY_TIMEOUT_MS = 1000
-const DEV_SERVER_DISCOVERY_RETRY_MS = 50
 
 type DevServerOptions = {
   url?: string
@@ -119,102 +117,51 @@ export async function getRequestInsight(
   return { loadedConfig }
 }
 
-type SnapshotFetchResult =
-  | { kind: 'ok'; snapshot: RequestInsightsSnapshot }
-  | { kind: 'error'; status?: number; isJsonError: boolean; message: string }
-
-async function fetchSnapshot(devServerUrl: URL): Promise<SnapshotFetchResult> {
-  const endpoint = new URL(REQUEST_INSIGHTS_DEV_ENDPOINT, devServerUrl)
-
-  let response: Response
-  try {
-    response = await fetch(endpoint)
-  } catch (error) {
-    return {
-      kind: 'error',
-      isJsonError: false,
-      message: `Failed to reach ${endpoint.toString()}: ${error instanceof Error ? error.message : String(error)}`,
+async function loadSnapshot(
+  options: DevServerOptions,
+  directory: string | undefined
+): Promise<{ snapshot: RequestInsightsSnapshot; loadedConfig: boolean }> {
+  let devServerUrl: URL
+  let loadedConfig = false
+  if (options.url) {
+    devServerUrl = parseDevServerUrl(options.url)
+  } else {
+    const discovery = await discoverDevServer(getProjectDir(directory))
+    if (!discovery.found) {
+      return printAndExit(
+        `Unable to discover a running Next.js dev server from ${discovery.lockfilePath}. Start next dev or pass --url.`
+      )
     }
+    devServerUrl = discovery.server.url
+    loadedConfig = discovery.server.loadedConfig
   }
+
+  const endpoint = new URL(REQUEST_INSIGHTS_DEV_ENDPOINT, devServerUrl)
+  const response = await fetch(endpoint).catch((error) =>
+    printAndExit(
+      `Failed to reach ${endpoint.toString()}: ${error instanceof Error ? error.message : String(error)}`
+    )
+  )
 
   const text = await response.text()
   let data: unknown
   try {
     data = JSON.parse(text)
   } catch {
-    return {
-      kind: 'error',
-      status: response.status,
-      isJsonError: false,
-      message: `Invalid response from ${endpoint.toString()}: ${text}`,
-    }
+    printAndExit(`Invalid response from ${endpoint.toString()}: ${text}`)
   }
 
   if (!response.ok) {
-    const jsonError = getJsonErrorMessage(data)
-    return {
-      kind: 'error',
-      status: response.status,
-      isJsonError: jsonError !== undefined,
-      message: getResponseError(data, response.status),
-    }
+    printAndExit(getResponseError(data, response.status))
   }
 
   if (!isRequestInsightsSnapshot(data)) {
-    return {
-      kind: 'error',
-      status: response.status,
-      isJsonError: false,
-      message: `Invalid response from ${endpoint.toString()}: expected requests and fetches to be arrays.`,
-    }
+    return printAndExit(
+      `Invalid response from ${endpoint.toString()}: expected requests and fetches to be arrays.`
+    )
   }
 
-  return { kind: 'ok', snapshot: data }
-}
-
-async function loadSnapshot(
-  options: DevServerOptions,
-  directory: string | undefined
-): Promise<{ snapshot: RequestInsightsSnapshot; loadedConfig: boolean }> {
-  if (options.url) {
-    const result = await fetchSnapshot(parseDevServerUrl(options.url))
-    if (result.kind === 'ok') {
-      return { snapshot: result.snapshot, loadedConfig: false }
-    }
-    return printAndExit(result.message)
-  }
-
-  // Probe the default `.next/dev/lock` before loading `next.config` so apps
-  // using the default distDir skip config evaluation and plugin side effects.
-  // A responsive dev server at the default lock takes precedence over a
-  // configured custom `distDir`.
-  const projectDir = getProjectDir(directory)
-  const defaultLockfilePath = path.join(
-    projectDir,
-    DEFAULT_DEV_DIST_DIR,
-    'lock'
-  )
-  const defaultServerUrl = readDevServerUrl(defaultLockfilePath)
-  if (defaultServerUrl) {
-    const defaultResult = await fetchSnapshot(defaultServerUrl)
-    if (defaultResult.kind === 'ok') {
-      return { snapshot: defaultResult.snapshot, loadedConfig: false }
-    }
-    // `router-server` responds with HTTP 404 and `{ error }` when Request
-    // Insights is disabled. Any other failure (such as a stale lockfile
-    // pointing at an unreachable port while a custom `distDir` is active) falls
-    // back to reading `next.config`.
-    if (defaultResult.status === 404 && defaultResult.isJsonError) {
-      return printAndExit(defaultResult.message)
-    }
-  }
-
-  const devServerUrl = await discoverDevServerUrlFromConfig(projectDir)
-  const result = await fetchSnapshot(devServerUrl)
-  if (result.kind === 'ok') {
-    return { snapshot: result.snapshot, loadedConfig: true }
-  }
-  return printAndExit(result.message)
+  return { snapshot: data, loadedConfig }
 }
 
 function printRequestSummary(
@@ -385,52 +332,7 @@ function findRequest(
   return { requestId, ...findRequestInsight(requests, requestId) }
 }
 
-async function discoverDevServerUrlFromConfig(
-  projectDir: string
-): Promise<URL> {
-  // This command doesn't know which bundler the dev server uses.
-  const { distDir } = await loadDistDirForDevServer(projectDir)
-  const lockfilePath = path.join(projectDir, distDir, 'lock')
-  const deadline = Date.now() + DEV_SERVER_DISCOVERY_TIMEOUT_MS
-
-  while (Date.now() < deadline) {
-    const serverUrl = readDevServerUrl(lockfilePath)
-    if (serverUrl) return serverUrl
-
-    await new Promise((resolve) =>
-      setTimeout(resolve, DEV_SERVER_DISCOVERY_RETRY_MS)
-    )
-  }
-
-  return printAndExit(
-    `Unable to discover a running Next.js dev server from ${lockfilePath}. Start next dev or pass --url.`
-  )
-}
-
-function readDevServerUrl(lockfilePath: string): URL | undefined {
-  const lockfileContent = readLockfileContent(lockfilePath)
-  const serverInfo = lockfileContent
-    ? parseDevServerInfo(lockfileContent)
-    : undefined
-  // A crashed server can leave a readable file after the OS releases its lock.
-  return serverInfo &&
-    typeof serverInfo.appUrl === 'string' &&
-    isProcessAlive(serverInfo.pid)
-    ? parseDevServerUrl(serverInfo.appUrl)
-    : undefined
-}
-
-function isProcessAlive(pid: unknown): boolean {
-  if (typeof pid !== 'number') return true
-  try {
-    process.kill(pid, 0)
-    return true
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === 'EPERM'
-  }
-}
-
-function getJsonErrorMessage(data: unknown): string | undefined {
+function getResponseError(data: unknown, status: number): string {
   if (
     typeof data === 'object' &&
     data !== null &&
@@ -439,11 +341,8 @@ function getJsonErrorMessage(data: unknown): string | undefined {
   ) {
     return data.error
   }
-  return undefined
-}
 
-function getResponseError(data: unknown, status: number): string {
-  return getJsonErrorMessage(data) ?? `Request failed with ${status}`
+  return `Request failed with ${status}`
 }
 
 function isRequestInsightsSnapshot(
@@ -469,22 +368,12 @@ function isRequestInsight(request: unknown): request is RequestInsight {
 }
 
 function parseDevServerUrl(value: string): URL {
-  let url: URL
-
-  try {
-    url = new URL(value)
-  } catch {
+  const url = tryParseDevServerUrl(value)
+  if (!url) {
     return printAndExit(
       `Invalid dev server URL "${value}". Pass a valid HTTP or HTTPS URL.`
     )
   }
-
-  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
-    return printAndExit(
-      `Invalid dev server URL "${value}". Pass a valid HTTP or HTTPS URL.`
-    )
-  }
-
   return url
 }
 
