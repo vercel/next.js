@@ -5,9 +5,7 @@ use std::{
     marker::PhantomData,
     mem::{replace, take},
     ops::{Deref, DerefMut},
-    panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
     sync::atomic::{AtomicU32, Ordering},
-    thread,
 };
 
 use auto_hash_map::AutoSet;
@@ -42,46 +40,43 @@ impl<T> StateInner<T> {
         self.invalidators.insert(invalidator);
     }
 
-    /// Sets the value and returns the old value and the drained invalidators.
+    /// Sets the value and returns the old value. Moves the readers to `invalidators`.
     ///
     /// The caller must release the lock before it drops the old value or invalidates the readers:
     /// both can reach into the backend, which takes task locks.
     #[must_use]
-    fn set_unconditionally(&mut self, value: T) -> (T, AutoSet<Invalidator>) {
-        (
-            replace(&mut self.value, value),
-            take(&mut self.invalidators),
-        )
+    fn set_unconditionally(&mut self, value: T, invalidators: &mut AutoSet<Invalidator>) -> T {
+        *invalidators = take(&mut self.invalidators);
+        replace(&mut self.value, value)
     }
 
-    /// Returns the panic of `update`, if any. The value might have changed in this case too, so the
-    /// invalidators are drained. The caller must continue the panic after it has invalidated the
-    /// readers.
+    /// Moves the readers to `invalidators` if `update` changed the value, or if it panics, since
+    /// the value might have changed in this case too.
     ///
-    /// See [`Self::set_unconditionally`] for the locking contract on the returned invalidators.
+    /// See [`Self::set_unconditionally`] for the locking contract on the invalidators.
     fn update_conditionally(
         &mut self,
         update: impl FnOnce(&mut T) -> bool,
-    ) -> (thread::Result<()>, AutoSet<Invalidator>) {
-        let result = catch_unwind(AssertUnwindSafe(|| update(&mut self.value)));
-        if matches!(result, Ok(false)) {
-            return (Ok(()), AutoSet::new());
+        invalidators: &mut AutoSet<Invalidator>,
+    ) {
+        // Moved before the update, so that the caller has them when `update` panics.
+        *invalidators = take(&mut self.invalidators);
+        if !update(&mut self.value) {
+            self.invalidators = take(invalidators);
         }
-        (result.map(|_| ()), take(&mut self.invalidators))
     }
 }
 
 impl<T: PartialEq> StateInner<T> {
-    /// Returns the replaced value, or `value` itself if it was equal to the stored one (with no
-    /// invalidators, since nothing changed). See [`Self::set_unconditionally`] for the locking
-    /// contract on the returned value and invalidators.
+    /// Returns the replaced value, or `value` itself if it was equal to the stored one (without
+    /// touching the readers, since nothing changed). See [`Self::set_unconditionally`] for the
+    /// locking contract on the returned value and invalidators.
     #[must_use]
-    fn set(&mut self, value: T) -> (T, Option<AutoSet<Invalidator>>) {
+    fn set(&mut self, value: T, invalidators: &mut AutoSet<Invalidator>) -> T {
         if self.value == value {
-            return (value, None);
+            return value;
         }
-        let (old, invalidators) = self.set_unconditionally(value);
-        (old, Some(invalidators))
+        self.set_unconditionally(value, invalidators)
     }
 }
 
@@ -172,18 +167,23 @@ impl Drop for UnfinishedChange<'_> {
     }
 }
 
-/// Invalidates every task that read a [`TransientState`] before it changed.
+/// Invalidates the tasks that read a [`TransientState`] before it changed when this is dropped,
+/// also when the change panics.
 ///
-/// Must be called *outside* the [`StateInner`] mutex guard; see
+/// Must be dropped *outside* the [`StateInner`] mutex guard; see
 /// [`debug_assert_no_state_lock_held`]. A [`State`] doesn't use this: its readers are invalidated
 /// by the backend, in the same step as the change.
-fn run_invalidators(invalidators: AutoSet<Invalidator>) {
-    debug_assert_no_state_lock_held();
-    if invalidators.is_empty() {
-        return;
+struct InvalidateOnDrop(AutoSet<Invalidator>);
+
+impl Drop for InvalidateOnDrop {
+    fn drop(&mut self) {
+        debug_assert_no_state_lock_held();
+        if self.0.is_empty() {
+            return;
+        }
+        let _span = trace_span!("state value changed").entered();
+        with_turbo_tasks(|tt| Invalidator::invalidate_all(take(&mut self.0), &**tt));
     }
-    let _span = trace_span!("state value changed").entered();
-    with_turbo_tasks(|tt| Invalidator::invalidate_all(invalidators, &**tt));
 }
 
 /// Read access to the value of a [`TransientState`], returned by [`TransientState::get`].
@@ -362,14 +362,15 @@ impl<T> State<T> {
         self.interior_mutator.mutate(|| mutate(&mut self.lock()))
     }
 
-    /// Like [`Self::mutate`], but `mutate` also returns the readers that the change invalidates.
+    /// Like [`Self::mutate`], but `mutate` also gets a list for the readers that the change
+    /// invalidates.
     /// The backend invalidates them in the same step, after the state's lock is released; see
     /// [`InteriorMutator::mutate_and_invalidate`].
     ///
     /// `before_invalidation` is a hook for tests, see [`Self::set_with_hook_for_testing`].
     fn mutate_and_invalidate<R>(
         &self,
-        mutate: impl FnOnce(&mut StateInner<T>) -> (R, AutoSet<Invalidator>),
+        mutate: impl FnOnce(&mut StateInner<T>, &mut AutoSet<Invalidator>) -> R,
         before_invalidation: impl FnOnce(),
     ) -> R {
         debug_assert_no_state_lock_held();
@@ -377,7 +378,8 @@ impl<T> State<T> {
             || {
                 // Returned with the result, so it's dropped after the readers were invalidated.
                 let unfinished_change = UnfinishedChange::new(&self.unfinished_changes);
-                let (result, invalidators) = mutate(&mut self.lock());
+                let mut invalidators = AutoSet::new();
+                let result = mutate(&mut self.lock(), &mut invalidators);
                 ((result, unfinished_change), invalidators)
             },
             before_invalidation,
@@ -452,7 +454,7 @@ impl<T> State<T> {
     #[doc(hidden)]
     pub fn set_with_hook_for_testing(&self, value: T, before_invalidation: impl FnOnce()) {
         let old = self.mutate_and_invalidate(
-            |inner| inner.set_unconditionally(value),
+            |inner, invalidators| inner.set_unconditionally(value, invalidators),
             before_invalidation,
         );
         drop(old);
@@ -468,13 +470,8 @@ impl<T: PartialEq> State<T> {
         if self.lock().value == value {
             return;
         }
-        let unused = self.mutate_and_invalidate(
-            |inner| {
-                let (unused, invalidators) = inner.set(value);
-                (unused, invalidators.unwrap_or_default())
-            },
-            || {},
-        );
+        let unused =
+            self.mutate_and_invalidate(|inner, invalidators| inner.set(value, invalidators), || {});
         drop(unused);
     }
 }
@@ -540,18 +537,20 @@ impl<T> TransientState<T> {
         }
     }
 
-    /// Applies `mutate` to the inner state, and then invalidates the readers it returns.
+    /// Applies `mutate` to the inner state, and then invalidates the readers that it adds to the
+    /// list, also when it panics.
     ///
     /// `before_invalidation` is a hook for tests, see [`Self::set_with_hook_for_testing`].
     fn mutate_and_invalidate<R>(
         &self,
-        mutate: impl FnOnce(&mut StateInner<T>) -> (R, AutoSet<Invalidator>),
+        mutate: impl FnOnce(&mut StateInner<T>, &mut AutoSet<Invalidator>) -> R,
         before_invalidation: impl FnOnce(),
     ) -> R {
+        // Dropped in reverse order: the change is finished after the readers were invalidated.
         let _unfinished_change = UnfinishedChange::new(&self.unfinished_changes);
-        let (result, invalidators) = mutate(&mut self.lock());
+        let mut invalidators = InvalidateOnDrop(AutoSet::new());
+        let result = mutate(&mut self.lock(), &mut invalidators.0);
         before_invalidation();
-        run_invalidators(invalidators);
         result
     }
 
@@ -597,7 +596,7 @@ impl<T> TransientState<T> {
     #[doc(hidden)]
     pub fn set_with_hook_for_testing(&self, value: T, before_invalidation: impl FnOnce()) {
         let old = self.mutate_and_invalidate(
-            |inner| inner.set_unconditionally(value),
+            |inner, invalidators| inner.set_unconditionally(value, invalidators),
             before_invalidation,
         );
         drop(old);
@@ -614,13 +613,13 @@ impl<T> TransientState<T> {
     /// the current value from the `update` function is not allowed and will
     /// result in incorrect cache invalidation.
     ///
-    /// When `update` panics, the value might have changed too, so the readers are invalidated
-    /// before the panic continues.
+    /// When `update` panics, the value might have changed too, so the readers are invalidated in
+    /// this case as well.
     pub fn update_conditionally(&self, update: impl FnOnce(&mut T) -> bool) {
-        let result = self.mutate_and_invalidate(|inner| inner.update_conditionally(update), || {});
-        if let Err(panic) = result {
-            resume_unwind(panic);
-        }
+        self.mutate_and_invalidate(
+            |inner, invalidators| inner.update_conditionally(update, invalidators),
+            || {},
+        );
     }
 }
 
@@ -628,13 +627,8 @@ impl<T: PartialEq> TransientState<T> {
     /// Update the current state when the `value` is different from the current
     /// value. `T` must implement [PartialEq] for this to work.
     pub fn set(&self, value: T) {
-        let unused = self.mutate_and_invalidate(
-            |inner| {
-                let (unused, invalidators) = inner.set(value);
-                (unused, invalidators.unwrap_or_default())
-            },
-            || {},
-        );
+        let unused =
+            self.mutate_and_invalidate(|inner, invalidators| inner.set(value, invalidators), || {});
         drop(unused);
     }
 }
