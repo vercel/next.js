@@ -280,27 +280,67 @@ describe('browser React timing transport', () => {
     })
   })
 
-  it('marks bounded client transport loss as partial observation', () => {
+  function measureComponents(count: number) {
+    for (let index = 0; index < count; index++) {
+      decoderPerformance.measure(`Page${index}`, {
+        start: index,
+        end: index + 1,
+        detail: { devtools: { trackGroup: 'Server Components ⚛' } },
+      })
+    }
+  }
+
+  it('drains a synchronous pass past the queue limit while connected', () => {
     jest.useFakeTimers({ doNotFake: ['performance'] })
     start()
     finish()
     spans.length = 0
     const ingest = receiver()
     setReactTimingSender((payload) => {
-      expect(payload.length).toBeLessThanOrEqual(64 * 1024)
       ingest.receive(JSON.parse(payload), payload.length)
     })
     const timing = createBrowserReactTiming({ [NEXT_REQUEST_ID_HEADER]: 'abc' })
-    timing.run(() => {
-      for (let index = 0; index < 257; index++) {
-        decoderPerformance.measure(`Page${index}`, {
-          start: index,
-          end: index + 1,
-          detail: { devtools: { trackGroup: 'Server Components ⚛' } },
-        })
-      }
-    })
+    timing.run(() => measureComponents(300))
     jest.runOnlyPendingTimers()
+    expect(
+      spans.filter((span) => span.name === 'ReactServerComponents.component')
+    ).toHaveLength(300)
+    expect(
+      spans.some((span) => span.name === 'ReactServerComponents.incomplete')
+    ).toBe(false)
+  })
+
+  it('does not mark a request errored for a rejected await', () => {
+    start()
+    finish()
+    spans.length = 0
+    const ingest = receiver()
+    for (const payload of [
+      message({ id: 'decoded:0', kind: 'await', outcome: 'errored' }),
+      message({ id: 'decoded:1', outcome: 'errored' }),
+    ]) {
+      ingest.receive(payload, JSON.stringify(payload).length)
+    }
+    expect(spans.map(({ name, status }) => ({ name, status }))).toEqual([
+      { name: 'ReactServerComponents.await', status: undefined },
+      { name: 'ReactServerComponents.component', status: 'error' },
+    ])
+  })
+
+  it('marks bounded client transport loss as partial observation', () => {
+    jest.useFakeTimers({ doNotFake: ['performance'] })
+    start()
+    finish()
+    spans.length = 0
+    const ingest = receiver()
+    setReactTimingSender(undefined)
+    const timing = createBrowserReactTiming({ [NEXT_REQUEST_ID_HEADER]: 'abc' })
+    timing.run(() => measureComponents(257))
+    jest.runOnlyPendingTimers()
+    setReactTimingSender((payload) => {
+      expect(payload.length).toBeLessThanOrEqual(64 * 1024)
+      ingest.receive(JSON.parse(payload), payload.length)
+    })
     expect(
       spans.filter((span) => span.name === 'ReactServerComponents.component')
     ).toHaveLength(256)
