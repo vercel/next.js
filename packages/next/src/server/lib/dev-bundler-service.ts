@@ -12,10 +12,7 @@ import {
 import { DevBundlerServiceSpan } from './trace/constants'
 import { subscribeRequestInsights } from './trace/request-insights'
 import { getTracer } from './trace/tracer'
-import {
-  createRequestInsightWindowDeltas,
-  type RequestInsight,
-} from '../../shared/lib/request-insights'
+import { createRequestInsightsPublisher } from '../../shared/lib/request-insights-live'
 
 /**
  * The DevBundlerService provides an interface to perform tasks with the
@@ -57,28 +54,13 @@ export class DevBundlerService {
     this.sendErrorsToBrowser = hotReloader.sendErrorsToBrowser.bind(hotReloader)
 
     if (requestInsightsEnabled) {
-      const sent = new WeakMap<
-        RequestInsight,
-        { spanOffset: number; fetchOffset: number }
-      >()
       this.unsubscribeRequestInsights = subscribeRequestInsights(
-        (insight, spanWindowStart) => {
-          let offsets = sent.get(insight)
-          if (!offsets) {
-            offsets = { spanOffset: 0, fetchOffset: 0 }
-            sent.set(insight, offsets)
-          }
-          for (const delta of createRequestInsightWindowDeltas(
+        createRequestInsightsPublisher((insight) => {
+          hotReloader.send({
+            type: HMR_MESSAGE_SENT_TO_BROWSER.REQUEST_INSIGHTS_WINDOW_UPDATE,
             insight,
-            spanWindowStart,
-            offsets
-          )) {
-            hotReloader.send({
-              type: HMR_MESSAGE_SENT_TO_BROWSER.REQUEST_INSIGHTS_WINDOW_UPDATE,
-              insight: delta,
-            })
-          }
-        }
+          })
+        })
       )
     }
   }
