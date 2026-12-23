@@ -334,7 +334,8 @@ async function handleRequest(
 
   const nextReq = NextRequestAdapter.fromNodeNextRequest(
     nodeNextReq,
-    signalFromNodeResponse(res)
+    signalFromNodeResponse(res),
+    { basePath: nextConfig.basePath }
   )
 
   const responseGenerator: ResponseGenerator = async ({
