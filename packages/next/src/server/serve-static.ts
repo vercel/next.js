@@ -19,11 +19,25 @@ send.mime.define({
   'image/heic': ['heic'],
 })
 
+export interface ServeStaticOptions {
+  acceptRanges?: boolean
+  cacheControl?: boolean
+  dotfiles?: 'allow' | 'deny' | 'ignore'
+  end?: number
+  etag?: boolean
+  extensions?: string[] | string | boolean
+  index?: string[] | string | boolean
+  lastModified?: boolean
+  maxAge?: string | number
+  root?: string
+  start?: number
+}
+
 export function serveStatic(
   req: IncomingMessage,
   res: ServerResponse,
   filePath: string,
-  opts?: Parameters<typeof send>[2]
+  opts?: ServeStaticOptions
 ): Promise<void> {
   return new Promise((resolve, reject) => {
     send(req, filePath, opts)
