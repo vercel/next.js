@@ -2,12 +2,7 @@
 // so that we test node runtime properly
 import { expectTypeOf } from 'expect-type'
 import { NextURL } from 'next/dist/server/web/next-url'
-import util from 'node:util'
-import type { IncomingMessage } from 'node:http'
-import {
-  NextRequest,
-  createLazyNodeNextRequest,
-} from 'next/dist/server/web/spec-extension/request'
+import { NextRequest } from 'next/dist/server/web/spec-extension/request'
 
 it('should have 1 required parameter for constructor', () => {
   expect(NextRequest.length).toBe(1)
@@ -133,69 +128,5 @@ it('serializes the normalized url lazily and only once when read first', () => {
     expect(serialize).toHaveBeenCalledTimes(1)
   } finally {
     serialize.mockRestore()
-  }
-})
-
-it('preserves lazy Node NextRequest headers identity, cookies sync, and util.inspect across materialization', async () => {
-  const fakeReq = {
-    method: 'GET',
-    headers: { host: 'example.com', cookie: 'a=1', 'x-init': 'yes' },
-  } as unknown as IncomingMessage
-  const req = createLazyNodeNextRequest(
-    fakeReq,
-    null,
-    'https://example.com/api',
-    () => new AbortController().signal
-  )
-
-  const headersRef = req.headers
-  expect(headersRef.get('x-init')).toBe('yes')
-  expect(req.cookies.get('a')?.value).toBe('1')
-  expect(util.inspect(headersRef)).toContain('x-init')
-  expect(util.inspect(req)).toContain('https://example.com/api')
-
-  // Materialize via clone() and verify earlier headersRef and cookies stay live
-  const cloned = req.clone()
-  expect(cloned.headers.get('x-init')).toBe('yes')
-
-  headersRef.set('x-after', 'live')
-  req.cookies.set('b', '2')
-  expect(req.headers).toBe(headersRef)
-  expect(req.headers.get('x-after')).toBe('live')
-  expect(req.headers.get('cookie')).toContain('b=2')
-  expect(req.clone().headers.get('x-after')).toBe('live')
-})
-
-it('supports every Request.prototype getter (including duplex, isReloadNavigation, isHistoryNavigation) on lazy Node NextRequest', () => {
-  const fakeReq = {
-    method: 'GET',
-    headers: { host: 'example.com' },
-  } as unknown as IncomingMessage
-  const lazyReq = createLazyNodeNextRequest(
-    fakeReq,
-    null,
-    'https://example.com/api',
-    () => new AbortController().signal
-  )
-  const nativeReq = new NextRequest('https://example.com/api', {
-    headers: { host: 'example.com' },
-  })
-
-  expect((lazyReq as unknown as Record<string, unknown>).duplex).toBe(
-    (nativeReq as unknown as Record<string, unknown>).duplex
-  )
-  expect(
-    (lazyReq as unknown as Record<string, unknown>).isReloadNavigation
-  ).toBe((nativeReq as unknown as Record<string, unknown>).isReloadNavigation)
-  expect(
-    (lazyReq as unknown as Record<string, unknown>).isHistoryNavigation
-  ).toBe((nativeReq as unknown as Record<string, unknown>).isHistoryNavigation)
-
-  for (const key of Object.getOwnPropertyNames(Request.prototype)) {
-    const desc = Object.getOwnPropertyDescriptor(Request.prototype, key)
-    if (!desc?.get) continue
-    expect(
-      () => (lazyReq as unknown as Record<string, unknown>)[key]
-    ).not.toThrow()
   }
 })

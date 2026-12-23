@@ -23,11 +23,11 @@ import { isThenable } from '../../../shared/lib/is-thenable'
 const NEXT_OTEL_PERFORMANCE_PREFIX = process.env.NEXT_OTEL_PERFORMANCE_PREFIX
 
 function getLocalSpanRecorder(): LocalSpanRecorder | undefined {
-  const recorder = getRegisteredLocalSpanRecorder()
-  if (recorder !== undefined && process.env.__NEXT_DEV_SERVER) {
-    return recorder
+  if (process.env.__NEXT_DEV_SERVER) {
+    return getRegisteredLocalSpanRecorder()
+  } else {
+    return undefined
   }
-  return undefined
 }
 
 const { context, propagation, trace, SpanStatusCode, SpanKind, ROOT_CONTEXT } =
@@ -179,7 +179,6 @@ interface NextTracer {
    * recording span is active.
    */
   isOpenTelemetryEnabled(): boolean
-  isTracingActive(): boolean
 
   /**
    * Whether the currently active context has a valid span context: an active
@@ -251,13 +250,6 @@ const clientTraceDataSetter: TextMapSetter<ClientTraceDataEntry[]> = {
 }
 
 class NextTracerImpl implements NextTracer {
-  public isTracingActive(): boolean {
-    if (NEXT_OTEL_PERFORMANCE_PREFIX) return true
-    const localRecorder = getLocalSpanRecorder()
-    if (localRecorder?.isLocalSpanRecordingEnabled()) return true
-    return this.isOpenTelemetryEnabled()
-  }
-
   public isOpenTelemetryEnabled(): boolean {
     const activeSpan = trace.getSpan(context.active())
     if (activeSpan?.isRecording()) {
