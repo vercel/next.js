@@ -96,9 +96,11 @@ export function Trace({
           setLocationMessage(`${kind} location unavailable.`)
           return
         }
-        await openInEditor(frame)
+        const opened = await openInEditor(frame)
         if (generation === locationGenerationRef.current)
-          setLocationMessage(null)
+          setLocationMessage(
+            opened ? null : `Could not open ${kind.toLowerCase()} location.`
+          )
       } catch {
         if (generation === locationGenerationRef.current)
           setLocationMessage(`Could not open ${kind.toLowerCase()} location.`)
