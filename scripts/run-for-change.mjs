@@ -77,7 +77,7 @@ const CHANGE_ITEM_GROUPS = {
   // only when one of these changes; canary pushes always run it.
   switchyard: [
     'packages/next/src/server/switchyard',
-    // Matches by prefix: switchyard.ts and every switchyard-*.ts module.
+    // The entry point for next start and standalone servers.
     'packages/next/src/server/lib/switchyard',
     'packages/next/src/server/lib/native-route.external.ts',
     'packages/next/src/server/lib/start-server.ts',

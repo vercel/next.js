@@ -151,8 +151,8 @@ export interface StartServerOptions {
   serverFastRefresh?: boolean
   /**
    * Set when another process owns the public port and forwards to this
-   * server (see `switchyard.ts`). Runs once this server listens, before the
-   * URLs print, and returns the public address.
+   * server (see `switchyard/bootstrap/start.ts`). Runs once this server
+   * listens, before the URLs print, and returns the public address.
    */
   beforeStartLog?: (privateServer: PrivateServer) => Promise<PublicServer>
   /**

@@ -1,4 +1,4 @@
-// Standalone servers and output file tracing use this entry point.
+// next start, standalone servers, and output file tracing use this entry point.
 export {
   isSwitchyardEnabled,
   startSwitchyard,
