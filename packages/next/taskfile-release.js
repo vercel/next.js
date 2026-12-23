@@ -28,8 +28,15 @@ function recordOutputs(dir, manifest, { exclude } = {}) {
 }
 
 function pruneDir(dir, expected, { exclude = [], prefix = '' } = {}) {
+  let entries
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true })
+  } catch (err) {
+    if (err && err.code === 'ENOENT') return 0
+    throw err
+  }
   let remaining = 0
-  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+  for (const entry of entries) {
     const full = path.join(dir, entry.name)
     const file = prefix + entry.name
     if (entry.isDirectory()) {
@@ -39,12 +46,20 @@ function pruneDir(dir, expected, { exclude = [], prefix = '' } = {}) {
         continue
       }
       if (pruneDir(full, expected, { exclude, prefix: dirPrefix }) === 0) {
-        fs.rmdirSync(full)
+        try {
+          fs.rmdirSync(full)
+        } catch (err) {
+          if (!err || err.code !== 'ENOENT') throw err
+        }
       } else {
         remaining++
       }
     } else if (!expected.has(file)) {
-      fs.unlinkSync(full)
+      try {
+        fs.unlinkSync(full)
+      } catch (err) {
+        if (!err || err.code !== 'ENOENT') throw err
+      }
     } else {
       remaining++
     }

@@ -2,6 +2,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   rmSync,
   writeFileSync,
 } from 'node:fs'
@@ -92,5 +93,39 @@ describe('packages/next/taskfile-release pruneDist', () => {
     expect(() => pruneDist(['unknown'], root)).toThrow(
       /Unknown next build prune target/
     )
+  })
+
+  it('serializes next#build after partial pruners in packages/next/turbo.json', () => {
+    const turbo = JSON.parse(
+      readFileSync(join(__dirname, '../../packages/next/turbo.json'), 'utf8')
+    )
+    expect(turbo.tasks.build.dependsOn).toContain('prune:code')
+    expect(turbo.tasks.build.dependsOn).toContain('prune:devtools')
+  })
+
+  it('tolerates already-removed stale files and empty directories without ENOENT', () => {
+    const nodeFs = require('node:fs') as typeof import('node:fs')
+    const origUnlinkSync = nodeFs.unlinkSync
+    const origRmdirSync = nodeFs.rmdirSync
+    try {
+      // Simulate another pruner deleting the same stale file and empty dir
+      // immediately before our unlinkSync/rmdirSync executes.
+      nodeFs.unlinkSync = ((target) => {
+        origUnlinkSync(target)
+        origUnlinkSync(target)
+      }) as typeof origUnlinkSync
+      nodeFs.rmdirSync = ((target) => {
+        origRmdirSync(target)
+        origRmdirSync(target)
+      }) as typeof origRmdirSync
+      pruneDist(['code'], root)
+    } finally {
+      nodeFs.unlinkSync = origUnlinkSync
+      nodeFs.rmdirSync = origRmdirSync
+    }
+
+    expect(existsSync(join(root, 'dist/server/keep.js'))).toBe(true)
+    expect(existsSync(join(root, 'dist/server/stale.js'))).toBe(false)
+    expect(existsSync(join(root, 'dist/stale-dir'))).toBe(false)
   })
 })
