@@ -319,8 +319,10 @@ export async function initialize(opts: {
     }
 
     const setupDevBundlerSpan = opts.startServerSpan
-      ? opts.startServerSpan.traceChild('setup-dev-bundler')
-      : trace('setup-dev-bundler')
+      ? opts.startServerSpan.traceChild('setup-dev-bundler', undefined, {
+          reportToOtel: true,
+        })
+      : trace('setup-dev-bundler', undefined, undefined, { reportToOtel: true })
     const { beginDevActivity, withDevActivity } =
       require('./trace/dev-activity') as typeof import('./trace/dev-activity')
     const setupActivity = beginDevActivity('setup-dev-bundler', {
@@ -427,6 +429,7 @@ export async function initialize(opts: {
     let developmentBundler = await withDevActivity(setupActivity, () =>
       setupDevBundlerSpan.traceAsyncFn(() =>
         setupDevBundler({
+          setupDevBundlerSpan,
           // Passed here but the initialization of this object happens below, doing the initialization before the setupDev call breaks.
           renderServer,
           appDir,

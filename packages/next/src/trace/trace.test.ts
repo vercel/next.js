@@ -18,6 +18,7 @@ import {
   flushAllTraces,
   getTraceEvents,
   initializeTraceState,
+  recordSpan,
   recordTraceEvents,
   type Span,
   trace,
@@ -187,6 +188,100 @@ describe('Trace', () => {
       expect(getTraceEvents()).toMatchObject([
         { timestamp: 123_456, duration: 5, startTime: 1_800_000_000_000 },
       ])
+    })
+
+    it('pairs local clocks using the shortest sample within bounded retries', () => {
+      const hrtime = jest
+        .spyOn(process.hrtime, 'bigint')
+        .mockReturnValueOnce(BigInt(1_000_000_000))
+        .mockReturnValueOnce(BigInt(1_050_000_000))
+        .mockReturnValueOnce(BigInt(1_100_000_000))
+        .mockReturnValueOnce(BigInt(1_120_000_000))
+        .mockReturnValueOnce(BigInt(1_200_000_000))
+        .mockReturnValueOnce(BigInt(1_230_000_000))
+      const wallTime = jest
+        .spyOn(Date, 'now')
+        .mockReturnValueOnce(1_700_000_000_050)
+        .mockReturnValueOnce(1_700_000_000_120)
+        .mockReturnValueOnce(1_700_000_000_230)
+      try {
+        const span = trace('interrupted capture', undefined, undefined, {
+          reportToOtel: true,
+        })
+        span.stop(BigInt(1_100_000_000))
+        expect(getTraceEvents()).toMatchObject([
+          {
+            timestamp: 1_100_000,
+            startTime: 1_700_000_000_120,
+            duration: 0,
+          },
+        ])
+        expect(hrtime).toHaveBeenCalledTimes(6)
+        expect(wallTime).toHaveBeenCalledTimes(3)
+      } finally {
+        hrtime.mockRestore()
+        wallTime.mockRestore()
+      }
+    })
+
+    it('keeps completed observations on the local clock after descheduling', () => {
+      const epoch = BigInt(1_700_000_000_000_000_000)
+      let monotonic = BigInt(5_000_000_000)
+      let wallTimeMs = 1_700_000_000_000
+      const hrtime = jest
+        .spyOn(process.hrtime, 'bigint')
+        .mockImplementation(() => monotonic)
+      const wallTime = jest
+        .spyOn(Date, 'now')
+        .mockImplementationOnce(() => {
+          monotonic += BigInt(50_000_000)
+          wallTimeMs += 50
+          return wallTimeMs
+        })
+        .mockImplementation(() => wallTimeMs)
+      try {
+        recordSpan({
+          name: 'completed native observation',
+          startTime: epoch - BigInt(15_000_000),
+          endTime: epoch,
+        })
+        expect(getTraceEvents()).toMatchObject([
+          {
+            name: 'completed native observation',
+            timestamp: 4_985_000,
+            startTime: 1_699_999_999_985,
+            duration: 15_000,
+          },
+        ])
+      } finally {
+        hrtime.mockRestore()
+        wallTime.mockRestore()
+      }
+    })
+
+    it('backdates both clocks for a selected span with a wall-only start', () => {
+      const now = 1_800_000_000_000
+      const wall = jest.spyOn(Date, 'now').mockReturnValue(now)
+      const monotonic = jest
+        .spyOn(process.hrtime, 'bigint')
+        .mockReturnValue(BigInt(1_000_000_000))
+      try {
+        trace('process session', undefined, undefined, {
+          wallStartTimeMs: now - 50,
+          reportToOtel: true,
+        }).stop()
+        expect(getTraceEvents()).toMatchObject([
+          {
+            name: 'process session',
+            startTime: now - 50,
+            timestamp: 950_000,
+            duration: 50_000,
+          },
+        ])
+      } finally {
+        monotonic.mockRestore()
+        wall.mockRestore()
+      }
     })
 
     it('records a backdated child under its numeric parent', () => {

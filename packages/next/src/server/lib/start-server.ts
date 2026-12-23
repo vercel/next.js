@@ -44,8 +44,8 @@ import {
 } from './app-info-log'
 import type { AgentFilesResult } from './generate-agent-files'
 import { validateTurboNextConfig } from '../../lib/turbopack-warning'
-import type { Span } from '../../trace'
 import {
+  type Span,
   flushAllTraces,
   exportTraceState,
   initializeTraceState,
@@ -63,6 +63,18 @@ import {
 
 const debug = setupDebug('next:start-server')
 let startServerSpan: Span | undefined
+let devServerSessionSpan: Span | undefined
+
+function finalizeDevSession(reason: string) {
+  devServerSessionSpan?.setAttribute('exit.reason', reason)
+  devServerSessionSpan?.stop()
+  flushAllTraces()
+  if (devServerSessionSpan) {
+    const { closeReporting } =
+      require('./trace/local-span-replay.node') as typeof import('./trace/local-span-replay.node')
+    closeReporting()
+  }
+}
 
 /**
  * Get the process ID (PID) of the process using the specified port
@@ -293,6 +305,7 @@ export async function startServer(
   process.title = `next-server (v${process.env.__NEXT_VERSION})`
   let handlersReady = () => {}
   let handlersError = () => {}
+  let memoryRestartStarted = false
 
   let handlersPromise: Promise<void> | undefined = new Promise<void>(
     (resolve, reject) => {
@@ -358,15 +371,21 @@ export async function startServer(
         devMemoryThresholdRestart,
         v8.getHeapStatistics
       )
-      if (memoryRestartStats) {
+      if (memoryRestartStats && !memoryRestartStarted) {
+        memoryRestartStarted = true
         Log.warn(
           `Server is approaching the used memory threshold, restarting...`
         )
-        trace('server-restart-close-to-memory-threshold', undefined, {
-          'memory.heapSizeLimit': String(memoryRestartStats.heap_size_limit),
-          'memory.heapUsed': String(memoryRestartStats.used_heap_size),
-        }).stop()
-        flushAllTraces()
+        trace(
+          'server-restart-close-to-memory-threshold',
+          undefined,
+          {
+            'memory.heapSizeLimit': String(memoryRestartStats.heap_size_limit),
+            'memory.heapUsed': String(memoryRestartStats.used_heap_size),
+          },
+          { reportToOtel: true }
+        ).stop()
+        finalizeDevSession('memory-threshold')
         process.exit(RESTART_EXIT_CODE)
       }
     }
@@ -630,7 +649,8 @@ export async function startServer(
             ])
 
             // Flush any remaining traces to the trace file on shutdown
-            flushAllTraces()
+            if (isDev) finalizeDevSession(signal)
+            else flushAllTraces()
 
             // Flush telemetry if this is a dev server
             if (isDev) {
@@ -835,9 +855,10 @@ export async function startServer(
           filename
         )}. Restarting the server to apply the changes...`
       )
+      finalizeDevSession('config-change')
       process.exit(RESTART_EXIT_CODE)
     })
-    wp.on('remove', (removedPath: string) => {
+    wp.on('remove', async (removedPath: string) => {
       if (dirWatchPaths.includes(removedPath)) {
         Log.error(
           `The directory at "${removedPath}" was deleted.\n\n` +
@@ -846,6 +867,7 @@ export async function startServer(
             'Deleting this directory while Next.js is running can lead to ' +
             'undefined behavior. Restarting the server to recover...'
         )
+        finalizeDevSession('output-directory-removed')
         process.exit(RESTART_EXIT_CODE)
       }
     })
@@ -908,33 +930,68 @@ if (process.env.NEXT_PRIVATE_WORKER && process.send) {
         .isDev
         ? { startTime: getTimestamp(), attributes }
         : undefined
-      startServerSpan = trace('start-dev-server', undefined, attributes)
       initializeTraceState({
-        ...exportTraceState(),
-        defaultParentSpanId: startServerSpan.getId(),
+        lastId: Number(process.env.NEXT_PRIVATE_TRACE_LAST_ID ?? 0),
       })
-      const result = await startServerSpan
-        .traceAsyncFn(() => startServer(msg.nextWorkerOptions, devStartup))
-        .then(
-          (started) => {
-            devStartup?.activity?.finish()
-            return started
-          },
-          (error) => {
-            devStartup?.activity?.finish('error', undefined, error)
-            throw error
+      if (devStartup) {
+        devServerSessionSpan = trace(
+          'dev-server-session',
+          undefined,
+          { ...enabledFeaturesFromParent, ...rageRestartAttrsFromParent },
+          {
+            reportToOtel: true,
+            reportingRoot: true,
+            parent: null,
+            wallStartTimeMs: Math.floor(performance.timeOrigin),
           }
         )
-      const memoryUsage = process.memoryUsage()
-      startServerSpan.setAttribute('memory.rss', String(memoryUsage.rss))
-      startServerSpan.setAttribute(
-        'memory.heapTotal',
-        String(memoryUsage.heapTotal)
-      )
-      startServerSpan.setAttribute(
-        'memory.heapUsed',
-        String(memoryUsage.heapUsed)
-      )
+      }
+      startServerSpan = devServerSessionSpan
+        ? devServerSessionSpan.traceChild('start-dev-server', attributes, {
+            reportToOtel: true,
+          })
+        : trace('start-dev-server', undefined, attributes)
+      const startupSpan = startServerSpan
+      initializeTraceState({
+        ...exportTraceState(),
+        defaultParentSpanId: startupSpan.getId(),
+      })
+      const result = await startupSpan.traceAsyncFn(async () => {
+        try {
+          const started = await startServer(msg.nextWorkerOptions, devStartup)
+          devStartup?.activity?.finish()
+          const memoryUsage = process.memoryUsage()
+          startupSpan.setAttribute('memory.rss', String(memoryUsage.rss))
+          startupSpan.setAttribute(
+            'memory.heapTotal',
+            String(memoryUsage.heapTotal)
+          )
+          startupSpan.setAttribute(
+            'memory.heapUsed',
+            String(memoryUsage.heapUsed)
+          )
+          if (devServerSessionSpan) {
+            const { getSessionAttributes } =
+              require('../../trace/session') as typeof import('../../trace/session')
+            const { traceGlobals } =
+              require('../../trace/shared') as typeof import('../../trace/shared')
+            const metadata = getSessionAttributes(
+              msg.nextWorkerOptions.dir,
+              'dev',
+              !!process.env.TURBOPACK,
+              traceGlobals.get('telemetry')
+            )
+            for (const [key, value] of Object.entries(metadata)) {
+              startupSpan.setAttribute(key, value)
+              devServerSessionSpan.setAttribute(key, value)
+            }
+          }
+          return started
+        } catch (error) {
+          devStartup?.activity?.finish('error', undefined, error)
+          throw error
+        }
+      })
       process.send({
         nextServerReady: true,
         port: process.env.PORT,

@@ -26,6 +26,13 @@ export function hrTimeToMilliseconds([seconds, nanoseconds]: readonly [
   return seconds * 1000 + nanoseconds / 1_000_000
 }
 
+export function toHrTime(nanoseconds: bigint): [number, number] {
+  return [
+    Number(nanoseconds / BigInt(1_000_000_000)),
+    Number(nanoseconds % BigInt(1_000_000_000)),
+  ]
+}
+
 /**
  * Takes OpenTelemetry client trace data and the `clientTraceMetadata` option configured in the Next.js config (currently
  * experimental) and returns a filtered/allowed list of client trace data entries.

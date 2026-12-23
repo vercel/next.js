@@ -52,11 +52,13 @@ export class ProfilingPlugin {
     stopHook: any,
     {
       parentSpan,
+      reportToOtel = false,
       attrs,
       onStart,
       onStop,
     }: {
       parentSpan?: (...params: any[]) => Span
+      reportToOtel?: boolean
       attrs?: any
       onStart?: (span: Span, ...params: any[]) => void
       onStop?: (span: Span, ...params: any[]) => void
@@ -68,9 +70,9 @@ export class ProfilingPlugin {
       (...params: any[]) => {
         const name = typeof spanName === 'function' ? spanName() : spanName
         const attributes = attrs ? attrs(...params) : attrs
-        span = parentSpan
-          ? parentSpan(...params).traceChild(name, attributes)
-          : this.runWebpackSpan.traceChild(name, attributes)
+        span = (
+          parentSpan ? parentSpan(...params) : this.runWebpackSpan
+        ).traceChild(name, attributes, { reportToOtel })
 
         if (onStart) onStart(span, ...params)
       }
@@ -96,6 +98,7 @@ export class ProfilingPlugin {
       {
         parentSpan: () =>
           webpackInvalidSpans.get(compiler) || this.runWebpackSpan,
+        reportToOtel: true,
         attrs: () => ({ name: compiler.name }),
         onStart: (span, compilation) => {
           spans.set(compilation, span)
@@ -111,9 +114,11 @@ export class ProfilingPlugin {
         compiler.hooks.invalid,
         compiler.hooks.done,
         {
+          reportToOtel: true,
           onStart: (span) => webpackInvalidSpans.set(compiler, span),
           onStop: () => webpackInvalidSpans.delete(compiler),
           attrs: (fileName: any) => ({
+            'next.span_type': 'webpack-invalidated',
             trigger: fileName
               ? path.relative(this.rootDir, fileName).replaceAll(path.sep, '/')
               : 'manual',
@@ -130,6 +135,7 @@ export class ProfilingPlugin {
     })
 
     this.traceHookPair('make', compiler.hooks.make, compiler.hooks.finishMake, {
+      reportToOtel: true,
       parentSpan: (compilation) => {
         const compilationSpan = spans.get(compilation)
         if (!compilationSpan) {
@@ -233,6 +239,7 @@ export class ProfilingPlugin {
           compilation.hooks.seal,
           compilation.hooks.afterSeal,
           {
+            reportToOtel: true,
             parentSpan: () => spans.get(compilation)!,
             onStart(span) {
               sealSpanByCompilation.set(compilation, span)
@@ -268,6 +275,7 @@ export class ProfilingPlugin {
           compilation.hooks.beforeChunks,
           compilation.hooks.afterChunks,
           {
+            reportToOtel: true,
             parentSpan: () =>
               sealSpanByCompilation.get(compilation) || spans.get(compilation)!,
           }
@@ -277,6 +285,7 @@ export class ProfilingPlugin {
           compilation.hooks.optimize,
           compilation.hooks.reviveModules,
           {
+            reportToOtel: true,
             parentSpan: () =>
               sealSpanByCompilation.get(compilation) || spans.get(compilation)!,
           }
@@ -286,6 +295,7 @@ export class ProfilingPlugin {
           compilation.hooks.optimizeModules,
           compilation.hooks.afterOptimizeModules,
           {
+            reportToOtel: true,
             parentSpan: () =>
               sealSpanByCompilation.get(compilation) || spans.get(compilation)!,
           }
@@ -295,6 +305,7 @@ export class ProfilingPlugin {
           compilation.hooks.optimizeChunks,
           compilation.hooks.afterOptimizeChunks,
           {
+            reportToOtel: true,
             parentSpan: () =>
               sealSpanByCompilation.get(compilation) || spans.get(compilation)!,
           }
@@ -304,6 +315,7 @@ export class ProfilingPlugin {
           compilation.hooks.optimizeTree,
           compilation.hooks.afterOptimizeTree,
           {
+            reportToOtel: true,
             parentSpan: () =>
               sealSpanByCompilation.get(compilation) || spans.get(compilation)!,
           }
@@ -313,6 +325,7 @@ export class ProfilingPlugin {
           compilation.hooks.optimizeChunkModules,
           compilation.hooks.afterOptimizeChunkModules,
           {
+            reportToOtel: true,
             parentSpan: () =>
               sealSpanByCompilation.get(compilation) || spans.get(compilation)!,
           }
@@ -322,6 +335,7 @@ export class ProfilingPlugin {
           compilation.hooks.beforeModuleHash,
           compilation.hooks.afterModuleHash,
           {
+            reportToOtel: true,
             parentSpan: () =>
               sealSpanByCompilation.get(compilation) || spans.get(compilation)!,
           }

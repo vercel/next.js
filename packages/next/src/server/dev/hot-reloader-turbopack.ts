@@ -1,4 +1,3 @@
-import { trace } from '../../trace'
 import { startCompilePathSpan, type CompileOutcome } from './compile-trace'
 import { beginDevActivity } from '../lib/trace/dev-activity'
 import { normalizeSpanStoreAttributes } from '../lib/trace/span-attributes'
@@ -67,6 +66,7 @@ import {
   clearModuleContext,
 } from '../lib/render-server'
 import { denormalizePagePath } from '../../shared/lib/page-path/denormalize-page-path'
+import { trace } from '../../trace'
 import {
   AssetMapper,
   type ChangeSubscriptions,
@@ -440,9 +440,12 @@ export async function createHotReloaderTurbopack(
     opts.fsChecker.rewrites.beforeFiles.length > 0 ||
     opts.fsChecker.rewrites.fallback.length > 0
 
-  const hotReloaderSpan = trace('hot-reloader', undefined, {
-    version: process.env.__NEXT_VERSION as string,
-  })
+  const hotReloaderSpan = trace(
+    'hot-reloader',
+    undefined,
+    { version: process.env.__NEXT_VERSION as string },
+    { parent: opts.setupDevBundlerSpan, reportToOtel: true }
+  )
   // Ensure the hotReloaderSpan is flushed immediately as it's the parentSpan for all processing
   // of the current `next dev` invocation.
   hotReloaderSpan.stop()
@@ -2098,7 +2101,8 @@ export async function createHotReloaderTurbopack(
                 parsedData.spanName,
                 msToNs(parsedData.startTime),
                 msToNs(parsedData.endTime),
-                parsedData.attributes
+                parsedData.attributes,
+                { reportToOtel: parsedData.reportToOtel === true }
               )
               break
             }
@@ -2114,7 +2118,8 @@ export async function createHotReloaderTurbopack(
                 parsedData.event,
                 start,
                 end,
-                attributes
+                attributes,
+                { reportToOtel: parsedData.reportToOtel === true }
               )
               beginDevActivity('client-hmr-latency', {
                 attributes: normalizeSpanStoreAttributes(attributes),

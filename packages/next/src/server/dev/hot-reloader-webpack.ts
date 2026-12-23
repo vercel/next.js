@@ -301,6 +301,7 @@ export default class HotReloaderWebpack implements NextJsHotReloaderInterface {
       onDevServerCleanup,
       hasVulnerabilityInsight,
       hasInstrumentationInject,
+      parentSpan,
     }: {
       config: NextConfigComplete
       isSrcDir: boolean
@@ -317,6 +318,7 @@ export default class HotReloaderWebpack implements NextJsHotReloaderInterface {
       onDevServerCleanup: ((listener: () => Promise<void>) => void) | undefined
       hasVulnerabilityInsight: Promise<boolean>
       hasInstrumentationInject: boolean
+      parentSpan?: Span
     }
   ) {
     this.hasAppRouterEntrypoints = false
@@ -341,9 +343,12 @@ export default class HotReloaderWebpack implements NextJsHotReloaderInterface {
     this.config = config
     this.previewProps = previewProps
     this.rewrites = rewrites
-    this.hotReloaderSpan = trace('hot-reloader', undefined, {
-      version: process.env.__NEXT_VERSION as string,
-    })
+    this.hotReloaderSpan = trace(
+      'hot-reloader',
+      undefined,
+      { version: process.env.__NEXT_VERSION as string },
+      { parent: parentSpan, reportToOtel: true }
+    )
     // Ensure the hotReloaderSpan is flushed immediately as it's the parentSpan for all processing
     // of the current `next dev` invocation.
     this.hotReloaderSpan.stop()
@@ -516,6 +521,7 @@ export default class HotReloaderWebpack implements NextJsHotReloaderInterface {
           let traceChild:
             | {
                 name: string
+                reportToOtel?: boolean
                 startTime?: bigint
                 endTime?: bigint
                 attrs?: Record<string, number | string | undefined | string[]>
@@ -529,6 +535,7 @@ export default class HotReloaderWebpack implements NextJsHotReloaderInterface {
             case 'span-end': {
               traceChild = {
                 name: payload.spanName,
+                reportToOtel: payload.reportToOtel === true,
                 startTime:
                   BigInt(Math.floor(payload.startTime)) *
                   MILLISECONDS_IN_NANOSECOND,
@@ -542,6 +549,7 @@ export default class HotReloaderWebpack implements NextJsHotReloaderInterface {
             case 'client-hmr-latency': {
               traceChild = {
                 name: payload.event,
+                reportToOtel: payload.reportToOtel === true,
                 startTime:
                   BigInt(payload.startTime) * MILLISECONDS_IN_NANOSECOND,
                 endTime: BigInt(payload.endTime) * MILLISECONDS_IN_NANOSECOND,
@@ -672,7 +680,8 @@ export default class HotReloaderWebpack implements NextJsHotReloaderInterface {
               traceChild.name,
               traceChild.startTime,
               traceChild.endTime,
-              { ...traceChild.attrs, clientId: payload.id }
+              { ...traceChild.attrs, clientId: payload.id },
+              { reportToOtel: traceChild.reportToOtel }
             )
           }
         } catch (_) {
@@ -770,7 +779,7 @@ export default class HotReloaderWebpack implements NextJsHotReloaderInterface {
         )
 
       const entrypoints = await webpackConfigSpan
-        .traceChild('create-entrypoints')
+        .traceChild('create-entrypoints', undefined, { reportToOtel: true })
         .traceAsyncFn(() =>
           createEntrypoints({
             appDir: this.appDir,

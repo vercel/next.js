@@ -74,7 +74,10 @@ async function webpackBuildWithWorker(
       },
     })
     if (nextBuildSpan && curResult.debugTraceEvents) {
-      recordTraceEvents(curResult.debugTraceEvents)
+      recordTraceEvents(
+        curResult.debugTraceEvents,
+        curResult.debugTraceSelections
+      )
     }
     // destroy worker so it's not sticking around using memory
     await worker.shutdown()
@@ -135,7 +138,10 @@ export async function webpackBuild(
   | Awaited<ReturnType<typeof import('./impl').webpackBuildImpl>>
 > {
   const nextBuildSpan = NextBuildContext.nextBuildSpan!
-  return nextBuildSpan.traceChild('run-webpack').traceAsyncFn(async () => {
+  const runWebpackSpan = nextBuildSpan.traceChild('run-webpack', undefined, {
+    reportToOtel: true,
+  })
+  return runWebpackSpan.traceAsyncFn(async () => {
     if (withWorker) {
       debug('using separate compiler workers')
       return await webpackBuildWithWorker(compilerNames)

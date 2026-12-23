@@ -134,9 +134,11 @@ import {
   clearServerRuntimeErrors,
   recordServerRuntimeError,
 } from '../../mcp/tools/next-instance-error-state'
+import type { Span } from '../../../trace'
 import { workAsyncStorage } from '../../app-render/work-async-storage.external'
 
 export type SetupOpts = {
+  setupDevBundlerSpan?: Span
   renderServer: LazyRenderServerInstance
   dir: string
   turbo?: boolean
@@ -326,6 +328,7 @@ async function startWatcher(
               require('../../dev/hot-reloader-webpack') as typeof import('../../dev/hot-reloader-webpack')
             ).default
         return new HotReloader(opts.dir, {
+          parentSpan: opts.setupDevBundlerSpan,
           isSrcDir: opts.isSrcDir,
           appDir,
           pagesDir,
