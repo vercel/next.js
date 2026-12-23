@@ -24,9 +24,9 @@ Default: diagnose. Edit only on explicit request.
   commands to skip lockfile discovery. Otherwise, omit `--url` and let the CLI
   discover the server. The server retains up to 500 completed requests.
   If it reports that Request Insights is disabled, say so and ask before
-  setting `experimental.requestInsights: true` in `next.config`. Once the user
-  agrees, restart the same development command, wait until it is ready, and
-  reproduce the affected request once. State that an unrecorded original
+  removing `experimental.requestInsights: false` from `next.config`. Once the
+  user agrees, restart the same development command, wait until it is ready,
+  and reproduce the affected request once. State that an unrecorded original
   request cannot be recovered.
   Read the result with **Reading a dev timeline** below.
 
