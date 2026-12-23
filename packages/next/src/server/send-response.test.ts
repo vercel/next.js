@@ -880,4 +880,109 @@ describe('sendResponse', () => {
     await expect(fetch(`${baseUrl}/string-chunk`)).rejects.toThrow()
     expect(stringChunkRejected).toBe(true)
   })
+
+  it('uses the single-writeHead buffered fast path even when preset ASCII headers like Vary are on res', async () => {
+    let writeHeadArrayCalls = 0
+    let usedSyncPath = false
+    server = http.createServer(async (req, res) => {
+      const origWriteHead = res.writeHead
+      res.writeHead = function (...args: Parameters<typeof res.writeHead>) {
+        if (Array.isArray(args[1]) || Array.isArray(args[2])) {
+          writeHeadArrayCalls++
+        }
+        return origWriteHead.apply(this, args)
+      } as typeof res.writeHead
+
+      if (req.url === '/vary-native-writehead') {
+        // Restore native writeHead identity so the fast path engages
+        res.writeHead = http.ServerResponse.prototype.writeHead
+        res.appendHeader('vary', 'rsc, next-router-state-tree')
+        res.setHeader('x-preset', 'keep-me')
+        const response = NextResponse.json(
+          { ok: true },
+          {
+            headers: {
+              Vary: 'Origin',
+              'x-preset': 'should-not-override',
+              'x-added': 'yes',
+            },
+          }
+        )
+        const ret = sendResponseSyncOrAsync(
+          new NodeNextRequest(req),
+          new NodeNextResponse(res),
+          response,
+          undefined,
+          true
+        )
+        usedSyncPath = ret === undefined
+        if (ret) await ret
+        return
+      }
+
+      if (req.url === '/non-ascii-preset') {
+        res.writeHead = http.ServerResponse.prototype.writeHead
+        res.setHeader('x-latin', 'caf\xe9')
+        await sendResponse(
+          new NodeNextRequest(req),
+          new NodeNextResponse(res),
+          NextResponse.json({ ok: true })
+        )
+        return
+      }
+
+      if (req.url === '/non-ascii-preset-stream') {
+        res.writeHead = http.ServerResponse.prototype.writeHead
+        res.setHeader('x-latin', 'caf\xe9')
+        const stream = new ReadableStream({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode('{"ok":true}'))
+            controller.close()
+          },
+        })
+        await sendResponse(
+          new NodeNextRequest(req),
+          new NodeNextResponse(res),
+          new Response(stream, {
+            headers: { 'content-type': 'application/json' },
+          })
+        )
+        return
+      }
+
+      // Wrapped writeHead must still work safely via the general path
+      res.appendHeader('vary', 'rsc')
+      await sendResponse(
+        new NodeNextRequest(req),
+        new NodeNextResponse(res),
+        NextResponse.json({ wrapped: true })
+      )
+    })
+
+    const baseUrl = await listen(server)
+
+    const fastRes = await fetch(`${baseUrl}/vary-native-writehead`)
+    expect(usedSyncPath).toBe(true)
+    expect(fastRes.status).toBe(200)
+    expect(fastRes.headers.get('vary')).toBe(
+      'rsc, next-router-state-tree, Origin'
+    )
+    expect(fastRes.headers.get('x-preset')).toBe('keep-me')
+    expect(fastRes.headers.get('x-added')).toBe('yes')
+    expect(fastRes.headers.get('content-length')).toBe('11')
+    expect(await fastRes.json()).toEqual({ ok: true })
+
+    const latinRes = await fetch(`${baseUrl}/non-ascii-preset`)
+    const latinStreamRes = await fetch(`${baseUrl}/non-ascii-preset-stream`)
+    expect(latinRes.status).toBe(200)
+    expect(latinRes.headers.get('x-latin')).toBe(
+      latinStreamRes.headers.get('x-latin')
+    )
+    expect(await latinRes.json()).toEqual({ ok: true })
+
+    const wrappedRes = await fetch(`${baseUrl}/wrapped`)
+    expect(writeHeadArrayCalls).toBe(0)
+    expect(wrappedRes.headers.get('vary')).toBe('rsc')
+    expect(await wrappedRes.json()).toEqual({ wrapped: true })
+  })
 })
