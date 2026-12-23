@@ -752,8 +752,11 @@
       "dependsOn": [
         "^build",
         "next#prune:code",
+        "next#build:docs",
         "next#prune:devtools",
+        "@next/codemod#build",
         "@next/mcp#build",
+        "@next/routing#build",
         "@next/third-parties#build",
         "@next/swc#ci:build-native",
         "//#ci:fetch-test-timings"
@@ -810,8 +813,11 @@
       "dependsOn": [
         "^build",
         "next#prune:code",
+        "next#build:docs",
         "next#prune:devtools",
+        "@next/codemod#build",
         "@next/mcp#build",
+        "@next/routing#build",
         "@next/third-parties#build",
         "@next/swc#ci:build-native",
         "//#ci:fetch-test-timings"
@@ -868,8 +874,11 @@
       "dependsOn": [
         "^build",
         "next#prune:code",
+        "next#build:docs",
         "next#prune:devtools",
+        "@next/codemod#build",
         "@next/mcp#build",
+        "@next/routing#build",
         "@next/third-parties#build",
         "@next/swc#ci:build-native",
         "//#ci:fetch-test-timings"
@@ -926,8 +935,11 @@
       "dependsOn": [
         "^build",
         "next#prune:code",
+        "next#build:docs",
         "next#prune:devtools",
+        "@next/codemod#build",
         "@next/mcp#build",
+        "@next/routing#build",
         "@next/third-parties#build",
         "@next/swc#ci:build-native",
         "//#ci:fetch-test-timings"
@@ -984,8 +996,11 @@
       "dependsOn": [
         "^build",
         "next#prune:code",
+        "next#build:docs",
         "next#prune:devtools",
+        "@next/codemod#build",
         "@next/mcp#build",
+        "@next/routing#build",
         "@next/third-parties#build",
         "@next/swc#ci:build-native",
         "//#ci:fetch-test-timings"
@@ -1042,8 +1057,11 @@
       "dependsOn": [
         "^build",
         "next#prune:code",
+        "next#build:docs",
         "next#prune:devtools",
+        "@next/codemod#build",
         "@next/mcp#build",
+        "@next/routing#build",
         "@next/third-parties#build",
         "@next/swc#ci:build-native",
         "//#ci:fetch-test-timings"
@@ -1100,8 +1118,11 @@
       "dependsOn": [
         "^build",
         "next#prune:code",
+        "next#build:docs",
         "next#prune:devtools",
+        "@next/codemod#build",
         "@next/mcp#build",
+        "@next/routing#build",
         "@next/third-parties#build",
         "@next/swc#ci:build-native",
         "//#ci:fetch-test-timings"
@@ -1162,8 +1183,11 @@
       "dependsOn": [
         "^build",
         "next#prune:code",
+        "next#build:docs",
         "next#prune:devtools",
+        "@next/codemod#build",
         "@next/mcp#build",
+        "@next/routing#build",
         "@next/third-parties#build",
         "@next/swc#ci:build-native",
         "//#ci:fetch-test-timings"
@@ -1224,8 +1248,11 @@
       "dependsOn": [
         "^build",
         "next#prune:code",
+        "next#build:docs",
         "next#prune:devtools",
+        "@next/codemod#build",
         "@next/mcp#build",
+        "@next/routing#build",
         "@next/third-parties#build",
         "@next/swc#ci:build-native",
         "//#ci:fetch-test-timings"
@@ -1286,8 +1313,11 @@
       "dependsOn": [
         "^build",
         "next#prune:code",
+        "next#build:docs",
         "next#prune:devtools",
+        "@next/codemod#build",
         "@next/mcp#build",
+        "@next/routing#build",
         "@next/third-parties#build",
         "@next/swc#ci:build-native",
         "//#ci:fetch-test-timings"
@@ -1348,8 +1378,11 @@
       "dependsOn": [
         "^build",
         "next#prune:code",
+        "next#build:docs",
         "next#prune:devtools",
+        "@next/codemod#build",
         "@next/mcp#build",
+        "@next/routing#build",
         "@next/third-parties#build",
         "@next/swc#ci:build-native",
         "//#ci:fetch-test-timings"
@@ -1410,8 +1443,11 @@
       "dependsOn": [
         "^build",
         "next#prune:code",
+        "next#build:docs",
         "next#prune:devtools",
+        "@next/codemod#build",
         "@next/mcp#build",
+        "@next/routing#build",
         "@next/third-parties#build",
         "@next/swc#ci:build-native",
         "//#ci:fetch-test-timings"
@@ -1472,8 +1508,11 @@
       "dependsOn": [
         "^build",
         "next#prune:code",
+        "next#build:docs",
         "next#prune:devtools",
+        "@next/codemod#build",
         "@next/mcp#build",
+        "@next/routing#build",
         "@next/third-parties#build",
         "@next/swc#ci:build-native",
         "//#ci:fetch-test-timings"
