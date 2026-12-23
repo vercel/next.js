@@ -137,6 +137,7 @@ describe('app-route-response-delivery', () => {
       text: '{"ok":true}',
       clonedText: '{"ok":true}',
       bodyUsed: true,
+      liveBlobType: 'text/csv',
     })
   })
 })

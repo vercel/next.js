@@ -162,6 +162,25 @@ it('preserves headers identity and live cookies proxy across materialization', a
   blobHeaders.set('content-type', 'text/csv')
   const blob = await blobRes.blob()
   expect(blob.type).toBe('text/csv')
+
+  // Mutations to retained headers while blob() / formData() are pending must be observed
+  const pendingBlobRes = new NextResponse('hello')
+  const pendingBlobHeaders = pendingBlobRes.headers
+  const pendingBlob = pendingBlobRes.blob()
+  pendingBlobHeaders.set('content-type', 'text/csv')
+  expect((await pendingBlob).type).toBe('text/csv')
+
+  const pendingDelRes = new NextResponse('hello')
+  const pendingDelHeaders = pendingDelRes.headers
+  const pendingDelBlob = pendingDelRes.blob()
+  pendingDelHeaders.delete('content-type')
+  expect((await pendingDelBlob).type).toBe('')
+
+  const pendingFormRes = new NextResponse('a=b')
+  const pendingFormHeaders = pendingFormRes.headers
+  const pendingForm = pendingFormRes.formData()
+  pendingFormHeaders.set('content-type', 'application/x-www-form-urlencoded')
+  expect((await pendingForm).get('a')).toBe('b')
 })
 
 it('excludes iterable header objects from the NextResponse record fast path', async () => {

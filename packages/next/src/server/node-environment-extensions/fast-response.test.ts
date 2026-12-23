@@ -157,6 +157,66 @@ describe('FastResponse', () => {
     blobHeaders.set('content-type', 'text/csv')
     const blob = await blobRes.blob()
     expect(blob.type).toBe('text/csv')
+
+    // Mutations while blob() / formData() are pending must stay live on native.headers
+    const pendingRes = new Response('hello')
+    const pendingHeaders = pendingRes.headers
+    const pendingBlob = pendingRes.blob()
+    pendingHeaders.set('content-type', 'text/csv')
+    expect((await pendingBlob).type).toBe('text/csv')
+
+    // Deleting content-type while blob() is pending clears the Blob MIME type
+    const delRes = new Response('hello')
+    const delHeaders = delRes.headers
+    const delBlob = delRes.blob()
+    delHeaders.delete('content-type')
+    expect((await delBlob).type).toBe('')
+
+    // Direct Headers.prototype.set calls and frozen retained Headers also mirror live
+    const frozenRes = new Response('hello')
+    const frozenHeaders = Object.freeze(frozenRes.headers)
+    const frozenBlob = frozenRes.blob()
+    Headers.prototype.set.call(frozenHeaders, 'content-type', 'text/csv')
+    expect((await frozenBlob).type).toBe('text/csv')
+
+    // Async ReadableStream body mutated while blob() is pending
+    let streamController!: ReadableStreamDefaultController<Uint8Array>
+    const asyncStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        streamController = controller
+      },
+    })
+    const streamRes = new Response(asyncStream)
+    const streamHeaders = streamRes.headers
+    const streamBlob = streamRes.blob()
+    streamHeaders.set('content-type', 'text/csv')
+    streamController.enqueue(new TextEncoder().encode('a,b'))
+    streamController.close()
+    expect((await streamBlob).type).toBe('text/csv')
+
+    // Pending formData() mutation and single toString() evaluation on linked Headers
+    const pendingFormRes = new Response('a=b')
+    const pendingFormHeaders = pendingFormRes.headers
+    const pendingFd = pendingFormRes.formData()
+    let toStringCalls = 0
+    pendingFormHeaders.set('content-type', {
+      toString() {
+        return ++toStringCalls === 1
+          ? 'application/x-www-form-urlencoded'
+          : 'text/plain'
+      },
+    } as unknown as string)
+    expect(toStringCalls).toBe(1)
+    expect((await pendingFd).get('a')).toBe('b')
+
+    // NextResponse pending blob() mutation
+    const { NextResponse } =
+      require('../web/spec-extension/response') as typeof import('../web/spec-extension/response')
+    const pendingNextRes = new NextResponse('hello')
+    const pendingNextHeaders = pendingNextRes.headers
+    const pendingNextBlob = pendingNextRes.blob()
+    pendingNextHeaders.set('content-type', 'text/csv')
+    expect((await pendingNextBlob).type).toBe('text/csv')
   })
 
   it('excludes iterable and symbol-keyed header objects from the record fast path', async () => {

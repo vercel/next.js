@@ -17,6 +17,7 @@ const FAST_RESPONSE_INTEROP_KEY = Symbol.for('next.response.fastInterop')
 const NATIVE_RESPONSE_PROTO_PATCHED_KEY = Symbol.for(
   'next.response.nativeProtoPatched'
 )
+const LINKED_HEADERS_MAP_KEY = Symbol.for('next.headers.linkedTargets')
 
 type FastResponseInterop = {
   proto: Record<string | symbol, unknown>
@@ -217,6 +218,91 @@ function syncHeadersTo(source: Headers, target: Headers): void {
   }
 }
 
+function ensureLinkedHeadersMap(): WeakMap<Headers, Headers> | undefined {
+  if (
+    process.env.NEXT_RUNTIME === 'edge' ||
+    typeof Headers !== 'function' ||
+    !Headers.prototype
+  ) {
+    return undefined
+  }
+  const proto = Headers.prototype as unknown as Record<string | symbol, unknown>
+  const existing = proto[LINKED_HEADERS_MAP_KEY] as
+    | WeakMap<Headers, Headers>
+    | undefined
+  if (existing) return existing
+
+  const linkedTargets = new WeakMap<Headers, Headers>()
+  Object.defineProperty(proto, LINKED_HEADERS_MAP_KEY, {
+    value: linkedTargets,
+  })
+
+  for (const method of ['set', 'append'] as const) {
+    const desc = Object.getOwnPropertyDescriptor(proto, method)
+    if (!desc || !desc.configurable || typeof desc.value !== 'function') {
+      continue
+    }
+    const orig = desc.value as (
+      this: Headers,
+      name: string,
+      value: string
+    ) => void
+    Object.defineProperty(proto, method, {
+      configurable: true,
+      writable: true,
+      enumerable: desc.enumerable,
+      value(this: Headers, name: string, value: string) {
+        if (arguments.length < 2 || typeof this !== 'object' || this === null) {
+          return orig.apply(this, arguments as unknown as [string, string])
+        }
+        const target = linkedTargets.get(this)
+        if (!target) {
+          return orig.call(this, name, value)
+        }
+        const key = `${name}`
+        const val = `${value}`
+        const result = orig.call(this, key, val)
+        orig.call(target, key, val)
+        return result
+      },
+    })
+  }
+
+  const deleteDesc = Object.getOwnPropertyDescriptor(proto, 'delete')
+  if (
+    deleteDesc &&
+    deleteDesc.configurable &&
+    typeof deleteDesc.value === 'function'
+  ) {
+    const origDelete = deleteDesc.value as (this: Headers, name: string) => void
+    Object.defineProperty(proto, 'delete', {
+      configurable: true,
+      writable: true,
+      enumerable: deleteDesc.enumerable,
+      value(this: Headers, name: string) {
+        if (arguments.length < 1 || typeof this !== 'object' || this === null) {
+          return origDelete.apply(this, arguments as unknown as [string])
+        }
+        const target = linkedTargets.get(this)
+        if (!target) {
+          return origDelete.call(this, name)
+        }
+        const key = `${name}`
+        const result = origDelete.call(this, key)
+        origDelete.call(target, key)
+        return result
+      },
+    })
+  }
+
+  return linkedTargets
+}
+
+function linkHeaders(source: Headers, target: Headers): void {
+  if (source === target) return
+  ensureLinkedHeadersMap()?.set(source, target)
+}
+
 function materializeFastNative(fast: FastResponseState): Response {
   if (!fast.native) {
     const hadExistingHeaders = fast.headers !== undefined
@@ -236,6 +322,8 @@ function materializeFastNative(fast: FastResponseState): Response {
     // `fast.headers` before materialization; otherwise adopt `native.headers`.
     if (!hadExistingHeaders) {
       fast.headers = native.headers
+    } else {
+      linkHeaders(headers, native.headers)
     }
     fast.native = native
     fast.rawBody = undefined
@@ -705,6 +793,7 @@ if (
   typeof NativeResponseCtor === 'function' &&
   NativeResponseCtor.prototype
 ) {
+  ensureLinkedHeadersMap()
   const nativeProto = NativeResponseCtor.prototype as unknown as Record<
     string | symbol,
     unknown

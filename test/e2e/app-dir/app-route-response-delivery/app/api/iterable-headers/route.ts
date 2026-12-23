@@ -54,6 +54,12 @@ export async function GET(request: Request) {
   const text = await Response.prototype.text.call(inner)
   const clonedText = await cloned.text()
 
+  const liveBlobRes = new NextResponse('hello')
+  const liveBlobHeaders = liveBlobRes.headers
+  const liveBlobPromise = liveBlobRes.blob()
+  liveBlobHeaders.set('content-type', 'text/csv')
+  const liveBlobType = (await liveBlobPromise).type
+
   return NextResponse.json({
     status: statusGet.call(inner),
     header: headersGet.call(inner).get('x-inner'),
@@ -61,5 +67,6 @@ export async function GET(request: Request) {
     text,
     clonedText,
     bodyUsed: inner.bodyUsed,
+    liveBlobType,
   })
 }

@@ -18,6 +18,7 @@ const FAST_RESPONSE_INTEROP_KEY = Symbol.for('next.response.fastInterop')
 const NATIVE_RESPONSE_PROTO_PATCHED_KEY = Symbol.for(
   'next.response.nativeProtoPatched'
 )
+const LINKED_HEADERS_MAP_KEY = Symbol.for('next.headers.linkedTargets')
 const LAZY_REQUEST_MATERIALIZE_KEY = Symbol.for('next.request.materialize')
 const LAZY_REQUEST_FAST_PROTO_KEY = Symbol.for('next.request.fastProto')
 const NODE_INSPECT_CUSTOM = Symbol.for('nodejs.util.inspect.custom')
@@ -26,6 +27,85 @@ const FAST_STATE_KEY = Symbol('next.fastResponse.state')
 type FastResponseInterop = {
   proto: Record<string | symbol, unknown>
   materialize: (self: unknown) => Response
+}
+
+function ensureLinkedHeadersMap(): WeakMap<Headers, Headers> | undefined {
+  if (typeof Headers !== 'function' || !Headers.prototype) return undefined
+  const proto = Headers.prototype as unknown as Record<string | symbol, unknown>
+  const existing = proto[LINKED_HEADERS_MAP_KEY] as
+    | WeakMap<Headers, Headers>
+    | undefined
+  if (existing) return existing
+
+  const linkedTargets = new WeakMap<Headers, Headers>()
+  Object.defineProperty(proto, LINKED_HEADERS_MAP_KEY, {
+    value: linkedTargets,
+  })
+
+  for (const method of ['set', 'append'] as const) {
+    const desc = Object.getOwnPropertyDescriptor(proto, method)
+    if (!desc || !desc.configurable || typeof desc.value !== 'function') {
+      continue
+    }
+    const orig = desc.value as (
+      this: Headers,
+      name: string,
+      value: string
+    ) => void
+    Object.defineProperty(proto, method, {
+      configurable: true,
+      writable: true,
+      enumerable: desc.enumerable,
+      value(this: Headers, name: string, value: string) {
+        if (arguments.length < 2 || typeof this !== 'object' || this === null) {
+          return orig.apply(this, arguments as unknown as [string, string])
+        }
+        const target = linkedTargets.get(this)
+        if (!target) {
+          return orig.call(this, name, value)
+        }
+        const key = `${name}`
+        const val = `${value}`
+        const result = orig.call(this, key, val)
+        orig.call(target, key, val)
+        return result
+      },
+    })
+  }
+
+  const deleteDesc = Object.getOwnPropertyDescriptor(proto, 'delete')
+  if (
+    deleteDesc &&
+    deleteDesc.configurable &&
+    typeof deleteDesc.value === 'function'
+  ) {
+    const origDelete = deleteDesc.value as (this: Headers, name: string) => void
+    Object.defineProperty(proto, 'delete', {
+      configurable: true,
+      writable: true,
+      enumerable: deleteDesc.enumerable,
+      value(this: Headers, name: string) {
+        if (arguments.length < 1 || typeof this !== 'object' || this === null) {
+          return origDelete.apply(this, arguments as unknown as [string])
+        }
+        const target = linkedTargets.get(this)
+        if (!target) {
+          return origDelete.call(this, name)
+        }
+        const key = `${name}`
+        const result = origDelete.call(this, key)
+        origDelete.call(target, key)
+        return result
+      },
+    })
+  }
+
+  return linkedTargets
+}
+
+function linkHeaders(source: Headers, target: Headers): void {
+  if (source === target) return
+  ensureLinkedHeadersMap()?.set(source, target)
 }
 
 function patchNativeResponsePrototype(
@@ -126,6 +206,7 @@ if (
   patchNativeResponsePrototype(
     nativeProto as unknown as Record<string | symbol, unknown>
   )
+  ensureLinkedHeadersMap()
   const nativeStatusGet = Object.getOwnPropertyDescriptor(
     nativeProto,
     'status'
@@ -404,6 +485,8 @@ if (
     st.headersInit = undefined
     if (!hadExistingHeaders) {
       st.headers = native.headers
+    } else {
+      linkHeaders(headers, native.headers)
     }
     return native
   }
@@ -878,8 +961,10 @@ if (
 
     // Also handle direct `Request.prototype.<method|getter>.call(lazyReq)` calls
     // across every own property on NativeRequest.prototype (including Node/undici
-    // getters like duplex, isReloadNavigation, isHistoryNavigation) with zero
-    // overhead on branded native Request instances (fallback runs only on throw).
+    // getters like duplex, isReloadNavigation, isHistoryNavigation). Check lazy
+    // request symbols before calling origGet so runtimes where native getters
+    // return undefined instead of throwing (e.g. undici v5/v6 signal on Node 20/22)
+    // still dispatch to LazyNodeNextRequestProto.
     const nativeReqProto = NativeRequest.prototype as unknown as Record<
       string,
       unknown
@@ -894,15 +979,10 @@ if (
           configurable: true,
           enumerable: desc.enumerable,
           get(this: unknown) {
-            try {
-              return origGet.call(this)
-            } catch (err) {
-              const getFastProto =
-                typeof this === 'object' && this !== null
-                  ? (this as Record<symbol, unknown>)[
-                      LAZY_REQUEST_FAST_PROTO_KEY
-                    ]
-                  : undefined
+            if (typeof this === 'object' && this !== null) {
+              const getFastProto = (this as Record<symbol, unknown>)[
+                LAZY_REQUEST_FAST_PROTO_KEY
+              ]
               if (typeof getFastProto === 'function') {
                 const fastProto = (
                   getFastProto as () =>
@@ -919,17 +999,14 @@ if (
                   }
                 }
               }
-              const mat =
-                typeof this === 'object' && this !== null
-                  ? (this as Record<symbol, unknown>)[
-                      LAZY_REQUEST_MATERIALIZE_KEY
-                    ]
-                  : undefined
+              const mat = (this as Record<symbol, unknown>)[
+                LAZY_REQUEST_MATERIALIZE_KEY
+              ]
               if (typeof mat === 'function') {
                 return origGet.call((mat as () => Request).call(this))
               }
-              throw err
             }
+            return origGet.call(this)
           },
         })
       } else if (typeof desc.value === 'function') {
