@@ -46,7 +46,7 @@ async fn test_dirty_in_progress() {
     .unwrap()
 }
 
-#[turbo_tasks::value]
+#[turbo_tasks::value(evict = "never")]
 struct ChangingInput {
     state: State<u32>,
 }

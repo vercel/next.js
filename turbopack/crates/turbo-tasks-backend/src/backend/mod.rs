@@ -470,11 +470,24 @@ impl TurboTasksBackend {
         &self,
         turbo_tasks: &TurboTasks<TurboTasksBackend>,
     ) -> TestSnapshotOutcome {
+        self.snapshot_and_evict_with_hook_for_testing(turbo_tasks, || {})
+    }
+
+    /// Like [`Self::snapshot_and_evict_for_testing`], but calls `after_capture` when the snapshot
+    /// has captured the modified tasks and operations can run again, but before it encodes any of
+    /// them.
+    #[doc(hidden)]
+    pub fn snapshot_and_evict_with_hook_for_testing(
+        &self,
+        turbo_tasks: &TurboTasks<TurboTasksBackend>,
+        after_capture: impl FnOnce(),
+    ) -> TestSnapshotOutcome {
         assert!(
             self.should_persist(),
             "snapshot_and_evict requires persistence"
         );
-        let snapshot_result = self.snapshot_and_persist(None, SnapshotReason::Test, turbo_tasks);
+        let snapshot_result =
+            self.snapshot_and_persist(None, SnapshotReason::Test, turbo_tasks, after_capture);
         let (had_new_data, gc_outcome) = match snapshot_result {
             Ok(Some((_, new_data, gc_outcome))) => (new_data, gc_outcome),
             // Test snapshots wait for operations to settle, so `None` means persisting is
@@ -492,6 +505,14 @@ impl TurboTasksBackend {
             eviction_counts,
             gc: gc_outcome,
         }
+    }
+
+    /// Takes a snapshot, unless an operation is active. Returns whether it was taken.
+    #[doc(hidden)]
+    pub fn try_snapshot_for_testing(&self, turbo_tasks: &TurboTasks<TurboTasksBackend>) -> bool {
+        self.snapshot_and_persist(None, SnapshotReason::IdleTimeout, turbo_tasks, || {})
+            .unwrap()
+            .is_some()
     }
 
     /// The number oftasks resident in the map.
@@ -1522,12 +1543,16 @@ impl TurboTasksBackend {
     ///
     /// A failure (an error or a panic) disables persisting for the rest of the session: later
     /// calls return `None` without starting a snapshot or GC.
+    ///
+    /// `after_capture` is a hook for tests, see
+    /// [`Self::snapshot_and_evict_with_hook_for_testing`].
     #[allow(clippy::type_complexity, reason = "only used for tests")]
     fn snapshot_and_persist(
         &self,
         parent_span: Option<tracing::Id>,
         reason: SnapshotReason,
         turbo_tasks: &TurboTasks<TurboTasksBackend>,
+        after_capture: impl FnOnce(),
     ) -> Result<Option<(Instant, bool, Option<(GcStats, GcPassResult)>)>> {
         // Serialize snapshots and GC for the entire persistence cycle.
         let mut status = self.snapshot_in_progress.lock();
@@ -1537,7 +1562,8 @@ impl TurboTasksBackend {
         // Mark the cycle failed up front and only reset it on success: encoding failures panic,
         // and a panic unwinds past any post-call check (`parking_lot` mutexes don't poison).
         *status = LastPersistenceStatus::Failed;
-        let result = self.snapshot_and_persist_locked(parent_span, reason, turbo_tasks);
+        let result =
+            self.snapshot_and_persist_locked(parent_span, reason, turbo_tasks, after_capture);
         if result.is_ok() {
             *status = LastPersistenceStatus::Ok;
         }
@@ -1551,6 +1577,7 @@ impl TurboTasksBackend {
         parent_span: Option<tracing::Id>,
         reason: SnapshotReason,
         turbo_tasks: &TurboTasks<TurboTasksBackend>,
+        after_capture: impl FnOnce(),
     ) -> Result<Option<(Instant, bool, Option<(GcStats, GcPassResult)>)>> {
         let snapshot_span =
             tracing::trace_span!(parent: parent_span.clone(), "snapshot", reason = reason.as_str())
@@ -1826,6 +1853,7 @@ impl TurboTasksBackend {
             reason.drain_entries(),
         );
         drop(snapshot_phase);
+        after_capture();
 
         drop(snapshot_span);
         let snapshot_duration = start.elapsed();
@@ -2001,8 +2029,12 @@ impl TurboTasksBackend {
         // eagerly drop the task cache before persisting
         self.storage.drop_task_cache();
         if self.should_persist()
-            && let Err(err) =
-                self.snapshot_and_persist(Span::current().into(), SnapshotReason::Stop, turbo_tasks)
+            && let Err(err) = self.snapshot_and_persist(
+                Span::current().into(),
+                SnapshotReason::Stop,
+                turbo_tasks,
+                || {},
+            )
         {
             // We don't treat this as a failure, just warn that the cache is broken and keep going.
             eprintln!("WARNING: Saving the filesystem cache failed:\n    {err:#}");
@@ -2217,6 +2249,7 @@ impl TurboTasksBackend {
         &self,
         task_id: TaskId,
         mutate: &mut dyn FnMut() -> SmallVec<[TaskId; 4]>,
+        before_invalidation: &mut dyn FnMut(),
         turbo_tasks: &TurboTasks<TurboTasksBackend>,
     ) {
         // The context holds an operation open, and a snapshot waits for every open operation
@@ -2239,6 +2272,7 @@ impl TurboTasksBackend {
             let _scope = InteriorMutationScope::enter();
             mutate()
         };
+        before_invalidation();
         if !invalidated.is_empty() {
             // This begins nested operations. They are admitted even when a snapshot is waiting,
             // because it only closes admission once no operation is active.
@@ -2280,6 +2314,33 @@ impl TurboTasksBackend {
         if !to_schedule.is_empty() {
             turbo_tasks.schedule_many(&to_schedule);
         }
+    }
+
+    /// Marks `task_id`, which is currently executing, as dirty. The execution doesn't become stale
+    /// and nothing is scheduled.
+    fn mark_own_task_dirty(&self, task_id: TaskId, turbo_tasks: &TurboTasks<TurboTasksBackend>) {
+        if !self.should_track_dependencies() {
+            // There are no dependent tasks to invalidate.
+            return;
+        }
+        let mut ctx = self.execute_context(turbo_tasks);
+        let mut queue = AggregationUpdateQueue::new();
+        {
+            let mut task = ctx.task(task_id, TaskDataCategory::All);
+            let to_schedule = make_task_dirty_without_scheduling(
+                &mut task,
+                false,
+                #[cfg(feature = "task_dirty_cause")]
+                TaskDirtyCause::Invalidator,
+                &mut queue,
+                &mut ctx,
+            );
+            debug_assert!(
+                to_schedule.is_none(),
+                "an executing task must not be scheduled again"
+            );
+        }
+        queue.execute(&mut ctx);
     }
 
     fn debug_get_task_description(&self, task_id: TaskId) -> String {
@@ -3556,7 +3617,12 @@ impl TurboTasksBackend {
                         // still gets an idle deadline after a no-data snapshot. (The time
                         // `snapshot_and_persist` returns is usually taken later, after GC.)
                         let attempt_start = Instant::now();
-                        match self.snapshot_and_persist(background_span.id(), reason, turbo_tasks) {
+                        match self.snapshot_and_persist(
+                            background_span.id(),
+                            reason,
+                            turbo_tasks,
+                            || {},
+                        ) {
                             Err(err) => {
                                 // save_snapshot consumed persisted_task_cache_log entries;
                                 // further snapshots would corrupt the task graph.
@@ -4293,9 +4359,14 @@ impl Backend for TurboTasksBackend {
         &self,
         task_id: TaskId,
         mutate: &mut dyn FnMut() -> SmallVec<[TaskId; 4]>,
+        before_invalidation: &mut dyn FnMut(),
         turbo_tasks: &TurboTasks<Self>,
     ) {
-        self.mutate_interior(task_id, mutate, turbo_tasks);
+        self.mutate_interior(task_id, mutate, before_invalidation, turbo_tasks);
+    }
+
+    fn mark_own_task_dirty(&self, task_id: TaskId, turbo_tasks: &TurboTasks<Self>) {
+        self.mark_own_task_dirty(task_id, turbo_tasks);
     }
 
     fn task_execution_canceled(&self, task: TaskId, turbo_tasks: &TurboTasks<Self>) {
@@ -4553,7 +4624,7 @@ mod persist_failure_tests {
 
         let task_id = modify(2);
         let result = backend
-            .snapshot_and_persist(None, SnapshotReason::Test, &tt)
+            .snapshot_and_persist(None, SnapshotReason::Test, &tt, || {})
             .expect("a disabled persist is skipped, not an error");
         assert!(result.is_none(), "persisting must stay disabled");
         assert_eq!(status(), LastPersistenceStatus::Failed);

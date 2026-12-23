@@ -93,7 +93,7 @@ async fn test_body(readers: u32) -> Result<()> {
     Ok(())
 }
 
-#[turbo_tasks::value]
+#[turbo_tasks::value(evict = "never")]
 struct Holder {
     state: State<u32>,
 }

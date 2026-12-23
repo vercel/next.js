@@ -85,7 +85,7 @@ async fn aggregation_churn() {
     .unwrap()
 }
 
-#[turbo_tasks::value]
+#[turbo_tasks::value(evict = "never")]
 struct Generation {
     state: State<u32>,
 }

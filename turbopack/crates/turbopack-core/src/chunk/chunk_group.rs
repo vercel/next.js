@@ -937,7 +937,7 @@ mod tests {
         .unwrap();
     }
 
-    #[turbo_tasks::value(transparent)]
+    #[turbo_tasks::value(transparent, evict = "never")]
     struct ContentStep(turbo_tasks::State<u32>);
 
     #[turbo_tasks::function(operation, root)]

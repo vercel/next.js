@@ -22,7 +22,7 @@ fn executions(test: u32) -> u64 {
     EXECUTIONS[test as usize].load(Ordering::SeqCst)
 }
 
-#[turbo_tasks::value]
+#[turbo_tasks::value(evict = "never")]
 struct Inputs {
     /// Added to every value of the map.
     values: State<u32>,

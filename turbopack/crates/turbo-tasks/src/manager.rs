@@ -18,7 +18,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::{Result, anyhow};
+use anyhow::{Result, anyhow, bail};
 use auto_hash_map::AutoMap;
 use bincode::{Decode, Encode};
 use either::Either;
@@ -53,6 +53,7 @@ use crate::{
     task::local_task::{LocalTask, LocalTaskSpec, LocalTaskType},
     task_statistics::TaskStatisticsApi,
     util::{IdFactory, StaticOrArc},
+    value_type::Evictability,
 };
 
 /// Common base trait for [`TurboTasksApi`] and [`TurboTasks`]. Provides APIs for creating tasks
@@ -138,7 +139,15 @@ pub trait TurboTasksApi: TurboTasksCallApi + Sync + Send {
 
     /// Runs `mutate` as a change to data owned by `task` that the backend must persist, and
     /// invalidates the tasks it returns. See [`Backend::mutate_interior`].
-    fn mutate_interior(&self, task: TaskId, mutate: &mut dyn FnMut() -> SmallVec<[TaskId; 4]>);
+    fn mutate_interior(
+        &self,
+        task: TaskId,
+        mutate: &mut dyn FnMut() -> SmallVec<[TaskId; 4]>,
+        before_invalidation: &mut dyn FnMut(),
+    );
+
+    /// Marks the currently executing `task` as dirty. See [`Backend::mark_own_task_dirty`].
+    fn mark_own_task_dirty(&self, task: TaskId);
 
     fn try_read_task_output(
         &self,
@@ -915,6 +924,11 @@ struct CurrentTaskState {
     /// True if the current task uses an external invalidator
     has_invalidator: bool,
 
+    /// True if this execution created a [`State`][crate::State] or
+    /// [`TransientState`][crate::TransientState]. Checked when the execution completes, see
+    /// [`check_state_is_not_evictable`].
+    created_state: bool,
+
     /// True if we're in a top-level task (e.g. `.run_once(...)` or `.run(...)`).
     /// Eventually consistent reads are not allowed in top-level tasks.
     in_top_level_task: bool,
@@ -944,6 +958,7 @@ impl CurrentTaskState {
             #[cfg(feature = "verify_determinism")]
             stateful: false,
             has_invalidator: false,
+            created_state: false,
             in_top_level_task,
             cell_counters: Some(AutoMap::default()),
             local_tasks: LocalTaskTracker::new(),
@@ -962,6 +977,7 @@ impl CurrentTaskState {
             #[cfg(feature = "verify_determinism")]
             stateful: false,
             has_invalidator: false,
+            created_state: false,
             in_top_level_task,
             cell_counters: None,
             local_tasks: LocalTaskTracker::new(),
@@ -1831,6 +1847,7 @@ impl<B: Backend + 'static> TurboTasks<B> {
                 #[cfg(feature = "verify_determinism")]
                 stateful: current_task_state.stateful,
                 has_invalidator: current_task_state.has_invalidator,
+                created_state: current_task_state.created_state,
             }
         })
     }
@@ -2019,6 +2036,14 @@ impl<B: Backend> Executor<TurboTasks<B>, ScheduledTask, TaskPriority> for TurboT
                                         leaked_provisional_read_refs,
                                     )
                                 });
+                                let result = result.and_then(|value| {
+                                    if finished_state.created_state && !task_id.is_transient() {
+                                        check_state_is_not_evictable(&cell_counters, || {
+                                            this.backend.get_task_name(task_id, &*this)
+                                        })?;
+                                    }
+                                    Ok(value)
+                                });
                                 // A `KeyedReadRef` / `LazyReadRef` (or its future) that outlives
                                 // the execution is a bug in the task function. Complete the
                                 // execution first, so the backend converts the remaining
@@ -2161,6 +2186,9 @@ struct FinishedTaskState {
 
     /// True if the task uses an external invalidator
     has_invalidator: bool,
+
+    /// See [`CurrentTaskState::created_state`].
+    created_state: bool,
 }
 
 impl<B: Backend + 'static> TurboTasksCallApi for TurboTasks<B> {
@@ -2287,8 +2315,18 @@ impl<B: Backend + 'static> TurboTasksApi for TurboTasks<B> {
         self.backend.invalidate_tasks(tasks, self);
     }
 
-    fn mutate_interior(&self, task: TaskId, mutate: &mut dyn FnMut() -> SmallVec<[TaskId; 4]>) {
-        self.backend.mutate_interior(task, mutate, self)
+    fn mutate_interior(
+        &self,
+        task: TaskId,
+        mutate: &mut dyn FnMut() -> SmallVec<[TaskId; 4]>,
+        before_invalidation: &mut dyn FnMut(),
+    ) {
+        self.backend
+            .mutate_interior(task, mutate, before_invalidation, self)
+    }
+
+    fn mark_own_task_dirty(&self, task: TaskId) {
+        self.backend.mark_own_task_dirty(task, self)
     }
 
     #[track_caller]
@@ -2774,6 +2812,56 @@ pub fn get_interior_mutator() -> InteriorMutator {
         };
         InteriorMutator::new(task_id)
     })
+}
+
+/// Records that the current execution created a [`State`][crate::State] or
+/// [`TransientState`][crate::TransientState].
+pub(crate) fn mark_state_created() {
+    CURRENT_TASK_STATE.with(|cell| cell.write().unwrap().created_state = true)
+}
+
+/// Marks the current task as dirty, because it has read a new value that has not invalidated it
+/// yet.
+///
+/// An execution of a clean task is assumed to produce the same cells and output as before, so it
+/// doesn't invalidate the tasks depending on them. That's wrong for such an execution, so this must
+/// be called before it can use the value.
+///
+/// Does nothing outside of a task.
+pub(crate) fn mark_current_task_dirty() {
+    let task = CURRENT_TASK_STATE.try_with(|ts| ts.current_task_id());
+    if let Ok(Some(task)) = task {
+        with_turbo_tasks(|tt| tt.mark_own_task_dirty(task));
+    }
+}
+
+/// Checks a successful persistent execution that created a [`State`][crate::State]. Fails when it
+/// has no cell with [`Evictability::Never`].
+///
+/// When a `State` is evicted while a task still holds a reference to it, that task registers its
+/// invalidator in the old copy, and changes of the restored copy don't invalidate it.
+///
+/// It's not known which cell contains the `State`, so this doesn't detect a `State` in an evictable
+/// cell when the task also has an unrelated `evict = "never"` cell.
+fn check_state_is_not_evictable(
+    cell_counters: &AutoMap<ValueTypeId, u32, BuildHasherDefault<FxHasher>, 8>,
+    task_name: impl FnOnce() -> String,
+) -> Result<()> {
+    let has_unevictable_cell = cell_counters.keys().any(|&ty| {
+        matches!(
+            registry::get_value_type(ty).evictability,
+            Evictability::Never
+        )
+    });
+    if has_unevictable_cell {
+        return Ok(());
+    }
+    bail!(
+        "{} created a `State`, but none of its cells has a value type with `evict = \"never\"`. \
+         Evicting a `State` can lose invalidations. Use `#[turbo_tasks::value(evict = \
+         \"never\")]` for the value type that contains the `State`.",
+        task_name()
+    )
 }
 
 pub fn mark_invalidator() {

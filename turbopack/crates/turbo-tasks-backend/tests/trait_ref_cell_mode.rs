@@ -127,7 +127,7 @@ impl ValueTrait for NewValue {
     }
 }
 
-#[turbo_tasks::value]
+#[turbo_tasks::value(evict = "never")]
 struct CellIdSelector {
     value: usize,
     cell_idx: State<usize>,

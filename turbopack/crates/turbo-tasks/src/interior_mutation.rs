@@ -36,17 +36,38 @@ impl InteriorMutator {
         &self,
         mutate: impl FnOnce() -> (R, AutoSet<Invalidator>),
     ) -> R {
+        self.mutate_and_invalidate_with_hook(mutate, || {})
+    }
+
+    /// Like [`mutate_and_invalidate`][Self::mutate_and_invalidate], but calls
+    /// `before_invalidation` after `mutate`, before the readers are invalidated. Only tests need
+    /// this.
+    pub(crate) fn mutate_and_invalidate_with_hook<R>(
+        &self,
+        mutate: impl FnOnce() -> (R, AutoSet<Invalidator>),
+        before_invalidation: impl FnOnce(),
+    ) -> R {
         let mut mutate = Some(mutate);
+        let mut before_invalidation = Some(before_invalidation);
         let mut result = None;
         with_turbo_tasks(|tt| {
-            tt.mutate_interior(self.task, &mut || {
-                let (value, invalidators) = (mutate.take().expect("mutate is only called once"))();
-                result = Some(value);
-                invalidators
-                    .into_iter()
-                    .map(|invalidator| invalidator.task)
-                    .collect()
-            })
+            tt.mutate_interior(
+                self.task,
+                &mut || {
+                    let (value, invalidators) =
+                        (mutate.take().expect("mutate is only called once"))();
+                    result = Some(value);
+                    invalidators
+                        .into_iter()
+                        .map(|invalidator| invalidator.task)
+                        .collect()
+                },
+                &mut || {
+                    (before_invalidation
+                        .take()
+                        .expect("before_invalidation is only called once"))()
+                },
+            )
         });
         result.expect("the backend must call mutate")
     }

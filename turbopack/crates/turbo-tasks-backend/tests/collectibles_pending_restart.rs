@@ -32,7 +32,7 @@ const FILLERS: u32 = 256;
 /// While set, the emitter of `b` never finishes.
 static BLOCK_B: AtomicBool = AtomicBool::new(false);
 
-#[turbo_tasks::value(transparent)]
+#[turbo_tasks::value(transparent, evict = "never")]
 struct Input(State<u32>);
 
 #[turbo_tasks::function(operation, root)]

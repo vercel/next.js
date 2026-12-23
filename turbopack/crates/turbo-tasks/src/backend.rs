@@ -432,12 +432,20 @@ pub trait Backend: Sized + Sync + Send {
     /// which read the data before it changed. They must not contain duplicates.
     ///
     /// The `mutate` callback must not call into `turbo_tasks`.
+    ///
+    /// `before_invalidation` is a hook for tests. It's called once after `mutate`, before the tasks
+    /// are invalidated.
     fn mutate_interior(
         &self,
         task: TaskId,
         mutate: &mut dyn FnMut() -> SmallVec<[TaskId; 4]>,
+        before_invalidation: &mut dyn FnMut(),
         turbo_tasks: &TurboTasks<Self>,
     );
+
+    /// Marks the currently executing `task` as dirty, so that changes of its cells and output
+    /// invalidate the tasks depending on them. The execution doesn't become stale.
+    fn mark_own_task_dirty(&self, task: TaskId, turbo_tasks: &TurboTasks<Self>);
 
     fn try_start_task_execution<'a>(
         &'a self,

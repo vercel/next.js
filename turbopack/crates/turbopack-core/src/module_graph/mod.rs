@@ -4387,7 +4387,7 @@ pub mod tests {
         .await;
     }
 
-    #[turbo_tasks::value]
+    #[turbo_tasks::value(evict = "never")]
     struct EntryOrder {
         swapped: turbo_tasks::State<bool>,
     }
@@ -5849,7 +5849,7 @@ pub mod tests {
         .await
     }
 
-    #[turbo_tasks::value(transparent)]
+    #[turbo_tasks::value(transparent, evict = "never")]
     struct TestStep(State<u32>);
 
     #[turbo_tasks::function(operation, root)]

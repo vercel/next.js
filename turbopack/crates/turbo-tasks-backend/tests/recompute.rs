@@ -89,7 +89,7 @@ async fn immutable_analysis() {
     .unwrap()
 }
 
-#[turbo_tasks::value]
+#[turbo_tasks::value(evict = "never")]
 struct ChangingInput {
     state: State<u32>,
 }
