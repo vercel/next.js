@@ -128,7 +128,6 @@ import {
 } from '../../../shared/lib/router/utils/app-paths'
 import { ensureLeadingSlash } from '../../../shared/lib/page-path/ensure-leading-slash'
 import { Lockfile, type DevServerInfo } from '../../../build/lockfile'
-import { writeDevServerPointer } from '../../../lib/dev-server-discovery'
 import { deobfuscateText } from '../../../shared/lib/magic-identifier'
 import { RouteKind } from '../../route-kind'
 import {
@@ -281,16 +280,6 @@ async function startWatcher(
       relativeDistDir: opts.nextConfig.distDir,
     }
   )
-
-  const removeDevServerPointer = writeDevServerPointer({
-    projectDir: opts.dir,
-    distDir: opts.nextConfig.distDir,
-    pid: serverInfo.pid,
-    startedAt: serverInfo.startedAt,
-  })
-  opts.onDevServerCleanup?.(async () => {
-    removeDevServerPointer()
-  })
 
   opts.onDevServerLockAcquired?.()
 

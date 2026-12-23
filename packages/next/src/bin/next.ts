@@ -769,18 +769,6 @@ program
   )
   .usage('[directory] [options]')
 
-function exitWhenFlushed(): void {
-  // Match worker-process-child.ts: stdout/stderr pipe writes are asynchronous
-  // on POSIX, so flush via empty-write callbacks before exiting when next.config
-  // plugins may keep handles open on the event loop.
-  let pending = 2
-  const onFlushed = () => {
-    if (--pending === 0) process.exit(0)
-  }
-  process.stdout.write('', onFlushed)
-  process.stderr.write('', onFlushed)
-}
-
 const requestInsights = program
   .command('experimental-request-insights')
   .description(
@@ -798,11 +786,7 @@ requestInsights
   )
   .action((directory: string, options: ListRequestInsightsOptions) =>
     import('../cli/next-request-insights.js').then((mod) =>
-      mod
-        .listRequestInsights({ ...options, sort: 'newest' }, directory, true)
-        .then((result) => {
-          if (result.loadedConfig) exitWhenFlushed()
-        })
+      mod.listRequestInsights({ ...options, sort: 'newest' }, directory, true)
     )
   )
 
@@ -837,9 +821,7 @@ requestInsights
   )
   .action((directory: string, options: ListRequestInsightsOptions) =>
     import('../cli/next-request-insights.js').then((mod) =>
-      mod.listRequestInsights(options, directory).then((result) => {
-        if (result.loadedConfig) exitWhenFlushed()
-      })
+      mod.listRequestInsights(options, directory)
     )
   )
 
@@ -856,9 +838,7 @@ requestInsights
   .action(
     (requestId: string, directory: string, options: GetRequestInsightOptions) =>
       import('../cli/next-request-insights.js').then((mod) =>
-        mod.getRequestInsight(requestId, options, directory).then((result) => {
-          if (result.loadedConfig) exitWhenFlushed()
-        })
+        mod.getRequestInsight(requestId, options, directory)
       )
   )
 

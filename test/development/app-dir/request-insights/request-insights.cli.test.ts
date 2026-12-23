@@ -342,7 +342,7 @@ describe('request insights', () => {
     )
   })
 
-  it('defaults NODE_ENV to development and exits cleanly when next.config leaves an open handle', async () => {
+  it('keeps config logs and open handles out of JSON lookup', async () => {
     const server = createServer((_req, res) => {
       res.setHeader('Content-Type', 'application/json')
       res.end(JSON.stringify({ requests: [createRequest(1)] }))
@@ -359,6 +359,7 @@ describe('request insights', () => {
         `const { createServer } = require('http')
 const fs = require('fs')
 const path = require('path')
+process.stdout.write('request-insights config banner\\n')
 fs.writeFileSync(
   path.join(__dirname, 'observed-node-env.txt'),
   String(process.env.NODE_ENV)
@@ -378,13 +379,13 @@ module.exports = { distDir: 'build' }
         })
       )
 
-      const result = await next.runCommand([
-        'experimental-request-insights',
-        'list',
-        '--json',
-      ])
+      const result = await next.runCommand(
+        ['experimental-request-insights', 'list', '--json'],
+        { signal: AbortSignal.timeout(15_000) }
+      )
 
       expect(result.code).toBe(0)
+      expect(result.stderr).toContain('request-insights config banner')
       expect(JSON.parse(result.stdout).requests).toHaveLength(1)
       expect(await next.readFile('observed-node-env.txt')).toBe('development')
     } finally {
@@ -395,5 +396,24 @@ module.exports = { distDir: 'build' }
         server.close((error) => (error ? reject(error) : resolve()))
       })
     }
+  })
+
+  it('exits cleanly when config fails after opening a handle', async () => {
+    await next.patchFile(
+      'next.config.js',
+      `require('http').createServer(() => {}).listen(0, '127.0.0.1')
+throw new Error('request-insights test config failed')
+`,
+      async () => {
+        const result = await next.runCommand(
+          ['experimental-request-insights', 'list', '--json'],
+          { signal: AbortSignal.timeout(15_000) }
+        )
+        expect(result.code).toBe(1)
+        expect(result.stdout).toBe('')
+        expect(result.stderr).toContain('request-insights test config failed')
+        expect(result.stderr).toContain('Pass --url to skip discovery')
+      }
+    )
   })
 })
