@@ -1,5 +1,7 @@
+import { randomUUID } from 'node:crypto'
 import http from 'node:http'
 import { nextTestSetup } from 'e2e-utils'
+import { retry } from 'next-test-utils'
 
 function rawHttpGet(
   baseUrl: string,
@@ -135,7 +137,7 @@ describe('app-route-response-delivery', () => {
     expect(cookies.some((c) => c.startsWith('after_clone=2'))).toBe(true)
   })
 
-  it('handles warm dynamic App Routes (including encoded params and dot segments) and 204 detached revalidation routes', async () => {
+  it('handles warm dynamic App Routes (including encoded params and dot segments) and cold TLA unstable_cache', async () => {
     const dynRes = await next.fetch('/api/dynamic/hello?q=1')
     expect(dynRes.status).toBe(200)
     expect(await dynRes.json()).toEqual({ slug: 'hello', query: '1' })
@@ -155,12 +157,53 @@ describe('app-route-response-delivery', () => {
       expect(JSON.parse(dotSegRes.body)).toEqual({ slug: 'world', query: '3' })
     }
 
-    const reval204Res = await next.fetch('/api/revalidation-204')
-    expect(reval204Res.status).toBe(204)
-    expect(await reval204Res.text()).toBe('')
-
     const tlaCacheRes = await next.fetch('/api/tla-unstable-cache')
     expect(tlaCacheRes.status).toBe(200)
     expect(await tlaCacheRes.json()).toEqual({ cachedAtInit: true })
+  })
+
+  it('flushes detached revalidateTag calls before response close on 204 App Route responses', async () => {
+    const key = randomUUID()
+    const readCached = async () => {
+      const res = await next.fetch(`/api/revalidation-204?read=1&key=${key}`)
+      expect(res.status).toBe(200)
+      return (await res.json()) as { value: string }
+    }
+
+    const first = await readCached()
+    const second = await readCached()
+    expect(second.value).toBe(first.value)
+
+    // Trigger detached revalidateTag() after the 204 handler returns, before close.
+    const reval204Res = await next.fetch(`/api/revalidation-204?key=${key}`)
+    expect(reval204Res.status).toBe(204)
+    expect(await reval204Res.text()).toBe('')
+
+    await retry(async () => {
+      const after = await readCached()
+      expect(after.value).not.toBe(first.value)
+    })
+  })
+
+  it('assimilates foreign-realm Promises and custom thenables returned by non-async App Route handlers', async () => {
+    // Hit each variant twice so both cold and warm untraced fast paths are exercised.
+    for (let i = 0; i < 2; i++) {
+      const foreignRes = await next.fetch(
+        '/api/non-native-promise?kind=foreign'
+      )
+      expect(foreignRes.status).toBe(201)
+      expect(await foreignRes.json()).toEqual({ source: 'foreign-promise' })
+
+      const thenableRes = await next.fetch(
+        '/api/non-native-promise?kind=thenable'
+      )
+      expect(thenableRes.status).toBe(202)
+      expect(await thenableRes.json()).toEqual({ source: 'custom-thenable' })
+
+      const notFoundRes = await next.fetch(
+        '/api/non-native-promise?kind=foreign-not-found'
+      )
+      expect(notFoundRes.status).toBe(404)
+    }
   })
 })

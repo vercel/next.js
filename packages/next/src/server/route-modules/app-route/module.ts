@@ -951,8 +951,15 @@ export class AppRouteRouteModule extends RouteModule<
     }
 
     let res: unknown
+    let then: unknown
     try {
       res = handler(request, handlerContext)
+      if (
+        res !== null &&
+        (typeof res === 'object' || typeof res === 'function')
+      ) {
+        then = (res as PromiseLike<unknown>).then
+      }
     } catch (err) {
       return this.handleHandlerError(
         err,
@@ -963,12 +970,20 @@ export class AppRouteRouteModule extends RouteModule<
       )
     }
 
-    if (
-      res !== null &&
-      typeof res === 'object' &&
-      typeof (res as PromiseLike<unknown>).then === 'function'
-    ) {
-      return (res as Promise<unknown>).then(
+    if (typeof then === 'function') {
+      // Assimilate foreign-realm Promises, Promise subclasses, and custom
+      // thenables into a current-realm native Promise so downstream
+      // `instanceof Promise` checks treat the result as asynchronous rather
+      // than a synchronous invalid Response.
+      const promise =
+        res instanceof Promise &&
+        res.constructor === Promise &&
+        then === Promise.prototype.then
+          ? Promise.resolve(res)
+          : new Promise<unknown>((resolve, reject) => {
+              ;(then as PromiseLike<unknown>['then']).call(res, resolve, reject)
+            })
+      return promise.then(
         (resolved) =>
           this.finalizeResponse(
             resolved,

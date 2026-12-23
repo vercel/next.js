@@ -17,6 +17,8 @@ import { NextRequest } from '../web/spec-extension/request'
 import { revalidateTag } from '../web/spec-extension/revalidate'
 import { workAsyncStorage } from '../app-render/work-async-storage.external'
 import { AsyncLocalStorage } from 'node:async_hooks'
+import vm from 'node:vm'
+import { notFound } from '../../client/components/not-found'
 
 class TestAppRouteModule extends RouteModule<any, any> {
   constructor(pathname: string, mockManifests: any) {
@@ -361,5 +363,153 @@ describe('RouteModule fast preparation & AppRoute lifecycle regressions', () => 
     })
     await Promise.all(waitUntilPromises)
     expect(ran).toBe(true)
+  })
+
+  it('assimilates foreign-realm Promises and custom thenables on warm handleSyncOrAsync', async () => {
+    const createContext = (pathname: string): AppRouteRouteHandlerContext => ({
+      params: undefined,
+      previewProps: {
+        previewModeId: 'id',
+        previewModeSigningKey: 'sign',
+        previewModeEncryptionKey: 'enc',
+      },
+      sharedContext: { buildId: 'test', deploymentId: '' },
+      requestUrl: { pathname, search: '' },
+      renderOpts: {
+        cacheLifeProfiles: {},
+        experimental: {
+          authInterrupts: false,
+          useCacheTimeout: undefined,
+          durableUseCacheEntries: false,
+        },
+        waitUntil: () => {},
+        onClose: () => {},
+        supportsDynamicResponse: true,
+      } as unknown as AppRouteRouteHandlerContext['renderOpts'],
+    })
+
+    const makeModule = (GET: (req: NextRequest) => unknown) =>
+      new AppRouteRouteModule({
+        definition: {
+          kind: RouteKind.APP_ROUTE,
+          page: '/api/thenable/route',
+          pathname: '/api/thenable',
+          filename: 'route.js',
+          bundlePath: 'app/api/thenable/route',
+        },
+        userland: () => ({
+          generateStaticParams: undefined,
+          GET: GET as () => Response | Promise<Response>,
+        }),
+        distDir: '.next',
+        relativeProjectDir: '.',
+        resolvedPagePath: '/app/api/thenable/route.ts',
+        nextConfigOutput: undefined,
+      })
+
+    // 1. Foreign-realm native Promise resolving to a 201 Response.
+    const foreignMod = makeModule(() => {
+      const resp = new Response('from-foreign', { status: 201 })
+      return vm.runInNewContext('Promise.resolve(resp)', { resp })
+    })
+    // Warm up userland via handle(), then exercise warm handleSyncOrAsync.
+    const coldForeign = await foreignMod.handle(
+      new NextRequest('http://localhost:3000/api/thenable'),
+      createContext('/api/thenable')
+    )
+    expect(coldForeign.status).toBe(201)
+    const warmForeignResult = foreignMod.handleSyncOrAsync(
+      new NextRequest('http://localhost:3000/api/thenable'),
+      createContext('/api/thenable'),
+      false
+    )
+    expect(warmForeignResult).toBeInstanceOf(Promise)
+    const warmForeign = await warmForeignResult
+    expect(warmForeign.status).toBe(201)
+    expect(await warmForeign.text()).toBe('from-foreign')
+
+    // 2. Custom thenable whose .then() returns a non-Promise object / undefined.
+    const customThenableMod = makeModule(() => ({
+      then(resolve: (value: Response) => void) {
+        resolve(new Response('from-thenable', { status: 202 }))
+        return { custom: true }
+      },
+    }))
+    await customThenableMod.handle(
+      new NextRequest('http://localhost:3000/api/thenable'),
+      createContext('/api/thenable')
+    )
+    const warmThenableResult = customThenableMod.handleSyncOrAsync(
+      new NextRequest('http://localhost:3000/api/thenable'),
+      createContext('/api/thenable'),
+      false
+    )
+    expect(warmThenableResult).toBeInstanceOf(Promise)
+    const warmThenable = await warmThenableResult
+    expect(warmThenable.status).toBe(202)
+    expect(await warmThenable.text()).toBe('from-thenable')
+
+    // 3. Callable thenable (function with a .then method).
+    const callableThenableMod = makeModule(() => {
+      const fn = Object.assign(() => {}, {
+        then(resolve: (value: Response) => void) {
+          resolve(new Response('from-callable', { status: 203 }))
+        },
+      })
+      return fn
+    })
+    await callableThenableMod.handle(
+      new NextRequest('http://localhost:3000/api/thenable'),
+      createContext('/api/thenable')
+    )
+    const warmCallableResult = callableThenableMod.handleSyncOrAsync(
+      new NextRequest('http://localhost:3000/api/thenable'),
+      createContext('/api/thenable'),
+      false
+    )
+    expect(warmCallableResult).toBeInstanceOf(Promise)
+    const warmCallable = await warmCallableResult
+    expect(warmCallable.status).toBe(203)
+    expect(await warmCallable.text()).toBe('from-callable')
+
+    // 4. Foreign-realm Promise rejecting with notFound() produces 404.
+    const foreignRejectMod = makeModule(() => {
+      let err: unknown
+      try {
+        notFound()
+      } catch (e) {
+        err = e
+      }
+      return vm.runInNewContext('Promise.reject(err)', { err })
+    })
+    await foreignRejectMod.handle(
+      new NextRequest('http://localhost:3000/api/thenable'),
+      createContext('/api/thenable')
+    )
+    const warmRejectResult = foreignRejectMod.handleSyncOrAsync(
+      new NextRequest('http://localhost:3000/api/thenable'),
+      createContext('/api/thenable'),
+      false
+    )
+    expect(warmRejectResult).toBeInstanceOf(Promise)
+    const warmReject = await warmRejectResult
+    expect(warmReject.status).toBe(404)
+
+    // 5. Object whose .then getter throws notFound() goes through handleHandlerError.
+    const throwingGetterMod = makeModule(() => ({
+      get then() {
+        return notFound()
+      },
+    }))
+    await throwingGetterMod.handle(
+      new NextRequest('http://localhost:3000/api/thenable'),
+      createContext('/api/thenable')
+    )
+    const warmThrowingGetter = await throwingGetterMod.handleSyncOrAsync(
+      new NextRequest('http://localhost:3000/api/thenable'),
+      createContext('/api/thenable'),
+      false
+    )
+    expect(warmThrowingGetter.status).toBe(404)
   })
 })
