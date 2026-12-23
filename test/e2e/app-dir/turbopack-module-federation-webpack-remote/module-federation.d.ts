@@ -36,3 +36,23 @@ declare module 'shared-object-consumer' {
   export const value: string
   export function self(): typeof exports
 }
+
+declare module 'eager-local' {
+  export const value: string
+}
+
+declare module 'prefix/item' {
+  export const value: string
+}
+
+declare module 'range-union' {
+  export const value: string
+}
+
+declare module 'range-hyphen' {
+  export const value: string
+}
+
+declare module 'range-v1' {
+  export const value: string
+}
