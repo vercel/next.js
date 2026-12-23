@@ -26,7 +26,7 @@ func forwardBodies(next http.Handler) http.Handler {
 		_ = http.NewResponseController(w).EnableFullDuplex()
 		if r.ContentLength != 0 && r.Body != nil && r.Body != http.NoBody {
 			// Track whether the body is read to its end before Node answers;
-			// ModifyResponse closes the connection if it isn't.
+			// finishRequestBody closes the connection if it isn't.
 			body := newRequestBody(r.Body)
 			ctx := context.WithValue(r.Context(), requestBodyKey{}, body)
 			// The Transport reports when it is done sending the request
@@ -66,7 +66,8 @@ func BodyOf(r *http.Request) (*RequestBody, bool) {
 // RequestBody records how reading the client's request body ended: at a clean
 // end (readToEnd), on the request timeout (deadline), or with another error
 // such as broken chunked framing. The transport reads the body on its own
-// goroutine while ModifyResponse and ErrorHandler check it, hence the atomics.
+// goroutine while the proxy to Node (services/node) checks it, hence the
+// atomics.
 type RequestBody struct {
 	io.ReadCloser
 	readToEnd atomic.Bool

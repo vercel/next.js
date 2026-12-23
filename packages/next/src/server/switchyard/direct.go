@@ -18,6 +18,7 @@ import (
 
 	"github.com/vercel/next.js/packages/next/src/server/switchyard/httpserver"
 	"github.com/vercel/next.js/packages/next/src/server/switchyard/router"
+	"github.com/vercel/next.js/packages/next/src/server/switchyard/services"
 )
 
 // switchyard is the public handler. Each request goes either to Node, exactly
@@ -103,12 +104,12 @@ func (f *switchyard) apply(msg controlMessage) {
 	switch msg.Event {
 	case "table":
 		if err := next.loadTable(msg.Table); err != nil {
-			proxyErrorLog.Printf("route table: %v; sending every request to Node", err)
+			services.ErrorLog.Printf("route table: %v; sending every request to Node", err)
 			return
 		}
 	case "worker":
 		if msg.Page == "" || msg.Address == "" || msg.TokenHeader == "" || msg.Token == "" {
-			proxyErrorLog.Printf("incomplete worker message for page %q", msg.Page)
+			services.ErrorLog.Printf("incomplete worker message for page %q", msg.Page)
 			return
 		}
 		up := &goUpstream{
@@ -125,7 +126,7 @@ func (f *switchyard) apply(msg controlMessage) {
 		next.workers[msg.Page] = up
 	case "gone":
 		if msg.Token == "" {
-			proxyErrorLog.Printf("gone message without a token for %s", msg.Address)
+			services.ErrorLog.Printf("gone message without a token for %s", msg.Address)
 			return
 		}
 		next.workers = maps.Clone(next.workers)
@@ -140,7 +141,7 @@ func (f *switchyard) apply(msg controlMessage) {
 			}
 		}
 	default:
-		proxyErrorLog.Printf("unknown control message %q", msg.Event)
+		services.ErrorLog.Printf("unknown control message %q", msg.Event)
 		return
 	}
 	f.state.Store(&next)
@@ -225,7 +226,7 @@ func (f *switchyard) serveAttempt(w http.ResponseWriter, r *http.Request, s *dir
 	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
 		WroteRequest: func(httptrace.WroteRequestInfo) { attempt.sent.Store(true) },
 	})
-	// Node never guesses a Content-Type (see newProxy).
+	// Node never guesses a Content-Type (see New in services/node).
 	w.Header()["Content-Type"] = nil
 	f.direct.ServeHTTP(attempt, r.WithContext(ctx))
 }
@@ -238,14 +239,15 @@ func attemptOf(ctx context.Context) *directAttempt {
 // request Node would have sent it, and the client the response Node would
 // have written.
 func (f *switchyard) newDirectProxy(public *net.TCPAddr, upstreamIdle time.Duration) *httputil.ReverseProxy {
-	fw := newForwarding(public)
+	fw := services.NewForwarding(public)
 	return &httputil.ReverseProxy{
 		// Node builds a worker's request in three places; Rewrite does the
 		// same in one. The client's Host, target and forwarded headers, and
-		// X-Forwarded-For and -Port, as for requests to Node (forwarding).
+		// X-Forwarded-For and -Port, as for requests to Node
+		// (services.Forwarding).
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			attempt := attemptOf(pr.In.Context())
-			fw.rewrite(pr)
+			fw.Rewrite(pr)
 			pr.Out.URL.Host = attempt.up.address
 			// Node removes its internal headers from every request
 			// (filterInternalHeaders in server-ipc/utils.ts, called from
@@ -260,8 +262,8 @@ func (f *switchyard) newDirectProxy(public *net.TCPAddr, upstreamIdle time.Durat
 			}
 			// Node also fills these when the client sent none
 			// (base-server.ts, where it updates the x-forwarded-* headers).
-			setIfMissing(pr.Out.Header, "X-Forwarded-Host", pr.Out.Host)
-			setIfMissing(pr.Out.Header, "X-Forwarded-Proto", "http")
+			services.SetIfMissing(pr.Out.Header, "X-Forwarded-Host", pr.Out.Host)
+			services.SetIfMissing(pr.Out.Header, "X-Forwarded-Proto", "http")
 			// proxyNativeRequest sends the worker keep-alive, its token and
 			// the route ID as x-matched-path (the client's was stripped
 			// above). Node writes the ID's UTF-8 bytes as they are, as Go
@@ -321,7 +323,7 @@ func (f *switchyard) newDirectProxy(public *net.TCPAddr, upstreamIdle time.Durat
 			// As on the way to Node, nothing is logged when the client left or
 			// its upload timed out.
 			if r.Context().Err() == nil {
-				proxyErrorLog.Printf("route.go worker %s: %v", attempt.up.address, err)
+				services.ErrorLog.Printf("route.go worker %s: %v", attempt.up.address, err)
 			}
 			// Known difference: the client also gets the 500 when its own upload
 			// failed, where Node answers 408 (timed out) or 400 (broke off). And
@@ -337,7 +339,7 @@ func (f *switchyard) newDirectProxy(public *net.TCPAddr, upstreamIdle time.Durat
 			// its error page.
 			writeInternalError(attempt.ResponseWriter)
 		},
-		ErrorLog: proxyErrorLog,
+		ErrorLog: services.ErrorLog,
 	}
 }
 
