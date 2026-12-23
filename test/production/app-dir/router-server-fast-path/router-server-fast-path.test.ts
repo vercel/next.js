@@ -118,6 +118,21 @@ describe('router-server-fast-path', () => {
       asset1.headers['last-modified']
     )
 
+    // Matching ETag combined with an older If-Modified-Since returns 200 to
+    // match `send`/`fresh`, while a non-`no-cache` Cache-Control token stays 304.
+    const assetCombined = await rawGet(next.url, '/hello.txt', {
+      'if-none-match': asset1.headers.etag!,
+      'if-modified-since': 'Sat, 01 Jan 2000 00:00:00 GMT',
+    })
+    expect(assetCombined.status).toBe(200)
+    expect(assetCombined.body.trim()).toBe('hello-public-v1')
+
+    const assetCustomCacheControl = await rawGet(next.url, '/hello.txt', {
+      'if-none-match': asset1.headers.etag!,
+      'cache-control': 'x-no-cache-test',
+    })
+    expect(assetCustomCacheControl.status).toBe(304)
+
     const publicFile = path.join(next.testDir, 'public', 'hello.txt')
     await fs.writeFile(publicFile, 'hello-public-v2\n')
     const future = new Date(Date.now() + 5000)
@@ -146,6 +161,19 @@ describe('router-server-fast-path', () => {
       'if-none-match': initial.headers.etag!,
     })
     expect(page304.status).toBe(304)
+
+    const pageCombined = await rawGet(next.url, '/static-page', {
+      'if-none-match': initial.headers.etag!,
+      'if-modified-since': 'Sat, 01 Jan 2000 00:00:00 GMT',
+    })
+    expect(pageCombined.status).toBe(200)
+    expect(extractToken(pageCombined.body)).toBe('build-v1')
+
+    const pageCustomCacheControl = await rawGet(next.url, '/static-page', {
+      'if-none-match': initial.headers.etag!,
+      'cache-control': 'x-no-cache-test',
+    })
+    expect(pageCustomCacheControl.status).toBe(304)
 
     // On-demand revalidatePath invalidates the fast static route index
     expect(initialToken).toBe('build-v1')
