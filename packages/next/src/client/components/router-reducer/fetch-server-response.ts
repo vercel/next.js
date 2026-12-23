@@ -775,6 +775,7 @@ export function createFromNextReadableStream<T>(
     unstable_allowPartialStream: options?.allowPartialStream,
   }
   if (
+    process.env.TURBOPACK &&
     process.env.__NEXT_DEV_SERVER &&
     process.env.__NEXT_REQUEST_INSIGHTS &&
     options?.observeTiming &&
