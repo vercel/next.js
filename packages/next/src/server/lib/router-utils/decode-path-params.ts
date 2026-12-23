@@ -9,11 +9,17 @@ import { DecodeError } from '../../../shared/lib/utils'
  * Japanese characters.
  * */
 function decodePathParams(pathname: string): string {
+  if (!pathname.includes('%')) {
+    return pathname
+  }
   // TODO: investigate adding this handling for non-SSG
   // pages so non-ascii names also work there.
   return pathname
     .split('/')
     .map((seg) => {
+      if (!seg.includes('%')) {
+        return seg
+      }
       try {
         seg = escapePathDelimiters(decodeURIComponent(seg), true)
       } catch (_) {

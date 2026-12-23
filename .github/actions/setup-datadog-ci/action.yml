@@ -36,7 +36,7 @@ runs:
 
         if [[ ! -x "$DATADOG_CI_PATH" ]]; then
           echo "Downloading $DATADOG_CI_PATH"
-          curl -L --fail --retry 2 -o "$DATADOG_CI_PATH" \
+          curl -L --fail --retry 3 --retry-delay 2 --retry-all-errors -o "$DATADOG_CI_PATH" \
             "https://github.com/DataDog/datadog-ci/releases/download/$DATADOG_CI_VERSION/$DATADOG_CI_ASSET"
           if ! echo "$DATADOG_CI_SHA256  $DATADOG_CI_PATH" | sha256sum --check --status; then
             echo "Checksum mismatch of $DATADOG_CI_PATH"

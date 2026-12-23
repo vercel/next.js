@@ -185,16 +185,17 @@ macro_rules! task_inputs_impl {
 /// gives the compiler more chances to dedupe monomorphized code across small functions with less
 /// typevars.
 fn get_args<T: DynTaskInputs + Clone>(arg: &dyn DynTaskInputs) -> Result<T> {
-    let value = (arg as &dyn std::any::Any).downcast_ref::<T>().cloned();
-    #[cfg(debug_assertions)]
-    return anyhow::Context::with_context(value, || {
-        crate::native_function::debug_downcast_args_error_msg(
+    match (arg as &dyn std::any::Any).downcast_ref::<T>() {
+        Some(value) => Ok(value.clone()),
+        // The error is built out of line, so it isn't duplicated into every instance.
+        #[cfg(debug_assertions)]
+        None => Err(crate::native_function::invalid_argument_type_error(
             std::any::type_name::<T>(),
             arg.dyn_type_name(),
-        )
-    });
-    #[cfg(not(debug_assertions))]
-    return anyhow::Context::context(value, "Invalid argument type");
+        )),
+        #[cfg(not(debug_assertions))]
+        None => Err(crate::native_function::invalid_argument_type_error()),
+    }
 }
 
 macro_rules! task_fn_impl {

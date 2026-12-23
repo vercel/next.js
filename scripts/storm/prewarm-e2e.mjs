@@ -3,10 +3,10 @@
 // 1. Creates a persistent `NEXT_TEST_DIR` under `$HOME/.cache/storm-next/test-tmp`
 //    so pnpm's isolated `--config.cacheDir` metadata cache survives snapshot creation
 //    and shares a filesystem with pnpm's content-addressable store (enabling hard-links).
-// 2. Runs `createNextInstall` for the default shared starter (`react` + `react-dom`),
+// 2. Runs `createNextInstall` for the default shared starter (React, TypeScript and types),
 //    moves it to `$HOME/.cache/storm-next/starter`, and writes `starter.json` so
 //    test-only and Rust-only Storm runs skip `packPackages` and starter `pnpm install`.
-// 3. Runs a throwaway `createNextInstall` with the default TypeScript/types deps and
+// 3. Runs a throwaway `createNextInstall` with the default dependencies and
 //    the highest-frequency pinned custom test deps (`sass`, `sass-embedded`, etc.),
 //    then deletes that throwaway dir so the pnpm store and metadata cache stay warm
 //    for both rebuilt starters and custom-dependency e2e suites.
@@ -96,10 +96,8 @@ async function main() {
   const { createNextInstall } = cjsRequire(
     path.join(REPO_ROOT, 'test/lib/create-next-install.js')
   )
-  const {
-    nextjsReactPeerVersion: reactVersion,
-    DEFAULT_ISOLATED_TEST_DEPS: defaultCustomDeps,
-  } = cjsRequire(path.join(REPO_ROOT, 'test/lib/default-test-deps.js'))
+  const { nextjsReactPeerVersion: reactVersion, getDefaultTestDependencies } =
+    cjsRequire(path.join(REPO_ROOT, 'test/lib/default-test-deps.js'))
 
   const inputsHash = computeStarterInputsHash(REPO_ROOT)
   if (!inputsHash) {
@@ -109,12 +107,10 @@ async function main() {
   console.log(
     `[storm-prewarm] Building shared e2e starter (react=${reactVersion}, NEXT_TEST_DIR=${TEST_TMP_DIR})`
   )
+  const starterDeps = getDefaultTestDependencies(reactVersion)
   const { installDir, pkgPaths } = await createNextInstall({
     parentSpan: mockTrace(),
-    dependencies: {
-      react: reactVersion,
-      'react-dom': reactVersion,
-    },
+    dependencies: starterDeps,
   })
 
   fs.rmSync(STARTER_DIR, { recursive: true, force: true })
@@ -138,9 +134,7 @@ async function main() {
   process.env.NEXT_TEST_PKG_PATHS = JSON.stringify(serializedPkgPaths)
 
   const warmupDeps = {
-    react: reactVersion,
-    'react-dom': reactVersion,
-    ...defaultCustomDeps,
+    ...starterDeps,
     ...COMMON_FIXTURE_DEPS,
   }
   console.log(

@@ -4,6 +4,7 @@ import * as Log from '../build/output/log'
 import { getTurbopackCacheVersion } from '../build/swc'
 import {
   getGitWorktreeInfo,
+  isSameDirectory,
   listLinkedWorktreeRoots,
   type GitWorktreeInfo,
 } from './git-worktree'
@@ -23,7 +24,13 @@ export function seedTurbopackCacheIfNeeded({
   const version = getTurbopackCacheVersion()
   if (!version) return
 
-  const worktreeInfo = getGitWorktreeInfo(projectDir)
+  let worktreeInfo: GitWorktreeInfo | undefined
+  try {
+    worktreeInfo = getGitWorktreeInfo(projectDir)
+  } catch {
+    // Unexpected fs errors (e.g. EACCES) - seeding is best-effort.
+    return
+  }
   if (!worktreeInfo) return
 
   const cacheDir = path.join(distDir, 'cache', 'turbopack')
@@ -54,10 +61,14 @@ export function seedTurbopackCacheIfNeeded({
     seedCacheDir(sourceVersionDir, tmpDir)
     fs.renameSync(tmpDir, targetVersionDir)
     Log.info(`Seeded Turbopack cache from ${sourceVersionDir}.`)
-  } catch {
-    fs.rmSync(tmpDir, { recursive: true, force: true })
+  } catch (err) {
+    // Seeding is best-effort: a failed cleanup must not fail startup.
+    try {
+      fs.rmSync(tmpDir, { recursive: true, force: true })
+    } catch {}
     Log.warn(
-      `Failed to seed Turbopack cache from ${sourceVersionDir} to ${targetVersionDir}.`
+      `Failed to seed Turbopack cache from ${sourceVersionDir} to ${targetVersionDir}.`,
+      err
     )
   }
 }
@@ -68,12 +79,13 @@ function findSeedSource(
   distDir: string,
   version: string
 ): string | undefined {
+  // `worktreeRoot` is derived from the cwd, like `projectDir` and `distDir`, so
+  // these relative paths are in consistent coordinates.
   const projectRelToWorktree = path.relative(
     worktreeInfo.worktreeRoot,
     projectDir
   )
   const distRelToProject = path.relative(projectDir, distDir)
-  const currentWorktree = path.resolve(worktreeInfo.worktreeRoot)
 
   // We are going to find the best candidate worktree
   // based on the most recently written cache directory.
@@ -84,7 +96,9 @@ function findSeedSource(
     worktreeInfo.mainRepoRoot,
     ...listLinkedWorktreeRoots(worktreeInfo.mainRepoRoot),
   ]) {
-    if (path.resolve(root) === currentWorktree) continue
+    // Roots come from git metadata and may spell the current worktree
+    // differently (e.g. a Windows 8.3 short path), so compare identity.
+    if (isSameDirectory(root, worktreeInfo.worktreeRoot)) continue
     const versionDir = path.join(
       root,
       projectRelToWorktree,

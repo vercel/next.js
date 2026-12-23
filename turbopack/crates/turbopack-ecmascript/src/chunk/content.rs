@@ -13,26 +13,27 @@ use crate::{
         batch::{EcmascriptChunkItemBatchGroup, EcmascriptChunkItemOrBatchWithAsyncInfo},
         batch_group_code_module_ids_and_paths, item_code_module_ids_and_paths,
     },
-    emit_options::EcmascriptEmitOptions,
+    emit_options::{ChunkItemMinifyOptions, EcmascriptEmitOptions},
 };
 
 /// The options to minify each ecmascript chunk item with before it is written into a chunk, or
-/// `None` if the chunking context doesn't minify. Chunk items are always minified on their own,
-/// never as part of the assembled chunk. The options are passed to the per-item tasks as a cell, so
-/// they are part of those tasks' cache keys.
+/// `None` if the chunking context doesn't minify chunk items. Chunk items are always minified on
+/// their own, never as part of the assembled chunk. The options are passed to the per-item tasks
+/// as a cell holding only the chunk item options (see [`ChunkItemMinifyOptions`]), so they are
+/// part of those tasks' cache keys while other emit options aren't.
 pub async fn chunk_item_minify_options(
     chunking_context: Vc<Box<dyn ChunkingContext>>,
-) -> Result<Option<ResolvedVc<EcmascriptEmitOptions>>> {
+) -> Result<Option<ResolvedVc<ChunkItemMinifyOptions>>> {
     // Without `EcmascriptEmitOptions` the default applies, which doesn't minify.
     let Some(options) =
         find_emit_option::<EcmascriptEmitOptions>(chunking_context.emit_options()).await?
     else {
         return Ok(None);
     };
-    if options.await?.swc_minify_options.is_none() {
+    if options.await?.chunk_item_minify_options.is_none() {
         return Ok(None);
     }
-    Ok(Some(options.to_resolved().await?))
+    Ok(Some(options.chunk_item_minify().to_resolved().await?))
 }
 
 #[turbo_tasks::value(shared)]
@@ -76,7 +77,7 @@ impl EcmascriptChunkContent {
     /// Returns the code of every chunk item, each minified on its own if `minify` asks for it.
     pub async fn chunk_item_code_module_ids_and_paths(
         &self,
-        minify: Option<Vc<EcmascriptEmitOptions>>,
+        minify: Option<Vc<ChunkItemMinifyOptions>>,
         source_maps: bool,
     ) -> Result<Vec<CodeModuleIdAndPath>> {
         // Source maps only affect the minification. Normalize the flag otherwise so it doesn't fork

@@ -96,9 +96,12 @@ export function getGoProxyMatcher(
         // Validate every path-matching condition even after another matcher
         // selected the proxy. Reordering OR alternatives must not change
         // whether an ambiguous request is rejected.
+        // Test every value of a repeated query key, like the JavaScript
+        // Proxy matcher: a route.go handler reads the first value
+        // (`r.URL.Query().Get`), the last or all of them.
         if (
           !matched &&
-          matchHas(request, query, matcher.has, matcher.missing)
+          matchHas(request, query, matcher.has, matcher.missing, 'every-value')
         ) {
           matched = true
         }

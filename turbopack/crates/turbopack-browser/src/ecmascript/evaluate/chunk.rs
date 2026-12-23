@@ -217,6 +217,10 @@ impl EcmascriptBrowserEvaluateChunk {
                                 .chunking_context
                                 .generate_component_chunks()
                                 .await?,
+                            support_module_federation: *this
+                                .chunking_context
+                                .support_module_federation()
+                                .await?,
                             bootstrap_metadata_attribute: this
                                 .chunking_context
                                 .bootstrap_metadata_attribute()
@@ -238,7 +242,7 @@ impl EcmascriptBrowserEvaluateChunk {
 
         let ecma_opts =
             EcmascriptEmitOptions::get_or_default(Vc::upcast(*this.chunking_context)).await?;
-        if let Some(ref swc_opts) = ecma_opts.swc_minify_options {
+        if let Some(ref swc_opts) = ecma_opts.standalone_minify_options {
             code = minify(
                 code,
                 this.chunking_context

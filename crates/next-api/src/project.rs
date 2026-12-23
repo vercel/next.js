@@ -11,8 +11,9 @@ use bincode::{Decode, Encode};
 use indexmap::map::Entry;
 use next_core::{
     app_structure::find_app_dir,
-    emit_assets, get_edge_chunking_context, get_edge_chunking_context_with_client_assets,
-    get_edge_compile_time_info, get_edge_resolve_options_context,
+    client_emitted_files_location, emit_assets, get_edge_chunking_context,
+    get_edge_chunking_context_with_client_assets, get_edge_compile_time_info,
+    get_edge_resolve_options_context,
     instrumentation::instrumentation_files,
     middleware::middleware_files,
     mode::NextMode,
@@ -42,6 +43,7 @@ use next_core::{
     next_telemetry::ProjectFeatureUsageSummary,
     parse_segment_config_from_source,
     segment_config::ParseSegmentMode,
+    server_emitted_files_location,
     util::{NextRuntime, OptionEnvMap},
 };
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -79,6 +81,7 @@ use turbopack_core::{
     },
     compile_time_info::CompileTimeInfo,
     context::AssetContext,
+    emitted_output::EmittedFilesLocation,
     environment::NodeJsVersion,
     file_source::FileSource,
     ident::Layer,
@@ -1564,6 +1567,28 @@ impl Project {
     }
 
     #[turbo_tasks::function]
+    pub(super) async fn client_emitted_files_location(
+        self: Vc<Self>,
+    ) -> Result<Vc<EmittedFilesLocation>> {
+        Ok(client_emitted_files_location(
+            self.client_relative_path().owned().await?,
+        ))
+    }
+
+    #[turbo_tasks::function]
+    pub(super) async fn server_emitted_files_location(
+        self: Vc<Self>,
+        next_runtime: NextRuntime,
+    ) -> Result<Vc<EmittedFilesLocation>> {
+        Ok(server_emitted_files_location(
+            self.node_root().owned().await?,
+            self.client_relative_path().owned().await?,
+            next_runtime,
+            self.next_mode(),
+        ))
+    }
+
+    #[turbo_tasks::function]
     pub(super) async fn execution_context(self: Vc<Self>) -> Result<Vc<ExecutionContext>> {
         let node_root = self.node_root().owned().await?;
         let next_mode = self.next_mode().await?;
@@ -1616,15 +1641,36 @@ impl Project {
         ))
     }
 
+    /// Client compile-time info, shared by all client module contexts (keeping a single
+    /// compile-time info avoids duplicate modules across those contexts).
+    ///
+    /// In production builds without a middleware (proxy) file, this inlines empty middleware
+    /// matchers (like webpack does), so the Pages Router client doesn't need to load
+    /// `_clientMiddlewareManifest.js`. Otherwise the client loads the matchers from that manifest.
     #[turbo_tasks::function]
-    pub(super) async fn client_compile_time_info(&self) -> Result<Vc<CompileTimeInfo>> {
-        let next_mode = self.mode.await?;
+    pub(super) async fn client_compile_time_info(self: Vc<Self>) -> Result<Vc<CompileTimeInfo>> {
+        let this = self.await?;
+        let is_development = this.mode.await?.is_development();
+        let define_env = if is_development
+            || matches!(
+                &*self.find_middleware().await?,
+                FindContextFileResult::Found(..)
+            ) {
+            this.define_env.client()
+        } else {
+            let mut define_env = this.define_env.client().owned().await?;
+            define_env.insert(
+                rcstr!("process.env.__NEXT_MIDDLEWARE_MATCHERS"),
+                Some(rcstr!("[]")),
+            );
+            Vc::cell(define_env)
+        };
         Ok(get_client_compile_time_info(
-            self.browserslist_query.clone(),
-            self.define_env.client(),
-            self.next_config.report_system_env_inlining(),
-            next_mode.is_development(),
-            import_meta_env_base_url(self.next_config).await?,
+            this.browserslist_query.clone(),
+            define_env,
+            this.next_config.report_system_env_inlining(),
+            is_development,
+            import_meta_env_base_url(this.next_config).await?,
         ))
     }
 
@@ -1961,6 +2007,7 @@ impl Project {
                 .turbo_nested_async_chunking(self.next_mode(), true),
             shared_runtime: self.next_config().turbo_shared_runtime(self.next_mode()),
             external_browser_runtime: self.next_config().enable_external_browser_runtime(),
+            support_module_federation: self.next_config().turbopack_module_federation_enabled(),
             per_page_module_graph: self.per_page_module_graph(),
             lazy_dynamic_imports: self
                 .next_config()
@@ -2021,6 +2068,7 @@ impl Project {
                 self.next_config(),
                 self.encryption_key(),
                 self.client_source_map_generation_options(),
+                self.client_emitted_files_location(),
             ),
             get_client_resolve_options_context(
                 self.project_path().owned().await?,
@@ -2514,6 +2562,7 @@ impl Project {
                 // There is no NFT on edge
                 false,
                 self.server_source_map_generation_options(),
+                self.server_emitted_files_location(NextRuntime::Edge),
             ),
             get_edge_resolve_options_context(
                 self.project_path().owned().await?,
@@ -2579,6 +2628,7 @@ impl Project {
                 self.client_compile_time_info().environment(),
                 *self.should_trace().await?,
                 self.server_source_map_generation_options(),
+                self.server_emitted_files_location(NextRuntime::NodeJs),
             ),
             get_server_resolve_options_context(
                 self.project_path().owned().await?,
@@ -2704,6 +2754,7 @@ impl Project {
                 self.client_compile_time_info().environment(),
                 *self.should_trace().await?,
                 self.server_source_map_generation_options(),
+                self.server_emitted_files_location(NextRuntime::NodeJs),
             ),
             get_server_resolve_options_context(
                 self.project_path().owned().await?,
@@ -2769,6 +2820,7 @@ impl Project {
                 // There is no NFT on edge
                 false,
                 self.server_source_map_generation_options(),
+                self.server_emitted_files_location(NextRuntime::Edge),
             ),
             get_edge_resolve_options_context(
                 self.project_path().owned().await?,

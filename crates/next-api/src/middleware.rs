@@ -5,7 +5,9 @@ use next_core::{
     app_structure::FileSystemPathVec,
     middleware::get_middleware_module,
     next_edge::entry::wrap_edge_entry,
-    next_manifests::{EdgeFunctionDefinition, MiddlewaresManifestV2, ProxyMatcher, Regions},
+    next_manifests::{
+        EdgeFunctionDefinition, MiddlewaresManifestV2, ProxyMatcher, Regions, manifest_to_string,
+    },
     segment_config::{NextSegmentConfig, NextSegmentRegion},
     util::NextRuntime,
 };
@@ -179,9 +181,16 @@ impl MiddlewareEndpoint {
             let mut output_assets = vec![chunk];
             if *this.project.should_write_nft_manifests().await? {
                 output_assets.push(ResolvedVc::upcast(
-                    NftJsonAsset::new(*this.project, None, *chunk, vec![], self.trace_result())
-                        .to_resolved()
-                        .await?,
+                    NftJsonAsset::new(
+                        *this.project,
+                        None,
+                        None,
+                        *chunk,
+                        vec![],
+                        self.trace_result(),
+                    )
+                    .to_resolved()
+                    .await?,
                 ));
             }
             let middleware_manifest_v2 = MiddlewaresManifestV2 {
@@ -194,8 +203,9 @@ impl MiddlewareEndpoint {
                     .await?
                     .join("server/middleware/middleware-manifest.json")?,
                 AssetContent::file(
-                    FileContent::Content(File::from(serde_json::to_string_pretty(
+                    FileContent::Content(File::from(manifest_to_string(
                         &middleware_manifest_v2,
+                        *this.project.next_mode().await?,
                     )?))
                     .cell(),
                 ),
@@ -260,8 +270,9 @@ impl MiddlewareEndpoint {
             let middleware_manifest_v2 = VirtualOutputAsset::new(
                 node_root.join("server/middleware/middleware-manifest.json")?,
                 AssetContent::file(
-                    FileContent::Content(File::from(serde_json::to_string_pretty(
+                    FileContent::Content(File::from(manifest_to_string(
                         &middleware_manifest_v2,
+                        *this.project.next_mode().await?,
                     )?))
                     .cell(),
                 ),

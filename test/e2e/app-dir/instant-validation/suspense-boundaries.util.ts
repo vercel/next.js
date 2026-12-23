@@ -12,13 +12,9 @@ export function registerSuspenseBoundariesTests(
 ) {
   const {
     isNextDev,
-    isClientNav,
     navigateTo,
-    warmCachesAndNavigateTo,
-    restartDevServerToEnsureColdCaches,
     expectNoDevValidationErrors,
     getInstantInsight,
-    getCliOutputSinceMark,
     prerender,
   } = ctx
 
@@ -364,6 +360,19 @@ export function registerSuspenseBoundariesTests(
       expect(result.exitCode).toBe(1)
     }
   })
+}
+
+export function registerSuspenseBoundariesUrlDataTests(
+  ctx: InstantValidationCaseContext
+) {
+  const {
+    isNextDev,
+    isClientNav,
+    navigateTo,
+    getInstantInsight,
+    getCliOutputSinceMark,
+    prerender,
+  } = ctx
 
   it('invalid - static prefetch - missing suspense around params', async () => {
     // In build mode, providing params in the sample makes them resolve
@@ -781,6 +790,18 @@ export function registerSuspenseBoundariesTests(
       expect(result.exitCode).toBe(1)
     }
   })
+}
+
+export function registerSuspenseBoundariesFallbackTests(
+  ctx: InstantValidationCaseContext
+) {
+  const {
+    isNextDev,
+    navigateTo,
+    expectNoDevValidationErrors,
+    getInstantInsight,
+    prerender,
+  } = ctx
 
   it('valid - target segment not visible in all navigations', async () => {
     if (isNextDev) {
@@ -934,6 +955,19 @@ export function registerSuspenseBoundariesTests(
       expect(result.exitCode).toBe(1)
     }
   })
+}
+
+export function registerSuspenseBoundariesExcludedCacheTests(
+  ctx: InstantValidationCaseContext
+) {
+  const {
+    isNextDev,
+    navigateTo,
+    warmCachesAndNavigateTo,
+    restartDevServerToEnsureColdCaches,
+    getInstantInsight,
+    prerender,
+  } = ctx
 
   describe('excluded caches', () => {
     // Non-prefetchable caches (`stale < MIN_PREFETCHABLE_STALE`) are not allowed
@@ -1042,6 +1076,18 @@ export function registerSuspenseBoundariesTests(
       }
     })
   })
+}
+
+export function registerSuspenseBoundariesLoadingTests(
+  ctx: InstantValidationCaseContext
+) {
+  const {
+    isNextDev,
+    navigateTo,
+    expectNoDevValidationErrors,
+    getInstantInsight,
+    prerender,
+  } = ctx
 
   it('valid - no suspense needed around dynamic in page if loading.js is present', async () => {
     if (isNextDev) {

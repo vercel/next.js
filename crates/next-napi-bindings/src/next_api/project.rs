@@ -632,7 +632,11 @@ pub fn project_new<'env>(
                 turbo_engine_options.turbopack_memory_eviction,
                 turbo_engine_options.gc,
             )?;
-            let turbopack_ctx = NextTurbopackContext::new(turbo_tasks.clone(), napi_callbacks);
+            let turbopack_ctx = NextTurbopackContext::new(
+                turbo_tasks.clone(),
+                napi_callbacks,
+                options.next_version.to_string(),
+            );
 
             if let Some(stats_path) = std::env::var_os("NEXT_TURBOPACK_TASK_STATISTICS") {
                 let task_stats = turbo_tasks.task_statistics().enable().clone();
@@ -2559,8 +2563,10 @@ pub fn project_compilation_events_subscribe(
 
     let tt = project.turbopack_ctx.turbo_tasks().clone();
     within_runtime_if_available(|| {
+        // Subscribe before spawning, so the subscription is registered by the
+        // time this function returns (e.g. before the project is closed).
+        let mut receiver = tt.subscribe_to_compilation_events(event_types);
         tokio::spawn(async move {
-            let mut receiver = tt.subscribe_to_compilation_events(event_types);
             while let Some(msg) = receiver.recv().await {
                 let status = tsfn.call(Ok(msg), ThreadsafeFunctionCallMode::Blocking);
 

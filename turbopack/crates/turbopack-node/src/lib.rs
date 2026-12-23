@@ -24,8 +24,20 @@ mod format;
     all(feature = "process_pool", not(target_family = "wasm")),
     feature = "worker_pool"
 ))]
+mod idle_heap_queue;
+// Only used by the pools, which reap their idle workers.
+#[cfg(any(
+    all(feature = "process_pool", not(target_family = "wasm")),
+    feature = "worker_pool"
+))]
 mod idle_timeout;
+// Only used by the pools.
 mod pool_stats;
+#[cfg(any(
+    all(feature = "process_pool", not(target_family = "wasm")),
+    feature = "worker_pool"
+))]
+mod worker_permits;
 // The child-process pool needs `tokio::process` and a TCP listener, neither of which exists on
 // wasi, so `process_pool` is inert on wasm and `worker_pool` is the only available backend there.
 #[cfg(all(feature = "process_pool", not(target_family = "wasm")))]
@@ -41,6 +53,34 @@ mod worker_pool;
 ))]
 #[cfg_attr(not(feature = "worker_pool"), allow(dead_code))]
 mod worker_pool_state;
+// Has no N-API dependency, so it's also tested without the `worker_pool` feature.
+#[cfg(any(
+    feature = "worker_pool",
+    all(test, feature = "process_pool", not(target_family = "wasm"))
+))]
+#[cfg_attr(not(feature = "worker_pool"), allow(dead_code))]
+mod worker_creation;
+// Has no N-API dependency, so it's also tested without the `worker_pool` feature.
+#[cfg(any(
+    feature = "worker_pool",
+    all(test, feature = "process_pool", not(target_family = "wasm"))
+))]
+#[cfg_attr(not(feature = "worker_pool"), allow(dead_code))]
+mod worker_channels;
+// Has no N-API dependency, so it's also tested without the `worker_pool` feature.
+#[cfg(any(
+    feature = "worker_pool",
+    all(test, feature = "process_pool", not(target_family = "wasm"))
+))]
+#[cfg_attr(not(feature = "worker_pool"), allow(dead_code))]
+mod task_channels;
+// Has no N-API dependency, so it's also tested without the `worker_pool` feature.
+#[cfg(any(
+    feature = "worker_pool",
+    all(test, feature = "process_pool", not(target_family = "wasm"))
+))]
+#[cfg_attr(not(feature = "worker_pool"), allow(dead_code))]
+mod ids;
 
 pub use crate::backend::NodePoolOptions;
 

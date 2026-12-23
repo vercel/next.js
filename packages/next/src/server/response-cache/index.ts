@@ -638,6 +638,7 @@ export default class ResponseCache implements ResponseCacheBase {
       await incrementalCache.set(key, previousIncrementalCacheEntry.value, {
         ...this.getCacheContext(isRoutePPREnabled, isFallback),
         cacheControl: { revalidate: revalidate, expire: expire },
+        ...(this.route === 'image' ? { isRetainedAfterFailure: true } : {}),
       })
     }
   }

@@ -58,7 +58,12 @@ impl UrlAssetReference {
         self: Vc<Self>,
         chunking_context: Vc<Box<dyn ChunkingContext>>,
     ) -> Result<Vc<ReferencedAsset>> {
-        if let Some(module) = self.resolve_reference().await?.first_module().await?
+        if let Some(module) = self
+            .resolve_reference()
+            .await?
+            .await?
+            .first_module()
+            .await?
             && let Some(embeddable) = ResolvedVc::try_downcast::<Box<dyn CssEmbed>>(module)
         {
             return Ok(ReferencedAsset::Some(
@@ -75,7 +80,7 @@ impl UrlAssetReference {
 
 #[turbo_tasks::value_impl]
 impl ModuleReference for UrlAssetReference {
-    #[turbo_tasks::function]
+    #[turbo_tasks::plain_function]
     fn resolve_reference(&self) -> Vc<ModuleResolveResult> {
         url_resolve(
             *self.origin,

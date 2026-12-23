@@ -1,8 +1,7 @@
 #!/usr/bin/env node
 // Computes the deterministic parts of a review, so the agent doesn't have to:
 // which areas a PR touches (per review/OWNERS), their owners and rubrics,
-// whether the author owns them, and how many lines of implementation code
-// changed. The review harness runs this and passes the output to the agent.
+// and how many lines of implementation code changed. The review harness runs this and passes the output to the agent.
 //
 // Default owners (for PRs that match no area) aren't fixed: each run picks
 // two team members at random who committed in the past week. The pool is
@@ -26,7 +25,7 @@
 // they never match files and are never picked as default owners.
 //
 // Output is JSON:
-//   { areas: [{ area, owners, authorIsOwner, rubric, files }],
+//   { areas: [{ area, owners, rubric, files }],
 //     authorIsTeamMember, defaultOwners, unmatched, implementationLines,
 //     totalLines }
 
@@ -314,11 +313,6 @@ for (const file of files) {
         matched.set(section.area, {
           area: section.area,
           owners: section.owners,
-          authorIsOwner:
-            author != null &&
-            section.owners.some(
-              (o) => o.toLowerCase() === `@${author.toLowerCase()}`
-            ),
           rubric: existsSync(join(repoRoot, rubric)) ? rubric : null,
           files: [],
         })

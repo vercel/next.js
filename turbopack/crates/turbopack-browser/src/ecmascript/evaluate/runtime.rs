@@ -79,6 +79,9 @@ impl EcmascriptBrowserRuntimeChunk {
                         support_component_chunks: *chunking_context
                             .generate_component_chunks()
                             .await?,
+                        support_module_federation: *chunking_context
+                            .support_module_federation()
+                            .await?,
                         bootstrap_metadata_attribute: chunking_context
                             .bootstrap_metadata_attribute()
                             .owned()
@@ -98,7 +101,7 @@ impl EcmascriptBrowserRuntimeChunk {
 
         let ecma_opts =
             EcmascriptEmitOptions::get_or_default(Vc::upcast(*chunking_context)).await?;
-        if let Some(ref swc_opts) = ecma_opts.swc_minify_options {
+        if let Some(ref swc_opts) = ecma_opts.standalone_minify_options {
             code = minify(
                 code,
                 chunking_context.emitted_source_map_type().await?.is_some(),

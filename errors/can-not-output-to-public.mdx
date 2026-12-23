@@ -4,14 +4,35 @@ title: Cannot output to /public
 
 ## Why This Error Occurred
 
-Either you set `distDir` to `public` in your `next.config.js` or during `next export` you tried to export to the `public` directory.
+Either you pointed `distDir` at the `public` directory in your `next.config.js` or during
+`next export` you tried to export to the `public` directory.
 
-This is not allowed because `public` is used by Next.js to serve static assets.
+This is not allowed because `public` is used by Next.js to serve static assets. Build
+output written there is reachable over HTTP, which exposes private artifacts such as the
+Server Actions encryption key.
+
+Any `distDir` that resolves to `public`, or to a directory inside it, is rejected. That
+includes values that do not look like `public` at a glance:
+
+```js filename="next.config.js"
+module.exports = {
+  distDir: './public', // rejected
+  // distDir: 'public/../public', // rejected
+  // distDir: 'public/build',     // rejected
+}
+```
 
 ## Possible Ways to Fix It
 
-Use a different `distDir` or export to a different folder.
+Use a `distDir` outside of `public`, or export to a different folder:
+
+```js filename="next.config.js"
+module.exports = {
+  distDir: 'build',
+}
+```
 
 ## Useful Links
 
 - [Static file serving docs](/docs/pages/api-reference/file-conventions/public-folder)
+- [`distDir` configuration](/docs/app/api-reference/config/next-config-js/distDir)

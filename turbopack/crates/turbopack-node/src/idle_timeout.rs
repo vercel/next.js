@@ -15,7 +15,7 @@ use tokio::{
 use crate::backend::NodePoolOptions;
 
 /// How far in the future the reaper sleeps when no idle item can expire. It is woken up by
-/// [`IdleQueue::idle_changed`] long before then.
+/// [`IdleQueue::pushed_or_closed`] long before then.
 const FAR_FUTURE: Duration = Duration::from_secs(60 * 60 * 24 * 365);
 
 /// An idle process or worker, together with the time it became idle.
@@ -78,9 +78,9 @@ pub(crate) trait IdleQueue: Send + Sync + 'static {
         now: Instant,
     ) -> Option<ExpiredIdle<Self::Item>>;
 
-    /// Notified (with [`Notify::notify_waiters`]) whenever something becomes idle, and when the
-    /// pool is closed or dropped.
-    fn idle_changed(&self) -> &Arc<Notify>;
+    /// Notified (with [`Notify::notify_waiters`]) whenever an item is pushed (becomes idle), and
+    /// when the pool is closed or dropped. Not notified when an item is taken or expires.
+    fn pushed_or_closed(&self) -> &Arc<Notify>;
 }
 
 /// Starts a task that calls [`IdleQueue::expire_idle`] whenever an idle item of `queue` may have
@@ -93,7 +93,7 @@ pub(crate) fn spawn_idle_reaper<Q: IdleQueue>(
     options: NodePoolOptions,
     on_expired: impl Fn(Vec<Q::Item>) + Send + 'static,
 ) {
-    let notify = queue.idle_changed().clone();
+    let notify = queue.pushed_or_closed().clone();
     let queue = Arc::downgrade(queue);
     tokio::spawn(idle_reaper(queue, notify, options, on_expired));
 }

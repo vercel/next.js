@@ -149,8 +149,19 @@ export type DevValidationWorkerMessage = DevValidationSnapshot &
  * consume. The worker also logs errors to its own stderr (piped to the parent)
  * with code frames.
  */
+export type DevValidationWorkerError = {
+  name: string
+  message: string
+  stack: string | undefined
+}
+
 export type DevValidationWorkerResult = {
   chunks: Uint8Array[] | null
+  /**
+   * The same errors in plain form, for consumers on the server that have no
+   * browser to decode `chunks` in (the MCP `get_errors` tool).
+   */
+  errors?: DevValidationWorkerError[]
   localSpans: LocalSpanBatch | null
 }
 
