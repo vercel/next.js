@@ -490,6 +490,25 @@ describe('CLI Usage', () => {
         await testExitSignal('SIGTERM', ['build', next.testDir], undefined, 143)
       })
 
+      test('should succeed when .next/diagnostics/build-diagnostics.json is empty or truncated', async () => {
+        const diagnosticsDir = join(next.testDir, '.next', 'diagnostics')
+        const diagnosticsFile = join(diagnosticsDir, 'build-diagnostics.json')
+        await fs.mkdir(diagnosticsDir, { recursive: true })
+
+        for (const corruptContent of ['', '{"buildStage":']) {
+          await fs.writeFile(diagnosticsFile, corruptContent)
+
+          const result = await next.runCommand(['build', next.testDir])
+          expect(result.code).toBe(0)
+          expect(stripAnsi(result.stdout)).toContain(
+            'Creating an optimized production build'
+          )
+
+          const parsed = JSON.parse(await fs.readFile(diagnosticsFile, 'utf8'))
+          expect(parsed.buildStage).toBeDefined()
+        }
+      })
+
       test('invalid directory', async () => {
         const output = await next.runCommand(['build', 'non-existent'])
         expect(output.stderr).toContain(
