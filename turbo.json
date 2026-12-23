@@ -741,14 +741,7 @@
     },
     "//#ci:fetch-test-timings": {
       "env": ["KV_REST_API_URL", "KV_REST_API_TOKEN"],
-      "inputs": [
-        "run-tests.js",
-        "scripts/vercel-ci/fetch-test-timings.sh",
-        "test/cache-components-tests-manifest.json",
-        "test/development/**/*.test.*",
-        "test/e2e/**/*.test.*",
-        "test/production/**/*.test.*"
-      ],
+      "inputs": ["run-tests.js", "scripts/vercel-ci/fetch-test-timings.sh"],
       "outputs": ["test-timings.json"],
       "tags": ["ci:cpus:4", "ci:os:ubuntu"]
     },

@@ -18,6 +18,16 @@ export NEXT_TEST_JOB=1
 export NEXT_TEST_PREFER_OFFLINE=1
 export NEXT_JUNIT_TEST_REPORT=true
 export NEXT_TURBOPACK_IO_CONCURRENCY=64
+DEFAULT_TEST_CONCURRENCY=8
+case "$SUITE" in
+  cache-components-dev)
+    # Dev suites run concurrent next dev servers + Playwright browsers with
+    # tight 3-5s UI assertions; 6 workers avoids CPU/RAM contention on 16
+    # x86_64 vCPUs / 32 GB RAM.
+    DEFAULT_TEST_CONCURRENCY=6
+    ;;
+esac
+export TEST_CONCURRENCY="${TEST_CONCURRENCY:-$DEFAULT_TEST_CONCURRENCY}"
 export NEXT_TEST_WORKER_CPUS="${NEXT_TEST_WORKER_CPUS:-4}"
 export BASELINE_BROWSER_MAPPING_IGNORE_OLD_DATA=1
 export RUST_BACKTRACE=0
@@ -69,7 +79,6 @@ EOF
 
 case "$SUITE" in
   unit)
-    export TEST_CONCURRENCY="${TEST_CONCURRENCY:-8}"
     case "$NODE_VER" in
       24)
         git config --global user.name "vercel-ci-bot" || true
@@ -119,7 +128,6 @@ case "$SUITE" in
     esac
     ;;
   firefox-safari)
-    export TEST_CONCURRENCY="${TEST_CONCURRENCY:-8}"
     exec bash scripts/vercel-ci/run-playwright.sh "$NODE_VER" bash scripts/vercel-ci/run-firefox-safari.sh
     ;;
   switchyard-prod)
@@ -127,7 +135,6 @@ case "$SUITE" in
       echo "Usage: $0 switchyard-prod <node-version> <1/2|2/2>" >&2
       exit 1
     fi
-    export TEST_CONCURRENCY="${TEST_CONCURRENCY:-8}"
     export VERCEL_CI_NEED_GO=1
     exec bash scripts/vercel-ci/run-playwright.sh "$NODE_VER" bash scripts/vercel-ci/run-switchyard-prod.sh "$1"
     ;;
@@ -136,10 +143,6 @@ case "$SUITE" in
       echo "Usage: $0 cache-components-dev <node-version> <group>" >&2
       exit 1
     fi
-    # Dev suites run concurrent next dev servers + Playwright browsers with
-    # tight 3-5s UI assertions; 6 workers avoids CPU/RAM contention on 16
-    # x86_64 vCPUs / 32 GB RAM.
-    export TEST_CONCURRENCY="${TEST_CONCURRENCY:-6}"
     export VERCEL_CI_NEED_GO=1
     exec bash scripts/vercel-ci/run-chromium-ubuntu.sh "$NODE_VER" bash scripts/vercel-ci/run-cache-components.sh dev "$1"
     ;;
@@ -148,7 +151,6 @@ case "$SUITE" in
       echo "Usage: $0 cache-components-prod <node-version> <group>" >&2
       exit 1
     fi
-    export TEST_CONCURRENCY="${TEST_CONCURRENCY:-8}"
     export VERCEL_CI_NEED_GO=1
     exec bash scripts/vercel-ci/run-chromium-ubuntu.sh "$NODE_VER" bash scripts/vercel-ci/run-cache-components.sh prod "$1"
     ;;
