@@ -1792,9 +1792,6 @@ export abstract class RouteModule<
 
     let params: Record<string, undefined | string | string[]> | undefined =
       getRequestMeta(req, 'params')
-    let matchedParamsResult:
-      | ReturnType<typeof serverUtils.normalizeDynamicRouteParams>
-      | undefined
 
     // attempt parsing from pathname
     if (!params && serverUtils.dynamicRouteMatcher) {
@@ -1803,13 +1800,13 @@ export abstract class RouteModule<
       const paramsMatch = serverUtils.dynamicRouteMatcher(
         isNextDataRequest ? normalizeDataPath(matchPathname) : matchPathname
       )
-      matchedParamsResult = serverUtils.normalizeDynamicRouteParams(
+      const paramsResult = serverUtils.normalizeDynamicRouteParams(
         paramsMatch || {},
         true
       )
 
-      if (matchedParamsResult.hasValidParams) {
-        params = matchedParamsResult.params
+      if (paramsResult.hasValidParams) {
+        params = paramsResult.params
       }
     }
 
@@ -1865,13 +1862,12 @@ export abstract class RouteModule<
     }
 
     if (pageIsDynamic) {
-      const queryResult = hasQueryEntries
-        ? serverUtils.normalizeDynamicRouteParams(query, true)
-        : { params: {}, hasValidParams: false }
+      const queryResult = serverUtils.normalizeDynamicRouteParams(query, true)
 
-      const paramsResult =
-        matchedParamsResult ??
-        serverUtils.normalizeDynamicRouteParams(params || {}, true)
+      const paramsResult = serverUtils.normalizeDynamicRouteParams(
+        params || {},
+        true
+      )
 
       let paramsToInterpolate: ParsedUrlQuery
 

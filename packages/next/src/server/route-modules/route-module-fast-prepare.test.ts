@@ -512,4 +512,60 @@ describe('RouteModule fast preparation & AppRoute lifecycle regressions', () => 
     )
     expect(warmThrowingGetter.status).toBe(404)
   })
+
+  // Minimal-mode / direct platform fallback-shell invocations pass a literal
+  // optional catch-all path (e.g. `/[[...slug]]` or `/%5B%5B...slug%5D%5D`)
+  // with no query string and no upstream `meta.params`; normal `next start`
+  // routing pre-populates `meta.params`, so this direct-prepare invariant is
+  // verified at the RouteModule boundary alongside public e2e optional
+  // catch-all coverage.
+  it('resolves optional catch-all default/literal paths to empty params when no query is present', () => {
+    const rootOptMod = new TestAppRouteModule(
+      '/[[...slug]]',
+      createMockManifests()
+    )
+    for (const url of ['/[[...slug]]', '/%5B%5B...slug%5D%5D']) {
+      for (const mode of ['fast', 'sync'] as const) {
+        const res =
+          mode === 'fast'
+            ? rootOptMod.prepareAppRouteFast(createReq(url), createRes(), {
+                srcPage: '/[[...slug]]/route',
+                multiZoneDraftMode: false,
+              })
+            : rootOptMod.prepareSync(createReq(url), createRes(), {
+                srcPage: '/[[...slug]]/route',
+                multiZoneDraftMode: false,
+              })
+        expect(res).toBeDefined()
+        expect(res!.params).toEqual({})
+        expect(res!.resolvedPathname).toBe('/')
+      }
+    }
+
+    const nestedOptMod = new TestAppRouteModule(
+      '/api/optional/[[...slug]]',
+      createMockManifests()
+    )
+    for (const url of [
+      '/api/optional',
+      '/api/optional/[[...slug]]',
+      '/api/optional/%5B%5B...slug%5D%5D',
+    ]) {
+      for (const mode of ['fast', 'sync'] as const) {
+        const res =
+          mode === 'fast'
+            ? nestedOptMod.prepareAppRouteFast(createReq(url), createRes(), {
+                srcPage: '/api/optional/[[...slug]]/route',
+                multiZoneDraftMode: false,
+              })
+            : nestedOptMod.prepareSync(createReq(url), createRes(), {
+                srcPage: '/api/optional/[[...slug]]/route',
+                multiZoneDraftMode: false,
+              })
+        expect(res).toBeDefined()
+        expect(res!.params).toEqual({})
+        expect(res!.resolvedPathname).toBe('/api/optional')
+      }
+    }
+  })
 })

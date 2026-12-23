@@ -206,4 +206,16 @@ describe('app-route-response-delivery', () => {
       expect(notFoundRes.status).toBe(404)
     }
   })
+
+  it('resolves optional catch-all App Route params for root and nested segments', async () => {
+    for (let i = 0; i < 2; i++) {
+      const rootRes = await next.fetch('/api/optional')
+      expect(rootRes.status).toBe(200)
+      expect(await rootRes.json()).toEqual({ slug: null })
+
+      const segRes = await next.fetch('/api/optional/a/b')
+      expect(segRes.status).toBe(200)
+      expect(await segRes.json()).toEqual({ slug: ['a', 'b'] })
+    }
+  })
 })
