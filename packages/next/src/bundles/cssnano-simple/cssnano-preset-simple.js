@@ -8,7 +8,11 @@
 module.exports = function (opts = {}) {
   const options = Object.assign(
     {},
-    { cssDeclarationSorter: { exclude: true }, calc: { exclude: true } },
+    {
+      cssDeclarationSorter: { exclude: true },
+      calc: { exclude: true },
+      mergeRules: { exclude: true },
+    },
     opts
   )
   // oxlint-disable-next-line import-js/no-extraneous-dependencies
