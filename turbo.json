@@ -739,6 +739,16 @@
       ],
       "tags": ["ci", "ci:cpus:16"]
     },
+    "//#ci:fetch-test-timings": {
+      "env": ["KV_REST_API_URL", "KV_REST_API_TOKEN"],
+      "inputs": [
+        "run-tests.js",
+        "scripts/vercel-ci/fetch-test-timings.sh",
+        "packages/next/package.json"
+      ],
+      "outputs": ["test-timings.json"],
+      "tags": ["ci:cpus:4", "ci:os:ubuntu"]
+    },
     "//#ci:test-cache-components-dev:1": {
       "dependsOn": [
         "^build",
@@ -748,7 +758,8 @@
         "@next/mcp#build",
         "@next/routing#build",
         "@next/third-parties#build",
-        "@next/swc#ci:build-native"
+        "@next/swc#ci:build-native",
+        "//#ci:fetch-test-timings"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -785,7 +796,8 @@
         "!skills-lock.json",
         "!turbopack/**",
         "!.github/**",
-        "!test/production/**",
+        "!test/production/**/*.test.*",
+        "!test/production/**/__snapshots__/**",
         "!test/unit/**"
       ],
       "passThroughEnv": [
@@ -806,7 +818,8 @@
         "@next/mcp#build",
         "@next/routing#build",
         "@next/third-parties#build",
-        "@next/swc#ci:build-native"
+        "@next/swc#ci:build-native",
+        "//#ci:fetch-test-timings"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -843,7 +856,8 @@
         "!skills-lock.json",
         "!turbopack/**",
         "!.github/**",
-        "!test/production/**",
+        "!test/production/**/*.test.*",
+        "!test/production/**/__snapshots__/**",
         "!test/unit/**"
       ],
       "passThroughEnv": [
@@ -864,7 +878,8 @@
         "@next/mcp#build",
         "@next/routing#build",
         "@next/third-parties#build",
-        "@next/swc#ci:build-native"
+        "@next/swc#ci:build-native",
+        "//#ci:fetch-test-timings"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -901,7 +916,8 @@
         "!skills-lock.json",
         "!turbopack/**",
         "!.github/**",
-        "!test/production/**",
+        "!test/production/**/*.test.*",
+        "!test/production/**/__snapshots__/**",
         "!test/unit/**"
       ],
       "passThroughEnv": [
@@ -922,7 +938,8 @@
         "@next/mcp#build",
         "@next/routing#build",
         "@next/third-parties#build",
-        "@next/swc#ci:build-native"
+        "@next/swc#ci:build-native",
+        "//#ci:fetch-test-timings"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -959,7 +976,8 @@
         "!skills-lock.json",
         "!turbopack/**",
         "!.github/**",
-        "!test/production/**",
+        "!test/production/**/*.test.*",
+        "!test/production/**/__snapshots__/**",
         "!test/unit/**"
       ],
       "passThroughEnv": [
@@ -980,7 +998,8 @@
         "@next/mcp#build",
         "@next/routing#build",
         "@next/third-parties#build",
-        "@next/swc#ci:build-native"
+        "@next/swc#ci:build-native",
+        "//#ci:fetch-test-timings"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -1017,7 +1036,8 @@
         "!skills-lock.json",
         "!turbopack/**",
         "!.github/**",
-        "!test/production/**",
+        "!test/production/**/*.test.*",
+        "!test/production/**/__snapshots__/**",
         "!test/unit/**"
       ],
       "passThroughEnv": [
@@ -1038,7 +1058,8 @@
         "@next/mcp#build",
         "@next/routing#build",
         "@next/third-parties#build",
-        "@next/swc#ci:build-native"
+        "@next/swc#ci:build-native",
+        "//#ci:fetch-test-timings"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -1075,7 +1096,8 @@
         "!skills-lock.json",
         "!turbopack/**",
         "!.github/**",
-        "!test/production/**",
+        "!test/production/**/*.test.*",
+        "!test/production/**/__snapshots__/**",
         "!test/unit/**"
       ],
       "passThroughEnv": [
@@ -1096,7 +1118,8 @@
         "@next/mcp#build",
         "@next/routing#build",
         "@next/third-parties#build",
-        "@next/swc#ci:build-native"
+        "@next/swc#ci:build-native",
+        "//#ci:fetch-test-timings"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -1158,7 +1181,8 @@
         "@next/mcp#build",
         "@next/routing#build",
         "@next/third-parties#build",
-        "@next/swc#ci:build-native"
+        "@next/swc#ci:build-native",
+        "//#ci:fetch-test-timings"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -1220,7 +1244,8 @@
         "@next/mcp#build",
         "@next/routing#build",
         "@next/third-parties#build",
-        "@next/swc#ci:build-native"
+        "@next/swc#ci:build-native",
+        "//#ci:fetch-test-timings"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -1282,7 +1307,8 @@
         "@next/mcp#build",
         "@next/routing#build",
         "@next/third-parties#build",
-        "@next/swc#ci:build-native"
+        "@next/swc#ci:build-native",
+        "//#ci:fetch-test-timings"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -1344,7 +1370,8 @@
         "@next/mcp#build",
         "@next/routing#build",
         "@next/third-parties#build",
-        "@next/swc#ci:build-native"
+        "@next/swc#ci:build-native",
+        "//#ci:fetch-test-timings"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -1406,7 +1433,8 @@
         "@next/mcp#build",
         "@next/routing#build",
         "@next/third-parties#build",
-        "@next/swc#ci:build-native"
+        "@next/swc#ci:build-native",
+        "//#ci:fetch-test-timings"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -1468,7 +1496,8 @@
         "@next/mcp#build",
         "@next/routing#build",
         "@next/third-parties#build",
-        "@next/swc#ci:build-native"
+        "@next/swc#ci:build-native",
+        "//#ci:fetch-test-timings"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",

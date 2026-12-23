@@ -43,9 +43,10 @@ if [ -n "${SSL_CERT_FILE:-}" ] && [ -f "${SSL_CERT_FILE}" ]; then
     $SUDO update-ca-certificates >/dev/null 2>&1 || true
   fi
 
-  if [ -d /ms-playwright ] || [ "$(id -u)" -eq 0 ] || [ -n "$SUDO" ]; then
+  NODE_BIN="$(command -v node || true)"
+  if [ -n "$NODE_BIN" ] && { [ -d /ms-playwright ] || [ "$(id -u)" -eq 0 ] || [ -n "$SUDO" ]; }; then
     $SUDO mkdir -p /etc/firefox/policies
-    $SUDO node -e '
+    $SUDO "$NODE_BIN" -e '
       const fs = require("fs");
       const certs = fs.readdirSync("/tmp/ci-ca")
         .filter((f) => f.endsWith(".crt"))
