@@ -95,6 +95,7 @@ describe('request insights trace viewer', () => {
           ['c', 'second', 'Server', 110, 5, 'component'],
           ['d', 'first', 'Prerender', 100, 4, 'component'],
         ].map(([spanId, pass, environment, startTime, durationMs, kind]) => ({
+          name: `ReactServerComponents.${kind}`,
           spanId: String(spanId),
           startTime: Number(startTime),
           durationMs: Number(durationMs),
