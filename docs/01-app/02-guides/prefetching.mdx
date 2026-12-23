@@ -41,18 +41,18 @@ Without Cache Components, a static route is prefetched in full, while a dynamic 
 ### Automatic prefetch
 
 ```tsx filename="app/ui/nav-link.tsx" switcher
-import Link from 'next/link'
+import Link from "next/link";
 
 export default function NavLink() {
-  return <Link href="/about">About</Link>
+  return <Link href="/about">About</Link>;
 }
 ```
 
 ```jsx filename="app/ui/nav-link.js" switcher
-import Link from 'next/link'
+import Link from "next/link";
 
 export default function NavLink() {
-  return <Link href="/about">About</Link>
+  return <Link href="/about">About</Link>;
 }
 ```
 
@@ -88,6 +88,14 @@ With [Partial Prefetching](/docs/app/glossary#partial-prefetching) enabled via t
 - **The rest streams in.** Uncached data streams in after navigation, behind the shell's `<Suspense>` boundaries. A link can also resolve its URL data (`searchParams`, `params`) at prefetch time with [`prefetch={true}`](/docs/app/guides/optimizing-prefetching).
 - **Immediate invalidations clear prefetches.** Data invalidations from Server Actions (`updateTag`, `revalidatePath`, or immediate-expiry `revalidateTag`) clear prefetched routes. See [client cache behavior](/docs/app/api-reference/functions/cacheLife#client-cache-behavior) for the differences between revalidation APIs.
 
+<Image
+  alt="The Shell, Prefetch, and Navigation stages under Partial Prefetching, showing that static, cached, and session shell content renders in the default App Shell, cached URL data renders when prefetch={true} is set, and uncached dynamic data streams on navigation"
+  srcLight="/docs/light/partial-prefetching-model.png"
+  srcDark="/docs/dark/partial-prefetching-model.png"
+  width="1200"
+  height="550"
+/>
+
 See [Adopting Partial Prefetching](/docs/app/guides/adopting-partial-prefetching) for the behavior change and the recommended adoption path. See [Optimizing prefetching](/docs/app/guides/optimizing-prefetching) to resolve cached URL-specific content before navigation with `prefetch={true}`.
 
 ## Controlling prefetching
@@ -101,20 +109,20 @@ To prefetch manually, import the `useRouter` hook from `next/navigation`, then c
 With [Partial Prefetching](#partial-prefetching), `router.prefetch(href)` requests the same App Shell as a default `<Link>`. Pass `{ kind: 'full' }` to also request the per-link stage, matching `<Link prefetch={true}>`. The per-link stage can include cacheable content below [`await prefetch()`](/docs/app/api-reference/functions/prefetch). Pass `{ kind: 'navigation' }` to also request content below [`await navigation()`](/docs/app/api-reference/functions/navigation), matching [`<Link prefetch="navigation">`](/docs/app/api-reference/components/link#prefetch).
 
 ```tsx
-'use client'
+"use client";
 
-import { useRouter } from 'next/navigation'
-import { CustomLink } from '@components/link'
+import { useRouter } from "next/navigation";
+import { CustomLink } from "@components/link";
 
 export function PricingCard() {
-  const router = useRouter()
+  const router = useRouter();
 
   return (
-    <div onMouseEnter={() => router.prefetch('/pricing', { kind: 'full' })}>
+    <div onMouseEnter={() => router.prefetch("/pricing", { kind: "full" })}>
       {/* other UI elements */}
       <CustomLink href="/pricing">View Pricing</CustomLink>
     </div>
-  )
+  );
 }
 ```
 
@@ -127,19 +135,19 @@ To prefetch a URL when a component loads, see [Extending or ejecting link](#exte
 By default, `<Link>` prefetches when it enters the viewport. To prefetch only the links a user is likely to visit, defer prefetching until they hover over a link:
 
 ```tsx
-'use client'
+"use client";
 
-import Link from 'next/link'
-import { useState } from 'react'
+import Link from "next/link";
+import { useState } from "react";
 
 export function HoverPrefetchLink({
   href,
   children,
 }: {
-  href: string
-  children: React.ReactNode
+  href: string;
+  children: React.ReactNode;
 }) {
-  const [active, setActive] = useState(false)
+  const [active, setActive] = useState(false);
 
   return (
     <Link
@@ -149,7 +157,7 @@ export function HoverPrefetchLink({
     >
       {children}
     </Link>
-  )
+  );
 }
 ```
 
@@ -166,42 +174,42 @@ You can extend the `<Link>` component to create your own custom prefetching stra
 Alternatively, you can use [`useRouter`](/docs/app/api-reference/functions/use-router) to recreate some of the native `<Link>` behavior. However, be aware this opts you into maintaining prefetching and cache invalidation.
 
 ```tsx
-'use client'
+"use client";
 
-import { useRouter } from 'next/navigation'
-import { useEffect } from 'react'
+import { useRouter } from "next/navigation";
+import { useEffect } from "react";
 
 function ManualPrefetchLink({
   href,
   children,
 }: {
-  href: string
-  children: React.ReactNode
+  href: string;
+  children: React.ReactNode;
 }) {
-  const router = useRouter()
+  const router = useRouter();
 
   useEffect(() => {
-    let cancelled = false
+    let cancelled = false;
     const poll = () => {
-      if (!cancelled) router.prefetch(href, { onInvalidate: poll })
-    }
-    poll()
+      if (!cancelled) router.prefetch(href, { onInvalidate: poll });
+    };
+    poll();
     return () => {
-      cancelled = true
-    }
-  }, [href, router])
+      cancelled = true;
+    };
+  }, [href, router]);
 
   return (
     <a
       href={href}
       onClick={(event) => {
-        event.preventDefault()
-        router.push(href)
+        event.preventDefault();
+        router.push(href);
       }}
     >
       {children}
     </a>
-  )
+  );
 }
 ```
 
@@ -214,15 +222,15 @@ Next.js invokes [`onInvalidate`](/docs/app/api-reference/functions/use-router#us
 You can fully disable prefetching for certain routes for more fine-grained control over resource consumption.
 
 ```tsx
-'use client'
+"use client";
 
-import Link, { LinkProps } from 'next/link'
+import Link, { LinkProps } from "next/link";
 
 function NoPrefetchLink({
   prefetch,
   ...rest
 }: LinkProps & { children: React.ReactNode }) {
-  return <Link {...rest} prefetch={false} />
+  return <Link {...rest} prefetch={false} />;
 }
 ```
 
@@ -239,61 +247,61 @@ To avoid this, move side-effects to a `useEffect` hook or a Server Action trigge
 **Before**:
 
 ```tsx filename="app/dashboard/layout.tsx" switcher
-import { trackPageView } from '@/lib/analytics'
+import { trackPageView } from "@/lib/analytics";
 
 export default function Layout({ children }: { children: React.ReactNode }) {
   // This runs during prefetch
-  trackPageView()
+  trackPageView();
 
-  return <div>{children}</div>
+  return <div>{children}</div>;
 }
 ```
 
 ```jsx filename="app/dashboard/layout.js" switcher
-import { trackPageView } from '@/lib/analytics'
+import { trackPageView } from "@/lib/analytics";
 
 export default function Layout({ children }) {
   // This runs during prefetch
-  trackPageView()
+  trackPageView();
 
-  return <div>{children}</div>
+  return <div>{children}</div>;
 }
 ```
 
 **After**:
 
 ```tsx filename="app/ui/analytics-tracker.tsx" switcher
-'use client'
+"use client";
 
-import { useEffect } from 'react'
-import { trackPageView } from '@/lib/analytics'
+import { useEffect } from "react";
+import { trackPageView } from "@/lib/analytics";
 
 export function AnalyticsTracker() {
   useEffect(() => {
-    trackPageView()
-  }, [])
+    trackPageView();
+  }, []);
 
-  return null
+  return null;
 }
 ```
 
 ```jsx filename="app/ui/analytics-tracker.js" switcher
-'use client'
+"use client";
 
-import { useEffect } from 'react'
-import { trackPageView } from '@/lib/analytics'
+import { useEffect } from "react";
+import { trackPageView } from "@/lib/analytics";
 
 export function AnalyticsTracker() {
   useEffect(() => {
-    trackPageView()
-  }, [])
+    trackPageView();
+  }, []);
 
-  return null
+  return null;
 }
 ```
 
 ```tsx filename="app/dashboard/layout.tsx" switcher
-import { AnalyticsTracker } from '@/app/ui/analytics-tracker'
+import { AnalyticsTracker } from "@/app/ui/analytics-tracker";
 
 export default function Layout({ children }: { children: React.ReactNode }) {
   return (
@@ -301,12 +309,12 @@ export default function Layout({ children }: { children: React.ReactNode }) {
       <AnalyticsTracker />
       {children}
     </div>
-  )
+  );
 }
 ```
 
 ```jsx filename="app/dashboard/layout.js" switcher
-import { AnalyticsTracker } from '@/app/ui/analytics-tracker'
+import { AnalyticsTracker } from "@/app/ui/analytics-tracker";
 
 export default function Layout({ children }) {
   return (
@@ -314,7 +322,7 @@ export default function Layout({ children }) {
       <AnalyticsTracker />
       {children}
     </div>
-  )
+  );
 }
 ```
 
@@ -343,19 +351,19 @@ However, this means static routes will only be fetched on click, and dynamic rou
 To reduce resource usage without disabling prefetch entirely, you can defer prefetching until the user hovers over a link. This targets only links the user is likely to visit.
 
 ```tsx filename="app/ui/hover-prefetch-link.tsx" switcher
-'use client'
+"use client";
 
-import Link from 'next/link'
-import { useState } from 'react'
+import Link from "next/link";
+import { useState } from "react";
 
 export function HoverPrefetchLink({
   href,
   children,
 }: {
-  href: string
-  children: React.ReactNode
+  href: string;
+  children: React.ReactNode;
 }) {
-  const [active, setActive] = useState(false)
+  const [active, setActive] = useState(false);
 
   return (
     <Link
@@ -365,18 +373,18 @@ export function HoverPrefetchLink({
     >
       {children}
     </Link>
-  )
+  );
 }
 ```
 
 ```jsx filename="app/ui/hover-prefetch-link.js" switcher
-'use client'
+"use client";
 
-import Link from 'next/link'
-import { useState } from 'react'
+import Link from "next/link";
+import { useState } from "react";
 
 export function HoverPrefetchLink({ href, children }) {
-  const [active, setActive] = useState(false)
+  const [active, setActive] = useState(false);
 
   return (
     <Link
@@ -386,6 +394,6 @@ export function HoverPrefetchLink({ href, children }) {
     >
       {children}
     </Link>
-  )
+  );
 }
 ```

@@ -45,9 +45,9 @@ Measured from published docs diagrams of every kind listed in SKILL.md. All valu
 The docs use color as a legend, so keep the meaning stable across a diagram and consistent with its neighbours:
 
 - **Gray**: static, prerendered, already there, or not the focus. Skeleton UI is always gray unless it sits inside an accent region. A static _region_ in a bar or grid cell is a stroked `static` card (`panelMuted` fill, `skel` stroke), so it has the same weight as the accent cards beside it; the darker `gray` accent is for mono pills.
-- **Blue, dashed stroke + fill**: not included in static output at this stage; can render at request time (a Suspense hole, "request-time content").
-- **Blue, solid stroke + fill**: content that has rendered, arrived, or is highlighted as the subject (streamed card, selected `<Link>`, slot A).
-- **Gray, dashed stroke, no fill**: a Suspense fallback standing in for content.
+- **Blue, dashed stroke + fill**: not included in static output at this stage; can render at request time (a Suspense hole, `"Request time"`). Use this pairing with solid gray `Static` bars when the diagram is about **static vs. request-time boundaries** (as in `ensure-static-visual.png`).
+- **Blue, solid stroke + fill**: content that has rendered, arrived, or is highlighted as the subject (streamed card, selected `<Link>`, slot A). Use this pairing with gray dashed `Suspense fallback` boxes when the diagram is about **when content renders across stages** (as in `navigation-stage-visual.png` and `partial-prefetching-model.png`).
+- **Gray, dashed stroke, no fill**: a `Suspense fallback` standing in for content that has not rendered yet.
 - **Purple**: a second category next to blue (static vs dynamic regions, slot B, zone C), never a second shade of request-time content.
 - **Red / green**: judgments (not routable / routable). Only in badges and zone boxes.
 

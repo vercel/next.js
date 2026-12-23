@@ -54,16 +54,16 @@ Copy `scripts/` into a scratch folder outside the repo and add `diagrams/<name>.
 
 ```js
 export default {
-  name: 'my-diagram', // must equal the mdx srcLight basename
+  name: "my-diagram", // must equal the mdx srcLight basename
   width: 1600, // what the mdx declares
   height: 700,
   draw(t, lib, { width, height }) {
-    const k = width / 1600
-    const s = []
+    const k = width / 1600;
+    const s = [];
     // compose lib primitives here, laid out from a few named constants
-    return s.join('\n')
+    return s.join("\n");
   },
-}
+};
 ```
 
 `lib.mjs` has the shapes the docs are built from:
@@ -77,7 +77,7 @@ export default {
 
 Build a window's page with `pageLayout` rather than placing skeleton atoms by hand. It carries the spacing that makes placeholders read as a page, and returns `regions.post` and `regions.comments` for the usual split of the content column.
 
-When the brief describes moments or stages (before and after, Shell → Prefetch → Navigation), the docs show them as a row of browser windows with arrows between them, each window showing the page at that moment. Content that has rendered at one moment stays rendered, in the same style, in every later moment. When values or APIs need comparing across the moments, bar rows go underneath, split at the gaps between the windows. `grid` lays out those bars; its column headers sit under the windows and double as their captions (the comment on `grid` says how to line the two up). Use `grid` on its own when windows would add nothing.
+When the brief describes moments or stages (before and after, Shell → Prefetch → Navigation), the docs show them as a row of browser windows with arrows between them, each window showing the page at that moment. Content that has rendered at one moment stays rendered, in the same style, in every later moment. When values or APIs need comparing across the moments, bar rows go underneath, split at the gaps between the windows. Match the neighboring stage visuals (`navigation-stage-visual.png`, `ensure-static-visual.png`): left-align bar labels (`Suspense fallback`, `Renders`, `Static`), omit vertical dashed dividers when the bars already line up with the windows above, and omit `swatchLegend` whenever every bar carries its own label. Use `grid` on its own when windows would add nothing.
 
 Lay the block out from named constants and center it on the canvas. When a diagram needs a shape `lib` does not have, add it to `lib.mjs` using the existing tokens, in the same style, so the next diagram gets it too. Never hard-code a color or a one-off offset inside a shape.
 

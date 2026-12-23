@@ -20,6 +20,14 @@ With [Cache Components](/docs/app/getting-started/caching) and [Partial Prefetch
 2. A [`<Link prefetch={true}>`](/docs/app/api-reference/components/link#prefetch), or [`router.prefetch(href, { kind: 'full' })`](/docs/app/api-reference/functions/use-router), also loads static or cached content that depends on the link's [URL data](/docs/app/glossary#url-data), such as [`searchParams`](/docs/app/api-reference/file-conventions/page#searchparams-optional) and [`params`](/docs/app/api-reference/file-conventions/page#params-optional), which the shared shell cannot include.
 3. When the user follows the link, the navigation renders the rest of the route.
 
+<Image
+  alt="The Shell, Prefetch, and Navigation stages under Partial Prefetching, showing that static, cached, and session shell content renders in the default App Shell, cached URL data renders when prefetch={true} is set, and uncached dynamic data streams on navigation"
+  srcLight="/docs/light/partial-prefetching-model.png"
+  srcDark="/docs/dark/partial-prefetching-model.png"
+  width="1200"
+  height="550"
+/>
+
 Use [`prefetch()`](/docs/app/api-reference/functions/prefetch) and [`navigation()`](/docs/app/api-reference/functions/navigation) to move expensive work to a later stage. To require that a stage stays static across a route, see [Keeping pages static](/docs/app/guides/keeping-pages-static).
 
 ## Use the optimizer skill (recommended)
@@ -41,14 +49,14 @@ Make the search results instant when navigating from / to /search?q=react. Use t
 Enable [Cache Components](/docs/app/getting-started/caching) and [`partialPrefetching`](/docs/app/api-reference/config/next-config-js/partialPrefetching) before applying these optimizations:
 
 ```ts filename="next.config.ts" highlight={4,5}
-import type { NextConfig } from 'next'
+import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
   cacheComponents: true,
   partialPrefetching: true,
-}
+};
 
-export default nextConfig
+export default nextConfig;
 ```
 
 If the route is not yet structured for instant navigation, start with the [Instant navigation guide](/docs/app/guides/instant-navigation) to validate its caching structure.
@@ -62,7 +70,7 @@ For a custom link, call `router.prefetch(href, { kind: 'full' })` to request the
 A user on `/` sees links to `/search?q=react` and `/search?q=next`, each opting in with `prefetch={true}`:
 
 ```tsx filename="app/page.tsx"
-import Link from 'next/link'
+import Link from "next/link";
 
 export default function Home() {
   return (
@@ -74,14 +82,14 @@ export default function Home() {
         Next.js
       </Link>
     </nav>
-  )
+  );
 }
 ```
 
 `'auto'` is equivalent to omitting `prefetch` or passing `undefined`. In a conditional expression, return `'auto'` for links that should keep the default App Shell prefetch:
 
 ```tsx filename="app/page.tsx"
-<Link href={href} prefetch={isFeatured ? true : 'auto'} />
+<Link href={href} prefetch={isFeatured ? true : "auto"} />
 ```
 
 Use `prefetch={false}` only when you want to disable prefetching for a link.
@@ -89,9 +97,9 @@ Use `prefetch={false}` only when you want to disable prefetching for a link.
 The `/search` page renders a static heading and a `<Results>` list based on the query. The `search()` function caches results by query so later requests can reuse them.
 
 ```tsx filename="app/search/page.tsx"
-import { Suspense } from 'react'
+import { Suspense } from "react";
 
-export default function SearchPage({ searchParams }: PageProps<'/search'>) {
+export default function SearchPage({ searchParams }: PageProps<"/search">) {
   return (
     <>
       <h1>Search</h1>
@@ -99,21 +107,21 @@ export default function SearchPage({ searchParams }: PageProps<'/search'>) {
         <Results searchParams={searchParams} />
       </Suspense>
     </>
-  )
+  );
 }
 
 async function Results({
   searchParams,
 }: {
-  searchParams: PageProps<'/search'>['searchParams']
+  searchParams: PageProps<"/search">["searchParams"];
 }) {
-  const { q } = await searchParams
-  return <ResultList items={await search(q)} />
+  const { q } = await searchParams;
+  return <ResultList items={await search(q)} />;
 }
 
 async function search(q: string) {
-  'use cache'
-  return db.search(q)
+  "use cache";
+  return db.search(q);
 }
 ```
 
@@ -136,11 +144,11 @@ Like `searchParams`, `params` needs a `<Suspense>` boundary, even when the value
 A lookup based on session data needs a cache lifetime, the same way `search(q)` did for the URL. Take a dashboard nav that reads a cookie, then looks up content based on it:
 
 ```tsx filename="app/dashboard/layout.tsx"
-import { Suspense } from 'react'
+import { Suspense } from "react";
 
 export default function DashboardLayout({
   children,
-}: LayoutProps<'/dashboard'>) {
+}: LayoutProps<"/dashboard">) {
   return (
     <div>
       <Suspense fallback={<nav>Loading...</nav>}>
@@ -148,7 +156,7 @@ export default function DashboardLayout({
       </Suspense>
       <main>{children}</main>
     </div>
-  )
+  );
 }
 ```
 
@@ -162,11 +170,11 @@ The App Shell render can read session data. However, `"use cache"` cannot call `
 Read the cookie outside the cached function and pass the value in as an argument. The `cookies()` call stays outside the cache scope, the argument crosses the boundary, and the cached function has a deterministic signature. The cache entry is keyed on that argument, and sessions that share the value share the entry.
 
 ```tsx filename="app/dashboard/user-nav.tsx"
-import { cookies } from 'next/headers'
+import { cookies } from "next/headers";
 
 async function UserNav() {
-  const team = (await cookies()).get('team')?.value
-  const topics = await getTopics(team)
+  const team = (await cookies()).get("team")?.value;
+  const topics = await getTopics(team);
   return (
     <nav>
       {topics.map((topic) => (
@@ -175,12 +183,12 @@ async function UserNav() {
         </a>
       ))}
     </nav>
-  )
+  );
 }
 
 async function getTopics(team: string | undefined) {
-  'use cache'
-  return db.topics.forTeam(team)
+  "use cache";
+  return db.topics.forTeam(team);
 }
 ```
 
@@ -193,17 +201,17 @@ Anything without a caching directive still streams in after navigation. A shell 
 When the lookup is tied to a single session, use [`"use cache: private"`](/docs/app/api-reference/directives/use-cache-private). It assigns a cache lifetime to a function that reads cookies, headers, or other runtime data directly. Results are cached in the browser only, scoped to that session.
 
 ```tsx filename="app/dashboard/user-nav.tsx"
-import { cookies } from 'next/headers'
+import { cookies } from "next/headers";
 
 async function UserNav() {
-  const user = await getUser()
-  return <nav>{user.name}</nav>
+  const user = await getUser();
+  return <nav>{user.name}</nav>;
 }
 
 async function getUser() {
-  'use cache: private'
-  const session = (await cookies()).get('session')?.value
-  return db.users.findBySession(session)
+  "use cache: private";
+  const session = (await cookies()).get("session")?.value;
+  return db.users.findBySession(session);
 }
 ```
 
@@ -237,19 +245,19 @@ Both functions apply only during runtime rendering, so they do not change a full
 Take the dashboard again. A ranking keyed on the session is expensive, and every default `<Link>` into the dashboard would generate it for the shell. Await `prefetch()` above the ranking so that only a `<Link prefetch={true}>` resolves it before the click:
 
 ```tsx filename="app/dashboard/recommendations.tsx" highlight={6}
-import { cookies } from 'next/headers'
-import { prefetch } from 'next/cache'
+import { cookies } from "next/headers";
+import { prefetch } from "next/cache";
 
 async function Recommendations() {
-  const session = (await cookies()).get('session')?.value
-  await prefetch()
-  const items = await rank(session)
-  return <List items={items} />
+  const session = (await cookies()).get("session")?.value;
+  await prefetch();
+  const items = await rank(session);
+  return <List items={items} />;
 }
 
 async function rank(session?: string) {
-  'use cache: private'
-  return db.recommendations.rank({ session })
+  "use cache: private";
+  return db.recommendations.rank({ session });
 }
 ```
 
@@ -264,12 +272,12 @@ Consider an inbox where each visible thread uses `<Link prefetch={true}>`. The p
 Render the latest message in its own `<Suspense>` boundary and await `navigation()` before loading it:
 
 ```tsx filename="app/inbox/[threadId]/thread.tsx" highlight={19}
-import { Suspense } from 'react'
-import { navigation } from 'next/cache'
-import { getLatestMessage, getThreadSummary } from '@/lib/mail'
+import { Suspense } from "react";
+import { navigation } from "next/cache";
+import { getLatestMessage, getThreadSummary } from "@/lib/mail";
 
 export async function Thread({ threadId }: { threadId: string }) {
-  const thread = await getThreadSummary(threadId)
+  const thread = await getThreadSummary(threadId);
 
   return (
     <article>
@@ -278,36 +286,36 @@ export async function Thread({ threadId }: { threadId: string }) {
         <LatestMessage threadId={threadId} />
       </Suspense>
     </article>
-  )
+  );
 }
 
 async function LatestMessage({ threadId }: { threadId: string }) {
-  await navigation()
-  const message = await getLatestMessage(threadId)
-  return <p>{message.body}</p>
+  await navigation();
+  const message = await getLatestMessage(threadId);
+  return <p>{message.body}</p>;
 }
 ```
 
 Both queries remain cached:
 
 ```ts filename="lib/mail.ts"
-import { db } from '@/lib/db'
+import { db } from "@/lib/db";
 
 export async function getThreadSummary(threadId: string) {
-  'use cache'
+  "use cache";
   return db.thread.findUniqueOrThrow({
     select: { subject: true },
     where: { id: threadId },
-  })
+  });
 }
 
 export async function getLatestMessage(threadId: string) {
-  'use cache'
+  "use cache";
   return db.message.findFirstOrThrow({
-    orderBy: { sentAt: 'desc' },
+    orderBy: { sentAt: "desc" },
     select: { body: true },
     where: { threadId },
-  })
+  });
 }
 ```
 
@@ -324,9 +332,9 @@ When every read of `cookies()`, `headers()`, `params`, and `searchParams` sits b
 The dashboard cannot take this shape, because `<UserNav>` reads the team cookie in the shell. A feed with a static header can:
 
 ```tsx filename="app/feed/page.tsx" highlight={17}
-import { Suspense } from 'react'
-import { cookies } from 'next/headers'
-import { navigation } from 'next/cache'
+import { Suspense } from "react";
+import { cookies } from "next/headers";
+import { navigation } from "next/cache";
 
 export default function Page() {
   return (
@@ -336,13 +344,13 @@ export default function Page() {
         <Stories />
       </Suspense>
     </>
-  )
+  );
 }
 
 async function Stories() {
-  await navigation()
-  const topic = (await cookies()).get('topic')?.value ?? 'all'
-  return <StoryList items={await getStories(topic)} />
+  await navigation();
+  const topic = (await cookies()).get("topic")?.value ?? "all";
+  return <StoryList items={await getStories(topic)} />;
 }
 ```
 
@@ -359,25 +367,25 @@ When [adopting Partial Prefetching](/docs/app/guides/adopting-partial-prefetchin
 Inside the callback, click the link, wait for the destination URL, and assert which content is available. After the callback releases the navigation, assert that deferred content eventually renders:
 
 ```ts filename="e2e/product-navigation.test.ts" highlight={8-15,18}
-import { expect, test } from '@playwright/test'
-import { instant } from '@next/playwright'
+import { expect, test } from "@playwright/test";
+import { instant } from "@next/playwright";
 
-test('prefetches the product summary but not reviews', async ({ page }) => {
-  await page.goto('/products')
+test("prefetches the product summary but not reviews", async ({ page }) => {
+  await page.goto("/products");
 
   await instant(page, async () => {
-    await page.click('a[href="/products/baseball-cap"]')
-    await page.waitForURL((url) => url.pathname === '/products/baseball-cap')
+    await page.click('a[href="/products/baseball-cap"]');
+    await page.waitForURL((url) => url.pathname === "/products/baseball-cap");
 
     await expect(
-      page.getByRole('heading', { name: 'Baseball Cap' })
-    ).toBeVisible()
-    await expect(page.getByTestId('product-summary')).toBeVisible()
-    await expect(page.getByTestId('reviews')).toHaveCount(0)
-  })
+      page.getByRole("heading", { name: "Baseball Cap" }),
+    ).toBeVisible();
+    await expect(page.getByTestId("product-summary")).toBeVisible();
+    await expect(page.getByTestId("reviews")).toHaveCount(0);
+  });
 
-  await expect(page.getByTestId('reviews')).toBeVisible()
-})
+  await expect(page.getByTestId("reviews")).toBeVisible();
+});
 ```
 
 While the `instant()` callback is running, dynamic content is paused. In this example, the product summary is part of the prefetched UI, while reviews wait for navigation. The final assertion confirms that the reviews render after the pause is released.
