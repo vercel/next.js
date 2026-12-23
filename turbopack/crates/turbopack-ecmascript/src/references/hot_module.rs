@@ -71,7 +71,7 @@ impl ModuleHotReferenceAssetReference {
 
 #[turbo_tasks::value_impl]
 impl ModuleReference for ModuleHotReferenceAssetReference {
-    #[turbo_tasks::function]
+    #[turbo_tasks::plain_function]
     async fn resolve_reference(&self) -> Result<Vc<ModuleResolveResult>> {
         if self.is_esm {
             esm_resolve(
@@ -135,7 +135,7 @@ impl ModuleHotReferenceCodeGen {
             .iter()
             .map(async |reference| {
                 let r = reference.await?;
-                let resolve_result = reference.resolve_reference();
+                let resolve_result = reference.resolve_reference().await?;
                 PatternMapping::resolve_request(
                     *r.request,
                     *r.origin,

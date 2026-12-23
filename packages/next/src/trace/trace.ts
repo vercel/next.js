@@ -1,175 +1,78 @@
+import { Span, type SpanHooks, type SpanTiming } from '../shared/lib/trace-span'
 import { reporter } from './report'
 import type { SpanId, TraceEvent, TraceState } from './types'
 
-const NUM_OF_MICROSEC_IN_NANOSEC = BigInt('1000')
+// File spans must be created through trace() to attach the file sink.
+export type { Span }
+
+const NANOSECONDS_PER_MICROSECOND = BigInt(1_000)
+const traceSpanThresholdMs = parseInt(
+  process.env.NEXT_TRACE_SPAN_THRESHOLD_MS ?? '-1'
+)
 const NUM_OF_MILLISEC_IN_NANOSEC = BigInt('1000000')
 
 let count = 0
-const getId = () => {
-  count++
-  return count
-}
 let defaultParentSpanId: SpanId | undefined
 let shouldSaveTraceEvents: boolean | undefined
 let savedTraceEvents: TraceEvent[] = []
 
-const RECORD_SPAN_THRESHOLD_MS = parseInt(
-  process.env.NEXT_TRACE_SPAN_THRESHOLD_MS ?? '-1'
-)
+const fileTraceHooks: SpanHooks = {
+  nextId: () => ++count,
+  monotonicNow: () => process.hrtime.bigint(),
+  wallNow: () => Date.now(),
+  onEnd({
+    name,
+    id,
+    parentId,
+    startTime,
+    endTime,
+    wallStartTimeMs,
+    attributes,
+    failed,
+  }) {
+    // Saved events share the span's live tags, even after stop().
+    if (failed) attributes.failed = true
 
-// eslint typescript has a bug with TS enums
+    // File timestamps and durations are monotonic microseconds. The separate
+    // wall-clock timestamp lets readers reconstruct actual time.
+    const duration = (endTime - startTime) / NANOSECONDS_PER_MICROSECOND
+    if (duration > Number.MAX_SAFE_INTEGER) {
+      throw new Error(`Duration is too long to express as float64: ${duration}`)
+    }
+    if (duration > traceSpanThresholdMs * 1_000) {
+      const event: TraceEvent = {
+        name,
+        id,
+        parentId,
+        timestamp: Number(startTime / NANOSECONDS_PER_MICROSECOND),
+        duration: Number(duration),
+        startTime: wallStartTimeMs,
+        tags: attributes,
+      }
+      reporter.report(event)
+      if (shouldSaveTraceEvents) savedTraceEvents.push(event)
+    }
+  },
+}
+
 export enum SpanStatus {
   Started = 'started',
   Stopped = 'stopped',
 }
 
-interface Attributes {
-  [key: string]: unknown
-}
-
-export class Span {
-  private name: string
-  private id: SpanId
-  private parentId?: SpanId
-  private attrs: { [key: string]: unknown }
-  private status: SpanStatus
-  private now: number
-
-  // Number of nanoseconds since epoch.
-  private _start: bigint
-
-  constructor({
-    name,
-    parentId,
-    attrs,
-    startTime,
-    wallStartTimeMs,
-  }: {
-    name: string
-    parentId?: SpanId
-    startTime?: bigint
-    // Wall-clock start time in milliseconds since epoch, matching `startTime`.
-    // Defaults to the construction time.
-    wallStartTimeMs?: number
-    attrs?: Attributes
-  }) {
-    this.name = name
-    this.parentId = parentId ?? defaultParentSpanId
-    this.attrs = attrs ? { ...attrs } : {}
-
-    this.status = SpanStatus.Started
-    this.id = getId()
-    this._start = startTime || process.hrtime.bigint()
-    // hrtime cannot be used to reconstruct tracing span's actual start time
-    // since it does not have relation to clock time:
-    // `These times are relative to an arbitrary time in the past, and not related to the time of day and therefore not subject to clock drift`
-    // https://nodejs.org/api/process.html#processhrtimetime
-    // Capturing current datetime as additional metadata for external reconstruction.
-    this.now = wallStartTimeMs ?? Date.now()
-  }
-
-  // Durations are reported as microseconds. This gives 1000x the precision
-  // of something like Date.now(), which reports in milliseconds.
-  // Additionally, ~285 years can be safely represented as microseconds as
-  // a float64 in both JSON and JavaScript.
-  stop(stopTime?: bigint) {
-    if (this.status === SpanStatus.Stopped) {
-      // Don't report the same span twice.
-      // TODO: In the future this should throw as `.stop()` shouldn't be called multiple times.
-      return
-    }
-    const end: bigint = stopTime || process.hrtime.bigint()
-    const duration = (end - this._start) / NUM_OF_MICROSEC_IN_NANOSEC
-    this.status = SpanStatus.Stopped
-    if (duration > Number.MAX_SAFE_INTEGER) {
-      throw new Error(`Duration is too long to express as float64: ${duration}`)
-    }
-    const timestamp = this._start / NUM_OF_MICROSEC_IN_NANOSEC
-    const traceEvent: TraceEvent = {
-      name: this.name,
-      duration: Number(duration),
-      timestamp: Number(timestamp),
-      id: this.id,
-      parentId: this.parentId,
-      tags: this.attrs,
-      startTime: this.now,
-    }
-    if (duration > RECORD_SPAN_THRESHOLD_MS * 1000) {
-      reporter.report(traceEvent)
-      if (shouldSaveTraceEvents) {
-        savedTraceEvents.push(traceEvent)
-      }
-    }
-  }
-
-  traceChild(name: string, attrs?: Attributes) {
-    return new Span({ name, parentId: this.id, attrs })
-  }
-
-  manualTraceChild(
-    name: string,
-    // Start time in nanoseconds since epoch.
-    startTime?: bigint,
-    // Stop time in nanoseconds since epoch.
-    stopTime?: bigint,
-    attrs?: Attributes
-  ) {
-    // We need to convert the time info to the same base as hrtime since that is used usually.
-    const correction =
-      process.hrtime.bigint() - BigInt(Date.now()) * NUM_OF_MILLISEC_IN_NANOSEC
-    const span = new Span({
-      name,
-      parentId: this.id,
-      attrs,
-      startTime: startTime ? startTime + correction : process.hrtime.bigint(),
-      // The span is constructed when the event is recorded, which may be long
-      // after the work started (e.g. compilation events forwarded from
-      // Turbopack), so derive the wall-clock start from the given epoch time.
-      wallStartTimeMs: startTime
-        ? Number(startTime / NUM_OF_MILLISEC_IN_NANOSEC)
-        : undefined,
-    })
-    span.stop(stopTime ? stopTime + correction : process.hrtime.bigint())
-  }
-
-  getId() {
-    return this.id
-  }
-
-  setAttribute(key: string, value: unknown) {
-    this.attrs[key] = value
-  }
-
-  traceFn<T>(fn: (span: Span) => T): T {
-    try {
-      return fn(this)
-    } catch (e) {
-      this.attrs['failed'] = true
-      throw e
-    } finally {
-      this.stop()
-    }
-  }
-
-  async traceAsyncFn<T>(fn: (span: Span) => T | Promise<T>): Promise<T> {
-    try {
-      return await fn(this)
-    } catch (e) {
-      this.attrs['failed'] = true
-      throw e
-    } finally {
-      this.stop()
-    }
-  }
-}
-
 export const trace = (
   name: string,
   parentId?: SpanId,
-  attrs?: { [key: string]: unknown }
-) => {
-  return new Span({ name, parentId, attrs })
-}
+  attrs?: Record<string, unknown>,
+  timing?: SpanTiming
+) =>
+  new Span({
+    name,
+    parentId: parentId ?? defaultParentSpanId,
+    attrs,
+    hooks: fileTraceHooks,
+    ...timing,
+  })
 
 export const flushAllTraces = () => reporter.flushAll()
 

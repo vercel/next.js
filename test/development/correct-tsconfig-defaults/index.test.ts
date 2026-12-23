@@ -1,5 +1,5 @@
 import { nextTestSetup } from 'e2e-utils'
-import { check } from 'next-test-utils'
+import { check, retry } from 'next-test-utils'
 
 describe('correct tsconfig.json defaults', () => {
   const { next } = nextTestSetup({
@@ -55,5 +55,72 @@ describe('correct tsconfig.json defaults', () => {
     } finally {
       await next.stop()
     }
+  })
+})
+
+describe('correct tsconfig.json defaults with TypeScript 7', () => {
+  const { next } = nextTestSetup({
+    files: {
+      'app/layout.tsx': `
+        import type { ReactNode } from 'react'
+        export default function RootLayout({ children }: { children: ReactNode }) {
+          return (
+            <html lang="en">
+              <body>{children}</body>
+            </html>
+          )
+        }
+      `,
+      'app/page.tsx': `
+        export default function Page() {
+          return <main>TypeScript 7 tsconfig check</main>
+        }
+      `,
+      'tsconfig.json': JSON.stringify(
+        {
+          compilerOptions: {
+            target: 'ES2017',
+            lib: ['dom', 'dom.iterable', 'esnext'],
+            allowJs: true,
+            skipLibCheck: true,
+            strict: true,
+            noEmit: true,
+            module: 'esnext',
+            moduleResolution: 'bundler',
+            resolveJsonModule: true,
+            isolatedModules: true,
+            jsx: 'react-jsx',
+            incremental: true,
+            plugins: [{ name: 'next' }],
+          },
+          include: [
+            'next-env.d.ts',
+            '**/*.ts',
+            '**/*.tsx',
+            '.next/types/**/*.ts',
+            '.next/dev/types/**/*.ts',
+          ],
+          exclude: ['node_modules'],
+        },
+        null,
+        2
+      ),
+    },
+    dependencies: {
+      typescript: '7.0.2',
+      '@types/react': 'latest',
+      '@types/node': 'latest',
+    },
+  })
+
+  it('should not reinsert deprecated esModuleInterop during dev startup', async () => {
+    await retry(async () => {
+      // Wait for verifyAndRunTypeScript to finish (writes next-env.d.ts right after writeConfigurationDefaults)
+      expect(await next.hasFile('next-env.d.ts')).toBe(true)
+    })
+
+    const tsconfig = JSON.parse(await next.readFile('tsconfig.json'))
+    expect(tsconfig.compilerOptions.esModuleInterop).toBeUndefined()
+    expect(next.cliOutput).not.toContain('esModuleInterop')
   })
 })

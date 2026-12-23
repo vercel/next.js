@@ -78,7 +78,10 @@ import { denormalizePagePath } from '../shared/lib/page-path/denormalize-page-pa
 import { normalizePagePath } from '../shared/lib/page-path/normalize-page-path'
 import { selectAppPageEntry } from '../shared/lib/router/utils/app-paths'
 import { loadComponents } from './load-components'
-import type { LoadComponentsReturnType } from './load-components'
+import type {
+  GenericComponentMod,
+  LoadComponentsReturnType,
+} from './load-components'
 import isError, { getProperError } from '../lib/is-error'
 import { splitCookiesString, toNodeOutgoingHttpHeaders } from './web/utils'
 import { getMiddlewareRouteMatcher } from '../shared/lib/router/utils/middleware-route-matcher'
@@ -142,6 +145,7 @@ import {
   RouterServerContextSymbol,
   routerServerGlobal,
 } from './lib/router-utils/router-server-context'
+import { getServerRequestOrigin } from './lib/router-utils/request-origin'
 import { installGlobalBehaviors } from './node-environment-extensions/global-behaviors'
 import { installProcessErrorHandlers } from './node-environment-extensions/process-error-handlers'
 import type { DeepReadonly } from '../shared/lib/deep-readonly'
@@ -581,6 +585,36 @@ export default class NextNodeServer extends BaseServer<
     })
   }
 
+  private readonly routeModules = new Map<string, GenericComponentMod>()
+
+  /** @internal Invoke the selected Node entrypoint with this server's request lifecycle. */
+  public async invokeRouteModule(
+    filename: string,
+    req: IncomingMessage,
+    res: ServerResponse,
+    requestMeta: RequestMeta
+  ) {
+    // App Routes invoked here skip renderToResponseWithComponents. Apply the
+    // same Vary and Next-URL policy before user code observes the request.
+    if (
+      requestMeta.match?.definition.kind === RouteKind.APP_ROUTE &&
+      requestMeta.invokePath
+    ) {
+      this.setVaryHeader(req, res, true, requestMeta.invokePath)
+    }
+    let entry = this.routeModules.get(filename)
+    if (!entry) {
+      entry = await new NodeModuleLoader().load<GenericComponentMod>(filename)
+      if (!this.isDev && !this.minimalMode) {
+        this.routeModules.set(filename, entry)
+      }
+    }
+    return entry.handler(req, res, {
+      requestMeta,
+      waitUntil: this.getWaitUntil(),
+    })
+  }
+
   protected async runApi(
     req: NodeNextRequest,
     res: NodeNextResponse,
@@ -610,7 +644,6 @@ export default class NextNodeServer extends BaseServer<
     const parsedInitUrl = parseUrl(getRequestMeta(req, 'initURL') || req.url)
     req.url = `${parsedInitUrl.pathname}${parsedInitUrl.search || ''}`
 
-    const loader = new NodeModuleLoader()
     // Dev definitions retain source filenames for watcher bookkeeping. API
     // execution still needs to load the compiled server bundle.
     const modulePath = this.isDev
@@ -620,30 +653,22 @@ export default class NextNodeServer extends BaseServer<
           `${match.definition.bundlePath}.js`
         )
       : match.definition.filename
-    const module = (await loader.load(modulePath)) as {
-      handler: (
-        req: IncomingMessage,
-        res: ServerResponse,
-        ctx: {
-          waitUntil: ReturnType<BaseServer['getWaitUntil']>
-          requestMeta?: RequestMeta
-        }
-      ) => Promise<void>
-    }
     addRequestMeta(
       req.originalRequest,
       'relativeProjectDir',
       relative(process.cwd(), this.dir)
     )
     addRequestMeta(req.originalRequest, 'distDir', this.distDir)
-    await module.handler(req.originalRequest, res.originalResponse, {
-      waitUntil: this.getWaitUntil(),
-      requestMeta: {
+    await this.invokeRouteModule(
+      modulePath,
+      req.originalRequest,
+      res.originalResponse,
+      {
         ...getRequestMeta(req.originalRequest),
         query,
         params: match.params,
-      },
-    })
+      }
+    )
     return true
   }
 
@@ -2140,17 +2165,11 @@ export default class NextNodeServer extends BaseServer<
     isUpgradeReq?: boolean
   ) {
     // Injected in base-server.ts
-    const protocol = req.headers['x-forwarded-proto']?.includes('https')
-      ? 'https'
-      : 'http'
-
-    // When there are hostname and port we build an absolute URL
-    const initUrl =
-      this.fetchHostname && this.port
-        ? `${protocol}://${this.fetchHostname}:${this.port}${req.url}`
-        : this.nextConfig.experimental.trustHostHeader
-          ? `https://${req.headers.host || 'localhost'}${req.url}`
-          : req.url
+    const { initProtocol: protocol, initURL: initUrl } = getServerRequestOrigin(
+      req,
+      this,
+      this.nextConfig.experimental.trustHostHeader
+    )
 
     addRequestMeta(req, 'initURL', initUrl)
     addRequestMeta(req, 'initQuery', { ...parsedUrl.query })
@@ -2339,7 +2358,7 @@ export default class NextNodeServer extends BaseServer<
     }
   }
 
-  protected onServerClose(listener: () => Promise<void>) {
+  public onServerClose(listener: () => Promise<void>) {
     this.cleanupListeners.add(listener)
   }
 

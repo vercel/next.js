@@ -1641,15 +1641,36 @@ impl Project {
         ))
     }
 
+    /// Client compile-time info, shared by all client module contexts (keeping a single
+    /// compile-time info avoids duplicate modules across those contexts).
+    ///
+    /// In production builds without a middleware (proxy) file, this inlines empty middleware
+    /// matchers (like webpack does), so the Pages Router client doesn't need to load
+    /// `_clientMiddlewareManifest.js`. Otherwise the client loads the matchers from that manifest.
     #[turbo_tasks::function]
-    pub(super) async fn client_compile_time_info(&self) -> Result<Vc<CompileTimeInfo>> {
-        let next_mode = self.mode.await?;
+    pub(super) async fn client_compile_time_info(self: Vc<Self>) -> Result<Vc<CompileTimeInfo>> {
+        let this = self.await?;
+        let is_development = this.mode.await?.is_development();
+        let define_env = if is_development
+            || matches!(
+                &*self.find_middleware().await?,
+                FindContextFileResult::Found(..)
+            ) {
+            this.define_env.client()
+        } else {
+            let mut define_env = this.define_env.client().owned().await?;
+            define_env.insert(
+                rcstr!("process.env.__NEXT_MIDDLEWARE_MATCHERS"),
+                Some(rcstr!("[]")),
+            );
+            Vc::cell(define_env)
+        };
         Ok(get_client_compile_time_info(
-            self.browserslist_query.clone(),
-            self.define_env.client(),
-            self.next_config.report_system_env_inlining(),
-            next_mode.is_development(),
-            import_meta_env_base_url(self.next_config).await?,
+            this.browserslist_query.clone(),
+            define_env,
+            this.next_config.report_system_env_inlining(),
+            is_development,
+            import_meta_env_base_url(this.next_config).await?,
         ))
     }
 
@@ -1986,6 +2007,7 @@ impl Project {
                 .turbo_nested_async_chunking(self.next_mode(), true),
             shared_runtime: self.next_config().turbo_shared_runtime(self.next_mode()),
             external_browser_runtime: self.next_config().enable_external_browser_runtime(),
+            support_module_federation: self.next_config().turbopack_module_federation_enabled(),
             per_page_module_graph: self.per_page_module_graph(),
             lazy_dynamic_imports: self
                 .next_config()

@@ -13,7 +13,7 @@ import setupDebug from 'next/dist/compiled/debug'
 import { getCloneableBody } from '../../body-streams'
 import { filterReqHeaders, ipcForbiddenHeaders } from '../server-ipc/utils'
 import { stringifyQuery } from '../../server-route-utils'
-import { formatHostname } from '../format-hostname'
+import { getRequestOrigin } from './request-origin'
 import { toNodeOutgoingHttpHeaders } from '../../web/utils'
 import { isAbortError } from '../../pipe-readable'
 import { getHostname } from '../../../shared/lib/get-hostname'
@@ -40,7 +40,6 @@ import {
   matchHas,
   prepareDestination,
 } from '../../../shared/lib/router/utils/prepare-destination'
-import type { TLSSocket } from 'tls'
 import {
   NEXT_REWRITTEN_PATH_HEADER,
   NEXT_REWRITTEN_QUERY_HEADER,
@@ -166,22 +165,11 @@ export function getResolveRoutes(
         statusCode: 308,
       }
     }
-    // TODO: inherit this from higher up
-    const protocol =
-      (req?.socket as TLSSocket)?.encrypted ||
-      req.headers['x-forwarded-proto']?.includes('https')
-        ? 'https'
-        : 'http'
-
-    // When there are hostname and port we build an absolute URL
-    const initUrl = config.experimental.trustHostHeader
-      ? `https://${req.headers.host || 'localhost'}${req.url}`
-      : opts.port
-        ? `${protocol}://${formatHostname(opts.hostname || 'localhost')}:${
-            opts.port
-          }${req.url}`
-        : req.url || ''
-
+    const { initURL: initUrl, initProtocol: protocol } = getRequestOrigin(
+      req,
+      opts,
+      config.experimental.trustHostHeader
+    )
     addRequestMeta(req, 'initURL', initUrl)
     addRequestMeta(req, 'initQuery', { ...parsedUrl.query })
     addRequestMeta(req, 'initProtocol', protocol)
