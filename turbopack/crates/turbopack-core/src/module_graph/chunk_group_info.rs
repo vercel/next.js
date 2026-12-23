@@ -130,6 +130,15 @@ pub struct ChunkGroupIds(Vec<ChunkGroupId>);
 #[turbo_tasks::value(transparent, cell = "keyed")]
 pub struct ChunkGroupIdToIndex(FxHashMap<ChunkGroupId, u32>);
 
+/// The [`ChunkGroupId`]s of the chunk groups of a module graph. See
+/// [`ChunkGroupInfo::chunk_group_ids_in_graph`].
+///
+/// Unlike [`ChunkGroupIdToIndex`], an entry carries no value, so a keyed read of an id is only
+/// invalidated when that chunk group is added to or removed from the graph, not when the chunk
+/// groups are renumbered.
+#[turbo_tasks::value(transparent, cell = "keyed")]
+pub struct ChunkGroupIdsInGraph(FxHashSet<ChunkGroupId>);
+
 /// Maps a [`ChunkGroupId`] to its [`chunk_group_ident_hash`]. See
 /// [`ChunkGroupInfo::chunk_group_id_to_name_hash`].
 #[turbo_tasks::value(transparent, cell = "keyed")]
@@ -418,6 +427,8 @@ pub struct ChunkGroupInfo {
     pub chunk_group_ids: ResolvedVc<ChunkGroupIds>,
     /// The index of each chunk group by id, see [`ChunkGroupIdToIndex`].
     pub chunk_group_id_to_index: ResolvedVc<ChunkGroupIdToIndex>,
+    /// The ids of the chunk groups, see [`ChunkGroupIdsInGraph`].
+    pub chunk_group_ids_in_graph: ResolvedVc<ChunkGroupIdsInGraph>,
     /// In its own cell, so chunking, which only needs the heuristics, doesn't depend on the whole
     /// `ChunkGroupInfo`.
     pub chunking_heuristics: ResolvedVc<ChunkingHeuristicsInfo>,
@@ -544,6 +555,13 @@ impl ChunkGroupInfo {
     #[turbo_tasks::function]
     pub fn chunk_group_id_to_index(&self) -> Vc<ChunkGroupIdToIndex> {
         *self.chunk_group_id_to_index
+    }
+
+    /// The ids of the chunk groups of the graph, in a keyed cell, so checking whether a chunk
+    /// group is part of the graph only depends on its own entry.
+    #[turbo_tasks::function]
+    pub fn chunk_group_ids_in_graph(&self) -> Vc<ChunkGroupIdsInGraph> {
+        *self.chunk_group_ids_in_graph
     }
 
     /// The [`chunk_group_ident_hash`] of each [`ChunkGroupId`], in a keyed cell.
@@ -1512,6 +1530,7 @@ pub async fn compute_chunk_group_info(
                 async_loader_relevant_chunk_groups,
             ),
             chunk_group_id_to_index: ResolvedVc::cell(chunk_group_id_to_index(&chunk_group_ids)?),
+            chunk_group_ids_in_graph: ResolvedVc::cell(chunk_group_ids.iter().copied().collect()),
             chunk_group_ids: ResolvedVc::cell(chunk_group_ids),
             chunking_heuristics: ChunkingHeuristicsInfo {
                 clusters: chunk_group_clusters,
