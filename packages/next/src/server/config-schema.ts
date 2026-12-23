@@ -270,6 +270,34 @@ const zTurbopackModuleFederationExposeConfig = z.union([
   }),
 ])
 
+const zTurbopackModuleFederationTsConfigPath = z
+  .string()
+  .refine(
+    (value) =>
+      value.length > 0 &&
+      !value.startsWith('/') &&
+      !value.startsWith('\\') &&
+      !/[\\:\0?#]/.test(value) &&
+      value.split('/').every((segment) => segment !== '' && segment !== '..') &&
+      value.split('/').at(-1) !== '.',
+    'Module Federation dts.generateTypes.tsConfigPath must be a safe relative project path'
+  )
+
+const zTurbopackModuleFederationDts = z.union([
+  z.literal(false),
+  z.strictObject({
+    generateTypes: z.union([
+      z.literal(true),
+      z.strictObject({
+        tsConfigPath: zTurbopackModuleFederationTsConfigPath.optional(),
+        abortOnError: z.boolean().optional(),
+        extractThirdParty: z.boolean().optional(),
+        extractRemoteTypes: z.boolean().optional(),
+      }),
+    ]),
+  }),
+])
+
 const zTurbopackModuleFederationConfig: zod.ZodType<TurbopackModuleFederationOptions> =
   z
     .strictObject({
@@ -316,6 +344,7 @@ const zTurbopackModuleFederationConfig: zod.ZodType<TurbopackModuleFederationOpt
       remoteType: z.literal('script').optional(),
       shareStrategy: z.enum(['version-first', 'loaded-first']).optional(),
       implementation: z.string().min(1).optional(),
+      dts: zTurbopackModuleFederationDts.optional(),
       runtimePlugins: z
         .array(
           z.union([
@@ -363,6 +392,17 @@ const zTurbopackModuleFederationConfig: zod.ZodType<TurbopackModuleFederationOpt
               aliases.set(alias, { scope, manifest })
             }
           }
+        })
+      }
+      if (
+        config.dts &&
+        (!config.exposes || Object.keys(config.exposes).length === 0)
+      ) {
+        context.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['dts'],
+          message:
+            'Module Federation dts.generateTypes requires exposed modules',
         })
       }
       if (config.exposes && !config.name) {

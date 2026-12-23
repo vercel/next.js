@@ -5,10 +5,12 @@ use next_core::app_structure::FileSystemPathVec;
 use turbo_rcstr::RcStr;
 use turbo_tasks::{FixintU64, ResolvedVc, Vc};
 use turbo_tasks_fs::{File, FileContent, FileSystemPath};
+use turbo_tasks_hash::hash_xxh3_hash64;
 use turbopack::module_federation::{module_federation_container_source, shared_provider_version};
 use turbopack_browser::BrowserChunkingContext;
 use turbopack_core::{
     asset::AssetContent,
+    changed::source_graph_version,
     chunk::{
         AssetSuffix, ChunkableModule, ChunkingContext, ChunkingContextExt, EntryChunkGroupResult,
         availability_info::AvailabilityInfo,
@@ -382,7 +384,23 @@ impl Endpoint for ModuleFederationEndpoint {
 
     #[turbo_tasks::function]
     async fn client_changed(self: Vc<Self>) -> Result<Vc<FixintU64>> {
-        Ok(self.await?.project.federation_changed(self.output_assets()))
+        let project = self.await?.project;
+        let outputs = project.federation_changed(self.output_assets());
+        if !project
+            .next_config()
+            .turbopack_module_federation(project.project_path().owned().await?)
+            .await?
+            .dts_enabled
+        {
+            return Ok(outputs);
+        }
+        // A declaration-only edit need not change the emitted JS. Watch the exposed source
+        // graph as well so development type archives cannot silently become stale.
+        let sources = source_graph_version(self.entry_module());
+        Ok(Vc::cell(hash_xxh3_hash64((
+            *outputs.await?,
+            *sources.await?,
+        ))))
     }
 
     #[turbo_tasks::function]
