@@ -299,7 +299,9 @@ impl EcmascriptChunkPlaceable for AsyncLoaderModule {
                     .into(),
             )
         } else {
-            this.availability_info.ident().await?
+            this.availability_info
+                .async_loader_ident(ResolvedVc::upcast(this.inner))
+                .await?
         };
 
         Ok(if let Some(availability_ident) = availability_ident {
