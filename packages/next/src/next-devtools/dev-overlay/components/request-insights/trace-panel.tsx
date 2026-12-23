@@ -614,7 +614,11 @@ function TraceSpanContextMenu({
             {openLocationItem}
             <RequestContextMenuItem
               getValue={() =>
-                getRequestInsightSpanAgentPrompt(request.requestId, spanId)
+                getRequestInsightSpanAgentPrompt(
+                  request.requestId,
+                  spanId,
+                  item.reactTiming?.kind
+                )
               }
               label="Copy agent prompt"
             />

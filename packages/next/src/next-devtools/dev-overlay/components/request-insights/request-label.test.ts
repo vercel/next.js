@@ -97,4 +97,15 @@ describe('request insight request labels', () => {
       'Inspect Request Insights request request-1 with the get_request_insights MCP tool and focus on span span-1. Explain what the span did, where its time went, and whether its children, fetches, cache behavior, or errors explain the duration.'
     )
   })
+
+  it.each([
+    ['component', ' (React render)'],
+    ['await', ' (React await)'],
+    ['incomplete', ''],
+    ['unknown', ''],
+  ])('formats the copied span prompt for %s timings', (kind, descriptor) => {
+    expect(getRequestInsightSpanAgentPrompt('request-1', 'span-1', kind)).toBe(
+      `Inspect Request Insights request request-1 with the get_request_insights MCP tool and focus on span span-1${descriptor}. Explain what the span did, where its time went, and whether its children, fetches, cache behavior, or errors explain the duration.`
+    )
+  })
 })
