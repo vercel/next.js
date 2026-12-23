@@ -4,12 +4,10 @@ import { getFormattedNodeOptionsWithoutInspect } from '../server/lib/utils'
 const CONFIG_TIMEOUT_MS = 30_000
 
 /** Resolve the dev distDir without inheriting config output or open handles. */
-export function resolveRequestInsightsDistDir(
-  projectDir: string
-): Promise<string> {
+export function resolveDevDistDir(projectDir: string): Promise<string> {
   return new Promise((resolve, reject) => {
     const child = fork(
-      require.resolve('./request-insights-config-child'),
+      require.resolve('./resolve-dev-dist-dir-child'),
       [projectDir],
       {
         // Config output is diagnostic; reserve stdout for the CLI result.

@@ -10,7 +10,7 @@ import {
   type RequestInsightWithValidations,
 } from '../shared/lib/request-insights'
 import { summarizeRequestInsight } from '../shared/lib/request-insights-summary'
-import { resolveRequestInsightsDistDir } from './request-insights-config'
+import { resolveDevDistDir } from './resolve-dev-dist-dir'
 import { printAndExit } from '../server/lib/utils'
 import { REQUEST_INSIGHTS_DEV_ENDPOINT } from '../shared/lib/constants'
 
@@ -322,9 +322,8 @@ function findRequest(
 
 async function discoverDevServerUrl(directory?: string): Promise<URL> {
   const projectDir = getProjectDir(directory)
-  const distDir = await resolveRequestInsightsDistDir(projectDir).catch(
-    (error: unknown) =>
-      printAndExit(error instanceof Error ? error.message : String(error))
+  const distDir = await resolveDevDistDir(projectDir).catch((error: unknown) =>
+    printAndExit(error instanceof Error ? error.message : String(error))
   )
   const lockfilePath = path.join(projectDir, distDir, 'lock')
   const deadline = Date.now() + DEV_SERVER_DISCOVERY_TIMEOUT_MS

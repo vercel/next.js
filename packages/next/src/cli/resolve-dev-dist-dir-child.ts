@@ -3,7 +3,7 @@ import { loadDistDirForDevServer } from '../server/config'
 async function main() {
   const { distDir } = await loadDistDirForDevServer(process.argv[2])
   const send = process.send
-  if (!send) throw new Error('Expected a request-insights config subprocess')
+  if (!send) throw new Error('Expected a dev config subprocess with IPC')
   await new Promise<void>((resolve, reject) => {
     send.call(process, distDir, undefined, undefined, (error) => {
       if (error) reject(error)
