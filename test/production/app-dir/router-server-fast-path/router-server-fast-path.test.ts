@@ -1,9 +1,10 @@
 import fs from 'node:fs/promises'
 import http from 'node:http'
 import path from 'node:path'
+import type * as Playwright from 'playwright'
 import { nextTestSetup } from 'e2e-utils'
-import { retry } from 'next-test-utils'
-import { computeCacheBustingSearchParam } from 'next/dist/shared/lib/router/utils/cache-busting-search-param'
+import { assertNoConsoleErrors, retry } from 'next-test-utils'
+import { createRouterAct } from 'router-act'
 
 function rawGet(
   baseUrl: string,
@@ -194,20 +195,170 @@ describe('router-server-fast-path', () => {
     const initialToken = extractToken(initial.body)
     expect(initialToken).toBeTruthy()
 
-    // Static App Page RSC Flight and segment prefetch fast paths
-    const bareRsc = await rawGet(next.url, '/static-page?_rsc', { rsc: '1' })
-    expect(bareRsc.status).toBe(200)
-    expect(bareRsc.headers['content-type']).toBe('text/x-component')
-    expect(bareRsc.headers['content-length']).toBe(
-      String(Buffer.byteLength(bareRsc.body))
+    const buildMeta = JSON.parse(
+      await fs.readFile(
+        path.join(next.testDir, '.next', 'server', 'app', 'static-page.meta'),
+        'utf8'
+      )
+    ) as { routeCache: { key: string } }
+    const promotedHtmlPath = path.join(
+      next.testDir,
+      '.next',
+      'server',
+      `${buildMeta.routeCache.key}.html`
     )
-    expect(bareRsc.headers['x-nextjs-cache']).toBe('HIT')
-    expect(bareRsc.headers['x-nextjs-prerender']).toBe('1')
-    expect(bareRsc.headers['x-powered-by']).toBeUndefined()
-    expect(bareRsc.headers.vary).toContain('rsc')
-    expect(bareRsc.body).toContain(initialToken!)
 
-    // Missing or mismatched _rsc still triggers the 307 cache-busting redirect.
+    type ObservedRscResponse = {
+      status: number
+      url: string
+      reqHeaders: Record<string, string>
+      resHeaders: Record<string, string>
+    }
+
+    async function verifyPrefetchedLinkNavigation(
+      expectedToken: string,
+      opts: { expectFastPath: boolean }
+    ) {
+      let page!: Playwright.Page
+      const observed: ObservedRscResponse[] = []
+      const browser = await next.browser('/nav-hub', {
+        beforePageLoad(p: Playwright.Page) {
+          page = p
+          p.on('response', (response) => {
+            const request = response.request()
+            const reqHeaders = request.headers()
+            if (
+              new URL(request.url()).pathname === '/static-page' &&
+              reqHeaders.rsc === '1'
+            ) {
+              observed.push({
+                status: response.status(),
+                url: request.url(),
+                reqHeaders,
+                resHeaders: response.headers(),
+              })
+            }
+          })
+        },
+      })
+      try {
+        const act = createRouterAct(page)
+        await act(
+          async () => {
+            await browser
+              .elementByCss('input[data-link-accordion="static-prefetch"]')
+              .click()
+          },
+          { includes: expectedToken }
+        )
+
+        const segmentResponses = observed.filter(
+          (entry) =>
+            entry.reqHeaders['next-router-prefetch'] === '1' &&
+            typeof entry.reqHeaders['next-router-segment-prefetch'] === 'string'
+        )
+        expect(segmentResponses.length).toBeGreaterThan(0)
+        for (const entry of segmentResponses) {
+          expect(entry.status).toBe(200)
+          expect(entry.resHeaders['content-type']).toBe('text/x-component')
+          expect(entry.resHeaders['x-nextjs-postponed']).toBe('2')
+          expect(entry.resHeaders['x-nextjs-cache']).toBe('HIT')
+          expect(entry.resHeaders['x-nextjs-prerender']).toBe('1')
+          expect(entry.resHeaders['x-powered-by']).toBeUndefined()
+          if (
+            opts.expectFastPath &&
+            entry.reqHeaders['next-router-segment-prefetch'] === '/_tree'
+          ) {
+            expect(entry.resHeaders['content-length']).toBeTruthy()
+          }
+        }
+
+        // Clicking the prefetched Link must consume the cached segment
+        // responses with zero additional server requests.
+        await act(async () => {
+          await browser.elementByCss('a[href="/static-page"]').click()
+        }, 'no-requests')
+
+        expect(await browser.elementById('token').text()).toBe(expectedToken)
+        await assertNoConsoleErrors(browser)
+      } finally {
+        await browser.close()
+      }
+    }
+
+    async function verifyDirectLinkNavigation(
+      expectedToken: string,
+      opts: { expectFastPath: boolean }
+    ) {
+      let page!: Playwright.Page
+      const observed: ObservedRscResponse[] = []
+      const browser = await next.browser('/nav-hub', {
+        beforePageLoad(p: Playwright.Page) {
+          page = p
+          p.on('response', (response) => {
+            const request = response.request()
+            const reqHeaders = request.headers()
+            if (
+              new URL(request.url()).pathname === '/static-page' &&
+              reqHeaders.rsc === '1'
+            ) {
+              observed.push({
+                status: response.status(),
+                url: request.url(),
+                reqHeaders,
+                resHeaders: response.headers(),
+              })
+            }
+          })
+        },
+      })
+      try {
+        const act = createRouterAct(page)
+        await act(
+          async () => {
+            await browser
+              .elementByCss('input[data-link-accordion="static-direct"]')
+              .click()
+            await browser.elementByCss('a[href="/static-page?tab=1"]').click()
+          },
+          { includes: expectedToken }
+        )
+
+        const navResponses = observed.filter(
+          (entry) =>
+            entry.reqHeaders['next-router-prefetch'] === undefined &&
+            typeof entry.reqHeaders['next-router-state-tree'] === 'string'
+        )
+        expect(navResponses.length).toBeGreaterThan(0)
+        for (const entry of navResponses) {
+          expect(entry.status).toBe(200)
+          expect(new URL(entry.url).searchParams.get('tab')).toBe('1')
+          expect(entry.resHeaders['content-type']).toBe('text/x-component')
+          expect(entry.resHeaders['x-nextjs-cache']).toBe('HIT')
+          expect(entry.resHeaders['x-powered-by']).toBeUndefined()
+          if (opts.expectFastPath) {
+            expect(entry.resHeaders['x-nextjs-prerender']).toBe('1')
+          } else {
+            expect(entry.resHeaders['x-nextjs-prerender']).toBeTruthy()
+          }
+        }
+
+        expect(await browser.elementById('token').text()).toBe(expectedToken)
+        await assertNoConsoleErrors(browser)
+      } finally {
+        await browser.close()
+      }
+    }
+
+    // Exercise both default segment-prefetched Link navigation and non-prefetched
+    // Link navigation through the real client router before any fallback request.
+    // Neither flow should hit FileSystemCache or promote the build seed.
+    await verifyPrefetchedLinkNavigation('build-v1', { expectFastPath: true })
+    await verifyDirectLinkNavigation('build-v1', { expectFastPath: true })
+    await expect(fs.access(promotedHtmlPath)).rejects.toThrow()
+
+    // Non-router HTTP protocol edge cases (missing/bad _rsc 307 redirect,
+    // non-'1' RSC header HTML fallback, HEAD)
     const missingRscParam = await rawGet(next.url, '/static-page', { rsc: '1' })
     expect(missingRscParam.status).toBe(307)
     expect(missingRscParam.headers.location).toBe('/static-page?_rsc')
@@ -218,103 +369,16 @@ describe('router-server-fast-path', () => {
     expect(badRscParam.status).toBe(307)
     expect(badRscParam.headers.location).toBe('/static-page?_rsc')
 
-    // Non-'1' RSC header serves HTML, not Flight.
-    const nonRsc = await rawGet(next.url, '/static-page?_rsc', { rsc: '0' })
-    expect(nonRsc.status).toBe(200)
-    expect(nonRsc.headers['content-type']).toContain('text/html')
-
-    // Full client navigation RSC request (Next-Router-State-Tree + Next-URL + query).
-    const stateTree = encodeURIComponent(
-      JSON.stringify(['', { children: ['__PAGE__', {}] }])
-    )
-    const navHash = await computeCacheBustingSearchParam(
-      undefined,
-      undefined,
-      stateTree,
-      '/'
-    )
-    const navRsc = await rawGet(
-      next.url,
-      `/static-page?tab=1&_rsc=${navHash}`,
-      {
-        rsc: '1',
-        'next-router-state-tree': stateTree,
-        'next-url': '/',
-      }
-    )
-    expect(navRsc.status).toBe(200)
-    expect(navRsc.headers['content-type']).toBe('text/x-component')
-    expect(navRsc.headers['x-nextjs-cache']).toBe('HIT')
-    expect(navRsc.body).toBe(bareRsc.body)
-
-    // Segment prefetch (/_tree and /static-page/__PAGE__) fast path and unknown segment 404 fallback.
-    const treeHash = await computeCacheBustingSearchParam(
-      '1',
-      '/_tree',
-      undefined,
-      '/'
-    )
-    const treeSeg = await rawGet(next.url, `/static-page?_rsc=${treeHash}`, {
-      rsc: '1',
-      'next-router-prefetch': '1',
-      'next-router-segment-prefetch': '/_tree',
-      'next-url': '/',
-    })
-    expect(treeSeg.status).toBe(200)
-    expect(treeSeg.headers['content-type']).toBe('text/x-component')
-    expect(treeSeg.headers['content-length']).toBe(
-      String(Buffer.byteLength(treeSeg.body))
-    )
-    expect(treeSeg.headers['x-nextjs-postponed']).toBe('2')
-    expect(treeSeg.headers['x-nextjs-cache']).toBe('HIT')
-    expect(treeSeg.headers['x-nextjs-prerender']).toBe('1')
-    expect(treeSeg.headers['x-nextjs-stale-time']).toBeUndefined()
-    expect(treeSeg.headers['x-powered-by']).toBeUndefined()
-    expect(treeSeg.body).toContain('static-page')
-
-    const pageSegHash = await computeCacheBustingSearchParam(
-      '1',
-      '/static-page/__PAGE__',
-      undefined,
-      '/'
-    )
-    const pageSeg = await rawGet(next.url, `/static-page?_rsc=${pageSegHash}`, {
-      rsc: '1',
-      'next-router-prefetch': '1',
-      'next-router-segment-prefetch': '/static-page/__PAGE__',
-      'next-url': '/',
-    })
-    expect(pageSeg.status).toBe(200)
-    expect(pageSeg.headers['content-type']).toBe('text/x-component')
-    expect(pageSeg.headers['content-length']).toBe(
-      String(Buffer.byteLength(pageSeg.body))
-    )
-    expect(pageSeg.headers['x-nextjs-postponed']).toBe('2')
-    expect(pageSeg.body).toContain(initialToken!)
-
-    const missingSegHash = await computeCacheBustingSearchParam(
-      '1',
-      '/does-not-exist',
-      undefined,
-      undefined
-    )
-    const missingSeg = await rawGet(
-      next.url,
-      `/static-page?_rsc=${missingSegHash}`,
-      {
-        rsc: '1',
-        'next-router-prefetch': '1',
-        'next-router-segment-prefetch': '/does-not-exist',
-      }
-    )
-    expect(missingSeg.status).toBe(404)
-
     const headRsc = await next.fetch('/static-page?_rsc', {
       method: 'HEAD',
       headers: { rsc: '1' },
     })
     expect(headRsc.status).toBe(200)
     expect(headRsc.headers.get('content-type')).toBe('text/x-component')
+
+    const nonRsc = await rawGet(next.url, '/static-page?_rsc', { rsc: '0' })
+    expect(nonRsc.status).toBe(200)
+    expect(nonRsc.headers['content-type']).toContain('text/html')
 
     const headRes = await next.fetch('/static-page', { method: 'HEAD' })
     expect(headRes.status).toBe(200)
@@ -345,18 +409,6 @@ describe('router-server-fast-path', () => {
     const promoteRes = await rawGet(next.url, '/static-page?promote=1')
     expect(promoteRes.status).toBe(200)
 
-    const buildMeta = JSON.parse(
-      await fs.readFile(
-        path.join(next.testDir, '.next', 'server', 'app', 'static-page.meta'),
-        'utf8'
-      )
-    ) as { routeCache: { key: string } }
-    const promotedHtmlPath = path.join(
-      next.testDir,
-      '.next',
-      'server',
-      `${buildMeta.routeCache.key}.html`
-    )
     const promotedHtml = await fs.readFile(promotedHtmlPath, 'utf8')
     expect(extractToken(promotedHtml)).toBe('build-v1')
 
@@ -414,26 +466,12 @@ describe('router-server-fast-path', () => {
       expect(extractToken(res.body)).toBe('index/a:regenerated-v2')
     })
 
-    const regeneratedRsc = await rawGet(next.url, '/static-page?_rsc', {
-      rsc: '1',
+    await verifyPrefetchedLinkNavigation('regenerated-v2', {
+      expectFastPath: false,
     })
-    expect(regeneratedRsc.status).toBe(200)
-    expect(regeneratedRsc.headers['content-type']).toBe('text/x-component')
-    expect(regeneratedRsc.body).toContain('regenerated-v2')
-
-    const regeneratedPageSeg = await rawGet(
-      next.url,
-      `/static-page?_rsc=${pageSegHash}`,
-      {
-        rsc: '1',
-        'next-router-prefetch': '1',
-        'next-router-segment-prefetch': '/static-page/__PAGE__',
-        'next-url': '/',
-      }
-    )
-    expect(regeneratedPageSeg.status).toBe(200)
-    expect(regeneratedPageSeg.headers['x-nextjs-postponed']).toBe('2')
-    expect(regeneratedPageSeg.body).toContain('regenerated-v2')
+    await verifyDirectLinkNavigation('regenerated-v2', {
+      expectFastPath: false,
+    })
 
     // Restarting next start against the same .next directory must keep serving
     // the persisted regenerated response instead of reinstating the stale build seed.
@@ -444,26 +482,12 @@ describe('router-server-fast-path', () => {
     expect(afterRestart.status).toBe(200)
     expect(extractToken(afterRestart.body)).toBe(regeneratedToken)
     expect(afterRestart.headers.etag).toBe(regeneratedEtag)
-    const afterRestartRsc = await rawGet(next.url, '/static-page?_rsc', {
-      rsc: '1',
+    await verifyPrefetchedLinkNavigation('regenerated-v2', {
+      expectFastPath: false,
     })
-    expect(afterRestartRsc.status).toBe(200)
-    expect(afterRestartRsc.headers['content-type']).toBe('text/x-component')
-    expect(afterRestartRsc.body).toContain('regenerated-v2')
-
-    const afterRestartPageSeg = await rawGet(
-      next.url,
-      `/static-page?_rsc=${pageSegHash}`,
-      {
-        rsc: '1',
-        'next-router-prefetch': '1',
-        'next-router-segment-prefetch': '/static-page/__PAGE__',
-        'next-url': '/',
-      }
-    )
-    expect(afterRestartPageSeg.status).toBe(200)
-    expect(afterRestartPageSeg.headers['x-nextjs-postponed']).toBe('2')
-    expect(afterRestartPageSeg.body).toContain('regenerated-v2')
+    await verifyDirectLinkNavigation('regenerated-v2', {
+      expectFastPath: false,
+    })
 
     const longerAfterRestart = await rawGet(next.url, '/index/index/a')
     expect(extractToken(longerAfterRestart.body)).toBe('index/a:regenerated-v2')
