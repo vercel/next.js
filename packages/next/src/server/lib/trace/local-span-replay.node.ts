@@ -10,6 +10,14 @@ import { normalizeTraceAttributes } from './span-attributes'
 import type { SpanStoreAttributes, SpanStoreEvent } from './span-store'
 import { toHrTime } from './utils'
 
+export { getTraceClock }
+
+export function normalizeReportingAttributes(
+  attributes: Readonly<Record<string, unknown>> | undefined
+): SpanStoreAttributes {
+  return normalizeTraceAttributes(attributes)
+}
+
 const clock = getTraceClock()
 let epochOffset = BigInt(clock.wallTimeMs) * BigInt(1_000_000) - clock.monotonic
 

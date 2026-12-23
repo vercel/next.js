@@ -3,11 +3,11 @@ import {
   type SpanHooks,
   type SpanTiming,
 } from '../shared/lib/trace-span'
-import { normalizeTraceAttributes } from '../server/lib/trace/span-attributes'
 import type {
   ReportingSpan,
   ReportingSpanContext,
 } from '../server/lib/trace/local-span-replay.node'
+import type { SpanStoreAttributes } from '../server/lib/trace/span-store'
 import { reporter } from './report'
 import type {
   SpanId,
@@ -33,7 +33,11 @@ let replay:
   | typeof import('../server/lib/trace/local-span-replay.node')
   | undefined
 function getReplay() {
-  if (process.env.NEXT_RUNTIME === 'edge') {
+  // Production runtime bundles never report build or dev tooling spans.
+  if (
+    process.env.NEXT_RUNTIME === 'edge' ||
+    (process.env.NEXT_MINIMAL && !process.env.__NEXT_DEV_SERVER)
+  ) {
     return undefined
   } else {
     return (replay ??=
@@ -42,13 +46,12 @@ function getReplay() {
 }
 
 function sampleClock() {
-  if (process.env.NEXT_RUNTIME === 'edge') {
-    return { monotonic: process.hrtime.bigint(), wallTimeMs: Date.now() }
-  } else {
-    const { getTraceClock } =
-      require('../server/lib/trace/local-span-clock.node') as typeof import('../server/lib/trace/local-span-clock.node')
-    return getTraceClock()
-  }
+  return (
+    getReplay()?.getTraceClock() ?? {
+      monotonic: process.hrtime.bigint(),
+      wallTimeMs: Date.now(),
+    }
+  )
 }
 
 const fileTraceHooks: SpanHooks = {
@@ -107,9 +110,11 @@ type FileSpanOptions = SpanTiming &
     parentId?: SpanId
     parent?: Span | null
     attrs?: Record<string, unknown>
-    links?: Parameters<
-      typeof import('../server/lib/trace/local-span-replay.node').startSpan
-    >[0]['links']
+    // Keep file trace declarations independent of the optional OTel peer.
+    links?: {
+      context: { traceId: string; spanId: string; traceFlags: number }
+      attributes?: SpanStoreAttributes
+    }[]
     endTime?: bigint
   }
 
@@ -167,7 +172,9 @@ export class Span extends RecordingSpan {
                 if (current) {
                   selected.completeSpan(current, {
                     end: selected.epochTime(completed.endTime),
-                    attributes: normalizeTraceAttributes(completed.attributes),
+                    attributes: selected.normalizeReportingAttributes(
+                      completed.attributes
+                    ),
                     ...(completed.failed && { status: { code: 2 } }),
                     ...(exception && {
                       events: [
@@ -212,7 +219,7 @@ export class Span extends RecordingSpan {
           links: options.links,
           start: selected.epochTime(startTime!),
           attributes: {
-            ...normalizeTraceAttributes(this.getAttributes()),
+            ...selected.normalizeReportingAttributes(this.getAttributes()),
             'next.tooling.id': id,
             ...(parentId === undefined
               ? {}

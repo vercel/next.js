@@ -15,7 +15,10 @@ export function getSessionAttributes(
   try {
     const file = findUp.sync('package.json', { cwd: dir })
     if (file) {
-      const name = JSON.parse(readFileSync(file, 'utf8')).name
+      // The app's package.json is found at runtime, not a framework asset.
+      const name = JSON.parse(
+        readFileSync(/* turbopackIgnore: true */ file, 'utf8')
+      ).name
       if (typeof name === 'string') pkgName = name
     }
   } catch {}
