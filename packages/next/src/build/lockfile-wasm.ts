@@ -139,9 +139,15 @@ function lockLinux(lockfilePath: string): LockResult {
       }
     )
     if (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      const { code } = error as NodeJS.ErrnoException
+      // Sandboxes can forbid running the command.
+      if (code === 'ENOENT' || code === 'EACCES' || code === 'EPERM') {
+        const reason =
+          code === 'ENOENT'
+            ? 'was not found'
+            : `could not be executed (${code})`
         return unsupported(
-          'the `flock` command was not found, so this directory is not protected from other Next.js processes'
+          `the \`flock\` command ${reason}, so this directory is not protected from other Next.js processes`
         )
       }
       throw error

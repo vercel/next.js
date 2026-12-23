@@ -153,5 +153,16 @@ describe('lockfile with WASM bindings', () => {
         expect(lockProcess.output).toContain('`flock` command was not found')
       })
     })
+
+    it('warns and continues when the flock command is not executable', async () => {
+      fs.writeFileSync(path.join(dir, 'flock'), '', { mode: 0o644 })
+      const lockProcess = await start('wasm', { PATH: dir })
+      expect(await lockProcess.send('acquire')).toBe('acquired')
+      await retry(() => {
+        expect(lockProcess.output).toContain(
+          '`flock` command could not be executed (EACCES)'
+        )
+      })
+    })
   }
 })
