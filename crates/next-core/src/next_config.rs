@@ -19,9 +19,12 @@ use turbo_tasks_fs::{
     FileSystemPath,
     glob::{Glob, GlobOptions},
 };
-use turbopack::module_options::{
-    ConditionContentType, ConditionItem, ConditionPath, ConditionQuery, LoaderRuleItem,
-    WebpackRules, module_options_context::MdxTransformOptions,
+use turbopack::{
+    module_federation::{ModuleFederationConfig, UnnormalizedModuleFederationConfig},
+    module_options::{
+        ConditionContentType, ConditionItem, ConditionPath, ConditionQuery, LoaderRuleItem,
+        WebpackRules, module_options_context::MdxTransformOptions,
+    },
 };
 use turbopack_core::{
     chunk::{ChunkingConfig, CrossOrigin},
@@ -1137,6 +1140,8 @@ pub struct ExperimentalConfig {
 
     turbopack_chunking: Option<TurbopackChunkingConfig>,
 
+    turbopack_module_federation: Option<UnnormalizedModuleFederationConfig>,
+
     // ---
     // UNSUPPORTED
     // ---
@@ -1727,6 +1732,38 @@ impl Issue for AdjustedChunkingConfigIssue {
 }
 
 #[turbo_tasks::value(shared)]
+struct InvalidModuleFederationConfigIssue {
+    file_path: FileSystemPath,
+    error: RcStr,
+}
+
+#[async_trait]
+#[turbo_tasks::value_impl]
+impl Issue for InvalidModuleFederationConfigIssue {
+    fn severity(&self) -> IssueSeverity {
+        IssueSeverity::Error
+    }
+
+    fn stage(&self) -> IssueStage {
+        IssueStage::Config
+    }
+
+    async fn file_path(&self) -> Result<FileSystemPath> {
+        Ok(self.file_path.clone())
+    }
+
+    async fn title(&self) -> Result<StyledString> {
+        Ok(StyledString::Text(rcstr!(
+            "Invalid experimental.turbopackModuleFederation configuration"
+        )))
+    }
+
+    async fn description(&self) -> Result<Option<StyledString>> {
+        Ok(Some(StyledString::Text(self.error.clone())))
+    }
+}
+
+#[turbo_tasks::value(shared)]
 struct InvalidLoaderRuleRenameAsIssue {
     glob: RcStr,
     rename_as: RcStr,
@@ -2236,6 +2273,38 @@ impl NextConfig {
     #[turbo_tasks::function]
     pub fn css_chunking(&self) -> Result<Vc<StyleGroupsAlgorithm>> {
         Ok(resolve_css_chunking_algorithm(self.experimental.css_chunking.as_ref())?.cell())
+    }
+
+    #[turbo_tasks::function]
+    pub fn turbopack_module_federation_enabled(&self) -> Vc<bool> {
+        Vc::cell(self.experimental.turbopack_module_federation.is_some())
+    }
+
+    #[turbo_tasks::function]
+    pub fn turbopack_module_federation(
+        &self,
+        project_path: FileSystemPath,
+    ) -> Result<Vc<ModuleFederationConfig>> {
+        let Some(config) = self.experimental.turbopack_module_federation.clone() else {
+            return Ok(UnnormalizedModuleFederationConfig::default()
+                .normalize()?
+                .cell());
+        };
+        Ok(match config.normalize() {
+            Ok(config) => config,
+            Err(error) => {
+                InvalidModuleFederationConfigIssue {
+                    file_path: project_path.join(&self.config_file_name)?,
+                    error: format!("{error:#}").into(),
+                }
+                .resolved_cell()
+                .emit();
+                // Keep the graph usable for reporting issues without enabling a
+                // partially validated federation configuration.
+                ModuleFederationConfig::default()
+            }
+        }
+        .cell())
     }
 
     #[turbo_tasks::function]
@@ -3184,6 +3253,23 @@ pub fn lightningcss_feature_names_to_mask(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn federation_config_round_trips_with_native_bincode() {
+        let config: NextConfig = serde_json::from_value(serde_json::json!({
+            "experimental": {
+                "turbopackModuleFederation": {
+                    "remotes": ["catalog@/primary", {"catalog": {"external": ["catalog@/secondary"]}}],
+                    "shared": ["plain", {"react": "^19.0.0"}, {"excluded": {"import": false}}]
+                }
+            }
+        }))
+        .unwrap();
+        let original = &config.experimental.turbopack_module_federation;
+        let bytes = turbo_bincode::turbo_bincode_encode(&config).unwrap();
+        let decoded: NextConfig = turbo_bincode::turbo_bincode_decode(&bytes).unwrap();
+        assert_eq!(decoded.experimental.turbopack_module_federation, *original);
+    }
 
     #[test]
     fn test_env_and_output_file_tracing_deserialization() {

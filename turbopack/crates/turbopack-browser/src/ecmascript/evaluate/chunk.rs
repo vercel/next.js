@@ -217,6 +217,10 @@ impl EcmascriptBrowserEvaluateChunk {
                                 .chunking_context
                                 .generate_component_chunks()
                                 .await?,
+                            support_module_federation: *this
+                                .chunking_context
+                                .support_module_federation()
+                                .await?,
                             bootstrap_metadata_attribute: this
                                 .chunking_context
                                 .bootstrap_metadata_attribute()
