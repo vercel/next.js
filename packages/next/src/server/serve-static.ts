@@ -449,18 +449,94 @@ const INTERNAL_PRERENDER_META_HEADERS = new Set([
   'date',
 ])
 
-/**
- * Collects normalized pathnames that already have a persisted runtime override
- * under `.next/server/route-cache/<kind>/<sourceHash>/$/...` so startup never
- * indexes a stale build-time seed ahead of an on-demand regenerated response.
- */
-function collectPersistedRouteCacheOverrides(serverDir: string): Set<string> {
-  const overrides = new Set<string>()
-  const routeCacheDir = path.join(serverDir, ROUTE_CACHE_DIRECTORY)
-  if (!fs.existsSync(routeCacheDir)) return overrides
+interface PersistedRouteCacheEntry {
+  primaryPath: string
+  routeCacheKey: string
+}
 
-  const stack: Array<{ abs: string; rel: string; insideDollar: boolean }> = [
-    { abs: routeCacheDir, rel: '', insideDollar: false },
+/**
+ * Checks whether a persisted entry at `scopedPrimaryPath` represents a runtime
+ * override rather than an unmodified build seed promoted by
+ * `FileSystemCache.promoteSeed()` on a read-only hit. Fails closed on missing
+ * or unreadable metadata, size mismatches, or differing payload bytes.
+ */
+function isPersistedRouteCacheOverride(
+  scopedPrimaryPath: string,
+  expectedRouteCacheKey: string,
+  extension: '.html' | '.body',
+  seedStat: fs.Stats,
+  getSeedContent: () => Buffer
+): boolean {
+  let scopedStat: fs.Stats
+  try {
+    scopedStat = fs.statSync(scopedPrimaryPath)
+  } catch (error) {
+    return !(
+      typeof error === 'object' &&
+      error !== null &&
+      'code' in error &&
+      error.code === 'ENOENT'
+    )
+  }
+  if (!scopedStat.isFile() || scopedStat.size !== seedStat.size) {
+    return true
+  }
+
+  // `FileSystemCache.promoteSeed()` preserves `meta.routeCache` (without
+  // `cacheControl`) when copying a build seed into `route-cache`, whereas
+  // `FileSystemCache.set()` omits `routeCache` on every runtime write.
+  const scopedMetaPath = scopedPrimaryPath.slice(0, -extension.length) + '.meta'
+  let scopedMeta: {
+    routeCache?: { key?: string }
+    cacheControl?: unknown
+  } | null
+  try {
+    scopedMeta = JSON.parse(fs.readFileSync(scopedMetaPath, 'utf8'))
+  } catch {
+    return true
+  }
+  if (
+    !scopedMeta ||
+    typeof scopedMeta !== 'object' ||
+    scopedMeta.routeCache?.key !== expectedRouteCacheKey ||
+    scopedMeta.cacheControl !== undefined
+  ) {
+    return true
+  }
+
+  try {
+    return !getSeedContent().equals(fs.readFileSync(scopedPrimaryPath))
+  } catch {
+    return true
+  }
+}
+
+/**
+ * Lazily indexes persisted files under
+ * `.next/server/route-cache/<kind>/<sourceHash>/$/...` by `<kind>:<pathname>`
+ * for build artifacts whose `.meta` omits `routeCache.key`.
+ */
+function collectPersistedRouteCacheEntries(
+  serverDir: string
+): Map<string, PersistedRouteCacheEntry[]> {
+  const entriesByRoute = new Map<string, PersistedRouteCacheEntry[]>()
+  const routeCacheDir = path.join(serverDir, ROUTE_CACHE_DIRECTORY)
+  if (!fs.existsSync(routeCacheDir)) return entriesByRoute
+
+  const stack: Array<{
+    abs: string
+    kind: string
+    sourceHash: string
+    rel: string
+    insideDollar: boolean
+  }> = [
+    {
+      abs: routeCacheDir,
+      kind: '',
+      sourceHash: '',
+      rel: '',
+      insideDollar: false,
+    },
   ]
   while (stack.length > 0) {
     const current = stack.pop()!
@@ -477,15 +553,37 @@ function collectPersistedRouteCacheOverrides(serverDir: string): Set<string> {
         if (current.insideDollar) {
           stack.push({
             abs,
+            kind: current.kind,
+            sourceHash: current.sourceHash,
             rel: current.rel
               ? `${current.rel}/${entry.name}`
               : `/${entry.name}`,
             insideDollar: true,
           })
+        } else if (!current.kind) {
+          stack.push({
+            abs,
+            kind: entry.name,
+            sourceHash: '',
+            rel: '',
+            insideDollar: false,
+          })
+        } else if (!current.sourceHash) {
+          stack.push({
+            abs,
+            kind: current.kind,
+            sourceHash: entry.name,
+            rel: '',
+            insideDollar: false,
+          })
         } else if (entry.name === '$') {
-          stack.push({ abs, rel: '', insideDollar: true })
-        } else {
-          stack.push({ abs, rel: '', insideDollar: false })
+          stack.push({
+            abs,
+            kind: current.kind,
+            sourceHash: current.sourceHash,
+            rel: '',
+            insideDollar: true,
+          })
         }
         continue
       }
@@ -495,10 +593,17 @@ function collectPersistedRouteCacheOverrides(serverDir: string): Set<string> {
       const baseName = entry.name.slice(0, -5)
       const full = current.rel ? `${current.rel}/${baseName}` : `/${baseName}`
       const normalized = full === '/index' ? '/' : full
-      overrides.add(normalized)
+      const mapKey = `${current.kind}:${normalized}`
+      const routeCacheKey = `/${ROUTE_CACHE_DIRECTORY}/${current.kind}/${current.sourceHash}/$${full}`
+      let list = entriesByRoute.get(mapKey)
+      if (!list) {
+        list = []
+        entriesByRoute.set(mapKey, list)
+      }
+      list.push({ primaryPath: abs, routeCacheKey })
     }
   }
-  return overrides
+  return entriesByRoute
 }
 
 /**
@@ -526,7 +631,9 @@ export function buildProductionStaticRouteIndex(opts: {
   interceptionRoutePatterns?: readonly RegExp[]
 }): Map<string, StaticRouteMeta> {
   const index = new Map<string, StaticRouteMeta>()
-  const persistedOverrides = collectPersistedRouteCacheOverrides(opts.serverDir)
+  let persistedEntriesByRoute:
+    | Map<string, PersistedRouteCacheEntry[]>
+    | undefined
 
   for (const [pathname, route] of Object.entries(opts.prerenderRoutes)) {
     // Only index immutable build-time static routes (no timed ISR, no error pages).
@@ -542,10 +649,6 @@ export function buildProductionStaticRouteIndex(opts: {
     ) {
       continue
     }
-    // Skip any route that already has a persisted regenerated entry in route-cache.
-    if (persistedOverrides.has(pathname)) {
-      continue
-    }
 
     const relativePath = pathname === '/' ? 'index' : pathname.slice(1)
     const isPagesSsg =
@@ -559,6 +662,11 @@ export function buildProductionStaticRouteIndex(opts: {
 
     const isHtmlPage = !isAppRoute
     const isAppRouter = isAppPage || isAppRoute
+    const routeKind = isAppRoute
+      ? 'APP_ROUTE'
+      : isAppPage
+        ? 'APP_PAGE'
+        : 'PAGES'
     const basePath = path.join(
       opts.serverDir,
       isAppRouter ? 'app' : 'pages',
@@ -578,6 +686,7 @@ export function buildProductionStaticRouteIndex(opts: {
 
     let metaHeaders: Record<string, string | string[]> | undefined
     let metaStatus: number | undefined
+    let routeCacheKey: string | undefined
     try {
       if (fs.existsSync(metaPath)) {
         const parsedMeta = JSON.parse(fs.readFileSync(metaPath, 'utf8')) as {
@@ -587,18 +696,58 @@ export function buildProductionStaticRouteIndex(opts: {
         }
         metaStatus = parsedMeta.status
         metaHeaders = parsedMeta.headers
-        const routeCacheKey = parsedMeta.routeCache?.key
-        if (
-          routeCacheKey &&
-          fs.existsSync(path.join(opts.serverDir, routeCacheKey + extension))
-        ) {
-          continue
-        }
+        routeCacheKey = parsedMeta.routeCache?.key
       }
     } catch {
       continue
     }
     if (metaStatus !== undefined && metaStatus !== 200) continue
+
+    let seedBuffer: Buffer | undefined
+    const getSeedContent = () => {
+      if (seedBuffer === undefined) {
+        seedBuffer = fs.readFileSync(fsPath)
+      }
+      return seedBuffer
+    }
+
+    // Skip routes with a persisted runtime override in route-cache, while
+    // keeping unmodified build seeds promoted by read-only FileSystemCache hits.
+    if (routeCacheKey) {
+      if (
+        isPersistedRouteCacheOverride(
+          path.join(opts.serverDir, routeCacheKey + extension),
+          routeCacheKey,
+          extension,
+          stat,
+          getSeedContent
+        )
+      ) {
+        continue
+      }
+    } else {
+      persistedEntriesByRoute ??= collectPersistedRouteCacheEntries(
+        opts.serverDir
+      )
+      const matchingEntries = persistedEntriesByRoute.get(
+        `${routeKind}:${pathname}`
+      )
+      if (
+        matchingEntries?.some(
+          (entry) =>
+            entry.primaryPath.endsWith(extension) &&
+            isPersistedRouteCacheOverride(
+              entry.primaryPath,
+              entry.routeCacheKey,
+              extension,
+              stat,
+              getSeedContent
+            )
+        )
+      ) {
+        continue
+      }
+    }
 
     // Untagged entries are evicted on any tag revalidation.
     let cacheTags: Set<string> | undefined
@@ -615,8 +764,7 @@ export function buildProductionStaticRouteIndex(opts: {
     let etag: string | undefined
     if (isHtmlPage && opts.generateEtags) {
       try {
-        const htmlContent = fs.readFileSync(fsPath, 'utf8')
-        etag = generateETag(htmlContent)
+        etag = generateETag(getSeedContent().toString('utf8'))
       } catch {
         continue
       }

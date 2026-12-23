@@ -49,6 +49,9 @@ describe('router-server-fast-path', () => {
   const { next } = nextTestSetup({
     files: __dirname,
     skipStart: true,
+    // Turbopack test mode injects NEXT_DEPLOYMENT_ID by default, which adds
+    // onMatchHeaders and disables router-server's fast path entirely.
+    disableAutoSkewProtection: true,
   })
 
   beforeAll(async () => {
@@ -211,6 +214,54 @@ describe('router-server-fast-path', () => {
       'cache-control': 'x-no-cache-test',
     })
     expect(pageCustomCacheControl.status).toBe(304)
+
+    // A read-only RSC request bypasses the fast path and promotes the build seed
+    // into .next/server/route-cache. Restarting next start must keep indexing
+    // /static-page on the fast path instead of mistaking that promoted copy for
+    // an on-demand revalidation override.
+    const rscRes = await rawGet(next.url, '/static-page?_rsc', {
+      rsc: '1',
+    })
+    expect(rscRes.status).toBe(200)
+
+    const buildMeta = JSON.parse(
+      await fs.readFile(
+        path.join(next.testDir, '.next', 'server', 'app', 'static-page.meta'),
+        'utf8'
+      )
+    ) as { routeCache: { key: string } }
+    const promotedHtmlPath = path.join(
+      next.testDir,
+      '.next',
+      'server',
+      `${buildMeta.routeCache.key}.html`
+    )
+    const promotedHtml = await fs.readFile(promotedHtmlPath, 'utf8')
+    expect(extractToken(promotedHtml)).toBe('build-v1')
+
+    await next.stop()
+    await next.start({ skipBuild: true })
+
+    // `next start` prints Ready before `initialize()` completes; wait for one
+    // unrelated request so `buildProductionStaticRouteIndex` has finished before
+    // mutating the promoted route-cache file to distinguish fast vs fallback.
+    expect((await rawGet(next.url, '/hello.txt')).status).toBe(200)
+
+    // Verify the restarted server actually serves /static-page from the
+    // pre-indexed build file rather than falling back to FileSystemCache's
+    // promoted route-cache copy.
+    await fs.writeFile(
+      promotedHtmlPath,
+      promotedHtml.replace('build-v1', 'route-cache-fallback')
+    )
+    try {
+      const afterSeedRestart = await rawGet(next.url, '/static-page')
+      expect(afterSeedRestart.status).toBe(200)
+      expect(extractToken(afterSeedRestart.body)).toBe('build-v1')
+      expect(afterSeedRestart.headers.etag).toBe(initial.headers.etag)
+    } finally {
+      await fs.writeFile(promotedHtmlPath, promotedHtml)
+    }
 
     // On-demand revalidatePath invalidates the fast static route index
     expect(initialToken).toBe('build-v1')
