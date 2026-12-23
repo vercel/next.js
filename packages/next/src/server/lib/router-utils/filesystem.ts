@@ -413,8 +413,10 @@ export async function setupFsCheck(opts: {
       await fs.readFile(middlewareManifestPath, 'utf8').catch(() => '{}')
     ) as MiddlewareManifest
 
-    for (const page of Object.keys(middlewareManifest.functions ?? {})) {
-      edgeFunctions.add(page)
+    if (middlewareManifest.functions) {
+      for (const page in middlewareManifest.functions) {
+        edgeFunctions.add(page)
+      }
     }
 
     const functionsConfigManifest = JSON.parse(
