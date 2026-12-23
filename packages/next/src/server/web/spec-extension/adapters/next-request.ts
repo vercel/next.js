@@ -1,11 +1,12 @@
 import type { BaseNextRequest } from '../../../base-http'
 import type { NodeNextRequest } from '../../../base-http/node'
 import type { WebNextRequest } from '../../../base-http/web'
+import type { IncomingMessage } from 'node:http'
 import type { Writable } from 'node:stream'
 
 import { getRequestMeta } from '../../../request-meta'
 import { fromNodeOutgoingHttpHeaders } from '../../utils'
-import { NextRequest } from '../request'
+import { createLazyNodeNextRequest, NextRequest } from '../request'
 import { isNodeNextRequest, isWebNextRequest } from '../../../base-http/helpers'
 
 export const ResponseAbortedName = 'ResponseAborted'
@@ -75,6 +76,45 @@ export class NextRequestAdapter {
     } else {
       throw new Error('Invariant: Unsupported NextRequest type')
     }
+  }
+
+  public static fromNodeNextRequestLazy(
+    request: NodeNextRequest,
+    response: Writable
+  ): NextRequest {
+    const reqUrl = request.url
+    let url: string
+    if (reqUrl.startsWith('http://') || reqUrl.startsWith('https://')) {
+      url = reqUrl
+    } else {
+      const base = getRequestMeta(request, 'initURL')
+      if (
+        !base ||
+        (!base.startsWith('http://') && !base.startsWith('https://'))
+      ) {
+        url = reqUrl.startsWith('/')
+          ? `http://n${reqUrl}`
+          : new URL(reqUrl, 'http://n').href
+      } else if (reqUrl.startsWith('/')) {
+        // Fast origin extraction from initURL without constructing `new URL()`.
+        const schemeEnd = base.indexOf('://')
+        const pathStart = base.indexOf('/', schemeEnd + 3)
+        const origin = pathStart === -1 ? base : base.slice(0, pathStart)
+        url = `${origin}${reqUrl}`
+      } else {
+        url = new URL(reqUrl, base).href
+      }
+    }
+
+    const method = request.method
+    const body =
+      method !== 'GET' && method !== 'HEAD' && request.body
+        ? (request.body as unknown as IncomingMessage | ReadableStream)
+        : null
+
+    return createLazyNodeNextRequest(request.originalRequest, body, url, () =>
+      signalFromNodeResponse(response)
+    )
   }
 
   public static fromNodeNextRequest(
