@@ -73,10 +73,30 @@ export function normalizeCatchAllRoutes(
       Object.values(appPaths)
         .flat()
         .filter((path) => isUserAppPageRoute(path) && isCatchAllRoute(path))
-        // Sorting is important because we want to match the most specific path.
-        .sort((a, b) => b.split('/').length - a.split('/').length)
     ),
   ]
+    .map((appPath) => {
+      const normalized = normalizer.normalize(appPath)
+      const basePath = normalized.slice(
+        0,
+        normalized.search(catchAllRouteRegex)
+      )
+      return {
+        appPath,
+        basePath,
+        // Sort by normalized URL specificity (ignoring route groups and parallel
+        // slots) so deeper catch-alls always win over shallower grouped ones,
+        // with deterministic tie-breaking independent of input key order.
+        urlSegmentCount: normalized.split('/').length,
+        rawSegmentCount: appPath.split('/').length,
+      }
+    })
+    .sort(
+      (a, b) =>
+        b.urlSegmentCount - a.urlSegmentCount ||
+        b.rawSegmentCount - a.rawSegmentCount ||
+        a.appPath.localeCompare(b.appPath)
+    )
 
   // interception routes should only be matched by a single entrypoint
   // we don't want to push a catch-all route to an interception route
@@ -89,22 +109,16 @@ export function normalizeCatchAllRoutes(
     const routePageAppPaths = appPaths[appPath].filter(isUserAppPageRoute)
     if (routePageAppPaths.length === 0) continue
 
-    for (const catchAllRoute of catchAllRoutes) {
-      const normalizedCatchAllRoute = normalizer.normalize(catchAllRoute)
-      const normalizedCatchAllRouteBasePath = normalizedCatchAllRoute.slice(
-        0,
-        normalizedCatchAllRoute.search(catchAllRouteRegex)
-      )
-
+    for (const {
+      appPath: catchAllRoute,
+      basePath: normalizedCatchAllRouteBasePath,
+    } of catchAllRoutes) {
       if (
         // check if the appPath could match the catch-all
         appPath.startsWith(normalizedCatchAllRouteBasePath) &&
-        // check if there's not already a slot value that could match the catch-all
-        !appPaths[appPath].some((path) =>
-          hasMatchedSlots(path, catchAllRoute)
-        ) &&
         // check that the catch-all can coexist in the same parallel-route tree
-        // as the existing pages on this route (e.g. not from a sibling route group)
+        // as the existing pages on this route (also preventing same-slot
+        // collisions and cross-group leakage)
         routePageAppPaths.every((path) =>
           areAppPathsInSameParallelRouteTree(path, catchAllRoute)
         )
@@ -245,74 +259,108 @@ function isBuiltin(appPath: string): boolean {
  */
 function pruneUnrenderableCatchAllRoutes(
   appPaths: Record<string, string[]>,
-  { allAppPaths, levelsByParent }: ParallelRouteTopology
+  topology: ParallelRouteTopology
 ) {
   for (const [route, matchedAppPaths] of Object.entries(appPaths)) {
     const matchedPageAppPaths = matchedAppPaths.filter(isUserAppPageRoute)
-    const catchAllAppPaths = matchedPageAppPaths.filter(isCatchAll)
+    let remainingPageAppPaths = matchedPageAppPaths
 
-    if (
-      catchAllAppPaths.some((catchAllAppPath) => {
-        const catchAllSegments = splitAppPath(catchAllAppPath).slice(0, -1)
-        const interceptionMarkerIndex = catchAllSegments.findIndex((segment) =>
-          INTERCEPTION_ROUTE_MARKERS.some((marker) =>
-            segment.startsWith(marker)
-          )
-        )
-
-        for (const {
-          parentSegments,
-          namedSlots,
-          hasChildrenSlot,
-        } of levelsByParent.values()) {
-          if (!hasPathPrefix(catchAllSegments, parentSegments)) continue
-
-          const catchAllSlot = getSlotAtParent(catchAllSegments, parentSegments)
-          const siblingSlots = [
-            ...(hasChildrenSlot ? ['children'] : []),
-            ...namedSlots,
-          ]
-          // An interception response replaces one slot while retaining every
-          // sibling owned by layouts up to the interception marker. Those
-          // siblings use the null retain marker rather than a page or default.
-          // Slots inside the newly selected subtree still match normally.
-          const retainsInterceptionSiblings =
-            interceptionMarkerIndex !== -1 &&
-            parentSegments.length <= interceptionMarkerIndex
-
-          for (const siblingSlot of siblingSlots) {
-            if (siblingSlot === catchAllSlot) continue
-
-            const hasMatchedPage = matchedPageAppPaths.some((appPath) =>
-              isPathInSlot(appPath, parentSegments, siblingSlot)
-            )
-            const hasDefault = allAppPaths.has(
-              getDefaultAppPath(parentSegments, siblingSlot)
-            )
-
-            if (
-              !hasMatchedPage &&
-              !hasDefault &&
-              !retainsInterceptionSiblings
-            ) {
-              return true
-            }
-          }
-        }
-
-        return false
-      })
-    ) {
-      const nonPageAppPaths = matchedAppPaths.filter(
-        (appPath) => !isUserAppPageRoute(appPath)
+    while (remainingPageAppPaths.length > 0) {
+      const currentPageAppPaths = remainingPageAppPaths
+      const unrenderableCatchAll = currentPageAppPaths.find(
+        (appPath) =>
+          isCatchAll(appPath) &&
+          isCatchAllUnrenderable(appPath, currentPageAppPaths, topology)
       )
-      if (nonPageAppPaths.length === 0) {
+      if (!unrenderableCatchAll) break
+
+      // If another page in this route bucket belongs to a disjoint parallel-route
+      // tree (e.g. `/(feed)/@modal/[...slug]/page` alongside `/(docs)/[...slug]/page`
+      // or `/[...slug]/page`), drop only the unrenderable catch-all's tree so the
+      // sibling catch-all page can still be matched. When every page on the route
+      // belongs to the same tree, prune all of them together.
+      const disjointPages = currentPageAppPaths.filter(
+        (appPath) =>
+          appPath !== unrenderableCatchAll &&
+          !areAppPathsInSameParallelRouteTree(appPath, unrenderableCatchAll)
+      )
+      if (disjointPages.length === 0) {
+        remainingPageAppPaths = []
+        break
+      }
+
+      remainingPageAppPaths = currentPageAppPaths.filter(
+        (appPath) =>
+          appPath !== unrenderableCatchAll &&
+          disjointPages.some(
+            (disjoint) =>
+              disjoint === appPath ||
+              areAppPathsInSameParallelRouteTree(disjoint, appPath)
+          )
+      )
+    }
+
+    if (remainingPageAppPaths.length !== matchedPageAppPaths.length) {
+      const retainedPages = new Set(remainingPageAppPaths)
+      const nextAppPaths = matchedAppPaths.filter(
+        (appPath) => !isUserAppPageRoute(appPath) || retainedPages.has(appPath)
+      )
+      if (nextAppPaths.length === 0) {
         delete appPaths[route]
       } else {
-        appPaths[route] = nonPageAppPaths
+        appPaths[route] = nextAppPaths
       }
     }
   }
+}
+
+function isCatchAllUnrenderable(
+  catchAllAppPath: string,
+  matchedPageAppPaths: string[],
+  { allAppPaths, levelsByParent }: ParallelRouteTopology
+): boolean {
+  const catchAllSegments = splitAppPath(catchAllAppPath).slice(0, -1)
+  const interceptionMarkerIndex = catchAllSegments.findIndex((segment) =>
+    INTERCEPTION_ROUTE_MARKERS.some((marker) => segment.startsWith(marker))
+  )
+
+  for (const {
+    parentSegments,
+    namedSlots,
+    hasChildrenSlot,
+  } of levelsByParent.values()) {
+    if (!hasPathPrefix(catchAllSegments, parentSegments)) continue
+
+    const catchAllSlot = getSlotAtParent(catchAllSegments, parentSegments)
+    const siblingSlots = [
+      ...(hasChildrenSlot ? ['children'] : []),
+      ...namedSlots,
+    ]
+    // An interception response replaces one slot while retaining every
+    // sibling owned by layouts up to the interception marker. Those
+    // siblings use the null retain marker rather than a page or default.
+    // Slots inside the newly selected subtree still match normally.
+    const retainsInterceptionSiblings =
+      interceptionMarkerIndex !== -1 &&
+      parentSegments.length <= interceptionMarkerIndex
+
+    for (const siblingSlot of siblingSlots) {
+      if (siblingSlot === catchAllSlot) continue
+
+      const hasMatchedPage = matchedPageAppPaths.some((appPath) =>
+        isPathInSlot(appPath, parentSegments, siblingSlot)
+      )
+      const hasDefault = allAppPaths.has(
+        getDefaultAppPath(parentSegments, siblingSlot)
+      )
+
+      if (!hasMatchedPage && !hasDefault && !retainsInterceptionSiblings) {
+        return true
+      }
+    }
+  }
+
+  return false
 }
 
 /**
@@ -473,9 +521,7 @@ function hasPathPrefix(path: string[], prefix: string[]): boolean {
 
 function getSlotAtParent(path: string[], parent: string[]): string {
   const segment = path[parent.length]
-  return segment?.startsWith('@') && segment !== '@children'
-    ? segment
-    : 'children'
+  return isMatchableSlot(segment) ? segment : 'children'
 }
 
 function isPathInSlot(
@@ -510,33 +556,15 @@ function areAppPathsInSameParallelRouteTree(
 ): boolean {
   const segments1 = splitAppPath(path1).slice(0, -1)
   const segments2 = splitAppPath(path2).slice(0, -1)
-  const minLength = Math.min(segments1.length, segments2.length)
+  const maxLength = Math.max(segments1.length, segments2.length)
 
-  for (let i = 0; i < minLength; i++) {
+  for (let i = 0; i < maxLength; i++) {
     if (segments1[i] !== segments2[i]) {
       return isMatchableSlot(segments1[i]) || isMatchableSlot(segments2[i])
     }
   }
 
-  return (
-    (segments1.length > minLength && isMatchableSlot(segments1[minLength])) ||
-    (segments2.length > minLength && isMatchableSlot(segments2[minLength]))
-  )
-}
-
-function hasMatchedSlots(path1: string, path2: string): boolean {
-  const slots1 = path1.split('/').filter(isMatchableSlot)
-  const slots2 = path2.split('/').filter(isMatchableSlot)
-
-  // if the catch-all route does not have the same number of slots as the app path, it can't match
-  if (slots1.length !== slots2.length) return false
-
-  // compare the slots in both paths. For there to be a match, each slot must be the same
-  for (let i = 0; i < slots1.length; i++) {
-    if (slots1[i] !== slots2[i]) return false
-  }
-
-  return true
+  return false
 }
 
 /**
@@ -544,8 +572,10 @@ function hasMatchedSlots(path1: string, path2: string): boolean {
  * Excludes children slots because these are similar to having a segment-level `page`
  * which would cause a slot length mismatch when comparing it to a catch-all route.
  */
-function isMatchableSlot(segment: string): boolean {
-  return segment.startsWith('@') && segment !== '@children'
+function isMatchableSlot(segment: string | undefined): segment is string {
+  return (
+    segment !== undefined && segment.startsWith('@') && segment !== '@children'
+  )
 }
 
 const catchAllRouteRegex = /\[?\[\.\.\./

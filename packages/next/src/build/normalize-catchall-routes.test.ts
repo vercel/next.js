@@ -695,6 +695,181 @@ describe('normalizeCatchallRoutes', () => {
       expect(unmatchedAppPages).toEqual([])
       expect(incompatibleParallelRouteSlots).toEqual([])
     })
+
+    it('keeps a sibling-group or root catch-all page sharing the same param name as an unrenderable grouped slot catch-all', () => {
+      const siblingGroupAppPaths = {
+        '/': ['/(feed)/page'],
+        '/photo/[id]': ['/(feed)/photo/[id]/page'],
+        '/[...slug]': [
+          '/(feed)/@modal/[...slug]/page',
+          '/(docs)/[...slug]/page',
+          '/@nav/[...slug]/page',
+        ],
+      }
+
+      const siblingResult = normalizeCatchAllRoutes(siblingGroupAppPaths, {
+        strictRouteMatching: true,
+        defaultAppPaths: ['/(feed)/@modal/default', '/@nav/default'],
+      })
+
+      expect(siblingGroupAppPaths).toEqual({
+        '/': ['/(feed)/page'],
+        '/photo/[id]': [
+          '/(feed)/photo/[id]/page',
+          '/(feed)/@modal/[...slug]/page',
+          '/@nav/[...slug]/page',
+        ],
+        '/[...slug]': ['/(docs)/[...slug]/page', '/@nav/[...slug]/page'],
+      })
+      expect(siblingResult.unmatchedAppPages).toEqual([])
+      expect(siblingResult.incompatibleParallelRouteSlots).toEqual([])
+
+      const rootCatchAllAppPaths = {
+        '/': ['/(feed)/page'],
+        '/photo/[id]': ['/(feed)/photo/[id]/page'],
+        '/[...slug]': ['/(feed)/@modal/[...slug]/page', '/[...slug]/page'],
+      }
+
+      const rootResult = normalizeCatchAllRoutes(rootCatchAllAppPaths, {
+        strictRouteMatching: true,
+        defaultAppPaths: ['/(feed)/@modal/default'],
+      })
+
+      expect(rootCatchAllAppPaths).toEqual({
+        '/': ['/(feed)/page'],
+        '/photo/[id]': [
+          '/(feed)/photo/[id]/page',
+          '/(feed)/@modal/[...slug]/page',
+        ],
+        '/[...slug]': ['/[...slug]/page'],
+      })
+      expect(rootResult.unmatchedAppPages).toEqual([])
+      expect(rootResult.incompatibleParallelRouteSlots).toEqual([])
+    })
+
+    it('still prunes an entire catch-all route when an incomplete nested slot shares the same tree even with an outer default', () => {
+      const appPaths = {
+        '/nested/[...slug]': [
+          '/nested/[...slug]/page',
+          '/nested/@outer/[...slug]/page',
+        ],
+        '/nested/specific': [
+          '/nested/specific/page',
+          '/nested/@outer/specific/page',
+          '/nested/@outer/@inner/specific/page',
+        ],
+      }
+
+      const { unmatchedAppPages, incompatibleParallelRouteSlots } =
+        normalizeCatchAllRoutes(appPaths, {
+          strictRouteMatching: true,
+          defaultAppPaths: ['/nested/@outer/default'],
+        })
+
+      expect(appPaths).toEqual({
+        '/nested/specific': [
+          '/nested/specific/page',
+          '/nested/@outer/specific/page',
+          '/nested/@outer/@inner/specific/page',
+        ],
+      })
+      expect(unmatchedAppPages).toEqual([
+        '/nested/@outer/[...slug]/page',
+        '/nested/[...slug]/page',
+      ])
+      expect(incompatibleParallelRouteSlots).toEqual([])
+    })
+
+    it('sorts catch-alls by normalized URL specificity rather than route-group depth and stays order-independent', () => {
+      const wrappedGroupAppPaths = {
+        '/blog/post': ['/blog/post/page'],
+        '/[...slug]': ['/@modal/(clear)/(v2)/[...slug]/page'],
+        '/blog/[...slug]': ['/@modal/blog/[...slug]/page'],
+      }
+
+      normalizeCatchAllRoutes(wrappedGroupAppPaths, {
+        strictRouteMatching: true,
+        defaultAppPaths: ['/@modal/default', '/default'],
+      })
+
+      expect(wrappedGroupAppPaths['/blog/post']).toEqual([
+        '/blog/post/page',
+        '/@modal/blog/[...slug]/page',
+      ])
+
+      const orderA = {
+        '/blog/post': ['/blog/post/page'],
+        '/[...slug]': ['/@modal/(clear)/[...slug]/page'],
+        '/blog/[...slug]': ['/@modal/blog/[...slug]/page'],
+      }
+      const orderB = {
+        '/blog/post': ['/blog/post/page'],
+        '/blog/[...slug]': ['/@modal/blog/[...slug]/page'],
+        '/[...slug]': ['/@modal/(clear)/[...slug]/page'],
+      }
+
+      normalizeCatchAllRoutes(orderA, {
+        strictRouteMatching: true,
+        defaultAppPaths: ['/@modal/default', '/default'],
+      })
+      normalizeCatchAllRoutes(orderB, {
+        strictRouteMatching: true,
+        defaultAppPaths: ['/@modal/default', '/default'],
+      })
+
+      expect(orderA['/blog/post']).toEqual([
+        '/blog/post/page',
+        '/@modal/blog/[...slug]/page',
+      ])
+      expect(orderB['/blog/post']).toEqual(orderA['/blog/post'])
+
+      const deeperRenderableAppPaths = {
+        '/': ['/(a)/(nested)/page'],
+        '/blog/post': ['/@sidebar/blog/post/page'],
+        '/[...slug]': ['/(a)/(nested)/@modal/[...slug]/page'],
+        '/blog/[...slug]': ['/blog/@drawer/[...slug]/page'],
+      }
+
+      const { unmatchedAppPages, incompatibleParallelRouteSlots } =
+        normalizeCatchAllRoutes(deeperRenderableAppPaths, {
+          strictRouteMatching: true,
+          defaultAppPaths: [
+            '/@sidebar/default',
+            '/(a)/(nested)/@modal/default',
+            '/blog/default',
+            '/blog/@drawer/default',
+          ],
+        })
+
+      expect(deeperRenderableAppPaths['/blog/post']).toEqual([
+        '/@sidebar/blog/post/page',
+        '/blog/@drawer/[...slug]/page',
+      ])
+      expect(unmatchedAppPages).toEqual(['/(a)/(nested)/@modal/[...slug]/page'])
+      expect(incompatibleParallelRouteSlots).toEqual([])
+    })
+
+    it('attaches a root slot catch-all when a nested layout reuses the same slot name', () => {
+      const appPaths = {
+        '/dash/settings': ['/dash/settings/page', '/dash/@modal/settings/page'],
+        '/[...all]': ['/@modal/[...all]/page'],
+      }
+
+      const { unmatchedAppPages, incompatibleParallelRouteSlots } =
+        normalizeCatchAllRoutes(appPaths, {
+          strictRouteMatching: true,
+        })
+
+      expect(appPaths).toEqual({
+        '/dash/settings': [
+          '/dash/settings/page',
+          '/dash/@modal/settings/page',
+          '/@modal/[...all]/page',
+        ],
+      })
+      expect(unmatchedAppPages).toEqual([])
+      expect(incompatibleParallelRouteSlots).toEqual([])
+    })
   })
 
   describe('incompatible parallel route slots', () => {

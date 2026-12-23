@@ -35,10 +35,38 @@ describe('parallel-routes-catchall-sibling-group', () => {
     expect(apiRes.status).toBe(200)
     expect(await apiRes.json()).toEqual({ ok: true })
 
+    const scopedPhotoRes = await next.fetch('/scoped/photo/1')
+    expect(scopedPhotoRes.status).toBe(200)
+    const $scopedPhoto = await next.render$('/scoped/photo/1')
+    expect($scopedPhoto('h1').text()).toBe('Scoped photo page')
+    expect($scopedPhoto('#scoped-modal-catchall').text()).toBe(
+      'Scoped modal cleared'
+    )
+
+    const scopedDocsRes = await next.fetch('/scoped/guide/intro')
+    expect(scopedDocsRes.status).toBe(200)
+    const $scopedDocs = await next.render$('/scoped/guide/intro')
+    expect($scopedDocs('#scoped-docs-layout h1').text()).toBe(
+      'Sibling group catch-all page'
+    )
+    expect($scopedDocs('#scoped-modal-catchall').length).toBe(0)
+
+    const nestedModalRes = await next.fetch('/nested-modal/dash/settings')
+    expect(nestedModalRes.status).toBe(200)
+    const $nestedModal = await next.render$('/nested-modal/dash/settings')
+    expect($nestedModal('h1').text()).toBe('Dash settings page')
+    expect($nestedModal('#outer-modal-catchall').text()).toBe(
+      'Outer modal catchall'
+    )
+    expect($nestedModal('#inner-modal-settings').text()).toBe(
+      'Inner modal settings'
+    )
+
     const missingRes = await next.fetch('/does-not-exist')
     expect(missingRes.status).toBe(404)
 
     expect(next.cliOutput).not.toContain('do not match any complete route')
+    expect(next.cliOutput).not.toContain('cannot render the same URLs')
   })
 
   it('keeps intercepting routes working and navigates cleanly to sibling route groups', async () => {
