@@ -225,8 +225,9 @@ export async function fetchServerResponse(
     }
 
     const responseUrl = urlToUrlWithoutFlightMarker(new URL(res.url))
-    // Fetch omits the fragment from Response.url. Preserve it for both
-    // redirected Flight responses and full-page navigations.
+    // Fetch omits the fragment from Response.url, so restore the original
+    // fragment. After an automatic redirect we can't tell if the Location
+    // header supplied a different fragment that should take precedence.
     if (url.hash && !responseUrl.hash) {
       responseUrl.hash = url.hash
     }
@@ -271,7 +272,7 @@ export async function fetchServerResponse(
       getNavigationBuildId()
     ) {
       // The server build does not match the client build.
-      return doMpaNavigation(res.url)
+      return responseUrl.toString()
     }
 
     if (flightResponse.n !== undefined) {

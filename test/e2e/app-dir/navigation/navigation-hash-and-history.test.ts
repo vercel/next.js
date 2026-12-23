@@ -174,6 +174,41 @@ describe('app dir - navigation', () => {
       })
     })
 
+    it('should preserve the fragment on a full page load after a build ID mismatch', async () => {
+      const target = '/nested-navigation/books'
+      let documentRequested = false
+      const browser = await next.browser(pathname, {
+        async beforePageLoad(page) {
+          await page.route(
+            (url) => url.pathname === target,
+            async (route) => {
+              const request = route.request()
+              if (request.isNavigationRequest()) {
+                documentRequested = true
+                return route.continue()
+              }
+              if (!request.headers().rsc) return route.continue()
+
+              const response = await route.fetch()
+              await route.fulfill({
+                response,
+                headers: {
+                  ...response.headers(),
+                  'x-nextjs-deployment-id': 'different-build',
+                },
+              })
+            }
+          )
+        },
+      })
+
+      await browser.elementByCss('#dynamic-direct').click()
+      await retry(async () => {
+        expect(documentRequested).toBe(true)
+        expect(await browser.url()).toBe(next.url + target + '#all-books')
+      })
+    })
+
     it.each([
       ['dynamic-redirect', '/nested-navigation/books#all-books'],
       ['dynamic-direct', '/nested-navigation/books#all-books'],
