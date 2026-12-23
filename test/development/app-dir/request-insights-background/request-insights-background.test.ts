@@ -76,13 +76,14 @@ describe('background Request Insights', () => {
           request.route === 'client-hmr-latency' &&
           request.startTime >= editStartedAt - 10
       )
+      // Converting epoch timestamps can introduce sub-millisecond rounding.
       expect(hmr).toMatchObject({
         completedAt: expect.any(Number),
-        durationMs: latency,
+        durationMs: expect.closeTo(latency, 2),
         spans: [
           expect.objectContaining({
             name: 'client-hmr-latency',
-            durationMs: latency,
+            durationMs: expect.closeTo(latency, 2),
           }),
         ],
       })
