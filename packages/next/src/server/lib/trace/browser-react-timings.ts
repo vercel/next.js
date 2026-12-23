@@ -1,6 +1,7 @@
 import { HMR_MESSAGE_SENT_TO_SERVER } from '../../dev/hot-reloader-types'
 import type { BrowserReactTimingsMessage } from '../../dev/hot-reloader-types'
 import type { ReactTimingRecord } from '../../../shared/lib/react-debug-timing'
+import { REACT_INCOMPLETE_SPAN_TYPE } from '../../../shared/lib/request-insights'
 import {
   copyBrowserReactTimingRecord,
   isBrowserReactTimingRecord,
@@ -137,12 +138,12 @@ export function createBrowserReactTimingReceiver(
         state.partialReported = true
         spans.push({
           ...context,
-          name: 'ReactServerComponents.incomplete',
+          name: REACT_INCOMPLETE_SPAN_TYPE,
           category: 'application',
           spanId: createLocalSpanId(parent.spanId),
           timestamp: performance.timeOrigin + performance.now(),
           attributes: {
-            'next.span_type': 'ReactServerComponents.incomplete',
+            'next.span_type': REACT_INCOMPLETE_SPAN_TYPE,
             'next.span_name': 'Some decoded React observations were dropped',
             'next.span_category': 'application',
             'next.rsc.render_id': decoder?.renderId ?? createLocalSpanId(),
