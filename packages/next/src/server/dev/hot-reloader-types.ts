@@ -390,7 +390,8 @@ export interface NextJsHotReloaderInterface {
     onUpgrade: (
       client: { send(data: string): void },
       context: { isLegacyClient: boolean }
-    ) => void
+    ) => void,
+    allowRequestInsights: boolean
   ): void
   /**
    * Rebuilds so that a changed configuration reaches the bundles. Pass
