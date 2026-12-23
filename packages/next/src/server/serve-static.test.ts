@@ -714,51 +714,55 @@ describe('production static file delivery', () => {
     expect(lmRes.body).toBe('{"ok":true}')
   })
 
-  it('excludes routes that already have a persisted route-cache override from the startup index', () => {
+  it.each([
+    ['/revalidated', 'revalidated'],
+    ['/', 'index'],
+    ['/index/a', 'index/index/a'],
+  ])('skips overridden %s without a build cache key', (pathname, file) => {
     const serverDir = path.join(tmpDir, '.next-persisted', 'server')
-    fs.mkdirSync(path.join(serverDir, 'app'), { recursive: true })
-    fs.writeFileSync(
-      path.join(serverDir, 'app', 'revalidated.html'),
-      '<html>stale build</html>'
-    )
+    const buildFile = path.join(serverDir, 'app', `${file}.html`)
+    fs.mkdirSync(path.dirname(buildFile), { recursive: true })
+    fs.writeFileSync(buildFile, '<html>stale build</html>')
     fs.writeFileSync(
       path.join(serverDir, 'app', 'fresh.html'),
       '<html>fresh build</html>'
     )
     // Simulate a persisted IncrementalCache override under server/route-cache/<kind>/<hash>/$/
-    const overrideDir = path.join(
+    const overrideFile = path.join(
       serverDir,
       'route-cache',
       'APP_PAGE',
       'deadbeef',
-      '$'
+      '$',
+      `${file}.html`
     )
-    fs.mkdirSync(overrideDir, { recursive: true })
-    fs.writeFileSync(
-      path.join(overrideDir, 'revalidated.html'),
-      '<html>regenerated</html>'
-    )
+    fs.mkdirSync(path.dirname(overrideFile), { recursive: true })
+    fs.writeFileSync(overrideFile, '<html>regenerated</html>')
 
-    const index = buildProductionStaticRouteIndex({
-      serverDir,
-      prerenderRoutes: {
-        '/revalidated': {
-          routeType: 'page',
-          response: 'complete',
-          initialRevalidateSeconds: false,
+    const buildIndex = () =>
+      buildProductionStaticRouteIndex({
+        serverDir,
+        prerenderRoutes: {
+          [pathname]: {
+            routeType: 'page',
+            response: 'complete',
+            initialRevalidateSeconds: false,
+          },
+          '/fresh': {
+            routeType: 'page',
+            response: 'complete',
+            initialRevalidateSeconds: false,
+          },
         },
-        '/fresh': {
-          routeType: 'page',
-          response: 'complete',
-          initialRevalidateSeconds: false,
-        },
-      },
-      generateEtags: true,
-      poweredByHeader: true,
-    })
+        generateEtags: true,
+        poweredByHeader: true,
+      })
 
-    expect(index.has('/revalidated')).toBe(false)
+    const index = buildIndex()
+    expect(index.has(pathname)).toBe(false)
     expect(index.has('/fresh')).toBe(true)
+    fs.unlinkSync(overrideFile)
+    expect(buildIndex().get(pathname)?.fsPath).toBe(buildFile)
   })
 
   it('keeps unmodified promoted build seeds indexed across restarts while excluding runtime overrides', async () => {

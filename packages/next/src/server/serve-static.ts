@@ -4,6 +4,7 @@ import { type IncomingMessage, ServerResponse } from 'node:http'
 import fresh from 'next/dist/compiled/fresh'
 import send from 'next/dist/compiled/send'
 import { encodeURIPath } from '../shared/lib/encode-uri-path'
+import { normalizePagePath } from '../shared/lib/page-path/normalize-page-path'
 import { normalizePathSep } from '../shared/lib/page-path/normalize-path-sep'
 import { generateETag } from './lib/etag'
 import { NEXT_CACHE_TAGS_HEADER } from '../lib/constants'
@@ -467,18 +468,12 @@ function isPersistedRouteCacheOverride(
   seedStat: fs.Stats,
   getSeedContent: () => Buffer
 ): boolean {
-  let scopedStat: fs.Stats
   try {
-    scopedStat = fs.statSync(scopedPrimaryPath)
-  } catch (error) {
-    return !(
-      typeof error === 'object' &&
-      error !== null &&
-      'code' in error &&
-      error.code === 'ENOENT'
-    )
-  }
-  if (!scopedStat.isFile() || scopedStat.size !== seedStat.size) {
+    // Most routes have no scoped entry on a cold start.
+    const scopedStat = fs.statSync(scopedPrimaryPath, { throwIfNoEntry: false })
+    if (!scopedStat) return false
+    if (!scopedStat.isFile() || scopedStat.size !== seedStat.size) return true
+  } catch {
     return true
   }
 
@@ -513,7 +508,7 @@ function isPersistedRouteCacheOverride(
 
 /**
  * Lazily indexes persisted files under
- * `.next/server/route-cache/<kind>/<sourceHash>/$/...` by `<kind>:<pathname>`
+ * `.next/server/route-cache/<kind>/<sourceHash>/$/...` by `<kind>:<normalizedPath>`
  * for build artifacts whose `.meta` omits `routeCache.key`.
  */
 function collectPersistedRouteCacheEntries(
@@ -592,8 +587,7 @@ function collectPersistedRouteCacheEntries(
         continue
       const baseName = entry.name.slice(0, -5)
       const full = current.rel ? `${current.rel}/${baseName}` : `/${baseName}`
-      const normalized = full === '/index' ? '/' : full
-      const mapKey = `${current.kind}:${normalized}`
+      const mapKey = `${current.kind}:${full}`
       const routeCacheKey = `/${ROUTE_CACHE_DIRECTORY}/${current.kind}/${current.sourceHash}/$${full}`
       let list = entriesByRoute.get(mapKey)
       if (!list) {
@@ -650,7 +644,6 @@ export function buildProductionStaticRouteIndex(opts: {
       continue
     }
 
-    const relativePath = pathname === '/' ? 'index' : pathname.slice(1)
     const isPagesSsg =
       typeof route.dataRoute === 'string' &&
       route.dataRoute.startsWith('/_next/data/')
@@ -667,27 +660,27 @@ export function buildProductionStaticRouteIndex(opts: {
       : isAppPage
         ? 'APP_PAGE'
         : 'PAGES'
-    const basePath = path.join(
-      opts.serverDir,
-      isAppRouter ? 'app' : 'pages',
-      relativePath
-    )
     const extension = isHtmlPage ? '.html' : '.body'
-    const fsPath = basePath + extension
-    const metaPath = basePath + '.meta'
-
+    let normalizedPath: string
+    let fsPath: string
     let stat: fs.Stats
-    try {
-      stat = fs.statSync(fsPath)
-    } catch {
-      continue
-    }
-    if (!stat.isFile() || stat.size > MAX_FAST_STATIC_FILE_SIZE) continue
-
     let metaHeaders: Record<string, string | string[]> | undefined
     let metaStatus: number | undefined
     let routeCacheKey: string | undefined
     try {
+      // Export and the scoped cache both escape a literal leading /index.
+      // Use the same disk path for both lookups, but index by the public URL.
+      normalizedPath = normalizePagePath(pathname)
+      const basePath = path.join(
+        opts.serverDir,
+        isAppRouter ? 'app' : 'pages',
+        normalizedPath
+      )
+      fsPath = basePath + extension
+      stat = fs.statSync(fsPath)
+      if (!stat.isFile() || stat.size > MAX_FAST_STATIC_FILE_SIZE) continue
+
+      const metaPath = basePath + '.meta'
       if (fs.existsSync(metaPath)) {
         const parsedMeta = JSON.parse(fs.readFileSync(metaPath, 'utf8')) as {
           status?: number
@@ -730,7 +723,7 @@ export function buildProductionStaticRouteIndex(opts: {
         opts.serverDir
       )
       const matchingEntries = persistedEntriesByRoute.get(
-        `${routeKind}:${pathname}`
+        `${routeKind}:${normalizedPath}`
       )
       if (
         matchingEntries?.some(

@@ -239,6 +239,11 @@ describe('router-server-fast-path', () => {
     const promotedHtml = await fs.readFile(promotedHtmlPath, 'utf8')
     expect(extractToken(promotedHtml)).toBe('build-v1')
 
+    // Promote only the shorter path. Its build file is index/index/a.html,
+    // which must not be mistaken for the longer URL's build file on restart.
+    const shorter = await rawGet(next.url, '/index/a?promote=1')
+    expect(extractToken(shorter.body)).toBe('a:build-v1')
+
     await next.stop()
     await next.start({ skipBuild: true })
 
@@ -263,6 +268,9 @@ describe('router-server-fast-path', () => {
       await fs.writeFile(promotedHtmlPath, promotedHtml)
     }
 
+    const longer = await rawGet(next.url, '/index/index/a')
+    expect(extractToken(longer.body)).toBe('index/a:build-v1')
+
     // On-demand revalidatePath invalidates the fast static route index
     expect(initialToken).toBe('build-v1')
     await fs.writeFile(path.join(next.testDir, 'token.txt'), 'regenerated-v2\n')
@@ -280,6 +288,10 @@ describe('router-server-fast-path', () => {
       regeneratedEtag = res.headers.etag
     })
     expect(regeneratedEtag).not.toBe(initial.headers.etag)
+    await retry(async () => {
+      const res = await rawGet(next.url, '/index/index/a')
+      expect(extractToken(res.body)).toBe('index/a:regenerated-v2')
+    })
 
     // Restarting next start against the same .next directory must keep serving
     // the persisted regenerated response instead of reinstating the stale build seed.
@@ -290,5 +302,7 @@ describe('router-server-fast-path', () => {
     expect(afterRestart.status).toBe(200)
     expect(extractToken(afterRestart.body)).toBe(regeneratedToken)
     expect(afterRestart.headers.etag).toBe(regeneratedEtag)
+    const longerAfterRestart = await rawGet(next.url, '/index/index/a')
+    expect(extractToken(longerAfterRestart.body)).toBe('index/a:regenerated-v2')
   })
 })
