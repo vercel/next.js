@@ -36,7 +36,7 @@ Set `__NEXT_SHOW_IGNORE_LISTED=true` to disable the ignore-list filtering in dev
 When user `next build` starts bundling internal Node-only helpers unexpectedly:
 
 1. Inspect route trace artifacts (`.next/server/.../page.js.nft.json`).
-2. Inspect traced server chunks for forbidden internals (e.g. `next/dist/server/stream-utils/node-stream-helpers.js`, `node:stream/promises`).
+2. Inspect traced server chunks for forbidden internals (e.g. `next/dist/server/app-render/stream-ops.node.js`, `node:stream/promises`).
 3. Add a `test-start-webpack` assertion that reads the route trace and traced server chunks, and fails on forbidden internals. This validates user-project bundling (not publish-time runtime bundling).
 
 ## Bundle Tracing / Inclusion Proof
