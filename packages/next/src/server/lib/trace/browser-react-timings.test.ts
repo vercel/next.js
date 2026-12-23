@@ -4,16 +4,22 @@ import {
   getTraceItems,
 } from '../../../next-devtools/dev-overlay/components/request-insights/trace-viewer'
 import {
-  isValidRequestInsightsSnapshot,
-  updateRequestInsights,
-} from '../../../next-devtools/dev-overlay/shared'
-import {
+  applyRequestInsightsUpdate,
   createRequestInsightWindowDeltas,
-  MAX_REQUEST_INSIGHT_SPANS,
+  isValidRequestInsightsSnapshot,
+  type LiveRequestInsight,
+} from '../../../shared/lib/request-insights-live'
+import { createRequestInsightsConnection } from '../../../client/dev/hot-reloader/app/request-insights-connection'
+import {
   REACT_INCOMPLETE_SPAN_TYPE,
+  MAX_REQUEST_INSIGHT_SPANS,
 } from '../../../shared/lib/request-insights'
 import { HMR_MESSAGE_SENT_TO_SERVER } from '../../dev/hot-reloader-types'
 import { createBrowserReactTimingReceiver } from './browser-react-timings'
+import {
+  MAX_BROWSER_REACT_TIMING_REQUEST_BYTES,
+  RequestInsightCorrelations,
+} from './request-insights-correlation'
 import {
   clearRequestInsightsForTest,
   completeRequestInsight,
@@ -225,7 +231,7 @@ describe('browser React timing transport', () => {
           message(Array.from({ length: 32 }, (_, j) => record(i + j, fields)))
         )
       }
-      const timings = spans.slice(0, -1)
+      const timings = spans.slice()
       if (wide) {
         expect(timings.length).toBeGreaterThan(0)
         expect(timings.length).toBeLessThan(8192)
@@ -238,13 +244,15 @@ describe('browser React timing transport', () => {
       } else {
         expect(timings).toHaveLength(8192)
       }
-      expect(spans.at(-1)).toMatchObject({
+      expect(
+        getRequestInsightsSnapshot().requests[0].spans.at(-1)
+      ).toMatchObject({
         name: REACT_INCOMPLETE_SPAN_TYPE,
         attributes: { 'next.rsc.incomplete_reason': 'budget' },
       })
       first.dispose()
       receiver().send({ ...message(), decoderId: '1' })
-      expect(spans).toHaveLength(timings.length + 1)
+      expect(spans).toHaveLength(timings.length)
     }
   )
 
@@ -278,12 +286,10 @@ describe('browser React timing transport', () => {
       deliver(Array.from({ length: 300 }, (_, i) => measure('abc', `Page${i}`)))
       jest.runAllTimers()
       if (!connected) setReactTimingSender(send)
+      expect(spans).toHaveLength(connected ? 300 : 256)
       expect(
-        spans.filter(({ name }) => name !== REACT_INCOMPLETE_SPAN_TYPE)
-      ).toHaveLength(connected ? 300 : 256)
-      expect(
-        spans.find(({ name }) => name === REACT_INCOMPLETE_SPAN_TYPE)
-          ?.attributes?.['next.rsc.incomplete_reason']
+        getRequestInsightsWindowSnapshot().requests[0].reactTimingWarning
+          ?.reason
       ).toBe(connected ? undefined : 'transport')
     }
   )
@@ -324,46 +330,198 @@ describe('browser React timing transport', () => {
   })
 
   it.each([true, false])(
-    'keeps the Incomplete warning at the span cap (has intervals: %s)',
+    'keeps an active request warning after eviction and reconnect (has intervals: %s)',
     (hasIntervals) => {
-      completedRequest()
+      startRequestInsight({ ...owner, debugRequestId: 'abc' })
+      setRequestInsightRootParent(owner, parent)
       const connection = receiver()
-      if (hasIntervals) connection.send()
+      const partial = { ...message([]), partial: true as const }
+      connection.send(partial)
+      const [initial] = getRequestInsightsWindowSnapshot().requests
+      const warning = initial.reactTimingWarning
+      expect(warning?.reason).toBe('transport')
+      expect(initial.spans).toEqual([])
       const work = { ...owner, name: 'work', category: 'nextjs' } as const
-      for (let i = hasIntervals ? 2 : 1; i < MAX_REQUEST_INSIGHT_SPANS; i++)
-        recordSpan(work)
-      const [full] = getRequestInsightsWindowSnapshot().requests
-      const before = { ...full, spans: full.spans.slice() }
-      expect(before.spans).toHaveLength(MAX_REQUEST_INSIGHT_SPANS)
-      connection.send({ ...message([]), partial: true })
-      recordSpan(work) // Ordinary late work still does not fit.
+      for (let i = 0; i <= MAX_REQUEST_INSIGHT_SPANS; i++) recordSpan(work)
+      if (hasIntervals) connection.send()
+      const neighbor = { requestId: 'neighbor', htmlRequestId: 'neighbor' }
+      startRequestInsight(neighbor)
+      recordSpan({ ...neighbor, name: 'work', category: 'nextjs' })
+      completeRequestInsight(owner)
+      connection.dispose()
+      receiver().send(partial)
+      recordSpan(work) // An ordinary late span still does not fit.
 
       const snapshot = getRequestInsightsWindowSnapshot()
-      const [after] = snapshot.requests
+      const after = snapshot.requests.find(
+        (request) => request.requestId === owner.requestId
+      )!
       expect(isValidRequestInsightsSnapshot(snapshot, true)).toBe(true)
-      expect(after.omittedSpans).toBe(1)
-      expect(after.spans.slice(0, -1)).toEqual(before.spans)
-      expect(getReactTimingGroups(getTraceItems(after, false))).toMatchObject([
+      expect(after.spans).toHaveLength(MAX_REQUEST_INSIGHT_SPANS)
+      expect(after.omittedSpans).toBe(hasIntervals ? 3 : 2)
+      expect(after.reactTimingWarning).toEqual(warning)
+      expect(
+        snapshot.requests.find(
+          (request) => request.requestId === neighbor.requestId
+        )?.reactTimingWarning
+      ).toBeUndefined()
+      expect(
+        getReactTimingGroups(
+          getTraceItems(after, false),
+          after.reactTimingWarning
+        )
+      ).toMatchObject([
         {
           incompleteReason: 'transport',
           components: hasIntervals ? [expect.any(Object)] : [],
         },
       ])
+
+      const { reactTimingWarning: _warning, ...unwarned } = after
       const [delta] = createRequestInsightWindowDeltas(
         after,
         after.spanWindowStart,
         {
-          spanOffset: before.spanWindowStart + before.spans.length,
+          spanOffset: after.spanWindowStart + after.spans.length,
           fetchOffset: 0,
         }
       )
-      expect(updateRequestInsights([before], delta)).toEqual([after])
+      expect(delta.spans).toEqual([])
+      expect(applyRequestInsightsUpdate([unwarned], 'window', delta)).toEqual({
+        kind: 'applied',
+        requests: [after],
+      })
+      const { reactTimingWarning: _omitted, ...olderDelta } = delta
+      expect(applyRequestInsightsUpdate([after], 'window', olderDelta)).toEqual(
+        {
+          kind: 'applied',
+          requests: [after],
+        }
+      )
       expect(
-        updateRequestInsights([before], {
+        applyRequestInsightsUpdate([after], 'window', {
           ...delta,
-          spans: before.spans.slice(-1),
+          spanOffset: delta.spanOffset - 1,
         })
-      ).toBeNull()
+      ).toEqual({ kind: 'stale' })
+      expect(
+        applyRequestInsightsUpdate([after], 'window', {
+          ...delta,
+          spanOffset: delta.spanOffset + 2,
+        })
+      ).toEqual({ kind: 'gap' })
+
+      const publicRequest = getRequestInsightsSnapshot().requests.find(
+        (request) => request.requestId === owner.requestId
+      )!
+      expect(publicRequest).not.toHaveProperty('reactTimingWarning')
+      expect(publicRequest).not.toHaveProperty('spanWindowStart')
+      expect(publicRequest.spans.slice(0, -1)).toEqual(after.spans)
+      expect(publicRequest.spans.at(-1)).toMatchObject({
+        name: REACT_INCOMPLETE_SPAN_TYPE,
+        attributes: { 'next.rsc.incomplete_reason': 'transport' },
+      })
+      const legacy = {
+        ...publicRequest,
+        spanWindowStart: after.spanWindowStart,
+      }
+      expect(isValidRequestInsightsSnapshot({ requests: [legacy] }, true)).toBe(
+        true
+      )
+      expect(getReactTimingGroups(getTraceItems(legacy, false))).toMatchObject([
+        {
+          incompleteReason: 'transport',
+          components: hasIntervals ? [expect.any(Object)] : [],
+        },
+      ])
+      expect(
+        applyRequestInsightsUpdate([unwarned], 'window', {
+          ...olderDelta,
+          spans: legacy.spans.slice(-1),
+        })
+      ).toEqual({ kind: 'applied', requests: [legacy] })
+      expect(
+        applyRequestInsightsUpdate([after], 'window', {
+          ...delta,
+          spans: after.spans.slice(-1),
+        })
+      ).toEqual({ kind: 'gap' })
+      // A recovery snapshot installs the same warning; a fresh legacy SYNC
+      // without it is authoritative and must not inherit old metadata.
+      let installed: LiveRequestInsight | undefined = unwarned
+      const recover = createRequestInsightsConnection(
+        {
+          onRequestInsightsSnapshot(value, requireWindow) {
+            if (!isValidRequestInsightsSnapshot(value, requireWindow))
+              return false
+            installed = value.requests.find(
+              (request) => request.requestId === owner.requestId
+            )
+            return true
+          },
+          onRequestInsightsUpdate: () => false,
+        },
+        () => true
+      )
+      recover.sync({ requests: [unwarned] }, true)
+      recover.update('window', delta)
+      recover.recover(snapshot)
+      expect(installed).toEqual(after)
+      recover.sync({ requests: [unwarned] }, false)
+      expect(installed).not.toHaveProperty('reactTimingWarning')
     }
   )
+
+  it('keeps a colliding debug key ambiguous until its last member is removed', () => {
+    const correlations = new RequestInsightCorrelations()
+    const identity = { debugRequestId: 'decoder', htmlRequestId: 'document' }
+    correlations.register({ ...identity, requestId: 'first' })
+    correlations.register({ ...identity, requestId: 'second' })
+    expect(correlations.get('decoder', 'document')).toBeUndefined()
+    correlations.remove('second')
+    expect(correlations.get('decoder', 'document')).toBeUndefined()
+    correlations.remove('first')
+    correlations.register({ ...identity, requestId: 'third' })
+    expect(correlations.get('decoder', 'document')?.identity.requestId).toBe(
+      'third'
+    )
+  })
+
+  it('reclaims correlation bytes on replacement, removal and clear', () => {
+    const correlations = new RequestInsightCorrelations()
+    const identity = (index: number, debugRequestId = `decoder-${index}`) => ({
+      requestId: `request-${index}`,
+      debugRequestId,
+      htmlRequestId: 'document',
+    })
+    const limit = MAX_BROWSER_REACT_TIMING_REQUEST_BYTES
+    for (let index = 0; index < 5; index++)
+      correlations.register(identity(index))
+    for (let index = 0; index < 4; index++) {
+      expect(
+        correlations
+          .getByRequestId(`request-${index}`)
+          ?.browserTimings.reserve(limit)
+      ).toBe(true)
+    }
+    const budget = correlations.getByRequestId('request-4')!.browserTimings
+    expect(budget.reserve(1)).toBe(false)
+    const previous = correlations.getByRequestId('request-0')
+    correlations.register(identity(0))
+    expect(correlations.getByRequestId('request-0')).toBe(previous)
+    expect(budget.reserve(1)).toBe(false)
+    correlations.register(identity(0, 'replacement'))
+    expect(correlations.get('decoder-0', 'document')).toBeUndefined()
+    expect(previous?.browserTimings.reserve(1)).toBe(false)
+    expect(budget.reserve(limit)).toBe(true)
+    correlations.remove('request-1')
+    expect(
+      correlations.get('replacement', 'document')?.browserTimings.reserve(limit)
+    ).toBe(true)
+    correlations.clear()
+    correlations.register(identity(5))
+    expect(
+      correlations.getByRequestId('request-5')?.browserTimings.reserve(limit)
+    ).toBe(true)
+  })
 })

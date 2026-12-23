@@ -4,6 +4,7 @@ import { Menu } from '@base-ui-components/react/menu'
 import type {
   RequestInsight,
   RequestInsightFetch,
+  RequestInsightLiveMetadata,
 } from '../../../shared/request-insights'
 import { useDevOverlayContext } from '../../../dev-overlay.browser'
 import { ACTION_DEVTOOLS_CONFIG } from '../../shared'
@@ -758,7 +759,7 @@ function RequestDetails({
   request,
   verbose,
 }: {
-  request: RequestInsight
+  request: RequestInsight & RequestInsightLiveMetadata
   verbose: boolean
 }) {
   const allTraceItems = useMemo(
@@ -772,8 +773,8 @@ function RequestDetails({
   )
   const traceItems = allTraceItems.filter((item) => !item.reactTiming)
   const reactGroups = useMemo(
-    () => getReactTimingGroups(allTraceItems),
-    [allTraceItems]
+    () => getReactTimingGroups(allTraceItems, request.reactTimingWarning),
+    [allTraceItems, request.reactTimingWarning]
   )
   const overview = useMemo(() => getRequestOverview(request), [request])
   const diagnosis = verbose ? getDiagnosis(request, traceItems) : null
