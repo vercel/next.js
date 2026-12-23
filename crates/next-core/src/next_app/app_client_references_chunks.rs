@@ -72,6 +72,8 @@ async fn derived_isolated_merged_groups(
         let source_groups = chunk_group_info
             .get_chunk_groups_for_module(*source_module)
             .await?;
+        // The group of the server component, when the reference is imported from it directly.
+        let mut direct_parent = None;
         let parents = if let Some(server_component) = server_component {
             let groups = chunk_group_info
                 .get_chunk_groups_for_module(*server_component)
@@ -87,6 +89,7 @@ async fn derived_isolated_merged_groups(
             let mut parents = FxIndexSet::default();
             if source_groups.contains(&server_component_group) {
                 parents.insert(server_component_group);
+                direct_parent = Some(server_component_group);
             }
             // A reference may be imported both directly and through async chunks inside its server
             // component.
@@ -116,7 +119,7 @@ async fn derived_isolated_merged_groups(
             )));
         }
 
-        let mut found = false;
+        let mut matched = Vec::new();
         for &group in chunk_group_info
             .get_chunk_groups_for_module(*entry_module)
             .await?
@@ -124,21 +127,53 @@ async fn derived_isolated_merged_groups(
         {
             let key = group.key().await?;
             if is_isolated_merged_group_for_parent(&key, &parents, merge_tag) {
-                found = true;
-                groups
-                    .entry(group)
-                    .or_insert_with(|| ChunkGroupKey::clone(&key));
+                matched.push((group, ChunkGroupKey::clone(&key)));
             }
         }
-        if !found {
+        if matched.is_empty() {
             bail!(
                 "could not find a graph-derived isolated merged group for {}",
                 entry_module.ident().to_string().await?,
             );
         }
+        for (group, key) in order_matched_groups(matched, direct_parent).await? {
+            groups.entry(group).or_insert(key);
+        }
     }
 
     Ok(groups.into_values().collect())
+}
+
+/// Orders the isolated merged groups that one client reference matched. A reference matches
+/// several when it is imported both directly from its server component and through async imports.
+///
+/// The groups are chunked together in this order, so it decides the order of their CSS. It must
+/// not depend on the [`ChunkGroupId`] order of the chunk group sets, which is only meaningful
+/// within one cache: the group of `direct_parent` comes first, then the others by the ident of
+/// their key, which is the same in every cache.
+async fn order_matched_groups(
+    matched: Vec<(ChunkGroupId, ChunkGroupKey)>,
+    direct_parent: Option<ChunkGroupId>,
+) -> Result<Vec<(ChunkGroupId, ChunkGroupKey)>> {
+    if matched.len() < 2 {
+        return Ok(matched);
+    }
+    let mut keyed = matched
+        .into_iter()
+        .map(async |(group, key)| {
+            let is_direct = direct_parent.is_some() && key.merged_parent() == direct_parent;
+            let ident = key.ident_str().await?;
+            Ok((!is_direct, ident, group, key))
+        })
+        .try_join()
+        .await?;
+    keyed.sort_unstable_by(|(a_indirect, a_ident, ..), (b_indirect, b_ident, ..)| {
+        (a_indirect, a_ident).cmp(&(b_indirect, b_ident))
+    });
+    Ok(keyed
+        .into_iter()
+        .map(|(_, _, group, key)| (group, key))
+        .collect())
 }
 
 fn client_references_by_server_component(
@@ -636,12 +671,17 @@ pub async fn get_client_references_chunks_for_hmr(
 #[cfg(test)]
 mod tests {
     use anyhow::Result;
-    use turbo_tasks::{Completion, FxIndexSet, Vc};
+    use turbo_rcstr::{RcStr, rcstr};
+    use turbo_tasks::{Completion, FxIndexSet, TryJoinIterExt, Vc};
     use turbo_tasks_backend::{BackendOptions, TurboTasksBackend, noop_backing_storage};
-    use turbopack_core::module_graph::chunk_group_info::{ChunkGroupId, ChunkGroupKey};
+    use turbopack_core::module_graph::chunk_group_info::{
+        ChunkGroupId, ChunkGroupKey, sort_chunk_group_ids,
+    };
 
     use crate::{
-        next_app::app_client_references_chunks::is_isolated_merged_group_for_parent,
+        next_app::app_client_references_chunks::{
+            is_isolated_merged_group_for_parent, order_matched_groups,
+        },
         next_client_reference::{CLIENT_MERGE_TAG, SSR_MERGE_TAG},
     };
 
@@ -687,5 +727,83 @@ mod tests {
         })
         .await
         .unwrap();
+    }
+
+    #[turbo_tasks::value(transparent)]
+    struct MatchedGroupOrder((Vec<RcStr>, Vec<RcStr>));
+
+    /// Interns the parents of three isolated merged groups, in reverse when `reverse` is set, so
+    /// their [`ChunkGroupId`]s are ordered differently. Returns the idents of the groups in id
+    /// order (the order of a chunk group set) and in the order of [`order_matched_groups`].
+    #[turbo_tasks::function(operation, root)]
+    async fn matched_group_order_operation(reverse: bool) -> Result<Vc<MatchedGroupOrder>> {
+        let parent_keys = [
+            ChunkGroupKey::Entry(vec![]),
+            ChunkGroupKey::SharedMultiple(vec![]),
+            ChunkGroupKey::IsolatedMerged {
+                parent: ChunkGroupId::new(ChunkGroupKey::Entry(vec![])).await?,
+                merge_tag: rcstr!("other"),
+            },
+        ];
+        let mut merged = Vec::new();
+        let order: Vec<usize> = if reverse {
+            vec![2, 1, 0]
+        } else {
+            vec![0, 1, 2]
+        };
+        for i in order {
+            let parent = ChunkGroupId::new(parent_keys[i].clone()).await?;
+            let key = ChunkGroupKey::IsolatedMerged {
+                parent,
+                merge_tag: CLIENT_MERGE_TAG.clone(),
+            };
+            merged.push((ChunkGroupId::new(key.clone()).await?, key));
+        }
+        let mut ids = merged.iter().map(|(id, _)| *id).collect::<Vec<_>>();
+        sort_chunk_group_ids(&mut ids);
+        let in_id_order = ids
+            .iter()
+            .map(|id| merged.iter().find(|(m, _)| m == id).unwrap().clone())
+            .collect::<Vec<_>>();
+
+        let idents = async |groups: &[(ChunkGroupId, ChunkGroupKey)]| {
+            groups
+                .iter()
+                .map(async |(_, key)| Ok(RcStr::from(key.ident_str().await?)))
+                .try_join()
+                .await
+        };
+        let id_order = idents(&in_id_order).await?;
+        let direct_parent = ChunkGroupId::new(parent_keys[1].clone()).await?;
+        let ordered = order_matched_groups(in_id_order, Some(direct_parent)).await?;
+        Ok(Vc::cell((id_order, idents(&ordered).await?)))
+    }
+
+    async fn matched_group_order(reverse: bool) -> (Vec<RcStr>, Vec<RcStr>) {
+        let tt = turbo_tasks::TurboTasks::new(TurboTasksBackend::new(
+            BackendOptions::default(),
+            noop_backing_storage(),
+        ));
+        tt.run_once(async move {
+            let order = matched_group_order_operation(reverse)
+                .read_strongly_consistent()
+                .await?;
+            Ok((*order).clone())
+        })
+        .await
+        .unwrap()
+    }
+
+    /// The order of the isolated merged groups of a client reference decides the order of their
+    /// CSS, so it must not depend on the order chunk group ids were allocated in, which differs
+    /// between caches.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn matched_isolated_merged_groups_order_is_cache_independent() {
+        let (forward_id_order, forward) = matched_group_order(false).await;
+        let (reverse_id_order, reverse) = matched_group_order(true).await;
+        assert_ne!(forward_id_order, reverse_id_order);
+        assert_eq!(forward, reverse);
+        // The group of the direct parent comes first.
+        assert!(forward[0].contains("SharedMultiple"), "{forward:?}");
     }
 }
