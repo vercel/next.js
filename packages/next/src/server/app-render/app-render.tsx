@@ -120,7 +120,6 @@ import { isRedirectError } from '../../client/components/redirect-error'
 import { getImplicitTags, type ImplicitTags } from '../lib/implicit-tags'
 import { AppRenderSpan, NextNodeServerSpan } from '../lib/trace/constants'
 import {
-  createRequestInsightsId,
   getRequestInsightsIdentity,
   runWithRequestInsightsIdentity,
 } from '../lib/trace/request-insights-identity'
@@ -2480,7 +2479,7 @@ type PreparedAppPageRender = {
 
 type GenerateRequestId = (requestUrl: string) => string | Promise<string>
 
-const generateRenderRequestId = (): string => createRequestInsightsId()
+const generateRenderRequestId = (): string => crypto.randomUUID()
 
 const generatePrerenderRequestId: GenerateRequestId = async (requestUrl) => {
   return Buffer.from(
