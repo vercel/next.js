@@ -1,7 +1,6 @@
 import { HMR_MESSAGE_SENT_TO_SERVER } from '../../dev/hot-reloader-types'
 import type { BrowserReactTimingsMessage } from '../../dev/hot-reloader-types'
 import type { ReactTimingRecord } from '../../../shared/lib/react-debug-timing'
-import { REACT_INCOMPLETE_SPAN_TYPE } from '../../../shared/lib/request-insights'
 import {
   copyBrowserReactTimingRecord,
   isBrowserReactTimingRecord,
@@ -15,6 +14,7 @@ import {
 import {
   getRequestInsightForDebugRequest,
   isRequestInsightsEnabled,
+  recordRequestInsightReactTimingWarning,
 } from './request-insights'
 import { createReactTimingSpanRecords } from './react-render-timing'
 import { createLocalSpanId } from './local-span-ids'
@@ -134,28 +134,18 @@ export function createBrowserReactTimingReceiver(
           spans.push(span)
         }
       }
+      if (spans.length > 0) recordSpans(spans)
       if ((message.partial || state.exhausted) && !state.partialReported) {
         state.partialReported = true
-        spans.push({
-          ...context,
-          name: REACT_INCOMPLETE_SPAN_TYPE,
-          category: 'application',
+        recordRequestInsightReactTimingWarning(identity, {
+          reason: state.exhausted ? 'budget' : 'transport',
+          renderId: decoder?.renderId ?? createLocalSpanId(),
+          startTime: performance.timeOrigin + performance.now(),
+          traceId: parent.traceId,
           spanId: createLocalSpanId(parent.spanId),
-          timestamp: performance.timeOrigin + performance.now(),
-          attributes: {
-            'next.span_type': REACT_INCOMPLETE_SPAN_TYPE,
-            'next.span_name': 'Some decoded React observations were dropped',
-            'next.span_category': 'application',
-            'next.rsc.render_id': decoder?.renderId ?? createLocalSpanId(),
-            'next.rsc.observation': 'decoded',
-            'next.rsc.observation_partial': true,
-            'next.rsc.incomplete_reason': state.exhausted
-              ? 'budget'
-              : 'transport',
-          },
+          parentSpanId: parent.spanId,
         })
       }
-      if (spans.length > 0) recordSpans(spans)
     },
     dispose() {
       disposed = true
