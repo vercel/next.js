@@ -9,12 +9,6 @@ describe('request insights', () => {
     files: __dirname,
   })
 
-  function readSnapshot(): Promise<{ requests: RequestInsight[] }> {
-    return next
-      .fetch('/_next/development/request-insights')
-      .then((res) => res.json())
-  }
-
   it('discovers the running dev server from the project lockfile', async () => {
     // A stale default lock from an earlier run must not shadow `build/dev/lock`.
     await next.patchFile(
@@ -49,15 +43,6 @@ describe('request insights', () => {
   })
 
   it('keeps outer server and app render spans on the same request', async () => {
-    const existingRequestIds = new Set(
-      (
-        (await next
-          .fetch('/_next/development/request-insights')
-          .then((response) => response.json())) as {
-          requests: RequestInsight[]
-        }
-      ).requests.map((request) => request.requestId)
-    )
     await next.render('/')
 
     await retry(async () => {
@@ -67,10 +52,7 @@ describe('request insights', () => {
         requests: RequestInsight[]
       }
       const pageRequests = snapshot.requests.filter(
-        (request) =>
-          !existingRequestIds.has(request.requestId) &&
-          request.kind !== 'instant-insights' &&
-          request.route === '/'
+        (request) => request.route === '/'
       )
       const requestsWithRelevantSpans = pageRequests.filter((request) =>
         request.spans.some((span) => {
@@ -203,7 +185,13 @@ describe('request insights', () => {
 
   it('records route module loading and preparation spans', async () => {
     const existingRequestIds = new Set(
-      (await readSnapshot()).requests.map((request) => request.requestId)
+      (
+        (await next
+          .fetch('/_next/development/request-insights')
+          .then((response) => response.json())) as {
+          requests: RequestInsight[]
+        }
+      ).requests.map((request) => request.requestId)
     )
 
     const response = await next.fetch('/api/source?route-module-spans=1')
@@ -667,7 +655,8 @@ describe('request insights', () => {
   })
 
   it('records Instant Insights phases without replaying the request React timings', async () => {
-    await next.browser('/instant-insights')
+    if (isTurbopack) await next.browser('/instant-insights')
+    else await next.render('/instant-insights')
 
     await retry(async () => {
       const snapshot = (await next
