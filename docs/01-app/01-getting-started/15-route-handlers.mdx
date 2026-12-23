@@ -134,6 +134,27 @@ export async function GET() {
 
 > **Good to know**: Prerendering stops if the `GET` handler accesses network requests, database queries, async file system operations, request object properties (like `req.url`, `request.headers`, `request.cookies`, `request.body`), runtime APIs like [`cookies()`](/docs/app/api-reference/functions/cookies), [`headers()`](/docs/app/api-reference/functions/headers), [`connection()`](/docs/app/api-reference/functions/connection), or [random values and timestamps](/docs/app/getting-started/caching#random-values-and-timestamps).
 
+Next.js stops prerendering by throwing an error or rejecting the promise your handler is waiting on. If that happens inside a `try/catch`, your `catch` block can receive the error during `next build`, even when the build succeeds. Call [`unstable_rethrow`](/docs/app/api-reference/functions/unstable_rethrow) first in the `catch` block to pass the error back to Next.js:
+
+```tsx filename="app/api/theme/route.ts"
+import { cookies } from 'next/headers'
+import { unstable_rethrow } from 'next/navigation'
+
+export async function GET() {
+  try {
+    const cookieStore = await cookies()
+    const theme = cookieStore.get('theme')?.value ?? 'light'
+    return Response.json({ theme })
+  } catch (error) {
+    unstable_rethrow(error)
+    console.error(error)
+    return Response.json({ error: 'Failed to load theme' }, { status: 500 })
+  }
+}
+```
+
+You can also read the request data before the `try` block, so that only your own operations are inside it.
+
 **Cached example** - accesses uncached data (database query) but caches it with `use cache`, allowing it to be included in the prerendered response:
 
 ```tsx filename="app/api/products/route.ts"
