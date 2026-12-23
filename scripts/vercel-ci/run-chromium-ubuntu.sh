@@ -124,9 +124,11 @@ set -eu
 for f in /etc/pki/ca-trust/source/anchors/*.pem; do
   [ -f "$f" ] || continue
   base="$(basename "$f" .pem)"
-  cp "$f" "/usr/local/share/ca-certificates/${base}.crt"
+  dest="/usr/local/share/ca-certificates/${base}.crt"
+  [ -e "$dest" ] && continue
+  cp "$f" "$dest"
 done
-exec update-ca-certificates
+update-ca-certificates >/dev/null 2>&1 || true
 SHIM
     $SUDO chmod 755 /usr/local/bin/update-ca-trust
   fi
@@ -232,6 +234,10 @@ if [ -n "$PNPM_STORE_PID" ]; then
     source "$PNPM_STORE_ENV_FILE"
   fi
 fi
+
+# Keep mkcert (`next dev --experimental-https`) out of Hive's read-only
+# bind-mounted system CA files by targeting Chromium's NSS trust store.
+export TRUST_STORES="${TRUST_STORES:-nss}"
 
 # Run under `tini -s` (Linux PR_SET_CHILD_SUBREAPER) so orphaned descendants
 # (e.g. native Go route workers after next dev/start exits) are reaped promptly
