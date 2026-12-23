@@ -71,4 +71,15 @@ if [ -n "${SSL_CERT_FILE:-}" ] && [ -f "${SSL_CERT_FILE}" ]; then
   fi
 fi
 
+# Ensure Node.js (e.g. pinned Node 20.9.0) trusts Vercel CI's egress proxy CA
+# for outbound HTTPS requests (Node uses its bundled CA store unless
+# NODE_EXTRA_CA_CERTS is set).
+if [ -z "${NODE_EXTRA_CA_CERTS:-}" ]; then
+  if [ -n "${SSL_CERT_FILE:-}" ] && [ -f "${SSL_CERT_FILE}" ]; then
+    export NODE_EXTRA_CA_CERTS="$SSL_CERT_FILE"
+  elif [ -f /etc/ssl/certs/ca-certificates.crt ]; then
+    export NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca-certificates.crt
+  fi
+fi
+
 exec "$@"

@@ -54,25 +54,64 @@ if command -v pnpm >/dev/null 2>&1; then
   HOST_PNPM_STORE="$(pnpm store path 2>/dev/null | tail -n 1 || true)"
 fi
 
-# 1. Background: install minimal apt packages (certutil for trust-ci-ca.sh,
-#    libnss-myhostname for *.localhost resolution) and Chromium shared libs.
+# 1. Background: install minimal apt packages (tini for subreaper zombie reaping,
+#    libnss3-tools for trust-ci-ca.sh, libnss-myhostname for *.localhost DNS,
+#    and the Chromium headless-shell runtime libs without xvfb/CJK font bloat).
 DEPS_PID=""
 (
   APT_PKGS=()
+  if ! command -v tini >/dev/null 2>&1; then
+    APT_PKGS+=(tini)
+  fi
   if [ -n "${SSL_CERT_FILE:-}" ] && [ -f "${SSL_CERT_FILE}" ] && ! command -v certutil >/dev/null 2>&1; then
     APT_PKGS+=(libnss3-tools)
   fi
   if ! dpkg -s libnss-myhostname >/dev/null 2>&1; then
     APT_PKGS+=(libnss-myhostname)
   fi
+
+  USE_PLAYWRIGHT_INSTALL_DEPS=0
+  if [ -f /etc/os-release ] && grep -q '^VERSION_ID="24.04"' /etc/os-release; then
+    APT_PKGS+=(
+      fonts-liberation
+      libasound2t64
+      libatk-bridge2.0-0t64
+      libatk1.0-0t64
+      libatspi2.0-0t64
+      libcairo2
+      libcups2t64
+      libdbus-1-3
+      libdrm2
+      libfontconfig1
+      libfreetype6
+      libgbm1
+      libglib2.0-0t64
+      libnspr4
+      libnss3
+      libpango-1.0-0
+      libx11-6
+      libxcb1
+      libxcomposite1
+      libxdamage1
+      libxext6
+      libxfixes3
+      libxkbcommon0
+      libxrandr2
+    )
+  else
+    USE_PLAYWRIGHT_INSTALL_DEPS=1
+  fi
+
   if [ ${#APT_PKGS[@]} -gt 0 ]; then
     $SUDO apt-get update -qq
     DEBIAN_FRONTEND=noninteractive $SUDO apt-get install -y -qq --no-install-recommends "${APT_PKGS[@]}" >/dev/null
   fi
+  if [ "$USE_PLAYWRIGHT_INSTALL_DEPS" = "1" ]; then
+    DEBIAN_FRONTEND=noninteractive $SUDO env "PATH=$PATH" ./node_modules/.bin/playwright install-deps chromium >/dev/null
+  fi
   if [ -f /etc/nsswitch.conf ] && ! grep -Eq '^hosts:.*\bmyhostname\b' /etc/nsswitch.conf; then
     $SUDO sed -i 's/^hosts:[[:space:]]*files/hosts: files myhostname/' /etc/nsswitch.conf
   fi
-  DEBIAN_FRONTEND=noninteractive $SUDO env "PATH=$PATH" ./node_modules/.bin/playwright install-deps chromium >/dev/null
 ) &
 DEPS_PID=$!
 
@@ -176,4 +215,7 @@ if [ -n "$PNPM_STORE_PID" ]; then
   fi
 fi
 
-exec bash scripts/vercel-ci/trust-ci-ca.sh "$@"
+# Run under `tini -s` (Linux PR_SET_CHILD_SUBREAPER) so orphaned descendants
+# (e.g. native Go route workers after next dev/start exits) are reaped promptly
+# just like under Docker `--init` or systemd.
+exec tini -s -- bash scripts/vercel-ci/trust-ci-ca.sh "$@"

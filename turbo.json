@@ -1,7 +1,12 @@
 {
   "$schema": "https://turborepo.org/schema.json",
   "globalEnv": ["CI", "NEXT_CI_RUNNER", "CARGO_BUILD_WARNINGS"],
-  "globalPassThroughEnv": ["RUSTC_WRAPPER", "SCCACHE_*"],
+  "globalPassThroughEnv": [
+    "RUSTC_WRAPPER",
+    "SCCACHE_*",
+    "SSL_CERT_FILE",
+    "NODE_EXTRA_CA_CERTS"
+  ],
   "tasks": {
     "build": {
       "dependsOn": ["^build"],
