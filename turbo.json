@@ -1551,7 +1551,6 @@
       "dependsOn": [
         "^build",
         "next#prune:code",
-        "next#build:docs",
         "next#prune:devtools",
         "@next/codemod#build",
         "@next/mcp#build",
@@ -1611,7 +1610,6 @@
       "dependsOn": [
         "^build",
         "next#prune:code",
-        "next#build:docs",
         "next#prune:devtools",
         "@next/codemod#build",
         "@next/mcp#build",
@@ -1671,7 +1669,6 @@
       "dependsOn": [
         "^build",
         "next#prune:code",
-        "next#build:docs",
         "next#prune:devtools",
         "@next/codemod#build",
         "@next/mcp#build",
@@ -1731,7 +1728,6 @@
       "dependsOn": [
         "^build",
         "next#prune:code",
-        "next#build:docs",
         "next#prune:devtools",
         "@next/codemod#build",
         "@next/mcp#build",
@@ -1791,7 +1787,6 @@
       "dependsOn": [
         "^build",
         "next#prune:code",
-        "next#build:docs",
         "next#prune:devtools",
         "@next/codemod#build",
         "@next/mcp#build",
@@ -1851,7 +1846,6 @@
       "dependsOn": [
         "^build",
         "next#prune:code",
-        "next#build:docs",
         "next#prune:devtools",
         "@next/codemod#build",
         "@next/mcp#build",
@@ -1911,7 +1905,6 @@
       "dependsOn": [
         "^build",
         "next#prune:code",
-        "next#build:docs",
         "next#prune:devtools",
         "@next/codemod#build",
         "@next/mcp#build",
@@ -1971,7 +1964,6 @@
       "dependsOn": [
         "^build",
         "next#prune:code",
-        "next#build:docs",
         "next#prune:devtools",
         "@next/codemod#build",
         "@next/mcp#build",
@@ -2031,7 +2023,6 @@
       "dependsOn": [
         "^build",
         "next#prune:code",
-        "next#build:docs",
         "next#prune:devtools",
         "@next/codemod#build",
         "@next/mcp#build",
@@ -2091,7 +2082,6 @@
       "dependsOn": [
         "^build",
         "next#prune:code",
-        "next#build:docs",
         "next#prune:devtools",
         "@next/codemod#build",
         "@next/mcp#build",
@@ -2151,7 +2141,6 @@
       "dependsOn": [
         "^build",
         "next#prune:code",
-        "next#build:docs",
         "next#prune:devtools",
         "@next/codemod#build",
         "@next/mcp#build",
@@ -2211,7 +2200,6 @@
       "dependsOn": [
         "^build",
         "next#prune:code",
-        "next#build:docs",
         "next#prune:devtools",
         "@next/codemod#build",
         "@next/mcp#build",
@@ -2271,7 +2259,6 @@
       "dependsOn": [
         "^build",
         "next#prune:code",
-        "next#build:docs",
         "next#prune:devtools",
         "@next/codemod#build",
         "@next/mcp#build",
@@ -2335,7 +2322,6 @@
       "dependsOn": [
         "^build",
         "next#prune:code",
-        "next#build:docs",
         "next#prune:devtools",
         "@next/codemod#build",
         "@next/mcp#build",
@@ -2399,7 +2385,6 @@
       "dependsOn": [
         "^build",
         "next#prune:code",
-        "next#build:docs",
         "next#prune:devtools",
         "@next/codemod#build",
         "@next/mcp#build",
@@ -2463,7 +2448,6 @@
       "dependsOn": [
         "^build",
         "next#prune:code",
-        "next#build:docs",
         "next#prune:devtools",
         "@next/codemod#build",
         "@next/mcp#build",
@@ -2527,7 +2511,6 @@
       "dependsOn": [
         "^build",
         "next#prune:code",
-        "next#build:docs",
         "next#prune:devtools",
         "@next/codemod#build",
         "@next/mcp#build",
@@ -2591,7 +2574,6 @@
       "dependsOn": [
         "^build",
         "next#prune:code",
-        "next#build:docs",
         "next#prune:devtools",
         "@next/codemod#build",
         "@next/mcp#build",
@@ -2655,7 +2637,6 @@
       "dependsOn": [
         "^build",
         "next#prune:code",
-        "next#build:docs",
         "next#prune:devtools",
         "@next/codemod#build",
         "@next/mcp#build",
@@ -2719,7 +2700,6 @@
       "dependsOn": [
         "^build",
         "next#prune:code",
-        "next#build:docs",
         "next#prune:devtools",
         "@next/codemod#build",
         "@next/mcp#build",
@@ -2783,7 +2763,6 @@
       "dependsOn": [
         "^build",
         "next#prune:code",
-        "next#build:docs",
         "next#prune:devtools",
         "@next/codemod#build",
         "@next/mcp#build",
@@ -2847,7 +2826,6 @@
       "dependsOn": [
         "^build",
         "next#prune:code",
-        "next#build:docs",
         "next#prune:devtools",
         "@next/codemod#build",
         "@next/mcp#build",
@@ -2911,7 +2889,6 @@
       "dependsOn": [
         "^build",
         "next#prune:code",
-        "next#build:docs",
         "next#prune:devtools",
         "@next/codemod#build",
         "@next/mcp#build",
@@ -2975,7 +2952,6 @@
       "dependsOn": [
         "^build",
         "next#prune:code",
-        "next#build:docs",
         "next#prune:devtools",
         "@next/codemod#build",
         "@next/mcp#build",
