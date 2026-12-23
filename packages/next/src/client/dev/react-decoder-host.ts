@@ -310,9 +310,3 @@ export function decoderSetTimeout(
 ) {
   return setTimeout(bind(currentScope, callback), delay, ...args)
 }
-
-export function bindReactDecoderChunkLoader<
-  T extends (...args: any[]) => Promise<any>,
->(load: T): T {
-  return ((...args) => bindReactDecoderPromise(load(...args))) as T
-}
