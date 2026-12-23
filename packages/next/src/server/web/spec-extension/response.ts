@@ -13,6 +13,15 @@ import { ResponseCookies } from './cookies'
 
 const INTERNALS = Symbol('internal response')
 const REDIRECTS = new Set([301, 302, 303, 307, 308])
+const FAST_RESPONSE_INTEROP_KEY = Symbol.for('next.response.fastInterop')
+const NATIVE_RESPONSE_PROTO_PATCHED_KEY = Symbol.for(
+  'next.response.nativeProtoPatched'
+)
+
+type FastResponseInterop = {
+  proto: Record<string | symbol, unknown>
+  materialize: (self: unknown) => Response
+}
 
 type FastResponseState = {
   rawBody: string | undefined
@@ -89,7 +98,9 @@ function isPlainFastHeadersRecord(
     headers === null ||
     Array.isArray(headers) ||
     headers instanceof Headers ||
-    Object.getPrototypeOf(headers) !== Object.prototype
+    Object.getPrototypeOf(headers) !== Object.prototype ||
+    Symbol.iterator in headers ||
+    Object.getOwnPropertySymbols(headers).length > 0
   ) {
     return false
   }
@@ -657,6 +668,118 @@ Object.defineProperty(FastNextResponseProto, 'clone', {
     return native.clone()
   },
 })
+
+const fastNextResponseInterop: FastResponseInterop = {
+  proto: FastNextResponseProto,
+  materialize(self: unknown): Response {
+    const fast = (self as NextResponse)[INTERNALS].fast!
+    const native = materializeFastNative(fast)
+    if (fast.headers && fast.headers !== native.headers) {
+      syncHeadersTo(fast.headers, native.headers)
+    }
+    return native
+  },
+}
+
+Object.defineProperty(FastNextResponseProto, FAST_RESPONSE_INTEROP_KEY, {
+  configurable: true,
+  writable: true,
+  enumerable: false,
+  value(this: NextResponse) {
+    return this[INTERNALS]?.fast ? fastNextResponseInterop : undefined
+  },
+})
+
+// Ensure direct `Response.prototype.<method|getter>.call(fastNextResponse)`
+// calls work even when `fast-response.external` has not been loaded (or when
+// consumers hold a reference to the underlying native `Response.prototype`).
+if (
+  process.env.NEXT_RUNTIME !== 'edge' &&
+  typeof NativeResponseCtor === 'function' &&
+  NativeResponseCtor.prototype
+) {
+  const nativeProto = NativeResponseCtor.prototype as unknown as Record<
+    string | symbol,
+    unknown
+  >
+  if (!nativeProto[NATIVE_RESPONSE_PROTO_PATCHED_KEY]) {
+    Object.defineProperty(nativeProto, NATIVE_RESPONSE_PROTO_PATCHED_KEY, {
+      value: true,
+    })
+
+    const keys: (string | symbol)[] = Object.getOwnPropertyNames(nativeProto)
+    const inspectSym = Symbol.for('nodejs.util.inspect.custom')
+    if (Object.prototype.hasOwnProperty.call(nativeProto, inspectSym)) {
+      keys.push(inspectSym)
+    }
+
+    for (const key of keys) {
+      if (key === 'constructor') continue
+      const desc = Object.getOwnPropertyDescriptor(nativeProto, key)
+      if (!desc || !desc.configurable) continue
+      if (typeof desc.get === 'function') {
+        const origGet = desc.get
+        Object.defineProperty(nativeProto, key, {
+          configurable: true,
+          enumerable: desc.enumerable,
+          get(this: unknown) {
+            const getInterop =
+              typeof this === 'object' && this !== null
+                ? (this as Record<symbol, unknown>)[FAST_RESPONSE_INTEROP_KEY]
+                : undefined
+            if (typeof getInterop === 'function') {
+              const interop = (
+                getInterop as () => FastResponseInterop | undefined
+              ).call(this)
+              if (interop) {
+                const fastDesc = Object.getOwnPropertyDescriptor(
+                  interop.proto,
+                  key
+                )
+                if (typeof fastDesc?.get === 'function') {
+                  return fastDesc.get.call(this)
+                }
+                return origGet.call(interop.materialize(this))
+              }
+            }
+            return origGet.call(this)
+          },
+        })
+      } else if (typeof desc.value === 'function') {
+        const origMethod = desc.value as (...args: unknown[]) => unknown
+        Object.defineProperty(nativeProto, key, {
+          configurable: true,
+          writable: true,
+          enumerable: desc.enumerable,
+          value(this: unknown, ...args: unknown[]) {
+            const getInterop =
+              typeof this === 'object' && this !== null
+                ? (this as Record<symbol, unknown>)[FAST_RESPONSE_INTEROP_KEY]
+                : undefined
+            if (typeof getInterop === 'function') {
+              const interop = (
+                getInterop as () => FastResponseInterop | undefined
+              ).call(this)
+              if (interop) {
+                const fastDesc = Object.getOwnPropertyDescriptor(
+                  interop.proto,
+                  key
+                )
+                if (typeof fastDesc?.value === 'function') {
+                  return (
+                    fastDesc.value as (...fnArgs: unknown[]) => unknown
+                  ).apply(this, args)
+                }
+                return origMethod.apply(interop.materialize(this), args)
+              }
+            }
+            return origMethod.apply(this, args)
+          },
+        })
+      }
+    }
+  }
+}
 
 interface ResponseInit extends globalThis.ResponseInit {
   nextConfig?: {

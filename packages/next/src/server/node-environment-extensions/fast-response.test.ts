@@ -139,4 +139,150 @@ describe('FastResponse', () => {
     const blob = await blobRes.blob()
     expect(blob.type).toBe('text/csv')
   })
+
+  it('excludes iterable and symbol-keyed header objects from the record fast path', async () => {
+    const http = require('node:http') as typeof import('node:http')
+    const { NodeNextRequest, NodeNextResponse } =
+      require('../base-http/node') as typeof import('../base-http/node')
+    const { sendResponse } =
+      require('../send-response') as typeof import('../send-response')
+
+    const makeIterableHeaders = () => ({
+      *[Symbol.iterator]() {
+        yield ['x-iterable', 'present'] as [string, string]
+      },
+    })
+
+    // Getter-based Symbol.iterator must only be evaluated once via native path
+    let iterReads = 0
+    const getterIterableHeaders = {}
+    Object.defineProperty(getterIterableHeaders, Symbol.iterator, {
+      enumerable: false,
+      get() {
+        iterReads++
+        return function* () {
+          yield ['x-getter-iter', 'once']
+        }
+      },
+    })
+    const getterRes = new Response('ok', {
+      headers: getterIterableHeaders as unknown as HeadersInit,
+    })
+    expect(iterReads).toBe(1)
+    expect(getterRes.headers.get('x-getter-iter')).toBe('once')
+
+    // Non-iterator symbol keys must still throw TypeError like native Headers
+    let symErr: unknown
+    try {
+      new Response('ok', {
+        headers: {
+          [Symbol('invalid')]: 'nope',
+        } as unknown as HeadersInit,
+      })
+    } catch (err) {
+      symErr = err
+    }
+    expect((symErr as Error | undefined)?.name).toBe('TypeError')
+
+    // Verify sendResponse delivers iterable-provided headers without reading res.headers first
+    const server = http.createServer(async (req, res) => {
+      const response =
+        req.url === '/json'
+          ? Response.json(
+              { ok: true },
+              { headers: makeIterableHeaders() as unknown as HeadersInit }
+            )
+          : new Response('hello', {
+              headers: makeIterableHeaders() as unknown as HeadersInit,
+            })
+      await sendResponse(
+        new NodeNextRequest(req),
+        new NodeNextResponse(res),
+        response
+      )
+    })
+    await new Promise<void>((resolve) => server.listen(0, resolve))
+    try {
+      const addr = server.address() as import('node:net').AddressInfo
+      const baseUrl = `http://127.0.0.1:${addr.port}`
+
+      const textRes = await fetch(`${baseUrl}/text`)
+      expect(textRes.headers.get('x-iterable')).toBe('present')
+      expect(await textRes.text()).toBe('hello')
+
+      const jsonRes = await fetch(`${baseUrl}/json`)
+      expect(jsonRes.headers.get('x-iterable')).toBe('present')
+      expect(await jsonRes.json()).toEqual({ ok: true })
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+    }
+  })
+
+  it('preserves Response.prototype interoperability for fast NextResponse and FastResponse instances', async () => {
+    const { NextResponse } =
+      require('../web/spec-extension/response') as typeof import('../web/spec-extension/response')
+
+    const nativeResponseProto = Object.getPrototypeOf(Response.prototype)
+
+    for (const proto of [Response.prototype, nativeResponseProto]) {
+      const jsonRes = NextResponse.json(
+        { ok: true },
+        { status: 201, statusText: 'Created', headers: { 'x-test': '1' } }
+      )
+      expect(
+        Object.getOwnPropertyDescriptor(proto, 'status')!.get!.call(jsonRes)
+      ).toBe(201)
+      expect(
+        Object.getOwnPropertyDescriptor(proto, 'statusText')!.get!.call(jsonRes)
+      ).toBe('Created')
+      expect(
+        Object.getOwnPropertyDescriptor(proto, 'ok')!.get!.call(jsonRes)
+      ).toBe(true)
+      expect(
+        Object.getOwnPropertyDescriptor(proto, 'bodyUsed')!.get!.call(jsonRes)
+      ).toBe(false)
+      const h = Object.getOwnPropertyDescriptor(proto, 'headers')!.get!.call(
+        jsonRes
+      )
+      expect(h).toBe(jsonRes.headers)
+      expect(h.get('x-test')).toBe('1')
+
+      const cloned = proto.clone.call(jsonRes)
+      expect(await proto.text.call(jsonRes)).toBe('{"ok":true}')
+      expect(await proto.json.call(cloned)).toEqual({ ok: true })
+      expect(
+        Object.getOwnPropertyDescriptor(proto, 'bodyUsed')!.get!.call(jsonRes)
+      ).toBe(true)
+
+      const formRes = new NextResponse('a=b')
+      const formHeaders = formRes.headers
+      proto.clone.call(formRes)
+      formHeaders.set('content-type', 'application/x-www-form-urlencoded')
+      const fd = await proto.formData.call(formRes)
+      expect(fd.get('a')).toBe('b')
+
+      // Direct NativeResponse.prototype calls on FastResponse also work
+      const fastRes = Response.json({ fast: true }, { status: 202 })
+      expect(
+        Object.getOwnPropertyDescriptor(proto, 'status')!.get!.call(fastRes)
+      ).toBe(202)
+      expect(await proto.text.call(fastRes)).toBe('{"fast":true}')
+
+      // Invalid receivers still reject/throw with TypeError
+      let getterErr: unknown
+      try {
+        Object.getOwnPropertyDescriptor(proto, 'status')!.get!.call({})
+      } catch (err) {
+        getterErr = err
+      }
+      expect((getterErr as Error | undefined)?.name).toBe('TypeError')
+      let methodErr: unknown
+      try {
+        await proto.text.call({})
+      } catch (err) {
+        methodErr = err
+      }
+      expect((methodErr as Error | undefined)?.name).toBe('TypeError')
+    }
+  })
 })

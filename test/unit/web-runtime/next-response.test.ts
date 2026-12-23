@@ -163,3 +163,90 @@ it('preserves headers identity and live cookies proxy across materialization', a
   const blob = await blobRes.blob()
   expect(blob.type).toBe('text/csv')
 })
+
+it('excludes iterable header objects from the NextResponse record fast path', async () => {
+  const makeIterableHeaders = () => ({
+    *[Symbol.iterator]() {
+      yield ['x-iterable', 'present'] as [string, string]
+    },
+  })
+
+  const fastSendSym = Symbol.for('next.response.fastSend')
+  const jsonRes = NextResponse.json(
+    { ok: true },
+    { headers: makeIterableHeaders() as unknown as HeadersInit }
+  )
+  expect(
+    (jsonRes as unknown as Record<symbol, () => unknown>)[fastSendSym]()
+  ).toBeUndefined()
+  expect(jsonRes.headers.get('x-iterable')).toBe('present')
+  expect(await jsonRes.json()).toEqual({ ok: true })
+
+  const textRes = new NextResponse('hello', {
+    headers: makeIterableHeaders() as unknown as HeadersInit,
+  })
+  expect(
+    (textRes as unknown as Record<symbol, () => unknown>)[fastSendSym]()
+  ).toBeUndefined()
+  expect(textRes.headers.get('x-iterable')).toBe('present')
+  expect(await textRes.text()).toBe('hello')
+})
+
+it('supports direct Response.prototype methods and getters on fast NextResponse instances', async () => {
+  const res = NextResponse.json(
+    { ok: true },
+    { status: 201, statusText: 'Created', headers: { 'x-a': '1' } }
+  )
+
+  expect(
+    Object.getOwnPropertyDescriptor(Response.prototype, 'status')!.get!.call(
+      res
+    )
+  ).toBe(201)
+  expect(
+    Object.getOwnPropertyDescriptor(
+      Response.prototype,
+      'statusText'
+    )!.get!.call(res)
+  ).toBe('Created')
+  expect(
+    Object.getOwnPropertyDescriptor(Response.prototype, 'ok')!.get!.call(res)
+  ).toBe(true)
+  expect(
+    Object.getOwnPropertyDescriptor(Response.prototype, 'type')!.get!.call(res)
+  ).toBe('default')
+  expect(
+    Object.getOwnPropertyDescriptor(
+      Response.prototype,
+      'redirected'
+    )!.get!.call(res)
+  ).toBe(false)
+  expect(
+    Object.getOwnPropertyDescriptor(Response.prototype, 'bodyUsed')!.get!.call(
+      res
+    )
+  ).toBe(false)
+
+  const headersViaProto = Object.getOwnPropertyDescriptor(
+    Response.prototype,
+    'headers'
+  )!.get!.call(res)
+  expect(headersViaProto).toBe(res.headers)
+  expect(headersViaProto.get('x-a')).toBe('1')
+
+  const cloned = Response.prototype.clone.call(res)
+  expect(await Response.prototype.text.call(res)).toBe('{"ok":true}')
+  expect(await Response.prototype.json.call(cloned)).toEqual({ ok: true })
+  expect(
+    Object.getOwnPropertyDescriptor(Response.prototype, 'bodyUsed')!.get!.call(
+      res
+    )
+  ).toBe(true)
+
+  const formRes = new NextResponse('a=b')
+  const formHeaders = formRes.headers
+  Response.prototype.clone.call(formRes)
+  formHeaders.set('content-type', 'application/x-www-form-urlencoded')
+  const parsed = await Response.prototype.formData.call(formRes)
+  expect(parsed.get('a')).toBe('b')
+})

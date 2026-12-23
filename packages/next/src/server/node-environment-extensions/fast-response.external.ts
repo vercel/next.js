@@ -13,8 +13,98 @@ const isStreamDisturbed = (
 
 const NATIVE_RESPONSE_KEY = Symbol.for('next.nativeResponse')
 const FAST_SEND_KEY = Symbol.for('next.response.fastSend')
+const FAST_RESPONSE_INTEROP_KEY = Symbol.for('next.response.fastInterop')
+const NATIVE_RESPONSE_PROTO_PATCHED_KEY = Symbol.for(
+  'next.response.nativeProtoPatched'
+)
 const LAZY_REQUEST_MATERIALIZE_KEY = Symbol.for('next.request.materialize')
 const FAST_STATE_KEY = Symbol('next.fastResponse.state')
+
+type FastResponseInterop = {
+  proto: Record<string | symbol, unknown>
+  materialize: (self: unknown) => Response
+}
+
+function patchNativeResponsePrototype(
+  nativeProto: Record<string | symbol, unknown>
+): void {
+  if (nativeProto[NATIVE_RESPONSE_PROTO_PATCHED_KEY]) return
+  Object.defineProperty(nativeProto, NATIVE_RESPONSE_PROTO_PATCHED_KEY, {
+    value: true,
+  })
+
+  const keys: (string | symbol)[] = Object.getOwnPropertyNames(nativeProto)
+  const inspectSym = Symbol.for('nodejs.util.inspect.custom')
+  if (Object.prototype.hasOwnProperty.call(nativeProto, inspectSym)) {
+    keys.push(inspectSym)
+  }
+
+  for (const key of keys) {
+    if (key === 'constructor') continue
+    const desc = Object.getOwnPropertyDescriptor(nativeProto, key)
+    if (!desc || !desc.configurable) continue
+    if (typeof desc.get === 'function') {
+      const origGet = desc.get
+      Object.defineProperty(nativeProto, key, {
+        configurable: true,
+        enumerable: desc.enumerable,
+        get(this: unknown) {
+          const getInterop =
+            typeof this === 'object' && this !== null
+              ? (this as Record<symbol, unknown>)[FAST_RESPONSE_INTEROP_KEY]
+              : undefined
+          if (typeof getInterop === 'function') {
+            const interop = (
+              getInterop as () => FastResponseInterop | undefined
+            ).call(this)
+            if (interop) {
+              const fastDesc = Object.getOwnPropertyDescriptor(
+                interop.proto,
+                key
+              )
+              if (typeof fastDesc?.get === 'function') {
+                return fastDesc.get.call(this)
+              }
+              return origGet.call(interop.materialize(this))
+            }
+          }
+          return origGet.call(this)
+        },
+      })
+    } else if (typeof desc.value === 'function') {
+      const origMethod = desc.value as (...args: unknown[]) => unknown
+      Object.defineProperty(nativeProto, key, {
+        configurable: true,
+        writable: true,
+        enumerable: desc.enumerable,
+        value(this: unknown, ...args: unknown[]) {
+          const getInterop =
+            typeof this === 'object' && this !== null
+              ? (this as Record<symbol, unknown>)[FAST_RESPONSE_INTEROP_KEY]
+              : undefined
+          if (typeof getInterop === 'function') {
+            const interop = (
+              getInterop as () => FastResponseInterop | undefined
+            ).call(this)
+            if (interop) {
+              const fastDesc = Object.getOwnPropertyDescriptor(
+                interop.proto,
+                key
+              )
+              if (typeof fastDesc?.value === 'function') {
+                return (
+                  fastDesc.value as (...fnArgs: unknown[]) => unknown
+                ).apply(this, args)
+              }
+              return origMethod.apply(interop.materialize(this), args)
+            }
+          }
+          return origMethod.apply(this, args)
+        },
+      })
+    }
+  }
+}
 
 export {}
 
@@ -30,6 +120,9 @@ if (
   fastResponseGlobal[NATIVE_RESPONSE_KEY] = NativeResponse
 
   const nativeProto = NativeResponse.prototype
+  patchNativeResponsePrototype(
+    nativeProto as unknown as Record<string | symbol, unknown>
+  )
   const nativeStatusGet = Object.getOwnPropertyDescriptor(
     nativeProto,
     'status'
@@ -109,7 +202,9 @@ if (
       headers === null ||
       Array.isArray(headers) ||
       headers instanceof Headers ||
-      Object.getPrototypeOf(headers) !== Object.prototype
+      Object.getPrototypeOf(headers) !== Object.prototype ||
+      Symbol.iterator in headers ||
+      Object.getOwnPropertySymbols(headers).length > 0
     ) {
       return false
     }
@@ -639,6 +734,50 @@ if (
         },
       }
     }
+
+    [FAST_RESPONSE_INTEROP_KEY](): FastResponseInterop | undefined {
+      return this[FAST_STATE_KEY] ? fastResponseInterop : undefined
+    }
+  }
+
+  const fastResponseInterop: FastResponseInterop = {
+    proto: FastResponse.prototype as unknown as Record<
+      string | symbol,
+      unknown
+    >,
+    materialize(self: unknown): Response {
+      const st = (self as FastResponse)[FAST_STATE_KEY]!
+      const native = materialize(st)
+      if (st.headers && st.headers !== native.headers) {
+        syncHeadersTo(st.headers, native.headers)
+      }
+      return native
+    },
+  }
+
+  if (
+    typeof (nativeProto as unknown as Record<string, unknown>).textStream ===
+    'function'
+  ) {
+    Object.defineProperty(FastResponse.prototype, 'textStream', {
+      configurable: true,
+      writable: true,
+      enumerable: true,
+      value(this: FastResponse) {
+        const st = this[FAST_STATE_KEY]
+        if (!st) {
+          return (
+            nativeProto as unknown as { textStream: () => unknown }
+          ).textStream.call(this)
+        }
+        if (st.used || isUnderlyingStreamUnusable(st)) {
+          throw new TypeError('Body is unusable: Body has already been read')
+        }
+        return (
+          materialize(st) as unknown as { textStream: () => unknown }
+        ).textStream()
+      },
+    })
   }
 
   Object.setPrototypeOf(FastResponse, NativeResponse)

@@ -752,4 +752,38 @@ describe('sendResponse', () => {
     expect(() => sentResponse!.clone()).not.toThrow()
     expect(await sentResponse!.text()).toBe('')
   })
+
+  it('delivers iterable-provided headers on NextResponse via sendResponse', async () => {
+    const makeIterableHeaders = () => ({
+      *[Symbol.iterator]() {
+        yield ['x-iterable', 'present'] as [string, string]
+      },
+    })
+
+    server = http.createServer(async (req, res) => {
+      const response =
+        req.url === '/json'
+          ? NextResponse.json(
+              { ok: true },
+              { headers: makeIterableHeaders() as unknown as HeadersInit }
+            )
+          : new NextResponse('hello', {
+              headers: makeIterableHeaders() as unknown as HeadersInit,
+            })
+      await sendResponse(
+        new NodeNextRequest(req),
+        new NodeNextResponse(res),
+        response
+      )
+    })
+    const baseUrl = await listen(server)
+
+    const jsonRes = await fetch(`${baseUrl}/json`)
+    expect(jsonRes.headers.get('x-iterable')).toBe('present')
+    expect(await jsonRes.json()).toEqual({ ok: true })
+
+    const textRes = await fetch(`${baseUrl}/text`)
+    expect(textRes.headers.get('x-iterable')).toBe('present')
+    expect(await textRes.text()).toBe('hello')
+  })
 })
