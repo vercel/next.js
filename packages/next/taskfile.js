@@ -2434,15 +2434,15 @@ export async function next_compile(task, opts) {
 
 // Switchyard, the Go server `next start` runs in front of Node with
 // `--experimental-new-server` or `__NEXT_EXPERIMENTAL_SWITCHYARD=1`
-// (src/server/switchyard, launched by src/server/lib/switchyard.ts). Local
+// (src/server/switchyard, launched by src/server/switchyard/bootstrap/start.ts). Local
 // `next` builds only compile it into dist/server/switchyard with
-// NEXT_BUILD_SWITCHYARD=1 (named in src/server/lib/switchyard-env.ts), so
+// NEXT_BUILD_SWITCHYARD=1 (named in src/server/switchyard/bootstrap/env.ts), so
 // local development doesn't need Go. Release builds cross-compile every target
 // in src/server/switchyard/targets.json via scripts/build-switchyard.js and
 // ship each binary inside the matching @next/swc-* platform package. The file
 // names come from targets.json; the minimum Go version from its go.mod.
 export async function switchyard(task, opts) {
-  // switchyard-binary.ts reads this at runtime, with or without the binaries.
+  // bootstrap/binary.ts reads this at runtime, with or without the binaries.
   await task
     .source('src/server/switchyard/targets.json')
     .target('dist/server/switchyard')

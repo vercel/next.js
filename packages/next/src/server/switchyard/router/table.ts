@@ -1,13 +1,13 @@
 import fs from 'fs'
 import http from 'http'
 import path from 'path'
-import type { NextConfigComplete, NextConfigRuntime } from '../config-shared'
-import type { setupFsCheck } from './router-utils/filesystem'
-import { INSTRUMENTATION_HOOK_FILENAME } from '../../lib/constants'
-import { INTERNAL_HEADERS } from './server-ipc/utils'
-import { RouteKind } from '../route-kind'
-import { getSegmentParam } from '../../shared/lib/router/utils/get-segment-param'
-import { INTERCEPTION_ROUTE_MARKERS } from '../../shared/lib/router/utils/interception-routes'
+import type { NextConfigComplete, NextConfigRuntime } from '../../config-shared'
+import type { setupFsCheck } from '../../lib/router-utils/filesystem'
+import { INSTRUMENTATION_HOOK_FILENAME } from '../../../lib/constants'
+import { INTERNAL_HEADERS } from '../../lib/server-ipc/utils'
+import { RouteKind } from '../../route-kind'
+import { getSegmentParam } from '../../../shared/lib/router/utils/get-segment-param'
+import { INTERCEPTION_ROUTE_MARKERS } from '../../../shared/lib/router/utils/interception-routes'
 
 /**
  * The route table Node sends Switchyard (src/server/switchyard/router). It

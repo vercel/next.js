@@ -57,7 +57,7 @@ import { isCI } from '../ci-info'
 import {
   restoreSwitchyardConnection,
   SWITCHYARD_HEADER_OVERHEAD,
-} from './switchyard-connection'
+} from '../switchyard/services/node/connection'
 
 const debug = setupDebug('next:start-server')
 let startServerSpan: Span | undefined
@@ -184,7 +184,7 @@ export type PublicServer = {
    * app. Until then Switchyard sends every request to this Node server.
    */
   setRouteTable?: (
-    table: import('./switchyard-route-table').SwitchyardRouteTable
+    table: import('../switchyard/router/table').SwitchyardRouteTable
   ) => void
 }
 

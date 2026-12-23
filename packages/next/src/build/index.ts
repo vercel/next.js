@@ -1032,7 +1032,7 @@ const STANDALONE_DIRECTORY = 'standalone' as const
 
 async function traceStandaloneSwitchyard(distDir: string) {
   const { findSwitchyardBinary, getSwitchyardBinaryName } =
-    require('../server/lib/switchyard-binary') as typeof import('../server/lib/switchyard-binary')
+    require('../server/switchyard/bootstrap/binary') as typeof import('../server/switchyard/bootstrap/binary')
   const name = getSwitchyardBinaryName(process.platform, process.arch)
   if (!name) return
 
