@@ -123,6 +123,7 @@ fn next_dynamic_fixture(input: PathBuf) {
                 NextDynamicMode::Turbopack {
                     dynamic_client_transition_name: atom!("next-client-dynamic"),
                     dynamic_transition_name: atom!("next-dynamic"),
+                    elide_pages_ssr_false_loader: false,
                 },
                 FileName::Real(PathBuf::from("/some-project/src/some-file.js")).into(),
                 Some("/some-project/src".into()),
@@ -143,6 +144,7 @@ fn next_dynamic_fixture(input: PathBuf) {
                 NextDynamicMode::Turbopack {
                     dynamic_client_transition_name: atom!("next-client-dynamic"),
                     dynamic_transition_name: atom!("next-dynamic"),
+                    elide_pages_ssr_false_loader: false,
                 },
                 FileName::Real(PathBuf::from("/some-project/src/some-file.js")).into(),
                 Some("/some-project/src".into()),
@@ -163,6 +165,7 @@ fn next_dynamic_fixture(input: PathBuf) {
                 NextDynamicMode::Turbopack {
                     dynamic_client_transition_name: atom!("next-client-dynamic"),
                     dynamic_transition_name: atom!("next-dynamic"),
+                    elide_pages_ssr_false_loader: false,
                 },
                 FileName::Real(PathBuf::from("/some-project/src/some-file.js")).into(),
                 Some("/some-project/src".into()),
@@ -170,6 +173,32 @@ fn next_dynamic_fixture(input: PathBuf) {
         },
         &input,
         &output_turbo_server,
+        Default::default(),
+    );
+}
+
+#[fixture("tests/fixture/next-dynamic-pages-federation/input.js")]
+fn pages_federation_next_dynamic_fixture(input: PathBuf) {
+    let output = input.with_file_name("output.js");
+    test_fixture(
+        syntax(),
+        &|_tr| {
+            next_dynamic(
+                false,
+                true,
+                false,
+                false,
+                NextDynamicMode::Turbopack {
+                    dynamic_client_transition_name: atom!("next-dynamic-client"),
+                    dynamic_transition_name: atom!("next-dynamic"),
+                    elide_pages_ssr_false_loader: true,
+                },
+                FileName::Real(PathBuf::from("/some-project/src/some-file.js")).into(),
+                Some("/some-project/src".into()),
+            )
+        },
+        &input,
+        &output,
         Default::default(),
     );
 }
@@ -269,6 +298,7 @@ fn app_dir_next_dynamic_fixture(input: PathBuf) {
                 NextDynamicMode::Turbopack {
                     dynamic_client_transition_name: atom!("next-client-dynamic"),
                     dynamic_transition_name: atom!("next-dynamic"),
+                    elide_pages_ssr_false_loader: false,
                 },
                 FileName::Real(PathBuf::from("/some-project/src/some-file.js")).into(),
                 Some("/some-project/src".into()),
@@ -289,6 +319,7 @@ fn app_dir_next_dynamic_fixture(input: PathBuf) {
                 NextDynamicMode::Turbopack {
                     dynamic_client_transition_name: atom!("next-client-dynamic"),
                     dynamic_transition_name: atom!("next-dynamic"),
+                    elide_pages_ssr_false_loader: false,
                 },
                 FileName::Real(PathBuf::from("/some-project/src/some-file.js")).into(),
                 Some("/some-project/src".into()),
@@ -309,6 +340,7 @@ fn app_dir_next_dynamic_fixture(input: PathBuf) {
                 NextDynamicMode::Turbopack {
                     dynamic_client_transition_name: atom!("next-client-dynamic"),
                     dynamic_transition_name: atom!("next-dynamic"),
+                    elide_pages_ssr_false_loader: false,
                 },
                 FileName::Real(PathBuf::from("/some-project/src/some-file.js")).into(),
                 Some("/some-project/src".into()),
@@ -329,6 +361,7 @@ fn app_dir_next_dynamic_fixture(input: PathBuf) {
                 NextDynamicMode::Turbopack {
                     dynamic_client_transition_name: atom!("next-client-dynamic"),
                     dynamic_transition_name: atom!("next-dynamic"),
+                    elide_pages_ssr_false_loader: false,
                 },
                 FileName::Real(PathBuf::from("/some-project/src/some-file.js")).into(),
                 Some("/some-project/src".into()),

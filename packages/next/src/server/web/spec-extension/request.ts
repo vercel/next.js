@@ -1,10 +1,263 @@
+import type { IncomingHttpHeaders, IncomingMessage } from 'node:http'
 import type { I18NConfig } from '../../config-shared'
 import { NextURL } from '../next-url'
-import { validateURL } from '../utils'
+import { fromNodeOutgoingHttpHeaders, validateURL } from '../utils'
 import { RemovedUAError, RemovedPageError } from '../error'
 import { RequestCookies } from './cookies'
 
 export const INTERNALS = Symbol('internal request')
+
+const NODE_INSPECT_CUSTOM = Symbol.for('nodejs.util.inspect.custom')
+const NODE_HEADERS_STATE = Symbol('next.nodeHeadersState')
+// Shared across bundled and external copies of next/server so `new NextRequest(req)`
+// can materialize a lazy Node request created by another module instance.
+const LAZY_REQUEST_MATERIALIZE = Symbol.for('next.request.materialize')
+const LAZY_REQUEST_FAST_PROTO = Symbol.for('next.request.fastProto')
+const VALID_HEADER_NAME = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/
+
+type NodeHeadersState = {
+  raw: IncomingHttpHeaders
+  materialized: Headers | undefined
+}
+
+function materializeNodeHeaders(state: NodeHeadersState): Headers {
+  if (!state.materialized) {
+    state.materialized = fromNodeOutgoingHttpHeaders(state.raw)
+  }
+  return state.materialized
+}
+
+const NodeHeadersViewProto: Record<string | symbol, any> = Object.create(
+  Headers.prototype
+)
+Object.defineProperties(NodeHeadersViewProto, {
+  get: {
+    configurable: true,
+    writable: true,
+    value(this: { [NODE_HEADERS_STATE]: NodeHeadersState }, name: string) {
+      const state = this[NODE_HEADERS_STATE]
+      if (state.materialized) return state.materialized.get(name)
+      const lower = String(name).toLowerCase()
+      if (!VALID_HEADER_NAME.test(lower)) {
+        return materializeNodeHeaders(state).get(name)
+      }
+      if (!Object.prototype.hasOwnProperty.call(state.raw, lower)) return null
+      const val = state.raw[lower]
+      if (val === undefined) return null
+      return Array.isArray(val) ? val.join(', ') : val
+    },
+  },
+  has: {
+    configurable: true,
+    writable: true,
+    value(this: { [NODE_HEADERS_STATE]: NodeHeadersState }, name: string) {
+      const state = this[NODE_HEADERS_STATE]
+      if (state.materialized) return state.materialized.has(name)
+      const lower = String(name).toLowerCase()
+      if (!VALID_HEADER_NAME.test(lower)) {
+        return materializeNodeHeaders(state).has(name)
+      }
+      return (
+        Object.prototype.hasOwnProperty.call(state.raw, lower) &&
+        state.raw[lower] !== undefined
+      )
+    },
+  },
+  set: {
+    configurable: true,
+    writable: true,
+    value(
+      this: { [NODE_HEADERS_STATE]: NodeHeadersState },
+      name: string,
+      value: string
+    ) {
+      return materializeNodeHeaders(this[NODE_HEADERS_STATE]).set(name, value)
+    },
+  },
+  append: {
+    configurable: true,
+    writable: true,
+    value(
+      this: { [NODE_HEADERS_STATE]: NodeHeadersState },
+      name: string,
+      value: string
+    ) {
+      return materializeNodeHeaders(this[NODE_HEADERS_STATE]).append(
+        name,
+        value
+      )
+    },
+  },
+  delete: {
+    configurable: true,
+    writable: true,
+    value(this: { [NODE_HEADERS_STATE]: NodeHeadersState }, name: string) {
+      return materializeNodeHeaders(this[NODE_HEADERS_STATE]).delete(name)
+    },
+  },
+  getSetCookie: {
+    configurable: true,
+    writable: true,
+    value(this: { [NODE_HEADERS_STATE]: NodeHeadersState }) {
+      const state = this[NODE_HEADERS_STATE]
+      if (state.materialized) return state.materialized.getSetCookie()
+      const val = state.raw['set-cookie']
+      if (val === undefined) return []
+      return Array.isArray(val) ? [...val] : [val]
+    },
+  },
+  forEach: {
+    configurable: true,
+    writable: true,
+    value(
+      this: { [NODE_HEADERS_STATE]: NodeHeadersState },
+      callbackfn: (value: string, key: string, parent: Headers) => void,
+      thisArg?: any
+    ) {
+      return materializeNodeHeaders(this[NODE_HEADERS_STATE]).forEach(
+        callbackfn,
+        thisArg
+      )
+    },
+  },
+  entries: {
+    configurable: true,
+    writable: true,
+    value(this: { [NODE_HEADERS_STATE]: NodeHeadersState }) {
+      return materializeNodeHeaders(this[NODE_HEADERS_STATE]).entries()
+    },
+  },
+  keys: {
+    configurable: true,
+    writable: true,
+    value(this: { [NODE_HEADERS_STATE]: NodeHeadersState }) {
+      return materializeNodeHeaders(this[NODE_HEADERS_STATE]).keys()
+    },
+  },
+  values: {
+    configurable: true,
+    writable: true,
+    value(this: { [NODE_HEADERS_STATE]: NodeHeadersState }) {
+      return materializeNodeHeaders(this[NODE_HEADERS_STATE]).values()
+    },
+  },
+  [Symbol.iterator]: {
+    configurable: true,
+    writable: true,
+    value(this: { [NODE_HEADERS_STATE]: NodeHeadersState }) {
+      return materializeNodeHeaders(this[NODE_HEADERS_STATE])[Symbol.iterator]()
+    },
+  },
+  [NODE_INSPECT_CUSTOM]: {
+    configurable: true,
+    writable: true,
+    enumerable: false,
+    value(
+      this: { [NODE_HEADERS_STATE]: NodeHeadersState },
+      _depth: number,
+      opts: unknown,
+      inspect: (val: unknown, options?: unknown) => string
+    ) {
+      return inspect(materializeNodeHeaders(this[NODE_HEADERS_STATE]), opts)
+    },
+  },
+})
+
+function createNodeHeadersView(raw: IncomingHttpHeaders): Headers {
+  const view = Object.create(NodeHeadersViewProto)
+  view[NODE_HEADERS_STATE] = { raw, materialized: undefined }
+  return view as Headers
+}
+
+type LazyNodeRequestState = {
+  req: IncomingMessage
+  body: ReadableStream | IncomingMessage | null
+  method: string
+  createSignal: () => AbortSignal
+  signal: AbortSignal | undefined
+  headers: Headers | undefined
+  native: Request | undefined
+}
+
+function materializeLazyNodeRequest(
+  internals: NextRequest[typeof INTERNALS]
+): Request {
+  const lazy = internals.lazyNode!
+  if (!lazy.native) {
+    const hadExistingSignal = lazy.signal !== undefined
+    const signal = (lazy.signal ??= lazy.createSignal())
+    const headersView = lazy.headers as
+      | (Headers & { [NODE_HEADERS_STATE]?: NodeHeadersState })
+      | undefined
+    const headers = headersView
+      ? headersView[NODE_HEADERS_STATE]
+        ? materializeNodeHeaders(headersView[NODE_HEADERS_STATE])
+        : headersView
+      : fromNodeOutgoingHttpHeaders(lazy.req.headers)
+    const init: RequestInit = {
+      method: lazy.method,
+      headers,
+      duplex: 'half',
+      signal,
+    }
+    if (
+      lazy.method !== 'GET' &&
+      lazy.method !== 'HEAD' &&
+      lazy.body &&
+      !signal.aborted
+    ) {
+      // @ts-expect-error - handled by undici
+      init.body = lazy.body
+    }
+    const native = new Request(internals.url, init)
+    lazy.native = native
+    // Preserve signal identity if a caller already obtained `req.signal`
+    // before materialization; otherwise adopt `native.signal`.
+    if (!hadExistingSignal) {
+      lazy.signal = native.signal
+    }
+    // Keep any already-exposed NodeHeadersViewProto backed by native.headers
+    // so earlier `req.headers` references and `req.cookies` stay in sync.
+    if (headersView && headersView[NODE_HEADERS_STATE]) {
+      headersView[NODE_HEADERS_STATE].materialized = native.headers
+    } else {
+      lazy.headers = native.headers
+    }
+  }
+  return lazy.native
+}
+
+export function createLazyNodeNextRequest(
+  req: IncomingMessage,
+  body: ReadableStream | IncomingMessage | null,
+  url: string,
+  createSignal: () => AbortSignal
+): NextRequest {
+  const nextReq = Object.create(LazyNodeNextRequestProto) as NextRequest
+  const cookieHeader = req.headers.cookie
+  nextReq[INTERNALS] = {
+    cookies: undefined,
+    cookie:
+      cookieHeader === undefined
+        ? null
+        : Array.isArray(cookieHeader)
+          ? cookieHeader.join('; ')
+          : cookieHeader,
+    url,
+    normalizeUrl: !process.env.__NEXT_NO_MIDDLEWARE_URL_NORMALIZE,
+    nextUrl: undefined,
+    lazyNode: {
+      req,
+      body,
+      method: req.method || 'GET',
+      createSignal,
+      signal: undefined,
+      headers: undefined,
+      native: undefined,
+    },
+  }
+  return nextReq
+}
 
 /**
  * The headers of a request as `RequestCookies` uses them: it reads the
@@ -65,6 +318,7 @@ export class NextRequest extends Request {
     url: string
     normalizeUrl: boolean
     nextUrl: NextURL | undefined
+    lazyNode?: LazyNodeRequestState
   }
 
   constructor(input: URL | RequestInfo, init: RequestInit = {}) {
@@ -83,8 +337,16 @@ export class NextRequest extends Request {
       }
     }
 
-    if (input instanceof Request) super(input, init)
-    else super(url, init)
+    if (input instanceof Request) {
+      const materialize = (
+        input as NextRequest & {
+          [LAZY_REQUEST_MATERIALIZE]?: () => Request
+        }
+      )[LAZY_REQUEST_MATERIALIZE]
+      super(materialize ? materialize.call(input) : input, init)
+    } else {
+      super(url, init)
+    }
 
     this[INTERNALS] = {
       cookies: undefined,
@@ -168,6 +430,270 @@ export class NextRequest extends Request {
       initializeNextUrl(internals)
     }
     return internals.url
+  }
+}
+
+// Dedicated prototype inheriting from NextRequest.prototype so normal
+// `new NextRequest(...)` instances keep untouched native getters (both Node
+// and Edge Runtime) while lazy Node requests get zero-branch fast getters and
+// still satisfy `instanceof NextRequest && instanceof Request`.
+const LazyNodeNextRequestProto: Record<string | symbol, any> = Object.create(
+  NextRequest.prototype
+)
+
+Object.defineProperties(LazyNodeNextRequestProto, {
+  method: {
+    configurable: true,
+    enumerable: true,
+    get(this: NextRequest) {
+      const lazy = this[INTERNALS].lazyNode!
+      return lazy.native ? lazy.native.method : lazy.method
+    },
+  },
+  headers: {
+    configurable: true,
+    enumerable: true,
+    get(this: NextRequest) {
+      const lazy = this[INTERNALS].lazyNode!
+      if (lazy.headers) return lazy.headers
+      if (lazy.native) return lazy.native.headers
+      return (lazy.headers = createNodeHeadersView(lazy.req.headers))
+    },
+  },
+  signal: {
+    configurable: true,
+    enumerable: true,
+    get(this: NextRequest) {
+      const lazy = this[INTERNALS].lazyNode!
+      if (lazy.signal) return lazy.signal
+      if (lazy.native) return lazy.native.signal
+      return (lazy.signal = lazy.createSignal())
+    },
+  },
+  body: {
+    configurable: true,
+    enumerable: true,
+    get(this: NextRequest) {
+      const lazy = this[INTERNALS].lazyNode!
+      if (!lazy.native && (lazy.method === 'GET' || lazy.method === 'HEAD')) {
+        return null
+      }
+      return materializeLazyNodeRequest(this[INTERNALS]).body
+    },
+  },
+  bodyUsed: {
+    configurable: true,
+    enumerable: true,
+    get(this: NextRequest) {
+      const lazy = this[INTERNALS].lazyNode!
+      return lazy.native ? lazy.native.bodyUsed : false
+    },
+  },
+  cache: {
+    configurable: true,
+    enumerable: true,
+    get(this: NextRequest) {
+      const lazy = this[INTERNALS].lazyNode!
+      return lazy.native ? lazy.native.cache : 'default'
+    },
+  },
+  credentials: {
+    configurable: true,
+    enumerable: true,
+    get(this: NextRequest) {
+      const lazy = this[INTERNALS].lazyNode!
+      return lazy.native ? lazy.native.credentials : 'same-origin'
+    },
+  },
+  destination: {
+    configurable: true,
+    enumerable: true,
+    get(this: NextRequest) {
+      const lazy = this[INTERNALS].lazyNode!
+      return lazy.native ? lazy.native.destination : ''
+    },
+  },
+  integrity: {
+    configurable: true,
+    enumerable: true,
+    get(this: NextRequest) {
+      const lazy = this[INTERNALS].lazyNode!
+      return lazy.native ? lazy.native.integrity : ''
+    },
+  },
+  keepalive: {
+    configurable: true,
+    enumerable: true,
+    get(this: NextRequest) {
+      const lazy = this[INTERNALS].lazyNode!
+      return lazy.native ? lazy.native.keepalive : false
+    },
+  },
+  mode: {
+    configurable: true,
+    enumerable: true,
+    get(this: NextRequest) {
+      const lazy = this[INTERNALS].lazyNode!
+      return lazy.native ? lazy.native.mode : 'cors'
+    },
+  },
+  redirect: {
+    configurable: true,
+    enumerable: true,
+    get(this: NextRequest) {
+      const lazy = this[INTERNALS].lazyNode!
+      return lazy.native ? lazy.native.redirect : 'follow'
+    },
+  },
+  referrer: {
+    configurable: true,
+    enumerable: true,
+    get(this: NextRequest) {
+      const lazy = this[INTERNALS].lazyNode!
+      return lazy.native ? lazy.native.referrer : 'about:client'
+    },
+  },
+  referrerPolicy: {
+    configurable: true,
+    enumerable: true,
+    get(this: NextRequest) {
+      const lazy = this[INTERNALS].lazyNode!
+      return lazy.native ? lazy.native.referrerPolicy : ''
+    },
+  },
+  duplex: {
+    configurable: true,
+    enumerable: true,
+    get(this: NextRequest) {
+      const lazy = this[INTERNALS].lazyNode!
+      return lazy.native
+        ? (lazy.native as Request & { duplex?: string }).duplex
+        : 'half'
+    },
+  },
+  isReloadNavigation: {
+    configurable: true,
+    enumerable: true,
+    get(this: NextRequest) {
+      const lazy = this[INTERNALS].lazyNode!
+      return lazy.native
+        ? (lazy.native as Request & { isReloadNavigation?: boolean })
+            .isReloadNavigation
+        : false
+    },
+  },
+  isHistoryNavigation: {
+    configurable: true,
+    enumerable: true,
+    get(this: NextRequest) {
+      const lazy = this[INTERNALS].lazyNode!
+      return lazy.native
+        ? (lazy.native as Request & { isHistoryNavigation?: boolean })
+            .isHistoryNavigation
+        : false
+    },
+  },
+  [LAZY_REQUEST_MATERIALIZE]: {
+    configurable: true,
+    writable: true,
+    enumerable: false,
+    value(this: NextRequest) {
+      return materializeLazyNodeRequest(this[INTERNALS])
+    },
+  },
+  [LAZY_REQUEST_FAST_PROTO]: {
+    configurable: true,
+    writable: true,
+    enumerable: false,
+    value(this: NextRequest) {
+      return this[INTERNALS]?.lazyNode ? LazyNodeNextRequestProto : undefined
+    },
+  },
+  [NODE_INSPECT_CUSTOM]: {
+    configurable: true,
+    writable: true,
+    enumerable: false,
+    value(
+      this: NextRequest,
+      _depth: number,
+      opts: unknown,
+      inspect: (val: unknown, options?: unknown) => string
+    ) {
+      return inspect(materializeLazyNodeRequest(this[INTERNALS]), opts)
+    },
+  },
+})
+
+for (const method of [
+  'text',
+  'json',
+  'arrayBuffer',
+  'blob',
+  'formData',
+  'bytes',
+  'clone',
+] as const) {
+  if (
+    typeof Request === 'function' &&
+    Request.prototype &&
+    typeof (Request.prototype as unknown as Record<string, unknown>)[method] !==
+      'function'
+  ) {
+    continue
+  }
+  Object.defineProperty(LazyNodeNextRequestProto, method, {
+    configurable: true,
+    writable: true,
+    enumerable: false,
+    value(this: NextRequest, ...args: unknown[]) {
+      const native = materializeLazyNodeRequest(this[INTERNALS])
+      const fn = native[method] as (...fnArgs: unknown[]) => unknown
+      return fn.apply(native, args)
+    },
+  })
+}
+
+// Forward any remaining runtime-specific Request.prototype getters/methods
+// (e.g. undici extensions like textStream) by materializing on access so lazy
+// requests never hit a native brand-check TypeError.
+if (typeof Request === 'function' && Request.prototype) {
+  const reqProto = Request.prototype as unknown as Record<string, unknown>
+  for (const key of Object.getOwnPropertyNames(reqProto)) {
+    if (
+      key === 'constructor' ||
+      key === 'url' ||
+      Object.prototype.hasOwnProperty.call(LazyNodeNextRequestProto, key)
+    ) {
+      continue
+    }
+    const desc = Object.getOwnPropertyDescriptor(reqProto, key)
+    if (!desc) continue
+    if (typeof desc.get === 'function') {
+      Object.defineProperty(LazyNodeNextRequestProto, key, {
+        configurable: true,
+        enumerable: desc.enumerable,
+        get(this: NextRequest) {
+          return (
+            materializeLazyNodeRequest(this[INTERNALS]) as unknown as Record<
+              string,
+              unknown
+            >
+          )[key]
+        },
+      })
+    } else if (typeof desc.value === 'function') {
+      Object.defineProperty(LazyNodeNextRequestProto, key, {
+        configurable: true,
+        writable: true,
+        enumerable: desc.enumerable,
+        value(this: NextRequest, ...args: unknown[]) {
+          const native = materializeLazyNodeRequest(
+            this[INTERNALS]
+          ) as unknown as Record<string, (...fnArgs: unknown[]) => unknown>
+          return native[key].apply(native, args)
+        },
+      })
+    }
   }
 }
 
