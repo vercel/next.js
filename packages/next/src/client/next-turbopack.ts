@@ -23,22 +23,10 @@ window.next = {
 // eslint-disable-next-line @next/internal/no-as-any
 ;(self as any).__webpack_hash__ = ''
 
-// for the page loader
-declare let __turbopack_load__: any
-
 type PageChunkData = string | { path: string }
 
-function isChunkScriptInDocument(chunkPath: string): boolean {
-  const expectedPath = '/_next/' + chunkPath
-  return Array.from(document.scripts).some((script) => {
-    if (!script.src) return false
-    try {
-      return new URL(script.src).pathname.endsWith(expectedPath)
-    } catch {
-      return false
-    }
-  })
-}
+// For the page loader.
+declare let __turbopack_load__: (chunk: PageChunkData) => Promise<void>
 
 // Map of page route -> promise that settles once the page's executable chunks
 // finish loading. The route loader consumes these promises in production.
@@ -53,13 +41,14 @@ initialize({})
     // eslint-disable-next-line @next/internal/no-as-any
     ;(self as any).__turbopack_load_page_chunks__ = (
       page: string,
-      chunksData: PageChunkData[]
+      chunksData: PageChunkData[],
+      runtimeChunkPaths?: string[]
     ) => {
       const chunkLoads = chunksData.map((chunkData) => {
         const chunkPath =
           typeof chunkData === 'string' ? chunkData : chunkData.path
         const shouldDelayTimeout =
-          !chunkPath.endsWith('.css') && !isChunkScriptInDocument(chunkPath)
+          !chunkPath.endsWith('.css') && !runtimeChunkPaths?.includes(chunkPath)
         return {
           shouldDelayTimeout,
           promise: __turbopack_load__(chunkData),
@@ -67,9 +56,9 @@ initialize({})
       })
 
       // Preserve loading and error reporting for every chunk. CSS remains
-      // subject to the route timeout, and scripts already in the document do
-      // not represent new page work. Only newly requested executable chunks
-      // postpone that timeout.
+      // subject to the route timeout, and the standalone runtime is already
+      // executing. Ordinary JavaScript can still be pending even if another
+      // route started loading it, so wait for its promise too.
       Promise.all(chunkLoads.map(({ promise }) => promise)).catch((err) =>
         console.error('failed to load chunks for page ' + page, err)
       )
