@@ -1,5 +1,9 @@
 import { nextTestSetup } from 'e2e-utils'
-import { retry, toggleDevToolsIndicatorPopover } from 'next-test-utils'
+import {
+  retry,
+  toggleDevToolsIndicatorPopover,
+  waitForNoRedbox,
+} from 'next-test-utils'
 import { REQUEST_INSIGHT_REQUEST_SPAN_TYPE } from 'next/dist/shared/lib/request-insights'
 import type { RequestInsight } from './request-insights.types'
 
@@ -23,9 +27,8 @@ describe('request insights', () => {
       expect(await group.getAttribute('aria-expanded')).toBe('false')
     })
     expect(await intervals.count()).toBe(0)
-    const mainRows = await browser
-      .locator('nextjs-portal .request-insights-span-row')
-      .count()
+    const rows = browser.locator('nextjs-portal .request-insights-span-row')
+    const mainRows = await rows.count()
     await group.click()
     await retry(async () => {
       expect(await intervals.count()).toBeGreaterThan(0)
@@ -56,17 +59,25 @@ describe('request insights', () => {
     await group.click()
     await retry(async () => {
       expect(await intervals.count()).toBe(0)
-      expect(
-        await browser
-          .locator('nextjs-portal .request-insights-span-row')
-          .count()
-      ).toBe(mainRows)
+      expect(await rows.count()).toBe(mainRows)
     })
   })
+
+  function readSnapshot(): Promise<{ requests: RequestInsight[] }> {
+    return next
+      .fetch('/_next/development/request-insights')
+      .then((res) => res.json())
+  }
 
   // Request Insights receives React timings only over Turbopack's HMR socket.
   // @force-gate turbopack
   it('attributes React performance measures to initial loads, navigation and action responses', async () => {
+    const destination = '/decoder-observations/destination'
+    const observedContent = 'render DecoderObservedContent'
+    const spanType = (span: RequestInsight['spans'][number]) =>
+      span.attributes?.['next.span_type']
+    const isObservedContent = (span: RequestInsight['spans'][number]) =>
+      span.attributes?.['next.span_name'] === observedContent
     type BrowserRequest = {
       requestId: string
       htmlRequestId: string
@@ -87,12 +98,7 @@ describe('request insights', () => {
           }).observe({ type: 'measure' })
         })
         page.on('request', (request) => {
-          if (
-            new URL(request.url()).pathname !==
-            '/decoder-observations/destination'
-          ) {
-            return
-          }
+          if (new URL(request.url()).pathname !== destination) return
           const headers = request.headers()
           const identity = {
             requestId: headers['x-nextjs-request-id'],
@@ -111,14 +117,6 @@ describe('request insights', () => {
         })
       },
     })
-
-    async function readSnapshot() {
-      return (await next
-        .fetch('/_next/development/request-insights')
-        .then((response) => response.json())) as {
-        requests: RequestInsight[]
-      }
-    }
 
     async function existingRequestIds() {
       return new Set(
@@ -141,95 +139,78 @@ describe('request insights', () => {
             kind: 'component',
           }),
         ])
-        const snapshot = await readSnapshot()
-        const matches = snapshot.requests.filter(
+        const { requests } = await readSnapshot()
+        const matches = requests.filter(
           (entry) =>
             !existing.has(entry.requestId) &&
-            entry.kind !== 'instant-insights' &&
-            entry.route === '/decoder-observations/destination' &&
+            entry.kind === 'request' &&
+            entry.route === destination &&
             entry.htmlRequestId === identity.htmlRequestId &&
             entry.spans.some(
               (span) =>
-                span.attributes?.['next.span_type'] ===
-                  REQUEST_INSIGHT_REQUEST_SPAN_TYPE &&
+                spanType(span) === REQUEST_INSIGHT_REQUEST_SPAN_TYPE &&
                 span.attributes?.['http.method'] === identity.method
             ) &&
-            entry.spans.some(
-              (span) =>
-                span.attributes?.['next.span_name'] ===
-                'render DecoderObservedContent'
-            )
+            entry.spans.some(isObservedContent)
         )
         expect(matches).toHaveLength(1)
-        const request = matches[0]
+        const [request] = matches
+        expect(request.source).toBe('page')
         expect(request.requestId).not.toBe(identity.requestId)
-        expect(request).toMatchObject({
-          htmlRequestId: identity.htmlRequestId,
-          route: '/decoder-observations/destination',
-          source: 'page',
-        })
         const parent = request.spans.find(
-          (span) =>
-            span.attributes?.['next.span_type'] ===
-            REQUEST_INSIGHT_REQUEST_SPAN_TYPE
-        )
-        expect(parent?.traceId).toBeTruthy()
-        expect(parent?.spanId).toBeTruthy()
+          (span) => spanType(span) === REQUEST_INSIGHT_REQUEST_SPAN_TYPE
+        )!
+        expect(parent.traceId).toBeTruthy()
+        expect(parent.spanId).toBeTruthy()
         const intervals = request.spans.filter(
           (span) => span.attributes?.['next.rsc.kind'] === 'component'
         )
-        expect(intervals).toEqual(
-          expect.arrayContaining([
-            expect.objectContaining({
-              attributes: expect.objectContaining({
-                'next.span_name': 'render DecoderObservedContent',
-                'next.rsc.observation': 'decoded',
-              }),
-            }),
-          ])
-        )
-        for (const interval of intervals) {
-          expect(interval.traceId).toBe(parent!.traceId)
-          expect(interval.parentSpanId).toBe(parent!.spanId)
-          expect(interval.spanId).toBeTruthy()
+        const observed = intervals.filter(isObservedContent)
+        expect(
+          observed.some(
+            (span) => span.attributes?.['next.rsc.observation'] === 'decoded'
+          )
+        ).toBe(true)
+        for (const span of intervals) {
+          expect(span.traceId).toBe(parent.traceId)
+          expect(span.parentSpanId).toBe(parent.spanId)
+          expect(span.spanId).toBeTruthy()
         }
         expect(new Set(intervals.map((span) => span.spanId)).size).toBe(
           intervals.length
         )
-        const observedContent = intervals.filter(
-          (span) =>
-            span.attributes?.['next.span_name'] ===
-            'render DecoderObservedContent'
-        )
-        const intervalKeys = observedContent.map((span) =>
+        const intervalKeys = observed.map((span) =>
           JSON.stringify([
             span.attributes?.['next.rsc.render_id'],
             span.startTime,
             span.durationMs,
           ])
         )
-        expect(new Set(intervalKeys).size).toBe(intervalKeys.length)
+        expect(new Set(intervalKeys).size).toBe(observed.length)
       })
     }
 
     const initialRequestId = await browser.eval('self.__next_r')
     await retry(async () => {
-      const snapshot = await readSnapshot()
-      expect(snapshot.requests).toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({
-            htmlRequestId: initialRequestId,
-            route: '/decoder-observations',
-            spans: expect.arrayContaining([
-              expect.objectContaining({
-                attributes: expect.objectContaining({
-                  'next.rsc.kind': 'component',
-                }),
-              }),
-            ]),
-          }),
-        ])
+      const { requests } = await readSnapshot()
+      const initial = requests.find(
+        ({ htmlRequestId, route }) =>
+          htmlRequestId === initialRequestId &&
+          route === '/decoder-observations'
       )
+      expect(
+        initial?.spans.some(
+          ({ attributes }) => attributes?.['next.rsc.kind'] === 'component'
+        )
+      ).toBe(true)
+      expect(await browser.eval('window.__riMeasures')).toContainEqual([
+        expect.any(String),
+        expect.objectContaining({
+          version: 1,
+          requestId: initialRequestId,
+          kind: 'component',
+        }),
+      ])
     })
 
     const beforeNavigation = await existingRequestIds()
@@ -274,9 +255,7 @@ describe('request insights', () => {
     })
     await browser.elementById('decoder-navigation').click()
     expect(await browser.elementById('decoder-generation').text()).not.toBe('')
-    const { requests }: { requests: RequestInsight[] } = await next
-      .fetch('/_next/development/request-insights')
-      .then((response) => response.json())
+    const { requests } = await readSnapshot()
     const request = requests.find(
       ({ route, kind }) =>
         route === '/decoder-observations/destination' && kind === 'request'

@@ -119,6 +119,14 @@ export type RequestInsightWindowDelta = RequestInsightDelta & {
 }
 
 export const MAX_REQUEST_INSIGHT_SPANS = 2000
+export const REACT_INCOMPLETE_SPAN_TYPE = 'ReactServerComponents.incomplete'
+
+export function isReactIncompleteSpan(span: RequestInsightSpan | undefined) {
+  return (
+    span?.attributes?.['next.span_type'] === REACT_INCOMPLETE_SPAN_TYPE &&
+    span.attributes['next.rsc.observation_partial'] === true
+  )
+}
 
 export const MAX_LIVE_COMPLETED_REQUEST_INSIGHTS = 500
 

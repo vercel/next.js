@@ -1,7 +1,8 @@
-import type {
-  RequestInsight,
-  RequestInsightFetch,
-  RequestInsightSpan,
+import {
+  REACT_INCOMPLETE_SPAN_TYPE,
+  type RequestInsight,
+  type RequestInsightFetch,
+  type RequestInsightSpan,
 } from '../../../shared/request-insights'
 import { getFetchUrlPresentation } from './fetch-label'
 
@@ -139,7 +140,6 @@ type UnnestedTraceItem = Omit<TraceItem, 'depth'>
 const FETCH_SPAN_TYPE = 'AppRender.fetch'
 const REACT_COMPONENT_SPAN_TYPE = 'ReactServerComponents.component'
 const REACT_AWAIT_SPAN_TYPE = 'ReactServerComponents.await'
-const REACT_INCOMPLETE_SPAN_TYPE = 'ReactServerComponents.incomplete'
 const LOAD_COMPONENTS_SPAN_TYPE = 'LoadComponents.loadComponents'
 const MIDDLEWARE_SPAN_TYPE = 'Middleware.execute'
 const ATTRIBUTE_LABEL_KEYS = [
