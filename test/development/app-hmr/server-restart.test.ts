@@ -1,5 +1,5 @@
 import { FileRef, nextTestSetup } from 'e2e-utils'
-import { retry, waitFor } from 'next-test-utils'
+import { retry } from 'next-test-utils'
 import path from 'path'
 
 describe('app-dir server restart', () => {
@@ -40,9 +40,6 @@ describe('app-dir server restart', () => {
     // Start a new server instance on the same port (forcedPort: 'random' was
     // resolved to a concrete port in setup() so next.start() reuses it).
     await next.start()
-
-    // Wait for the new server to be ready
-    await waitFor(1000)
 
     // Wait for the browser to reload
     await reloadPromise

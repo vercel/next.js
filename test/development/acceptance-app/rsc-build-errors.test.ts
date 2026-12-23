@@ -56,7 +56,7 @@ runRscBuildErrorsTests(({ next }) => {
     const pageFile = 'app/swc/use-client/page.js'
     const content = await next.readFile(pageFile)
     const uncomment = content.replace("// 'use client'", "'use client'")
-    await next.patchFile(pageFile, uncomment)
+    await session.patch(pageFile, uncomment)
 
     await session.waitForRedbox()
     expect(await session.getRedboxSource()).toInclude(

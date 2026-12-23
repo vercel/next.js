@@ -2,6 +2,7 @@ use std::{
     env,
     ffi::{OsStr, OsString},
     path::{Component, Path, PathBuf},
+    sync::Once,
     time::{Duration, SystemTime},
 };
 
@@ -40,7 +41,8 @@ const DELETION_PREFIX: &str = "__stale_";
 /// still finds its cache intact. On CI none are retained.
 ///
 /// **Environment Variables**
-/// - `TURBO_ENGINE_VERSION`: Forces use of a specific database version.
+/// - `TURBO_ENGINE_VERSION`: Forces use of a specific database version, bypassing versioning and
+///   cleanup. Prints a warning once per process when set.
 /// - `TURBO_ENGINE_IGNORE_DIRTY`: Enable filesystem cache in a dirty git repository. Otherwise a
 ///   temporary directory is created.
 /// - `TURBO_ENGINE_DISABLE_VERSIONING`: Ignores versioning and always uses the same "unversioned"
@@ -53,6 +55,14 @@ pub fn handle_db_versioning(
     is_ci: bool,
 ) -> Result<PathBuf> {
     if let Ok(version) = env::var("TURBO_ENGINE_VERSION") {
+        static WARN_VERSION_OVERRIDE: Once = Once::new();
+        WARN_VERSION_OVERRIDE.call_once(|| {
+            eprintln!(
+                "WARNING: TURBO_ENGINE_VERSION is set, bypassing File System Cache versioning. A \
+                 cache created by a different version might be reused. This is a debugging option \
+                 and is not expected to be set otherwise."
+            );
+        });
         return Ok(base_path.join(version));
     }
     let ignore_dirty = env::var("TURBO_ENGINE_IGNORE_DIRTY").ok().is_some();

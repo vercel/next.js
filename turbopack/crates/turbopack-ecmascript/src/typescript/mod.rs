@@ -200,7 +200,7 @@ impl CompilerReference {
 
 #[turbo_tasks::value_impl]
 impl ModuleReference for CompilerReference {
-    #[turbo_tasks::function]
+    #[turbo_tasks::plain_function]
     fn resolve_reference(&self) -> Vc<ModuleResolveResult> {
         cjs_resolve(
             *self.origin,
@@ -235,7 +235,7 @@ impl TsExtendsReference {
 
 #[turbo_tasks::value_impl]
 impl ModuleReference for TsExtendsReference {
-    #[turbo_tasks::function]
+    #[turbo_tasks::plain_function]
     async fn resolve_reference(&self) -> Result<Vc<ModuleResolveResult>> {
         Ok(*ModuleResolveResult::module(ResolvedVc::upcast(
             RawModule::new(*self.config).to_resolved().await?,
@@ -270,7 +270,7 @@ impl TsNodeRequireReference {
 
 #[turbo_tasks::value_impl]
 impl ModuleReference for TsNodeRequireReference {
-    #[turbo_tasks::function]
+    #[turbo_tasks::plain_function]
     fn resolve_reference(&self) -> Vc<ModuleResolveResult> {
         cjs_resolve(
             *self.origin,
@@ -309,7 +309,7 @@ impl TsConfigTypesReference {
 
 #[turbo_tasks::value_impl]
 impl ModuleReference for TsConfigTypesReference {
-    #[turbo_tasks::function]
+    #[turbo_tasks::plain_function]
     fn resolve_reference(&self) -> Vc<ModuleResolveResult> {
         type_resolve(*self.origin, *self.request)
     }

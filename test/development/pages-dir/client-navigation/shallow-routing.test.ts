@@ -1,6 +1,6 @@
 /* eslint-env jest */
 
-import { retry, waitFor } from 'next-test-utils'
+import { retry } from 'next-test-utils'
 import path from 'path'
 import { nextTestSetup } from 'e2e-utils'
 
@@ -12,18 +12,22 @@ describe('Client navigation with shallow routing', () => {
     },
   })
 
-  it('should update the url without running getInitialProps', async () => {
+  async function incrementCounterTwice() {
     const browser = await next.browser('/nav/shallow-routing')
-    await browser
-      .elementByCss('#increase')
-      .click()
-      .elementByCss('#increase')
-      .click()
+    // Each click reads the counter from the last rendered router.query.
+    for (const count of [1, 2]) {
+      await browser.elementByCss('#increase').click()
+      await retry(async () => {
+        expect(await browser.elementByCss('#counter').text()).toBe(
+          `Counter: ${count}`
+        )
+      })
+    }
+    return browser
+  }
 
-    await retry(async () => {
-      const counter = await browser.elementByCss('#counter').text()
-      expect(counter).toBe('Counter: 2')
-    })
+  it('should update the url without running getInitialProps', async () => {
+    const browser = await incrementCounterTwice()
 
     const getInitialPropsRunCount = await browser
       .elementByCss('#get-initial-props-run-count')
@@ -34,17 +38,7 @@ describe('Client navigation with shallow routing', () => {
   })
 
   it('should handle the back button and should not run getInitialProps', async () => {
-    const browser = await next.browser('/nav/shallow-routing')
-    await browser
-      .elementByCss('#increase')
-      .click()
-      .elementByCss('#increase')
-      .click()
-
-    await retry(async () => {
-      const counter = await browser.elementByCss('#counter').text()
-      expect(counter).toBe('Counter: 2')
-    })
+    const browser = await incrementCounterTwice()
 
     await browser.back()
 
@@ -62,13 +56,9 @@ describe('Client navigation with shallow routing', () => {
   })
 
   it('should run getInitialProps always when rending the page to the screen', async () => {
-    const browser = await next.browser('/nav/shallow-routing')
+    const browser = await incrementCounterTwice()
 
     const counter = await browser
-      .elementByCss('#increase')
-      .click()
-      .elementByCss('#increase')
-      .click()
       .elementByCss('#home-link')
       .click()
       .waitForElementByCss('.nav-home')
@@ -96,16 +86,18 @@ describe('Client navigation with shallow routing', () => {
     expect(scrollPosition).toBeGreaterThan(3000)
 
     await browser.elementByCss('#increase').click()
-    await waitFor(500)
+    await retry(async () => {
+      expect(await browser.elementByCss('#counter').text()).toBe('Counter: 1')
+    })
     const newScrollPosition = await browser.eval('window.pageYOffset')
 
     expect(newScrollPosition).toBe(scrollPosition)
 
     await browser.elementByCss('#increase2').click()
-    await waitFor(500)
-    const newScrollPosition2 = await browser.eval('window.pageYOffset')
-
-    expect(newScrollPosition2).toBe(0)
+    await retry(async () => {
+      expect(await browser.elementByCss('#counter').text()).toBe('Counter: 2')
+      expect(await browser.eval('window.pageYOffset')).toBe(0)
+    })
 
     await browser.eval(() =>
       document.querySelector('#invalidShallow').scrollIntoView()
@@ -115,9 +107,9 @@ describe('Client navigation with shallow routing', () => {
     expect(scrollPositionDown).toBeGreaterThan(3000)
 
     await browser.elementByCss('#invalidShallow').click()
-    await waitFor(500)
-    const newScrollPosition3 = await browser.eval('window.pageYOffset')
-
-    expect(newScrollPosition3).toBe(0)
+    await browser.waitForElementByCss('.nav-home')
+    await retry(async () => {
+      expect(await browser.eval('window.pageYOffset')).toBe(0)
+    })
   })
 })

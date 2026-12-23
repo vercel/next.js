@@ -564,6 +564,7 @@ export const configSchema: zod.ZodType<NextConfig> = z.lazy(() =>
     basePath: z.string().optional(),
     bundlePagesRouterDependencies: z.boolean().optional(),
     cacheComponents: z.boolean().optional(),
+    mcpServer: z.boolean().optional(),
     cacheHandler: z.string().min(1).optional(),
     cacheHandlers: z.record(z.string(), z.string().optional()).optional(),
     cacheLife: z

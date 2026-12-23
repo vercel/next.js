@@ -524,85 +524,75 @@ impl SingleModuleGraph {
 
         #[cfg(debug_assertions)]
         {
-            use std::sync::LazyLock;
-            static CHECK_FOR_DUPLICATE_MODULES: LazyLock<bool> = LazyLock::new(|| {
-                match std::env::var_os("TURBOPACK_TEMP_DISABLE_DUPLICATE_MODULES_CHECK") {
-                    Some(v) => v != "1" && v != "true",
-                    None => true,
+            let mut duplicates = FxHashSet::default();
+            let mut set = FxHashSet::default();
+            for &module in modules.keys() {
+                let ident = module.ident_string().await?;
+                if !set.insert(ident.clone()) {
+                    duplicates.insert(ident);
                 }
-            });
-            if *CHECK_FOR_DUPLICATE_MODULES {
-                let mut duplicates = FxHashSet::default();
-                let mut set = FxHashSet::default();
-                for &module in modules.keys() {
-                    let ident = module.ident_string().await?;
-                    if !set.insert(ident.clone()) {
-                        duplicates.insert(ident);
-                    }
-                }
-                if !duplicates.is_empty() {
-                    use turbo_tasks::TryFlatJoinIterExt;
+            }
+            if !duplicates.is_empty() {
+                use turbo_tasks::TryFlatJoinIterExt;
 
-                    let duplicates_clone = duplicates.clone();
-                    let duplicate_modules = modules
-                        .iter()
-                        .map(async |(&m, &idx)| {
-                            let id = m.ident_string().await?;
-                            if duplicates_clone.contains(&id) {
-                                // 3 is arbitrary but it is enough to reveal a little bit
-                                // of detail.
-                                let debug = m.value_debug_format(3).try_to_string().await?;
+                let duplicates_clone = duplicates.clone();
+                let duplicate_modules = modules
+                    .iter()
+                    .map(async |(&m, &idx)| {
+                        let id = m.ident_string().await?;
+                        if duplicates_clone.contains(&id) {
+                            // 3 is arbitrary but it is enough to reveal a little bit
+                            // of detail.
+                            let debug = m.value_debug_format(3).try_to_string().await?;
 
-                                // Collect reverse dependencies (parents) to help
-                                // diagnose how this module entered the graph.
-                                let parent_modules: Vec<_> = graph
-                                    .edges_directed(idx, petgraph::Direction::Incoming)
-                                    .filter_map(|edge| match graph.node_weight(edge.source()) {
-                                        Some(SingleModuleGraphNode::Module(m)) => Some(*m),
-                                        Some(SingleModuleGraphNode::VisitedModule {
-                                            module,
-                                            ..
-                                        }) => Some(*module),
-                                        None => None,
-                                    })
-                                    .collect();
-                                let parents: Vec<String> = parent_modules
-                                    .iter()
-                                    .map(async |p| {
-                                        let ident = p.ident_string().await?;
-                                        Ok((*ident).to_string())
-                                    })
-                                    .try_join()
-                                    .await?;
-
-                                Ok(Some((id, debug, parents)))
-                            } else {
-                                Ok(None)
-                            }
-                        })
-                        .try_flat_join()
-                        .await?;
-                    // group by ident
-                    let mut map: FxHashMap<_, Vec<(String, Vec<String>)>> = FxHashMap::default();
-                    for (key, debug, parents) in duplicate_modules {
-                        map.entry(key).or_default().push((debug, parents));
-                    }
-                    let result = map
-                        .into_iter()
-                        .map(|(ident, modules)| {
-                            let modules = modules
-                                .into_iter()
-                                .map(|(debug, parents)| {
-                                    format!("Module: {debug}, Parents: {parents:?}")
+                            // Collect reverse dependencies (parents) to help
+                            // diagnose how this module entered the graph.
+                            let parent_modules: Vec<_> = graph
+                                .edges_directed(idx, petgraph::Direction::Incoming)
+                                .filter_map(|edge| match graph.node_weight(edge.source()) {
+                                    Some(SingleModuleGraphNode::Module(m)) => Some(*m),
+                                    Some(SingleModuleGraphNode::VisitedModule {
+                                        module, ..
+                                    }) => Some(*module),
+                                    None => None,
                                 })
-                                .collect::<Vec<_>>()
-                                .join("\n");
-                            format!("Ident: {ident}\n{modules}")
-                        })
-                        .collect::<Vec<_>>()
-                        .join("\n\n");
-                    bail!("Duplicate module idents in graph: {result}");
+                                .collect();
+                            let parents: Vec<String> = parent_modules
+                                .iter()
+                                .map(async |p| {
+                                    let ident = p.ident_string().await?;
+                                    Ok((*ident).to_string())
+                                })
+                                .try_join()
+                                .await?;
+
+                            Ok(Some((id, debug, parents)))
+                        } else {
+                            Ok(None)
+                        }
+                    })
+                    .try_flat_join()
+                    .await?;
+                // group by ident
+                let mut map: FxHashMap<_, Vec<(String, Vec<String>)>> = FxHashMap::default();
+                for (key, debug, parents) in duplicate_modules {
+                    map.entry(key).or_default().push((debug, parents));
                 }
+                let result = map
+                    .into_iter()
+                    .map(|(ident, modules)| {
+                        let modules = modules
+                            .into_iter()
+                            .map(|(debug, parents)| {
+                                format!("Module: {debug}, Parents: {parents:?}")
+                            })
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        format!("Ident: {ident}\n{modules}")
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n\n");
+                bail!("Duplicate module idents in graph: {result}");
             }
         }
 
@@ -2635,7 +2625,7 @@ pub mod tests {
     use crate::{
         asset::{Asset, AssetContent},
         chunk::{
-            ChunkItem,
+            ChunkItem, ChunkableModule,
             availability_info::AvailabilityInfo,
             available_chunk_groups::{AvailableChunkGroups, available_chunk_group_indices},
         },
@@ -2643,9 +2633,12 @@ pub mod tests {
         ident::AssetIdent,
         issue::{CollectibleIssuesExt, IssueSeverity},
         module::{ActivatableModule, Module, ModuleSideEffects, Modules},
-        module_graph::chunk_group_info::{
-            AsyncLoaderRelevantChunkGroups, AsyncLoaderRelevantChunkGroupsMap, ChunkGroup,
-            ChunkGroupKey, ChunkGroupKind, EntryHeuristics, chunk_group_at,
+        module_graph::{
+            chunk_group_info::{
+                AsyncLoaderRelevantChunkGroups, AsyncLoaderRelevantChunkGroupsMap, ChunkGroup,
+                ChunkGroupKey, ChunkGroupKind, EntryHeuristics, chunk_group_at,
+            },
+            module_batch::{ModuleBatchGroup, ModuleOrBatch},
         },
         reference::{ModuleReference, ModuleReferences},
         resolve::ModuleResolveResult,
@@ -3621,15 +3614,78 @@ pub mod tests {
     }
 
     /// Creates the mock module for `path`. Files named `collect*.js` become collecting modules
-    /// (namespace `ns`), files named `proxy*.js` activatable modules, everything else a plain
-    /// [`MockModule`].
+    /// (namespace `ns`), files named `proxy*.js` activatable modules, files named `chunk*.js`
+    /// chunkable modules, everything else a plain [`MockModule`].
     fn mock_module(path: FileSystemPath, repo: Vc<TestRepo>) -> Vc<Box<dyn Module>> {
         if path.file_name().starts_with("collect") {
             Vc::upcast(MockCollectingModule::new(path, repo))
         } else if path.file_name().starts_with("proxy") {
             Vc::upcast(MockActivatableModule::new(path, repo))
+        } else if path.file_name().starts_with("chunk") {
+            Vc::upcast(MockChunkableModule::new(path, repo))
         } else {
             Vc::upcast(MockModule::new(path, repo))
+        }
+    }
+
+    /// A [`MockModule`] that is also a [`ChunkableModule`], so that module batches treat it as
+    /// they treat a module with code. It can't be turned into a chunk item.
+    #[turbo_tasks::value]
+    struct MockChunkableModule {
+        inner: ResolvedVc<MockModule>,
+    }
+
+    #[turbo_tasks::value_impl]
+    impl MockChunkableModule {
+        #[turbo_tasks::function]
+        async fn new(path: FileSystemPath, repo: ResolvedVc<TestRepo>) -> Result<Vc<Self>> {
+            Ok(Self {
+                inner: MockModule::new(path, *repo).to_resolved().await?,
+            }
+            .cell())
+        }
+    }
+
+    #[turbo_tasks::value_impl]
+    impl Asset for MockChunkableModule {
+        #[turbo_tasks::function]
+        fn content(&self) -> Vc<AssetContent> {
+            panic!("MockChunkableModule::content shouldn't be called")
+        }
+    }
+
+    #[turbo_tasks::value_impl]
+    impl Module for MockChunkableModule {
+        #[turbo_tasks::function]
+        fn ident(&self) -> Vc<AssetIdent> {
+            self.inner.ident()
+        }
+
+        #[turbo_tasks::function]
+        fn source(&self) -> Vc<crate::source::OptionSource> {
+            Vc::cell(None)
+        }
+
+        #[turbo_tasks::function]
+        fn references(&self) -> Vc<ModuleReferences> {
+            self.inner.references()
+        }
+
+        #[turbo_tasks::function]
+        fn side_effects(self: Vc<Self>) -> Vc<ModuleSideEffects> {
+            ModuleSideEffects::SideEffectful.cell()
+        }
+    }
+
+    #[turbo_tasks::value_impl]
+    impl ChunkableModule for MockChunkableModule {
+        #[turbo_tasks::function]
+        fn as_chunk_item(
+            &self,
+            _module_graph: Vc<ModuleGraph>,
+            _chunking_context: Vc<Box<dyn ChunkingContext>>,
+        ) -> Vc<Box<dyn ChunkItem>> {
+            panic!("MockChunkableModule::as_chunk_item shouldn't be called")
         }
     }
 
@@ -3781,7 +3837,7 @@ pub mod tests {
 
     #[turbo_tasks::value_impl]
     impl ModuleReference for MockModuleReference {
-        #[turbo_tasks::function]
+        #[turbo_tasks::plain_function]
         fn resolve_reference(&self) -> Vc<ModuleResolveResult> {
             *ModuleResolveResult::module(self.asset)
         }
@@ -4645,6 +4701,286 @@ pub mod tests {
                     (iso.to_string(), vec![1], true),
                 ]
             );
+
+            Ok(())
+        })
+        .await
+        .unwrap();
+    }
+
+    /// A module that is an entry of several entry chunk groups, together with a different module
+    /// per group, and of a group of its own (listed last):
+    ///
+    /// ```text
+    /// entry [main, app]     entry [main, page]     entry [main]
+    /// main -> lib           app -> app_lib         page -> page_lib
+    /// ```
+    #[turbo_tasks::function(operation, root)]
+    async fn shared_entry_test_graph() -> Result<Vc<ChunkGroupInfoTestGraph>> {
+        let fs = VirtualFileSystem::new_with_name(rcstr!("test"));
+        let root = fs.root().await?;
+        let repo = TestRepo::new(
+            &root,
+            [
+                ("main.js", vec!["lib.js"]),
+                ("app.js", vec!["app_lib.js"]),
+                ("page.js", vec!["page_lib.js"]),
+            ],
+        );
+        let module = |name: &str| {
+            Vc::upcast::<Box<dyn Module>>(MockModule::new(root.join(name).unwrap(), repo))
+                .to_resolved()
+        };
+        let main = module("main.js").await?;
+        let entry = |modules| ChunkGroupEntry::Entry {
+            modules,
+            heuristics: EntryHeuristics::default(),
+        };
+        let entries = vec![
+            entry(vec![main, module("app.js").await?]),
+            entry(vec![main, module("page.js").await?]),
+            entry(vec![main]),
+        ];
+        let graph = SingleModuleGraph::new_with_entries(
+            GraphEntries::resolved_cell(GraphEntries::new(entries, vec![])),
+            ModuleGraphOptions::default(),
+        );
+        let module_to_name = graph
+            .connect()
+            .await?
+            .modules
+            .keys()
+            .map(async |m| Ok((*m, m.ident().await?.path.path.clone())))
+            .try_join()
+            .await?
+            .into_iter()
+            .collect();
+        let chunk_group_info = ModuleGraph::from_graphs(vec![graph], None)
+            .connect()
+            .chunk_group_info()
+            .await?;
+        Ok(ChunkGroupInfoTestGraph {
+            chunk_group_info,
+            module_to_name,
+        }
+        .cell())
+    }
+
+    /// A module shared as an entry by several entry chunk groups is part of all of them, and so is
+    /// everything it imports.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_chunk_group_info_shared_entry_module() {
+        let tt = turbo_tasks::TurboTasks::new(TurboTasksBackend::new(
+            BackendOptions::default(),
+            noop_backing_storage(),
+        ));
+        tt.run_once(async move {
+            let setup = shared_entry_test_graph().read_strongly_consistent().await?;
+            let names = &setup.module_to_name;
+            let info = setup.chunk_group_info.clone();
+            let chunk_groups = info.chunk_groups.await?;
+            let describe = |index: u32| match chunk_group_at(&chunk_groups, index as usize) {
+                Ok(ChunkGroup::Entry(modules)) => format!(
+                    "entry {}",
+                    modules
+                        .iter()
+                        .map(|m| names[m].to_string())
+                        .collect::<Vec<_>>()
+                        .join(",")
+                ),
+                other => panic!("unexpected chunk group {other:?}"),
+            };
+            let mut membership = info
+                .module_chunk_groups
+                .await?
+                .iter()
+                .map(|(module, groups)| {
+                    let mut groups = groups.iter().map(describe).collect::<Vec<_>>();
+                    groups.sort();
+                    (names[module].to_string(), groups)
+                })
+                .collect::<Vec<_>>();
+            membership.sort();
+
+            let app = "entry main.js,app.js".to_string();
+            let page = "entry main.js,page.js".to_string();
+            let main = "entry main.js".to_string();
+            let all = vec![main.clone(), app.clone(), page.clone()];
+            assert_eq!(
+                membership,
+                vec![
+                    ("app.js".to_string(), vec![app.clone()]),
+                    ("app_lib.js".to_string(), vec![app]),
+                    ("lib.js".to_string(), all.clone()),
+                    ("main.js".to_string(), all),
+                    ("page.js".to_string(), vec![page.clone()]),
+                    ("page_lib.js".to_string(), vec![page]),
+                ]
+            );
+            Ok(())
+        })
+        .await
+        .unwrap();
+    }
+
+    // ---- merge-tagged self-references ----
+
+    /// A module with a merge-tagged isolated self-reference, reached from the entry and from an
+    /// async chunk group:
+    ///
+    /// ```text
+    /// page -> proxy -isolated(merge_tag "m")-> proxy
+    ///  |-async-> lazy -> proxy2 -isolated(merge_tag "m")-> proxy2
+    /// proxy, proxy2 -> lib
+    /// ```
+    #[turbo_tasks::function(operation, root)]
+    async fn self_reference_test_graph() -> Result<Vc<ChunkGroupInfoTestGraph>> {
+        let fs = VirtualFileSystem::new_with_name(rcstr!("test"));
+        let root = fs.root().await?;
+        let merged = ChunkingType::Isolated {
+            _ty: crate::chunk::ChunkGroupType::Entry,
+            merge_tag: Some(rcstr!("m")),
+        };
+        let repo = TestRepo::new_with_chunking_types(
+            &root,
+            [
+                ("page.js", vec!["proxy.js", "lazy.js"]),
+                ("lazy.js", vec!["proxy2.js"]),
+                ("proxy.js", vec!["proxy.js", "lib.js"]),
+                ("proxy2.js", vec!["proxy2.js", "lib.js"]),
+            ],
+            [
+                ("page.js", "lazy.js", ChunkingType::Async),
+                ("proxy.js", "proxy.js", merged.clone()),
+                ("proxy2.js", "proxy2.js", merged),
+            ],
+        );
+        let page =
+            Vc::upcast::<Box<dyn Module>>(MockModule::new(root.join("page.js").unwrap(), repo))
+                .to_resolved()
+                .await?;
+        let graph = SingleModuleGraph::new_with_entries(
+            GraphEntries::resolved_cell(GraphEntries::new(
+                vec![ChunkGroupEntry::Entry {
+                    modules: vec![page],
+                    heuristics: EntryHeuristics::default(),
+                }],
+                vec![],
+            )),
+            ModuleGraphOptions::default(),
+        );
+        let module_to_name = graph
+            .connect()
+            .await?
+            .modules
+            .keys()
+            .map(async |m| Ok((*m, m.ident().await?.path.path.clone())))
+            .try_join()
+            .await?
+            .into_iter()
+            .collect();
+        let module_graph = ModuleGraph::from_graphs(vec![graph], None).connect();
+        let chunk_group_info = module_graph.chunk_group_info().await?;
+        // Batching derives the merged chunk groups from the edges again, it must agree with the
+        // chunk group info.
+        module_graph
+            .module_batches(module_batches::BatchingConfig::new(
+                module_batches::BatchingConfig {
+                    use_heuristic: false,
+                },
+            ))
+            .await?;
+        Ok(ChunkGroupInfoTestGraph {
+            chunk_group_info,
+            module_to_name,
+        }
+        .cell())
+    }
+
+    /// A merge-tagged self-reference creates one merged chunk group per chunk group of the module
+    /// (with the module as its entry), and doesn't nest merged groups into each other, which would
+    /// never terminate.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_chunk_group_info_merged_self_reference() {
+        let tt = turbo_tasks::TurboTasks::new(TurboTasksBackend::new(
+            BackendOptions::default(),
+            noop_backing_storage(),
+        ));
+        // Without the guard against nesting merged groups, computing the chunk group info doesn't
+        // terminate, so this test hangs.
+        tt.run_once(async move {
+            let setup = self_reference_test_graph()
+                .read_strongly_consistent()
+                .await?;
+            let names = &setup.module_to_name;
+            let info = setup.chunk_group_info.clone();
+            let chunk_groups = info.chunk_groups.await?;
+
+            fn describe(
+                info: &[ChunkGroup],
+                index: usize,
+                names: &FxHashMap<ResolvedVc<Box<dyn Module>>, RcStr>,
+            ) -> String {
+                match chunk_group_at(info, index).unwrap() {
+                    ChunkGroup::Entry(modules) => format!(
+                        "entry {}",
+                        modules
+                            .iter()
+                            .map(|m| names[m].to_string())
+                            .collect::<Vec<_>>()
+                            .join(",")
+                    ),
+                    ChunkGroup::Async(module) => format!("async {}", names[module]),
+                    ChunkGroup::IsolatedMerged {
+                        parent,
+                        merge_tag,
+                        entries,
+                    } => format!(
+                        "isolated merged {merge_tag} [{}] of ({})",
+                        entries
+                            .iter()
+                            .map(|m| names[m].to_string())
+                            .collect::<Vec<_>>()
+                            .join(","),
+                        describe(info, *parent, names)
+                    ),
+                    other => panic!("unexpected chunk group {other:?}"),
+                }
+            }
+
+            let mut membership = info
+                .module_chunk_groups
+                .await?
+                .iter()
+                .map(|(module, groups)| {
+                    let mut groups = groups
+                        .iter()
+                        .map(|i| describe(&chunk_groups, i as usize, names))
+                        .collect::<Vec<_>>();
+                    groups.sort();
+                    (names[module].to_string(), groups)
+                })
+                .collect::<Vec<_>>();
+            membership.sort();
+
+            let page = "entry page.js".to_string();
+            let lazy = "async lazy.js".to_string();
+            let proxy = "isolated merged m [proxy.js] of (entry page.js)".to_string();
+            let proxy2 = "isolated merged m [proxy2.js] of (async lazy.js)".to_string();
+            assert_eq!(
+                membership,
+                vec![
+                    ("lazy.js".to_string(), vec![lazy.clone()]),
+                    (
+                        "lib.js".to_string(),
+                        vec![lazy.clone(), page.clone(), proxy.clone(), proxy2.clone()]
+                    ),
+                    ("page.js".to_string(), vec![page.clone()]),
+                    ("proxy.js".to_string(), vec![page.clone(), proxy.clone()]),
+                    ("proxy2.js".to_string(), vec![lazy.clone(), proxy2.clone()]),
+                ]
+            );
+            assert_eq!(chunk_groups.len(), 4);
 
             Ok(())
         })
@@ -5869,6 +6205,118 @@ pub mod tests {
                 task_executions("ChunkGroupInfo::get_async_loader_ancestor_chunk_groups"),
                 loaders1,
                 "the loader chunk groups of `a.js` must not be recomputed"
+            );
+            Ok(())
+        })
+        .await
+    }
+
+    /// Two chunk groups, with the entries `a.js` and `b.js`. Both reference `chunk-s1.js` and
+    /// `chunk-s2.js`, which therefore are one batch group. From step 2 on, both entries reference
+    /// them in the other order, so whichever entry is walked first finds them in the other order.
+    /// `b.js` references `x.js` between the two, so they never become one batch.
+    #[turbo_tasks::function(operation, root)]
+    async fn batch_group_test_graph(step: ResolvedVc<TestStep>) -> Result<Vc<ModuleGraph>> {
+        let fs = VirtualFileSystem::new_with_name(rcstr!("test"));
+        let root = fs.root().await?;
+        let (first, second) = if *step.await?.get() >= 2 {
+            ("chunk-s2.js", "chunk-s1.js")
+        } else {
+            ("chunk-s1.js", "chunk-s2.js")
+        };
+        let repo = TestRepo::new(
+            &root,
+            [
+                ("a.js", vec![first, second]),
+                ("b.js", vec![first, "x.js", second]),
+            ],
+        );
+        let entries = ["a.js", "b.js"]
+            .into_iter()
+            .map(async |name| {
+                Ok(ChunkGroupEntry::Entry {
+                    modules: vec![mock_module(root.join(name)?, repo).to_resolved().await?],
+                    heuristics: EntryHeuristics::default(),
+                })
+            })
+            .try_join()
+            .await?;
+        let graph = SingleModuleGraph::new_with_entries(
+            GraphEntries::from_chunk_groups(entries).resolved_cell(),
+            ModuleGraphOptions::default(),
+        );
+        Ok(ModuleGraph::from_graphs(vec![graph], None).connect())
+    }
+
+    #[turbo_tasks::value]
+    struct BatchGroupTestResult {
+        group: ResolvedVc<ModuleBatchGroup>,
+        /// The file names of the group's modules, sorted.
+        names: Vec<RcStr>,
+    }
+
+    /// The batch group that contains the module named `name`.
+    #[turbo_tasks::function(operation, root)]
+    async fn batch_group_operation(
+        graph: OperationVc<ModuleGraph>,
+        name: RcStr,
+    ) -> Result<Vc<BatchGroupTestResult>> {
+        let graph = graph.connect();
+        let mut found = None;
+        for module in graph.await?.iter_nodes() {
+            if module.ident().await?.path.file_name() == name.as_str() {
+                found = Some(module);
+            }
+        }
+        let module = found.context("the graph has no module of that name")?;
+        let batches = graph
+            .module_batches(BatchingConfig::new(BatchingConfig::default()))
+            .await?;
+        let group = batches
+            .get_batch_group(&ModuleOrBatch::Module(module))
+            .context("the module is in no batch group")?;
+        let mut names = group
+            .await?
+            .items
+            .iter()
+            .map(async |item| match item {
+                ModuleOrBatch::Module(module) => {
+                    Ok(RcStr::from(module.ident().await?.path.file_name()))
+                }
+                _ => anyhow::bail!("expected the group to consist of modules"),
+            })
+            .try_join()
+            .await?;
+        names.sort();
+        Ok(BatchGroupTestResult { group, names }.cell())
+    }
+
+    /// A batch group is the same group for as long as it holds the same modules for the same
+    /// chunk groups. The order in which the modules were found is not part of it: when a module
+    /// references the group's modules in another order, the group is not a new one, which every
+    /// chunk group that contains it would have to chunk again.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_batch_group_is_independent_of_discovery_order() {
+        run_turbo_test(async {
+            let step_op = test_step_operation();
+            let step_vc = step_op.resolve().strongly_consistent().await?;
+            let step = step_op.read_strongly_consistent().await?;
+            step.set(1);
+
+            let group_op =
+                batch_group_operation(batch_group_test_graph(step_vc), rcstr!("chunk-s1.js"));
+            let before = group_op.read_strongly_consistent().await?;
+            assert_eq!(
+                before.names,
+                vec![rcstr!("chunk-s1.js"), rcstr!("chunk-s2.js")]
+            );
+
+            step.set(2);
+            let after = group_op.read_strongly_consistent().await?;
+            assert_eq!(after.names, before.names);
+            assert_eq!(
+                after.group, before.group,
+                "the same modules for the same chunk groups must be the same batch group"
             );
             Ok(())
         })
