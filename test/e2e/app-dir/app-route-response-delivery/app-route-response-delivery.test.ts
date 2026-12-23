@@ -1,7 +1,11 @@
+import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import http from 'node:http'
+import { promisify } from 'node:util'
 import { nextTestSetup } from 'e2e-utils'
 import { retry } from 'next-test-utils'
+
+const execFileAsync = promisify(execFile)
 
 function rawHttpGet(
   baseUrl: string,
@@ -33,7 +37,7 @@ function rawHttpGet(
 }
 
 describe('app-route-response-delivery', () => {
-  const { next, isNextDeploy } = nextTestSetup({
+  const { next, isNextDeploy, isNextDev } = nextTestSetup({
     files: __dirname,
   })
 
@@ -217,5 +221,176 @@ describe('app-route-response-delivery', () => {
       expect(segRes.status).toBe(200)
       expect(await segRes.json()).toEqual({ slug: ['a', 'b'] })
     }
+  })
+
+  it('initializes the current request IncrementalCache before loading cold TLA userland on direct invocations', async () => {
+    const publicRes = await next.fetch('/api/tla-unstable-cache-revalidate')
+    expect(publicRes.status).toBe(200)
+    expect(await publicRes.json()).toEqual({ source: 'default' })
+
+    // NextNodeServer in `next start` attaches `requestMeta.incrementalCache`
+    // before invoking compiled routes, whereas direct serverless/adapter
+    // invocations call the compiled route handler without an upstream cache.
+    // Exercise the real built route bundles directly in isolated child
+    // processes to verify cold TLA `unstable_cache()` uses the current
+    // request's cache even when another route already populated
+    // `globalThis.__incrementalCache`.
+    if (isNextDev || isNextDeploy) {
+      return
+    }
+
+    const previewManifest = JSON.parse(
+      await next.readFile('.next/prerender-manifest.json')
+    ) as { preview: { previewModeId: string } }
+    const previewModeId = previewManifest.preview.previewModeId
+    const cacheKey = randomUUID()
+
+    const runDirectInvocation = async (
+      label: string,
+      steps: Array<{
+        routeFile: string
+        path: string
+        method?: string
+        headers?: Record<string, string>
+      }>
+    ) => {
+      const script = `
+        const http = require('node:http')
+        require('next/dist/build/adapter/setup-node-env.external')
+        const steps = JSON.parse(process.env.NEXT_TEST_STEPS)
+        async function main() {
+          const results = []
+          for (const step of steps) {
+            const mod = require(step.routeFile)
+            const server = http.createServer((req, res) => {
+              Promise.resolve(mod.handler(req, res, {})).catch((err) => {
+                if (!res.writableEnded) {
+                  res.statusCode = 500
+                  res.end(String(err))
+                }
+              })
+            })
+            await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+            const { port } = server.address()
+            try {
+              const res = await new Promise((resolve, reject) => {
+                const req = http.request(
+                  {
+                    host: '127.0.0.1',
+                    port,
+                    path: step.path,
+                    method: step.method || 'GET',
+                    headers: step.headers || {},
+                  },
+                  (response) => {
+                    const chunks = []
+                    response.on('data', (c) => chunks.push(c))
+                    response.on('end', () => {
+                      const text = Buffer.concat(chunks).toString('utf8')
+                      resolve({
+                        status: response.statusCode || 0,
+                        body: text ? JSON.parse(text) : null,
+                      })
+                    })
+                  }
+                )
+                req.on('error', reject)
+                req.end()
+              })
+              results.push(res)
+            } finally {
+              await new Promise((resolve) => server.close(resolve))
+            }
+          }
+          process.stdout.write(JSON.stringify(results))
+        }
+        main().catch((err) => {
+          console.error(err)
+          process.exit(1)
+        })
+      `
+      const { stdout } = await execFileAsync(process.execPath, ['-e', script], {
+        cwd: next.testDir,
+        env: {
+          ...process.env,
+          NODE_ENV: 'production',
+          NEXT_TEST_TLA_CACHE_KEY: cacheKey,
+          NEXT_TEST_TLA_CACHE_LABEL: label,
+          NEXT_TEST_STEPS: JSON.stringify(steps),
+        },
+      })
+      return JSON.parse(stdout) as Array<{
+        status: number
+        body: Record<string, unknown>
+      }>
+    }
+
+    // 1. Seed a fresh persisted unstable_cache entry on disk.
+    const seeded = await runDirectInvocation('persisted', [
+      {
+        routeFile:
+          './.next/server/app/api/tla-unstable-cache-revalidate/route.js',
+        path: '/api/tla-unstable-cache-revalidate',
+      },
+    ])
+    expect(seeded).toEqual([{ status: 200, body: { source: 'persisted' } }])
+
+    // 2. Warm globalThis.__incrementalCache with a non-revalidating request
+    // (a 405 TRACE request also marks customCacheHandlersReady on the route
+    // module before returning without loading userland), then hit the cold TLA
+    // route with a valid on-demand revalidation header: it must recompute.
+    const revalidated = await runDirectInvocation('recomputed', [
+      {
+        routeFile: './.next/server/app/api/buffered-json/route.js',
+        path: '/api/buffered-json',
+      },
+      {
+        routeFile:
+          './.next/server/app/api/tla-unstable-cache-revalidate/route.js',
+        path: '/api/tla-unstable-cache-revalidate',
+        method: 'TRACE',
+      },
+      {
+        routeFile:
+          './.next/server/app/api/tla-unstable-cache-revalidate/route.js',
+        path: '/api/tla-unstable-cache-revalidate',
+        headers: { 'x-prerender-revalidate': previewModeId },
+      },
+    ])
+    expect(revalidated[0].status).toBe(201)
+    expect(revalidated[1].status).toBe(405)
+    expect(revalidated[2]).toEqual({
+      status: 200,
+      body: { source: 'recomputed' },
+    })
+
+    // 3. Reverse direction: warm globalThis.__incrementalCache with an
+    // on-demand revalidation request (without loading TLA userland), then hit
+    // the cold TLA route with a normal request: it must read the persisted
+    // entry instead of recomputing with the previous cache.
+    const persistedHit = await runDirectInvocation('should-not-recompute', [
+      {
+        routeFile: './.next/server/app/api/buffered-json/route.js',
+        path: '/api/buffered-json',
+      },
+      {
+        routeFile:
+          './.next/server/app/api/tla-unstable-cache-revalidate/route.js',
+        path: '/api/tla-unstable-cache-revalidate',
+        method: 'TRACE',
+        headers: { 'x-prerender-revalidate': previewModeId },
+      },
+      {
+        routeFile:
+          './.next/server/app/api/tla-unstable-cache-revalidate/route.js',
+        path: '/api/tla-unstable-cache-revalidate',
+      },
+    ])
+    expect(persistedHit[0].status).toBe(201)
+    expect(persistedHit[1].status).toBe(405)
+    expect(persistedHit[2]).toEqual({
+      status: 200,
+      body: { source: 'recomputed' },
+    })
   })
 })

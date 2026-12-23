@@ -33,7 +33,11 @@ import {
   toNodeOutgoingHttpHeaders,
 } from '../../server/web/utils'
 import { getCacheControlHeader } from '../../server/lib/cache-control'
-import { INFINITE_CACHE, NEXT_CACHE_TAGS_HEADER } from '../../lib/constants'
+import {
+  INFINITE_CACHE,
+  NEXT_CACHE_REVALIDATED_TAGS_HEADER,
+  NEXT_CACHE_TAGS_HEADER,
+} from '../../lib/constants'
 import { NoFallbackError } from '../../shared/lib/no-fallback-error.external'
 import { isRouteCacheOwner } from '../../server/lib/route-cache-key'
 import {
@@ -193,7 +197,7 @@ class AppRouteRenderOpts {
         this._prerenderManifest,
         this._isMinimalMode
       )
-      this._incrementalCache.resetRequestCache()
+      this._incrementalCache?.resetRequestCache()
     }
     return this._incrementalCache
   }
@@ -201,6 +205,41 @@ class AppRouteRenderOpts {
   set incrementalCache(value: any) {
     this._incrementalCache = value
   }
+}
+
+function shouldInitializeIncrementalCacheEagerly(
+  req: IncomingMessage,
+  nextConfig: Parameters<typeof routeModule.isIncrementalCacheReady>[0],
+  isIsr: boolean,
+  isMinimalMode: boolean,
+  isOnDemandRevalidate: boolean
+): boolean {
+  if (
+    isIsr ||
+    !routeModule.isUserlandLoaded() ||
+    routeModule.isDev ||
+    isOnDemandRevalidate ||
+    (isMinimalMode && Boolean(req.headers[NEXT_CACHE_REVALIDATED_TAGS_HEADER]))
+  ) {
+    return true
+  }
+  const globalIncrementalCache = (
+    globalThis as typeof globalThis & {
+      __incrementalCache?: {
+        isOnDemandRevalidate?: boolean
+        revalidatedTags?: readonly string[]
+      }
+    }
+  ).__incrementalCache
+  return (
+    !globalIncrementalCache ||
+    Boolean(globalIncrementalCache.isOnDemandRevalidate) ||
+    Boolean(
+      globalIncrementalCache.revalidatedTags &&
+      globalIncrementalCache.revalidatedTags.length > 0
+    ) ||
+    !routeModule.isIncrementalCacheReady(nextConfig)
+  )
 }
 
 function patchFetch() {
@@ -340,20 +379,24 @@ function handleRequestFast(
 
   const isMinimalMode = Boolean(getRequestMeta(req, 'minimalMode'))
   const existingIncrementalCache = getRequestMeta(req, 'incrementalCache')
-  const hasGlobalIncrementalCache = Boolean(
-    (globalThis as typeof globalThis & { __incrementalCache?: unknown })
-      .__incrementalCache
-  )
 
-  // Delegate ISR, cold incremental cache (before globalThis.__incrementalCache
-  // is initialized, which top-level await userland like unstable_cache() may
-  // read during module evaluation), or on-demand revalidation to the full async
-  // handler, reusing prepareResult so req.url is not mutated twice.
+  // Delegate ISR, cold route userland (whose top-level evaluation / top-level
+  // await may call unstable_cache() before createWorkStore runs and thus reads
+  // globalThis.__incrementalCache), dev mode (where Turbopack HMR may
+  // re-evaluate userland via getUserland), on-demand revalidation, minimal-mode
+  // revalidated-tags requests, stale revalidation global caches, or
+  // uninitialized custom cache handlers to the full async handler, reusing
+  // prepareResult so req.url is not mutated twice.
   if (
     isIsr ||
     (!existingIncrementalCache &&
-      (!hasGlobalIncrementalCache ||
-        !routeModule.isIncrementalCacheReady(nextConfig))) ||
+      shouldInitializeIncrementalCacheEagerly(
+        req,
+        nextConfig,
+        isIsr,
+        isMinimalMode,
+        isOnDemandRevalidate
+      )) ||
     (!isMinimalMode && isOnDemandRevalidate && revalidateOnlyGenerated)
   ) {
     return handleRequest(
@@ -631,16 +674,16 @@ async function handleRequest(
   const isMinimalMode = Boolean(getRequestMeta(req, 'minimalMode'))
 
   const existingIncrementalCache = getRequestMeta(req, 'incrementalCache')
-  const hasGlobalIncrementalCache = Boolean(
-    (globalThis as typeof globalThis & { __incrementalCache?: unknown })
-      .__incrementalCache
-  )
   let eagerIncrementalCache = existingIncrementalCache
   if (
     !eagerIncrementalCache &&
-    (isIsr ||
-      !hasGlobalIncrementalCache ||
-      !routeModule.isIncrementalCacheReady(nextConfig))
+    shouldInitializeIncrementalCacheEagerly(
+      req,
+      nextConfig,
+      isIsr,
+      isMinimalMode,
+      isOnDemandRevalidate
+    )
   ) {
     eagerIncrementalCache = await routeModule.getIncrementalCache(
       req,
@@ -699,7 +742,7 @@ async function handleRequest(
             prerenderManifest,
             isMinimalMode
           )
-          lazyIncrementalCache.resetRequestCache()
+          lazyIncrementalCache?.resetRequestCache()
         }
         return lazyIncrementalCache
       },

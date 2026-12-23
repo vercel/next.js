@@ -568,4 +568,49 @@ describe('RouteModule fast preparation & AppRoute lifecycle regressions', () => 
       }
     }
   })
+
+  it('reports isUserlandLoaded() as false until async userland resolves and stays false on rejection', async () => {
+    const resolvedMod = new AppRouteRouteModule({
+      definition: {
+        kind: RouteKind.APP_ROUTE,
+        page: '/api/cold-tla/route',
+        pathname: '/api/cold-tla',
+        filename: 'route.js',
+        bundlePath: 'app/api/cold-tla/route',
+      },
+      userland: async () => ({
+        generateStaticParams: undefined,
+        GET: () => new Response('ok'),
+      }),
+      distDir: '.next',
+      relativeProjectDir: '.',
+      resolvedPagePath: '/app/api/cold-tla/route.ts',
+      nextConfigOutput: undefined,
+    })
+
+    expect(resolvedMod.isUserlandLoaded()).toBe(false)
+    await resolvedMod.ensureUserland()
+    expect(resolvedMod.isUserlandLoaded()).toBe(true)
+
+    const rejectedMod = new AppRouteRouteModule({
+      definition: {
+        kind: RouteKind.APP_ROUTE,
+        page: '/api/cold-tla-fail/route',
+        pathname: '/api/cold-tla-fail',
+        filename: 'route.js',
+        bundlePath: 'app/api/cold-tla-fail/route',
+      },
+      userland: async () => {
+        throw new Error('load failed')
+      },
+      distDir: '.next',
+      relativeProjectDir: '.',
+      resolvedPagePath: '/app/api/cold-tla-fail/route.ts',
+      nextConfigOutput: undefined,
+    })
+
+    expect(rejectedMod.isUserlandLoaded()).toBe(false)
+    await expect(rejectedMod.ensureUserland()).rejects.toThrow('load failed')
+    expect(rejectedMod.isUserlandLoaded()).toBe(false)
+  })
 })

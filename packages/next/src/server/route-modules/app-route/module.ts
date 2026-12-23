@@ -312,6 +312,15 @@ export class AppRouteRouteModule extends RouteModule<
   }
 
   /**
+   * Returns whether the userland route module has finished loading.
+   *
+   * @internal
+   */
+  public isUserlandLoaded(): boolean {
+    return this._userlandLoaded
+  }
+
+  /**
    * Ensures the userland module is fully loaded before it's accessed via
    * `userland`. Required for route files that use top-level await, where
    * require() returns a promise instead of the module directly. Must be called
