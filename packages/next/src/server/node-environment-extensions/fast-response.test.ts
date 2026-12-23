@@ -70,8 +70,17 @@ describe('FastResponse', () => {
     expect(lockRes.body).toBe(lockStream)
     expect(() => lockRes.clone()).toThrow(TypeError)
     await expect(lockRes.text()).rejects.toThrow(TypeError)
+    // Inspecting a Response with a temporarily locked unread stream must not
+    // materialize or consume the body.
+    const util = require('node:util') as typeof import('node:util')
+    const inspected = util.inspect(lockRes)
+    expect(inspected).toContain('Response')
+    expect(inspected).toContain('locked: true')
+    expect(inspected).toContain('bodyUsed: false')
+    expect(lockRes.bodyUsed).toBe(false)
     lockReader.releaseLock()
     expect(lockRes.bodyUsed).toBe(false)
+    expect(await lockRes.clone().text()).toBe('still-readable')
     expect(await lockRes.text()).toBe('still-readable')
 
     // Externally read and released stream: bodyUsed must be true, clone()/text() fail,
@@ -122,6 +131,16 @@ describe('FastResponse', () => {
         expect(() => getter.call(lazyReq)).not.toThrow()
       }
     }
+
+    const signalBefore = lazyReq.signal
+    const protoSignalGet = Object.getOwnPropertyDescriptor(
+      Request.prototype,
+      'signal'
+    )!.get!
+    expect(protoSignalGet.call(lazyReq)).toBe(signalBefore)
+    lazyReq.clone()
+    expect(lazyReq.signal).toBe(signalBefore)
+    expect(protoSignalGet.call(lazyReq)).toBe(signalBefore)
   })
 
   it('syncs post-materialization header mutations before formData() and blob()', async () => {

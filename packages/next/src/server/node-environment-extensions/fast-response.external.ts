@@ -4,6 +4,7 @@
 // avoiding undici ReadableStream and Headers allocations until materialized.
 
 import stream from 'node:stream'
+import { inspect as nodeInspect, type InspectOptions } from 'node:util'
 
 const isStreamDisturbed = (
   stream as typeof stream & {
@@ -18,6 +19,8 @@ const NATIVE_RESPONSE_PROTO_PATCHED_KEY = Symbol.for(
   'next.response.nativeProtoPatched'
 )
 const LAZY_REQUEST_MATERIALIZE_KEY = Symbol.for('next.request.materialize')
+const LAZY_REQUEST_FAST_PROTO_KEY = Symbol.for('next.request.fastProto')
+const NODE_INSPECT_CUSTOM = Symbol.for('nodejs.util.inspect.custom')
 const FAST_STATE_KEY = Symbol('next.fastResponse.state')
 
 type FastResponseInterop = {
@@ -357,19 +360,30 @@ if (
 
   function materialize(st: FastState): Response {
     if (st.native) return st.native
+    // A temporarily locked but undisturbed ReadableStream can still become
+    // readable once the caller releases the reader lock; never replace it with
+    // a drained placeholder.
+    if (
+      !st.used &&
+      st.body instanceof ReadableStream &&
+      st.body.locked &&
+      !isUnderlyingStreamDisturbed(st)
+    ) {
+      throw new TypeError('Body is unusable: Body has already been read')
+    }
     const hadExistingHeaders = st.headers !== undefined
     const headers = ensureHeaders(st)
-    // Never pass a locked/disturbed/consumed body to NativeResponse, which
-    // would throw synchronously. When a non-null body was consumed, drain a
-    // placeholder body so the materialized native Response stays consumed.
-    const streamUnusable = isUnderlyingStreamUnusable(st)
+    // Never pass a disturbed/consumed body to NativeResponse, which would throw
+    // synchronously. When a non-null body was consumed, drain a placeholder
+    // body so the materialized native Response stays consumed.
+    const streamDisturbed = isUnderlyingStreamDisturbed(st)
     const needsConsumedPlaceholder =
-      (st.used || streamUnusable) &&
+      (st.used || streamDisturbed) &&
       st.body !== null &&
       st.body !== undefined &&
       !isNullBodyStatus(st.status)
     const rawBody =
-      st.used || streamUnusable
+      st.used || streamDisturbed
         ? needsConsumedPlaceholder
           ? ''
           : null
@@ -727,6 +741,48 @@ if (
     [FAST_RESPONSE_INTEROP_KEY](): FastResponseInterop | undefined {
       return this[FAST_STATE_KEY] ? fastResponseInterop : undefined
     }
+
+    [NODE_INSPECT_CUSTOM](
+      depth: number,
+      opts: InspectOptions | undefined,
+      inspectFn?: (val: unknown, options?: InspectOptions) => string
+    ): string {
+      const st = this[FAST_STATE_KEY]
+      if (!st) {
+        const nativeInspect = (
+          nativeProto as unknown as Record<
+            symbol,
+            ((...args: unknown[]) => string) | undefined
+          >
+        )[NODE_INSPECT_CUSTOM]
+        if (typeof nativeInspect === 'function') {
+          return nativeInspect.call(this, depth, opts, inspectFn)
+        }
+        const format = typeof inspectFn === 'function' ? inspectFn : nodeInspect
+        return format(this, { ...opts, customInspect: false })
+      }
+      const format = typeof inspectFn === 'function' ? inspectFn : nodeInspect
+      const inspectOpts: InspectOptions | undefined =
+        opts && typeof opts === 'object'
+          ? { ...opts, depth: opts.depth === null ? 2 : opts.depth }
+          : opts
+      // Read via public getters so temporarily locked ReadableStream bodies
+      // return the original stream without materializing or consuming it.
+      return `Response ${format(
+        {
+          status: this.status,
+          statusText: this.statusText,
+          headers: this.headers,
+          body: this.body,
+          bodyUsed: this.bodyUsed,
+          ok: this.ok,
+          redirected: this.redirected,
+          type: this.type,
+          url: this.url,
+        },
+        inspectOpts
+      )}`
+    }
   }
 
   const fastResponseInterop: FastResponseInterop = {
@@ -841,6 +897,28 @@ if (
             try {
               return origGet.call(this)
             } catch (err) {
+              const getFastProto =
+                typeof this === 'object' && this !== null
+                  ? (this as Record<symbol, unknown>)[
+                      LAZY_REQUEST_FAST_PROTO_KEY
+                    ]
+                  : undefined
+              if (typeof getFastProto === 'function') {
+                const fastProto = (
+                  getFastProto as () =>
+                    | Record<string | symbol, unknown>
+                    | undefined
+                ).call(this)
+                if (fastProto) {
+                  const fastDesc = Object.getOwnPropertyDescriptor(
+                    fastProto,
+                    key
+                  )
+                  if (typeof fastDesc?.get === 'function') {
+                    return fastDesc.get.call(this)
+                  }
+                }
+              }
               const mat =
                 typeof this === 'object' && this !== null
                   ? (this as Record<symbol, unknown>)[

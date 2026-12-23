@@ -199,3 +199,55 @@ it('supports every Request.prototype getter (including duplex, isReloadNavigatio
     ).not.toThrow()
   }
 })
+
+it('preserves lazy Node NextRequest signal identity and abort propagation across materialization', () => {
+  const controller = new AbortController()
+  const fakeReq = {
+    method: 'GET',
+    headers: { host: 'example.com' },
+  } as unknown as IncomingMessage
+  const req = createLazyNodeNextRequest(
+    fakeReq,
+    null,
+    'https://example.com/api',
+    () => controller.signal
+  )
+
+  const signalBefore = req.signal
+  let abortCount = 0
+  const onAbort = () => {
+    abortCount++
+  }
+  signalBefore.addEventListener('abort', onAbort)
+
+  // Materialize via clone() and verify req.signal keeps the exact same AbortSignal identity
+  const cloned = req.clone()
+  expect(req.signal).toBe(signalBefore)
+
+  // Listeners registered before materialization can still be removed via req.signal
+  req.signal.removeEventListener('abort', onAbort)
+
+  let postCloneAborted = false
+  req.signal.addEventListener('abort', () => {
+    postCloneAborted = true
+  })
+  controller.abort('client-disconnected')
+
+  expect(abortCount).toBe(0)
+  expect(postCloneAborted).toBe(true)
+  expect(req.signal.aborted).toBe(true)
+  expect(cloned.signal.aborted).toBe(true)
+
+  // When materialization happens before req.signal is read, signal identity still stays stable
+  const controller2 = new AbortController()
+  const req2 = createLazyNodeNextRequest(
+    fakeReq,
+    null,
+    'https://example.com/api',
+    () => controller2.signal
+  )
+  req2.clone()
+  const s1 = req2.signal
+  const s2 = req2.signal
+  expect(s2).toBe(s1)
+})

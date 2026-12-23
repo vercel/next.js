@@ -12,6 +12,7 @@ const NODE_HEADERS_STATE = Symbol('next.nodeHeadersState')
 // Shared across bundled and external copies of next/server so `new NextRequest(req)`
 // can materialize a lazy Node request created by another module instance.
 const LAZY_REQUEST_MATERIALIZE = Symbol.for('next.request.materialize')
+const LAZY_REQUEST_FAST_PROTO = Symbol.for('next.request.fastProto')
 const VALID_HEADER_NAME = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/
 
 type NodeHeadersState = {
@@ -183,6 +184,7 @@ function materializeLazyNodeRequest(
 ): Request {
   const lazy = internals.lazyNode!
   if (!lazy.native) {
+    const hadExistingSignal = lazy.signal !== undefined
     const signal = (lazy.signal ??= lazy.createSignal())
     const headersView = lazy.headers as
       | (Headers & { [NODE_HEADERS_STATE]?: NodeHeadersState })
@@ -209,6 +211,11 @@ function materializeLazyNodeRequest(
     }
     const native = new Request(internals.url, init)
     lazy.native = native
+    // Preserve signal identity if a caller already obtained `req.signal`
+    // before materialization; otherwise adopt `native.signal`.
+    if (!hadExistingSignal) {
+      lazy.signal = native.signal
+    }
     // Keep any already-exposed NodeHeadersViewProto backed by native.headers
     // so earlier `req.headers` references and `req.cookies` stay in sync.
     if (headersView && headersView[NODE_HEADERS_STATE]) {
@@ -458,8 +465,9 @@ Object.defineProperties(LazyNodeNextRequestProto, {
     enumerable: true,
     get(this: NextRequest) {
       const lazy = this[INTERNALS].lazyNode!
+      if (lazy.signal) return lazy.signal
       if (lazy.native) return lazy.native.signal
-      return (lazy.signal ??= lazy.createSignal())
+      return (lazy.signal = lazy.createSignal())
     },
   },
   body: {
@@ -591,6 +599,14 @@ Object.defineProperties(LazyNodeNextRequestProto, {
     enumerable: false,
     value(this: NextRequest) {
       return materializeLazyNodeRequest(this[INTERNALS])
+    },
+  },
+  [LAZY_REQUEST_FAST_PROTO]: {
+    configurable: true,
+    writable: true,
+    enumerable: false,
+    value(this: NextRequest) {
+      return this[INTERNALS]?.lazyNode ? LazyNodeNextRequestProto : undefined
     },
   },
   [NODE_INSPECT_CUSTOM]: {
