@@ -10,14 +10,19 @@ description: >
 # Next.js performance
 
 Default: diagnose. Edit only on explicit request.
+When `next-dev-loop` hands over Request Insights `get` output, diagnose from that
+output and application source. Report an evidence gap if it lacks the needed
+detail; do not replay the request.
 
 ## Route the bottleneck
 
 - **Server request:** For slow or intermittent App Router requests, keep the
-  current development server running. Reproduce the affected request, then use
-  its local `next experimental-request-insights list --json` to find the page
-  or API request and `next experimental-request-insights get <request-id> --json`
-  to inspect it. `list` returns structured summaries with flags such as
+  current development server running. If `next-dev-loop` supplied `get`
+  output, use it without another query. Otherwise reproduce the affected
+  request, then use its local `next experimental-request-insights list --json`
+  to find the page or API request and
+  `next experimental-request-insights get <request-id> --json` to inspect it.
+  `list` returns structured summaries with flags such as
   `hasOpenTelemetryActivity`. `get` returns the complete request, including any
   OpenTelemetry span categories, attributes, and events.
   If you know the URL of the running dev server, pass `--url <url>` to both
