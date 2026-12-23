@@ -54,6 +54,7 @@ export interface RequestMeta {
   /** Server-owned identity for the development Request Insights timeline. */
   requestInsightsIdentity?: RequestInsightsIdentity
   /** Request span created by next-server, including its local recorder when present. */
+  /** @internal */
   nextServerRequestSpan?: Span
   /**
    * The query that was used to make the request.
