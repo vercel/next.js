@@ -31,7 +31,7 @@ use std::{
 };
 
 use anyhow::{Result, bail};
-use auto_hash_map::AutoMap;
+use auto_hash_map::{AutoMap, AutoSet};
 use gc::DEFAULT_GC_ROOT_TTL;
 pub use gc::{GcPassResult, GcStats, TtlCounter};
 use hashbrown::hash_table::Entry;
@@ -42,10 +42,10 @@ use tokio::time::{Duration, Instant};
 use tracing::{Span, field::display, trace_span};
 use turbo_bincode::TurboBincodeBuffer;
 use turbo_tasks::{
-    CellId, CellKey, DynTaskInputsStorage, RawVc, RawVcUnpacked, ReadCellOptions, ReadCellTracking,
-    ReadConsistency, ReadOutcome, ReadOutputOptions, ReadTracking, SharedReference,
-    TRANSIENT_TASK_BIT, TaskExecutionReason, TaskId, TaskPersistence, TaskPriority, TraitTypeId,
-    TurboTasks, TurboTasksCallApi, TurboTasksPanic, ValueTypeId,
+    CellId, CellKey, DynTaskInputsStorage, Invalidator, RawVc, RawVcUnpacked, ReadCellOptions,
+    ReadCellTracking, ReadConsistency, ReadOutcome, ReadOutputOptions, ReadTracking,
+    SharedReference, TRANSIENT_TASK_BIT, TaskExecutionReason, TaskId, TaskPersistence,
+    TaskPriority, TraitTypeId, TurboTasks, TurboTasksCallApi, TurboTasksPanic, ValueTypeId,
     backend::{
         Backend, CellContent, CellHash, TaskCollectiblesMap, TaskExecutionSpec, TransientTaskType,
         TurboTaskContextError, TurboTaskLocalContextError, TurboTasksError,
@@ -2248,7 +2248,7 @@ impl TurboTasksBackend {
     fn mutate_interior(
         &self,
         task_id: TaskId,
-        mutate: &mut dyn FnMut() -> SmallVec<[TaskId; 4]>,
+        mutate: &mut dyn FnMut(&mut AutoSet<Invalidator>),
         before_invalidation: &mut dyn FnMut(),
         turbo_tasks: &TurboTasks<TurboTasksBackend>,
     ) {
@@ -2268,16 +2268,18 @@ impl TurboTasksBackend {
             let mut task = ctx.task(task_id, TaskDataCategory::Data);
             let _ = task.track_modification(SpecificTaskDataCategory::Data, "mutate_interior");
         }
-        let invalidated = {
-            let _scope = InteriorMutationScope::enter();
-            mutate()
+        // Declared after `ctx`, so that it's dropped before it, also when `mutate` panics.
+        let mut invalidate_on_drop = InvalidateOnDrop {
+            backend: self,
+            turbo_tasks,
+            invalidators: AutoSet::new(),
         };
-        before_invalidation();
-        if !invalidated.is_empty() {
-            // This begins nested operations. They are admitted even when a snapshot is waiting,
-            // because it only closes admission once no operation is active.
-            self.invalidate_tasks(&invalidated, turbo_tasks);
+        {
+            let _scope = InteriorMutationScope::enter();
+            mutate(&mut invalidate_on_drop.invalidators);
         }
+        before_invalidation();
+        drop(invalidate_on_drop);
         drop(ctx);
     }
 
@@ -4314,6 +4316,29 @@ impl TurboTasksBackend {
     }
 }
 
+/// Invalidates the readers of an interior value when this is dropped, also when changing the value
+/// panics. See [`TurboTasksBackend::mutate_interior`].
+///
+/// Must be dropped after the [`InteriorMutationScope`], since this takes task locks, but before the
+/// [`ExecuteContext`] that keeps snapshots from seeing the change without the invalidations.
+struct InvalidateOnDrop<'a> {
+    backend: &'a TurboTasksBackend,
+    turbo_tasks: &'a TurboTasks<TurboTasksBackend>,
+    invalidators: AutoSet<Invalidator>,
+}
+
+impl Drop for InvalidateOnDrop<'_> {
+    fn drop(&mut self) {
+        if self.invalidators.is_empty() {
+            return;
+        }
+        let tasks: SmallVec<[TaskId; 4]> = self.invalidators.iter().map(|i| i.task_id()).collect();
+        // This begins nested operations. They are admitted even when a snapshot is waiting,
+        // because it only closes admission once no operation is active.
+        self.backend.invalidate_tasks(&tasks, self.turbo_tasks);
+    }
+}
+
 impl Backend for TurboTasksBackend {
     fn startup(&self, turbo_tasks: &TurboTasks<Self>) {
         self.startup(turbo_tasks);
@@ -4358,7 +4383,7 @@ impl Backend for TurboTasksBackend {
     fn mutate_interior(
         &self,
         task_id: TaskId,
-        mutate: &mut dyn FnMut() -> SmallVec<[TaskId; 4]>,
+        mutate: &mut dyn FnMut(&mut AutoSet<Invalidator>),
         before_invalidation: &mut dyn FnMut(),
         turbo_tasks: &TurboTasks<Self>,
     ) {

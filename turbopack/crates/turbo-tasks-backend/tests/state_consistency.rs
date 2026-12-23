@@ -78,7 +78,8 @@ const OVERLAPPING_CHANGES: u32 = 6;
 const PANICKING_CHANGE: u32 = 7;
 const EQUAL_VALUE: u32 = 8;
 const TRANSIENT_READ_DURING_CHANGE: u32 = 9;
-static GATES: [Gate; 10] = [const { Gate::new() }; 10];
+const PANICKING_PERSISTED_CHANGE: u32 = 10;
+static GATES: [Gate; 11] = [const { Gate::new() }; 11];
 
 #[turbo_tasks::value(evict = "never")]
 struct Input {
@@ -572,6 +573,32 @@ async fn panicking_change() {
     })
     .await;
     assert_eq!(transient_result(&tt, TEST, &offset, 0).await, 2);
+    tt.stop_and_wait().await;
+}
+
+/// A change of a `State` that panics after the value has changed must still invalidate the readers.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn panicking_change_of_persisted_state() {
+    const TEST: u32 = PANICKING_PERSISTED_CHANGE;
+    let dir = create_persistence_dir("state_panicking_persisted_change");
+    let tt = reopen_tt_with_gc(&dir);
+    assert_eq!(persisted_result(&tt, TEST).await, 0);
+
+    run(&tt, async move {
+        let input = create_input(TEST).read_strongly_consistent().await?;
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            input
+                .state
+                .set_with_hook_for_testing(1, || panic!("expected panic in a State change"));
+        }));
+        assert!(result.is_err());
+        Ok(())
+    })
+    .await;
+    assert_eq!(persisted_result(&tt, TEST).await, 1);
+
+    set_state(&tt, TEST, 2).await;
+    assert_eq!(persisted_result(&tt, TEST).await, 2);
     tt.stop_and_wait().await;
 }
 

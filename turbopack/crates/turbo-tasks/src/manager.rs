@@ -19,7 +19,7 @@ use std::{
 };
 
 use anyhow::{Result, anyhow, bail};
-use auto_hash_map::AutoMap;
+use auto_hash_map::{AutoMap, AutoSet};
 use bincode::{Decode, Encode};
 use either::Either;
 use futures::{FutureExt, TryFutureExt};
@@ -43,6 +43,7 @@ use crate::{
     event::{Event, EventDescriptor, EventListener},
     id::{ExecutionId, LocalTaskId, TraitTypeId},
     interior_mutation::InteriorMutator,
+    invalidation::Invalidator,
     keyed::{KeyedEq, key_hash},
     local_task_tracker::LocalTaskTracker,
     macro_helpers::NativeFunction,
@@ -138,11 +139,11 @@ pub trait TurboTasksApi: TurboTasksCallApi + Sync + Send {
     );
 
     /// Runs `mutate` as a change to data owned by `task` that the backend must persist, and
-    /// invalidates the tasks it returns. See [`Backend::mutate_interior`].
+    /// invalidates the tasks it adds to the list. See [`Backend::mutate_interior`].
     fn mutate_interior(
         &self,
         task: TaskId,
-        mutate: &mut dyn FnMut() -> SmallVec<[TaskId; 4]>,
+        mutate: &mut dyn FnMut(&mut AutoSet<Invalidator>),
         before_invalidation: &mut dyn FnMut(),
     );
 
@@ -2318,7 +2319,7 @@ impl<B: Backend + 'static> TurboTasksApi for TurboTasks<B> {
     fn mutate_interior(
         &self,
         task: TaskId,
-        mutate: &mut dyn FnMut() -> SmallVec<[TaskId; 4]>,
+        mutate: &mut dyn FnMut(&mut AutoSet<Invalidator>),
         before_invalidation: &mut dyn FnMut(),
     ) {
         self.backend

@@ -171,8 +171,8 @@ impl Drop for UnfinishedChange<'_> {
 /// also when the change panics.
 ///
 /// Must be dropped *outside* the [`StateInner`] mutex guard; see
-/// [`debug_assert_no_state_lock_held`]. A [`State`] doesn't use this: its readers are invalidated
-/// by the backend, in the same step as the change.
+/// [`debug_assert_no_state_lock_held`]. A [`State`] doesn't use this: the backend has its own
+/// guard, which invalidates the readers in the same step as the change.
 struct InvalidateOnDrop(AutoSet<Invalidator>);
 
 impl Drop for InvalidateOnDrop {
@@ -374,17 +374,16 @@ impl<T> State<T> {
         before_invalidation: impl FnOnce(),
     ) -> R {
         debug_assert_no_state_lock_held();
-        let (result, _unfinished_change) = self.interior_mutator.mutate_and_invalidate_with_hook(
-            || {
-                // Returned with the result, so it's dropped after the readers were invalidated.
-                let unfinished_change = UnfinishedChange::new(&self.unfinished_changes);
-                let mut invalidators = AutoSet::new();
-                let result = mutate(&mut self.lock(), &mut invalidators);
-                ((result, unfinished_change), invalidators)
+        // Declared outside of the closure, so it's dropped after the readers were invalidated, also
+        // when the change panics.
+        let mut _unfinished_change = None;
+        self.interior_mutator.mutate_and_invalidate_with_hook(
+            |invalidators| {
+                _unfinished_change = Some(UnfinishedChange::new(&self.unfinished_changes));
+                mutate(&mut self.lock(), invalidators)
             },
             before_invalidation,
-        );
-        result
+        )
     }
 
     /// Reads the value for the current task, which must be registered as a reader. Also returns

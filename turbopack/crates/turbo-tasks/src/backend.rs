@@ -9,7 +9,7 @@ use std::{
 };
 
 use anyhow::{Result, anyhow};
-use auto_hash_map::AutoMap;
+use auto_hash_map::{AutoMap, AutoSet};
 use bincode::{
     Decode, Encode,
     de::Decoder,
@@ -24,7 +24,7 @@ use turbo_bincode::{TurboBincodeDecoder, TurboBincodeEncoder};
 use turbo_rcstr::RcStr;
 
 use crate::{
-    CellId, CellKey, RawVc, ReadCellOptions, ReadOutcome, ReadOutputOptions, ReadRef,
+    CellId, CellKey, Invalidator, RawVc, ReadCellOptions, ReadOutcome, ReadOutputOptions, ReadRef,
     SharedReference, TaskId, TaskPriority, TraitRef, TraitTypeId, TurboTasksCallApi,
     TurboTasksPanic, ValueTypeId, ValueTypePersistence, VcValueTrait, VcValueType,
     dyn_task_inputs::DynTaskInputsStorage,
@@ -428,8 +428,9 @@ pub trait Backend: Sized + Sync + Send {
 
     /// Runs `mutate`, which changes data owned by `task` outside of the backend's view (such as
     /// the interior of a [`State`][crate::State] stored in one of its cells), and records that the
-    /// task's persisted form is out of date. Then invalidates the tasks that `mutate` returns,
-    /// which read the data before it changed. They must not contain duplicates.
+    /// task's persisted form is out of date. Then invalidates the tasks that `mutate` adds to the
+    /// list, which read the data before it changed. They are invalidated even when `mutate` panics,
+    /// since the data might have changed in this case too.
     ///
     /// The `mutate` callback must not call into `turbo_tasks`.
     ///
@@ -438,7 +439,7 @@ pub trait Backend: Sized + Sync + Send {
     fn mutate_interior(
         &self,
         task: TaskId,
-        mutate: &mut dyn FnMut() -> SmallVec<[TaskId; 4]>,
+        mutate: &mut dyn FnMut(&mut AutoSet<Invalidator>),
         before_invalidation: &mut dyn FnMut(),
         turbo_tasks: &TurboTasks<Self>,
     );
