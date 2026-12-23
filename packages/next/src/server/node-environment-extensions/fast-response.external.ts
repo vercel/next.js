@@ -19,6 +19,7 @@ const NATIVE_RESPONSE_PROTO_PATCHED_KEY = Symbol.for(
   'next.response.nativeProtoPatched'
 )
 const LINKED_HEADERS_MAP_KEY = Symbol.for('next.headers.linkedTargets')
+const HEADERS_MATERIALIZE_KEY = Symbol.for('next.headers.materialize')
 const LAZY_REQUEST_MATERIALIZE_KEY = Symbol.for('next.request.materialize')
 const LAZY_REQUEST_FAST_PROTO_KEY = Symbol.for('next.request.fastProto')
 const NODE_INSPECT_CUSTOM = Symbol.for('nodejs.util.inspect.custom')
@@ -52,24 +53,41 @@ function ensureLinkedHeadersMap(): WeakMap<Headers, Headers> | undefined {
       name: string,
       value: string
     ) => void
+    const wrapper = function (this: Headers, name: string, value: string) {
+      if (typeof this === 'object' && this !== null) {
+        const materializeHeaders = (this as unknown as Record<symbol, unknown>)[
+          HEADERS_MATERIALIZE_KEY
+        ]
+        if (typeof materializeHeaders === 'function') {
+          const targetHeaders = (materializeHeaders as () => Headers).call(this)
+          return orig.apply(
+            targetHeaders,
+            arguments as unknown as [string, string]
+          )
+        }
+      }
+      if (arguments.length < 2 || typeof this !== 'object' || this === null) {
+        return orig.apply(this, arguments as unknown as [string, string])
+      }
+      const target = linkedTargets.get(this)
+      if (!target) {
+        return orig.call(this, name, value)
+      }
+      const key = `${name}`
+      const val = `${value}`
+      const result = orig.call(this, key, val)
+      orig.call(target, key, val)
+      return result
+    }
+    Object.defineProperty(wrapper, 'name', {
+      value: method,
+      configurable: true,
+    })
     Object.defineProperty(proto, method, {
       configurable: true,
       writable: true,
       enumerable: desc.enumerable,
-      value(this: Headers, name: string, value: string) {
-        if (arguments.length < 2 || typeof this !== 'object' || this === null) {
-          return orig.apply(this, arguments as unknown as [string, string])
-        }
-        const target = linkedTargets.get(this)
-        if (!target) {
-          return orig.call(this, name, value)
-        }
-        const key = `${name}`
-        const val = `${value}`
-        const result = orig.call(this, key, val)
-        orig.call(target, key, val)
-        return result
-      },
+      value: wrapper,
     })
   }
 
@@ -80,23 +98,92 @@ function ensureLinkedHeadersMap(): WeakMap<Headers, Headers> | undefined {
     typeof deleteDesc.value === 'function'
   ) {
     const origDelete = deleteDesc.value as (this: Headers, name: string) => void
+    const deleteWrapper = function (this: Headers, name: string) {
+      if (typeof this === 'object' && this !== null) {
+        const materializeHeaders = (this as unknown as Record<symbol, unknown>)[
+          HEADERS_MATERIALIZE_KEY
+        ]
+        if (typeof materializeHeaders === 'function') {
+          const targetHeaders = (materializeHeaders as () => Headers).call(this)
+          return origDelete.apply(
+            targetHeaders,
+            arguments as unknown as [string]
+          )
+        }
+      }
+      if (arguments.length < 1 || typeof this !== 'object' || this === null) {
+        return origDelete.apply(this, arguments as unknown as [string])
+      }
+      const target = linkedTargets.get(this)
+      if (!target) {
+        return origDelete.call(this, name)
+      }
+      const key = `${name}`
+      const result = origDelete.call(this, key)
+      origDelete.call(target, key)
+      return result
+    }
+    Object.defineProperty(deleteWrapper, 'name', {
+      value: 'delete',
+      configurable: true,
+    })
     Object.defineProperty(proto, 'delete', {
       configurable: true,
       writable: true,
       enumerable: deleteDesc.enumerable,
-      value(this: Headers, name: string) {
-        if (arguments.length < 1 || typeof this !== 'object' || this === null) {
-          return origDelete.apply(this, arguments as unknown as [string])
+      value: deleteWrapper,
+    })
+  }
+
+  for (const readMethod of [
+    'get',
+    'has',
+    'getSetCookie',
+    'entries',
+    'keys',
+    'values',
+    'forEach',
+  ] as const) {
+    const desc = Object.getOwnPropertyDescriptor(proto, readMethod)
+    if (!desc || !desc.configurable || typeof desc.value !== 'function') {
+      continue
+    }
+    const origRead = desc.value as (...args: unknown[]) => unknown
+    const readWrapper = function (this: Headers, ...args: unknown[]) {
+      if (typeof this === 'object' && this !== null) {
+        const materializeHeaders = (this as unknown as Record<symbol, unknown>)[
+          HEADERS_MATERIALIZE_KEY
+        ]
+        if (typeof materializeHeaders === 'function') {
+          const targetHeaders = (materializeHeaders as () => Headers).call(this)
+          if (readMethod === 'forEach' && typeof args[0] === 'function') {
+            const cb = args[0] as (
+              value: string,
+              key: string,
+              parent: Headers
+            ) => void
+            const thisArg = args[1]
+            return origRead.call(
+              targetHeaders,
+              (value: string, key: string) => {
+                cb.call(thisArg, value, key, this)
+              }
+            )
+          }
+          return origRead.apply(targetHeaders, args)
         }
-        const target = linkedTargets.get(this)
-        if (!target) {
-          return origDelete.call(this, name)
-        }
-        const key = `${name}`
-        const result = origDelete.call(this, key)
-        origDelete.call(target, key)
-        return result
-      },
+      }
+      return origRead.apply(this, args)
+    }
+    Object.defineProperty(readWrapper, 'name', {
+      value: readMethod,
+      configurable: true,
+    })
+    Object.defineProperty(proto, readMethod, {
+      configurable: true,
+      writable: true,
+      enumerable: desc.enumerable,
+      value: readWrapper,
     })
   }
 
@@ -479,9 +566,8 @@ if (
     // body so the materialized native Response stays consumed.
     const streamDisturbed = isUnderlyingStreamDisturbed(st)
     const needsConsumedPlaceholder =
-      (st.used || streamDisturbed) &&
-      st.body !== null &&
-      st.body !== undefined &&
+      (st.used ||
+        (streamDisturbed && st.body !== null && st.body !== undefined)) &&
       !isNullBodyStatus(st.status)
     const rawBody =
       st.used || streamDisturbed
@@ -802,13 +888,19 @@ if (
     }
 
     [FAST_SEND_KEY]() {
+      if (!Object.prototype.hasOwnProperty.call(this, FAST_STATE_KEY)) {
+        return undefined
+      }
       const st = this[FAST_STATE_KEY]
       if (
         !st ||
         st.native !== undefined ||
         st.used ||
         isUnderlyingStreamUnusable(st) ||
-        Object.prototype.hasOwnProperty.call(this, 'body')
+        Object.prototype.hasOwnProperty.call(this, 'body') ||
+        Object.prototype.hasOwnProperty.call(this, 'status') ||
+        Object.prototype.hasOwnProperty.call(this, 'statusText') ||
+        Object.prototype.hasOwnProperty.call(this, 'headers')
       ) {
         return undefined
       }
@@ -844,6 +936,7 @@ if (
         markUsed: () => {
           if (rawBody !== null) {
             st.used = true
+            st.body = undefined
           }
         },
       }
@@ -955,6 +1048,27 @@ if (
         ).textStream()
       },
     })
+  }
+
+  // Match WebIDL enumerability on NativeResponse.prototype (ES class getters
+  // and methods default to enumerable: false).
+  for (const key of Object.getOwnPropertyNames(FastResponse.prototype)) {
+    if (key === 'constructor') continue
+    const nativeDesc = Object.getOwnPropertyDescriptor(nativeProto, key)
+    const fastDesc = Object.getOwnPropertyDescriptor(
+      FastResponse.prototype,
+      key
+    )
+    if (
+      nativeDesc &&
+      fastDesc &&
+      fastDesc.enumerable !== nativeDesc.enumerable
+    ) {
+      Object.defineProperty(FastResponse.prototype, key, {
+        ...fastDesc,
+        enumerable: nativeDesc.enumerable,
+      })
+    }
   }
 
   Object.setPrototypeOf(FastResponse, NativeResponse)

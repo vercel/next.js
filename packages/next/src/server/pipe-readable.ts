@@ -270,6 +270,11 @@ export function streamToNodeResponse(
           }
         }
 
+        if (!(result.value instanceof Uint8Array)) {
+          fail(new TypeError('ReadableStream chunk is not a Uint8Array'))
+          return
+        }
+
         let ok: boolean
         try {
           ok = res.write(result.value)
@@ -279,7 +284,9 @@ export function streamToNodeResponse(
         }
 
         if (ok) {
-          reader.read().then(onRead, fail)
+          if (!closed && !settled) {
+            reader.read().then(onRead, fail)
+          }
         } else if (!closed) {
           waitingDrain = true
           if (!drainAttached) {
@@ -383,6 +390,9 @@ async function streamToNodeResponseFull(
     }
 
     while (!chunk.done && !closed) {
+      if (!(chunk.value instanceof Uint8Array)) {
+        throw new TypeError('ReadableStream chunk is not a Uint8Array')
+      }
       const ok = res.write(chunk.value)
       if (hasCompression) {
         ;(res as ServerResponse & { flush: () => void }).flush()

@@ -85,7 +85,7 @@ function isValidFastHeaderValue(value: string): boolean {
   }
   for (let i = 0; i < len; i++) {
     const c = value.charCodeAt(i)
-    if (c === 0 || c === 10 || c === 13 || c > 127) return false
+    if ((c < 32 && c !== 9) || c >= 127) return false
   }
   return true
 }
@@ -272,10 +272,16 @@ export function sendResponseSyncOrAsync(
             return
           }
           fast.markUsed()
+          // Set status and headers without calling writeHead() yet so
+          // headersSent stays false if the stream errors before chunk 1 (letting
+          // callers still send a 500) and empty streams get Content-Length: 0.
+          // Node still coalesces headers with the first write() when uncompressed.
+          originalResponse.statusCode = fast.status
           if (fast.statusText) {
-            originalResponse.writeHead(fast.status, fast.statusText, rawHeaders)
-          } else {
-            originalResponse.writeHead(fast.status, rawHeaders)
+            originalResponse.statusMessage = fast.statusText
+          }
+          for (let i = 0; i < rawHeaders.length; i += 2) {
+            originalResponse.setHeader(rawHeaders[i], rawHeaders[i + 1])
           }
           return streamToNodeResponse(
             fast.rawStream,

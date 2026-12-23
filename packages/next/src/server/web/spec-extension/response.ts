@@ -247,24 +247,29 @@ function ensureLinkedHeadersMap(): WeakMap<Headers, Headers> | undefined {
       name: string,
       value: string
     ) => void
+    const wrapper = function (this: Headers, name: string, value: string) {
+      if (arguments.length < 2 || typeof this !== 'object' || this === null) {
+        return orig.apply(this, arguments as unknown as [string, string])
+      }
+      const target = linkedTargets.get(this)
+      if (!target) {
+        return orig.call(this, name, value)
+      }
+      const key = `${name}`
+      const val = `${value}`
+      const result = orig.call(this, key, val)
+      orig.call(target, key, val)
+      return result
+    }
+    Object.defineProperty(wrapper, 'name', {
+      value: method,
+      configurable: true,
+    })
     Object.defineProperty(proto, method, {
       configurable: true,
       writable: true,
       enumerable: desc.enumerable,
-      value(this: Headers, name: string, value: string) {
-        if (arguments.length < 2 || typeof this !== 'object' || this === null) {
-          return orig.apply(this, arguments as unknown as [string, string])
-        }
-        const target = linkedTargets.get(this)
-        if (!target) {
-          return orig.call(this, name, value)
-        }
-        const key = `${name}`
-        const val = `${value}`
-        const result = orig.call(this, key, val)
-        orig.call(target, key, val)
-        return result
-      },
+      value: wrapper,
     })
   }
 
@@ -275,23 +280,28 @@ function ensureLinkedHeadersMap(): WeakMap<Headers, Headers> | undefined {
     typeof deleteDesc.value === 'function'
   ) {
     const origDelete = deleteDesc.value as (this: Headers, name: string) => void
+    const deleteWrapper = function (this: Headers, name: string) {
+      if (arguments.length < 1 || typeof this !== 'object' || this === null) {
+        return origDelete.apply(this, arguments as unknown as [string])
+      }
+      const target = linkedTargets.get(this)
+      if (!target) {
+        return origDelete.call(this, name)
+      }
+      const key = `${name}`
+      const result = origDelete.call(this, key)
+      origDelete.call(target, key)
+      return result
+    }
+    Object.defineProperty(deleteWrapper, 'name', {
+      value: 'delete',
+      configurable: true,
+    })
     Object.defineProperty(proto, 'delete', {
       configurable: true,
       writable: true,
       enumerable: deleteDesc.enumerable,
-      value(this: Headers, name: string) {
-        if (arguments.length < 1 || typeof this !== 'object' || this === null) {
-          return origDelete.apply(this, arguments as unknown as [string])
-        }
-        const target = linkedTargets.get(this)
-        if (!target) {
-          return origDelete.call(this, name)
-        }
-        const key = `${name}`
-        const result = origDelete.call(this, key)
-        origDelete.call(target, key)
-        return result
-      },
+      value: deleteWrapper,
     })
   }
 
@@ -456,13 +466,19 @@ export class NextResponse<Body = unknown> extends Response {
 
   /** @internal */
   [NEXT_RESPONSE_FAST_SEND](): FastSendPayload | undefined {
+    if (!Object.prototype.hasOwnProperty.call(this, INTERNALS)) {
+      return undefined
+    }
     const fast = this[INTERNALS]?.fast
     if (
       !fast ||
       fast.native !== undefined ||
       fast.bodyUsed ||
       fast.rawBody === undefined ||
-      Object.prototype.hasOwnProperty.call(this, 'body')
+      Object.prototype.hasOwnProperty.call(this, 'body') ||
+      Object.prototype.hasOwnProperty.call(this, 'status') ||
+      Object.prototype.hasOwnProperty.call(this, 'statusText') ||
+      Object.prototype.hasOwnProperty.call(this, 'headers')
     ) {
       return undefined
     }
@@ -482,6 +498,12 @@ export class NextResponse<Body = unknown> extends Response {
 
   /** @internal */
   [NEXT_RESPONSE_NO_MIDDLEWARE_HEADERS](): boolean {
+    if (!Object.prototype.hasOwnProperty.call(this, INTERNALS)) {
+      return false
+    }
+    if (Object.prototype.hasOwnProperty.call(this, 'headers')) {
+      return false
+    }
     const fast = this[INTERNALS]?.fast
     return Boolean(fast && !fast.native && !fast.headers && !fast.headersInit)
   }
