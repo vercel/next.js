@@ -3672,8 +3672,7 @@ impl AppEndpoint {
                 let page_is_shared_group = chunk_group_info
                     .get_chunk_groups_for_module(Vc::upcast(*page))
                     .await?
-                    .iter()
-                    .any(|&group| group == page_group_id);
+                    .contains(&page_group_id);
                 if page_is_shared_group {
                     rsc_entry_availability_info = rsc_entry_availability_info
                         .with_chunk_group(module_graphs.full, page_group)
