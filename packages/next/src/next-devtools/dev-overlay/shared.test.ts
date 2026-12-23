@@ -411,6 +411,33 @@ describe('updateRequestInsights', () => {
     ).toBe(false)
   })
 
+  it('applies the configured limit to live completed requests', () => {
+    const key = '__NEXT_REQUEST_INSIGHTS_MAX_REQUESTS'
+    const previous = process.env[key]
+    process.env[key] = '2'
+    try {
+      const active = { ...createRequestInsight(25), requestId: 'active' }
+      const requests = [1, 2, 3].reduce<RequestInsight[]>(
+        (current, id) =>
+          updateRequestInsights(current, {
+            ...createRequestInsight(25),
+            requestId: `completed-${id}`,
+            completedAt: id,
+            source: 'app-route',
+          })!,
+        [{ ...active, completedAt: undefined }]
+      )
+      expect(requests.map(({ requestId }) => requestId)).toEqual([
+        'active',
+        'completed-2',
+        'completed-3',
+      ])
+    } finally {
+      if (previous === undefined) delete process.env[key]
+      else process.env[key] = previous
+    }
+  })
+
   it('keeps the newest RSC and HTML page requests when trimming updates', () => {
     const page = {
       ...createRequestInsight(25),

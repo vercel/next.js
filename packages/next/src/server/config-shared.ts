@@ -687,11 +687,13 @@ export interface ExperimentalConfig {
    */
   exposeTestingApiInProductionBuild?: boolean
   /**
-   * Show Request Insights in the dev tools indicator. Request Insights records
-   * the local framework spans needed to explain App Router request, render,
-   * fetch, and cache behavior without requiring an external OTEL collector.
+  /**
+   * Show Request Insights in the dev tools indicator. Pass an object to set
+   * `maxRequests`, the completed requests retained in memory (default 500).
    */
-  requestInsights?: boolean
+  requestInsights?: boolean | { maxRequests?: number }
+   */
+  requestInsights?: boolean | { maxRequests?: number }
   extensionAlias?: Record<string, any>
   allowedRevalidateHeaderKeys?: string[]
   fetchCacheKeyPrefix?: string
