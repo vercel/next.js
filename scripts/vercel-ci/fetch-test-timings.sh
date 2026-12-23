@@ -10,12 +10,12 @@ export BASELINE_BROWSER_MAPPING_IGNORE_OLD_DATA=1
 
 rm -f test-timings.json
 if [ -n "${KV_REST_API_URL:-}" ] && [ -n "${KV_REST_API_TOKEN:-}" ]; then
-  node run-tests.js --timings --write-timings -g 1/1 || true
+  node run-tests.js --timings --write-timings -g 1/1
+  if [ ! -f test-timings.json ]; then
+    echo "Failed to fetch timings from KV while credentials are configured" >&2
+    exit 1
+  fi
 else
   echo "KV_REST_API_URL/KV_REST_API_TOKEN not set; writing empty test-timings.json"
-fi
-
-if [ ! -f test-timings.json ]; then
-  echo "No timings fetched, creating empty timings file"
   echo '{}' > test-timings.json
 fi
