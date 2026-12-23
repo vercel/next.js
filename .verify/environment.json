@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "name": "next-js",
-  "description": "Preinstalled and prebuilt vercel/next.js workspace on Node 24 with pinned pnpm, Go 1.24, gcc (for cgo), and prebuilt native SWC bindings for code review verification.",
+  "description": "Preinstalled and prebuilt vercel/next.js workspace on Node 24 with pinned pnpm, Go 1.24 (with pre-downloaded Switchyard modules), gcc (for cgo), and prebuilt native SWC bindings for code review verification.",
   "base": {
     "runtime": "node24"
   },
@@ -38,9 +38,12 @@
           "sudo -n rm -rf /usr/local/go",
           "sudo -n tar -C /usr/local -xzf \"$archive\"",
           "rm -f \"$archive\"",
+          "sudo -n mkdir -p /usr/local/share/go/pkg/mod",
+          "printf 'GOMODCACHE=/usr/local/share/go/pkg/mod\\n' | sudo -n tee -a /usr/local/go/go.env >/dev/null",
           "sudo -n ln -sf /usr/local/go/bin/go /usr/local/go/bin/gofmt /usr/local/bin/",
           "hash -r",
-          "[ \"$(env -i PATH=/usr/local/bin:/usr/bin:/bin go env GOVERSION)\" = \"$version\" ] || { echo \"go on the runner's PATH isn't $version\" >&2; exit 1; }"
+          "[ \"$(env -i PATH=/usr/local/bin:/usr/bin:/bin go env GOVERSION)\" = \"$version\" ] || { echo \"go on the runner's PATH isn't $version\" >&2; exit 1; }",
+          "[ \"$(env -i PATH=/usr/local/bin:/usr/bin:/bin go env GOMODCACHE)\" = /usr/local/share/go/pkg/mod ] || { echo \"GOMODCACHE on the runner's PATH isn't /usr/local/share/go/pkg/mod\" >&2; exit 1; }"
         ]
       },
       {
@@ -86,14 +89,128 @@
           {
             "name": "Build workspace packages",
             "run": "pnpm build"
+          },
+          {
+            "name": "Download Switchyard Go modules into shared GOMODCACHE",
+            "run": [
+              "tmp=$(mktemp -d)",
+              "trap 'sudo -n rm -rf \"$tmp\"' EXIT",
+              "sudo -n env \"HOME=$tmp\" \"PATH=/usr/local/bin:/usr/bin:/bin\" go -C packages/next/src/server/switchyard mod download",
+              "sudo -n chmod -R a+rX /usr/local/share/go/pkg/mod"
+            ]
           }
         ],
         "maintenance": [
           {
-            "name": "Rebuild packages/next",
-            "run": "pnpm --filter=next exec taskr precompile compile",
-            "paths": ["packages/next"],
-            "timeoutMs": 150000
+            "name": "Rebuild changed workspace packages",
+            "run": [
+              "snap=\"\"",
+              "common=$(git rev-parse --git-common-dir 2>/dev/null || true)",
+              "if [ -n \"$common\" ] && [ -r \"$common/review-environment.json\" ]; then",
+              "  snap=$(node -e 'try { const c = JSON.parse(require(\"node:fs\").readFileSync(process.argv[1], \"utf8\")).commit; if (typeof c === \"string\" && /^[0-9a-f]{40,64}$/.test(c)) console.log(c); } catch {}' \"$common/review-environment.json\")",
+              "  if [ -n \"$snap\" ] && ! git cat-file -e \"$snap^{commit}\" 2>/dev/null; then",
+              "    snap=\"\"",
+              "  fi",
+              "fi",
+              "changed() {",
+              "  [ -z \"$snap\" ] || ! git diff --quiet \"$snap\" HEAD -- \"$@\"",
+              "}",
+              "rebuild_dist_pkg() {",
+              "  local dir=$1 filter=$2",
+              "  rm -rf \"$dir/dist\"",
+              "  pnpm --filter=\"$filter\" build",
+              "}",
+              "next_inputs_changed=0",
+              "upstream=(",
+              "  \"packages/next-env:@next/env:0\"",
+              "  \"packages/font:@next/font:1\"",
+              "  \"packages/react-refresh-utils:@next/react-refresh-utils:1\"",
+              "  \"packages/next-polyfill-module:@next/polyfill-module:1\"",
+              "  \"packages/next-polyfill-nomodule:@next/polyfill-nomodule:1\"",
+              "  \"apps/bundle-analyzer:@next/bundle-analyzer-ui:1\"",
+              ")",
+              "for entry in \"${upstream[@]}\"; do",
+              "  IFS=: read -r dir filter feeds_next <<<\"$entry\"",
+              "  if changed \"$dir\"; then",
+              "    rebuild_dist_pkg \"$dir\" \"$filter\"",
+              "    if [ \"$feeds_next\" = 1 ]; then next_inputs_changed=1; fi",
+              "  fi",
+              "done",
+              "if [ \"$next_inputs_changed\" = 1 ] || changed packages/next; then",
+              "  rm -rf packages/next/dist/compiled",
+              "  if [ -d packages/next/dist ]; then",
+              "    find packages/next/dist \\( -type f -o -type l \\) ! -name '*.d.ts' -delete",
+              "    find packages/next/dist -mindepth 1 -depth -type d -empty -delete",
+              "  fi",
+              "  pnpm --filter=next exec taskr precompile compile",
+              "elif changed docs errors; then",
+              "  pnpm --filter=next exec taskr copy_docs",
+              "fi",
+              "if changed packages/next-codemod; then",
+              "  while IFS= read -r -d '' file; do",
+              "    case \"/$file/\" in",
+              "      */node_modules/*|*/.turbo/*) ;;",
+              "      *) case \"$file\" in *.js|*.d.ts|*.js.map) rm -f -- \"$file\" ;; esac ;;",
+              "    esac",
+              "  done < <(git ls-files -z -o -i --exclude-standard --directory -- packages/next-codemod)",
+              "  pnpm --filter=@next/codemod build",
+              "fi",
+              "downstream=(",
+              "  \"packages/eslint-plugin-next:@next/eslint-plugin-next\"",
+              "  \"packages/eslint-config-next:eslint-config-next\"",
+              "  \"packages/create-next-app:create-next-app\"",
+              "  \"packages/next-mcp:@next/mcp\"",
+              "  \"packages/next-playwright:@next/playwright\"",
+              "  \"packages/next-routing:@next/routing\"",
+              "  \"packages/third-parties:@next/third-parties\"",
+              "  \"packages/tracing-napi:@turbopack/nft\"",
+              ")",
+              "for entry in \"${downstream[@]}\"; do",
+              "  IFS=: read -r dir filter <<<\"$entry\"",
+              "  if changed \"$dir\"; then",
+              "    rebuild_dist_pkg \"$dir\" \"$filter\"",
+              "  fi",
+              "done"
+            ],
+            "paths": [
+              "packages/next",
+              "packages/next-env",
+              "packages/font",
+              "packages/react-refresh-utils",
+              "packages/next-polyfill-module",
+              "packages/next-polyfill-nomodule",
+              "apps/bundle-analyzer",
+              "packages/create-next-app",
+              "packages/eslint-config-next",
+              "packages/eslint-plugin-next",
+              "packages/next-codemod",
+              "packages/next-mcp",
+              "packages/next-playwright",
+              "packages/next-routing",
+              "packages/third-parties",
+              "packages/tracing-napi",
+              "docs",
+              "errors"
+            ],
+            "outputs": [
+              "packages/next/dist",
+              "packages/next-env/dist",
+              "packages/font/dist",
+              "packages/react-refresh-utils/dist",
+              "packages/next-polyfill-module/dist",
+              "packages/next-polyfill-nomodule/dist",
+              "apps/bundle-analyzer/dist",
+              "packages/create-next-app/dist",
+              "packages/eslint-config-next/dist",
+              "packages/eslint-plugin-next/dist",
+              "packages/next-codemod",
+              "packages/next-mcp/dist",
+              "packages/next-playwright/dist",
+              "packages/next-routing/dist",
+              "packages/third-parties/dist",
+              "packages/tracing-napi/dist"
+            ],
+            "timeoutMs": 180000
           }
         ],
         "commands": {
@@ -109,20 +226,26 @@
             "cmd": "pnpm",
             "args": ["test-unit"]
           },
-          "testonly": {
-            "cmd": "pnpm",
-            "args": ["testonly"]
+          "test-switchyard": {
+            "cmd": "go",
+            "args": [
+              "-C",
+              "packages/next/src/server/switchyard",
+              "test",
+              "-race",
+              "./..."
+            ]
           },
           "types": {
             "cmd": "pnpm",
-            "args": ["--filter=next", "types"]
+            "args": ["--filter=next", "typescript"]
           },
           "lint": {
             "cmd": "pnpm",
             "args": ["lint"]
           }
         },
-        "guidance": "Both worktrees have dependencies installed and packages/next built, so a repro can import next, run `next build` (node packages/next/dist/bin/next build <app>) and run unit tests (pnpm testonly test/unit/<file>). They finish in the background, and the first command run in a worktree waits for that worktree's, so reading can start at once; a build that is `pending` is still running, the head's first, and this file is rewritten as each is done. Repros run with no network: nothing can be installed or downloaded. A side whose dependencies are `snapshot` changed pnpm-lock.yaml and has the environment's dependencies, not its own. A side whose build is `rebuilt` had packages/next's JavaScript compiled from its own source and its own vendored packages copied in, not its type declarations; one whose build is `failed` couldn't, and has its dependencies but no build of packages/next, so a command that needs the built package can't find it. Go 1.24 is on the PATH, as the repository's CI installs it, so `go test ./...` runs in a module's folder, and gcc is installed, so cgo is on and `go test -race` works; a module that isn't already there can't be downloaded. There is no Rust toolchain, so cargo can't run, and Rust is never rebuilt: the SWC bindings are the latest canary release's."
+        "guidance": "Both worktrees have dependencies installed and workspace packages built on Node 24, so a repro can import next (including next/dist/...), run `next build` (node packages/next/dist/bin/next build <app>), and run unit tests (pnpm testonly test/unit/<file> or pnpm testonly packages/next/src/<file>). They finish in the background, and the first command run in a worktree waits for that worktree's build, so reading can start at once; a build that is `pending` is still running, the head's first, and this file is rewritten as each is done. Repros run with no network: nothing can be installed or downloaded, and network-dependent unit tests (such as tests fetching external URLs) must be filtered out or reproduced offline. A side whose dependencies are `snapshot` changed pnpm-lock.yaml and has the environment's dependencies, not its own. A side whose build is `rebuilt` had changed workspace packages rebuilt from its own source (with stale JS outputs pruned, and packages/next's JavaScript, bundled docs, and vendored packages updated without regenerating packages/next's .d.ts type declarations); one whose build is `failed` couldn't, and has its dependencies without the rebuilt outputs, so a command that needs them can't find them. Go 1.24 is on the PATH, as the repository's CI installs it, with gcc installed (cgo is on) and Switchyard's Go modules pre-downloaded in the shared GOMODCACHE, so `go test ./...` and `go test -race ./...` work offline in packages/next/src/server/switchyard and zero-dependency Go modules; any external Go module that isn't already cached can't be downloaded. There is no Rust toolchain, so cargo can't run, and Rust is never rebuilt: the SWC bindings are the latest canary release's."
       }
     ]
   },
@@ -138,6 +261,14 @@
     {
       "name": "a unit test passes",
       "run": "pnpm testonly test/unit/htmlescape.test.ts"
+    },
+    {
+      "name": "Switchyard Go tests pass offline with race detector",
+      "run": [
+        "tmp=$(mktemp -d)",
+        "trap 'rm -rf \"$tmp\"' EXIT",
+        "env -i HOME=\"$tmp\" PATH=/usr/local/bin:/usr/bin:/bin GOPROXY=off go -C packages/next/src/server/switchyard test -race -count=1 ./..."
+      ]
     }
   ],
   "network": {
@@ -146,7 +277,10 @@
       "registry.npmjs.org",
       "codeload.github.com",
       "go.dev",
-      "dl.google.com"
+      "dl.google.com",
+      "proxy.golang.org",
+      "sum.golang.org",
+      "storage.googleapis.com"
     ]
   }
 }
