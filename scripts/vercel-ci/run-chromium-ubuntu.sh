@@ -27,6 +27,16 @@ git config --global user.name "vercel-ci-bot" || true
 git config --global user.email "infra+ci@vercel.com" || true
 touch "${GITHUB_STEP_SUMMARY:-/tmp/github-step-summary.md}"
 
+# Configure Node CA trust before any Node/npm/Playwright network calls (such as
+# bootstrapping corepack@0.34.7 under the pinned Node 20.9.0 runtime).
+if [ -z "${NODE_EXTRA_CA_CERTS:-}" ]; then
+  if [ -n "${SSL_CERT_FILE:-}" ] && [ -f "${SSL_CERT_FILE}" ]; then
+    export NODE_EXTRA_CA_CERTS="$SSL_CERT_FILE"
+  elif [ -f /etc/ssl/certs/ca-certificates.crt ]; then
+    export NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca-certificates.crt
+  fi
+fi
+
 SUDO=""
 if [ "$(id -u)" -ne 0 ] && command -v sudo >/dev/null 2>&1; then
   SUDO="sudo"

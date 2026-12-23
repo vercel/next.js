@@ -740,7 +740,7 @@
       "tags": ["ci", "ci:cpus:16"]
     },
     "//#ci:fetch-test-timings": {
-      "env": ["KV_REST_API_URL"],
+      "env": ["KV_REST_API_URL", "KV_REST_API_TOKEN"],
       "inputs": [
         "run-tests.js",
         "scripts/vercel-ci/fetch-test-timings.sh",
@@ -750,14 +750,12 @@
         "test/production/**/*.test.*"
       ],
       "outputs": ["test-timings.json"],
-      "passThroughEnv": ["KV_REST_API_TOKEN"],
       "tags": ["ci:cpus:4", "ci:os:ubuntu"]
     },
     "//#ci:test-cache-components-dev:1": {
       "dependsOn": [
         "^build",
         "next#prune:code",
-        "next#build:docs",
         "next#prune:devtools",
         "@next/codemod#build",
         "@next/mcp#build",
@@ -817,7 +815,6 @@
       "dependsOn": [
         "^build",
         "next#prune:code",
-        "next#build:docs",
         "next#prune:devtools",
         "@next/codemod#build",
         "@next/mcp#build",
@@ -877,7 +874,6 @@
       "dependsOn": [
         "^build",
         "next#prune:code",
-        "next#build:docs",
         "next#prune:devtools",
         "@next/codemod#build",
         "@next/mcp#build",
@@ -937,7 +933,6 @@
       "dependsOn": [
         "^build",
         "next#prune:code",
-        "next#build:docs",
         "next#prune:devtools",
         "@next/codemod#build",
         "@next/mcp#build",
@@ -997,7 +992,6 @@
       "dependsOn": [
         "^build",
         "next#prune:code",
-        "next#build:docs",
         "next#prune:devtools",
         "@next/codemod#build",
         "@next/mcp#build",
@@ -1057,7 +1051,6 @@
       "dependsOn": [
         "^build",
         "next#prune:code",
-        "next#build:docs",
         "next#prune:devtools",
         "@next/codemod#build",
         "@next/mcp#build",
@@ -1117,7 +1110,6 @@
       "dependsOn": [
         "^build",
         "next#prune:code",
-        "next#build:docs",
         "next#prune:devtools",
         "@next/codemod#build",
         "@next/mcp#build",
@@ -1181,7 +1173,6 @@
       "dependsOn": [
         "^build",
         "next#prune:code",
-        "next#build:docs",
         "next#prune:devtools",
         "@next/codemod#build",
         "@next/mcp#build",
@@ -1245,7 +1236,6 @@
       "dependsOn": [
         "^build",
         "next#prune:code",
-        "next#build:docs",
         "next#prune:devtools",
         "@next/codemod#build",
         "@next/mcp#build",
@@ -1309,7 +1299,6 @@
       "dependsOn": [
         "^build",
         "next#prune:code",
-        "next#build:docs",
         "next#prune:devtools",
         "@next/codemod#build",
         "@next/mcp#build",
@@ -1373,7 +1362,6 @@
       "dependsOn": [
         "^build",
         "next#prune:code",
-        "next#build:docs",
         "next#prune:devtools",
         "@next/codemod#build",
         "@next/mcp#build",
@@ -1437,7 +1425,6 @@
       "dependsOn": [
         "^build",
         "next#prune:code",
-        "next#build:docs",
         "next#prune:devtools",
         "@next/codemod#build",
         "@next/mcp#build",
@@ -1501,7 +1488,6 @@
       "dependsOn": [
         "^build",
         "next#prune:code",
-        "next#build:docs",
         "next#prune:devtools",
         "@next/codemod#build",
         "@next/mcp#build",

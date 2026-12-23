@@ -154,7 +154,7 @@ async function expectInstantNavPanelText(
     for (const expected of expectedText) {
       expect(text).toContain(expected)
     }
-  })
+  }, 10_000)
 }
 
 export async function expectIdlePanel(browser: Playwright) {

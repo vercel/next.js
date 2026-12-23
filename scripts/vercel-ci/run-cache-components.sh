@@ -36,6 +36,13 @@ case "$MODE" in
   dev)
     export NEXT_TEST_MODE=dev
     export TURBOPACK_DEV=1
+    # Populate packages/next/dist/docs on demand when this dev shard executes
+    # (needed by agent-rules-auto-generate and allowed-dev-origins tests)
+    # without adding next#build:docs to turbo.json dependsOn, which would
+    # invalidate all test shards on docs-only PRs.
+    if [ ! -d packages/next/dist/docs ]; then
+      pnpm turbo run next#build:docs
+    fi
     exec node run-tests.js \
       --timings \
       --require-timings \
