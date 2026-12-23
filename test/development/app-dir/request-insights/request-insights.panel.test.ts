@@ -1155,9 +1155,7 @@ describe('request insights', () => {
       )
     ).toBe(false)
     expect(
-      await browser.hasElementByCss(
-        'nextjs-portal .request-insights-panel'
-      )
+      await browser.hasElementByCss('nextjs-portal .request-insights-panel')
     ).toBe(true)
   })
 
