@@ -20,6 +20,24 @@ export function getRequestOrigin(
   return { initProtocol, initURL }
 }
 
+/** Matches NextNodeServer.attachRequestMeta after forwarded headers are set. */
+export function getServerRequestOrigin(
+  req: { headers: IncomingHttpHeaders; url?: string },
+  { fetchHostname, port }: { fetchHostname?: string; port?: number },
+  trustHostHeader: boolean | undefined
+) {
+  const initProtocol = req.headers['x-forwarded-proto']?.includes('https')
+    ? 'https'
+    : 'http'
+  const initURL =
+    fetchHostname && port
+      ? `${initProtocol}://${fetchHostname}:${port}${req.url}`
+      : trustHostHeader
+        ? `https://${req.headers.host || 'localhost'}${req.url}`
+        : req.url || ''
+  return { initProtocol, initURL }
+}
+
 export function setForwardedHeaders(
   headers: IncomingHttpHeaders,
   originalRequest: IncomingMessage | null,

@@ -60,6 +60,31 @@ describe('router-server-fast-path', () => {
     await next.stop()
   })
 
+  it('ignores nxtP query parameters on cold-start direct App Route requests', async () => {
+    const item = await next.fetch('/api/items/42?nxtPid=999')
+    expect(item.status).toBe(200)
+    expect(await item.json()).toEqual({ id: '42' })
+
+    const catchAll = await next.fetch(
+      '/api/items/42/details?nxtPparts=spoofed&q=a'
+    )
+    expect(catchAll.status).toBe(200)
+    expect(await catchAll.json()).toMatchObject({
+      parts: ['items', '42', 'details'],
+      query: ['a'],
+    })
+  })
+
+  it('keeps public assets with unencoded RFC 3986 characters ahead of dynamic App Routes', async () => {
+    const plus = await next.fetch('/api/foo+bar.txt')
+    expect(plus.status).toBe(200)
+    expect((await plus.text()).trim()).toBe('public-plus')
+
+    const at = await next.fetch('/api/@handle.json')
+    expect(at.status).toBe(200)
+    expect(await at.json()).toEqual({ public: true })
+  })
+
   it('keeps the first filesystem match, even when only a later handler could run directly', async () => {
     const page = await next.fetch('/api/items/featured/42')
     expect(page.status).toBe(200)
@@ -70,6 +95,14 @@ describe('router-server-fast-path', () => {
 
     const item = await next.fetch('/api/items/42')
     expect(await item.json()).toEqual({ id: '42' })
+
+    const encodedPage = await next.fetch('/encoded/100%25')
+    expect(encodedPage.status).toBe(200)
+    expect(await encodedPage.text()).toContain('<p id="slug">100%25</p>')
+
+    const dynamicMeta = await next.fetch('/dynamic-meta/-/icon.svg?v=1')
+    expect(dynamicMeta.status).toBe(200)
+    expect(await dynamicMeta.text()).toContain('<svg')
   })
 
   it('passes catch-all params, query and forwarded headers to the selected handler', async () => {
@@ -85,6 +118,10 @@ describe('router-server-fast-path', () => {
       protocol: 'https:',
       forwardedHost: 'example.org',
     })
+
+    const directDefault = await next.fetch('/api/items/42/details')
+    const resolvedDefault = await next.fetch('/api/items/%34%32/details')
+    expect(await directDefault.json()).toEqual(await resolvedDefault.json())
   })
 
   it('matches params and Vary on direct and normally resolved requests', async () => {

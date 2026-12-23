@@ -119,6 +119,17 @@ describe('production static file delivery', () => {
     expect(index.has('/link/hello%20world.txt')).toBe(false)
     expect(index.has('/.hidden/file.txt')).toBe(false)
     expect(index.has('/sub/hello%20world.txt')).toBe(true)
+
+    const trailingSlashIndex = buildProductionStaticAssetIndex({
+      publicDir: publicDir + path.sep,
+      publicFiles: await recursiveReadDir(publicDir),
+      nextStaticDir: nextStaticDir + path.sep,
+      nextStaticFiles: await recursiveReadDir(nextStaticDir),
+      generateEtags: true,
+      basePath: '',
+    })
+    expect(trailingSlashIndex.has('/sub/hello%20world.txt')).toBe(true)
+    expect(trailingSlashIndex.has('/link/hello%20world.txt')).toBe(false)
   })
 
   it('indexes public and _next/static files, excluding dotfiles, with exact send-compatible headers', async () => {
@@ -277,6 +288,11 @@ describe('production static file delivery', () => {
         },
       })
     )
+    fs.mkdirSync(path.join(serverDir, 'app', 'blog'), { recursive: true })
+    fs.writeFileSync(
+      path.join(serverDir, 'app', 'blog', '100%.html'),
+      '<!DOCTYPE html><html><body>100%</body></html>'
+    )
     fs.writeFileSync(
       path.join(serverDir, 'pages', 'pages-static.html'),
       '<!DOCTYPE html><html><body>Pages Static</body></html>'
@@ -286,6 +302,11 @@ describe('production static file delivery', () => {
       serverDir,
       prerenderRoutes: {
         '/app-static': {
+          routeType: 'page',
+          response: 'complete',
+          initialRevalidateSeconds: false,
+        },
+        '/blog/100%': {
           routeType: 'page',
           response: 'complete',
           initialRevalidateSeconds: false,
@@ -348,6 +369,7 @@ describe('production static file delivery', () => {
     ).toContain('next-url')
 
     expect(index.has('/app-static')).toBe(true)
+    expect(index.has('/blog/100%')).toBe(false)
     expect(index.has('/api/static-route')).toBe(true)
     expect(index.has('/pages-static')).toBe(true)
     expect(index.has('/isr-route')).toBe(false)
@@ -426,10 +448,11 @@ describe('production static file delivery', () => {
     ])
     expect(await apiRes.text()).toBe('{"ok":true}')
 
-    // Verify multiple Set-Cookie headers are also preserved on the compression path
+    // Verify multiple Set-Cookie and Vary headers are preserved on the compression path
     const compServer = http.createServer(async (req, res) => {
       res.setHeader('Cache-Control', 'private')
       res.setHeader('Set-Cookie', 'preset=1; Path=/')
+      res.setHeader('Vary', 'Origin')
       await serveStaticRouteFast(req, res, index.get('/api/static-route')!, {
         hasCompression: true,
       })
@@ -444,7 +467,9 @@ describe('production static file delivery', () => {
         'a=1; Path=/',
         'b=2; Path=/',
       ])
+      expect(compRes.headers.get('vary')).toContain('Origin')
       expect(compRes.headers.get('vary')).toContain('Accept-Language')
+      expect(compRes.headers.get('vary')).toContain('rsc')
     } finally {
       compServer.closeAllConnections()
       await new Promise<void>((resolve) => compServer.close(() => resolve()))

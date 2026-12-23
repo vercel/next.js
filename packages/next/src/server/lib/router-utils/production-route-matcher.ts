@@ -35,10 +35,26 @@ export function createProductionRouteMatcher(
     candidates.push({ route, priority })
   }
 
+  // `publicFolderItems` stores `encodeURIPath` keys, which percent-encode
+  // RFC 3986 path-legal characters (`+`, `@`, `:`, etc.) that browsers send
+  // unencoded. Decode those keys once so `public/` still shadows routes.
+  let decodedPublicItems: Set<string> | undefined
+  for (const item of fsChecker.publicFolderItems) {
+    if (!item.includes('%')) continue
+    try {
+      const decoded = item.split('/').map(decodeURIComponent).join('/')
+      if (decoded !== item) {
+        decodedPublicItems ??= new Set()
+        decodedPublicItems.add(decoded)
+      }
+    } catch {}
+  }
+
   const wildcard = byPrefix.get('')
   return function matchRoute(pathname: string): RouteMatch | undefined {
     if (
       fsChecker.publicFolderItems.has(pathname) ||
+      decodedPublicItems?.has(pathname) ||
       fsChecker.staticMetadataFiles.has(pathname)
     ) {
       return

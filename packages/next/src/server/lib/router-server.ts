@@ -14,9 +14,10 @@ import type { PrerenderManifest } from '../../build'
 import { loadManifest } from '../load-manifest.external'
 import { RouteKind } from '../route-kind'
 import { getResponseCacheOwner, isRouteCacheOwner } from './route-cache-key'
+import { formatHostname } from './format-hostname'
 import { createProductionRouteMatcher } from './router-utils/production-route-matcher'
 import {
-  getRequestOrigin,
+  getServerRequestOrigin,
   setForwardedHeaders,
 } from './router-utils/request-origin'
 import loadConfig, { type ConfiguredExperimentalFeature } from '../config'
@@ -1177,6 +1178,7 @@ export async function initialize(opts: {
     sendErrorsToBrowser: development?.service?.sendErrorsToBrowser.bind(
       development?.service
     ),
+    isWrappedByNextServer: true,
   }
 
   // Only bypass resolveRoutes when no routing rule can affect the result.
@@ -1205,6 +1207,7 @@ export async function initialize(opts: {
         await handlers.server.getRouterServerHelpers()
       const matchRoute = createProductionRouteMatcher(fsChecker)
       const hostname = handlers.server.hostname || opts.hostname || 'localhost'
+      const fetchHostname = formatHostname(hostname)
       const allowTestHeaders = Boolean(process.env.NEXT_PRIVATE_TEST_HEADERS)
 
       if (
@@ -1341,6 +1344,7 @@ export async function initialize(opts: {
           !definition.filename.endsWith('.js') ||
           fsChecker.edgeFunctions.has(definition.page) ||
           fsChecker.edgeFunctions.has(definition.pathname) ||
+          prerenderManifest.routes[pathname] ||
           prerenderManifest.routes[definition.pathname] ||
           prerenderManifest.dynamicRoutes[definition.pathname]
         ) {
@@ -1349,12 +1353,12 @@ export async function initialize(opts: {
 
         if (!allowTestHeaders) filterInternalHeaders(headers)
         applyCompression(req, res)
-        const origin = getRequestOrigin(
+        setForwardedHeaders(headers, req, hostname, opts.port)
+        const origin = getServerRequestOrigin(
           req,
-          opts,
+          { fetchHostname, port: opts.port },
           config.experimental.trustHostHeader
         )
-        setForwardedHeaders(headers, req, hostname, opts.port)
         // `distDir` must be passed like `NextNodeServer` does so relocated
         // build outputs (e.g. Nx `outputPath`) resolve manifests from runtime.
         return invokeRouteModule(definition.filename, req, res, {

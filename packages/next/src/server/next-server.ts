@@ -145,6 +145,7 @@ import {
   RouterServerContextSymbol,
   routerServerGlobal,
 } from './lib/router-utils/router-server-context'
+import { getServerRequestOrigin } from './lib/router-utils/request-origin'
 import { installGlobalBehaviors } from './node-environment-extensions/global-behaviors'
 import { installProcessErrorHandlers } from './node-environment-extensions/process-error-handlers'
 import type { DeepReadonly } from '../shared/lib/deep-readonly'
@@ -2164,17 +2165,11 @@ export default class NextNodeServer extends BaseServer<
     isUpgradeReq?: boolean
   ) {
     // Injected in base-server.ts
-    const protocol = req.headers['x-forwarded-proto']?.includes('https')
-      ? 'https'
-      : 'http'
-
-    // When there are hostname and port we build an absolute URL
-    const initUrl =
-      this.fetchHostname && this.port
-        ? `${protocol}://${this.fetchHostname}:${this.port}${req.url}`
-        : this.nextConfig.experimental.trustHostHeader
-          ? `https://${req.headers.host || 'localhost'}${req.url}`
-          : req.url
+    const { initProtocol: protocol, initURL: initUrl } = getServerRequestOrigin(
+      req,
+      this,
+      this.nextConfig.experimental.trustHostHeader
+    )
 
     addRequestMeta(req, 'initURL', initUrl)
     addRequestMeta(req, 'initQuery', { ...parsedUrl.query })

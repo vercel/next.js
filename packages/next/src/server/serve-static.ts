@@ -167,7 +167,8 @@ function indexStaticFiles(
   isNextStatic: boolean,
   config: { generateEtags: boolean; basePath: string }
 ) {
-  const directories = new Map([[root, true]])
+  const normalizedRoot = path.resolve(root)
+  const directories = new Map([[normalizedRoot, true]])
   function isRegularDirectory(directory: string): boolean {
     const known = directories.get(directory)
     if (known !== undefined) return known
@@ -187,7 +188,7 @@ function indexStaticFiles(
     const pathname = isNextStatic ? `/_next/static${itemPath}` : itemPath
     if (index.has(pathname)) continue
 
-    const fsPath = path.join(root, file)
+    const fsPath = path.join(normalizedRoot, file)
     let stat: fs.Stats
     try {
       if (!isRegularDirectory(path.dirname(fsPath))) continue
@@ -305,11 +306,17 @@ function finishStaticResponse(
     res.writeHead(status, headers)
   } else {
     // Wrappers such as compression read headers via getHeader(). Keep preset
-    // values, but append cookies individually, including after preset cookies.
+    // values, but append cookies and Vary values individually.
     res.statusCode = status
     for (let i = 0; i < headers.length; i += 2) {
       const name = headers[i]
-      if (name !== 'set-cookie' && existingNames.includes(name)) continue
+      if (
+        name !== 'set-cookie' &&
+        name !== 'vary' &&
+        existingNames.includes(name)
+      ) {
+        continue
+      }
       res.appendHeader(name, headers[i + 1])
     }
   }
@@ -529,6 +536,7 @@ export function buildProductionStaticRouteIndex(opts: {
     }
     if (
       pathname.startsWith('/_') ||
+      pathname.includes('%') ||
       pathname === '/404' ||
       pathname === '/500'
     ) {
