@@ -756,6 +756,7 @@ async function handleRequest(
     sharedContext: {
       buildId,
       deploymentId,
+      basePath: nextConfig.basePath,
     },
     requestUrl: {
       pathname: originalPathname,
