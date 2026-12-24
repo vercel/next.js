@@ -79,6 +79,9 @@ impl EcmascriptBrowserRuntimeChunk {
                         support_component_chunks: *chunking_context
                             .generate_component_chunks()
                             .await?,
+                        support_module_federation: *chunking_context
+                            .support_module_federation()
+                            .await?,
                         bootstrap_metadata_attribute: chunking_context
                             .bootstrap_metadata_attribute()
                             .owned()

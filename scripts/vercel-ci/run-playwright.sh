@@ -25,10 +25,17 @@ ENV_ARGS=(
   --env NEXT_TELEMETRY_DISABLED
   --env NEXT_TEST_JOB
   --env NEXT_TEST_PREFER_OFFLINE
+  --env NEXT_TEST_SKIP_SHARED_BROWSER
   --env NEXT_JUNIT_TEST_REPORT
   --env NEXT_TURBOPACK_IO_CONCURRENCY
   --env TEST_CONCURRENCY
+  --env NEXT_TEST_WORKER_CPUS
   --env TURBO_TASKS_AVAILABLE_PARALLELISM
+  --env TURBO_TOKEN
+  --env TURBO_TEAM
+  --env TURBO_API
+  --env KV_REST_API_URL
+  --env KV_REST_API_TOKEN
   --env BASELINE_BROWSER_MAPPING_IGNORE_OLD_DATA
   --env RUST_BACKTRACE
   --env NODE_OPTIONS
@@ -36,12 +43,31 @@ ENV_ARGS=(
   --env __NEXT_NODE_NATIVE_TS_LOADER_ENABLED
   --env __NEXT_EXPERIMENTAL_STRICT_ROUTE_TYPES
   --env VERCEL_CI_NEED_GO
+  --env VERCEL_CI_NEED_BUILD_TOOLS
   --env "VERCEL_CI_NODE_VERSION=$NODE_VER"
 )
 
+VOLUME_ARGS=(--volume "$REPO_ROOT:$REPO_ROOT")
+if command -v pnpm >/dev/null 2>&1; then
+  HOST_PNPM_STORE="$(pnpm store path 2>/dev/null | tail -n 1 || true)"
+  if [[ "$HOST_PNPM_STORE" = /* ]] && [ -d "$HOST_PNPM_STORE" ]; then
+    if [[ "$HOST_PNPM_STORE" != "$REPO_ROOT" && "$HOST_PNPM_STORE" != "$REPO_ROOT/"* ]]; then
+      VOLUME_ARGS+=(--volume "$HOST_PNPM_STORE:$HOST_PNPM_STORE")
+    fi
+    ENV_ARGS+=(--env "pnpm_config_store_dir=$HOST_PNPM_STORE")
+  fi
+fi
+HOST_COREPACK_HOME="${COREPACK_HOME:-${XDG_CACHE_HOME:-${HOME:-/root}/.cache}/node/corepack}"
+if [[ "$HOST_COREPACK_HOME" = /* ]] && [ -d "$HOST_COREPACK_HOME" ]; then
+  if [[ "$HOST_COREPACK_HOME" != "$REPO_ROOT" && "$HOST_COREPACK_HOME" != "$REPO_ROOT/"* ]]; then
+    VOLUME_ARGS+=(--volume "$HOST_COREPACK_HOME:$HOST_COREPACK_HOME")
+  fi
+  ENV_ARGS+=(--env "COREPACK_HOME=$HOST_COREPACK_HOME")
+fi
+
 exec "$DOCKER_BIN" "${DOCKER_SUBCMD[@]}" \
   --rm --init --ipc=host --user root \
-  --volume "$REPO_ROOT:$REPO_ROOT" \
+  "${VOLUME_ARGS[@]}" \
   --workdir "$REPO_ROOT" \
   "${ENV_ARGS[@]}" \
   "$IMAGE" \
@@ -52,6 +78,45 @@ exec "$DOCKER_BIN" "${DOCKER_SUBCMD[@]}" \
     unset HOSTNAME
     git config --global --add safe.directory "$PWD"
     touch "${GITHUB_STEP_SUMMARY:-/tmp/github-step-summary.md}"
+
+    # Overlap independent apt-get installs (libnss3-tools for trust-ci-ca.sh,
+    # libnss-myhostname for RFC 6761 *.localhost resolution inside Docker, and
+    # optional build-essential for node-gyp native addon fixtures) and optional
+    # Go download with Node + corepack setup.
+    APT_PKGS=()
+    if [ -n "${SSL_CERT_FILE:-}" ] && [ -f "${SSL_CERT_FILE}" ] && ! command -v certutil >/dev/null 2>&1; then
+      APT_PKGS+=(libnss3-tools)
+    fi
+    if ! dpkg -s libnss-myhostname >/dev/null 2>&1; then
+      APT_PKGS+=(libnss-myhostname)
+    fi
+    if [ "${VERCEL_CI_NEED_BUILD_TOOLS:-}" = "1" ] && { ! command -v make >/dev/null 2>&1 || ! command -v g++ >/dev/null 2>&1; }; then
+      APT_PKGS+=(build-essential)
+    fi
+
+    APT_PID=""
+    if [ ${#APT_PKGS[@]} -gt 0 ]; then
+      (
+        apt-get update -qq
+        DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "${APT_PKGS[@]}" >/dev/null
+      ) &
+      APT_PID=$!
+    fi
+
+    GO_PID=""
+    if [ "${VERCEL_CI_NEED_GO:-}" = "1" ] && ! command -v go >/dev/null 2>&1; then
+      ARCH="$(uname -m)"
+      case "$ARCH" in
+        x86_64) GO_ARCH=amd64 ;;
+        aarch64|arm64) GO_ARCH=arm64 ;;
+        *) echo "Unsupported arch: $ARCH" >&2; exit 1 ;;
+      esac
+      (
+        curl --retry 3 -fsSL "https://go.dev/dl/go1.24.4.linux-${GO_ARCH}.tar.gz" \
+          | tar -xz -C /usr/local
+      ) &
+      GO_PID=$!
+    fi
 
     CURRENT_NODE="$(node -v 2>/dev/null || true)"
     case "$CURRENT_NODE" in
@@ -65,12 +130,26 @@ exec "$DOCKER_BIN" "${DOCKER_SUBCMD[@]}" \
         esac
         TARGET_VER="$VERCEL_CI_NODE_VERSION"
         if [[ "$TARGET_VER" != *.*.* ]]; then
-          if ! command -v jq >/dev/null 2>&1; then
-            apt-get update -qq && apt-get install -y -qq jq >/dev/null
+          if command -v node >/dev/null 2>&1; then
+            TARGET_VER="$(curl --retry 3 -fsSL https://nodejs.org/dist/index.json | node -e "
+              const major = process.argv[1];
+              const releases = JSON.parse(require(\"fs\").readFileSync(0, \"utf8\"));
+              const match = releases.find((r) => r.version.startsWith(\"v\" + major + \".\"));
+              if (!match) process.exit(1);
+              process.stdout.write(match.version.slice(1));
+            " "$TARGET_VER")"
+          else
+            if [ -n "$APT_PID" ]; then
+              wait "$APT_PID"
+              APT_PID=""
+            fi
+            if ! command -v jq >/dev/null 2>&1; then
+              apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends jq >/dev/null
+            fi
+            TARGET_VER="$(curl --retry 3 -fsSL https://nodejs.org/dist/index.json | jq -r "[.[] | select(.version | startswith(\"v${TARGET_VER}.\"))][0].version" | sed "s/^v//")"
           fi
-          TARGET_VER="$(curl -fsSL https://nodejs.org/dist/index.json | jq -r "[.[] | select(.version | startswith(\"v${TARGET_VER}.\"))][0].version" | sed "s/^v//")"
         fi
-        curl -fsSL "https://nodejs.org/dist/v${TARGET_VER}/node-v${TARGET_VER}-linux-${NODE_ARCH}.tar.gz" \
+        curl --retry 3 -fsSL "https://nodejs.org/dist/v${TARGET_VER}/node-v${TARGET_VER}-linux-${NODE_ARCH}.tar.gz" \
           | tar -xz -C /usr/local --strip-components=1
         ;;
     esac
@@ -78,15 +157,14 @@ exec "$DOCKER_BIN" "${DOCKER_SUBCMD[@]}" \
     npm install -g corepack@0.34.7 >/dev/null 2>&1
     corepack enable
 
-    if [ "${VERCEL_CI_NEED_GO:-}" = "1" ] && ! command -v go >/dev/null 2>&1; then
-      ARCH="$(uname -m)"
-      case "$ARCH" in
-        x86_64) GO_ARCH=amd64 ;;
-        aarch64|arm64) GO_ARCH=arm64 ;;
-        *) echo "Unsupported arch: $ARCH" >&2; exit 1 ;;
-      esac
-      curl -fsSL "https://go.dev/dl/go1.24.4.linux-${GO_ARCH}.tar.gz" \
-        | tar -xz -C /usr/local
+    if [ -n "$APT_PID" ]; then
+      wait "$APT_PID"
+    fi
+    if [ -f /etc/nsswitch.conf ] && ! grep -Eq "^hosts:.*\bmyhostname\b" /etc/nsswitch.conf; then
+      sed -i "s/^hosts:[[:space:]]*files/hosts: files myhostname/" /etc/nsswitch.conf
+    fi
+    if [ -n "$GO_PID" ]; then
+      wait "$GO_PID"
       export PATH="/usr/local/go/bin:$PATH"
     fi
 

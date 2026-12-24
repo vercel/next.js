@@ -53,8 +53,8 @@ use turbo_frozenmap::FrozenSet;
 use turbo_rcstr::{RcStr, rcstr};
 use turbo_tasks::{
     FixintU64, FxIndexMap, InvalidationReason, NonLocalValue, OperationValue, OperationVc,
-    OrderedAutoMap, ReadRef, ResolvedVc, State, TransientInstance, TryFlatJoinIterExt,
-    TryJoinIterExt, Vc,
+    OrderedAutoMap, ReadRef, ResolvedVc, State, TransientInstance, TransientState,
+    TryFlatJoinIterExt, TryJoinIterExt, Vc,
     debug::ValueDebugFormat,
     fxindexmap,
     graph::{AdjacencyMap, GraphTraversal},
@@ -481,8 +481,10 @@ pub struct ProjectContainer {
     options_state: State<Option<ProjectOptions>>,
     file_systems_state: State<Option<ProjectFileSystemState>>,
     additional_roots_state: State<Vec<(RcStr, AdditionalDiskFileSystem)>>,
-    /// What the server runtimes have loaded, for server HMR.
-    server_hmr_loaded_state: State<ServerHmrLoadedState>,
+    /// What the server runtimes have loaded, for server HMR. Not persisted, because the runtimes
+    /// don't outlive the session.
+    #[bincode(skip)]
+    server_hmr_loaded_state: TransientState<ServerHmrLoadedState>,
     #[turbo_tasks(debug_ignore, unsafe_ignore)]
     #[bincode(skip)]
     fs_map_init_lock: tokio::sync::Mutex<()>,
@@ -507,7 +509,7 @@ impl ProjectContainer {
             options_state: State::new(None),
             file_systems_state: State::new(None),
             additional_roots_state: State::new(Vec::new()),
-            server_hmr_loaded_state: State::new(ServerHmrLoadedState::default()),
+            server_hmr_loaded_state: TransientState::default(),
             fs_map_init_lock: tokio::sync::Mutex::new(()),
         }
         .cell())
@@ -517,7 +519,7 @@ impl ProjectContainer {
 impl ProjectContainer {
     /// What the server runtimes have loaded, for server HMR. It must be cleared whenever all
     /// server modules are re-evaluated.
-    pub fn server_hmr_loaded_state(&self) -> &State<ServerHmrLoadedState> {
+    pub fn server_hmr_loaded_state(&self) -> &TransientState<ServerHmrLoadedState> {
         &self.server_hmr_loaded_state
     }
 
@@ -2007,6 +2009,7 @@ impl Project {
                 .turbo_nested_async_chunking(self.next_mode(), true),
             shared_runtime: self.next_config().turbo_shared_runtime(self.next_mode()),
             external_browser_runtime: self.next_config().enable_external_browser_runtime(),
+            support_module_federation: self.next_config().turbopack_module_federation_enabled(),
             per_page_module_graph: self.per_page_module_graph(),
             lazy_dynamic_imports: self
                 .next_config()

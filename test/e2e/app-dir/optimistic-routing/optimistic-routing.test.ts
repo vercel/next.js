@@ -89,7 +89,7 @@ describe('optimistic-routing', () => {
     })
 
     // Step 3: After act completes, verify the full page eventually loads
-    const postTitle = await browser.elementById('post-title')
+    const postTitle = await browser.waitForElementByCss('#post-title', 15_000)
     expect(await postTitle.text()).toBe('Blog Post: post-2')
   })
 
@@ -137,7 +137,10 @@ describe('optimistic-routing', () => {
     })
 
     // Verify final page content
-    const productTitle = await browser.elementById('product-title')
+    const productTitle = await browser.waitForElementByCss(
+      '#product-title',
+      15_000
+    )
     expect(await productTitle.text()).toBe('Product: clothing/shirt-1')
   })
 
@@ -176,7 +179,7 @@ describe('optimistic-routing', () => {
       expect(await loadingMessage.text()).toBe('Loading docs intro...')
     })
 
-    const docsTitle = await browser.elementById('docs-title')
+    const docsTitle = await browser.waitForElementByCss('#docs-title', 15_000)
     expect(await docsTitle.text()).toBe('Docs: intro')
   })
 
@@ -223,7 +226,7 @@ describe('optimistic-routing', () => {
       )
     })
 
-    const docsTitle = await browser.elementById('docs-title')
+    const docsTitle = await browser.waitForElementByCss('#docs-title', 15_000)
     expect(await docsTitle.text()).toBe('Docs: guide/getting-started')
   })
 
@@ -266,7 +269,7 @@ describe('optimistic-routing', () => {
       expect(await loadingMessage.text()).toBe('Loading file a/b/c/d...')
     })
 
-    const filesTitle = await browser.elementById('files-title')
+    const filesTitle = await browser.waitForElementByCss('#files-title', 15_000)
     expect(await filesTitle.text()).toBe('File: a/b/c/d')
   })
 
@@ -317,7 +320,10 @@ describe('optimistic-routing', () => {
     })
 
     // After navigation completes, we should see the featured page
-    const featuredTitle = await browser.elementById('featured-title')
+    const featuredTitle = await browser.waitForElementByCss(
+      '#featured-title',
+      15_000
+    )
     expect(await featuredTitle.text()).toBe('Featured Blog Post')
   })
 

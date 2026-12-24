@@ -400,6 +400,12 @@ pub async fn get_server_module_options_context(
     emitted_files_location: ResolvedVc<EmittedFilesLocation>,
 ) -> Result<Vc<ModuleOptionsContext>> {
     let next_mode = mode.await?;
+    let elide_pages_ssr_false_loader = matches!(ty, ServerContextType::Pages { .. })
+        && !next_config
+            .turbopack_module_federation(project_path.clone())
+            .await?
+            .remotes
+            .is_empty();
     let mut next_server_rules = get_next_server_transforms_rules(
         next_config,
         ty.clone(),
@@ -407,6 +413,7 @@ pub async fn get_server_module_options_context(
         false,
         next_runtime,
         encryption_key,
+        elide_pages_ssr_false_loader,
     )
     .await?;
     let mut foreign_next_server_rules = get_next_server_transforms_rules(
@@ -416,6 +423,7 @@ pub async fn get_server_module_options_context(
         true,
         next_runtime,
         encryption_key,
+        false,
     )
     .await?;
     let mut internal_custom_rules = get_next_server_internal_transforms_rules(

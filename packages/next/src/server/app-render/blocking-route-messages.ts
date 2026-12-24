@@ -1,3 +1,5 @@
+import { isInterceptionRouteAppPath } from '../../shared/lib/router/utils/interception-routes'
+
 export function createRuntimeBodyError(route: string): Error {
   return new Error(
     `Route "${route}": Next.js encountered runtime data during prerendering.\n\n` +
@@ -348,15 +350,19 @@ export function createNonPrerenderableViewportErrorInStaticRoute(
 }
 
 export function logBuildDebugHint(route: string): void {
+  const navigation = isInterceptionRouteAppPath(route)
+    ? 'navigate in the browser to the intercepted page using a link from a page where the interception applies. Opening the destination URL directly does not trigger the interception.'
+    : `open "${route}" in your browser to investigate the error.`
+
   if (process.env.NODE_ENV !== 'development') {
     console.error(
       `To get a more detailed stack trace and pinpoint the issue, try one of the following:\n` +
-        `  - Start the app in development mode by running \`next dev\`, then open "${route}" in your browser to investigate the error.\n` +
+        `  - Start the app in development mode by running \`next dev\`, then ${navigation}\n` +
         `  - Rerun the production build with \`next build --debug-prerender\` to generate better stack traces.`
     )
   } else if (!process.env.__NEXT_DEV_SERVER) {
     console.error(
-      `To debug the issue, start the app in development mode by running \`next dev\`, then open "${route}" in your browser to investigate the error.`
+      `To debug the issue, start the app in development mode by running \`next dev\`, then ${navigation}`
     )
   }
 }

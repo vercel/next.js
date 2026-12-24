@@ -497,34 +497,37 @@ export function registerFetchCacheTests({
   })
 
   it('should honor fetch cache correctly (edge)', async () => {
-    await check(async () => {
-      const res = await fetchViaHTTP(
-        next.url,
-        '/variable-revalidate-edge/revalidate-3'
-      )
-      expect(res.status).toBe(200)
-      const html = await res.text()
-      const $ = cheerio.load(html)
-
-      // the test cache handler is simple and doesn't share
-      // state across workers so not guaranteed to have cache hit
-      if (!(isNextDeploy && process.env.CUSTOM_CACHE_HANDLER)) {
-        const layoutData = $('#layout-data').text()
-        const pageData = $('#page-data').text()
-
-        const res2 = await fetchViaHTTP(
+    await retry(
+      async () => {
+        const res = await fetchViaHTTP(
           next.url,
           '/variable-revalidate-edge/revalidate-3'
         )
-        expect(res2.status).toBe(200)
-        const html2 = await res2.text()
-        const $2 = cheerio.load(html2)
+        expect(res.status).toBe(200)
+        const html = await res.text()
+        const $ = cheerio.load(html)
 
-        expect($2('#layout-data').text()).toBe(layoutData)
-        expect($2('#page-data').text()).toBe(pageData)
-      }
-      return 'success'
-    }, 'success')
+        // the test cache handler is simple and doesn't share
+        // state across workers so not guaranteed to have cache hit
+        if (!(isNextDeploy && process.env.CUSTOM_CACHE_HANDLER)) {
+          const layoutData = $('#layout-data').text()
+          const pageData = $('#page-data').text()
+
+          const res2 = await fetchViaHTTP(
+            next.url,
+            '/variable-revalidate-edge/revalidate-3'
+          )
+          expect(res2.status).toBe(200)
+          const html2 = await res2.text()
+          const $2 = cheerio.load(html2)
+
+          expect($2('#layout-data').text()).toBe(layoutData)
+          expect($2('#page-data').text()).toBe(pageData)
+        }
+      },
+      20_000,
+      500
+    )
   })
 
   it('should cache correctly with authorization header and revalidate', async () => {
@@ -847,29 +850,35 @@ export function registerFetchCacheTests({
   })
 
   it('should cache correctly handle JSON body', async () => {
-    await check(async () => {
-      const res = await fetchViaHTTP(next.url, '/variable-revalidate-edge/body')
-      expect(res.status).toBe(200)
-      const html = await res.text()
-      const $ = cheerio.load(html)
+    await retry(
+      async () => {
+        const res = await fetchViaHTTP(
+          next.url,
+          '/variable-revalidate-edge/body'
+        )
+        expect(res.status).toBe(200)
+        const html = await res.text()
+        const $ = cheerio.load(html)
 
-      const layoutData = $('#layout-data').text()
-      const pageData = $('#page-data').text()
+        const layoutData = $('#layout-data').text()
+        const pageData = $('#page-data').text()
 
-      expect(pageData).toBe('{"hello":"world"}')
+        expect(pageData).toBe('{"hello":"world"}')
 
-      const res2 = await fetchViaHTTP(
-        next.url,
-        '/variable-revalidate-edge/body'
-      )
-      expect(res2.status).toBe(200)
-      const html2 = await res2.text()
-      const $2 = cheerio.load(html2)
+        const res2 = await fetchViaHTTP(
+          next.url,
+          '/variable-revalidate-edge/body'
+        )
+        expect(res2.status).toBe(200)
+        const html2 = await res2.text()
+        const $2 = cheerio.load(html2)
 
-      expect($2('#layout-data').text()).toBe(layoutData)
-      expect($2('#page-data').text()).toBe(pageData)
-      return 'success'
-    }, 'success')
+        expect($2('#layout-data').text()).toBe(layoutData)
+        expect($2('#page-data').text()).toBe(pageData)
+      },
+      20_000,
+      500
+    )
   })
 }
 

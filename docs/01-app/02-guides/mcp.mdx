@@ -168,7 +168,7 @@ The Next.js 16+ development server runs a built-in MCP endpoint at `/_next/mcp`.
 
 Agents that connect through `next-devtools-mcp` use the same setup across Next.js projects and versions.
 
-The endpoint is enabled by default. To disable it, set `experimental.mcpServer` to `false` in `next.config`.
+The endpoint is enabled by default and only accepts loopback requests (`localhost`, `127.0.0.1`, `[::1]`), even when `next dev` listens on network interfaces. To disable it, set `mcpServer` to `false` in `next.config`.
 
 ## Troubleshooting
 
@@ -176,6 +176,7 @@ The endpoint is enabled by default. To disable it, set `experimental.mcpServer` 
 
 - Use Next.js 16 or later
 - Verify `next-devtools-mcp` is configured in your agent client, for example in `.mcp.json`
-- Check that `experimental.mcpServer` is not set to `false` in `next.config`
+- Check that `mcpServer` is not set to `false` in `next.config`
+- Connect through a loopback address (`localhost`, `127.0.0.1`, or `[::1]`); non-loopback network requests to `/_next/mcp` are rejected with `403`
 - Start your development server with `npm run dev`, or restart it if it was already running
 - Check that your coding agent has loaded the MCP server configuration

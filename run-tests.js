@@ -18,149 +18,8 @@ const exec = promisify(execOrig)
 const core = require('@actions/core')
 const { getTestFilter } = require('./test/get-test-filter')
 const { buildTestReport } = require('./scripts/test-report')
-
-// --- Test profile and result caching via actions cache ---
-// On CI retry attempts, skip tests that already passed on this commit.
-// A job can run the same file in both dev and start mode. Only reuse a
-// passing result in the mode that recorded it.
-function passedTestKey(file) {
-  return `${process.env.NEXT_TEST_MODE || 'default'}:${file}`
-}
-
-class TestProfile {
-  // Env vars that always affect test behavior (non-NEXT prefixed).
-  static EXTRA_ENV_VARS = [
-    'IS_WEBPACK_TEST',
-    'IS_TURBOPACK_TEST',
-    'TURBOPACK_DEV',
-    'TURBOPACK_BUILD',
-    'BROWSER_NAME',
-    'DEVICE_NAME',
-  ]
-
-  // NEXT_* / __NEXT* vars that are operational, not behavioral.
-  static IGNORED_VARS = new Set([
-    'NEXT_TELEMETRY_DISABLED',
-    'NEXT_TEST_JOB',
-    'NEXT_JUNIT_TEST_REPORT',
-    'NEXT_TEST_PREFER_OFFLINE',
-    'NEXT_CI_RUNNER',
-    'NEXT_E2E_TEST_TIMEOUT',
-    'NEXT_TURBOPACK_IO_CONCURRENCY',
-    'NEXT_TEST_PASSED_FILE',
-    'NEXT_TEST_BROWSER_WS_ENDPOINT',
-    'TURBO_TASKS_AVAILABLE_PARALLELISM',
-  ])
-
-  // All key=value pairs identifying this test profile, sorted by key.
-  // Used for the diagnostic `log()` output. Computed once at construction
-  // from a snapshot of process.env. The actual cache key for the workflow
-  // is `input_step_key` (see `.github/workflows/build_reusable.yml`).
-  entries
-  // NEXT_*/__NEXT* vars that matched the pattern but were ignored.
-  ignoredVars
-  cachingEnabled
-
-  constructor({ group = '', type = '', testPattern = '', runCount = 1 } = {}) {
-    this.cachingEnabled = !!(
-      process.env.CI &&
-      process.env.GITHUB_SHA &&
-      !process.env.NEXT_FLAKE_DETECTION &&
-      !process.env.NEXT_TEST_SKIP_RESULT_CACHE &&
-      runCount === 1
-    )
-
-    // Snapshot env at construction time so dynamic vars set during the run
-    // (e.g. NEXT_TEST_STARTER, NEXT_TEST_PKG_PATHS) don't pollute the key.
-    const env = { ...process.env }
-
-    // Collect env vars that affect test behavior
-    const vars = new Map()
-    for (const v of TestProfile.EXTRA_ENV_VARS) {
-      if (env[v]) vars.set(v, env[v])
-    }
-    const ignored = []
-    for (const key of Object.keys(env)) {
-      if (
-        (key.startsWith('NEXT_') || key.startsWith('__NEXT')) &&
-        !key.startsWith('NEXT_SKIP_')
-      ) {
-        if (TestProfile.IGNORED_VARS.has(key)) {
-          ignored.push(key)
-        } else {
-          vars.set(key, env[key])
-        }
-      }
-    }
-    this.ignoredVars = ignored.sort()
-
-    // Build the single sorted entries list used for hashing, logging, and descriptions.
-    const branch =
-      process.env.GITHUB_HEAD_REF || process.env.GITHUB_REF_NAME || ''
-    const map = new Map([
-      ['os', process.platform],
-      ['branch', branch],
-      ['sha', process.env.GITHUB_SHA || ''],
-      ['node', process.versions.node.split('.')[0]],
-    ])
-    if (group) map.set('group', group)
-    if (type) map.set('type', type)
-    if (testPattern) map.set('testPattern', testPattern)
-    for (const [k, v] of [...vars.entries()].sort((a, b) =>
-      a[0].localeCompare(b[0])
-    )) {
-      map.set(k, v)
-    }
-    this.entries = [...map.entries()]
-  }
-
-  get description() {
-    return this.entries
-      .map(([k, v]) => (k === 'sha' ? `sha=${v?.slice(0, 10)}` : `${k}=${v}`))
-      .join(' | ')
-  }
-
-  log() {
-    console.log(`\nTest profile:`)
-    for (const [k, v] of this.entries) {
-      console.log(`  ${k}=${k === 'sha' ? v?.slice(0, 10) : v}`)
-    }
-    if (this.ignoredVars.length > 0) {
-      console.log(`  Ignored: ${this.ignoredVars.join(', ')}`)
-    }
-    console.log(`  Caching: ${this.cachingEnabled ? 'enabled' : 'disabled'}`)
-    console.log('')
-  }
-
-  // Read the passed-tests file (restored from cache by the workflow
-  // before this script runs). Returns a Set of mode:file keys. Empty
-  // Set on miss / parse error — best-effort by design.
-  loadPassedTests() {
-    if (!this.cachingEnabled) return new Set()
-    const file = process.env.NEXT_TEST_PASSED_FILE
-    if (!file) return new Set()
-    try {
-      const data = fs.readFileSync(file, 'utf8')
-      // The file is created (in append mode) before any test runs, so it's
-      // empty when no test passed (or none ran at all) in the earlier
-      // attempt.
-      if (data === '') {
-        return new Set()
-      }
-      // Tolerate a partial trailing line from a hard kill mid-append by
-      // requiring an explicit '\0' terminator. Lines without it are
-      // dropped.
-      const lines = data.split('\0')
-      return new Set(data.endsWith('\0') ? lines : lines.slice(0, -1))
-    } catch (err) {
-      // ENOENT is the normal "no prior attempt" path — silent.
-      if (err && err.code !== 'ENOENT') {
-        console.log(`Test result cache: failed to load (${err.message})`)
-      }
-      return new Set()
-    }
-  }
-}
+const { passedTestKey, TestProfile } = require('./test/lib/test-result-cache')
+const { resolveWorkerCpuPlan } = require('./test/lib/test-worker-affinity')
 
 const { getDefaultTestDependencies } = require('./test/lib/default-test-deps')
 
@@ -474,8 +333,10 @@ function toTimingsMap(hash) {
 /**
  * Fetches the timings of every variant, plus the legacy shared map as a
  * fallback, in the versioned format consumed by `normalizeTimings`.
- * Returns `null` when no timings are available at all. Also prunes expired
- * variants from the index (see MAINTAIN_VARIANTS_SCRIPT).
+ * Returns `null` when no KV client is configured, an empty version-2 snapshot
+ * when a healthy KV store has no timings yet, and throws when KV reads fail
+ * without returning any timing data. Also prunes expired variants from the
+ * index (see MAINTAIN_VARIANTS_SCRIPT).
  *
  * @param {any} client KV client
  * @param {typeof retryKVOperation} retry
@@ -488,6 +349,7 @@ async function fetchTestTimings(client, retry) {
 
   /** @type {Record<string, Record<string, number>>} */
   let variants = {}
+  let variantFetchFailed = false
   try {
     variants = await retry(async () => {
       /** @type {string[]} */
@@ -505,6 +367,7 @@ async function fetchTestTimings(client, retry) {
       return result
     }, 'fetch variant timings')
   } catch (err) {
+    variantFetchFailed = true
     console.log('Failed to fetch variant timings:', err.message)
   }
 
@@ -523,17 +386,22 @@ async function fetchTestTimings(client, retry) {
 
   /** @type {Record<string, number>} */
   let legacy = {}
+  let legacyFetchFailed = false
   try {
     legacy = toTimingsMap(
       await retry(() => client.get(KV_TIMINGS_KEY), 'fetch legacy timings')
     )
   } catch (err) {
+    legacyFetchFailed = true
     console.log('Failed to fetch legacy timings:', err.message)
   }
 
   if (Object.keys(variants).length === 0 && Object.keys(legacy).length === 0) {
+    if (variantFetchFailed || legacyFetchFailed) {
+      throw new Error('Failed to fetch timing data from KV store')
+    }
     console.log('No timing data found in KV store')
-    return null
+    return { version: 2, variants: {}, legacy: {} }
   }
   return { version: 2, variants, legacy }
 }
@@ -610,12 +478,6 @@ const testFilters = {
   unit: new RegExp('^(test/unit|packages/.*/src|packages/next-codemod)'),
   e2e: 'test/e2e/',
 }
-
-const mockTrace = () => ({
-  traceAsyncFn: (fn) => fn(mockTrace()),
-  traceFn: (fn) => fn(mockTrace()),
-  traceChild: () => mockTrace(),
-})
 
 // which types we have configured to run separate
 // `examples/` additionally excludes test files inside example apps, which run
@@ -1265,7 +1127,6 @@ ${ENDGROUP}`)
     } else {
       console.log(`${GROUP}Creating shared Next.js install`)
       const { installDir, pkgPaths } = await createNextInstall({
-        parentSpan: mockTrace(),
         dependencies: getDefaultTestDependencies(),
       })
 
@@ -1281,10 +1142,12 @@ ${ENDGROUP}`)
     }
   }
 
-  // best-effort, don't spawn a browser for unit tests, if we don't spawn a
-  // browser but should've, that's okay, `next-webdriver` will still set it up
+  // best-effort, don't spawn a browser for unit tests (or suites that opt out
+  // because they never open a browser); if we don't spawn a browser but
+  // should've, that's okay, `next-webdriver` will still set it up
   if (
     !options.dry &&
+    !process.env.NEXT_TEST_SKIP_SHARED_BROWSER &&
     ((options.type && options.type !== 'unit') ||
       tests.some((test) => !testFilters.unit.test(test.file)))
   ) {
@@ -1321,6 +1184,16 @@ ${ENDGROUP}`)
   }
 
   const sema = new Sema(options.concurrency, { capacity: testRuns.length })
+  const workerSlots = Array.from({ length: options.concurrency }, (_, i) => i)
+  const workerCpuPlan = resolveWorkerCpuPlan({
+    workerCpusRaw: process.env.NEXT_TEST_WORKER_CPUS,
+    concurrency: options.concurrency,
+  })
+  if (workerCpuPlan) {
+    console.log(
+      `Pinning each test worker to ${workerCpuPlan.workerCpus}/${workerCpuPlan.totalCpus} CPUs via taskset`
+    )
+  }
   const outputSema = new Sema(1, { capacity: testRuns.length })
   const jestPath = path.join(
     __dirname,
@@ -1364,7 +1237,8 @@ ${ENDGROUP}`)
     /** @type {TestRun} */ testRun,
     isFinalRun,
     isRetry,
-    /** @type {string | undefined} */ testDirectory
+    /** @type {string | undefined} */ testDirectory,
+    /** @type {number | undefined} */ workerSlot
   ) =>
     new Promise((resolve, reject) => {
       const start = new Date().getTime()
@@ -1484,7 +1358,16 @@ ${ENDGROUP}`)
       // cancellation handler exits the process.
       if (cancelSignal) return
 
-      const child = spawn(jestPath, args, {
+      const workerCpuList =
+        workerCpuPlan && workerSlot !== undefined
+          ? workerCpuPlan.slotCpuLists[workerSlot]
+          : undefined
+      const spawnCmd = workerCpuList ? 'taskset' : jestPath
+      const spawnArgs = workerCpuList
+        ? ['-c', workerCpuList, jestPath, ...args]
+        : args
+
+      const child = spawn(spawnCmd, spawnArgs, {
         stdio: ['ignore', 'pipe', 'pipe'],
         env: {
           ...process.env,
@@ -1626,7 +1509,10 @@ ${ENDGROUP}`)
     }
   }
 
-  const runTest = async (/** @type {TestRun} */ testRun) => {
+  const runTest = async (
+    /** @type {TestRun} */ testRun,
+    /** @type {number | undefined} */ workerSlot
+  ) => {
     const testDirectory = testRunsDirectory
       ? await fsp.mkdtemp(path.join(testRunsDirectory, 'run-'))
       : undefined
@@ -1650,7 +1536,8 @@ ${ENDGROUP}`)
           testRun,
           i === numRetries,
           i > 0,
-          testDirectory
+          testDirectory,
+          workerSlot
         )
         timings.push({
           file: testRun.file,
@@ -1754,10 +1641,14 @@ ${ENDGROUP}`)
       // TODO: Use explicit resource management instead of this acquire/release
       // pattern once CI runs with Node.js 24+.
       await sema.acquire()
+      const workerSlot = workerSlots.pop()
 
       try {
-        await runTest(testRun)
+        await runTest(testRun, workerSlot)
       } finally {
+        if (workerSlot !== undefined) {
+          workerSlots.push(workerSlot)
+        }
         sema.release()
       }
     })

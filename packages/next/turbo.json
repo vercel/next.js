@@ -54,7 +54,19 @@
       "tags": ["ci:cpus:16"]
     },
     "build": {
-      "dependsOn": ["build:code", "build:docs", "build:devtools"],
+      "dependsOn": ["prune:code", "build:docs", "prune:devtools"],
+      "inputs": ["taskfile-release.js"],
+      "cache": false,
+      "outputs": []
+    },
+    "prune:code": {
+      "dependsOn": ["build:code"],
+      "inputs": ["taskfile-release.js"],
+      "cache": false,
+      "outputs": []
+    },
+    "prune:devtools": {
+      "dependsOn": ["build:devtools"],
       "inputs": ["taskfile-release.js"],
       "cache": false,
       "outputs": []
