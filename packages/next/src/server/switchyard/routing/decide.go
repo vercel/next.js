@@ -17,8 +17,12 @@ type Request struct {
 	// Header fields by canonical name ("Accept-Encoding"), one entry per
 	// line the client sent, without Host. An http.Header can be passed as is.
 	Header map[string][]string
-	// Body length: 0 for none, -1 when unknown (chunked).
-	ContentLength int64
+	// Whether the request body is chunked. Go's server takes Transfer-Encoding
+	// out of Header, but Node counts that line too.
+	Chunked bool
+	// Whether a chunked body announces trailers. Go's server takes that
+	// Trailer line out of Header.
+	Trailers bool
 }
 
 // Decision is Decide's answer.
@@ -66,6 +70,8 @@ func (t *Table) Decide(r Request) Decision {
 // fields that Go's proxy and Node's client treat differently. With an
 // Idempotency-Key, Go's client may send a bodyless request again when the
 // worker closes a reused connection before answering; Node's never does.
+// A chunked request's Trailer isn't in Header; checkRequest looks at
+// Trailers for it.
 var headersNodeHandles = []string{"Upgrade", "Expect", "Te", "Trailer", "Proxy-Connection", "Idempotency-Key", "X-Idempotency-Key"}
 
 // nodeMaxHeaderLines is how many request header lines Node handles: with
@@ -110,11 +116,20 @@ func (t *Table) checkRequest(r Request) string {
 			}
 		}
 	}
-	// One line per name (repeated names go to Node below), plus Host.
-	if len(r.Header)+1 > nodeMaxHeaderLines {
+	if r.Trailers {
+		return "header Trailer"
+	}
+	// One line per name (repeated names go to Node below), plus Host and,
+	// for a chunked request, the Transfer-Encoding line Go took out.
+	lines := len(r.Header) + 1
+	size := len(r.Method) + len(r.Target) + len(r.Proto) + 4 + len("Host") + len(r.Host) + 4
+	if r.Chunked {
+		lines++
+		size += len("Transfer-Encoding") + len("chunked") + 4
+	}
+	if lines > nodeMaxHeaderLines {
 		return "more header lines than Node handles"
 	}
-	size := len(r.Method) + len(r.Target) + len(r.Proto) + 4 + len("Host") + len(r.Host) + 4
 	for name, values := range r.Header {
 		// Node keeps only the first line of some headers and joins others;
 		// with one line per name both are the same.
@@ -127,20 +142,6 @@ func (t *Table) checkRequest(r Request) string {
 	}
 	if size > t.maxHeaderBytes-headerMargin {
 		return "headers near Node's size limit"
-	}
-	switch r.Method {
-	case "GET", "HEAD", "DELETE", "OPTIONS":
-		if r.ContentLength != 0 {
-			return "body on " + r.Method
-		}
-		// Known difference, on both of Switchyard's paths: plain Node passes a
-		// client's "Content-Length: 0" on these methods to the worker, but Go's
-		// client writes none for them, here and on Switchyard's proxy to Node
-		// alike. Sending such requests to Node wouldn't change what the worker
-		// gets, so they aren't.
-	}
-	if r.ContentLength != 0 {
-		return "request body"
 	}
 	return ""
 }
