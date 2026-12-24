@@ -10,7 +10,15 @@ GROUP="$1"
 SWITCHYARD_BIN="${RUNNER_TEMP:-/tmp}/switchyard"
 
 # These tests run against a source build, not the published npm packages.
-go build -C packages/next/src/server/switchyard -trimpath -o "$SWITCHYARD_BIN" ./bootstrap
+# -race compiles in Go's race detector, which reports two goroutines that touch
+# the same memory without a lock. It only sees code that runs, so the binary
+# under the suites below is built with it.
+go build -C packages/next/src/server/switchyard -race -trimpath -o "$SWITCHYARD_BIN" ./bootstrap
+# The detector logs a race and carries on unless told otherwise. This makes
+# Switchyard exit (status 66) on the first one. Node then exits too and the
+# running test fails, except during shutdown: Node ignores Switchyard's exit
+# once it is closing, so a race there only shows in the job log.
+export GORACE="halt_on_error=1"
 export __NEXT_EXPERIMENTAL_SWITCHYARD_BINARY="$SWITCHYARD_BIN"
 export __NEXT_EXPERIMENTAL_SWITCHYARD=1
 
@@ -22,8 +30,9 @@ if [ "$GROUP" = "1/2" ]; then
       test/production/app-dir/switchyard/switchyard-standalone.test.ts
 
   # Run Switchyard's own unit tests (request targets and headers byte for
-  # byte, timeouts, shutdown) once before the routing tests.
-  go -C packages/next/src/server/switchyard test ./...
+  # byte, timeouts, shutdown) once before the routing tests, under the race
+  # detector.
+  go -C packages/next/src/server/switchyard test -race ./...
 
   # Lint rules from packages/next/src/server/switchyard/.golangci.yml. This
   # golangci-lint needs a newer Go than the one this job installs. Go fetches

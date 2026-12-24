@@ -136,6 +136,8 @@ case "$SUITE" in
       exit 1
     fi
     export VERCEL_CI_NEED_GO=1
+    # Go's race detector needs a C compiler to build.
+    export VERCEL_CI_NEED_BUILD_TOOLS=1
     exec bash scripts/vercel-ci/run-playwright.sh "$NODE_VER" bash scripts/vercel-ci/run-switchyard-prod.sh "$1"
     ;;
   cache-components-dev)
