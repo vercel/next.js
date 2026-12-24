@@ -240,6 +240,9 @@ export function fetchViaRawHttp(
         path: rawPath,
         method: opts?.method ?? 'GET',
         headers: opts?.headers,
+        // Disable Node's keep-alive globalAgent so raw test requests never
+        // reuse an idle socket right as the server's 5s keepAliveTimeout closes it.
+        agent: false,
         rejectUnauthorized: opts?.rejectUnauthorized,
       },
       (res) => {

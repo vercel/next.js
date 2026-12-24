@@ -185,19 +185,19 @@ describe('explicit-parallel-route-children-known-limitations', () => {
       const { act, browser: navigationBrowser } =
         await createBrowserWithAct('/other')
       await navigate(navigationBrowser, act, '/metadata-redirect')
-      if (usesFullTreeForNavigation) {
-        expect(new URL(await navigationBrowser.url()).pathname).toBe(
-          '/metadata-redirect'
-        )
-        expect(
-          await navigationBrowser.elementByCss('#named-slot-page').text()
-        ).toBe('Named slot page: metadata-redirect')
-      } else {
-        expect(new URL(await navigationBrowser.url()).pathname).toBe('/success')
-        expect(
-          await navigationBrowser.elementByCss('#named-slot-page').text()
-        ).toBe('Named slot page: success')
-      }
+      // The redirect runs in an effect. Wait for the destination to render,
+      // not just the router response or the slot shared with /other.
+      const destination = usesFullTreeForNavigation
+        ? 'metadata-redirect'
+        : 'success'
+      expect(
+        await navigationBrowser
+          .elementByCss(`#named-slot-page:has-text("${destination}")`)
+          .text()
+      ).toBe(`Named slot page: ${destination}`)
+      expect(new URL(await navigationBrowser.url()).pathname).toBe(
+        `/${destination}`
+      )
     })
   })
 })

@@ -43,7 +43,7 @@ describe('dev-validation-worker-client-references', () => {
     await next.stop()
   })
 
-  it.each(['/async-import', '/nested-import'])(
+  it.each(['/async-import', '/nested-import', '/next-dynamic'])(
     'validates a dynamically imported client component at %s',
     async (pathname) => {
       const outputIndex = next.cliOutput.length

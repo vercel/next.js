@@ -7,7 +7,7 @@ use turbopack_core::{
         MergeableModulesExposed,
     },
     ident::AssetIdent,
-    module::{Module, ModuleSideEffects},
+    module::{ExportBindings, Module, ModuleSideEffects},
     module_graph::ModuleGraph,
     output::OutputAssetsWithReferenced,
     reference::ModuleReferences,
@@ -26,7 +26,7 @@ use crate::{
     parse::ParseResult,
     references::{
         async_module::OptionAsyncModule,
-        esm::{EsmExport, EsmExports},
+        esm::{EsmExport, EsmExports, export::esm_export_bindings},
     },
 };
 
@@ -81,6 +81,12 @@ impl Module for EcmascriptModuleLocalsModule {
         } else {
             Ok(Vc::cell(false))
         }
+    }
+
+    /// See `esm_export_bindings`.
+    #[turbo_tasks::function]
+    async fn export_bindings(self: Vc<Self>) -> Result<Vc<ExportBindings>> {
+        Ok(esm_export_bindings(self.get_exports()).await?.cell())
     }
 
     #[turbo_tasks::function]
@@ -140,7 +146,7 @@ impl EcmascriptAnalyzable for EcmascriptModuleLocalsModule {
             specified_module_type: module_type_result.module_type,
             chunking_context,
             references: analyze.local_references().to_resolved().await?,
-            esm_references: analyze_result.esm_local_references,
+            esm_references: Some(analyze_result.esm_local_references()),
             part_references: vec![],
             code_generation: analyze_result.code_generation,
             async_module: analyze_result.async_module,

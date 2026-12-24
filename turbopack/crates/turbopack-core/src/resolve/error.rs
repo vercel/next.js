@@ -122,8 +122,13 @@ pub async fn handle_resolve_result(
     })
 }
 
+/// Like [`handle_resolve_result`], for a [`ResolveResult`]: reports an unresolvable or failed
+/// resolve as an issue according to `error_mode`, and turns a failure into an unresolvable result.
+///
+/// Takes a `Result` so that an error from resolving inline (see [`resolve`](super::resolve)) is
+/// reported the same way as one from reading a resolve task's result.
 pub async fn handle_resolve_source_error(
-    result: Vc<ResolveResult>,
+    result: Result<Vc<ResolveResult>>,
     reference_type: ReferenceType,
     origin_path: FileSystemPath,
     request: Vc<Request>,
@@ -131,8 +136,12 @@ pub async fn handle_resolve_source_error(
     error_mode: ResolveErrorMode,
     source: Option<IssueSource>,
 ) -> Result<Vc<ResolveResult>> {
-    Ok(match result.await {
-        Ok(result_ref) => {
+    let result = match result {
+        Ok(result) => result.await.map(|result_ref| (result, result_ref)),
+        Err(err) => Err(err),
+    };
+    Ok(match result {
+        Ok((result, result_ref)) => {
             if result_ref.is_unresolvable() {
                 emit_unresolvable_issue(
                     error_mode,

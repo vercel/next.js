@@ -1,5 +1,6 @@
 import { FileRef, nextTestSetup } from 'e2e-utils'
 import { join } from 'node:path'
+import { retry } from 'next-test-utils'
 
 import { StaticAttemptHints } from 'next/src/shared/lib/app-router-types'
 import { createRouterAct, waitForSuccessfulISRFallbackRetry } from 'router-act'
@@ -164,6 +165,7 @@ describe('Partial prefetching with static params and ISR fallbacks', () => {
       // In next start, the route-tree request can finish regenerating this
       // slug before the segment request arrives. Keep both on the fallback
       // until we've checked the initial response.
+      const logStart = next.cliOutput.length
       if (isNextStart) {
         await page.setExtraHTTPHeaders({ 'x-test-force-fallback': '1' })
       }
@@ -178,13 +180,42 @@ describe('Partial prefetching with static params and ISR fallbacks', () => {
             { includes: `Slug: ${slug}`, block: 'reject' },
           ]
         )
+        if (isNextStart) {
+          // Keep the fallback blocked until the server has stored the upgrade.
+          // The client's retry interval starts when it receives the fallback.
+          await retry(async () => {
+            expect(next.cliOutput.slice(logStart)).toMatch(
+              new RegExp(`Stored upgraded ISR entry .*${href}\\b`)
+            )
+          })
+        }
       }, 'no-requests')
       // The link must wait for its scheduled retry instead of immediately
       // requesting runtime data. Only that retry should see the upgrade.
       if (isNextStart) {
         await page.setExtraHTTPHeaders({})
       }
-      return act
+
+      async function waitForRetry({ block = false } = {}) {
+        const concrete = {
+          includes: `Slug: ${slug}`,
+          kind: 'static' as const,
+          block,
+        }
+        if (!isNextStart) {
+          // Deployments don't use the test cache handler and may serve
+          // another fallback while regenerating the entry.
+          return waitForSuccessfulISRFallbackRetry(act, concrete)
+        }
+        // Observe the real retry rather than guessing when the browser's
+        // timer has fired from elapsed time in the test process.
+        await act(
+          () =>
+            page.waitForRequest((req) => new URL(req.url()).pathname === href),
+          [concrete, { includes: '', kind: 'runtime', block: 'reject' }]
+        )
+      }
+      return { act, waitForRetry }
     }
 
     describe('when the prefetch did not use runtime data during the prerender', () => {
@@ -195,11 +226,8 @@ describe('Partial prefetching with static params and ISR fallbacks', () => {
         const href = `/static-for-some-params/${slug}`
         const prefetch = 'auto'
 
-        const act = await prefetchFallback(href, prefetch, slug)
-        await waitForSuccessfulISRFallbackRetry(act, {
-          includes: `Slug: ${slug}`,
-          kind: 'static',
-        })
+        const { waitForRetry } = await prefetchFallback(href, prefetch, slug)
+        await waitForRetry()
       })
 
       it('prefetch={true}: waits for the ISR retry instead of using a runtime prefetch', async () => {
@@ -209,12 +237,8 @@ describe('Partial prefetching with static params and ISR fallbacks', () => {
         const href = `/static-for-some-params/${slug}`
         const prefetch = true
 
-        const act = await prefetchFallback(href, prefetch, slug)
-
-        await waitForSuccessfulISRFallbackRetry(act, {
-          includes: `Slug: ${slug}`,
-          kind: 'static',
-        })
+        const { waitForRetry } = await prefetchFallback(href, prefetch, slug)
+        await waitForRetry()
       })
 
       describe('with ensureStatic', () => {
@@ -230,12 +254,12 @@ describe('Partial prefetching with static params and ISR fallbacks', () => {
             const href = `/static-for-some-params/${slug}/ensure-static/shell`
             const prefetch = true
 
-            const act = await prefetchFallback(href, prefetch, slug)
-
-            await waitForSuccessfulISRFallbackRetry(act, {
-              includes: `Slug: ${slug}`,
-              kind: 'static',
-            })
+            const { waitForRetry } = await prefetchFallback(
+              href,
+              prefetch,
+              slug
+            )
+            await waitForRetry()
           })
         })
 
@@ -251,12 +275,12 @@ describe('Partial prefetching with static params and ISR fallbacks', () => {
             const href = `/static-for-some-params/${slug}/ensure-static/prefetch`
             const prefetch = true
 
-            const act = await prefetchFallback(href, prefetch, slug)
-
-            await waitForSuccessfulISRFallbackRetry(act, {
-              includes: `Slug: ${slug}`,
-              kind: 'static',
-            })
+            const { waitForRetry } = await prefetchFallback(
+              href,
+              prefetch,
+              slug
+            )
+            await waitForRetry()
           })
         })
       })
@@ -276,12 +300,8 @@ describe('Partial prefetching with static params and ISR fallbacks', () => {
         const href = `/static-for-some-params/${slug}`
         const prefetch = 'auto'
 
-        const act = await prefetchFallback(href, prefetch, slug)
-
-        await waitForSuccessfulISRFallbackRetry(act, {
-          includes: `Slug: ${slug}`,
-          kind: 'static',
-        })
+        const { waitForRetry } = await prefetchFallback(href, prefetch, slug)
+        await waitForRetry()
       })
 
       it('prefetch={true}: waits for the ISR retry, then uses a runtime prefetch because the page needs one', async () => {
@@ -293,17 +313,17 @@ describe('Partial prefetching with static params and ISR fallbacks', () => {
         const href = `/static-for-some-params/${slug}`
         const prefetch = true
 
-        const act = await prefetchFallback(href, prefetch, slug)
+        const { act, waitForRetry } = await prefetchFallback(
+          href,
+          prefetch,
+          slug
+        )
 
         // The retried request yields a concrete prerender with params.
         // It also says that the route needs a runtime prefetch (because it used
         // runtime data) but we already did one.
         await act(async () => {
-          await waitForSuccessfulISRFallbackRetry(act, {
-            includes: `Slug: ${slug}`,
-            kind: 'static',
-            block: true,
-          })
+          await waitForRetry({ block: true })
         }, [
           // After the outer act() callback, the blocked concrete response resolves.
           // The concrete page needs runtime data, so now the link uses a
@@ -328,14 +348,14 @@ describe('Partial prefetching with static params and ISR fallbacks', () => {
             const href = `/static-for-some-params/${slug}/ensure-static/shell`
             const prefetch = true
 
-            const act = await prefetchFallback(href, prefetch, slug)
+            const { act, waitForRetry } = await prefetchFallback(
+              href,
+              prefetch,
+              slug
+            )
 
             await act(async () => {
-              await waitForSuccessfulISRFallbackRetry(act, {
-                includes: `Slug: ${slug}`,
-                kind: 'static',
-                block: true,
-              })
+              await waitForRetry({ block: true })
             }, [
               // After the outer act() callback, the blocked concrete response resolves.
               // The concrete page needs runtime data, so now the link uses a
@@ -360,12 +380,12 @@ describe('Partial prefetching with static params and ISR fallbacks', () => {
             const href = `/static-for-some-params/${slug}/ensure-static/prefetch`
             const prefetch = true
 
-            const act = await prefetchFallback(href, prefetch, slug)
-
-            await waitForSuccessfulISRFallbackRetry(act, {
-              includes: `Slug: ${slug}`,
-              kind: 'static',
-            })
+            const { waitForRetry } = await prefetchFallback(
+              href,
+              prefetch,
+              slug
+            )
+            await waitForRetry()
           })
         })
       })

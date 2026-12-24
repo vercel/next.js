@@ -30,8 +30,10 @@ module.exports = {
         },
         {
           source: '/external-rewrite-body',
-          destination:
-            'https://next-data-api-endpoint.vercel.app/api/echo-body',
+          destination: `${
+            process.env.TEST_EXTERNAL_ORIGIN ||
+            'https://next-data-api-endpoint.vercel.app'
+          }/api/echo-body`,
         },
       ],
       fallback: [],
