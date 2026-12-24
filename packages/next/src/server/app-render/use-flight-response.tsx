@@ -1,8 +1,13 @@
 import type { BinaryStreamOf } from './app-render'
 import type { Readable } from 'node:stream'
-import type { FlightTee } from 'react-server-dom-webpack/client'
 
-export type { FlightTee }
+// Defined structurally here rather than imported from
+// `react-server-dom-webpack/client` so published `.d.ts` files do not leak an
+// internal module specifier that user applications do not resolve.
+export type FlightTee = {
+  readonly _version: string
+  readonly _rowsByValue?: number
+}
 
 import {
   htmlEscapeAttributeString,

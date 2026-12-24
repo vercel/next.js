@@ -26,7 +26,10 @@ import {
   chainStreams as webChainStreams,
   createDocumentClosingStream as webCreateDocumentClosingStream,
 } from '../stream-utils/node-web-streams-helper'
-import { createInlinedDataReadableStream } from './use-flight-response'
+import {
+  createInlinedDataReadableStream,
+  type FlightTee,
+} from './use-flight-response'
 import { processPrelude as webProcessPrelude } from './app-render-prerender-utils'
 import type { AnyStream as AnyStreamType } from './app-render-prerender-utils'
 
@@ -83,7 +86,7 @@ export type FlightClientModules = Parameters<FlightRenderToReadableStream>[1]
 export type FlightRenderOptions = NonNullable<
   Parameters<FlightRenderToReadableStream>[2]
 > & {
-  tee?: import('react-server-dom-webpack/client').FlightTee
+  tee?: FlightTee
 }
 
 export type FizzStreamResult = {
