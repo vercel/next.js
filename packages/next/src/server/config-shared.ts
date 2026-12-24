@@ -1471,6 +1471,18 @@ export interface ExperimentalConfig {
   externalBrowserRuntime?: boolean
 
   /**
+   * Enables React's in-process Flight tee (`createTee` / `createFromTee`) so
+   * SSR reads Server Component values directly from the Flight render instead
+   * of parsing the serialized Flight stream.
+   *
+   * This feature is currently only available in React's experimental release
+   * channel for Turbopack Node.js renders, so enabling it opts the `app`
+   * directory into `react@experimental`. Webpack and Edge renders fall back to
+   * reading from the Flight stream.
+   */
+  flightTee?: boolean
+
+  /**
    * Uninstalls all "unhandledRejection" and "uncaughtException" listeners from
    * the global process so that we can override the behavior, which in some
    * runtimes is to exit the process.
@@ -2861,6 +2873,7 @@ export interface NextConfigRuntime {
     | 'instantInsights'
     | 'requestInsights'
     | 'externalBrowserRuntime'
+    | 'flightTee'
   > & {
     // Pick on @internal fields generates invalid .d.ts files
     /** @internal */
@@ -2936,6 +2949,7 @@ export function getNextConfigRuntime(
     instantInsights: ex.instantInsights,
     requestInsights: ex.requestInsights,
     externalBrowserRuntime: ex.externalBrowserRuntime,
+    flightTee: ex.flightTee,
 
     goRoutes: ex.goRoutes,
     trustHostHeader: ex.trustHostHeader,
