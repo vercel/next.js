@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptrace"
@@ -59,14 +60,22 @@ type Settings struct {
 
 // Worker is one route.go worker.
 type Worker struct {
-	Page        string
-	Address     string
-	TokenHeader string
-	Token       []string // as a header value, set as is on each request
-	// X-Matched-Path for the page's route ID, which picks the handler in a
-	// worker that serves every route.go of the build; nil when Node gave
-	// none.
-	MatchedPath []string
+	Page    string
+	Address string
+	Token   string
+	// What Node wants on each request to the worker: its token, and the route
+	// ID, which picks the handler in a worker that serves every route.go of
+	// the build.
+	headers http.Header
+}
+
+// NewWorker prepares a worker's headers once for all its requests.
+func NewWorker(ready contracts.WorkerReady) *Worker {
+	up := &Worker{Page: ready.Page, Address: ready.Address, Token: ready.Token, headers: http.Header{}}
+	for name, value := range ready.Headers {
+		up.headers.Set(name, value)
+	}
+	return up
 }
 
 // LoadSettings prepares the worker header rules once for each table.
@@ -178,15 +187,9 @@ func (f *Forwarder) newDirectProxy(public *net.TCPAddr, upstreamIdle time.Durati
 			// (base-server.ts, where it updates the x-forwarded-* headers).
 			services.SetIfMissing(pr.Out.Header, "X-Forwarded-Host", pr.Out.Host)
 			services.SetIfMissing(pr.Out.Header, "X-Forwarded-Proto", "http")
-			// proxyNativeRequest sends the worker keep-alive, its token and
-			// the route ID as x-matched-path (the client's was stripped
-			// above). Node writes the ID's UTF-8 bytes as they are, as Go
-			// does with a header value.
+			// proxyNativeRequest also sends the worker keep-alive.
 			pr.Out.Header["Connection"] = keepAlive
-			pr.Out.Header[attempt.up.TokenHeader] = attempt.up.Token
-			if attempt.up.MatchedPath != nil {
-				pr.Out.Header["X-Matched-Path"] = attempt.up.MatchedPath
-			}
+			maps.Copy(pr.Out.Header, attempt.up.headers)
 		},
 		// directAttempt.Write flushes after every write, as Node does.
 		FlushInterval: 0,

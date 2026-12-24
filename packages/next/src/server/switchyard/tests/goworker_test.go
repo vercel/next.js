@@ -114,8 +114,8 @@ func startWithoutWorker(t *testing.T) *directFixture {
 
 func (fx *directFixture) announce(address string, pages ...string) {
 	for _, page := range pages {
-		fx.workers[page] = &goworker.Worker{Address: address, TokenHeader: "X-Next-Internal-Go-Token",
-			Token: []string{"secret"}, MatchedPath: []string{strings.TrimSuffix(page, "/route")}}
+		fx.workers[page] = goworker.NewWorker(contracts.WorkerReady{Page: page, Address: address, Headers: map[string]string{
+			"x-next-internal-go-token": "secret", "x-matched-path": strings.TrimSuffix(page, "/route")}})
 	}
 	fx.update()
 }
@@ -166,7 +166,7 @@ func TestDirectRequestReachesTheWorkerAsNodeWouldSendIt(t *testing.T) {
 		t.Errorf("target %q host %q", r.RequestURI, r.Host)
 	}
 	for name, want := range map[string]string{
-		// The route ID Node names, not the client's value.
+		// What Node names for the worker, not the client's value.
 		"X-Custom": "kept", "X-Matched-Path": "/api/users/[id]", "X-Forwarded-Host": "example.com",
 		"X-Forwarded-Proto": "http", "X-Forwarded-For": "127.0.0.1", "Connection": "keep-alive",
 	} {

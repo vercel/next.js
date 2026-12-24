@@ -1,0 +1,22 @@
+{
+  "WorkerReady": {
+    "//": "WorkerReady says that a route.go worker takes requests for a page.",
+    "event": "=worker",
+    "page": "string",
+    "address": "string",
+    "token": ["string", "Says which worker a later WorkerGone is about."],
+    "headers": [
+      "[string]string",
+      "What Switchyard sets on each request to the worker."
+    ]
+  },
+  "WorkerGone": {
+    "//": "WorkerGone says that a worker takes no new requests, for any page.",
+    "event": "=gone",
+    "address": "string",
+    "token": [
+      "string",
+      "Says which worker: a new one can get an old one's address."
+    ]
+  }
+}

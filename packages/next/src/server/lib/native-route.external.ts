@@ -11,8 +11,12 @@ import {
 import { join, relative, isAbsolute } from 'path'
 import { PassThrough, Readable, pipeline, type Transform } from 'stream'
 import { createBrotliDecompress, createUnzip } from 'zlib'
-import { proxyNativeRequest } from './native-route-proxy'
+import { NATIVE_ROUTE_HEADER, proxyNativeRequest } from './native-route-proxy'
 import { prepareNativeRequestHeaders } from './native-headers'
+import type {
+  WorkerGone,
+  WorkerReady,
+} from '../switchyard/contracts/workers.generated'
 
 const noop = () => {}
 
@@ -90,18 +94,7 @@ interface Worker {
  * retired). Switchyard (switchyard/bootstrap/start.ts) uses this to send
  * route.go requests to workers itself.
  */
-export type NativeRouteWorkerEvent =
-  | Readonly<{
-      event: 'worker'
-      page: string
-      /** The route ID Node sends the worker as x-matched-path. */
-      route?: string
-      address: string
-      tokenHeader: string
-      token: string
-    }>
-  // token identifies the worker: a new worker can get an exited one's port.
-  | Readonly<{ event: 'gone'; address: string; token: string }>
+export type NativeRouteWorkerEvent = WorkerReady | WorkerGone
 
 /** Owns worker activation and lifetime, never compilation or filesystem watching. */
 export class NativeRouteManager {
@@ -176,10 +169,14 @@ export class NativeRouteManager {
       this.report({
         event: 'worker',
         page,
-        ...(route !== undefined && { route }),
         address: `127.0.0.1:${worker.port}`,
-        tokenHeader: 'x-next-internal-go-token',
         token: worker.token,
+        // The headers proxyNativeRequest sets. Go writes a value's UTF-8 bytes,
+        // so the route ID needs no nativeRouteHeaderValue here.
+        headers: {
+          'x-next-internal-go-token': worker.token,
+          ...(route !== undefined && { [NATIVE_ROUTE_HEADER]: route }),
+        },
       })
     }
   }
