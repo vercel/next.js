@@ -889,7 +889,15 @@ export class FlightClientEntryPlugin {
     let shouldInvalidate = false
 
     const modules = Object.keys(clientImports)
-      .sort((a, b) => (regexCSS.test(b) ? 1 : a.localeCompare(b)))
+      .sort((a, b) => {
+        const isCssA = regexCSS.test(a)
+        const isCssB = regexCSS.test(b)
+        // Keep the import order between CSS files, it decides the cascade.
+        if (isCssA && isCssB) return 0
+        if (isCssA) return -1
+        if (isCssB) return 1
+        return a.localeCompare(b)
+      })
       .map((clientImportPath) => ({
         request: clientImportPath,
         ids: [...clientImports[clientImportPath]],
