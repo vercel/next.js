@@ -667,4 +667,69 @@ describe('request insights', () => {
       )
     })
   })
+
+  it('records all repeated concurrent fetches within a single request', async () => {
+    const existingRequestIds = new Set(
+      (
+        (await next
+          .fetch('/_next/development/request-insights')
+          .then((response) => response.json())) as {
+          requests: RequestInsight[]
+        }
+      ).requests.map((request) => request.requestId)
+    )
+
+    const response = await next.fetch('/repeated-fetches')
+    expect(response.status).toBe(200)
+    expect(await response.text()).toContain('>5<')
+
+    await retry(async () => {
+      const snapshot = (await next
+        .fetch('/_next/development/request-insights')
+        .then((insightsResponse) => insightsResponse.json())) as {
+        requests: RequestInsight[]
+      }
+      const matchingRequests = snapshot.requests.filter(
+        (request) =>
+          !existingRequestIds.has(request.requestId) &&
+          request.route === '/repeated-fetches' &&
+          request.kind === 'request'
+      )
+
+      expect(matchingRequests).toHaveLength(1)
+      const request = matchingRequests[0]
+      const fetchSpans = request.spans.filter(
+        (span) => span.attributes?.['next.span_type'] === 'AppRender.fetch'
+      )
+
+      expect(fetchSpans).toHaveLength(5)
+      expect(request.fetches).toHaveLength(5)
+      expect(
+        request.fetches
+          .map((fetch) => fetch.index)
+          .sort((a, b) => (a ?? 0) - (b ?? 0))
+      ).toEqual([1, 2, 3, 4, 5])
+      expect(new Set(request.fetches.map((fetch) => fetch.spanId))).toEqual(
+        new Set(fetchSpans.map((span) => span.spanId))
+      )
+      expect(
+        request.fetches.filter(
+          (fetch) => fetch.method === 'GET' && fetch.url.endsWith('/api/source')
+        )
+      ).toHaveLength(2)
+      expect(
+        request.fetches.filter(
+          (fetch) =>
+            fetch.method === 'POST' && fetch.url.endsWith('/api/source')
+        )
+      ).toHaveLength(1)
+      expect(
+        request.fetches.filter(
+          (fetch) =>
+            fetch.method === 'GET' &&
+            fetch.url.endsWith('/api/source?query=redacted')
+        )
+      ).toHaveLength(2)
+    })
+  })
 })

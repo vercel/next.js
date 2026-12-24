@@ -1144,4 +1144,162 @@ describe('request insights', () => {
       )
     ).not.toContain('sk_live_SENTINEL')
   })
+
+  it('keeps repeated fetches in one request while still deduping metric and span pairs', () => {
+    startRequestInsight({ requestId: 'req_repeated_fetches' })
+
+    // Same fetch recorded by both direct metric and span with the same spanId.
+    recordRequestInsightFetch(
+      { requestId: 'req_repeated_fetches' },
+      {
+        spanId: 'span-fetch-1',
+        url: 'https://example.vercel.sh/items?id=1',
+        method: 'GET',
+        statusCode: 200,
+        startTime: 100,
+        durationMs: 10,
+        cacheStatus: 'skip',
+        index: 1,
+      }
+    )
+    recordSpan({
+      name: 'fetch GET https://example.vercel.sh/items?id=1',
+      spanId: 'span-fetch-1',
+      startTime: 101,
+      durationMs: 10,
+      status: 'ok',
+      requestId: 'req_repeated_fetches',
+      attributes: {
+        'next.span_type': 'AppRender.fetch',
+        'http.url': 'https://example.vercel.sh/items?id=1',
+        'http.method': 'GET',
+        'http.status_code': 200,
+        'next.fetch.idx': 1,
+        'next.fetch.cache_status': 'skip',
+      },
+    })
+
+    // Second fetch with the same sanitized URL and same index (e.g. a second
+    // workStore in the same request) must not be collapsed when spanId differs.
+    recordRequestInsightFetch(
+      { requestId: 'req_repeated_fetches' },
+      {
+        spanId: 'span-fetch-2',
+        url: 'https://example.vercel.sh/items?id=2',
+        method: 'GET',
+        statusCode: 200,
+        startTime: 100,
+        durationMs: 12,
+        cacheStatus: 'skip',
+        index: 1,
+      }
+    )
+    recordSpan({
+      name: 'fetch GET https://example.vercel.sh/items?id=2',
+      spanId: 'span-fetch-2',
+      startTime: 101,
+      durationMs: 12,
+      status: 'ok',
+      requestId: 'req_repeated_fetches',
+      attributes: {
+        'next.span_type': 'AppRender.fetch',
+        'http.url': 'https://example.vercel.sh/items?id=2',
+        'http.method': 'GET',
+        'http.status_code': 200,
+        'next.fetch.idx': 1,
+        'next.fetch.cache_status': 'skip',
+      },
+    })
+
+    // Unindexed fetch spans sharing the same startTime and URL (e.g. proxy).
+    recordSpan({
+      name: 'fetch GET https://example.vercel.sh/proxy-check',
+      spanId: 'span-proxy-1',
+      startTime: 200,
+      durationMs: 5,
+      status: 'ok',
+      requestId: 'req_repeated_fetches',
+      attributes: {
+        'next.span_type': 'AppRender.fetch',
+        'http.url': 'https://example.vercel.sh/proxy-check',
+        'http.method': 'GET',
+      },
+    })
+    recordSpan({
+      name: 'fetch GET https://example.vercel.sh/proxy-check',
+      spanId: 'span-proxy-2',
+      startTime: 200,
+      durationMs: 6,
+      status: 'ok',
+      requestId: 'req_repeated_fetches',
+      attributes: {
+        'next.span_type': 'AppRender.fetch',
+        'http.url': 'https://example.vercel.sh/proxy-check',
+        'http.method': 'GET',
+      },
+    })
+
+    // Without spanId, different HTTP methods to the same URL still stay distinct.
+    recordRequestInsightFetch(
+      { requestId: 'req_repeated_fetches' },
+      {
+        url: 'https://example.vercel.sh/mutate',
+        method: 'GET',
+        startTime: 300,
+        durationMs: 4,
+        index: 3,
+      }
+    )
+    recordRequestInsightFetch(
+      { requestId: 'req_repeated_fetches' },
+      {
+        url: 'https://example.vercel.sh/mutate',
+        method: 'POST',
+        startTime: 300,
+        durationMs: 7,
+        index: 3,
+      }
+    )
+
+    const [request] = getRequestInsightsSnapshot().requests
+    expect(request.fetches).toHaveLength(6)
+    expect(
+      request.fetches.map((fetch) => ({
+        spanId: fetch.spanId,
+        method: fetch.method,
+        url: fetch.url,
+      }))
+    ).toEqual([
+      {
+        spanId: 'span-fetch-1',
+        method: 'GET',
+        url: 'https://example.vercel.sh/items?query=redacted',
+      },
+      {
+        spanId: 'span-fetch-2',
+        method: 'GET',
+        url: 'https://example.vercel.sh/items?query=redacted',
+      },
+      {
+        spanId: 'span-proxy-1',
+        method: 'GET',
+        url: 'https://example.vercel.sh/proxy-check',
+      },
+      {
+        spanId: 'span-proxy-2',
+        method: 'GET',
+        url: 'https://example.vercel.sh/proxy-check',
+      },
+      {
+        spanId: undefined,
+        method: 'GET',
+        url: 'https://example.vercel.sh/mutate',
+      },
+      {
+        spanId: undefined,
+        method: 'POST',
+        url: 'https://example.vercel.sh/mutate',
+      },
+    ])
+  })
 })
