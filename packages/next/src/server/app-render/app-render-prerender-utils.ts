@@ -235,7 +235,8 @@ export class ReplayableNodeStream {
       this._subscribers.clear()
     })
 
-    stream.on('error', (err: Error) => {
+    const emitSourceError = (err: Error) => {
+      if (this._done || this._error !== null) return
       this._error = err
       if (this._chunks !== null) {
         this._chunks.length = 0
@@ -244,6 +245,17 @@ export class ReplayableNodeStream {
         sub.onError(err)
       }
       this._subscribers.clear()
+    }
+
+    stream.on('error', emitSourceError)
+    stream.on('close', () => {
+      if (!this._done && this._error === null) {
+        emitSourceError(
+          Object.assign(new Error('Premature close'), {
+            code: 'ERR_STREAM_PREMATURE_CLOSE',
+          })
+        )
+      }
     })
   }
 
@@ -306,14 +318,43 @@ export class ReplayableNodeStream {
 
     let bufferDrained = false
     let liveDone = false
+    let pendingError: Error | null = null
     const subscribers = this._subscribers
     let subscriber: ReplayableStreamSubscriber | null = null
+
+    const destroyWithDeferredError = (target: Readable, err: Error) => {
+      if (target.destroyed) return
+      if (target.listenerCount('error') > 0) {
+        target.destroy(err)
+        return
+      }
+      pendingError = err
+      const onNewListener = (event: string | symbol) => {
+        if (event === 'error' && pendingError !== null) {
+          target.off('newListener', onNewListener)
+          const deferred = pendingError
+          pendingError = null
+          process.nextTick(() => {
+            if (!target.destroyed) {
+              target.destroy(deferred)
+            }
+          })
+        }
+      }
+      target.on('newListener', onNewListener)
+    }
 
     const stream = new ReadableCtor({
       // Replay the source representation, including the original boundaries
       // that the Node Flight reader uses to frame text rows.
       objectMode: this._objectMode,
       read() {
+        if (pendingError !== null && this.listenerCount('error') > 0) {
+          const deferred = pendingError
+          pendingError = null
+          this.destroy(deferred)
+          return
+        }
         if (!bufferDrained) {
           while (bufferedChunks !== null) {
             const chunks = bufferedChunks
@@ -333,6 +374,7 @@ export class ReplayableNodeStream {
         }
       },
       destroy(err, callback) {
+        pendingError = null
         bufferedChunks = null
         bufferDrained = true
         if (subscriber !== null) {
@@ -344,7 +386,7 @@ export class ReplayableNodeStream {
     })
 
     if (sourceError) {
-      stream.destroy(sourceError)
+      destroyWithDeferredError(stream, sourceError)
       return stream
     }
 
@@ -370,7 +412,7 @@ export class ReplayableNodeStream {
         }
       },
       onError: (err) => {
-        stream.destroy(err)
+        destroyWithDeferredError(stream, err)
       },
     }
     subscribers.add(subscriber)

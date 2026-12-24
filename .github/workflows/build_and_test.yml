@@ -254,8 +254,8 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   # Default-React shards run on Vercel CI (`//#ci:test-turbopack-dev:*`).
-  # Keep React 18.3.1 coverage here for `canary` pushes and PRs labeled
-  # `run-react-18-tests`.
+  # Nightly release React 18.3.1 coverage runs in `test_react_18_release.yml`;
+  # keep the opt-in `run-react-18-tests` PR label here.
   test-turbopack-dev:
     name: test turbopack dev
     needs:
@@ -266,7 +266,7 @@ jobs:
         'build-native',
         'fetch-test-timings',
       ]
-    if: ${{ needs.optimize-ci.outputs.skip == 'false' && needs.changes.outputs.standard-tests == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'run-react-18-tests')) }}
+    if: ${{ needs.optimize-ci.outputs.skip == 'false' && needs.changes.outputs.standard-tests == 'true' && github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'run-react-18-tests') }}
 
     strategy:
       fail-fast: false
@@ -295,19 +295,12 @@ jobs:
           --concurrency 10
       testTimingsArtifact: 'test-timings'
       stepName: 'test-turbopack-dev-react-${{ matrix.react }}-${{ matrix.group }}'
-      # One shard runs on a self-hosted runner, only for pull requests from a
-      # branch of vercel/next.js. Pushes, forks, and copies don't use it.
-      runs_on_labels: >-
-        ${{ matrix.group == '1/7' && matrix.react == '' &&
-        github.repository == 'vercel/next.js' &&
-        github.event.pull_request.head.repo.full_name == github.repository &&
-        '{"group":"vercel-sandbox-public","labels":"vercel-sandbox-persistent-ubuntu-26.04-arm64-16"}' ||
-        '["ubuntu-latest-16-core-arm-oss"]' }}
+      runs_on_labels: '["ubuntu-latest-16-core-arm-oss"]'
     secrets: inherit
 
   # Default-React shards run on Vercel CI (`//#ci:test-turbopack-prod:*`).
-  # Keep React 18.3.1 coverage here for `canary` pushes and PRs labeled
-  # `run-react-18-tests`.
+  # Nightly release React 18.3.1 coverage runs in `test_react_18_release.yml`;
+  # keep the opt-in `run-react-18-tests` PR label here.
   test-turbopack-production:
     name: test turbopack production
     needs:
@@ -318,7 +311,7 @@ jobs:
         'build-native',
         'fetch-test-timings',
       ]
-    if: ${{ needs.optimize-ci.outputs.skip == 'false' && needs.changes.outputs.standard-tests == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'run-react-18-tests')) }}
+    if: ${{ needs.optimize-ci.outputs.skip == 'false' && needs.changes.outputs.standard-tests == 'true' && github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'run-react-18-tests') }}
 
     strategy:
       fail-fast: false
@@ -620,12 +613,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        exclude:
-          # Excluding React 18 tests unless on `canary` branch until budget is approved.
-          - react: ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'run-react-18-tests') && '18.3.1' }}
         group: [1/10, 2/10, 3/10, 4/10, 5/10, 6/10, 7/10, 8/10, 9/10, 10/10]
-        # Empty value uses default
-        react: ['', '18.3.1']
     permissions:
       contents: read
       id-token: write
@@ -634,7 +622,6 @@ jobs:
       afterBuild: |
         export IS_WEBPACK_TEST=1
         export NEXT_TEST_MODE=dev
-        export NEXT_TEST_REACT_VERSION="${{ matrix.react }}"
         export __NEXT_EXPERIMENTAL_STRICT_ROUTE_TYPES=true
 
         exec node run-tests.js \
@@ -644,7 +631,7 @@ jobs:
           --type development \
           --concurrency 10
       testTimingsArtifact: 'test-timings'
-      stepName: 'test-dev-react-${{ matrix.react }}-${{ matrix.group }}'
+      stepName: 'test-dev-${{ matrix.group }}'
       runs_on_labels: '["ubuntu-latest-16-core-arm-oss"]'
     secrets: inherit
 
@@ -766,12 +753,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        exclude:
-          # Excluding React 18 tests unless on `canary` branch until budget is approved.
-          - react: ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'run-react-18-tests') && '18.3.1' }}
         group: [1/10, 2/10, 3/10, 4/10, 5/10, 6/10, 7/10, 8/10, 9/10, 10/10]
-        # Empty value uses default
-        react: ['', '18.3.1']
     permissions:
       contents: read
       id-token: write
@@ -780,12 +762,11 @@ jobs:
       afterBuild: |
         export IS_WEBPACK_TEST=1
         export NEXT_TEST_MODE=start
-        export NEXT_TEST_REACT_VERSION="${{ matrix.react }}"
         export __NEXT_EXPERIMENTAL_STRICT_ROUTE_TYPES=true
 
         exec node run-tests.js --timings --require-timings -g ${{ matrix.group }} --type production --concurrency 10
       testTimingsArtifact: 'test-timings'
-      stepName: 'test-prod-react-${{ matrix.react }}-${{ matrix.group }}'
+      stepName: 'test-prod-${{ matrix.group }}'
       runs_on_labels: '["ubuntu-latest-16-core-arm-oss"]'
     secrets: inherit
 

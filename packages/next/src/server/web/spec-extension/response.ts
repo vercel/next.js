@@ -18,6 +18,7 @@ const NATIVE_RESPONSE_PROTO_PATCHED_KEY = Symbol.for(
   'next.response.nativeProtoPatched'
 )
 const LINKED_HEADERS_MAP_KEY = Symbol.for('next.headers.linkedTargets')
+const HEADERS_MATERIALIZE_KEY = Symbol.for('next.headers.materialize')
 
 type FastResponseInterop = {
   proto: Record<string | symbol, unknown>
@@ -247,24 +248,41 @@ function ensureLinkedHeadersMap(): WeakMap<Headers, Headers> | undefined {
       name: string,
       value: string
     ) => void
+    const wrapper = function (this: Headers, name: string, value: string) {
+      if (typeof this === 'object' && this !== null) {
+        const materializeHeaders = (this as unknown as Record<symbol, unknown>)[
+          HEADERS_MATERIALIZE_KEY
+        ]
+        if (typeof materializeHeaders === 'function') {
+          const targetHeaders = (materializeHeaders as () => Headers).call(this)
+          return orig.apply(
+            targetHeaders,
+            arguments as unknown as [string, string]
+          )
+        }
+      }
+      if (arguments.length < 2 || typeof this !== 'object' || this === null) {
+        return orig.apply(this, arguments as unknown as [string, string])
+      }
+      const target = linkedTargets.get(this)
+      if (!target) {
+        return orig.call(this, name, value)
+      }
+      const key = `${name}`
+      const val = `${value}`
+      const result = orig.call(this, key, val)
+      orig.call(target, key, val)
+      return result
+    }
+    Object.defineProperty(wrapper, 'name', {
+      value: method,
+      configurable: true,
+    })
     Object.defineProperty(proto, method, {
       configurable: true,
       writable: true,
       enumerable: desc.enumerable,
-      value(this: Headers, name: string, value: string) {
-        if (arguments.length < 2 || typeof this !== 'object' || this === null) {
-          return orig.apply(this, arguments as unknown as [string, string])
-        }
-        const target = linkedTargets.get(this)
-        if (!target) {
-          return orig.call(this, name, value)
-        }
-        const key = `${name}`
-        const val = `${value}`
-        const result = orig.call(this, key, val)
-        orig.call(target, key, val)
-        return result
-      },
+      value: wrapper,
     })
   }
 
@@ -275,24 +293,104 @@ function ensureLinkedHeadersMap(): WeakMap<Headers, Headers> | undefined {
     typeof deleteDesc.value === 'function'
   ) {
     const origDelete = deleteDesc.value as (this: Headers, name: string) => void
+    const deleteWrapper = function (this: Headers, name: string) {
+      if (typeof this === 'object' && this !== null) {
+        const materializeHeaders = (this as unknown as Record<symbol, unknown>)[
+          HEADERS_MATERIALIZE_KEY
+        ]
+        if (typeof materializeHeaders === 'function') {
+          const targetHeaders = (materializeHeaders as () => Headers).call(this)
+          return origDelete.apply(
+            targetHeaders,
+            arguments as unknown as [string]
+          )
+        }
+      }
+      if (arguments.length < 1 || typeof this !== 'object' || this === null) {
+        return origDelete.apply(this, arguments as unknown as [string])
+      }
+      const target = linkedTargets.get(this)
+      if (!target) {
+        return origDelete.call(this, name)
+      }
+      const key = `${name}`
+      const result = origDelete.call(this, key)
+      origDelete.call(target, key)
+      return result
+    }
+    Object.defineProperty(deleteWrapper, 'name', {
+      value: 'delete',
+      configurable: true,
+    })
     Object.defineProperty(proto, 'delete', {
       configurable: true,
       writable: true,
       enumerable: deleteDesc.enumerable,
-      value(this: Headers, name: string) {
-        if (arguments.length < 1 || typeof this !== 'object' || this === null) {
-          return origDelete.apply(this, arguments as unknown as [string])
-        }
-        const target = linkedTargets.get(this)
-        if (!target) {
-          return origDelete.call(this, name)
-        }
-        const key = `${name}`
-        const result = origDelete.call(this, key)
-        origDelete.call(target, key)
-        return result
-      },
+      value: deleteWrapper,
     })
+  }
+
+  for (const readMethod of [
+    'get',
+    'has',
+    'getSetCookie',
+    'entries',
+    'keys',
+    'values',
+    'forEach',
+  ] as const) {
+    const desc = Object.getOwnPropertyDescriptor(proto, readMethod)
+    if (!desc || !desc.configurable || typeof desc.value !== 'function') {
+      continue
+    }
+    const origRead = desc.value as (...args: unknown[]) => unknown
+    const readWrapper = function (this: Headers, ...args: unknown[]) {
+      if (typeof this === 'object' && this !== null) {
+        const materializeHeaders = (this as unknown as Record<symbol, unknown>)[
+          HEADERS_MATERIALIZE_KEY
+        ]
+        if (typeof materializeHeaders === 'function') {
+          const targetHeaders = (materializeHeaders as () => Headers).call(this)
+          if (readMethod === 'forEach' && typeof args[0] === 'function') {
+            const cb = args[0] as (
+              value: string,
+              key: string,
+              parent: Headers
+            ) => void
+            const thisArg = args[1]
+            return origRead.call(
+              targetHeaders,
+              (value: string, key: string) => {
+                cb.call(thisArg, value, key, this)
+              }
+            )
+          }
+          return origRead.apply(targetHeaders, args)
+        }
+      }
+      return origRead.apply(this, args)
+    }
+    Object.defineProperty(readWrapper, 'name', {
+      value: readMethod,
+      configurable: true,
+    })
+    Object.defineProperty(proto, readMethod, {
+      configurable: true,
+      writable: true,
+      enumerable: desc.enumerable,
+      value: readWrapper,
+    })
+    if (readMethod === 'entries' && proto[Symbol.iterator] === origRead) {
+      const iterDesc = Object.getOwnPropertyDescriptor(proto, Symbol.iterator)
+      if (iterDesc && iterDesc.configurable) {
+        Object.defineProperty(proto, Symbol.iterator, {
+          configurable: true,
+          writable: true,
+          enumerable: iterDesc.enumerable,
+          value: readWrapper,
+        })
+      }
+    }
   }
 
   return linkedTargets
@@ -456,13 +554,19 @@ export class NextResponse<Body = unknown> extends Response {
 
   /** @internal */
   [NEXT_RESPONSE_FAST_SEND](): FastSendPayload | undefined {
+    if (!Object.prototype.hasOwnProperty.call(this, INTERNALS)) {
+      return undefined
+    }
     const fast = this[INTERNALS]?.fast
     if (
       !fast ||
       fast.native !== undefined ||
       fast.bodyUsed ||
       fast.rawBody === undefined ||
-      Object.prototype.hasOwnProperty.call(this, 'body')
+      Object.prototype.hasOwnProperty.call(this, 'body') ||
+      Object.prototype.hasOwnProperty.call(this, 'status') ||
+      Object.prototype.hasOwnProperty.call(this, 'statusText') ||
+      Object.prototype.hasOwnProperty.call(this, 'headers')
     ) {
       return undefined
     }
@@ -482,6 +586,12 @@ export class NextResponse<Body = unknown> extends Response {
 
   /** @internal */
   [NEXT_RESPONSE_NO_MIDDLEWARE_HEADERS](): boolean {
+    if (!Object.prototype.hasOwnProperty.call(this, INTERNALS)) {
+      return false
+    }
+    if (Object.prototype.hasOwnProperty.call(this, 'headers')) {
+      return false
+    }
     const fast = this[INTERNALS]?.fast
     return Boolean(fast && !fast.native && !fast.headers && !fast.headersInit)
   }
