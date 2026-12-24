@@ -254,7 +254,7 @@ const mergePublishSummary = async (publishedPackages, output) => {
     // reported.
     await fs.rm(publishSummaryPath, { force: true })
 
-    for (let attempt = 1; ; ) {
+    for (let attempt = 1; ;) {
       const { error, output } = await runPnpm([
         '--filter',
         './packages/**',
@@ -309,6 +309,22 @@ const mergePublishSummary = async (publishedPackages, output) => {
   const platforms = (await fs.readdir(nativePackagesDir)).filter(
     (name) => !name.startsWith('.')
   )
+  /**
+   * @type {{
+   *   binaryName: string
+   *   goArch: Record<string, string>
+   *   targets: Array<{ os: string; arch: string }>
+   * } | null}
+   */
+  const switchyardTargets =
+    platforms.length > 0
+      ? JSON.parse(
+          await fs.readFile(
+            path.join(cwd, 'packages/next/src/server/switchyard/targets.json'),
+            { encoding: 'utf-8' }
+          )
+        )
+      : null
 
   const nativeResults = await Promise.allSettled(
     platforms.map(async (platform) => {
@@ -326,6 +342,42 @@ const mergePublishSummary = async (publishedPackages, output) => {
           return
         }
         throw error
+      }
+
+      if (switchyardTargets) {
+        const [os, arch] = platform.split('-')
+        const goarch = switchyardTargets.goArch[arch]
+        const hasSwitchyard =
+          goarch &&
+          switchyardTargets.targets.some(
+            (target) => target.os === os && target.arch === goarch
+          )
+        if (hasSwitchyard) {
+          const switchyardBinaryName = switchyardTargets.binaryName
+            .replace('{os}', os)
+            .replace('{arch}', goarch)
+          const destPath = path.join(
+            nativePackagesDir,
+            platform,
+            switchyardBinaryName
+          )
+          try {
+            await fs.cp(
+              path.join(cwd, 'packages/next-swc/native', switchyardBinaryName),
+              destPath
+            )
+            // GitHub Actions artifact zip extraction strips Unix executable bits.
+            await fs.chmod(destPath, 0o755)
+          } catch (error) {
+            if (dryRun) {
+              console.warn(
+                `Binary ${switchyardBinaryName} not found, but ignoring due to dry run`
+              )
+            } else {
+              throw error
+            }
+          }
+        }
       }
 
       const pkgDir = path.join(nativePackagesDir, platform)

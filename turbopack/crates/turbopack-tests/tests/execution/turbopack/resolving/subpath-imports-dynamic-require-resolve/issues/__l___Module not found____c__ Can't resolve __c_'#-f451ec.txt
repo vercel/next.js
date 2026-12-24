@@ -1,0 +1,15 @@
+warning - [resolve] /turbopack/crates/turbopack-tests/tests/execution/turbopack/resolving/subpath-imports-dynamic-require-resolve/input/index.js  Module not found: Can't resolve '#foo/' <dynamic>
+  
+  
+  PackageInternal requests can only be Constant strings
+  
+  Debug info:
+  - Execution of resolve_internal failed
+  - PackageInternal requests can only be Constant strings
+  
+  
+  | An error happened during resolving.
+  | Parsed request as written in source code: package internal '#foo/' <dynamic>
+  | Path where resolving has started: [project]/turbopack/crates/turbopack-tests/tests/execution/turbopack/resolving/subpath-imports-dynamic-require-resolve/input/index.js
+  | Type of request: commonjs request
+  |

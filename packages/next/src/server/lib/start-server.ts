@@ -1,3 +1,6 @@
+// Enable the Node.js compile cache in the `next dev` server process. Must stay
+// the first import so it applies to every module loaded after it.
+import './enable-compile-cache'
 // Start CPU profile if it wasn't already started.
 import './cpu-profile'
 import { getNetworkHost } from '../../lib/get-network-host'
@@ -704,7 +707,11 @@ export async function startServer(
         // Log config-dependent startup information.
         if (isDev) {
           if (initResult.mcpServer) {
-            Log.bootstrap(`- MCP:           ${appUrl}/_next/mcp`)
+            const { isLoopbackHostHeader } =
+              require('../mcp/loopback') as typeof import('../mcp/loopback')
+            if (isLoopbackHostHeader(formattedHostname)) {
+              Log.bootstrap(`- MCP:           ${appUrl}/_next/mcp`)
+            }
           }
 
           logExperimentalInfo({

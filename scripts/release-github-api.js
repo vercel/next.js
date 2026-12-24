@@ -95,7 +95,7 @@ async function getSingleParent(commitSha) {
  * @param {object} options
  * @param {string} [options.baseSha] The remote base commit to replay on top of
  * @param {string} [options.tagName] The release tag name to create
- * @param {import('./github-utils/signed-commit').githubRequest} [options.githubRequest]
+ * @param {typeof githubRequest} [options.githubRequest]
  *   A custom GitHub client e.g. for using a logging mock when doing a dry run.
  */
 async function createGitHubReleaseCommit(token, options = {}) {
@@ -288,7 +288,7 @@ async function getNewestPublishedVersionSatisfying(range) {
  * @param {object} options
  * @param {string} options.tagName The just-created release tag (e.g. v16.3.0)
  * @param {string} options.tagSha The signed commit the tag points at
- * @param {import('./github-utils/signed-commit').githubRequest} [options.githubRequest]
+ * @param {typeof githubRequest} [options.githubRequest]
  *   A custom GitHub client e.g. for using a logging mock when doing a dry run.
  * @returns {Promise<string[]>} The LTS branches that were moved (empty when
  *   no ref moved).
@@ -435,7 +435,7 @@ async function listOpenPullRequestsWithBase(request, token, branch) {
  * @param {string} options.headSha The commit the release moved `branch` to
  * @param {string[]} options.movedLtsBranches LTS branches moved by
  *   `updateLtsBranchRefs`
- * @param {import('./github-utils/signed-commit').githubRequest} [options.githubRequest]
+ * @param {typeof githubRequest} [options.githubRequest]
  *   A custom GitHub client e.g. for using a logging mock when doing a dry run.
  */
 async function deleteReleaseBranchAfterLtsMove(
@@ -564,13 +564,17 @@ async function getReleaseCommits(fromTag, tagCommitSha) {
  * Create the GitHub release for an exact, already-created tag, replacing the
  * third-party `release` CLI (which always published the highest-semver tag
  * reachable from HEAD -- once an ad-hoc `@preview` tag lands on canary it would
- * hijack every canary release). The release is created as a prerelease draft;
- * `publish-release.js` un-drafts it once the npm publish succeeds.
+ * hijack every canary release). The release is always created as a draft:
+ * - prerelease versions (canary, rc, beta, preview) are marked as prereleases,
+ *   and the build-and-deploy workflow un-drafts them (`undraft-release.js`)
+ *   once the npm publish succeeds.
+ * - stable versions are not marked as prereleases and stay drafts until a
+ *   maintainer reviews and publishes them by hand.
  *
  * @param {string} token GitHub API token with repo access
  * @param {object} options
  * @param {string} options.tagName The release tag name to create
- * @param {import('./github-utils/signed-commit').githubRequest} [options.githubRequest]
+ * @param {typeof githubRequest} [options.githubRequest]
  *   A custom GitHub client e.g. for using a logging mock when doing a dry run.
  */
 async function createGitHubRelease(
@@ -578,6 +582,7 @@ async function createGitHubRelease(
   { tagName, githubRequest: request = githubRequest }
 ) {
   const newVersion = tagName.replace(/^v/, '')
+  const isPrerelease = semver.prerelease(newVersion) != null
   const tagCommitSha = await git(['rev-list', '-n', '1', tagName], {
     captureOutput: true,
   })
@@ -602,11 +607,15 @@ async function createGitHubRelease(
     tag_name: tagName,
     name: tagName,
     body: changelog || 'Initial release',
-    prerelease: true,
+    prerelease: isPrerelease,
     draft: true,
   })
 
-  console.log(`Created draft prerelease ${tagName}`)
+  console.log(
+    isPrerelease
+      ? `Created draft prerelease ${tagName}`
+      : `Created draft release ${tagName} (publish it manually)`
+  )
 }
 
 module.exports = {

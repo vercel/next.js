@@ -9533,7 +9533,6 @@
       "ppr for /suspense/node/nested/3 should not have the dynamic part",
       "ppr for /suspense/node/nested/3 should serve the static part",
       "ppr search parameters should render the page with the search parameters",
-      "ppr should indicate the feature is experimental",
       "ppr with suspense for /suspense/edge should eventually render the dynamic part",
       "ppr with suspense for /suspense/node should eventually render the dynamic part",
       "ppr without suspense for /no-suspense should immediately render the dynamic part"
@@ -11355,7 +11354,7 @@
       "segment cache (search params) prefetches new vary data for a query-only navigation from the active page",
       "segment cache (search params) stores prefetched data by its rewritten search params, not the original ones",
       "segment cache (search params) when fetching with PPR, does not include search params in the cache key",
-      "segment cache (search params) when fetching without PPR (e.g. prefetch=\"unstable_forceStale\"), includes the search params in the cache key"
+      "segment cache (search params) when fully prefetching, includes the search params in the cache key"
     ],
     "failed": [],
     "pending": [],
@@ -13390,8 +13389,8 @@
       "Config Experimental Warning development mode config with cpus should show the configured value for numerical features",
       "Config Experimental Warning development mode config with default value should not show warning with default value",
       "Config Experimental Warning development mode config with multiple experimental keys should show warning with config from object with experimental and multiple keys",
-      "Config Experimental Warning development mode config with ppr incremental should show the configured value for string features",
       "Config Experimental Warning development mode config with prerenderEarlyExit false should show warning with a symbol indicating that a default true value is set to false",
+      "Config Experimental Warning development mode config with proxyPrefetch strict should show the configured value for string features",
       "Config Experimental Warning development mode config with workerThreads from function should show warning with config from function with experimental",
       "Config Experimental Warning development mode config with workerThreads from object should show warning with config from object with experimental",
       "Config Experimental Warning development mode default config from function should not show warning with default config from function"
@@ -14418,20 +14417,21 @@
     "flakey": [],
     "runtimeError": false
   },
-  "test/e2e/edge-runtime-configurable-guards/edge-runtime-configurable-guards.test.ts": {
-    "passed": [
-      "Edge runtime configurable guards production mode Edge API with use of Function as a type build and does not warn at runtime",
-      "Edge runtime configurable guards production mode Middleware with use of Function as a type build and does not warn at runtime"
-    ],
+  "test/e2e/edge-runtime-configurable-guards/allowed.test.ts": {
+    "passed": [],
     "failed": [
       "Edge runtime configurable guards production mode Edge API using lib with allowed, unused dynamic code build and does not warn at runtime",
-      "Edge runtime configurable guards production mode Edge API using lib with unallowed, used dynamic code fails to build because of dynamic code evaluation",
       "Edge runtime configurable guards production mode Edge API with allowed, unused dynamic code build and does not warn at runtime",
       "Edge runtime configurable guards production mode Middleware using lib with allowed, unused dynamic code build and does not warn at runtime",
-      "Edge runtime configurable guards production mode Middleware using lib with unallowed, used dynamic code fails to build because of dynamic code evaluation",
-      "Edge runtime configurable guards production mode Middleware with allowed, unused dynamic code build and does not warn at runtime",
-      "Edge runtime configurable guards production mode Multiple functions with different configurations fails to build because of unallowed code"
+      "Edge runtime configurable guards production mode Middleware with allowed, unused dynamic code build and does not warn at runtime"
     ],
+    "pending": [],
+    "flakey": [],
+    "runtimeError": false
+  },
+  "test/e2e/edge-runtime-configurable-guards/edge-runtime-configurable-guards.test.ts": {
+    "passed": [],
+    "failed": [],
     "pending": [
       "Edge runtime configurable guards development mode Edge API using lib with allowed, used dynamic code still warns in dev at runtime",
       "Edge runtime configurable guards development mode Edge API using lib with unallowed, used dynamic code warns in dev at runtime",
@@ -14444,6 +14444,35 @@
       "Edge runtime configurable guards development mode Multiple functions with different configurations warns in dev for allowed code",
       "Edge runtime configurable guards development mode Multiple functions with different configurations warns in dev for unallowed code"
     ],
+    "flakey": [],
+    "runtimeError": false
+  },
+  "test/e2e/edge-runtime-configurable-guards/function-type.test.ts": {
+    "passed": [
+      "Edge runtime configurable guards production mode Edge API with use of Function as a type build and does not warn at runtime",
+      "Edge runtime configurable guards production mode Middleware with use of Function as a type build and does not warn at runtime"
+    ],
+    "failed": [],
+    "pending": [],
+    "flakey": [],
+    "runtimeError": false
+  },
+  "test/e2e/edge-runtime-configurable-guards/multiple.test.ts": {
+    "passed": [],
+    "failed": [
+      "Edge runtime configurable guards production mode Multiple functions with different configurations fails to build because of unallowed code"
+    ],
+    "pending": [],
+    "flakey": [],
+    "runtimeError": false
+  },
+  "test/e2e/edge-runtime-configurable-guards/unallowed.test.ts": {
+    "passed": [],
+    "failed": [
+      "Edge runtime configurable guards production mode Edge API using lib with unallowed, used dynamic code fails to build because of dynamic code evaluation",
+      "Edge runtime configurable guards production mode Middleware using lib with unallowed, used dynamic code fails to build because of dynamic code evaluation"
+    ],
+    "pending": [],
     "flakey": [],
     "runtimeError": false
   },
@@ -26333,7 +26362,7 @@
   },
   "test/production/errors-on-output-to-static/errors-on-output-to-static.test.ts": {
     "passed": [
-      "Errors on output to static Throws error when export out dir is static"
+      "Errors on output to static Throws error when `distDir` is set to static"
     ],
     "failed": [],
     "pending": [],

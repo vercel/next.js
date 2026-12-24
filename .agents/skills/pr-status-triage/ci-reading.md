@@ -159,7 +159,6 @@ files run too. For local test setup and repeat commands, see
 ## `pr-status.js` output
 
 - `scripts/pr-status.js` writes generated files to `scripts/pr-status/results/`
-  and `scripts/pr-status/intermediate/`. They are gitignored, but root Prettier
-  can still check them. Remove them before `pnpm prettier-check` or `pnpm lint`.
+  and `scripts/pr-status/intermediate/`. Both directories are gitignored.
 - It has no `--help` mode. Read the argument parsing before passing an unknown
   option.

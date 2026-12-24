@@ -71,6 +71,8 @@ The following options are available when running `next dev`:
 | `--custom-webpack`                       | Use [project-installed webpack](/docs/app/guides/custom-webpack) for development.                                                                    |
 | `-p` or `--port <port>`                  | Specify a port number on which to start the application. Default: 3000, env: PORT                                                                    |
 | `-H` or `--hostname <hostname>`          | Specify a hostname on which to start the application. Useful for making the application available for other devices on the network. Default: 0.0.0.0 |
+| `--disable-source-maps`                  | Start the development server without the Node.js `--enable-source-maps` flag.                                                                        |
+| `--no-server-fast-refresh`               | Disable server-side Fast Refresh for App Router routes that use Turbopack and the Node.js runtime.                                                   |
 | `--experimental-https`                   | Starts the server with HTTPS and generates a self-signed certificate.                                                                                |
 | `--experimental-https-key <path>`        | Path to a HTTPS key file.                                                                                                                            |
 | `--experimental-https-cert <path>`       | Path to a HTTPS certificate file.                                                                                                                    |
@@ -127,6 +129,8 @@ The following options are available for the `next start` command:
 | `--keepAliveTimeout <keepAliveTimeout>` | Specify the maximum amount of milliseconds to wait before closing the inactive connections.                     |
 | `--experimental-cpu-prof`               | Enables CPU profiling using V8's inspector. Profiles are saved to `.next-profiles/` on exit.                    |
 | `--experimental-new-server`             | Uses the experimental Switchyard server. Requires a Switchyard binary.                                          |
+
+To use Switchyard with `output: 'standalone'`, run `node .next/standalone/server.js --experimental-new-server`. Build on the same operating system and CPU architecture as the deployment target. Next.js copies only the build machine's Switchyard binary, if available, into the standalone output. The default Node.js server doesn't require this binary.
 
 ### `next info` options
 
@@ -349,7 +353,7 @@ This helps surface more readable stack traces and code frames in the build outpu
 
 ### Building specific routes
 
-You can build only specific routes in the App and Pages Routers using the `--debug-build-paths` option. This is useful for faster debugging when working with large applications. The `--debug-build-paths` option accepts comma-separated file paths, supports glob patterns, and excludes any path prefixed with `!`:
+You can build only specific routes in the App and Pages Routers using the `--debug-build-paths` option. This is useful for faster debugging when working with large applications. The `--debug-build-paths` option accepts comma-separated file paths, supports glob patterns, and excludes any path prefixed with `!`. Paths are relative to the project root, so use `app/dashboard/page.tsx` rather than the URL path `/dashboard`:
 
 ```bash filename="Terminal"
 # Build a specific route

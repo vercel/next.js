@@ -255,4 +255,4 @@ This example can be deployed to any container-based platform:
 - [Deploy to Vercel](https://vercel.com/new) - Instantly deploy your Next.js site
 - [Learn Docker](https://docs.docker.com/get-started/) - Get started with Docker fundamentals, containerization, and deployment
 - [Docker Documentation](https://docs.docker.com/) - Comprehensive Docker documentation and reference guides
-- [React.js Docker Guide](https://docs.docker.com/language/nodejs/) - Official Docker guide for React.js applications following best practices for containerization
+- [Building best practices](https://docs.docker.com/build/building/best-practices/) - Docker best practices for writing Dockerfiles and building images

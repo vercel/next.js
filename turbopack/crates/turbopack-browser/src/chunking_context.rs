@@ -199,6 +199,13 @@ impl BrowserChunkingContextBuilder {
         self
     }
 
+    /// Include module federation support in every browser runtime emitted by this context.
+    /// Decide this per project, not per entry: independent graphs may share a runtime chunk.
+    pub fn support_module_federation(mut self, support: bool) -> Self {
+        self.chunking_context.support_module_federation = support;
+        self
+    }
+
     /// The template attribute containing JSON-encoded entry bootstrap params.
     pub fn bootstrap_metadata_attribute(mut self, attribute: Option<RcStr>) -> Self {
         self.chunking_context.bootstrap_metadata_attribute = attribute;
@@ -389,6 +396,7 @@ pub struct BrowserChunkingContext {
     /// entrypoint's chunk group bootstrap params via
     /// `ChunkGroupResult.chunk_group_bootstrap_params`.
     shared_runtime: bool,
+    support_module_federation: bool,
     /// An optional template attribute containing an array of JSON-encoded entry bootstrap params.
     /// The DOM runtime consumes these templates as they arrive while the document is loading.
     bootstrap_metadata_attribute: Option<RcStr>,
@@ -475,6 +483,7 @@ impl BrowserChunkingContext {
                 enable_dynamic_chunk_content_loading: false,
                 debug_ids: false,
                 shared_runtime: false,
+                support_module_federation: false,
                 bootstrap_metadata_attribute: None,
                 shared_runtime_chunk: false,
                 environment,
@@ -602,6 +611,11 @@ impl BrowserChunkingContext {
     #[turbo_tasks::function]
     pub fn shared_runtime(&self) -> Vc<bool> {
         Vc::cell(self.shared_runtime)
+    }
+
+    #[turbo_tasks::function]
+    pub fn support_module_federation(&self) -> Vc<bool> {
+        Vc::cell(self.support_module_federation)
     }
 
     #[turbo_tasks::function]

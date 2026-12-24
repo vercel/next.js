@@ -16,7 +16,8 @@ describe(`app-dir-hmr`, () => {
       const componentPath = 'app/hmr-reconnect/page.js'
       const originalComponent = await next.readFile(componentPath)
       let forwardHmrTraffic = true
-      let droppedHmrMessages = 0
+      let deliveredVersion: string | undefined
+      let droppedVersion: string | undefined
       let reconnectHmr = () => {}
       const subscriptionHashes: Array<string | undefined> = []
 
@@ -30,11 +31,15 @@ describe(`app-dir-hmr`, () => {
               const serverSocket = clientSocket.connectToServer()
               function connectServerSocket() {
                 serverSocket.onMessage((message) => {
-                  if (forwardHmrTraffic) {
-                    clientSocket.send(message)
-                  } else {
-                    droppedHmrMessages++
+                  if (typeof message === 'string') {
+                    const update = JSON.parse(message)
+                    if (update.type === 'turbopack-message') {
+                      if (forwardHmrTraffic)
+                        deliveredVersion = update.hmrVersion
+                      else droppedVersion = update.hmrVersion
+                    }
                   }
+                  if (forwardHmrTraffic) clientSocket.send(message)
                 })
               }
               connectServerSocket()
@@ -64,23 +69,26 @@ describe(`app-dir-hmr`, () => {
         })
         await browser.eval(`window.__hmrTestDocument = true`)
 
+        const clientVersion = deliveredVersion
+        expect(clientVersion).toBeDefined()
         forwardHmrTraffic = false
         await next.patchFile(
           componentPath,
           originalComponent.replace('Initial', 'Second edit')
         )
-        await retry(async () => {
-          expect(droppedHmrMessages).toBeGreaterThan(0)
-        })
+        // Dropping a 'building' frame doesn't mean the server has advanced.
+        await retry(() => {
+          expect(droppedVersion).toBeDefined()
+          expect(droppedVersion).not.toBe(clientVersion)
+        }, 10_000)
         expect(await getHmrValue(browser)).not.toBe('Second edit')
         expect(await browser.eval(`window.__hmrTestDocument`)).toBe(true)
 
+        subscriptionHashes.length = 0
         forwardHmrTraffic = true
         reconnectHmr()
-        await retry(async () => {
-          expect(subscriptionHashes.some((hash) => hash !== undefined)).toBe(
-            true
-          )
+        await retry(() => {
+          expect(subscriptionHashes).toContain(clientVersion)
         })
         await retry(async () => {
           expect(await getHmrValue(browser)).toBe('Second edit')
@@ -146,9 +154,11 @@ describe(`app-dir-hmr`, () => {
 
           // Every `done` log belongs to a `rebuilding` log. A `done` log on
           // its own replays an update that was already reported.
-          expect(await countLogs('[Fast Refresh] done in')).toBe(
-            await countLogs('[Fast Refresh] rebuilding')
-          )
+          await retry(async () => {
+            expect(await countLogs('[Fast Refresh] done in')).toBe(
+              await countLogs('[Fast Refresh] rebuilding')
+            )
+          })
         }
       )
 
@@ -192,8 +202,10 @@ describe(`app-dir-hmr`, () => {
         })
 
         // The new page should be rendered
-        const newHTML = await next.render('/folder-renamed')
-        expect(newHTML).toContain('Hello')
+        await retry(async () => {
+          const newHTML = await next.render('/folder-renamed')
+          expect(newHTML).toContain('Hello')
+        }, 10_000)
 
         expect(next.cliOutput).not.toContain('FATAL')
       } finally {
@@ -212,7 +224,9 @@ describe(`app-dir-hmr`, () => {
 
       const getCliOutput = next.getCliOutputFromHere()
       await next.patchFile(envFile, 'MY_DEVICE="ipad"', async () => {
-        await waitFor(() => getCliOutput().includes('Reload env'))
+        await retry(() => {
+          expect(getCliOutput()).toContain('Reload env')
+        }, 10_000)
 
         // use an extra-long timeout since the environment reload can be a
         // little slow (especially on overloaded CI servers)

@@ -51,24 +51,16 @@ export type AdaptiveStepInput = {
 }
 
 export type AdaptiveWorkerStatus = {
-  workerId: string
   running: number
   queued: number
   /** Pages the worker would accept right now. */
   capacity: number
-  concurrency: number
   saturated: boolean
-  eventLoopUtilization: number
   /** Allocated memory: JS heap plus external (buffer) memory. */
   rss: number
   /** Resident set size. */
   rawRss: number
-  heapUsed: number
-  heapLimit: number
   memoryUsage: number
-  memoryPerPage: number | undefined
-  /** Lowest advisory heap reading at recent major GC event deliveries. */
-  postGcFloor: number | undefined
 }
 
 export type AdaptiveWorkerMemory = {

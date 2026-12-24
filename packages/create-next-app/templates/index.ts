@@ -16,9 +16,9 @@ import pkg from "../package.json";
 
 import { Bundler, GetTemplateFileArgs, InstallTemplateArgs } from "./types";
 
-// Do not rename or format. sync-react script relies on this line.
-// prettier-ignore
+// Updated by scripts/sync-react.js.
 const nextjsReactPeerVersion = "19.3.1";
+
 function sorted(obj: Record<string, string>) {
   return Object.keys(obj)
     .sort()
@@ -98,28 +98,27 @@ export const installTemplate = async ({
     },
   });
 
+  const nextConfigFile = path.join(
+    root,
+    mode === "js" ? "next.config.mjs" : "next.config.ts",
+  );
+  // oxfmt puts the placeholder inline in an otherwise empty object. Keep it
+  // on its own line in generated apps and for the option insertions below.
+  let configContent = (await fs.readFile(nextConfigFile, "utf8")).replace(
+    /\{\s*\/\* config options here \*\/\s*\}/,
+    "{\n  /* config options here */\n}",
+  );
+
   if (bundler === Bundler.Rspack) {
-    const nextConfigFile = path.join(
-      root,
-      mode === "js" ? "next.config.mjs" : "next.config.ts",
-    );
-    await fs.writeFile(
-      nextConfigFile,
+    configContent =
       `import withRspack from "next-rspack";\n\n` +
-        (await fs.readFile(nextConfigFile, "utf8")).replace(
-          "export default nextConfig;",
-          "export default withRspack(nextConfig);",
-        ),
-    );
+      configContent.replace(
+        "export default nextConfig;",
+        "export default withRspack(nextConfig);",
+      );
   }
 
   if (tailwind && bundler === Bundler.Turbopack) {
-    const nextConfigFile = path.join(
-      root,
-      mode === "js" ? "next.config.mjs" : "next.config.ts",
-    );
-    let configContent = await fs.readFile(nextConfigFile, "utf8");
-
     configContent = configContent.replace(
       "/* config options here */\n",
       `/* config options here */
@@ -127,38 +126,21 @@ export const installTemplate = async ({
     rules: {
       "*.css": {
         loaders: ["@tailwindcss/turbopack"],
-        as: "*.css",
       },
     },
   },
 `,
     );
-
-    await fs.writeFile(nextConfigFile, configContent);
   }
 
   if (reactCompiler) {
-    const nextConfigFile = path.join(
-      root,
-      mode === "js" ? "next.config.mjs" : "next.config.ts",
-    );
-    let configContent = await fs.readFile(nextConfigFile, "utf8");
-
     configContent = configContent.replace(
       "/* config options here */\n",
       "/* config options here */\n  reactCompiler: true,\n",
     );
-
-    await fs.writeFile(nextConfigFile, configContent);
   }
 
   if (cacheComponents) {
-    const nextConfigFile = path.join(
-      root,
-      mode === "js" ? "next.config.mjs" : "next.config.ts",
-    );
-    let configContent = await fs.readFile(nextConfigFile, "utf8");
-
     // `partialPrefetching` is enabled alongside `cacheComponents` because the
     // only reason to disable it is when adopting `cacheComponents` from before
     // the option existed.
@@ -166,24 +148,16 @@ export const installTemplate = async ({
       "/* config options here */\n",
       "/* config options here */\n  cacheComponents: true,\n  partialPrefetching: true,\n",
     );
-
-    await fs.writeFile(nextConfigFile, configContent);
   }
 
   if (agentFeedback) {
-    const nextConfigFile = path.join(
-      root,
-      mode === "js" ? "next.config.mjs" : "next.config.ts",
-    );
-    let configContent = await fs.readFile(nextConfigFile, "utf8");
-
     configContent = configContent.replace(
       "/* config options here */\n",
       "/* config options here */\n  experimental: {\n    agentFeedback: true,\n  },\n",
     );
-
-    await fs.writeFile(nextConfigFile, configContent);
   }
+
+  await fs.writeFile(nextConfigFile, configContent);
 
   const tsconfigFile = path.join(
     root,
@@ -330,8 +304,9 @@ export const installTemplate = async ({
   if (mode === "ts") {
     packageJson.devDependencies = {
       ...packageJson.devDependencies,
-      typescript: "^5",
-      "@types/node": "^20",
+      // typescript-eslint still requires the TypeScript 6 compiler API.
+      typescript: eslint ? "^6" : "^7",
+      "@types/node": "^22",
       "@types/react": "^19",
       "@types/react-dom": "^19",
     };

@@ -41,21 +41,16 @@ export class FileLogger {
   }
 
   private formatTimestamp(): string {
-    // Use performance.now() instead of Date.now() for avoid sync IO of cache components
-    const now = performance.now()
-    const hours = Math.floor(now / 3600000)
-      .toString()
-      .padStart(2, '0')
-    const minutes = Math.floor((now % 3600000) / 60000)
-      .toString()
-      .padStart(2, '0')
-    const seconds = Math.floor((now % 60000) / 1000)
-      .toString()
-      .padStart(2, '0')
-    const milliseconds = Math.floor(now % 1000)
-      .toString()
-      .padStart(3, '0')
-    return `${hours}:${minutes}:${seconds}.${milliseconds}`
+    // Read the wall clock through `performance` rather than `Date.now()`.
+    // Cache Components patches `Date.now()` to report sync IO, and this logger
+    // runs inside the patched server `console`, which can fire during a render.
+    // `performance.timeOrigin + performance.now()` is an absolute epoch time
+    // that is safe to read there. Guard `timeOrigin` in case fake timers
+    // replace global `performance` without preserving it.
+    const timeOrigin = Number.isFinite(performance.timeOrigin)
+      ? performance.timeOrigin
+      : 0
+    return new Date(timeOrigin + performance.now()).toISOString()
   }
 
   private formatLogEntry(entry: LogEntry): string {

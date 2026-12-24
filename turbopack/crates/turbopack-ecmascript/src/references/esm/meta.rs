@@ -143,7 +143,7 @@ impl ImportMetaBinding {
 
 impl From<ImportMetaBinding> for CodeGen {
     fn from(val: ImportMetaBinding) -> Self {
-        CodeGen::ImportMetaBinding(val)
+        CodeGen::ImportMetaBinding(Box::new(val))
     }
 }
 

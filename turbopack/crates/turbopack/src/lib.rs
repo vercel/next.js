@@ -6,6 +6,7 @@
 
 pub mod evaluate_context;
 pub mod global_module_ids;
+pub mod module_federation;
 pub mod module_options;
 pub mod runtime_asset_context;
 pub mod transition;
@@ -36,7 +37,7 @@ use turbopack_core::{
     raw_module::RawModule,
     reference_type::{
         CssReferenceSubType, EcmaScriptModulesReferenceSubType, EntryReferenceSubType, InnerAssets,
-        ReferenceType,
+        ReferenceType, TurbopackUseAttributes,
     },
     renamed_source::RenamedSource,
     resolve::{
@@ -719,6 +720,7 @@ async fn apply_inline_loader(
         *resolve_options_context,
         generate_full_source_map,
         config_tracing_module_context(*execution_context),
+        webpack_loaders_options.emitted_files_location.map(|l| *l),
     )
     .to_resolved()
     .await?;
@@ -756,13 +758,14 @@ async fn process_default_internal(
     // loader (if any) as source transform, rename the source, then apply the module type (if any)
     // directly, overriding the module rules.
     if let ReferenceType::EcmaScriptModules(
-        EcmaScriptModulesReferenceSubType::ImportWithTurbopackUse {
-            ref loader,
-            ref rename_as,
-            ref module_type,
-        },
+        EcmaScriptModulesReferenceSubType::ImportWithTurbopackUse(ref attributes),
     ) = reference_type
     {
+        let TurbopackUseAttributes {
+            loader,
+            rename_as,
+            module_type,
+        } = &**attributes;
         let module_options_context = module_asset_context.module_options_context().await?;
         if let Some(loader) = loader {
             current_source = apply_inline_loader(
@@ -1105,7 +1108,8 @@ impl AssetContext for ModuleAssetContext {
             reference_type.clone(),
             request,
             resolve_options,
-        );
+        )
+        .await?;
 
         let mut result = self.process_resolve_result(*result.to_resolved().await?, reference_type);
         let this = self.await?;
