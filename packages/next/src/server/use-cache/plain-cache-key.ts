@@ -68,12 +68,18 @@ function stringifyValidatedPlainKey(value: unknown): string {
           out += ','
         }
         const key = keys[i]
-        out += quoteJsonString(key) + ':' + stringifyValidatedPlainKey(record[key])
+        out +=
+          quoteJsonString(key) + ':' + stringifyValidatedPlainKey(record[key])
       }
       return out + '}'
     }
+    case 'bigint':
+    case 'function':
+    case 'symbol':
     default:
-      throw new Error('Unexpected non-plain value in stringifyValidatedPlainKey')
+      throw new Error(
+        'Unexpected non-plain value in stringifyValidatedPlainKey'
+      )
   }
 }
 
@@ -176,10 +182,7 @@ export function tryEncodePlainCacheKeyParts<T extends readonly unknown[]>(
               needsRevive = true
               continue
             }
-            if (
-              descriptor.get !== undefined ||
-              descriptor.set !== undefined
-            ) {
+            if (descriptor.get !== undefined || descriptor.set !== undefined) {
               return false
             }
             item = descriptor.value
@@ -240,6 +243,9 @@ export function tryEncodePlainCacheKeyParts<T extends readonly unknown[]>(
         }
         return true
       }
+      case 'bigint':
+      case 'function':
+      case 'symbol':
       default:
         return false
     }
@@ -426,49 +432,63 @@ export function populateServerTemporaryReferences(
 
 /**
  * Clones already-validated plain `args` synchronously (before yielding to any
- * microtask so user code cannot mutate them) and simultaneously collects all
- * cloned object/array references into a `Set` for `$T` identity-return
- * detection. Matches React's `decodeReply` shape (omits own `undefined`
+ * microtask so user code cannot mutate them) and simultaneously records every
+ * cloned object/array reference together with its React Flight `"0:1:..."`
+ * temporary-reference path. Capturing paths up front ensures that even if the
+ * cached function mutates or deletes properties on `args` before returning a
+ * removed nested object, the Flight fallback still registers the exact `$T`
+ * identity. Matches React's `decodeReply` shape (omits own `undefined`
  * properties on plain objects while preserving `undefined` array slots).
  */
 export function cloneValidatedPlainArgsWithRefs(args: unknown[]): {
   readonly args: unknown[]
-  readonly objectRefs: Set<object> | undefined
+  readonly objectRefs: Map<object, string> | undefined
 } {
-  let refs: Set<object> | undefined
+  let refs: Map<object, string> | undefined
 
-  function clone(value: unknown): unknown {
+  function clone(value: unknown, refPath: string | undefined): unknown {
     if (value === null || typeof value !== 'object') {
       return value
     }
     if (refs === undefined) {
-      refs = new Set()
+      refs = new Map()
     }
     if (Array.isArray(value)) {
       const len = value.length
       const out = new Array(len)
-      refs.add(out)
+      if (refPath !== undefined) {
+        refs.set(out, refPath)
+      }
       for (let i = 0; i < len; i++) {
-        out[i] = clone(value[i])
+        out[i] = clone(
+          value[i],
+          refPath !== undefined ? refPath + ':' + i : undefined
+        )
       }
       return out
     }
     const record = value as Record<string, unknown>
     const out: Record<string, unknown> = {}
-    refs.add(out)
+    if (refPath !== undefined) {
+      refs.set(out, refPath)
+    }
     const keys = Object.keys(record)
     for (let i = 0; i < keys.length; i++) {
       const key = keys[i]
       const propVal = record[key]
       if (propVal !== undefined) {
-        out[key] = clone(propVal)
+        const childPath =
+          refPath !== undefined && key.indexOf(':') === -1
+            ? refPath + ':' + key
+            : undefined
+        out[key] = clone(propVal, childPath)
       }
     }
     return out
   }
 
   return {
-    args: clone(args) as unknown[],
+    args: clone(args, '0:1') as unknown[],
     objectRefs: refs,
   }
 }

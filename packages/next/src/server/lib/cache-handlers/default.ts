@@ -127,7 +127,9 @@ export function createDefaultCacheHandler(
     ? console.debug.bind(console, 'DefaultCacheHandler:')
     : undefined
 
-  function lookupMemoryEntry(cacheKey: string): DefaultCacheSyncHit | undefined {
+  function lookupMemoryEntry(
+    cacheKey: string
+  ): DefaultCacheSyncHit | undefined {
     const privateEntry = memoryCache.get(cacheKey)
 
     if (!privateEntry) {

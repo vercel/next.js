@@ -1,10 +1,5 @@
-import * as React from 'react'
 import {
-  abortDirectCacheScope,
   encodePlainFlightRow,
-  ensureDirectCacheScopeDispatcher,
-  invokeInDirectCacheScope,
-  runInDirectCacheScope,
   tryClonePlainCacheValue,
   tryDecodePlainFlightBuffer,
   type DirectCacheScope,
@@ -22,7 +17,13 @@ import { streamFromBuffer } from '../stream-utils/node-web-streams-helper'
 // Load vendored React Flight client directly to assert exact wire parity
 // with `createFromReadableStream`.
 const { createFromReadableStream } =
-  require('next/dist/compiled/react-server-dom-webpack/cjs/react-server-dom-webpack-client.node.production.js') as typeof import('next/dist/compiled/react-server-dom-webpack/cjs/react-server-dom-webpack-client.node.production.js')
+  // eslint-disable-next-line @next/internal/typechecked-require -- vendored production CJS bundle has no .d.ts
+  require('next/dist/compiled/react-server-dom-webpack/cjs/react-server-dom-webpack-client.node.production.js') as {
+    createFromReadableStream: (
+      stream: ReadableStream<Uint8Array>,
+      options?: unknown
+    ) => Promise<unknown>
+  }
 
 const emptyServerConsumerManifest = {
   moduleMap: {},
@@ -161,7 +162,9 @@ describe('plain-cache-value', () => {
     it('bails out when returning an excluded argument object ($T identity)', () => {
       const argObj = { id: 1 }
       const setExcluded = new Set<object>([argObj])
-      expect(tryClonePlainCacheValue({ wrapped: argObj }, setExcluded)).toBeNull()
+      expect(
+        tryClonePlainCacheValue({ wrapped: argObj }, setExcluded)
+      ).toBeNull()
 
       const wmExcluded = new WeakMap<object, string>([[argObj, '0:1:0']])
       expect(tryClonePlainCacheValue([argObj], wmExcluded)).toBeNull()
@@ -202,16 +205,36 @@ describe('plain-cache-value', () => {
       ['thenable object', () => ({ then: () => {} })],
       [
         'non-enumerable thenable',
-        () => Object.defineProperty({}, 'then', { value: () => {}, enumerable: false }),
+        () =>
+          Object.defineProperty({}, 'then', {
+            value: () => {},
+            enumerable: false,
+          }),
       ],
       ['toJSON hook', () => ({ toJSON: () => 'x' })],
       [
         'non-enumerable toJSON',
-        () => Object.defineProperty({}, 'toJSON', { value: () => 'x', enumerable: false }),
+        () =>
+          Object.defineProperty({}, 'toJSON', {
+            value: () => 'x',
+            enumerable: false,
+          }),
       ],
-      ['React element $$typeof', () => ({ $$typeof: Symbol.for('react.transitional.element') })],
-      ['Object.create(null)', () => Object.assign(Object.create(null), { a: 1 })],
-      ['class instance', () => new (class Foo { a = 1 })()],
+      [
+        'React element $$typeof',
+        () => ({ $$typeof: Symbol.for('react.transitional.element') }),
+      ],
+      [
+        'Object.create(null)',
+        () => Object.assign(Object.create(null), { a: 1 }),
+      ],
+      [
+        'class instance',
+        () =>
+          new (class Foo {
+            a = 1
+          })(),
+      ],
       ['Proxy object', () => new Proxy({ a: 1 }, {})],
       ['Proxy array', () => new Proxy([1, 2], {})],
       [
@@ -236,7 +259,14 @@ describe('plain-cache-value', () => {
       ['BigInt', () => BigInt(42)],
       ['Function', () => () => {}],
       ['Symbol', () => Symbol('s')],
-      ['custom iterable', () => ({ [Symbol.iterator]: function* () { yield 1 } })],
+      [
+        'custom iterable',
+        () => ({
+          [Symbol.iterator]: function* () {
+            yield 1
+          },
+        }),
+      ],
       ['own __proto__', () => JSON.parse('{"__proto__":{"polluted":true}}')],
       [
         'deeply nested (>512)',
@@ -269,32 +299,38 @@ describe('plain-cache-value', () => {
       ['missing trailing newline', '0:{"ok":true}'],
       ['unknown row prefix', '1:{"ok":true}\n'],
     ])('returns null for %s', (_name, payload) => {
-      expect(tryDecodePlainFlightBuffer(Buffer.from(payload, 'utf8'))).toBeNull()
+      expect(
+        tryDecodePlainFlightBuffer(Buffer.from(payload, 'utf8'))
+      ).toBeNull()
     })
   })
 
-  describe('DirectCacheScope React.cache & React.cacheSignal isolation', () => {
-    it('isolates React.cache per scope and aborts cacheSignal on completion', async () => {
-      // Install a minimal writable mock dispatcher if none is active in Jest.
-      const internals = (
-        React as unknown as {
-          __SERVER_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE?: {
-            A?: {
-              getCacheForType?: (resourceType: () => unknown) => unknown
-              cacheSignal?: () => AbortSignal | null
-            } | null
-          }
-        }
-      ).__SERVER_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE
+  describe('DirectCacheScope React.cache, React.cacheSignal, and React hooks isolation', () => {
+    it('returns false when no React async dispatcher is installed yet (cold Route Handler)', () => {
+      jest.isolateModules(() => {
+        jest.doMock('react', () => ({
+          __SERVER_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE: {
+            A: null,
+            H: null,
+          },
+        }))
+        const mod =
+          require('./plain-cache-value') as typeof import('./plain-cache-value')
+        expect(mod.ensureDirectCacheScopeDispatcher()).toBe(false)
+      })
+      jest.dontMock('react')
+    })
 
-      if (!internals) {
-        return
-      }
-
-      const prevA = internals.A
+    it('isolates React.cache per scope, aborts cacheSignal, and supports React.useId during sync render', async () => {
       const fallbackCache = new Map<Function, unknown>()
-      if (!prevA) {
-        internals.A = {
+      const mockInternals: {
+        A: {
+          getCacheForType: (resourceType: () => unknown) => unknown
+          cacheSignal: () => AbortSignal | null
+        }
+        H: Record<string, unknown> | null
+      } = {
+        A: {
           getCacheForType(resourceType: () => unknown) {
             let entry = fallbackCache.get(resourceType)
             if (entry === undefined) {
@@ -306,75 +342,102 @@ describe('plain-cache-value', () => {
           cacheSignal() {
             return null
           },
-        }
+        },
+        H: null,
       }
 
-      try {
-        expect(ensureDirectCacheScopeDispatcher()).toBe(true)
+      let mod!: typeof import('./plain-cache-value')
+      jest.isolateModules(() => {
+        jest.doMock('react', () => ({
+          __SERVER_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE:
+            mockInternals,
+        }))
+        mod =
+          require('./plain-cache-value') as typeof import('./plain-cache-value')
+      })
+      jest.dontMock('react')
 
-        let callCount = 0
-        const cachedCounter = React.cache((key: string) => {
+      expect(mod.ensureDirectCacheScopeDispatcher()).toBe(true)
+
+      let callCount = 0
+      const createMap = () => new Map<string, string>()
+      const getCountFor = (k: string) => {
+        const map = mockInternals.A.getCacheForType(createMap) as Map<
+          string,
+          string
+        >
+        let val = map.get(k)
+        if (val === undefined) {
           callCount++
-          return `${key}:${callCount}`
-        })
-
-        const scope1: DirectCacheScope = {
-          cache: null,
-          controller: null,
-          handoffToFlight: false,
+          val = `${k}:${callCount}`
+          map.set(k, val)
         }
-        const scope2: DirectCacheScope = {
-          cache: null,
-          controller: null,
-          handoffToFlight: false,
-        }
-
-        let signal1: AbortSignal | null = null
-        let signal2: AbortSignal | null = null
-
-        const [res1, res2] = await Promise.all([
-          invokeInDirectCacheScope(
-            scope1,
-            async (k: unknown) => {
-              const a = cachedCounter(k as string)
-              signal1 = internals.A!.cacheSignal!()
-              await Promise.resolve()
-              const b = cachedCounter(k as string)
-              return [a, b]
-            },
-            ['same']
-          ),
-          runInDirectCacheScope(scope2, async () => {
-            const a = cachedCounter('same')
-            signal2 = internals.A!.cacheSignal!()
-            await Promise.resolve()
-            const b = cachedCounter('same')
-            return [a, b]
-          }),
-        ])
-
-        // Deduplicated within each scope, isolated across scopes
-        expect(res1[0]).toBe(res1[1])
-        expect(res2[0]).toBe(res2[1])
-        expect(res1[0]).not.toBe(res2[0])
-        expect(callCount).toBe(2)
-
-        expect(signal1).not.toBeNull()
-        expect(signal2).not.toBeNull()
-        expect(signal1!.aborted).toBe(false)
-        expect(signal2!.aborted).toBe(false)
-
-        abortDirectCacheScope(scope1)
-        expect(signal1!.aborted).toBe(true)
-        expect(signal2!.aborted).toBe(false)
-
-        // When handed off to Flight, abortDirectCacheScope is a no-op
-        scope2.handoffToFlight = true
-        abortDirectCacheScope(scope2)
-        expect(signal2!.aborted).toBe(false)
-      } finally {
-        internals.A = prevA
+        return val
       }
+
+      const scope1: DirectCacheScope = {
+        cache: null,
+        controller: null,
+        handoffToFlight: false,
+      }
+      const scope2: DirectCacheScope = {
+        cache: null,
+        controller: null,
+        handoffToFlight: false,
+      }
+
+      let signal1: AbortSignal | null = null
+      let signal2: AbortSignal | null = null
+      let id1: string | null = null
+
+      const [res1, res2] = await Promise.all([
+        mod.invokeInDirectCacheScope(
+          scope1,
+          async (k: unknown) => {
+            // Synchronous hooks dispatcher (`internals.H`) is active before first await
+            id1 = (mockInternals.H as { useId: () => string }).useId()
+            const a = getCountFor(k as string)
+            signal1 = mockInternals.A.cacheSignal()
+            await Promise.resolve()
+            const b = getCountFor(k as string)
+            return [a, b]
+          },
+          ['same']
+        ),
+        mod.runInDirectCacheScope(scope2, async () => {
+          const a = getCountFor('same')
+          signal2 = mockInternals.A.cacheSignal()
+          await Promise.resolve()
+          const b = getCountFor('same')
+          return [a, b]
+        }),
+      ])
+
+      // Hooks dispatcher is restored after synchronous invocation
+      expect(mockInternals.H).toBeNull()
+      expect(id1).toBe('_S_1_')
+      expect(scope1.usedId).toBe(true)
+
+      // Deduplicated within each scope, isolated across scopes
+      expect(res1[0]).toBe(res1[1])
+      expect(res2[0]).toBe(res2[1])
+      expect(res1[0]).not.toBe(res2[0])
+      expect(callCount).toBe(2)
+
+      expect(signal1).not.toBeNull()
+      expect(signal2).not.toBeNull()
+      expect(signal1).not.toBe(signal2)
+      expect(signal1!.aborted).toBe(false)
+      expect(signal2!.aborted).toBe(false)
+
+      mod.abortDirectCacheScope(scope1)
+      expect(signal1!.aborted).toBe(true)
+      expect(signal2!.aborted).toBe(false)
+
+      // When handed off to Flight, abortDirectCacheScope is a no-op
+      scope2.handoffToFlight = true
+      mod.abortDirectCacheScope(scope2)
+      expect(signal2!.aborted).toBe(false)
     })
   })
 
@@ -408,7 +471,13 @@ describe('plain-cache-value', () => {
       // Persisted entry is readable synchronously
       handler[DEFAULT_CACHE_SET_BUFFER]!(
         'persisted-key',
-        { timestamp: now, revalidate: 300, expire: 3600, stale: 60, tags: ['t1'] },
+        {
+          timestamp: now,
+          revalidate: 300,
+          expire: 3600,
+          stale: 60,
+          tags: ['t1'],
+        },
         buf
       )
       const hit = handler[DEFAULT_CACHE_GET_SYNC]!('persisted-key')

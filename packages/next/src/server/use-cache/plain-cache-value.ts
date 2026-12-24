@@ -56,7 +56,7 @@ function isPrototypePolluted(): boolean {
 
 export function tryClonePlainCacheValue(
   value: unknown,
-  excludedObjects?: Set<object> | WeakMap<object, string>
+  excludedObjects?: Set<object> | Map<object, string> | WeakMap<object, string>
 ): ClonedPlainCacheValue | null {
   if (isPrototypePolluted()) {
     return null
@@ -128,7 +128,10 @@ export function tryClonePlainCacheValue(
               }
               item = undefined
             } else {
-              if (descriptor.get !== undefined || descriptor.set !== undefined) {
+              if (
+                descriptor.get !== undefined ||
+                descriptor.set !== undefined
+              ) {
                 return BAILOUT
               }
               item = descriptor.value
@@ -188,7 +191,9 @@ export function tryClonePlainCacheValue(
         }
         return out
       }
-      default:
+      case 'bigint':
+      case 'function':
+      case 'symbol':
         return BAILOUT
     }
   }
@@ -263,6 +268,9 @@ export function encodePlainFlightRow(
         }
         return out + '}'
       }
+      case 'bigint':
+      case 'function':
+      case 'symbol':
       default:
         throw new Error('Unexpected non-plain value in encodePlainFlightRow')
     }
@@ -382,6 +390,8 @@ export interface DirectCacheScope {
   cache: Map<Function, unknown> | null
   controller: AbortController | null
   handoffToFlight: boolean
+  usedId?: boolean
+  idCount?: number
 }
 
 const directCacheScopeStorage = new AsyncLocalStorage<DirectCacheScope>()
@@ -391,10 +401,95 @@ type ReactAsyncDispatcher = {
   cacheSignal?: () => AbortSignal | null
 }
 
+type ReactHooksDispatcher = Record<string, unknown>
+
 type ReactServerInternals = {
   A?: ReactAsyncDispatcher | null
+  H?: ReactHooksDispatcher | null
   TaintRegistryObjects?: WeakMap<object, string>
   TaintRegistryValues?: Map<string | bigint, unknown>
+}
+
+const REACT_MEMO_CACHE_SENTINEL = Symbol.for('react.memo_cache_sentinel')
+
+function unsupportedServerHook(): never {
+  throw new Error('This Hook is not supported in Server Components.')
+}
+
+function unsupportedServerContext(): never {
+  throw new Error('Cannot read a Client Context from a Server Component.')
+}
+
+function unsupportedServerRefresh(): never {
+  throw new Error('Refreshing the cache is not supported in Server Components.')
+}
+
+function createDirectHooksDispatcher(
+  scope: DirectCacheScope
+): ReactHooksDispatcher {
+  return {
+    readContext: unsupportedServerContext,
+    use(usable: unknown) {
+      if (usable !== null && typeof usable === 'object') {
+        const thenable = usable as {
+          then?: unknown
+          status?: string
+          value?: unknown
+          reason?: unknown
+        }
+        if (typeof thenable.then === 'function') {
+          if (thenable.status === 'fulfilled') {
+            return thenable.value
+          }
+          if (thenable.status === 'rejected') {
+            throw thenable.reason
+          }
+        }
+      }
+      throw new Error(
+        'Cannot suspend inside an async cached function with React.use(); await the promise instead.'
+      )
+    },
+    useCallback<T>(callback: T): T {
+      return callback
+    },
+    useContext: unsupportedServerContext,
+    useEffect: unsupportedServerHook,
+    useImperativeHandle: unsupportedServerHook,
+    useLayoutEffect: unsupportedServerHook,
+    useInsertionEffect: unsupportedServerHook,
+    useMemo<T>(nextCreate: () => T): T {
+      return nextCreate()
+    },
+    useReducer: unsupportedServerHook,
+    useRef: unsupportedServerHook,
+    useState: unsupportedServerHook,
+    useDebugValue() {},
+    useDeferredValue: unsupportedServerHook,
+    useTransition: unsupportedServerHook,
+    useSyncExternalStore: unsupportedServerHook,
+    useId(): string {
+      scope.usedId = true
+      const id = scope.idCount ?? 1
+      scope.idCount = id + 1
+      return '_S_' + id.toString(32) + '_'
+    },
+    useHostTransitionStatus: unsupportedServerHook,
+    useFormState: unsupportedServerHook,
+    useActionState: unsupportedServerHook,
+    useOptimistic: unsupportedServerHook,
+    useMemoCache(size: number) {
+      const data = new Array<unknown>(size)
+      for (let i = 0; i < size; i++) {
+        data[i] = REACT_MEMO_CACHE_SENTINEL
+      }
+      return data
+    },
+    useCacheRefresh() {
+      return unsupportedServerRefresh
+    },
+    useEffectEvent: unsupportedServerHook,
+  }
 }
 
 const PATCHED_DISPATCHER = Symbol('next.useCache.directCacheDispatcher')
@@ -448,9 +543,11 @@ export function ensureDirectCacheScopeDispatcher(): boolean {
   }
   const dispatcher = internals.A
   if (dispatcher === null || dispatcher === undefined) {
-    // No Flight renderer dispatcher active yet (e.g. Route Handler before any
-    // RSC render); `React.cache` is already a pass-through in that context.
-    return true
+    // No Flight renderer dispatcher has been initialized yet (e.g. a cold
+    // Route Handler before any RSC render). Fall back to React Flight once so
+    // React installs `DefaultAsyncDispatcher` and `React.cache()` /
+    // `React.cacheSignal()` keep working identically on the first call.
+    return false
   }
   if (
     dispatcher === cachedPatchedDispatcher ||
@@ -515,8 +612,22 @@ export function ensureDirectCacheScopeDispatcher(): boolean {
   return true
 }
 
-function applyFn<T>(fn: (...args: unknown[]) => T, args: unknown[]): T {
-  return fn(...args)
+function applyFnWithDirectHooks<T>(
+  scope: DirectCacheScope,
+  fn: (...args: unknown[]) => T,
+  args: unknown[]
+): T {
+  const internals = getReactServerInternals()
+  if (internals === undefined) {
+    return fn(...args)
+  }
+  const prevH = internals.H
+  internals.H = createDirectHooksDispatcher(scope)
+  try {
+    return fn(...args)
+  } finally {
+    internals.H = prevH
+  }
 }
 
 export function runInDirectCacheScope<T>(
@@ -531,7 +642,13 @@ export function invokeInDirectCacheScope<T>(
   fn: (...args: unknown[]) => T,
   args: unknown[]
 ): T {
-  return directCacheScopeStorage.run(scope, applyFn, fn, args)
+  return directCacheScopeStorage.run(
+    scope,
+    applyFnWithDirectHooks,
+    scope,
+    fn,
+    args
+  )
 }
 
 export function abortDirectCacheScope(scope: DirectCacheScope): void {

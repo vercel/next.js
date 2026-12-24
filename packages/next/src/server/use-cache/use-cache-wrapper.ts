@@ -390,8 +390,8 @@ class ResolvableSharedCacheResult implements PendingCacheInvocation {
     if (this.hasRejected) {
       return Promise.reject(this.rejectedError)
     }
-    return (this.deferred =
-      createPromiseWithResolvers<SharedCacheResult>()).promise
+    return (this.deferred = createPromiseWithResolvers<SharedCacheResult>())
+      .promise
   }
 
   registerIntra(
@@ -879,7 +879,7 @@ function saveToCacheHandler(
 
 type PreClonedPlainArgs = {
   readonly args: unknown[]
-  readonly objectRefs: Set<object> | undefined
+  readonly objectRefs: Map<object, string> | undefined
   readonly implementationPart: CacheKeyParts[2]
 }
 
@@ -1612,11 +1612,14 @@ async function generateCacheEntryImpl(
     !process.env.__NEXT_DEV_SERVER &&
     outerWorkUnitStore.type === 'request'
 
-  // On the direct plain-JSON path with a plain cache key, defer allocating and
-  // populating `serverTemporaryReferences` until we actually fall back to
-  // React Flight (eliminating WeakMap + path-string allocations on the hot path).
+  // On the direct plain-JSON path with pre-cloned args, defer allocating
+  // `serverTemporaryReferences` until we actually fall back to React Flight
+  // (their exact `"0:1:..."` paths are already captured in
+  // `preClonedPlainArgs.objectRefs` before `fn` runs). When decoding from
+  // `plainCacheKey`, populate `temporaryReferences` up front so mutations or
+  // property deletions by `fn` cannot lose `$T` identity on fallback.
   let temporaryReferences =
-    useDirectPlainPath && plainCacheKey !== null
+    useDirectPlainPath && preClonedPlainArgs !== undefined
       ? undefined
       : createServerTemporaryReferenceSet()
 
@@ -1685,7 +1688,8 @@ async function generateCacheEntryImpl(
                   temporaryReferences: (temporaryReferences ??=
                     createServerTemporaryReferenceSet()),
                 }
-              ))[1]
+              )
+          )[1]
 
   // Track the timestamp when we started computing the result.
   const startTime = performance.timeOrigin + performance.now()
@@ -1784,25 +1788,32 @@ async function generateCacheEntryImpl(
       }
       if (temporaryReferences === undefined) {
         temporaryReferences = createServerTemporaryReferenceSet()
-        const decodedPartsForTempRefs =
-          plainDecoded !== null
-            ? plainDecoded
-            : preClonedPlainArgs !== undefined
-              ? [
-                  cacheContext.functionId,
-                  preClonedPlainArgs.args,
-                  preClonedPlainArgs.implementationPart,
-                ]
-              : null
-        if (decodedPartsForTempRefs !== null) {
-          populateServerTemporaryReferences(
-            decodedPartsForTempRefs,
-            temporaryReferences
-          )
+        if (preClonedPlainArgs !== undefined) {
+          if (temporaryReferences instanceof WeakMap) {
+            if (preClonedPlainArgs.objectRefs !== undefined) {
+              for (const [obj, path] of preClonedPlainArgs.objectRefs) {
+                temporaryReferences.set(obj, path)
+              }
+            }
+            populateServerTemporaryReferences(
+              [
+                cacheContext.functionId,
+                null,
+                preClonedPlainArgs.implementationPart,
+              ],
+              temporaryReferences
+            )
+          }
+        } else if (plainDecoded !== null) {
+          populateServerTemporaryReferences(plainDecoded, temporaryReferences)
         }
       }
       directFallbackPromise = Promise.resolve(rawValue)
-      if (directScope.cache !== null || directScope.controller !== null) {
+      if (
+        directScope.cache !== null ||
+        directScope.controller !== null ||
+        directScope.usedId === true
+      ) {
         directScope.handoffToFlight = true
         directScopeForFallback = directScope
       }
@@ -1810,21 +1821,24 @@ async function generateCacheEntryImpl(
       abortDirectCacheScope(directScope)
       if (temporaryReferences === undefined) {
         temporaryReferences = createServerTemporaryReferenceSet()
-        const decodedPartsForTempRefs =
-          plainDecoded !== null
-            ? plainDecoded
-            : preClonedPlainArgs !== undefined
-              ? [
-                  cacheContext.functionId,
-                  preClonedPlainArgs.args,
-                  preClonedPlainArgs.implementationPart,
-                ]
-              : null
-        if (decodedPartsForTempRefs !== null) {
-          populateServerTemporaryReferences(
-            decodedPartsForTempRefs,
-            temporaryReferences
-          )
+        if (preClonedPlainArgs !== undefined) {
+          if (temporaryReferences instanceof WeakMap) {
+            if (preClonedPlainArgs.objectRefs !== undefined) {
+              for (const [obj, path] of preClonedPlainArgs.objectRefs) {
+                temporaryReferences.set(obj, path)
+              }
+            }
+            populateServerTemporaryReferences(
+              [
+                cacheContext.functionId,
+                null,
+                preClonedPlainArgs.implementationPart,
+              ],
+              temporaryReferences
+            )
+          }
+        } else if (plainDecoded !== null) {
+          populateServerTemporaryReferences(plainDecoded, temporaryReferences)
         }
       }
       directFallbackPromise = Promise.reject(fnError)
@@ -2169,6 +2183,9 @@ async function generateCacheEntryImpl(
                   filterStackFrame,
                   temporaryReferences,
                   onError: handleError,
+                  ...(directScopeForFallback.usedId
+                    ? { identifierPrefix: 'c' }
+                    : undefined),
                 }
               )
             )
@@ -2927,6 +2944,7 @@ export async function cache(
           reason: null,
         }
 
+        didAwaitInCache = true
         encodedCacheKeyParts = await dynamicAccessAsyncStorage.run(
           dynamicAccessStore,
           encodeReply,
@@ -3044,7 +3062,7 @@ export async function cache(
       ? // Fast path for the simple case for simple inputs. We let the CacheHandler
         // Convert it to an ArrayBuffer if it wants to.
         encodedCacheKeyParts
-      : await encodeFormData(encodedCacheKeyParts)
+      : ((didAwaitInCache = true), await encodeFormData(encodedCacheKeyParts))
 
   const rootParams = workUnitStore.rootParams
   const knownRootParamNames = knownRootParamsByFunctionId.get(id)
@@ -3135,6 +3153,7 @@ export async function cache(
       cacheSignal.beginRead()
     }
     if (rdcEntry !== undefined) {
+      didAwaitInCache = true
       let rdcResult: CollectedCacheResult | undefined = await rdcEntry
 
       // Check if the RDC entry should be discarded due to recently revalidated
@@ -3610,6 +3629,7 @@ export async function cache(
       cacheSignal?.beginRead()
 
       debug?.(logPrefix, 'joining intra-request invocation', serializedCacheKey)
+      didAwaitInCache = true
       const sharedCacheResult = await joinedInvocation
 
       if (sharedCacheResult.type === 'prerender-dynamic') {
@@ -3880,6 +3900,7 @@ export async function cache(
             'joining pending cross-request invocation',
             cacheHandlerKey
           )
+          didAwaitInCache = true
           const sharedCacheResult =
             await crossRequestPendingCacheInvocation.join()
 
@@ -4380,6 +4401,7 @@ export async function cache(
 
           const allowDirectPlainValue =
             !process.env.__NEXT_DEV_SERVER &&
+            !isPageOrLayoutSegmentFunction &&
             isNonValidationRequestStore(workUnitStore) &&
             !nonPlainCacheFunctionIds.has(id) &&
             !hasActiveReactTaints() &&

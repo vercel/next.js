@@ -7,7 +7,14 @@ import {
 // Load React's Flight client directly to assert byte-for-byte cache key and
 // temporary-reference parity with `encodeReply`.
 const { encodeReply, createTemporaryReferenceSet } =
-  require('next/dist/compiled/react-server-dom-webpack/cjs/react-server-dom-webpack-client.node.production.js') as typeof import('next/dist/compiled/react-server-dom-webpack/cjs/react-server-dom-webpack-client.node.production.js')
+  // eslint-disable-next-line @next/internal/typechecked-require -- vendored production CJS bundle has no .d.ts
+  require('next/dist/compiled/react-server-dom-webpack/cjs/react-server-dom-webpack-client.node.production.js') as {
+    encodeReply: (
+      value: unknown,
+      options?: { temporaryReferences?: unknown }
+    ) => Promise<string | FormData>
+    createTemporaryReferenceSet: () => Map<string, unknown>
+  }
 
 describe('plain-cache-key', () => {
   describe('byte-for-byte parity with React encodeReply and round-trip decode', () => {
@@ -347,7 +354,7 @@ describe('plain-cache-key', () => {
       ['Infinity', ['id', [Number.POSITIVE_INFINITY], ['b']]],
       ['-Infinity', ['id', [Number.NEGATIVE_INFINITY], ['b']]],
       ['negative zero (-0)', ['id', [-0], ['b']]],
-      ['BigInt', ['id', [1n], ['b']]],
+      ['BigInt', ['id', [BigInt(1)], ['b']]],
       ['Function', ['id', [() => {}], ['b']]],
       ['Symbol value', ['id', [Symbol('x')], ['b']]],
       [
@@ -402,29 +409,35 @@ describe('plain-cache-key', () => {
   })
 
   describe('cloneValidatedPlainArgsWithRefs', () => {
-    it('clones args with Flight undefined parity and collects all cloned object references', () => {
-      const inputArgs = [
-        { a: 1, omitted: undefined, nested: { ok: true } },
-        [1, undefined, 'x'],
-      ]
+    it('clones args with Flight undefined parity and collects all cloned object reference paths', () => {
+      const firstArg = { a: 1, omitted: undefined, nested: { ok: true } }
+      const secondArg = [1, undefined, 'x']
+      const inputArgs: unknown[] = [firstArg, secondArg]
       const { args: cloned, objectRefs } =
         cloneValidatedPlainArgsWithRefs(inputArgs)
 
-      expect(cloned).toEqual([{ a: 1, nested: { ok: true } }, [1, undefined, 'x']])
+      expect(cloned).toEqual([
+        { a: 1, nested: { ok: true } },
+        [1, undefined, 'x'],
+      ])
       expect('omitted' in (cloned[0] as object)).toBe(false)
 
       // Mutation isolation
-      ;(cloned[0] as { a: number; nested: { ok: boolean } }).nested.ok = false
-      expect(inputArgs[0].nested.ok).toBe(true)
+      const clonedFirst = cloned[0] as { a: number; nested?: { ok: boolean } }
+      const clonedNested = clonedFirst.nested!
+      clonedNested.ok = false
+      expect(firstArg.nested.ok).toBe(true)
 
-      // Collects all cloned object/array refs (and none of the originals)
+      // Captures exact Flight paths up front, surviving subsequent property
+      // deletion on the cloned args.
+      delete clonedFirst.nested
       expect(objectRefs).toBeDefined()
-      expect(objectRefs!.has(cloned)).toBe(true)
-      expect(objectRefs!.has(cloned[0] as object)).toBe(true)
-      expect(objectRefs!.has((cloned[0] as { nested: object }).nested)).toBe(true)
-      expect(objectRefs!.has(cloned[1] as object)).toBe(true)
+      expect(objectRefs!.get(cloned)).toBe('0:1')
+      expect(objectRefs!.get(clonedFirst)).toBe('0:1:0')
+      expect(objectRefs!.get(clonedNested)).toBe('0:1:0:nested')
+      expect(objectRefs!.get(cloned[1] as object)).toBe('0:1:1')
       expect(objectRefs!.has(inputArgs)).toBe(false)
-      expect(objectRefs!.has(inputArgs[0])).toBe(false)
+      expect(objectRefs!.has(firstArg)).toBe(false)
     })
   })
 })
