@@ -229,6 +229,11 @@ export interface GetIncrementalFetchCacheContext {
   fetchIdx?: number
   tags?: string[]
   softTags?: string[]
+  /**
+   * Treat entries written before this time (in ms) as a miss. Handled by Next.js
+   * itself, not passed to the cache handler.
+   */
+  minLastModified?: number
 }
 
 export interface GetIncrementalResponseCacheHandlerContext {

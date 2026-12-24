@@ -620,6 +620,9 @@ export class IncrementalCache implements IncrementalCacheType {
       const { route, ...responseContext } = ctx
       storageKey = getRouteCacheKey(cacheKey, route)
       handlerContext = responseContext
+    } else {
+      const { minLastModified, ...fetchContext } = ctx
+      handlerContext = fetchContext
     }
     const cacheData = await this.cacheHandler?.get(storageKey, handlerContext)
 
@@ -632,6 +635,17 @@ export class IncrementalCache implements IncrementalCacheType {
         throw new InvariantError(
           `Expected cached value for cache key ${JSON.stringify(cacheKey)} to be a "FETCH" kind, got ${JSON.stringify(cacheData.value?.kind)} instead.`
         )
+      }
+
+      if (
+        ctx.minLastModified !== undefined &&
+        (cacheData.lastModified || 0) < ctx.minLastModified
+      ) {
+        if (IncrementalCache.debug) {
+          console.log('IncrementalCache: entry from a previous build', cacheKey)
+        }
+
+        return null
       }
 
       const workStore = workAsyncStorage.getStore()
