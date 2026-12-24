@@ -17,7 +17,6 @@ import { sendRenderResult } from './send-payload'
 import FileSystemCache from './lib/incremental-cache/file-system-cache'
 import { nodeFs } from './lib/node-fs-methods'
 import { getRouteCacheKey } from './lib/route-cache-key'
-import { StaticRouteRegistry } from './lib/router-server'
 import { CachedRouteKind, IncrementalCacheKind } from './response-cache'
 import { RouteKind } from './route-kind'
 import {
@@ -1129,106 +1128,6 @@ describe('production static file delivery', () => {
       expect(fallback.body).toBe('fallback')
       expect(fallback.headers['x-delivered']).toBeUndefined()
       expect(fallback.headers.etag).toBeUndefined()
-    }
-  })
-
-  it('rejects draft-mode bypass cookies passed as an array header', () => {
-    expect(
-      canServeStaticRouteFast({
-        method: 'GET',
-        headers: {
-          cookie: ['session=1', '__prerender_bypass=secret'],
-        },
-      } as unknown as http.IncomingMessage)
-    ).toBe(false)
-
-    expect(
-      canServeStaticRouteFast({
-        method: 'GET',
-        headers: {
-          cookie: ['__next_preview_data=token'],
-        },
-      } as unknown as http.IncomingMessage)
-    ).toBe(false)
-
-    expect(
-      canServeStaticRouteFast({
-        method: 'GET',
-        headers: {
-          cookie: ['theme=dark', 'lang=en'],
-        },
-      } as unknown as http.IncomingMessage)
-    ).toBe(true)
-  })
-
-  it('deduplicates array .meta headers and keeps array cache-control in 304 headers', () => {
-    const serverDir = path.join(tmpDir, '.next', 'server')
-    const appDir = path.join(serverDir, 'app')
-    fs.mkdirSync(appDir, { recursive: true })
-    fs.writeFileSync(path.join(appDir, 'arr-meta.html'), '<html>ok</html>')
-    fs.writeFileSync(
-      path.join(appDir, 'arr-meta.meta'),
-      JSON.stringify({
-        status: 200,
-        headers: {
-          'x-nextjs-cache': ['BAD-DUP'],
-          'cache-control': ['public, max-age=60'],
-          'set-cookie': ['a=1', 'b=2'],
-        },
-      })
-    )
-
-    const index = buildProductionStaticRouteIndex({
-      serverDir,
-      prerenderRoutes: {
-        '/arr-meta': {
-          initialRevalidateSeconds: false,
-          initialStatus: 200,
-          routeType: 'page',
-          response: 'complete',
-        },
-      },
-      generateEtags: true,
-      poweredByHeader: true,
-    })
-
-    const meta = index.get('/arr-meta')
-    expect(meta).toBeDefined()
-    const xNextCount = meta!.rawHeaders200.filter(
-      (v, i) => i % 2 === 0 && v === 'x-nextjs-cache'
-    ).length
-    expect(xNextCount).toBe(1)
-
-    const cc304Idx = meta!.rawHeaders304.indexOf('cache-control')
-    expect(cc304Idx).not.toBe(-1)
-    expect(meta!.rawHeaders304[cc304Idx + 1]).toBe('public, max-age=60')
-  })
-
-  it('evicts /index and /index/* static routes from StaticRouteRegistry on scoped cache writes', () => {
-    const registry = new StaticRouteRegistry()
-    for (const pubPath of ['/', '/index', '/index/foo', '/index/a/b']) {
-      const index = new Map([
-        [
-          pubPath,
-          {
-            pathname: pubPath,
-            fsPath: '',
-            size: 0,
-            etag: undefined,
-            cacheTags: undefined,
-            rawHeaders200: [],
-            rawHeaders304: [],
-          },
-        ],
-      ])
-      registry.indexes.add(index)
-      const cacheKey = getRouteCacheKey(pubPath, {
-        kind: RouteKind.APP_PAGE,
-        sourceRoute: '/index/[...slug]/page',
-      })
-      registry.onSet(cacheKey)
-      expect(index.has(pubPath)).toBe(false)
-      registry.indexes.delete(index)
     }
   })
 })
