@@ -19,7 +19,7 @@ function getConfig(dir: string) {
 /**
  * Loads closest package.json in the directory hierarchy
  */
-function loadClosestPackageJson(dir: string, attempts = 1): any {
+function loadClosestPackageJson(dir: string, attempts = 1): { type?: string } {
   if (attempts > 5) {
     throw new Error("Can't resolve main package.json file")
   }

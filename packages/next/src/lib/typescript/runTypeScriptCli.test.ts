@@ -123,7 +123,7 @@ describe('getTypeScriptPackageInfo', () => {
 const processEvents = ['exit', 'SIGINT', 'SIGTERM', 'SIGHUP'] as const
 
 type ProcessEvent = (typeof processEvents)[number]
-type ProcessListener = (...args: any[]) => void
+type ProcessListener = () => void
 
 function getProcessListeners(event: ProcessEvent): ProcessListener[] {
   return (process as EventEmitter).listeners(event) as ProcessListener[]

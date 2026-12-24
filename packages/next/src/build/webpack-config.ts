@@ -101,9 +101,9 @@ import type { NextBuildContext } from './build-context'
 import type { RootParamsLoaderOpts } from './webpack/loaders/next-root-params-loader'
 import type { InvalidImportLoaderOpts } from './webpack/loaders/next-invalid-import-error-loader'
 import { defaultOverrides } from '../server/require-hook'
+import { nonNullable } from '../lib/non-nullable'
 import JSON5 from 'next/dist/compiled/json5'
 
-type ExcludesFalse = <T>(x: T | false) => x is T
 type ClientEntries = {
   [key: string]: string | string[]
 }
@@ -302,9 +302,9 @@ export const getCacheDirectories = process.env.NEXT_RSPACK
       return new Set(
         configs
           .map((cfg) => {
-            // TODO(as-any): pre-existing cast, not yet reviewed
-            // eslint-disable-next-line @next/internal/no-as-any
-            const cache = cfg.cache as any
+            const cache = cfg.cache as
+              | webpack.Configuration['cache']
+              | { type: 'persistent'; storage: { directory: string } }
             if (typeof cache === 'object' && cache.type === 'persistent') {
               return cache.storage.directory
             }
@@ -373,7 +373,7 @@ export default async function getBaseWebpackConfig(
     appDir: string | undefined
     middlewareMatchers?: ProxyMatcher[]
     noMangling?: boolean
-    jsConfig: any
+    jsConfig: JsConfig
     jsConfigPath?: string
     resolvedBaseUrl: ResolvedBaseUrl
     supportedBrowsers: string[] | undefined
@@ -960,31 +960,31 @@ export default async function getBaseWebpackConfig(
       require('./webpack/plugins/telemetry-plugin/telemetry-plugin') as typeof import('./webpack/plugins/telemetry-plugin/telemetry-plugin')
     ).TelemetryPlugin(
       new Map(
-        [
-          ['swcLoader', useSWCLoader],
-          ['swcRelay', !!config.compiler?.relay],
-          ['swcStyledComponents', !!config.compiler?.styledComponents],
+        (
           [
-            'swcReactRemoveProperties',
-            !!config.compiler?.reactRemoveProperties,
-          ],
-          [
-            'swcExperimentalDecorators',
-            !!jsConfig?.compilerOptions?.experimentalDecorators,
-          ],
-          ['swcRemoveConsole', !!config.compiler?.removeConsole],
-          ['swcImportSource', !!jsConfig?.compilerOptions?.jsxImportSource],
-          ['swcEmotion', !!config.compiler?.emotion],
-          ['transpilePackages', !!config.transpilePackages],
-          ['skipProxyUrlNormalize', !!config.skipProxyUrlNormalize],
-          ['skipTrailingSlashRedirect', !!config.skipTrailingSlashRedirect],
-          ['modularizeImports', !!config.modularizeImports],
-          // If esmExternals is not same as default value, it represents customized usage
-          ['esmExternals', config.experimental.esmExternals !== true],
-          SWCBinaryTarget,
-          // TODO(as-any): pre-existing cast, not yet reviewed
-          // eslint-disable-next-line @next/internal/no-as-any
-        ].filter<[Feature, boolean]>(Boolean as any)
+            ['swcLoader', !!useSWCLoader],
+            ['swcRelay', !!config.compiler?.relay],
+            ['swcStyledComponents', !!config.compiler?.styledComponents],
+            [
+              'swcReactRemoveProperties',
+              !!config.compiler?.reactRemoveProperties,
+            ],
+            [
+              'swcExperimentalDecorators',
+              !!jsConfig?.compilerOptions?.experimentalDecorators,
+            ],
+            ['swcRemoveConsole', !!config.compiler?.removeConsole],
+            ['swcImportSource', !!jsConfig?.compilerOptions?.jsxImportSource],
+            ['swcEmotion', !!config.compiler?.emotion],
+            ['transpilePackages', !!config.transpilePackages],
+            ['skipProxyUrlNormalize', !!config.skipProxyUrlNormalize],
+            ['skipTrailingSlashRedirect', !!config.skipTrailingSlashRedirect],
+            ['modularizeImports', !!config.modularizeImports],
+            // If esmExternals is not same as default value, it represents customized usage
+            ['esmExternals', config.experimental.esmExternals !== true],
+            SWCBinaryTarget,
+          ] satisfies Array<[Feature, boolean] | undefined>
+        ).filter(nonNullable)
       )
     )
 
@@ -1030,14 +1030,14 @@ export default async function getBaseWebpackConfig(
                 compiler: string
               }
               getResolve: (
-                options: any
+                options?: webpack.ResolveOptions
               ) => (
                 resolveContext: string,
                 resolveRequest: string,
                 callback: (
                   err?: Error,
                   result?: string,
-                  resolveData?: { descriptionFileData?: { type?: any } }
+                  resolveData?: { descriptionFileData?: { type?: string } }
                 ) => void
               ) => void
             }) =>
@@ -1140,7 +1140,7 @@ export default async function getBaseWebpackConfig(
           name: 'framework',
           // Ensures the framework chunk is not created for App Router.
           layer: isWebpackDefaultLayer,
-          test(module: any) {
+          test(module: webpack.Module) {
             const resource = module.nameForCondition?.()
             return resource
               ? topLevelFrameworkPaths.some((pkgPath) =>
@@ -1208,8 +1208,8 @@ export default async function getBaseWebpackConfig(
             ? // using a function here causes noticable slowdown
               // in rspack
               /^(?!(polyfills|main|pages\/_app)$).*$/
-            : (chunk: any) =>
-                !/^(polyfills|main|pages\/_app)$/.test(chunk.name),
+            : (chunk: webpack.Chunk) =>
+                !/^(polyfills|main|pages\/_app)$/.test(chunk.name!),
 
           cacheGroups: isRspack
             ? {
@@ -2113,7 +2113,7 @@ export default async function getBaseWebpackConfig(
             // This is because the client compilation generates the build manifest that's used on the server side
             const { NextJsRequireCacheHotReloader } =
               require('./webpack/plugins/nextjs-require-cache-hot-reloader') as typeof import('./webpack/plugins/nextjs-require-cache-hot-reloader')
-            const devPlugins: any[] = [
+            const devPlugins: webpack.WebpackPluginInstance[] = [
               new NextJsRequireCacheHotReloader({
                 serverComponents: hasAppDir,
               }),
@@ -2269,9 +2269,9 @@ export default async function getBaseWebpackConfig(
           dir,
           defaultOverrides,
         }),
-      // TODO(as-any): pre-existing cast, not yet reviewed
-      // eslint-disable-next-line @next/internal/no-as-any
-    ].filter(Boolean as any as ExcludesFalse),
+    ].filter((plugin): plugin is webpack.WebpackPluginInstance =>
+      Boolean(plugin)
+    ),
   }
 
   // Support tsconfig and jsconfig baseUrl
@@ -2579,9 +2579,7 @@ export default async function getBaseWebpackConfig(
     assetPrefix: config.assetPrefix || '',
     sassOptions: config.sassOptions,
     productionBrowserSourceMaps: config.productionBrowserSourceMaps,
-    // TODO(as-any): pre-existing cast, not yet reviewed
-    // eslint-disable-next-line @next/internal/no-as-any
-    future: (config as any).future,
+    future: (config as NextConfigComplete & { future?: unknown }).future,
     experimental: config.experimental,
     disableStaticImages: config.images.disableStaticImages,
     transpilePackages: config.transpilePackages,
@@ -2598,11 +2596,12 @@ export default async function getBaseWebpackConfig(
 
   if (dev && !isRspack) {
     if (webpackConfig.module) {
-      webpackConfig.module.unsafeCache = (module: any) =>
+      webpackConfig.module.unsafeCache = (module: webpack.NormalModule) =>
         !UNSAFE_CACHE_REGEX.test(module.resource)
     } else {
       webpackConfig.module = {
-        unsafeCache: (module: any) => !UNSAFE_CACHE_REGEX.test(module.resource),
+        unsafeCache: (module: webpack.NormalModule) =>
+          !UNSAFE_CACHE_REGEX.test(module.resource),
       }
     }
   }
@@ -2662,9 +2661,7 @@ export default async function getBaseWebpackConfig(
       webpack5Config.experiments.lazyCompilation.entries = false
     }
 
-    // TODO(as-any): pre-existing cast, not yet reviewed
-    // eslint-disable-next-line @next/internal/no-as-any
-    if (typeof (webpackConfig as any).then === 'function') {
+    if ('then' in webpackConfig && typeof webpackConfig.then === 'function') {
       console.warn(
         '> Promise returned in next config. https://nextjs.org/docs/messages/promise-in-next-config'
       )
@@ -2781,12 +2778,15 @@ export default async function getBaseWebpackConfig(
   }
 
   // Backwards compat with webpack-dev-middleware options object
-  // TODO(as-any): pre-existing cast, not yet reviewed
-  // eslint-disable-next-line @next/internal/no-as-any
-  if (typeof (config as any).webpackDevMiddleware === 'function') {
-    // TODO(as-any): pre-existing cast, not yet reviewed
-    // eslint-disable-next-line @next/internal/no-as-any
-    const options = (config as any).webpackDevMiddleware({
+  const webpackDevMiddleware = (
+    config as NextConfigComplete & {
+      webpackDevMiddleware?: (opts: {
+        watchOptions: webpack.Configuration['watchOptions']
+      }) => { watchOptions?: webpack.Configuration['watchOptions'] }
+    }
+  ).webpackDevMiddleware
+  if (typeof webpackDevMiddleware === 'function') {
+    const options = webpackDevMiddleware({
       watchOptions: webpackConfig.watchOptions,
     })
     if (options.watchOptions) {
@@ -2834,8 +2834,12 @@ export default async function getBaseWebpackConfig(
   }
 
   const hasUserCssConfig =
-    webpackConfig.module?.rules?.some(
-      (rule: any) => canMatchCss(rule.test) || canMatchCss(rule.include)
+    webpackConfig.module?.rules?.some((rule) =>
+      Boolean(
+        rule &&
+        typeof rule === 'object' &&
+        (canMatchCss(rule.test) || canMatchCss(rule.include))
+      )
     ) ?? false
 
   if (hasUserCssConfig) {
@@ -2856,9 +2860,14 @@ export default async function getBaseWebpackConfig(
         if (!r || typeof r !== 'object') return
         if (Array.isArray(r.oneOf)) {
           r.oneOf = r.oneOf.filter(
-            // TODO(as-any): pre-existing cast, not yet reviewed
-            // eslint-disable-next-line @next/internal/no-as-any
-            (o) => (o as any)[Symbol.for('__next_css_remove')] !== true
+            (o) =>
+              !(
+                o &&
+                typeof o === 'object' &&
+                (o as webpack.RuleSetRule & Record<symbol, unknown>)[
+                  Symbol.for('__next_css_remove')
+                ] === true
+              )
           )
         }
       })
@@ -2866,18 +2875,26 @@ export default async function getBaseWebpackConfig(
     if (webpackConfig.plugins?.length) {
       // Disable CSS Extraction Plugin
       webpackConfig.plugins = webpackConfig.plugins.filter(
-        // TODO(as-any): pre-existing cast, not yet reviewed
-        // eslint-disable-next-line @next/internal/no-as-any
-        (p) => (p as any).__next_css_remove !== true
+        (p) =>
+          !(
+            p &&
+            (typeof p === 'object' || typeof p === 'function') &&
+            '__next_css_remove' in p &&
+            p.__next_css_remove === true
+          )
       )
     }
     if (webpackConfig.optimization?.minimizer?.length) {
       // Disable CSS Minifier
       webpackConfig.optimization.minimizer =
         webpackConfig.optimization.minimizer.filter(
-          // TODO(as-any): pre-existing cast, not yet reviewed
-          // eslint-disable-next-line @next/internal/no-as-any
-          (e) => (e as any).__next_css_remove !== true
+          (e) =>
+            !(
+              e &&
+              (typeof e === 'object' || typeof e === 'function') &&
+              '__next_css_remove' in e &&
+              e.__next_css_remove === true
+            )
         )
     }
   }
@@ -2891,13 +2908,14 @@ export default async function getBaseWebpackConfig(
   // and setup of dependencies between entries
   // we can't do that in the initial entry for
   // backward-compat reasons
-  const originalEntry: any = webpackConfig.entry
+  const originalEntry = webpackConfig.entry
   if (typeof originalEntry !== 'undefined') {
     const updatedEntry = async () => {
-      const entry: webpack.EntryObject =
+      const entry = (
         typeof originalEntry === 'function'
           ? await originalEntry()
           : originalEntry
+      ) as webpack.EntryObject
       // Server compilation doesn't have main.js
       if (
         clientEntries &&

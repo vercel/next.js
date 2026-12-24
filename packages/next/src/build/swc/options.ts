@@ -6,7 +6,7 @@ import type {
   EmotionConfig,
   StyledComponentsConfig,
 } from '../../server/config-shared'
-import type { ResolvedBaseUrl } from '../load-jsconfig'
+import type { JsConfig, ResolvedBaseUrl } from '../load-jsconfig'
 import { shouldUseReactServerCondition, isWebpackAppPagesLayer } from '../utils'
 import { escapeStringRegexp } from '../../shared/lib/escape-regexp'
 
@@ -35,7 +35,15 @@ function shouldOutputCommonJs(filename: string) {
   return isCommonJSFile(filename) || nextDistPath.test(filename)
 }
 
-export function getParserOptions({ filename, jsConfig, ...rest }: any) {
+export function getParserOptions({
+  filename,
+  jsConfig,
+  ...rest
+}: {
+  filename: string
+  jsConfig?: Partial<NonNullable<JsConfig>>
+  [key: string]: unknown
+}) {
   const isTSFile = filename.endsWith('.ts')
   const hasTsSyntax = isTypeScriptFile(filename)
   const enableDecorators = Boolean(
@@ -88,7 +96,7 @@ function getBaseSWCOptions({
   compilerOptions: NextConfig['compiler']
   swcPlugins: ExperimentalConfig['swcPlugins']
   resolvedBaseUrl?: ResolvedBaseUrl
-  jsConfig: any
+  jsConfig?: Partial<NonNullable<JsConfig>>
   supportedBrowsers: string[] | undefined
   swcCacheDir?: string
   serverComponents?: boolean
@@ -116,7 +124,7 @@ function getBaseSWCOptions({
   )
   const plugins = (swcPlugins ?? [])
     .filter(Array.isArray)
-    .map(([name, options]: any) => [
+    .map(([name, options]) => [
       require.resolve(name, configDir ? { paths: [configDir] } : undefined),
       options,
     ])
@@ -164,7 +172,7 @@ function getBaseSWCOptions({
         },
         optimizer: {
           simplify: false,
-          globals: jest
+          globals: (jest
             ? undefined
             : {
                 typeofs: {
@@ -174,7 +182,12 @@ function getBaseSWCOptions({
                   NODE_ENV: development ? '"development"' : '"production"',
                 },
                 // TODO: handle process.browser to match babel replacing as well
-              },
+              }) as
+            | {
+                typeofs?: { window?: string }
+                envs: Record<string, string>
+              }
+            | undefined,
         },
         regenerator: {
           importPath: regeneratorRuntimePath,
@@ -209,7 +222,14 @@ function getBaseSWCOptions({
     relay: compilerOptions?.relay,
     // Always transform styled-jsx and error when `client-only` condition is triggered
     styledJsx: compilerOptions?.styledJsx ?? {
-      useLightningcss: jsConfig?.experimental?.useLightningcss ?? false,
+      useLightningcss:
+        (
+          jsConfig as
+            | (NonNullable<JsConfig> & {
+                experimental?: { useLightningcss?: boolean }
+              })
+            | undefined
+        )?.experimental?.useLightningcss ?? false,
     },
     // Disable css-in-js libs (without client-only integration) transform on server layer for server components
     ...(!isReactServerLayer && {
@@ -261,7 +281,7 @@ function getBaseSWCOptions({
 
 function getStyledComponentsOptions(
   styledComponentsConfig: undefined | boolean | StyledComponentsConfig,
-  development: any
+  development: boolean
 ) {
   if (!styledComponentsConfig) {
     return null
@@ -332,7 +352,7 @@ export function getJestSWCOptions({
   modularizeImports?: NextConfig['modularizeImports']
   swcPlugins: ExperimentalConfig['swcPlugins']
   compilerOptions: NextConfig['compiler']
-  jsConfig: any
+  jsConfig?: Partial<NonNullable<JsConfig>>
   resolvedBaseUrl?: ResolvedBaseUrl
   pagesDir?: string
   serverComponents?: boolean
@@ -370,9 +390,7 @@ export function getJestSWCOptions({
         ...baseOptions.jsc.transform.optimizer.globals?.envs,
         __NEXT_IMAGE_OPTS: JSON.stringify(imageConfig),
       },
-      // TODO(as-any): pre-existing cast, not yet reviewed
-      // eslint-disable-next-line @next/internal/no-as-any
-    } as any
+    }
   }
 
   const useCjsModules = shouldOutputCommonJs(filename)
@@ -442,7 +460,7 @@ export function getLoaderSWCOptions({
   swcPlugins: ExperimentalConfig['swcPlugins']
   swcEnvOptions?: ExperimentalConfig['swcEnvOptions']
   compilerOptions: NextConfig['compiler']
-  jsConfig: any
+  jsConfig?: Partial<NonNullable<JsConfig>>
   supportedBrowsers: string[] | undefined
   swcCacheDir: string
   relativeFilePathFromRoot: string

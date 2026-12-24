@@ -1,6 +1,7 @@
 import '../../server/web/globals'
 import {
   adapter,
+  type AdapterOptions,
   type EdgeHandler,
   type NextRequestHint,
 } from '../../server/web/adapter'
@@ -12,13 +13,14 @@ import * as appMod from 'VAR_MODULE_APP'
 import * as userlandPage from 'VAR_USERLAND'
 import * as userlandErrorPage from 'VAR_MODULE_GLOBAL_ERROR'
 
-declare const userland500Page: any
-declare const incrementalCacheHandler: any
+declare const userland500Page: typeof userlandPage | undefined
+declare const incrementalCacheHandler: AdapterOptions['incrementalCacheHandler']
 // OPTIONAL_IMPORT:* as userland500Page
 // OPTIONAL_IMPORT:incrementalCacheHandler
 
 import RouteModule, {
   type PagesRouteHandlerContext,
+  type PagesRouteModuleOptions,
 } from '../../server/route-modules/pages/module'
 import { WebNextRequest, WebNextResponse } from '../../server/base-http/web'
 
@@ -37,9 +39,18 @@ import type { RequestMeta } from '../../server/request-meta'
 import { toNodeOutgoingHttpHeaders } from '../../server/web/utils'
 
 // injected by the loader afterwards.
-declare const pageRouteModuleOptions: any
-declare const errorRouteModuleOptions: any
-declare const user500RouteModuleOptions: any
+declare const pageRouteModuleOptions: Omit<
+  PagesRouteModuleOptions,
+  'components' | 'userland' | 'distDir' | 'relativeProjectDir'
+>
+declare const errorRouteModuleOptions: Omit<
+  PagesRouteModuleOptions,
+  'components' | 'userland' | 'distDir' | 'relativeProjectDir'
+>
+declare const user500RouteModuleOptions: Omit<
+  PagesRouteModuleOptions,
+  'components' | 'userland' | 'distDir' | 'relativeProjectDir'
+>
 // INJECT:pageRouteModuleOptions
 // INJECT:errorRouteModuleOptions
 // INJECT:user500RouteModuleOptions

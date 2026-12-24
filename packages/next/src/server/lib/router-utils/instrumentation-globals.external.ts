@@ -120,7 +120,9 @@ export async function getInstrumentationModule(
   }
 }
 
-let instrumentationModulePromise: Promise<any> | null = null
+let instrumentationModulePromise: Promise<
+  InstrumentationModule | undefined
+> | null = null
 
 /**
  * Loads `instrumentation.ts` and calls its `register()`.

@@ -1,6 +1,6 @@
 import type { TransformOptions } from 'next/dist/compiled/babel/core'
 
-export function consumeIterator(iter: Iterator<any>) {
+export function consumeIterator<T>(iter: Iterator<unknown, T>): T {
   while (true) {
     const { value, done } = iter.next()
     if (done) {

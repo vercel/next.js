@@ -5,7 +5,7 @@ import { getAppLoader } from '../../../entries'
 
 export function getNextAppLoaderError(
   err: Error,
-  module: any,
+  module: webpack.NormalModule,
   compiler: webpack.Compiler
 ): SimpleWebpackError | false {
   try {
@@ -15,7 +15,7 @@ export function getNextAppLoaderError(
 
     const file = relative(
       compiler.context,
-      module.buildInfo.route.absolutePagePath
+      module.buildInfo!.route.absolutePagePath
     )
 
     return new SimpleWebpackError(file, err.message)

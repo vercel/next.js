@@ -1,18 +1,18 @@
 import { randomBytes } from 'node:crypto'
 
-// TODO(as-any): pre-existing cast, not yet reviewed
-// eslint-disable-next-line @next/internal/no-as-any
-let _traceGlobals: Map<any, any> = (global as any)._traceGlobals
+let _traceGlobals: Map<string, any> | undefined = (
+  global as typeof globalThis & { _traceGlobals?: Map<string, any> }
+)._traceGlobals
 
 if (!_traceGlobals) {
   _traceGlobals = new Map()
 }
-// TODO(as-any): pre-existing cast, not yet reviewed
-// eslint-disable-next-line @next/internal/no-as-any
-;(global as any)._traceGlobals = _traceGlobals
+;(
+  global as typeof globalThis & { _traceGlobals?: typeof _traceGlobals }
+)._traceGlobals = _traceGlobals
 
-export const traceGlobals: Map<any, any> = _traceGlobals
-export const setGlobal = (key: any, val: any) => {
+export const traceGlobals: Map<string, any> = _traceGlobals
+export const setGlobal = (key: string, val: any) => {
   traceGlobals.set(key, val)
 }
 

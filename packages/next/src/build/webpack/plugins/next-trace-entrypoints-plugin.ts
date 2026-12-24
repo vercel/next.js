@@ -42,10 +42,10 @@ const NOT_TRACEABLE = [
 ]
 
 function getModuleFromDependency(
-  compilation: any,
-  dep: any
-): webpack.Module & { resource?: string; request?: string } {
-  return compilation.moduleGraph.getModule(dep)
+  compilation: webpack.Compilation,
+  dep: webpack.Dependency
+): webpack.NormalModule | null {
+  return compilation.moduleGraph.getModule(dep) as webpack.NormalModule | null
 }
 
 export function getFilesMapFromReasons(
@@ -175,7 +175,7 @@ export class TraceEntryPointsPlugin implements webpack.WebpackPluginInstance {
     const outputPath = compilation.outputOptions.path || ''
 
     await span.traceChild('create-trace-assets').traceAsyncFn(async () => {
-      const entryFilesMap = new Map<any, Set<string>>()
+      const entryFilesMap = new Map<webpack.ChunkGroup, Set<string>>()
       const chunksToTrace = new Set<string>()
       const entryNameFilesMap = new Map<string, Array<string>>()
 
@@ -241,10 +241,10 @@ export class TraceEntryPointsPlugin implements webpack.WebpackPluginInstance {
           nodePath.join(outputPath, `${outputPrefix}${entrypoint.name}.js`)
         )
 
-        if (entrypoint.name.startsWith('app/') && this.appDir) {
+        if (entrypoint.name!.startsWith('app/') && this.appDir) {
           const appDirRelativeEntryPath =
             this.buildTraceContext.entriesTrace?.absolutePathByEntryName[
-              entrypoint.name
+              entrypoint.name!
             ]?.replace(this.appDir, '')
 
           const entryIsStaticMetadataRoute =
@@ -258,7 +258,7 @@ export class TraceEntryPointsPlugin implements webpack.WebpackPluginInstance {
               nodePath.join(
                 outputPath,
                 outputPrefix,
-                entrypoint.name.replace(/%5F/g, '_') +
+                entrypoint.name!.replace(/%5F/g, '_') +
                   '_' +
                   CLIENT_REFERENCE_MANIFEST +
                   '.js'
@@ -273,10 +273,10 @@ export class TraceEntryPointsPlugin implements webpack.WebpackPluginInstance {
           [
             ...new Set([
               ...entryFiles,
-              ...(this.entryTraces.get(entrypoint.name)?.keys() || []),
+              ...(this.entryTraces.get(entrypoint.name!)?.keys() || []),
             ]),
           ].map(async (file) => {
-            const fileInfo = this.entryTraces.get(entrypoint.name)?.get(file)
+            const fileInfo = this.entryTraces.get(entrypoint.name!)?.get(file)
 
             const relativeFile = nodePath
               .relative(traceOutputPath, file)
@@ -312,12 +312,12 @@ export class TraceEntryPointsPlugin implements webpack.WebpackPluginInstance {
       job: import('@vercel/nft/out/node-file-trace').Job,
       isEsmRequested: boolean
     ) => Promise<string>,
-    readlink: any,
-    stat: any
+    readlink: (path: string) => Promise<string | null>,
+    stat: (path: string) => Promise<import('fs').Stats | null>
   ) {
     compilation.hooks.finishModules.tapAsync(
       PLUGIN_NAME,
-      async (_stats: any, callback: any) => {
+      async (_stats, callback) => {
         const finishModulesSpan =
           traceEntrypointsPluginSpan.traceChild('finish-modules')
         await finishModulesSpan
@@ -326,11 +326,14 @@ export class TraceEntryPointsPlugin implements webpack.WebpackPluginInstance {
             // look them up faster instead of having to iterate
             // over the compilation modules list
             const entryNameMap = new Map<string, string>()
-            const entryModMap = new Map<string, any>()
-            const additionalEntries = new Map<string, Map<string, any>>()
+            const entryModMap = new Map<string, webpack.NormalModule>()
+            const additionalEntries = new Map<
+              string,
+              Map<string, webpack.NormalModule>
+            >()
             const absolutePathByEntryName = new Map<string, string>()
 
-            const depModMap = new Map<string, any>()
+            const depModMap = new Map<string, webpack.NormalModule>()
 
             await finishModulesSpan
               .traceChild('get-entries')
@@ -427,13 +430,18 @@ export class TraceEntryPointsPlugin implements webpack.WebpackPluginInstance {
 
               // map the transpiled source when available to avoid
               // parse errors in node-file-trace
-              let source: Buffer | string = mod?.originalSource?.()?.buffer()
+              let source: Buffer | string | undefined = mod
+                ?.originalSource?.()
+                ?.buffer()
               return source || ''
             }
 
             const entryPaths = Array.from(entryModMap.keys())
 
-            const collectDependencies = async (mod: any, parent: string) => {
+            const collectDependencies = async (
+              mod: webpack.NormalModule | undefined,
+              parent: string
+            ) => {
               if (!mod || !mod.dependencies) return
 
               for (const dep of mod.dependencies) {
@@ -649,7 +657,7 @@ export class TraceEntryPointsPlugin implements webpack.WebpackPluginInstance {
             name: PLUGIN_NAME,
             stage: webpack.Compilation.PROCESS_ASSETS_STAGE_SUMMARIZE,
           },
-          (_, callback: any) => {
+          (_, callback) => {
             this.createTraceAssets(compilation, traceEntrypointsPluginSpan)
               .then(() => callback())
               .catch((err) => callback(err))
@@ -687,7 +695,7 @@ export class TraceEntryPointsPlugin implements webpack.WebpackPluginInstance {
                   missingDependencies: compilation.missingDependencies,
                   contextDependencies: compilation.contextDependencies,
                 },
-                async (err: any, result?, resContext?) => {
+                async (err, result?, resContext?) => {
                   if (err) return reject(err)
 
                   if (!result) {

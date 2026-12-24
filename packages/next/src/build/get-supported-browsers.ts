@@ -5,7 +5,7 @@ export function getSupportedBrowsers(
   dir: string,
   isDevelopment: boolean
 ): string[] {
-  let browsers: any
+  let browsers: string[] | undefined
   try {
     const browsersListConfig = browserslist.loadConfig({
       path: dir,

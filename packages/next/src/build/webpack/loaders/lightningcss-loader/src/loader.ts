@@ -1,4 +1,4 @@
-import type { LoaderContext } from 'webpack'
+import type { LoaderContext, LoaderDefinitionFunction } from 'webpack'
 import { getTargets } from './utils'
 import {
   getImportCode,
@@ -25,7 +25,12 @@ import { installBindings } from '../../../../../build/swc/install-bindings'
 const encoder = new TextEncoder()
 
 function createUrlAndImportVisitor(
-  visitorOptions: any,
+  visitorOptions: {
+    urlHandler: (url: string) => string
+    urlFilter: (url: string) => boolean
+    importFilter?: (url: string, media?: object) => boolean
+    context: string
+  },
   apis: ApiParam[],
   imports: CssImport[],
   replacements: ApiReplacement[],
@@ -177,7 +182,7 @@ function createUrlAndImportVisitor(
         return { type: 'ignored', value: '' }
       },
     },
-    Url(node: any) {
+    Url(node: { url: string; loc: unknown }) {
       return handleUrl(node)
     },
   }
@@ -194,7 +199,7 @@ function createIcssVisitor({
   imports: CssImport[]
   replacements: ApiReplacement[]
   replacedUrls: Map<number, string>
-  urlHandler: (url: any) => string
+  urlHandler: (url: string) => string
 }) {
   let index = -1
   let replacementIndex = -1
@@ -264,7 +269,7 @@ const LOADER_NAME = `lightningcss-loader`
 export async function LightningCssLoader(
   this: LoaderContext<any>,
   source: string,
-  prevMap?: Record<string, any>
+  prevMap?: Parameters<LoaderDefinitionFunction>[1]
 ): Promise<void> {
   const done = this.async()
   const options = this.getOptions()
@@ -320,7 +325,7 @@ export async function LightningCssLoader(
 
   const urlImportVisitor = createUrlAndImportVisitor(
     {
-      urlHandler: (url: any) =>
+      urlHandler: (url) =>
         stringifyRequest(
           this,
           getPreRequester(this)(options.importLoaders ?? 0) + url

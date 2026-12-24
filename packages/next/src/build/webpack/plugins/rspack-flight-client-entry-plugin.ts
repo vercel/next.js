@@ -1,4 +1,4 @@
-import type { Compiler } from '@rspack/core'
+import type { Compiler, RspackPluginInstance } from '@rspack/core'
 import {
   getInvalidator,
   getEntries,
@@ -65,7 +65,7 @@ interface Options {
 }
 
 export class RspackFlightClientEntryPlugin {
-  plugin: any
+  plugin: RspackPluginInstance
   compiler?: Compiler
 
   constructor(options: Options) {
@@ -79,7 +79,12 @@ export class RspackFlightClientEntryPlugin {
         entryName,
         absolutePagePath,
         clientBrowserLoader,
-      }: any) => {
+      }: {
+        bundlePath: string
+        entryName: string
+        absolutePagePath: string
+        clientBrowserLoader: string
+      }) => {
         let shouldInvalidate = false
         const compiler = this.compiler!
 
@@ -127,7 +132,7 @@ export class RspackFlightClientEntryPlugin {
           invalidator.invalidate([COMPILER_NAMES.client])
         }
       },
-      stateCb: (state: any) => {
+      stateCb: (state: typeof pluginState) => {
         Object.assign(pluginState.serverActions, state.serverActions)
         Object.assign(pluginState.edgeServerActions, state.edgeServerActions)
         Object.assign(

@@ -22,7 +22,7 @@ const API_DOCS: Record<
     link?: string
     type?: string
     isValid?: (value: string) => boolean
-    getHint?: (value: any) => string | undefined
+    getHint?: (value: string | string[]) => string | undefined
     insertText?: string
   }
 > = {
@@ -83,7 +83,7 @@ const API_DOCS: Record<
         return false
       }
     },
-    getHint: (value: any) => {
+    getHint: (value) => {
       if (value === 'auto') return `Automatically chosen by Next.js.`
       if (value === 'global') return `Prefer deploying globally.`
       if (value === 'home') return `Prefer deploying to the Home region.`
@@ -105,7 +105,7 @@ const API_DOCS: Record<
     isValid: (value: string) => {
       return value === 'false' || Number(value.replace(/_/g, '')) >= 0
     },
-    getHint: (value: any) => {
+    getHint: (value) => {
       return `Set the default revalidation time to \`${value}\` seconds.`
     },
   },
@@ -203,7 +203,7 @@ const API_DOCS: Record<
     isValid: (value: string) => {
       return Number(value.replace(/_/g, '')) >= 0
     },
-    getHint: (value: any) => {
+    getHint: (value) => {
       return `Set the dynamic stale time to \`${value}\` seconds.`
     },
   },

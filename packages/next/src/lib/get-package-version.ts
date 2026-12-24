@@ -28,7 +28,8 @@ export function getDependencies({
     }
 
     const content = await fs.readFile(configurationPath, 'utf-8')
-    const packageJson: any = JSON5.parse(content)
+    const packageJson: Partial<PackageJsonDependencies> | null =
+      JSON5.parse(content)
 
     const { dependencies = {}, devDependencies = {} } = packageJson || {}
     return { dependencies, devDependencies }

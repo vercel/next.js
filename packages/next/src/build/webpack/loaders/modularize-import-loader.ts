@@ -1,3 +1,4 @@
+import type { webpack } from 'next/dist/compiled/webpack/webpack'
 import path from 'path'
 
 export type ModularizeImportLoaderOptions = {
@@ -19,7 +20,9 @@ export type ModularizeImportLoaderOptions = {
  *
  * This works even if there's no export field in the package.json of the package.
  */
-export default function transformSource(this: any) {
+export default function transformSource(
+  this: webpack.LoaderContext<ModularizeImportLoaderOptions>
+) {
   const { name, from, as, join }: ModularizeImportLoaderOptions =
     this.getOptions()
   const { resourcePath } = this

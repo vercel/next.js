@@ -564,7 +564,7 @@ export class NextTypesPlugin {
           stage: webpack.Compilation.PROCESS_ASSETS_STAGE_OPTIMIZE_HASH,
         },
         async (_, callback) => {
-          const promises: Promise<any>[] = []
+          const promises: Promise<void>[] = []
 
           // Clear routes
           if (this.isEdgeServer) {

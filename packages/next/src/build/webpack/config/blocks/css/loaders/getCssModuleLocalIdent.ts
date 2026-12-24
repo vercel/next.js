@@ -6,7 +6,7 @@ const regexLikeIndexModule = /(?<!pages[\\/])index\.module\.(scss|sass|css)$/
 
 export function getCssModuleLocalIdent(
   context: webpack.LoaderContext<{}>,
-  _: any,
+  _: string,
   exportName: string,
   options: object
 ) {

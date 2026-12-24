@@ -1,6 +1,6 @@
 import { Suspense, Fragment, lazy } from 'react'
 import { BailoutToCSRForNextDynamic } from './dynamic-bailout-to-csr'
-import type { ComponentModule } from './types'
+import type { ComponentModule, DynamicOptionsLoadingProps } from './types'
 import { PreloadChunks } from './preload-chunks'
 
 // Normalize loader to return the module as form { default: Component } for `React.lazy`.
@@ -33,7 +33,7 @@ const defaultOptions = {
 
 interface LoadableOptions {
   loader?: () => Promise<React.ComponentType<any> | ComponentModule<any>>
-  loading?: React.ComponentType<any> | null
+  loading?: React.ComponentType<DynamicOptionsLoadingProps> | null
   ssr?: boolean
   modules?: string[]
 }

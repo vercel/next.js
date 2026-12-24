@@ -1,6 +1,6 @@
 import type { Span } from '../../../trace'
 import transform from './transform'
-import type { NextJsLoaderContext } from './types'
+import type { NextBabelLoaderOptions, NextJsLoaderContext } from './types'
 import type { SourceMap } from './util'
 import type { webpack } from 'next/dist/compiled/webpack/webpack'
 
@@ -18,10 +18,12 @@ async function nextBabelLoader(
   }
 
   const target = ctx.target
-  const loaderOptions: any = parentTrace
+  const loaderOptions = parentTrace
     .traceChild('get-options')
     // @ts-ignore TODO: remove ignore once webpack 5 types are used
-    .traceFn(() => ctx.getOptions())
+    .traceFn(() => ctx.getOptions()) as NextBabelLoaderOptions & {
+    exclude?: (filename: string) => boolean
+  }
 
   if (loaderOptions.exclude && loaderOptions.exclude(filename)) {
     return [inputSource, inputSourceMap]

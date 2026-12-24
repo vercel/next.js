@@ -6,6 +6,7 @@ import type {
   Module,
   ModuleGraph,
   Compiler,
+  dependencies,
 } from 'webpack'
 import type { ModuleGraphConnection } from 'webpack'
 import { getAppLoader } from '../entries'
@@ -16,11 +17,11 @@ import type { Span } from '../../trace'
 export function traverseModules(
   compilation: Compilation,
   callback: (
-    mod: any,
+    mod: NormalModule,
     chunk: Chunk,
     chunkGroup: (typeof compilation.chunkGroups)[0],
     modId: string | null
-  ) => any,
+  ) => void,
   filterChunkGroup?: (chunkGroup: ChunkGroup) => boolean
 ) {
   compilation.chunkGroups.forEach((chunkGroup) => {
@@ -35,9 +36,7 @@ export function traverseModules(
       for (const mod of chunkModules) {
         const modId = compilation.chunkGraph.getModuleId(mod)?.toString()
         if (modId) callback(mod, chunk, chunkGroup, modId)
-        // TODO(as-any): pre-existing cast, not yet reviewed
-        // eslint-disable-next-line @next/internal/no-as-any
-        const anyModule = mod as any
+        const anyModule = mod as NormalModule & { modules?: NormalModule[] }
         if (anyModule.modules) {
           for (const subMod of anyModule.modules)
             if (modId) callback(subMod, chunk, chunkGroup, modId)
@@ -49,8 +48,14 @@ export function traverseModules(
 
 // Loop over all the entry modules.
 export function forEachEntryModule(
-  compilation: any,
-  callback: ({ name, entryModule }: { name: string; entryModule: any }) => void
+  compilation: Compilation,
+  callback: ({
+    name,
+    entryModule,
+  }: {
+    name: string
+    entryModule: NormalModule
+  }) => void
 ) {
   for (const [name, entry] of compilation.entries.entries()) {
     // Skip for entries under pages/
@@ -59,7 +64,9 @@ export function forEachEntryModule(
     }
 
     // Check if the page entry is a server component or not.
-    const entryDependency: NormalModule | undefined = entry.dependencies?.[0]
+    const entryDependency = entry.dependencies?.[0] as
+      | dependencies.ModuleDependency
+      | undefined
     // Ensure only next-app-loader entries are handled.
     if (!entryDependency || !entryDependency.request) continue
 
@@ -72,19 +79,22 @@ export function forEachEntryModule(
     )
       continue
 
-    let entryModule: NormalModule =
-      compilation.moduleGraph.getResolvedModule(entryDependency)
+    let entryModule = compilation.moduleGraph.getResolvedModule(
+      entryDependency
+    ) as NormalModule
 
     if (
       request.startsWith('next-edge-ssr-loader?') ||
       request.startsWith('next-edge-app-route-loader?')
     ) {
       entryModule.dependencies.forEach((dependency) => {
-        // TODO(as-any): pre-existing cast, not yet reviewed
-        // eslint-disable-next-line @next/internal/no-as-any
-        const modRequest: string | undefined = (dependency as any).request
+        const modRequest: string | undefined = (
+          dependency as dependencies.ModuleDependency
+        ).request
         if (modRequest?.includes(getAppLoader())) {
-          entryModule = compilation.moduleGraph.getResolvedModule(dependency)
+          entryModule = compilation.moduleGraph.getResolvedModule(
+            dependency
+          ) as NormalModule
         }
       })
     }

@@ -241,7 +241,7 @@ export function createSnapshot(): <R, TArgs extends any[]>(
   if (GlobalAsyncLocalStorage) {
     return GlobalAsyncLocalStorage.snapshot()
   }
-  return function (fn: any, ...args: any[]) {
+  return function (fn, ...args) {
     return fn(...args)
   }
 }

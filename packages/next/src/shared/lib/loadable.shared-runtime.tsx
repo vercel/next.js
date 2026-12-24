@@ -29,8 +29,10 @@ function resolve(obj: any) {
   return obj && obj.default ? obj.default : obj
 }
 
-const ALL_INITIALIZERS: any[] = []
-const READY_INITIALIZERS: any[] = []
+const ALL_INITIALIZERS: Array<() => Promise<unknown>> = []
+const READY_INITIALIZERS: Array<
+  (ids: (string | number)[]) => Promise<unknown> | undefined
+> = []
 let initialized = false
 
 function load(loader: any) {
@@ -57,7 +59,7 @@ function load(loader: any) {
   return state
 }
 
-function createLoadableComponent(loadFn: any, options: any) {
+function createLoadableComponent(loadFn: typeof load, options: any) {
   let opts = Object.assign(
     {
       loader: null,
@@ -71,7 +73,10 @@ function createLoadableComponent(loadFn: any, options: any) {
   )
 
   /** @type LoadableSubscription */
-  let subscription: any = null
+  let subscription: Pick<
+    LoadableSubscription,
+    'getCurrentValue' | 'subscribe' | 'retry' | 'promise'
+  > | null = null
   function init() {
     if (!subscription) {
       const sub = new LoadableSubscription(loadFn, opts)
@@ -98,7 +103,7 @@ function createLoadableComponent(loadFn: any, options: any) {
         ? opts.webpack()
         : opts.modules
     if (moduleIds) {
-      READY_INITIALIZERS.push((ids: any) => {
+      READY_INITIALIZERS.push((ids) => {
         for (const moduleId of moduleIds) {
           if (ids.includes(moduleId)) {
             return init()
@@ -113,27 +118,28 @@ function createLoadableComponent(loadFn: any, options: any) {
 
     const context = React.useContext(LoadableContext)
     if (context && Array.isArray(opts.modules)) {
-      opts.modules.forEach((moduleName: any) => {
+      opts.modules.forEach((moduleName: string) => {
         context(moduleName)
       })
     }
   }
 
-  function LoadableComponent(props: any, ref: any) {
+  function LoadableComponent(
+    props: any,
+    ref: React.ForwardedRef<{ retry: () => void }>
+  ) {
     useLoadableModule()
 
-    // TODO(as-any): pre-existing cast, not yet reviewed
-    // eslint-disable-next-line @next/internal/no-as-any
-    const state = (React as any).useSyncExternalStore(
-      subscription.subscribe,
-      subscription.getCurrentValue,
-      subscription.getCurrentValue
+    const state = React.useSyncExternalStore(
+      subscription!.subscribe,
+      subscription!.getCurrentValue,
+      subscription!.getCurrentValue
     )
 
     React.useImperativeHandle(
       ref,
       () => ({
-        retry: subscription.retry,
+        retry: subscription!.retry,
       }),
       []
     )
@@ -145,7 +151,7 @@ function createLoadableComponent(loadFn: any, options: any) {
           pastDelay: state.pastDelay,
           timedOut: state.timedOut,
           error: state.error,
-          retry: subscription.retry,
+          retry: subscription!.retry,
         })
       } else if (state.loaded) {
         return React.createElement(resolve(state.loaded), props)
@@ -168,14 +174,14 @@ function createLoadableComponent(loadFn: any, options: any) {
 }
 
 class LoadableSubscription {
-  _loadFn: any
+  _loadFn: typeof load
   _opts: any
-  _callbacks: any
-  _delay: any
-  _timeout: any
-  _res: any
+  _callbacks: Set<() => void>
+  _delay: ReturnType<typeof setTimeout> | null
+  _timeout: ReturnType<typeof setTimeout> | null
+  _res!: ReturnType<typeof load>
   _state: any
-  constructor(loadFn: any, opts: any) {
+  constructor(loadFn: typeof load, opts: any) {
     this._loadFn = loadFn
     this._opts = opts
     this._callbacks = new Set()
@@ -225,14 +231,14 @@ class LoadableSubscription {
         this._update({})
         this._clearTimeouts()
       })
-      .catch((_err: any) => {
+      .catch(() => {
         this._update({})
         this._clearTimeouts()
       })
     this._update({})
   }
 
-  _update(partial: any) {
+  _update(partial: { pastDelay?: boolean; timedOut?: boolean }) {
     this._state = {
       ...this._state,
       error: this._res.error,
@@ -240,19 +246,19 @@ class LoadableSubscription {
       loading: this._res.loading,
       ...partial,
     }
-    this._callbacks.forEach((callback: any) => callback())
+    this._callbacks.forEach((callback) => callback())
   }
 
   _clearTimeouts() {
-    clearTimeout(this._delay)
-    clearTimeout(this._timeout)
+    clearTimeout(this._delay!)
+    clearTimeout(this._timeout!)
   }
 
   getCurrentValue() {
     return this._state
   }
 
-  subscribe(callback: any) {
+  subscribe(callback: () => void) {
     this._callbacks.add(callback)
     return () => {
       this._callbacks.delete(callback)
@@ -264,17 +270,31 @@ function Loadable(opts: any) {
   return createLoadableComponent(load, opts)
 }
 
-function flushInitializers(initializers: any, ids?: any): any {
+function flushInitializers(
+  initializers: Array<() => Promise<unknown>>
+): Promise<void>
+function flushInitializers(
+  initializers: Array<
+    (ids: (string | number)[]) => Promise<unknown> | undefined
+  >,
+  ids: (string | number)[]
+): Promise<void>
+function flushInitializers(
+  initializers: Array<
+    (ids: (string | number)[]) => Promise<unknown> | undefined
+  >,
+  ids?: (string | number)[]
+): Promise<void> {
   let promises = []
 
   while (initializers.length) {
-    let init = initializers.pop()
-    promises.push(init(ids))
+    let init = initializers.pop()!
+    promises.push(init(ids!))
   }
 
   return Promise.all(promises).then(() => {
     if (initializers.length) {
-      return flushInitializers(initializers, ids)
+      return flushInitializers(initializers, ids!)
     }
   })
 }

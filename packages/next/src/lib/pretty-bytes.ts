@@ -18,8 +18,8 @@ Formats the given number using `Number#toLocaleString`.
 - If locale is true, the system default locale is used for translation.
 - If no value for locale is specified, the number is returned unmodified.
 */
-const toLocaleString = (number: number, locale: any) => {
-  let result: any = number
+const toLocaleString = (number: number, locale?: string | boolean) => {
+  let result: number | string = number
   if (typeof locale === 'string') {
     result = number.toLocaleString(locale)
   } else if (locale === true) {
@@ -29,7 +29,10 @@ const toLocaleString = (number: number, locale: any) => {
   return result
 }
 
-export default function prettyBytes(number: number, options?: any): string {
+export default function prettyBytes(
+  number: number,
+  options?: { signed?: boolean; locale?: string | boolean }
+): string {
   if (!Number.isFinite(number)) {
     throw new TypeError(
       `Expected a finite number, got ${typeof number}: ${number}`

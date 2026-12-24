@@ -132,11 +132,9 @@ describe('createAtomicManifestOutputFileSystem', () => {
       throw new Error('callback failed')
     })
     const ticks: Array<() => void> = []
-    jest
-      .spyOn(process, 'nextTick')
-      .mockImplementation((fn: any, ...args: any[]) => {
-        ticks.push(() => fn(...args))
-      })
+    jest.spyOn(process, 'nextTick').mockImplementation((fn, ...args) => {
+      ticks.push(() => fn(...args))
+    })
 
     outputFs.writeFile(target, '{}', callback)
     expect(callback).not.toHaveBeenCalled()

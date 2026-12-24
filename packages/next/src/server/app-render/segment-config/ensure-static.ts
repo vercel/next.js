@@ -266,7 +266,7 @@ function compareEnsureStatic(
 }
 
 function getEnsureStaticConfigForModule(
-  mod: Record<string, any> | undefined
+  mod: AppSegmentConfig | undefined
 ): EnsureStatic {
-  return (mod ? (mod as AppSegmentConfig).ensureStatic : undefined) ?? 'auto'
+  return (mod ? mod.ensureStatic : undefined) ?? 'auto'
 }

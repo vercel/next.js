@@ -1,3 +1,5 @@
+import type { CssSyntaxError as PostCSSCssSyntaxError } from 'postcss'
+
 /**
  * **PostCSS Syntax Error**
  *
@@ -10,8 +12,8 @@
  */
 export default class PostCSSSyntaxError extends Error {
   stack: any
-  constructor(error: any) {
-    super(error)
+  constructor(error: PostCSSCssSyntaxError) {
+    super(error.toString())
 
     const { line, column, reason, plugin, file } = error
 

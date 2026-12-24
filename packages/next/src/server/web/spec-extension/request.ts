@@ -80,9 +80,7 @@ function materializeNodeHeaders(state: NodeHeadersState): Headers {
   return state.materialized
 }
 
-const NodeHeadersViewProto: Record<string | symbol, any> = Object.create(
-  Headers.prototype
-)
+const NodeHeadersViewProto: Headers = Object.create(Headers.prototype)
 Object.defineProperties(NodeHeadersViewProto, {
   get: {
     configurable: true,
@@ -514,7 +512,7 @@ export class NextRequest extends Request {
 // `new NextRequest(...)` instances keep untouched native getters (both Node
 // and Edge Runtime) while lazy Node requests get zero-branch fast getters and
 // still satisfy `instanceof NextRequest && instanceof Request`.
-const LazyNodeNextRequestProto: Record<string | symbol, any> = Object.create(
+const LazyNodeNextRequestProto: NextRequest = Object.create(
   NextRequest.prototype
 )
 

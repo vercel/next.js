@@ -156,7 +156,7 @@ function dispatchAction(
 ) {
   let resolvers: {
     resolve: (value: ReducerState) => void
-    reject: (reason: any) => void
+    reject: (err: Error) => void
   } = { resolve: setState, reject: () => {} }
 
   // most of the action types are async with the exception of restore

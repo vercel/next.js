@@ -103,10 +103,10 @@ class WarnWithStack extends Error {
 
 let didWarnUninstalled = false
 const warnUninstalledOnce = warn
-  ? function warnUninstalledOnce(...args: any[]) {
+  ? function warnUninstalledOnce(message: string) {
       if (!didWarnUninstalled) {
         didWarnUninstalled = true
-        warn(...args)
+        warn(message)
       }
     }
   : undefined
@@ -201,9 +201,10 @@ const MACGUFFIN_EVENT = 'Next.UnhandledRejectionFilter.MacguffinEvent'
  * This should be called once during server startup to install the global filter.
  */
 function installUnhandledRejectionFilter(): void {
-  // TODO(as-any): pre-existing cast, not yet reviewed
-  // eslint-disable-next-line @next/internal/no-as-any
-  if ((globalThis as any)[FILTER_INSTALLED_KEY] || filterInstalled) {
+  const globalWithFilter = globalThis as typeof globalThis & {
+    [FILTER_INSTALLED_KEY]?: boolean
+  }
+  if (globalWithFilter[FILTER_INSTALLED_KEY] || filterInstalled) {
     // Already installed by another evaluation of this module in the same
     // process (e.g., Jest's module system re-evaluating an already-loaded
     // module). Safe to skip since the filter is already active.
@@ -545,9 +546,7 @@ You can debug event listener operations by running Next.js with \`NEXT_UNHANDLED
   )
 
   filterInstalled = true
-  // TODO(as-any): pre-existing cast, not yet reviewed
-  // eslint-disable-next-line @next/internal/no-as-any
-  ;(globalThis as any)[FILTER_INSTALLED_KEY] = true
+  globalWithFilter[FILTER_INSTALLED_KEY] = true
 }
 
 /**
@@ -603,8 +602,8 @@ function uninstallUnhandledRejectionFilter(): void {
 let handlingRejection = false
 
 function filteringUnhandledRejectionHandler(
-  reason: any,
-  promise: Promise<any>
+  reason: Parameters<NodeJS.UnhandledRejectionListener>[0],
+  promise: Parameters<NodeJS.UnhandledRejectionListener>[1]
 ): void {
   if (handlingRejection) {
     // An underlying listener synchronously re-emitted 'unhandledRejection'.

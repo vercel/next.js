@@ -9,7 +9,7 @@ jest.mock('../utils', () => ({
 const mockedValidateURL = jest.mocked(validateURL)
 
 describe('Next.js sandbox Request constructor', () => {
-  let moduleContext: any
+  let moduleContext: Awaited<ReturnType<typeof getModuleContext>>
 
   beforeEach(async () => {
     mockedValidateURL.mockClear()

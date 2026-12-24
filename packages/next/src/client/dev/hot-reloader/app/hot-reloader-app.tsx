@@ -51,7 +51,7 @@ export interface StaticIndicatorState {
 const createFromReadableStream =
   createFromReadableStreamBrowser as (typeof import('react-server-dom-webpack/client.browser'))['createFromReadableStream']
 
-let mostRecentCompilationHash: any = null
+let mostRecentCompilationHash: string | null = null
 // The dev client id is only read by the browser-side HMR websocket connection.
 // Compute it only in the browser: there is no client during SSR, and calling
 // `Math.random()`/`Date.now()` at module scope would be tracked as sync IO by
@@ -106,11 +106,11 @@ function isUpdateAvailable() {
 function canApplyUpdates() {
   return module.hot.status() === 'idle'
 }
-function afterApplyUpdates(fn: any) {
+function afterApplyUpdates(fn: () => void) {
   if (canApplyUpdates()) {
     fn()
   } else {
-    function handler(status: any) {
+    function handler(status: string) {
       if (status === 'idle') {
         module.hot.removeStatusHandler(handler)
         fn()
@@ -248,7 +248,7 @@ function tryApplyUpdatesWebpack(
       (updatedModules: (string | number)[] | null) => {
         handleApplyUpdates(null, updatedModules)
       },
-      (err: any) => {
+      (err) => {
         handleApplyUpdates(err, null)
       }
     )

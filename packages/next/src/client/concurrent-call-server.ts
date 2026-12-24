@@ -13,7 +13,7 @@
 
 export async function callServer(
   _actionId: string,
-  _actionArgs: any[]
+  _actionArgs: unknown[]
 ): Promise<unknown> {
   // Keep in sync with the identical message in concurrent-router-queue.ts, so
   // all unimplemented behavior shares a single error (and error code).

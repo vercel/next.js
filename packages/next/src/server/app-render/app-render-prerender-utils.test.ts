@@ -239,9 +239,7 @@ describe('ReplayableNodeStream', () => {
 
       const replay = replayable.createReplayStream()
 
-      // TODO(as-any): pre-existing cast, not yet reviewed
-      // eslint-disable-next-line @next/internal/no-as-any
-      const subscribers = (replayable as any)._subscribers as Set<unknown>
+      const subscribers = replayable['_subscribers']
       expect(subscribers.size).toBe(1)
 
       const closed = new Promise<void>((r) => replay.on('close', r))
@@ -261,9 +259,7 @@ describe('ReplayableNodeStream', () => {
 
       replayable.createReplayStream()
 
-      // TODO(as-any): pre-existing cast, not yet reviewed
-      // eslint-disable-next-line @next/internal/no-as-any
-      const subscribers = (replayable as any)._subscribers as Set<unknown>
+      const subscribers = replayable['_subscribers']
       expect(subscribers.size).toBe(0)
     })
 
@@ -277,9 +273,7 @@ describe('ReplayableNodeStream', () => {
       const replay = replayable.createReplayStream()
       replay.on('error', () => {})
 
-      // TODO(as-any): pre-existing cast, not yet reviewed
-      // eslint-disable-next-line @next/internal/no-as-any
-      const subscribers = (replayable as any)._subscribers as Set<unknown>
+      const subscribers = replayable['_subscribers']
       expect(subscribers.size).toBe(0)
     })
   })
@@ -360,24 +354,16 @@ describe('ReplayableNodeStream', () => {
 
       const replay = replayable.createReplayStream()
 
-      // TODO(as-any): pre-existing cast, not yet reviewed
-      // eslint-disable-next-line @next/internal/no-as-any
-      expect((replayable as any)._chunks).not.toBeNull()
-      // TODO(as-any): pre-existing cast, not yet reviewed
-      // eslint-disable-next-line @next/internal/no-as-any
-      expect((replayable as any)._subscribers.size).toBe(1)
+      expect(replayable['_chunks']).not.toBeNull()
+      expect(replayable['_subscribers'].size).toBe(1)
 
       replayable.dispose()
 
-      // TODO(as-any): pre-existing cast, not yet reviewed
-      // eslint-disable-next-line @next/internal/no-as-any
-      expect((replayable as any)._chunks).toBeNull()
+      expect(replayable['_chunks']).toBeNull()
       // Subscribers must NOT be cleared: the replay stream's onEnd subscriber
       // needs to remain active so the stream receives push(null) when the
       // source ends, otherwise the consumer never sees EOF.
-      // TODO(as-any): pre-existing cast, not yet reviewed
-      // eslint-disable-next-line @next/internal/no-as-any
-      expect((replayable as any)._subscribers.size).toBe(1)
+      expect(replayable['_subscribers'].size).toBe(1)
 
       replay.destroy()
     })
@@ -416,8 +402,7 @@ describe('ReplayableNodeStream', () => {
       source.destroy(testError)
       await tick()
 
-      // eslint-disable-next-line @next/internal/no-as-any -- inspecting private buffer field in unit test
-      expect((replayable as any)._chunks).toEqual([])
+      expect(replayable['_chunks']).toEqual([])
 
       const replay = replayable.createReplayStream()
       const errorPromise = new Promise<Error>((resolve) => {
@@ -435,15 +420,13 @@ describe('ReplayableNodeStream', () => {
       source.write(new Uint8Array([1, 2]))
       source.write(new Uint8Array([3, 4]))
 
-      // eslint-disable-next-line @next/internal/no-as-any -- inspecting private buffer array in unit test
-      const chunksRef = (replayable as any)._chunks as Array<Uint8Array>
+      const chunksRef = replayable['_chunks']!
       const sliceSpy = jest.spyOn(chunksRef, 'slice')
 
       const replay = replayable.consume()
 
       expect(sliceSpy).not.toHaveBeenCalled()
-      // eslint-disable-next-line @next/internal/no-as-any -- inspecting private buffer field in unit test
-      expect((replayable as any)._chunks).toBeNull()
+      expect(replayable['_chunks']).toBeNull()
       expect(() => replayable.createReplayStream()).toThrow(
         /Cannot create a replay stream after the ReplayableNodeStream has been disposed/
       )
@@ -492,8 +475,7 @@ describe('ReplayableNodeStream', () => {
       await tick()
 
       const replay = replayable.consume()
-      // eslint-disable-next-line @next/internal/no-as-any -- inspecting private buffer field in unit test
-      expect((replayable as any)._chunks).toBeNull()
+      expect(replayable['_chunks']).toBeNull()
 
       const errorPromise = new Promise<Error>((resolve) => {
         replay.on('error', resolve)
@@ -526,8 +508,7 @@ describe('ReactServerResult', () => {
 
     const teed = result.tee() as import('node:stream').Readable
 
-    // eslint-disable-next-line @next/internal/no-as-any -- inspecting private replayable buffer in unit test
-    const chunksRef = (result as any)._replayable._chunks as Array<Uint8Array>
+    const chunksRef = result['_replayable']!['_chunks']!
     const sliceSpy = jest.spyOn(chunksRef, 'slice')
 
     const consumed = result.consume() as import('node:stream').Readable

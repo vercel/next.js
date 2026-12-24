@@ -1,4 +1,5 @@
 import type { McpServer } from 'next/dist/compiled/@modelcontextprotocol/sdk/server/mcp'
+import type { ActionManifest } from '../../../build/webpack/plugins/flight-client-entry-plugin'
 import { z } from 'next/dist/compiled/zod'
 import { promises as fs } from 'fs'
 import { join } from 'path'
@@ -7,7 +8,7 @@ import { mcpTelemetryTracker } from '../mcp-telemetry-tracker'
 const INLINE_ACTION_PREFIX = '$$RSC_SERVER_ACTION_'
 
 interface ActionEntry {
-  workers?: Record<string, any>
+  workers?: ActionManifest['node'][string]['workers']
   layer?: Record<string, string>
   filename: string
   exportedName: string

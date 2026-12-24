@@ -84,7 +84,7 @@ export default async function loadJsConfig(
   const useTypeScript = Boolean(typeScriptPath && fs.existsSync(tsConfigPath))
 
   let implicitBaseurl
-  let jsConfig: { compilerOptions: Record<string, any> } | undefined
+  let jsConfig: JsConfig
   // jsconfig is a subset of tsconfig
   if (useTypeScript) {
     if (tsConfigFileName !== 'tsconfig.json' && TSCONFIG_WARNED === false) {

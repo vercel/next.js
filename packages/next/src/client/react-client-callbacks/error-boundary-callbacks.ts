@@ -37,7 +37,8 @@ export function onCaughtError(
       process.env.__NEXT_EXPOSE_RUNTIME_ERRORS_TO_HMR &&
       errorInfo.errorBoundary
     ) {
-      let component: any = errorBoundaryComponent
+      let component: { displayName?: string; name?: string } | undefined =
+        errorBoundaryComponent
       let kind: 'default-global' | 'custom-global' | 'custom' = 'custom'
       if (errorBoundaryComponent === AppDevOverlayErrorBoundary) {
         component = (
@@ -91,9 +92,11 @@ export function onCaughtError(
   if (process.env.NODE_ENV !== 'production') {
     const errorBoundaryName =
       // read react component displayName
-      // TODO(as-any): pre-existing cast, not yet reviewed
-      // eslint-disable-next-line @next/internal/no-as-any
-      (errorBoundaryComponent as any)?.displayName ||
+      (
+        errorBoundaryComponent as
+          | (Function & { displayName?: string })
+          | undefined
+      )?.displayName ||
       errorBoundaryComponent?.name ||
       'Unknown'
 

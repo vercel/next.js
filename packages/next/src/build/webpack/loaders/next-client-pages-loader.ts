@@ -1,3 +1,5 @@
+import type { webpack } from 'next/dist/compiled/webpack/webpack'
+import type { Span } from '../../../trace'
 import { stringifyRequest } from '../stringify-request'
 
 export type ClientPagesLoaderOptions = {
@@ -6,14 +8,17 @@ export type ClientPagesLoaderOptions = {
 }
 
 // this parameter: https://www.typescriptlang.org/docs/handbook/functions.html#this-parameters
-function nextClientPagesLoader(this: any) {
+function nextClientPagesLoader(
+  this: webpack.LoaderContext<ClientPagesLoaderOptions> & {
+    currentTraceSpan: Span
+  }
+) {
   const pagesLoaderSpan = this.currentTraceSpan.traceChild(
     'next-client-pages-loader'
   )
 
   return pagesLoaderSpan.traceFn(() => {
-    const { absolutePagePath, page } =
-      this.getOptions() as ClientPagesLoaderOptions
+    const { absolutePagePath, page } = this.getOptions()
 
     pagesLoaderSpan.setAttribute('absolutePagePath', absolutePagePath)
 

@@ -23,7 +23,7 @@ function errorOnBadHandler(resourcePath: string) {
 /* re-export the userland route configs */
 async function createReExportsCode(
   resourcePath: string,
-  loaderContext: webpack.LoaderContext<any>
+  loaderContext: webpack.LoaderContext<MetadataRouteLoaderOptions>
 ) {
   const exportNames = await getLoaderModuleNamedExports(
     resourcePath,
@@ -138,7 +138,7 @@ export const dynamic = 'force-static'
 
 async function getDynamicTextRouteCode(
   resourcePath: string,
-  loaderContext: webpack.LoaderContext<any>
+  loaderContext: webpack.LoaderContext<MetadataRouteLoaderOptions>
 ) {
   return `\
 /* dynamic asset route */
@@ -242,7 +242,7 @@ export async function GET(_, ctx) {
 // <metadata-image>/[id]/route.js
 async function getImageRouteCode(
   resourcePath: string,
-  loaderContext: webpack.LoaderContext<any>
+  loaderContext: webpack.LoaderContext<MetadataRouteLoaderOptions>
 ) {
   const { namedExports, hasDefaultExport } = await getLoaderModuleExports(
     resourcePath,
@@ -265,7 +265,7 @@ async function getImageRouteCode(
 
 async function getSingleSitemapRouteCode(
   resourcePath: string,
-  loaderContext: webpack.LoaderContext<any>
+  loaderContext: webpack.LoaderContext<MetadataRouteLoaderOptions>
 ) {
   return `\
 /* single sitemap route */
@@ -295,7 +295,7 @@ export async function GET() {
 
 async function getDynamicSitemapRouteCode(
   resourcePath: string,
-  loaderContext: webpack.LoaderContext<any>
+  loaderContext: webpack.LoaderContext<MetadataRouteLoaderOptions>
 ) {
   const code = `\
 /* dynamic sitemap route with generateSitemaps */
@@ -367,7 +367,7 @@ export async function generateStaticParams() {
 // <metadata-sitemap>/[id]/route.js
 async function getSitemapRouteCode(
   resourcePath: string,
-  loaderContext: webpack.LoaderContext<any>
+  loaderContext: webpack.LoaderContext<MetadataRouteLoaderOptions>
 ) {
   const exportNames = await getLoaderModuleNamedExports(
     resourcePath,

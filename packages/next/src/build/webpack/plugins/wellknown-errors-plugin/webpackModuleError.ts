@@ -6,7 +6,6 @@ import { getBabelError } from './parseBabel'
 import { getCssError } from './parseCss'
 import { getScssError } from './parseScss'
 import { getNotFoundError, getImageError } from './parseNotFoundError'
-import type { SimpleWebpackError } from './simpleWebpackError'
 import isError from '../../../../lib/is-error'
 import { getNextFontError } from './parseNextFontError'
 import { getNextAppLoaderError } from './parseNextAppLoaderError'
@@ -14,11 +13,11 @@ import { getNextInvalidImportError } from './parseNextInvalidImportError'
 
 function getFileData(
   compilation: webpack.Compilation,
-  m: any
+  m: webpack.Module
 ): [string, string | null] {
   let resolved: string
   let ctx: string | null = compilation.compiler?.context ?? null
-  if (ctx !== null && typeof m.resource === 'string') {
+  if (ctx !== null && 'resource' in m && typeof m.resource === 'string') {
     const res = path.relative(ctx, m.resource).replace(/\\/g, path.posix.sep)
     resolved = res.startsWith('.') ? res : `.${path.posix.sep}${res}`
   } else {
@@ -26,7 +25,13 @@ function getFileData(
     if (typeof m?.readableIdentifier === 'function') {
       resolved = m.readableIdentifier(requestShortener)
     } else {
-      resolved = m.request ?? m.userRequest
+      resolved =
+        ('request' in m && typeof m.request === 'string'
+          ? m.request
+          : undefined) ??
+        ('userRequest' in m && typeof m.userRequest === 'string'
+          ? m.userRequest
+          : '')
     }
   }
 
@@ -47,26 +52,30 @@ function getFileData(
 export async function getModuleBuildError(
   compiler: webpack.Compiler,
   compilation: webpack.Compilation,
-  input: any
-): Promise<SimpleWebpackError | false> {
+  input: webpack.WebpackError & {
+    error?: unknown
+    dependencies?: webpack.Dependency[]
+  }
+): Promise<webpack.WebpackError | false> {
   if (!(
     typeof input === 'object' &&
     (input?.name === 'ModuleBuildError' ||
       input?.name === 'ModuleNotFoundError') &&
-    Boolean(input.module) &&
+    input.module &&
     isError(input.error)
   )) {
     return false
   }
 
   const err: Error = input.error
+  const module = input.module as webpack.NormalModule
   const [sourceFilename, sourceContent] = getFileData(compilation, input.module)
 
   const notFoundError = await getNotFoundError(
     compilation,
     input,
     sourceFilename,
-    input.module
+    module
   )
   if (notFoundError !== false) {
     return notFoundError
@@ -92,19 +101,19 @@ export async function getModuleBuildError(
     return scss
   }
 
-  const nextFont = getNextFontError(err, input.module)
+  const nextFont = getNextFontError(err, module)
   if (nextFont !== false) {
     return nextFont
   }
 
-  const nextAppLoader = getNextAppLoaderError(err, input.module, compiler)
+  const nextAppLoader = getNextAppLoaderError(err, module, compiler)
   if (nextAppLoader !== false) {
     return nextAppLoader
   }
 
   const invalidImportError = getNextInvalidImportError(
     err,
-    input.module,
+    module,
     compilation,
     compiler
   )

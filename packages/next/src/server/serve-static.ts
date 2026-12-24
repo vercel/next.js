@@ -65,7 +65,7 @@ export function serveStatic(
     send(req, filePath, opts)
       .on('directory', () => {
         // We don't allow directories to be read.
-        const err: any = new Error('No directory access')
+        const err: NodeJS.ErrnoException = new Error('No directory access')
         err.code = 'ENOENT'
         reject(err)
       })
@@ -75,19 +75,22 @@ export function serveStatic(
   })
 }
 
+const sendMime: {
+  getType?: (path: string) => string | null
+  getExtension?: (mime: string) => string | null
+  lookup?: (path: string) => string | null
+  extension?: (mime: string) => string | null
+} = send.mime
+
 export const getContentType: (extWithoutDot: string) => string | null =
   'getType' in send.mime
     ? (extWithoutDot: string) => send.mime.getType(extWithoutDot)
-    : // TODO(as-any): pre-existing cast, not yet reviewed
-      // eslint-disable-next-line @next/internal/no-as-any
-      (extWithoutDot: string) => (send.mime as any).lookup(extWithoutDot)
+    : (extWithoutDot: string) => sendMime.lookup!(extWithoutDot)
 
 export const getExtension: (contentType: string) => string | null =
   'getExtension' in send.mime
     ? (contentType: string) => send.mime.getExtension(contentType)
-    : // TODO(as-any): pre-existing cast, not yet reviewed
-      // eslint-disable-next-line @next/internal/no-as-any
-      (contentType: string) => (send.mime as any).extension(contentType)
+    : (contentType: string) => sendMime.extension!(contentType)
 
 // Files above this size fall back to streaming via `send` to avoid large
 // single-buffer allocations.

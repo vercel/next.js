@@ -130,7 +130,7 @@ export type ClientState = {
   clientIssues: EntryIssuesMap
   messages: Map<string, HmrMessageSentToBrowser>
   turbopackUpdates: TurbopackUpdate[]
-  subscriptions: Map<string, AsyncIterator<any>>
+  subscriptions: Map<string, AsyncIterator<TurbopackResult<TurbopackUpdate>>>
   hmrVersionChecked: boolean
 }
 
@@ -534,9 +534,9 @@ export async function handleRouteType({
       break
     }
     default: {
-      // TODO(as-any): pre-existing cast, not yet reviewed
-      // eslint-disable-next-line @next/internal/no-as-any
-      throw new Error(`unknown route type ${(route as any).type} for ${page}`)
+      throw new Error(
+        `unknown route type ${(route as { type: unknown }).type} for ${page}`
+      )
     }
   }
 }

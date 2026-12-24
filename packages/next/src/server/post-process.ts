@@ -26,7 +26,9 @@ async function postProcessHTML(
             logLevel:
               process.env.CRITTERS_LOG_LEVEL ||
               (process.env.NODE_ENV === 'production' ? 'warn' : 'info'),
-            ...renderOpts.optimizeCss,
+            ...(typeof renderOpts.optimizeCss === 'object'
+              ? renderOpts.optimizeCss
+              : undefined),
           })
           return await cssOptimizer.process(html)
         }

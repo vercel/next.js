@@ -1,3 +1,5 @@
+import type { Warning as PostCSSWarning } from 'postcss'
+
 /**
  * **PostCSS Plugin Warning**
  *
@@ -10,8 +12,8 @@
  */
 export default class Warning extends Error {
   stack: any
-  constructor(warning: any) {
-    super(warning)
+  constructor(warning: PostCSSWarning) {
+    super(warning.toString())
 
     const { text, line, column, plugin } = warning
 

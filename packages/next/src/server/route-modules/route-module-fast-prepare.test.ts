@@ -7,6 +7,7 @@ import type { IncrementalCache } from '../lib/incremental-cache'
 import type { AppRouteRouteHandlerContext } from './app-route/module'
 import type { WorkStoreContext } from '../async-storage/work-store'
 import type { WorkUnitStore } from '../app-render/work-unit-async-storage.external'
+import type { AppRouteRouteDefinition } from '../route-definitions/app-route-route-definition'
 import { RouteModule } from './route-module'
 import { AppRouteRouteModule } from './app-route/module'
 import { RouteKind } from '../route-kind'
@@ -22,8 +23,11 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import vm from 'node:vm'
 import { notFound } from '../../client/components/not-found'
 
-class TestAppRouteModule extends RouteModule<any, any> {
-  constructor(pathname: string, mockManifests: any) {
+class TestAppRouteModule extends RouteModule<AppRouteRouteDefinition> {
+  constructor(
+    pathname: string,
+    mockManifests: ReturnType<typeof createMockManifests>
+  ) {
     super({
       definition: {
         kind: RouteKind.APP_ROUTE,

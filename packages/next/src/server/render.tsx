@@ -5,7 +5,10 @@ import type { ReactDOMServerReadableStream } from 'react-dom/server'
 import type { NextRouter } from '../shared/lib/router/router'
 import type { HtmlProps } from '../shared/lib/html-context.shared-runtime'
 import type { DomainLocale } from './config'
+import type { ExperimentalConfig } from './config-shared'
 import type {
+  AppPropsType,
+  AppTreeType,
   AppType,
   DocumentInitialProps,
   DocumentType,
@@ -128,7 +131,7 @@ if (process.env.NEXT_RUNTIME !== 'edge') {
   postProcessHTML = async (html: string) => html
 }
 
-function noRouter() {
+function noRouter(): never {
   const message =
     'No router instance found. you should only use "next/router" inside the client side of your app. https://nextjs.org/docs/messages/no-router-instance'
   throw new Error(message)
@@ -146,7 +149,7 @@ class ServerRouter implements NextRouter {
   query: ParsedUrlQuery
   asPath: string
   basePath: string
-  events: any
+  events!: NextRouter['events']
   isFallback: boolean
   locale?: string
   isReady: boolean
@@ -185,10 +188,10 @@ class ServerRouter implements NextRouter {
     this.isLocaleDomain = !!isLocaleDomain
   }
 
-  push(): any {
+  push(): Promise<boolean> {
     noRouter()
   }
-  replace(): any {
+  replace(): Promise<boolean> {
     noRouter()
   }
   reload() {
@@ -200,7 +203,7 @@ class ServerRouter implements NextRouter {
   forward(): void {
     noRouter()
   }
-  prefetch(): any {
+  prefetch(): Promise<void> {
     noRouter()
   }
   beforePopState() {
@@ -235,7 +238,7 @@ function enhanceComponents(
 function renderPageTree(
   App: AppType,
   Component: NextComponentType,
-  props: any
+  props: Omit<AppPropsType, 'Component'>
 ) {
   return <App Component={Component} {...props} />
 }
@@ -251,9 +254,9 @@ export type RenderOptsPartial = {
   basePath: string
   unstable_runtimeJS?: false
   unstable_JsPreload?: false
-  optimizeCss: any
+  optimizeCss: ExperimentalConfig['optimizeCss']
   nextConfigOutput?: 'standalone' | 'export'
-  nextScriptWorkers: any
+  nextScriptWorkers: ExperimentalConfig['nextScriptWorkers']
   resolvedUrl?: string
   resolvedAsPath?: string
   setIsrStatus?: (key: string, value: boolean | undefined) => void
@@ -422,9 +425,7 @@ export function errorToJSON(err: Error) {
     source,
     message: stripAnsi(err.message),
     stack: err.stack,
-    // TODO(as-any): pre-existing cast, not yet reviewed
-    // eslint-disable-next-line @next/internal/no-as-any
-    digest: (err as any).digest,
+    digest: (err as Error & { digest?: string }).digest,
   }
 }
 
@@ -519,8 +520,7 @@ export async function renderToHTMLImpl(
 
   let Document = extra.Document
 
-  let Component: React.ComponentType<{}> | ((props: any) => JSX.Element) =
-    renderOpts.Component
+  const Component = renderOpts.Component
   const OriginComponent = Component
 
   const isFallback = renderContext.isFallback ?? false
@@ -532,27 +532,27 @@ export async function renderToHTMLImpl(
   const isSSG = !!getStaticProps
   const isBuildTimeSSG = isSSG && renderOpts.isBuildTimePrerendering
   const defaultAppGetInitialProps =
-    // TODO(as-any): pre-existing cast, not yet reviewed
-    // eslint-disable-next-line @next/internal/no-as-any
-    App.getInitialProps === (App as any).origGetInitialProps
+    App.getInitialProps ===
+    (App as AppType & { origGetInitialProps?: AppType['getInitialProps'] })
+      .origGetInitialProps
 
-  // TODO(as-any): pre-existing cast, not yet reviewed
-  // eslint-disable-next-line @next/internal/no-as-any
-  const hasPageGetInitialProps = !!(Component as any)?.getInitialProps
-  // TODO(as-any): pre-existing cast, not yet reviewed
-  // eslint-disable-next-line @next/internal/no-as-any
-  const hasPageScripts = (Component as any)?.unstable_scriptLoader
+  const hasPageGetInitialProps = !!Component?.getInitialProps
+  const hasPageScripts = (
+    Component as NextComponentType & {
+      unstable_scriptLoader?: () => JSX.Element | JSX.Element[]
+    }
+  )?.unstable_scriptLoader
 
   const pageIsDynamic = isDynamicRoute(pathname)
 
   const defaultErrorGetInitialProps =
     pathname === '/_error' &&
-    // TODO(as-any): pre-existing cast, not yet reviewed
-    // eslint-disable-next-line @next/internal/no-as-any
-    (Component as any).getInitialProps ===
-      // TODO(as-any): pre-existing cast, not yet reviewed
-      // eslint-disable-next-line @next/internal/no-as-any
-      (Component as any).origGetInitialProps
+    Component.getInitialProps ===
+      (
+        Component as NextComponentType & {
+          origGetInitialProps?: NextComponentType['getInitialProps']
+        }
+      ).origGetInitialProps
 
   if (
     renderOpts.isBuildTimePrerendering &&
@@ -679,10 +679,16 @@ export async function renderToHTMLImpl(
     'getStaticProps',
     'getServerSideProps',
     'getStaticPaths',
-  ]) {
-    // TODO(as-any): pre-existing cast, not yet reviewed
-    // eslint-disable-next-line @next/internal/no-as-any
-    if ((Component as any)?.[methodName]) {
+  ] as const) {
+    if (
+      (
+        Component as NextComponentType & {
+          getStaticProps?: unknown
+          getServerSideProps?: unknown
+          getStaticPaths?: unknown
+        }
+      )?.[methodName]
+    ) {
       throw new Error(
         `page ${pathname} ${methodName} ${GSSP_COMPONENT_MEMBER_ERROR}`
       )
@@ -738,18 +744,18 @@ export async function renderToHTMLImpl(
 
   const appRouter = adaptForAppRouterInstance(router)
 
-  let scriptLoader: any = {}
+  let scriptLoader: HtmlProps['scriptLoader'] = {}
   const jsxStyleRegistry = createStyleRegistry()
 
   let head: RenderPageResult['head'] = defaultHead()
   const reactLoadableModules: string[] = []
 
-  let initialScripts: any = {}
+  let initialScripts: HtmlProps['scriptLoader'] = {}
   if (hasPageScripts) {
-    initialScripts.beforeInteractive = []
+    initialScripts.beforeInteractive = ([] as JSX.Element[])
       .concat(hasPageScripts())
-      .filter((script: any) => script.props.strategy === 'beforeInteractive')
-      .map((script: any) => script.props)
+      .filter((script) => script.props.strategy === 'beforeInteractive')
+      .map((script) => script.props)
   }
 
   const nonce = getScriptNonceFromHeaders(req.headers)
@@ -828,7 +834,7 @@ export async function renderToHTMLImpl(
     locale: renderOpts.locale,
     locales: renderOpts.locales,
     defaultLocale: renderOpts.defaultLocale,
-    AppTree: (props: any) => {
+    AppTree: (props: React.ComponentProps<AppTreeType>) => {
       return (
         <AppContainerWithIsomorphicFiberStructure>
           {renderPageTree(App, OriginComponent, { ...props, router })}
@@ -839,8 +845,8 @@ export async function renderToHTMLImpl(
       docCtx: DocumentContext,
       options: { nonce?: string } = {}
     ): Promise<DocumentInitialProps> => {
-      const enhanceApp = (AppComp: any) => {
-        return (props: any) => <AppComp {...props} />
+      const enhanceApp = (AppComp: AppType): AppType => {
+        return (props) => <AppComp {...props} />
       }
 
       const { html, head: renderPageHead } = await docCtx.renderPage({
@@ -907,11 +913,14 @@ export async function renderToHTMLImpl(
                 : 'stale',
           })
       )
-    } catch (staticPropsError: any) {
+    } catch (staticPropsError) {
       // remove not found error code to prevent triggering legacy
       // 404 rendering
-      if (staticPropsError && staticPropsError.code === 'ENOENT') {
-        delete staticPropsError.code
+      if (
+        staticPropsError &&
+        (staticPropsError as NodeJS.ErrnoException).code === 'ENOENT'
+      ) {
+        delete (staticPropsError as NodeJS.ErrnoException).code
       }
       throw staticPropsError
     }
@@ -938,12 +947,8 @@ export async function renderToHTMLImpl(
 
     if (process.env.NODE_ENV !== 'production') {
       if (
-        // TODO(as-any): pre-existing cast, not yet reviewed
-        // eslint-disable-next-line @next/internal/no-as-any
-        typeof (data as any).notFound !== 'undefined' &&
-        // TODO(as-any): pre-existing cast, not yet reviewed
-        // eslint-disable-next-line @next/internal/no-as-any
-        typeof (data as any).redirect !== 'undefined'
+        typeof (data as { notFound?: unknown }).notFound !== 'undefined' &&
+        typeof (data as { redirect?: unknown }).redirect !== 'undefined'
       ) {
         throw new Error(
           `\`redirect\` and \`notFound\` can not both be returned from ${
@@ -977,26 +982,29 @@ export async function renderToHTMLImpl(
         )
       }
 
-      // TODO(as-any): pre-existing cast, not yet reviewed
-      // eslint-disable-next-line @next/internal/no-as-any
-      ;(data as any).props = {
+      const redirectProps: {
+        __N_REDIRECT: string
+        __N_REDIRECT_STATUS: number
+        __N_REDIRECT_BASE_PATH?: false
+      } = {
         __N_REDIRECT: data.redirect.destination,
         __N_REDIRECT_STATUS: getRedirectStatus(data.redirect),
       }
       if (typeof data.redirect.basePath !== 'undefined') {
-        // TODO(as-any): pre-existing cast, not yet reviewed
-        // eslint-disable-next-line @next/internal/no-as-any
-        ;(data as any).props.__N_REDIRECT_BASE_PATH = data.redirect.basePath
+        redirectProps.__N_REDIRECT_BASE_PATH = data.redirect.basePath
       }
+      ;(data as { props?: typeof redirectProps }).props = redirectProps
       metadata.isRedirect = true
     }
 
     if (
       (process.env.__NEXT_DEV_SERVER || isBuildTimeSSG) &&
       !metadata.isNotFound &&
-      // TODO(as-any): pre-existing cast, not yet reviewed
-      // eslint-disable-next-line @next/internal/no-as-any
-      !isSerializableProps(pathname, 'getStaticProps', (data as any).props)
+      !isSerializableProps(
+        pathname,
+        'getStaticProps',
+        (data as { props?: Record<string, unknown> }).props
+      )
     ) {
       // this fn should throw an error instead of ever returning `false`
       throw new Error(
@@ -1143,7 +1151,7 @@ export async function renderToHTMLImpl(
       )
       canAccessRes = false
       metadata.cacheControl = { revalidate: 0, expire: undefined }
-    } catch (serverSidePropsError: any) {
+    } catch (serverSidePropsError) {
       // remove not found error code to prevent triggering legacy
       // 404 rendering
       if (
@@ -1159,9 +1167,7 @@ export async function renderToHTMLImpl(
       throw new Error(GSSP_NO_RETURNED_VALUE)
     }
 
-    // TODO(as-any): pre-existing cast, not yet reviewed
-    // eslint-disable-next-line @next/internal/no-as-any
-    if ((data as any).props instanceof Promise) {
+    if ('props' in data && data.props instanceof Promise) {
       deferredContent = true
     }
 
@@ -1169,16 +1175,12 @@ export async function renderToHTMLImpl(
       (key) => key !== 'props' && key !== 'redirect' && key !== 'notFound'
     )
 
-    // TODO(as-any): pre-existing cast, not yet reviewed
-    // eslint-disable-next-line @next/internal/no-as-any
-    if ((data as any).unstable_notFound) {
+    if ((data as { unstable_notFound?: unknown }).unstable_notFound) {
       throw new Error(
         `unstable_notFound has been renamed to notFound, please update the field to continue. Page: ${pathname}`
       )
     }
-    // TODO(as-any): pre-existing cast, not yet reviewed
-    // eslint-disable-next-line @next/internal/no-as-any
-    if ((data as any).unstable_redirect) {
+    if ((data as { unstable_redirect?: unknown }).unstable_redirect) {
       throw new Error(
         `unstable_redirect has been renamed to redirect, please update the field to continue. Page: ${pathname}`
       )
@@ -1204,31 +1206,35 @@ export async function renderToHTMLImpl(
 
     if ('redirect' in data && typeof data.redirect === 'object') {
       checkRedirectValues(data.redirect as Redirect, req, 'getServerSideProps')
-      // TODO(as-any): pre-existing cast, not yet reviewed
-      // eslint-disable-next-line @next/internal/no-as-any
-      ;(data as any).props = {
+      const redirectProps: {
+        __N_REDIRECT: string
+        __N_REDIRECT_STATUS: number
+        __N_REDIRECT_BASE_PATH?: false
+      } = {
         __N_REDIRECT: data.redirect.destination,
         __N_REDIRECT_STATUS: getRedirectStatus(data.redirect),
       }
       if (typeof data.redirect.basePath !== 'undefined') {
-        // TODO(as-any): pre-existing cast, not yet reviewed
-        // eslint-disable-next-line @next/internal/no-as-any
-        ;(data as any).props.__N_REDIRECT_BASE_PATH = data.redirect.basePath
+        redirectProps.__N_REDIRECT_BASE_PATH = data.redirect.basePath
       }
+      ;(data as { props?: typeof redirectProps }).props = redirectProps
       metadata.isRedirect = true
     }
 
     if (deferredContent) {
-      // TODO(as-any): pre-existing cast, not yet reviewed
-      // eslint-disable-next-line @next/internal/no-as-any
-      ;(data as any).props = await (data as any).props
+      const dataWithProps = data as {
+        props?: Promise<Record<string, unknown>> | Record<string, unknown>
+      }
+      dataWithProps.props = await dataWithProps.props
     }
 
     if (
       (process.env.__NEXT_DEV_SERVER || isBuildTimeSSG) &&
-      // TODO(as-any): pre-existing cast, not yet reviewed
-      // eslint-disable-next-line @next/internal/no-as-any
-      !isSerializableProps(pathname, 'getServerSideProps', (data as any).props)
+      !isSerializableProps(
+        pathname,
+        'getServerSideProps',
+        (data as { props?: Record<string, unknown> }).props
+      )
     ) {
       // this fn should throw an error instead of ever returning `false`
       throw new Error(
@@ -1236,9 +1242,11 @@ export async function renderToHTMLImpl(
       )
     }
 
-    // TODO(as-any): pre-existing cast, not yet reviewed
-    // eslint-disable-next-line @next/internal/no-as-any
-    props.pageProps = Object.assign({}, props.pageProps, (data as any).props)
+    props.pageProps = Object.assign(
+      {},
+      props.pageProps,
+      (data as { props?: Record<string, unknown> }).props
+    )
     metadata.pageData = props
   }
 
@@ -1308,10 +1316,9 @@ export async function renderToHTMLImpl(
     // 1. Using `Document.getInitialProps` in the Edge runtime.
     // 2. Using the class component `Document` with concurrent features.
 
-    const BuiltinFunctionalDocument: DocumentType | undefined =
-      // TODO(as-any): pre-existing cast, not yet reviewed
-      // eslint-disable-next-line @next/internal/no-as-any
-      (Document as any)[NEXT_BUILTIN_DOCUMENT]
+    const BuiltinFunctionalDocument: DocumentType | undefined = (
+      Document as DocumentType & { [NEXT_BUILTIN_DOCUMENT]?: DocumentType }
+    )[NEXT_BUILTIN_DOCUMENT]
 
     if (process.env.NEXT_RUNTIME === 'edge' && Document.getInitialProps) {
       // In the Edge runtime, `Document.getInitialProps` isn't supported.
@@ -1421,37 +1428,31 @@ export async function renderToHTMLImpl(
 
     // If it has getInitialProps, we will render the shell in `renderPage`.
     // Otherwise we do it right now.
-    let documentInitialPropsRes:
-      | {}
-      | Awaited<ReturnType<typeof loadDocumentInitialProps>>
+    let docProps: DocumentInitialProps | undefined
 
     let content: string | null
     if (hasDocumentGetInitialProps) {
-      documentInitialPropsRes = await loadDocumentInitialProps(renderShell)
+      const documentInitialPropsRes =
+        await loadDocumentInitialProps(renderShell)
       if (documentInitialPropsRes === null) {
         content = null
       } else {
-        // TODO(as-any): pre-existing cast, not yet reviewed
-        // eslint-disable-next-line @next/internal/no-as-any
-        const { docProps } = documentInitialPropsRes as any
+        docProps = documentInitialPropsRes.docProps
         content = docProps.html
       }
     } else {
-      documentInitialPropsRes = {}
       const stream = await renderShell(App, Component)
       await stream.allReady
       content = await streamToString(stream)
     }
 
-    // @ts-ignore: documentInitialPropsRes is set
-    const { docProps } = documentInitialPropsRes || {}
-    const documentElement = (htmlProps: any) => {
+    const documentElement = (htmlProps: HtmlProps) => {
       if (process.env.NEXT_RUNTIME === 'edge') {
-        // TODO(as-any): pre-existing cast, not yet reviewed
-        // eslint-disable-next-line @next/internal/no-as-any
-        return (Document as any)()
+        return (Document as () => JSX.Element)()
       } else {
-        return <Document {...htmlProps} {...docProps} />
+        return (
+          <Document {...htmlProps} {...(docProps as DocumentInitialProps)} />
+        )
       }
     }
 
@@ -1610,12 +1611,15 @@ export async function renderToHTMLImpl(
 
   if (process.env.NODE_ENV !== 'production') {
     const nonRenderedComponents = []
-    const expectedDocComponents = ['Main', 'Head', 'NextScript', 'Html']
+    const expectedDocComponents = [
+      'Main',
+      'Head',
+      'NextScript',
+      'Html',
+    ] as const
 
     for (const comp of expectedDocComponents) {
-      // TODO(as-any): pre-existing cast, not yet reviewed
-      // eslint-disable-next-line @next/internal/no-as-any
-      if (!(docComponentsRendered as any)[comp]) {
+      if (!docComponentsRendered[comp]) {
         nonRenderedComponents.push(comp)
       }
     }

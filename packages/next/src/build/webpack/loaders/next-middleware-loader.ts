@@ -1,3 +1,4 @@
+import type { webpack } from 'next/dist/compiled/webpack/webpack'
 import type {
   ProxyConfig,
   ProxyMatcher,
@@ -31,7 +32,9 @@ export function decodeMatchers(encodedMatchers: string) {
   ) as ProxyMatcher[]
 }
 
-export default async function middlewareLoader(this: any) {
+export default async function middlewareLoader(
+  this: webpack.LoaderContext<MiddlewareLoaderOptions>
+) {
   const {
     absolutePagePath,
     page,
@@ -50,7 +53,7 @@ export default async function middlewareLoader(this: any) {
   const middlewareConfig: ProxyConfig = JSON.parse(
     Buffer.from(middlewareConfigBase64, 'base64').toString()
   )
-  const buildInfo = getModuleBuildInfo(this._module)
+  const buildInfo = getModuleBuildInfo(this._module!)
   buildInfo.nextEdgeMiddleware = {
     matchers,
     page:

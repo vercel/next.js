@@ -1,8 +1,10 @@
+import type { MetadataImageModule } from '../../../build/webpack/loaders/metadata/types'
+
 export type StaticMetadata = {
-  icon: any[] | undefined
-  apple: any[] | undefined
-  openGraphImage: any[] | undefined
-  twitter: any[] | undefined
-  openGraphVideo: any[] | undefined
+  icon: MetadataImageModule[] | undefined
+  apple: MetadataImageModule[] | undefined
+  openGraphImage: (MetadataImageModule | string)[] | undefined
+  twitter: (MetadataImageModule | string)[] | undefined
+  openGraphVideo: (MetadataImageModule | string)[] | undefined
   manifest: string | undefined
 } | null

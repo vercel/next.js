@@ -17,7 +17,7 @@ const ORDERED_COMPILER_NAMES = [
   'client',
 ] as (keyof typeof COMPILER_INDEXES)[]
 
-let pluginState: Record<any, any> = {}
+let pluginState: NonNullable<typeof NextBuildContext.pluginState> = {}
 
 function deepMerge(target: any, source: any) {
   const result = { ...target, ...source }

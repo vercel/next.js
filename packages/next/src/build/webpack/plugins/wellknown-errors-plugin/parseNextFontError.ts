@@ -1,13 +1,14 @@
+import type { webpack } from 'next/dist/compiled/webpack/webpack'
 import { SimpleWebpackError } from './simpleWebpackError'
 
 export function getNextFontError(
   err: Error,
-  module: any
+  module: webpack.NormalModule
 ): SimpleWebpackError | false {
   try {
     const resourceResolveData = module.resourceResolveData
     if (
-      !module.loaders.find((loader: any) =>
+      !module.loaders.find((loader) =>
         /next-font-loader[/\\]index.js/.test(loader.loader)
       )
     ) {
@@ -16,7 +17,7 @@ export function getNextFontError(
 
     // Parse the query and get the path of the file where the font function was called.
     // provided by next-swc next-transform-font
-    const file = JSON.parse(resourceResolveData.query.slice(1)).path
+    const file = JSON.parse(resourceResolveData!.query.slice(1)).path
 
     if (err.name === 'NextFontError') {
       // Known error thrown by @next/font, display the error message

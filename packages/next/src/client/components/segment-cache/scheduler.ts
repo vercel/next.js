@@ -1147,9 +1147,9 @@ function getWalkCompleteness(route: FulfilledRouteCacheEntry): Completeness {
  * NOTE: Should only be used on Partial Prefetching routes, where
  * `walkCanUseRuntimeRequests` is true.
  * */
-function shouldSegmentAttemptStaticRequest(
+function shouldSegmentAttemptStaticRequest<TData>(
   walkStage: AppStage,
-  tree: RouteTree<any>
+  tree: RouteTree<TData>
 ): boolean {
   const { prefetchHints } = tree
   switch (walkStage) {

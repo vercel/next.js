@@ -1,11 +1,11 @@
-import type { EdgeHandler } from '../../server/web/adapter'
+import type { AdapterOptions, EdgeHandler } from '../../server/web/adapter'
 
 import '../../server/web/globals'
 
 import { adapter } from '../../server/web/adapter'
 import { IncrementalCache } from '../../server/lib/incremental-cache'
 import { wrapApiHandler } from '../../server/api-utils'
-declare const incrementalCacheHandler: any
+declare const incrementalCacheHandler: AdapterOptions['incrementalCacheHandler']
 // OPTIONAL_IMPORT:incrementalCacheHandler
 
 // Import the userland code.

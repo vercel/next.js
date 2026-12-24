@@ -16,7 +16,7 @@ describe('forward-logs serialization', () => {
     })
 
     it('should handle circular references', () => {
-      const obj: any = { a: 1 }
+      const obj: { a: number; self?: object } = { a: 1 }
       obj.self = obj
       const cloned = preLogSerializationClone(obj)
       expect(cloned.a).toBe(1)
@@ -89,7 +89,7 @@ describe('forward-logs serialization', () => {
     })
 
     it('should handle objects with circular references', () => {
-      const obj: any = { a: 1 }
+      const obj: { a: number; self?: object } = { a: 1 }
       obj.self = obj
       const result = safeStringify(obj)
       expect(typeof result).toBe('string')

@@ -1,3 +1,4 @@
+import type { Root } from 'postcss'
 import {
   extractICSS,
   replaceValueSymbols,
@@ -6,10 +7,38 @@ import {
 
 import { normalizeUrl, resolveRequests, requestify } from '../utils'
 
-const plugin = (options: any = {}) => {
+const plugin = (options: {
+  imports: {
+    type: string
+    importName: string
+    url: string
+    icss: boolean
+    index: number
+  }[]
+  api: {
+    importName: string
+    dedupe: boolean
+    index: number
+  }[]
+  replacements: {
+    replacementName: string
+    importName: string
+    localName?: string
+    hash?: string
+    needQuotes?: boolean
+  }[]
+  exports: {
+    name: string
+    value: string | Record<string, string | number | undefined>
+  }[]
+  context: string
+  rootContext: string
+  resolver: (context: string, request: string) => Promise<string>
+  urlHandler: (url: string) => string
+}) => {
   return {
     postcssPlugin: 'postcss-icss-parser',
-    async OnceExit(root: any) {
+    async OnceExit(root: Root) {
       const importReplacements = Object.create(null)
       const { icssImports, icssExports } = extractICSS(root)
       const imports = new Map()

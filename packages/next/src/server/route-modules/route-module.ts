@@ -7,6 +7,7 @@ import type {
 import type { ParsedUrlQuery } from 'node:querystring'
 import type { UrlWithParsedQuery } from 'node:url'
 import type {
+  ManifestRewriteRoute,
   PrerenderManifest,
   PrerenderManifestRuntime,
   PreviewPropsManifest,
@@ -47,7 +48,12 @@ import {
 } from '../api-utils'
 import type { PreviewData } from '../../types'
 import type { BuildManifest } from '../get-page-files'
-import type { ReactLoadableManifest } from '../load-components'
+import type {
+  DynamicCssManifest,
+  ReactLoadableManifest,
+} from '../load-components'
+import type { PrefetchHints } from '../../shared/lib/app-router-types'
+import type { WaitUntil } from '../after/builtin-request-context'
 import type { NextFontManifest } from '../../build/webpack/plugins/next-font-manifest-plugin'
 import { normalizeDataPath } from '../../shared/lib/page-path/normalize-data-path'
 import { pathHasPrefix } from '../../shared/lib/router/utils/path-has-prefix'
@@ -337,7 +343,9 @@ export abstract class RouteModule<
   private cachedDefaultProjectDir?: { cwd: string; rel: string; value: string }
   private cachedCustomCacheHandler?: {
     spec: string | undefined
-    handler: any
+    handler: ConstructorParameters<
+      typeof IncrementalCache
+    >[0]['CurCacheHandler']
   }
   private customCacheHandlersReady = false
   private cachedManifests?: {
@@ -460,11 +468,15 @@ export abstract class RouteModule<
     prerenderManifest: DeepReadonly<PrerenderManifestRuntime>
     serverFilesManifest: DeepReadonly<RequiredServerFilesManifest> | undefined
     reactLoadableManifest: DeepReadonly<ReactLoadableManifest>
-    subresourceIntegrityManifest: any
+    subresourceIntegrityManifest:
+      | DeepReadonly<Record<string, string>>
+      | undefined
     clientReferenceManifest: any
     serverActionsManifest: any
-    dynamicCssManifest: any
-    prefetchHintsManifest: Record<string, any> | undefined
+    dynamicCssManifest: DeepReadonly<DynamicCssManifest> | undefined
+    prefetchHintsManifest:
+      | DeepReadonly<Record<string, PrefetchHints>>
+      | undefined
     interceptionRoutePatterns: RegExp[]
     previewProps: __ApiPreviewProps
   } {
@@ -488,9 +500,7 @@ export abstract class RouteModule<
         // TODO(as-any): pre-existing cast, not yet reviewed
         // eslint-disable-next-line @next/internal/no-as-any
         buildManifest: self.__BUILD_MANIFEST as any,
-        // TODO(as-any): pre-existing cast, not yet reviewed
-        // eslint-disable-next-line @next/internal/no-as-any
-        fallbackBuildManifest: {} as any,
+        fallbackBuildManifest: {} as BuildManifest,
         reactLoadableManifest: maybeJSONParse(self.__REACT_LOADABLE_MANIFEST),
         nextFontManifest: maybeJSONParse(self.__NEXT_FONT_MANIFEST),
         prerenderManifest: {
@@ -533,8 +543,10 @@ export abstract class RouteModule<
         // don't apply. The runtime handles missing hints gracefully.
         prefetchHintsManifest: undefined,
         interceptionRoutePatterns: (
-          maybeJSONParse(self.__INTERCEPTION_ROUTE_REWRITE_MANIFEST) ?? []
-        ).map((rewrite: any) => new RegExp(rewrite.regex)),
+          (maybeJSONParse(self.__INTERCEPTION_ROUTE_REWRITE_MANIFEST) as
+            | ManifestRewriteRoute[]
+            | undefined) ?? []
+        ).map((rewrite) => new RegExp(rewrite.regex)),
       }
     } else {
       if (!projectDir) {
@@ -636,7 +648,9 @@ export abstract class RouteModule<
               shouldCache: !this.isDev,
             }),
         router === 'app' && !isStaticMetadataRoute(srcPage)
-          ? evalManifestFromRelativePath({
+          ? evalManifestFromRelativePath<{
+              __RSC_MANIFEST?: Record<string, unknown>
+            }>({
               distDir: this.distDir,
               projectDir,
               handleMissing: true,
@@ -645,7 +659,7 @@ export abstract class RouteModule<
             })
           : undefined,
         router === 'app'
-          ? loadManifestFromRelativePath<any>({
+          ? loadManifestFromRelativePath({
               distDir: this.distDir,
               projectDir,
               manifest: `server/${SERVER_REFERENCE_MANIFEST}.json`,
@@ -672,7 +686,7 @@ export abstract class RouteModule<
             }),
         this.isDev
           ? 'development'
-          : loadManifestFromRelativePath<any>({
+          : loadManifestFromRelativePath({
               projectDir,
               distDir: this.distDir,
               manifest: BUILD_ID_FILE,
@@ -681,7 +695,7 @@ export abstract class RouteModule<
             }),
         isAppRoute
           ? undefined
-          : loadManifestFromRelativePath<any>({
+          : loadManifestFromRelativePath<DynamicCssManifest>({
               projectDir,
               distDir: this.distDir,
               manifest: DYNAMIC_CSS_MANIFEST,
@@ -689,7 +703,7 @@ export abstract class RouteModule<
               handleMissing: true,
             }),
         router === 'app' && !isAppRoute
-          ? loadManifestFromRelativePath<Record<string, any>>({
+          ? loadManifestFromRelativePath<Record<string, PrefetchHints>>({
               projectDir,
               distDir: this.distDir,
               manifest: `server/${PREFETCH_HINTS}`,
@@ -710,10 +724,10 @@ export abstract class RouteModule<
         previewProps,
         serverFilesManifest,
         reactLoadableManifest,
-        // TODO(as-any): pre-existing cast, not yet reviewed
-        // eslint-disable-next-line @next/internal/no-as-any
-        clientReferenceManifest: (clientReferenceManifest as any)
-          ?.__RSC_MANIFEST?.[srcPage.replace(/%5F/g, '_')],
+        clientReferenceManifest:
+          clientReferenceManifest?.__RSC_MANIFEST?.[
+            srcPage.replace(/%5F/g, '_')
+          ],
         serverActionsManifest,
         subresourceIntegrityManifest,
         dynamicCssManifest,
@@ -803,9 +817,11 @@ export abstract class RouteModule<
     isMinimalMode: boolean
   ): IncrementalCache {
     if (process.env.NEXT_RUNTIME === 'edge') {
-      // TODO(as-any): pre-existing cast, not yet reviewed
-      // eslint-disable-next-line @next/internal/no-as-any
-      return (globalThis as any).__incrementalCache
+      return (
+        globalThis as typeof globalThis & {
+          __incrementalCache: IncrementalCache
+        }
+      ).__incrementalCache
     } else {
       const CacheHandler =
         nextConfig.cacheHandler &&
@@ -850,9 +866,11 @@ export abstract class RouteModule<
         locales: nextConfig.i18n?.locales,
       })
 
-      // TODO(as-any): pre-existing cast, not yet reviewed
-      // eslint-disable-next-line @next/internal/no-as-any
-      ;(globalThis as any).__incrementalCache = incrementalCache
+      ;(
+        globalThis as typeof globalThis & {
+          __incrementalCache?: IncrementalCache
+        }
+      ).__incrementalCache = incrementalCache
       return incrementalCache
     }
   }
@@ -865,9 +883,11 @@ export abstract class RouteModule<
     isMinimalMode: boolean
   ): Promise<IncrementalCache> {
     if (process.env.NEXT_RUNTIME === 'edge') {
-      // TODO(as-any): pre-existing cast, not yet reviewed
-      // eslint-disable-next-line @next/internal/no-as-any
-      return (globalThis as any).__incrementalCache
+      return (
+        globalThis as typeof globalThis & {
+          __incrementalCache: IncrementalCache
+        }
+      ).__incrementalCache
     } else {
       const { cacheHandler } = nextConfig
 
@@ -1587,14 +1607,14 @@ export abstract class RouteModule<
         // our pre-compiled types
         clientReferenceManifest?: any
         serverActionsManifest?: any
-        dynamicCssManifest?: any
-        prefetchHintsManifest?: Record<string, any>
+        dynamicCssManifest?: DeepReadonly<DynamicCssManifest>
+        prefetchHintsManifest?: DeepReadonly<Record<string, PrefetchHints>>
         subresourceIntegrityManifest?: DeepReadonly<Record<string, string>>
         isOnDemandRevalidate: boolean
         revalidateOnlyGenerated: boolean
         nextConfig: NextConfigRuntime
         routerServerContext?: RouterServerContext[string]
-        interceptionRoutePatterns?: any
+        interceptionRoutePatterns: RegExp[]
         previewProps: __ApiPreviewProps
       }
     | undefined {
@@ -2138,7 +2158,7 @@ export abstract class RouteModule<
     isOnDemandRevalidate?: boolean
     revalidateOnlyGenerated?: boolean
     responseGenerator: ResponseGenerator
-    waitUntil?: (prom: Promise<any>) => void
+    waitUntil?: WaitUntil
     isMinimalMode: boolean
   }) {
     const responseCache = this.getResponseCache(req)

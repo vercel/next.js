@@ -1,7 +1,7 @@
 /// <reference types="webpack/module.d.ts" />
 
 const isOldIE = (function isOldIE() {
-  let memo: any
+  let memo: boolean | undefined
 
   return function memorize() {
     if (typeof memo === 'undefined') {
@@ -18,11 +18,11 @@ const isOldIE = (function isOldIE() {
 })()
 
 const getTargetElement = (function () {
-  const memo: any = {}
+  const memo: Record<string, Element | null> = {}
 
-  return function memorize(target: any) {
+  return function memorize(target: string) {
     if (typeof memo[target] === 'undefined') {
-      let styleTarget: any = document.querySelector(target)
+      let styleTarget = document.querySelector(target)
 
       // Special case to return head of iframe instead of iframe itself
       if (
@@ -32,9 +32,7 @@ const getTargetElement = (function () {
         try {
           // This will throw an exception if access to iframe is blocked
           // due to cross-origin restrictions
-          // TODO(as-any): pre-existing cast, not yet reviewed
-          // eslint-disable-next-line @next/internal/no-as-any
-          styleTarget = (styleTarget as any).contentDocument.head
+          styleTarget = styleTarget.contentDocument!.head
         } catch (e) {
           // istanbul ignore next
           styleTarget = null
@@ -48,9 +46,17 @@ const getTargetElement = (function () {
   }
 })()
 
-const stylesInDom: any = []
+const stylesInDom: {
+  identifier: string
+  updater: (newObj?: {
+    css: string
+    media?: string
+    sourceMap?: object
+  }) => void
+  references: number
+}[] = []
 
-function getIndexByIdentifier(identifier: any) {
+function getIndexByIdentifier(identifier: string) {
   let result = -1
 
   for (let i = 0; i < stylesInDom.length; i++) {
@@ -63,8 +69,16 @@ function getIndexByIdentifier(identifier: any) {
   return result
 }
 
-function modulesToDom(list: any, options: any) {
-  const idCountMap: any = {}
+function modulesToDom(
+  list: [string | number, string, string?, object?][],
+  options: {
+    base?: string
+    attributes?: Record<string, string>
+    insert?: string | ((element: HTMLStyleElement) => void)
+    singleton?: boolean
+  }
+) {
+  const idCountMap: Record<string | number, number> = {}
   const identifiers = []
 
   for (let i = 0; i < list.length; i++) {
@@ -99,7 +113,10 @@ function modulesToDom(list: any, options: any) {
   return identifiers
 }
 
-function insertStyleElement(options: any) {
+function insertStyleElement(options: {
+  attributes?: Record<string, string>
+  insert?: string | ((element: HTMLStyleElement) => void)
+}) {
   const style = document.createElement('style')
   const attributes = options.attributes || {}
 
@@ -133,7 +150,7 @@ function insertStyleElement(options: any) {
   return style
 }
 
-function removeStyleElement(style: any) {
+function removeStyleElement(style: HTMLStyleElement) {
   // istanbul ignore if
   if (style.parentNode === null) {
     return false
@@ -144,21 +161,26 @@ function removeStyleElement(style: any) {
 
 /* istanbul ignore next  */
 const replaceText = (function replaceText() {
-  const textStore: any = []
+  const textStore: string[] = []
 
-  return function replace(index: any, replacement: any) {
+  return function replace(index: number, replacement: string) {
     textStore[index] = replacement
 
     return textStore.filter(Boolean).join('\n')
   }
 })()
 
-function applyToSingletonTag(style: any, index: any, remove: any, obj: any) {
+function applyToSingletonTag(
+  style: HTMLStyleElement & { styleSheet?: { cssText: string } },
+  index: number,
+  remove: boolean,
+  obj?: { css: string; media?: string; sourceMap?: object }
+) {
   const css = remove
     ? ''
-    : obj.media
-      ? '@media ' + obj.media + ' {' + obj.css + '}'
-      : obj.css
+    : obj!.media
+      ? '@media ' + obj!.media + ' {' + obj!.css + '}'
+      : obj!.css
 
   // For old IE
   /* istanbul ignore if  */
@@ -180,7 +202,11 @@ function applyToSingletonTag(style: any, index: any, remove: any, obj: any) {
   }
 }
 
-function applyToTag(style: any, _options: any, obj: any) {
+function applyToTag(
+  style: HTMLStyleElement & { styleSheet?: { cssText: string } },
+  _options: object,
+  obj: { css: string; media?: string; sourceMap?: object }
+) {
   let css = obj.css
   const media = obj.media
   const sourceMap = obj.sourceMap
@@ -211,13 +237,20 @@ function applyToTag(style: any, _options: any, obj: any) {
   }
 }
 
-let singleton: any = null
+let singleton: HTMLStyleElement | null = null
 let singletonCounter = 0
 
-function addStyle(obj: any, options: any) {
-  let style: any
-  let update: any
-  let remove: any
+function addStyle(
+  obj: { css: string; media?: string; sourceMap?: object },
+  options: {
+    attributes?: Record<string, string>
+    insert?: string | ((element: HTMLStyleElement) => void)
+    singleton?: boolean
+  }
+) {
+  let style: HTMLStyleElement
+  let update: (obj: { css: string; media?: string; sourceMap?: object }) => void
+  let remove: () => void
 
   if (options.singleton) {
     const styleIndex = singletonCounter++
@@ -237,7 +270,11 @@ function addStyle(obj: any, options: any) {
 
   update(obj)
 
-  return function updateStyle(newObj: any) {
+  return function updateStyle(newObj?: {
+    css: string
+    media?: string
+    sourceMap?: object
+  }) {
     if (newObj) {
       if (
         newObj.css === obj.css &&
@@ -254,7 +291,15 @@ function addStyle(obj: any, options: any) {
   }
 }
 
-module.exports = function (list: any, options: any) {
+module.exports = function (
+  list: [string | number, string, string?, object?][],
+  options: {
+    base?: string
+    attributes?: Record<string, string>
+    insert?: string | ((element: HTMLStyleElement) => void)
+    singleton?: boolean
+  }
+) {
   options = options || {}
 
   // Force single-tag solution on IE6-9, which has a hard limit on the # of <style>
@@ -267,7 +312,9 @@ module.exports = function (list: any, options: any) {
 
   let lastIdentifiers = modulesToDom(list, options)
 
-  return function update(newList: any) {
+  return function update(
+    newList?: [string | number, string, string?, object?][]
+  ) {
     newList = newList || []
 
     if (Object.prototype.toString.call(newList) !== '[object Array]') {

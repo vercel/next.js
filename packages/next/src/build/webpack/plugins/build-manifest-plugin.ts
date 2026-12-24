@@ -23,7 +23,6 @@ import {
   normalizeRewritesForBuildManifest,
   processRoute,
   srcEmptySsgManifest,
-  type ClientBuildManifest,
 } from './build-manifest-plugin-utils'
 
 type DeepMutable<T> = { -readonly [P in keyof T]: DeepMutable<T[P]> }
@@ -41,8 +40,8 @@ export function generateClientManifest(
     staticFilter: ReturnType<BloomFilter['export']>
     dynamicFilter: ReturnType<BloomFilter['export']>
   },
-  compiler?: any,
-  compilation?: any
+  compiler?: webpack.Compiler,
+  compilation?: webpack.Compilation
 ): string | undefined {
   const compilationSpan = compilation
     ? getCompilationSpan(compilation)
@@ -55,16 +54,16 @@ export function generateClientManifest(
   )
 
   return genClientManifestSpan?.traceFn(() => {
-    const clientManifest: ClientBuildManifest = {
-      // TODO(as-any): pre-existing cast, not yet reviewed
-      // eslint-disable-next-line @next/internal/no-as-any
-      __rewrites: normalizeRewritesForBuildManifest(rewrites) as any,
-      // TODO(as-any): pre-existing cast, not yet reviewed
-      // eslint-disable-next-line @next/internal/no-as-any
-      __routerFilterStatic: clientRouterFilters?.staticFilter as any,
-      // TODO(as-any): pre-existing cast, not yet reviewed
-      // eslint-disable-next-line @next/internal/no-as-any
-      __routerFilterDynamic: clientRouterFilters?.dynamicFilter as any,
+    const clientManifest: Record<
+      string,
+      | string[]
+      | CustomRoutes['rewrites']
+      | ReturnType<BloomFilter['export']>
+      | undefined
+    > = {
+      __rewrites: normalizeRewritesForBuildManifest(rewrites),
+      __routerFilterStatic: clientRouterFilters?.staticFilter,
+      __routerFilterDynamic: clientRouterFilters?.dynamicFilter,
     }
     const appDependencies = new Set(assetMap.pages['/_app'])
     const sortedPageKeys = getSortedRoutes(Object.keys(assetMap.pages))
@@ -92,7 +91,7 @@ export function generateClientManifest(
   })
 }
 
-export function getEntrypointFiles(entrypoint: any): string[] {
+export function getEntrypointFiles(entrypoint?: webpack.ChunkGroup): string[] {
   return (
     entrypoint
       ?.getFiles()
@@ -134,7 +133,7 @@ export default class BuildManifestPlugin {
     this.rewrites.fallback = options.rewrites.fallback.map(processRoute)
   }
 
-  createAssets(compiler: any, compilation: any) {
+  createAssets(compiler: webpack.Compiler, compilation: webpack.Compilation) {
     const compilationSpan =
       getCompilationSpan(compilation) ?? getCompilationSpan(compiler)
     if (!compilationSpan) {
@@ -146,7 +145,7 @@ export default class BuildManifestPlugin {
     )
 
     return createAssetsSpan.traceFn(() => {
-      const entrypoints: Map<string, any> = compilation.entrypoints
+      const entrypoints = compilation.entrypoints
       const assetMap: DeepMutable<BuildManifest> = {
         polyfillFiles: [],
         devFiles: [],
@@ -170,11 +169,7 @@ export default class BuildManifestPlugin {
         ]
       }
 
-      const compilationAssets: {
-        name: string
-        source: typeof sources.RawSource
-        info: object
-      }[] = compilation.getAssets()
+      const compilationAssets = compilation.getAssets()
 
       assetMap.polyfillFiles = compilationAssets
         .filter((p) => {
@@ -203,8 +198,8 @@ export default class BuildManifestPlugin {
       ).filter((file) => !mainFiles.has(file))
 
       for (const entrypoint of compilation.entrypoints.values()) {
-        if (SYSTEM_ENTRYPOINTS.has(entrypoint.name)) continue
-        const pagePath = getRouteFromEntrypoint(entrypoint.name)
+        if (SYSTEM_ENTRYPOINTS.has(entrypoint.name!)) continue
+        const pagePath = getRouteFromEntrypoint(entrypoint.name!)
 
         if (!pagePath) {
           continue
@@ -280,7 +275,7 @@ export default class BuildManifestPlugin {
   }
 
   apply(compiler: webpack.Compiler) {
-    compiler.hooks.make.tap('NextJsBuildManifest', (compilation: any) => {
+    compiler.hooks.make.tap('NextJsBuildManifest', (compilation) => {
       compilation.hooks.processAssets.tap(
         {
           name: 'NextJsBuildManifest',

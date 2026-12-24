@@ -2,7 +2,10 @@ import type { webpack } from 'next/dist/compiled/webpack/webpack'
 import loaderUtils from 'next/dist/compiled/loader-utils3'
 import { relative } from 'path'
 
-function formatModule(compiler: webpack.Compiler, module: any) {
+function formatModule(
+  compiler: webpack.Compiler,
+  module: webpack.NormalModule
+) {
   const relativePath = relative(compiler.context, module.resource).replace(
     /\?.+$/,
     ''
@@ -14,10 +17,10 @@ function formatModule(compiler: webpack.Compiler, module: any) {
 
 export function formatModuleTrace(
   compiler: webpack.Compiler,
-  moduleTrace: any[]
+  moduleTrace: webpack.NormalModule[]
 ) {
   let importTrace: string[] = []
-  let firstExternalModule: any
+  let firstExternalModule: webpack.NormalModule | undefined
   for (let i = moduleTrace.length - 1; i >= 0; i--) {
     const mod = moduleTrace[i]
     if (!mod.resource) continue
@@ -38,10 +41,10 @@ export function formatModuleTrace(
     if (firstExternalPackageName === 'styled-jsx') {
       invalidImportMessage += `\n\nThe error was caused by using 'styled-jsx' in '${importTrace[0]}'. It only works in a Client Component but none of its parents are marked with "use client", so they're Server Components by default.`
     } else {
-      let formattedExternalFile =
+      const externalFileParts =
         firstExternalModule.resource.split('node_modules')
-      formattedExternalFile =
-        formattedExternalFile[formattedExternalFile.length - 1]
+      const formattedExternalFile =
+        externalFileParts[externalFileParts.length - 1]
 
       invalidImportMessage += `\n\nThe error was caused by importing '${formattedExternalFile.slice(
         1
@@ -57,14 +60,14 @@ export function formatModuleTrace(
 }
 
 export function getModuleTrace(
-  module: any,
+  module: webpack.NormalModule,
   compilation: webpack.Compilation,
   compiler: webpack.Compiler
 ) {
   // Get the module trace:
   // https://cs.github.com/webpack/webpack/blob/9fcaa243573005d6fdece9a3f8d89a0e8b399613/lib/stats/DefaultStatsFactoryPlugin.js#L414
-  const visitedModules = new Set()
-  const moduleTrace = []
+  const visitedModules = new Set<webpack.NormalModule>()
+  const moduleTrace: webpack.NormalModule[] = []
 
   let current = module
   let isPagesDir = false
@@ -77,7 +80,7 @@ export function getModuleTrace(
     moduleTrace.push(current)
     const origin = compilation.moduleGraph.getIssuer(current)
     if (!origin) break
-    current = origin
+    current = origin as webpack.NormalModule
   }
 
   return {

@@ -4,13 +4,13 @@ import { SimpleWebpackError } from './simpleWebpackError'
 
 export function getNextInvalidImportError(
   err: Error,
-  module: any,
+  module: webpack.NormalModule,
   compilation: webpack.Compilation,
   compiler: webpack.Compiler
 ): SimpleWebpackError | false {
   try {
     if (
-      !module.loaders.find((loader: any) =>
+      !module.loaders.find((loader) =>
         loader.loader.includes('next-invalid-import-error-loader.js')
       )
     ) {

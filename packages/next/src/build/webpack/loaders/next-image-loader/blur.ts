@@ -28,7 +28,7 @@ export async function getBlurImage(
     basePath: string
     outputPath: string
     isDev: boolean
-    tracing: (name?: string) => {
+    tracing: (name: string) => {
       traceFn(fn: Function): any
       traceAsyncFn(fn: Function): any
     }

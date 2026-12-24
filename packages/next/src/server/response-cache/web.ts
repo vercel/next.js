@@ -1,5 +1,9 @@
 import { createPromiseWithResolvers } from '../../shared/lib/promise-with-resolvers'
-import type { ResponseCacheEntry, ResponseGenerator } from './types'
+import type {
+  IncrementalResponseCache,
+  ResponseCacheEntry,
+  ResponseGenerator,
+} from './types'
 
 /**
  * In the web server, there is currently no incremental cache provided and we
@@ -27,7 +31,7 @@ export default class WebResponseCache {
     context: {
       isOnDemandRevalidate?: boolean
       isPrefetch?: boolean
-      incrementalCache: any
+      incrementalCache?: IncrementalResponseCache
     }
   ): Promise<ResponseCacheEntry | null> {
     // ensure on-demand revalidate doesn't block normal requests

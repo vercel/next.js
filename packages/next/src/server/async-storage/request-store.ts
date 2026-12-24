@@ -288,9 +288,11 @@ class RequestStoreImpl implements RequestStore {
     this.isHmrRefresh = inputs.isHmrRefresh
     this.serverComponentsHmrCache =
       inputs.serverComponentsHmrCache ||
-      // TODO(as-any): pre-existing cast, not yet reviewed
-      // eslint-disable-next-line @next/internal/no-as-any
-      (globalThis as any).__serverComponentsHmrCache
+      (
+        globalThis as typeof globalThis & {
+          __serverComponentsHmrCache?: ServerComponentsHmrCache
+        }
+      ).__serverComponentsHmrCache
     this.hmrRefreshHash = inputs.hmrRefreshHash
     this.stagedFallbackParams = inputs.stagedFallbackParams
 

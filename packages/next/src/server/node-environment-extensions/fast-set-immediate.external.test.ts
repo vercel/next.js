@@ -2047,7 +2047,7 @@ describe.each([
         immediate: (
           name: string,
           error: Error,
-          log: (...args: any[]) => void
+          log: (message: string) => void
         ) => void
       }
 

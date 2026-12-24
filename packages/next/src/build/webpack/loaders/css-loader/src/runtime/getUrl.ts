@@ -1,9 +1,12 @@
-module.exports = function (url: any, options: any) {
+module.exports = function (
+  url: string | { __esModule?: boolean; default?: string },
+  options?: { hash?: string; needQuotes?: boolean }
+) {
   if (!options) {
     options = {}
   }
 
-  url = url && url.__esModule ? url.default : url
+  url = url && typeof url === 'object' && url.__esModule ? url.default! : url
 
   if (typeof url !== 'string') {
     return url

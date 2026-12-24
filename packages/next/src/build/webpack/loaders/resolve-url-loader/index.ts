@@ -22,7 +22,12 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
-import { SourceMapConsumer } from 'next/dist/compiled/source-map'
+import type { Postcss } from 'postcss'
+import type { webpack } from 'next/dist/compiled/webpack/webpack'
+import {
+  SourceMapConsumer,
+  type RawSourceMap,
+} from 'next/dist/compiled/source-map'
 import valueProcessor from './lib/value-processor'
 import { defaultJoin } from './lib/join-function'
 import process from './lib/postcss'
@@ -31,11 +36,29 @@ import process from './lib/postcss'
  * Requires source-maps to do any meaningful work.
  */
 export default async function resolveUrlLoader(
-  this: any,
+  this: Omit<
+    webpack.LoaderContext<{
+      sourceMap?: boolean
+      silent?: boolean
+      absolute?: boolean
+      keepQuery?: boolean
+      root?: string | boolean
+      debug?: boolean | ((msg: string) => void)
+      join?: typeof defaultJoin
+      postcss?: () => Promise<{ postcss: Postcss }>
+    }>,
+    'async'
+  > & {
+    async(): (
+      err?: null | Error,
+      content?: string | Buffer,
+      sourceMap?: RawSourceMap | null
+    ) => void
+  },
   /** Css content */
   content: string,
   /** The source-map */
-  sourceMap: any
+  sourceMap?: RawSourceMap
 ): Promise<void> {
   const options = Object.assign(
     {
@@ -58,7 +81,7 @@ export default async function resolveUrlLoader(
   const callback = this.async()
   const { postcss } = options.postcss
     ? await options.postcss()
-    : { postcss: require('postcss') as typeof import('postcss') }
+    : { postcss: require('postcss') as typeof import('postcss').default }
   process(postcss, this.resourcePath, content, {
     outputSourceMap: Boolean(options.sourceMap),
     transformDeclaration: valueProcessor(this.resourcePath, options),
@@ -72,7 +95,9 @@ export default async function resolveUrlLoader(
     callback(encodeError('CSS error', error))
   }
 
-  function onSuccess(reworked: any) {
+  function onSuccess(
+    reworked: { content: string; map: RawSourceMap | null } | void
+  ) {
     if (reworked) {
       // complete with source-map
       //  source-map sources are relative to the file being processed
@@ -86,7 +111,7 @@ export default async function resolveUrlLoader(
     }
   }
 
-  function encodeError(label: any, exception: any) {
+  function encodeError(label: string, exception: string | Error) {
     return new Error(
       [
         'resolve-url-loader',
@@ -96,9 +121,7 @@ export default async function resolveUrlLoader(
             (typeof exception === 'string' && exception) ||
               (exception instanceof Error && [
                 exception.message,
-                // TODO(as-any): pre-existing cast, not yet reviewed
-                // eslint-disable-next-line @next/internal/no-as-any
-                (exception as any).stack.split('\n', 2)[1].trim(),
+                exception.stack!.split('\n', 2)[1].trim(),
               ]) ||
               []
           )

@@ -1,4 +1,6 @@
 import type { RequestData, FetchEventResult } from './types'
+import type { BuildManifest } from '../get-page-files'
+import type { IncrementalCache } from '../lib/incremental-cache'
 import type { RequestInit } from './spec-extension/request'
 import { PageSignatureError } from './error'
 import { fromNodeOutgoingHttpHeaders, normalizeNextQueryParam } from './utils'
@@ -169,9 +171,9 @@ export async function adapter(
 
   // TODO-APP: use explicit marker for this
   const isEdgeRendering =
-    // TODO(as-any): pre-existing cast, not yet reviewed
-    // eslint-disable-next-line @next/internal/no-as-any
-    typeof (globalThis as any).__BUILD_MANIFEST !== 'undefined'
+    typeof (
+      globalThis as typeof globalThis & { __BUILD_MANIFEST?: BuildManifest }
+    ).__BUILD_MANIFEST !== 'undefined'
 
   params.request.url = normalizeRscURL(params.request.url)
 
@@ -270,18 +272,18 @@ export async function adapter(
     })
   }
 
+  const globalWithCache = globalThis as typeof globalThis & {
+    __incrementalCacheShared?: boolean
+    __incrementalCache?: IncrementalCache
+  }
   if (
     // If we are inside of the next start sandbox
     // leverage the shared instance if not we need
     // to create a fresh cache instance each time
-    // TODO(as-any): pre-existing cast, not yet reviewed
-    // eslint-disable-next-line @next/internal/no-as-any
-    !(globalThis as any).__incrementalCacheShared &&
+    !globalWithCache.__incrementalCacheShared &&
     params.IncrementalCache
   ) {
-    // TODO(as-any): pre-existing cast, not yet reviewed
-    // eslint-disable-next-line @next/internal/no-as-any
-    ;(globalThis as any).__incrementalCache = new (
+    globalWithCache.__incrementalCache = new (
       params as {
         IncrementalCache: typeof import('../lib/incremental-cache').IncrementalCache
       }

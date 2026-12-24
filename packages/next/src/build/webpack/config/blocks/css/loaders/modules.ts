@@ -1,12 +1,13 @@
 import type { webpack } from 'next/dist/compiled/webpack/webpack'
 import type { ConfigurationContext } from '../../../utils'
+import type { lazyPostCSS } from '..'
 import { getClientStyleLoader } from './client'
 import { cssFileResolve } from './file-resolve'
 import { getCssModuleLocalIdent } from './getCssModuleLocalIdent'
 
 export function getCssModuleLoader(
   ctx: ConfigurationContext,
-  postcss: any,
+  postcss: () => ReturnType<typeof lazyPostCSS>,
   preProcessors: readonly webpack.RuleSetUseItem[] = []
 ): webpack.RuleSetUseItem[] {
   const loaders: webpack.RuleSetUseItem[] = []
@@ -56,7 +57,7 @@ export function getCssModuleLoader(
         esModule: false,
         url: (url: string, resourcePath: string) =>
           cssFileResolve(url, resourcePath, ctx.experimental.urlImports),
-        import: (url: string, _: any, resourcePath: string) =>
+        import: (url: string, _: string | undefined, resourcePath: string) =>
           cssFileResolve(url, resourcePath, ctx.experimental.urlImports),
         modules: {
           // Do not transform class names (CJS mode backwards compatibility):

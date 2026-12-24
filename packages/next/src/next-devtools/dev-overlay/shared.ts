@@ -247,7 +247,7 @@ interface UnhandledRejectionAction {
 
 interface DebugInfoAction {
   type: typeof ACTION_DEBUG_INFO
-  debugInfo: any
+  debugInfo: DebugInfo
 }
 
 interface VersionInfoAction {

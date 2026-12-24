@@ -526,7 +526,10 @@ export function mergeViewport({
 }
 
 export function getDefinedViewport(
-  mod: any,
+  mod: {
+    generateViewport?: ViewportResolver['$$original']
+    viewport?: Viewport
+  },
   props: SegmentProps,
   tracingProps: { route: string }
 ): Viewport | ViewportResolver | null {
@@ -544,7 +547,7 @@ export function getDefinedViewport(
               'next.page': route,
             },
           },
-          () => mod.generateViewport(segmentProps, parent)
+          () => mod.generateViewport!(segmentProps, parent)
         ),
       { $$original: mod.generateViewport }
     )
@@ -553,7 +556,10 @@ export function getDefinedViewport(
 }
 
 export function getDefinedMetadata(
-  mod: any,
+  mod: {
+    generateMetadata?: MetadataResolver['$$original']
+    metadata?: Metadata
+  },
   props: SegmentProps,
   tracingProps: { route: string }
 ): Metadata | MetadataResolver | null {
@@ -571,7 +577,7 @@ export function getDefinedMetadata(
               'next.page': route,
             },
           },
-          () => mod.generateMetadata(segmentProps, parent)
+          () => mod.generateMetadata!(segmentProps, parent)
         ),
       { $$original: mod.generateMetadata }
     )
@@ -603,7 +609,7 @@ async function collectStaticImagesFiles(
   if (!metadata?.[type]) return undefined
 
   const iconPromises = metadata[type as 'icon' | 'apple'].map(
-    async (imageModule: (p: any) => Promise<MetadataImageModule[]>) =>
+    async (imageModule: (p: SegmentProps) => Promise<MetadataImageModule[]>) =>
       await imageModule(props)
   )
 

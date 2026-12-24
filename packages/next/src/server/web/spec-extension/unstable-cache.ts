@@ -101,17 +101,18 @@ export function unstable_cache<T extends Callback>(
     Array.isArray(keyParts) && keyParts.join(',')
   }`
 
-  const cachedCb = async (...args: any[]) => {
+  const cachedCb = async (...args: Parameters<T>) => {
     const workStore = workAsyncStorage.getStore()
     const workUnitStore = workUnitAsyncStorage.getStore()
 
     // We must be able to find the incremental cache otherwise we throw
-    const maybeIncrementalCache:
-      | import('../../lib/incremental-cache').IncrementalCache
-      | undefined =
-      // TODO(as-any): pre-existing cast, not yet reviewed
-      // eslint-disable-next-line @next/internal/no-as-any
-      workStore?.incrementalCache || (globalThis as any).__incrementalCache
+    const maybeIncrementalCache =
+      workStore?.incrementalCache ||
+      (
+        globalThis as typeof globalThis & {
+          __incrementalCache?: IncrementalCache
+        }
+      ).__incrementalCache
 
     if (!maybeIncrementalCache) {
       throw new Error(

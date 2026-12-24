@@ -1,4 +1,8 @@
-import type { PluginItem } from 'next/dist/compiled/babel/core'
+import type {
+  ConfigAPI,
+  PluginItem,
+  TransformCaller,
+} from 'next/dist/compiled/babel/core'
 import { dirname } from 'path'
 
 const isLoadIntentTest = process.env.NODE_ENV === 'test'
@@ -71,7 +75,7 @@ type BabelPreset = {
 }
 
 // Taken from https://github.com/babel/babel/commit/d60c5e1736543a6eac4b549553e107a9ba967051#diff-b4beead8ad9195361b4537601cc22532R158
-function supportsStaticESM(caller: any): boolean {
+function supportsStaticESM(caller?: TransformCaller): boolean {
   return !!caller?.supportsStaticESM
 }
 
@@ -85,11 +89,14 @@ function supportsStaticESM(caller: any): boolean {
  * This should match the logic/behavior here:
  * https://github.com/babel/babel/blob/7f57d3a2e97b7e2800fb82cff9284a3591377971/packages/babel-preset-typescript/src/index.ts#L63
  */
-function presetTypescriptSyntaxOnly(_api: unknown, options: any) {
+function presetTypescriptSyntaxOnly(
+  _api: unknown,
+  options: NonNullable<NextBabelPresetOptions['syntax-typescript']>
+) {
   const { allExtensions, ignoreExtensions, ...restOptions } = options
   const disableExtensionDetect = allExtensions || ignoreExtensions
 
-  function getPlugins(isTSX: boolean, disallowAmbiguousJSXLike: boolean) {
+  function getPlugins(isTSX?: boolean, disallowAmbiguousJSXLike?: boolean) {
     return [
       [
         require('next/dist/compiled/babel/plugin-syntax-typescript') as typeof import('next/dist/compiled/babel/plugin-syntax-typescript'),
@@ -139,15 +146,21 @@ function presetTypescriptSyntaxOnly(_api: unknown, options: any) {
 }
 
 export default (
-  api: any,
+  api: ConfigAPI,
   options: NextBabelPresetOptions = {}
 ): BabelPreset => {
   const isStandalone = api.caller(
     // NOTE: `transformMode` may be undefined if the user configured `babel-loader` themselves. In
     // this case, we should assume we're in 'default' mode.
-    (caller: any) => !!caller && caller.transformMode === 'standalone'
+    (caller) =>
+      !!caller &&
+      (caller as TransformCaller & { transformMode?: string }).transformMode ===
+        'standalone'
   )
-  const isServer = api.caller((caller: any) => !!caller && caller.isServer)
+  const isServer = api.caller(
+    (caller) =>
+      !!caller && (caller as TransformCaller & { isServer?: boolean }).isServer
+  )
 
   // syntax plugins that are used in both standalone and default modes
   const sharedSyntaxPlugins = [
@@ -181,7 +194,10 @@ export default (
   }
 
   const supportsESM = api.caller(supportsStaticESM)
-  const isCallerDevelopment = api.caller((caller: any) => caller?.isDev)
+  const isCallerDevelopment = api.caller(
+    (caller) =>
+      (caller as (TransformCaller & { isDev?: boolean }) | undefined)?.isDev
+  )
 
   // Look at external intent if used without a caller (e.g. via Jest):
   const isTest = isCallerDevelopment == null && isLoadIntentTest
@@ -195,7 +211,7 @@ export default (
   const isProduction = !(isTest || isDevelopment)
 
   const isBabelLoader = api.caller(
-    (caller: any) =>
+    (caller) =>
       !!caller &&
       (caller.name === 'babel-loader' ||
         caller.name === 'next-babel-turbo-loader')
@@ -203,7 +219,14 @@ export default (
 
   const useJsxRuntime =
     options['preset-react']?.runtime === 'automatic' ||
-    (Boolean(api.caller((caller: any) => !!caller && caller.hasJsxRuntime)) &&
+    (Boolean(
+      api.caller(
+        (caller) =>
+          !!caller &&
+          (caller as TransformCaller & { hasJsxRuntime?: boolean })
+            .hasJsxRuntime
+      )
+    ) &&
       options['preset-react']?.runtime !== 'classic')
 
   const presetEnvConfig = {

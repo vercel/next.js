@@ -4,7 +4,6 @@
 import './register-deployment-id-global'
 import '../lib/require-instrumentation-client'
 
-// TODO: Remove use of `any` type.
 import { initialize, version, router, emitter, hydrate } from './'
 
 window.next = {
@@ -16,28 +15,26 @@ window.next = {
   },
   emitter,
 }
-// TODO(as-any): pre-existing cast, not yet reviewed
-// eslint-disable-next-line @next/internal/no-as-any
-;(self as any).__next_set_public_path__ = () => {}
-// TODO(as-any): pre-existing cast, not yet reviewed
-// eslint-disable-next-line @next/internal/no-as-any
-;(self as any).__webpack_hash__ = ''
+;(
+  self as typeof self & { __next_set_public_path__?: () => void }
+).__next_set_public_path__ = () => {}
+;(self as typeof self & { __webpack_hash__?: string }).__webpack_hash__ = ''
 
 // for the page loader
-declare let __turbopack_load__: any
+declare let __turbopack_load__: (chunk: unknown) => Promise<void>
 
 initialize({})
   .then(() => {
     // for the page loader
-    // TODO(as-any): pre-existing cast, not yet reviewed
-    // eslint-disable-next-line @next/internal/no-as-any
-    ;(self as any).__turbopack_load_page_chunks__ = (
-      page: string,
-      chunksData: any
-    ) => {
-      const chunkPromises = chunksData.map((c: unknown) =>
-        __turbopack_load__(c)
-      )
+    ;(
+      self as typeof self & {
+        __turbopack_load_page_chunks__?: (
+          page: string,
+          chunksData: unknown[]
+        ) => void
+      }
+    ).__turbopack_load_page_chunks__ = (page, chunksData) => {
+      const chunkPromises = chunksData.map((c) => __turbopack_load__(c))
 
       Promise.all(chunkPromises).catch((err) =>
         console.error('failed to load chunks for page ' + page, err)

@@ -20,7 +20,7 @@ export type ConfigurationContext = {
 
   assetPrefix: string
 
-  sassOptions: any
+  sassOptions: NextConfigComplete['sassOptions']
   productionBrowserSourceMaps: boolean
   serverSourceMaps: boolean
 

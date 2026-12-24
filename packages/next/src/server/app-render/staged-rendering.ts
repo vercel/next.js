@@ -327,7 +327,7 @@ function ignoreReject() {}
 // `makeDevtoolsIOPromiseFromIOTrigger` and and `makeDevtoolsIOAwarePromise`
 // is confusing, we should clean it up.
 function makeDevtoolsIOPromiseFromIOTrigger<T>(
-  ioTrigger: Promise<any>,
+  ioTrigger: Promise<void>,
   displayName: string | undefined,
   resolvedValue: T
 ): Promise<T> {

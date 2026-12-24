@@ -29,6 +29,7 @@ import type {
   Endpoint,
   WrittenEndpoint,
   TurbopackResult,
+  RawEntrypoints,
   Project,
   Entrypoints,
   NodeJsPartialHmrUpdate,
@@ -455,7 +456,9 @@ export async function createHotReloaderTurbopack(
   })
 
   // TODO: Implement
-  let clientRouterFilters: any
+  let clientRouterFilters: Parameters<
+    typeof createDefineEnv
+  >[0]['clientRouterFilters']
   if (nextConfig.experimental.clientRouterFilter) {
     // TODO this need to be set correctly for filesystem cache to work
   }
@@ -1514,9 +1517,7 @@ export async function createHotReloaderTurbopack(
       previousRouteKeys = new Set(routes.keys())
 
       await handleEntrypoints({
-        // TODO(as-any): pre-existing cast, not yet reviewed
-        // eslint-disable-next-line @next/internal/no-as-any
-        entrypoints: entrypoints as any,
+        entrypoints: entrypoints as TurbopackResult<RawEntrypoints>,
 
         currentEntrypoints,
 
@@ -1953,7 +1954,10 @@ export async function createHotReloaderTurbopack(
     onHMR(req, socket: Socket, head, onUpgrade) {
       wsServer.handleUpgrade(req, socket, head, (client) => {
         const clientIssues: EntryIssuesMap = new Map()
-        const subscriptions: Map<string, AsyncIterator<any>> = new Map()
+        const subscriptions: Map<
+          string,
+          AsyncIterator<TurbopackResult<TurbopackUpdate>>
+        > = new Map()
 
         const htmlRequestId = req.url
           ? new URL(req.url, 'http://n').searchParams.get('id')

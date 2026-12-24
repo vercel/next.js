@@ -14,7 +14,7 @@ import { startTransition } from 'react'
 import { ACTION_SERVER_ACTION } from './components/router-reducer/router-reducer-types'
 import { dispatchAppRouterAction } from './components/use-action-queue'
 
-export async function callServer(actionId: string, actionArgs: any[]) {
+export async function callServer(actionId: string, actionArgs: unknown[]) {
   return new Promise((resolve, reject) => {
     startTransition(() => {
       dispatchAppRouterAction({

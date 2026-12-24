@@ -22,6 +22,7 @@ import {
   resolveCssChunkingMode,
 } from './config-shared'
 import type {
+  DomainLocale,
   ExperimentalConfig,
   NextConfigComplete,
   NextConfig,
@@ -201,16 +202,13 @@ export function warnOptionHasBeenDeprecated(
 ): boolean {
   let hasWarned = false
   if (!silent) {
-    let current = config
+    let current: Record<string, unknown> = config as NextConfig &
+      Record<string, unknown>
     let found = true
     const nestedPropertyKeys = nestedPropertyKey.split('.')
     for (const key of nestedPropertyKeys) {
-      // TODO(as-any): pre-existing cast, not yet reviewed
-      // eslint-disable-next-line @next/internal/no-as-any
-      if ((current as any)[key] !== undefined) {
-        // TODO(as-any): pre-existing cast, not yet reviewed
-        // eslint-disable-next-line @next/internal/no-as-any
-        current = (current as any)[key]
+      if (current[key] !== undefined) {
+        current = current[key] as Record<string, unknown>
       } else {
         found = false
         break
@@ -344,22 +342,17 @@ export function warnOptionHasBeenMovedOutOfExperimental(
       )
     }
 
-    let current = config
+    let current: Record<string, unknown> = config as NextConfig &
+      Record<string, unknown>
     const newKeys = newKey.split('.')
     while (newKeys.length > 1) {
       const key = newKeys.shift()!
-      // TODO(as-any): pre-existing cast, not yet reviewed
-      // eslint-disable-next-line @next/internal/no-as-any
-      ;(current as any)[key] = (current as any)[key] || {}
-      // TODO(as-any): pre-existing cast, not yet reviewed
-      // eslint-disable-next-line @next/internal/no-as-any
-      current = (current as any)[key]
+      current[key] = current[key] || {}
+      current = current[key] as Record<string, unknown>
     }
-    // TODO(as-any): pre-existing cast, not yet reviewed
-    // eslint-disable-next-line @next/internal/no-as-any
-    ;(current as any)[newKeys.shift()!] = (config.experimental as any)[
-      oldExperimentalKey
-    ]
+    current[newKeys.shift()!] = (
+      config.experimental as Record<string, unknown>
+    )[oldExperimentalKey]
   }
 
   return config
@@ -375,16 +368,15 @@ function warnCustomizedOption(
   warn: ConfigWarningLogger['warn']
 ) {
   const segs = key.split('.')
-  let current = config
+  let current: Record<string, unknown> = config as NextConfig &
+    Record<string, unknown>
 
   while (segs.length >= 1) {
     const seg = segs.shift()!
     if (!(seg in current)) {
       return
     }
-    // TODO(as-any): pre-existing cast, not yet reviewed
-    // eslint-disable-next-line @next/internal/no-as-any
-    current = (current as any)[seg]
+    current = current[seg] as Record<string, unknown>
   }
 
   if (!silent && current !== defaultValue) {
@@ -411,33 +403,36 @@ function assignDefaultsAndValidate(
   { skipBundlerValidation = false } = {}
 ): NextConfigComplete {
   const configFileName = userConfig.configFileName
-  // TODO(as-any): pre-existing cast, not yet reviewed
-  // eslint-disable-next-line @next/internal/no-as-any
-  if (typeof (userConfig as any).exportTrailingSlash !== 'undefined') {
+  const legacyUserConfig = userConfig as NextConfig & {
+    configFileName: string
+    exportTrailingSlash?: boolean
+  }
+  if (typeof legacyUserConfig.exportTrailingSlash !== 'undefined') {
     if (!silent) {
       configLog.warn(
         `The "exportTrailingSlash" option has been renamed to "trailingSlash". Please update your ${configFileName}.`
       )
     }
     if (typeof userConfig.trailingSlash === 'undefined') {
-      // TODO(as-any): pre-existing cast, not yet reviewed
-      // eslint-disable-next-line @next/internal/no-as-any
-      userConfig.trailingSlash = (userConfig as any).exportTrailingSlash
+      userConfig.trailingSlash = legacyUserConfig.exportTrailingSlash
     }
-    // TODO(as-any): pre-existing cast, not yet reviewed
-    // eslint-disable-next-line @next/internal/no-as-any
-    delete (userConfig as any).exportTrailingSlash
+    delete legacyUserConfig.exportTrailingSlash
   }
 
   // Normalization below writes into nested objects such as `images`. Merge from
   // a copy so those writes never reach the shared module-level defaults.
   const defaults = cloneObject(defaultConfig)
 
-  const config = Object.keys(userConfig).reduce<{ [key: string]: any }>(
+  const config = Object.keys(userConfig).reduce<
+    NextConfig & { configFileName: string } & Record<string, unknown>
+  >(
     (currentConfig, key) => {
-      // TODO(as-any): pre-existing cast, not yet reviewed
-      // eslint-disable-next-line @next/internal/no-as-any
-      const value = (userConfig as any)[key]
+      const value = (
+        userConfig as NextConfig & { configFileName: string } & Record<
+            string,
+            unknown
+          >
+      )[key]
 
       if (value === undefined || value === null) {
         return currentConfig
@@ -491,8 +486,8 @@ function assignDefaultsAndValidate(
       ) {
         currentConfig[key] = {
           ...defaultValue,
-          ...Object.keys(value).reduce<any>((c, k) => {
-            const v = value[k]
+          ...Object.keys(value).reduce<Record<string, unknown>>((c, k) => {
+            const v = (value as Record<string, unknown>)[k]
             if (v !== undefined && v !== null) {
               c[k] = v
             }
@@ -505,8 +500,8 @@ function assignDefaultsAndValidate(
 
       return currentConfig
     },
-    {}
-  ) as NextConfig & { configFileName: string }
+    {} as NextConfig & { configFileName: string } & Record<string, unknown>
+  )
 
   const result = {
     ...defaults,
@@ -1190,9 +1185,10 @@ function assignDefaultsAndValidate(
     configLog.warn
   )
 
-  // TODO(as-any): pre-existing cast, not yet reviewed
-  // eslint-disable-next-line @next/internal/no-as-any
-  if ((result.experimental as any).outputStandalone) {
+  if (
+    (result.experimental as ExperimentalConfig & { outputStandalone?: boolean })
+      .outputStandalone
+  ) {
     if (!silent) {
       configLog.warn(
         `experimental.outputStandalone has been renamed to "output: 'standalone'", please move the config.`
@@ -1540,7 +1536,7 @@ function assignDefaultsAndValidate(
       if (invalidDomainItems.length > 0) {
         throw new Error(
           `Invalid i18n.domains values:\n${invalidDomainItems
-            .map((item: any) => JSON.stringify(item))
+            .map((item: DomainLocale) => JSON.stringify(item))
             .join(
               '\n'
             )}\n\ndomains value must follow format { domain: 'example.fr', defaultLocale: 'fr', locales: ['fr'] }.\nSee more info here: https://nextjs.org/docs/messages/invalid-i18n-config`
@@ -1555,7 +1551,7 @@ function assignDefaultsAndValidate(
     }
 
     const invalidLocales = i18n.locales.filter(
-      (locale: any) => typeof locale !== 'string'
+      (locale: string) => typeof locale !== 'string'
     )
 
     if (invalidLocales.length > 0) {
@@ -2364,9 +2360,7 @@ async function loadConfigImpl(
       } else {
         userConfigModule = await import(pathToFileURL(path).href)
       }
-      // TODO(as-any): pre-existing cast, not yet reviewed
-      // eslint-disable-next-line @next/internal/no-as-any
-      const newEnv: typeof process.env = {} as any
+      const newEnv: Record<string, string | undefined> = {}
 
       for (const key of Object.keys(process.env)) {
         if (envBefore[key] !== process.env[key]) {
@@ -2452,10 +2446,13 @@ async function loadConfigImpl(
     // `experimental.turbopackGenerateComponentChunks` has moved into
     // `experimental.turbopackChunking.generateComponentChunks`.
     if (
-      // TODO(as-any): pre-existing cast, not yet reviewed
-      // eslint-disable-next-line @next/internal/no-as-any
-      (userConfig.experimental as any)?.turbopackGenerateComponentChunks !==
-      undefined
+      (
+        userConfig.experimental as
+          | (ExperimentalConfig & {
+              turbopackGenerateComponentChunks?: unknown
+            })
+          | undefined
+      )?.turbopackGenerateComponentChunks !== undefined
     ) {
       throw new Error(
         `\`experimental.turbopackGenerateComponentChunks\` has been moved to \`experimental.turbopackChunking.generateComponentChunks\`. Please update your ${configFileName} file accordingly.`
@@ -2465,10 +2462,11 @@ async function loadConfigImpl(
     // `experimental.turbopackChunkingHeuristics` has been renamed to
     // `experimental.turbopackChunking`.
     if (
-      // TODO(as-any): pre-existing cast, not yet reviewed
-      // eslint-disable-next-line @next/internal/no-as-any
-      (userConfig.experimental as any)?.turbopackChunkingHeuristics !==
-      undefined
+      (
+        userConfig.experimental as
+          | (ExperimentalConfig & { turbopackChunkingHeuristics?: unknown })
+          | undefined
+      )?.turbopackChunkingHeuristics !== undefined
     ) {
       throw new Error(
         `\`experimental.turbopackChunkingHeuristics\` has been renamed to \`experimental.turbopackChunking\`. Please update your ${configFileName} file accordingly.`
@@ -2491,9 +2489,8 @@ async function loadConfigImpl(
       )
     }
 
-    // TODO(as-any): pre-existing cast, not yet reviewed
-    // eslint-disable-next-line @next/internal/no-as-any
-    if ((userConfig as any).target && (userConfig as any).target !== 'server') {
+    const legacyTarget = (userConfig as NextConfig & { target?: string }).target
+    if (legacyTarget && legacyTarget !== 'server') {
       throw new Error(
         `The "target" property is no longer supported in ${configFileName}.\n` +
           'See more info here https://nextjs.org/docs/messages/deprecated-target-config'
@@ -2598,10 +2595,14 @@ async function loadConfigImpl(
       [
         `${configBaseName}.cjs`,
         `${configBaseName}.cts`,
-        // TODO: Remove `as any` once we bump @types/node to v22.10.0+
-        // TODO(as-any): pre-existing cast, not yet reviewed
-        // eslint-disable-next-line @next/internal/no-as-any
-        ...((process.features as any).typescript ? [] : ['next.config.mts']),
+        // TODO: Remove cast once we bump @types/node to v22.10.0+
+        ...((
+          process.features as typeof process.features & {
+            typescript?: string | boolean
+          }
+        ).typescript
+          ? []
+          : ['next.config.mts']),
         `${configBaseName}.json`,
         `${configBaseName}.jsx`,
         `${configBaseName}.tsx`,

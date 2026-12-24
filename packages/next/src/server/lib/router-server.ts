@@ -1147,7 +1147,7 @@ export async function initialize(opts: {
     partialPrefetching: config.partialPrefetching,
     devMemoryThresholdRestart,
   }
-  renderServerOpts.serverFields.routerServerHandler = requestHandlerImpl
+  renderServerOpts.serverFields!.routerServerHandler = requestHandlerImpl
 
   // pre-initialize workers
   const handlers = await renderServer.instance.initialize(renderServerOpts)

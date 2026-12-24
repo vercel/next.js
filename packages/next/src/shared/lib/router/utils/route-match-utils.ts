@@ -80,7 +80,7 @@ export function safeCompile(
     // The normalization inserts _NEXTSEP_ as a literal string in the pattern to satisfy
     // path-to-regexp validation, but we don't want it in the final compiled URL
     if (needsNormalization) {
-      return (params: any) => {
+      return (params?: Parameters<typeof compiler>[0]) => {
         return stripNormalizedSeparators(compiler(params))
       }
     }
@@ -94,7 +94,7 @@ export function safeCompile(
         const compiler = compile(normalizedRoute, options)
 
         // Wrap the compiler to strip separators from output
-        return (params: any) => {
+        return (params?: Parameters<typeof compiler>[0]) => {
           return stripNormalizedSeparators(compiler(params))
         }
       } catch (retryError) {

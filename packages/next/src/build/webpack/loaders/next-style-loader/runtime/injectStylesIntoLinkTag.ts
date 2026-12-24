@@ -1,9 +1,9 @@
 /// <reference types="webpack/module.d.ts" />
 
 const getTarget = (() => {
-  const memo: any = {}
+  const memo: Record<string, Element | null> = {}
 
-  return function memorize(target: any) {
+  return function memorize(target: string) {
     if (typeof memo[target] === 'undefined') {
       let styleTarget = document.querySelector(target)
 
@@ -15,9 +15,7 @@ const getTarget = (() => {
         try {
           // This will throw an exception if access to iframe is blocked
           // due to cross-origin restrictions
-          // TODO(as-any): pre-existing cast, not yet reviewed
-          // eslint-disable-next-line @next/internal/no-as-any
-          styleTarget = (styleTarget as any).contentDocument.head
+          styleTarget = styleTarget.contentDocument!.head
         } catch (e) {
           // istanbul ignore next
           styleTarget = null
@@ -31,7 +29,13 @@ const getTarget = (() => {
   }
 })()
 
-module.exports = (url: any, options: any) => {
+module.exports = (
+  url: string,
+  options: {
+    attributes?: Record<string, string>
+    insert?: string | ((element: HTMLLinkElement) => void)
+  }
+) => {
   options = options || {}
   options.attributes =
     typeof options.attributes === 'object' ? options.attributes : {}
@@ -51,7 +55,7 @@ module.exports = (url: any, options: any) => {
   link.href = url
 
   Object.keys(options.attributes).forEach((key) => {
-    link.setAttribute(key, options.attributes[key])
+    link.setAttribute(key, options.attributes![key])
   })
 
   if (typeof options.insert === 'function') {
@@ -68,7 +72,7 @@ module.exports = (url: any, options: any) => {
     target.appendChild(link)
   }
 
-  return (newUrl: any) => {
+  return (newUrl?: string) => {
     if (typeof newUrl === 'string') {
       link.href = newUrl
     } else {

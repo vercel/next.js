@@ -1,6 +1,7 @@
 import '../../server/web/globals'
 import {
   adapter,
+  type AdapterOptions,
   type EdgeHandler,
   type NextRequestHint,
 } from '../../server/web/adapter'
@@ -43,7 +44,7 @@ import {
   type ParsedRequestHeaders,
 } from '../../server/route-modules/app-page/parse-request-headers'
 
-declare const incrementalCacheHandler: any
+declare const incrementalCacheHandler: AdapterOptions['incrementalCacheHandler']
 // OPTIONAL_IMPORT:incrementalCacheHandler
 // INJECT_RAW:cacheHandlerImports
 

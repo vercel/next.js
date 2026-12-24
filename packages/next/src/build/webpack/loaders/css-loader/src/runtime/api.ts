@@ -3,8 +3,26 @@
   Author Tobias Koppers @sokra
 */
 // css base code, injected by the css-loader
-module.exports = function (useSourceMap: any) {
-  var list: any[] = [] // return the list of modules as css string
+module.exports = function (useSourceMap: boolean) {
+  var list: [
+    string | number | null,
+    string,
+    string?,
+    { sources: string[]; sourceRoot?: string }?,
+  ][] & {
+    i?: (
+      modules:
+        | string
+        | [
+            string | number | null,
+            string,
+            string?,
+            { sources: string[]; sourceRoot?: string }?,
+          ][],
+      mediaQuery?: string,
+      dedupe?: boolean
+    ) => void
+  } = [] // return the list of modules as css string
 
   list.toString = function toString() {
     return this.map(function (item) {
@@ -18,13 +36,12 @@ module.exports = function (useSourceMap: any) {
     }).join('')
   } // import a list of modules into the list
 
-  // @ts-expect-error TODO: fix type
-  list.i = function (modules: any, mediaQuery: any, dedupe: any) {
+  list.i = function (modules, mediaQuery, dedupe) {
     if (typeof modules === 'string') {
       modules = [[null, modules, '']]
     }
 
-    var alreadyImportedModules: any = {}
+    var alreadyImportedModules: Record<string | number, boolean> = {}
 
     if (dedupe) {
       for (var i = 0; i < this.length; i++) {
@@ -37,9 +54,22 @@ module.exports = function (useSourceMap: any) {
     }
 
     for (var _i = 0; _i < modules.length; _i++) {
-      var item: any = [].concat(modules[_i])
+      var item = (
+        [] as (
+          | string
+          | number
+          | { sources: string[]; sourceRoot?: string }
+          | null
+          | undefined
+        )[]
+      ).concat(modules[_i]) as [
+        string | number | null,
+        string,
+        string?,
+        { sources: string[]; sourceRoot?: string }?,
+      ]
 
-      if (dedupe && alreadyImportedModules[item[0]]) {
+      if (dedupe && alreadyImportedModules[item[0] as string | number]) {
         continue
       }
 
@@ -58,7 +88,15 @@ module.exports = function (useSourceMap: any) {
   return list
 }
 
-function cssWithMappingToString(item: any, useSourceMap: any) {
+function cssWithMappingToString(
+  item: [
+    string | number | null,
+    string,
+    string?,
+    { sources: string[]; sourceRoot?: string }?,
+  ],
+  useSourceMap: boolean
+) {
   var content = item[1] || ''
 
   var cssMapping = item[3]
@@ -71,7 +109,7 @@ function cssWithMappingToString(item: any, useSourceMap: any) {
     var sourceMapping = toComment(cssMapping)
     var sourceURLs = cssMapping.sources.map(function (source: string) {
       return '/*# sourceURL='
-        .concat(cssMapping.sourceRoot || '')
+        .concat(cssMapping!.sourceRoot || '')
         .concat(source, ' */')
     })
     return [content].concat(sourceURLs).concat([sourceMapping]).join('\n')
@@ -80,7 +118,7 @@ function cssWithMappingToString(item: any, useSourceMap: any) {
   return [content].join('\n')
 } // Adapted from convert-source-map (MIT)
 
-function toComment(sourceMap: any) {
+function toComment(sourceMap: { sources: string[]; sourceRoot?: string }) {
   var base64 = btoa(unescape(encodeURIComponent(JSON.stringify(sourceMap))))
   var data =
     'sourceMappingURL=data:application/json;charset=utf-8;base64,'.concat(

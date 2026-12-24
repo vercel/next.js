@@ -61,19 +61,23 @@ export async function validateTurboNextConfig({
   let rawNextConfig: NextConfigComplete = {} as NextConfigComplete
 
   try {
-    rawNextConfig = interopDefault(
+    const loadedConfig = interopDefault(
       await loadConfig(configPhase, dir, {
         rawConfig: true,
       })
-    )
+    ) as
+      | NextConfigComplete
+      | ((
+          phase: string,
+          context: { defaultConfig: typeof defaultConfig }
+        ) => NextConfigComplete)
 
-    if (typeof rawNextConfig === 'function') {
-      // TODO(as-any): pre-existing cast, not yet reviewed
-      // eslint-disable-next-line @next/internal/no-as-any
-      rawNextConfig = (rawNextConfig as any)(configPhase, {
-        defaultConfig,
-      })
-    }
+    rawNextConfig =
+      typeof loadedConfig === 'function'
+        ? loadedConfig(configPhase, {
+            defaultConfig,
+          })
+        : loadedConfig
     hasWebpackConfig = Boolean(rawNextConfig.webpack)
     hasTurboConfig = Boolean(rawNextConfig.turbopack)
 

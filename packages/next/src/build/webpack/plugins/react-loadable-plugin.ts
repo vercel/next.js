@@ -29,28 +29,31 @@ import path from 'path'
 import { webpack, sources } from 'next/dist/compiled/webpack/webpack'
 import { DYNAMIC_CSS_MANIFEST } from '../../../shared/lib/constants'
 
-function getModuleId(compilation: any, module: any): string | number {
-  return compilation.chunkGraph.getModuleId(module)
+function getModuleId(
+  compilation: webpack.Compilation,
+  module: webpack.Module
+): string | number {
+  return compilation.chunkGraph.getModuleId(module)!
 }
 
 function getModuleFromDependency(
-  compilation: any,
-  dep: any
-): webpack.Module & { resource?: string } {
+  compilation: webpack.Compilation,
+  dep: webpack.Dependency
+): (webpack.Module & { resource?: string }) | null {
   return compilation.moduleGraph.getModule(dep)
 }
 
 function getOriginModuleFromDependency(
-  compilation: any,
-  dep: any
-): webpack.Module & { resource?: string } {
+  compilation: webpack.Compilation,
+  dep: webpack.Dependency
+): (webpack.Module & { resource?: string }) | undefined {
   return compilation.moduleGraph.getParentModule(dep)
 }
 
 function getChunkGroupFromBlock(
-  compilation: any,
-  block: any
-): webpack.Compilation['chunkGroups'] {
+  compilation: webpack.Compilation,
+  block: webpack.AsyncDependenciesBlock
+) {
   return compilation.chunkGraph.getBlockChunkGroup(block)
 }
 
@@ -81,7 +84,7 @@ function buildManifest(
   // import(`./module/${param}`) <- ImportContextDependency
 
   // Find all dependencies blocks which contains a `import()` dependency
-  const handleBlock = (block: any) => {
+  const handleBlock = (block: webpack.AsyncDependenciesBlock) => {
     block.blocks.forEach(handleBlock)
     const chunkGroup = getChunkGroupFromBlock(compilation, block)
     for (const dependency of block.dependencies) {
@@ -102,7 +105,7 @@ function buildManifest(
         // It's not perfect unique, but that will be fine for us.
         // We also need to construct the same in the babel plugin.
         const key = `${path.relative(projectSrcDir, originRequest)} -> ${
-          dependency.request
+          (dependency as webpack.dependencies.ModuleDependency).request
         }`
 
         // Capture all files that need to be loaded.
@@ -123,10 +126,7 @@ function buildManifest(
         // are already loaded. In this case we only need need
         // the module id and no files
         if (chunkGroup) {
-          // TODO(as-any): pre-existing cast, not yet reviewed
-          // eslint-disable-next-line @next/internal/no-as-any
-          for (const chunk of (chunkGroup as any)
-            .chunks as webpack.Compilation['chunks']) {
+          for (const chunk of chunkGroup.chunks) {
             chunk.files.forEach((file: string) => {
               if (
                 (file.endsWith('.js') || file.endsWith('.css')) &&
@@ -158,9 +158,8 @@ function buildManifest(
 
   manifest = Object.keys(manifest)
     .sort()
-    // TODO(as-any): pre-existing cast, not yet reviewed
-    // eslint-disable-next-line no-sequences, @next/internal/no-as-any
-    .reduce((a, c) => ((a[c] = manifest[c]), a), {} as any)
+    // eslint-disable-next-line no-sequences
+    .reduce((a, c) => ((a[c] = manifest[c]), a), {} as ReactLoadableManifest)
 
   return {
     reactLoadableManifest: manifest,
@@ -189,7 +188,7 @@ export class ReactLoadablePlugin {
     this.dev = opts.dev
   }
 
-  createAssets(compiler: any, compilation: any) {
+  createAssets(compiler: webpack.Compiler, compilation: webpack.Compilation) {
     const projectSrcDir = this.pagesOrAppDir
       ? path.dirname(this.pagesOrAppDir)
       : undefined

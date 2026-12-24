@@ -982,9 +982,11 @@ export function createAppPageEntrypoint({
         ))
 
       incrementalCache?.resetRequestCache()
-      // TODO(as-any): pre-existing cast, not yet reviewed
-      // eslint-disable-next-line @next/internal/no-as-any
-      ;(globalThis as any).__incrementalCache = incrementalCache
+      ;(
+        globalThis as typeof globalThis & {
+          __incrementalCache?: typeof incrementalCache
+        }
+      ).__incrementalCache = incrementalCache
 
       const doRender = async ({
         span,
@@ -1219,9 +1221,11 @@ export function createAppPageEntrypoint({
 
         // Keep recovery output separate from successful response cache entries.
         if ('error' in result) {
-          // TODO(as-any): pre-existing cast, not yet reviewed
-          // eslint-disable-next-line @next/internal/no-as-any
-          ;(req as any).fetchMetrics = result.result.metadata.fetchMetrics
+          ;(
+            req as IncomingMessage & {
+              fetchMetrics?: typeof result.result.metadata.fetchMetrics
+            }
+          ).fetchMetrics = result.result.metadata.fetchMetrics
           return result
         }
 
@@ -1257,9 +1261,9 @@ export function createAppPageEntrypoint({
         }
 
         // Pull any fetch metrics from the render onto the request.
-        // TODO(as-any): pre-existing cast, not yet reviewed
-        // eslint-disable-next-line @next/internal/no-as-any
-        ;(req as any).fetchMetrics = fetchMetrics
+        ;(
+          req as IncomingMessage & { fetchMetrics?: typeof fetchMetrics }
+        ).fetchMetrics = fetchMetrics
 
         // we don't throw static to dynamic errors in dev as isSSG
         // is a best guess in dev since we don't have the prerender pass

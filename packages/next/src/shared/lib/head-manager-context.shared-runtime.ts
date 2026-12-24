@@ -1,9 +1,10 @@
-import React from 'react'
+import React, { type JSX } from 'react'
+import type { HtmlProps } from './html-context.shared-runtime'
 
 export const HeadManagerContext: React.Context<{
-  updateHead?: (state: any) => void
-  mountedInstances?: any
-  updateScripts?: (state: any) => void
+  updateHead?: (state: JSX.Element[]) => void
+  mountedInstances?: Set<unknown>
+  updateScripts?: (state: HtmlProps['scriptLoader']) => void
   scripts?: any
   getIsSsr?: () => boolean
 

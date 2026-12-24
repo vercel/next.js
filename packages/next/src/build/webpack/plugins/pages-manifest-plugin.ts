@@ -43,14 +43,14 @@ export default class PagesManifestPlugin
     this.appDirEnabled = appDirEnabled
   }
 
-  async createAssets(compilation: any) {
+  async createAssets(compilation: webpack.Compilation) {
     const entrypoints = compilation.entrypoints
     const pages: PagesManifest = {}
     const appPaths: PagesManifest = {}
 
     for (const entrypoint of entrypoints.values()) {
       const pagePath = getRouteFromEntrypoint(
-        entrypoint.name,
+        entrypoint.name!,
         this.appDirEnabled
       )
 
@@ -81,7 +81,7 @@ export default class PagesManifestPlugin
       }
       file = normalizePathSep(file)
 
-      if (entrypoint.name.startsWith('app/')) {
+      if (entrypoint.name!.startsWith('app/')) {
         appPaths[pagePath] = file
       } else {
         pages[pagePath] = file

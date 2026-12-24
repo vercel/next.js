@@ -1,7 +1,7 @@
 import type webpack from 'webpack'
 
-export function stringifyRequest(
-  loaderContext: webpack.LoaderContext<any>,
+export function stringifyRequest<T>(
+  loaderContext: webpack.LoaderContext<T>,
   request: string
 ) {
   return JSON.stringify(

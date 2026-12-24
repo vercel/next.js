@@ -9,7 +9,7 @@ const dotsSpinner = {
 export default function createSpinner(
   text: string,
   options: ora.Options = {},
-  logFn: (...data: any[]) => void = console.log
+  logFn: (text: string) => void = console.log
 ) {
   let spinner: undefined | (ora.Ora & { setText: (text: string) => void })
 
@@ -32,7 +32,10 @@ export default function createSpinner(
     const origStop = spinner.stop.bind(spinner)
     const origStopAndPersist = spinner.stopAndPersist.bind(spinner)
 
-    const logHandle = (method: any, args: any[]) => {
+    const logHandle = (
+      method: typeof console.log,
+      args: Parameters<typeof console.log>
+    ) => {
       // Enter a new line before logging new message, to avoid
       // the new message shows up right after the spinner in the same line.
       const isInProgress = spinner?.isSpinning
@@ -49,9 +52,9 @@ export default function createSpinner(
       }
     }
 
-    console.log = (...args: any) => logHandle(origLog, args)
-    console.warn = (...args: any) => logHandle(origWarn, args)
-    console.error = (...args: any) => logHandle(origError, args)
+    console.log = (...args) => logHandle(origLog, args)
+    console.warn = (...args) => logHandle(origWarn, args)
+    console.error = (...args) => logHandle(origError, args)
 
     const resetLog = () => {
       console.log = origLog

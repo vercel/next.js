@@ -1,4 +1,3 @@
-// TODO: Remove use of `any` type.
 /*
 The MIT License (MIT)
 
@@ -26,8 +25,11 @@ import path from 'path'
 import fs from 'fs'
 
 const compose =
-  (f: any, g: any) =>
-  (...args: any[]) =>
+  <Args extends string[], Mid, Out>(
+    f: (arg: Mid) => Out,
+    g: (...args: Args) => Mid
+  ) =>
+  (...args: Args) =>
     f(g(...args))
 
 const simpleJoin = compose(path.normalize, path.join)
@@ -40,17 +42,17 @@ const simpleJoin = compose(path.normalize, path.join)
  * @type {function}
  */
 export const defaultJoin = createJoinForPredicate(function predicate(
-  _: any,
-  uri: any,
-  base: any,
-  i: any,
-  next: any
+  _,
+  uri,
+  base,
+  i,
+  next
 ) {
   const absolute = simpleJoin(base, uri)
   return fs.existsSync(absolute) ? absolute : next(i === 0 ? absolute : null)
 }, 'defaultJoin')
 
-function* createIterator(arr: any) {
+function* createIterator<T>(arr: T[]) {
   for (const i of arr) {
     yield i
   }
@@ -79,7 +81,15 @@ function* createIterator(arr: any) {
  */
 function createJoinForPredicate(
   /** predicate A function that tests values */
-  predicate: any,
+  predicate: (
+    filename: string,
+    uri: string,
+    base: string,
+    i: number,
+    next: (
+      fallback: string | null
+    ) => string[] & { isFound?: boolean; absolute?: string }
+  ) => string | (string[] & { isFound?: boolean; absolute?: string }),
   /** Optional name for the resulting join function */
   name: string
 ) {
@@ -90,7 +100,10 @@ function createJoinForPredicate(
     /** The current file being processed */
     filename: string,
     /** An options hash */
-    options: { debug?: any | boolean; root: string }
+    options: {
+      debug?: boolean | ((msg: string) => void)
+      root: string | boolean
+    }
   ) {
     const log = createDebugLogger(options.debug)
 
@@ -105,21 +118,23 @@ function createJoinForPredicate(
       /** A uri path, relative or absolute */
       uri: string,
       /** Optional absolute base path or iterator thereof */
-      baseOrIteratorOrAbsent: any
+      baseOrIteratorOrAbsent?: string | Iterator<string>
     ) {
       const iterator =
-        (typeof baseOrIteratorOrAbsent === 'undefined' &&
-          createIterator([options.root])) ||
-        (typeof baseOrIteratorOrAbsent === 'string' &&
-          createIterator([baseOrIteratorOrAbsent])) ||
-        baseOrIteratorOrAbsent
+        typeof baseOrIteratorOrAbsent === 'undefined'
+          ? createIterator([options.root])
+          : typeof baseOrIteratorOrAbsent === 'string'
+            ? createIterator([baseOrIteratorOrAbsent])
+            : baseOrIteratorOrAbsent
 
       const result = runIterator([])
-      log(createJoinMsg, [filename, uri, result, result.isFound])
+      log(createJoinMsg, [filename, uri, result, Boolean(result.isFound)])
 
       return typeof result.absolute === 'string' ? result.absolute : uri
 
-      function runIterator(accumulator: any) {
+      function runIterator(
+        accumulator: string[] & { isFound?: boolean; absolute?: string }
+      ): string[] & { isFound?: boolean; absolute?: string } {
         const nextItem = iterator.next()
         var base = !nextItem.done && nextItem.value
         if (typeof base === 'string') {
@@ -147,11 +162,11 @@ function createJoinForPredicate(
           return accumulator
         }
 
-        function next(fallback: any) {
+        function next(fallback: string | null) {
           return runIterator(
             Object.assign(
-              accumulator.concat(base),
-              typeof fallback === 'string' && { absolute: fallback }
+              accumulator.concat(base as string),
+              typeof fallback === 'string' ? { absolute: fallback } : {}
             )
           )
         }
@@ -231,19 +246,22 @@ exports.createJoinMsg = createJoinMsg
  */
 function createDebugLogger(
   /** A boolean or debug function */
-  debug: any | boolean
-): any {
+  debug?: boolean | ((msg: string) => void)
+) {
   const log = !!debug && (typeof debug === 'function' ? debug : console.log)
-  const cache: any = {}
+  const cache: Record<string, boolean> = {}
   return log ? actuallyLog : noop
 
   function noop() {}
 
-  function actuallyLog(msgFn: any, params: any) {
+  function actuallyLog<T extends unknown[]>(
+    msgFn: (...args: T) => string,
+    params: T
+  ) {
     const key = JSON.stringify(params)
     if (!cache[key]) {
       cache[key] = true
-      log(msgFn.apply(null, params))
+      ;(log as (msg: string) => void)(msgFn.apply(null, params))
     }
   }
 }

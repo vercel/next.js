@@ -1,9 +1,20 @@
+import type { webpack } from 'next/dist/compiled/webpack/webpack'
+import type { Span } from '../../../../trace'
 import path from 'path'
 import { stringifyRequest } from '../../stringify-request'
 
 const loaderApi = () => {}
 
-loaderApi.pitch = function loader(this: any, request: any): any {
+loaderApi.pitch = function loader(
+  this: webpack.LoaderContext<{
+    insert?: string | ((element: Node) => void)
+    injectType?: string
+    esModule?: boolean
+  }> & {
+    currentTraceSpan: Span
+  },
+  request: string
+) {
   const loaderSpan = this.currentTraceSpan.traceChild('next-style-loader')
 
   return loaderSpan.traceFn(() => {

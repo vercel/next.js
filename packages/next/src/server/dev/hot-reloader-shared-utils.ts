@@ -42,7 +42,7 @@ export async function getVersionInfo(): Promise<VersionInfo> {
     const { latest, canary } = await response.json()
 
     return parseVersionInfo({ installed, latest, canary })
-  } catch (e: any) {
+  } catch (e) {
     console.error(e)
     return { installed, staleness: 'unknown' }
   }

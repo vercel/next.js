@@ -145,7 +145,7 @@ function findFeatureInModule(module: webpack.Module): Feature | undefined {
  * dependency.
  */
 function findUniqueOriginModulesInConnections(
-  connections: Connection[],
+  connections: Iterable<Connection>,
   originModule: webpack.Module
 ): Set<unknown> {
   const originModules = new Set()
@@ -218,9 +218,7 @@ export class TelemetryPlugin implements webpack.WebpackPluginInstance {
                 continue
               }
               const connections =
-                // TODO(as-any): pre-existing cast, not yet reviewed
-                // eslint-disable-next-line @next/internal/no-as-any
-                (compilation as any).moduleGraph.getIncomingConnections(module)
+                compilation.moduleGraph.getIncomingConnections(module)
               const originModules = findUniqueOriginModulesInConnections(
                 connections,
                 module

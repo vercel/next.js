@@ -624,7 +624,7 @@ function createStagedRenderParamsImpl(
 }
 
 function createParamsPromiseFromTrigger(
-  trigger: Promise<any>,
+  trigger: Promise<string>,
   userspaceParams: Params
 ) {
   if (process.env.NODE_ENV === 'development') {

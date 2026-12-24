@@ -12,7 +12,7 @@ export type Dependencies = {
 
 export async function installDependencies(
   baseDir: string,
-  deps: any,
+  deps: MissingDependency[],
   dev: boolean = false
 ) {
   const packageManager = getPkgManager(baseDir)
@@ -32,7 +32,7 @@ export async function installDependencies(
 
     await install(
       path.resolve(baseDir),
-      deps.map((dep: MissingDependency) => dep.install ?? dep.pkg),
+      deps.map((dep) => dep.install ?? dep.pkg),
       { devDependencies: dev, isOnline, packageManager }
     )
     console.log()

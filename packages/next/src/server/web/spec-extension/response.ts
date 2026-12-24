@@ -454,7 +454,7 @@ export class NextResponse<Body = unknown> extends Response {
 // (both Node and Edge Runtime) while fast string/JSON responses skip undici
 // Response/ReadableStream allocation and still pass `instanceof NextResponse &&
 // instanceof Response`.
-const FastNextResponseProto: Record<string | symbol, any> = Object.create(
+const FastNextResponseProto: FastResponseInterop['proto'] = Object.create(
   NextResponse.prototype
 )
 

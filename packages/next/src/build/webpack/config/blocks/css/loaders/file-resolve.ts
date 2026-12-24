@@ -1,7 +1,9 @@
+import type { ConfigurationContext } from '../../../utils'
+
 export function cssFileResolve(
   url: string,
   _resourcePath: string,
-  urlImports: any
+  urlImports: ConfigurationContext['experimental']['urlImports']
 ) {
   if (url.startsWith('/')) {
     return false

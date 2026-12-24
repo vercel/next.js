@@ -1,4 +1,4 @@
-import type { ComponentType } from 'react'
+import type { ComponentType, ReactElement } from 'react'
 import type { DomainLocale } from '../../../server/config'
 import type { MittEmitter } from '../mitt'
 import type { ParsedUrlQuery } from 'querystring'
@@ -6,14 +6,22 @@ import type { RouterEvent } from '../../../client/router'
 import type { StyleSheetTuple } from '../../../client/page-loader'
 import type { UrlObject } from 'url'
 import type PageLoader from '../../../client/page-loader'
-import type { AppContextType, NextPageContext, NEXT_DATA } from '../utils'
+import type {
+  AppContextType,
+  AppTreeType,
+  NextPageContext,
+  NEXT_DATA,
+} from '../utils'
 import { removeTrailingSlash } from './utils/remove-trailing-slash'
 import {
   getClientBuildManifest,
   isAssetError,
   markAssetError,
 } from '../../../client/route-loader'
-import { handleClientScriptLoad } from '../../../client/script'
+import {
+  handleClientScriptLoad,
+  type ScriptProps,
+} from '../../../client/script'
 import isError, { getProperError } from '../../../lib/is-error'
 import { denormalizePagePath } from '../page-path/denormalize-page-path'
 import { normalizeLocalePath } from '../i18n/normalize-locale-path'
@@ -757,7 +765,7 @@ const getCancelledHandler = ({
 
   const handleCancelled = () => {
     if (cancelled) {
-      const error: any = new Error(
+      const error: Error & { cancelled?: boolean } = new Error(
         `Abort fetching component for route: "${route}"`
       )
       error.cancelled = true
@@ -788,7 +796,7 @@ export default class Router implements BaseRouter {
   pageLoader: PageLoader
   _bps: BeforePopStateCallback | undefined
   events: MittEmitter<RouterEvent>
-  _wrapApp: (App: AppComponent) => any
+  _wrapApp: (App: AppComponent) => AppTreeType
   isSsr: boolean
   _inFlightRoute?: string | undefined
   // Dev-only navigation tracking for HMR data refreshes.
@@ -844,10 +852,10 @@ export default class Router implements BaseRouter {
     }: {
       subscription: Subscription
       initialProps: any
-      pageLoader: any
+      pageLoader: PageLoader
       Component: ComponentType
       App: AppComponent
-      wrapApp: (WrapAppComponent: AppComponent) => any
+      wrapApp: (WrapAppComponent: AppComponent) => AppTreeType
       err?: Error
       isFallback: boolean
       locale?: string
@@ -947,9 +955,9 @@ export default class Router implements BaseRouter {
         }).then((matches) => {
           // if middleware matches we leave resolving to the change function
           // as the server needs to resolve for correct priority
-          // TODO(as-any): pre-existing cast, not yet reviewed
-          // eslint-disable-next-line @next/internal/no-as-any
-          ;(options as any)._shouldResolveHref = as !== pathname
+          ;(
+            options as TransitionOptions & { _shouldResolveHref?: boolean }
+          )._shouldResolveHref = as !== pathname
 
           this.changeState(
             'replaceState',
@@ -1328,9 +1336,8 @@ export default class Router implements BaseRouter {
     // WARNING: `_h` is an internal option for handing Next.js client-side
     // hydration. Your app should _never_ use this property. It may change at
     // any time without notice.
-    // TODO(as-any): pre-existing cast, not yet reviewed
-    // eslint-disable-next-line @next/internal/no-as-any
-    const isQueryUpdating = (options as any)._h === 1
+    const isQueryUpdating =
+      (options as TransitionOptions & { _h?: number })._h === 1
 
     if (!isQueryUpdating && !options.shallow) {
       if (process.env.NODE_ENV !== 'production') {
@@ -1342,9 +1349,8 @@ export default class Router implements BaseRouter {
 
     let shouldResolveHref =
       isQueryUpdating ||
-      // TODO(as-any): pre-existing cast, not yet reviewed
-      // eslint-disable-next-line @next/internal/no-as-any
-      (options as any)._shouldResolveHref ||
+      (options as TransitionOptions & { _shouldResolveHref?: boolean })
+        ._shouldResolveHref ||
       parsePath(url).pathname === parsePath(as).pathname
 
     const nextState = {
@@ -1593,12 +1599,16 @@ export default class Router implements BaseRouter {
     )
     if (
       (appRouterMarkerKey !== null &&
-        // TODO(as-any): pre-existing cast, not yet reviewed
-        // eslint-disable-next-line @next/internal/no-as-any
-        (this.components[appRouterMarkerKey] as any)?.__appRouter) ||
-      // TODO(as-any): pre-existing cast, not yet reviewed
-      // eslint-disable-next-line @next/internal/no-as-any
-      (this.components[route] as any)?.__appRouter
+        (
+          this.components[appRouterMarkerKey] as
+            | (PrivateRouteInfo & { __appRouter?: boolean })
+            | undefined
+        )?.__appRouter) ||
+      (
+        this.components[route] as
+          | (PrivateRouteInfo & { __appRouter?: boolean })
+          | undefined
+      )?.__appRouter
     ) {
       handleHardNavigation({ url: as, router: this })
       if (process.env.NODE_ENV !== 'production') {
@@ -1629,9 +1639,9 @@ export default class Router implements BaseRouter {
     }
 
     if (shouldResolveHref && pathname !== '/_error') {
-      // TODO(as-any): pre-existing cast, not yet reviewed
-      // eslint-disable-next-line @next/internal/no-as-any
-      ;(options as any)._shouldResolveHref = true
+      ;(
+        options as TransitionOptions & { _shouldResolveHref?: boolean }
+      )._shouldResolveHref = true
 
       if (process.env.__NEXT_HAS_REWRITES && as.startsWith('/')) {
         const rewritesResult = resolveRewrites(
@@ -1729,9 +1739,13 @@ export default class Router implements BaseRouter {
     // A config rewrite can resolve `href` to another pages route after the
     // marker guard above ran. That route can hold a marker from an earlier
     // prefetch, so check it again before `getRouteInfo()` reads the cache.
-    // TODO(as-any): pre-existing cast, not yet reviewed
-    // eslint-disable-next-line @next/internal/no-as-any
-    if ((this.components[route] as any)?.__appRouter) {
+    if (
+      (
+        this.components[route] as
+          | (PrivateRouteInfo & { __appRouter?: boolean })
+          | undefined
+      )?.__appRouter
+    ) {
       handleHardNavigation({ url: as, router: this })
       if (process.env.NODE_ENV !== 'production') {
         untrackDevNavigation(this, _navId)
@@ -1919,11 +1933,17 @@ export default class Router implements BaseRouter {
         }
       }
 
-      const component: any = routeInfo.Component
+      const component: ComponentType & {
+        unstable_scriptLoader?: () =>
+          | ReactElement<ScriptProps>
+          | ReactElement<ScriptProps>[]
+      } = routeInfo.Component
       if (component && component.unstable_scriptLoader) {
-        const scripts = [].concat(component.unstable_scriptLoader())
+        const scripts = ([] as ReactElement<ScriptProps>[]).concat(
+          component.unstable_scriptLoader()
+        )
 
-        scripts.forEach((script: any) => {
+        scripts.forEach((script) => {
           handleClientScriptLoad(script.props)
         })
       }
@@ -2187,7 +2207,7 @@ export default class Router implements BaseRouter {
   }
 
   async handleRouteInfoError(
-    err: Error & { code?: any; cancelled?: boolean },
+    err: Error & { code?: string | number; cancelled?: boolean },
     pathname: string,
     query: ParsedUrlQuery,
     as: string,
@@ -2243,9 +2263,7 @@ export default class Router implements BaseRouter {
             err,
             pathname,
             query,
-            // TODO(as-any): pre-existing cast, not yet reviewed
-            // eslint-disable-next-line @next/internal/no-as-any
-          } as any)
+          })
         } catch (gipErr) {
           console.error('Error in error page `getInitialProps`: ', gipErr)
           routeInfo.props = {}
@@ -2327,9 +2345,11 @@ export default class Router implements BaseRouter {
       // marker is not route info: it has no `Component` and no `props`, so
       // rendering it crashes `_app`. Treat it as a cache miss and fetch the
       // route info again; `change()` is responsible for the hard navigation.
-      // TODO(as-any): pre-existing cast, not yet reviewed
-      // eslint-disable-next-line @next/internal/no-as-any
-      if (existingInfo && (existingInfo as any).__appRouter) {
+      if (
+        existingInfo &&
+        (existingInfo as PrivateRouteInfo & { __appRouter?: boolean })
+          .__appRouter
+      ) {
         existingInfo = undefined
       }
 
@@ -2433,9 +2453,11 @@ export default class Router implements BaseRouter {
 
           // Check again the cache with the new destination.
           existingInfo = this.components[route]
-          // TODO(as-any): pre-existing cast, not yet reviewed
-          // eslint-disable-next-line @next/internal/no-as-any
-          if (existingInfo && (existingInfo as any).__appRouter) {
+          if (
+            existingInfo &&
+            (existingInfo as PrivateRouteInfo & { __appRouter?: boolean })
+              .__appRouter
+          ) {
             existingInfo = undefined
           }
           if (
@@ -2532,9 +2554,7 @@ export default class Router implements BaseRouter {
               locale,
               locales: this.locales,
               defaultLocale: this.defaultLocale,
-              // TODO(as-any): pre-existing cast, not yet reviewed
-              // eslint-disable-next-line @next/internal/no-as-any
-            } as any
+            }
           ),
         }
       })
@@ -2913,7 +2933,9 @@ export default class Router implements BaseRouter {
       }
 
       if (cancelled) {
-        const err: any = new Error('Loading initial props cancelled')
+        const err: Error & { cancelled?: boolean } = new Error(
+          'Loading initial props cancelled'
+        )
         err.cancelled = true
         throw err
       }
@@ -2924,7 +2946,7 @@ export default class Router implements BaseRouter {
 
   getInitialProps(
     Component: ComponentType,
-    ctx: NextPageContext
+    ctx: Omit<NextPageContext, 'AppTree'> & { AppTree?: AppTreeType }
   ): Promise<Record<string, any>> {
     const { Component: App } = this.components['/_app']
     const AppTree = this._wrapApp(App as AppComponent)
@@ -2933,7 +2955,7 @@ export default class Router implements BaseRouter {
       AppTree,
       Component,
       router: this,
-      ctx,
+      ctx: ctx as NextPageContext,
     })
   }
 

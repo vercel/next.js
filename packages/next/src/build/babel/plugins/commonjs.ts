@@ -11,9 +11,17 @@ export default function CommonJSModulePlugin(...args: any): PluginObj {
         exit(path: NodePath<types.Program>, state) {
           let foundModuleExports = false
           path.traverse({
-            MemberExpression(expressionPath: any) {
-              if (expressionPath.node.object.name !== 'module') return
-              if (expressionPath.node.property.name !== 'exports') return
+            MemberExpression(expressionPath) {
+              if (
+                expressionPath.node.object.type !== 'Identifier' ||
+                expressionPath.node.object.name !== 'module'
+              )
+                return
+              if (
+                expressionPath.node.property.type !== 'Identifier' ||
+                expressionPath.node.property.name !== 'exports'
+              )
+                return
               foundModuleExports = true
             },
           })

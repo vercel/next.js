@@ -9,9 +9,11 @@ export class OptionalPeerDependencyResolverPlugin {
       'OptionalPeerDependencyResolverPlugin',
       (request, resolveContext, callback) => {
         // if we've already recursed into this plugin, we want to skip it
-        // TODO(as-any): pre-existing cast, not yet reviewed
-        // eslint-disable-next-line @next/internal/no-as-any
-        if ((request as any)[pluginSymbol]) {
+        if (
+          (request as typeof request & { [pluginSymbol]?: boolean })[
+            pluginSymbol
+          ]
+        ) {
           return callback()
         }
 
@@ -29,13 +31,12 @@ export class OptionalPeerDependencyResolverPlugin {
           }
         }
 
+        const nextRequest = { ...request, [pluginSymbol]: true }
         resolver.doResolve(
           target,
           // when we call doResolve again, we need to make sure we don't
           // recurse into this plugin again
-          // TODO(as-any): pre-existing cast, not yet reviewed
-          // eslint-disable-next-line @next/internal/no-as-any
-          { ...request, [pluginSymbol]: true } as any,
+          nextRequest,
           null,
           resolveContext,
           (err, result) => {

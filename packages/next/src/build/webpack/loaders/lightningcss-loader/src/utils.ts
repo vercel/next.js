@@ -1,4 +1,4 @@
-let targetsCache: Record<string, any> = {}
+let targetsCache: Record<string, Record<string, number>> = {}
 
 /**
  * Convert a version number to a single 24-bit number
@@ -63,7 +63,7 @@ function browserslistToTargets(targets: Array<string>) {
   )
 }
 
-export const getTargets = (opts: { targets?: string[]; key: any }) => {
+export const getTargets = (opts: { targets?: string[]; key: string }) => {
   const cache = targetsCache[opts.key]
   if (cache) {
     return cache

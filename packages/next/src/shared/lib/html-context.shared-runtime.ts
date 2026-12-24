@@ -47,7 +47,7 @@ export type HtmlProps = {
   styles?: DocumentInitialProps['styles']
   head?: Array<JSX.Element | null>
   crossOrigin?: 'anonymous' | 'use-credentials' | '' | undefined
-  optimizeCss?: any
+  optimizeCss?: boolean | Record<string, unknown>
   nextConfigOutput?: 'standalone' | 'export'
   nextScriptWorkers?: boolean
   runtime?: ServerRuntime

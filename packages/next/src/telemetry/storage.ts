@@ -47,10 +47,10 @@ function getStorageDirectory(distDir: string): string | undefined {
   return undefined
 }
 
-function createConf(cwd?: string): Conf<any> | null {
+function createConf(cwd?: string): Conf<string | boolean> | null {
   try {
     // Conf can throw permission errors during initialization.
-    return new Conf({ projectName: 'nextjs', cwd })
+    return new Conf<string | boolean>({ projectName: 'nextjs', cwd })
   } catch {
     return null
   }
@@ -59,14 +59,19 @@ function createConf(cwd?: string): Conf<any> | null {
 export class Telemetry {
   readonly sessionId: string
 
-  private conf: Conf<any> | null
-  private preferencesConf: Conf<any> | null
+  private conf: ReturnType<typeof createConf>
+  private preferencesConf: ReturnType<typeof createConf>
   private distDir: string
   private loadProjectId: undefined | string | Promise<string>
-  private NEXT_TELEMETRY_DISABLED: any
-  private NEXT_TELEMETRY_DEBUG: any
+  private NEXT_TELEMETRY_DISABLED: string | undefined
+  private NEXT_TELEMETRY_DEBUG: string | undefined
 
-  private queue: Set<Promise<RecordObject>>
+  private queue: Set<
+    Promise<RecordObject> & {
+      _events?: TelemetryEvent[]
+      _controller?: AbortController
+    }
+  >
 
   constructor({
     distDir,
@@ -134,7 +139,7 @@ export class Telemetry {
   get anonymousId(): string {
     const val = this.conf && this.conf.get(TELEMETRY_KEY_ID)
     if (val) {
-      return val
+      return val as string
     }
 
     const generated = randomBytes(32).toString('hex')
@@ -145,7 +150,7 @@ export class Telemetry {
   get salt(): string {
     const val = this.conf && this.conf.get(TELEMETRY_KEY_SALT)
     if (val) {
-      return val
+      return val as string
     }
 
     const generated = randomBytes(16).toString('hex')
@@ -199,7 +204,10 @@ export class Telemetry {
     _events: TelemetryEvent | TelemetryEvent[],
     deferred?: boolean
   ): Promise<RecordObject> => {
-    const prom = (
+    const prom: Promise<RecordObject> & {
+      _events?: TelemetryEvent[]
+      _controller?: AbortController
+    } = (
       deferred
         ? // if we know we are going to immediately call
           // flushDetached we can skip starting the initial
@@ -232,9 +240,7 @@ export class Telemetry {
         return res
       })
 
-    // TODO(as-any): pre-existing cast, not yet reviewed
-    // eslint-disable-next-line @next/internal/no-as-any
-    ;(prom as any)._events = Array.isArray(_events) ? _events : [_events]
+    prom._events = Array.isArray(_events) ? _events : [_events]
     // Track this `Promise` so we can flush pending events
     this.queue.add(prom)
 
@@ -265,10 +271,10 @@ export class Telemetry {
     const allEvents: TelemetryEvent[] = events ?? []
 
     if (events === null) {
-      this.queue.forEach((item: any) => {
+      this.queue.forEach((item) => {
         try {
           item._controller?.abort()
-          allEvents.push(...item._events)
+          allEvents.push(...item._events!)
         } catch (_) {
           // if we fail to abort ignore this event
         }
@@ -326,7 +332,7 @@ export class Telemetry {
 
   private submitRecord = async (
     _events: TelemetryEvent | TelemetryEvent[]
-  ): Promise<any> => {
+  ): Promise<void> => {
     let events: TelemetryEvent[]
     if (Array.isArray(_events)) {
       events = _events
@@ -344,7 +350,7 @@ export class Telemetry {
       const meta = await getAnonymousMeta()
       // Return a promise that resolves after logging to ensure the output
       // is captured before the process exits (e.g., during flushDetached)
-      return new Promise((resolve) => {
+      return new Promise<void>((resolve) => {
         setTimeout(() => {
           // Print to standard error to simplify selecting the output
           events.forEach(({ eventName, payload }) =>

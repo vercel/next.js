@@ -1,4 +1,8 @@
-function isEqualLocals(a: any, b: any, isNamedExport: any) {
+function isEqualLocals(
+  a: Record<string, string>,
+  b: Record<string, string>,
+  isNamedExport?: boolean
+) {
   if ((!a && b) || (a && !b)) {
     return false
   }

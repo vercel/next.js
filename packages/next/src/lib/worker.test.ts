@@ -1,10 +1,11 @@
 import { PassThrough } from 'stream'
+import type { WorkerPoolOptions } from './worker/worker-pool'
 
-let latestPoolOptions: any | undefined
+let latestPoolOptions: WorkerPoolOptions | undefined
 let latestPoolInstance: WorkerPoolMock | undefined
 
 class WorkerPoolMock {
-  options: any
+  options: WorkerPoolOptions
   dispatches: Array<{ method: string; args: unknown[] }> = []
   _dispatchResult: unknown = undefined
   _dispatchError: Error | undefined = undefined
@@ -13,7 +14,7 @@ class WorkerPoolMock {
   _shutdownNow = false
   _shutdown = false
 
-  constructor(options: any) {
+  constructor(options: WorkerPoolOptions) {
     latestPoolOptions = options
     latestPoolInstance = this
     this.options = options
@@ -101,9 +102,7 @@ const overrideBooleanDescriptor = (
     if (descriptor) {
       Object.defineProperty(target, property, descriptor)
     } else {
-      // TODO(as-any): pre-existing cast, not yet reviewed
-      // eslint-disable-next-line @next/internal/no-as-any
-      delete (target as any)[property]
+      delete (target as Partial<NodeJS.WriteStream>)[property]
     }
   })
   Object.defineProperty(target, property, {
@@ -342,7 +341,13 @@ describe('lib/worker lazy spawning', () => {
     })
     worker.shutdownNow()
 
-    expect(latestPoolOptions?.maxRespawns).toBeUndefined()
+    expect(
+      (
+        latestPoolOptions as
+          | (WorkerPoolOptions & { maxRespawns?: unknown })
+          | undefined
+      )?.maxRespawns
+    ).toBeUndefined()
   })
 })
 
@@ -453,7 +458,7 @@ describe('lib/worker shutdown and shutdownNow', () => {
     const stderrWrites: string[] = []
     const stderrSpy = jest
       .spyOn(process.stderr, 'write')
-      .mockImplementation((chunk: any) => {
+      .mockImplementation((chunk) => {
         stderrWrites.push(chunk.toString())
         return stderrWrites.length > 1
       })
@@ -895,7 +900,7 @@ describe('lib/worker timeout and activity', () => {
     expect(latestPoolOptions?.onActivity).toBeUndefined()
 
     // Verify the custom-message path still fires it
-    latestPoolOptions.onCustomMessage({ type: 'activity' })
+    latestPoolOptions!.onCustomMessage!({ type: 'activity' })
     expect(onActivity).toHaveBeenCalledTimes(1)
 
     worker.shutdownNow()
@@ -913,11 +918,11 @@ describe('lib/worker timeout and activity', () => {
     })
 
     // Activity is triggered via onCustomMessage, not pool.onActivity
-    latestPoolOptions.onCustomMessage({ type: 'activity' })
+    latestPoolOptions!.onCustomMessage!({ type: 'activity' })
     expect(onActivity1).toHaveBeenCalledTimes(1)
 
     worker.setOnActivity(onActivity2)
-    latestPoolOptions.onCustomMessage({ type: 'activity' })
+    latestPoolOptions!.onCustomMessage!({ type: 'activity' })
     expect(onActivity2).toHaveBeenCalledTimes(1)
     // onActivity1 should not have been called again
     expect(onActivity1).toHaveBeenCalledTimes(1)
@@ -939,7 +944,7 @@ describe('lib/worker timeout and activity', () => {
     // Simulate a custom message with type=activity
     const onCustomMessage = latestPoolOptions?.onCustomMessage
     expect(onCustomMessage).toBeDefined()
-    onCustomMessage({ type: 'activity' })
+    onCustomMessage!({ type: 'activity' })
 
     expect(onActivity).toHaveBeenCalled()
   })
@@ -956,7 +961,7 @@ describe('lib/worker timeout and activity', () => {
     })
 
     const onCustomMessage = latestPoolOptions?.onCustomMessage
-    onCustomMessage({ type: 'other' })
+    onCustomMessage!({ type: 'other' })
 
     expect(onActivity).not.toHaveBeenCalled()
   })
@@ -1302,7 +1307,7 @@ describe('lib/worker recovery from killed workers', () => {
     const running = worker.stateful()
     await new Promise((resolve) => setImmediate(resolve))
     // An idle worker is killed with no budget left.
-    latestPoolInstance!.options.onExternalKill({
+    latestPoolInstance!.options.onExternalKill!({
       code: null,
       signal: 'SIGKILL',
       methods: [],
@@ -1332,7 +1337,7 @@ describe('lib/worker recovery from killed workers', () => {
   it('recovers from a kill while the worker was booting or idle', async () => {
     const onRecover = jest.fn()
     const { worker, recover, release } = createWorker({ onRecover })
-    const recovery = latestPoolInstance!.options.onExternalKill({
+    const recovery = latestPoolInstance!.options.onExternalKill!({
       code: null,
       signal: 'SIGKILL',
       methods: [],
@@ -1372,7 +1377,7 @@ describe('lib/worker recovery from killed workers', () => {
       return Promise.reject(new WorkerExitErrorMock(null, 'SIGKILL'))
     }
 
-    expect(latestPoolOptions.onExternalKill).toBeUndefined()
+    expect(latestPoolOptions!.onExternalKill).toBeUndefined()
     await expect(worker.compute()).rejects.toThrow(
       'Worker exited with code: null and signal: SIGKILL'
     )
@@ -1581,8 +1586,8 @@ describe('lib/worker workerName in error messages', () => {
     try {
       await worker.render()
       throw new Error('should have thrown')
-    } catch (err: any) {
-      expect(err.message).toBe(
+    } catch (err) {
+      expect((err as Error).message).toBe(
         'Next.js export worker exited with code: 1 and signal: null'
       )
     }
@@ -1606,8 +1611,10 @@ describe('lib/worker workerName in error messages', () => {
     try {
       await worker.render()
       throw new Error('should have thrown')
-    } catch (err: any) {
-      expect(err.message).toBe('Worker exited with code: 1 and signal: null')
+    } catch (err) {
+      expect((err as Error).message).toBe(
+        'Worker exited with code: 1 and signal: null'
+      )
     }
 
     worker.shutdownNow()

@@ -29,7 +29,7 @@ export class CopyFilePlugin {
   }
 
   apply(compiler: webpack.Compiler) {
-    compiler.hooks.thisCompilation.tap(PLUGIN_NAME, (compilation: any) => {
+    compiler.hooks.thisCompilation.tap(PLUGIN_NAME, (compilation) => {
       const cache = compilation.getCache('CopyFilePlugin')
       const hook = compilation.hooks.processAssets
       hook.tapPromise(
@@ -39,10 +39,10 @@ export class CopyFilePlugin {
         },
         async () => {
           if (cache) {
-            const cachedResult = await cache.getPromise(
-              this.filePath,
-              this.cacheKey
-            )
+            const cachedResult = await cache.getPromise<{
+              file: string
+              source: webpack.sources.RawSource
+            }>(this.filePath, this.cacheKey)
             if (cachedResult) {
               const { file, source } = cachedResult
               compilation.emitAsset(file, source, {

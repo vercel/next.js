@@ -85,7 +85,7 @@ type SpaFetchServerResponseResult = {
    * them. Null otherwise.
    */
   responseChunks: Array<Uint8Array> | null
-  debugInfo: Array<any> | null
+  debugInfo: Array<unknown> | null
   /**
    * Dev only: resolves once the server has flushed the shell-stage content to
    * the stream (or earlier, on a cache miss). The navigation defers revealing
@@ -455,7 +455,7 @@ function decodeNavigationResponse<T>(
   // cut a shell from them later. We skip this for partial responses, because
   // only a complete prerender has a shell we can use.
   responseChunks: Array<Uint8Array> | null
-): Promise<T> & { _debugInfo?: Array<any> } {
+): Promise<T> & { _debugInfo?: Array<unknown> } {
   let closed = false
   let reader: ReadableStreamDefaultReader<Uint8Array> | null = null
   let chunks: Array<Uint8Array> | null = null
@@ -546,7 +546,7 @@ function decodeNavigationResponse<T>(
   return createFromNextReadableStream<T>(stream, headers, {
     // Only a stream that closes on abort may end before the response does.
     allowPartialStream: signal !== undefined,
-  }) as Promise<T> & { _debugInfo?: Array<any> }
+  }) as Promise<T> & { _debugInfo?: Array<unknown> }
 }
 
 /**

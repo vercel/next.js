@@ -1,3 +1,4 @@
+import type { IncomingMessage } from 'node:http'
 import {
   NEXT_ROUTER_PREFETCH_HEADER,
   NEXT_ROUTER_SEGMENT_PREFETCH_HEADER,
@@ -86,7 +87,7 @@ describe('normalizeAppPageRequestUrl', () => {
 
 describe('applyAppPageRscRequestMetaFromHeaders', () => {
   it('sets RSC and prefetch request meta from headers', () => {
-    const req: TestRequest = {
+    const req: Pick<IncomingMessage, 'headers' | 'url'> = {
       headers: {
         [RSC_HEADER]: '1',
         [NEXT_ROUTER_PREFETCH_HEADER]: '1',
@@ -97,21 +98,17 @@ describe('applyAppPageRscRequestMetaFromHeaders', () => {
 
     applyAppPageRscRequestMetaFromHeaders(req)
 
-    // TODO(as-any): pre-existing cast, not yet reviewed
-    // eslint-disable-next-line @next/internal/no-as-any
-    expect(getRequestMeta(req as any, 'isRSCRequest')).toBe(true)
-    // TODO(as-any): pre-existing cast, not yet reviewed
-    // eslint-disable-next-line @next/internal/no-as-any
-    expect(getRequestMeta(req as any, 'isPrefetchRSCRequest')).toBe(true)
-    // TODO(as-any): pre-existing cast, not yet reviewed
-    // eslint-disable-next-line @next/internal/no-as-any
-    expect(getRequestMeta(req as any, 'segmentPrefetchRSCRequest')).toBe(
-      '/_tree'
+    expect(getRequestMeta(req as IncomingMessage, 'isRSCRequest')).toBe(true)
+    expect(getRequestMeta(req as IncomingMessage, 'isPrefetchRSCRequest')).toBe(
+      true
     )
+    expect(
+      getRequestMeta(req as IncomingMessage, 'segmentPrefetchRSCRequest')
+    ).toBe('/_tree')
   })
 
   it('uses the first segment prefetch header value when provided as an array', () => {
-    const req: TestRequest = {
+    const req: Pick<IncomingMessage, 'headers' | 'url'> = {
       headers: {
         [RSC_HEADER]: '1',
         [NEXT_ROUTER_PREFETCH_HEADER]: '1',
@@ -122,10 +119,8 @@ describe('applyAppPageRscRequestMetaFromHeaders', () => {
 
     applyAppPageRscRequestMetaFromHeaders(req)
 
-    // TODO(as-any): pre-existing cast, not yet reviewed
-    // eslint-disable-next-line @next/internal/no-as-any
-    expect(getRequestMeta(req as any, 'segmentPrefetchRSCRequest')).toBe(
-      '/_tree'
-    )
+    expect(
+      getRequestMeta(req as IncomingMessage, 'segmentPrefetchRSCRequest')
+    ).toBe('/_tree')
   })
 })

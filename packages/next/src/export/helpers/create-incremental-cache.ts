@@ -1,5 +1,8 @@
 import path from 'path'
-import { IncrementalCache } from '../../server/lib/incremental-cache'
+import {
+  IncrementalCache,
+  type CacheHandler as CacheHandlerClass,
+} from '../../server/lib/incremental-cache'
 import { hasNextSupport } from '../../server/ci-info'
 import { nodeFs } from '../../server/lib/node-fs-methods'
 import { interopDefault } from '../../lib/interop-default'
@@ -30,7 +33,7 @@ export async function createIncrementalCache({
   cacheHandlers?: Record<string, string | undefined>
 }) {
   // Custom cache handler overrides.
-  let CacheHandler: any
+  let CacheHandler: typeof CacheHandlerClass | undefined
   if (cacheHandler) {
     CacheHandler = interopDefault(
       await import(formatDynamicImportPath(dir, cacheHandler)).then(
@@ -81,9 +84,11 @@ export async function createIncrementalCache({
     minimalMode: hasNextSupport,
   })
 
-  // TODO(as-any): pre-existing cast, not yet reviewed
-  // eslint-disable-next-line @next/internal/no-as-any
-  ;(globalThis as any).__incrementalCache = incrementalCache
+  ;(
+    globalThis as typeof globalThis & {
+      __incrementalCache?: IncrementalCache
+    }
+  ).__incrementalCache = incrementalCache
 
   return incrementalCache
 }

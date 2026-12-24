@@ -37,7 +37,7 @@ export async function buildConfiguration(
     isEdgeRuntime: boolean
     targetWeb: boolean
     assetPrefix: string
-    sassOptions: any
+    sassOptions: NextConfigComplete['sassOptions']
     productionBrowserSourceMaps: boolean
     transpilePackages: NextConfigComplete['transpilePackages']
     // @ts-expect-error TODO: remove any

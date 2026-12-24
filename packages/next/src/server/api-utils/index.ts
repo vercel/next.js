@@ -41,10 +41,10 @@ export function wrapApiHandler<T extends (...args: any[]) => any>(
  * @param res response object
  * @param statusCode `HTTP` status code of response
  */
-export function sendStatusCode(
-  res: NextApiResponse,
+export function sendStatusCode<T>(
+  res: NextApiResponse<T>,
   statusCode: number
-): NextApiResponse<any> {
+): NextApiResponse<T> {
   res.statusCode = statusCode
   return res
 }
@@ -55,11 +55,11 @@ export function sendStatusCode(
  * @param [statusOrUrl] `HTTP` status code of redirect
  * @param url URL of redirect
  */
-export function redirect(
-  res: NextApiResponse,
+export function redirect<T>(
+  res: NextApiResponse<T>,
   statusOrUrl: string | number,
   url?: string
-): NextApiResponse<any> {
+): NextApiResponse<T> {
   if (typeof statusOrUrl === 'string') {
     url = statusOrUrl
     statusOrUrl = 307

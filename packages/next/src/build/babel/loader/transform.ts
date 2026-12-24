@@ -2,6 +2,10 @@
  * Partially adapted from @babel/core (MIT license).
  */
 
+import type {
+  BabelFile,
+  PluginPass as BabelPluginPass,
+} from 'next/dist/compiled/babel/core'
 import traverse from 'next/dist/compiled/babel/traverse'
 import generate, {
   type GeneratorResult,
@@ -11,19 +15,27 @@ import normalizeOpts from 'next/dist/compiled/babel/core-lib-normalize-opts'
 import loadBlockHoistPlugin from 'next/dist/compiled/babel/core-lib-block-hoist-plugin'
 import PluginPass from 'next/dist/compiled/babel/core-lib-plugin-pass'
 
-import getConfig from './get-config'
+import getConfig, {
+  type BabelPlugin,
+  type BabelPluginPassList,
+  type ResolvedBabelConfig,
+} from './get-config'
 import { consumeIterator } from './util'
 import type { Span } from '../../../trace'
-import type { NextJsLoaderContext } from './types'
+import type { NextBabelLoaderOptions, NextJsLoaderContext } from './types'
 import type { SourceMap } from './util'
 
-function getTraversalParams(file: any, pluginPairs: any[]) {
-  const passPairs = []
-  const passes = []
+function getTraversalParams(file: BabelFile, pluginPairs: BabelPluginPassList) {
+  const passPairs: Array<[BabelPlugin, BabelPluginPass]> = []
+  const passes: BabelPluginPass[] = []
   const visitors = []
 
   for (const plugin of pluginPairs.concat(loadBlockHoistPlugin())) {
-    const pass = new PluginPass(file, plugin.key, plugin.options)
+    const pass: BabelPluginPass = new PluginPass(
+      file,
+      plugin.key,
+      plugin.options
+    )
     passPairs.push([plugin, pass])
     passes.push(pass)
     visitors.push(plugin.visitor)
@@ -32,7 +44,10 @@ function getTraversalParams(file: any, pluginPairs: any[]) {
   return { passPairs, passes, visitors }
 }
 
-function invokePluginPre(file: any, passPairs: any[]) {
+function invokePluginPre(
+  file: BabelFile,
+  passPairs: Array<[BabelPlugin, BabelPluginPass]>
+) {
   for (const [{ pre }, pass] of passPairs) {
     if (pre) {
       pre.call(pass, file)
@@ -40,7 +55,10 @@ function invokePluginPre(file: any, passPairs: any[]) {
   }
 }
 
-function invokePluginPost(file: any, passPairs: any[]) {
+function invokePluginPost(
+  file: BabelFile,
+  passPairs: Array<[BabelPlugin, BabelPluginPass]>
+) {
   for (const [{ post }, pass] of passPairs) {
     if (post) {
       post.call(pass, file)
@@ -48,7 +66,11 @@ function invokePluginPost(file: any, passPairs: any[]) {
   }
 }
 
-function transformAstPass(file: any, pluginPairs: any[], parentSpan: Span) {
+function transformAstPass(
+  file: BabelFile,
+  pluginPairs: BabelPluginPassList,
+  parentSpan: Span
+) {
   const { passPairs, passes, visitors } = getTraversalParams(file, pluginPairs)
 
   invokePluginPre(file, passPairs)
@@ -66,7 +88,11 @@ function transformAstPass(file: any, pluginPairs: any[], parentSpan: Span) {
   invokePluginPost(file, passPairs)
 }
 
-function transformAst(file: any, babelConfig: any, parentSpan: Span) {
+function transformAst(
+  file: BabelFile,
+  babelConfig: ResolvedBabelConfig,
+  parentSpan: Span
+) {
   for (const pluginPairs of babelConfig.passes) {
     transformAstPass(file, pluginPairs, parentSpan)
   }
@@ -76,7 +102,7 @@ export default async function transform(
   ctx: NextJsLoaderContext,
   source: string,
   inputSourceMap: SourceMap | null | undefined,
-  loaderOptions: any,
+  loaderOptions: NextBabelLoaderOptions,
   filename: string,
   target: string,
   parentSpan: Span
@@ -96,7 +122,7 @@ export default async function transform(
   getConfigSpan.stop()
 
   const normalizeSpan = parentSpan.traceChild('babel-turbo-normalize-file')
-  const file = consumeIterator(
+  const file = consumeIterator<BabelFile>(
     normalizeFile(babelConfig.passes, normalizeOpts(babelConfig), source)
   )
   normalizeSpan.stop()
@@ -106,7 +132,11 @@ export default async function transform(
   transformSpan.stop()
 
   const generateSpan = parentSpan.traceChild('babel-turbo-generate')
-  const { code, map } = generate(file.ast, file.opts.generatorOpts, file.code)
+  const { code, map } = generate(
+    file.ast,
+    file.opts.generatorOpts ?? undefined,
+    file.code
+  )
   generateSpan.stop()
 
   return { code, map }

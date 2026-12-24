@@ -1,3 +1,4 @@
+import type { ParsedUrlQuery } from 'querystring'
 import { isMetadataPage } from './is-metadata-route'
 import path from '../../shared/lib/isomorphic/path'
 import { interpolateDynamicPath } from '../../server/server-utils'
@@ -140,7 +141,7 @@ export function getStaticMetadataPrerenderPathname(
  */
 export function fillMetadataSegment(
   segment: string,
-  params: any,
+  params: ParsedUrlQuery,
   lastSegment: string,
   isStatic: boolean
 ) {

@@ -150,7 +150,7 @@ export function toNodeOutgoingHttpHeaders(
 export function validateURL(url: string | URL): string {
   try {
     return String(new URL(String(url)))
-  } catch (error: any) {
+  } catch (error) {
     throw new Error(
       `URL is malformed "${String(
         url

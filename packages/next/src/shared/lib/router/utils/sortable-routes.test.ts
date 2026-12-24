@@ -475,7 +475,7 @@ describe('sortSortableRouteObjects', () => {
   })
 
   it('should handle empty array', () => {
-    const objects: any[] = []
+    const objects: Array<{ path: string }> = []
 
     const sorted = sortSortableRouteObjects(objects, (obj) => ({
       sourcePage: obj.path,
@@ -695,7 +695,7 @@ describe('sortPageObjects', () => {
   })
 
   it('should handle empty array', () => {
-    const objects: any[] = []
+    const objects: Array<{ route: string }> = []
     const sorted = sortPageObjects(objects, (obj) => obj.route)
     expect(sorted).toEqual([])
   })

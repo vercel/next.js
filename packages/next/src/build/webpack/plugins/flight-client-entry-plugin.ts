@@ -248,7 +248,7 @@ export class FlightClientEntryPlugin {
     )
 
     compiler.hooks.afterCompile.tap(PLUGIN_NAME, (compilation) => {
-      const recordModule = (modId: string, mod: any) => {
+      const recordModule = (modId: string, mod: webpack.NormalModule) => {
         // Match Resource is undefined unless an import is using the inline match resource syntax
         // https://webpack.js.org/api/loaders/#inline-matchresource
         const modPath = mod.matchResource || mod.resourceResolveData?.path
@@ -579,7 +579,9 @@ export class FlightClientEntryPlugin {
     // Wait for action entries to be added.
     await Promise.all(addActionEntryList)
 
-    const addedClientActionEntryList: Promise<any>[] = []
+    const addedClientActionEntryList: Array<
+      ReturnType<typeof this.injectActionEntry>
+    > = []
     const actionMapsPerClientEntry: Record<
       string,
       Map<string, ActionIdNamePair[]>
@@ -668,7 +670,7 @@ export class FlightClientEntryPlugin {
       resolvedModule,
     }: {
       entryRequest: string
-      resolvedModule: any
+      resolvedModule: webpack.Module | null
     }) => {
       const collectActionsInDep = (mod: webpack.NormalModule): void => {
         if (!mod) return
@@ -701,7 +703,7 @@ export class FlightClientEntryPlugin {
 
         // Collect used exported actions transversely.
         getModuleReferencesInOrder(mod, compilation.moduleGraph).forEach(
-          (connection: any) => {
+          (connection) => {
             collectActionsInDep(
               connection.resolvedModule as webpack.NormalModule
             )
@@ -715,7 +717,7 @@ export class FlightClientEntryPlugin {
         !entryRequest.includes('next-flight-action-entry-loader')
       ) {
         // Traverse the module graph to find all client components.
-        collectActionsInDep(resolvedModule)
+        collectActionsInDep(resolvedModule as webpack.NormalModule)
       }
     }
 
@@ -751,7 +753,7 @@ export class FlightClientEntryPlugin {
   }: {
     entryRequest: string
     compilation: webpack.Compilation
-    resolvedModule: any /* Dependency */
+    resolvedModule: webpack.Module | null
   }): {
     cssImports: CssImports
     clientComponentImports: ClientComponentImports
@@ -835,24 +837,30 @@ export class FlightClientEntryPlugin {
       }
 
       getModuleReferencesInOrder(mod, compilation.moduleGraph).forEach(
-        (connection: any) => {
+        (connection) => {
           let dependencyIds: string[] = []
 
           // `ids` are the identifiers that are imported from the dependency,
           // if it's present, it's an array of strings.
-          if (connection.dependency?.ids) {
-            dependencyIds.push(...connection.dependency.ids)
+          const dep = connection.dependency as webpack.Dependency & {
+            ids?: string[]
+          }
+          if (dep?.ids) {
+            dependencyIds.push(...dep.ids)
           } else {
             dependencyIds = ['*']
           }
 
-          filterClientComponents(connection.resolvedModule, dependencyIds)
+          filterClientComponents(
+            connection.resolvedModule as webpack.NormalModule,
+            dependencyIds
+          )
         }
       )
     }
 
     // Traverse the module graph to find all client components.
-    filterClientComponents(resolvedModule, [])
+    filterClientComponents(resolvedModule as webpack.NormalModule, [])
 
     return {
       clientComponentImports,
@@ -881,8 +889,8 @@ export class FlightClientEntryPlugin {
     absolutePagePath?: string
   }): [
     shouldInvalidate: boolean,
-    addSSREntryPromise: Promise<void>,
-    addRSCEntryPromise: Promise<void>,
+    addSSREntryPromise: Promise<webpack.Module | null | undefined>,
+    addRSCEntryPromise: Promise<webpack.Module | null | undefined>,
     ssrDep: ReturnType<typeof webpack.EntryPlugin.createDependency>,
   ] {
     const bundler = getWebpackBundler()
@@ -1067,7 +1075,7 @@ export class FlightClientEntryPlugin {
     context: string,
     dependency: webpack.Dependency,
     options: webpack.EntryOptions
-  ): Promise<any> /* Promise<module> */ {
+  ): Promise<webpack.Module | null | undefined> {
     return new Promise((resolve, reject) => {
       if ('rspack' in compilation.compiler) {
         compilation.addInclude(context, dependency, options, (err, module) => {
@@ -1094,16 +1102,16 @@ export class FlightClientEntryPlugin {
             dependency,
             contextInfo: { issuerLayer: options.layer },
           },
-          (err: any, module: any) => {
+          (err, module) => {
             if (err) {
               compilation.hooks.failedEntry.call(dependency, options, err)
               return reject(err)
             }
 
-            compilation.hooks.succeedEntry.call(dependency, options, module)
+            compilation.hooks.succeedEntry.call(dependency, options, module!)
 
             compilation.moduleGraph
-              .getExportsInfo(module)
+              .getExportsInfo(module!)
               .setUsedInUnknownWay(
                 this.isEdgeServer
                   ? EDGE_RUNTIME_WEBPACK

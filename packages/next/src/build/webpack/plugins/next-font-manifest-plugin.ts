@@ -133,7 +133,7 @@ export class NextFontManifestPlugin {
 
             // Get font files from the chunks included in the entrypoint.
             const fontFiles: string[] = entrypoint.chunks
-              .flatMap((chunk: any) => [...chunk.auxiliaryFiles])
+              .flatMap((chunk) => [...chunk.auxiliaryFiles])
               .filter((file: string) =>
                 /\.(woff|woff2|eot|ttf|otf)$/.test(file)
               )

@@ -51,16 +51,16 @@ export function decodeFromBase64<T extends object>(str: string): T {
   return JSON.parse(Buffer.from(str, 'base64').toString('utf8'))
 }
 
-export async function getLoaderModuleNamedExports(
+export async function getLoaderModuleNamedExports<T>(
   resourcePath: string,
-  context: webpack.LoaderContext<any>
+  context: webpack.LoaderContext<T>
 ): Promise<string[]> {
   return (await getLoaderModuleExports(resourcePath, context)).namedExports
 }
 
-export async function getLoaderModuleExports(
+export async function getLoaderModuleExports<T>(
   resourcePath: string,
-  context: webpack.LoaderContext<any>
+  context: webpack.LoaderContext<T>
 ): Promise<{ namedExports: string[]; hasDefaultExport: boolean | undefined }> {
   if (process.env.NEXT_RSPACK) {
     // Currently, the loadModule method is not supported in Rspack.
@@ -72,16 +72,13 @@ export async function getLoaderModuleExports(
     }
   }
 
-  const mod = await new Promise<webpack.NormalModule>((res, rej) => {
-    context.loadModule(
-      resourcePath,
-      (err: null | Error, _source: any, _sourceMap: any, module: any) => {
-        if (err) {
-          return rej(err)
-        }
-        res(module)
+  const mod = await new Promise<webpack.Module>((res, rej) => {
+    context.loadModule(resourcePath, (err, _source, _sourceMap, module) => {
+      if (err) {
+        return rej(err)
       }
-    )
+      res(module!)
+    })
   })
 
   const namedExports: string[] = []

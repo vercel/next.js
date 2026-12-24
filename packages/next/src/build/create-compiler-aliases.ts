@@ -21,7 +21,7 @@ import { browserVariantModules } from './browser-variant-modules'
 import { shouldUseReactServerCondition } from './utils'
 
 interface CompilerAliases {
-  [alias: string]: string | string[]
+  [alias: string]: string | false | string[]
 }
 
 const isReact19 = typeof React.use === 'function'
@@ -236,10 +236,8 @@ export function createWebpackAliases({
           ],
         }),
 
-    // disable typechecker, webpack5 allows aliases to be set to false to create a no-op module
-    // TODO(as-any): pre-existing cast, not yet reviewed
-    // eslint-disable-next-line @next/internal/no-as-any
-    'private-next-empty-module': false as any,
+    // webpack5 allows aliases to be set to false to create a no-op module
+    'private-next-empty-module': false,
 
     [DOT_NEXT_ALIAS]: distDir,
     ...(isClient || isEdgeServer ? getOptimizedModuleAliases() : {}),

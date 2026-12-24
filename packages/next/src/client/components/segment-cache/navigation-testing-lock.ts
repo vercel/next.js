@@ -90,12 +90,20 @@ function writeCookieValue(value: InstantCookie): void {
   // clears any such entry once the lock is released (see the `event.deleted`
   // loop below).
   const lockAtCall = lockState
-  cookieStore.get(NEXT_INSTANT_TEST_COOKIE).then((existing: any) => {
-    if (existing && lockState === lockAtCall && lockAtCall !== null) {
-      lastCookieOptions = { domain: existing.domain, path: existing.path }
-      writeDocumentCookie(value, existing)
-    }
-  })
+  cookieStore
+    .get(NEXT_INSTANT_TEST_COOKIE)
+    .then(
+      (
+        existing:
+          | (CookieListItem & { domain?: string | null; path?: string | null })
+          | null
+      ) => {
+        if (existing && lockState === lockAtCall && lockAtCall !== null) {
+          lastCookieOptions = { domain: existing.domain, path: existing.path }
+          writeDocumentCookie(value, existing)
+        }
+      }
+    )
 }
 
 /**
@@ -398,7 +406,7 @@ export function startListeningForInstantNavigationCookie(): void {
     if (typeof cookieStore !== 'undefined') {
       // If the cookie was already cleared during the MPA page
       // transition, reload to get the full dynamic page.
-      cookieStore.get(NEXT_INSTANT_TEST_COOKIE).then((cookie: any) => {
+      cookieStore.get(NEXT_INSTANT_TEST_COOKIE).then((cookie) => {
         if (!cookie) {
           window.location.reload()
         }

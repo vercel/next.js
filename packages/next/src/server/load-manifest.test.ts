@@ -129,7 +129,9 @@ describe('evalManifest', () => {
       'globalThis.__RSC_MANIFEST = { "/page": { chunks: ["a.js"] } };'
     )
 
-    const result = evalManifest<any>('path/to/manifest.js', true, cache)
+    const result = evalManifest<{
+      __RSC_MANIFEST: Record<string, { chunks: string[] }>
+    }>('path/to/manifest.js', true, cache)
     expect(Object.isFrozen(result.__RSC_MANIFEST['/page'].chunks)).toBe(true)
     expect(evalManifest('path/to/manifest.js', true, cache)).toBe(result)
     expect(readFileSync).toHaveBeenCalledTimes(1)

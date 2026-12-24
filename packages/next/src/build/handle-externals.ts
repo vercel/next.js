@@ -54,7 +54,7 @@ export async function resolveExternal(
     resolveContext: string,
     resolveRequest: string
   ) => Promise<[string | null, boolean]>,
-  isLocalCallback?: (res: string) => any,
+  isLocalCallback?: (res: string) => string | undefined,
   baseResolveCheck = true,
   esmResolveOptions: any = NODE_ESM_RESOLVE_OPTIONS,
   nodeResolveOptions: any = NODE_RESOLVE_OPTIONS,
@@ -150,7 +150,7 @@ export function makeExternalHandler({
     dependencyType: string,
     layer: WebpackLayerName | null,
     getResolve: (
-      options: any
+      options: ResolveOptions
     ) => (
       resolveContext: string,
       resolveRequest: string

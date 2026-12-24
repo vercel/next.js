@@ -119,10 +119,10 @@ export function stripNormalizedSeparators(pathname: string): string {
  * Strips normalization separators from extracted route parameters.
  * Used by both server and client code to clean up parameters after route matching.
  */
-export function stripParameterSeparators(
-  params: Record<string, any>
-): Record<string, any> {
-  let cleaned: Record<string, any> | undefined
+export function stripParameterSeparators<T extends Record<string, unknown>>(
+  params: T
+): T {
+  let cleaned: Record<string, unknown> | undefined
   for (const key in params) {
     const value = params[key]
     if (typeof value === 'string') {
@@ -155,5 +155,5 @@ export function stripParameterSeparators(
   // with the server (Node.js) target, but it is also bundled into the client
   // via `shared/lib/router/utils/route-match-utils`, so it must stay
   // compatible with older browsers (see test/production/escheck-output).
-  return cleaned || params
+  return (cleaned || params) as T
 }

@@ -8,9 +8,14 @@
  */
 
 import type { PostponedState, PrerenderOptions } from 'react-dom/static'
-import { resume, renderToReadableStream } from 'react-dom/server'
+import {
+  resume,
+  renderToReadableStream,
+  type ReactDOMServerReadableStream,
+} from 'react-dom/server'
 import { prerender } from 'react-dom/static'
 import type { renderToReadableStream as flightRenderToReadableStream } from 'react-server-dom-webpack/server'
+import type { prerender as flightPrerender } from 'react-server-dom-webpack/static'
 
 import {
   type ContinueStaticFallbackPrerenderOptions,
@@ -67,7 +72,7 @@ export type FlightComponentMod = {
 }
 
 export type ServerPrerenderComponentMod = {
-  prerender: (...args: any[]) => Promise<any>
+  prerender: typeof flightPrerender
 }
 
 export type FlightPayload = Parameters<FlightRenderToReadableStream>[0]
@@ -100,17 +105,12 @@ export function continueFizzStream(
   renderStream: AnyStream,
   opts: ContinueFizzStreamOptions
 ): Promise<AnyStream> {
-  return webContinueFizzStream(
-    // TODO(as-any): pre-existing cast, not yet reviewed
-    // eslint-disable-next-line @next/internal/no-as-any
-    renderStream as ReadableStream<Uint8Array> as any,
-    {
-      ...opts,
-      inlinedDataStream: opts.inlinedDataStream as
-        | ReadableStream<Uint8Array>
-        | undefined,
-    }
-  )
+  return webContinueFizzStream(renderStream as ReactDOMServerReadableStream, {
+    ...opts,
+    inlinedDataStream: opts.inlinedDataStream as
+      | ReadableStream<Uint8Array>
+      | undefined,
+  })
 }
 
 export async function continueStaticPrerender(
@@ -298,7 +298,7 @@ export async function resumeToFizzStream(
 
 export function getServerPrerender(
   ComponentMod: ServerPrerenderComponentMod
-): (...args: any[]) => any {
+): ServerPrerenderComponentMod['prerender'] {
   return ComponentMod.prerender
 }
 

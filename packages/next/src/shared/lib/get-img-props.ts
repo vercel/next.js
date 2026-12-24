@@ -333,9 +333,7 @@ export function getImgProps(
 
   // Remove property so it's not spread on <img> element
   delete rest.loader
-  // TODO(as-any): pre-existing cast, not yet reviewed
-  // eslint-disable-next-line @next/internal/no-as-any
-  delete (rest as any).srcSet
+  delete (rest as { srcSet?: string }).srcSet
 
   // This special value indicates that the user
   // didn't define a "loader" prop or "loader" config.

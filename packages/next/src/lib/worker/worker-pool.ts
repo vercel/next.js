@@ -19,6 +19,8 @@ import {
   PARENT_MESSAGE_READY,
   PARENT_MESSAGE_LOAD_ERROR,
   type ParentMessage,
+  type ParentMessageClientError,
+  type ParentMessageLoadError,
   type ChildMessageInitialize,
 } from './types'
 
@@ -1054,12 +1056,7 @@ export class WorkerPool {
    * copied onto the error instance. A thrown non-object value (e.g. a string)
    * is passed through as-is.
    */
-  private _deserializeError(
-    message: Extract<
-      ParentMessage,
-      [typeof PARENT_MESSAGE_CLIENT_ERROR, ...any]
-    >
-  ): unknown {
+  private _deserializeError(message: ParentMessageClientError): unknown {
     const [, , errorName, errorMessage, errorStack, errorProperties] = message
 
     if (errorProperties === null || typeof errorProperties !== 'object') {
@@ -1188,7 +1185,7 @@ export class WorkerPool {
    */
   private _handleLoadError(
     worker: PoolWorker,
-    message: Extract<ParentMessage, [typeof PARENT_MESSAGE_LOAD_ERROR, ...any]>
+    message: ParentMessageLoadError
   ): void {
     const [, errorName, errorMessage, errorStack] = message
     const error: Error & { type?: unknown } = new Error(

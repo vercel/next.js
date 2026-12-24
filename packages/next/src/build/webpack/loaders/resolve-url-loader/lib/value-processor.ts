@@ -25,7 +25,25 @@ SOFTWARE.
 import loaderUtils from 'next/dist/compiled/loader-utils2'
 import path from 'path'
 
-function valueProcessor(filename: any, options: any) {
+function valueProcessor(
+  filename: string,
+  options: {
+    join: (
+      filename: string,
+      options: {
+        debug?: boolean | ((msg: string) => void)
+        root: string | boolean
+      }
+    ) => (
+      uri: string,
+      baseOrIteratorOrAbsent?: string | Iterator<string>
+    ) => string
+    keepQuery?: boolean
+    absolute?: boolean
+    root: string | boolean
+    debug?: boolean | ((msg: string) => void)
+  }
+) {
   const URL_STATEMENT_REGEX =
     /(url\s*\()\s*(?:(['"])((?:(?!\2).)*)(\2)|([^'"](?:(?!\)).)*[^'"]))\s*(\))/g
   const directory = path.dirname(filename)
@@ -39,7 +57,7 @@ function valueProcessor(filename: any, options: any) {
     /** A declaration value that may or may not contain a url() statement */
     value: string,
     /** An absolute path that may be the correct base or an Iterator thereof */
-    candidate: any
+    candidate: string | Iterator<string>
   ) {
     // allow multiple url() values in the declaration
     //  split by url statements and process the content
@@ -47,7 +65,7 @@ function valueProcessor(filename: any, options: any) {
     //  escaped quotations are not considered
     return value
       .split(URL_STATEMENT_REGEX)
-      .map((token: any, i: any, arr: any) => {
+      .map((token, i, arr) => {
         // we can get groups as undefined under certain match circumstances
         const initialised = token || ''
 

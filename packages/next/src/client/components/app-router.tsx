@@ -166,7 +166,15 @@ function HistoryUpdater({
   return null
 }
 
-function copyNextJsInternalHistoryState(data: any) {
+function copyNextJsInternalHistoryState(
+  data:
+    | {
+        __NA?: boolean
+        __PRIVATE_NEXTJS_INTERNALS_TREE?: AppHistoryState
+      }
+    | null
+    | undefined
+) {
   if (data == null) data = {}
   const currentState = window.history.state
   const __NA = currentState?.__NA
@@ -376,7 +384,7 @@ function Router({
      * Ensures usePathname and useSearchParams hold the newly provided url.
      */
     window.history.pushState = function pushState(
-      data: any,
+      data,
       _unused: string,
       url?: string | URL | null
     ): void {
@@ -401,7 +409,7 @@ function Router({
      * Ensures usePathname and useSearchParams hold the newly provided url.
      */
     window.history.replaceState = function replaceState(
-      data: any,
+      data,
       _unused: string,
       url?: string | URL | null
     ): void {

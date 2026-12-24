@@ -9,7 +9,10 @@ import {
 import pLimit from 'next/dist/compiled/p-limit'
 import { getCompilationSpan } from '../../../utils'
 
-function buildError(error: any, file: string) {
+function buildError(
+  error: Error & { line?: number; col?: number },
+  file: string
+) {
   if (error.line) {
     return new WebpackError(
       `${file} from Minifier\n${error.message} [${file}:${error.line},${
@@ -37,9 +40,9 @@ export class MinifyPlugin {
   ) {}
 
   async optimize(
-    compiler: any,
+    compiler: webpack.Compiler,
     compilation: Compilation,
-    assets: any,
+    assets: Compilation['assets'],
     cache: CacheFacade,
     {
       SourceMapSource,
@@ -119,7 +122,7 @@ export class MinifyPlugin {
           })
       )
 
-      let initializedWorker: any
+      let initializedWorker: { shutdown(): Promise<void> } | undefined
 
       const getWorker = () => {
         return {
@@ -183,7 +186,7 @@ export class MinifyPlugin {
                   ? sourceFromInputSource.toString()
                   : sourceFromInputSource
 
-                let minifiedOutput: { code: string; map: any } | undefined
+                let minifiedOutput: { code: string; map?: string } | undefined
 
                 try {
                   minifiedOutput = await getWorker().minify({
@@ -191,7 +194,12 @@ export class MinifyPlugin {
                     inputSourceMap,
                   })
                 } catch (error) {
-                  compilation.errors.push(buildError(error, name))
+                  compilation.errors.push(
+                    buildError(
+                      error as Error & { line?: number; col?: number },
+                      name
+                    )
+                  )
 
                   return
                 }
@@ -228,7 +236,7 @@ export class MinifyPlugin {
     })
   }
 
-  apply(compiler: any) {
+  apply(compiler: webpack.Compiler) {
     const { SourceMapSource, RawSource } = (compiler?.webpack?.sources ||
       sources) as typeof sources
 
@@ -239,7 +247,10 @@ export class MinifyPlugin {
       (compilation: Compilation) => {
         const cache = compilation.getCache('MinifierWebpackPlugin')
 
-        const handleHashForChunk = (hash: any, _chunk: any) => {
+        const handleHashForChunk = (
+          hash: ReturnType<typeof webpack.util.createHash>,
+          _chunk: webpack.Chunk
+        ) => {
           // increment 'c' to invalidate cache
           hash.update('c')
         }
@@ -258,20 +269,20 @@ export class MinifyPlugin {
             name: pluginName,
             stage: webpack.Compilation.PROCESS_ASSETS_STAGE_OPTIMIZE_SIZE,
           },
-          (assets: any) =>
+          (assets) =>
             this.optimize(compiler, compilation, assets, cache, {
               SourceMapSource,
               RawSource,
             })
         )
 
-        compilation.hooks.statsPrinter.tap(pluginName, (stats: any) => {
+        compilation.hooks.statsPrinter.tap(pluginName, (stats) => {
           stats.hooks.print
             .for('asset.info.minimized')
             .tap(
               'minify-webpack-plugin',
-              (minimized: any, { green, formatFlag }: any) =>
-                minimized ? green(formatFlag('minimized')) : undefined
+              (minimized: boolean, { green, formatFlag }) =>
+                minimized ? green!(formatFlag!('minimized')) : undefined
             )
         })
       }

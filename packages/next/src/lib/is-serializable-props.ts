@@ -31,7 +31,7 @@ export function isSerializableProps(
     )
   }
 
-  function visit(visited: Map<any, string>, value: any, path: string) {
+  function visit(visited: Map<object, string>, value: object, path: string) {
     if (visited.has(value)) {
       throw new SerializableError(
         page,
@@ -47,7 +47,7 @@ export function isSerializableProps(
   }
 
   function isSerializable(
-    refs: Map<any, string>,
+    refs: Map<object, string>,
     value: any,
     path: string
   ): true {

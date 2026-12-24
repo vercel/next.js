@@ -1,3 +1,5 @@
+import type { webpack } from 'next/dist/compiled/webpack/webpack'
+import type { Span } from '../../../../trace'
 import type { CompilerNameValues } from '../../../../shared/lib/constants'
 
 import path from 'path'
@@ -13,7 +15,10 @@ interface Options {
   outputHashSalt: string
 }
 
-function nextImageLoader(this: any, content: Buffer) {
+function nextImageLoader(
+  this: webpack.LoaderContext<Options> & { currentTraceSpan: Span },
+  content: Buffer
+) {
   const imageLoaderSpan = this.currentTraceSpan.traceChild('next-image-loader')
   return imageLoaderSpan.traceAsyncFn(async () => {
     const options: Options = this.getOptions()
@@ -75,7 +80,7 @@ function nextImageLoader(this: any, content: Buffer) {
       )
 
     if (compilerType === 'client') {
-      this.emitFile(interpolatedName, content, null)
+      this.emitFile(interpolatedName, content)
     } else {
       this.emitFile(
         path.join(
@@ -83,8 +88,7 @@ function nextImageLoader(this: any, content: Buffer) {
           isDev || compilerType === 'edge-server' ? '' : '..',
           interpolatedName
         ),
-        content,
-        null
+        content
       )
     }
 

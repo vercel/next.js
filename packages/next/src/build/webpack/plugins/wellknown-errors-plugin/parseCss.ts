@@ -6,13 +6,11 @@ const regexCssError =
 
 export function getCssError(
   fileName: string,
-  err: Error
+  err: Omit<Error, 'stack'> & { stack?: string | false }
 ): SimpleWebpackError | false {
   if (!(
     (err.name === 'CssSyntaxError' || err.name === 'SyntaxError') &&
-    // TODO(as-any): pre-existing cast, not yet reviewed
-    // eslint-disable-next-line @next/internal/no-as-any
-    (err as any).stack === false &&
+    err.stack === false &&
     !(err instanceof SyntaxError)
   )) {
     return false

@@ -18,6 +18,20 @@ const sharedCache = new Map<string, unknown>()
  * @param cache the cache to use for storing the manifest
  * @returns the manifest object
  */
+export function loadManifest(
+  path: string,
+  shouldCache: boolean,
+  cache: Map<string, unknown> | undefined,
+  skipParse: true,
+  handleMissing?: false
+): string
+export function loadManifest(
+  path: string,
+  shouldCache: boolean,
+  cache: Map<string, unknown> | undefined,
+  skipParse: true,
+  handleMissing: boolean
+): string | undefined
 export function loadManifest<T extends object>(
   path: string,
   shouldCache: false
@@ -41,32 +55,32 @@ export function loadManifest<T extends object>(
   cache = sharedCache,
   skipParse = false,
   handleMissing?: boolean
-): T | undefined {
+): T | DeepReadonly<T> | string | undefined {
   if (shouldCache && cache.has(path)) {
-    return cache.get(path) as T
+    return cache.get(path) as T | DeepReadonly<T> | string
   }
 
-  let manifest: any
+  let rawManifest: string
 
   if (handleMissing) {
     try {
-      manifest = readFileSync(/* turbopackIgnore: true */ path, 'utf8')
+      rawManifest = readFileSync(/* turbopackIgnore: true */ path, 'utf8')
     } catch (err) {
       let result = undefined
       cache.set(path, result)
       return result
     }
   } else {
-    manifest = readFileSync(/* turbopackIgnore: true */ path, 'utf8')
+    rawManifest = readFileSync(/* turbopackIgnore: true */ path, 'utf8')
   }
 
+  let manifest: T | DeepReadonly<T> | string = rawManifest
+
   if (!skipParse) {
-    manifest = JSON.parse(manifest)
+    const parsed = JSON.parse(rawManifest) as T
 
     // Freeze the manifest so it cannot be modified if we're caching it.
-    if (shouldCache) {
-      manifest = deepFreeze(manifest)
-    }
+    manifest = shouldCache ? deepFreeze(parsed) : parsed
   }
 
   if (shouldCache) {
@@ -101,7 +115,7 @@ export function evalManifest<T extends object>(
     return cache.get(path) as T
   }
 
-  let content: any
+  let content: string
   if (handleMissing) {
     try {
       content = readFileSync(/* turbopackIgnore: true */ path, 'utf8')
@@ -165,6 +179,40 @@ export function evalManifestFromRelativePath<T extends object>({
   return evalManifest<T>(manifestPath, shouldCache, cache, handleMissing)
 }
 
+export function loadManifestFromRelativePath({
+  projectDir,
+  distDir,
+  manifest,
+  shouldCache,
+  cache,
+  skipParse,
+  handleMissing,
+}: {
+  projectDir: string
+  distDir: string
+  manifest: string
+  shouldCache: boolean
+  cache?: Map<string, unknown>
+  skipParse: true
+  handleMissing?: false | undefined
+}): string
+export function loadManifestFromRelativePath({
+  projectDir,
+  distDir,
+  manifest,
+  shouldCache,
+  cache,
+  skipParse,
+  handleMissing,
+}: {
+  projectDir: string
+  distDir: string
+  manifest: string
+  shouldCache: boolean
+  cache?: Map<string, unknown>
+  skipParse: true
+  handleMissing: true
+}): string | undefined
 export function loadManifestFromRelativePath<T extends object>({
   projectDir,
   distDir,
@@ -215,7 +263,7 @@ export function loadManifestFromRelativePath<T extends object>({
   cache?: Map<string, unknown>
   skipParse?: boolean
   handleMissing?: boolean
-}): DeepReadonly<T | undefined> {
+}): DeepReadonly<T | undefined> | string | undefined {
   const manifestPath = join(
     /* turbopackIgnore: true */ projectDir,
     distDir,
