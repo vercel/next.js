@@ -306,7 +306,8 @@ export default function Layout({ children, params }) {
 
 // After
 import { use } from 'react'
-export default async function Layout(props) {
+
+export default function Layout(props) {
   const params = use(props.params)
   const slug = params.slug
 }
