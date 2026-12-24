@@ -5,28 +5,31 @@ import './register-deployment-id-global'
 import { getAssetToken, getAssetTokenQuery } from '../shared/lib/deployment-id'
 import { encodeURIPath } from '../shared/lib/encode-uri-path'
 
-declare const __webpack_require__: any
+declare const __webpack_require__: {
+  u: (chunkId: string | number) => string
+  k: (chunkId: string | number) => string
+  miniCssF: (chunkId: string | number) => string
+}
 
 // If we have a deployment ID, we need to append it to the webpack chunk names
 // I am keeping the process check explicit so this can be statically optimized
 if (getAssetToken()) {
   const suffix = getAssetTokenQuery()
   const getChunkScriptFilename = __webpack_require__.u
-  __webpack_require__.u = (...args: any[]) =>
+  __webpack_require__.u = (...args) =>
     // We encode the chunk filename because our static server matches against and encoded
     // filename path.
     encodeURIPath(getChunkScriptFilename(...args)) + suffix
 
   const getChunkCssFilename = __webpack_require__.k
-  __webpack_require__.k = (...args: any[]) =>
-    getChunkCssFilename(...args) + suffix
+  __webpack_require__.k = (...args) => getChunkCssFilename(...args) + suffix
 
   const getMiniCssFilename = __webpack_require__.miniCssF
-  __webpack_require__.miniCssF = (...args: any[]) =>
+  __webpack_require__.miniCssF = (...args) =>
     getMiniCssFilename(...args) + suffix
 } else {
   const getChunkScriptFilename = __webpack_require__.u
-  __webpack_require__.u = (...args: any[]) =>
+  __webpack_require__.u = (...args) =>
     // We encode the chunk filename because our static server matches against and encoded
     // filename path.
     encodeURIPath(getChunkScriptFilename(...args))

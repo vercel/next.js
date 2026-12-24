@@ -319,7 +319,7 @@ export type BinaryHmrMessageSentToBrowser = Extract<
 export type TurbopackMessageSentToBrowser =
   | {
       type: HMR_MESSAGE_SENT_TO_BROWSER.TURBOPACK_MESSAGE
-      data: any
+      data: TurbopackUpdate | TurbopackUpdate[]
       hmrVersion: string
     }
   | {
@@ -373,7 +373,7 @@ export interface NextJsHotReloaderInterface {
     requestId: string
   ): void
   sendErrorsToBrowser(errorsRscStream: AnyStream, htmlRequestId: string): void
-  getCompilationErrors(page: string): Promise<any[]>
+  getCompilationErrors(page: string): Promise<Error[]>
   onHMR(
     req: IncomingMessage,
     _socket: Duplex,

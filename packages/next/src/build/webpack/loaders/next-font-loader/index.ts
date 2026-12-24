@@ -123,7 +123,14 @@ export default async function nextFontLoader(this: any) {
       const { postcss } = await getPostcss()
 
       // Exports will be exported as is from css-loader instead of a CSS module export
-      const exports: { name: any; value: any }[] = []
+      const exports: {
+        name: string
+        value: {
+          fontFamily: string
+          fontWeight: number | undefined
+          fontStyle: string | undefined
+        }
+      }[] = []
 
       // Generate a hash from the CSS content. Used to generate classnames
       const fontFamilyHash = loaderUtils.getHashDigest(
@@ -163,7 +170,7 @@ export default async function nextFontLoader(this: any) {
         ast,
         fontFamilyHash,
       })
-    } catch (err: any) {
+    } catch (err) {
       callback(err)
     }
   })

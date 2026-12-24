@@ -1,13 +1,15 @@
 import postcss from 'postcss'
-import type { PluginCreator } from 'postcss'
+import type { AcceptedPlugin, PluginCreator } from 'postcss'
 
 // Since the cssnano-preset-simple.js will be bundled into cssnano-simple
 // during pre-compilation, we need to test against the source file directly
 // @ts-expect-error -- untyped file
 import cssnanoPresetSimple from './cssnano-preset-simple'
 
-const cssnanoPlugin: PluginCreator<any> = (options = {}) => {
-  const plugins: any[] = []
+const cssnanoPlugin: PluginCreator<{
+  discardComments?: { removeAll?: boolean }
+}> = (options = {}) => {
+  const plugins: AcceptedPlugin[] = []
   const nanoPlugins = cssnanoPresetSimple(options).plugins
   for (const nanoPlugin of nanoPlugins) {
     if (Array.isArray(nanoPlugin)) {

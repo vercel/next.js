@@ -1,3 +1,4 @@
+import type { AtRule, Result } from 'postcss'
 import valueParser from 'next/dist/compiled/postcss-value-parser'
 
 import {
@@ -9,9 +10,9 @@ import {
   WEBPACK_IGNORE_COMMENT_REGEXP,
 } from '../utils'
 
-function parseNode(atRule: any, key: any) {
+function parseNode(atRule: AtRule, key: 'params') {
   // Convert only top-level @import
-  if (atRule.parent.type !== 'root') {
+  if (atRule.parent!.type !== 'root') {
     return
   }
 
@@ -42,7 +43,7 @@ function parseNode(atRule: any, key: any) {
 
   // Nodes do not exists - `@import url('http://') :root {}`
   if (atRule.nodes) {
-    const error: any = new Error(
+    const error: Error & { node?: AtRule } = new Error(
       "It looks like you didn't end your @import statement correctly. Child nodes are attached to it."
     )
 
@@ -59,7 +60,9 @@ function parseNode(atRule: any, key: any) {
     paramsNodes.length === 0 ||
     (paramsNodes[0].type !== 'string' && paramsNodes[0].type !== 'function')
   ) {
-    const error: any = new Error(`Unable to find uri in "${atRule.toString()}"`)
+    const error: Error & { node?: AtRule } = new Error(
+      `Unable to find uri in "${atRule.toString()}"`
+    )
 
     error.node = atRule
 
@@ -67,7 +70,7 @@ function parseNode(atRule: any, key: any) {
   }
 
   let isStringValue
-  let url: any
+  let url: string
 
   if (paramsNodes[0].type === 'string') {
     isStringValue = true
@@ -75,7 +78,7 @@ function parseNode(atRule: any, key: any) {
   } else {
     // Invalid function - `@import nourl(test.css);`
     if (paramsNodes[0].value.toLowerCase() !== 'url') {
-      const error: any = new Error(
+      const error: Error & { node?: AtRule } = new Error(
         `Unable to find uri in "${atRule.toString()}"`
       )
 
@@ -101,14 +104,16 @@ function parseNode(atRule: any, key: any) {
     const queryParts = url.split('!')
 
     if (queryParts.length > 1) {
-      url = queryParts.pop()
+      url = queryParts.pop()!
       prefix = queryParts.join('!')
     }
   }
 
   // Empty url - `@import "";` or `@import url();`
   if (url.trim().length === 0) {
-    const error: any = new Error(`Unable to find uri in "${atRule.toString()}"`)
+    const error: Error & { node?: AtRule } = new Error(
+      `Unable to find uri in "${atRule.toString()}"`
+    )
 
     error.node = atRule
 
@@ -125,15 +130,34 @@ function parseNode(atRule: any, key: any) {
   return { atRule, prefix, url, media, isRequestable }
 }
 
-const plugin = (options: any = {}) => {
+const plugin = (options: {
+  imports: {
+    type: string
+    importName: string
+    url: string
+    index: number
+  }[]
+  api: {
+    url?: string
+    importName?: string
+    media?: string
+    index: number
+  }[]
+  context: string
+  rootContext: string
+  resourcePath?: string
+  filter?: (url: string, media?: string) => boolean | Promise<boolean>
+  resolver: (context: string, request: string) => Promise<string>
+  urlHandler: (url: string) => string
+}) => {
   return {
     postcssPlugin: 'postcss-import-parser',
-    prepare(result: any) {
-      const parsedAtRules: any[] = []
+    prepare(result: Result) {
+      const parsedAtRules: NonNullable<ReturnType<typeof parseNode>>[] = []
 
       return {
         AtRule: {
-          import(atRule: any) {
+          import(atRule: AtRule) {
             let parsedAtRule
 
             try {

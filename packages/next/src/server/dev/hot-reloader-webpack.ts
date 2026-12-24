@@ -124,7 +124,7 @@ import {
 
 const MILLISECONDS_IN_NANOSECOND = BigInt(1_000_000)
 
-function diff(a: Set<any>, b: Set<any>) {
+function diff<T>(a: Set<T>, b: Set<T>) {
   return new Set([...a].filter((v) => !b.has(v)))
 }
 
@@ -144,9 +144,7 @@ export async function renderScriptError(
     'no-cache, no-store, max-age=0, must-revalidate'
   )
 
-  // TODO(as-any): pre-existing cast, not yet reviewed
-  // eslint-disable-next-line @next/internal/no-as-any
-  if ((error as any).code === 'ENOENT') {
+  if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
     return { finished: undefined }
   }
 
@@ -191,7 +189,7 @@ function addCorsSupport(req: IncomingMessage, res: ServerResponse) {
 function findEntryModule(
   module: webpack.Module,
   compilation: webpack.Compilation
-): any {
+) {
   for (;;) {
     const issuer = compilation.moduleGraph.getIssuer(module)
     if (!issuer) return module
@@ -207,7 +205,7 @@ function erroredPages(compilation: webpack.Compilation) {
     }
 
     const entryModule = findEntryModule(error.module, compilation)
-    const { name } = entryModule
+    const { name } = entryModule as webpack.Module & { name?: string }
     if (!name) {
       continue
     }
@@ -251,12 +249,12 @@ export default class HotReloaderWebpack implements NextJsHotReloaderInterface {
   private serverPrevDocumentHash: string | null
   private serverComponentsHmrRefreshHash: string | undefined
   private serverChunkNames?: Set<string>
-  private prevChunkNames?: Set<any>
+  private prevChunkNames?: Set<string>
   private onDemandEntries?: ReturnType<typeof onDemandEntryHandler>
   protected previewProps: __ApiPreviewProps
-  private watcher: any
+  private watcher?: ReturnType<webpack.MultiCompiler['watch']>
   private rewrites: CustomRoutes['rewrites']
-  private fallbackWatcher: any
+  private fallbackWatcher?: boolean
   protected hotReloaderSpan: Span
   private pagesMapping: { [key: string]: string } = {}
   protected appDir?: string
@@ -865,13 +863,13 @@ export default class HotReloaderWebpack implements NextJsHotReloaderInterface {
       fallbackCompiler.outputFileSystem!
     )
 
-    this.fallbackWatcher = await new Promise((resolve) => {
+    this.fallbackWatcher = await new Promise<boolean>((resolve) => {
       let bootedFallbackCompiler = false
       fallbackCompiler.watch(
         // @ts-ignore webpack supports an array of watchOptions when using a multiCompiler
         fallbackConfig.watchOptions,
         // Errors are handled separately
-        (_err: any) => {
+        (_err) => {
           if (!bootedFallbackCompiler) {
             bootedFallbackCompiler = true
             resolve(true)
@@ -1364,14 +1362,15 @@ export default class HotReloaderWebpack implements NextJsHotReloaderInterface {
               // TODO this doesn't handle on demand loaded chunks
               entry.chunks.forEach((chunk) => {
                 if (chunk.id === key) {
-                  const modsIterable: any =
-                    stats.chunkGraph.getChunkModulesIterable(chunk)
+                  const modsIterable = stats.chunkGraph.getChunkModulesIterable(
+                    chunk
+                  ) as Set<webpack.NormalModule>
 
                   let hasCSSModuleChanges = false
                   let chunksHash = new StringXor()
                   let chunksHashServerLayer = new StringXor()
 
-                  modsIterable.forEach((mod: any) => {
+                  modsIterable.forEach((mod) => {
                     if (
                       mod.resource &&
                       mod.resource.replace(/\\/g, '/').includes(key) &&
@@ -1386,7 +1385,7 @@ export default class HotReloaderWebpack implements NextJsHotReloaderInterface {
                         require('crypto') as typeof import('crypto')
                       )
                         .createHash('sha1')
-                        .update(mod.originalSource().buffer())
+                        .update(mod.originalSource()!.buffer())
                         .digest()
                         .toString('hex')
 
@@ -1705,12 +1704,14 @@ export default class HotReloaderWebpack implements NextJsHotReloaderInterface {
 
     let booted = false
 
-    this.watcher = await new Promise((resolve) => {
+    this.watcher = await new Promise<
+      ReturnType<webpack.MultiCompiler['watch']> | undefined
+    >((resolve) => {
       const watcher = this.multiCompiler?.watch(
         // @ts-ignore webpack supports an array of watchOptions when using a multiCompiler
         this.activeWebpackConfigs.map((config) => config.watchOptions!),
         // Errors are handled separately
-        (_err: any) => {
+        (_err) => {
           if (!booted) {
             booted = true
             resolve(watcher)

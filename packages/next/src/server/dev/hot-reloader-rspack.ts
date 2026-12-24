@@ -168,7 +168,9 @@ export default class HotReloaderRspack extends HotReloaderWebpack {
       url,
     })
     const entries = getEntries(this.multiCompiler!.outputPath)
-    const builtEntries: { [entryName: string]: any } = {}
+    const builtEntries: {
+      [entryName: string]: (typeof entries)[string] & { hash?: string }
+    } = {}
     await Promise.all(
       Object.keys(entries).map(async (entryName) => {
         const entry = entries[entryName]

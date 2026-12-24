@@ -9,7 +9,10 @@ import type {
   NextConfigComplete,
   NextConfigRuntime,
 } from '../server/config-shared'
-import type { MiddlewareManifest } from './webpack/plugins/middleware-plugin'
+import type {
+  EdgeFunctionDefinition,
+  MiddlewareManifest,
+} from './webpack/plugins/middleware-plugin'
 import type { ActionManifest } from './webpack/plugins/flight-client-entry-plugin'
 import type { CacheControl, Revalidate } from '../server/lib/cache-control'
 import type { PrefetchHints } from '../shared/lib/app-router-types'
@@ -997,11 +1000,11 @@ async function writeImagesManifest(
   distDir: string,
   config: NextConfigComplete
 ): Promise<void> {
-  const images = { ...config.images }
-  const { deviceSizes, imageSizes } = images
-  // TODO(as-any): pre-existing cast, not yet reviewed
-  // eslint-disable-next-line @next/internal/no-as-any
-  ;(images as any).sizes = [...deviceSizes, ...imageSizes]
+  const { deviceSizes, imageSizes } = config.images
+  const images = {
+    ...config.images,
+    sizes: [...deviceSizes, ...imageSizes],
+  }
 
   // By default, remotePatterns will allow no remote images ([])
   images.remotePatterns = (config?.images?.remotePatterns || []).map((p) => ({
@@ -2181,7 +2184,7 @@ export default async function build(
       )
 
       let buildTraceContext: undefined | BuildTraceContext
-      let buildTracesPromise: Promise<any> | undefined = undefined
+      let buildTracesPromise: Promise<void> | undefined = undefined
 
       // If there's has a custom webpack config and disable the build worker.
       // Otherwise respect the option if it's set.
@@ -3014,7 +3017,7 @@ export default async function build(
                 if (!isCompileMode) {
                   if (pageType === 'app' || !isReservedPage(page)) {
                     try {
-                      let edgeInfo: any
+                      let edgeInfo: EdgeFunctionDefinition | undefined
 
                       if (isEdgeRuntime(pageRuntime)) {
                         if (pageType === 'app') {
@@ -4970,10 +4973,9 @@ export default async function build(
           rewritesCount: combinedRewrites.length,
           headersCount: headers.length,
           redirectsCount: redirects.length - 1, // reduce one for trailing slash
-          headersWithHasCount: headers.filter((r: any) => !!r.has).length,
-          rewritesWithHasCount: combinedRewrites.filter((r: any) => !!r.has)
-            .length,
-          redirectsWithHasCount: redirects.filter((r: any) => !!r.has).length,
+          headersWithHasCount: headers.filter((r) => !!r.has).length,
+          rewritesWithHasCount: combinedRewrites.filter((r) => !!r.has).length,
+          redirectsWithHasCount: redirects.filter((r) => !!r.has).length,
           middlewareCount: hasMiddlewareFile || hasProxyFile ? 1 : 0,
           totalAppPagesCount,
           staticAppPagesCount,

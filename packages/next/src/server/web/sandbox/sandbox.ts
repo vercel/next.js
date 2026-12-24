@@ -17,6 +17,7 @@ import {
   routerServerGlobal,
 } from '../../lib/router-utils/router-server-context'
 import type { EdgeHandler } from '../adapter'
+import type { IncrementalCache } from '../../lib/incremental-cache'
 
 export const ErrorSource = Symbol('SandboxError')
 
@@ -35,7 +36,7 @@ interface RunnerFnParams {
   useCache: boolean
   edgeFunctionEntry: Pick<EdgeFunctionDefinition, 'assets' | 'wasm' | 'env'>
   distDir: string
-  incrementalCache?: any
+  incrementalCache?: IncrementalCache
   serverComponentsHmrCache?: ServerComponentsHmrCache
   clientAssetToken: string
 }
@@ -71,7 +72,7 @@ function withTaggedErrors(fn: RunnerFn): RunnerFn {
 
 export async function getRuntimeContext(
   params: Omit<RunnerFnParams, 'request'>
-): Promise<EdgeRuntime<any>> {
+): Promise<EdgeRuntime> {
   const { runtime, evaluateInContext } = await getModuleContext({
     moduleName: params.name,
     onWarning: params.onWarning ?? (() => {}),
@@ -88,11 +89,11 @@ export async function getRuntimeContext(
 
   // expose router server context for access to dev handlers like
   // logErrorWithOriginalStack
-  // TODO(as-any): pre-existing cast, not yet reviewed
-  // eslint-disable-next-line @next/internal/no-as-any
-  ;(runtime.context.globalThis as any as typeof routerServerGlobal)[
-    RouterServerContextSymbol
-  ] = routerServerGlobal[RouterServerContextSymbol]
+  ;(
+    runtime.context.globalThis as typeof runtime.context.globalThis & {
+      [RouterServerContextSymbol]?: (typeof routerServerGlobal)[typeof RouterServerContextSymbol]
+    }
+  )[RouterServerContextSymbol] = routerServerGlobal[RouterServerContextSymbol]
 
   if (params.serverComponentsHmrCache) {
     runtime.context.globalThis.__serverComponentsHmrCache =

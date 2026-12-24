@@ -1,3 +1,4 @@
+import type { Declaration, Result } from 'postcss'
 import valueParser from 'next/dist/compiled/postcss-value-parser'
 
 import {
@@ -14,11 +15,17 @@ const isUrlFunc = /url/i
 const isImageSetFunc = /^(?:-webkit-)?image-set$/i
 const needParseDeclaration = /(?:url|(?:-webkit-)?image-set)\(/i
 
-function getNodeFromUrlFunc(node: any) {
+function getNodeFromUrlFunc(node: {
+  nodes?: { type: string; value: string }[]
+}) {
   return node.nodes && node.nodes[0]
 }
 
-function getWebpackIgnoreCommentValue(index: any, nodes: any, inBetween?: any) {
+function getWebpackIgnoreCommentValue(
+  index: number,
+  nodes: { type: string; value: string }[],
+  inBetween?: boolean
+) {
   if (index === 0 && typeof inBetween !== 'undefined') {
     return inBetween
   }
@@ -47,10 +54,10 @@ function getWebpackIgnoreCommentValue(index: any, nodes: any, inBetween?: any) {
 }
 
 function shouldHandleURL(
-  url: any,
-  declaration: any,
-  result: any,
-  isSupportDataURLInNewURL: any
+  url: string,
+  declaration: Declaration,
+  result: Result,
+  isSupportDataURLInNewURL?: boolean
 ) {
   if (url.length === 0) {
     result.warn(`Unable to find uri in '${declaration.toString()}'`, {
@@ -78,10 +85,10 @@ function shouldHandleURL(
 }
 
 function parseDeclaration(
-  declaration: any,
-  key: any,
-  result: any,
-  isSupportDataURLInNewURL: any
+  declaration: Declaration,
+  key: 'value',
+  result: Result,
+  isSupportDataURLInNewURL?: boolean
 ) {
   if (!needParseDeclaration.test(declaration[key])) {
     return
@@ -93,7 +100,7 @@ function parseDeclaration(
       : declaration[key]
   )
 
-  let inBetween: any
+  let inBetween: boolean | undefined
 
   if (declaration.raws && declaration.raws.between) {
     const lastCommentIndex = declaration.raws.between.lastIndexOf('/*')
@@ -121,163 +128,226 @@ function parseDeclaration(
 
   let needIgnore
 
-  const parsedURLs: any[] = []
+  const parsedURLs: {
+    declaration: Declaration
+    parsed: { toString(): string }
+    node: { type: string; value: string }
+    prefix: string | undefined
+    url: string
+    needQuotes: boolean
+    hash?: string
+  }[] = []
 
-  parsed.walk((valueNode: any, index: any, valueNodes: any) => {
-    if (valueNode.type !== 'function') {
-      return
-    }
-
-    if (isUrlFunc.test(valueNode.value)) {
-      needIgnore = getWebpackIgnoreCommentValue(index, valueNodes, inBetween)
-
-      if (
-        (isIgnoreOnDeclaration && typeof needIgnore === 'undefined') ||
-        needIgnore
-      ) {
-        if (needIgnore) {
-          needIgnore = undefined
-        }
-
+  parsed.walk(
+    (
+      valueNode: {
+        type: string
+        value: string
+        nodes: {
+          type: string
+          value: string
+          nodes: { type: string; value: string }[]
+        }[]
+      },
+      index: number,
+      valueNodes: { type: string; value: string }[]
+    ) => {
+      if (valueNode.type !== 'function') {
         return
       }
 
-      const { nodes } = valueNode
-      const isStringValue = nodes.length !== 0 && nodes[0].type === 'string'
-      let url = isStringValue ? nodes[0].value : valueParser.stringify(nodes)
-      url = normalizeUrl(url, isStringValue)
+      if (isUrlFunc.test(valueNode.value)) {
+        needIgnore = getWebpackIgnoreCommentValue(index, valueNodes, inBetween)
 
-      // Do not traverse inside `url`
-      if (
-        !shouldHandleURL(url, declaration, result, isSupportDataURLInNewURL)
-      ) {
+        if (
+          (isIgnoreOnDeclaration && typeof needIgnore === 'undefined') ||
+          needIgnore
+        ) {
+          if (needIgnore) {
+            needIgnore = undefined
+          }
+
+          return
+        }
+
+        const { nodes } = valueNode
+        const isStringValue = nodes.length !== 0 && nodes[0].type === 'string'
+        let url = isStringValue ? nodes[0].value : valueParser.stringify(nodes)
+        url = normalizeUrl(url, isStringValue)
+
+        // Do not traverse inside `url`
+        if (
+          !shouldHandleURL(url, declaration, result, isSupportDataURLInNewURL)
+        ) {
+          return false
+        }
+
+        const queryParts = url.split('!')
+        let prefix
+
+        if (queryParts.length > 1) {
+          url = queryParts.pop()!
+          prefix = queryParts.join('!')
+        }
+
+        parsedURLs.push({
+          declaration,
+          parsed,
+          node: getNodeFromUrlFunc(valueNode)!,
+          prefix,
+          url,
+          needQuotes: false,
+        })
+
+        return false
+      } else if (isImageSetFunc.test(valueNode.value)) {
+        for (const [innerIndex, nNode] of valueNode.nodes.entries()) {
+          const { type, value } = nNode
+
+          if (type === 'function' && isUrlFunc.test(value)) {
+            needIgnore = getWebpackIgnoreCommentValue(
+              innerIndex,
+              valueNode.nodes
+            )
+
+            if (
+              (isIgnoreOnDeclaration && typeof needIgnore === 'undefined') ||
+              needIgnore
+            ) {
+              if (needIgnore) {
+                needIgnore = undefined
+              }
+
+              continue
+            }
+
+            const { nodes } = nNode
+            const isStringValue =
+              nodes.length !== 0 && nodes[0].type === 'string'
+            let url = isStringValue
+              ? nodes[0].value
+              : valueParser.stringify(nodes)
+            url = normalizeUrl(url, isStringValue)
+
+            // Do not traverse inside `url`
+            if (
+              !shouldHandleURL(
+                url,
+                declaration,
+                result,
+                isSupportDataURLInNewURL
+              )
+            ) {
+              return false
+            }
+
+            const queryParts = url.split('!')
+            let prefix
+
+            if (queryParts.length > 1) {
+              url = queryParts.pop()!
+              prefix = queryParts.join('!')
+            }
+
+            parsedURLs.push({
+              declaration,
+              parsed,
+              node: getNodeFromUrlFunc(nNode)!,
+              prefix,
+              url,
+              needQuotes: false,
+            })
+          } else if (type === 'string') {
+            needIgnore = getWebpackIgnoreCommentValue(
+              innerIndex,
+              valueNode.nodes
+            )
+
+            if (
+              (isIgnoreOnDeclaration && typeof needIgnore === 'undefined') ||
+              needIgnore
+            ) {
+              if (needIgnore) {
+                needIgnore = undefined
+              }
+
+              continue
+            }
+
+            let url = normalizeUrl(value, true)
+
+            // Do not traverse inside `url`
+            if (
+              !shouldHandleURL(
+                url,
+                declaration,
+                result,
+                isSupportDataURLInNewURL
+              )
+            ) {
+              return false
+            }
+
+            const queryParts = url.split('!')
+            let prefix
+
+            if (queryParts.length > 1) {
+              url = queryParts.pop()!
+              prefix = queryParts.join('!')
+            }
+
+            parsedURLs.push({
+              declaration,
+              parsed,
+              node: nNode,
+              prefix,
+              url,
+              needQuotes: true,
+            })
+          }
+        }
+
+        // Do not traverse inside `image-set`
         return false
       }
-
-      const queryParts = url.split('!')
-      let prefix
-
-      if (queryParts.length > 1) {
-        url = queryParts.pop()
-        prefix = queryParts.join('!')
-      }
-
-      parsedURLs.push({
-        declaration,
-        parsed,
-        node: getNodeFromUrlFunc(valueNode),
-        prefix,
-        url,
-        needQuotes: false,
-      })
-
-      return false
-    } else if (isImageSetFunc.test(valueNode.value)) {
-      for (const [innerIndex, nNode] of valueNode.nodes.entries()) {
-        const { type, value } = nNode
-
-        if (type === 'function' && isUrlFunc.test(value)) {
-          needIgnore = getWebpackIgnoreCommentValue(innerIndex, valueNode.nodes)
-
-          if (
-            (isIgnoreOnDeclaration && typeof needIgnore === 'undefined') ||
-            needIgnore
-          ) {
-            if (needIgnore) {
-              needIgnore = undefined
-            }
-
-            continue
-          }
-
-          const { nodes } = nNode
-          const isStringValue = nodes.length !== 0 && nodes[0].type === 'string'
-          let url = isStringValue
-            ? nodes[0].value
-            : valueParser.stringify(nodes)
-          url = normalizeUrl(url, isStringValue)
-
-          // Do not traverse inside `url`
-          if (
-            !shouldHandleURL(url, declaration, result, isSupportDataURLInNewURL)
-          ) {
-            return false
-          }
-
-          const queryParts = url.split('!')
-          let prefix
-
-          if (queryParts.length > 1) {
-            url = queryParts.pop()
-            prefix = queryParts.join('!')
-          }
-
-          parsedURLs.push({
-            declaration,
-            parsed,
-            node: getNodeFromUrlFunc(nNode),
-            prefix,
-            url,
-            needQuotes: false,
-          })
-        } else if (type === 'string') {
-          needIgnore = getWebpackIgnoreCommentValue(innerIndex, valueNode.nodes)
-
-          if (
-            (isIgnoreOnDeclaration && typeof needIgnore === 'undefined') ||
-            needIgnore
-          ) {
-            if (needIgnore) {
-              needIgnore = undefined
-            }
-
-            continue
-          }
-
-          let url = normalizeUrl(value, true)
-
-          // Do not traverse inside `url`
-          if (
-            !shouldHandleURL(url, declaration, result, isSupportDataURLInNewURL)
-          ) {
-            return false
-          }
-
-          const queryParts = url.split('!')
-          let prefix
-
-          if (queryParts.length > 1) {
-            url = queryParts.pop()!
-            prefix = queryParts.join('!')
-          }
-
-          parsedURLs.push({
-            declaration,
-            parsed,
-            node: nNode,
-            prefix,
-            url,
-            needQuotes: true,
-          })
-        }
-      }
-
-      // Do not traverse inside `image-set`
-      return false
     }
-  })
+  )
 
   return parsedURLs
 }
 
-const plugin = (options: any = {}) => {
+const plugin = (options: {
+  imports: {
+    type: string
+    importName: string
+    url: string
+    index: number
+  }[]
+  replacements: {
+    replacementName: string
+    importName: string
+    localName?: string
+    hash?: string
+    needQuotes?: boolean
+  }[]
+  context: string
+  rootContext: string
+  filter?: (url: string) => boolean | Promise<boolean>
+  resolver: (context: string, request: string) => Promise<string>
+  urlHandler: (url: string) => string
+  deploymentId?: string
+  isSupportDataURLInNewURL?: boolean
+  needToResolveURL?: boolean
+}) => {
   return {
     postcssPlugin: 'postcss-url-parser',
-    prepare(result: any) {
-      const parsedDeclarations: any[] = []
+    prepare(result: Result) {
+      const parsedDeclarations: NonNullable<
+        ReturnType<typeof parseDeclaration>
+      > = []
 
       return {
-        Declaration(declaration: any) {
+        Declaration(declaration: Declaration) {
           const { isSupportDataURLInNewURL } = options
           const parsedURL = parseDeclaration(
             declaration,

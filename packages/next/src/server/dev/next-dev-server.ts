@@ -17,6 +17,7 @@ import {
   type NextUrlWithParsedQuery,
 } from '../request-meta'
 import type { DevBundlerService } from '../lib/dev-bundler-service'
+import type { InstrumentationModule } from '../instrumentation/types'
 import type { IncrementalCache } from '../lib/incremental-cache'
 import type { UnwrapPromise } from '../../lib/coalesced-function'
 import type { NodeNextResponse, NodeNextRequest } from '../base-http/node'
@@ -156,11 +157,11 @@ export default class DevServer extends Server {
     | ServerComponentsHmrCache
     | undefined
 
-  protected staticPathsWorker?: { [key: string]: any } & {
+  protected staticPathsWorker?: Worker & {
     loadStaticPaths: typeof import('./static-paths-worker').loadStaticPaths
   }
 
-  private getStaticPathsWorker(): { [key: string]: any } & {
+  private getStaticPathsWorker(): Worker & {
     loadStaticPaths: typeof import('./static-paths-worker').loadStaticPaths
   } {
     const worker = new Worker(require.resolve('./static-paths-worker'), {
@@ -652,8 +653,10 @@ export default class DevServer extends Server {
     })
   }
 
-  protected async loadInstrumentationModule(): Promise<any> {
-    let instrumentationModule: any
+  protected async loadInstrumentationModule(): Promise<
+    InstrumentationModule | undefined
+  > {
+    let instrumentationModule: InstrumentationModule | undefined
     if (
       this.actualInstrumentationHookFile &&
       (await this.ensurePage({
@@ -990,7 +993,7 @@ export default class DevServer extends Server {
     return await loadDefaultErrorComponents(this.distDir)
   }
 
-  async getCompilationError(page: string): Promise<any> {
+  async getCompilationError(page: string): Promise<Error | undefined> {
     return await this.bundlerService.getCompilationError(page)
   }
 

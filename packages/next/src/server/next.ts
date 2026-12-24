@@ -245,7 +245,7 @@ export class NextServer implements NextWrapperServer {
   }
 
   getUpgradeHandler(): UpgradeHandler {
-    return async (req: IncomingMessage, socket: any, head: any) => {
+    return async (req: IncomingMessage, socket, head) => {
       const server = await this.getServer()
       // @ts-expect-error we mark this as protected so it
       // causes an error here
@@ -518,9 +518,13 @@ class NextCustomServer implements NextWrapperServer {
   ) {
     if (!this.didWebSocketSetup) {
       this.didWebSocketSetup = true
-      // TODO(as-any): pre-existing cast, not yet reviewed
-      // eslint-disable-next-line @next/internal/no-as-any
-      customServer = customServer || (_req?.socket as any)?.server
+      customServer =
+        customServer ||
+        (
+          _req?.socket as
+            | (import('net').Socket & { server?: import('http').Server })
+            | undefined
+        )?.server
 
       if (customServer) {
         customServer.on('upgrade', async (req, socket, head) => {
@@ -665,16 +669,12 @@ function createServer(
   if (
     options &&
     'typescript' in options &&
-    // TODO(as-any): pre-existing cast, not yet reviewed
-    // eslint-disable-next-line @next/internal/no-as-any
-    'version' in (options as any).typescript
+    'version' in (options.typescript as object)
   ) {
     const pluginMod: typeof import('./next-typescript') =
       require('./next-typescript') as typeof import('./next-typescript')
     return pluginMod.createTSPlugin(
-      // TODO(as-any): pre-existing cast, not yet reviewed
-      // eslint-disable-next-line @next/internal/no-as-any
-      options as any
+      options as Parameters<typeof pluginMod.createTSPlugin>[0]
     ) as unknown as NextWrapperServer
   }
 

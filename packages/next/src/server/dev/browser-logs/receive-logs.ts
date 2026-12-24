@@ -1,6 +1,7 @@
 import { configure } from 'next/dist/compiled/safe-stable-stringify'
 import { cyan, dim, red, yellow } from '../../../lib/picocolors'
 import type { Project } from '../../../build/swc/types'
+import type webpack from 'webpack'
 import util from 'util'
 import {
   getConsoleLocation,
@@ -74,7 +75,7 @@ const forwardConsole: typeof console = {
   ),
 }
 
-function deserializeArgData(arg: any) {
+function deserializeArgData(arg: string) {
   try {
     // we want undefined to be represented as it would be in the browser from the user's perspective (otherwise it would be stripped away/shown as null)
     if (arg === UNDEFINED_MARKER) {
@@ -316,7 +317,7 @@ async function handleTable(
   distDir: string
 ) {
   const deserializedArgs = await Promise.all(
-    entry.args.map(async (arg: any) => {
+    entry.args.map(async (arg) => {
       if (arg.kind === 'formatted-error-arg') {
         return { stack: arg.stack }
       }
@@ -351,7 +352,7 @@ async function handleTrace(
   distDir: string
 ) {
   const deserializedArgs = await Promise.all(
-    entry.args.map(async (arg: any) => {
+    entry.args.map(async (arg) => {
       if (arg.kind === 'formatted-error-arg') {
         if (!arg.stack) return red(arg.prefix)
         const mapped = await getSourceMappedStackFrames(arg.stack, ctx, distDir)
@@ -499,7 +500,12 @@ function shouldShowEntry(
   return false
 }
 
-function deserializeForFileLog(a: any): any {
+function deserializeForFileLog(
+  a: Extract<
+    ServerLogEntry,
+    { kind: 'console' | 'any-logged-error' }
+  >['args'][number]
+): any {
   if (a.kind === 'arg') {
     return deserializeArgData(a.data)
   }
@@ -705,9 +711,9 @@ export async function receiveBrowserLogsWebpack(opts: {
   entries: ServerLogEntry[]
   router: 'app' | 'pages'
   sourceType?: 'server' | 'edge-server'
-  clientStats: () => any
-  serverStats: () => any
-  edgeServerStats: () => any
+  clientStats: () => webpack.Stats | null
+  serverStats: () => webpack.Stats | null
+  edgeServerStats: () => webpack.Stats | null
   rootDirectory: string
   distDir: string
   config: BrowserLogConfig

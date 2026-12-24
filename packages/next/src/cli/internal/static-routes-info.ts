@@ -20,6 +20,7 @@ import path from 'path'
 import loadConfig from '../../server/config'
 import { PHASE_PRODUCTION_BUILD } from '../../shared/lib/constants'
 import { mapNftFileEntries, type NftJson } from '../../build/nft'
+import type { ClientReferenceManifest } from '../../build/webpack/plugins/flight-manifest-plugin'
 
 export interface StaticRoutesInfoOptions {
   json?: boolean
@@ -395,12 +396,14 @@ function collectServerEntryFiles(
 function parseClientReferenceManifest(filePath: string): {
   entryJSFiles?: Record<string, string[]>
   entryCSSFiles?: Record<string, Array<string | { path: string }>>
-  clientModules?: Record<string, { chunks?: unknown[] }>
+  clientModules?: Record<string, { chunks?: readonly unknown[] }>
 } | null {
   if (!fs.existsSync(filePath)) {
     return null
   }
-  const g = globalThis as { __RSC_MANIFEST?: Record<string, any> }
+  const g = globalThis as {
+    __RSC_MANIFEST?: Record<string, ClientReferenceManifest>
+  }
   try {
     require(filePath)
     return Object.values(g.__RSC_MANIFEST!)[0]

@@ -13,12 +13,17 @@ import type {
   TurbopackRuleConfigItem,
 } from '../../server/config-shared'
 import { type DefineEnvOptions, getDefineEnv } from '../define-env'
+import type { Module } from '@swc/core'
 import type {
+  ExternalObject,
+  RefCell,
   NapiPartialProjectOptions,
   NapiProjectOptions,
   NapiSourceDiagnostic,
   NapiCodeFrameLocation,
   NapiCodeFrameOptions,
+  TransformOutput,
+  TransformOutputResult,
 } from './generated-native'
 import type {
   Binding,
@@ -54,7 +59,7 @@ const nextVersion = process.env.__NEXT_VERSION as string
 const ArchName = arch()
 const PlatformName = platform()
 
-function infoLog(...args: any[]) {
+function infoLog(...args: string[]) {
   if (process.env.NEXT_PRIVATE_BUILD_WORKER) {
     return
   }
@@ -66,7 +71,19 @@ function infoLog(...args: any[]) {
 /**
  * Based on napi-rs's target triples, returns triples that have corresponding next-swc binaries.
  */
-export function getSupportedArchTriples(): Record<string, any> {
+export function getSupportedArchTriples(): Record<
+  string,
+  Record<
+    string,
+    Array<{
+      platform: string
+      arch: string
+      abi: string | null
+      platformArchABI: string
+      raw: string
+    }>
+  >
+> {
   const { darwin, win32, linux, freebsd, android } = platformArchTriples
 
   return {
@@ -129,7 +146,7 @@ const triples = (() => {
 const __INTERNAL_CUSTOM_TURBOPACK_BINDINGS =
   process.env.__INTERNAL_CUSTOM_TURBOPACK_BINDINGS
 
-function checkVersionMismatch(pkgData: any) {
+function checkVersionMismatch(pkgData: { version?: string }) {
   const version = pkgData.version
 
   if (version && version !== nextVersion) {
@@ -166,8 +183,8 @@ let lastNativeBindingsLoadErrorCode:
 let pendingBindings: Promise<Binding> | undefined
 // The cached loaded bindings
 let loadedBindings: Binding | undefined = undefined
-let downloadWasmPromise: any
-let swcTraceFlushGuard: any
+let downloadWasmPromise: Promise<void> | undefined
+let swcTraceFlushGuard: ExternalObject<RefCell> | undefined
 let downloadNativeBindingsPromise: Promise<void> | undefined = undefined
 
 export const lockfilePatchPromise: { cur?: Promise<void> } = {}
@@ -230,7 +247,7 @@ export async function loadBindings(
     let attempts: any[] = []
     const disableWasmFallback = process.env.NEXT_DISABLE_SWC_WASM
     const unsupportedPlatform = triples.some(
-      (triple: any) =>
+      (triple) =>
         !!triple?.raw && knownDefaultWasmFallbackTriples.includes(triple.raw)
     )
     const isWebContainer = process.versions.webcontainer
@@ -313,7 +330,7 @@ async function tryLoadNativeWithFallback(attempts: Array<string>) {
     ).downloadNativeNextSwc(
       nextVersion,
       nativeBindingsDirectory,
-      triples.map((triple: any) => triple.platformArchABI)
+      triples.map((triple) => triple.platformArchABI)
     )
   }
   await downloadNativeBindingsPromise
@@ -567,7 +584,7 @@ function bindingToApi(
    */
   function invariant(
     never: never,
-    computeMessage: (arg: any) => string
+    computeMessage: (arg: never) => string
   ): never {
     throw new Error(`Invariant: ${computeMessage(never)}`)
   }
@@ -938,20 +955,18 @@ function bindingToApi(
       nextConfigSerializable.generateBuildId && {}
     nextConfigSerializable.webpack = nextConfigSerializable.webpack && {}
 
-    if (nextConfigSerializable.modularizeImports) {
+    if (nextConfig.modularizeImports) {
       nextConfigSerializable.modularizeImports = Object.fromEntries(
-        Object.entries<any>(nextConfigSerializable.modularizeImports).map(
-          ([mod, config]) => [
-            mod,
-            {
-              ...config,
-              transform:
-                typeof config.transform === 'string'
-                  ? config.transform
-                  : Object.entries(config.transform),
-            },
-          ]
-        )
+        Object.entries(nextConfig.modularizeImports).map(([mod, config]) => [
+          mod,
+          {
+            ...config,
+            transform:
+              typeof config.transform === 'string'
+                ? config.transform
+                : Object.entries(config.transform),
+          },
+        ])
       )
     }
 
@@ -1167,8 +1182,12 @@ function bindingToApi(
   function serializeTurbopackRules(
     turbopackRules: Record<string, TurbopackRuleConfigCollection>,
     projectPath: string
-  ): Record<string, any> {
-    const serializedRules: Record<string, any> = {}
+  ) {
+    const serializedRules: Record<
+      string,
+      | ReturnType<typeof serializeConfigItem>
+      | Array<ReturnType<typeof serializeConfigItem> | TurbopackLoaderItem>
+    > = {}
     for (const [glob, rule] of Object.entries(turbopackRules)) {
       if (Array.isArray(rule)) {
         serializedRules[glob] = rule.map((item) => {
@@ -1188,10 +1207,7 @@ function bindingToApi(
 
     return serializedRules
 
-    function serializeConfigItem(
-      rule: TurbopackRuleConfigItem,
-      glob: string
-    ): any {
+    function serializeConfigItem(rule: TurbopackRuleConfigItem, glob: string) {
       if (!rule) return rule
       if (rule.loaders) {
         rule = {
@@ -1199,14 +1215,13 @@ function bindingToApi(
           loaders: rule.loaders.map((item) => serializeLoaderItem(item, glob)),
         }
       }
-      let serializedRule: any = rule
       if (rule.condition != null) {
-        serializedRule = {
+        return {
           ...rule,
           condition: serializeRuleCondition(rule.condition),
         }
       }
-      return serializedRule
+      return rule
     }
 
     function serializeLoaderItem(
@@ -1387,14 +1402,14 @@ async function loadWasmRawBindings(importPath = ''): Promise<RawWasmBindings> {
         }
         infoLog(`next-swc build: wasm build ${pkg}`)
         return rawBindings
-      } catch (e: any) {
+      } catch (e) {
         // Only log attempts for loading wasm when loading as fallback
         if (importPath) {
-          if (e?.code === 'ERR_MODULE_NOT_FOUND') {
+          if ((e as NodeJS.ErrnoException)?.code === 'ERR_MODULE_NOT_FOUND') {
             attempts.push(`Attempted to load ${pkg}, but it was not installed`)
           } else {
             attempts.push(
-              `Attempted to load ${pkg}, but an error occurred: ${e.message ?? e}`
+              `Attempted to load ${pkg}, but an error occurred: ${(e as Error).message ?? e}`
             )
           }
         }
@@ -1431,15 +1446,15 @@ async function loadWasm(importPath = '') {
 
   // Note wasm binary does not support async intefaces yet, all async
   // interface coereces to sync interfaces.
-  let wasmBindings = {
+  let wasmBindings: Binding = {
     css: {
       lightning: {
-        transform: function (_options: any) {
+        transform: function (_options) {
           throw new Error(
             '`css.lightning.transform` is not supported by the wasm bindings.'
           )
         },
-        transformStyleAttr: function (_options: any) {
+        transformStyleAttr: function (_options) {
           throw new Error(
             '`css.lightning.transformStyleAttr` is not supported by the wasm bindings.'
           )
@@ -1458,13 +1473,13 @@ async function loadWasm(importPath = '') {
     transformSync(src: string, options: any) {
       return rawBindings.transformSync(src.toString(), removeUndefined(options))
     },
-    minify(src: string, options: any): Promise<any> {
+    minify(src: string, options: any) {
       return rawBindings.minify(src.toString(), removeUndefined(options))
     },
     minifySync(src: string, options: any) {
       return rawBindings.minifySync(src.toString(), removeUndefined(options))
     },
-    parse(src: string, options: any): Promise<any> {
+    parse(src, options) {
       return rawBindings.parse(src.toString(), removeUndefined(options))
     },
     getTargetTriple() {
@@ -1494,7 +1509,7 @@ async function loadWasm(importPath = '') {
             `Only WebAssembly (WASM) bindings were loaded, and Turbopack requires native bindings.`
         )
       },
-      queryTraceSpans(_handle: any, _options: any) {
+      queryTraceSpans(_handle, _options) {
         throw new Error(
           `Turbopack trace server is not supported on this platform (${PlatformName}/${ArchName}) because native bindings are not available. ` +
             `Only WebAssembly (WASM) bindings were loaded, and Turbopack requires native bindings.`
@@ -1611,7 +1626,7 @@ function loadNative(importPath?: string): Binding {
   let bindings: RawBindings = customBindings
   let bindingsPath = customBindingsPath
   // callers expect that if loadNative throws, it's an array of strings.
-  let attempts: any[] = []
+  let attempts: string[] = []
 
   const NEXT_TEST_NATIVE_DIR = process.env.NEXT_TEST_NATIVE_DIR
   for (const triple of triples) {
@@ -1625,9 +1640,9 @@ function loadNative(importPath?: string): Binding {
           'next-swc build: local built @next/swc from NEXT_TEST_NATIVE_DIR'
         )
         break
-      } catch (e: any) {
+      } catch (e) {
         attempts.push(
-          `Failed to load triple ${triple.platformArchABI}: ${e.message ?? e}`
+          `Failed to load triple ${triple.platformArchABI}: ${(e as Error).message ?? e}`
         )
       }
     } else if (process.env.NEXT_TEST_NATIVE_IGNORE_LOCAL_INSTALL !== 'true') {
@@ -1661,15 +1676,16 @@ function loadNative(importPath?: string): Binding {
           checkVersionMismatch(require(`${pkg}/package.json`))
         }
         break
-      } catch (e: any) {
-        if (e?.code === 'MODULE_NOT_FOUND') {
+      } catch (e) {
+        const err = e as NodeJS.ErrnoException
+        if (err?.code === 'MODULE_NOT_FOUND') {
           attempts.push(`Attempted to load ${pkg}, but it was not installed`)
         } else {
           attempts.push(
-            `Attempted to load ${pkg}, but an error occurred: ${e.message ?? e}`
+            `Attempted to load ${pkg}, but an error occurred: ${err.message ?? e}`
           )
         }
-        lastNativeBindingsLoadErrorCode = e?.code ?? 'unknown'
+        lastNativeBindingsLoadErrorCode = err?.code ?? 'unknown'
       }
     }
   }
@@ -1727,7 +1743,7 @@ function loadNative(importPath?: string): Binding {
         return bindings.minifySync(Buffer.from(src), toBuffer(options ?? {}))
       },
 
-      parse(src: string, options: any) {
+      parse(src, options) {
         return bindings.parse(src, toBuffer(options ?? {}))
       },
 
@@ -1767,10 +1783,10 @@ function loadNative(importPath?: string): Binding {
       },
       css: {
         lightning: {
-          transform(transformOptions: any) {
+          transform(transformOptions) {
             return bindings.lightningCssTransform(transformOptions)
           },
-          transformStyleAttr(transformAttrOptions: any) {
+          transformStyleAttr(transformAttrOptions) {
             return bindings.lightningCssTransformStyleAttribute(
               transformAttrOptions
             )
@@ -1860,15 +1876,15 @@ export async function transform(src: string, options?: any): Promise<any> {
 }
 
 /** Synchronously transforms the source and loads the native bindings. */
-export function transformSync(src: string, options?: any): any {
+export function transformSync(
+  src: string,
+  options?: any
+): TransformOutputResult {
   const bindings = loadBindingsSync()
   return bindings.transformSync(src, options)
 }
 
-export function minify(
-  src: string,
-  options: any
-): Promise<{ code: string; map: any }> {
+export function minify(src: string, options: any): Promise<TransformOutput> {
   const bindings = getBindingsSync()
   return bindings.minify(src, options)
 }
@@ -1878,7 +1894,10 @@ export function isReactCompilerRequired(filename: string): Promise<boolean> {
   return bindings.reactCompiler.isReactCompilerRequired(filename)
 }
 
-export async function parse(src: string, options: any): Promise<any> {
+export async function parse(
+  src: string,
+  options: Parameters<typeof import('./options').getParserOptions>[0]
+): Promise<Module> {
   const bindings = getBindingsSync()
   const parserOptions = (
     require('./options') as typeof import('./options')

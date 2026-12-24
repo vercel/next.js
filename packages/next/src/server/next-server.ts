@@ -386,8 +386,8 @@ export default class NextNodeServer extends BaseServer<
           this.dir,
           this.nextConfig.distDir
         )
-      } catch (err: any) {
-        if (err.code !== 'MODULE_NOT_FOUND') {
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'MODULE_NOT_FOUND') {
           throw new Error(
             'An error occurred while loading the instrumentation hook',
             { cause: err }
@@ -454,7 +454,9 @@ export default class NextNodeServer extends BaseServer<
     requestHeaders: IncrementalCache['requestHeaders']
   }) {
     const dev = !!this.dev
-    let CacheHandler: any
+    let CacheHandler: ConstructorParameters<
+      typeof IncrementalCache
+    >[0]['CurCacheHandler']
     const { cacheHandler } = this.nextConfig
 
     if (cacheHandler) {
@@ -545,8 +547,8 @@ export default class NextNodeServer extends BaseServer<
       return fs
         .readFileSync(/* turbopackIgnore: true */ buildIdFile, 'utf8')
         .trim()
-    } catch (err: any) {
-      if (err.code === 'ENOENT') {
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
         throw new Error(
           `Could not find a production build in the '${this.distDir}' directory. Try building your app with 'next build' before starting the production server. https://nextjs.org/docs/messages/production-start-no-build-id`
         )
@@ -1253,7 +1255,7 @@ export default class NextNodeServer extends BaseServer<
       await this.render(req, res, pathname, query, parsedUrl, true)
 
       return true
-    } catch (err: any) {
+    } catch (err) {
       if (err instanceof NoFallbackError) {
         throw err
       }
@@ -1262,7 +1264,7 @@ export default class NextNodeServer extends BaseServer<
         if (this.dev) {
           const { formatServerError } =
             require('../lib/format-server-error') as typeof import('../lib/format-server-error')
-          formatServerError(err)
+          formatServerError(err as Error)
           this.logErrorWithOriginalStack(
             err,
             undefined,
@@ -1272,7 +1274,7 @@ export default class NextNodeServer extends BaseServer<
           this.logError(err)
         }
         res.statusCode = 500
-        await this.renderError(err, req, res, pathname, query)
+        await this.renderError(err as Error, req, res, pathname, query)
         return true
       } catch {}
 
@@ -2272,10 +2274,11 @@ export default class NextNodeServer extends BaseServer<
       onError: params.onError,
       onWarning: params.onWarning,
       incrementalCache:
-        // TODO(as-any): pre-existing cast, not yet reviewed
-        // eslint-disable-next-line @next/internal/no-as-any
-        (globalThis as any).__incrementalCache ||
-        getRequestMeta(params.req, 'incrementalCache'),
+        (
+          globalThis as typeof globalThis & {
+            __incrementalCache?: IncrementalCache
+          }
+        ).__incrementalCache || getRequestMeta(params.req, 'incrementalCache'),
       serverComponentsHmrCache: getRequestMeta(
         params.req,
         'serverComponentsHmrCache'

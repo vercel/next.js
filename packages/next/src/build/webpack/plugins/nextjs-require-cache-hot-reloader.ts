@@ -11,7 +11,7 @@ const PLUGIN_NAME = 'NextJsRequireCacheHotReloader'
 
 // This plugin flushes require.cache after emitting the files. Providing 'hot reloading' of server files.
 export class NextJsRequireCacheHotReloader implements WebpackPluginInstance {
-  prevAssets: any = null
+  prevAssets = null
   serverComponents: boolean
 
   constructor(opts: { serverComponents: boolean }) {

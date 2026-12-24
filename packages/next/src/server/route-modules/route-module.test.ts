@@ -99,10 +99,10 @@ function createMockReqRes(url: string, headers: Record<string, string> = {}) {
     method: 'GET',
     headers,
   } as unknown as IncomingMessage
-  const resHeaders = new Map<string, any>()
+  const resHeaders = new Map<string, number | string | readonly string[]>()
   const res = {
     statusCode: 200,
-    setHeader(name: string, value: any) {
+    setHeader(name: string, value: number | string | readonly string[]) {
       resHeaders.set(name.toLowerCase(), value)
       return this
     },

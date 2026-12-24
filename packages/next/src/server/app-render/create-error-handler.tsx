@@ -2,7 +2,7 @@ import type { ErrorInfo } from 'react'
 import stringHash from 'next/dist/compiled/string-hash'
 
 import { formatServerError } from '../../lib/format-server-error'
-import { SpanStatusCode, getTracer } from '../lib/trace/tracer'
+import { SpanStatusCode, getTracer, type Span } from '../lib/trace/tracer'
 
 import { isAbortError } from '../pipe-readable'
 import { isBailoutToCSRError } from '../../shared/lib/lazy-dynamic/bailout-to-csr'
@@ -58,7 +58,7 @@ export function createReactServerErrorHandler(
   isBuildTimePrerendering: boolean,
   reactServerErrors: Map<string, DigestedError>,
   onReactServerRenderError: (err: DigestedError, silenceLog: boolean) => void,
-  spanToRecordOn?: any,
+  spanToRecordOn?: Span,
   renderErrorsByDigest?: Map<string, DigestedError>
 ): RSCErrorHandler {
   return (thrownValue: unknown) => {
@@ -158,7 +158,7 @@ export function createHTMLErrorHandler(
   reactServerErrors: Map<string, DigestedError>,
   allCapturedErrors: Array<unknown>,
   onHTMLRenderSSRError: (err: DigestedError, errorInfo?: ErrorInfo) => void,
-  spanToRecordOn?: any
+  spanToRecordOn?: Span
 ): SSRErrorHandler {
   return (thrownValue: unknown, errorInfo?: ErrorInfo) => {
     if (isReactLargeShellError(thrownValue)) {

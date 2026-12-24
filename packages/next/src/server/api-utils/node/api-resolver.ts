@@ -1,7 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'http'
 import type { NextApiRequest, NextApiResponse } from '../../../shared/lib/utils'
 import type { PageConfig, ResponseLimit } from '../../../types'
-import type { __ApiPreviewProps } from '../.'
+import type { NextApiRequestQuery, __ApiPreviewProps } from '../.'
 import type { CookieSerializeOptions } from 'next/dist/compiled/cookie'
 
 import bytes from 'next/dist/compiled/bytes'
@@ -124,7 +124,7 @@ function sendJson(res: NextApiResponse, jsonBody: any): void {
   res.send(JSON.stringify(jsonBody))
 }
 
-function isValidData(str: any): str is string {
+function isValidData(str: string | undefined): str is string {
   return typeof str === 'string' && str.length >= 16
 }
 
@@ -330,7 +330,7 @@ async function revalidate(
 export async function apiResolver(
   req: IncomingMessage,
   res: ServerResponse,
-  query: any,
+  query: NextApiRequestQuery,
   resolverModule: any,
   apiContext: ApiContext,
   propagateError: boolean,

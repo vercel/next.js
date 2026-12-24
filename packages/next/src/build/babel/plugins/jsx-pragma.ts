@@ -1,15 +1,24 @@
 import type {
   NodePath,
+  PluginObj,
+  PluginPass,
   types as BabelTypes,
 } from 'next/dist/compiled/babel/core'
-import type { PluginObj } from 'next/dist/compiled/babel/core'
 import jsx from 'next/dist/compiled/babel/plugin-syntax-jsx'
 
-export default function ({
-  types: t,
-}: {
-  types: typeof BabelTypes
-}): PluginObj<any> {
+export default function ({ types: t }: { types: typeof BabelTypes }): PluginObj<
+  PluginPass & {
+    opts: {
+      pragma: string
+      reuseImport?: boolean
+      importAs?: string
+      property?: string
+      import?: string
+      importNamespace?: boolean
+      module?: string
+    }
+  }
+> {
   return {
     inherits: jsx,
     visitor: {
@@ -65,7 +74,7 @@ export default function ({
                 existingBinding.path.node.init.callee.name === 'require'
               ) {
                 ;[newPath] =
-                  existingBinding.path.parentPath.insertAfter(mapping)
+                  existingBinding.path.parentPath!.insertAfter(mapping)
               } else {
                 ;[newPath] = path.unshiftContainer('body', mapping)
               }

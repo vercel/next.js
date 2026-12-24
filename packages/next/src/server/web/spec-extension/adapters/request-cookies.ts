@@ -69,11 +69,11 @@ const SYMBOL_MODIFY_COOKIE_VALUES = Symbol.for('next.mutated.cookies')
 export function getModifiedCookieValues(
   cookies: ResponseCookies
 ): ResponseCookie[] {
-  // TODO(as-any): pre-existing cast, not yet reviewed
-  // eslint-disable-next-line @next/internal/no-as-any
-  const modified: ResponseCookie[] | undefined = (cookies as unknown as any)[
-    SYMBOL_MODIFY_COOKIE_VALUES
-  ]
+  const modified = (
+    cookies as ResponseCookies & {
+      [SYMBOL_MODIFY_COOKIE_VALUES]?: ResponseCookie[]
+    }
+  )[SYMBOL_MODIFY_COOKIE_VALUES]
   if (!modified || !Array.isArray(modified) || modified.length === 0) {
     return []
   }

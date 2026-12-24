@@ -1,5 +1,5 @@
 import './app-globals'
-import ReactDOMClient from 'react-dom/client'
+import ReactDOMClient, { type ReactFormState } from 'react-dom/client'
 import React from 'react'
 // TODO: Explicitly import from client.browser
 // oxlint-disable-next-line import-js/no-extraneous-dependencies
@@ -69,12 +69,12 @@ let initialServerDataChunks: Array<Uint8Array> | null =
     : null
 let initialServerDataChunksForHydration = initialServerDataChunks
 
-let initialFormStateData: null | any = null
+let initialFormStateData: ReactFormState | null = null
 
 type FlightSegment =
   | [isBootStrap: 0]
   | [isNotBootstrap: 1, responsePartial: string]
-  | [isFormState: 2, formState: any]
+  | [isFormState: 2, formState: ReactFormState]
   | [isBinary: 3, responseBase64Partial: string]
 
 type NextFlight = Omit<Array<FlightSegment>, 'push'> & {

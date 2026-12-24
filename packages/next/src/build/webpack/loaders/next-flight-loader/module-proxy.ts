@@ -2,4 +2,4 @@
 import { createClientModuleProxy } from 'react-server-dom-webpack/server'
 
 // Re-assign to make it typed.
-export const createProxy: (moduleId: string) => any = createClientModuleProxy
+export const createProxy = createClientModuleProxy

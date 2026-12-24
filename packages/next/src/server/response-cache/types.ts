@@ -4,6 +4,7 @@ import type RenderResult from '../render-result'
 import type { CacheControl, Revalidate } from '../lib/cache-control'
 import type { RouteKind } from '../route-kind'
 import type { PrerenderFailure } from '../render-result'
+import type { Span } from '../lib/trace/tracer'
 
 export interface ResponseCacheBase {
   get(
@@ -194,7 +195,7 @@ export type ResponseGenerator = (state: {
   hasResolved: boolean
   previousCacheEntry?: IncrementalResponseCacheEntry | null
   isRevalidating?: boolean
-  span?: any
+  span?: Span
 
   /**
    * Aborts once every caller waiting on this response has aborted. `undefined`

@@ -136,7 +136,7 @@ export class AfterContext {
     }
   }
 
-  private addThenable(thenable: PromiseLike<any>) {
+  private addThenable(thenable: PromiseLike<unknown>) {
     if (!this.waitUntil) {
       errorWaitUntilNotAvailable()
     }

@@ -1154,18 +1154,18 @@ describe('local span recording', () => {
 
   it('groups local spans by existing async storage without adding extra attributes', () => {
     jest.isolateModules(() => {
-      // TODO(as-any): pre-existing cast, not yet reviewed
-      // eslint-disable-next-line @next/internal/no-as-any
-      const previousAsyncLocalStorage = (globalThis as any).AsyncLocalStorage
+      const globalWithAsyncLocalStorage = globalThis as typeof globalThis & {
+        AsyncLocalStorage?: typeof import('node:async_hooks').AsyncLocalStorage
+      }
+      const previousAsyncLocalStorage =
+        globalWithAsyncLocalStorage.AsyncLocalStorage
       let setIsolatedSpanRecorderForTest:
         | typeof setSpanRecorderForTest
         | undefined
       try {
         const { AsyncLocalStorage } =
           require('node:async_hooks') as typeof import('node:async_hooks')
-        // TODO(as-any): pre-existing cast, not yet reviewed
-        // eslint-disable-next-line @next/internal/no-as-any
-        ;(globalThis as any).AsyncLocalStorage = AsyncLocalStorage
+        globalWithAsyncLocalStorage.AsyncLocalStorage = AsyncLocalStorage
 
         const { workAsyncStorage } =
           require('../../app-render/work-async-storage.external') as typeof import('../../app-render/work-async-storage.external')
@@ -1247,13 +1247,10 @@ describe('local span recording', () => {
       } finally {
         setIsolatedSpanRecorderForTest?.(undefined)
         if (previousAsyncLocalStorage === undefined) {
-          // TODO(as-any): pre-existing cast, not yet reviewed
-          // eslint-disable-next-line @next/internal/no-as-any
-          delete (globalThis as any).AsyncLocalStorage
+          delete globalWithAsyncLocalStorage.AsyncLocalStorage
         } else {
-          // TODO(as-any): pre-existing cast, not yet reviewed
-          // eslint-disable-next-line @next/internal/no-as-any
-          ;(globalThis as any).AsyncLocalStorage = previousAsyncLocalStorage
+          globalWithAsyncLocalStorage.AsyncLocalStorage =
+            previousAsyncLocalStorage
         }
       }
     })

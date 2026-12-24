@@ -22,6 +22,7 @@ import {
 } from './utils'
 import type { RouteKind } from '../route-kind'
 import type { PrerenderFailure } from '../render-result'
+import type { WaitUntil } from '../after/builtin-request-context'
 
 type IncrementalResponseCacheResult =
   | IncrementalResponseCacheEntry
@@ -233,7 +234,7 @@ export default class ResponseCache implements ResponseCacheBase {
       incrementalCache: IncrementalResponseCache
       isRoutePPREnabled?: boolean
       isFallback?: boolean
-      waitUntil?: (prom: Promise<any>) => void
+      waitUntil?: WaitUntil
 
       /**
        * The invocation ID from the infrastructure. Used to scope the in-memory
@@ -517,7 +518,7 @@ export default class ResponseCache implements ResponseCacheBase {
       waitUntil,
       signal,
     }: {
-      waitUntil?: (prom: Promise<any>) => void
+      waitUntil?: WaitUntil
       signal?: AbortSignal
     } = {}
   ) {

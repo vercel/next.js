@@ -4,14 +4,17 @@ import type { webpack } from 'next/dist/compiled/webpack/webpack'
 import path from 'path'
 
 const pluginName = 'ProfilingPlugin'
-export const spans = new WeakMap<webpack.Compilation | webpack.Compiler, Span>()
+export const spans = new WeakMap<
+  webpack.Compilation | webpack.Compiler | webpack.Dependency,
+  Span
+>()
 const moduleSpansByCompilation = new WeakMap<
   webpack.Compilation,
   WeakMap<webpack.Module, Span>
 >()
 const makeSpanByCompilation = new WeakMap<webpack.Compilation, Span>()
 const sealSpanByCompilation = new WeakMap<webpack.Compilation, Span>()
-export const webpackInvalidSpans = new WeakMap<any, Span>()
+export const webpackInvalidSpans = new WeakMap<webpack.Compiler, Span>()
 
 const TRACE_LABELS_SEAL = [
   'module assets',
@@ -26,7 +29,7 @@ function inTraceLabelsSeal(label: string) {
 }
 
 export class ProfilingPlugin {
-  compiler: any
+  compiler!: webpack.Compiler
   runWebpackSpan: Span
   rootDir: string
 
@@ -40,32 +43,42 @@ export class ProfilingPlugin {
     this.runWebpackSpan = runWebpackSpan
     this.rootDir = rootDir
   }
-  apply(compiler: any) {
+  apply(compiler: webpack.Compiler) {
     this.traceTopLevelHooks(compiler)
     this.traceCompilationHooks(compiler)
     this.compiler = compiler
   }
 
-  traceHookPair(
+  traceHookPair<TStart extends unknown[], TStop extends unknown[]>(
     spanName: string | (() => string),
-    startHook: any,
-    stopHook: any,
+    startHook: {
+      tap(
+        options: { name: string; stage: number },
+        fn: (...params: TStart) => void
+      ): void
+    },
+    stopHook: {
+      tap(
+        options: { name: string; stage: number },
+        fn: (...params: TStop) => void
+      ): void
+    },
     {
       parentSpan,
       attrs,
       onStart,
       onStop,
     }: {
-      parentSpan?: (...params: any[]) => Span
-      attrs?: any
-      onStart?: (span: Span, ...params: any[]) => void
-      onStop?: (span: Span, ...params: any[]) => void
+      parentSpan?: NoInfer<(...params: TStart) => Span>
+      attrs?: NoInfer<(...params: TStart) => Record<string, unknown>>
+      onStart?: NoInfer<(span: Span, ...params: TStart) => void>
+      onStop?: NoInfer<(span: Span, ...params: TStop) => void>
     } = {}
   ) {
     let span: Span | undefined
     startHook.tap(
       { name: pluginName, stage: -Infinity },
-      (...params: any[]) => {
+      (...params: TStart) => {
         const name = typeof spanName === 'function' ? spanName() : spanName
         const attributes = attrs ? attrs(...params) : attrs
         span = parentSpan
@@ -75,7 +88,7 @@ export class ProfilingPlugin {
         if (onStart) onStart(span, ...params)
       }
     )
-    stopHook.tap({ name: pluginName, stage: Infinity }, (...params: any[]) => {
+    stopHook.tap({ name: pluginName, stage: Infinity }, (...params: TStop) => {
       // `stopHook` may be triggered when `startHook` has not in cases
       // where `stopHook` is used as the terminating event for more
       // than one pair of hooks.
@@ -88,7 +101,7 @@ export class ProfilingPlugin {
     })
   }
 
-  traceTopLevelHooks(compiler: any) {
+  traceTopLevelHooks(compiler: webpack.Compiler) {
     this.traceHookPair(
       'webpack-compilation',
       compiler.hooks.compilation,
@@ -113,7 +126,7 @@ export class ProfilingPlugin {
         {
           onStart: (span) => webpackInvalidSpans.set(compiler, span),
           onStop: () => webpackInvalidSpans.delete(compiler),
-          attrs: (fileName: any) => ({
+          attrs: (fileName) => ({
             trigger: fileName
               ? path.relative(this.rootDir, fileName).replaceAll(path.sep, '/')
               : 'manual',
@@ -123,7 +136,7 @@ export class ProfilingPlugin {
     }
   }
 
-  traceCompilationHooks(compiler: any) {
+  traceCompilationHooks(compiler: webpack.Compiler) {
     this.traceHookPair('emit', compiler.hooks.emit, compiler.hooks.afterEmit, {
       parentSpan: () =>
         webpackInvalidSpans.get(compiler) || this.runWebpackSpan,
@@ -148,14 +161,15 @@ export class ProfilingPlugin {
 
     compiler.hooks.compilation.tap(
       { name: pluginName, stage: -Infinity },
-      (compilation: any) => {
-        compilation.hooks.buildModule.tap(pluginName, (module: any) => {
+      (compilation) => {
+        compilation.hooks.buildModule.tap(pluginName, (module) => {
+          const userRequest = (module as NormalModule).userRequest
           const moduleType = (() => {
-            const r = module.userRequest
+            const r = userRequest
             if (!r || r.endsWith('!')) {
               return ''
             } else {
-              const resource = r.split('!').pop()
+              const resource = r.split('!').pop()!
               const match = /^[^?]+\.([^?]+)$/.exec(resource)
               return match ? match[1] : ''
             }
@@ -167,8 +181,9 @@ export class ProfilingPlugin {
 
           const moduleSpans = moduleSpansByCompilation.get(compilation)
           const spanName = `build-module${moduleType ? `-${moduleType}` : ''}`
-          const issuerSpan: Span | undefined =
-            issuerModule && moduleSpans?.get(issuerModule)
+          const issuerSpan: Span | undefined = issuerModule
+            ? moduleSpans?.get(issuerModule)
+            : undefined
           if (issuerSpan) {
             span = issuerSpan.traceChild(spanName)
           } else {
@@ -176,7 +191,9 @@ export class ProfilingPlugin {
             for (const incomingConnection of compilation.moduleGraph.getIncomingConnections(
               module
             )) {
-              const entrySpan = spans.get(incomingConnection.dependency)
+              const entrySpan = incomingConnection.dependency
+                ? spans.get(incomingConnection.dependency)
+                : undefined
               if (entrySpan) {
                 parentSpan = entrySpan
                 break
@@ -193,38 +210,48 @@ export class ProfilingPlugin {
             }
             span = parentSpan.traceChild(spanName)
           }
-          span.setAttribute('name', module.userRequest)
+          span.setAttribute('name', userRequest)
           span.setAttribute('layer', module.layer)
           moduleSpans!.set(module, span)
         })
 
         const moduleHooks = NormalModule.getCompilationHooks(compilation)
         moduleHooks.readResource.for(undefined).intercept({
-          register(tapInfo: any) {
+          register(tapInfo) {
             const fn = tapInfo.fn
-            tapInfo.fn = (loaderContext: any, callback: any) => {
-              fn(loaderContext, (err: any, result: any) => {
-                callback(err, result)
-              })
+            tapInfo.fn = (
+              loaderContext: webpack.LoaderContext<unknown>,
+              callback: (
+                err?: Error | null,
+                result?: string | Buffer | null
+              ) => void
+            ) => {
+              fn(
+                loaderContext,
+                (err?: Error | null, result?: string | Buffer | null) => {
+                  callback(err, result)
+                }
+              )
             }
             return tapInfo
           },
         })
 
-        moduleHooks.loader.tap(
-          pluginName,
-          (loaderContext: any, module: any) => {
-            const moduleSpan = moduleSpansByCompilation
-              .get(compilation)
-              ?.get(module)
-            loaderContext.currentTraceSpan = moduleSpan
-          }
-        )
+        moduleHooks.loader.tap(pluginName, (loaderContext, module) => {
+          const moduleSpan = moduleSpansByCompilation
+            .get(compilation)
+            ?.get(module)
+          ;(
+            loaderContext as typeof loaderContext & {
+              currentTraceSpan?: Span
+            }
+          ).currentTraceSpan = moduleSpan
+        })
 
-        compilation.hooks.succeedModule.tap(pluginName, (module: any) => {
+        compilation.hooks.succeedModule.tap(pluginName, (module) => {
           moduleSpansByCompilation?.get(compilation)?.get(module)?.stop()
         })
-        compilation.hooks.failedModule.tap(pluginName, (module: any) => {
+        compilation.hooks.failedModule.tap(pluginName, (module) => {
           moduleSpansByCompilation?.get(compilation)?.get(module)?.stop()
         })
 
@@ -243,22 +270,25 @@ export class ProfilingPlugin {
           }
         )
 
-        compilation.hooks.addEntry.tap(pluginName, (entry: any) => {
+        compilation.hooks.addEntry.tap(pluginName, (entry) => {
           const parentSpan =
             makeSpanByCompilation.get(compilation) || spans.get(compilation)
           if (!parentSpan) {
             return
           }
           const addEntrySpan = parentSpan.traceChild('add-entry')
-          addEntrySpan.setAttribute('request', entry.request)
+          addEntrySpan.setAttribute(
+            'request',
+            (entry as webpack.dependencies.ModuleDependency).request
+          )
           spans.set(entry, addEntrySpan)
         })
 
-        compilation.hooks.succeedEntry.tap(pluginName, (entry: any) => {
+        compilation.hooks.succeedEntry.tap(pluginName, (entry) => {
           spans.get(entry)?.stop()
           spans.delete(entry)
         })
-        compilation.hooks.failedEntry.tap(pluginName, (entry: any) => {
+        compilation.hooks.failedEntry.tap(pluginName, (entry) => {
           spans.get(entry)?.stop()
           spans.delete(entry)
         })

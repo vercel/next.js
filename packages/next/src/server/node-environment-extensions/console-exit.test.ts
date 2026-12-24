@@ -238,7 +238,7 @@ describe('console-exit patches', () => {
           workUnitAsyncStorage,
         } = require('next/dist/server/app-render/work-unit-async-storage.external')
 
-        console.log = function (...args: Array<any>) {
+        console.log = function (...args) {
           const store = workUnitAsyncStorage.getStore()
           reportResult({
             type: 'console-call',
@@ -270,7 +270,7 @@ describe('console-exit patches', () => {
           workUnitAsyncStorage,
         } = require('next/dist/server/app-render/work-unit-async-storage.external')
 
-        console.error = function (...args: Array<any>) {
+        console.error = function (...args) {
           const store = workUnitAsyncStorage.getStore()
           reportResult({
             type: 'console-call',
@@ -302,7 +302,7 @@ describe('console-exit patches', () => {
           workUnitAsyncStorage,
         } = require('next/dist/server/app-render/work-unit-async-storage.external')
 
-        console.warn = function (...args: Array<any>) {
+        console.warn = function (...args) {
           const store = workUnitAsyncStorage.getStore()
           reportResult({
             type: 'console-call',
@@ -334,7 +334,7 @@ describe('console-exit patches', () => {
           workUnitAsyncStorage,
         } = require('next/dist/server/app-render/work-unit-async-storage.external')
 
-        console.info = function (...args: Array<any>) {
+        console.info = function (...args) {
           const store = workUnitAsyncStorage.getStore()
           reportResult({
             type: 'console-call',
@@ -366,7 +366,7 @@ describe('console-exit patches', () => {
           workUnitAsyncStorage,
         } = require('next/dist/server/app-render/work-unit-async-storage.external')
 
-        console.debug = function (...args: Array<any>) {
+        console.debug = function (...args) {
           const store = workUnitAsyncStorage.getStore()
           reportResult({
             type: 'console-call',
@@ -398,7 +398,7 @@ describe('console-exit patches', () => {
           workUnitAsyncStorage,
         } = require('next/dist/server/app-render/work-unit-async-storage.external')
 
-        console.trace = function (...args: Array<any>) {
+        console.trace = function (...args) {
           const store = workUnitAsyncStorage.getStore()
           reportResult({
             type: 'console-call',
@@ -430,7 +430,7 @@ describe('console-exit patches', () => {
           workUnitAsyncStorage,
         } = require('next/dist/server/app-render/work-unit-async-storage.external')
 
-        console.dir = function (...args: Array<any>) {
+        console.dir = function (...args) {
           const store = workUnitAsyncStorage.getStore()
           reportResult({
             type: 'console-call',
@@ -462,7 +462,7 @@ describe('console-exit patches', () => {
           workUnitAsyncStorage,
         } = require('next/dist/server/app-render/work-unit-async-storage.external')
 
-        console.dirxml = function (...args: Array<any>) {
+        console.dirxml = function (...args) {
           const store = workUnitAsyncStorage.getStore()
           reportResult({
             type: 'console-call',
@@ -494,7 +494,7 @@ describe('console-exit patches', () => {
           workUnitAsyncStorage,
         } = require('next/dist/server/app-render/work-unit-async-storage.external')
 
-        console.table = function (...args: Array<any>) {
+        console.table = function (...args) {
           const store = workUnitAsyncStorage.getStore()
           reportResult({
             type: 'console-call',
@@ -526,7 +526,7 @@ describe('console-exit patches', () => {
           workUnitAsyncStorage,
         } = require('next/dist/server/app-render/work-unit-async-storage.external')
 
-        console.assert = function (...args: Array<any>) {
+        console.assert = function (...args) {
           const store = workUnitAsyncStorage.getStore()
           reportResult({
             type: 'console-call',
@@ -558,7 +558,7 @@ describe('console-exit patches', () => {
           workUnitAsyncStorage,
         } = require('next/dist/server/app-render/work-unit-async-storage.external')
 
-        console.group = function (...args: Array<any>) {
+        console.group = function (...args) {
           const store = workUnitAsyncStorage.getStore()
           reportResult({
             type: 'console-call',
@@ -590,7 +590,7 @@ describe('console-exit patches', () => {
           workUnitAsyncStorage,
         } = require('next/dist/server/app-render/work-unit-async-storage.external')
 
-        console.groupCollapsed = function (...args: Array<any>) {
+        console.groupCollapsed = function (...args) {
           const store = workUnitAsyncStorage.getStore()
           reportResult({
             type: 'console-call',
@@ -656,7 +656,7 @@ describe('console-exit patches', () => {
 
         // Assign an arbitrary function property that shouldn't be wrapped
         // @ts-expect-error - intentionally assigning a custom property
-        console.customFunc = function customFunc(...args: Array<any>) {
+        console.customFunc = function customFunc(...args: Array<string>) {
           const store = workUnitAsyncStorage.getStore()
           reportResult({
             type: 'console-call',

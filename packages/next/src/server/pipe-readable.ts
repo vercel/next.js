@@ -488,7 +488,7 @@ export async function pipeToNodeResponse(
     )
 
     await readable.pipeTo(writer, { signal: controller.signal })
-  } catch (err: any) {
+  } catch (err) {
     // If this isn't related to an abort error, re-throw it.
     if (isAbortError(err)) return
 
@@ -619,7 +619,7 @@ export async function pipeNodeReadableToNodeResponse(
     })
 
     await finished.promise
-  } catch (err: any) {
+  } catch (err) {
     if (isAbortError(err)) return
 
     throw new Error('failed to pipe response', { cause: err })

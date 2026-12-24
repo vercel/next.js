@@ -115,7 +115,7 @@ export function validateRevalidate(
       )
     }
     return normalizedRevalidate
-  } catch (err: any) {
+  } catch (err) {
     // handle client component error from attempting to check revalidate value
     if (err instanceof Error && err.message.includes('Invalid revalidate')) {
       throw err
@@ -391,9 +391,12 @@ export function createPatchedFetcher(
 
     // Do create a new span trace for internal fetches in the
     // non-verbose mode.
-    // TODO(as-any): pre-existing cast, not yet reviewed
-    // eslint-disable-next-line @next/internal/no-as-any
-    const isInternal = (init?.next as any)?.internal === true
+    const isInternal =
+      (
+        init?.next as
+          | (NextFetchRequestConfig & { internal?: boolean })
+          | undefined
+      )?.internal === true
     const hideSpan = process.env.NEXT_OTEL_FETCH_DISABLED === '1'
     // We don't track fetch metrics for internal fetches
     // so it's not critical that we have a start time, as it won't be recorded.
@@ -460,24 +463,24 @@ export function createPatchedFetcher(
           init = next ? { next } : undefined
         }
 
-        const getRequestMeta = (field: string) => {
+        const getRequestMeta = <
+          K extends 'cache' | 'headers' | 'method' | 'signal',
+        >(
+          field: K
+        ) => {
           // If request input is present but init is not, retrieve from input first.
-          // TODO(as-any): pre-existing cast, not yet reviewed
-          // eslint-disable-next-line @next/internal/no-as-any
-          const value = (init as any)?.[field]
-          // TODO(as-any): pre-existing cast, not yet reviewed
-          // eslint-disable-next-line @next/internal/no-as-any
-          return value || (isRequestInput ? (input as any)[field] : null)
+          const value = init?.[field]
+          return value || (isRequestInput ? (input as Request)[field] : null)
         }
 
         let finalRevalidate: number | undefined = undefined
-        const getNextField = (field: 'revalidate' | 'tags') => {
+        const getNextField = <K extends 'revalidate' | 'tags'>(field: K) => {
           return typeof init?.next?.[field] !== 'undefined'
             ? init?.next?.[field]
             : isRequestInput
-              ? // TODO(as-any): pre-existing cast, not yet reviewed
-                // eslint-disable-next-line @next/internal/no-as-any
-                (input as any).next?.[field]
+              ? (input as Request & { next?: NextFetchRequestConfig }).next?.[
+                  field
+                ]
               : undefined
         }
         // RequestInit doesn't keep extra fields e.g. next so it's
@@ -553,7 +556,8 @@ export function createPatchedFetcher(
 
         const isUsingNoStore = !!workStore.isUnstableNoStore
 
-        let currentFetchCacheConfig = getRequestMeta('cache')
+        let currentFetchCacheConfig: RequestCache | null | undefined =
+          getRequestMeta('cache')
         let cacheReason = ''
         let cacheWarning: string | undefined
 
@@ -568,7 +572,7 @@ export function createPatchedFetcher(
               currentFetchRevalidate === 0) ||
             // revalidate: >0 or revalidate: false and cache: no-store
             (currentFetchCacheConfig === 'no-store' &&
-              (currentFetchRevalidate > 0 || currentFetchRevalidate === false))
+              (currentFetchRevalidate === false || currentFetchRevalidate > 0))
 
           if (isConflictingRevalidate) {
             cacheWarning = `Specified "cache: ${currentFetchCacheConfig}" and "revalidate: ${currentFetchRevalidate}", only one should be specified.`
@@ -625,8 +629,8 @@ export function createPatchedFetcher(
 
         const _headers = getRequestMeta('headers')
         const initHeaders: Headers =
-          typeof _headers?.get === 'function'
-            ? _headers
+          typeof (_headers as Headers | null)?.get === 'function'
+            ? (_headers as Headers)
             : new Headers(_headers || {})
 
         const hasUnCacheableHeader =
@@ -940,13 +944,11 @@ export function createPatchedFetcher(
           ]
 
           if (isRequestInput) {
-            // TODO(as-any): pre-existing cast, not yet reviewed
-            // eslint-disable-next-line @next/internal/no-as-any
-            const reqInput: Request = input as any
+            const reqInput = input as Request
             const reqOptions: RequestInit = {
-              // TODO(as-any): pre-existing cast, not yet reviewed
-              // eslint-disable-next-line @next/internal/no-as-any
-              body: (reqInput as any)._ogBody || reqInput.body,
+              body:
+                (reqInput as Request & { _ogBody?: RequestInit['body'] })
+                  ._ogBody || reqInput.body,
             }
 
             for (const field of requestInputFields) {
@@ -956,7 +958,7 @@ export function createPatchedFetcher(
             input = new Request(reqInput.url, reqOptions)
           } else if (init) {
             const { _ogBody, body, signal, ...otherInput } =
-              init as RequestInit & { _ogBody?: any }
+              init as RequestInit & { _ogBody?: RequestInit['body'] }
             init = {
               ...otherInput,
               body: _ogBody || body,

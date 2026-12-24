@@ -2,6 +2,7 @@
 
 import type { ParsedUrlQuery } from 'querystring'
 import type { Params } from '../../server/request/params'
+import type { SearchParams } from '../../server/request/search-params'
 import { LayoutRouterContext } from '../../shared/lib/app-router-context.shared-runtime'
 import { use } from 'react'
 import { urlSearchParamsToParsedUrlQuery } from '../route-params'
@@ -27,7 +28,7 @@ export function ClientPageRoot({
   serverProvidedParams: null | {
     searchParams: ParsedUrlQuery
     params: Params
-    promises: Array<Promise<any>> | null
+    promises: Array<Promise<Params | SearchParams>> | null
   }
 }) {
   let searchParams: ParsedUrlQuery

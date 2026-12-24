@@ -276,13 +276,14 @@ class StaticGenerationProfiler {
     if (this.instrumentedCaches.has(incrementalCache)) return
     this.instrumentedCaches.add(incrementalCache)
     const get = incrementalCache.get.bind(incrementalCache)
-    incrementalCache.get = (async (cacheKey: string, ctx: any) => {
-      const entry = await get(cacheKey, ctx)
+    incrementalCache.get = (async (cacheKey, ctx) => {
       if (ctx?.kind === 'FETCH') {
+        const entry = await get(cacheKey, ctx)
         if (entry?.value && !entry.isStale) this.fetchHits++
         else this.fetchMisses++
+        return entry
       }
-      return entry
+      return get(cacheKey, ctx)
     }) as typeof incrementalCache.get
   }
 

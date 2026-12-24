@@ -778,7 +778,7 @@ export class Head extends React.Component<HeadProps> {
 }
 
 function handleDocumentScriptLoaderItems(
-  scriptLoader: { beforeInteractive?: any[] },
+  scriptLoader: { beforeInteractive?: ScriptProps[] },
   __NEXT_DATA__: NEXT_DATA,
   props: any
 ): void {
@@ -1055,6 +1055,8 @@ const InternalFunctionDocument: DocumentType =
       </Html>
     )
   }
-// TODO(as-any): pre-existing cast, not yet reviewed
-// eslint-disable-next-line @next/internal/no-as-any
-;(Document as any)[NEXT_BUILTIN_DOCUMENT] = InternalFunctionDocument
+;(
+  Document as typeof Document & {
+    [NEXT_BUILTIN_DOCUMENT]?: DocumentType
+  }
+)[NEXT_BUILTIN_DOCUMENT] = InternalFunctionDocument

@@ -21,9 +21,9 @@ export async function invalidateFileSystemCache(cacheDirectory: string) {
     file = await fs.open(path.join(cacheDirectory, INVALIDATION_MARKER), 'w')
     // We don't currently write anything to the file, but we could choose to
     // later, e.g. a reason for the invalidation.
-  } catch (err: any) {
+  } catch (err) {
     // it's valid for the cache to not exist at all
-    if (err.code !== 'ENOENT') {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
       throw err
     }
   } finally {

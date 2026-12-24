@@ -600,50 +600,62 @@ const nextDev = async (
         promptOutput.attach(child)
       }
 
-      child.on('message', (msg: any) => {
-        if (msg && typeof msg === 'object') {
-          if (
-            typeof msg.nextUpgradeRetryAllowed === 'string' &&
-            /^[a-f0-9]{64}$/.test(msg.nextUpgradeRetryAllowed)
-          ) {
-            allowedUpgradeRetries.add(msg.nextUpgradeRetryAllowed)
-          } else if (msg.nextUpgradeContext) {
-            const context = msg.nextUpgradeContext as UpgradeContext
-            distDir = context.distDir
-            serverTelemetrySettings = { disabled: msg.telemetryDisabled }
-            const initialAssessment =
-              msg.nextUpgradeAssessment !== undefined
-                ? Promise.resolve(msg.nextUpgradeAssessment)
-                : null
-            void offerUpgrade(
-              context,
-              initialAssessment,
-              msg.telemetryDisabled
-            ).catch(async (error) => {
-              console.error(error)
-              await handleSessionStop('SIGTERM', false)
-              process.exit(1)
-            })
-          } else if (msg.nextWorkerReady) {
-            child?.send({ nextWorkerOptions: startServerOptions })
-          } else if (msg.nextServerReady && !resolved) {
-            // Preserve opt-outs set by config already evaluated in the server child.
-            serverTelemetrySettings = { disabled: msg.telemetryDisabled }
-            if (msg.port) {
-              // Store the used port in case a random one was selected, so that
-              // it can be re-used on automatic dev server restarts.
-              port = parseInt(msg.port, 10)
-            }
-            if (msg.distDir) {
-              // Store the distDir from the child process for telemetry and trace uploads.
-              distDir = msg.distDir
-            }
+      child.on(
+        'message',
+        (msg: {
+          nextUpgradeRetryAllowed?: string
+          nextUpgradeContext?: UpgradeContext
+          nextUpgradeAssessment?: UpgradeReminder | null
+          telemetryDisabled?: string
+          nextWorkerReady?: boolean
+          nextServerReady?: boolean
+          port?: string
+          distDir?: string
+        }) => {
+          if (msg && typeof msg === 'object') {
+            if (
+              typeof msg.nextUpgradeRetryAllowed === 'string' &&
+              /^[a-f0-9]{64}$/.test(msg.nextUpgradeRetryAllowed)
+            ) {
+              allowedUpgradeRetries.add(msg.nextUpgradeRetryAllowed)
+            } else if (msg.nextUpgradeContext) {
+              const context = msg.nextUpgradeContext as UpgradeContext
+              distDir = context.distDir
+              serverTelemetrySettings = { disabled: msg.telemetryDisabled }
+              const initialAssessment =
+                msg.nextUpgradeAssessment !== undefined
+                  ? Promise.resolve(msg.nextUpgradeAssessment)
+                  : null
+              void offerUpgrade(
+                context,
+                initialAssessment,
+                msg.telemetryDisabled
+              ).catch(async (error) => {
+                console.error(error)
+                await handleSessionStop('SIGTERM', false)
+                process.exit(1)
+              })
+            } else if (msg.nextWorkerReady) {
+              child?.send({ nextWorkerOptions: startServerOptions })
+            } else if (msg.nextServerReady && !resolved) {
+              // Preserve opt-outs set by config already evaluated in the server child.
+              serverTelemetrySettings = { disabled: msg.telemetryDisabled }
+              if (msg.port) {
+                // Store the used port in case a random one was selected, so that
+                // it can be re-used on automatic dev server restarts.
+                port = parseInt(msg.port, 10)
+              }
+              if (msg.distDir) {
+                // Store the distDir from the child process for telemetry and trace uploads.
+                distDir = msg.distDir
+              }
 
-            resolved = true
-            resolve()
+              resolved = true
+              resolve()
+            }
           }
         }
-      })
+      )
 
       // A restart replaces `child`, so keep this one.
       const worker = child

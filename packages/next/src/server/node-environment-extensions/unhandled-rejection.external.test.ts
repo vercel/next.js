@@ -224,7 +224,7 @@ describe('unhandled-rejection filter', () => {
     it('should warn once when you uninstall the filter with removeListener', async () => {
       async function testForWorker() {
         const originalWarn = console.warn
-        console.warn = (...args: Array<any>) => {
+        console.warn = (...args) => {
           reportResult({ type: 'error-log', message: args.join(' ') })
           originalWarn(...args)
         }
@@ -253,7 +253,7 @@ describe('unhandled-rejection filter', () => {
     it('should warn once when you uninstall the filter with off', async () => {
       async function testForWorker() {
         const originalWarn = console.warn
-        console.warn = (...args: Array<any>) => {
+        console.warn = (...args) => {
           reportResult({ type: 'error-log', message: args.join(' ') })
           originalWarn(...args)
         }
@@ -282,7 +282,7 @@ describe('unhandled-rejection filter', () => {
     it('should warn once when you uninstall the filter with removeAllListeners', async () => {
       async function testForWorker() {
         const originalWarn = console.warn
-        console.warn = (...args: Array<any>) => {
+        console.warn = (...args) => {
           reportResult({ type: 'error-log', message: args.join(' ') })
           originalWarn(...args)
         }
@@ -312,7 +312,7 @@ describe('unhandled-rejection filter', () => {
       async function testForWorker() {
         process.env.NEXT_UNHANDLED_REJECTION_FILTER = 'silent'
         const originalWarn = console.warn
-        console.warn = (...args: Array<any>) => {
+        console.warn = (...args) => {
           reportResult({ type: 'error-log', message: args.join(' ') })
           originalWarn(...args)
         }
@@ -584,7 +584,7 @@ describe('unhandled-rejection filter', () => {
         process.env.NEXT_UNHANDLED_REJECTION_FILTER = '1'
         require('next/dist/server/node-environment-extensions/unhandled-rejection.external')
 
-        console.error = (...args: Array<any>) => {
+        console.error = (...args) => {
           reportResult({ type: 'error-log', message: args.join(' ') })
         }
 

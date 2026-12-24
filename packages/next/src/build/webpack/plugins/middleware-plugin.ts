@@ -83,7 +83,7 @@ const MANIFEST_VERSION = 3
 function isUsingIndirectEvalAndUsedByExports(args: {
   module: webpack.Module
   moduleGraph: webpack.ModuleGraph
-  runtime: any
+  runtime: ReturnType<typeof webpack.util.runtime.getEntryRuntime>
   usingIndirectEval: true | Set<string>
   wp: typeof webpack
 }): boolean {
@@ -297,7 +297,7 @@ function buildWebpackError({
   parser,
 }: {
   message: string
-  loc?: any
+  loc?: webpack.WebpackError['loc'] | null
   compilation: webpack.Compilation
   entryModule?: webpack.Module
   parser?: webpack.javascript.JavascriptParser
@@ -308,7 +308,7 @@ function buildWebpackError({
   if (module) {
     error.module = module
   }
-  error.loc = loc
+  error.loc = loc ?? undefined
   return error
 }
 
@@ -355,12 +355,15 @@ function buildUnsupportedApiError({
   ...rest
 }: {
   apiName: string
-  loc: any
+  loc?: {
+    start: { line: number; column: number }
+    end?: { line: number; column: number }
+  } | null
   compilation: webpack.Compilation
   parser: webpack.javascript.JavascriptParser
 }) {
   return buildWebpackError({
-    message: `A Node.js API is used (${apiName} at line: ${loc.start.line}) which is not supported in the Edge Runtime.
+    message: `A Node.js API is used (${apiName} at line: ${loc!.start.line}) which is not supported in the Edge Runtime.
 Learn more: https://nextjs.org/docs/api-reference/edge-runtime`,
     loc,
     ...rest,
@@ -372,7 +375,11 @@ function registerUnsupportedApiHooks(
   compilation: webpack.Compilation
 ) {
   for (const expression of EDGE_UNSUPPORTED_NODE_APIS) {
-    const warnForUnsupportedApi = (node: any) => {
+    const warnForUnsupportedApi = (
+      node: Parameters<
+        Parameters<ReturnType<typeof parser.hooks.expression.for>['tap']>[1]
+      >[0]
+    ) => {
       if (!isInMiddlewareLayer(parser)) {
         return
       }
@@ -396,7 +403,12 @@ function registerUnsupportedApiHooks(
       .tap(NAME, warnForUnsupportedApi)
   }
 
-  const warnForUnsupportedProcessApi = (node: any, [callee]: string[]) => {
+  const warnForUnsupportedProcessApi = (
+    node: Parameters<
+      Parameters<ReturnType<typeof parser.hooks.expression.for>['tap']>[1]
+    >[0],
+    [callee]: string[]
+  ) => {
     if (!isInMiddlewareLayer(parser) || callee === 'env') {
       return
     }
@@ -466,7 +478,11 @@ function getCodeAnalyzer(params: {
      * function call where we can warn about dynamic code not being allowed
      * but actually execute the expression.
      */
-    const handleWrapExpression = (expr: any) => {
+    const handleWrapExpression = (
+      expr:
+        | Parameters<Parameters<ReturnType<typeof hooks.call.for>['tap']>[1]>[0]
+        | Parameters<Parameters<ReturnType<typeof hooks.new.for>['tap']>[1]>[0]
+    ) => {
       if (!isInMiddlewareLayer(parser)) {
         return
       }
@@ -474,12 +490,12 @@ function getCodeAnalyzer(params: {
       const { ConstDependency } = wp.dependencies
       const dep1 = new ConstDependency(
         '__next_eval__(function() { return ',
-        expr.range[0]
+        expr.range![0]
       )
-      dep1.loc = expr.loc
+      dep1.loc = expr.loc!
       parser.state.module.addPresentationalDependency(dep1)
-      const dep2 = new ConstDependency('})', expr.range[1])
-      dep2.loc = expr.loc
+      const dep2 = new ConstDependency('})', expr.range![1])
+      dep2.loc = expr.loc!
       parser.state.module.addPresentationalDependency(dep2)
 
       handleExpression()
@@ -491,7 +507,11 @@ function getCodeAnalyzer(params: {
      * function call where we can warn about WASM code generation not being allowed
      * but actually execute the expression.
      */
-    const handleWrapWasmCompileExpression = (expr: any) => {
+    const handleWrapWasmCompileExpression = (
+      expr: Parameters<
+        Parameters<ReturnType<typeof hooks.call.for>['tap']>[1]
+      >[0]
+    ) => {
       if (!isInMiddlewareLayer(parser)) {
         return
       }
@@ -499,12 +519,12 @@ function getCodeAnalyzer(params: {
       const { ConstDependency } = wp.dependencies
       const dep1 = new ConstDependency(
         '__next_webassembly_compile__(function() { return ',
-        expr.range[0]
+        expr.range![0]
       )
-      dep1.loc = expr.loc
+      dep1.loc = expr.loc!
       parser.state.module.addPresentationalDependency(dep1)
-      const dep2 = new ConstDependency('})', expr.range[1])
-      dep2.loc = expr.loc
+      const dep2 = new ConstDependency('})', expr.range![1])
+      dep2.loc = expr.loc!
       parser.state.module.addPresentationalDependency(dep2)
 
       handleExpression()
@@ -519,7 +539,11 @@ function getCodeAnalyzer(params: {
      * since we can't determine statically if the first parameter is a module (legit use) or
      * a buffer (dynamic code generation).
      */
-    const handleWrapWasmInstantiateExpression = (expr: any) => {
+    const handleWrapWasmInstantiateExpression = (
+      expr: Parameters<
+        Parameters<ReturnType<typeof hooks.call.for>['tap']>[1]
+      >[0]
+    ) => {
       if (!isInMiddlewareLayer(parser)) {
         return
       }
@@ -528,12 +552,12 @@ function getCodeAnalyzer(params: {
         const { ConstDependency } = wp.dependencies
         const dep1 = new ConstDependency(
           '__next_webassembly_instantiate__(function() { return ',
-          expr.range[0]
+          expr.range![0]
         )
-        dep1.loc = expr.loc
+        dep1.loc = expr.loc!
         parser.state.module.addPresentationalDependency(dep1)
-        const dep2 = new ConstDependency('})', expr.range[1])
-        dep2.loc = expr.loc
+        const dep2 = new ConstDependency('})', expr.range![1])
+        dep2.loc = expr.loc!
         parser.state.module.addPresentationalDependency(dep2)
       }
     }
@@ -541,15 +565,25 @@ function getCodeAnalyzer(params: {
     /**
      * Handler to store original source location of static and dynamic imports into module's buildInfo.
      */
-    const handleImport = (node: any) => {
-      if (isInMiddlewareLayer(parser) && node.source?.value && node?.loc) {
+    const handleImport = (
+      node:
+        | Parameters<Parameters<typeof hooks.importCall.tap>[1]>[0]
+        | Parameters<Parameters<typeof hooks.import.tap>[1]>[0]
+    ) => {
+      if (
+        isInMiddlewareLayer(parser) &&
+        node.source &&
+        'value' in node.source &&
+        node.source.value &&
+        node?.loc
+      ) {
         const { module, source } = parser.state
         const buildInfo = getModuleBuildInfo(module)
         if (!buildInfo.importLocByPath) {
           buildInfo.importLocByPath = new Map()
         }
 
-        const importedModule = node.source.value?.toString()
+        const importedModule = node.source.value.toString()
         buildInfo.importLocByPath.set(importedModule, {
           sourcePosition: {
             ...node.loc.start,
@@ -561,7 +595,9 @@ function getCodeAnalyzer(params: {
         if (
           !dev &&
           (isNodeJsModule(importedModule) || isBunModule(importedModule)) &&
-          !SUPPORTED_NATIVE_MODULES.includes(importedModule)
+          !(SUPPORTED_NATIVE_MODULES as readonly string[]).includes(
+            importedModule
+          )
         ) {
           const isBun = isBunModule(importedModule)
           compilation.warnings.push(
@@ -680,7 +716,7 @@ function getExtractMetadata(params: {
 
       const { moduleGraph } = compilation
       const modules = new Set<webpack.NormalModule>()
-      const addEntriesFromDependency = (dependency: any) => {
+      const addEntriesFromDependency = (dependency: webpack.Dependency) => {
         const module = moduleGraph.getModule(dependency)
         if (module) {
           modules.add(module as webpack.NormalModule)
@@ -955,8 +991,8 @@ export async function handleWebpackExternalForEdgeRuntime({
 }: {
   request: string
   context: string
-  contextInfo: any
-  getResolve: () => any
+  contextInfo: { issuerLayer?: string | null }
+  getResolve: () => (context: string, request: string) => Promise<string>
 }) {
   if (
     (contextInfo.issuerLayer === WEBPACK_LAYERS.middleware ||

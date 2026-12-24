@@ -462,9 +462,9 @@ export interface CacheFs {
   existsSync: typeof fs.existsSync
   readFile: typeof fs.promises.readFile
   readFileSync: typeof fs.readFileSync
-  writeFile(f: string, d: any): Promise<void>
+  writeFile(f: string, d: string | Buffer): Promise<void>
   /** Publish a complete file without replacing an existing destination. */
-  writeFileAtomic?(f: string, d: any): Promise<boolean>
+  writeFileAtomic?(f: string, d: string | Buffer): Promise<boolean>
   mkdir(dir: string): Promise<void | string>
   stat(f: string): Promise<{ mtime: Date }>
 }

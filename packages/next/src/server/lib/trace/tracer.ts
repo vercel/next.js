@@ -100,21 +100,21 @@ interface NextTracer {
    */
   trace<T>(
     type: SpanTypes,
-    fn: (span?: Span, done?: (error?: Error) => any) => Promise<T>
+    fn: (span?: Span, done?: (error?: Error) => void) => Promise<T>
   ): Promise<T>
   trace<T>(
     type: SpanTypes,
-    fn: (span?: Span, done?: (error?: Error) => any) => T
+    fn: (span?: Span, done?: (error?: Error) => void) => T
   ): T
   trace<T>(
     type: SpanTypes,
     options: TracerSpanOptions,
-    fn: (span?: Span, done?: (error?: Error) => any) => Promise<T>
+    fn: (span?: Span, done?: (error?: Error) => void) => Promise<T>
   ): Promise<T>
   trace<T>(
     type: SpanTypes,
     options: TracerSpanOptions,
-    fn: (span?: Span, done?: (error?: Error) => any) => T
+    fn: (span?: Span, done?: (error?: Error) => void) => T
   ): T
 
   /**
@@ -362,24 +362,29 @@ class NextTracerImpl implements NextTracer {
   // (https://datadoghq.dev/dd-trace-js/interfaces/tracer.html#trace).
   public trace<T>(
     type: SpanTypes,
-    fn: (span?: Span, done?: (error?: Error) => any) => Promise<T>
+    fn: (span?: Span, done?: (error?: Error) => void) => Promise<T>
   ): Promise<T>
   public trace<T>(
     type: SpanTypes,
-    fn: (span?: Span, done?: (error?: Error) => any) => T
+    fn: (span?: Span, done?: (error?: Error) => void) => T
   ): T
   public trace<T>(
     type: SpanTypes,
     options: TracerSpanOptions,
-    fn: (span?: Span, done?: (error?: Error) => any) => Promise<T>
+    fn: (span?: Span, done?: (error?: Error) => void) => Promise<T>
   ): Promise<T>
   public trace<T>(
     type: SpanTypes,
     options: TracerSpanOptions,
-    fn: (span?: Span, done?: (error?: Error) => any) => T
+    fn: (span?: Span, done?: (error?: Error) => void) => T
   ): T
-  public trace<T>(...args: Array<any>) {
-    const [type, fnOrOptions, fnOrEmpty] = args
+  public trace<T>(
+    type: SpanTypes,
+    fnOrOptions:
+      | TracerSpanOptions
+      | ((span?: Span, done?: (error?: Error) => void) => T | Promise<T>),
+    fnOrEmpty?: (span?: Span, done?: (error?: Error) => void) => T | Promise<T>
+  ) {
     const tracingEnabled =
       Boolean(NEXT_OTEL_PERFORMANCE_PREFIX) || this.isOpenTelemetryEnabled()
     const localSpanRecorder = getLocalSpanRecorder()
@@ -389,7 +394,7 @@ class NextTracerImpl implements NextTracer {
       localSpanRecorder?.isLocalSpanSinkActive() ?? false
 
     if (!tracingEnabled && !localSpanRecordingEnabled) {
-      return typeof fnOrOptions === 'function' ? fnOrOptions() : fnOrEmpty()
+      return typeof fnOrOptions === 'function' ? fnOrOptions() : fnOrEmpty!()
     }
 
     // coerce options form overload
@@ -397,7 +402,7 @@ class NextTracerImpl implements NextTracer {
       fn,
       options,
     }: {
-      fn: (span?: Span, done?: (error?: Error) => any) => T | Promise<T>
+      fn: (span?: Span, done?: (error?: Error) => void) => T | Promise<T>
       options: TracerSpanOptions
     } =
       typeof fnOrOptions === 'function'
@@ -406,7 +411,7 @@ class NextTracerImpl implements NextTracer {
             options: {},
           }
         : {
-            fn: fnOrEmpty,
+            fn: fnOrEmpty!,
             options: { ...fnOrOptions },
           }
 
@@ -420,7 +425,7 @@ class NextTracerImpl implements NextTracer {
     const shouldDelegateSpan =
       !localSpanSinkActive &&
       !isolatedParentSpan &&
-      (NextVanillaSpanAllowlist.has(type) ||
+      ((NextVanillaSpanAllowlist as ReadonlySet<SpanTypes>).has(type) ||
         process.env.NEXT_OTEL_VERBOSE === '1')
     const shouldTraceSpan = shouldDelegateSpan || localSpanRecordingEnabled
 
@@ -471,7 +476,7 @@ class NextTracerImpl implements NextTracer {
           if (
             NEXT_OTEL_PERFORMANCE_PREFIX &&
             type &&
-            LogSpanAllowList.has(type)
+            (LogSpanAllowList as ReadonlySet<SpanTypes>).has(type)
           ) {
             startTime =
               'performance' in globalThis && 'measure' in performance
@@ -656,7 +661,7 @@ class NextTracerImpl implements NextTracer {
       if (typeof cb === 'function') {
         const scopeBoundCb = tracer.getContext().bind(context.active(), cb)
         return tracer.trace(name, optionsObj, (_span, done) => {
-          arguments[lastArgId] = function (err: any) {
+          arguments[lastArgId] = function (err?: Error) {
             done?.(err)
             return scopeBoundCb.apply(this, arguments)
           }
@@ -671,11 +676,7 @@ class NextTracerImpl implements NextTracer {
 
   public startSpan(type: SpanTypes): Span
   public startSpan(type: SpanTypes, options: TracerSpanOptions): Span
-  public startSpan(...args: Array<any>): Span {
-    const [type, passedOptions]: [string, TracerSpanOptions | undefined] =
-      // TODO(as-any): pre-existing cast, not yet reviewed
-      // eslint-disable-next-line @next/internal/no-as-any
-      args as any
+  public startSpan(type: SpanTypes, passedOptions?: TracerSpanOptions): Span {
     const options: TracerSpanOptions = passedOptions
       ? {
           ...passedOptions,

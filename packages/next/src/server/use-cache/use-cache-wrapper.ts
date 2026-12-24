@@ -4189,7 +4189,7 @@ function isValidationRender(requestStore: RequestStore): boolean {
  * or `generateMetadata`/`generateViewport` in a page file.
  */
 function isPageSegmentFunction(
-  args: any[]
+  args: unknown[]
 ): args is [UseCachePageProps, ...unknown[]] {
   const [maybeProps] = args
 
@@ -4205,7 +4205,7 @@ function isPageSegmentFunction(
  * or `generateMetadata`/`generateViewport` in a layout file.
  */
 function isLayoutSegmentFunction(
-  args: any[]
+  args: unknown[]
 ): args is [UseCacheLayoutProps, ...unknown[]] {
   const [maybeProps] = args
 

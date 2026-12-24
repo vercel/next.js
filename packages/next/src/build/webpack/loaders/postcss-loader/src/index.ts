@@ -1,3 +1,13 @@
+import type {
+  Document,
+  ProcessOptions,
+  Processor,
+  Root,
+  SourceMap,
+  SourceMapOptions,
+} from 'postcss'
+import type { webpack } from 'next/dist/compiled/webpack/webpack'
+import type { Span } from '../../../../../trace'
 import Warning from './Warning'
 import SyntaxError from './Error'
 import { normalizeSourceMap, normalizeSourceMapAfterPostcss } from './utils'
@@ -8,12 +18,40 @@ import { normalizeSourceMap, normalizeSourceMapAfterPostcss } from './utils'
  * Loads && processes CSS with [PostCSS](https://github.com/postcss/postcss)
  */
 export default async function loader(
-  this: any,
+  this: Omit<
+    webpack.LoaderContext<{
+      sourceMap?: boolean
+      postcss: () => Promise<{ postcssWithPlugins: Processor }>
+    }>,
+    'async'
+  > & {
+    currentTraceSpan: Span
+    async(): (
+      err?: null | Error,
+      content?: string | Buffer,
+      sourceMap?: ReturnType<SourceMap['toJSON']>,
+      meta?: {
+        ast: {
+          type: string
+          version: string
+          root: Root | Document
+        }
+      }
+    ) => void
+  },
   /** Source */
   content: string,
   /** Source Map */
-  sourceMap: any,
-  meta: any
+  sourceMap?:
+    | Parameters<webpack.LoaderDefinitionFunction>[1]
+    | ReturnType<SourceMap['toJSON']>,
+  meta?: {
+    ast?: {
+      type: string
+      version?: string
+      root: Root | Document
+    }
+  }
 ): Promise<void> {
   const loaderSpan = this.currentTraceSpan.traceChild('postcss-loader')
   const callback = this.async()
@@ -28,7 +66,7 @@ export default async function loader(
           ? options.sourceMap
           : this.sourceMap
 
-      const processOptions: any = {
+      const processOptions: ProcessOptions & { map?: SourceMapOptions } = {
         from: file,
         to: file,
       }
@@ -37,7 +75,7 @@ export default async function loader(
         processOptions.map = {
           inline: false,
           annotation: false,
-          ...processOptions.map,
+          ...(processOptions.map as SourceMapOptions | undefined),
         }
       }
 
@@ -47,7 +85,7 @@ export default async function loader(
           .traceFn(() => normalizeSourceMap(sourceMap, this.context))
       }
 
-      let root: any
+      let root: Root | Document | undefined
 
       // Reuse PostCSS AST from other loaders
       if (meta && meta.ast && meta.ast.type === 'postcss') {
@@ -126,10 +164,10 @@ export default async function loader(
         root: result.root,
       }
 
-      return [result.css, map, { ast }]
+      return [result.css, map, { ast }] as const
     })
     .then(
-      ([css, map, { ast }]: any) => {
+      ([css, map, { ast }]) => {
         callback?.(null, css, map, { ast })
       },
       (err: Error) => {

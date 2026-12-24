@@ -145,9 +145,7 @@ function createProcessPolyfill(env: Record<string, string>) {
         if (overriddenValue[key] !== undefined) {
           return overriddenValue[key]
         }
-        // TODO(as-any): pre-existing cast, not yet reviewed
-        // eslint-disable-next-line @next/internal/no-as-any
-        if (typeof (process as any)[key] === 'function') {
+        if (typeof process[key as keyof NodeJS.Process] === 'function') {
           return () => throwUnsupportedAPIError(`process.${key}`)
         }
         return undefined

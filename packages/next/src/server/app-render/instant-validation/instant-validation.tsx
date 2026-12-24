@@ -49,7 +49,12 @@ import {
   createNodeStreamFromChunks,
 } from './stream-utils'
 import type { DebugChannelPair } from '../debug-channel-server'
-import type { FlightComponentMod } from '../stream-ops'
+import type {
+  FlightClientModules,
+  FlightComponentMod,
+  FlightPayload,
+  FlightRenderOptions,
+} from '../stream-ops'
 import { encodeTextChunk } from '../../stream-utils/node-web-streams-helper'
 
 // oxlint-disable-next-line import-js/no-extraneous-dependencies
@@ -178,9 +183,9 @@ export type StageEndTimes = Record<PrefetchedSegmentStage, number>
 
 type RenderToFlightStream = (
   ComponentMod: FlightComponentMod,
-  payload: any,
-  clientModules: any,
-  opts: any
+  payload: FlightPayload,
+  clientModules: FlightClientModules,
+  opts: FlightRenderOptions
 ) => AsyncIterable<Uint8Array>
 
 /**
@@ -580,7 +585,7 @@ export async function createCombinedPayloadStream(
   const debugChunks: Uint8Array[] | null = isDebugChannelEnabled ? [] : null
   const debugChannel = isDebugChannelEnabled ? createDebugChannel() : null
 
-  let streamFinished: Promise<any>
+  let streamFinished: Promise<[void, void | null]>
 
   await runInSequentialTasks(
     () => {

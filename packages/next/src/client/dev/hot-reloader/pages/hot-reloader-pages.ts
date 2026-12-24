@@ -47,6 +47,7 @@ import {
 } from '../../../../server/dev/hot-reloader-types'
 import type {
   AddedPageMessage,
+  CompilationError,
   DevPagesManifestUpdateMessage,
   HmrMessageSentToBrowser,
   ReloadPageMessage,
@@ -170,7 +171,7 @@ function handleSuccess() {
 }
 
 // Compilation with warnings (e.g. ESLint).
-function handleWarnings(warnings: any) {
+function handleWarnings(warnings: ReadonlyArray<CompilationError>) {
   clearOutdatedErrors()
 
   const isHotUpdate = !isFirstCompilation
@@ -207,7 +208,7 @@ function handleWarnings(warnings: any) {
 }
 
 // Compilation with errors (e.g. syntax error or missing modules).
-function handleErrors(errors: any) {
+function handleErrors(errors: ReadonlyArray<CompilationError>) {
   clearOutdatedErrors()
 
   isFirstCompilation = false
@@ -557,7 +558,7 @@ function tryApplyUpdatesWebpack() {
       (updatedModules: (string | number)[] | null) => {
         handleApplyUpdates(null, updatedModules)
       },
-      (err: any) => {
+      (err) => {
         handleApplyUpdates(err, null)
       }
     )

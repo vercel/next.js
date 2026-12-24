@@ -36,11 +36,11 @@ import type {
 } from '@jest/transform'
 import type { Config } from '@jest/types'
 import type { NextConfig, ExperimentalConfig } from '../../server/config-shared'
-import type { ResolvedBaseUrl } from '../load-jsconfig'
+import type { JsConfig, ResolvedBaseUrl } from '../load-jsconfig'
 
 type TransformerConfig = Config.TransformerConfig[1]
 export interface JestTransformerConfig extends TransformerConfig {
-  jsConfig: any
+  jsConfig: JsConfig
   resolvedBaseUrl?: ResolvedBaseUrl
   pagesDir?: string
   configDir?: string
@@ -73,9 +73,7 @@ function isEsm(
 ): boolean {
   return (
     (/\.jsx?$/.test(filename) && isEsmProject) ||
-    jestConfig.extensionsToTreatAsEsm?.some((ext: any) =>
-      filename.endsWith(ext)
-    )
+    jestConfig.extensionsToTreatAsEsm?.some((ext) => filename.endsWith(ext))
   )
 }
 

@@ -368,7 +368,8 @@ describe('console-exit patches', () => {
           consoleAsyncStorage,
         } = require('next/dist/server/app-render/console-async-storage.external')
 
-        const capturedCalls: Array<{ args: any[] }> = []
+        const capturedCalls: Array<{ args: Parameters<typeof console.error> }> =
+          []
         console.error = function (...args) {
           capturedCalls.push({ args })
         }

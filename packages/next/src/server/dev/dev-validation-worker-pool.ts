@@ -24,7 +24,7 @@ interface InstallOptions {
   nextConfig: NextConfigComplete
 }
 
-type ValidationPool = { [key: string]: any } & {
+type ValidationPool = Worker & {
   runDevValidation: typeof runDevValidation
   applyHmrUpdate: typeof applyHmrUpdate
   invalidateCaches: typeof invalidateCaches
@@ -187,7 +187,7 @@ export function installDevValidationWorker(options: InstallOptions): void {
         'applyHmrUpdate',
         'invalidateCaches',
       ],
-    }) as Worker & ValidationPool
+    }) as ValidationPool
     pool = worker
     return worker
   }

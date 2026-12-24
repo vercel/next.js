@@ -2,7 +2,12 @@ import { readFileSync } from 'node:fs'
 import { inspect } from 'node:util'
 import JSON5 from 'next/dist/compiled/json5'
 
-import { createConfigItem, loadOptions } from 'next/dist/compiled/babel/core'
+import {
+  createConfigItem,
+  loadOptions,
+  type PluginObj,
+  type TransformOptions,
+} from 'next/dist/compiled/babel/core'
 import loadFullConfig from 'next/dist/compiled/babel/core-lib-config'
 
 import type {
@@ -28,7 +33,10 @@ export type ResolvedBabelConfig = {
   externalDependencies: ReadonlyArray<string>
 }
 
-export type BabelPlugin = unknown
+export type BabelPlugin = PluginObj<unknown> & {
+  key?: string
+  options?: object
+}
 export type BabelPluginPassList = ReadonlyArray<BabelPlugin>
 export type BabelPluginPasses = ReadonlyArray<BabelPluginPassList>
 
@@ -270,7 +278,7 @@ let babelConfigWarned = false
  * This raises soft warning messages only, not making any errors yet.
  */
 function checkCustomBabelConfigDeprecation(
-  config: Record<string, any> | undefined
+  config: TransformOptions | undefined
 ) {
   if (!config || Object.keys(config).length === 0) {
     return
@@ -482,7 +490,7 @@ async function getFreshConfig(
   Object.defineProperty(options.caller, 'onWarning', {
     enumerable: false,
     writable: false,
-    value: (reason: any) => {
+    value: (reason: string | Error) => {
       if (!(reason instanceof Error)) {
         reason = new Error(reason)
       }
@@ -491,7 +499,9 @@ async function getFreshConfig(
   })
 
   const loadedOptions = loadOptions(options)
-  const config = consumeIterator(loadFullConfig(loadedOptions))
+  const config = consumeIterator<ResolvedBabelConfig | null>(
+    loadFullConfig(loadedOptions)
+  )
 
   return config
 }
@@ -527,7 +537,7 @@ function getCacheKey(cacheCharacteristics: CharacteristicsGermaneToCaching) {
   return `${configFilePath || ''}\x00${fileExt}\x00${flags}`
 }
 
-const configCache: Map<any, ResolvedBabelConfig | null> = new Map()
+const configCache: Map<string, ResolvedBabelConfig | null> = new Map()
 const configFiles: Set<string> = new Set()
 
 /**

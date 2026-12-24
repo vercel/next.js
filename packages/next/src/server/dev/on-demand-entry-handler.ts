@@ -576,17 +576,14 @@ export function onDemandEntryHandler({
   hasInstrumentationInject: boolean
 }) {
   const hasAppDir = !!appDir
-  let curInvalidator: Invalidator = getInvalidator(
-    multiCompiler.outputPath
-    // TODO(as-any): pre-existing cast, not yet reviewed
-    // eslint-disable-next-line @next/internal/no-as-any
-  ) as any
+  let existingInvalidator = getInvalidator(multiCompiler.outputPath)
   const curEntries = getEntries(multiCompiler.outputPath)
 
-  if (!curInvalidator) {
-    curInvalidator = new Invalidator(multiCompiler)
-    invalidators.set(multiCompiler.outputPath, curInvalidator)
+  if (!existingInvalidator) {
+    existingInvalidator = new Invalidator(multiCompiler)
+    invalidators.set(multiCompiler.outputPath, existingInvalidator)
   }
+  const curInvalidator = existingInvalidator
 
   // Deferred entries state management
   const deferredEntriesConfig = nextConfig.experimental.deferredEntries

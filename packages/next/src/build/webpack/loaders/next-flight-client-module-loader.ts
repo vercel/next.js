@@ -3,7 +3,7 @@ import { getRSCModuleInformation } from '../../analysis/get-page-static-info'
 import { getModuleBuildInfo } from './get-module-build-info'
 
 const flightClientModuleLoader: webpack.LoaderDefinitionFunction =
-  function transformSource(this, source: string, sourceMap: any) {
+  function transformSource(this, source: string, sourceMap) {
     // Avoid buffer to be consumed
     if (typeof source !== 'string') {
       throw new Error('Expected source to have been transformed to a string.')

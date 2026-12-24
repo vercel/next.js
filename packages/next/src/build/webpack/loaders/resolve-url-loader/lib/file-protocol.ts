@@ -25,7 +25,11 @@ SOFTWARE.
 /**
  * Prepend file:// protocol to source path string or source-map sources.
  */
-export function prepend(candidate: any) {
+export function prepend(candidate: string): string
+export function prepend<T extends { sources: string[] }>(candidate: T): T
+export function prepend<T extends { sources: string[] }>(
+  candidate: string | T
+): string | T {
   if (typeof candidate === 'string') {
     return 'file://' + candidate
   } else if (
@@ -34,7 +38,7 @@ export function prepend(candidate: any) {
     Array.isArray(candidate.sources)
   ) {
     return Object.assign({}, candidate, {
-      sources: candidate.sources.map(prepend),
+      sources: candidate.sources.map((s) => prepend(s)),
     })
   } else {
     throw new Error('expected string|object')
@@ -44,7 +48,11 @@ export function prepend(candidate: any) {
 /**
  * Remove file:// protocol from source path string or source-map sources.
  */
-export function remove(candidate: any) {
+export function remove(candidate: string): string
+export function remove<T extends { sources: string[] }>(candidate: T): T
+export function remove<T extends { sources: string[] }>(
+  candidate: string | T
+): string | T {
   if (typeof candidate === 'string') {
     return candidate.replace(/^file:\/{2}/, '')
   } else if (
@@ -53,7 +61,7 @@ export function remove(candidate: any) {
     Array.isArray(candidate.sources)
   ) {
     return Object.assign({}, candidate, {
-      sources: candidate.sources.map(remove),
+      sources: candidate.sources.map((s) => remove(s)),
     })
   } else {
     throw new Error('expected string|object')

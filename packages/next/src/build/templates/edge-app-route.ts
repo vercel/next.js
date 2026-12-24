@@ -1,14 +1,17 @@
 import { setManifestsSingleton } from '../../server/app-render/manifests-singleton'
 import type { RequestMeta } from '../../server/request-meta'
 import type { EdgeHandler } from '../../server/web/adapter'
-import { EdgeRouteModuleWrapper } from '../../server/web/edge-route-module-wrapper'
+import {
+  EdgeRouteModuleWrapper,
+  type WrapOptions,
+} from '../../server/web/edge-route-module-wrapper'
 
 // Import the userland code.
 import * as module from 'VAR_USERLAND'
 import { toNodeOutgoingHttpHeaders } from '../../server/web/utils'
 
 // injected by the loader afterwards.
-declare const incrementalCacheHandler: any
+declare const incrementalCacheHandler: WrapOptions['incrementalCacheHandler']
 // OPTIONAL_IMPORT:incrementalCacheHandler
 // INJECT_RAW:cacheHandlerImports
 
@@ -27,7 +30,7 @@ if (rscManifest && rscServerManifest) {
 
 export const ComponentMod = module
 
-const edgeCacheHandlers: any = {}
+const edgeCacheHandlers: NonNullable<WrapOptions['cacheHandlers']> = {}
 // INJECT_RAW:edgeCacheHandlersRegistration
 
 const internalHandler: EdgeHandler = EdgeRouteModuleWrapper.wrap(

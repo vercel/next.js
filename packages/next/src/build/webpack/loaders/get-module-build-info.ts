@@ -13,7 +13,13 @@ export type ModuleBuildInfo = {
   nextAssetMiddlewareBinding?: AssetBinding
   usingIndirectEval?: boolean | Set<string>
   route?: RouteMeta
-  importLocByPath?: Map<string, any>
+  importLocByPath?: Map<
+    string,
+    {
+      sourcePosition: { line: number; column: number; source: string }
+      sourceContent: string
+    }
+  >
   rootDir?: string
   rsc?: RSCMeta
 }

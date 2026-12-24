@@ -81,10 +81,10 @@ export type MiddlewareConfigMatcherInput = z.infer<
 const GlobSchema = z.string().superRefine((val, ctx) => {
   try {
     picomatch(val)
-  } catch (err: any) {
+  } catch (err) {
     ctx.addIssue({
       code: z.ZodIssueCode.custom,
-      message: `Invalid glob pattern '${val}': ${err.message}`,
+      message: `Invalid glob pattern '${val}': ${(err as Error).message}`,
     })
   }
 })

@@ -934,7 +934,12 @@ export async function handleBuildComplete({
         page: EdgeFunctionDefinition,
         isMiddleware: boolean = false
       ) {
-        let type: AdapterOutputType = AdapterOutputType.PAGES
+        let type:
+          | AdapterOutputType.PAGES
+          | AdapterOutputType.PAGES_API
+          | AdapterOutputType.APP_PAGE
+          | AdapterOutputType.APP_ROUTE
+          | AdapterOutputType.MIDDLEWARE = AdapterOutputType.PAGES
         const isAppPrefix = page.name.startsWith('app/')
         const isAppPage = isAppPrefix && page.name.endsWith('/page')
         const isAppRoute = isAppPrefix && page.name.endsWith('/route')
@@ -972,7 +977,7 @@ export async function handleBuildComplete({
         )
 
         const output: Omit<AdapterOutput[typeof type], 'type' | 'runtime'> & {
-          type: any
+          type: typeof type
           runtime: 'edge'
         } = {
           type,
@@ -1035,16 +1040,22 @@ export async function handleBuildComplete({
             })
           output.pathname = '/_middleware'
           output.id = page.name
-          outputs.middleware = output
+          outputs.middleware = output as AdapterOutput['MIDDLEWARE']
         } else {
-          currentOutputs.push(output)
+          currentOutputs.push(
+            output as AdapterOutput[
+              | 'PAGES'
+              | 'PAGES_API'
+              | 'APP_PAGE'
+              | 'APP_ROUTE']
+          )
         }
 
         // need to add matching .rsc output
         if (isAppPage) {
           const rscPathname = normalizePagePath(output.pathname) + '.rsc'
           outputs.appPages.push({
-            ...output,
+            ...(output as AdapterOutput['APP_PAGE']),
             pathname: rscPathname,
             id: page.name + '.rsc',
           })
@@ -1058,13 +1069,13 @@ export async function handleBuildComplete({
             normalizePagePath(pathname) + '.json'
           )
           outputs.pages.push({
-            ...output,
+            ...(output as AdapterOutput['PAGES']),
             pathname: nextDataPath,
           })
         }
       }
 
-      const edgeFunctionHandlers: Promise<any>[] = []
+      const edgeFunctionHandlers: Promise<void>[] = []
 
       for (const middleware of Object.values(middlewareManifest.middleware)) {
         if (isMiddlewareFilename(middleware.name)) {
@@ -3258,8 +3269,8 @@ async function hashFile(salt: string, filePath: string): Promise<string> {
     // directory symlink).
     const linkTarget = await fs.readlink(filePath)
     return hashLinkTarget(salt, linkTarget)
-  } catch (e: any) {
-    if (e.code === 'EINVAL') {
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'EINVAL') {
       // Not a symlink
       const hash = crypto.createHash('sha256')
       hash.update(salt)

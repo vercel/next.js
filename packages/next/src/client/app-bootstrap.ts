@@ -6,6 +6,7 @@
  */
 
 import { setAttributesFromProps } from './set-attributes-from-props'
+import type { ScriptProps } from './script'
 
 if (process.env.__NEXT_DEV_SERVER) {
   // Capture the asset prefix for the dev server's WebSocket while
@@ -26,7 +27,12 @@ window.next = {
 }
 
 function loadScriptsInSequence(
-  scripts: [src: string, props: { [prop: string]: any }][],
+  scripts:
+    | [
+        src: string,
+        props: Omit<ScriptProps, 'children'> & { children: string },
+      ][]
+    | undefined,
   hydrate: () => void
 ) {
   if (!scripts || !scripts.length) {
@@ -66,26 +72,31 @@ function loadScriptsInSequence(
 }
 
 export function appBootstrap(hydrate: () => void) {
-  // TODO(as-any): pre-existing cast, not yet reviewed
-  // eslint-disable-next-line @next/internal/no-as-any
-  loadScriptsInSequence((self as any).__next_s, () => {
-    // If the static shell is being debugged, skip hydration if the
-    // `__nextppronly` query is present. This is only enabled when the
-    // environment variable `__NEXT_EXPERIMENTAL_STATIC_SHELL_DEBUGGING` is
-    // set to `1`. Otherwise the following is optimized out.
-    if (process.env.__NEXT_EXPERIMENTAL_STATIC_SHELL_DEBUGGING === '1') {
-      const search = new URLSearchParams(window.location.search)
-      if (
-        search.get('__nextppronly') === 'fallback' ||
-        search.get('__nextppronly') === '1'
-      ) {
-        console.warn(
-          `Skipping hydration due to __nextppronly=${search.get('__nextppronly')}`
-        )
-        return
+  loadScriptsInSequence(
+    (
+      self as typeof self & {
+        __next_s?: Parameters<typeof loadScriptsInSequence>[0]
       }
-    }
+    ).__next_s,
+    () => {
+      // If the static shell is being debugged, skip hydration if the
+      // `__nextppronly` query is present. This is only enabled when the
+      // environment variable `__NEXT_EXPERIMENTAL_STATIC_SHELL_DEBUGGING` is
+      // set to `1`. Otherwise the following is optimized out.
+      if (process.env.__NEXT_EXPERIMENTAL_STATIC_SHELL_DEBUGGING === '1') {
+        const search = new URLSearchParams(window.location.search)
+        if (
+          search.get('__nextppronly') === 'fallback' ||
+          search.get('__nextppronly') === '1'
+        ) {
+          console.warn(
+            `Skipping hydration due to __nextppronly=${search.get('__nextppronly')}`
+          )
+          return
+        }
+      }
 
-    hydrate()
-  })
+      hydrate()
+    }
+  )
 }

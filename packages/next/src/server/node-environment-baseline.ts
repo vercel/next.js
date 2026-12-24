@@ -2,14 +2,20 @@
 // for later imports to work properly.
 
 // expose AsyncLocalStorage on global for react usage if it isn't already provided by the environment
-// TODO(as-any): pre-existing cast, not yet reviewed
-// eslint-disable-next-line @next/internal/no-as-any
-if (typeof (globalThis as any).AsyncLocalStorage !== 'function') {
+if (
+  typeof (
+    globalThis as typeof globalThis & {
+      AsyncLocalStorage?: typeof import('async_hooks').AsyncLocalStorage
+    }
+  ).AsyncLocalStorage !== 'function'
+) {
   const { AsyncLocalStorage } =
     require('async_hooks') as typeof import('async_hooks')
-  // TODO(as-any): pre-existing cast, not yet reviewed
-  // eslint-disable-next-line @next/internal/no-as-any
-  ;(globalThis as any).AsyncLocalStorage = AsyncLocalStorage
+  ;(
+    globalThis as typeof globalThis & {
+      AsyncLocalStorage?: typeof AsyncLocalStorage
+    }
+  ).AsyncLocalStorage = AsyncLocalStorage
 }
 
 if (typeof globalThis.WebSocket !== 'function') {

@@ -8,7 +8,7 @@ export class PromiseQueue {
   #maxConcurrency: number
   #runningCount: number
   #queue: Array<{
-    promiseFn: Promise<any>
+    promiseFn: Promise<unknown>
     task: () => void
   }>
 
@@ -20,12 +20,12 @@ export class PromiseQueue {
 
   enqueue<T>(promiseFn: () => Promise<T>): Promise<T> {
     let taskResolve: (value: T | PromiseLike<T>) => void
-    let taskReject: (reason?: any) => void
+    let taskReject: (reason?: unknown) => void
 
-    const taskPromise = new Promise((resolve, reject) => {
+    const taskPromise = new Promise<T>((resolve, reject) => {
       taskResolve = resolve
       taskReject = reject
-    }) as Promise<T>
+    })
 
     const task = async () => {
       try {
@@ -48,7 +48,7 @@ export class PromiseQueue {
     return taskPromise
   }
 
-  bump(promiseFn: Promise<any>) {
+  bump<T>(promiseFn: Promise<T>) {
     const index = this.#queue.findIndex((item) => item.promiseFn === promiseFn)
 
     if (index > -1) {

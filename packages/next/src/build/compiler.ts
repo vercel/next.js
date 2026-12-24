@@ -32,7 +32,7 @@ function generateStats(
 function closeCompiler(compiler: webpack.Compiler | webpack.MultiCompiler) {
   return new Promise<void>((resolve, reject) => {
     // @ts-ignore Close only exists on the compiler in webpack 5
-    return compiler.close((err: any) => (err ? reject(err) : resolve()))
+    return compiler.close((err) => (err ? reject(err) : resolve()))
   })
 }
 
@@ -71,9 +71,12 @@ export function runCompiler(
             if (reason) {
               return resolve([
                 {
-                  // TODO(as-any): pre-existing cast, not yet reviewed
-                  // eslint-disable-next-line @next/internal/no-as-any
-                  errors: [{ message: reason, details: (err as any).details }],
+                  errors: [
+                    {
+                      message: reason,
+                      details: (err as webpack.WebpackError).details,
+                    },
+                  ],
                   warnings: [],
                   stats,
                 },

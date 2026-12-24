@@ -48,6 +48,7 @@ import type {
   GetServerSideProps,
   GetStaticPaths,
   GetStaticProps,
+  PageConfig,
 } from '../../../types'
 
 export const getHandler = ({
@@ -61,7 +62,7 @@ export const getHandler = ({
   getServerSideProps,
 }: {
   srcPage: string
-  config: Record<string, any> | undefined
+  config: PageConfig | undefined
   userland: any
   isFallbackError?: boolean
   routeModule: PagesRouteModule

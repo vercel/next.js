@@ -3,12 +3,11 @@ import type {
   PluginObj,
   PluginPass,
   Visitor,
-  NodePath,
 } from 'next/dist/compiled/babel/core'
 
 const CONFIG_KEY = 'config'
 
-function errorMessage(state: any, details: string): string {
+function errorMessage(state: PluginPass, details: string): string {
   const pageName =
     (state.filename || '').split(state.cwd || '').pop() || 'unknown'
   return `Invalid page config export found. ${details} in file ${pageName}. See: https://nextjs.org/docs/messages/invalid-page-config`
@@ -23,7 +22,7 @@ export default function nextPageConfig({
   types: t,
 }: {
   types: typeof BabelTypes
-}): PluginObj {
+}): PluginObj<ConfigState> {
   return {
     visitor: {
       Program: {
@@ -53,10 +52,7 @@ export default function nextPageConfig({
                   )
                 }
               },
-              ExportNamedDeclaration(
-                exportPath: NodePath<BabelTypes.ExportNamedDeclaration>,
-                exportState: any
-              ) {
+              ExportNamedDeclaration(exportPath, exportState) {
                 if (
                   exportState.bundleDropped ||
                   (!exportPath.node.declaration &&

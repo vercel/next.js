@@ -1,3 +1,4 @@
+import type { SourceMap } from 'postcss'
 import type { LoaderContext } from 'next/dist/compiled/webpack/webpack'
 import camelCase from '../../css-loader/src/camelcase'
 import {
@@ -38,7 +39,16 @@ export interface ApiReplacement {
   hash?: string
 }
 
-export function getImportCode(imports: CssImport[], options: any) {
+export function getImportCode(
+  imports: CssImport[],
+  options: {
+    esModule?: boolean
+    modules: {
+      namedExport?: boolean
+      exportOnlyLocals?: boolean
+    }
+  }
+) {
   let code = ''
 
   for (const item of imports) {
@@ -60,12 +70,18 @@ export function getImportCode(imports: CssImport[], options: any) {
   return code ? `// Imports\n${code}` : ''
 }
 
-export function getModuleCode(
-  result: { map: any; css: any },
+export function getModuleCode<T>(
+  result: { map?: SourceMap; css: string },
   api: ApiParam[],
   replacements: ApiReplacement[],
-  options: any,
-  loaderContext: LoaderContext<any>
+  options: {
+    sourceMap?: boolean
+    modules: {
+      exportOnlyLocals?: boolean
+      namedExport?: boolean
+    }
+  },
+  loaderContext: LoaderContext<T>
 ) {
   if (options.modules.exportOnlyLocals === true) {
     return ''
@@ -124,12 +140,19 @@ export function getModuleCode(
 export function getExportCode(
   exports: CssExport[],
   replacements: ApiReplacement[],
-  options: any
+  options: {
+    esModule?: boolean
+    modules: {
+      namedExport?: boolean
+      exportLocalsConvention?: string
+      exportOnlyLocals?: boolean
+    }
+  }
 ) {
   let code = '// Exports\n'
   let localsCode = ''
 
-  const addExportToLocalsCode = (name: string, value: any) => {
+  const addExportToLocalsCode = (name: string, value: string) => {
     if (options.modules.namedExport) {
       localsCode += `export const ${camelCase(name)} = ${JSON.stringify(
         value
@@ -173,6 +196,7 @@ export function getExportCode(
         addExportToLocalsCode(dashesCamelCase(name), value)
         break
       }
+      case undefined:
       case 'asIs':
       default:
         addExportToLocalsCode(name, value)

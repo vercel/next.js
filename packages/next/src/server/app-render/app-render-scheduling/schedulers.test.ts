@@ -313,7 +313,7 @@ describe('Timer scheduler', () => {
 
     const originalSetTimeout = globalThis.setTimeout
     const setTimeoutWithoutIdleStart = jest.fn(
-      (callback: (...args: any[]) => any, duration = 0, ...args: any[]) => {
+      (callback: (...args: any[]) => void, duration = 0, ...args: any[]) => {
         const timeout = originalSetTimeout(
           callback,
           duration,
@@ -384,7 +384,7 @@ describe('Timer scheduler', () => {
 
     let setTimeoutCalls = 0
     const setTimeoutWithoutIdleStart = jest.fn(
-      (callback: (...args: any[]) => any, duration = 0, ...args: any[]) => {
+      (callback: (...args: any[]) => void, duration = 0, ...args: any[]) => {
         setTimeoutCalls++
         return originalSetTimeout(
           callback,
@@ -456,7 +456,7 @@ describe('Immediate scheduler', () => {
     // Note: we're using a custom mocking mechanism to avoid any interactions
     // with the patching that fast-set-immediate does.
     const setImmediatePolyfilledAsTimeout = jest.fn(
-      (callback: (...args: any[]) => any, ...args: any[]) => {
+      (callback: (...args: any[]) => void, ...args: any[]) => {
         return setTimeout(callback, 0, ...args) as unknown as NodeJS.Immediate
       }
     )

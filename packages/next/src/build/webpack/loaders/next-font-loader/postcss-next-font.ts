@@ -1,5 +1,5 @@
 import type { AdjustFontFallback } from '../../../../../font'
-import type { Declaration } from 'postcss'
+import type { Declaration, Root } from 'postcss'
 import postcss from 'postcss'
 
 /**
@@ -26,7 +26,14 @@ const postcssNextFontPlugin = ({
   weight,
   style,
 }: {
-  exports: { name: any; value: any }[]
+  exports: {
+    name: string
+    value: {
+      fontFamily: string
+      fontWeight: number | undefined
+      fontStyle: string | undefined
+    }
+  }[]
   fallbackFonts?: string[]
   adjustFontFallback?: AdjustFontFallback
   variable?: string
@@ -35,7 +42,7 @@ const postcssNextFontPlugin = ({
 }) => {
   return {
     postcssPlugin: 'postcss-next-font',
-    Once(root: any) {
+    Once(root: Root) {
       let fontFamily: string | undefined
 
       const normalizeFamily = (family: string) => {
@@ -49,8 +56,9 @@ const postcssNextFontPlugin = ({
       // Hash font-family names
       for (const node of root.nodes) {
         if (node.type === 'atrule' && node.name === 'font-face') {
-          const familyNode = node.nodes.find(
-            (decl: Declaration) => decl.prop === 'font-family'
+          const familyNode = node.nodes!.find(
+            (decl): decl is Declaration =>
+              decl.type === 'decl' && decl.prop === 'font-family'
           )
           if (!familyNode) {
             continue

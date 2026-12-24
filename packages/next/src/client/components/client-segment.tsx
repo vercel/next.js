@@ -22,7 +22,7 @@ export function ClientSegmentRoot({
   slots: { [key: string]: React.ReactNode }
   serverProvidedParams: null | {
     params: Params
-    promises: Array<Promise<any>> | null
+    promises: Array<Promise<Params>> | null
   }
 }) {
   let params: Params

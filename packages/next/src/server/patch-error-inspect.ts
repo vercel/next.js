@@ -176,7 +176,7 @@ type ErrorWithStackFramesStart = Error & {
 
 function prepareUnsourcemappedStackTrace(
   error: Error,
-  structuredStackTrace: any[]
+  structuredStackTrace: NodeJS.CallSite[]
 ): string {
   const name = computeErrorName(error)
   const message = error.message || ''
@@ -717,10 +717,9 @@ export function patchErrorInspectNodeJS(
     // avoid false-positive dynamic i/o warnings e.g. due to usage of `Math.random` in `source-map`.
     return workUnitAsyncStorage.exit(() => {
       const newError = sourceMapError(this, inspectOptions)
+      const inspectableError = newError as Error & { [key: symbol]: unknown }
 
-      // TODO(as-any): pre-existing cast, not yet reviewed
-      // eslint-disable-next-line @next/internal/no-as-any
-      const originalCustomInspect = (newError as any)[inspectSymbol]
+      const originalCustomInspect = inspectableError[inspectSymbol]
       // Prevent infinite recursion.
       // { customInspect: false } would result in `error.cause` not using our inspect.
       Object.defineProperty(newError, inspectSymbol, {
@@ -734,9 +733,7 @@ export function patchErrorInspectNodeJS(
           depth: getInspectDepth(newError, depth),
         })
       } finally {
-        // TODO(as-any): pre-existing cast, not yet reviewed
-        // eslint-disable-next-line @next/internal/no-as-any
-        ;(newError as any)[inspectSymbol] = originalCustomInspect
+        inspectableError[inspectSymbol] = originalCustomInspect
       }
     })
   }
@@ -758,10 +755,9 @@ export function patchErrorInspectEdgeLite(
     // avoid false-positive dynamic i/o warnings e.g. due to usage of `Math.random` in `source-map`.
     return workUnitAsyncStorage.exit(() => {
       const newError = sourceMapError(this, {})
+      const inspectableError = newError as Error & { [key: symbol]: unknown }
 
-      // TODO(as-any): pre-existing cast, not yet reviewed
-      // eslint-disable-next-line @next/internal/no-as-any
-      const originalCustomInspect = (newError as any)[inspectSymbol]
+      const originalCustomInspect = inspectableError[inspectSymbol]
       // Prevent infinite recursion.
       Object.defineProperty(newError, inspectSymbol, {
         value: undefined,
@@ -771,9 +767,7 @@ export function patchErrorInspectEdgeLite(
       try {
         return format(newError)
       } finally {
-        // TODO(as-any): pre-existing cast, not yet reviewed
-        // eslint-disable-next-line @next/internal/no-as-any
-        ;(newError as any)[inspectSymbol] = originalCustomInspect
+        inspectableError[inspectSymbol] = originalCustomInspect
       }
     })
   }

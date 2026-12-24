@@ -829,7 +829,7 @@ async function generateDynamicFlightRenderResult(
     actionResult: ActionResult
     skipPageRendering: boolean
     preloadCallbacks?: PreloadCallbacks
-    temporaryReferences?: WeakMap<any, string>
+    temporaryReferences?: WeakMap<object, string>
     waitUntil?: Promise<unknown>
   }
 ): Promise<RenderResult> {
@@ -2996,7 +2996,7 @@ async function renderAppPage(
   }
 
   let didExecuteServerAction = false
-  let formState: null | any = null
+  let formState: [unknown, string, string, number] | null = null
   if (isPossibleActionRequest) {
     // For action requests, we handle them differently with a special render result.
     const actionRequestResult = await handleAction({
@@ -3549,7 +3549,7 @@ async function renderToStream(
   ctx: AppRenderContext,
   devContext: DevRenderContext | undefined,
   tree: LoaderTree,
-  formState: any,
+  formState: [unknown, string, string, number] | null,
   postponedState: PostponedState | null,
   metadata: AppPageRenderResultMetadata,
   createRequestStore: (() => RequestStore) | undefined,
@@ -4515,9 +4515,9 @@ async function renderToStream(
             getErrorRSCPayload,
             tree,
             ctx,
-            // TODO(as-any): pre-existing cast, not yet reviewed
-            // eslint-disable-next-line @next/internal/no-as-any
-            reactServerErrorsByDigest.has((err as any).digest) ? null : err,
+            reactServerErrorsByDigest.has((err as DigestedError).digest)
+              ? null
+              : err,
             errorType,
             // Normal error rendering should include the error payload head.
             true
@@ -4592,7 +4592,7 @@ async function renderToStream(
             getServerInsertedMetadata,
             validateRootLayout: !!process.env.__NEXT_DEV_SERVER,
           })
-        } catch (finalErr: any) {
+        } catch (finalErr) {
           if (
             process.env.__NEXT_DEV_SERVER &&
             isHTTPAccessFallbackError(finalErr)
@@ -4615,9 +4615,9 @@ async function renderToStream(
             getErrorRSCPayload,
             tree,
             ctx,
-            // TODO(as-any): pre-existing cast, not yet reviewed
-            // eslint-disable-next-line @next/internal/no-as-any
-            reactServerErrorsByDigest.has((err as any).digest) ? null : err,
+            reactServerErrorsByDigest.has((err as DigestedError).digest)
+              ? null
+              : err,
             errorType,
             // Normal error rendering should include the error payload head.
             true
@@ -4694,7 +4694,7 @@ async function renderToStream(
             getServerInsertedMetadata,
             validateRootLayout: !!process.env.__NEXT_DEV_SERVER,
           })
-        } catch (finalErr: any) {
+        } catch (finalErr) {
           if (
             process.env.__NEXT_DEV_SERVER &&
             isHTTPAccessFallbackError(finalErr)
@@ -10128,10 +10128,7 @@ async function prerenderToStream(
                     isPrerenderInterruptedError(err) ||
                     finalClientReactController.signal.aborted
                   ) {
-                    const componentStack: string | undefined =
-                      // TODO(as-any): pre-existing cast, not yet reviewed
-                      // eslint-disable-next-line @next/internal/no-as-any
-                      (errorInfo as any).componentStack
+                    const componentStack = errorInfo.componentStack
                     if (typeof componentStack === 'string') {
                       if (ensureStaticLevel === EnsureStaticLevel.Navigation) {
                         trackDynamicAccessInStaticRoute(
@@ -10790,10 +10787,7 @@ async function prerenderToStream(
                     isPrerenderInterruptedError(clientError) ||
                     errorClientReactController.signal.aborted
                   ) {
-                    const componentStack: string | undefined =
-                      // TODO(as-any): pre-existing cast, not yet reviewed
-                      // eslint-disable-next-line @next/internal/no-as-any
-                      (errorInfo as any).componentStack
+                    const componentStack = errorInfo.componentStack
                     if (typeof componentStack === 'string') {
                       trackAllowedDynamicAccess(
                         clientError,
@@ -10968,7 +10962,7 @@ async function prerenderToStream(
             originalResumeDataCache
           ),
         }
-      } catch (finalErr: any) {
+      } catch (finalErr) {
         if (
           process.env.__NEXT_DEV_SERVER &&
           isHTTPAccessFallbackError(finalErr)
@@ -11094,7 +11088,7 @@ async function prerenderToStream(
         collectedStale: selectStaleTime(prerenderLegacyStore.stale),
         collectedTags: prerenderLegacyStore.tags,
       }
-    } catch (finalErr: any) {
+    } catch (finalErr) {
       if (
         process.env.__NEXT_DEV_SERVER &&
         isHTTPAccessFallbackError(finalErr)

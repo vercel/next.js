@@ -142,23 +142,35 @@ class AppRouteRenderOpts {
 
   private _res: ServerResponse
   private _req: IncomingMessage
-  private _nextConfig: any
-  private _previewProps: any
-  private _prerenderManifest: any
+  private _nextConfig: Parameters<
+    typeof routeModule.createIncrementalCacheSync
+  >[1]
+  private _previewProps: Parameters<
+    typeof routeModule.createIncrementalCacheSync
+  >[2]
+  private _prerenderManifest: Parameters<
+    typeof routeModule.createIncrementalCacheSync
+  >[3]
   private _isMinimalMode: boolean
-  private _incrementalCache: any
+  private _incrementalCache:
+    | ReturnType<typeof routeModule.createIncrementalCacheSync>
+    | undefined
 
   constructor(
     req: IncomingMessage,
     res: ServerResponse,
-    nextConfig: any,
+    nextConfig: Parameters<typeof routeModule.createIncrementalCacheSync>[1],
     experimental: AppRouteRouteHandlerContext['renderOpts']['experimental'],
     isDraftMode: boolean,
     hmrRefreshHash: string | undefined,
     waitUntil: ((prom: Promise<void>) => void) | undefined,
-    eagerIncrementalCache: any,
-    previewProps: any,
-    prerenderManifest: any,
+    eagerIncrementalCache:
+      | ReturnType<typeof routeModule.createIncrementalCacheSync>
+      | undefined,
+    previewProps: Parameters<typeof routeModule.createIncrementalCacheSync>[2],
+    prerenderManifest: Parameters<
+      typeof routeModule.createIncrementalCacheSync
+    >[3],
     isMinimalMode: boolean
   ) {
     this.experimental = experimental
@@ -202,7 +214,9 @@ class AppRouteRenderOpts {
     return this._incrementalCache
   }
 
-  set incrementalCache(value: any) {
+  set incrementalCache(
+    value: ReturnType<typeof routeModule.createIncrementalCacheSync> | undefined
+  ) {
     this._incrementalCache = value
   }
 }
@@ -697,9 +711,11 @@ async function handleRequest(
   let lazyIncrementalCache = eagerIncrementalCache
   if (eagerIncrementalCache) {
     eagerIncrementalCache.resetRequestCache()
-    // TODO(as-any): pre-existing cast, not yet reviewed
-    // eslint-disable-next-line @next/internal/no-as-any
-    ;(globalThis as any).__incrementalCache = eagerIncrementalCache
+    ;(
+      globalThis as typeof globalThis & {
+        __incrementalCache?: typeof eagerIncrementalCache
+      }
+    ).__incrementalCache = eagerIncrementalCache
   }
 
   const renderOpts: AppRouteRouteHandlerContext['renderOpts'] = {
@@ -796,9 +812,11 @@ async function handleRequest(
       const response =
         maybePromise instanceof Promise ? await maybePromise : maybePromise
 
-      // TODO(as-any): pre-existing cast, not yet reviewed
-      // eslint-disable-next-line @next/internal/no-as-any
-      ;(req as any).fetchMetrics = context.renderOpts.fetchMetrics
+      ;(
+        req as IncomingMessage & {
+          fetchMetrics?: AppRouteRouteHandlerContext['renderOpts']['fetchMetrics']
+        }
+      ).fetchMetrics = context.renderOpts.fetchMetrics
       let pendingWaitUntil = context.renderOpts.pendingWaitUntil
       if (pendingWaitUntil && ctx.waitUntil) {
         ctx.waitUntil(pendingWaitUntil)
@@ -861,9 +879,11 @@ async function handleRequest(
           ? await routeModule.handle(nextReq, context)
           : await routeModule.prerender(nextReq, context)
 
-      // TODO(as-any): pre-existing cast, not yet reviewed
-      // eslint-disable-next-line @next/internal/no-as-any
-      ;(req as any).fetchMetrics = context.renderOpts.fetchMetrics
+      ;(
+        req as IncomingMessage & {
+          fetchMetrics?: AppRouteRouteHandlerContext['renderOpts']['fetchMetrics']
+        }
+      ).fetchMetrics = context.renderOpts.fetchMetrics
       let pendingWaitUntil = context.renderOpts.pendingWaitUntil
 
       // Attempt using provided waitUntil if available

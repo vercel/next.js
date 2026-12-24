@@ -32,7 +32,10 @@ function getTelemetryFetch(): typeof fetch {
     : currentFetch
 }
 
-export function postNextTelemetryPayload(payload: Payload, signal?: any) {
+export function postNextTelemetryPayload(
+  payload: Payload,
+  signal?: AbortSignal
+) {
   if (!signal && 'timeout' in AbortSignal) {
     signal = AbortSignal.timeout(5000)
   }
@@ -46,10 +49,10 @@ export function postNextTelemetryPayload(payload: Payload, signal?: any) {
           signal,
         }).then((res) => {
           if (!res.ok) {
-            const err = new Error(res.statusText)
-            // TODO(as-any): pre-existing cast, not yet reviewed
-            // eslint-disable-next-line @next/internal/no-as-any
-            ;(err as any).response = res
+            const err: Error & { response?: Response } = new Error(
+              res.statusText
+            )
+            err.response = res
             throw err
           }
         }),

@@ -60,7 +60,7 @@ export const createTSPlugin: tsModule.server.PluginModuleFactory = ({
     proxy.getCompletionsAtPosition = (
       fileName: string,
       position: number,
-      options: any
+      options
     ) => {
       let prior = info.languageService.getCompletionsAtPosition(
         fileName,
@@ -188,12 +188,15 @@ export const createTSPlugin: tsModule.server.PluginModuleFactory = ({
         const entryInfo = getEntryInfo(fileName, true)
         isClientEntry = entryInfo.client
         isServerEntry = entryInfo.server
-      } catch (e: any) {
+      } catch (e) {
         prior.push({
           file: source,
           category: ts.DiagnosticCategory.Error,
           code: NEXT_TS_ERRORS.MISPLACED_ENTRY_DIRECTIVE,
-          ...e,
+          ...(e as Pick<
+            tsModule.Diagnostic,
+            'messageText' | 'start' | 'length'
+          >),
         })
         isClientEntry = false
         isServerEntry = false

@@ -16,7 +16,9 @@ export async function getEdgeInstrumentationModule(): Promise<
   return instrumentation
 }
 
-let instrumentationModulePromise: Promise<any> | null = null
+let instrumentationModulePromise: Promise<
+  InstrumentationModule | undefined
+> | null = null
 async function registerInstrumentation() {
   // Ensure registerInstrumentation is not called in production build
   if (process.env.NEXT_PHASE === 'phase-production-build') return
@@ -61,7 +63,7 @@ Learn More: https://nextjs.org/docs/messages/node-module-in-edge-runtime`
 }
 
 function __import_unsupported(moduleName: string) {
-  const proxy: any = new Proxy(function () {}, {
+  const proxy = new Proxy(function () {}, {
     get(_obj, prop) {
       if (prop === 'then') {
         return {}

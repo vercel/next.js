@@ -1,6 +1,7 @@
 import { getOriginalStackFrames as getOriginalStackFramesWebpack } from '../middleware-webpack'
 import { getOriginalStackFrames as getOriginalStackFramesTurbopack } from '../middleware-turbopack'
 import type { Project } from '../../../build/swc/types'
+import type webpack from 'webpack'
 import { dim } from '../../../lib/picocolors'
 import { parseStack, type StackFrame } from '../../lib/parse-stack'
 import path from 'path'
@@ -11,9 +12,9 @@ type WebpackMappingContext = {
   isServer: boolean
   isEdgeServer: boolean
   isAppDirectory: boolean
-  clientStats: () => any
-  serverStats: () => any
-  edgeServerStats: () => any
+  clientStats: () => webpack.Stats | null
+  serverStats: () => webpack.Stats | null
+  edgeServerStats: () => webpack.Stats | null
   rootDirectory: string
 }
 
@@ -251,12 +252,12 @@ function formatStackFrame(frame: StackFrame): string {
 }
 
 // appends the source mapped location of the console method
-export const withLocation = async (
+export const withLocation = async <T>(
   {
     original,
     stack,
   }: {
-    original: Array<any>
+    original: Array<T>
     stack: string | null
   },
   ctx: MappingContext,

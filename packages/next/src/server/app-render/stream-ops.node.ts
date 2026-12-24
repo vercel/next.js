@@ -8,7 +8,11 @@
  * transforms via Readable.fromWeb() on their output.
  */
 
-import type { PostponedState, PrerenderOptions } from 'react-dom/static'
+import type {
+  PostponedState,
+  PrerenderOptions,
+  ResumeOptions,
+} from 'react-dom/static'
 import {
   renderToPipeableStream,
   resumeToPipeableStream,
@@ -58,6 +62,7 @@ import type {
   FlightPayload,
   FlightClientModules,
   FlightRenderOptions,
+  ServerPrerenderComponentMod,
 } from './stream-ops.web'
 
 // ---------------------------------------------------------------------------
@@ -83,14 +88,14 @@ export type AnyStream = AnyStreamType
 
 export type FlightComponentMod = {
   renderToReadableStream: (
-    model: any,
-    webpackMap: any,
-    options?: any
+    model: FlightPayload,
+    webpackMap: FlightClientModules,
+    options?: FlightRenderOptions
   ) => ReadableStream<Uint8Array>
   renderToPipeableStream?: (
-    model: any,
-    webpackMap: any,
-    options?: any
+    model: FlightPayload,
+    webpackMap: FlightClientModules,
+    options?: FlightRenderOptions
   ) => {
     pipe<Writable extends NodeJS.WritableStream>(
       destination: Writable
@@ -695,7 +700,7 @@ export async function resumeToFizzStream(
 export async function resumeAndAbort(
   element: React.ReactElement,
   postponed: PostponedState | null,
-  opts: any
+  opts: ResumeOptions | undefined
 ): Promise<AnyStream> {
   const pt = new PassThrough()
   const pipeable = await resumeToPipeableStream(
@@ -1188,9 +1193,9 @@ export async function processPrelude(unprocessedPrelude: AnyStream) {
   }
 }
 
-export function getServerPrerender(ComponentMod: {
-  prerender: (...args: any[]) => Promise<any>
-}): (...args: any[]) => any {
+export function getServerPrerender(
+  ComponentMod: ServerPrerenderComponentMod
+): ServerPrerenderComponentMod['prerender'] {
   return ComponentMod.prerender
 }
 

@@ -1,4 +1,8 @@
-declare const __webpack_require__: any
+declare const __webpack_require__: {
+  u: (chunkId: string | number) => string
+  k: (chunkId: string | number) => string
+  miniCssF: (chunkId: string | number) => string
+}
 declare let __webpack_public_path__: string
 
 import { getAssetToken, getAssetTokenQuery } from '../shared/lib/deployment-id'
@@ -8,24 +12,23 @@ import { getAssetToken, getAssetTokenQuery } from '../shared/lib/deployment-id'
 if (getAssetToken()) {
   const suffix = getAssetTokenQuery()
   const getChunkScriptFilename = __webpack_require__.u
-  __webpack_require__.u = (...args: any[]) =>
+  __webpack_require__.u = (...args) =>
     // We enode the chunk filename because our static server matches against and encoded
     // filename path.
     getChunkScriptFilename(...args) + suffix
 
   const getChunkCssFilename = __webpack_require__.k
-  __webpack_require__.k = (...args: any[]) =>
-    getChunkCssFilename(...args) + suffix
+  __webpack_require__.k = (...args) => getChunkCssFilename(...args) + suffix
 
   const getMiniCssFilename = __webpack_require__.miniCssF
-  __webpack_require__.miniCssF = (...args: any[]) =>
+  __webpack_require__.miniCssF = (...args) =>
     getMiniCssFilename(...args) + suffix
 }
 
 // Ignore the module ID transform in client.
-// TODO(as-any): pre-existing cast, not yet reviewed
-// eslint-disable-next-line @next/internal/no-as-any
-;(self as any).__next_set_public_path__ = (path: string) => {
+;(
+  self as typeof self & { __next_set_public_path__?: (path: string) => void }
+).__next_set_public_path__ = (path: string) => {
   __webpack_public_path__ = path
 }
 

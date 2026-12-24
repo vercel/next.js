@@ -855,13 +855,9 @@ export function getResolveRoutes(
           })
 
           const { query } = parsedDestination
-          // TODO(as-any): pre-existing cast, not yet reviewed
-          // eslint-disable-next-line @next/internal/no-as-any
-          delete (parsedDestination as any).query
+          delete (parsedDestination as Partial<typeof parsedDestination>).query
 
-          // TODO(as-any): pre-existing cast, not yet reviewed
-          // eslint-disable-next-line @next/internal/no-as-any
-          parsedDestination.search = stringifyQuery(req as any, query)
+          parsedDestination.search = stringifyQuery(req, query)
 
           parsedDestination.pathname = normalizeRepeatedSlashes(
             parsedDestination.pathname

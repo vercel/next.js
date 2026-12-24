@@ -52,9 +52,9 @@ export type ServerActionDispatcher = (
 export interface ServerActionAction {
   type: typeof ACTION_SERVER_ACTION
   actionId: string
-  actionArgs: any[]
-  resolve: (value: any) => void
-  reject: (reason?: any) => void
+  actionArgs: unknown[]
+  resolve: (value: unknown) => void
+  reject: (reason?: unknown) => void
   didRevalidate?: boolean
 }
 

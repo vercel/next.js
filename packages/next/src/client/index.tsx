@@ -21,7 +21,11 @@ import {
   assign,
 } from '../shared/lib/router/utils/querystring'
 import { getURL, loadGetInitialProps, ST } from '../shared/lib/utils'
-import type { NextWebVitalsMetric, NEXT_DATA } from '../shared/lib/utils'
+import type {
+  AppTreeType,
+  NextWebVitalsMetric,
+  NEXT_DATA,
+} from '../shared/lib/utils'
 import { Portal } from './portal'
 import initHeadManager from './head-manager'
 import PageLoader from './page-loader'
@@ -59,7 +63,9 @@ declare global {
 
     /* prod */
     __NEXT_DATA__: NEXT_DATA
-    __NEXT_P: any[]
+    __NEXT_P: Omit<Array<[string, () => void]>, 'push'> & {
+      push: (input: [string, () => void]) => void
+    }
   }
 }
 type RenderRouteInfo = PrivateRouteInfo & {
@@ -74,7 +80,8 @@ export const version = process.env.__NEXT_VERSION
 export let router: Router
 export const emitter: MittEmitter<string> = mitt()
 
-const looseToArray = <T extends {}>(input: any): T[] => [].slice.call(input)
+const looseToArray = <T extends {}>(input: ArrayLike<Element>): T[] =>
+  [].slice.call(input)
 
 let initialData: NEXT_DATA
 let defaultLocale: string | undefined = undefined
@@ -90,16 +97,16 @@ let initialMatchesMiddleware = false
 let lastAppProps: AppProps
 
 let lastRenderReject: (() => void) | null
-let devClient: any
+let devClient: ReturnType<typeof import('./dev/hot-middleware-client').default>
 
 let CachedApp: AppComponent, onPerfEntry: (metric: any) => void
 let CachedComponent: React.ComponentType
 
 class Container extends React.Component<{
   children?: React.ReactNode
-  fn: (err: Error, info?: any) => void
+  fn: (err: Error, info?: React.ErrorInfo) => void
 }> {
-  componentDidCatch(componentErr: Error, info: any) {
+  componentDidCatch(componentErr: Error, info: React.ErrorInfo) {
     this.props.fn(componentErr, info)
   }
 
@@ -187,7 +194,11 @@ class Container extends React.Component<{
   }
 }
 
-export async function initialize(opts: { devClient?: any } = {}): Promise<{
+export async function initialize(
+  opts: {
+    devClient?: ReturnType<typeof import('./dev/hot-middleware-client').default>
+  } = {}
+): Promise<{
   assetPrefix: string
 }> {
   // This makes sure this specific lines are removed in production
@@ -197,7 +208,7 @@ export async function initialize(opts: { devClient?: any } = {}): Promise<{
         require('./tracing/report-to-socket') as typeof import('./tracing/report-to-socket')
       ).default
     )
-    devClient = opts.devClient
+    devClient = opts.devClient!
   }
 
   initialData = JSON.parse(
@@ -209,9 +220,11 @@ export async function initialize(opts: { devClient?: any } = {}): Promise<{
   const prefix: string = initialData.assetPrefix || ''
   // With dynamic assetPrefix it's no longer possible to set assetPrefix at the build time
   // So, this is how we do it in the client side at runtime
-  // TODO(as-any): pre-existing cast, not yet reviewed
-  // eslint-disable-next-line @next/internal/no-as-any
-  ;(self as any).__next_set_public_path__(`${prefix}/_next/`)
+  ;(
+    self as typeof self & {
+      __next_set_public_path__: (path: string) => void
+    }
+  ).__next_set_public_path__(`${prefix}/_next/`)
 
   asPath = getURL()
 
@@ -281,10 +294,8 @@ export async function initialize(opts: { devClient?: any } = {}): Promise<{
     // latency in hydrating the page, but reduce the total blocking time.
     window.__NEXT_P.map((p) => setTimeout(() => register(p), 0))
   }
-  window.__NEXT_P = []
-  // TODO(as-any): pre-existing cast, not yet reviewed
-  // eslint-disable-next-line @next/internal/no-as-any
-  ;(window.__NEXT_P as any).push = register
+  window.__NEXT_P = [] as Array<[string, () => void]>
+  window.__NEXT_P.push = register
 
   headManager = initHeadManager()
   headManager.getIsSsr = () => {
@@ -342,8 +353,8 @@ function AppContainer({
 }
 
 const wrapApp =
-  (App: AppComponent) =>
-  (wrappedAppProps: Record<string, any>): JSX.Element => {
+  (App: AppComponent): AppTreeType =>
+  (wrappedAppProps): JSX.Element => {
     const appProps: AppProps = {
       ...wrappedAppProps,
       Component: CachedComponent,
@@ -356,7 +367,7 @@ const wrapApp =
 // This method handles all runtime and debug errors.
 // 404 and 500 errors are special kind of errors
 // and they are still handle via the main render method.
-function renderError(renderErrorProps: RenderErrorProps): Promise<any> {
+function renderError(renderErrorProps: RenderErrorProps) {
   let { App, err } = renderErrorProps
 
   // In development runtime errors are caught by our overlay
@@ -457,7 +468,7 @@ const performanceMeasures = {
   render: 'Next.js-render',
 } as const
 
-let reactRoot: any = null
+let reactRoot: ReactDOM.Root | null = null
 // On initial render a hydrate should always happen
 let shouldHydrate: boolean = true
 
@@ -586,7 +597,7 @@ function renderReactElement(
   } else {
     const startTransition = React.startTransition
     startTransition(() => {
-      reactRoot.render(reactEl)
+      reactRoot!.render(reactEl)
     })
   }
 }
@@ -619,7 +630,7 @@ function Root({
   return children as React.ReactElement
 }
 
-function doRender(input: RenderRouteInfo): Promise<any> {
+function doRender(input: RenderRouteInfo) {
   let { App, Component, props, err }: RenderRouteInfo = input
   let styleSheets: StyleSheetTuple[] | undefined =
     'initial' in input ? undefined : input.styleSheets
@@ -649,7 +660,9 @@ function doRender(input: RenderRouteInfo): Promise<any> {
       canceled = true
       lastRenderReject = null
 
-      const error: any = new Error('Cancel rendering route')
+      const error: Error & { cancelled?: boolean } = new Error(
+        'Cancel rendering route'
+      )
       error.cancelled = true
       reject(error)
     }
@@ -680,7 +693,7 @@ function doRender(input: RenderRouteInfo): Promise<any> {
     const nonce: string | null | undefined =
       noscript?.getAttribute('data-n-css')
 
-    styleSheets.forEach(({ href, text }: { href: string; text: any }) => {
+    styleSheets.forEach(({ href, text }) => {
       if (!currentHrefs.has(href)) {
         const styleTag = document.createElement('style')
         styleTag.setAttribute('data-n-href', href)

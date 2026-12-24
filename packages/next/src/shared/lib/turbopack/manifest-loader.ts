@@ -156,7 +156,7 @@ class ManifestsMap<K, V> {
     return this.map.get(key)
   }
 
-  takeChanged(extraInvalidationKey?: any) {
+  takeChanged(extraInvalidationKey?: object) {
     let changed = this.changed
     if (extraInvalidationKey !== undefined) {
       const stringified = JSON.stringify(extraInvalidationKey)
@@ -475,7 +475,7 @@ export class TurbopackManifestLoader {
     manifests: Iterable<ClientBuildManifest>,
     rewrites: CustomRoutes['rewrites'],
     sortedPageKeys: string[]
-  ): ClientBuildManifest {
+  ) {
     const manifest = {
       __rewrites: rewrites,
       sortedPages: sortedPageKeys,
@@ -937,14 +937,11 @@ export class TurbopackManifestLoader {
   }
 }
 
-function sortObjectByKey(obj: Record<string, any>) {
+function sortObjectByKey<T extends Record<string, unknown>>(obj: T): T {
   return Object.keys(obj)
     .sort()
-    .reduce(
-      (acc, key) => {
-        acc[key] = obj[key]
-        return acc
-      },
-      {} as Record<string, any>
-    )
+    .reduce<Record<string, unknown>>((acc, key) => {
+      acc[key] = obj[key]
+      return acc
+    }, {}) as T
 }

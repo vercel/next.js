@@ -1,4 +1,10 @@
-import { useRef, useState, type Dispatch, type SetStateAction } from 'react'
+import {
+  useRef,
+  useState,
+  type ComponentType,
+  type Dispatch,
+  type SetStateAction,
+} from 'react'
 import {
   DevOverlayContext,
   useDevOverlayContext,
@@ -30,7 +36,7 @@ interface WithDevOverlayContextsOptions {
 }
 
 export const withDevOverlayContexts =
-  (options?: WithDevOverlayContextsOptions) => (Story: any) => {
+  (options?: WithDevOverlayContextsOptions) => (Story: ComponentType) => {
     const parentContext = useDevOverlayContext()
     const [panel, setPanel] = useState<PanelStateKind | null>(
       options?.panel ?? null

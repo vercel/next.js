@@ -1,12 +1,26 @@
 // A basic implementation to allow loaders access to loaderContext.currentTraceSpan
 
 import type { Span } from '../../../trace'
+import type {
+  Compiler,
+  Compilation,
+  LoaderContext,
+  Module,
+  NormalModule,
+} from '@rspack/core'
+import type { webpack } from 'next/dist/compiled/webpack/webpack'
 
 import { getRspackCore } from '../../../shared/lib/get-rspack'
 
 const pluginName = 'RspackProfilingPlugin'
-const moduleSpansByCompilation = new WeakMap()
-export const compilationSpans: WeakMap<any, Span> = new WeakMap()
+const moduleSpansByCompilation = new WeakMap<
+  Compilation,
+  WeakMap<Module, Span>
+>()
+export const compilationSpans: WeakMap<
+  Compiler | Compilation | webpack.Compiler | webpack.Compilation,
+  Span
+> = new WeakMap()
 
 export class RspackProfilingPlugin {
   runWebpackSpan: Span
@@ -15,10 +29,10 @@ export class RspackProfilingPlugin {
     this.runWebpackSpan = runWebpackSpan
   }
 
-  apply(compiler: any) {
+  apply(compiler: Compiler) {
     compiler.hooks.thisCompilation.tap(
       { name: pluginName, stage: -Infinity },
-      (compilation: any) => {
+      (compilation) => {
         const rspack = getRspackCore()
 
         moduleSpansByCompilation.set(compilation, new WeakMap())
@@ -34,7 +48,10 @@ export class RspackProfilingPlugin {
         const moduleHooks = rspack.NormalModule.getCompilationHooks(compilation)
         moduleHooks.loader.tap(
           pluginName,
-          (loaderContext: any, module: any) => {
+          (
+            loaderContext: LoaderContext & { currentTraceSpan?: Span },
+            module: Module
+          ) => {
             const moduleSpan = moduleSpansByCompilation
               .get(compilation)
               ?.get(module)
@@ -42,15 +59,15 @@ export class RspackProfilingPlugin {
           }
         )
 
-        compilation.hooks.buildModule.tap(pluginName, (module: any) => {
+        compilation.hooks.buildModule.tap(pluginName, (module) => {
           const span = compilationSpan.traceChild('build-module')
-          span.setAttribute('name', module.userRequest)
+          span.setAttribute('name', (module as NormalModule).userRequest)
           span.setAttribute('layer', module.layer)
 
           moduleSpansByCompilation?.get(compilation)?.set(module, span)
         })
 
-        compilation.hooks.succeedModule.tap(pluginName, (module: any) => {
+        compilation.hooks.succeedModule.tap(pluginName, (module) => {
           moduleSpansByCompilation?.get(compilation)?.get(module)?.stop()
         })
       }

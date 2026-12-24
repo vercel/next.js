@@ -4,16 +4,19 @@ Files in the rsc directory are meant to be packaged as part of the RSC graph usi
 
 */
 
-import ReactDOM from 'react-dom'
+import ReactDOM, {
+  type PreconnectOptions,
+  type PreloadOptions,
+} from 'react-dom'
 
 export function preloadStyle(
   href: string,
   crossOrigin: string | undefined,
   nonce: string | undefined
 ) {
-  const opts: any = { as: 'style' }
+  const opts: PreloadOptions = { as: 'style' }
   if (typeof crossOrigin === 'string') {
-    opts.crossOrigin = crossOrigin
+    opts.crossOrigin = crossOrigin as PreloadOptions['crossOrigin']
   }
   if (typeof nonce === 'string') {
     opts.nonce = nonce
@@ -27,9 +30,9 @@ export function preloadFont(
   crossOrigin: string | undefined,
   nonce: string | undefined
 ) {
-  const opts: any = { as: 'font', type }
+  const opts: PreloadOptions = { as: 'font', type }
   if (typeof crossOrigin === 'string') {
-    opts.crossOrigin = crossOrigin
+    opts.crossOrigin = crossOrigin as PreloadOptions['crossOrigin']
   }
   if (typeof nonce === 'string') {
     opts.nonce = nonce
@@ -42,9 +45,9 @@ export function preconnect(
   crossOrigin: string | undefined,
   nonce: string | undefined
 ) {
-  const opts: any = {}
+  const opts: PreconnectOptions & { nonce?: string } = {}
   if (typeof crossOrigin === 'string') {
-    opts.crossOrigin = crossOrigin
+    opts.crossOrigin = crossOrigin as PreconnectOptions['crossOrigin']
   }
   if (typeof nonce === 'string') {
     opts.nonce = nonce

@@ -6,6 +6,7 @@ import type { CloneableBody } from '../body-streams'
 import type { OutgoingHttpHeaders } from 'http'
 import type { FetchMetrics } from '../base-http'
 import type { RequestMeta } from '../request-meta'
+import type { WaitUntil } from '../after/builtin-request-context'
 
 /**
  * @deprecated Use `ProxyConfig` instead. Middleware has been renamed to Proxy.
@@ -35,7 +36,7 @@ export interface RequestData {
   signal: AbortSignal
   requestMeta?: RequestMeta
   /** passed in when running in edge runtime sandbox */
-  waitUntil?: (promise: Promise<any>) => void
+  waitUntil?: WaitUntil
 }
 
 export type NodejsRequestData = Omit<RequestData, 'body'> & {
@@ -44,7 +45,7 @@ export type NodejsRequestData = Omit<RequestData, 'body'> & {
 
 export interface FetchEventResult {
   response: Response
-  waitUntil: Promise<any>
+  waitUntil: Promise<void>
   fetchMetrics?: FetchMetrics
   /** Whether URL normalization added an inferred locale to a rewrite. */
   rewriteLocaleWasInferred?: boolean

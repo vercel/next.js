@@ -30,7 +30,7 @@ export class WebNextRequest extends BaseNextRequest<ReadableStream | null> {
     }
   }
 
-  async parseBody(_limit: string | number): Promise<any> {
+  async parseBody(_limit: string | number) {
     throw new Error('parseBody is not implemented in the web runtime')
   }
 }

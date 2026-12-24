@@ -2,6 +2,8 @@
   MIT License http://www.opensource.org/licenses/mit-license.php
   Author Tobias Koppers @sokra
 */
+import type { AcceptedPlugin, SourceMap } from 'postcss'
+import type { webpack } from 'next/dist/compiled/webpack/webpack'
 import { fileURLToPath } from 'url'
 import path from 'path'
 
@@ -22,9 +24,7 @@ const matchNativeWin32Path = /^[A-Z]:[/\\]|^\\\\/i
 
 function unescape(str: string) {
   return str.replace(unescapeRegExp, (_, escaped, escapedWhitespace) => {
-    // TODO(as-any): pre-existing cast, not yet reviewed
-    // eslint-disable-next-line @next/internal/no-as-any
-    const high = (`0x${escaped}` as any) - 0x10000
+    const high = Number(`0x${escaped}`) - 0x10000
 
     // NaN means non-codepoint
     // Workaround erroneous numeric interpretation of +"0x"
@@ -89,8 +89,11 @@ function requestify(url: string, rootContext: string) {
     : urlToRequest(url)
 }
 
-function getFilter(filter: any, resourcePath: string) {
-  return (...args: any[]) => {
+function getFilter<Args extends unknown[]>(
+  filter: boolean | ((...args: [...Args, string]) => boolean) | undefined,
+  resourcePath: string
+): (...args: Args) => boolean {
+  return (...args: Args): boolean => {
     if (typeof filter === 'function') {
       return filter(...args, resourcePath)
     }
@@ -99,8 +102,17 @@ function getFilter(filter: any, resourcePath: string) {
   }
 }
 
-function shouldUseImportPlugin(options: any) {
-  if (options.modules.exportOnlyLocals) {
+function shouldUseImportPlugin(options: {
+  modules: false | { exportOnlyLocals?: boolean }
+  import?:
+    | boolean
+    | ((
+        url: string,
+        media: string | undefined,
+        resourcePath: string
+      ) => boolean)
+}) {
+  if (options.modules && options.modules.exportOnlyLocals) {
     return false
   }
 
@@ -111,8 +123,11 @@ function shouldUseImportPlugin(options: any) {
   return true
 }
 
-function shouldUseURLPlugin(options: any) {
-  if (options.modules.exportOnlyLocals) {
+function shouldUseURLPlugin(options: {
+  modules: false | { exportOnlyLocals?: boolean }
+  url?: boolean | ((url: string, resourcePath: string) => boolean)
+}) {
+  if (options.modules && options.modules.exportOnlyLocals) {
     return false
   }
 
@@ -123,15 +138,44 @@ function shouldUseURLPlugin(options: any) {
   return true
 }
 
-function shouldUseModulesPlugins(options: any) {
-  return options.modules.compileType === 'module'
+function shouldUseModulesPlugins<
+  T extends { modules: false | { compileType?: string } },
+>(options: T): options is T & { modules: Exclude<T['modules'], false> } {
+  return Boolean(options.modules && options.modules.compileType === 'module')
 }
 
-function shouldUseIcssPlugin(options: any) {
+function shouldUseIcssPlugin(options: {
+  icss?: boolean
+  modules?: boolean | object
+}) {
   return options.icss === true || Boolean(options.modules)
 }
 
-function getModulesPlugins(options: any, loaderContext: any, meta: any) {
+function getModulesPlugins<T extends object>(
+  options: {
+    modules: {
+      mode: string
+      getLocalIdent?: (
+        loaderContext: webpack.LoaderContext<{}>,
+        localIdentName: string,
+        exportName: string,
+        options: {
+          context: string
+          hashPrefix: string
+          regExp?: RegExp
+        },
+        meta?: { fontFamilyHash?: string }
+      ) => string
+      localIdentName: string
+      localIdentContext: string
+      localIdentHashPrefix: string
+      localIdentRegExp?: RegExp
+      exportGlobals: boolean
+    }
+  },
+  loaderContext: webpack.LoaderContext<T>,
+  meta?: { fontFamilyHash?: string }
+) {
   const {
     mode,
     getLocalIdent,
@@ -141,7 +185,7 @@ function getModulesPlugins(options: any, loaderContext: any, meta: any) {
     localIdentRegExp,
   } = options.modules
 
-  let plugins: any[] = []
+  let plugins: AcceptedPlugin[] = []
 
   try {
     plugins = [
@@ -149,8 +193,8 @@ function getModulesPlugins(options: any, loaderContext: any, meta: any) {
       localByDefault({ mode }),
       extractImports(),
       modulesScope({
-        generateScopedName(exportName: any) {
-          return getLocalIdent(
+        generateScopedName(exportName: string) {
+          return getLocalIdent!(
             loaderContext,
             localIdentName,
             exportName,
@@ -166,7 +210,7 @@ function getModulesPlugins(options: any, loaderContext: any, meta: any) {
       }),
     ]
   } catch (error) {
-    loaderContext.emitError(error)
+    loaderContext.emitError(error as Error)
   }
 
   return plugins
@@ -191,14 +235,37 @@ function getURLType(source: string) {
   return ABSOLUTE_SCHEME.test(source) ? 'absolute' : 'path-relative'
 }
 
-function normalizeSourceMap(map: any, resourcePath: string) {
-  let newMap = map
-
-  // Some loader emit source map as string
-  // Strip any JSON XSSI avoidance prefix from the string (as documented in the source maps specification), and then parse the string as JSON.
-  if (typeof newMap === 'string') {
-    newMap = JSON.parse(newMap)
-  }
+function normalizeSourceMap(
+  map:
+    | string
+    | {
+        file?: string
+        sourceRoot?: string
+        sources?: string[]
+        version?: string | number
+        names?: string[]
+        mappings?: string
+        sourcesContent?: string[]
+      },
+  resourcePath: string
+): {
+  file?: string
+  sourceRoot?: string
+  sources?: string[]
+  version?: string | number
+  names?: string[]
+  mappings?: string
+  sourcesContent?: string[]
+} {
+  let newMap: {
+    file?: string
+    sourceRoot?: string
+    sources?: string[]
+    version?: string | number
+    names?: string[]
+    mappings?: string
+    sourcesContent?: string[]
+  } = typeof map === 'string' ? JSON.parse(map) : map
 
   delete newMap.file
 
@@ -234,40 +301,53 @@ function normalizeSourceMap(map: any, resourcePath: string) {
   return newMap
 }
 
-function getPreRequester({ loaders, loaderIndex }: any) {
-  const cache = Object.create(null)
+function getPreRequester({
+  loaders,
+  loaderIndex,
+}: {
+  loaders: { request: string }[]
+  loaderIndex: number
+}) {
+  const cache: Record<string, string> = Object.create(null)
 
-  return (number: any) => {
-    if (cache[number]) {
-      return cache[number]
+  return (number: number | boolean | undefined): string => {
+    const cacheKey = String(number)
+    if (cache[cacheKey]) {
+      return cache[cacheKey]
     }
 
     if (number === false) {
-      cache[number] = ''
+      cache[cacheKey] = ''
     } else {
       const loadersRequest = loaders
         .slice(
           loaderIndex,
           loaderIndex + 1 + (typeof number !== 'number' ? 0 : number)
         )
-        .map((x: any) => x.request)
+        .map((x) => x.request)
         .join('!')
 
-      cache[number] = `-!${loadersRequest}!`
+      cache[cacheKey] = `-!${loadersRequest}!`
     }
 
-    return cache[number]
+    return cache[cacheKey]
   }
 }
 
-function getImportCode(imports: any, options: any) {
+function getImportCode(
+  imports: { importName: string; url: string; icss?: boolean }[],
+  options: {
+    esModule?: boolean
+    modules: false | { namedExport?: boolean; exportOnlyLocals?: boolean }
+  }
+) {
   let code = ''
 
   for (const item of imports) {
     const { importName, url, icss } = item
 
     if (options.esModule) {
-      if (icss && options.modules.namedExport) {
+      if (icss && options.modules && options.modules.namedExport) {
         code += `import ${
           options.modules.exportOnlyLocals ? '' : `${importName}, `
         }* as ${importName}_NAMED___ from ${url};\n`
@@ -282,7 +362,10 @@ function getImportCode(imports: any, options: any) {
   return code ? `// Imports\n${code}` : ''
 }
 
-function normalizeSourceMapForRuntime(map: any, loaderContext: any) {
+function normalizeSourceMapForRuntime(
+  map: SourceMap | null | undefined,
+  loaderContext: { resourcePath: string; rootContext: string }
+) {
   const resultMap = map ? map.toJSON() : null
 
   if (resultMap) {
@@ -316,16 +399,28 @@ function normalizeSourceMapForRuntime(map: any, loaderContext: any) {
 }
 
 function getModuleCode(
-  result: { map: any; css: any },
-  api: any,
-  replacements: any,
+  result: { map?: SourceMap; css: string },
+  api: {
+    url?: string
+    importName?: string
+    media?: string
+    dedupe?: boolean
+    index?: number
+  }[],
+  replacements: {
+    replacementName: string
+    importName: string
+    localName?: string
+    hash?: string
+    needQuotes?: boolean
+  }[],
   options: {
-    modules: { exportOnlyLocals: boolean; namedExport: any }
-    sourceMap: any
+    modules: false | { exportOnlyLocals?: boolean; namedExport?: boolean }
+    sourceMap?: boolean
   },
-  loaderContext: any
+  loaderContext: { resourcePath: string; rootContext: string }
 ) {
-  if (options.modules.exportOnlyLocals === true) {
+  if (options.modules && options.modules.exportOnlyLocals === true) {
     return ''
   }
 
@@ -353,7 +448,7 @@ function getModuleCode(
 
     if (localName) {
       code = code.replace(new RegExp(replacementName, 'g'), () =>
-        options.modules.namedExport
+        options.modules && options.modules.namedExport
           ? `" + ${importName}_NAMED___[${JSON.stringify(
               camelCase(localName)
             )}] + "`
@@ -380,28 +475,40 @@ function getModuleCode(
 }
 
 function dashesCamelCase(str: string) {
-  return str.replace(/-+(\w)/g, (_match: any, firstLetter: string) =>
+  return str.replace(/-+(\w)/g, (_match, firstLetter: string) =>
     firstLetter.toUpperCase()
   )
 }
 
 function getExportCode(
-  exports: any,
-  replacements: any,
+  exports: {
+    name: string
+    value: string | Record<string, string | number | undefined>
+  }[],
+  replacements: {
+    replacementName: string
+    importName: string
+    localName?: string
+  }[],
   options: {
-    modules: {
-      namedExport: any
-      exportLocalsConvention: any
-      exportOnlyLocals: any
-    }
-    esModule: any
+    modules:
+      | false
+      | {
+          namedExport?: boolean
+          exportLocalsConvention?: string
+          exportOnlyLocals?: boolean
+        }
+    esModule?: boolean
   }
 ) {
   let code = '// Exports\n'
   let localsCode = ''
 
-  const addExportToLocalsCode = (name: string, value: any) => {
-    if (options.modules.namedExport) {
+  const addExportToLocalsCode = (
+    name: string,
+    value: string | Record<string, string | number | undefined>
+  ) => {
+    if (options.modules && options.modules.namedExport) {
       localsCode += `export const ${camelCase(name)} = ${JSON.stringify(
         value
       )};\n`
@@ -415,7 +522,9 @@ function getExportCode(
   }
 
   for (const { name, value } of exports) {
-    switch (options.modules.exportLocalsConvention) {
+    switch (
+      options.modules ? options.modules.exportLocalsConvention : undefined
+    ) {
       case 'camelCase': {
         addExportToLocalsCode(name, value)
 
@@ -444,6 +553,7 @@ function getExportCode(
         addExportToLocalsCode(dashesCamelCase(name), value)
         break
       }
+      case undefined:
       case 'asIs':
       default:
         addExportToLocalsCode(name, value)
@@ -458,11 +568,11 @@ function getExportCode(
       const { importName } = item
 
       localsCode = localsCode.replace(new RegExp(replacementName, 'g'), () => {
-        if (options.modules.namedExport) {
+        if (options.modules && options.modules.namedExport) {
           return `" + ${importName}_NAMED___[${JSON.stringify(
             camelCase(localName)
           )}] + "`
-        } else if (options.modules.exportOnlyLocals) {
+        } else if (options.modules && options.modules.exportOnlyLocals) {
           return `" + ${importName}[${JSON.stringify(localName)}] + "`
         }
 
@@ -476,7 +586,7 @@ function getExportCode(
     }
   }
 
-  if (options.modules.exportOnlyLocals) {
+  if (options.modules && options.modules.exportOnlyLocals) {
     code += options.modules.namedExport
       ? localsCode
       : `${
@@ -487,9 +597,10 @@ function getExportCode(
   }
 
   if (localsCode) {
-    code += options.modules.namedExport
-      ? localsCode
-      : `___CSS_LOADER_EXPORT___.locals = {\n${localsCode}\n};\n`
+    code +=
+      options.modules && options.modules.namedExport
+        ? localsCode
+        : `___CSS_LOADER_EXPORT___.locals = {\n${localsCode}\n};\n`
   }
 
   code += `${
@@ -500,15 +611,15 @@ function getExportCode(
 }
 
 async function resolveRequests(
-  resolve: (arg0: any, arg1: any) => Promise<any>,
-  context: any,
-  possibleRequests: any[]
-): Promise<any> {
+  resolve: (context: string, request: string) => Promise<string>,
+  context: string,
+  possibleRequests: string[]
+): Promise<string> {
   return resolve(context, possibleRequests[0])
-    .then((result: any) => {
+    .then((result) => {
       return result
     })
-    .catch((error: any) => {
+    .catch((error) => {
       const [, ...tailPossibleRequests] = possibleRequests
 
       if (tailPossibleRequests.length === 0) {

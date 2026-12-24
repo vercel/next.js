@@ -1,7 +1,12 @@
-import { startTransition, useActionState, useEffect } from 'react'
+import {
+  startTransition,
+  useActionState,
+  useEffect,
+  type SVGProps,
+} from 'react'
 import { CopyButton } from '../../copy-button'
 
-function NodeJsIcon(props: any) {
+function NodeJsIcon(props: SVGProps<SVGSVGElement>) {
   return (
     <svg
       width="14"
@@ -117,7 +122,7 @@ function NodeJsIcon(props: any) {
   )
 }
 
-function NodeJsDisabledIcon(props: any) {
+function NodeJsDisabledIcon(props: SVGProps<SVGSVGElement>) {
   return (
     <svg
       width="14"

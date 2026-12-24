@@ -39,7 +39,7 @@ export type WorkStoreContext = {
     cacheComponents: boolean
     validationLevel: ValidationLevel
     fetchCache?: AppSegmentConfig['fetchCache']
-    pendingWaitUntil?: Promise<any>
+    pendingWaitUntil?: Promise<void>
     experimental: Pick<
       RenderOpts['experimental'],
       | 'isRoutePPREnabled'
@@ -225,9 +225,11 @@ class WorkStoreImpl extends WorkStoreBase {
     super(context, shouldTrackFetchMetrics)
     this.incrementalCache =
       context.renderOpts.incrementalCache ||
-      // TODO(as-any): pre-existing cast, not yet reviewed
-      // eslint-disable-next-line @next/internal/no-as-any
-      (globalThis as any).__incrementalCache
+      (
+        globalThis as typeof globalThis & {
+          __incrementalCache?: IncrementalCache
+        }
+      ).__incrementalCache
   }
 }
 
@@ -241,9 +243,11 @@ class LazyIncrementalCacheWorkStoreImpl extends WorkStoreBase {
     }
     return (
       this._renderOpts.incrementalCache ||
-      // TODO(as-any): pre-existing cast, not yet reviewed
-      // eslint-disable-next-line @next/internal/no-as-any
-      (globalThis as any).__incrementalCache
+      (
+        globalThis as typeof globalThis & {
+          __incrementalCache?: IncrementalCache
+        }
+      ).__incrementalCache
     )
   }
 

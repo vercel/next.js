@@ -1,7 +1,7 @@
 import type { webpack } from 'next/dist/compiled/webpack/webpack'
 
 export default function nextErrorBrowserBinaryLoader(
-  this: webpack.LoaderContext<any>
+  this: webpack.LoaderContext<{}>
 ) {
   const { resourcePath, rootContext } = this
   const relativePath = resourcePath.slice(rootContext.length + 1)

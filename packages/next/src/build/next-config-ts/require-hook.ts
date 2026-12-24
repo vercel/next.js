@@ -11,7 +11,7 @@ export function registerHook(swcOptions: SWCOptions) {
   // resulting loading Development React on Production
   const { transformSync } = require('../swc') as typeof import('../swc')
 
-  require.extensions['.js'] = function (mod: any, oldFilename) {
+  require.extensions['.js'] = function (mod, oldFilename) {
     try {
       return oldJSHook(mod, oldFilename)
     } catch (error) {
@@ -23,16 +23,23 @@ export function registerHook(swcOptions: SWCOptions) {
       // TODO: investigate if we can remove readFileSync
       const content = readFileSync(oldFilename, 'utf8')
       const { code } = transformSync(content, swcOptions)
-      mod._compile(code, oldFilename)
+      ;(
+        mod as NodeJS.Module & {
+          _compile(code: string, filename: string): void
+        }
+      )._compile(code, oldFilename)
     }
   }
 
   for (const ext of extensions) {
     const oldHook = require.extensions[ext] ?? oldJSHook
-    require.extensions[ext] = function (mod: any, oldFilename) {
-      const _compile = mod._compile
+    require.extensions[ext] = function (mod, oldFilename) {
+      const m = mod as NodeJS.Module & {
+        _compile(code: string, filename: string): void
+      }
+      const _compile = m._compile
 
-      mod._compile = function (code: string, filename: string) {
+      m._compile = function (code: string, filename: string) {
         const swc = transformSync(code, swcOptions)
         return _compile.call(this, swc.code, filename)
       }
@@ -48,12 +55,12 @@ export function deregisterHook() {
 }
 
 export function requireFromString(code: string, filename: string) {
-  // TODO(as-any): pre-existing cast, not yet reviewed
-  // eslint-disable-next-line @next/internal/no-as-any
-  const paths = (Module as any)._nodeModulePaths(dirname(filename))
-  // TODO(as-any): pre-existing cast, not yet reviewed
-  // eslint-disable-next-line @next/internal/no-as-any
-  const m = new Module(filename, module.parent!) as any
+  const paths = (
+    Module as typeof Module & { _nodeModulePaths(from: string): string[] }
+  )._nodeModulePaths(dirname(filename))
+  const m = new Module(filename, module.parent!) as Module & {
+    _compile(code: string, filename: string): void
+  }
   m.paths = paths
   // Without a filename, Node.js resolves relative requires against
   // process.cwd() instead of dirname(filename).

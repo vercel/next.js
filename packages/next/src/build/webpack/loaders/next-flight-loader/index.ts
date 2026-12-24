@@ -2,6 +2,7 @@ import {
   ModuleFilenameHelpers,
   type javascript,
   type LoaderContext,
+  type LoaderDefinitionFunction,
   type NormalModule,
   type webpack,
 } from 'next/dist/compiled/webpack/webpack'
@@ -56,7 +57,7 @@ export function getAssumedSourceType(
 export default function transformSource(
   this: LoaderContext<undefined>,
   source: string,
-  sourceMap: any
+  sourceMap?: Parameters<LoaderDefinitionFunction>[1]
 ) {
   // Avoid buffer to be consumed
   if (typeof source !== 'string') {

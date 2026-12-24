@@ -16,6 +16,8 @@ import type {
   NapiTurbopackGcOptions,
   LockfileError,
   LockfileResult,
+  TransformOutput,
+  TransformOutputResult,
 } from './generated-native'
 import type * as native from './generated-native'
 
@@ -58,11 +60,14 @@ export interface Binding {
     compile(src: string, options: any): any
     compileSync(src: string, options: any): any
   }
-  minify(src: string, options: any): Promise<any>
-  minifySync(src: string, options: any): any
+  minify(src: string, options: any): Promise<TransformOutput>
+  minifySync(src: string, options: any): TransformOutput
   transform(src: string, options: any): Promise<any>
-  transformSync(src: string, options: any): any
-  parse(src: string, options: any): Promise<string>
+  transformSync(src: string, options: any): TransformOutputResult
+  parse(
+    src: string,
+    options: ReturnType<typeof import('./options').getParserOptions>
+  ): Promise<string>
 
   getTargetTriple(): string | undefined
   turbopackCacheVersion(nextVersion: string): string | undefined
@@ -71,8 +76,8 @@ export interface Binding {
   teardownTraceSubscriber?(guardExternal: ExternalObject<RefCell>): void
   css: {
     lightning: {
-      transform(transformOptions: any): any
-      transformStyleAttr(transformAttrOptions: any): any
+      transform(transformOptions: object): any
+      transformStyleAttr(transformAttrOptions: object): any
       featureNamesToMask(names: string[]): number
     }
   }

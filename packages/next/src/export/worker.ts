@@ -78,9 +78,11 @@ import type {
   AdaptiveStepResult,
   AdaptiveWorkerMemory,
 } from './adaptive/types'
-// TODO(as-any): pre-existing cast, not yet reviewed
-// eslint-disable-next-line @next/internal/no-as-any
-;(globalThis as any).__NEXT_DATA__ = {
+import type { NEXT_DATA } from '../shared/lib/utils'
+
+;(
+  globalThis as typeof globalThis & { __NEXT_DATA__?: Partial<NEXT_DATA> }
+).__NEXT_DATA__ = {
   nextExport: true,
 }
 

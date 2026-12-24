@@ -1,3 +1,4 @@
+import type { Module } from '@swc/core'
 import type { NextConfig } from '../../server/config-shared'
 import type { RouteHas } from '../../lib/load-custom-routes'
 
@@ -171,7 +172,7 @@ export function getRSCModuleInformation(
  *   - Modules with `export const runtime = ...`
  */
 function checkExports(
-  ast: any,
+  ast: Module | null,
   expectedExports: string[],
   page: string
 ): {
@@ -233,7 +234,10 @@ function checkExports(
         node.declaration?.type === 'VariableDeclaration'
       ) {
         for (const declaration of node.declaration?.declarations) {
-          if (expectedExports.includes(declaration.id.value)) {
+          if (
+            declaration.id.type === 'Identifier' &&
+            expectedExports.includes(declaration.id.value)
+          ) {
             exports.add(declaration.id.value)
           }
         }
@@ -260,8 +264,9 @@ function checkExports(
         node.type === 'ExportDeclaration' &&
         node.declaration?.type === 'VariableDeclaration'
       ) {
-        const id = node.declaration?.declarations[0]?.id.value
-        if (exportsSet.has(id)) {
+        const declId = node.declaration?.declarations[0]?.id
+        const id = declId?.type === 'Identifier' ? declId.value : undefined
+        if (id && exportsSet.has(id)) {
           getServerSideProps = id === 'getServerSideProps'
           getStaticProps = id === 'getStaticProps'
           generateImageMetadata = id === 'generateImageMetadata'
@@ -340,7 +345,7 @@ function validateMiddlewareProxyExports({
   pageFilePath,
   isDev,
 }: {
-  ast: any
+  ast: Module | null
   page: string
   pageFilePath: string
   isDev: boolean
@@ -391,7 +396,8 @@ function validateMiddlewareProxyExports({
       node.type === 'ExportDeclaration' &&
       node.declaration?.type === 'VariableDeclaration'
     ) {
-      const id = node.declaration?.declarations[0]?.id.value
+      const declId = node.declaration?.declarations[0]?.id
+      const id = declId?.type === 'Identifier' ? declId.value : undefined
       if (id === 'middleware') {
         hasMiddlewareExport = true
       }
@@ -461,9 +467,10 @@ function tryToReadFile(filePath: string, shouldThrow: boolean) {
     return readFileSync(filePath, {
       encoding: 'utf8',
     })
-  } catch (error: any) {
+  } catch (error) {
     if (shouldThrow) {
-      error.message = `Next.js ERROR: Failed to read file ${filePath}:\n${error.message}`
+      ;(error as Error).message =
+        `Next.js ERROR: Failed to read file ${filePath}:\n${(error as Error).message}`
       throw error
     }
   }

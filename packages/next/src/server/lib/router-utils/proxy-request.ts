@@ -4,7 +4,7 @@ import type { NextUrlWithParsedQuery } from '../../request-meta'
 
 import url from 'url'
 import { stringifyQuery } from '../../server-route-utils'
-import { Duplex } from 'stream'
+import { Duplex, type Readable } from 'stream'
 import { createPromiseWithResolvers } from '../../../shared/lib/promise-with-resolvers'
 
 export async function proxyRequest(
@@ -12,16 +12,12 @@ export async function proxyRequest(
   res: ServerResponse | Duplex,
   parsedUrl: NextUrlWithParsedQuery,
   upgradeHead?: Buffer,
-  reqBody?: any,
+  reqBody?: Readable,
   proxyTimeout?: number | null
 ) {
   const { query } = parsedUrl
-  // TODO(as-any): pre-existing cast, not yet reviewed
-  // eslint-disable-next-line @next/internal/no-as-any
-  delete (parsedUrl as any).query
-  // TODO(as-any): pre-existing cast, not yet reviewed
-  // eslint-disable-next-line @next/internal/no-as-any
-  parsedUrl.search = stringifyQuery(req as any, query)
+  delete (parsedUrl as Partial<NextUrlWithParsedQuery>).query
+  parsedUrl.search = stringifyQuery(req, query)
 
   // Keep in mind that a WHATWG URL's hostname and the parsedUrl's hostname
   // are not strictly equal due to lowercasing, IDN translation, IPv4 and IPv6 normalization, etc.
@@ -66,7 +62,7 @@ export async function proxyRequest(
   })
 
   proxy.on('proxyRes', (proxyRes, innerReq, innerRes) => {
-    const cleanup = (err: any) => {
+    const cleanup = (err?: Error) => {
       // cleanup event listeners to allow clean garbage collection
       proxyRes.removeListener('error', cleanup)
       proxyRes.removeListener('close', cleanup)

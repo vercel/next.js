@@ -4,6 +4,7 @@
  */
 
 import type { McpToolName } from '../../telemetry/events/build'
+import type { TelemetryEvent } from '../../telemetry/storage'
 
 export interface McpToolUsage {
   featureName: McpToolName
@@ -67,7 +68,7 @@ export function resetMcpTelemetry(): void {
  * Record MCP telemetry usage to the telemetry instance
  */
 export function recordMcpTelemetry(telemetry: {
-  record: (event: any) => void
+  record: (event: TelemetryEvent) => void
 }): void {
   const mcpUsages = getMcpTelemetryUsage()
   if (mcpUsages.length === 0) {

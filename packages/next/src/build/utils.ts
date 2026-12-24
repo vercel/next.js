@@ -53,7 +53,7 @@ import { findPageFile } from '../server/lib/find-page-file'
 import { isEdgeRuntime } from '../lib/is-edge-runtime'
 import * as Log from './output/log'
 import type { LoadComponentsReturnType } from '../server/load-components'
-import { trace } from '../trace'
+import { trace, type SpanId } from '../trace'
 import { Sema } from 'next/dist/compiled/async-sema'
 import { normalizePagePath } from '../shared/lib/page-path/normalize-page-path'
 import { RouteKind } from '../server/route-kind'
@@ -740,7 +740,7 @@ export function printCustomRoutes({
   onMatchHeaders,
 }: CustomRoutes) {
   const printRoutes = (
-    routes: Redirect[] | Rewrite[] | Header[],
+    routes: (Redirect | Rewrite | Header)[],
     type: 'Redirects' | 'Rewrites' | 'Headers' | 'On Match Headers'
   ) => {
     const isRedirects = type === 'Redirects'
@@ -752,8 +752,8 @@ export function printCustomRoutes({
         ├ permanent/statusCode
         └ destination
      */
-    const routesStr = (routes as any[])
-      .map((route: { source: string }) => {
+    const routesStr = routes
+      .map((route) => {
         let routeStr = `┌ source: ${route.source}\n`
 
         if (!isHeaders) {
@@ -871,8 +871,8 @@ export async function isPageStatic({
   httpAgentOptions: NextConfigComplete['httpAgentOptions']
   locales?: readonly string[]
   defaultLocale?: string
-  parentId?: any
-  edgeInfo?: any
+  parentId?: SpanId
+  edgeInfo?: EdgeFunctionDefinition
   pageType?: 'pages' | 'app'
   pageRuntime?: ServerRuntime
   originalAppPath?: string
@@ -950,21 +950,23 @@ export async function isPageStatic({
         const { getRuntimeContext } =
           require('../server/web/sandbox') as typeof import('../server/web/sandbox')
         const runtime = await getRuntimeContext({
-          paths: edgeInfo.files.map((file: string) => path.join(distDir, file)),
+          paths: edgeInfo!.files.map((file: string) =>
+            path.join(distDir, file)
+          ),
           edgeFunctionEntry: {
-            ...edgeInfo,
-            wasm: (edgeInfo.wasm ?? []).map((binding: AssetBinding) => ({
+            ...edgeInfo!,
+            wasm: (edgeInfo!.wasm ?? []).map((binding: AssetBinding) => ({
               ...binding,
               filePath: path.join(distDir, binding.filePath),
             })),
           },
-          name: edgeInfo.name,
+          name: edgeInfo!.name,
           useCache: true,
           distDir,
           clientAssetToken,
         })
         const mod = (
-          await runtime.context._ENTRIES[`middleware_${edgeInfo.name}`]
+          await runtime.context._ENTRIES[`middleware_${edgeInfo!.name}`]
         ).ComponentMod
 
         // This is not needed during require.
@@ -1158,9 +1160,9 @@ export async function isPageStatic({
         }))
       }
 
-      // TODO(as-any): pre-existing cast, not yet reviewed
-      // eslint-disable-next-line @next/internal/no-as-any
-      const isNextImageImported = (globalThis as any).__NEXT_IMAGE_IMPORTED
+      const isNextImageImported = (
+        globalThis as typeof globalThis & { __NEXT_IMAGE_IMPORTED?: boolean }
+      ).__NEXT_IMAGE_IMPORTED
 
       let isStatic = false
       if (!hasStaticProps && !hasGetInitialProps && !hasServerProps) {
@@ -1482,8 +1484,11 @@ export async function copyTracedFiles(
       // instead.
       try {
         isDirectory = (await fs.stat(sourcePath)).isDirectory()
-      } catch (err: any) {
-        if (err.code !== 'ENOENT' && err.code !== 'ELOOP') {
+      } catch (err) {
+        if (
+          (err as NodeJS.ErrnoException).code !== 'ENOENT' &&
+          (err as NodeJS.ErrnoException).code !== 'ELOOP'
+        ) {
           throw err
         }
       }
@@ -1492,7 +1497,7 @@ export async function copyTracedFiles(
     try {
       // the target type argument is ignored on non-windows platforms
       await fs.symlink(target, linkPath, isDirectory ? 'dir' : 'file')
-    } catch (err: any) {
+    } catch (err) {
       // Windows doesn't support creating symlinks without elevated privileges,
       // unless "Developer Mode" is turned on. If we failed to create a symlink
       // due to EPERM, try creating a junction point instead.
@@ -1506,19 +1511,23 @@ export async function copyTracedFiles(
       // Note: Junction targets are stored as absolute paths, so this fallback
       // is not relocatable even when the preferred symlink above is relative,
       // but it's the best we can do.
-      if (process.platform === 'win32' && err.code === 'EPERM' && isDirectory) {
+      if (
+        process.platform === 'win32' &&
+        (err as NodeJS.ErrnoException).code === 'EPERM' &&
+        isDirectory
+      ) {
         try {
           await fs.symlink(
             path.resolve(path.dirname(linkPath), target),
             linkPath,
             'junction'
           )
-        } catch (junctionErr: any) {
-          if (junctionErr.code !== 'EEXIST') {
+        } catch (junctionErr) {
+          if ((junctionErr as NodeJS.ErrnoException).code !== 'EEXIST') {
             throw junctionErr
           }
         }
-      } else if (err.code !== 'EEXIST') {
+      } else if ((err as NodeJS.ErrnoException).code !== 'EEXIST') {
         throw err
       }
     }
@@ -1592,7 +1601,7 @@ export async function copyTracedFiles(
     ])
   }
 
-  const edgeFunctionHandlers: Promise<any>[] = []
+  const edgeFunctionHandlers: Promise<void>[] = []
 
   for (const middleware of Object.values(middlewareManifest.middleware)) {
     if (isMiddlewareFilename(middleware.name)) {
@@ -1862,9 +1871,10 @@ export function shouldUseReactServerCondition(
   layer: WebpackLayerName | null | undefined
 ): boolean {
   return Boolean(
-    // TODO(as-any): pre-existing cast, not yet reviewed
-    // eslint-disable-next-line @next/internal/no-as-any
-    layer && WEBPACK_LAYERS.GROUP.serverOnly.includes(layer as any)
+    layer &&
+    (WEBPACK_LAYERS.GROUP.serverOnly as readonly WebpackLayerName[]).includes(
+      layer
+    )
   )
 }
 
@@ -1872,9 +1882,10 @@ export function isWebpackClientOnlyLayer(
   layer: WebpackLayerName | null | undefined
 ): boolean {
   return Boolean(
-    // TODO(as-any): pre-existing cast, not yet reviewed
-    // eslint-disable-next-line @next/internal/no-as-any
-    layer && WEBPACK_LAYERS.GROUP.clientOnly.includes(layer as any)
+    layer &&
+    (WEBPACK_LAYERS.GROUP.clientOnly as readonly WebpackLayerName[]).includes(
+      layer
+    )
   )
 }
 
@@ -1893,17 +1904,23 @@ export function isWebpackDefaultLayer(
 export function isWebpackBundledLayer(
   layer: WebpackLayerName | null | undefined
 ): boolean {
-  // TODO(as-any): pre-existing cast, not yet reviewed
-  // eslint-disable-next-line @next/internal/no-as-any
-  return Boolean(layer && WEBPACK_LAYERS.GROUP.bundled.includes(layer as any))
+  return Boolean(
+    layer &&
+    (WEBPACK_LAYERS.GROUP.bundled as readonly WebpackLayerName[]).includes(
+      layer
+    )
+  )
 }
 
 export function isWebpackAppPagesLayer(
   layer: WebpackLayerName | null | undefined
 ): boolean {
-  // TODO(as-any): pre-existing cast, not yet reviewed
-  // eslint-disable-next-line @next/internal/no-as-any
-  return Boolean(layer && WEBPACK_LAYERS.GROUP.appPages.includes(layer as any))
+  return Boolean(
+    layer &&
+    (WEBPACK_LAYERS.GROUP.appPages as readonly WebpackLayerName[]).includes(
+      layer
+    )
+  )
 }
 
 export function collectMeta({

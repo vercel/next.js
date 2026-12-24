@@ -2,29 +2,94 @@
   MIT License http://www.opensource.org/licenses/mit-license.php
   Author Tobias Koppers @sokra
 */
+import type {
+  AcceptedPlugin,
+  Document,
+  Postcss,
+  Root,
+  SourceMap,
+} from 'postcss'
+import type { webpack } from 'next/dist/compiled/webpack/webpack'
+import type { Span } from '../../../../../trace'
 import CssSyntaxError from './CssSyntaxError'
 import Warning from '../../postcss-loader/src/Warning'
 import { stringifyRequest } from '../../../stringify-request'
 
 const moduleRegExp = /\.module\.\w+$/i
 
-function getModulesOptions(rawOptions: any, loaderContext: any) {
+function getModulesOptions(
+  rawOptions: {
+    icss?: boolean
+    esModule?: boolean
+    modules?:
+      | boolean
+      | string
+      | {
+          compileType?: string
+          auto?: boolean | RegExp | ((resourcePath: string) => boolean)
+          mode?: string | ((resourcePath: string) => string)
+          exportGlobals?: boolean
+          localIdentName?: string
+          localIdentContext?: string
+          localIdentHashPrefix?: string
+          localIdentRegExp?: RegExp
+          namedExport?: boolean
+          exportLocalsConvention?: string
+          exportOnlyLocals?: boolean
+          getLocalIdent?: (
+            loaderContext: webpack.LoaderContext<{}>,
+            localIdentName: string,
+            exportName: string,
+            options: {
+              context: string
+              hashPrefix: string
+              regExp?: RegExp
+            },
+            meta?: { fontFamilyHash?: string }
+          ) => string
+        }
+  },
+  loaderContext: { resourcePath: string; rootContext: string }
+) {
   const { resourcePath } = loaderContext
 
   if (typeof rawOptions.modules === 'undefined') {
     const isModules = moduleRegExp.test(resourcePath)
 
     if (!isModules) {
-      return false
+      return false as const
     }
   } else if (
     typeof rawOptions.modules === 'boolean' &&
     rawOptions.modules === false
   ) {
-    return false
+    return false as const
   }
 
-  let modulesOptions: any = {
+  let modulesOptions: {
+    compileType: string
+    auto: boolean | RegExp | ((resourcePath: string) => boolean)
+    mode: string | ((resourcePath: string) => string)
+    exportGlobals: boolean
+    localIdentName: string
+    localIdentContext: string
+    localIdentHashPrefix: string
+    localIdentRegExp: RegExp | undefined
+    namedExport: boolean
+    exportLocalsConvention: string
+    exportOnlyLocals: boolean
+    getLocalIdent?: (
+      loaderContext: webpack.LoaderContext<{}>,
+      localIdentName: string,
+      exportName: string,
+      options: {
+        context: string
+        hashPrefix: string
+        regExp?: RegExp
+      },
+      meta?: { fontFamilyHash?: string }
+    ) => string
+  } = {
     compileType: rawOptions.icss ? 'icss' : 'module',
     auto: true,
     mode: 'local',
@@ -51,19 +116,19 @@ function getModulesOptions(rawOptions: any, loaderContext: any) {
           rawOptions.modules.auto && moduleRegExp.test(resourcePath)
 
         if (!isModules) {
-          return false
+          return false as const
         }
       } else if (rawOptions.modules.auto instanceof RegExp) {
         const isModules = rawOptions.modules.auto.test(resourcePath)
 
         if (!isModules) {
-          return false
+          return false as const
         }
       } else if (typeof rawOptions.modules.auto === 'function') {
         const isModule = rawOptions.modules.auto(resourcePath)
 
         if (!isModule) {
-          return false
+          return false as const
         }
       }
 
@@ -96,10 +161,34 @@ function getModulesOptions(rawOptions: any, loaderContext: any) {
     }
   }
 
-  return modulesOptions
+  return modulesOptions as Omit<typeof modulesOptions, 'mode'> & {
+    mode: string
+  }
 }
 
-function normalizeOptions(rawOptions: any, loaderContext: any) {
+function normalizeOptions(
+  rawOptions: Parameters<typeof getModulesOptions>[0] & {
+    url?: boolean | ((url: string, resourcePath: string) => boolean)
+    import?:
+      | boolean
+      | ((
+          url: string,
+          media: string | undefined,
+          resourcePath: string
+        ) => boolean)
+    sourceMap?: boolean
+    importLoaders?: number | string | boolean
+    fontLoader?: boolean
+    deploymentId?: string
+    postcss: () => Promise<{ postcss: Postcss }>
+  },
+  loaderContext: {
+    resourcePath: string
+    rootContext: string
+    sourceMap?: boolean
+    emitWarning(warning: Error): void
+  }
+) {
   if (rawOptions.icss) {
     loaderContext.emitWarning(
       new Error(
@@ -131,21 +220,36 @@ function normalizeOptions(rawOptions: any, loaderContext: any) {
 }
 
 export default async function loader(
-  this: any,
-  content: string,
-  map: any,
-  meta: any
+  this: webpack.LoaderContext<Parameters<typeof normalizeOptions>[0]> & {
+    currentTraceSpan: Span
+  },
+  content: string | Root | Document,
+  map?:
+    | Parameters<webpack.LoaderDefinitionFunction>[1]
+    | ReturnType<SourceMap['toJSON']>,
+  meta?: {
+    ast?: {
+      type: string
+      version?: string
+      root: Root | Document
+    }
+    exports?: {
+      name: string
+      value: string | Record<string, string | number | undefined>
+    }[]
+    fontFamilyHash?: string
+  }
 ) {
   const rawOptions = this.getOptions()
 
-  const plugins: any[] = []
+  const plugins: AcceptedPlugin[] = []
   const callback = this.async()
 
   const loaderSpan = this.currentTraceSpan.traceChild('css-loader')
 
   loaderSpan
     .traceAsyncFn(async () => {
-      let options: any
+      let options: ReturnType<typeof normalizeOptions>
 
       try {
         options = normalizeOptions(rawOptions, this)
@@ -173,16 +277,35 @@ export default async function loader(
       const { icssParser, importParser, urlParser } =
         require('./plugins') as typeof import('./plugins')
 
-      const replacements: any[] = []
+      const replacements: {
+        replacementName: string
+        importName: string
+        localName?: string
+        hash?: string
+        needQuotes?: boolean
+      }[] = []
       // if it's a font loader next-font-loader will have exports that should be exported as is
-      const exports = options.fontLoader ? meta.exports : []
+      const exports: {
+        name: string
+        value: string | Record<string, string | number | undefined>
+      }[] = options.fontLoader ? meta!.exports! : []
 
       if (shouldUseModulesPlugins(options)) {
         plugins.push(...getModulesPlugins(options, this, meta))
       }
 
-      const importPluginImports: any[] = []
-      const importPluginApi: any[] = []
+      const importPluginImports: {
+        type: string
+        importName: string
+        url: string
+        index: number
+      }[] = []
+      const importPluginApi: {
+        url?: string
+        importName?: string
+        media?: string
+        index: number
+      }[] = []
 
       if (shouldUseImportPlugin(options)) {
         const resolver = this.getResolve({
@@ -201,7 +324,7 @@ export default async function loader(
             rootContext: this.rootContext,
             filter: getFilter(options.import, this.resourcePath),
             resolver,
-            urlHandler: (url: any) =>
+            urlHandler: (url) =>
               stringifyRequest(
                 this,
                 getPreRequester(this)(options.importLoaders) + url
@@ -210,7 +333,12 @@ export default async function loader(
         )
       }
 
-      const urlPluginImports: any[] = []
+      const urlPluginImports: {
+        type: string
+        importName: string
+        url: string
+        index: number
+      }[] = []
 
       if (shouldUseURLPlugin(options)) {
         const urlResolver = this.getResolve({
@@ -234,8 +362,18 @@ export default async function loader(
         )
       }
 
-      const icssPluginImports: any[] = []
-      const icssPluginApi: any[] = []
+      const icssPluginImports: {
+        type: string
+        importName: string
+        url: string
+        icss: boolean
+        index: number
+      }[] = []
+      const icssPluginApi: {
+        importName: string
+        dedupe: boolean
+        index: number
+      }[] = []
 
       if (shouldUseIcssPlugin(options)) {
         const icssResolver = this.getResolve({
@@ -283,7 +421,7 @@ export default async function loader(
           to: resourcePath,
           map: options.sourceMap
             ? {
-                prev: map ? normalizeSourceMap(map, resourcePath) : null,
+                prev: map ? normalizeSourceMap(map, resourcePath) : undefined,
                 inline: false,
                 annotation: false,
               }
@@ -303,7 +441,13 @@ export default async function loader(
         this.emitWarning(new Warning(warning))
       }
 
-      const imports = [
+      const imports: {
+        type?: string
+        importName: string
+        url: string
+        icss?: boolean
+        index?: number
+      }[] = [
         ...icssPluginImports.sort(sort),
         ...importPluginImports.sort(sort),
         ...urlPluginImports.sort(sort),
@@ -311,7 +455,7 @@ export default async function loader(
 
       const api = [...importPluginApi.sort(sort), ...icssPluginApi.sort(sort)]
 
-      if (options.modules.exportOnlyLocals !== true) {
+      if (!options.modules || options.modules.exportOnlyLocals !== true) {
         imports.unshift({
           importName: '___CSS_LOADER_API_IMPORT___',
           url: stringifyRequest(this, require.resolve('./runtime/api')),

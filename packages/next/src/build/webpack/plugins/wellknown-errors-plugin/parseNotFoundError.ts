@@ -32,9 +32,15 @@ TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 */
-function getModuleTrace(input: any, compilation: any) {
-  const visitedModules = new Set()
-  const moduleTrace = []
+function getModuleTrace(
+  input: webpack.WebpackError,
+  compilation: webpack.Compilation
+) {
+  const visitedModules = new Set<webpack.Module>()
+  const moduleTrace: Array<{
+    origin: webpack.Module
+    module: webpack.Module
+  }> = []
   let current = input.module
   while (current) {
     if (visitedModules.has(current)) break // circular (technically impossible, but who knows)
@@ -55,18 +61,18 @@ function sourceMapIgnoreListsEverything(
 }
 
 async function getSourceFrame(
-  input: any,
-  fileName: any,
-  compilation: any
+  input: webpack.WebpackError & { dependencies?: webpack.Dependency[] },
+  fileName: string,
+  compilation: webpack.Compilation
 ): Promise<{ frame: string; line1: string; column1: string }> {
   try {
     const loc =
-      input.loc || input.dependencies.map((d: any) => d.loc).filter(Boolean)[0]
+      input.loc || input.dependencies?.map((d) => d.loc).filter(Boolean)[0]
     const module = input.module as webpack.Module
     const originalSource = module.originalSource()
     const sourceMap = originalSource?.map() ?? undefined
 
-    if (sourceMap) {
+    if (sourceMap && loc && 'start' in loc) {
       const moduleId = compilation.chunkGraph.getModuleId(module)
 
       const result = await createOriginalStackFrame({
@@ -76,7 +82,7 @@ async function getSourceFrame(
           sourceMap,
           ignoredSources: getIgnoredSources(sourceMap),
           compilation,
-          moduleId,
+          moduleId: moduleId as string,
           moduleURL: fileName,
         },
         rootDirectory: compilation.options.context!,
@@ -115,18 +121,18 @@ async function getSourceFrame(
 
 function getFormattedFileName(
   fileName: string,
-  module: any,
+  module: webpack.NormalModule,
   lineNumber?: string,
   column?: string
 ): string {
   if (
-    module.loaders?.find((loader: any) =>
+    module.loaders?.find((loader) =>
       /next-font-loader[/\\]index.js/.test(loader.loader)
     )
   ) {
     // Parse the query and get the path of the file where the font function was called.
     // provided by next-swc next-transform-font
-    return JSON.parse(module.resourceResolveData.query.slice(1)).path
+    return JSON.parse(module.resourceResolveData!.query.slice(1)).path
   } else {
     let formattedFileName: string = cyan(fileName)
     if (lineNumber && column) {
@@ -139,9 +145,12 @@ function getFormattedFileName(
 
 export async function getNotFoundError(
   compilation: webpack.Compilation,
-  input: any,
+  input: webpack.WebpackError & {
+    error?: unknown
+    dependencies?: webpack.Dependency[]
+  },
   fileName: string,
-  module: any
+  module: webpack.NormalModule
 ) {
   if (
     input.name !== 'ModuleNotFoundError' &&
@@ -160,7 +169,7 @@ export async function getNotFoundError(
       compilation
     )
 
-    const errorMessage = input.error.message
+    const errorMessage = (input.error as Error).message
       .replace(/ in '.*?'/, '')
       .replace(/Can't resolve '(.*)'/, `Can't resolve '${green('$1')}'`)
 
@@ -206,8 +215,8 @@ export async function getNotFoundError(
 }
 
 export async function getImageError(
-  compilation: any,
-  input: any,
+  compilation: webpack.Compilation,
+  input: webpack.WebpackError,
   err: Error
 ): Promise<SimpleWebpackError | false> {
   if (err.name !== 'InvalidImageFormatError') {
@@ -219,9 +228,12 @@ export async function getImageError(
   if (!origin || !module) {
     return false
   }
-  const page = origin.rawRequest.replace(/^private-next-pages/, './pages')
-  const importedFile = module.rawRequest
-  const source = origin.originalSource().buffer().toString('utf8') as string
+  const page = (origin as webpack.NormalModule).rawRequest.replace(
+    /^private-next-pages/,
+    './pages'
+  )
+  const importedFile = (module as webpack.NormalModule).rawRequest
+  const source = origin.originalSource()!.buffer().toString('utf8') as string
   let lineNumber = -1
   source.split('\n').some((line) => {
     lineNumber++

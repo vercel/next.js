@@ -642,10 +642,11 @@ describe('WorkerPool', () => {
       try {
         await promise
         throw new Error('should have thrown')
-      } catch (err: any) {
-        expect(err.message).toBe('oops')
-        expect(err.code).toBe('CUSTOM_CODE')
-        expect(err.type).toBe('Error')
+      } catch (err) {
+        const error = err as Error & { code?: string; type?: string }
+        expect(error.message).toBe('oops')
+        expect(error.code).toBe('CUSTOM_CODE')
+        expect(error.type).toBe('Error')
       }
       pool.shutdownNow()
     })
@@ -1853,7 +1854,7 @@ describe('WorkerPool', () => {
       replyReady(proc)
       const callMsg = proc.sent.find((m) => m[0] === CHILD_MESSAGE_CALL)!
       // Function should still be present
-      expect((callMsg[3] as any[])[0].fn).toBe(fn)
+      expect((callMsg[3] as [{ key: string; fn: () => void }])[0].fn).toBe(fn)
       pool.shutdownNow()
     })
 
@@ -1871,8 +1872,12 @@ describe('WorkerPool', () => {
       replyReady(proc)
       const callMsg = proc.sent.find((m) => m[0] === CHILD_MESSAGE_CALL)!
       // Values that only survive structured clone must not be JSON round-tripped
-      expect((callMsg[3] as any[])[0].bytes).toBe(bytes)
-      expect((callMsg[3] as any[])[1]).toBe(buffer)
+      expect(
+        (callMsg[3] as [{ bytes: Uint8Array }, SharedArrayBuffer])[0].bytes
+      ).toBe(bytes)
+      expect(
+        (callMsg[3] as [{ bytes: Uint8Array }, SharedArrayBuffer])[1]
+      ).toBe(buffer)
       pool.shutdownNow()
     })
   })
@@ -1917,7 +1922,7 @@ describe('WorkerPool', () => {
       replyOk(proc, getCallMessages(proc)[0][1] as number, 'ok')
       await warmup
 
-      const circular: any = {}
+      const circular: { self?: object } = {}
       circular.self = circular
       await expect(pool.dispatch('doWork', [circular])).rejects.toThrow(
         TypeError
@@ -1970,7 +1975,7 @@ describe('WorkerPool', () => {
         maxWorkers: 1,
         enableWorkerThreads: true,
       })
-      const circular: any = {}
+      const circular: { self?: object } = {}
       circular.self = circular
       const bad = pool.dispatch('doWork', [circular])
       const good = pool.dispatch('doWork', ['fine'])
@@ -2003,7 +2008,7 @@ describe('WorkerPool', () => {
         const firstCall = getCallMessages(proc)[0]
 
         // Queued behind the in-flight call: a bad task, then a good one
-        const circular: any = {}
+        const circular: { self?: object } = {}
         circular.self = circular
         const bad = pool.dispatch('doWork', [circular])
         const good = pool.dispatch('doWork', ['fine'])
@@ -3160,12 +3165,14 @@ describe('worker-process-child', () => {
     for (const name of ['stdout', 'stderr'] as const) {
       jest
         .spyOn(process[name], 'write')
-        .mockImplementation((chunk: any, cb?: any) => {
-          calls.push(`flush ${name}`)
-          expect(chunk).toBe('')
-          flushCallbacks[name].push(cb)
-          return true
-        })
+        .mockImplementation(
+          (chunk, cb?: BufferEncoding | ((err?: Error | null) => void)) => {
+            calls.push(`flush ${name}`)
+            expect(chunk).toBe('')
+            flushCallbacks[name].push(cb as () => void)
+            return true
+          }
+        )
     }
 
     const listenersBefore = process.listeners('message')

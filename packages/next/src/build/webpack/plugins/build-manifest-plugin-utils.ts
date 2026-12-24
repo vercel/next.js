@@ -13,7 +13,7 @@ export const srcEmptySsgManifest = `self.__SSG_MANIFEST=new Set;self.__SSG_MANIF
 function normalizeRewrite(item: {
   source: string
   destination: string
-  has?: any
+  has?: Rewrite['has']
 }): CustomRoutes['rewrites']['beforeFiles'][0] {
   return {
     has: item.has,
@@ -28,9 +28,7 @@ export const processRoute = (r: Rewrite) => {
   // omit external rewrite destinations since these aren't
   // handled client-side
   if (!rewrite?.destination?.startsWith('/')) {
-    // TODO(as-any): pre-existing cast, not yet reviewed
-    // eslint-disable-next-line @next/internal/no-as-any
-    delete (rewrite as any).destination
+    delete (rewrite as Partial<Rewrite>).destination
   }
   return rewrite
 }

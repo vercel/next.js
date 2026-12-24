@@ -1,3 +1,4 @@
+import type { Duplex } from 'stream'
 import type { __ApiPreviewProps } from './api-utils'
 import type {
   GenericComponentMod,
@@ -289,7 +290,7 @@ export type LoadedRenderOpts<
 > = RenderOpts & LoadComponentsReturnType<NextModule> & RequestLifecycleOpts
 
 export type RequestLifecycleOpts = {
-  waitUntil: ((promise: Promise<any>) => void) | undefined
+  waitUntil: WaitUntil | undefined
   onClose: (callback: () => void) => void
   onAfterTaskError: ((error: unknown) => void) | undefined
 }
@@ -440,9 +441,11 @@ export default abstract class Server<
     | ServerComponentsHmrCache
     | undefined {
     return this.nextConfig.experimental.serverComponentsHmrCache
-      ? // TODO(as-any): pre-existing cast, not yet reviewed
-        // eslint-disable-next-line @next/internal/no-as-any
-        (globalThis as any).__serverComponentsHmrCache
+      ? (
+          globalThis as typeof globalThis & {
+            __serverComponentsHmrCache?: ServerComponentsHmrCache
+          }
+        ).__serverComponentsHmrCache
       : undefined
   }
 
@@ -530,9 +533,9 @@ export default abstract class Server<
       this.deploymentId = id
       process.env.NEXT_DEPLOYMENT_ID = id
     }
-    // TODO(as-any): pre-existing cast, not yet reviewed
-    // eslint-disable-next-line @next/internal/no-as-any
-    ;(globalThis as any).NEXT_CLIENT_ASSET_SUFFIX =
+    ;(
+      globalThis as typeof globalThis & { NEXT_CLIENT_ASSET_SUFFIX?: string }
+    ).NEXT_CLIENT_ASSET_SUFFIX =
       this.nextConfig.supportsImmutableAssets || !this.deploymentId
         ? ''
         : `?dpl=${this.deploymentId}`
@@ -1623,9 +1626,10 @@ export default abstract class Server<
       // be passed down for edge functions and the fetch disk
       // cache can be leveraged locally
       if (
-        // TODO(as-any): pre-existing cast, not yet reviewed
-        // eslint-disable-next-line @next/internal/no-as-any
-        !(this.serverOptions as any).webServerConfig &&
+        !(
+          'webServerConfig' in this.serverOptions &&
+          this.serverOptions.webServerConfig
+        ) &&
         !getRequestMeta(req, 'incrementalCache')
       ) {
         const incrementalCache = await this.getIncrementalCache({
@@ -1636,9 +1640,11 @@ export default abstract class Server<
         addRequestMeta(req, 'incrementalCache', incrementalCache)
         // This is needed for pages router to leverage unstable_cache
         // TODO: re-work this handling to not use global and use a AsyncStore
-        // TODO(as-any): pre-existing cast, not yet reviewed
-        // eslint-disable-next-line @next/internal/no-as-any
-        ;(globalThis as any).__incrementalCache = incrementalCache
+        ;(
+          globalThis as typeof globalThis & {
+            __incrementalCache?: typeof incrementalCache
+          }
+        ).__incrementalCache = incrementalCache
       }
 
       // set server components HMR cache to request meta so it can be passed
@@ -1751,19 +1757,18 @@ export default abstract class Server<
         )
         if (finished) return
 
-        const err = new Error()
-        // TODO(as-any): pre-existing cast, not yet reviewed
-        // eslint-disable-next-line @next/internal/no-as-any
-        ;(err as any).result = {
+        const err: Error & {
+          result?: { response: Response }
+          bubble?: boolean
+        } = new Error()
+        err.result = {
           response: new Response(null, {
             headers: {
               'x-middleware-next': '1',
             },
           }),
         }
-        // TODO(as-any): pre-existing cast, not yet reviewed
-        // eslint-disable-next-line @next/internal/no-as-any
-        ;(err as any).bubble = true
+        err.bubble = true
         throw err
       }
 
@@ -1780,13 +1785,15 @@ export default abstract class Server<
 
       res.statusCode = 200
       return await this.run(req, res, parsedUrl)
-    } catch (err: any) {
+    } catch (err) {
       if (err instanceof NoFallbackError) {
         throw err
       }
 
       if (
-        (err && typeof err === 'object' && err.code === 'ERR_INVALID_URL') ||
+        (err &&
+          typeof err === 'object' &&
+          (err as NodeJS.ErrnoException).code === 'ERR_INVALID_URL') ||
         err instanceof DecodeError ||
         err instanceof NormalizeError
       ) {
@@ -2138,8 +2145,8 @@ export default abstract class Server<
 
   protected abstract handleUpgrade(
     req: ServerRequest,
-    socket: any,
-    head?: any
+    socket: Duplex,
+    head?: Buffer
   ): Promise<void>
 
   public setAssetPrefix(prefix?: string): void {
@@ -2172,7 +2179,11 @@ export default abstract class Server<
     return this.preparedPromise
   }
   protected async prepareImpl(): Promise<void> {}
-  protected async loadInstrumentationModule(): Promise<any> {}
+  protected async loadInstrumentationModule(): Promise<
+    InstrumentationModule | undefined
+  > {
+    return undefined
+  }
 
   public async close(): Promise<void> {}
 
@@ -2624,9 +2635,8 @@ export default abstract class Server<
       !!(
         getRequestMeta(req, 'isNextDataReq') ||
         (req.headers['x-nextjs-data'] &&
-          // TODO(as-any): pre-existing cast, not yet reviewed
-          // eslint-disable-next-line @next/internal/no-as-any
-          (this.serverOptions as any).webServerConfig)
+          'webServerConfig' in this.serverOptions &&
+          this.serverOptions.webServerConfig)
       ) &&
       (isSSG || hasServerProps)
 

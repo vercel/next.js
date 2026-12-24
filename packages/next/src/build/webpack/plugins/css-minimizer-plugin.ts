@@ -1,7 +1,6 @@
 import cssnanoSimple from 'next/dist/compiled/cssnano-simple'
 import postcssScss from 'next/dist/compiled/postcss-scss'
 import postcss from 'postcss'
-import type { Parser } from 'postcss'
 import { webpack, sources } from 'next/dist/compiled/webpack/webpack'
 import { getCompilationSpan } from '../utils'
 
@@ -10,7 +9,9 @@ const CSS_REGEX = /\.css(\?.*)?$/i
 
 type CssMinimizerPluginOptions = {
   postcssOptions: {
-    map: false | { prev?: string | false; inline: boolean; annotation: boolean }
+    map:
+      | false
+      | { prev?: string | false | object; inline: boolean; annotation: boolean }
   }
 }
 
@@ -23,7 +24,7 @@ export class CssMinimizerPlugin {
     this.options = options
   }
 
-  optimizeAsset(file: string, asset: any) {
+  optimizeAsset(file: string, asset: webpack.sources.Source) {
     const postcssOptions = {
       ...this.options.postcssOptions,
       to: file,
@@ -32,12 +33,10 @@ export class CssMinimizerPlugin {
       // We don't actually add this parser to support Sass. It can also be used
       // for inline comment support. See the README:
       // https://github.com/postcss/postcss-scss/blob/master/README.md#2-inline-comments-for-postcss
-      // TODO(as-any): pre-existing cast, not yet reviewed
-      // eslint-disable-next-line @next/internal/no-as-any
-      parser: postcssScss as any as Parser,
+      parser: postcssScss,
     }
 
-    let input: string
+    let input: string | Buffer
     if (postcssOptions.map && asset.sourceAndMap) {
       const { source, map } = asset.sourceAndMap()
       input = source
@@ -58,14 +57,14 @@ export class CssMinimizerPlugin {
   }
 
   apply(compiler: webpack.Compiler) {
-    compiler.hooks.compilation.tap('CssMinimizerPlugin', (compilation: any) => {
+    compiler.hooks.compilation.tap('CssMinimizerPlugin', (compilation) => {
       const cache = compilation.getCache('CssMinimizerPlugin')
       compilation.hooks.processAssets.tapPromise(
         {
           name: 'CssMinimizerPlugin',
           stage: webpack.Compilation.PROCESS_ASSETS_STAGE_OPTIMIZE_SIZE,
         },
-        async (assets: any) => {
+        async (assets) => {
           const compilationSpan =
             getCompilationSpan(compilation) || getCompilationSpan(compiler)
           const cssMinimizerSpan = compilationSpan!.traceChild(
@@ -82,9 +81,10 @@ export class CssMinimizerPlugin {
                   assetSpan.setAttribute('file', file)
 
                   return assetSpan.traceAsyncFn(async () => {
-                    const assetSource = compilation.getAsset(file).source
+                    const assetSource = compilation.getAsset(file)!.source
                     const etag = cache.getLazyHashedEtag(assetSource)
-                    const cachedResult = await cache.getPromise(file, etag)
+                    const cachedResult =
+                      await cache.getPromise<webpack.sources.Source>(file, etag)
 
                     assetSpan.setAttribute(
                       'cache',

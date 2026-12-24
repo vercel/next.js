@@ -39,7 +39,8 @@ import {
   updateTelemetryLoaderCtxFromTransformOutput,
   type SwcTransformTelemetryOutput,
 } from '../plugins/telemetry-plugin/update-telemetry-loader-context-from-swc'
-import type { LoaderContext } from 'webpack'
+import type { JsConfig } from '../../load-jsconfig'
+import type { LoaderContext, LoaderDefinitionFunction } from 'webpack'
 import {
   COMPILER_NAMES,
   type CompilerNameValues,
@@ -68,7 +69,7 @@ export interface SWCLoaderOptions {
   hasReactRefresh: boolean
   optimizeServerReact?: boolean
   nextConfig: NextConfig
-  jsConfig: any
+  jsConfig: JsConfig
   supportedBrowsers: string[] | undefined
   swcCacheDir: string
   serverComponents?: boolean
@@ -91,8 +92,8 @@ const FORCE_TRANSPILE_CONDITIONS_WITH_IMPORT = new RegExp(
 async function loaderTransform(
   this: LoaderContext<SWCLoaderOptions> & TelemetryLoaderContext,
   source?: string,
-  inputSourceMap?: any
-) {
+  inputSourceMap?: Parameters<LoaderDefinitionFunction>[1]
+): Promise<[string | undefined, Parameters<LoaderDefinitionFunction>[1]]> {
   // Make the loader async
   const filename = this.resourcePath
 
@@ -208,9 +209,7 @@ async function loaderTransform(
       this.mode === 'development'
   }
 
-  // TODO(as-any): pre-existing cast, not yet reviewed
-  // eslint-disable-next-line @next/internal/no-as-any
-  return transform(source as any, programmaticOptions).then(
+  return transform(source as string, programmaticOptions).then(
     (
       output: {
         code: string
@@ -240,7 +239,9 @@ function shouldTrackDynamicImports(loaderOptions: SWCLoaderOptions): boolean {
 const EXCLUDED_PATHS =
   /[\\/](cache[\\/][^\\/]+\.zip[\\/]node_modules|__virtual__)[\\/]/g
 
-export function pitch(this: any) {
+export function pitch(
+  this: LoaderContext<SWCLoaderOptions> & TelemetryLoaderContext
+) {
   const callback = this.async()
   let loaderOptions: SWCLoaderOptions = this.getOptions() || {}
 
@@ -270,9 +271,9 @@ export function pitch(this: any) {
 }
 
 export default function swcLoader(
-  this: any,
+  this: LoaderContext<SWCLoaderOptions> & TelemetryLoaderContext,
   inputSource: string,
-  inputSourceMap: any
+  inputSourceMap?: Parameters<LoaderDefinitionFunction>[1]
 ) {
   const callback = this.async()
   // Install bindings early so they are definitely available to the loader.
@@ -280,7 +281,7 @@ export default function swcLoader(
   // In turbopack loaders are run in a subprocess so it may or may not be done.
   installBindings().then(() =>
     loaderTransform.call(this, inputSource, inputSourceMap).then(
-      ([transformedSource, outputSourceMap]: any) => {
+      ([transformedSource, outputSourceMap]) => {
         callback(null, transformedSource, outputSourceMap || inputSourceMap)
       },
       (err: Error) => {

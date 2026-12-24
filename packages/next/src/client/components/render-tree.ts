@@ -1996,7 +1996,7 @@ function writeDynamicDataIntoNavigationTask(
   task: NavigationTask,
   serverRouteTree: RouteTree<RSCSegmentData | null>,
   dynamicStaleAt: number,
-  debugInfo: Array<any> | null,
+  debugInfo: Array<unknown> | null,
   revealAfter: Promise<void> | null
 ): boolean {
   // A non-null data object means the response accounted for this segment,
@@ -2087,7 +2087,7 @@ function writeDynamicDataIntoNavigationTask(
 function finishPendingCacheNode(
   cacheNode: CacheNode,
   dynamicData: RSCSegmentData,
-  debugInfo: Array<any> | null,
+  debugInfo: Array<unknown> | null,
   revealAfter: Promise<void> | null
 ): void {
   // Writes a dynamic response into an existing render tree. This does _not_
@@ -2152,7 +2152,7 @@ function finishPendingCacheNode(
 function abortRemainingPendingTasks(
   task: NavigationTask,
   error: any,
-  debugInfo: Array<any> | null
+  debugInfo: Array<unknown> | null
 ): NavigationTaskExitStatus {
   let exitStatus
   if (task.status === NavigationTaskStatus.Pending) {
@@ -2213,7 +2213,7 @@ function abortRemainingPendingTasks(
 function abortPendingCacheNode(
   cacheNode: CacheNode,
   error: any,
-  debugInfo: Array<any> | null
+  debugInfo: Array<unknown> | null
 ): void {
   const rsc = cacheNode.rsc
   if (isDeferredRsc(rsc)) {
@@ -2231,28 +2231,28 @@ const DEFERRED = Symbol()
 
 type PendingDeferredRsc<T> = Promise<T> & {
   status: 'pending'
-  resolve: (value: T, debugInfo: Array<any> | null) => void
-  reject: (error: any, debugInfo: Array<any> | null) => void
+  resolve: (value: T, debugInfo: Array<unknown> | null) => void
+  reject: (error: any, debugInfo: Array<unknown> | null) => void
   tag: Symbol
-  _debugInfo: Array<any>
+  _debugInfo: Array<unknown>
 }
 
 type FulfilledDeferredRsc<T> = Promise<T> & {
   status: 'fulfilled'
   value: T
-  resolve: (value: T, debugInfo: Array<any> | null) => void
-  reject: (error: any, debugInfo: Array<any> | null) => void
+  resolve: (value: T, debugInfo: Array<unknown> | null) => void
+  reject: (error: any, debugInfo: Array<unknown> | null) => void
   tag: Symbol
-  _debugInfo: Array<any>
+  _debugInfo: Array<unknown>
 }
 
 type RejectedDeferredRsc<T> = Promise<T> & {
   status: 'rejected'
   reason: any
-  resolve: (value: T, debugInfo: Array<any> | null) => void
-  reject: (error: any, debugInfo: Array<any> | null) => void
+  resolve: (value: T, debugInfo: Array<unknown> | null) => void
+  reject: (error: any, debugInfo: Array<unknown> | null) => void
   tag: Symbol
-  _debugInfo: Array<any>
+  _debugInfo: Array<unknown>
 }
 
 type DeferredRsc<T extends React.ReactNode = React.ReactNode> =
@@ -2284,16 +2284,16 @@ function createDeferredRsc<
   // The debug info represents the latency between the start of the navigation
   // and the start of rendering. (It does not represent the time it takes for
   // whole stream to finish.)
-  const debugInfo: Array<any> = []
+  const debugInfo: Array<unknown> = []
 
-  let resolve: any
-  let reject: any
+  let resolve!: (value: T) => void
+  let reject!: (reason?: unknown) => void
   const pendingRsc = new Promise<T>((res, rej) => {
     resolve = res
     reject = rej
   }) as PendingDeferredRsc<T>
   pendingRsc.status = 'pending'
-  pendingRsc.resolve = (value: T, responseDebugInfo: Array<any> | null) => {
+  pendingRsc.resolve = (value, responseDebugInfo) => {
     if (pendingRsc.status === 'pending') {
       // TODO(as-any): pre-existing cast, not yet reviewed
       // eslint-disable-next-line @next/internal/no-as-any
@@ -2307,7 +2307,7 @@ function createDeferredRsc<
       resolve(value)
     }
   }
-  pendingRsc.reject = (error: any, responseDebugInfo: Array<any> | null) => {
+  pendingRsc.reject = (error: any, responseDebugInfo) => {
     if (pendingRsc.status === 'pending') {
       // TODO(as-any): pre-existing cast, not yet reviewed
       // eslint-disable-next-line @next/internal/no-as-any

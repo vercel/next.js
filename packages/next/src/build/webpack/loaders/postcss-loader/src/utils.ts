@@ -1,3 +1,4 @@
+import type { SourceMap } from 'postcss'
 import path from 'path'
 
 const IS_NATIVE_WIN32_PATH = /^[a-z]:[/\\]|^\\\\/i
@@ -19,14 +20,37 @@ function getURLType(source: string) {
   return ABSOLUTE_SCHEME.test(source) ? 'absolute' : 'path-relative'
 }
 
-function normalizeSourceMap(map: any, resourceContext: string) {
-  let newMap = map
-
-  // Some loader emit source map as string
-  // Strip any JSON XSSI avoidance prefix from the string (as documented in the source maps specification), and then parse the string as JSON.
-  if (typeof newMap === 'string') {
-    newMap = JSON.parse(newMap)
-  }
+function normalizeSourceMap(
+  map:
+    | string
+    | {
+        file?: string
+        sourceRoot?: string
+        sources?: string[]
+        version?: string | number
+        names?: string[]
+        mappings?: string
+        sourcesContent?: string[]
+      },
+  resourceContext: string
+): {
+  file?: string
+  sourceRoot?: string
+  sources?: string[]
+  version?: string | number
+  names?: string[]
+  mappings?: string
+  sourcesContent?: string[]
+} {
+  let newMap: {
+    file?: string
+    sourceRoot?: string
+    sources?: string[]
+    version?: string | number
+    names?: string[]
+    mappings?: string
+    sourcesContent?: string[]
+  } = typeof map === 'string' ? JSON.parse(map) : map
 
   delete newMap.file
 
@@ -55,7 +79,10 @@ function normalizeSourceMap(map: any, resourceContext: string) {
   return newMap
 }
 
-function normalizeSourceMapAfterPostcss(map: any, resourceContext: string) {
+function normalizeSourceMapAfterPostcss(
+  map: ReturnType<SourceMap['toJSON']>,
+  resourceContext: string
+): ReturnType<SourceMap['toJSON']> {
   const newMap = map
 
   // result.map.file is an optional property that provides the output filename.

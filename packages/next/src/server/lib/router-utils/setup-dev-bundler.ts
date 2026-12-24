@@ -179,6 +179,7 @@ export type ServerFields = {
   >[]
   setIsrStatus?: (key: string, value: boolean | undefined) => void
   resetFetch?: () => void
+  routerServerHandler?: import('../types').WorkerRequestHandler
   /**
    * Why proxy.go's static Config is invalid, while it is. Requests then fail
    * with this error instead of running without the proxy.
@@ -515,7 +516,9 @@ async function startWatcher(
     })
     const fileWatchTimes = new Map()
     let enabledTypeScript = await verifyTypeScript(opts)
-    let previousClientRouterFilters: any
+    let previousClientRouterFilters:
+      | ReturnType<typeof createClientRouterFilter>
+      | undefined
     let previousConflictingPagePaths: Set<string> = new Set()
     let previousRouteMatchingErrors: string | null = null
     let hadInitialScan = false
@@ -993,7 +996,9 @@ async function startWatcher(
       previousConflictingPagePaths = conflictingAppPagePaths
       previousDuplicatePagePaths = duplicatePagePaths
 
-      let clientRouterFilters: any
+      let clientRouterFilters:
+        | ReturnType<typeof createClientRouterFilter>
+        | undefined
       if (nextConfig.experimental.clientRouterFilter) {
         clientRouterFilters = createClientRouterFilter(
           Object.keys(appPaths),
@@ -1088,7 +1093,7 @@ async function startWatcher(
               opts.fsChecker.rewrites.fallback.length > 0
 
             if (tsconfigChange) {
-              config.resolve?.plugins?.forEach((plugin: any) => {
+              config.resolve?.plugins?.forEach((plugin) => {
                 // look for the JsConfigPathsPlugin and update with
                 // the latest paths/baseUrl config
                 if (plugin instanceof JsConfigPathsPlugin && tsconfigResult) {

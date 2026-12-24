@@ -38,7 +38,7 @@ import type { PartialTransportData } from '../../../../shared/lib/rsc-transport'
 import { hasInterceptionRouteInCurrentTree } from './has-interception-route-in-current-tree'
 import { prepareFlightRouterStateForRequest } from '../../../flight-data-helpers'
 import { getRedirectError } from '../../redirect'
-import type { RedirectType } from '../../redirect-error'
+import type { RedirectError, RedirectType } from '../../redirect-error'
 import { removeBasePath } from '../../../remove-base-path'
 import { hasBasePath } from '../../../has-base-path'
 import {
@@ -578,7 +578,7 @@ export function serverActionReducer(
         null
       )
     },
-    (e: any) => {
+    (e) => {
       // When the server action is rejected we don't update the state and instead call the reject handler of the promise.
       reject(e)
 
@@ -591,12 +591,13 @@ function createRedirectErrorForAction(
   redirectHref: string,
   resolvedRedirectType: RedirectType
 ) {
-  const redirectError = getRedirectError(redirectHref, resolvedRedirectType)
+  const redirectError: RedirectError & { handled?: boolean } = getRedirectError(
+    redirectHref,
+    resolvedRedirectType
+  )
   // Marked as handled because the reducer has already navigated. A
   // RedirectBoundary that catches it never navigates; it only clears it by
   // remounting the subtree.
-  // TODO(as-any): pre-existing cast, not yet reviewed
-  // eslint-disable-next-line @next/internal/no-as-any
-  ;(redirectError as any).handled = true
+  redirectError.handled = true
   return redirectError
 }

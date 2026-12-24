@@ -4,7 +4,7 @@ import { promisify } from 'node:util'
 type SetImmediate = ((
   ...args: Parameters<typeof setImmediate>
 ) => ReturnType<typeof setImmediate>) & {
-  [promisify.custom]?: (...args: any[]) => any
+  [promisify.custom]?: (typeof setImmediate)['__promisify__']
 }
 
 let mockedSetImmediate: SetImmediate | null = null

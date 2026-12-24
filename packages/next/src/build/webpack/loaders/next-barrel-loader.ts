@@ -107,12 +107,7 @@ async function getBarrelMapping(
   resourcePath: string,
   swcCacheDir: string,
   resolve: (context: string, request: string) => Promise<string>,
-  fs: {
-    readFile: (
-      path: string,
-      callback: (err: any, data: string | Buffer | undefined) => void
-    ) => void
-  }
+  fs: webpack.InputFileSystem
 ) {
   if (barrelTransformMappingCache.has(resourcePath)) {
     return barrelTransformMappingCache.get(resourcePath)!

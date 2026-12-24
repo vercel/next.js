@@ -145,9 +145,7 @@ export function normalizeCdnUrl(
   if (!_parsedUrl) {
     return req.url
   }
-  // TODO(as-any): pre-existing cast, not yet reviewed
-  // eslint-disable-next-line @next/internal/no-as-any
-  delete (_parsedUrl as any).search
+  delete (_parsedUrl as Partial<typeof _parsedUrl>).search
   filterInternalQuery(_parsedUrl.query, paramKeys)
 
   req.url = formatUrl(_parsedUrl)
@@ -447,9 +445,7 @@ export function getServerUtils({
 
         Object.assign(rewriteParams, destQuery, params)
         Object.assign(rewrittenParsedUrl.query, parsedDestination.query)
-        // TODO(as-any): pre-existing cast, not yet reviewed
-        // eslint-disable-next-line @next/internal/no-as-any
-        delete (parsedDestination as any).query
+        delete (parsedDestination as Partial<typeof parsedDestination>).query
 
         Object.assign(rewrittenParsedUrl, parsedDestination)
 

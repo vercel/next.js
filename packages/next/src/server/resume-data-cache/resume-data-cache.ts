@@ -1,4 +1,5 @@
 import { InvariantError } from '../../shared/lib/invariant-error'
+import type { CachedFetchValue } from '../response-cache/types'
 import {
   type UseCacheCacheStore,
   type FetchCacheStore,
@@ -118,10 +119,10 @@ export type ResumeDataCache = RenderResumeDataCache | PrerenderResumeDataCache
 type ResumeStoreSerialized = {
   store: {
     cache: {
-      [key: string]: any
+      [key: string]: UseCacheCacheStoreSerialized
     }
     fetch: {
-      [key: string]: any
+      [key: string]: CachedFetchValue
     }
     encryptedBoundArgs: {
       [key: string]: string

@@ -89,28 +89,29 @@ async function loadPlugin(
 function getDefaultPlugins(
   supportedBrowsers: string[] | undefined,
   disablePostcssPresetEnv: boolean
-): any[] {
-  return [
+): CssPluginCollection_Array {
+  const plugins: CssPluginCollection_Array = [
     require.resolve('next/dist/compiled/postcss-flexbugs-fixes'),
-    disablePostcssPresetEnv
-      ? false
-      : [
-          require.resolve('next/dist/compiled/postcss-preset-env'),
-          {
-            browsers: supportedBrowsers ?? ['defaults'],
-            autoprefixer: {
-              // Disable legacy flexbox support
-              flexbox: 'no-2009',
-            },
-            // Enable CSS features that have shipped to the
-            // web platform, i.e. in 2+ browsers unflagged.
-            stage: 3,
-            features: {
-              'custom-properties': false,
-            },
-          },
-        ],
-  ].filter(Boolean)
+  ]
+  if (!disablePostcssPresetEnv) {
+    plugins.push([
+      require.resolve('next/dist/compiled/postcss-preset-env'),
+      {
+        browsers: supportedBrowsers ?? ['defaults'],
+        autoprefixer: {
+          // Disable legacy flexbox support
+          flexbox: 'no-2009',
+        },
+        // Enable CSS features that have shipped to the
+        // web platform, i.e. in 2+ browsers unflagged.
+        stage: 3,
+        features: {
+          'custom-properties': false,
+        },
+      },
+    ])
+  }
+  return plugins
 }
 
 export async function getPostCssPlugins(

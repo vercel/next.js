@@ -139,7 +139,7 @@ export class DevBundlerService {
   }: {
     urlPath: string
     headers: IncomingMessage['headers']
-    opts: any
+    opts: { unstable_onlyGenerated?: boolean }
   }) {
     const mocked = createRequestResponseMocks({
       url: urlPath,

@@ -66,8 +66,8 @@ export interface ExportPageInput {
   trailingSlash?: boolean
   buildExport?: boolean
   subFolders?: boolean
-  optimizeCss: any
-  disableOptimizedLoading: any
+  optimizeCss: NextConfigComplete['experimental']['optimizeCss']
+  disableOptimizedLoading: NextConfigComplete['experimental']['disableOptimizedLoading']
   httpAgentOptions: NextConfigComplete['httpAgentOptions']
   debugOutput?: boolean
   nextConfigOutput?: NextConfigComplete['output']

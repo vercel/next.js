@@ -1,4 +1,4 @@
-import type { Params } from '../../server/request/params'
+import type { Params, ParamValue } from '../../server/request/params'
 import type { AppPageModule } from '../../server/route-modules/app-page/module'
 import type {
   AppSegment,
@@ -377,9 +377,7 @@ function validateParams(
         params.hasOwnProperty(key) &&
         (paramValue === null ||
           paramValue === undefined ||
-          // TODO(as-any): pre-existing cast, not yet reviewed
-          // eslint-disable-next-line @next/internal/no-as-any
-          (paramValue as any) === false)
+          (paramValue as ParamValue | boolean) === false)
       ) {
         paramValue = []
       }

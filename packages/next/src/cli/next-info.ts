@@ -235,7 +235,7 @@ async function runSharedDependencyCheck(
         proc.stderr!.on('data', function (data: string) {
           outputs.push(data)
         })
-        proc.on('close', (c: any) => resolve(c))
+        proc.on('close', (c) => resolve(c))
       })
 
       let code = await procPromise

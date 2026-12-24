@@ -22,33 +22,43 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
+import type { Declaration, Postcss, Root } from 'postcss'
+import type {
+  RawSourceMap,
+  SourceMapConsumer,
+} from 'next/dist/compiled/source-map'
 import path from 'path'
 import { prepend, remove } from './file-protocol'
 
 const ORPHAN_CR_REGEX = /\r(?!\n)(.|\n)?/g
 
 export default function process(
-  postcss: any,
-  sourceFile: any,
-  sourceContent: any,
-  params: any
-) {
+  postcss: Postcss,
+  sourceFile: string,
+  sourceContent: string,
+  params: {
+    outputSourceMap: boolean
+    transformDeclaration: (value: string, directory: string) => string
+    inputSourceMap?: RawSourceMap
+    sourceMapConsumer?: SourceMapConsumer
+  }
+): Promise<{ content: string; map: RawSourceMap | null }> {
   // #107 libsass emits orphan CR not considered newline, postcss does consider newline (content vs source-map mismatch)
 
-  postcssPlugin.postcss = true
+  postcssPlugin.postcss = true as const
 
   // prepend file protocol to all sources to avoid problems with source map
   return postcss([postcssPlugin])
     .process(sourceContent, {
       from: prepend(sourceFile),
       map: params.outputSourceMap && {
-        prev: !!params.inputSourceMap && prepend(params.inputSourceMap),
+        prev: params.inputSourceMap ? prepend(params.inputSourceMap) : false,
         inline: false,
         annotation: false,
         sourcesContent: true, // #98 sourcesContent missing from output map
       },
     })
-    .then((result: any) => ({
+    .then((result) => ({
       content: result.css,
       map: params.outputSourceMap ? remove(result.map.toJSON()) : null,
     }))
@@ -59,7 +69,7 @@ export default function process(
   function postcssPlugin() {
     return {
       postcssPlugin: 'postcss-resolve-url',
-      Once: function (root: any) {
+      Once: function (root: Root) {
         root.walkDecls(eachDeclaration)
       },
     }
@@ -68,11 +78,11 @@ export default function process(
      * Process a declaration from the syntax tree.
      * @param declaration
      */
-    function eachDeclaration(declaration: any) {
+    function eachDeclaration(declaration: Declaration) {
       const isValid = declaration.value && declaration.value.indexOf('url') >= 0
       if (isValid) {
         // reverse the original source-map to find the original source file before transpilation
-        const startPosApparent = declaration.source.start,
+        const startPosApparent = declaration.source!.start!,
           startPosOriginal =
             params.sourceMapConsumer &&
             params.sourceMapConsumer.originalPositionFor(startPosApparent)

@@ -136,9 +136,9 @@ export async function handleRouteType({
       break
     }
     default: {
-      // TODO(as-any): pre-existing cast, not yet reviewed
-      // eslint-disable-next-line @next/internal/no-as-any
-      throw new Error(`unknown route type ${(route as any).type} for ${page}`)
+      throw new Error(
+        `unknown route type ${(route as PageRoute | AppRoute).type} for ${page}`
+      )
     }
   }
 }

@@ -74,7 +74,7 @@ export async function webpackBuildImpl(
   compilerName: keyof typeof COMPILER_INDEXES | null
 ): Promise<{
   duration: number
-  pluginState: any
+  pluginState: ReturnType<typeof getPluginState>
   buildTraceContext?: BuildTraceContext
   telemetryState?: TelemetryPluginState
 }> {

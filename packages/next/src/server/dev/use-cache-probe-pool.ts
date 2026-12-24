@@ -17,7 +17,7 @@ interface InstallOptions {
   nextConfig: NextConfigComplete
 }
 
-type ProbePool = { [key: string]: any } & {
+type ProbePool = Worker & {
   probeUseCache: typeof probeUseCache
 }
 
@@ -106,7 +106,7 @@ export function installUseCacheProbe(options: InstallOptions): void {
       // loading it in the parent would eagerly initialize bindings that should
       // only run in the isolated worker.
       exposedMethods: ['probeUseCache'],
-    }) as Worker & ProbePool
+    }) as ProbePool
     pool = worker
     return worker
   }

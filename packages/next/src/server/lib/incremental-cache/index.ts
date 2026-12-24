@@ -101,23 +101,19 @@ function isBodyByteSequence(
 }
 
 function isBodyReadableStream(body: Body): body is ReadableStream {
-  // TODO(as-any): pre-existing cast, not yet reviewed
-  // eslint-disable-next-line @next/internal/no-as-any
-  return typeof (body as any).getReader === 'function'
+  return typeof (body as Partial<ReadableStream>).getReader === 'function'
 }
 
 function isBodyFormDataOrURLSearchParams(
   body: Body
 ): body is FormData | URLSearchParams {
-  // TODO(as-any): pre-existing cast, not yet reviewed
-  // eslint-disable-next-line @next/internal/no-as-any
-  return typeof (body as any).keys === 'function'
+  return (
+    typeof (body as Partial<FormData | URLSearchParams>).keys === 'function'
+  )
 }
 
 function isBodyBlob(body: Body): body is Blob {
-  // TODO(as-any): pre-existing cast, not yet reviewed
-  // eslint-disable-next-line @next/internal/no-as-any
-  return typeof (body as any).arrayBuffer === 'function'
+  return typeof (body as Partial<Blob>).arrayBuffer === 'function'
 }
 
 export class CacheHandler {
@@ -414,11 +410,12 @@ export class IncrementalCache implements IncrementalCacheType {
     let bodyType: string | null = null
     const body = init.body
     if (body) {
+      const initWithOgBody = init as (RequestInit | Request) & {
+        _ogBody?: RequestInit['body']
+      }
       if (isBodyByteSequence(body)) {
         bodyChunks.push(`bytes:${toHex(body)}`)
-        // TODO(as-any): pre-existing cast, not yet reviewed
-        // eslint-disable-next-line @next/internal/no-as-any
-        ;(init as any)._ogBody = body
+        initWithOgBody._ogBody = body
       } else if (isBodyReadableStream(body)) {
         const readableBody = body
 
@@ -447,9 +444,7 @@ export class IncrementalCache implements IncrementalCacheType {
           }
 
           bodyChunks.push(`bytes:${toHex(arrayBuffer)}`)
-          // TODO(as-any): pre-existing cast, not yet reviewed
-          // eslint-disable-next-line @next/internal/no-as-any
-          ;(init as any)._ogBody = arrayBuffer
+          initWithOgBody._ogBody = arrayBuffer
         } catch (err) {
           console.error('Problem reading body', err)
         }
@@ -460,9 +455,7 @@ export class IncrementalCache implements IncrementalCacheType {
               'multipart/form-data; boundary='
             : 'application/x-www-form-urlencoded;charset=UTF-8'
         const iterable = body
-        // TODO(as-any): pre-existing cast, not yet reviewed
-        // eslint-disable-next-line @next/internal/no-as-any
-        ;(init as any)._ogBody = body
+        initWithOgBody._ogBody = body
         // Separate, tagged chunks so `["a","b"]` can't collide with `["a,b"]`.
         for (const [key, val] of iterable.entries()) {
           bodyChunks.push(`key:${key}`)
@@ -482,15 +475,11 @@ export class IncrementalCache implements IncrementalCacheType {
         const blob = body
         const arrayBuffer = await blob.arrayBuffer()
         bodyChunks.push('blob', blob.type, `bytes:${toHex(arrayBuffer)}`)
-        // TODO(as-any): pre-existing cast, not yet reviewed
-        // eslint-disable-next-line @next/internal/no-as-any
-        ;(init as any)._ogBody = new Blob([arrayBuffer], { type: blob.type })
+        initWithOgBody._ogBody = new Blob([arrayBuffer], { type: blob.type })
         bodyType = blob.type
       } else if (typeof body === 'string') {
         bodyChunks.push(`str:${body}`)
-        // TODO(as-any): pre-existing cast, not yet reviewed
-        // eslint-disable-next-line @next/internal/no-as-any
-        ;(init as any)._ogBody = body
+        initWithOgBody._ogBody = body
         bodyType = 'text/plain;charset=UTF-8'
       } else {
         body satisfies never

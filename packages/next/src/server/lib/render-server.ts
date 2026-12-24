@@ -4,7 +4,8 @@ import type { PropagateToWorkersField } from './router-utils/types'
 
 import next from '../next'
 import type { Span } from '../../trace'
-import type { ServerResponse } from 'http'
+import type { Server, ServerResponse } from 'http'
+import type { ServerFields } from './router-utils/setup-dev-bundler'
 import type { OnCacheEntryHandler } from '../request-meta'
 import { interopDefault } from '../../lib/interop-default'
 import { formatDynamicImportPath } from '../../lib/format-dynamic-import-path'
@@ -103,8 +104,8 @@ async function initializeImpl(opts: {
   minimalMode?: boolean
   hostname?: string
   keepAliveTimeout?: number
-  serverFields?: any
-  server?: any
+  serverFields?: ServerFields
+  server?: Server
   experimentalTestProxy: boolean
   experimentalHttpsServer: boolean
   _ipcPort?: string

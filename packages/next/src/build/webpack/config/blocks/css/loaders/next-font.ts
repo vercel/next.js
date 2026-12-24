@@ -1,11 +1,12 @@
 import type { webpack } from 'next/dist/compiled/webpack/webpack'
 import type { ConfigurationContext } from '../../../utils'
+import type { lazyPostCSS } from '..'
 import { getClientStyleLoader } from './client'
 import { cssFileResolve } from './file-resolve'
 
 export function getNextFontLoader(
   ctx: ConfigurationContext,
-  postcss: any,
+  postcss: () => ReturnType<typeof lazyPostCSS>,
   fontLoaderPath: string
 ): webpack.RuleSetUseItem[] {
   const loaders: webpack.RuleSetUseItem[] = []
@@ -31,7 +32,7 @@ export function getNextFontLoader(
       esModule: false,
       url: (url: string, resourcePath: string) =>
         cssFileResolve(url, resourcePath, ctx.experimental.urlImports),
-      import: (url: string, _: any, resourcePath: string) =>
+      import: (url: string, _: string | undefined, resourcePath: string) =>
         cssFileResolve(url, resourcePath, ctx.experimental.urlImports),
       modules: {
         // Do not transform class names (CJS mode backwards compatibility):
@@ -42,11 +43,11 @@ export function getNextFontLoader(
         // not worry about loading order.
         mode: 'pure',
         getLocalIdent: (
-          _context: any,
-          _localIdentName: any,
+          _context: webpack.LoaderContext<{}>,
+          _localIdentName: string,
           exportName: string,
-          _options: any,
-          meta: any
+          _options: object,
+          meta: { fontFamilyHash: string }
         ) => {
           // hash from next-font-loader
           return `__${exportName}_${meta.fontFamilyHash}`

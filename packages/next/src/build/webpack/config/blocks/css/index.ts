@@ -54,7 +54,10 @@ function markRemovable(r: webpack.RuleSetRule): webpack.RuleSetRule {
   return r
 }
 
-let postcssInstancePromise: Promise<any>
+let postcssInstancePromise: Promise<{
+  postcss: typeof import('postcss').default
+  postcssWithPlugins: import('postcss').Processor
+}>
 export async function lazyPostCSS(
   rootDirectory: string,
   supportedBrowsers: string[] | undefined,
@@ -82,8 +85,8 @@ export async function lazyPostCSS(
         })
 
         creator.process = function (
-          css: any,
-          processOpts: any,
+          css: Parameters<import('postcss').Processor['process']>[0],
+          processOpts: import('postcss').ProcessOptions,
           pluginOpts: any
         ) {
           return postcss([creator(pluginOpts)]).process(css, processOpts)
@@ -200,7 +203,7 @@ export const css: (
       require.resolve('next/dist/compiled/@next/font/google/loader')
     const localLoader =
       require.resolve('next/dist/compiled/@next/font/local/loader')
-    const nextFontLoaders: Array<[string | RegExp, string, any?]> = [
+    const nextFontLoaders = [
       [require.resolve('next/font/google/target.css'), googleLoader],
       [require.resolve('next/font/local/target.css'), localLoader],
     ]

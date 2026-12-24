@@ -12,6 +12,7 @@ import {
   type StaticWorker,
 } from '../build'
 import type { PagesManifest } from '../build/webpack/plugins/pages-manifest-plugin'
+import type { NEXT_DATA } from '../shared/lib/utils'
 
 import { bold, yellow } from '../lib/picocolors'
 import findUp from 'next/dist/compiled/find-up'
@@ -555,9 +556,9 @@ async function exportAppImpl(
   }
 
   // We need this for server rendering the Link component.
-  // TODO(as-any): pre-existing cast, not yet reviewed
-  // eslint-disable-next-line @next/internal/no-as-any
-  ;(globalThis as any).__NEXT_DATA__ = {
+  ;(
+    globalThis as typeof globalThis & { __NEXT_DATA__?: Partial<NEXT_DATA> }
+  ).__NEXT_DATA__ = {
     nextExport: true,
   }
 

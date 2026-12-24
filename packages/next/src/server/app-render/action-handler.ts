@@ -662,7 +662,7 @@ type HandleActionResult =
   | {
       type: 'done'
       result: RenderResult | undefined
-      formState?: any
+      formState?: [unknown, string, string, number] | null
     }
   /** The request turned out not to be a server action. */
   | null
