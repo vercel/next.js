@@ -13,7 +13,7 @@ SWITCHYARD_BIN="${RUNNER_TEMP:-/tmp}/switchyard"
 # -race compiles in Go's race detector, which reports two goroutines that touch
 # the same memory without a lock. It only sees code that runs, so the binary
 # under the suites below is built with it.
-go build -C packages/next/src/server/switchyard -race -trimpath -o "$SWITCHYARD_BIN" .
+go build -C packages/next/src/server/switchyard -race -trimpath -o "$SWITCHYARD_BIN" ./bootstrap
 # The detector logs a race and carries on unless told otherwise. This makes
 # Switchyard exit (status 66) on the first one. Node then exits too and the
 # running test fails, except during shutdown: Node ignores Switchyard's exit

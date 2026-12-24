@@ -50,6 +50,11 @@ describe('switchyard-route-table', () => {
   })
 
   describe('buildSwitchyardRouteTable', () => {
+    // The two rules a deploymentId adds (load-custom-routes.ts).
+    const deploymentRules = [
+      { source: '/:path*', has: [{ type: 'header', key: 'RSC' }] },
+      { source: '/_next/data/(.*)' },
+    ]
     const goPages: Record<string, string> = {
       '/api/health': '/api/health/route',
       '/api/users/[id]': '/api/users/[id]/route',
@@ -88,10 +93,19 @@ describe('switchyard-route-table', () => {
       ...overrides,
     })
 
+    it('passes the basePath to Switchyard', () => {
+      expect(
+        buildSwitchyardRouteTable(input({ basePath: '/docs' }))
+      ).toMatchObject({
+        basePath: '/docs',
+        goExact: { '/api/health': '/api/health/route' },
+      })
+    })
+
     it("splits Node's routes into Node's and route.go's, in Node's order", () => {
       const table = buildSwitchyardRouteTable(input())
       expect(table).toMatchObject({
-        contract: { version: 1 },
+        contract: { version: 2 },
         nodeExact: ['/', '/api/users/new', '/favicon.ico', '/legacy'],
         goExact: { '/api/health': '/api/health/route' },
         dynamic: [
@@ -114,7 +128,6 @@ describe('switchyard-route-table', () => {
       ['rewrites', { afterFilesRewrites: [{}] }],
       ['trailingSlash', { trailingSlash: true }],
       ['redirects', { redirects: [{ internal: true }, {}] }],
-      ['basePath', { basePath: '/shop' }],
       ['useFileSystemPublicRoutes', { useFileSystemPublicRoutes: false }],
       ['NEXT_PRIVATE_TEST_HEADERS', { keepsInternalHeaders: true }],
       [
@@ -122,21 +135,31 @@ describe('switchyard-route-table', () => {
         { dynamicRoutes: [{ page: '/feed/(.)[id]' }] },
       ],
       ['no route.go routes', { appRoute: () => undefined }],
+      ['unsupported basePath /a//b', { basePath: '/a//b' }],
+      ['unsupported basePath /a/./b', { basePath: '/a/./b' }],
+      ['unsupported basePath /a/../b', { basePath: '/a/../b' }],
+      ['unsupported basePath /a%2Fb', { basePath: '/a%2Fb' }],
+      ['unsupported basePath /docs/é', { basePath: '/docs/é' }],
+      // Node adds a deploymentId's header under these through its
+      // /_next/data/(.*) rule, which doesn't carry the basePath.
+      [
+        'unsupported basePath /_next/data/shop',
+        { basePath: '/_next/data/shop', onMatchHeaders: deploymentRules },
+      ],
+      [
+        'unsupported basePath /_NEXT',
+        { basePath: '/_NEXT', onMatchHeaders: deploymentRules },
+      ],
     ])('gives no direct routes because of %s', (reason, overrides) => {
       expect(buildSwitchyardRouteTable(input(overrides))).toEqual({
-        contract: { version: 1 },
+        contract: { version: 2 },
         reason,
       })
     })
 
     it('sends requests with a header a header rule reads to Node', () => {
       const table = buildSwitchyardRouteTable(
-        input({
-          onMatchHeaders: [
-            { source: '/:path*', has: [{ type: 'header', key: 'RSC' }] },
-            { source: '/_next/data/(.*)' },
-          ],
-        })
+        input({ onMatchHeaders: deploymentRules })
       )
       expect(table).toMatchObject({ nodeRequestHeaders: ['rsc'] })
     })
@@ -210,7 +233,7 @@ describe('switchyard-route-table', () => {
         { regexp: '^/.*$', originalSource: '/:path*' },
       ])
       expect(collect({ getMiddlewareMatchers: () => matcher })).toEqual({
-        contract: { version: 1 },
+        contract: { version: 2 },
         reason: 'proxy',
       })
     })
@@ -222,7 +245,7 @@ describe('switchyard-route-table', () => {
         ''
       )
       expect(collect()).toEqual({
-        contract: { version: 1 },
+        contract: { version: 2 },
         reason: 'instrumentation',
       })
     })
@@ -230,7 +253,7 @@ describe('switchyard-route-table', () => {
     it('reads NEXT_PRIVATE_TEST_HEADERS', () => {
       process.env.NEXT_PRIVATE_TEST_HEADERS = '1'
       expect(collect()).toEqual({
-        contract: { version: 1 },
+        contract: { version: 2 },
         reason: 'NEXT_PRIVATE_TEST_HEADERS',
       })
     })

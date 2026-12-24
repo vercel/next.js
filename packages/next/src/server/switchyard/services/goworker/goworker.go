@@ -1,156 +1,73 @@
-package main
+// Package goworker forwards requests to the workers that run the app's
+// route.go files.
+package goworker
 
 import (
 	"context"
 	"encoding/json"
 	"errors"
 	"io"
-	"maps"
 	"net"
 	"net/http"
 	"net/http/httptrace"
 	"net/http/httputil"
 	"net/textproto"
-	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
 
-	"github.com/vercel/next.js/packages/next/src/server/switchyard/routing"
+	"github.com/vercel/next.js/packages/next/src/server/switchyard/httpserver"
+	"github.com/vercel/next.js/packages/next/src/server/switchyard/services"
 )
 
-// switchyard is the public handler. Each request goes either to Node, exactly
-// as in step 1, or straight to a route.go worker when Node's route table says
-// Node would have sent it there unchanged (see the routing package).
-//
-//	client ──► switchyard ──► Node              (default)
-//	                    └───► route.go worker   (direct)
-type switchyard struct {
+// Forwarder forwards requests to route.go workers.
+type Forwarder struct {
+	// Answers a request whose worker can't be reached.
 	node http.Handler
 	// Forwards direct requests, to whichever worker the request's
 	// directAttempt names.
 	direct *httputil.ReverseProxy
-	// The current routing state, replaced whole on every control message
-	// and read once per request, so a request never sees half an update.
-	// apply, which writes it, runs on one goroutine only (readControl).
-	state atomic.Pointer[directState]
 }
 
-// directState is what Switchyard knows from Node: the route table, what Node
-// changes on the way to and from a worker, and the workers that are ready.
-type directState struct {
-	table *routing.Table
+// New forwards to the route.go workers of a Switchyard that listens on
+// public. upstreamIdle is how long an idle connection to a worker stays
+// pooled.
+func New(node http.Handler, public *net.TCPAddr, upstreamIdle time.Duration) *Forwarder {
+	f := &Forwarder{node: node}
+	f.direct = f.newDirectProxy(public, upstreamIdle)
+	return f
+}
+
+// Handler answers requests with the worker up.
+func (f *Forwarder) Handler(settings *Settings, up *Worker) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f.serveDirect(w, r, settings, up)
+	})
+}
+
+// Settings is what Node changes on the way to and from a worker.
+type Settings struct {
 	// Request headers Node removes, by canonical name, and prefixes of the
 	// canonical names it removes ("X-Next-Internal-").
 	strip         map[string]bool
 	stripPrefixes []string
 	compress      bool
-	// route id → worker serving it
-	workers map[string]*goUpstream
 }
 
-// goUpstream is one route.go worker.
-type goUpstream struct {
-	address     string
-	tokenHeader string
-	token       []string // as a header value, set as is on each request
+// Worker is one route.go worker.
+type Worker struct {
+	Address     string
+	TokenHeader string
+	Token       []string // as a header value, set as is on each request
 	// X-Matched-Path for the page's route ID, which picks the handler in a
 	// worker that serves every route.go of the build; nil when Node gave
 	// none.
-	matchedPath []string
+	MatchedPath []string
 }
 
-func newSwitchyard(node http.Handler, public *net.TCPAddr, upstreamIdle time.Duration) *switchyard {
-	f := &switchyard{node: node}
-	f.direct = f.newDirectProxy(public, upstreamIdle)
-	f.state.Store(&directState{workers: map[string]*goUpstream{}})
-	return f
-}
-
-func (f *switchyard) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	s := f.state.Load()
-	if up := s.choose(r); up != nil {
-		f.serveDirect(w, r, s, up)
-		return
-	}
-	f.node.ServeHTTP(w, r)
-}
-
-// choose returns the worker that answers r directly, or nil for Node.
-func (s *directState) choose(r *http.Request) *goUpstream {
-	if s.table == nil {
-		return nil
-	}
-	d := s.table.Decide(routing.Request{
-		Method:        r.Method,
-		Target:        r.RequestURI,
-		Proto:         r.Proto,
-		Host:          r.Host,
-		Header:        r.Header,
-		ContentLength: r.ContentLength,
-	})
-	// A route's worker is missing until Node has started it: the first
-	// request to a route goes through Node, which starts it and then
-	// announces it.
-	return s.workers[d.Route]
-}
-
-// apply updates the state from one control message.
-func (f *switchyard) apply(msg controlMessage) {
-	next := *f.state.Load()
-	switch msg.Event {
-	case "table":
-		if err := next.loadTable(msg.Table); err != nil {
-			proxyErrorLog.Printf("route table: %v; sending every request to Node", err)
-			return
-		}
-	case "worker":
-		if msg.Page == "" || msg.Address == "" || msg.TokenHeader == "" || msg.Token == "" {
-			proxyErrorLog.Printf("incomplete worker message for page %q", msg.Page)
-			return
-		}
-		up := &goUpstream{
-			address: msg.Address,
-			// The header name as Go keys it, so nothing is converted per
-			// request.
-			tokenHeader: textproto.CanonicalMIMEHeaderKey(msg.TokenHeader),
-			token:       []string{msg.Token},
-		}
-		if msg.Route != "" {
-			up.matchedPath = []string{msg.Route}
-		}
-		next.workers = maps.Clone(next.workers)
-		next.workers[msg.Page] = up
-	case "gone":
-		if msg.Token == "" {
-			proxyErrorLog.Printf("gone message without a token for %s", msg.Address)
-			return
-		}
-		next.workers = maps.Clone(next.workers)
-		// Each worker has its own token. Matching on it, not the address,
-		// keeps a late message for an exited worker from removing a new
-		// worker that got the same port.
-		for route, up := range next.workers {
-			// slices.Contains, not up.token[0], so an entry without a
-			// token can't panic the control loop.
-			if slices.Contains(up.token, msg.Token) {
-				delete(next.workers, route)
-			}
-		}
-	default:
-		proxyErrorLog.Printf("unknown control message %q", msg.Event)
-		return
-	}
-	f.state.Store(&next)
-}
-
-// loadTable reads the route table: the routing part, and the "direct" part
-// that says what Node changes on the way to and from a worker.
-func (s *directState) loadTable(data []byte) error {
-	table, err := routing.Load(data)
-	if err != nil {
-		return err
-	}
+// LoadSettings reads the settings from the route table: its "compress" and
+// "direct" fields.
+func LoadSettings(data []byte) (*Settings, error) {
 	var raw struct {
 		Compress bool `json:"compress"`
 		Direct   struct {
@@ -159,8 +76,9 @@ func (s *directState) loadTable(data []byte) error {
 		} `json:"direct"`
 	}
 	if err := json.Unmarshal(data, &raw); err != nil {
-		return err
+		return nil, err
 	}
+	s := &Settings{}
 	s.strip = map[string]bool{}
 	for _, name := range raw.Direct.StripRequestHeaders {
 		s.strip[textproto.CanonicalMIMEHeaderKey(name)] = true
@@ -173,8 +91,7 @@ func (s *directState) loadTable(data []byte) error {
 		s.stripPrefixes = append(s.stripPrefixes, textproto.CanonicalMIMEHeaderKey(prefix))
 	}
 	s.compress = raw.Compress
-	s.table = table
-	return nil
+	return s, nil
 }
 
 // keepAlive is the Connection header Node's client sends the worker; Go's
@@ -189,8 +106,8 @@ type directAttemptKey struct{}
 // below).
 type directAttempt struct {
 	http.ResponseWriter
-	state *directState
-	up    *goUpstream
+	settings *Settings
+	up       *Worker
 	// The request as the client sent it, for handing it to Node.
 	request *http.Request
 	// Whether the Transport has written the request to a worker, on any
@@ -201,20 +118,20 @@ type directAttempt struct {
 	wrote bool
 }
 
-func (f *switchyard) serveDirect(w http.ResponseWriter, r *http.Request, s *directState, up *goUpstream) {
+func (f *Forwarder) serveDirect(w http.ResponseWriter, r *http.Request, s *Settings, up *Worker) {
 	if !s.compress {
 		f.serveAttempt(w, r, s, up)
 		return
 	}
 	// The compressor sits between the attempt and the client, so the
 	// attempt's choices (which headers and when) apply before it.
-	compressDirect(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	httpserver.Compress(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.serveAttempt(w, r, s, up)
 	}))(w, r)
 }
 
-func (f *switchyard) serveAttempt(w http.ResponseWriter, r *http.Request, s *directState, up *goUpstream) {
-	attempt := &directAttempt{ResponseWriter: w, state: s, up: up, request: r}
+func (f *Forwarder) serveAttempt(w http.ResponseWriter, r *http.Request, s *Settings, up *Worker) {
+	attempt := &directAttempt{ResponseWriter: w, settings: s, up: up, request: r}
 	ctx := context.WithValue(r.Context(), directAttemptKey{}, attempt)
 	// Go's Transport can send a request again on a new connection, so a
 	// failed dial doesn't mean no worker got it. The trace records whether
@@ -223,7 +140,7 @@ func (f *switchyard) serveAttempt(w http.ResponseWriter, r *http.Request, s *dir
 	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
 		WroteRequest: func(httptrace.WroteRequestInfo) { attempt.sent.Store(true) },
 	})
-	// Node never guesses a Content-Type (see newProxy).
+	// Node never guesses a Content-Type (see New in services/node).
 	w.Header()["Content-Type"] = nil
 	f.direct.ServeHTTP(attempt, r.WithContext(ctx))
 }
@@ -242,16 +159,17 @@ func attemptOf(ctx context.Context) *directAttempt {
 // newDirectProxy forwards to route.go workers. The worker must get the
 // request Node would have sent it, and the client the response Node would
 // have written.
-func (f *switchyard) newDirectProxy(public *net.TCPAddr, upstreamIdle time.Duration) *httputil.ReverseProxy {
-	fw := newForwarding(public)
+func (f *Forwarder) newDirectProxy(public *net.TCPAddr, upstreamIdle time.Duration) *httputil.ReverseProxy {
+	fw := services.NewForwarding(public)
 	return &httputil.ReverseProxy{
 		// Node builds a worker's request in three places; Rewrite does the
 		// same in one. The client's Host, target and forwarded headers, and
-		// X-Forwarded-For and -Port, as for requests to Node (forwarding).
+		// X-Forwarded-For and -Port, as for requests to Node
+		// (services.Forwarding).
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			attempt := attemptOf(pr.In.Context())
-			fw.rewrite(pr)
-			pr.Out.URL.Host = attempt.up.address
+			fw.Rewrite(pr)
+			pr.Out.URL.Host = attempt.up.Address
 			// Node removes its internal headers from every request
 			// (filterInternalHeaders in server-ipc/utils.ts, called from
 			// router-server.ts), and proxyNativeRequest
@@ -259,22 +177,22 @@ func (f *switchyard) newDirectProxy(public *net.TCPAddr, upstreamIdle time.Durat
 			// proxy already drops hop-by-hop headers, as proxyNativeRequest
 			// does.
 			for name := range pr.Out.Header {
-				if attempt.state.strip[name] || hasAnyPrefix(name, attempt.state.stripPrefixes) {
+				if attempt.settings.strip[name] || hasAnyPrefix(name, attempt.settings.stripPrefixes) {
 					delete(pr.Out.Header, name)
 				}
 			}
 			// Node also fills these when the client sent none
 			// (base-server.ts, where it updates the x-forwarded-* headers).
-			setIfMissing(pr.Out.Header, "X-Forwarded-Host", pr.Out.Host)
-			setIfMissing(pr.Out.Header, "X-Forwarded-Proto", "http")
+			services.SetIfMissing(pr.Out.Header, "X-Forwarded-Host", pr.Out.Host)
+			services.SetIfMissing(pr.Out.Header, "X-Forwarded-Proto", "http")
 			// proxyNativeRequest sends the worker keep-alive, its token and
 			// the route ID as x-matched-path (the client's was stripped
 			// above). Node writes the ID's UTF-8 bytes as they are, as Go
 			// does with a header value.
 			pr.Out.Header["Connection"] = keepAlive
-			pr.Out.Header[attempt.up.tokenHeader] = attempt.up.token
-			if attempt.up.matchedPath != nil {
-				pr.Out.Header["X-Matched-Path"] = attempt.up.matchedPath
+			pr.Out.Header[attempt.up.TokenHeader] = attempt.up.Token
+			if attempt.up.MatchedPath != nil {
+				pr.Out.Header["X-Matched-Path"] = attempt.up.MatchedPath
 			}
 		},
 		// directAttempt.Write flushes after every write, as Node does.
@@ -288,7 +206,10 @@ func (f *switchyard) newDirectProxy(public *net.TCPAddr, upstreamIdle time.Durat
 		// (native-route-proxy.ts) never resends; the request fails and Node
 		// answers its error page. So a GET handler that does its work and
 		// then crashes can run twice here. Requests Go would also resend for
-		// their Idempotency-Key header go to Node (routing.headersNodeHandles).
+		// their Idempotency-Key header go to Node (router.headersNodeHandles).
+		//
+		// Known difference, also on the way to Node: a client's
+		// "Content-Length: 0" on GET, HEAD, DELETE or OPTIONS isn't passed on.
 		Transport: &http.Transport{
 			Proxy:               nil,
 			DialContext:         (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
@@ -300,13 +221,10 @@ func (f *switchyard) newDirectProxy(public *net.TCPAddr, upstreamIdle time.Durat
 			ExpectContinueTimeout: 1 * time.Second,
 		},
 		ModifyResponse: func(res *http.Response) error {
-			skipCompression(res)
+			httpserver.SkipCompression(res)
 			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
-			if r.Context().Err() != nil {
-				return
-			}
 			attempt := attemptOf(r.Context())
 			// The worker is gone and never saw the request (Node hasn't told
 			// us yet): hand it to Node, as if the worker weren't ready.
@@ -317,13 +235,23 @@ func (f *switchyard) newDirectProxy(public *net.TCPAddr, upstreamIdle time.Durat
 			// That needs the operating system to hand out the same port
 			// before Node's "gone" arrives, a window of milliseconds.
 			if isDialError(err) && !attempt.sent.Load() {
-				if attempt.state.compress {
-					keepNodesCompression(attempt.Header())
+				if attempt.settings.compress {
+					httpserver.KeepNodesCompression(attempt.Header())
 				}
 				f.node.ServeHTTP(attempt.ResponseWriter, attempt.request)
 				return
 			}
-			proxyErrorLog.Printf("route.go worker %s: %v", attempt.up.address, err)
+			// As on the way to Node, nothing is logged when the client left or
+			// its upload timed out.
+			if r.Context().Err() == nil {
+				services.ErrorLog.Printf("route.go worker %s: %v", attempt.up.Address, err)
+			}
+			// Known difference: the client also gets the 500 when its own upload
+			// failed, where Node answers 408 (timed out) or 400 (broke off). And
+			// when the worker fails while the upload is paused, the 500 waits
+			// until the client sends more, ends its side, or times out: Go's
+			// Transport reports the failure only then.
+			//
 			// TODO: answer with Node's error page, as without Switchyard. Node
 			// renders that page per request, so Switchyard would have to hand
 			// the request back to Node together with a report that the worker
@@ -332,7 +260,7 @@ func (f *switchyard) newDirectProxy(public *net.TCPAddr, upstreamIdle time.Durat
 			// its error page.
 			writeInternalError(attempt.ResponseWriter)
 		},
-		ErrorLog: proxyErrorLog,
+		ErrorLog: services.ErrorLog,
 	}
 }
 
