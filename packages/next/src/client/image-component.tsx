@@ -7,7 +7,6 @@ import React, {
   useState,
   useMemo,
   forwardRef,
-  use,
   useLayoutEffect,
 } from 'react'
 import ReactDOM from 'react-dom'
@@ -187,7 +186,10 @@ function handleLoading(
 function getDynamicProps(
   fetchPriority?: string
 ): Record<string, string | undefined> {
-  if (Boolean(use)) {
+  // Read `use` off the default export instead of importing it by name: with
+  // React 18, which has no `use` export, a named import fails the build in
+  // bundlers that treat missing ESM exports as errors (for example Rspack).
+  if (Boolean(React.use)) {
     // In React 19.0.0 or newer, we must use camelCase
     // prop to avoid "Warning: Invalid DOM property".
     // See https://github.com/facebook/react/pull/25927

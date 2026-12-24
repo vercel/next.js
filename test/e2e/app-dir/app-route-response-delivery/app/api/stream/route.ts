@@ -1,7 +1,45 @@
-import { connection } from 'next/server'
+import { type NextRequest, connection } from 'next/server'
 
-export async function GET() {
+export async function GET(request: NextRequest) {
   await connection()
+  const mode = request.nextUrl.searchParams.get('mode')
+
+  if (mode === 'empty') {
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.close()
+      },
+    })
+    return new Response(stream, {
+      status: 200,
+      headers: { 'content-type': 'text/plain' },
+    })
+  }
+
+  if (mode === 'first-chunk-error') {
+    const stream = new ReadableStream<Uint8Array>({
+      pull() {
+        throw new Error('first-chunk-stream-error')
+      },
+    })
+    return new Response(stream, {
+      status: 200,
+      headers: { 'content-type': 'text/plain' },
+    })
+  }
+
+  if (mode === 'locked') {
+    const stream = new ReadableStream<Uint8Array>({
+      start() {},
+    })
+    const response = new Response(stream, {
+      status: 200,
+      headers: { 'content-type': 'text/plain' },
+    })
+    stream.getReader()
+    return response
+  }
+
   const encoder = new TextEncoder()
   const stream = new ReadableStream<Uint8Array>({
     async start(controller) {

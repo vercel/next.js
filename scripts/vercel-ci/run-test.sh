@@ -2,7 +2,7 @@
 set -euo pipefail
 
 if [ $# -lt 2 ]; then
-  echo "Usage: $0 <unit|next-config-ts-native-ts|firefox-safari|switchyard-prod> <node-version> [args...]" >&2
+  echo "Usage: $0 <unit|next-config-ts-native-ts|firefox-safari|switchyard-prod|cache-components-dev|cache-components-prod|turbopack-dev|turbopack-prod> <node-version> [args...]" >&2
   exit 1
 fi
 
@@ -18,8 +18,17 @@ export NEXT_TEST_JOB=1
 export NEXT_TEST_PREFER_OFFLINE=1
 export NEXT_JUNIT_TEST_REPORT=true
 export NEXT_TURBOPACK_IO_CONCURRENCY=64
-export TEST_CONCURRENCY="${TEST_CONCURRENCY:-8}"
-export TURBO_TASKS_AVAILABLE_PARALLELISM="${TURBO_TASKS_AVAILABLE_PARALLELISM:-4}"
+DEFAULT_TEST_CONCURRENCY=8
+case "$SUITE" in
+  cache-components-dev|turbopack-dev)
+    # Dev suites run concurrent next dev servers + Playwright browsers with
+    # tight 3-10s cold-compilation assertions; 4 workers x 4 NEXT_TEST_WORKER_CPUS
+    # gives each worker 4 dedicated, non-overlapping vCPUs on 16-vCPU / 32 GB runners.
+    DEFAULT_TEST_CONCURRENCY=4
+    ;;
+esac
+export TEST_CONCURRENCY="${TEST_CONCURRENCY:-$DEFAULT_TEST_CONCURRENCY}"
+export NEXT_TEST_WORKER_CPUS="${NEXT_TEST_WORKER_CPUS:-4}"
 export BASELINE_BROWSER_MAPPING_IGNORE_OLD_DATA=1
 export RUST_BACKTRACE=0
 export GITHUB_STEP_SUMMARY="${GITHUB_STEP_SUMMARY:-/tmp/github-step-summary.md}"
@@ -128,6 +137,38 @@ case "$SUITE" in
     fi
     export VERCEL_CI_NEED_GO=1
     exec bash scripts/vercel-ci/run-playwright.sh "$NODE_VER" bash scripts/vercel-ci/run-switchyard-prod.sh "$1"
+    ;;
+  cache-components-dev)
+    if [ $# -lt 1 ]; then
+      echo "Usage: $0 cache-components-dev <node-version> <group>" >&2
+      exit 1
+    fi
+    export VERCEL_CI_NEED_GO=1
+    exec bash scripts/vercel-ci/run-chromium-ubuntu.sh "$NODE_VER" bash scripts/vercel-ci/run-cache-components.sh dev "$1"
+    ;;
+  cache-components-prod)
+    if [ $# -lt 1 ]; then
+      echo "Usage: $0 cache-components-prod <node-version> <group>" >&2
+      exit 1
+    fi
+    export VERCEL_CI_NEED_GO=1
+    exec bash scripts/vercel-ci/run-chromium-ubuntu.sh "$NODE_VER" bash scripts/vercel-ci/run-cache-components.sh prod "$1"
+    ;;
+  turbopack-dev)
+    if [ $# -lt 1 ]; then
+      echo "Usage: $0 turbopack-dev <node-version> <group>" >&2
+      exit 1
+    fi
+    export VERCEL_CI_NEED_GO=1
+    exec bash scripts/vercel-ci/run-chromium-ubuntu.sh "$NODE_VER" bash scripts/vercel-ci/run-turbopack.sh dev "$1"
+    ;;
+  turbopack-prod)
+    if [ $# -lt 1 ]; then
+      echo "Usage: $0 turbopack-prod <node-version> <group>" >&2
+      exit 1
+    fi
+    export VERCEL_CI_NEED_GO=1
+    exec bash scripts/vercel-ci/run-chromium-ubuntu.sh "$NODE_VER" bash scripts/vercel-ci/run-turbopack.sh prod "$1"
     ;;
   *)
     echo "Unknown Vercel CI suite: $SUITE" >&2

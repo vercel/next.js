@@ -13,6 +13,7 @@ import type { IncomingMessage, ServerResponse } from 'http'
 import type { PrerenderManifest } from '../../build'
 import { loadManifest } from '../load-manifest.external'
 import { RouteKind } from '../route-kind'
+import { denormalizePagePath } from '../../shared/lib/page-path/denormalize-page-path'
 import { getResponseCacheOwner, isRouteCacheOwner } from './route-cache-key'
 import { formatHostname } from './format-hostname'
 import { createProductionRouteMatcher } from './router-utils/production-route-matcher'
@@ -24,11 +25,12 @@ import loadConfig, { type ConfiguredExperimentalFeature } from '../config'
 import { finalizeBundlerFromConfig, getBundlerFromEnv } from '../../lib/bundler'
 import {
   buildProductionStaticRouteIndex,
-  canServeStaticRouteFast,
+  resolveStaticRouteFile,
   serveStatic,
   serveStaticAssetFast,
   serveStaticRouteFast,
   STATIC_ROUTE_INVALIDATOR_SYMBOL,
+  type ResolveStaticRouteOptions,
   type StaticAssetMeta,
   type StaticRouteInvalidator,
   type StaticRouteMeta,
@@ -165,19 +167,24 @@ const requestHandlers: Record<string, WorkerRequestHandler> = {}
 
 // IncrementalCache is also bundled into route modules. Share the registrations
 // across those copies, but only retain indexes for the lifetime of their server.
-class StaticRouteRegistry implements StaticRouteInvalidator {
+/** @internal */
+export class StaticRouteRegistry implements StaticRouteInvalidator {
   readonly indexes = new Set<Map<string, StaticRouteMeta>>()
 
   onSet(pathname: string) {
     const normalized = ensureLeadingSlash(pathname)
     const marker = normalized.indexOf('/$/')
+    const scopedRoutePath = marker !== -1 ? normalized.slice(marker + 2) : null
+    const denormalizedScopedPath =
+      scopedRoutePath !== null ? denormalizePagePath(scopedRoutePath) : null
     for (const index of this.indexes) {
       index.delete(normalized)
       if (normalized === '/index') index.delete('/')
-      if (marker !== -1) {
-        const routePath = normalized.slice(marker + 2)
-        index.delete(routePath)
-        if (routePath === '/index') index.delete('/')
+      if (scopedRoutePath !== null) {
+        index.delete(scopedRoutePath)
+        if (denormalizedScopedPath !== null) {
+          index.delete(denormalizedScopedPath)
+        }
       }
     }
   }
@@ -1160,7 +1167,11 @@ export async function initialize(opts: {
     getAssetPrefix,
     hostname: handlers.server.hostname,
     revalidate: (revalidateOpts) => {
-      staticRoutes?.delete(revalidateOpts.urlPath.split('?')[0])
+      if (staticRoutes) {
+        const target = ensureLeadingSlash(revalidateOpts.urlPath.split('?')[0])
+        staticRoutes.delete(target)
+        if (target === '/index') staticRoutes.delete('/')
+      }
       return handlers.server.revalidate(revalidateOpts)
     },
     render404: handlers.server.render404.bind(handlers.server),
@@ -1210,6 +1221,19 @@ export async function initialize(opts: {
       const fetchHostname = formatHostname(hostname)
       const allowTestHeaders = Boolean(process.env.NEXT_PRIVATE_TEST_HEADERS)
 
+      const deploymentId = config.experimental.runtimeServerDeploymentId
+        ? process.env.NEXT_DEPLOYMENT_ID
+        : config.deploymentId
+      const staticRouteResolveOpts: ResolveStaticRouteOptions = {
+        validateRSCRequestHeaders:
+          config.experimental.validateRSCRequestHeaders !== false,
+        cacheComponents: Boolean(config.cacheComponents),
+        exposeTestingApiInProductionBuild: Boolean(
+          config.experimental.exposeTestingApiInProductionBuild
+        ),
+        htmlLimitedBots: config.htmlLimitedBots,
+      }
+
       if (
         config.cacheMaxMemorySize !== 0 &&
         !config.cacheHandler &&
@@ -1220,6 +1244,8 @@ export async function initialize(opts: {
           prerenderRoutes: prerenderManifest.routes,
           generateEtags: config.generateEtags !== false,
           poweredByHeader: config.poweredByHeader !== false,
+          cacheComponents: Boolean(config.cacheComponents),
+          deploymentId: deploymentId || undefined,
         })
         // A prerendered pathname is only a shortcut for the route that owns
         // it. Validate once, not on every file hit.
@@ -1293,6 +1319,13 @@ export async function initialize(opts: {
           return false
         }
 
+        if (
+          process.env.NEXT_OTEL_PERFORMANCE_PREFIX ||
+          getTracer().isOpenTelemetryEnabled()
+        ) {
+          return false
+        }
+
         const asset = staticAssetIndex?.get(pathname)
         if (asset && staticAssetIndex) {
           return serveStaticAssetFast(
@@ -1302,25 +1335,30 @@ export async function initialize(opts: {
             deliveryOptions(req, res, staticAssetIndex, pathname)
           )
         }
-        if (
-          pathname.startsWith('/_') ||
-          pathname.includes('%') ||
-          process.env.NEXT_OTEL_PERFORMANCE_PREFIX ||
-          getTracer().isOpenTelemetryEnabled()
-        ) {
+        if (pathname.startsWith('/_') || pathname.includes('%')) {
           return false
         }
 
-        const prerender =
-          queryStart === -1 ? staticRoutes?.get(pathname) : undefined
+        const prerender = staticRoutes?.get(pathname)
         if (prerender && staticRoutes) {
-          if (!canServeStaticRouteFast(req)) return false
-          return serveStaticRouteFast(
+          const staticFile = resolveStaticRouteFile(
             req,
-            res,
             prerender,
-            deliveryOptions(req, res, staticRoutes, pathname)
+            queryStart === -1 ? undefined : rawUrl.slice(queryStart + 1),
+            staticRouteResolveOpts
           )
+          if (staticFile) {
+            return serveStaticRouteFast(
+              req,
+              res,
+              staticFile,
+              deliveryOptions(req, res, staticRoutes, pathname)
+            )
+          }
+          // Fall through on a static route mismatch (e.g. RSC 307 redirect,
+          // unknown segment 404, draft mode, or revalidation) without probing
+          // dynamic App Routes below.
+          return false
         }
 
         const { headers } = req
