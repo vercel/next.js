@@ -1,6 +1,6 @@
 import { EventEmitter } from 'events'
-import { IncomingMessage } from 'http'
-import type { Socket } from 'net'
+import { createServer, IncomingMessage, request } from 'http'
+import type { AddressInfo, Socket } from 'net'
 import { Readable } from 'stream'
 import { getCloneableBody } from 'next/dist/server/body-streams'
 import { getRequestMeta } from 'next/dist/server/request-meta'
@@ -227,4 +227,102 @@ describe('getCloneableBody', () => {
       expect(uncaught).toBeNull()
     }
   )
+
+  it('does not crash an http server when a client resets after finalize()', async () => {
+    let finalized!: () => void
+    const finalizedPromise = new Promise<void>((resolve) => {
+      finalized = resolve
+    })
+    let resClosed!: () => void
+    const resClosedPromise = new Promise<void>((resolve) => {
+      resClosed = resolve
+    })
+
+    const server = createServer(async (req, res) => {
+      const cloneable = getCloneableBody(req)
+      const copy = cloneable.cloneBodyStream()
+      await readAll(copy)
+      await cloneable.finalize()
+
+      if (req.url === '/reset') {
+        res.once('close', resClosed)
+        finalized()
+        // Keep the response open until the client disconnects so Node tears
+        // down the finalized IncomingMessage through the real socket path.
+        await resClosedPromise
+        if (!res.destroyed) {
+          res.end()
+        }
+        return
+      }
+
+      const replayed = await readAll(req)
+      res.end(replayed)
+    })
+
+    let uncaught: unknown = null
+    const onUncaught = (err: unknown) => {
+      uncaught = err
+    }
+    process.once('uncaughtException', onUncaught)
+
+    await new Promise<void>((resolve) => {
+      server.listen(0, '127.0.0.1', resolve)
+    })
+
+    try {
+      const { port } = server.address() as AddressInfo
+      const resetReq = request({
+        hostname: '127.0.0.1',
+        port,
+        path: '/reset',
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'content-length': '11',
+        },
+      })
+      resetReq.on('error', () => {})
+      resetReq.end('{"ok":true}')
+
+      await finalizedPromise
+      resetReq.destroy()
+      await resClosedPromise
+      await new Promise((resolve) => setTimeout(resolve, 20))
+
+      const nextBody = '{"after":"reset"}'
+      const responseBody = await new Promise<string>((resolve, reject) => {
+        const followUp = request(
+          {
+            hostname: '127.0.0.1',
+            port,
+            path: '/ok',
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              'content-length': String(Buffer.byteLength(nextBody)),
+            },
+          },
+          async (res) => {
+            try {
+              resolve((await readAll(res)).toString())
+            } catch (err) {
+              reject(err)
+            }
+          }
+        )
+        followUp.on('error', reject)
+        followUp.end(nextBody)
+      })
+
+      expect(uncaught).toBeNull()
+      expect(responseBody).toBe(nextBody)
+    } finally {
+      process.removeListener('uncaughtException', onUncaught)
+      server.closeAllConnections?.()
+      await new Promise<void>((resolve) => {
+        server.close(() => resolve())
+      })
+    }
+  })
 })
