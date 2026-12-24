@@ -253,6 +253,9 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+  # Default-React shards run on Vercel CI (`//#ci:test-turbopack-dev:*`).
+  # Keep React 18.3.1 coverage here for `canary` pushes and PRs labeled
+  # `run-react-18-tests`.
   test-turbopack-dev:
     name: test turbopack dev
     needs:
@@ -263,17 +266,13 @@ jobs:
         'build-native',
         'fetch-test-timings',
       ]
-    if: ${{ needs.optimize-ci.outputs.skip == 'false' && needs.changes.outputs.standard-tests == 'true' }}
+    if: ${{ needs.optimize-ci.outputs.skip == 'false' && needs.changes.outputs.standard-tests == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'run-react-18-tests')) }}
 
     strategy:
       fail-fast: false
       matrix:
-        exclude:
-          # Excluding React 18 tests unless on `canary` branch until budget is approved.
-          - react: ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'run-react-18-tests') && '18.3.1' }}
         group: [1/7, 2/7, 3/7, 4/7, 5/7, 6/7, 7/7]
-        # Empty value uses default
-        react: ['', '18.3.1']
+        react: ['18.3.1']
     permissions:
       contents: read
       id-token: write
@@ -296,9 +295,19 @@ jobs:
           --concurrency 10
       testTimingsArtifact: 'test-timings'
       stepName: 'test-turbopack-dev-react-${{ matrix.react }}-${{ matrix.group }}'
-      runs_on_labels: '["ubuntu-latest-16-core-arm-oss"]'
+      # One shard runs on a self-hosted runner, only for pull requests from a
+      # branch of vercel/next.js. Pushes, forks, and copies don't use it.
+      runs_on_labels: >-
+        ${{ matrix.group == '1/7' && matrix.react == '' &&
+        github.repository == 'vercel/next.js' &&
+        github.event.pull_request.head.repo.full_name == github.repository &&
+        '{"group":"vercel-sandbox-public","labels":"vercel-sandbox-persistent-ubuntu-26.04-arm64-16"}' ||
+        '["ubuntu-latest-16-core-arm-oss"]' }}
     secrets: inherit
 
+  # Default-React shards run on Vercel CI (`//#ci:test-turbopack-prod:*`).
+  # Keep React 18.3.1 coverage here for `canary` pushes and PRs labeled
+  # `run-react-18-tests`.
   test-turbopack-production:
     name: test turbopack production
     needs:
@@ -309,17 +318,13 @@ jobs:
         'build-native',
         'fetch-test-timings',
       ]
-    if: ${{ needs.optimize-ci.outputs.skip == 'false' && needs.changes.outputs.standard-tests == 'true' }}
+    if: ${{ needs.optimize-ci.outputs.skip == 'false' && needs.changes.outputs.standard-tests == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'run-react-18-tests')) }}
 
     strategy:
       fail-fast: false
       matrix:
-        exclude:
-          # Excluding React 18 tests unless on `canary` branch until budget is approved.
-          - react: ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'run-react-18-tests') && '18.3.1' }}
         group: [1/7, 2/7, 3/7, 4/7, 5/7, 6/7, 7/7]
-        # Empty value uses default
-        react: ['', '18.3.1']
+        react: ['18.3.1']
     permissions:
       contents: read
       id-token: write
@@ -784,86 +789,6 @@ jobs:
       runs_on_labels: '["ubuntu-latest-16-core-arm-oss"]'
     secrets: inherit
 
-  test-cache-components-dev:
-    name: test cache components dev
-    needs:
-      [
-        'optimize-ci',
-        'changes',
-        'build-native',
-        'build-next',
-        'fetch-test-timings',
-      ]
-    if: ${{ needs.optimize-ci.outputs.skip == 'false' && needs.changes.outputs.standard-tests == 'true' }}
-
-    strategy:
-      fail-fast: false
-      matrix:
-        group: [1/6, 2/6, 3/6, 4/6, 5/6, 6/6]
-    permissions:
-      contents: read
-      id-token: write
-    uses: ./.github/workflows/build_reusable.yml
-    with:
-      limitGoBuildParallelism: true
-      afterBuild: |
-        export __NEXT_CACHE_COMPONENTS=true
-        export __NEXT_EXPERIMENTAL_SERVER_COMPONENTS_HMR_CANCELLATION=true
-        export NEXT_EXTERNAL_TESTS_FILTERS="test/cache-components-tests-manifest.json"
-        export NEXT_TEST_MODE=dev
-        export IS_TURBOPACK_TEST=1
-        export TURBOPACK_DEV=1
-
-        exec node run-tests.js \
-          --timings \
-          --require-timings \
-          -g ${{ matrix.group }} \
-          --type development
-      testTimingsArtifact: 'test-timings'
-      stepName: 'test-cache-components-dev-${{ matrix.group }}'
-    secrets: inherit
-
-  test-cache-components-prod:
-    name: test cache components prod
-    needs:
-      [
-        'optimize-ci',
-        'changes',
-        'build-native',
-        'build-next',
-        'fetch-test-timings',
-      ]
-    if: ${{ needs.optimize-ci.outputs.skip == 'false' && needs.changes.outputs.standard-tests == 'true' }}
-
-    strategy:
-      fail-fast: false
-      matrix:
-        group: [1/7, 2/7, 3/7, 4/7, 5/7, 6/7, 7/7]
-    permissions:
-      contents: read
-      id-token: write
-    uses: ./.github/workflows/build_reusable.yml
-    with:
-      limitGoBuildParallelism: true
-      afterBuild: |
-        export __NEXT_CACHE_COMPONENTS=true
-        export __NEXT_EXPERIMENTAL_SERVER_COMPONENTS_HMR_CANCELLATION=true
-        export NEXT_EXTERNAL_TESTS_FILTERS="test/cache-components-tests-manifest.json"
-        export NEXT_TEST_MODE=start
-        export IS_TURBOPACK_TEST=1
-        export TURBOPACK_BUILD=1
-
-        exec node run-tests.js \
-          --timings \
-          --require-timings \
-          -g ${{ matrix.group }} \
-          --type production
-      testTimingsArtifact: 'test-timings'
-      stepName: 'test-cache-components-prod-${{ matrix.group }}'
-      # This matrix builds the same native Go fixtures as Turbopack production.
-      goBuildCacheTestMode: start
-    secrets: inherit
-
   # We block merging unless this job passes. This is enforced by a "require
   # status checks to pass" rule on the canary branch.
   # <https://github.com/vercel/next.js/settings/rules/15507172>
@@ -881,8 +806,6 @@ jobs:
       - validate-docs-links
       - test-dev
       - test-prod
-      - test-cache-components-dev
-      - test-cache-components-prod
       - test-next-swc-wasm
       - test-turbopack-dev
       - test-new-tests

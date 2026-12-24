@@ -25,11 +25,12 @@ import loadConfig, { type ConfiguredExperimentalFeature } from '../config'
 import { finalizeBundlerFromConfig, getBundlerFromEnv } from '../../lib/bundler'
 import {
   buildProductionStaticRouteIndex,
-  canServeStaticRouteFast,
+  resolveStaticRouteFile,
   serveStatic,
   serveStaticAssetFast,
   serveStaticRouteFast,
   STATIC_ROUTE_INVALIDATOR_SYMBOL,
+  type ResolveStaticRouteOptions,
   type StaticAssetMeta,
   type StaticRouteInvalidator,
   type StaticRouteMeta,
@@ -1220,6 +1221,19 @@ export async function initialize(opts: {
       const fetchHostname = formatHostname(hostname)
       const allowTestHeaders = Boolean(process.env.NEXT_PRIVATE_TEST_HEADERS)
 
+      const deploymentId = config.experimental.runtimeServerDeploymentId
+        ? process.env.NEXT_DEPLOYMENT_ID
+        : config.deploymentId
+      const staticRouteResolveOpts: ResolveStaticRouteOptions = {
+        validateRSCRequestHeaders:
+          config.experimental.validateRSCRequestHeaders !== false,
+        cacheComponents: Boolean(config.cacheComponents),
+        exposeTestingApiInProductionBuild: Boolean(
+          config.experimental.exposeTestingApiInProductionBuild
+        ),
+        htmlLimitedBots: config.htmlLimitedBots,
+      }
+
       if (
         config.cacheMaxMemorySize !== 0 &&
         !config.cacheHandler &&
@@ -1230,6 +1244,8 @@ export async function initialize(opts: {
           prerenderRoutes: prerenderManifest.routes,
           generateEtags: config.generateEtags !== false,
           poweredByHeader: config.poweredByHeader !== false,
+          cacheComponents: Boolean(config.cacheComponents),
+          deploymentId: deploymentId || undefined,
         })
         // A prerendered pathname is only a shortcut for the route that owns
         // it. Validate once, not on every file hit.
@@ -1323,16 +1339,26 @@ export async function initialize(opts: {
           return false
         }
 
-        const prerender =
-          queryStart === -1 ? staticRoutes?.get(pathname) : undefined
+        const prerender = staticRoutes?.get(pathname)
         if (prerender && staticRoutes) {
-          if (!canServeStaticRouteFast(req)) return false
-          return serveStaticRouteFast(
+          const staticFile = resolveStaticRouteFile(
             req,
-            res,
             prerender,
-            deliveryOptions(req, res, staticRoutes, pathname)
+            queryStart === -1 ? undefined : rawUrl.slice(queryStart + 1),
+            staticRouteResolveOpts
           )
+          if (staticFile) {
+            return serveStaticRouteFast(
+              req,
+              res,
+              staticFile,
+              deliveryOptions(req, res, staticRoutes, pathname)
+            )
+          }
+          // Fall through on a static route mismatch (e.g. RSC 307 redirect,
+          // unknown segment 404, draft mode, or revalidation) without probing
+          // dynamic App Routes below.
+          return false
         }
 
         const { headers } = req
