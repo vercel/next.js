@@ -1,4 +1,4 @@
-package main
+package httpserver
 
 import (
 	"net/http"
@@ -37,7 +37,7 @@ import (
 // known length under 1 KiB.
 // The compressed bytes differ in any case; the decompressed body is the
 // same.
-var compressDirect = func() func(http.Handler) http.HandlerFunc {
+var Compress = func() func(http.Handler) http.HandlerFunc {
 	wrap, err := gzhttp.NewWrapper(
 		// The middleware's default threshold, which Next.js keeps.
 		gzhttp.MinSize(1024),
@@ -76,21 +76,21 @@ func compressibleType(contentType string) bool {
 
 var noTransform = regexp.MustCompile(`(?:^|,)\s*no-transform\s*(?:,|$)`)
 
-// keepNodesCompression readies the response headers for an answer Node
+// KeepNodesCompression readies the response headers for an answer Node
 // writes through the compressor, when a direct request is handed back to
 // Node: Node already compressed it or chose not to, and adds its own Vary, so
 // the compressor's Vary goes and the compressor leaves the body alone.
-func keepNodesCompression(header http.Header) {
+func KeepNodesCompression(header http.Header) {
 	header.Del("Vary")
 	header.Set(gzhttp.HeaderNoCompression, "1")
 }
 
-// skipCompression marks a worker's response that the middleware wouldn't
+// SkipCompression marks a worker's response that the middleware wouldn't
 // compress but gzhttp would: a HEAD response, one without a Content-Type
 // (gzhttp guesses a type from the body; the middleware doesn't compress), or
 // one that says Cache-Control: no-transform. gzhttp removes the marker before
 // the response goes out.
-func skipCompression(res *http.Response) {
+func SkipCompression(res *http.Response) {
 	if res.Request.Method == http.MethodHead || res.Header.Get("Content-Type") == "" ||
 		noTransform.MatchString(strings.Join(res.Header["Cache-Control"], ",")) {
 		res.Header.Set(gzhttp.HeaderNoCompression, "1")

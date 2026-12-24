@@ -1,4 +1,4 @@
-// Package routing decides which route answers a request, from a route table
+// Package router decides which route answers a request, from a route table
 // that Next.js builds. It knows nothing about connections, upstreams or how
 // a route is served: a host (switchyard, or another server) asks Decide and
 // does the serving itself. It imports nothing from net/http, so any HTTP
@@ -7,7 +7,7 @@
 // Today the only decision is whether a request can go straight to a route.go
 // handler, skipping Node. Decide says yes only for requests Node would pass to
 // that handler unchanged; for everything else it answers "Node".
-package routing
+package router
 
 import (
 	"bytes"

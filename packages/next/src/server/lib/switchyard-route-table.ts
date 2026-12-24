@@ -10,7 +10,7 @@ import { getSegmentParam } from '../../shared/lib/router/utils/get-segment-param
 import { INTERCEPTION_ROUTE_MARKERS } from '../../shared/lib/router/utils/interception-routes'
 
 /**
- * The route table Node sends Switchyard (src/server/switchyard/routing). It
+ * The route table Node sends Switchyard (src/server/switchyard/router). It
  * tells Switchyard which requests it may send straight to a route.go worker.
  * Switchyard goes direct only when Node would have passed the request to that
  * worker unchanged; everything else still goes to Node.
@@ -34,7 +34,7 @@ export type SwitchyardRouteTable =
       dynamic: ReadonlyArray<{ path: readonly PatternEntry[]; go?: string }>
       /**
        * How Switchyard sends a direct request and its response, for the
-       * host's HTTP code. The routing package reads only the fields above.
+       * host's HTTP code. The router package reads only the fields above.
        */
       direct: Readonly<{
         stripRequestHeaders: readonly string[]
@@ -197,7 +197,7 @@ function ineligibleReason(
 }
 
 // Unreserved characters only, the set `plain` in Switchyard's
-// routing/decide.go accepts in a request path.
+// router/decide.go accepts in a request path.
 const PLAIN_SEGMENT = /^[A-Za-z0-9\-._~]+$/
 
 /**

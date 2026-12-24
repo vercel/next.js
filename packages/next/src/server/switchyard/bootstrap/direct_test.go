@@ -15,7 +15,12 @@ import (
 	"time"
 
 	"github.com/klauspost/compress/gzhttp"
+
+	"github.com/vercel/next.js/packages/next/src/server/switchyard/httpserver"
+	"github.com/vercel/next.js/packages/next/src/server/switchyard/services/node"
 )
+
+const testToken = "switchyard-test-token"
 
 // directFixture is Switchyard with a stub Node and a stub route.go worker.
 type directFixture struct {
@@ -42,7 +47,7 @@ func startDirect(t *testing.T, worker http.HandlerFunc) *directFixture {
 func startDirectWithTimeout(t *testing.T, requestTimeout time.Duration, worker http.HandlerFunc) *directFixture {
 	t.Helper()
 	fx := &directFixture{node: make(chan *http.Request, 16), worker: make(chan *http.Request, 16)}
-	node := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	nodeServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Has("refuse") {
 			refuse(w)
 			return
@@ -60,7 +65,7 @@ func startDirectWithTimeout(t *testing.T, requestTimeout time.Duration, worker h
 		}
 		io.WriteString(w, "node")
 	}))
-	t.Cleanup(node.Close)
+	t.Cleanup(nodeServer.Close)
 	ws := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("X-Next-Internal-Go-Token") != "secret" {
 			w.WriteHeader(http.StatusForbidden)
@@ -77,9 +82,10 @@ func startDirectWithTimeout(t *testing.T, requestTimeout time.Duration, worker h
 		t.Fatal(err)
 	}
 	public := ln.Addr().(*net.TCPAddr)
-	fx.switchyard = newSwitchyard(newProxy(node.Listener.Addr().String(), public, 4*time.Second, testToken), public, 4*time.Second)
-	srv := newServer(fx.switchyard, 4*time.Second, time.Minute, requestTimeout, 16<<10)
-	go srv.Serve(clientSocketListener{ln})
+	fx.switchyard = newSwitchyard(node.New(nodeServer.Listener.Addr().String(), public, 4*time.Second, testToken), public, 4*time.Second)
+	clients := &node.Clients{}
+	srv := httpserver.New(fx.switchyard, clients.Connected, clients.Left, 4*time.Second, time.Minute, requestTimeout, 16<<10)
+	go srv.Serve(httpserver.Listener{Listener: ln})
 	t.Cleanup(func() { srv.Close() })
 	fx.addr = ln.Addr().String()
 
