@@ -29,7 +29,9 @@ describe('Pages Router production replay', () => {
     }
     if (
       req.url === '/__next_upgrade_unknown_locale__' &&
-      regression.startsWith('error-')
+      (regression.startsWith('error-') ||
+        regression.startsWith('redir-') ||
+        regression === 'fb-isr')
     ) {
       res.statusCode = 404
       res.setHeader('Content-Type', 'text/html')
@@ -108,6 +110,128 @@ describe('Pages Router production replay', () => {
       res.end(
         '<html><head><title>Static</title></head><body><main>Hello static</main></body></html>'
       )
+      return
+    }
+    if (req.url === '/widget') {
+      res.setHeader('Content-Type', 'text/html')
+      const nonce = updatedReads++ % 2 === 0 ? 'abc123' : 'xyz789'
+      res.setHeader(
+        'Content-Security-Policy',
+        regression === 'widget-csp'
+          ? `frame-ancestors 'self'; script-src 'nonce-${nonce}'`
+          : `frame-ancestors 'self' https://example.com; script-src 'nonce-${nonce}'`
+      )
+      if (regression !== 'widget-corp') {
+        res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin')
+      }
+      res.setHeader(
+        'X-Frame-Options',
+        regression === 'widget-xfo' ? 'SAMEORIGIN' : 'DENY'
+      )
+      res.end('<html><body><main>Widget</main></body></html>')
+      return
+    }
+    if (req.url === '/admin-redirect') {
+      if (regression === 'redir-200') {
+        res.statusCode = 200
+        res.setHeader('Content-Type', 'text/html')
+        res.end('<html><body><main>Streamed</main></body></html>')
+        return
+      }
+      res.statusCode = 307
+      res.setHeader(
+        'Location',
+        regression === 'redir-location' ? '/other' : '/login'
+      )
+      if (regression === 'redir-app') {
+        res.setHeader('X-Powered-By', 'Next.js')
+        res.setHeader('Content-Type', 'text/html; charset=utf-8')
+        res.setHeader('Cache-Control', 's-maxage=31536000')
+      } else {
+        res.setHeader(
+          'Cache-Control',
+          'private, no-cache, no-store, max-age=0, must-revalidate'
+        )
+      }
+      res.end()
+      return
+    }
+    if (req.url === '/post/fresh') {
+      res.setHeader('Content-Type', 'text/html')
+      res.setHeader(
+        'Cache-Control',
+        regression === 'fb-isr'
+          ? 's-maxage=60, stale-while-revalidate=31535940'
+          : 'private, no-cache, no-store, max-age=0, must-revalidate'
+      )
+      res.end('<html><body><main>Fallback post</main></body></html>')
+      return
+    }
+    if (req.url === '/en/rss/invalid/') {
+      res.statusCode = 308
+      res.setHeader('Location', '/rss/invalid')
+      res.end()
+      return
+    }
+    if (req.url?.includes('/rss/invalid')) {
+      res.statusCode = 404
+      res.setHeader('Content-Type', 'text/html')
+      res.end('<html><body>Not found</body></html>')
+      return
+    }
+    if (req.url === '/en/' || req.url === '/EN/') {
+      if (
+        regression === 'i18n-slash-app' ||
+        regression === 'i18n-slash-broken-root'
+      ) {
+        res.statusCode = 308
+        res.setHeader('Location', req.url.slice(0, -1))
+        res.end()
+        return
+      }
+      res.setHeader('Content-Type', 'text/html')
+      res.end('<html lang="en"><body><main>Home</main></body></html>')
+      return
+    }
+    if (req.url === '/en' || req.url === '/EN') {
+      if (regression === 'i18n-slash-broken-root') {
+        res.statusCode = 404
+        res.setHeader('Content-Type', 'text/html')
+        res.end('<html><body>Missing</body></html>')
+        return
+      }
+      res.setHeader('Content-Type', 'text/html')
+      res.end('<html lang="en"><body><main>Home</main></body></html>')
+      return
+    }
+    if (req.url === '/en/about/' || req.url === '/EN/about/') {
+      res.statusCode = 308
+      res.setHeader(
+        'Location',
+        regression === 'i18n-slash-app' ? req.url.slice(0, -1) : '/about'
+      )
+      res.end()
+      return
+    }
+    if (
+      req.url === '/about' ||
+      req.url === '/en/about' ||
+      req.url === '/EN/about' ||
+      req.url === '/fr/about' ||
+      req.url === '/FR/about'
+    ) {
+      res.setHeader('Content-Type', 'text/html')
+      res.end('<html lang="en"><body><main>About</main></body></html>')
+      return
+    }
+    if (
+      req.url === '/about/' ||
+      req.url === '/fr/about/' ||
+      req.url === '/FR/about/'
+    ) {
+      res.statusCode = 308
+      res.setHeader('Location', req.url.slice(0, -1))
+      res.end()
       return
     }
     if (req.url === '/ssr') {
@@ -1115,5 +1239,360 @@ describe('Pages Router production replay', () => {
     await build('new', true)
     await save('requests.json', { paths: { '/': ['/?other'] }, browser: [] })
     expect((await run('--verify', port)).code).toBe(1)
+  })
+
+  it('catches dropped CORP, weakened CSP and changed X-Frame-Options while normalizing CSP nonces', async () => {
+    await save('routes.json', {
+      pages: [{ file: 'pages/widget.tsx', route: '/widget' }],
+      api: [],
+      special: [],
+      appPages: [],
+      appHandlers: [],
+      basePath: '',
+      distDir: '.',
+      cacheComponents: false,
+      i18n: null,
+    })
+    await save('requests.json', {
+      paths: { '/widget': ['/widget'] },
+      browser: [],
+    })
+    await save('server/pages-manifest.json', { '/widget': 'pages/widget.js' })
+    expect((await run('--baseline', port)).code).toBe(0)
+    await build('new', true)
+    await save('app-path-routes-manifest.json', { '/widget/page': '/widget' })
+    await save('progress.json', {
+      '/widget': { outcome: 'migrated', evidence: 'ok', buildId: 'new' },
+    })
+    // Rotating CSP nonces should not trigger false diffs.
+    expect((await run('--verify', port)).code).toBe(0)
+    for (const [mode, field] of [
+      ['widget-corp', 'corp'],
+      ['widget-csp', 'csp'],
+      ['widget-xfo', 'xFrameOptions'],
+    ] as const) {
+      regression = mode
+      const res = await run('--verify', port)
+      expect(res.code).toBe(1)
+      expect(JSON.parse(res.output).changes).toEqual(
+        expect.arrayContaining([expect.objectContaining({ fields: [field] })])
+      )
+    }
+  })
+
+  it('classifies default-locale trailing-slash normalization under frameworkChanges when destinations match', async () => {
+    await save('routes.json', {
+      pages: [
+        { file: 'pages/index.tsx', route: '/' },
+        { file: 'pages/about.tsx', route: '/about' },
+      ],
+      api: [],
+      special: [],
+      appPages: [],
+      appHandlers: [],
+      basePath: '',
+      distDir: '.',
+      cacheComponents: false,
+      i18n: {
+        defaultLocale: 'en',
+        locales: ['en', 'fr'],
+        domainRouting: false,
+        localeDetection: true,
+      },
+    })
+    await save('requests.json', {
+      paths: { '/': ['/'], '/about': ['/about'] },
+      browser: [],
+    })
+    await save('server/pages-manifest.json', {
+      '/': 'pages/index.js',
+      '/about': 'pages/about.js',
+    })
+    expect((await run('--baseline', port)).code).toBe(0)
+    await build('new', true)
+    await save('app-path-routes-manifest.json', {
+      '/[lang]/page': '/[lang]',
+      '/[lang]/about/page': '/[lang]/about',
+    })
+    await save('progress.json', {
+      '/': {
+        outcome: 'localized',
+        appRoute: '/[lang]',
+        evidence: 'ok',
+        buildId: 'new',
+      },
+      '/about': {
+        outcome: 'localized',
+        appRoute: '/[lang]/about',
+        evidence: 'ok',
+        buildId: 'new',
+      },
+    })
+    regression = 'i18n-slash-app'
+    const ok = await run('--verify', port)
+    expect(ok.code).toBe(0)
+    expect(JSON.parse(ok.output)).toMatchObject({
+      pagesVerified: true,
+      scopeVerified: true,
+      fullMigration: true,
+      changes: [],
+      frameworkChanges: expect.objectContaining({
+        defaultLocaleSlashRedirects: expect.arrayContaining([
+          '/en/',
+          '/EN/',
+          '/en/about/',
+          '/EN/about/',
+        ]),
+      }),
+    })
+    // If /en itself breaks, /en/ must also fail rather than silently passing.
+    regression = 'i18n-slash-broken-root'
+    const broken = await run('--verify', port)
+    expect(broken.code).toBe(1)
+    expect(JSON.parse(broken.output).changes.length).toBeGreaterThan(0)
+  })
+
+  it('ignores root-param fallback entries in emptyDynamicShells when concrete non-empty shells exist', async () => {
+    expect((await run('--baseline', port)).code).toBe(0)
+    await build('new', true)
+    const emptyRootFallback = {
+      response: 'empty',
+      compute: 'dynamic',
+      routeType: 'page',
+      fallbackRootParams: ['lang'],
+    }
+    await save('prerender-manifest.json', {
+      routes: {
+        '/en/401': {
+          srcRoute: '/[lang]/401',
+          response: 'initial',
+          compute: 'static',
+        },
+      },
+      dynamicRoutes: {
+        '/[lang]/401': emptyRootFallback,
+        '/en/b/[slug]': {
+          response: 'initial',
+          compute: 'resuming',
+          fallbackRootParams: [],
+        },
+        '/[lang]/b/[slug]': emptyRootFallback,
+      },
+    })
+    const ok = await run('--verify', port)
+    expect(ok.code).toBe(0)
+    expect(JSON.parse(ok.output).newEmptyShells).toEqual([])
+    // A root-param fallback with NO concrete non-empty shells must still fail.
+    await save('prerender-manifest.json', {
+      routes: {},
+      dynamicRoutes: {
+        '/[lang]/uncovered': emptyRootFallback,
+      },
+    })
+    const fail = await run('--verify', port)
+    expect(fail.code).toBe(1)
+    expect(JSON.parse(fail.output).newEmptyShells).toEqual([
+      '/[lang]/uncovered',
+    ])
+  })
+
+  it('accepts has404Text improving from 0 to 1, App redirect metadata headers and fallback: true ISR upgrades while rejecting regressions', async () => {
+    await save('routes.json', {
+      pages: [
+        { file: 'pages/admin-redirect.tsx', route: '/admin-redirect' },
+        { file: 'pages/post/[slug].tsx', route: '/post/[slug]' },
+      ],
+      api: [],
+      special: [],
+      appPages: [],
+      appHandlers: [],
+      basePath: '',
+      distDir: '.',
+      cacheComponents: false,
+      i18n: null,
+    })
+    await save('routes-manifest.json', {
+      dynamicRoutes: [
+        { page: '/post/[slug]', regex: '^/post/([^/]+?)(?:/)?$' },
+      ],
+      staticRoutes: [],
+    })
+    await save('prerender-manifest.json', {
+      routes: {},
+      dynamicRoutes: {
+        '/post/[slug]': { fallback: '/post/[slug].html' },
+      },
+    })
+    await save('requests.json', {
+      paths: {
+        '/admin-redirect': ['/admin-redirect'],
+        '/post/[slug]': ['/post/fresh'],
+      },
+      notFoundPath: '/__next_upgrade_unknown_locale__',
+      browser: [],
+    })
+    await save('server/pages-manifest.json', {
+      '/admin-redirect': 'pages/admin-redirect.js',
+      '/post/[slug]': 'pages/post/[slug].js',
+    })
+    // Baseline has empty client-shell 404 (has404Text: 0)
+    regression = 'error-blank'
+    expect((await run('--baseline', port)).code).toBe(0)
+    await build('new', true)
+    await save('app-path-routes-manifest.json', {
+      '/admin-redirect/page': '/admin-redirect',
+      '/post/[slug]/page': '/post/[slug]',
+    })
+    await save('progress.json', {
+      '/admin-redirect': {
+        outcome: 'migrated',
+        evidence: 'ok',
+        buildId: 'new',
+      },
+      '/post/[slug]': { outcome: 'migrated', evidence: 'ok', buildId: 'new' },
+    })
+    // Migrated gains 404 text (0 -> 1), emits App redirect headers and ISR cache
+    regression = 'error-original'
+    const gain404 = await run('--verify', port)
+    expect(gain404.code).toBe(0)
+
+    regression = 'redir-app'
+    const redirOk = await run('--verify', port)
+    expect(redirOk.code).toBe(0)
+    expect(JSON.parse(redirOk.output).frameworkChanges.redirectHeaders).toEqual(
+      ['/admin-redirect']
+    )
+
+    regression = 'fb-isr'
+    const fbOk = await run('--verify', port)
+    expect(fbOk.code).toBe(0)
+    expect(
+      JSON.parse(fbOk.output).frameworkChanges.fallbackCacheHeaders
+    ).toEqual(['/post/fresh'])
+
+    // Regressions: 307 -> 200 or wrong Location must still fail.
+    for (const bad of ['redir-200', 'redir-location']) {
+      regression = bad
+      expect((await run('--verify', port)).code).toBe(1)
+    }
+  })
+
+  it('bounds locale matrix on large-locale apps and does not count 308 locale redirects as served baseline samples', async () => {
+    const manyLocales = [
+      'en',
+      'fr',
+      'de',
+      'es',
+      'it',
+      'ja',
+      'zh-CN',
+      'pt-BR',
+      'ko-KR',
+      'ru',
+    ]
+    await save('routes.json', {
+      pages: [
+        { file: 'pages/index.tsx', route: '/' },
+        { file: 'pages/about.tsx', route: '/about' },
+      ],
+      api: [],
+      special: [],
+      appPages: [],
+      appHandlers: [],
+      basePath: '',
+      distDir: '.',
+      cacheComponents: false,
+      i18n: {
+        defaultLocale: 'en',
+        locales: manyLocales,
+        domainRouting: false,
+        localeDetection: true,
+      },
+    })
+    await save('requests.json', {
+      paths: { '/': ['/'], '/about': ['/about'] },
+      browser: [],
+    })
+    await save('server/pages-manifest.json', {
+      '/': 'pages/index.js',
+      '/about': 'pages/about.js',
+    })
+    const baseline = await run('--baseline', port)
+    expect(baseline.code).toBe(0)
+    // Unbounded would be >200 requests for 2 routes × 10 locales × case variants.
+    const parsed = JSON.parse(baseline.output)
+    expect(parsed.httpRequests).toBeLessThan(180)
+
+    // A route whose only unprefixed sample returns 404 must fail baseline even
+    // if `/en/.../` returns a 308 locale-normalization redirect.
+    await rm(join(directory, 'baseline.json'))
+    await save('routes.json', {
+      pages: [{ file: 'pages/rss/[id].tsx', route: '/rss/[id]' }],
+      api: [],
+      special: [],
+      appPages: [],
+      appHandlers: [],
+      basePath: '',
+      distDir: '.',
+      cacheComponents: false,
+      i18n: {
+        defaultLocale: 'en',
+        locales: ['en', 'fr'],
+        domainRouting: false,
+        localeDetection: true,
+      },
+    })
+    await save('routes-manifest.json', {
+      dynamicRoutes: [{ page: '/rss/[id]', regex: '^/rss/([^/]+?)(?:/)?$' }],
+      staticRoutes: [],
+    })
+    await save('requests.json', {
+      paths: { '/rss/[id]': ['/rss/invalid'] },
+      browser: [],
+    })
+    await save('server/pages-manifest.json', {
+      '/rss/[id]': 'pages/rss/[id].js',
+    })
+    const failed = await run('--baseline', port)
+    expect(failed.code).toBe(1)
+    expect(failed.output).toContain(
+      'No successful baseline sample for /rss/[id]'
+    )
+  })
+
+  it('distinguishes pagesVerified from scopeVerified when cacheComponents is still disabled on a hybrid app', async () => {
+    await save('routes.json', {
+      pages: [{ file: 'pages/index.tsx', route: '/' }],
+      api: [],
+      special: [],
+      appPages: ['/existing'],
+      appHandlers: [],
+      basePath: '',
+      distDir: '.',
+      cacheComponents: false,
+      i18n: null,
+    })
+    await save('app-path-routes-manifest.json', {
+      '/existing/page': '/existing',
+    })
+    await save('requests.json', {
+      paths: { '/': ['/'] },
+      browser: [],
+    })
+    expect((await run('--baseline', port)).code).toBe(0)
+    await build('new', false)
+    await save('app-path-routes-manifest.json', {
+      '/existing/page': '/existing',
+      '/page': '/',
+    })
+    const res = await run('--verify', port)
+    expect(res.code).toBe(1)
+    expect(JSON.parse(res.output)).toMatchObject({
+      pagesVerified: true,
+      scopeVerified: false,
+      fullMigration: false,
+      cacheComponents: false,
+      changes: [],
+    })
   })
 })

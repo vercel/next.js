@@ -1278,6 +1278,68 @@ describe('prepare latest upgrade', () => {
     })
   })
 
+  it('matches localized App Route Handlers for non-HTML endpoint migrations', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'next-upgrade-localized-handler-'))
+    directories.push(dir)
+    await mkdir(join(dir, 'server'), { recursive: true })
+    await writeFile(join(dir, 'BUILD_ID'), 'build-1')
+    const i18n = {
+      defaultLocale: 'en',
+      locales: ['en', 'fr'],
+      domainRouting: false,
+      localeDetection: true,
+    }
+    const inventory = {
+      pages: [
+        { file: 'pages/index.tsx', route: '/' },
+        { file: 'pages/feeds/[id]/rss.tsx', route: '/feeds/[id]/rss' },
+      ],
+      api: [],
+      special: [],
+      appPages: [],
+      appHandlers: [],
+      basePath: '',
+      cacheComponents: false,
+      i18n,
+      distDir: '.next',
+    }
+    await writeFile(
+      join(dir, 'required-server-files.json'),
+      JSON.stringify({ config: { cacheComponents: true } })
+    )
+    await writeFile(join(dir, 'server/pages-manifest.json'), JSON.stringify({}))
+    await writeFile(
+      join(dir, 'app-path-routes-manifest.json'),
+      JSON.stringify({
+        '/[lang]/page': '/[lang]',
+        '/[lang]/feeds/[id]/rss/route': '/[lang]/feeds/[id]/rss',
+      })
+    )
+    expect(
+      checkPagesRouter(
+        inventory,
+        {
+          '/': {
+            outcome: 'localized',
+            appRoute: '/[lang]',
+            evidence: 'verified home',
+          },
+          '/feeds/[id]/rss': {
+            outcome: 'endpoint',
+            appRoute: '/[lang]/feeds/[id]/rss',
+            evidence: 'verified localized XML handler',
+          },
+        },
+        dir
+      )
+    ).toMatchObject({
+      localized: ['/'],
+      endpoints: ['/feeds/[id]/rss'],
+      missing: [],
+      unverified: [],
+    })
+  })
+
   it('keeps version upgrades but excludes adoption for an API-only Pages directory', async () => {
     const directory = await createApp('16.2.0')
     await rm(join(directory, 'app'), { recursive: true })

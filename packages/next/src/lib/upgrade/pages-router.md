@@ -100,10 +100,11 @@ live service or change data. Never include sensitive parameters or credentials.
   with an HTML-limited user agent (`facebookexternalhit/1.1`). Review the
   title, canonical and social metadata in the initial head. Keep the same
   samples after moving routes. No external preview service is contacted.
-- If the app has `@playwright/test` and Chromium installed, add representative
-  `browser` entries. Pick a stable, visible CSS target with meaningful text
-  on each screen, including translated URLs and the actual 404 UI for a
-  missing record. Browser paths include the locale but not the base path.
+- If the app has `@playwright/test`, `playwright`, or `playwright-core` and
+  Chromium installed, add representative `browser` entries. Pick a stable,
+  visible CSS target with meaningful text on each screen, including translated
+  URLs and the actual 404 UI for a missing record. Browser paths include the
+  locale but not the base path.
   Each case runs with and without JavaScript. For a loading shell, use
   `selector` for the no-JavaScript view and `hydratedSelector` for the loaded
   result (e.g. `ul:has(a[href='/items/1'])`). For a client-gated app whose
@@ -128,7 +129,10 @@ live service or change data. Never include sensitive parameters or credentials.
   still match generic selectors like `:has(article)` or `h1`.
   Steps run only with JavaScript on, in the same tab. Only use reviewed,
   read-only interactions. The browser blocks requests outside the local origin
-  and methods other than GET and HEAD. Never try to submit a live form.
+  and methods other than GET and HEAD (unless an explicitly reviewed, read-only
+  same-origin POST pathname such as a search or GraphQL query endpoint is listed
+  in `allowReadOnlyPosts`). Never try to submit a live form or allow a mutating
+  POST.
 - Each browser case starts in a fresh context. To check for shared responses,
   repeat the same URL with different `locale` values, then revisit the first
   locale. Use the app's isolated test suite for authenticated identities,
@@ -224,6 +228,10 @@ together before deciding what cannot move.
 - **Static UI:** move `pages/notes/index.tsx` to `app/notes/page.tsx`.
   Fix relative imports. A plain component needs no wrapper, cache directive,
   loading state or new data layer. Leave shared modules in place.
+  Watch for **leading-underscore Pages routes** (such as `pages/__preview.tsx`
+  serving `/__preview`): App Router silently ignores folders starting with `_`
+  as Private Folders unless the leading underscore is percent-escaped
+  (`app/%5F_preview/page.tsx`).
 - **Client UI only:** if the page already owns hooks or a client data library
   and needs no server work, move it to `page` with `'use client'`. Keep its
   fetcher, handlers and render branches. Don't add an extra Server Component
@@ -280,6 +288,14 @@ unless requested. Verify link behavior and count server reads. In a hybrid
 app, address incompatible `dynamic`, `dynamicParams`, `revalidate`, `fetchCache`
 and `runtime` exports across **all** App segments and handlers. Do not silently
 switch a static export or an Edge dependency to a different deployment model.
+If a large hybrid app already has dozens of pre-existing App Router pages or
+Edge Runtime handlers that block Direct `cacheComponents: true` adoption (for
+example a root `app/layout.tsx` awaiting `headers()`/`cookies()`), do **not**
+roll back clean Pages → App Router migrations: keep the verified Pages
+migration (`pagesVerified: true`) and report the pre-existing App Router
+Cache Components blockers (or ask before staging pre-existing App segments
+with the Cache Components skill's Incremental path; never add `instant = false`
+to newly migrated Pages routes).
 
 - **SSR:** keep `getServerSideProps` work request-bound. Render the stable
   shell (layout, headings, navigation, static chrome) outside `<Suspense>`,
@@ -363,6 +379,14 @@ expected App Router + Cache Components framework transitions reported in
 
 - `staticCacheHeaders`: Pages automatic static optimization (`.html`, no
   `Cache-Control`) gaining static App HTML caching (`s-maxage=31536000`).
+- `fallbackCacheHeaders`: baseline-verified Pages `fallback: true` dynamic
+  routes replacing an uncached fallback shell with full ISR HTML and `s-maxage`.
+- `defaultLocaleSlashRedirects`: Pages `i18n` default-locale trailing-slash
+  paths (`/en/`, `/en/foo/`) normalizing to `/en` and `/en/foo` in App Router
+  while the slash-stripped destinations match baseline.
+- `redirectHeaders`: Pages `getServerSideProps` 3xx redirects converted to App
+  Router `redirect()` with identical status and `Location` while emitting
+  framework `X-Powered-By`, `Content-Type` or cache metadata headers.
 - `previewCacheBypass`: HTML-limited link previews receiving private, uncached
   HTML on both first and repeat visits under `cacheComponents: true` while
   ordinary visits preserve the expected cache policy and preview content and
@@ -426,10 +450,13 @@ The checker makes fresh GETs for each path and its slash variants twice,
 without following redirects. Before a browser can warm the cache, `initialText`
 compares the first server-rendered `main` text when present. Use deterministic
 local data. Also check content outside `main` and content hidden with CSS.
-The checker compares status, redirect destination, Cache-Control, content type,
-language and direction. For i18n it also checks
-explicit prefixes (including upper- and lowercase aliases), language negotiation,
-conflicting `NEXT_LOCALE` preferences and an unknown prefix. It also flags
+The checker compares status, redirect destination, Cache-Control, security and
+framing headers (`Content-Security-Policy` with nonces normalized,
+`Cross-Origin-Resource-Policy`, `X-Frame-Options`), content type, language and
+direction. For i18n it also checks explicit prefixes (including upper- and
+lowercase aliases; all locales on the primary route and a representative set on
+remaining routes when an app defines more than six locales), language
+negotiation, conflicting `NEXT_LOCALE` preferences and an unknown prefix. It also flags
 changes to the output mode, asset prefix, explicit `partialPrefetching` choice
 or presence of `X-Powered-By`. `has404Text` checks for body text outside
 scripts, styles, templates and hidden subtrees, not visibility under CSS.
@@ -482,8 +509,11 @@ and `freshnessChecks`: zero means that part did not run. Review every difference
   anchor. On a direct 404, change a shared control before following the
   recovery link. Check document identity and state with the app's production
   bundler. Also verify that the link works without JavaScript.
-- These results cover the plan only, not untested behavior. `scopeVerified`
-  is for the frozen scope. `fullMigration` also requires every original UI
+- These results cover the plan only, not untested behavior. `pagesVerified`
+  checks the frozen Pages → App Router scope independently of
+  `cacheComponents: true` (useful on large hybrid apps with pre-existing App
+  Router blockers). `scopeVerified` requires `pagesVerified` **and**
+  `cacheComponents: true`. `fullMigration` also requires every original UI
   route to map to App UI (plus any verified non-HTML raw responses converted to
   App Route Handlers). Inspect `unexpectedPages` for leftover or renamed Pages
   routes, and report every non-empty `frameworkChanges` entry. Never count a

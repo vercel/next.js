@@ -120,7 +120,16 @@ export function checkPagesRouter(
     } else if (ui.has(route)) {
       moved.push(route)
       if (outcome !== 'migrated') unverified.push(route)
-    } else if (handlers.has(route)) {
+    } else if (
+      handlers.has(route) ||
+      (outcome === 'endpoint' &&
+        inventory.i18n &&
+        record.appRoute &&
+        handlers.has(record.appRoute) &&
+        /^\/\[[^/]+\]/.test(record.appRoute) &&
+        (record.appRoute.slice(record.appRoute.indexOf(']') + 1) || '/') ===
+          route)
+    ) {
       endpoints.push(route)
       if (outcome !== 'endpoint') unverified.push(route)
     } else if (
@@ -238,14 +247,13 @@ async function main() {
       group.some((route) => retained.has(route)) &&
       group.some((route) => app.has(route))
   )
-  const scopeVerified = !(
+  const pagesVerified = !(
     scopeChanges.length ||
     splitGroups.length ||
     stale.length ||
     replay.changes.length ||
     replay.newEmptyShells.length ||
     replay.configChanges.length ||
-    !result.cacheComponents ||
     result.basePathChanged ||
     result.missing.length ||
     result.missingApi.length ||
@@ -255,6 +263,7 @@ async function main() {
     result.unverified.length ||
     !app.size
   )
+  const scopeVerified = pagesVerified && result.cacheComponents
   const fullMigration =
     scopeVerified &&
     app.size + migratedNonHtmlEndpoints.length === inventory.pages.length
@@ -262,6 +271,7 @@ async function main() {
     JSON.stringify(
       {
         mode,
+        pagesVerified,
         scopeVerified,
         fullMigration,
         ...result,

@@ -28,7 +28,14 @@ it('distinguishes a working page from a broken interaction with identical initia
   let attemptedWrite = false
   let buildId = 'original'
   let writes = 0
+  let readOnlyPosts = 0
   const server = createServer((req, res) => {
+    if (req.url === '/api/search' && req.method === 'POST') {
+      readOnlyPosts++
+      res.setHeader('Content-Type', 'application/json')
+      res.end(JSON.stringify({ items: ['Reading list'] }))
+      return
+    }
     if (req.method !== 'GET' && req.method !== 'HEAD') writes++
     if (req.url?.startsWith('/_next/static/')) {
       res.end(buildId)
@@ -41,8 +48,10 @@ it('distinguishes a working page from a broken interaction with identical initia
     res.end(`<title>${changedHead ? 'Lost' : 'Saved titles'}</title>
       <meta name="description" content="${changedHead ? 'Empty' : 'My books'}">
       <link rel="canonical" href="/${changedHead ? 'other' : 'shelf'}">
+      <script src="https://cdn.example.invalid/widget.js"></script>
       <main><h1><a href="/${changedLink ? 'wrong' : 'library'}">${french ? 'Favoris' : 'Favorites'}</a></h1><button>Choose</button><input type="checkbox" /></main>
       <script>
+        fetch('/api/search', { method: 'POST', body: '{}' }).catch(() => {});
         if (${buildId !== 'original'}) {
           document.querySelector('main').insertAdjacentHTML('beforeend', '<section style="display:none"><input checked type="checkbox"></section>');
         }
@@ -94,6 +103,7 @@ it('distinguishes a working page from a broken interaction with identical initia
     })
     await save('requests.json', {
       paths: { '/': ['/'] },
+      allowReadOnlyPosts: ['/api/search'],
       browser: [
         {
           path: '/',
@@ -180,6 +190,7 @@ it('distinguishes a working page from a broken interaction with identical initia
       stdout: expect.stringContaining('blockedWrites'),
     })
     expect(writes).toBe(0)
+    expect(readOnlyPosts).toBeGreaterThan(0)
   } finally {
     server.close()
     await rm(dir, { recursive: true, force: true })

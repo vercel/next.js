@@ -147,12 +147,43 @@ async function prepareUpgradeSkill(
 }
 
 async function loadAgentUpgradeConfig(directory: string) {
-  // Read and normalize the app's config without validating legacy options
-  // against the current Next.js schema.
-  const rawConfig = await loadConfig(PHASE_PRODUCTION_BUILD, directory, {
-    rawConfig: true,
-  })
-  return normalizeConfig(PHASE_PRODUCTION_BUILD, interopDefault(rawConfig))
+  // Match `next build`'s working directory and NODE_ENV when evaluating
+  // next.config so plugins reading process.cwd() or validating NODE_ENV work.
+  const previousCwd = process.cwd()
+  const hadNodeEnv = Object.prototype.hasOwnProperty.call(
+    process.env,
+    'NODE_ENV'
+  )
+  const previousNodeEnv = process.env.NODE_ENV
+  if (!hadNodeEnv || !previousNodeEnv) {
+    Reflect.set(process.env, 'NODE_ENV', 'production')
+  }
+  try {
+    if (previousCwd !== directory && existsSync(directory)) {
+      process.chdir(directory)
+    }
+    // Read and normalize the app's config without validating legacy options
+    // against the current Next.js schema.
+    const rawConfig = await loadConfig(PHASE_PRODUCTION_BUILD, directory, {
+      rawConfig: true,
+    })
+    return normalizeConfig(PHASE_PRODUCTION_BUILD, interopDefault(rawConfig))
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error)
+    throw new Error(
+      `Failed to load Next.js config in ${directory}: ${detail}. Ensure required environment variables for next.config are set before running next upgrade.`,
+      { cause: error }
+    )
+  } finally {
+    if (process.cwd() !== previousCwd) {
+      process.chdir(previousCwd)
+    }
+    if (!hadNodeEnv) {
+      Reflect.deleteProperty(process.env, 'NODE_ENV')
+    } else {
+      Reflect.set(process.env, 'NODE_ENV', previousNodeEnv)
+    }
+  }
 }
 
 export async function spawnNextUpgrade(
@@ -727,7 +758,7 @@ export async function spawnNextUpgrade(
         ? `First follow ${JSON.stringify(pagesGuidePath)} to migrate Pages Router UI to the App Router with cacheComponents: true (routes to review: ${result.pagesRouter.pages.length}). Unless the user already requested migration, confirm scope before moving routes.
 Once approved, make one reviewable change: move the existing code and adapt only the router, data and cache boundaries. Unless the user requested stages, use the Direct repair and verification steps below, not a separate strategy prompt or delivery workflow.
 Before moving files, record approved exceptions and sameRouter groups in requests.json. Keep both ends of client transitions that must preserve the document or state together. For raw non-HTML Pages routes (such as robots.txt, llms.txt, XML or webmanifest responses), convert them to App Route Handlers with an "endpoint" exception when migrating fully off Pages. Include freshness targets when an isolated update fixture is available. Run check-pages-router.cjs --baseline PORT on the original local production build before enabling cacheComponents or setting experimental.agentUpgrade. Keep routes.json, requests.json and baseline.json unchanged after capture.
-Aim for all UI routes in one candidate. Test the full build before splitting it: intermediate router crossings are not final regressions. Fix local mapping errors first. Review every entry in frameworkChanges (such as staticCacheHeaders, previewCacheBypass, streamedRoutes, upgradedNavigations or additiveMetadata) and report them clearly in the handoff; check previewCacheOnly too. For a required behavior you cannot preserve, leave the group on Pages, mark it blocked and continue with independent groups. Rebuild and run --verify PORT on the final patch. Record results in progress.json.
+Aim for all UI routes in one candidate. Test the full build before splitting it: intermediate router crossings are not final regressions. Fix local mapping errors first. Review every entry in frameworkChanges (such as staticCacheHeaders, fallbackCacheHeaders, defaultLocaleSlashRedirects, redirectHeaders, previewCacheBypass, streamedRoutes, upgradedNavigations or additiveMetadata) and report them clearly in the handoff; check previewCacheOnly too. On large hybrid apps where pre-existing App Router layouts or Edge Runtime handlers block Direct cacheComponents: true, keep the verified Pages to App Router migration (pagesVerified) and report the pre-existing Cache Components blockers rather than rolling back clean Pages routes. For a required behavior you cannot preserve, leave the group on Pages, mark it blocked and continue with independent groups. Rebuild and run --verify PORT on the final patch. Record results in progress.json.
 `
         : ''
       const cacheStatus = preparedFutureDefaults.some(

@@ -38,6 +38,7 @@ type Plan = {
   freshness?: Freshness
   paths: Record<string, string[]>
   previewPaths?: string[]
+  allowReadOnlyPosts?: string[]
   browser: {
     path: string
     selector: string | null
@@ -49,6 +50,7 @@ type Plan = {
 type Probe = {
   route: string
   path: string
+  localePrefix?: string
   language?: string
   cookie?: string
   negative?: boolean
@@ -66,6 +68,7 @@ type Baseline = {
   observations: Observation[]
   emptyShells: string[]
   autoStaticRoutes?: string[]
+  fallbackTrueRoutes?: string[]
   nonHtmlRoutes?: string[]
 }
 
@@ -102,17 +105,48 @@ function probesFor(
   const previews = new Set(plan.previewPaths)
   // Pages locale matching is case-insensitive. A case-sensitive [lang]
   // allowlist can serve every canonical URL while dropping existing aliases.
-  const prefixes = new Set(i18n?.locales)
-  for (const locale of i18n?.locales ?? []) {
-    prefixes.add(locale.toLowerCase())
-    prefixes.add(locale.toUpperCase())
+  // On large-locale apps (>6 locales), test every locale + case variant on the
+  // first Pages route and a representative subset on remaining routes so
+  // multi-dozen-locale apps don't explode into 10,000+ probes.
+  function expandLocaleVariants(list: readonly string[]) {
+    const out = new Set<string>()
+    for (const locale of list) {
+      out.add(locale)
+      out.add(locale.toLowerCase())
+      out.add(locale.toUpperCase())
+    }
+    return [...out]
   }
+  const allLocales = i18n?.locales ?? []
+  const allPrefixes = expandLocaleVariants(allLocales)
+  const sampledLocales: string[] = []
+  if (allLocales.length <= 6) {
+    sampledLocales.push(...allLocales)
+  } else {
+    const seen = new Set<string>()
+    const pick = (locale: string | undefined) => {
+      if (locale && !seen.has(locale)) {
+        seen.add(locale)
+        sampledLocales.push(locale)
+      }
+    }
+    pick(i18n?.defaultLocale)
+    const others = allLocales.filter((locale) => locale !== i18n?.defaultLocale)
+    pick(others[0])
+    pick(others.find((locale) => locale.includes('-') || /[A-Z]/.test(locale)))
+    pick(others[Math.floor(others.length / 2)])
+    pick(others[others.length - 1])
+  }
+  const sampledPrefixes = expandLocaleVariants(sampledLocales)
   // A slash redirect can hide a broken destination. Probe both variants
   // without following redirects, preserving repeated query parameters.
   function add(
     route: string,
     path: string,
-    variant?: Pick<Probe, 'language' | 'cookie' | 'negative' | 'preview'>
+    variant?: Pick<
+      Probe,
+      'localePrefix' | 'language' | 'cookie' | 'negative' | 'preview'
+    >
   ) {
     const pathname = localPath(path)
     probes.push({ route, path, ...variant })
@@ -142,10 +176,16 @@ function probesFor(
     else if (!routesToCheck.has(key))
       throw new Error(`Unknown UI route in paths: ${key}.`)
   }
+  let checkedFullLocales = false
   for (const route of routesToCheck) {
     const paths = plan.paths[route]
     if (!Array.isArray(paths) || !paths.length)
       throw new Error(`Add a concrete path for ${route} in requests.json.`)
+    const routePrefixes =
+      !siblings.has(route) && !checkedFullLocales
+        ? allPrefixes
+        : sampledPrefixes
+    if (!siblings.has(route)) checkedFullLocales = true
     for (const path of paths) {
       const pathname = localPath(path)
       if (baseline) {
@@ -178,9 +218,9 @@ function probesFor(
       // the agent already reviewed for normal GETs, never arbitrary headers.
       if (previews.delete(path)) add(route, path, { preview: true })
       if (siblings.has(route)) continue
-      for (const locale of prefixes) {
+      for (const locale of routePrefixes) {
         const suffix = pathname === '/' ? path.slice(1) : path
-        add(route, `/${locale}${suffix}`)
+        add(route, `/${locale}${suffix}`, { localePrefix: locale })
       }
     }
   }
@@ -189,9 +229,11 @@ function probesFor(
   if (i18n) {
     // Check real behavior even when automatic detection was disabled. An
     // App migration must not silently introduce redirects either.
-    for (const [i, language] of i18n.locales.entries()) {
+    const negotiationLocales =
+      i18n.locales.length <= 6 ? i18n.locales : sampledLocales
+    for (const [i, language] of negotiationLocales.entries()) {
       add('/', '/', { language })
-      const cookie = i18n.locales[(i + 1) % i18n.locales.length]
+      const cookie = negotiationLocales[(i + 1) % negotiationLocales.length]
       if (cookie !== language) add('/', '/', { language, cookie })
     }
     add('/', '/__next_upgrade_unknown_locale__', { negative: true })
@@ -329,6 +371,17 @@ const PRIVATE_NO_STORE =
   'private, no-cache, no-store, max-age=0, must-revalidate'
 const SHARED_CACHE_RE = /^s-maxage=[1-9]\d*(?:, stale-while-revalidate=\d+)?$/
 const NOINDEX_HASH = fingerprint('noindex')
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308])
+
+function normalizeCsp(value: string | null) {
+  if (!value) return null
+  return fingerprint(
+    value
+      .replace(/'nonce-[^']+'/gi, "'nonce-<redacted>'")
+      .replace(/\s+/g, ' ')
+      .trim()
+  )
+}
 
 type ParsedNode = {
   nodeType: number
@@ -598,6 +651,14 @@ async function observe(
       poweredBy: Number(response.headers.has('x-powered-by')),
       location: target ? fingerprint(target) : null,
       cacheControl: cachePolicy(response),
+      csp: normalizeCsp(response.headers.get('content-security-policy')),
+      corp:
+        response.headers
+          .get('cross-origin-resource-policy')
+          ?.trim()
+          .toLowerCase() ?? null,
+      xFrameOptions:
+        response.headers.get('x-frame-options')?.trim().toUpperCase() ?? null,
       type,
       language: response.headers.get('content-language'),
       lang: html?.match(/\slang=["']([^"']*)["']/i)?.[1] ?? null,
@@ -607,10 +668,34 @@ async function observe(
 }
 
 // The browser can follow redirects without another route callback. Inspect
-// each hop before handing the response back to Chromium.
+// each hop before handing the response back to Chromium. Never hit external
+// origins, but fulfill blocked third-party static subresources with empty
+// stubs so CDN script/style loaders don't throw spurious baseline pageerrors.
 async function localRead(route: Route, origin: string) {
   const request = route.request()
   if (new URL(request.url()).origin !== origin) {
+    const resourceType = request.resourceType()
+    if (resourceType === 'script') {
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/javascript',
+        body: '',
+      })
+    }
+    if (resourceType === 'stylesheet') {
+      return route.fulfill({
+        status: 200,
+        contentType: 'text/css',
+        body: '',
+      })
+    }
+    if (
+      resourceType === 'image' ||
+      resourceType === 'font' ||
+      resourceType === 'media'
+    ) {
+      return route.fulfill({ status: 204, body: '' })
+    }
     return route.abort()
   }
   const response = await route.fetch({ maxRedirects: 0, timeout: 15000 })
@@ -738,6 +823,7 @@ async function observePage(
   test: Plan['browser'][number],
   label: string,
   meta: BrowserContextMeta,
+  allowedReadOnlyPosts: Set<string>,
   record: (sample: string, row: Observation, meta?: BrowserContextMeta) => void
 ) {
   const page = await context.newPage()
@@ -752,9 +838,19 @@ async function observePage(
     await context.route('**/*', async (route) => {
       try {
         const request = route.request()
+        const url = new URL(request.url())
         // Pages uses HEAD to revalidate data after a client navigation.
+        // Only explicitly reviewed same-origin read-only POST paths may pass.
         if (!['GET', 'HEAD'].includes(request.method())) {
-          if (new URL(request.url()).origin === origin) blockedWrites++
+          if (
+            request.method() === 'POST' &&
+            url.origin === origin &&
+            allowedReadOnlyPosts.has(url.pathname)
+          ) {
+            await localRead(route, origin)
+            return
+          }
+          if (url.origin === origin) blockedWrites++
           return await route.abort()
         }
         await localRead(route, origin)
@@ -878,20 +974,53 @@ async function observePage(
   }
 }
 
+async function launchChromium() {
+  const requireFromApp = createRequire(join(process.cwd(), 'package.json'))
+  const loaders = [requireFromApp, require]
+  const packages = ['@playwright/test', 'playwright', 'playwright-core']
+  const seen = new Set<unknown>()
+  let launchError: unknown
+  let loadError: unknown
+  for (const pkg of packages) {
+    for (const load of loaders) {
+      let chromium: typeof import('@playwright/test').chromium | undefined
+      try {
+        const mod = load(pkg) as {
+          chromium?: typeof import('@playwright/test').chromium
+        }
+        chromium = mod?.chromium
+      } catch (error) {
+        loadError ??= error
+        continue
+      }
+      if (!chromium || seen.has(chromium)) continue
+      seen.add(chromium)
+      try {
+        return await chromium.launch()
+      } catch (error) {
+        launchError ??= error
+      }
+    }
+  }
+  const error = launchError ?? loadError
+  throw error instanceof Error
+    ? error
+    : new Error(
+        'Install @playwright/test, playwright or playwright-core with Chromium to run browser replay.'
+      )
+}
+
 async function observeBrowser(
   origin: string,
   basePath: string,
   cases: Plan['browser'],
+  allowedReadOnlyPosts: Set<string>,
   record: (sample: string, row: Observation, meta?: BrowserContextMeta) => void
 ) {
-  const requireFromApp = createRequire(join(process.cwd(), 'package.json'))
-  const { chromium } = requireFromApp(
-    '@playwright/test'
-  ) as typeof import('@playwright/test')
   const posixLocale = /(?:^C(?:\.|$)|^POSIX$|@posix)/i.test(
     process.env.LC_ALL ?? process.env.LANG ?? ''
   )
-  const browser = await chromium.launch()
+  const browser = await launchChromium()
   try {
     for (const [index, test] of cases.entries()) {
       for (const javaScriptEnabled of [false, true]) {
@@ -921,6 +1050,7 @@ async function observeBrowser(
             javaScriptEnabled,
             selector,
           },
+          allowedReadOnlyPosts,
           record
         )
       }
@@ -1077,15 +1207,58 @@ function closedPaths(
 
 // Final HTML can match after waiting for the entire document. Compare the
 // initial HTML classification too. Blocking ISR misses aren't dynamic shells.
+// Ignore root-param fallback entries (e.g. /[lang]/...) when concrete locales
+// for the exact same route pattern already have non-empty prerendered shells.
 function emptyDynamicShells(manifest: PrerenderManifest) {
   const shells = new Map<string, string>()
-  for (const group of [manifest.routes, manifest.dynamicRoutes]) {
+  const nonEmptyStaticSrcRoutes = new Set<string>()
+  for (const entry of Object.values(manifest.routes)) {
+    if (entry.response !== 'empty' && entry.srcRoute) {
+      nonEmptyStaticSrcRoutes.add(entry.srcRoute)
+    }
+  }
+  const nonEmptyDynamicKeys = Object.entries(manifest.dynamicRoutes)
+    .filter(([, entry]) => entry.response !== 'empty')
+    .map(([key]) => key)
+  function hasConcreteNonEmptyShell(
+    pattern: string,
+    rootParams: readonly string[]
+  ) {
+    if (nonEmptyStaticSrcRoutes.has(pattern)) return true
+    if (!nonEmptyDynamicKeys.length) return false
+    const rootSet = new Set(rootParams)
+    const regexSource = pattern
+      .split('/')
+      .map((segment) => {
+        const match = segment.match(/^\[(?:\[\.\.\.)?(?:\.\.\.)?([^\]]+)\]\]?$/)
+        if (match && rootSet.has(match[1])) return '[^/]+'
+        return segment.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      })
+      .join('/')
+    const re = new RegExp(`^${regexSource}$`)
+    return nonEmptyDynamicKeys.some((key) => re.test(key))
+  }
+  for (const [isDynamic, group] of [
+    [false, manifest.routes],
+    [true, manifest.dynamicRoutes],
+  ] as const) {
     for (const [path, entry] of Object.entries(group)) {
       if (
         entry.response === 'empty' &&
         entry.compute === 'dynamic' &&
         entry.routeType !== 'route'
       ) {
+        const rootParams =
+          isDynamic && 'fallbackRootParams' in entry
+            ? entry.fallbackRootParams
+            : undefined
+        if (
+          Array.isArray(rootParams) &&
+          rootParams.length > 0 &&
+          hasConcreteNonEmptyShell(path, rootParams)
+        ) {
+          continue
+        }
         // Compare individual outputs, but report a dynamic route only once.
         shells.set(
           fingerprint(path),
@@ -1105,6 +1278,7 @@ export function readRequestPlan(inventory: PagesRouterInventory): Plan {
   const options = [
     'paths',
     'previewPaths',
+    'allowReadOnlyPosts',
     'browser',
     'freshness',
     'exceptions',
@@ -1113,6 +1287,20 @@ export function readRequestPlan(inventory: PagesRouterInventory): Plan {
   ]
   if (Object.keys(plan).some((key) => !options.includes(key))) {
     throw new Error(`Unknown request plan option. Use ${options.join(', ')}.`)
+  }
+  if (plan.allowReadOnlyPosts !== undefined) {
+    if (
+      !Array.isArray(plan.allowReadOnlyPosts) ||
+      plan.allowReadOnlyPosts.some((path) => {
+        if (typeof path !== 'string' || path.includes('?')) return true
+        localPath(path)
+        return false
+      })
+    ) {
+      throw new Error(
+        'allowReadOnlyPosts must list local pathnames starting with a single slash and no query string.'
+      )
+    }
   }
   const routes = new Set(inventory.pages.map(({ route }) => route))
   const { exceptions = {}, sameRouter = [] } = plan
@@ -1282,18 +1470,38 @@ export async function replayPagesRouter(
     ? detectAutoStaticRoutes(inventory, distDir)
     : (original?.autoStaticRoutes ?? [])
   const autoStatic = new Set(autoStaticRoutes)
+  const fallbackTrueRoutes = baseline
+    ? Object.entries(prerender.dynamicRoutes)
+        .filter(([, entry]) => typeof entry.fallback === 'string')
+        .map(([route]) => route)
+    : (original?.fallbackTrueRoutes ?? [])
+  const fallbackTrue = new Set(fallbackTrueRoutes)
+  const hasCustomPages404 = Boolean(
+    inventory.special?.some(({ route }) => route === '/404')
+  )
   const routeContentTypes = new Map<string, Set<string | null>>()
   const observations: Observation[] = []
   const changes: { sample: string; fields: string[]; status?: string }[] = []
   const frameworkChanges = {
     staticCacheHeaders: new Set<string>(),
+    fallbackCacheHeaders: new Set<string>(),
+    defaultLocaleSlashRedirects: new Set<string>(),
+    redirectHeaders: new Set<string>(),
     previewCacheBypass: new Set<string>(),
     streamedRoutes: new Set<string>(),
     upgradedNavigations: new Set<string>(),
     additiveMetadata: new Set<string>(),
   }
   const ordinaryPolicyOk = new Map<string, boolean>()
+  const ordinaryPathClean = new Map<string, boolean>()
   const pendingPreviewBypass: { path: string; sample: string }[] = []
+  const pendingDefaultLocaleRootSlash: {
+    path: string
+    strippedPath: string
+    sample: string
+    fields: string[]
+    statusDiff: string
+  }[] = []
   const streamedVisits = new Map<string, number>()
   const streamedPaths = new Set<string>()
   const pendingStreamedBrowser = new Map<
@@ -1302,6 +1510,7 @@ export async function replayPagesRouter(
   >()
   const metaKeys = new Set(['previewTitle', 'previewCanonical', 'previewTags'])
   const bodyKeys = new Set(['text', 'links', 'controls'])
+  const defaultLocaleLower = inventory.i18n?.defaultLocale.toLowerCase()
   function record(
     sample: string,
     row: Observation,
@@ -1330,6 +1539,23 @@ export async function replayPagesRouter(
         else if (metaResult === 'additive' && probe)
           frameworkChanges.additiveMetadata.add(probe.path)
       }
+      // Gaining visible HTML 404 body text (0 -> 1) where baseline rendered an
+      // empty client shell is an improvement, not a regression. Losing text
+      // (1 -> 0) remains a hard failure.
+      if (
+        before.status === 404 &&
+        row.status === 404 &&
+        row.type === 'text/html' &&
+        before.has404Text === 0 &&
+        row.has404Text === 1
+      ) {
+        const has404Idx = fields.indexOf('has404Text')
+        if (has404Idx !== -1) fields.splice(has404Idx, 1)
+        if (!hasCustomPages404) {
+          const uiIdx = fields.indexOf('notFoundUI')
+          if (uiIdx !== -1) fields.splice(uiIdx, 1)
+        }
+      }
       const cacheIndex = fields.indexOf('cacheControl')
       const movedOffPages = probe ? !retainedRoutes?.has(probe.route) : false
       // Pages Automatic Static Optimization (.html) omits Cache-Control, while
@@ -1351,13 +1577,127 @@ export async function replayPagesRouter(
         fields.splice(cacheIndex, 1)
         frameworkChanges.staticCacheHeaders.add(probe.path)
       }
+      // Pages `fallback: true` dynamic routes serve uncached fallback shells on
+      // un-prerendered paths while App Router + Cache Components serves full
+      // ISR HTML with its shared s-maxage policy. Restrict strictly to baseline
+      // `fallback: true` routes so private SSR routes never become cached.
+      const isFallbackCacheUpgrade =
+        config.cacheComponents === true &&
+        probe !== undefined &&
+        !probe.preview &&
+        !probe.negative &&
+        movedOffPages &&
+        fallbackTrue.has(probe.route) &&
+        before.status === 200 &&
+        row.status === 200 &&
+        before.type === 'text/html' &&
+        row.type === 'text/html' &&
+        before.cacheControl === PRIVATE_NO_STORE &&
+        typeof row.cacheControl === 'string' &&
+        SHARED_CACHE_RE.test(row.cacheControl)
+      if (isFallbackCacheUpgrade) {
+        const fbCacheIdx = fields.indexOf('cacheControl')
+        if (fbCacheIdx !== -1) {
+          fields.splice(fbCacheIdx, 1)
+          frameworkChanges.fallbackCacheHeaders.add(probe.path)
+        }
+      }
+      // Pages `getServerSideProps` redirects omit X-Powered-By/Content-Type and
+      // emit private no-store, whereas App Router `redirect()` preserves the
+      // exact 3xx status and Location while adding framework metadata headers.
+      if (
+        config.cacheComponents === true &&
+        probe !== undefined &&
+        !probe.preview &&
+        movedOffPages &&
+        typeof before.status === 'number' &&
+        REDIRECT_STATUSES.has(before.status) &&
+        row.status === before.status &&
+        row.location === before.location &&
+        row.slashRedirect === before.slashRedirect &&
+        fields.length > 0 &&
+        fields.every(
+          (key) =>
+            key === 'poweredBy' || key === 'cacheControl' || key === 'type'
+        ) &&
+        (row.cacheControl === before.cacheControl ||
+          row.cacheControl === 's-maxage=31536000' ||
+          row.cacheControl === PRIVATE_NO_STORE) &&
+        (row.type === before.type || row.type === 'text/html')
+      ) {
+        frameworkChanges.redirectHeaders.add(probe.path)
+        observations.push(row)
+        return
+      }
+      // Pages i18n strips `defaultLocale` before trailing-slash normalization
+      // (`/en/` -> 200, `/en/foo/` -> 308 `/foo`). App Router trailing-slash
+      // normalization runs before rewrites/proxy (`/en/` -> 308 `/en`,
+      // `/en/foo/` -> 308 `/en/foo`). Classify only exact default-locale
+      // trailing-slash variants when the destination itself matches baseline.
+      if (
+        defaultLocaleLower &&
+        probe !== undefined &&
+        !probe.preview &&
+        !probe.language &&
+        !probe.negative &&
+        movedOffPages &&
+        probe.localePrefix?.toLowerCase() === defaultLocaleLower
+      ) {
+        const queryIdx = probe.path.indexOf('?')
+        const pathname =
+          queryIdx === -1 ? probe.path : probe.path.slice(0, queryIdx)
+        const query = queryIdx === -1 ? '' : probe.path.slice(queryIdx)
+        if (pathname.endsWith('/')) {
+          const stripped = pathname.slice(0, -1)
+          const prefixSeg = `/${probe.localePrefix}`
+          if (
+            stripped === prefixSeg &&
+            before.status === 200 &&
+            row.status === 308 &&
+            row.slashRedirect === 1
+          ) {
+            pendingDefaultLocaleRootSlash.push({
+              path: probe.path,
+              strippedPath: stripped + query,
+              sample,
+              fields,
+              statusDiff: `${before.status} -> ${row.status}`,
+            })
+            observations.push(row)
+            return
+          }
+          if (
+            stripped.startsWith(prefixSeg + '/') &&
+            before.status === 308 &&
+            row.status === 308 &&
+            row.slashRedirect === 1 &&
+            fields.length > 0 &&
+            fields.every(
+              (key) => key === 'slashRedirect' || key === 'location'
+            ) &&
+            before.location ===
+              fingerprint(basePath + stripped.slice(prefixSeg.length) + query)
+          ) {
+            frameworkChanges.defaultLocaleSlashRedirects.add(probe.path)
+            observations.push(row)
+            return
+          }
+        }
+      }
       if (probe && !probe.preview && !probe.language && !probe.negative) {
+        const cleanNow = row.status === 200 && fields.length === 0
+        const prevClean = ordinaryPathClean.get(probe.path)
+        ordinaryPathClean.set(
+          probe.path,
+          prevClean === undefined ? cleanNow : prevClean && cleanNow
+        )
         const ok =
           row.status === 200 &&
           ((typeof before.cacheControl === 'string' &&
             SHARED_CACHE_RE.test(before.cacheControl) &&
             row.cacheControl === before.cacheControl) ||
-            isStaticCacheUpgrade)
+            isStaticCacheUpgrade ||
+            isFallbackCacheUpgrade)
         const prev = ordinaryPolicyOk.get(probe.path)
         ordinaryPolicyOk.set(probe.path, prev === undefined ? ok : prev && ok)
         if (
@@ -1493,6 +1833,7 @@ export async function replayPagesRouter(
       if (
         Number(row.status) < 400 &&
         !row.slashRedirect &&
+        (!probe.localePrefix || Number(row.status) < 300) &&
         !probe.language &&
         !probe.preview &&
         !probe.negative
@@ -1532,6 +1873,17 @@ export async function replayPagesRouter(
         }
       }
     }
+    for (const entry of pendingDefaultLocaleRootSlash) {
+      if (ordinaryPathClean.get(entry.strippedPath) === true) {
+        frameworkChanges.defaultLocaleSlashRedirects.add(entry.path)
+      } else {
+        changes.push({
+          sample: entry.sample,
+          fields: entry.fields,
+          status: entry.statusDiff,
+        })
+      }
+    }
     for (const [path, count] of streamedVisits) {
       if (count === 2) streamedPaths.add(path)
     }
@@ -1544,11 +1896,15 @@ export async function replayPagesRouter(
     throw new Error(
       `Expected an unlisted 404 for fallback: false routes: ${[...untested.keys()].join(', ')}`
     )
+  const allowedReadOnlyPosts = new Set(
+    (plan.allowReadOnlyPosts ?? []).map((p) => basePath + p)
+  )
   if (plan.browser.length) {
     await observeBrowser(
       origin,
       basePath,
       plan.browser,
+      allowedReadOnlyPosts,
       (sample, row, browser) => {
         if (
           baseline &&
@@ -1599,6 +1955,7 @@ export async function replayPagesRouter(
         observations,
         emptyShells: [...emptyShells.keys()],
         autoStaticRoutes,
+        fallbackTrueRoutes,
         nonHtmlRoutes,
       }),
       { flag: 'wx', mode: 0o600 }
@@ -1615,6 +1972,11 @@ export async function replayPagesRouter(
       !configChanges.length,
     frameworkChanges: {
       staticCacheHeaders: [...frameworkChanges.staticCacheHeaders],
+      fallbackCacheHeaders: [...frameworkChanges.fallbackCacheHeaders],
+      defaultLocaleSlashRedirects: [
+        ...frameworkChanges.defaultLocaleSlashRedirects,
+      ],
+      redirectHeaders: [...frameworkChanges.redirectHeaders],
       previewCacheBypass: [...frameworkChanges.previewCacheBypass],
       streamedRoutes: [...frameworkChanges.streamedRoutes],
       upgradedNavigations: [...frameworkChanges.upgradedNavigations],

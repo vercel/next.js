@@ -1843,6 +1843,61 @@ describe('agentic upgrade prompts', () => {
     )
   })
 
+  it('defaults NODE_ENV to production and restores env and cwd around next.config loading', async () => {
+    const previousNodeEnv = process.env.NODE_ENV
+    const previousCwd = process.cwd()
+    let seenNodeEnv: string | undefined
+    let seenCwd: string | undefined
+    Reflect.deleteProperty(process.env, 'NODE_ENV')
+    jest.mocked(getProjectDir).mockReturnValueOnce('/tmp')
+    jest.mocked(loadConfig).mockImplementation(async () => {
+      seenNodeEnv = process.env.NODE_ENV
+      seenCwd = process.cwd()
+      return {} as never
+    })
+    try {
+      await spawnNextUpgrade(
+        '/tmp',
+        {
+          revision: 'latest',
+          verbose: false,
+          agent: 'security',
+        },
+        null
+      )
+      expect(seenNodeEnv).toBe('production')
+      expect(seenCwd).toBe(require('fs').realpathSync('/tmp'))
+      expect(process.cwd()).toBe(previousCwd)
+      expect('NODE_ENV' in process.env).toBe(false)
+    } finally {
+      if (previousNodeEnv !== undefined) {
+        Reflect.set(process.env, 'NODE_ENV', previousNodeEnv)
+      }
+    }
+  })
+
+  it('wraps next.config loading failures with actionable directory and env var context', async () => {
+    jest
+      .mocked(loadConfig)
+      .mockRejectedValueOnce(new Error('Please set NEXTAUTH_SECRET'))
+    await spawnNextUpgrade(
+      '/workspace/app',
+      {
+        revision: 'latest',
+        verbose: false,
+        agent: 'experimental-future',
+      },
+      null
+    )
+    expect(process.exitCode).toBe(1)
+    expect(Log.error).toHaveBeenCalledWith(
+      'Could not prepare the upgrade:',
+      expect.stringContaining(
+        'Failed to load Next.js config in /workspace/app: Please set NEXTAUTH_SECRET'
+      )
+    )
+  })
+
   it.each(['security', 'latest', 'experimental-future'] as const)(
     'uses the configured %s policy for a bare agent upgrade',
     async (policy) => {
@@ -2214,6 +2269,10 @@ describe('agentic upgrade prompts', () => {
       expect(prompt).toContain('exceptions')
       expect(prompt).toContain('all UI routes in one candidate')
       expect(prompt).toContain('frameworkChanges')
+      expect(prompt).toContain('defaultLocaleSlashRedirects')
+      expect(prompt).toContain('redirectHeaders')
+      expect(prompt).toContain('fallbackCacheHeaders')
+      expect(prompt).toContain('pagesVerified')
       expect(prompt).toContain('previewCacheOnly')
       expect(prompt).toContain('fullMigration')
       expect(prompt).toContain('after capturing the original baseline')
