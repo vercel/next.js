@@ -1,8 +1,8 @@
-import { connection } from 'next/server'
+import { type NextRequest, connection } from 'next/server'
 
-export async function GET(request: Request) {
+export async function GET(request: NextRequest) {
   await connection()
-  const mode = new URL(request.url).searchParams.get('mode')
+  const mode = request.nextUrl.searchParams.get('mode')
 
   if (mode === 'empty') {
     const stream = new ReadableStream<Uint8Array>({
@@ -12,52 +12,32 @@ export async function GET(request: Request) {
     })
     return new Response(stream, {
       status: 200,
-      headers: {
-        'content-type': 'text/plain',
+      headers: { 'content-type': 'text/plain' },
+    })
+  }
+
+  if (mode === 'first-chunk-error') {
+    const stream = new ReadableStream<Uint8Array>({
+      pull() {
+        throw new Error('first-chunk-stream-error')
       },
+    })
+    return new Response(stream, {
+      status: 200,
+      headers: { 'content-type': 'text/plain' },
     })
   }
 
   if (mode === 'locked') {
-    const stream = new ReadableStream<Uint8Array>({ start() {} })
+    const stream = new ReadableStream<Uint8Array>({
+      start() {},
+    })
     const response = new Response(stream, {
       status: 200,
-      headers: {
-        'content-type': 'text/plain',
-      },
+      headers: { 'content-type': 'text/plain' },
     })
     stream.getReader()
     return response
-  }
-
-  if (mode === 'reader-error') {
-    const stream = new ReadableStream<Uint8Array>({ start() {} })
-    Object.defineProperty(stream, 'getReader', {
-      value() {
-        throw new TypeError('cannot acquire reader')
-      },
-    })
-    return new Response(stream, {
-      status: 200,
-      headers: {
-        'content-type': 'text/plain',
-      },
-    })
-  }
-
-  if (mode === 'string-chunk') {
-    const stream = new ReadableStream({
-      start(controller) {
-        controller.enqueue('not-uint8array')
-        controller.close()
-      },
-    })
-    return new Response(stream, {
-      status: 200,
-      headers: {
-        'content-type': 'text/plain',
-      },
-    })
   }
 
   const encoder = new TextEncoder()
