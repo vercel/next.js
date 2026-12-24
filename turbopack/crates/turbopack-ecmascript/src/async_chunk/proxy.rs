@@ -30,7 +30,7 @@ pub struct LazyCompilationState {
 
 impl LazyCompilationState {
     pub fn is_active(&self) -> bool {
-        *self.active.get()
+        self.active.get()
     }
 
     pub fn activate(&self) {

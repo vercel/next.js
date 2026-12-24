@@ -4407,7 +4407,7 @@ pub mod tests {
     async fn chunk_groups_by_entry_order(
         order: ResolvedVc<EntryOrder>,
     ) -> Result<Vc<ChunkGroupDescriptions>> {
-        let swapped = *order.await?.swapped.get();
+        let swapped = order.await?.swapped.get();
         let fs = VirtualFileSystem::new_with_name(rcstr!("test"));
         let root = fs.root().await?;
         let repo = TestRepo::new_with_chunking_types(
@@ -5864,7 +5864,7 @@ pub mod tests {
         a: ResolvedVc<Box<dyn Module>>,
         b: ResolvedVc<Box<dyn Module>>,
     ) -> Result<Vc<AsyncLoaderRelevantChunkGroupsMap>> {
-        let step = *step.await?.get();
+        let step = step.await?.get();
         let entry = |reaches_collecting_module| AsyncLoaderRelevantChunkGroups {
             observed_chunk_groups: Default::default(),
             chunk_groups: Default::default(),
@@ -5974,7 +5974,7 @@ pub mod tests {
     async fn changing_chunk_group_test_graph(
         step: ResolvedVc<TestStep>,
     ) -> Result<Vc<AsyncAvailabilityTestGraph>> {
-        let step = *step.await?.get();
+        let step = step.await?.get();
         let mut dependencies = vec![(rcstr!("p1.js"), vec![rcstr!("a.js"), rcstr!("b.js")])];
         let mut chunking_types = vec![
             (rcstr!("p1.js"), rcstr!("a.js"), rcstr!("async")),
@@ -6000,7 +6000,7 @@ pub mod tests {
     async fn renumbering_chunk_group_test_graph(
         step: ResolvedVc<TestStep>,
     ) -> Result<Vc<AsyncAvailabilityTestGraph>> {
-        let step = *step.await?.get();
+        let step = step.await?.get();
         let mut dependencies = vec![rcstr!("a.js")];
         let mut chunking_types = vec![(rcstr!("p1.js"), rcstr!("a.js"), rcstr!("async"))];
         if step >= 2 {
@@ -6219,7 +6219,7 @@ pub mod tests {
     async fn batch_group_test_graph(step: ResolvedVc<TestStep>) -> Result<Vc<ModuleGraph>> {
         let fs = VirtualFileSystem::new_with_name(rcstr!("test"));
         let root = fs.root().await?;
-        let (first, second) = if *step.await?.get() >= 2 {
+        let (first, second) = if step.await?.get() >= 2 {
             ("chunk-s2.js", "chunk-s1.js")
         } else {
             ("chunk-s1.js", "chunk-s2.js")
