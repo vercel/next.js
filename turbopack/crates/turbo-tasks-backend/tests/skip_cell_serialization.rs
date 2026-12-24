@@ -184,7 +184,7 @@ struct Cells(Vec<ResolvedVc<u32>>);
 /// Creates one cell per value in `0..=state`, so the task's cells change in value and in count.
 #[turbo_tasks::function(skip_cell_serialization)]
 async fn state_dependent_cells(input: Vc<ChangingInput>) -> Result<Vc<Cells>> {
-    let n = *input.await?.state.get();
+    let n = input.await?.state.get();
     let cells = (0..=n)
         .map(ResolvedVc::cell)
         .collect::<Vec<ResolvedVc<u32>>>();
