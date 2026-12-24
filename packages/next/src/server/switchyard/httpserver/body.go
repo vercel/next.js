@@ -232,7 +232,9 @@ func stopReadingBody(body *RequestBody, r *http.Request) {
 	if !ok {
 		return
 	}
-	socket.CloseRead()
+	// An error means the connection is closed already, which ends the reads
+	// as well.
+	_ = socket.CloseRead()
 	select {
 	case <-body.sent:
 	case <-time.After(time.Second):
