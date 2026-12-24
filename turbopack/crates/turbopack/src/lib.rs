@@ -53,7 +53,7 @@ use turbopack_core::{
     source_transform::SourceTransforms,
     source_with_turbopack_module_type::SourceWithTurbopackModuleType,
 };
-use turbopack_css::{CssModule, EcmascriptCssModule};
+use turbopack_css::{CssModule, EcmascriptCssModule, css_module_facade_source};
 use turbopack_ecmascript::{
     AnalyzeMode, EcmascriptInputTransforms, EcmascriptModuleAsset, EcmascriptModuleAssetType,
     async_chunk::proxy::LazyCompilationProxyModule,
@@ -78,6 +78,49 @@ use crate::{
     },
     transition::{Transition, TransitionOptions},
 };
+
+/// The generated JavaScript facade of a CSS module, see [`css_module_facade_source`]. It is a
+/// task so the same CSS module always gets the same facade module.
+#[turbo_tasks::function]
+async fn css_module_facade(
+    css_module: ResolvedVc<EcmascriptCssModule>,
+    module_asset_context: ResolvedVc<ModuleAssetContext>,
+    source_map_generation_options: SourceMapGenerationOptions,
+    mangle_export_names: bool,
+) -> Result<Vc<EcmascriptModuleAsset>> {
+    let inner_assets = ResolvedVc::<InnerAssets>::cell(
+        [(
+            RcStr::from(
+                turbopack_ecmascript::references::composed_class_names::CSS_MODULE_CLASSES_REQUEST,
+            ),
+            ResolvedVc::upcast::<Box<dyn Module>>(css_module),
+        )]
+        .into_iter()
+        .collect(),
+    );
+    let options = turbopack_ecmascript::EcmascriptOptions {
+        source_map_generation_options,
+        mangle_export_names,
+        ..Default::default()
+    };
+    Ok(EcmascriptModuleAsset::builder(
+        css_module_facade_source(*css_module).to_resolved().await?,
+        ResolvedVc::upcast(module_asset_context),
+        EcmascriptInputTransforms::empty().to_resolved().await?,
+        options.resolved_cell(),
+        module_asset_context
+            .compile_time_info()
+            .to_resolved()
+            .await?,
+        module_asset_context
+            .module_options_context()
+            .await?
+            .side_effect_free_packages,
+    )
+    .with_type(EcmascriptModuleAssetType::Ecmascript)
+    .with_inner_assets(inner_assets)
+    .build())
+}
 
 async fn apply_module_type(
     source: ResolvedVc<Box<dyn Source>>,
@@ -249,15 +292,32 @@ async fn apply_module_type(
         }
         ModuleType::CssModule {
             source_map_generation_options,
-        } => ResolvedVc::upcast(
-            EcmascriptCssModule::new(
-                *source,
-                Vc::upcast(module_asset_context),
-                *source_map_generation_options,
-            )
-            .to_resolved()
-            .await?,
-        ),
+            mangle_export_names,
+        } => {
+            let css_module = EcmascriptCssModule::new(*source, Vc::upcast(module_asset_context))
+                .to_resolved()
+                .await?;
+            // `composes` references reach the CSS module itself, which holds the stylesheet and
+            // flattens `composes`. Everything else gets its generated JavaScript facade, a regular
+            // ECMAScript module, so it can be merged by scope hoisting.
+            if matches!(
+                reference_type,
+                ReferenceType::Css(CssReferenceSubType::Compose)
+            ) {
+                ResolvedVc::upcast(css_module)
+            } else {
+                ResolvedVc::upcast(
+                    css_module_facade(
+                        *css_module,
+                        module_asset_context,
+                        *source_map_generation_options,
+                        *mangle_export_names,
+                    )
+                    .to_resolved()
+                    .await?,
+                )
+            }
+        }
 
         ModuleType::Css {
             ty,

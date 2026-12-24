@@ -785,9 +785,11 @@ pub type PlainTrace = Vec<PlainTraceItem>;
 
 // Flatten and simplify this set of import traces into a simpler format for formatting.
 async fn into_plain_trace(traces: Vec<Vec<ReadRef<AssetIdent>>>) -> Result<Vec<PlainTrace>> {
-    let mut plain_traces = traces
+    let plain_traces = traces
         .into_iter()
         .map(async |trace| {
+            // Whether the module with the issue itself is skipped below.
+            let skipped_start = trace.first().is_some_and(|asset| !asset.assets.is_empty());
             let mut plain_trace = trace
                 .into_iter()
                 .filter(|asset| {
@@ -817,10 +819,25 @@ async fn into_plain_trace(traces: Vec<Vec<ReadRef<AssetIdent>>>) -> Result<Vec<P
 
             plain_trace.dedup();
 
-            Ok(plain_trace)
+            Ok((plain_trace, skipped_start))
         })
         .try_join()
         .await?;
+
+    // A synthetic module at the path of the issue (e.g. a generated module wrapping the module
+    // with the issue) produces a trace that doesn't start at the file with the issue. Drop it when
+    // another trace contains it and does start at that file, as that one is more useful (and the
+    // suffix removal below would otherwise prefer the shorter, synthetic trace).
+    let mut plain_traces = plain_traces
+        .iter()
+        .filter(|(trace, skipped_start)| {
+            !*skipped_start
+                || !plain_traces.iter().any(|(other, other_skipped_start)| {
+                    !*other_skipped_start && other.len() > trace.len() && other.ends_with(trace)
+                })
+        })
+        .map(|(trace, _)| trace.clone())
+        .collect::<Vec<_>>();
 
     // Trim any empty traces and traces that only contain 1 item.  Showing a trace that points to
     // the file with the issue is not useful.

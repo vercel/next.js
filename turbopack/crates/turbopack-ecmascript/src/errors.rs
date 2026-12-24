@@ -23,5 +23,6 @@ pub mod failed_to_analyze {
         pub const CHUNKING_TYPE: &str = "TP1206";
         pub const TURBOPACK_EMIT: &str = "TP1207";
         pub const TURBOPACK_COLLECT: &str = "TP1208";
+        pub const TURBOPACK_COMPOSES: &str = "TP1209";
     }
 }

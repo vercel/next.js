@@ -16,7 +16,11 @@ pub(crate) mod references;
 use bincode::{Decode, Encode};
 
 use crate::references::import::ImportAssetReference;
-pub use crate::{asset::CssModule, module_asset::EcmascriptCssModule, process::*};
+pub use crate::{
+    asset::CssModule,
+    module_asset::{EcmascriptCssModule, css_module_facade_source},
+    process::*,
+};
 
 #[turbo_tasks::task_input]
 #[derive(PartialOrd, Ord, Eq, PartialEq, Hash, Debug, Copy, Clone, Default, Encode, Decode)]

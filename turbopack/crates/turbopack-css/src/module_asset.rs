@@ -1,12 +1,12 @@
-use std::{fmt::Write, sync::Arc};
+use std::fmt::Write;
 
 use anyhow::{Context, Result};
 use lightningcss::css_modules::CssModuleReference;
-use swc_core::common::{BytePos, FileName, LineCol, SourceMap};
 use turbo_rcstr::{RcStr, rcstr};
-use turbo_tasks::{OrderedAutoMap, ResolvedVc, Vc, turbofmt};
-use turbo_tasks_fs::FileSystemPath;
+use turbo_tasks::{OrderedAutoMap, ResolvedVc, Vc};
+use turbo_tasks_fs::{File, FileContent, FileSystemPath};
 use turbopack_core::{
+    asset::AssetContent,
     chunk::{AsyncModuleInfo, ChunkableModule, ChunkingContext},
     context::{AssetContext, ProcessResult},
     emitted_output::source_output_assets,
@@ -18,15 +18,20 @@ use turbopack_core::{
     reference_type::{CssReferenceSubType, ReferenceType},
     resolve::{origin::ResolveOrigin, parse::Request},
     source::{OptionSource, Source},
-    source_map::{SourceMapGenerationOptions, SourceMaps, structured::StructuredSourceMap},
+    virtual_source::VirtualSource,
 };
 use turbopack_ecmascript::{
     chunk::{
         EcmascriptChunkItemContent, EcmascriptChunkItemOptions, EcmascriptChunkPlaceable,
         EcmascriptExports, ecmascript_chunk_item,
     },
-    parse::generate_js_source_map,
-    runtime_functions::TURBOPACK_EXPORT_VALUE,
+    references::{
+        composed_class_names::{
+            CSS_MODULE_CLASSES_REQUEST, ComposedClassNames, ComposedClassNamesMap,
+        },
+        esm::EsmExports,
+    },
+    runtime_functions::TURBOPACK_ESM,
     utils::StringifyJs,
 };
 
@@ -38,6 +43,11 @@ use crate::{
 
 /// A [CSS Module, as in `.module.css`][spec]. For a global CSS module, see [`CssModule`].
 ///
+/// It holds the stylesheet and the `composes` references, and knows the class names of the module
+/// (see [`ComposedClassNames`]). Its JavaScript exports live in a generated facade module (see
+/// [`css_module_facade_source`]), a regular ECMAScript module that can be merged into its
+/// importers. `composes` references reach this module directly, all other imports the facade.
+///
 /// [spec]: https://github.com/css-modules/css-modules
 /// [`CssModule`]: crate::CssModule
 #[turbo_tasks::value]
@@ -47,7 +57,6 @@ pub struct EcmascriptCssModule {
     pub asset_context: ResolvedVc<Box<dyn AssetContext>>,
     /// The path of `source`, precomputed so that `ResolveOrigin::origin_path` is synchronous.
     origin_path: FileSystemPath,
-    source_map_generation_options: SourceMapGenerationOptions,
 }
 
 #[turbo_tasks::value_impl]
@@ -56,13 +65,11 @@ impl EcmascriptCssModule {
     pub async fn new(
         source: ResolvedVc<Box<dyn Source>>,
         asset_context: ResolvedVc<Box<dyn AssetContext>>,
-        source_map_generation_options: SourceMapGenerationOptions,
     ) -> Result<Vc<Self>> {
         Ok(Self::cell(EcmascriptCssModule {
             origin_path: source.ident().await?.path.clone(),
             source,
             asset_context,
-            source_map_generation_options,
         }))
     }
 }
@@ -274,56 +281,28 @@ impl ChunkableModule for EcmascriptCssModule {
 impl EcmascriptChunkPlaceable for EcmascriptCssModule {
     #[turbo_tasks::function]
     fn get_exports(&self) -> Vc<EcmascriptExports> {
-        EcmascriptExports::Value.cell()
+        // The exports are in the generated facade, which imports this module for its side effects.
+        EcmascriptExports::EsmExports(
+            EsmExports {
+                exports: Default::default(),
+                star_exports: vec![],
+                mangle_export_names: false,
+            }
+            .resolved_cell(),
+        )
+        .cell()
     }
 
     #[turbo_tasks::function]
     async fn chunk_item_content(
-        self: ResolvedVc<Self>,
+        self: Vc<Self>,
         chunking_context: Vc<Box<dyn ChunkingContext>>,
-        module_graph: Vc<ModuleGraph>,
+        _module_graph: Vc<ModuleGraph>,
         _async_module_info: Option<Vc<AsyncModuleInfo>>,
         _estimated: bool,
     ) -> Result<Vc<EcmascriptChunkItemContent>> {
-        // `composes` are flattened at code generation time, so the exports are plain strings and
-        // don't need to import other CSS modules at runtime.
-        let classes = css_module_flattened_classes(*self, module_graph).await?;
-
-        let mut code = format!("{TURBOPACK_EXPORT_VALUE}({{\n");
-        for (export_name, class_names) in &classes.0 {
-            // Computed keys, because a plain `__proto__` key is a prototype setter, which would
-            // drop a `.__proto__` class.
-            writeln!(
-                code,
-                "  [{}]: {},",
-                StringifyJs(export_name),
-                StringifyJs(&class_names.join(" "))
-            )?;
-        }
-        code += "});\n";
-        let generation = self.await?.source_map_generation_options;
-        let map = if generation.should_generate_any_source_maps() {
-            Some(generate_minimal_source_map(
-                turbofmt!("{}", self.ident()).await?.to_string(),
-                code.clone(),
-                generation.full || generation.shallow_sources_content,
-            )?)
-        } else {
-            None
-        };
         Ok(EcmascriptChunkItemContent {
-            inner_code: code.into(),
-            source_maps: match (generation.full, generation.shallow, map) {
-                (true, true, Some(map)) if generation.shallow_sources_content => {
-                    SourceMaps::Shared(map)
-                }
-                (true, true, Some(map)) => {
-                    SourceMaps::new(Some(map.clone()), Some(map.without_sources_content()))
-                }
-                (true, false, Some(map)) => SourceMaps::Full(map),
-                (false, true, Some(map)) => SourceMaps::Shallow(map),
-                _ => SourceMaps::None,
-            },
+            inner_code: format!("{TURBOPACK_ESM}([]);\n").into(),
             options: EcmascriptChunkItemOptions {
                 supports_arrow_functions: *chunking_context
                     .environment()
@@ -354,6 +333,92 @@ impl EcmascriptChunkPlaceable for EcmascriptCssModule {
 }
 
 #[turbo_tasks::value_impl]
+impl ComposedClassNames for EcmascriptCssModule {
+    #[turbo_tasks::function]
+    async fn has_class(self: Vc<Self>, name: RcStr) -> Result<Vc<bool>> {
+        Ok(Vc::cell(self.classes().await?.contains_key(name.as_str())))
+    }
+
+    #[turbo_tasks::function]
+    async fn composed_class_names(
+        self: Vc<Self>,
+        module_graph: Vc<ModuleGraph>,
+    ) -> Result<Vc<ComposedClassNamesMap>> {
+        let classes = css_module_flattened_classes(self, module_graph).await?;
+        Ok(ComposedClassNamesMap(
+            classes
+                .0
+                .iter()
+                .map(|(name, class_names)| {
+                    (
+                        RcStr::from(name.as_str()),
+                        RcStr::from(class_names.join(" ")),
+                    )
+                })
+                .collect(),
+        )
+        .cell())
+    }
+}
+
+/// `default` and `__esModule` classes are only in the default export (the object of all classes):
+/// as named exports they would replace the default export or change how it is imported.
+fn is_named_export(class_name: &str) -> bool {
+    class_name != "default" && class_name != "__esModule"
+}
+
+/// The source of the generated JavaScript of a CSS module, its "facade", for example:
+///
+/// ```js
+/// import "__turbopack_css_module_classes__";
+/// const __turbopack_css_class_0__ = /*#__PURE__*/ __turbopack_composes__("base");
+/// export { __turbopack_css_class_0__ as "base" };
+/// export default {
+///   ["base"]: __turbopack_css_class_0__,
+/// };
+/// ```
+///
+/// The import is the CSS module itself, as an inner asset: it holds the stylesheet and the
+/// `composes` references, and provides the class names. Code generation replaces every
+/// `__turbopack_composes__` call with the class names of that class, including its transitive
+/// `composes`. The source only depends on the module's own classes, not on other modules.
+#[turbo_tasks::function]
+pub async fn css_module_facade_source(
+    css_module: ResolvedVc<EcmascriptCssModule>,
+) -> Result<Vc<Box<dyn Source>>> {
+    let classes = css_module.classes().await?;
+    let mut code = format!("import {};\n", StringifyJs(CSS_MODULE_CLASSES_REQUEST));
+    let mut default_entries = String::new();
+    for (index, name) in classes.keys().enumerate() {
+        let local = format!("__turbopack_css_class_{index}__");
+        writeln!(
+            code,
+            "const {local} = /*#__PURE__*/ __turbopack_composes__({});",
+            StringifyJs(name)
+        )?;
+        if is_named_export(name) {
+            writeln!(code, "export {{ {local} as {} }};", StringifyJs(name))?;
+        }
+        // Computed keys, because a plain `__proto__` key is a prototype setter, which would drop a
+        // `.__proto__` class.
+        writeln!(default_entries, "  [{}]: {local},", StringifyJs(name))?;
+    }
+    writeln!(code, "export default {{\n{default_entries}}};")?;
+    let ident = css_module
+        .await?
+        .source
+        .ident()
+        .owned()
+        .await?
+        .with_modifier(rcstr!("css module facade"))
+        .into_vc();
+    Ok(Vc::upcast(VirtualSource::new_with_ident(
+        ident,
+        AssetContent::file(FileContent::Content(File::from(code)).cell()),
+    )))
+}
+
+#[turbo_tasks::value_impl]
 impl ResolveOrigin for EcmascriptCssModule {
     fn origin_path(&self) -> FileSystemPath {
         self.origin_path.clone()
@@ -362,35 +427,4 @@ impl ResolveOrigin for EcmascriptCssModule {
     fn asset_context(&self) -> ResolvedVc<Box<dyn AssetContext>> {
         self.asset_context
     }
-}
-
-fn generate_minimal_source_map(
-    filename: String,
-    source: String,
-    inline_sources_content: bool,
-) -> Result<StructuredSourceMap> {
-    let mut mappings = vec![];
-    // Start from 1 because 0 is reserved for dummy spans in SWC.
-    let mut pos = 1;
-    for (index, line) in source.split_inclusive('\n').enumerate() {
-        mappings.push((
-            BytePos(pos),
-            LineCol {
-                line: index as u32,
-                col: 0,
-            },
-        ));
-        pos += line.len() as u32;
-    }
-    let sm: Arc<SourceMap> = Default::default();
-    sm.new_source_file(FileName::Custom(filename).into(), source);
-    let map = generate_js_source_map(
-        &*sm,
-        &mappings,
-        None,
-        true,
-        inline_sources_content,
-        &Default::default(),
-    )?;
-    Ok(map)
 }

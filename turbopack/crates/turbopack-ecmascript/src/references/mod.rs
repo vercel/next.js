@@ -1,6 +1,7 @@
 pub mod amd;
 pub mod async_module;
 pub mod cjs;
+pub mod composed_class_names;
 pub mod constant_condition;
 pub mod constant_value;
 pub mod cross_module_constants;
@@ -59,7 +60,8 @@ use swc_core::{
         visit::{
             AstParentKind, Visit, VisitWith,
             fields::{
-                AssignExprField, AssignTargetField, BindingIdentField, SimpleAssignTargetField,
+                AssignExprField, AssignTargetField, BindingIdentField, CallExprField, CalleeField,
+                ExprField, SimpleAssignTargetField,
             },
         },
     },
@@ -1435,6 +1437,35 @@ async fn analyze_ecmascript_module_internal(
                             analysis.add_code_gen(ExportsInfoBinding::new());
                         }
                         analysis.add_code_gen(ExportsInfoRef::new(analysis.intern_path(&ast_path)));
+                        continue;
+                    }
+
+                    if var == "__turbopack_composes__"
+                        && composed_class_names::composed_class_names_provider(
+                            analysis_state.inner_assets.as_deref(),
+                        )
+                        .is_some()
+                    {
+                        // A direct call is handled as `WellKnownFunctionKind::TurbopackComposes`.
+                        // The generated code never uses it otherwise.
+                        if !matches!(
+                            &ast_path[..],
+                            [
+                                ..,
+                                AstParentKind::CallExpr(CallExprField::Callee),
+                                AstParentKind::Callee(CalleeField::Expr),
+                                AstParentKind::Expr(ExprField::Ident),
+                            ]
+                        ) {
+                            analysis_state.handler.span_err_with_code(
+                                span,
+                                "__turbopack_composes__ can only be called directly",
+                                DiagnosticId::Error(
+                                    errors::failed_to_analyze::ecmascript::TURBOPACK_COMPOSES
+                                        .to_string(),
+                                ),
+                            );
+                        }
                         continue;
                     }
 
@@ -4088,6 +4119,46 @@ where
                 ),
             )
         }
+        WellKnownFunctionKind::TurbopackComposes => {
+            let args = linked_args().await?;
+            // Only reached in modules with a class names provider, see `value_visitor_inner`.
+            if let [JsValue::Constant(JsConstantValue::Str(name))] = &args[..]
+                && let Some(module) = composed_class_names::composed_class_names_provider(
+                    state.inner_assets.as_deref(),
+                )
+            {
+                let name = name.as_rcstr();
+                if *composed_class_names::ComposedClassNames::has_class(*module, name.clone())
+                    .await?
+                {
+                    analysis.add_code_gen(composed_class_names::ComposedClassNameCodeGen::new(
+                        module,
+                        name,
+                        analysis.intern_path(ast_path),
+                    ));
+                } else {
+                    handler.span_err_with_code(
+                        span,
+                        &format!(
+                            "__turbopack_composes__({name:?}): the CSS module has no class named \
+                             {name:?}"
+                        ),
+                        DiagnosticId::Error(
+                            errors::failed_to_analyze::ecmascript::TURBOPACK_COMPOSES.to_string(),
+                        ),
+                    )
+                }
+                return Ok(());
+            }
+            let (args, hints) = explain_args(args);
+            handler.span_err_with_code(
+                span,
+                &format!("Unsupported __turbopack_composes__({args}) call{hints}"),
+                DiagnosticId::Error(
+                    errors::failed_to_analyze::ecmascript::TURBOPACK_COMPOSES.to_string(),
+                ),
+            )
+        }
         WellKnownFunctionKind::TurbopackCollect => {
             let args = linked_args().await?;
             if let [JsValue::Object { parts: options, .. }] = &args[..] {
@@ -4972,6 +5043,16 @@ async fn value_visitor_inner<'a>(
             }
             "__turbopack_collect__" => {
                 JsValue::WellKnownFunction(WellKnownFunctionKind::TurbopackCollect)
+            }
+            // Only special in the generated code of CSS modules, which has the module providing
+            // the class names as an inner asset. Elsewhere it's an ordinary free variable.
+            "__turbopack_composes__"
+                if composed_class_names::composed_class_names_provider(
+                    state.inner_assets.as_deref(),
+                )
+                .is_some() =>
+            {
+                JsValue::WellKnownFunction(WellKnownFunctionKind::TurbopackComposes)
             }
             _ => return Ok((v, Modified::No)),
         },

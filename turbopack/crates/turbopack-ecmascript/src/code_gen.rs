@@ -12,7 +12,9 @@ use swc_core::{
 };
 use turbo_rcstr::RcStr;
 use turbo_tasks::{NonLocalValue, ResolvedVc, Vc, debug::ValueDebugFormat};
-use turbopack_core::{chunk::ChunkingContext, reference::ModuleReference};
+use turbopack_core::{
+    chunk::ChunkingContext, module_graph::ModuleGraph, reference::ModuleReference,
+};
 
 use crate::{
     ScopeHoistingContext,
@@ -24,6 +26,7 @@ use crate::{
             CjsExportsDropCodeGen, CjsRequireAssetReferenceCodeGen,
             CjsRequireResolveAssetReferenceCodeGen,
         },
+        composed_class_names::ComposedClassNameCodeGen,
         constant_condition::ConstantConditionCodeGen,
         constant_value::ConstantValueCodeGen,
         dynamic_expression::DynamicExpression,
@@ -229,6 +232,7 @@ pub enum CodeGen {
     // compile-time constants), while modules carry many small removals and module items.
     AmdDefineWithDependenciesCodeGen(Box<AmdDefineWithDependenciesCodeGen>),
     CollectReferenceCodeGen(CollectReferenceCodeGen),
+    ComposedClassNameCodeGen(ComposedClassNameCodeGen),
     ConstantConditionCodeGen(ConstantConditionCodeGen),
     ConstantValueCodeGen(Box<ConstantValueCodeGen>),
     DynamicExpression(DynamicExpression),
@@ -259,6 +263,7 @@ impl CodeGen {
         &self,
         trie: &AstPathTrie,
         ctx: Vc<Box<dyn ChunkingContext>>,
+        module_graph: Option<Vc<ModuleGraph>>,
         scope_hoisting_context: ScopeHoistingContext<'_>,
         module: ResolvedVc<Box<dyn EcmascriptChunkPlaceable>>,
         exports: ResolvedVc<EcmascriptExports>,
@@ -267,6 +272,9 @@ impl CodeGen {
             Self::AmdDefineWithDependenciesCodeGen(v) => v.code_generation(trie, ctx).await,
             Self::ConstantConditionCodeGen(v) => v.code_generation(trie, ctx).await,
             Self::CollectReferenceCodeGen(v) => v.code_generation(trie, ctx).await,
+            Self::ComposedClassNameCodeGen(v) => {
+                v.code_generation(trie, module_graph, module).await
+            }
             Self::ConstantValueCodeGen(v) => v.code_generation(trie, ctx).await,
             Self::DynamicExpression(v) => v.code_generation(trie, ctx).await,
             Self::EsmBindings(v) => {
@@ -317,6 +325,16 @@ impl CodeGens {
             ast_paths: AstPathTrie::default(),
         }
         .cell()
+    }
+}
+
+impl CodeGens {
+    /// Whether one of the code generations reads the module graph of the chunk item, so it has to
+    /// be passed to the code generation of this module.
+    pub fn needs_module_graph(&self) -> bool {
+        self.code_gens
+            .iter()
+            .any(|c| matches!(c, CodeGen::ComposedClassNameCodeGen(_)))
     }
 }
 
