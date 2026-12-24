@@ -16,8 +16,6 @@ import { CloseController } from '../web/web-on-close'
 import { NextRequest } from '../web/spec-extension/request'
 import { revalidateTag } from '../web/spec-extension/revalidate'
 import { workAsyncStorage } from '../app-render/work-async-storage.external'
-import { actionAsyncStorage } from '../app-render/action-async-storage.external'
-import { runWithRequestStores } from '../app-render/async-local-storage'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import vm from 'node:vm'
 import { notFound } from '../../client/components/not-found'
@@ -614,89 +612,5 @@ describe('RouteModule fast preparation & AppRoute lifecycle regressions', () => 
     expect(rejectedMod.isUserlandLoaded()).toBe(false)
     await expect(rejectedMod.ensureUserland()).rejects.toThrow('load failed')
     expect(rejectedMod.isUserlandLoaded()).toBe(false)
-  })
-
-  it('does not thrash cachedServerUtils on trailingSlash env mismatch and normalizes pre-populated optional catch-all meta.params', () => {
-    const prevTrailingSlash = process.env.__NEXT_TRAILING_SLASH
-    delete process.env.__NEXT_TRAILING_SLASH
-    try {
-      const mod = new TestAppRouteModule(
-        '/api/optional/[[...slug]]',
-        createMockManifests()
-      )
-      const req1 = createReq('/api/optional/a/b')
-      mod.prepareAppRouteFast(req1, createRes(), {
-        srcPage: '/api/optional/[[...slug]]/route',
-        multiZoneDraftMode: false,
-      })
-      const firstCached = (
-        mod as unknown as { cachedServerUtils?: { value: unknown } }
-      ).cachedServerUtils?.value
-
-      const req2 = createReq('/api/optional/a/b')
-      req2.headers.cookie = 'a=1'
-      mod.prepareSync(req2, createRes(), {
-        srcPage: '/api/optional/[[...slug]]/route',
-        multiZoneDraftMode: false,
-      })
-      const secondCached = (
-        mod as unknown as { cachedServerUtils?: { value: unknown } }
-      ).cachedServerUtils?.value
-      expect(secondCached).toBe(firstCached)
-
-      // Pre-populated meta.params = { slug: 'index' } must match prepareSync's resolvedPathname
-      const reqFast = createReq('/api/optional')
-      addRequestMeta(reqFast, 'params', { slug: 'index' })
-      const fastRes = mod.prepareAppRouteFast(reqFast, createRes(), {
-        srcPage: '/api/optional/[[...slug]]/route',
-        multiZoneDraftMode: false,
-      })
-
-      const reqFull = createReq('/api/optional')
-      addRequestMeta(reqFull, 'params', { slug: 'index' })
-      const fullRes = mod.prepareSync(reqFull, createRes(), {
-        srcPage: '/api/optional/[[...slug]]/route',
-        multiZoneDraftMode: false,
-      })
-
-      expect(fastRes!.resolvedPathname).toBe('/api/optional')
-      expect(fastRes!.resolvedPathname).toBe(fullRes!.resolvedPathname)
-    } finally {
-      if (prevTrailingSlash !== undefined) {
-        process.env.__NEXT_TRAILING_SLASH = prevTrailingSlash
-      }
-    }
-  })
-
-  it('disabling one slotted request AsyncLocalStorage does not disable sibling storages', () => {
-    const prevAls = (globalThis as { AsyncLocalStorage?: unknown })
-      .AsyncLocalStorage
-    ;(globalThis as { AsyncLocalStorage?: unknown }).AsyncLocalStorage =
-      AsyncLocalStorage
-    try {
-      runWithRequestStores(
-        { isAppRoute: true, isAction: false },
-        { type: 'request' },
-        { route: '/api/test' },
-        () => {
-          actionAsyncStorage.disable()
-          expect(actionAsyncStorage.getStore()).toBeUndefined()
-          expect(workAsyncStorage.getStore()?.route).toBe('/api/test')
-        }
-      )
-      // Re-entering via runWithRequestStores re-enables the disabled slot
-      runWithRequestStores(
-        { isAppRoute: true, isAction: true },
-        { type: 'request' },
-        { route: '/api/test-2' },
-        () => {
-          expect(actionAsyncStorage.getStore()?.isAction).toBe(true)
-          expect(workAsyncStorage.getStore()?.route).toBe('/api/test-2')
-        }
-      )
-    } finally {
-      ;(globalThis as { AsyncLocalStorage?: unknown }).AsyncLocalStorage =
-        prevAls
-    }
   })
 })

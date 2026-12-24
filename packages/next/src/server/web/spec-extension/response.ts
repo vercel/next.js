@@ -10,22 +10,19 @@ import {
 import { ReflectAdapter } from './adapters/reflect'
 
 import { ResponseCookies } from './cookies'
-import {
-  FAST_RESPONSE_INTEROP_KEY,
-  NATIVE_RESPONSE_KEY,
-  ensureLinkedHeadersMap,
-  isFastNullBodyStatus,
-  isPlainFastHeadersRecord,
-  isValidFastStatusText,
-  linkHeaders,
-  patchNativeResponsePrototype,
-  syncHeadersTo,
-  type FastResponseInterop,
-} from '../../node-environment-extensions/fast-response-helpers.external'
 
 const INTERNALS = Symbol('internal response')
 const REDIRECTS = new Set([301, 302, 303, 307, 308])
-const EMPTY_RESPONSE_INIT: ResponseInit = Object.freeze({})
+const FAST_RESPONSE_INTEROP_KEY = Symbol.for('next.response.fastInterop')
+const NATIVE_RESPONSE_PROTO_PATCHED_KEY = Symbol.for(
+  'next.response.nativeProtoPatched'
+)
+const LINKED_HEADERS_MAP_KEY = Symbol.for('next.headers.linkedTargets')
+
+type FastResponseInterop = {
+  proto: Record<string | symbol, unknown>
+  materialize: (self: unknown) => Response
+}
 
 type FastResponseState = {
   rawBody: string | undefined
@@ -50,8 +47,98 @@ export type FastSendPayload = {
 }
 
 const NativeResponseCtor: typeof Response =
-  (globalThis as Record<symbol, typeof Response>)[NATIVE_RESPONSE_KEY] ||
-  Response
+  (globalThis as Record<symbol, typeof Response>)[
+    Symbol.for('next.nativeResponse')
+  ] || Response
+
+function isFastNullBodyStatus(status: number): boolean {
+  return status === 101 || status === 204 || status === 205 || status === 304
+}
+
+const VALID_HEADER_NAME = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/
+
+function isValidFastStatusText(statusText: string): boolean {
+  for (let i = 0; i < statusText.length; i++) {
+    const c = statusText.charCodeAt(i)
+    if (c > 255 || c === 127 || (c < 32 && c !== 9)) return false
+  }
+  return true
+}
+
+function isValidFastHeaderValue(value: string): boolean {
+  const len = value.length
+  if (len > 0) {
+    const first = value.charCodeAt(0)
+    const last = value.charCodeAt(len - 1)
+    if (
+      first === 32 ||
+      first === 9 ||
+      first === 10 ||
+      first === 13 ||
+      last === 32 ||
+      last === 9 ||
+      last === 10 ||
+      last === 13
+    ) {
+      return false
+    }
+  }
+  for (let i = 0; i < len; i++) {
+    const c = value.charCodeAt(i)
+    if (c === 0 || c === 10 || c === 13 || c > 255) return false
+  }
+  return true
+}
+
+function isPlainFastHeadersRecord(
+  headers: HeadersInit | undefined
+): headers is Record<string, string> | undefined {
+  if (headers === undefined) return true
+  if (
+    typeof headers !== 'object' ||
+    headers === null ||
+    Array.isArray(headers) ||
+    headers instanceof Headers ||
+    Object.getPrototypeOf(headers) !== Object.prototype ||
+    Symbol.iterator in headers ||
+    Object.getOwnPropertySymbols(headers).length > 0
+  ) {
+    return false
+  }
+  let seen: Set<string> | undefined
+  let firstLower: string | undefined
+  for (const key in headers) {
+    const desc = Object.getOwnPropertyDescriptor(headers, key)
+    if (!desc || !('value' in desc) || typeof desc.value !== 'string') {
+      return false
+    }
+    if (!VALID_HEADER_NAME.test(key) || !isValidFastHeaderValue(desc.value)) {
+      return false
+    }
+    const lower = key.toLowerCase()
+    if (
+      lower === 'set-cookie' ||
+      lower === 'content-encoding' ||
+      lower === 'content-length' ||
+      lower === 'transfer-encoding' ||
+      lower === 'x-middleware-set-cookie' ||
+      lower === 'trailer'
+    ) {
+      return false
+    }
+    if (firstLower === undefined) {
+      firstLower = lower
+    } else if (seen === undefined) {
+      if (lower === firstLower) return false
+      seen = new Set([firstLower, lower])
+    } else if (seen.has(lower)) {
+      return false
+    } else {
+      seen.add(lower)
+    }
+  }
+  return true
+}
 
 function canUseFastInit(init: ResponseInit | undefined): boolean {
   if (init === undefined) return true
@@ -115,6 +202,105 @@ function buildFastHeaders(fast: FastResponseState): Headers {
   }
   fast.headers = headers
   return headers
+}
+
+function syncHeadersTo(source: Headers, target: Headers): void {
+  for (const key of Array.from(target.keys())) {
+    target.delete(key)
+  }
+  for (const [key, value] of source.entries()) {
+    if (key !== 'set-cookie') {
+      target.append(key, value)
+    }
+  }
+  for (const cookie of source.getSetCookie()) {
+    target.append('set-cookie', cookie)
+  }
+}
+
+function ensureLinkedHeadersMap(): WeakMap<Headers, Headers> | undefined {
+  if (
+    process.env.NEXT_RUNTIME === 'edge' ||
+    typeof Headers !== 'function' ||
+    !Headers.prototype
+  ) {
+    return undefined
+  }
+  const proto = Headers.prototype as unknown as Record<string | symbol, unknown>
+  const existing = proto[LINKED_HEADERS_MAP_KEY] as
+    | WeakMap<Headers, Headers>
+    | undefined
+  if (existing) return existing
+
+  const linkedTargets = new WeakMap<Headers, Headers>()
+  Object.defineProperty(proto, LINKED_HEADERS_MAP_KEY, {
+    value: linkedTargets,
+  })
+
+  for (const method of ['set', 'append'] as const) {
+    const desc = Object.getOwnPropertyDescriptor(proto, method)
+    if (!desc || !desc.configurable || typeof desc.value !== 'function') {
+      continue
+    }
+    const orig = desc.value as (
+      this: Headers,
+      name: string,
+      value: string
+    ) => void
+    Object.defineProperty(proto, method, {
+      configurable: true,
+      writable: true,
+      enumerable: desc.enumerable,
+      value(this: Headers, name: string, value: string) {
+        if (arguments.length < 2 || typeof this !== 'object' || this === null) {
+          return orig.apply(this, arguments as unknown as [string, string])
+        }
+        const target = linkedTargets.get(this)
+        if (!target) {
+          return orig.call(this, name, value)
+        }
+        const key = `${name}`
+        const val = `${value}`
+        const result = orig.call(this, key, val)
+        orig.call(target, key, val)
+        return result
+      },
+    })
+  }
+
+  const deleteDesc = Object.getOwnPropertyDescriptor(proto, 'delete')
+  if (
+    deleteDesc &&
+    deleteDesc.configurable &&
+    typeof deleteDesc.value === 'function'
+  ) {
+    const origDelete = deleteDesc.value as (this: Headers, name: string) => void
+    Object.defineProperty(proto, 'delete', {
+      configurable: true,
+      writable: true,
+      enumerable: deleteDesc.enumerable,
+      value(this: Headers, name: string) {
+        if (arguments.length < 1 || typeof this !== 'object' || this === null) {
+          return origDelete.apply(this, arguments as unknown as [string])
+        }
+        const target = linkedTargets.get(this)
+        if (!target) {
+          return origDelete.call(this, name)
+        }
+        const key = `${name}`
+        const result = origDelete.call(this, key)
+        origDelete.call(target, key)
+        return result
+      },
+    })
+  }
+
+  return linkedTargets
+}
+
+function linkHeaders(source: Headers, target: Headers): void {
+  if (source === target) return
+  ensureLinkedHeadersMap()?.set(source, target)
 }
 
 function materializeFastNative(fast: FastResponseState): Response {
@@ -270,19 +456,13 @@ export class NextResponse<Body = unknown> extends Response {
 
   /** @internal */
   [NEXT_RESPONSE_FAST_SEND](): FastSendPayload | undefined {
-    if (!Object.prototype.hasOwnProperty.call(this, INTERNALS)) {
-      return undefined
-    }
     const fast = this[INTERNALS]?.fast
     if (
       !fast ||
       fast.native !== undefined ||
       fast.bodyUsed ||
       fast.rawBody === undefined ||
-      Object.prototype.hasOwnProperty.call(this, 'body') ||
-      Object.prototype.hasOwnProperty.call(this, 'status') ||
-      Object.prototype.hasOwnProperty.call(this, 'statusText') ||
-      Object.prototype.hasOwnProperty.call(this, 'headers')
+      Object.prototype.hasOwnProperty.call(this, 'body')
     ) {
       return undefined
     }
@@ -302,12 +482,6 @@ export class NextResponse<Body = unknown> extends Response {
 
   /** @internal */
   [NEXT_RESPONSE_NO_MIDDLEWARE_HEADERS](): boolean {
-    if (!Object.prototype.hasOwnProperty.call(this, INTERNALS)) {
-      return false
-    }
-    if (Object.prototype.hasOwnProperty.call(this, 'headers')) {
-      return false
-    }
     const fast = this[INTERNALS]?.fast
     return Boolean(fast && !fast.native && !fast.headers && !fast.headersInit)
   }
@@ -388,7 +562,7 @@ export class NextResponse<Body = unknown> extends Response {
         statusText,
         'application/json',
         copiedHeaders,
-        init ?? EMPTY_RESPONSE_INIT
+        init ?? {}
       )
     }
 
@@ -620,9 +794,87 @@ if (
   NativeResponseCtor.prototype
 ) {
   ensureLinkedHeadersMap()
-  patchNativeResponsePrototype(
-    NativeResponseCtor.prototype as unknown as Record<string | symbol, unknown>
-  )
+  const nativeProto = NativeResponseCtor.prototype as unknown as Record<
+    string | symbol,
+    unknown
+  >
+  if (!nativeProto[NATIVE_RESPONSE_PROTO_PATCHED_KEY]) {
+    Object.defineProperty(nativeProto, NATIVE_RESPONSE_PROTO_PATCHED_KEY, {
+      value: true,
+    })
+
+    const keys: (string | symbol)[] = Object.getOwnPropertyNames(nativeProto)
+    const inspectSym = Symbol.for('nodejs.util.inspect.custom')
+    if (Object.prototype.hasOwnProperty.call(nativeProto, inspectSym)) {
+      keys.push(inspectSym)
+    }
+
+    for (const key of keys) {
+      if (key === 'constructor') continue
+      const desc = Object.getOwnPropertyDescriptor(nativeProto, key)
+      if (!desc || !desc.configurable) continue
+      if (typeof desc.get === 'function') {
+        const origGet = desc.get
+        Object.defineProperty(nativeProto, key, {
+          configurable: true,
+          enumerable: desc.enumerable,
+          get(this: unknown) {
+            const getInterop =
+              typeof this === 'object' && this !== null
+                ? (this as Record<symbol, unknown>)[FAST_RESPONSE_INTEROP_KEY]
+                : undefined
+            if (typeof getInterop === 'function') {
+              const interop = (
+                getInterop as () => FastResponseInterop | undefined
+              ).call(this)
+              if (interop) {
+                const fastDesc = Object.getOwnPropertyDescriptor(
+                  interop.proto,
+                  key
+                )
+                if (typeof fastDesc?.get === 'function') {
+                  return fastDesc.get.call(this)
+                }
+                return origGet.call(interop.materialize(this))
+              }
+            }
+            return origGet.call(this)
+          },
+        })
+      } else if (typeof desc.value === 'function') {
+        const origMethod = desc.value as (...args: unknown[]) => unknown
+        Object.defineProperty(nativeProto, key, {
+          configurable: true,
+          writable: true,
+          enumerable: desc.enumerable,
+          value(this: unknown, ...args: unknown[]) {
+            const getInterop =
+              typeof this === 'object' && this !== null
+                ? (this as Record<symbol, unknown>)[FAST_RESPONSE_INTEROP_KEY]
+                : undefined
+            if (typeof getInterop === 'function') {
+              const interop = (
+                getInterop as () => FastResponseInterop | undefined
+              ).call(this)
+              if (interop) {
+                const fastDesc = Object.getOwnPropertyDescriptor(
+                  interop.proto,
+                  key
+                )
+                if (typeof fastDesc?.value === 'function') {
+                  return (
+                    fastDesc.value as (...fnArgs: unknown[]) => unknown
+                  ).apply(this, args)
+                }
+                return origMethod.apply(interop.materialize(this), args)
+              }
+            }
+            return origMethod.apply(this, args)
+          },
+        })
+      }
+    }
+  }
 }
 
 interface ResponseInit extends globalThis.ResponseInit {

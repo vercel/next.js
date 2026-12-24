@@ -2,7 +2,6 @@
 /**
  * @jest-environment node
  */
-import type { IncomingMessage } from 'node:http'
 import './fast-response.external'
 
 describe('FastResponse', () => {
@@ -529,83 +528,5 @@ describe('FastResponse', () => {
       ;(rab as ArrayBuffer & { resize: (n: number) => void }).resize(2)
       await expectMatchesNative(oobView)
     }
-  })
-
-  it('bypasses fastSend on own property overrides and Object.create wrappers, releases body after markUsed, and preserves WebIDL enumerability and Headers method names', async () => {
-    const { NextResponse } =
-      require('../web/spec-extension/response') as typeof import('../web/spec-extension/response')
-    const { createLazyNodeNextRequest } =
-      require('../web/spec-extension/request') as typeof import('../web/spec-extension/request')
-    const FAST_SEND = Symbol.for('next.response.fastSend')
-    const NativeResponse = (globalThis as Record<symbol, typeof Response>)[
-      Symbol.for('next.nativeResponse')
-    ]!
-
-    // Own overrides and Object.create wrappers must not use stale fastSend state
-    for (const res of [Response.json({ a: 1 }), NextResponse.json({ a: 1 })]) {
-      const wrapped = Object.create(res) as Record<symbol, () => unknown>
-      Object.defineProperty(wrapped, 'status', { value: 404 })
-      expect(wrapped[FAST_SEND]()).toBeUndefined()
-
-      Object.defineProperty(res, 'status', { value: 418 })
-      expect(
-        (res as unknown as Record<symbol, () => unknown>)[FAST_SEND]()
-      ).toBeUndefined()
-    }
-
-    // markUsed on buffered FastResponse keeps bodyUsed true and drained body on materialize
-    const bufRes = new Response(new Uint8Array([1, 2, 3, 4]))
-    const payload = (
-      bufRes as unknown as Record<symbol, () => { markUsed: () => void }>
-    )[FAST_SEND]()
-    expect(payload).toBeDefined()
-    payload.markUsed()
-    expect(bufRes.bodyUsed).toBe(true)
-    expect(bufRes.body).not.toBeNull()
-    expect(bufRes.bodyUsed).toBe(true)
-    await expect(bufRes.text()).rejects.toThrow(TypeError)
-
-    // Descriptor enumerability matches NativeResponse.prototype
-    expect(
-      Object.getOwnPropertyDescriptor(Response.prototype, 'status')?.enumerable
-    ).toBe(
-      Object.getOwnPropertyDescriptor(NativeResponse.prototype, 'status')
-        ?.enumerable
-    )
-    expect(
-      Object.getOwnPropertyDescriptor(Response.prototype, 'text')?.enumerable
-    ).toBe(
-      Object.getOwnPropertyDescriptor(NativeResponse.prototype, 'text')
-        ?.enumerable
-    )
-
-    // Patched Headers.prototype methods keep their original names
-    expect(Headers.prototype.set.name).toBe('set')
-    expect(Headers.prototype.append.name).toBe('append')
-    expect(Headers.prototype.delete.name).toBe('delete')
-    expect(Headers.prototype.get.name).toBe('get')
-
-    // Headers.prototype.{get,has,set,append,delete,forEach}.call work on lazy NodeHeadersViewProto
-    const lazyReq = createLazyNodeNextRequest(
-      {
-        method: 'GET',
-        headers: { host: 'example.com', 'x-a': '1' },
-      } as unknown as IncomingMessage,
-      null,
-      'https://example.com/test',
-      () => new AbortController().signal
-    )
-    expect(Headers.prototype.get.call(lazyReq.headers, 'x-a')).toBe('1')
-    expect(Headers.prototype.has.call(lazyReq.headers, 'host')).toBe(true)
-    Headers.prototype.set.call(lazyReq.headers, 'x-b', '2')
-    expect(lazyReq.headers.get('x-b')).toBe('2')
-    let seenParent: Headers | undefined
-    Headers.prototype.forEach.call(
-      lazyReq.headers,
-      (_v: string, _k: string, parent: Headers) => {
-        seenParent = parent
-      }
-    )
-    expect(seenParent).toBe(lazyReq.headers)
   })
 })

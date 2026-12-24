@@ -9,64 +9,11 @@ export const INTERNALS = Symbol('internal request')
 
 const NODE_INSPECT_CUSTOM = Symbol.for('nodejs.util.inspect.custom')
 const NODE_HEADERS_STATE = Symbol('next.nodeHeadersState')
-const HEADERS_MATERIALIZE_KEY = Symbol.for('next.headers.materialize')
 // Shared across bundled and external copies of next/server so `new NextRequest(req)`
 // can materialize a lazy Node request created by another module instance.
 const LAZY_REQUEST_MATERIALIZE = Symbol.for('next.request.materialize')
 const LAZY_REQUEST_FAST_PROTO = Symbol.for('next.request.fastProto')
 const VALID_HEADER_NAME = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/
-
-function isCleanHeaderValue(value: unknown): value is string {
-  if (typeof value !== 'string') return false
-  const len = value.length
-  if (len > 0) {
-    const first = value.charCodeAt(0)
-    const last = value.charCodeAt(len - 1)
-    if (
-      first === 32 ||
-      first === 9 ||
-      first === 10 ||
-      first === 13 ||
-      last === 32 ||
-      last === 9 ||
-      last === 10 ||
-      last === 13
-    ) {
-      return false
-    }
-  }
-  for (let i = 0; i < len; i++) {
-    const c = value.charCodeAt(i)
-    if (c === 0 || c === 10 || c === 13 || c > 255) return false
-  }
-  return true
-}
-
-function normalizeFetchMethod(method: string): string {
-  switch (method) {
-    case 'GET':
-    case 'HEAD':
-    case 'POST':
-    case 'PUT':
-    case 'DELETE':
-    case 'OPTIONS':
-      return method
-    default: {
-      const upper = method.toUpperCase()
-      if (
-        upper === 'GET' ||
-        upper === 'HEAD' ||
-        upper === 'POST' ||
-        upper === 'PUT' ||
-        upper === 'DELETE' ||
-        upper === 'OPTIONS'
-      ) {
-        return upper
-      }
-      return method
-    }
-  }
-}
 
 type NodeHeadersState = {
   raw: IncomingHttpHeaders
@@ -97,18 +44,7 @@ Object.defineProperties(NodeHeadersViewProto, {
       if (!Object.prototype.hasOwnProperty.call(state.raw, lower)) return null
       const val = state.raw[lower]
       if (val === undefined) return null
-      if (Array.isArray(val)) {
-        for (let i = 0; i < val.length; i++) {
-          if (!isCleanHeaderValue(val[i])) {
-            return materializeNodeHeaders(state).get(name)
-          }
-        }
-        return val.join(lower === 'cookie' ? '; ' : ', ')
-      }
-      if (!isCleanHeaderValue(val)) {
-        return materializeNodeHeaders(state).get(name)
-      }
-      return val
+      return Array.isArray(val) ? val.join(', ') : val
     },
   },
   has: {
@@ -179,18 +115,9 @@ Object.defineProperties(NodeHeadersViewProto, {
       thisArg?: any
     ) {
       return materializeNodeHeaders(this[NODE_HEADERS_STATE]).forEach(
-        (value, key) => {
-          callbackfn.call(thisArg, value, key, this as unknown as Headers)
-        }
+        callbackfn,
+        thisArg
       )
-    },
-  },
-  [HEADERS_MATERIALIZE_KEY]: {
-    configurable: true,
-    writable: true,
-    enumerable: false,
-    value(this: { [NODE_HEADERS_STATE]: NodeHeadersState }) {
-      return materializeNodeHeaders(this[NODE_HEADERS_STATE])
     },
   },
   entries: {
@@ -304,14 +231,10 @@ export function createLazyNodeNextRequest(
   req: IncomingMessage,
   body: ReadableStream | IncomingMessage | null,
   url: string,
-  createSignal: () => AbortSignal,
-  methodOverride?: string
+  createSignal: () => AbortSignal
 ): NextRequest {
   const nextReq = Object.create(LazyNodeNextRequestProto) as NextRequest
   const cookieHeader = req.headers.cookie
-  const rawMethod =
-    methodOverride !== undefined ? methodOverride : req.method || 'GET'
-  const method = normalizeFetchMethod(rawMethod)
   nextReq[INTERNALS] = {
     cookies: undefined,
     cookie:
@@ -326,7 +249,7 @@ export function createLazyNodeNextRequest(
     lazyNode: {
       req,
       body,
-      method,
+      method: req.method || 'GET',
       createSignal,
       signal: undefined,
       headers: undefined,

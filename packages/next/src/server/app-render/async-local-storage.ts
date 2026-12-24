@@ -100,41 +100,19 @@ function getOrCreateCombinedAls(): AsyncLocalStorage<CombinedRequestFrame> {
   return (globalStore[key] ??= createAsyncLocalStorage<CombinedRequestFrame>())
 }
 
-function getOrCreateCombinedSlots(): Map<
-  keyof CombinedRequestFrame,
-  SlottedAsyncLocalStorage<any>
-> {
-  const key = Symbol.for(
-    `@next/combined-request-als-slots@${process.env.__NEXT_VERSION}`
-  )
-  const globalStore = globalThis as typeof globalThis & {
-    [key: symbol]:
-      | Map<keyof CombinedRequestFrame, SlottedAsyncLocalStorage<any>>
-      | undefined
-  }
-  return (globalStore[key] ??= new Map())
-}
-
 class SlottedAsyncLocalStorage<
   Store extends {},
 > implements AsyncLocalStorage<Store> {
-  private disabled = false
-
   constructor(
     private readonly backing: AsyncLocalStorage<CombinedRequestFrame>,
     private readonly slot: keyof CombinedRequestFrame
   ) {}
 
-  enable(): void {
-    this.disabled = false
-  }
-
   disable(): void {
-    this.disabled = true
+    this.backing.disable()
   }
 
   getStore(): Store | undefined {
-    if (this.disabled) return undefined
     const frame = this.backing.getStore()
     return frame ? (frame[this.slot] as Store | undefined) : undefined
   }
@@ -144,7 +122,6 @@ class SlottedAsyncLocalStorage<
     callback: (...args: TArgs) => R,
     ...args: TArgs
   ): R {
-    this.disabled = false
     const current = this.backing.getStore()
     const next: CombinedRequestFrame = current
       ? { ...current, [this.slot]: store }
@@ -156,7 +133,6 @@ class SlottedAsyncLocalStorage<
     callback: (...args: TArgs) => R,
     ...args: TArgs
   ): R {
-    if (this.disabled) return callback(...args)
     const current = this.backing.getStore()
     if (!current || current[this.slot] === undefined) {
       return callback(...args)
@@ -166,7 +142,6 @@ class SlottedAsyncLocalStorage<
   }
 
   enterWith(store: Store): void {
-    this.disabled = false
     const current = this.backing.getStore()
     const next: CombinedRequestFrame = current
       ? { ...current, [this.slot]: store }
@@ -181,9 +156,6 @@ export function runWithRequestStores<R>(
   workStore: unknown,
   callback: () => R
 ): R {
-  for (const slotted of getOrCreateCombinedSlots().values()) {
-    slotted.enable()
-  }
   const backing = getOrCreateCombinedAls()
   return backing.run(
     {
@@ -209,12 +181,10 @@ export function getOrCreateGlobalAsyncLocalStorage<Store extends {}>(
   }
 
   if (COMBINED_SLOT_NAMES.has(name)) {
-    const slotName = name as keyof CombinedRequestFrame
     const slotted = new SlottedAsyncLocalStorage<Store>(
       getOrCreateCombinedAls(),
-      slotName
+      name as keyof CombinedRequestFrame
     )
-    getOrCreateCombinedSlots().set(slotName, slotted)
     globalStore[key] = slotted
     return slotted
   }

@@ -238,11 +238,6 @@ function tryParseSimpleRelativeUrl(url: string): UrlWithParsedQuery | null {
   const search = url.slice(qIdx)
   const query: ParsedUrlQuery = {}
   const qs = search.slice(1)
-  if (qs.length === 0) {
-    // Fall back to `parseReqUrl` so bare trailing `?` strips `search` from
-    // `href` and lets `normalizeCdnUrl` strip it from `req.url`.
-    return null
-  }
   if (qs.length > 0) {
     let start = 0
     while (start <= qs.length) {
@@ -1195,11 +1190,13 @@ export abstract class RouteModule<
       const hasInitialQuery = Boolean(
         simpleParsed.search && simpleParsed.search.length > 1
       )
-      addRequestMeta(
-        req,
-        'initQuery',
-        hasInitialQuery ? { ...simpleParsed.query } : {}
-      )
+      if (!meta?.initQuery) {
+        addRequestMeta(
+          req,
+          'initQuery',
+          hasInitialQuery ? { ...simpleParsed.query } : {}
+        )
+      }
 
       let pageMeta = this.cachedStaticPageMeta
       if (!pageMeta || pageMeta.srcPage !== options.srcPage) {
@@ -1316,17 +1313,6 @@ export abstract class RouteModule<
             )
           }
           params = matched.params
-        } else if (params) {
-          const matched = serverUtils.normalizeDynamicRouteParams(params, true)
-          if (!matched.hasValidParams) {
-            return this.prepareImplBody(
-              req,
-              res,
-              options,
-              absoluteProjectDir,
-              false
-            )
-          }
         }
 
         // Always interpolate dynamic params into normalizedSrcPage so pre-rewrite
@@ -1709,7 +1695,9 @@ export abstract class RouteModule<
       }
     }
 
-    const trailingSlash = Boolean(process.env.__NEXT_TRAILING_SLASH)
+    // TODO(as-any): pre-existing cast, not yet reviewed
+    // eslint-disable-next-line @next/internal/no-as-any
+    const trailingSlash = process.env.__NEXT_TRAILING_SLASH as any as boolean
     let serverUtils: ReturnType<typeof getServerUtils>
     if (
       this.cachedServerUtils &&
