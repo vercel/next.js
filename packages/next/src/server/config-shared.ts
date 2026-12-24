@@ -687,11 +687,8 @@ export interface ExperimentalConfig {
    */
   exposeTestingApiInProductionBuild?: boolean
   /**
-  /**
    * Show Request Insights in the dev tools indicator. Pass an object to set
    * `maxRequests`, the completed requests retained in memory (default 500).
-   */
-  requestInsights?: boolean | { maxRequests?: number }
    */
   requestInsights?: boolean | { maxRequests?: number }
   extensionAlias?: Record<string, any>
