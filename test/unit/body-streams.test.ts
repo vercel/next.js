@@ -1,4 +1,6 @@
-import type { IncomingMessage } from 'http'
+import { EventEmitter } from 'events'
+import { IncomingMessage } from 'http'
+import type { Socket } from 'net'
 import { Readable } from 'stream'
 import { getCloneableBody } from 'next/dist/server/body-streams'
 import { getRequestMeta } from 'next/dist/server/request-meta'
@@ -145,4 +147,84 @@ describe('getCloneableBody', () => {
     expect((req as any).end).toBeUndefined()
     expect((await readAllWeb(req as unknown as Readable)).toString()).toBe(body)
   })
+
+  it('preserves IncomingMessage._destroy and error listeners across finalize()', async () => {
+    const body = 'hello world'
+    const socket = Object.assign(new EventEmitter(), {
+      destroyed: true,
+      destroy() {},
+    }) as unknown as Socket
+    const req = new IncomingMessage(socket)
+
+    let onceCalls = 0
+    let onCalls = 0
+    req.once('error', () => {
+      onceCalls += 1
+    })
+    req.on('error', () => {
+      onCalls += 1
+    })
+
+    const cloneable = getCloneableBody(req)
+    const copy = cloneable.cloneBodyStream()
+    req.push(Buffer.from(body))
+    req.complete = true
+    req.push(null)
+
+    expect((await readAll(copy)).toString()).toBe(body)
+    await cloneable.finalize()
+
+    expect(Object.prototype.hasOwnProperty.call(req, '_destroy')).toBe(false)
+    expect(req._destroy).toBe(IncomingMessage.prototype._destroy)
+
+    req.emit('error', new Error('first'))
+    req.emit('error', new Error('second'))
+    expect(onceCalls).toBe(1)
+    expect(onCalls).toBe(2)
+    expect((await readAll(req)).toString()).toBe(body)
+  })
+
+  it.each([
+    { removeListeners: false, label: 'with preserved error listeners' },
+    { removeListeners: true, label: 'with all error listeners removed' },
+  ])(
+    'does not emit an uncaught error when a finalized IncomingMessage is destroyed ($label)',
+    async ({ removeListeners }) => {
+      const socket = Object.assign(new EventEmitter(), {
+        destroyed: true,
+        destroy() {},
+      }) as unknown as Socket
+      const req = new IncomingMessage(socket)
+
+      const cloneable = getCloneableBody(req)
+      const copy = cloneable.cloneBodyStream()
+      req.push(Buffer.from('{}'))
+      req.complete = true
+      req.push(null)
+
+      await readAll(copy)
+      await cloneable.finalize()
+
+      if (removeListeners) {
+        req.removeAllListeners('error')
+      }
+
+      let uncaught: unknown = null
+      const onUncaught = (err: unknown) => {
+        uncaught = err
+      }
+      process.once('uncaughtException', onUncaught)
+      try {
+        const abortError = Object.assign(new Error('aborted'), {
+          code: 'ECONNRESET',
+        })
+        req.destroy(abortError)
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      } finally {
+        process.removeListener('uncaughtException', onUncaught)
+      }
+
+      expect(uncaught).toBeNull()
+    }
+  )
 })
