@@ -1,5 +1,5 @@
 import type { ClientTraceDataEntry } from './tracer'
-import type { SpanOptions } from 'next/dist/compiled/@opentelemetry/api'
+import type { SpanOptions } from '@opentelemetry/api'
 
 export function getTimestamp(time?: SpanOptions['startTime']): number {
   if (time instanceof Date) {
@@ -24,6 +24,13 @@ export function hrTimeToMilliseconds([seconds, nanoseconds]: readonly [
   number,
 ]): number {
   return seconds * 1000 + nanoseconds / 1_000_000
+}
+
+export function toHrTime(nanoseconds: bigint): [number, number] {
+  return [
+    Number(nanoseconds / BigInt(1_000_000_000)),
+    Number(nanoseconds % BigInt(1_000_000_000)),
+  ]
 }
 
 /**

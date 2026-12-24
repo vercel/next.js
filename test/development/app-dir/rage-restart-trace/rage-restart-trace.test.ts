@@ -1,22 +1,53 @@
 import { rmSync, writeFileSync, mkdirSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { execSync } from 'node:child_process'
-import { nextTestSetup } from 'e2e-utils'
+import { FileRef, nextTestSetup } from 'e2e-utils'
 import {
   expectTraceEventContract,
   parseTraceFile,
 } from '../../../lib/parse-trace-file'
 
-describe('rage restart trace attributes', () => {
-  // Use a fake upload URL so traceUploadUrl is set and detection runs.
-  // The URL doesn't need to be reachable — we inspect the trace file directly.
-  const fakeUploadUrl = 'http://localhost:19999'
-
+describe.each([
+  { mode: 'legacy upload', otelInBuild: false, upload: true },
+  {
+    mode: 'OpenTelemetry with build registration',
+    otelInBuild: true,
+    upload: false,
+  },
+  {
+    mode: 'OpenTelemetry without build registration',
+    otelInBuild: false,
+    upload: false,
+  },
+])('rage restart trace attributes ($mode)', ({ otelInBuild, upload }) => {
+  const instrumentationDir = join(
+    __dirname,
+    '../../../e2e/app-dir/otel-tooling'
+  )
   const { next, isNextDev } = nextTestSetup({
-    files: __dirname,
+    files: {
+      app: new FileRef(join(__dirname, 'app')),
+      'instrumentation.ts': new FileRef(
+        join(instrumentationDir, 'instrumentation.ts')
+      ),
+      'instrumentation-node.ts': new FileRef(
+        join(instrumentationDir, 'instrumentation-node.ts')
+      ),
+    },
+    nextConfig: { experimental: { otelInBuild } },
     skipStart: true,
-    startArgs: ['--experimental-upload-trace', fakeUploadUrl],
-    env: { NEXT_EXIT_TIMEOUT_MS: '30000' },
+    ...(upload && {
+      startArgs: ['--experimental-upload-trace', 'http://localhost:19999'],
+    }),
+    dependencies: {
+      '@opentelemetry/api': '1.9.0',
+      '@opentelemetry/sdk-trace': '2.12.0',
+      '@opentelemetry/sdk-metrics': '2.12.0',
+    },
+    env: {
+      NEXT_EXIT_TIMEOUT_MS: '30000',
+      TOOLING_TRACE_FILE: join('.next', 'dev', 'trace'),
+    },
   })
 
   if (!isNextDev) {
@@ -24,32 +55,17 @@ describe('rage restart trace attributes', () => {
     return
   }
 
-  // Concurrent copies of this suite must not clear or overwrite one another's
-  // dev-state.json. Keep both sessions in the same fixture-local cache.
+  // All sessions in one fixture share a cache, but separate suites do not.
   const getCacheRoot = () => join(next.testDir, '.dev-state-cache')
-
-  const start = () => {
-    const cacheRoot = getCacheRoot()
-    const env: Record<string, string> =
-      process.platform === 'darwin'
-        ? { HOME: cacheRoot }
-        : process.platform === 'win32'
-          ? { LOCALAPPDATA: cacheRoot }
-          : { XDG_CACHE_HOME: cacheRoot }
-    return next.start({ env })
-  }
-
-  const getDevStateFilePath = () => {
-    const cacheRoot = getCacheRoot()
-    const cacheDir =
-      process.platform === 'darwin'
-        ? join(cacheRoot, 'Library', 'Caches')
-        : cacheRoot
-    return join(cacheDir, 'nextjs-nodejs', 'dev-state.json')
-  }
+  const getDevStateFilePath = () =>
+    join(
+      getCacheRoot(),
+      ...(process.platform === 'darwin' ? ['Library', 'Caches'] : []),
+      'nextjs-nodejs',
+      'dev-state.json'
+    )
 
   beforeEach(async () => {
-    // Ensure each test starts from a clean stopped state with no prior session.
     await next.stop('SIGTERM').catch(() => {})
     rmSync(getDevStateFilePath(), { force: true })
   })
@@ -62,14 +78,48 @@ describe('rage restart trace attributes', () => {
     const spans = traceStructure.eventsByName.get('start-dev-server')
     expect(spans).toBeDefined()
     expect(spans?.length).toBeGreaterThan(0)
-    // Select the most recent startup event in the current trace file.
-    return spans?.[spans.length - 1]
+    const span = spans!.at(-1)!
+    if (upload) return span
+    const startups = next.cliOutput
+      .split('\n')
+      .slice(0, -1)
+      .flatMap((line) => {
+        const marker = '[tooling-otel]'
+        const index = line.indexOf(marker)
+        return index === -1
+          ? []
+          : (JSON.parse(line.slice(index + marker.length)).spans ?? [])
+      })
+      .filter((span) => span.name === 'start-dev-server')
+    const exported = startups.at(-1)
+    expect(exported).toBeDefined()
+    expect(exported!.attributes).toMatchObject({
+      'next.tooling.id': span.id,
+      'rage-restart': span.tags['rage-restart'],
+      'missing-next-dir': span.tags['missing-next-dir'],
+    })
+    const [seconds, nanoseconds] = exported!.startTime
+    expect(
+      Math.abs(seconds * 1000 + nanoseconds / 1e6 - span.startTime!)
+    ).toBeLessThan(5)
+    return span
+  }
+
+  async function runSession() {
+    const cacheRoot = getCacheRoot()
+    const env: Record<string, string> =
+      process.platform === 'darwin'
+        ? { HOME: cacheRoot }
+        : process.platform === 'win32'
+          ? { LOCALAPPDATA: cacheRoot }
+          : { XDG_CACHE_HOME: cacheRoot }
+    await next.start({ env })
+    await next.render$('/')
+    await next.stop('SIGTERM')
   }
 
   it('should not set rage-restart on first start', async () => {
-    await start()
-    await next.render$('/')
-    await next.stop('SIGTERM')
+    await runSession()
 
     const span = getStartDevServerSpan()
     expect(span?.tags?.['rage-restart']).toBe(false)
@@ -78,16 +128,12 @@ describe('rage restart trace attributes', () => {
 
   it('should set rage-restart when restarted within threshold', async () => {
     // First session: establish a prior stop time.
-    await start()
-    await next.render$('/')
-    await next.stop('SIGTERM')
+    await runSession()
     const firstSession = parseTraceFile(getTracePath()).events
     const firstSessionId = firstSession[0].traceId
 
     // Second session: restart immediately — should be detected as a rage restart.
-    await start()
-    await next.render$('/')
-    await next.stop('SIGTERM')
+    await runSession()
 
     const restarted = parseTraceFile(getTracePath()).events
     // The writer uses append mode, but normal dev startup cleans the old trace.
@@ -105,17 +151,13 @@ describe('rage restart trace attributes', () => {
 
   it('should set missing-next-dir when .next is deleted before restart', async () => {
     // First session: establish a prior stop time.
-    await start()
-    await next.render$('/')
-    await next.stop('SIGTERM')
+    await runSession()
 
     // Delete .next to simulate the user clearing the build cache.
     rmSync(join(next.testDir, '.next'), { recursive: true, force: true })
 
     // Second session: restart — should detect both rage restart and missing .next.
-    await start()
-    await next.render$('/')
-    await next.stop('SIGTERM')
+    await runSession()
 
     const span = getStartDevServerSpan()
     expect(span?.tags?.['rage-restart']).toBe(true)
@@ -147,9 +189,7 @@ describe('rage restart trace attributes', () => {
     // Start the server — the current branch ("current-test-branch") differs
     // from the stored one ("previous-branch"), so this should NOT be flagged
     // as a rage restart.
-    await start()
-    await next.render$('/')
-    await next.stop('SIGTERM')
+    await runSession()
 
     const span = getStartDevServerSpan()
     expect(span?.tags?.['rage-restart']).toBe(false)

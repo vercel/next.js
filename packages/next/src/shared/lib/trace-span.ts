@@ -140,23 +140,25 @@ export class Span<Attribute = unknown> {
     return this
   }
 
-  traceFn<T>(fn: (span: Span<Attribute>) => T): T {
+  protected recordError(_error: unknown): void {
+    if (this.isRecording()) this.failed = true
+  }
+
+  traceFn<T>(fn: (span: this) => T): T {
     try {
       return fn(this)
     } catch (error) {
-      if (this.isRecording()) this.failed = true
+      this.recordError(error)
       throw error
     } finally {
       this.stop()
     }
   }
 
-  traceAsyncFn<T>(fn: (span: Span<Attribute>) => T | Promise<T>): Promise<T> {
+  traceAsyncFn<T>(fn: (span: this) => T | Promise<T>): Promise<T> {
     return runSpanAsync(
       () => fn(this),
-      () => {
-        if (this.isRecording()) this.failed = true
-      },
+      (error) => this.recordError(error),
       () => this.stop()
     )
   }

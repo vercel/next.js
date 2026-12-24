@@ -418,9 +418,11 @@ class NextTracerImpl implements NextTracer {
       parentSpan && localSpanRecorder?.isOpenTelemetryIsolatedSpan(parentSpan)
         ? parentSpan
         : undefined
+    // A sink-only validation worker never exports its local replay records.
+    // A sink in the main process does not suppress normal SDK delegation.
     const shouldDelegateSpan =
       !options.localOnly &&
-      !localSpanSinkActive &&
+      !(localSpanRecorder?.sinkOnly && localSpanSinkActive) &&
       !isolatedParentSpan &&
       (NextVanillaSpanAllowlist.has(type) ||
         process.env.NEXT_OTEL_VERBOSE === '1')
@@ -466,7 +468,8 @@ class NextTracerImpl implements NextTracer {
         tracingEnabled && shouldDelegateSpan,
         localSpanRecordingEnabled,
         parentSpan,
-        isolatedParentSpan !== undefined || localSpanSinkActive,
+        isolatedParentSpan !== undefined ||
+          Boolean(localSpanRecorder?.sinkOnly && localSpanSinkActive),
         rootSpanId,
         (span: Span) => {
           let startTime: number | undefined
@@ -707,10 +710,9 @@ class NextTracerImpl implements NextTracer {
       return getTracerInstance().startSpan(type, options, parentContext)
     }
 
+    const sinkOnly = Boolean(localSpanRecorder?.sinkOnly && localSpanSinkActive)
     const delegateSpan =
-      !localSpanSinkActive &&
-      !isolatedParentSpan &&
-      this.isOpenTelemetryEnabled()
+      !sinkOnly && !isolatedParentSpan && this.isOpenTelemetryEnabled()
         ? getTracerInstance().startSpan(type, options, parentContext)
         : undefined
 
@@ -719,7 +721,7 @@ class NextTracerImpl implements NextTracer {
       options,
       parentContext,
       parentSpan,
-      isolatedParentSpan !== undefined || localSpanSinkActive,
+      isolatedParentSpan !== undefined || sinkOnly,
       delegateSpan
     )
   }

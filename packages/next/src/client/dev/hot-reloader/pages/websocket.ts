@@ -8,6 +8,8 @@ import { WEB_SOCKET_MAX_RECONNECTIONS } from '../../../../lib/constants'
 import { reportInitialHmrConnectionFailure } from '../shared'
 
 let source: WebSocket
+const pendingTraceMessages: string[] = []
+let pendingTraceCharacters = 0
 
 type MessageCallback = (message: HmrMessageSentToBrowser) => void
 
@@ -20,6 +22,20 @@ export function addMessageListener(callback: MessageCallback) {
 export function sendMessage(data: string) {
   if (!source || source.readyState !== source.OPEN) return
   return source.send(data)
+}
+
+export function sendTraceMessage(data: string) {
+  if (source && source.readyState === source.OPEN) {
+    sendMessage(data)
+  } else if (
+    !hasConnected &&
+    pendingTraceMessages.length < 32 &&
+    pendingTraceCharacters + data.length <= 64 * 1024
+  ) {
+    // Hydration can finish before the initial HMR handshake.
+    pendingTraceMessages.push(data)
+    pendingTraceCharacters += data.length
+  }
 }
 
 let reconnections = 0
@@ -36,9 +52,11 @@ export function connectHMR(options: { path: string; assetPrefix: string }) {
     const socketUrl = `${getSocketUrl(options.assetPrefix)}${options.path}`
 
     function handleOnline() {
+      hasConnected = true
+      for (const data of pendingTraceMessages.splice(0)) sendMessage(data)
+      pendingTraceCharacters = 0
       logQueue.onSocketReady(source)
       reconnections = 0
-      hasConnected = true
       window.console.log('[HMR] connected')
     }
 

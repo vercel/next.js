@@ -43,18 +43,24 @@ export function getSpanStoreLinks(
 export function normalizeSpanStoreAttributes(
   attributes: Partial<Record<string, AttributeValue | undefined>>
 ): Record<string, AttributeValue> {
-  // Keep Request Insights attributes serializable even for callers that
-  // supplied values outside the type contract at runtime.
+  return normalizeTraceAttributes(attributes, true)
+}
+
+export function normalizeTraceAttributes(
+  attributes: Readonly<Record<string, unknown>> | undefined,
+  preserveArrays = false
+): Record<string, AttributeValue> {
+  // Keep diagnostics serializable even when values exceed the type contract.
   const entries: [string, AttributeValue][] = []
-  for (const key of Object.keys(attributes)) {
+  for (const key of Object.keys(attributes ?? {})) {
     try {
-      const value = attributes[key]
+      const value = attributes?.[key]
       if (value === null || value === undefined) continue
       if (
         typeof value === 'string' ||
         typeof value === 'number' ||
         typeof value === 'boolean' ||
-        Array.isArray(value)
+        (preserveArrays && Array.isArray(value))
       ) {
         entries.push([key, value])
       } else {
