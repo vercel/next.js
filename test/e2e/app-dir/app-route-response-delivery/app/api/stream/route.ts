@@ -1,7 +1,65 @@
 import { connection } from 'next/server'
 
-export async function GET() {
+export async function GET(request: Request) {
   await connection()
+  const mode = new URL(request.url).searchParams.get('mode')
+
+  if (mode === 'empty') {
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.close()
+      },
+    })
+    return new Response(stream, {
+      status: 200,
+      headers: {
+        'content-type': 'text/plain',
+      },
+    })
+  }
+
+  if (mode === 'locked') {
+    const stream = new ReadableStream<Uint8Array>({ start() {} })
+    const response = new Response(stream, {
+      status: 200,
+      headers: {
+        'content-type': 'text/plain',
+      },
+    })
+    stream.getReader()
+    return response
+  }
+
+  if (mode === 'reader-error') {
+    const stream = new ReadableStream<Uint8Array>({ start() {} })
+    Object.defineProperty(stream, 'getReader', {
+      value() {
+        throw new TypeError('cannot acquire reader')
+      },
+    })
+    return new Response(stream, {
+      status: 200,
+      headers: {
+        'content-type': 'text/plain',
+      },
+    })
+  }
+
+  if (mode === 'string-chunk') {
+    const stream = new ReadableStream({
+      start(controller) {
+        controller.enqueue('not-uint8array')
+        controller.close()
+      },
+    })
+    return new Response(stream, {
+      status: 200,
+      headers: {
+        'content-type': 'text/plain',
+      },
+    })
+  }
+
   const encoder = new TextEncoder()
   const stream = new ReadableStream<Uint8Array>({
     async start(controller) {

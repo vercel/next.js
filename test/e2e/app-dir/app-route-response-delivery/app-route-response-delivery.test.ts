@@ -108,6 +108,156 @@ describe('app-route-response-delivery', () => {
     expect(cookies.some((c) => c.startsWith('stream_b=2'))).toBe(true)
   })
 
+  it('frames empty streams with Content-Length: 0 and returns 500 on pre-chunk-1 stream errors through App Routes', async () => {
+    const emptyRes = await next.fetch('/api/stream?mode=empty')
+    expect(emptyRes.status).toBe(200)
+    expect(emptyRes.headers.get('content-type')).toContain('text/plain')
+    expect(await emptyRes.text()).toBe('')
+
+    const lockedRes = await next.fetch('/api/stream?mode=locked')
+    expect(lockedRes.status).toBe(500)
+
+    const readerErrorRes = await next.fetch('/api/stream?mode=reader-error')
+    expect(readerErrorRes.status).toBe(500)
+
+    if (isNextDeploy) {
+      let rejected = false
+      let status = 0
+      try {
+        const stringChunkRes = await next.fetch('/api/stream?mode=string-chunk')
+        status = stringChunkRes.status
+        await stringChunkRes.text()
+      } catch {
+        rejected = true
+      }
+      expect(rejected || status >= 500).toBe(true)
+    } else {
+      await expect(
+        next.fetch('/api/stream?mode=string-chunk').then((res) => res.text())
+      ).rejects.toThrow()
+    }
+
+    // Exercise the compiled App Route bundle directly without compression
+    // middleware (which wraps res.end() on `next start`) so the uncompressed
+    // ultra-fast streaming path in sendResponseSyncOrAsync is verified
+    // end-to-end, including Content-Length: 0 framing and generated-handler 500s.
+    if (isNextDev || isNextDeploy) {
+      return
+    }
+
+    const script = `
+      const http = require('node:http')
+      require('next/dist/build/adapter/setup-node-env.external')
+      const mod = require('./.next/server/app/api/stream/route.js')
+      async function request(port, path) {
+        return new Promise((resolve, reject) => {
+          const req = http.request(
+            { host: '127.0.0.1', port, path, method: 'GET' },
+            (res) => {
+              const chunks = []
+              res.on('data', (c) => chunks.push(c))
+              res.on('end', () =>
+                resolve({
+                  status: res.statusCode || 0,
+                  contentLength: res.headers['content-length'] ?? null,
+                  transferEncoding: res.headers['transfer-encoding'] ?? null,
+                  body: Buffer.concat(chunks).toString('utf8'),
+                })
+              )
+            }
+          )
+          req.on('error', reject)
+          req.end()
+        })
+      }
+      async function main() {
+        const finishedOnResolve = {}
+        const handlerRejected = {}
+        const handlerPromises = []
+        const server = http.createServer((req, res) => {
+          const p = Promise.resolve(mod.handler(req, res, {})).then(
+            () => {
+              finishedOnResolve[req.url] = res.writableFinished
+              handlerRejected[req.url] = false
+            },
+            () => {
+              handlerRejected[req.url] = true
+              if (!res.writableEnded) {
+                res.statusCode = 599
+                res.end('unexpected-handler-rejection')
+              }
+            }
+          )
+          handlerPromises.push(p)
+        })
+        await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+        const { port } = server.address()
+        try {
+          const empty = await request(port, '/api/stream?mode=empty')
+          const locked = await request(port, '/api/stream?mode=locked')
+          const readerError = await request(port, '/api/stream?mode=reader-error')
+          let stringChunkRejected = false
+          try {
+            await request(port, '/api/stream?mode=string-chunk')
+          } catch {
+            stringChunkRejected = true
+          }
+          await Promise.all(handlerPromises)
+          process.stdout.write(
+            JSON.stringify({
+              empty,
+              locked,
+              readerError,
+              stringChunkRejected,
+              finishedOnResolve,
+              handlerRejected,
+            })
+          )
+        } finally {
+          await new Promise((resolve) => server.close(resolve))
+        }
+      }
+      main().catch((err) => {
+        console.error(err)
+        process.exit(1)
+      })
+    `
+    const { stdout } = await execFileAsync(process.execPath, ['-e', script], {
+      cwd: next.testDir,
+      env: {
+        ...process.env,
+        NODE_ENV: 'production',
+      },
+    })
+    const direct = JSON.parse(stdout) as {
+      empty: {
+        status: number
+        contentLength: string | null
+        transferEncoding: string | null
+        body: string
+      }
+      locked: { status: number }
+      readerError: { status: number }
+      stringChunkRejected: boolean
+      finishedOnResolve: Record<string, boolean>
+      handlerRejected: Record<string, boolean>
+    }
+
+    expect(direct.empty).toEqual({
+      status: 200,
+      contentLength: '0',
+      transferEncoding: null,
+      body: '',
+    })
+    expect(direct.finishedOnResolve['/api/stream?mode=empty']).toBe(true)
+    expect(direct.handlerRejected['/api/stream?mode=empty']).toBe(false)
+    expect(direct.locked.status).toBe(500)
+    expect(direct.handlerRejected['/api/stream?mode=locked']).toBe(false)
+    expect(direct.readerError.status).toBe(500)
+    expect(direct.handlerRejected['/api/stream?mode=reader-error']).toBe(false)
+    expect(direct.stringChunkRejected).toBe(true)
+  })
+
   it('preserves req.url when req.nextUrl and req.headers are mutated on lazy NextRequest', async () => {
     const res = await next.fetch('/api/lazy-next-url?foo=bar')
     expect(res.status).toBe(200)
