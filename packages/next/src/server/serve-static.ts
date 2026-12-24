@@ -584,8 +584,13 @@ function buildPrerenderRawHeaders(opts: {
           lower === 'cache-control' || lower === 'etag'
         )
       } else if (Array.isArray(value)) {
+        if (seenLower.has(lower)) continue
+        const includeIn304 = lower === 'cache-control' || lower === 'etag'
         for (let i = 0; i < value.length; i++) {
           rawHeaders200.push(lower, value[i])
+          if (includeIn304) {
+            rawHeaders304.push(lower, value[i])
+          }
         }
         seenLower.add(lower)
       }
@@ -1186,20 +1191,33 @@ function hasCommonStaticRouteBypass(
   ) {
     return true
   }
-  const cookie = headers.cookie
-  if (typeof cookie === 'string') {
+  const checkCookieEntry = (entry: string): boolean => {
     if (
-      cookie.includes('__prerender_bypass') ||
-      cookie.includes('__next_preview_data')
+      entry.includes('__prerender_bypass') ||
+      entry.includes('__next_preview_data')
     ) {
       return true
     }
     if (
       opts?.cacheComponents &&
       opts.exposeTestingApiInProductionBuild &&
-      cookie.includes(`${NEXT_INSTANT_TEST_COOKIE}=`)
+      entry.includes(`${NEXT_INSTANT_TEST_COOKIE}=`)
     ) {
       return true
+    }
+    return false
+  }
+  const cookie: unknown = headers.cookie
+  if (typeof cookie === 'string') {
+    if (checkCookieEntry(cookie)) {
+      return true
+    }
+  } else if (Array.isArray(cookie)) {
+    for (let i = 0; i < cookie.length; i++) {
+      const entry = cookie[i]
+      if (typeof entry === 'string' && checkCookieEntry(entry)) {
+        return true
+      }
     }
   }
   if (opts?.cacheComponents) {

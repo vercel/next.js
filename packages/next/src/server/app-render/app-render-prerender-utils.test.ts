@@ -643,3 +643,34 @@ describe('createDrainingNodeStream', () => {
     expect(source.destroyed).toBe(true)
   })
 })
+
+describe('ReplayableNodeStream premature close & deferred errors', () => {
+  it('propagates ERR_STREAM_PREMATURE_CLOSE when source closes without end or error', async () => {
+    const source = new PassThrough()
+    const replay = new ReplayableNodeStream(source)
+    source.write(new Uint8Array([1, 2]))
+    const consumer = replay.consume()
+    const result = collectBytes(consumer)
+    source.destroy()
+
+    await expect(result).rejects.toMatchObject({
+      code: 'ERR_STREAM_PREMATURE_CLOSE',
+    })
+  })
+
+  it('defers source errors until a replay consumer attaches an error listener', async () => {
+    const source = new PassThrough()
+    const replay = new ReplayableNodeStream(source)
+    const consumer = replay.consume()
+    const testError = new Error('deferred replay boom')
+    source.destroy(testError)
+    await tick()
+
+    const errorPromise = new Promise<Error>((resolve) => {
+      consumer.on('error', resolve)
+    })
+    consumer.resume()
+
+    expect(await errorPromise).toBe(testError)
+  })
+})

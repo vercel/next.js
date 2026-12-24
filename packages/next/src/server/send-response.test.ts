@@ -786,4 +786,98 @@ describe('sendResponse', () => {
     expect(textRes.headers.get('x-iterable')).toBe('present')
     expect(await textRes.text()).toBe('hello')
   })
+
+  it('keeps headersSent false before chunk 1 on fast streaming responses and frames empty streams with Content-Length: 0', async () => {
+    let lockedHeadersSent: boolean | undefined
+    let stringChunkRejected = false
+
+    server = http.createServer(async (req, res) => {
+      const nodeReq = new NodeNextRequest(req)
+      const nodeRes = new NodeNextResponse(res)
+      if (req.url === '/empty') {
+        const emptyStream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.close()
+          },
+        })
+        const fastRes = {
+          [NEXT_RESPONSE_FAST_SEND]: () => ({
+            status: 200,
+            statusText: '',
+            rawStream: emptyStream,
+            defaultContentType: undefined,
+            headers: undefined,
+            headersInit: undefined,
+            markUsed: () => {},
+          }),
+        } as unknown as Response
+        await sendResponseSyncOrAsync(nodeReq, nodeRes, fastRes)
+        return
+      }
+      if (req.url === '/locked') {
+        const stream = new ReadableStream<Uint8Array>({ start() {} })
+        stream.getReader()
+        const fastRes = {
+          [NEXT_RESPONSE_FAST_SEND]: () => ({
+            status: 200,
+            statusText: '',
+            rawStream: stream,
+            defaultContentType: undefined,
+            headers: undefined,
+            headersInit: undefined,
+            markUsed: () => {},
+          }),
+        } as unknown as Response
+        try {
+          await sendResponseSyncOrAsync(nodeReq, nodeRes, fastRes)
+        } catch {
+          lockedHeadersSent = res.headersSent
+          if (!res.headersSent) {
+            res.statusCode = 500
+            res.end('locked-500')
+          }
+        }
+        return
+      }
+      if (req.url === '/string-chunk') {
+        const stream = new ReadableStream({
+          start(controller) {
+            controller.enqueue('not-uint8array')
+            controller.close()
+          },
+        }) as unknown as ReadableStream<Uint8Array>
+        const fastRes = {
+          [NEXT_RESPONSE_FAST_SEND]: () => ({
+            status: 200,
+            statusText: '',
+            rawStream: stream,
+            defaultContentType: undefined,
+            headers: undefined,
+            headersInit: undefined,
+            markUsed: () => {},
+          }),
+        } as unknown as Response
+        try {
+          await sendResponseSyncOrAsync(nodeReq, nodeRes, fastRes)
+        } catch {
+          stringChunkRejected = true
+        }
+        return
+      }
+    })
+
+    const baseUrl = await listen(server)
+    const emptyRes = await fetch(`${baseUrl}/empty`)
+    expect(emptyRes.status).toBe(200)
+    expect(emptyRes.headers.get('content-length')).toBe('0')
+    expect(emptyRes.headers.get('transfer-encoding')).toBeNull()
+
+    const lockedRes = await fetch(`${baseUrl}/locked`)
+    expect(lockedHeadersSent).toBe(false)
+    expect(lockedRes.status).toBe(500)
+    expect(await lockedRes.text()).toBe('locked-500')
+
+    await expect(fetch(`${baseUrl}/string-chunk`)).rejects.toThrow()
+    expect(stringChunkRejected).toBe(true)
+  })
 })
