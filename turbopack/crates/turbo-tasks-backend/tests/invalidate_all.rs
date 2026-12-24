@@ -211,7 +211,7 @@ fn create_input() -> Vc<Input> {
 
 #[turbo_tasks::function]
 async fn state_dependent(input: ResolvedVc<Input>, index: u32) -> Result<Vc<u32>> {
-    Ok(Vc::cell(*input.await?.get() + index))
+    Ok(Vc::cell(input.await?.get() + index))
 }
 
 #[turbo_tasks::function(operation, root)]

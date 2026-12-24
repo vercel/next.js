@@ -1,10 +1,11 @@
-import { mkdtemp, readFile } from 'fs/promises'
+import { mkdir, mkdtemp, readFile, writeFile } from 'fs/promises'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { setGlobal } from '../trace/shared'
 import {
   recordFrameworkVersion,
   updateBuildDiagnostics,
+  updateIncrementalBuildMetrics,
 } from './build-diagnostics'
 
 async function readBuildDiagnostics(dir: string) {
@@ -63,5 +64,34 @@ describe('build-diagnostics', () => {
       experimentalBuildMode: 'compile',
       useBuildWorker: 'false',
     })
+  })
+
+  it('recovers when existing diagnostics files are empty or truncated', async () => {
+    const tmpDir = await mkdtemp(join(tmpdir(), 'build-diagnostics'))
+    setGlobal('distDir', tmpDir)
+
+    const diagnosticsDir = join(tmpDir, 'diagnostics')
+    await mkdir(diagnosticsDir, { recursive: true })
+    await writeFile(join(diagnosticsDir, 'build-diagnostics.json'), '')
+    await writeFile(
+      join(diagnosticsDir, 'incremental-build-diagnostics.json'),
+      '{"changedAppPaths":'
+    )
+
+    await updateBuildDiagnostics({ buildStage: 'start' })
+    expect(await readBuildDiagnostics(tmpDir)).toEqual({
+      buildStage: 'start',
+      buildOptions: {},
+    })
+
+    await updateIncrementalBuildMetrics({ changedAppPaths: ['/'] })
+    expect(
+      JSON.parse(
+        await readFile(
+          join(diagnosticsDir, 'incremental-build-diagnostics.json'),
+          'utf8'
+        )
+      )
+    ).toEqual({ changedAppPaths: ['/'] })
   })
 })

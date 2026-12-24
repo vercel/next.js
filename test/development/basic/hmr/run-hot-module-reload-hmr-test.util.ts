@@ -1,5 +1,5 @@
 import { join } from 'path'
-import { getBrowserBodyText, retry, waitFor } from 'next-test-utils'
+import { getBrowserBodyText, retry } from 'next-test-utils'
 import { nextTestSetup } from 'e2e-utils'
 
 export function runHotModuleReloadHmrTest(nextConfig: {
@@ -268,20 +268,21 @@ export function runHotModuleReloadHmrTest(nextConfig: {
         // Change the page
         await next.patchFile(pagePath, editedContent)
 
-        // wait for 5 seconds
-        await waitFor(5000)
+        let editedClientClassName: string | null = null
+        await retry(async () => {
+          // Check whether the this page has reloaded or not.
+          const editedDiv =
+            await secondBrowser.elementByCss('#dynamic-component')
+          editedClientClassName = await editedDiv.getAttribute('class')
+          const editedFontSize = await editedDiv.getComputedCss('font-size')
+          const browserHtml = await secondBrowser.eval(
+            'document.documentElement.innerHTML'
+          )
 
-        // Check whether the this page has reloaded or not.
-        const editedDiv = await secondBrowser.elementByCss('#dynamic-component')
-        const editedClientClassName = await editedDiv.getAttribute('class')
-        const editedFontSize = await editedDiv.getComputedCss('font-size')
-        const browserHtml = await secondBrowser.eval(
-          'document.documentElement.innerHTML'
-        )
-
-        expect(editedFontSize).toBe('200px')
-        expect(browserHtml.includes('font-size:200px')).toBe(true)
-        expect(browserHtml.includes('font-size:100px')).toBe(false)
+          expect(editedFontSize).toBe('200px')
+          expect(browserHtml.includes('font-size:200px')).toBe(true)
+          expect(browserHtml.includes('font-size:100px')).toBe(false)
+        }, 10_000)
 
         const editedHtml = await next.render(
           basePath + '/hmr/dynamic-component'

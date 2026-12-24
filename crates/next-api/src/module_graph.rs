@@ -6,6 +6,7 @@ use bincode::{Decode, Encode};
 use either::Either;
 use futures::join;
 use next_core::{
+    FEDERATION_SSR_STUB_MODIFIER,
     next_client_reference::{
         ClientReference, ClientReferenceGraphResult, ClientReferenceType, ServerEntries,
         find_server_entries,
@@ -962,5 +963,107 @@ pub async fn validate_pages_css_imports(
         .try_join()
         .await?;
 
+    Ok(())
+}
+
+#[turbo_tasks::value(shared)]
+struct StaticFederationSsrImportIssue {
+    importer: ResolvedVc<Box<dyn Module>>,
+}
+
+#[async_trait]
+#[turbo_tasks::value_impl]
+impl Issue for StaticFederationSsrImportIssue {
+    fn severity(&self) -> IssueSeverity {
+        IssueSeverity::Error
+    }
+
+    fn stage(&self) -> IssueStage {
+        IssueStage::ProcessModule
+    }
+
+    async fn file_path(&self) -> Result<FileSystemPath> {
+        Ok(self.importer.ident().await?.path.clone())
+    }
+
+    async fn title(&self) -> Result<StyledString> {
+        Ok(StyledString::Text(rcstr!(
+            "A static Module Federation import cannot be compiled for server rendering"
+        )))
+    }
+
+    async fn description(&self) -> Result<Option<StyledString>> {
+        Ok(Some(StyledString::Text(rcstr!(
+            "Load the remote in browser-only code, for example from a Client Component using \
+             next/dynamic with ssr: false, or dynamically import the remote in useEffect."
+        ))))
+    }
+}
+
+#[turbo_tasks::function]
+async fn validate_federation_ssr_imports_in_layer(
+    graph: ResolvedVc<ModuleGraphLayer>,
+) -> Result<()> {
+    let graph = graph.await?;
+    let Some(layer) = graph.graphs.first() else {
+        return Ok(());
+    };
+    let mut importers_by_target = OrderedAutoMap::<_, FxIndexSet<_>>::new();
+    graph.traverse_edges_dfs(
+        layer.chunk_group_modules(),
+        &mut (),
+        |parent, target, _| {
+            // An ordinary import or re-export is a parallel dependency. A dynamic
+            // import has a separate chunk group, and the module-ID reference used
+            // by next/dynamic has no chunking edge.
+            if let Some((importer, edge)) = parent
+                && matches!(edge.chunking_type, ChunkingType::Parallel { .. })
+            {
+                importers_by_target
+                    .entry(target)
+                    .or_default()
+                    .insert(importer);
+            }
+            Ok(GraphTraversalAction::Continue)
+        },
+        |_, _, _| Ok(()),
+        /* include_traced= */ false,
+        /* include_unused= */ true,
+    )?;
+
+    let invalid_targets = importers_by_target
+        .into_iter()
+        .map(async |(target, importers)| {
+            let is_ssr_stub = target
+                .ident()
+                .await?
+                .modifiers
+                .contains(&FEDERATION_SSR_STUB_MODIFIER);
+            Ok(is_ssr_stub.then_some(importers))
+        })
+        .try_join()
+        .await?;
+    let invalid_importers: FxIndexSet<_> =
+        invalid_targets.into_iter().flatten().flatten().collect();
+    for importer in invalid_importers {
+        StaticFederationSsrImportIssue { importer }
+            .resolved_cell()
+            .emit();
+    }
+    Ok(())
+}
+
+/// Validate each graph layer once. Only SSR resolution can create the marked
+/// stub, so a graph containing browser modules can be checked without rejecting
+/// real client federation imports.
+#[turbo_tasks::function]
+pub async fn validate_federation_ssr_imports(graph: ResolvedVc<ModuleGraph>) -> Result<()> {
+    graph
+        .iter_graphs()
+        .await?
+        .iter()
+        .map(|graph| validate_federation_ssr_imports_in_layer(graph.connect()).as_side_effect())
+        .try_join()
+        .await?;
     Ok(())
 }

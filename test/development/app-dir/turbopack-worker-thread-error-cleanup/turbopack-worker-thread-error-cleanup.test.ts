@@ -12,9 +12,8 @@ describe('turbopack worker thread error cleanup', () => {
     expect((await next.render$('/'))('p').text()).toBe('initial')
 
     await next.patchFile('input.probe', 'throw')
-    await waitFor(1000)
-    await next.fetch('/')
     await retry(async () => {
+      await next.fetch('/')
       expect(next.cliOutput).toContain('EXPECTED_WORKER_THREAD_LOADER_ERROR')
     }, 30_000)
 

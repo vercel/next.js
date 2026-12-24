@@ -82,12 +82,13 @@ func (s *directState) choose(r *http.Request) *goUpstream {
 		return nil
 	}
 	d := s.table.Decide(routing.Request{
-		Method:        r.Method,
-		Target:        r.RequestURI,
-		Proto:         r.Proto,
-		Host:          r.Host,
-		Header:        r.Header,
-		ContentLength: r.ContentLength,
+		Method:   r.Method,
+		Target:   r.RequestURI,
+		Proto:    r.Proto,
+		Host:     r.Host,
+		Header:   r.Header,
+		Chunked:  len(r.TransferEncoding) > 0,
+		Trailers: len(r.Trailer) > 0,
 	})
 	// A route's worker is missing until Node has started it: the first
 	// request to a route goes through Node, which starts it and then
@@ -282,6 +283,9 @@ func (f *switchyard) newDirectProxy(public *net.TCPAddr, upstreamIdle time.Durat
 		// answers its error page. So a GET handler that does its work and
 		// then crashes can run twice here. Requests Go would also resend for
 		// their Idempotency-Key header go to Node (routing.headersNodeHandles).
+		//
+		// Known difference, also on the way to Node: a client's
+		// "Content-Length: 0" on GET, HEAD, DELETE or OPTIONS isn't passed on.
 		Transport: &http.Transport{
 			Proxy:               nil,
 			DialContext:         (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
@@ -297,9 +301,6 @@ func (f *switchyard) newDirectProxy(public *net.TCPAddr, upstreamIdle time.Durat
 			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
-			if r.Context().Err() != nil {
-				return
-			}
 			attempt := attemptOf(r.Context())
 			// The worker is gone and never saw the request (Node hasn't told
 			// us yet): hand it to Node, as if the worker weren't ready.
@@ -316,7 +317,17 @@ func (f *switchyard) newDirectProxy(public *net.TCPAddr, upstreamIdle time.Durat
 				f.node.ServeHTTP(attempt.ResponseWriter, attempt.request)
 				return
 			}
-			proxyErrorLog.Printf("route.go worker %s: %v", attempt.up.address, err)
+			// As on the way to Node, nothing is logged when the client left or
+			// its upload timed out.
+			if r.Context().Err() == nil {
+				proxyErrorLog.Printf("route.go worker %s: %v", attempt.up.address, err)
+			}
+			// Known difference: the client also gets the 500 when its own upload
+			// failed, where Node answers 408 (timed out) or 400 (broke off). And
+			// when the worker fails while the upload is paused, the 500 waits
+			// until the client sends more, ends its side, or times out: Go's
+			// Transport reports the failure only then.
+			//
 			// TODO: answer with Node's error page, as without Switchyard. Node
 			// renders that page per request, so Switchyard would have to hand
 			// the request back to Node together with a report that the worker

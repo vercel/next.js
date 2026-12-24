@@ -32,7 +32,7 @@ impl TsConfigReference {
 
 #[turbo_tasks::value_impl]
 impl ModuleReference for TsConfigReference {
-    #[turbo_tasks::function]
+    #[turbo_tasks::plain_function]
     async fn resolve_reference(&self) -> Result<Vc<ModuleResolveResult>> {
         Ok(*ModuleResolveResult::module(ResolvedVc::upcast(
             TsConfigModuleAsset::new(
@@ -69,7 +69,7 @@ impl TsReferencePathAssetReference {
 
 #[turbo_tasks::value_impl]
 impl ModuleReference for TsReferencePathAssetReference {
-    #[turbo_tasks::function]
+    #[turbo_tasks::plain_function]
     async fn resolve_reference(&self) -> Result<Vc<ModuleResolveResult>> {
         let origin = self.origin.into_trait_ref().await?;
         Ok(
@@ -115,7 +115,7 @@ impl TsReferenceTypeAssetReference {
 
 #[turbo_tasks::value_impl]
 impl ModuleReference for TsReferenceTypeAssetReference {
-    #[turbo_tasks::function]
+    #[turbo_tasks::plain_function]
     fn resolve_reference(&self) -> Vc<ModuleResolveResult> {
         type_resolve(
             *self.origin,

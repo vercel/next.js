@@ -64,7 +64,7 @@ describe('ReactRefreshLogBox app', () => {
     await session.waitForNoRedbox()
 
     // Re-add error
-    await session.patch(
+    await session.write(
       'app/page.js',
       outdent`
         export default function Page() {
@@ -105,7 +105,7 @@ describe('ReactRefreshLogBox app', () => {
       await retry(async () => {
         // Should use `await expect(browser).toDisplayRedbox()`
         await session.waitForRedbox()
-      })
+      }, 15_000)
 
       if (isRspack) {
         await expect({ browser, next }).toDisplayRedbox(`

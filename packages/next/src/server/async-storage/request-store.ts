@@ -134,7 +134,7 @@ export type RequestStoreInputs = {
   onUpdateCookies: ((cookies: string[]) => void) | undefined
   url: { pathname: string; search?: string }
   rootParams: Params
-  implicitTags: ImplicitTags
+  implicitTags: ImplicitTags | (() => ImplicitTags)
   resumeDataCache: ResumeDataCache | null
   previewProps: WrapperRenderOpts['previewProps']
   isHmrRefresh: boolean | undefined
@@ -221,7 +221,7 @@ export function createRequestStoreForRender(
 export function createRequestStoreForAPI(
   req: RequestContext['req'],
   url: RequestContext['url'],
-  implicitTags: RequestContext['implicitTags'],
+  implicitTags: ImplicitTags | (() => ImplicitTags),
   onUpdateCookies: RenderOpts['onUpdateCookies'],
   previewProps: WrapperRenderOpts['previewProps'],
   hmrRefreshHash: string | undefined
@@ -250,107 +250,150 @@ export function createRequestStoreForAPI(
  * `'use cache'` deadlock probe worker that don't have a real `req`/`res` pair
  * but do have a forwarded snapshot of the outer request's headers etc.
  */
-export function createRequestStore(inputs: RequestStoreInputs): RequestStore {
-  const {
-    phase,
-    headers,
-    onUpdateCookies,
-    url,
-    rootParams,
-    implicitTags,
-    resumeDataCache,
-    previewProps,
-    isHmrRefresh,
-    serverComponentsHmrCache,
-    hmrRefreshHash,
-    stagedFallbackParams,
-  } = inputs
+const REQUEST_STORE_IMPL = Symbol('next.requestStoreImpl')
 
-  const cache: {
-    headers?: ReadonlyHeaders
-    cookies?: ReadonlyRequestCookies
-    mutableCookies?: ResponseCookies
-    userspaceMutableCookies?: ResponseCookies
-    draftMode?: DraftModeProvider
-  } = {}
+class RequestStoreImpl implements RequestStore {
+  public readonly type = 'request' as const
+  public phase: RequestStore['phase']
+  public readonly url: { readonly pathname: string; readonly search: string }
+  public readonly rootParams: Params
+  public resumeDataCache: ResumeDataCache | null
+  public readonly isHmrRefresh?: boolean
+  public readonly serverComponentsHmrCache?: ServerComponentsHmrCache
+  public readonly hmrRefreshHash?: string
+  public readonly stagedFallbackParams?: ReadonlySet<string> | null
+  public usedDynamic = false
 
-  return {
-    type: 'request',
-    phase,
-    implicitTags,
-    // Rather than just using the whole `url` here, we pull the parts we want
-    // to ensure we don't use parts of the URL that we shouldn't. This also
-    // lets us avoid requiring an empty string for `search` in the type.
-    url: { pathname: url.pathname, search: url.search ?? '' },
-    rootParams,
-    get headers() {
-      if (!cache.headers) {
-        // Seal the headers object that'll freeze out any methods that could
-        // mutate the underlying data.
-        cache.headers = getHeaders(headers)
-      }
+  private _rawHeaders: Headers | IncomingHttpHeaders
+  private _onUpdateCookies: ((cookies: string[]) => void) | undefined
+  private _previewProps: WrapperRenderOpts['previewProps']
+  private _implicitTagsSource: ImplicitTags | (() => ImplicitTags)
+  private _implicitTags: ImplicitTags | undefined
+  private _headers: ReadonlyHeaders | undefined
+  private _cookies: ReadonlyRequestCookies | undefined
+  private _mutableCookies: ResponseCookies | undefined
+  private _userspaceMutableCookies: ResponseCookies | undefined
+  private _draftMode: DraftModeProvider | undefined
 
-      return cache.headers
-    },
-    get cookies() {
-      if (!cache.cookies) {
-        // if middleware is setting cookie(s), then include those in
-        // the initial cached cookies so they can be read in render
-        const requestCookies = new RequestCookies(HeadersAdapter.from(headers))
+  readonly [REQUEST_STORE_IMPL] = true
 
-        mergeMiddlewareCookies(headers, requestCookies)
-
-        // Seal the cookies object that'll freeze out any methods that could
-        // mutate the underlying data.
-        cache.cookies = RequestCookiesAdapter.seal(requestCookies)
-      }
-
-      return cache.cookies
-    },
-    set cookies(value: ReadonlyRequestCookies) {
-      cache.cookies = value
-    },
-    get mutableCookies() {
-      if (!cache.mutableCookies) {
-        const mutableCookies = getMutableCookies(headers, onUpdateCookies)
-
-        mergeMiddlewareCookies(headers, mutableCookies)
-
-        cache.mutableCookies = mutableCookies
-      }
-      return cache.mutableCookies
-    },
-    get userspaceMutableCookies() {
-      if (!cache.userspaceMutableCookies) {
-        const userspaceMutableCookies =
-          createCookiesWithMutableAccessCheck(this)
-        cache.userspaceMutableCookies = userspaceMutableCookies
-      }
-      return cache.userspaceMutableCookies
-    },
-    get draftMode() {
-      if (!cache.draftMode) {
-        cache.draftMode = new DraftModeProvider(
-          previewProps,
-          headers,
-          this.cookies,
-          this.mutableCookies
-        )
-      }
-
-      return cache.draftMode
-    },
-    resumeDataCache: resumeDataCache ?? null,
-    isHmrRefresh,
-    serverComponentsHmrCache:
-      serverComponentsHmrCache ||
+  constructor(inputs: RequestStoreInputs) {
+    this.phase = inputs.phase
+    this.url = {
+      pathname: inputs.url.pathname,
+      search: inputs.url.search ?? '',
+    }
+    this.rootParams = inputs.rootParams
+    this.resumeDataCache = inputs.resumeDataCache ?? null
+    this.isHmrRefresh = inputs.isHmrRefresh
+    this.serverComponentsHmrCache =
+      inputs.serverComponentsHmrCache ||
       // TODO(as-any): pre-existing cast, not yet reviewed
       // eslint-disable-next-line @next/internal/no-as-any
-      (globalThis as any).__serverComponentsHmrCache,
-    hmrRefreshHash,
-    stagedFallbackParams,
-    usedDynamic: false,
+      (globalThis as any).__serverComponentsHmrCache
+    this.hmrRefreshHash = inputs.hmrRefreshHash
+    this.stagedFallbackParams = inputs.stagedFallbackParams
+
+    this._rawHeaders = inputs.headers
+    this._onUpdateCookies = inputs.onUpdateCookies
+    this._previewProps = inputs.previewProps
+    this._implicitTagsSource = inputs.implicitTags
+    if (typeof inputs.implicitTags !== 'function') {
+      this._implicitTags = inputs.implicitTags
+    }
   }
+
+  get implicitTags(): ImplicitTags {
+    if (!this._implicitTags) {
+      this._implicitTags = (this._implicitTagsSource as () => ImplicitTags)()
+    }
+    return this._implicitTags
+  }
+
+  get headers(): ReadonlyHeaders {
+    if (!this._headers) {
+      this._headers = getHeaders(this._rawHeaders)
+    }
+    return this._headers
+  }
+
+  get cookies(): ReadonlyRequestCookies {
+    if (!this._cookies) {
+      const requestCookies = new RequestCookies(
+        HeadersAdapter.from(this._rawHeaders)
+      )
+      mergeMiddlewareCookies(this._rawHeaders, requestCookies)
+      this._cookies = RequestCookiesAdapter.seal(requestCookies)
+    }
+    return this._cookies
+  }
+
+  set cookies(value: ReadonlyRequestCookies) {
+    this._cookies = value
+  }
+
+  get mutableCookies(): ResponseCookies {
+    if (!this._mutableCookies) {
+      const mutableCookies = getMutableCookies(
+        this._rawHeaders,
+        this._onUpdateCookies
+      )
+      mergeMiddlewareCookies(this._rawHeaders, mutableCookies)
+      this._mutableCookies = mutableCookies
+    }
+    return this._mutableCookies
+  }
+
+  get userspaceMutableCookies(): ResponseCookies {
+    if (!this._userspaceMutableCookies) {
+      this._userspaceMutableCookies = createCookiesWithMutableAccessCheck(this)
+    }
+    return this._userspaceMutableCookies
+  }
+
+  get draftMode(): DraftModeProvider {
+    if (!this._draftMode) {
+      this._draftMode = new DraftModeProvider(
+        this._previewProps,
+        this._rawHeaders,
+        this.cookies,
+        this.mutableCookies
+      )
+    }
+    return this._draftMode
+  }
+
+  getAccessedMutableCookiesInternal(): ResponseCookies | undefined {
+    if (this._mutableCookies) return this._mutableCookies
+    const h = this._rawHeaders
+    if (
+      'x-middleware-set-cookie' in h &&
+      typeof h['x-middleware-set-cookie'] === 'string' &&
+      h['x-middleware-set-cookie'].length > 0
+    ) {
+      return this.mutableCookies
+    }
+    return undefined
+  }
+}
+
+export function createRequestStore(inputs: RequestStoreInputs): RequestStore {
+  return new RequestStoreImpl(inputs)
+}
+
+/**
+ * Returns `store.mutableCookies` only if it was already materialized (e.g. via
+ * `cookies()` or `draftMode()`) or if middleware provided cookies via
+ * `x-middleware-set-cookie`. Avoids triggering lazy cookie parsing and adapter
+ * allocation on requests that never touch cookies.
+ */
+export function getAccessedMutableCookies(
+  store: RequestStore
+): ResponseCookies | undefined {
+  if (REQUEST_STORE_IMPL in store) {
+    return (store as RequestStoreImpl).getAccessedMutableCookiesInternal()
+  }
+  return store.mutableCookies
 }
 
 export function synchronizeMutableCookies(store: RequestStore) {

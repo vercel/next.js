@@ -21,7 +21,7 @@ use turbopack_core::{
     chunk::{ChunkingContext, ModuleChunkItemIdExt, UnusedReferences},
     ident::AssetIdent,
     issue::{IssueExt, IssueSeverity, analyze::AnalyzeIssue},
-    module::{Module, ModuleSideEffects},
+    module::{ExportBinding, ExportBindings, Module, ModuleSideEffects},
     module_graph::binding_usage_info::ModuleExportUsageInfo,
     reference::ModuleReference,
     resolve::ModulePart,
@@ -38,7 +38,10 @@ use crate::{
     magic_identifier::MAGIC_IDENTIFIER_DEFAULT_EXPORT_ATOM,
     module_fragments::part::module::EcmascriptModulePartAsset,
     references::esm::{
-        base::{EsmAssetReference, ImportSource, ReferencedAsset, ReferencedAssetIdent},
+        base::{
+            EsmAssetReference, ImportSource, ReferencedAsset, ReferencedAssetIdent,
+            can_capture_export_value,
+        },
         mangle::mangled_export_names,
     },
     runtime_functions::{TURBOPACK_DYNAMIC, TURBOPACK_ESM, TURBOPACK_ESM_REEXPORT},
@@ -272,14 +275,14 @@ async fn handle_declared_export(
     match export {
         EsmExport::ImportedBinding(reference, name, _) => {
             if let ReferencedAsset::Some(module) =
-                ReferencedAsset::from_resolve_result(reference.resolve_reference()).await?
+                ReferencedAsset::from_resolve_result(reference.resolve_reference().await?).await?
             {
                 return Ok(ControlFlow::Continue((*module, name.clone())));
             }
         }
         EsmExport::ImportedNamespace(reference) => {
             if let ReferencedAsset::Some(module) =
-                ReferencedAsset::from_resolve_result(reference.resolve_reference()).await?
+                ReferencedAsset::from_resolve_result(reference.resolve_reference().await?).await?
             {
                 return Ok(ControlFlow::Break(FollowExportsResult {
                     module,
@@ -393,7 +396,7 @@ async fn get_all_export_names(
         .map(async |esm_ref| {
             Ok(
                 if let ReferencedAsset::Some(m) =
-                    ReferencedAsset::from_resolve_result(esm_ref.resolve_reference()).await?
+                    ReferencedAsset::from_resolve_result(esm_ref.resolve_reference().await?).await?
                 {
                     Some(expand_star_exports(**esm_ref, *m))
                 } else {
@@ -461,7 +464,8 @@ pub async fn expand_star_exports(
                 }
                 for esm_ref in exports.star_exports.iter() {
                     if let ReferencedAsset::Some(asset) =
-                        &ReferencedAsset::from_resolve_result(esm_ref.resolve_reference()).await?
+                        &ReferencedAsset::from_resolve_result(esm_ref.resolve_reference().await?)
+                            .await?
                         && checked_modules.insert(*asset)
                     {
                         queue.push((*esm_ref, *asset, asset.get_exports()));
@@ -567,6 +571,42 @@ pub struct ExpandedExports {
     pub dynamic_exports: Vec<ResolvedVc<Box<dyn EcmascriptChunkPlaceable>>>,
 }
 
+/// Describes `exports` for [`Module::export_bindings`], which the whole-graph export usage analysis
+/// uses to follow re-exports to the binding they forward.
+///
+/// A plain function rather than a turbo task: every caller is already the `export_bindings` task of
+/// one module, so caching this as well would only add a second task per module.
+pub async fn esm_export_bindings(exports: Vc<EcmascriptExports>) -> Result<ExportBindings> {
+    let EcmascriptExports::EsmExports(exports) = &*exports.await? else {
+        return Ok(ExportBindings::default());
+    };
+    let exports = exports.await?;
+    Ok(ExportBindings {
+        describes_exports: true,
+        exports: FrozenMap::from(
+            exports
+                .exports
+                .iter()
+                .map(|(name, export)| {
+                    let binding = match export {
+                        EsmExport::LocalBinding(binding) => ExportBinding::Local {
+                            is_constant: binding.liveness == Liveness::Constant,
+                            maybe_uses_this: binding.maybe_uses_this,
+                        },
+                        EsmExport::ImportedBinding(reference, name, _) => ExportBinding::Reexport {
+                            reference: *reference,
+                            name: name.clone(),
+                        },
+                        EsmExport::ImportedNamespace(_) | EsmExport::Error => ExportBinding::Opaque,
+                    };
+                    (name.clone(), binding)
+                })
+                .collect::<Vec<_>>(),
+        ),
+        star_reexports: exports.star_exports.clone(),
+    })
+}
+
 #[turbo_tasks::value_impl]
 impl EsmExports {
     /// Creates an EsmExports that re-exports all exports from another module.
@@ -621,7 +661,7 @@ impl EsmExports {
             // TODO(PACK-2176): we probably need to handle re-exporting from external
             // modules.
             let ReferencedAsset::Some(asset) =
-                &ReferencedAsset::from_resolve_result(esm_ref.resolve_reference()).await?
+                &ReferencedAsset::from_resolve_result(esm_ref.resolve_reference().await?).await?
             else {
                 continue;
             };
@@ -662,7 +702,7 @@ async fn compact_reference_target(
     scope_hoisting_context: ScopeHoistingContext<'_>,
 ) -> Result<Option<(NamespaceKey, ResolvedVc<Box<dyn EcmascriptChunkPlaceable>>)>> {
     let referenced_asset =
-        ReferencedAsset::from_resolve_result(reference.resolve_reference()).await?;
+        ReferencedAsset::from_resolve_result(reference.resolve_reference().await?).await?;
     let Some(ReferencedAssetIdent::Module {
         ctxt,
         import_source:
@@ -814,7 +854,7 @@ async fn build_compact_reexports(
         };
 
         let referenced_asset =
-            ReferencedAsset::from_resolve_result(esm_ref.resolve_reference()).await?;
+            ReferencedAsset::from_resolve_result(esm_ref.resolve_reference().await?).await?;
         let Some(ReferencedAssetIdent::Module {
             ctxt,
             export: Some(imported_key),
@@ -1318,11 +1358,32 @@ impl EsmExports {
                 }
                 EsmExport::ImportedBinding(esm_ref, name, mutable) => {
                     let referenced_asset =
-                        ReferencedAsset::from_resolve_result(esm_ref.resolve_reference()).await?;
-                    referenced_asset
+                        ReferencedAsset::from_resolve_result(esm_ref.resolve_reference().await?)
+                            .await?;
+                    let ident = referenced_asset
                         .get_ident(chunking_context, Some(name.clone()), scope_hoisting_context)
+                        .await?;
+                    // Whether a re-export read through another module's namespace can be captured
+                    // as a value, see `can_capture_export_value`.
+                    let can_value_bind = match (&referenced_asset, &ident) {
+                        (
+                            ReferencedAsset::Some(module),
+                            Some(ReferencedAssetIdent::Module {
+                                import_source: ImportSource::Module { asset, .. },
+                                ..
+                            }),
+                        ) => can_capture_export_value(
+                            *asset,
+                            *module,
+                            name.clone(),
+                            chunking_context,
+                        )
                         .await?
-                        .map(|ident| {
+                        .value_binding_name
+                        .is_some(),
+                        _ => false,
+                    };
+                    ident.map(|ident| {
                             let expr = ident.as_expr_individual(DUMMY_SP);
                             let read_expr = expr.map_either(Expr::from, Expr::from).into_inner();
                             use crate::references::esm::base::ReferencedAssetIdent;
@@ -1358,6 +1419,13 @@ impl EsmExports {
                                     }
                                 },
                                 ReferencedAssetIdent::Module { .. } => {
+                                    // See if we can capture the module export as a 'value' to re-export it
+                                    if !*mutable
+                                        && can_value_bind
+                                        && !export_usage_info.is_circuit_breaker
+                                    {
+                                        return ExportBinding::Value(read_expr);
+                                    }
                                     // Otherwise we need to bind as a getter to preserve the 'liveness' of the other modules bindings.
                                     // TODO: If this becomes important it might be faster to use the runtime to copy PropertyDescriptors across modules
                                     // since that would reduce allocations and optimize access. We could do this by passing the module-id up.
@@ -1385,7 +1453,8 @@ impl EsmExports {
                 }
                 EsmExport::ImportedNamespace(esm_ref) => {
                     let referenced_asset =
-                        ReferencedAsset::from_resolve_result(esm_ref.resolve_reference()).await?;
+                        ReferencedAsset::from_resolve_result(esm_ref.resolve_reference().await?)
+                            .await?;
                     referenced_asset
                         .get_ident(chunking_context, None, scope_hoisting_context)
                         .await?

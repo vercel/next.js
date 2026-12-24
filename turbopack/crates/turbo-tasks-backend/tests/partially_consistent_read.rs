@@ -60,7 +60,7 @@ fn make_holder_operation() -> Vc<Holder> {
 /// Re-executes on every state change, and reads `outer_operation` eventually consistently.
 #[turbo_tasks::function(operation, root)]
 async fn reader_operation(holder: ResolvedVc<Holder>) -> Result<Vc<u32>> {
-    let _ = *holder.await?.state.get();
+    let _ = holder.await?.state.get();
     outer_operation(holder).connect().await?;
     Ok(Vc::cell(CHILD_DONE.load(Ordering::SeqCst)))
 }
@@ -75,7 +75,7 @@ async fn outer_operation(holder: ResolvedVc<Holder>) -> Result<Vc<()>> {
 
 #[turbo_tasks::function]
 async fn slow_child(holder: Vc<Holder>) -> Result<Vc<()>> {
-    let value = *holder.await?.state.get();
+    let value = holder.await?.state.get();
     tokio::time::sleep(Duration::from_millis(200)).await;
     CHILD_DONE.store(value, Ordering::SeqCst);
     Ok(Vc::cell(()))

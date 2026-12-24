@@ -23,7 +23,7 @@ export interface ImplicitTags {
   readonly expirationsByCacheKind: Map<string, LazyResult<number>>
 }
 
-const getDerivedTags = (pathname: string): string[] => {
+export const getDerivedTags = (pathname: string): string[] => {
   const derivedTags: string[] = [`/layout`]
 
   // we automatically add the current path segments as tags
@@ -80,17 +80,18 @@ function createTagsExpirationsByCacheKind(
   return expirationsByCacheKind
 }
 
-export async function getImplicitTags(
+export function getImplicitTagsSync(
   page: string,
   pathname: string,
-  fallbackRouteParams: null | OpaqueFallbackRouteParams
-): Promise<ImplicitTags> {
+  fallbackRouteParams: null | OpaqueFallbackRouteParams,
+  precomputedDerivedTags?: readonly string[]
+): ImplicitTags {
   const tags = new Set<string>()
 
   // Add the derived tags from the page. Encode each tag so a non-ASCII
   // pathname doesn't trip header validation when written to
   // `x-next-cache-tags`. Idempotent on already-ASCII input.
-  const derivedTags = getDerivedTags(page)
+  const derivedTags = precomputedDerivedTags ?? getDerivedTags(page)
   for (let tag of derivedTags) {
     tag = encodeHeaderSafe(`${NEXT_CACHE_IMPLICIT_TAG_ID}${tag}`)
     tags.add(tag)
@@ -116,4 +117,12 @@ export async function getImplicitTags(
     tags: tagsArray,
     expirationsByCacheKind: createTagsExpirationsByCacheKind(tagsArray),
   }
+}
+
+export async function getImplicitTags(
+  page: string,
+  pathname: string,
+  fallbackRouteParams: null | OpaqueFallbackRouteParams
+): Promise<ImplicitTags> {
+  return getImplicitTagsSync(page, pathname, fallbackRouteParams)
 }
