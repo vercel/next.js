@@ -122,6 +122,8 @@ List retained requests for a route:
 next experimental-request-insights list --route /reports
 ```
 
+Add `--longer-than=2s` to show only requests whose total duration exceeds two seconds. You can use `ms`, `s`, or `m` units. A matching request may include cold compilation; inspect it with `get` before attributing the delay. When Request Insights is enabled, [`next check route`](/docs/app/api-reference/cli/next#next-check-options) also warns automatically if a checked route's non-compile server work exceeds 1 s and prints the `get` command for that request.
+
 ```txt filename="Terminal"
 Showing 1 of 1 matching requests (newest first).
 /reports 3.65 s ok

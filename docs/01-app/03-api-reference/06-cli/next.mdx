@@ -232,6 +232,7 @@ Pass the routes a change can affect. For each route, the result shows:
 - **Status and errors.** The response status and the errors recorded while the route rendered on the server and loaded in the browser, with source-mapped stacks when the development server provides them. A `404` for a path that no route of the application serves fails the check. Warnings, such as an incompatible setting in `next.config`, are listed and do not fail the check.
 - **Validation.** With Cache Components, whether [instant navigation validation](/docs/app/guides/instant-navigation#validate-instant-navigation) passed, failed, was skipped, or was still running when the command stopped waiting. A request that bypasses the server caches skips validation.
 - **Rendering.** How the route rendered: `○ Static`, `◐ Partial Prerender` (with Cache Components) or `ƒ Dynamic`, the same labels as the route table of `next build`.
+- **Slow requests.** When [Request Insights](/docs/app/guides/request-insights) is enabled on the development server, a route whose server work exceeds 1 s (excluding cold compilation) prints a warning with the `next experimental-request-insights get` command to inspect its trace. Slow requests do not fail the check.
 
 When every route is clean, the result says what was checked and the command to run again, then lists once what was not covered: the browser errors when no browser ran, how many other routes the application has, layout and interactions (to test on `next dev` in a browser), and with Cache Components what a route's prefetch contains (`instant()`). It does not mention building: what needs a production build is listed [below](#development-or-a-production-build).
 
@@ -250,27 +251,28 @@ A route that waits on slow data takes that long to check.
 
 With `--json`, the result is a single JSON object:
 
-| Field                 | Description                                                                                                                                                                  |
-| --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ok`                  | `false` when an error was found.                                                                                                                                             |
-| `devServer`           | `running` when the project's development server was used, `started` when the command started one for the check.                                                              |
-| `routes[].route`      | The path or route pattern that was given.                                                                                                                                    |
-| `routes[].path`       | The path that was requested for a route pattern.                                                                                                                             |
-| `routes[].status`     | The response status, or `null` when the request failed.                                                                                                                      |
-| `routes[].redirect`   | Where the path redirected to. The destination is not checked.                                                                                                                |
-| `routes[].skipped`    | Why a route pattern was not requested, such as no path to request it with.                                                                                                   |
-| `routes[].servedBy`   | The route that rendered the path, when a rewrite or the proxy sent it to another route.                                                                                      |
-| `routes[].errors[]`   | The errors of the route, each with `name`, `message` and, when available, `stack`.                                                                                           |
-| `routes[].warnings[]` | Console warnings from the browser.                                                                                                                                           |
-| `routes[].validation` | `passed`, `failed`, `skipped` or `pending`.                                                                                                                                  |
-| `routes[].rendering`  | `static`, `partial-prerender` or `dynamic`.                                                                                                                                  |
-| `buildErrors[]`       | Compilation errors of the routes compiled so far.                                                                                                                            |
-| `configErrors[]`      | Warnings about `next.config`. They do not fail the check.                                                                                                                    |
-| `otherErrors[]`       | Server errors that no checked route was rendering.                                                                                                                           |
-| `notChecked`          | The application's routes that were not checked.                                                                                                                              |
-| `browser`             | `checked`, `skipped`, `not found`, `no page` when no path answered with a page to load, or `failed` when the browser that was found did not start (`browserError` says why). |
-| `browserFindings`     | How many errors and warnings the browser returned. `0` means the next check of the same routes can use `--no-browser` when only the server errors and validation are needed. |
-| `browserMs`           | How long the browser took, in milliseconds.                                                                                                                                  |
+| Field                  | Description                                                                                                                                                                  |
+| ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ok`                   | `false` when an error was found.                                                                                                                                             |
+| `devServer`            | `running` when the project's development server was used, `started` when the command started one for the check.                                                              |
+| `routes[].route`       | The path or route pattern that was given.                                                                                                                                    |
+| `routes[].path`        | The path that was requested for a route pattern.                                                                                                                             |
+| `routes[].status`      | The response status, or `null` when the request failed.                                                                                                                      |
+| `routes[].redirect`    | Where the path redirected to. The destination is not checked.                                                                                                                |
+| `routes[].skipped`     | Why a route pattern was not requested, such as no path to request it with.                                                                                                   |
+| `routes[].servedBy`    | The route that rendered the path, when a rewrite or the proxy sent it to another route.                                                                                      |
+| `routes[].errors[]`    | The errors of the route, each with `name`, `message` and, when available, `stack`.                                                                                           |
+| `routes[].warnings[]`  | Console warnings from the browser.                                                                                                                                           |
+| `routes[].slowRequest` | Present when Request Insights recorded non-compile server work exceeding 1 s: `requestId`, `durationMs`, and when a cold compile also ran, `compileMs` and `slowestWorkMs`.  |
+| `routes[].validation`  | `passed`, `failed`, `skipped` or `pending`.                                                                                                                                  |
+| `routes[].rendering`   | `static`, `partial-prerender` or `dynamic`.                                                                                                                                  |
+| `buildErrors[]`        | Compilation errors of the routes compiled so far.                                                                                                                            |
+| `configErrors[]`       | Warnings about `next.config`. They do not fail the check.                                                                                                                    |
+| `otherErrors[]`        | Server errors that no checked route was rendering.                                                                                                                           |
+| `notChecked`           | The application's routes that were not checked.                                                                                                                              |
+| `browser`              | `checked`, `skipped`, `not found`, `no page` when no path answered with a page to load, or `failed` when the browser that was found did not start (`browserError` says why). |
+| `browserFindings`      | How many errors and warnings the browser returned. `0` means the next check of the same routes can use `--no-browser` when only the server errors and validation are needed. |
+| `browserMs`            | How long the browser took, in milliseconds.                                                                                                                                  |
 
 The following options are available for `next check route`:
 
