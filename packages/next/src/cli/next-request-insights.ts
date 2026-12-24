@@ -15,6 +15,10 @@ import { printAndExit } from '../server/lib/utils'
 import { REQUEST_INSIGHTS_DEV_ENDPOINT } from '../shared/lib/constants'
 
 const DEFAULT_FETCH_LIMIT = 5
+// Agent-facing threshold for slow request hints.
+export const SLOW_REQUEST_MS = 1000
+// Work this long is worth reporting even when a cold compile dominates.
+export const SLOW_WORK_MS = 500
 const DEV_SERVER_DISCOVERY_TIMEOUT_MS = 1000
 const DEV_SERVER_DISCOVERY_RETRY_MS = 50
 
@@ -25,6 +29,7 @@ type DevServerOptions = {
 export type ListRequestInsightsOptions = DevServerOptions & {
   json?: boolean
   route?: string
+  longerThan?: number
   sort: 'newest' | 'start'
   limit: number
 }
@@ -43,10 +48,13 @@ export async function listRequestInsights(
     console.log(JSON.stringify(snapshot, null, 2))
     return
   }
-  const { route } = options
-  const requests = route
-    ? snapshot.requests.filter((request) => matchesRoute(request, route))
-    : snapshot.requests
+  const { route, longerThan } = options
+  const requests = snapshot.requests.filter(
+    (request) =>
+      (!route || matchesRoute(request, route)) &&
+      (longerThan === undefined ||
+        (request.durationMs !== undefined && request.durationMs > longerThan))
+  )
   const byStart = options.sort === 'start'
   // Both orders keep the most recent requests; `start` lays them out in
   // timeline order so overlapping work reads top to bottom.
@@ -68,9 +76,11 @@ export async function listRequestInsights(
 
   if (requests.length === 0) {
     console.log(
-      route
-        ? `No retained requests match "${route}".`
-        : 'No request insights captured yet.'
+      longerThan !== undefined
+        ? `No retained requests longer than ${formatDuration(longerThan)}${route ? ` match "${route}"` : ''}.`
+        : route
+          ? `No retained requests match "${route}".`
+          : 'No request insights captured yet.'
     )
     return
   }
@@ -176,6 +186,11 @@ function printRequestSummary(
         : `+${formatDuration(start + request.durationMs)}`
     console.log(`  timeline +${formatDuration(start)} to ${end}`)
   }
+  if ((request.durationMs ?? 0) > SLOW_REQUEST_MS) {
+    console.log(
+      `  slow: run \`npx --no-install next experimental-request-insights get ${displayId}\``
+    )
+  }
 
   const visibleFetches = request.fetches.slice(0, DEFAULT_FETCH_LIMIT)
   if (visibleFetches.length < request.fetches.length) {
@@ -250,6 +265,62 @@ function printRequestDetails(
       '  Shell readiness dominates this request. Component-level timing is not currently captured.'
     )
   }
+
+  printCompileAttribution(request)
+}
+
+export type CompileAttribution = {
+  compileMs: number
+  slowestWorkMs: number
+}
+
+export function getCompileAttribution(
+  request: RequestInsight
+): CompileAttribution | undefined {
+  const [compile] = request.spans
+    .filter(
+      (span) =>
+        span.attributes?.['next.span_type'] === 'compile-path' ||
+        span.name === 'compile-path'
+    )
+    .sort((first, second) => (second.durationMs ?? 0) - (first.durationMs ?? 0))
+  // An incidental compile on a request slowed by something else isn't the story.
+  if (
+    !compile?.durationMs ||
+    compile.durationMs < (request.durationMs ?? 0) / 2
+  ) {
+    return undefined
+  }
+  const compileEnd = compile.startTime + compile.durationMs
+
+  // Spans enclosing the compile (e.g. an OTel HTTP server span) would always win.
+  const slowestWorkMs = Math.max(
+    0,
+    ...request.fetches.map((fetch) => fetch.durationMs ?? 0),
+    ...request.spans
+      .filter(
+        (span) =>
+          (span.category === 'application' ||
+            span.category === 'opentelemetry') &&
+          !(
+            span.startTime <= compile.startTime &&
+            span.startTime + (span.durationMs ?? 0) >= compileEnd
+          )
+      )
+      .map((span) => span.durationMs ?? 0)
+  )
+  return { compileMs: compile.durationMs, slowestWorkMs }
+}
+
+function printCompileAttribution(request: RequestInsight): void {
+  const attribution = getCompileAttribution(request)
+  if (!attribution) return
+  const compileTime = formatDuration(attribution.compileMs)
+  console.log(
+    attribution.slowestWorkMs > SLOW_WORK_MS
+      ? `  Compilation took ${compileTime}, but a fetch or application span took ${formatDuration(attribution.slowestWorkMs)}. Investigate that work.`
+      : `  Compilation took ${compileTime} and no fetch or application span exceeded ${formatDuration(SLOW_WORK_MS)}. Treat this delay as cold compilation.`
+  )
 }
 
 function formatFetch(fetch: RequestInsightFetch): string {
@@ -377,7 +448,7 @@ function getResponseError(data: unknown, status: number): string {
   return `Request failed with ${status}`
 }
 
-function isRequestInsightsSnapshot(
+export function isRequestInsightsSnapshot(
   data: unknown
 ): data is RequestInsightsSnapshot {
   return (
@@ -427,7 +498,7 @@ function shortId(id: string | undefined): string {
   return id.length > 8 ? id.slice(0, 8) : id
 }
 
-function getUniqueDisplayIds(
+export function getUniqueDisplayIds(
   requests: RequestInsight[]
 ): Map<RequestInsight, string> {
   const result = new Map<RequestInsight, string>()
