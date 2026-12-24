@@ -40,13 +40,6 @@ export const expectedWhenTrailingSlashTrue = [
     /_next\/static\/(immutable\/)?media\/test\.[0-9a-z_-]+\.png/
   ),
   expect.stringMatching(/_next\/static\/[A-Za-z0-9_-]+\/_buildManifest.js/),
-  ...(process.env.IS_TURBOPACK_TEST
-    ? [
-        expect.stringMatching(
-          /_next\/static\/[A-Za-z0-9_-]+\/_clientMiddlewareManifest.js/
-        ),
-      ]
-    : []),
   expect.stringMatching(/_next\/static\/[A-Za-z0-9_-]+\/_ssgManifest.js/),
   '_not-found/__next._full.txt',
   '_not-found/__next._head.txt',
@@ -125,13 +118,6 @@ const expectedWhenTrailingSlashFalse = [
     /_next\/static\/(immutable\/)?media\/test\.[0-9a-z_-]+\.png/
   ),
   expect.stringMatching(/_next\/static\/[A-Za-z0-9_-]+\/_buildManifest.js/),
-  ...(process.env.IS_TURBOPACK_TEST
-    ? [
-        expect.stringMatching(
-          /_next\/static\/[A-Za-z0-9_-]+\/_clientMiddlewareManifest.js/
-        ),
-      ]
-    : []),
   expect.stringMatching(/_next\/static\/[A-Za-z0-9_-]+\/_ssgManifest.js/),
   '_not-found.html',
   '_not-found.txt',

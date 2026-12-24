@@ -360,7 +360,7 @@ mod tests {
     /// A cell owned by another task, which can be made to fail.
     #[turbo_tasks::function(operation, root)]
     async fn item_operation(switch: ResolvedVc<Switch>, text: RcStr) -> Result<Vc<Rope>> {
-        if *switch.await?.fail.get() {
+        if switch.await?.fail.get() {
             bail!("item {text} failed");
         }
         Ok(Rope::from(text.to_string()).cell())
@@ -399,7 +399,7 @@ mod tests {
 
     #[turbo_tasks::function]
     async fn item(switch: ResolvedVc<Switch>, text: RcStr) -> Result<Vc<Rope>> {
-        if *switch.await?.fail.get() {
+        if switch.await?.fail.get() {
             bail!("item {text} failed");
         }
         Ok(Rope::from(text.to_string()).cell())

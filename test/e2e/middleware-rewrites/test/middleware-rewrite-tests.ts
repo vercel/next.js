@@ -1,22 +1,67 @@
 /* eslint-env jest */
 
+import { once } from 'events'
+import { createServer, type Server } from 'http'
+import type { AddressInfo } from 'net'
 import { join } from 'path'
 import cheerio from 'cheerio'
 import { check, fetchViaHTTP, retry } from 'next-test-utils'
-import { FileRef, nextTestSetup, isNextDev } from 'e2e-utils'
+import { FileRef, nextTestSetup, isNextDev, isNextDeploy } from 'e2e-utils'
 import escapeStringRegexp from 'escape-string-regexp'
 
 export function registerMiddlewareRewriteTests(
   group: 'rewrites' | 'navigation' | 'all',
   localTest: (name: string, run: () => Promise<void>) => void
 ) {
-  const { next, isNextDeploy } = nextTestSetup({
+  const { next, skipped } = nextTestSetup({
     files: {
       pages: new FileRef(join(__dirname, '../app/pages')),
       'next.config.js': new FileRef(join(__dirname, '../app/next.config.js')),
       'middleware.js': new FileRef(join(__dirname, '../app/middleware.js')),
     },
+    skipStart: !isNextDeploy,
   })
+
+  if (!isNextDeploy && !skipped) {
+    let externalServer: Server | undefined
+    beforeAll(async () => {
+      externalServer = createServer((req, res) => {
+        res.setHeader('Connection', 'close')
+        if (req.url?.startsWith('/api/echo-body')) {
+          const chunks: Buffer[] = []
+          req.on('data', (chunk: Buffer) => chunks.push(chunk))
+          req.on('end', () => {
+            res.writeHead(200, { 'content-type': 'text/plain' })
+            res.end(Buffer.concat(chunks))
+          })
+          return
+        }
+        if (req.url?.startsWith('/api/echo-headers')) {
+          res.writeHead(200, { 'content-type': 'application/json' })
+          res.end(JSON.stringify({ headers: req.headers }))
+          return
+        }
+        res.writeHead(200, { 'content-type': 'text/html' })
+        res.end(
+          '<!doctype html><html><body><h1>Example Domain</h1></body></html>'
+        )
+      })
+      await once(externalServer.listen(0, '127.0.0.1'), 'listening')
+      const { port } = externalServer.address() as AddressInfo
+      next.env.TEST_EXTERNAL_ORIGIN = `http://127.0.0.1:${port}`
+      await next.start()
+    })
+    afterAll(async () => {
+      if (!externalServer) {
+        return
+      }
+      const closing = externalServer
+      externalServer = undefined
+      await new Promise<void>((resolve, reject) =>
+        closing.close((err) => (err ? reject(err) : resolve()))
+      )
+    })
+  }
 
   function registerRewrites() {
     it('should handle catch-all rewrite correctly', async () => {

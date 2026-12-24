@@ -1,5 +1,5 @@
 # golangci-lint rules for Switchyard. CI runs them in test-switchyard-prod
-# (.github/workflows/build_and_test.yml). To run them here, with the version
+# (scripts/vercel-ci/run-switchyard-prod.sh). To run them here, with the version
 # CI pins:
 #
 #   go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0 run

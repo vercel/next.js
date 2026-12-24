@@ -125,7 +125,8 @@ pub async fn get_next_client_transforms_rules(
         rules.push(get_next_pure_rule(enable_mdx_rs).await?);
 
         rules.push(
-            get_next_dynamic_transform_rule(false, false, is_app_dir, mode, enable_mdx_rs).await?,
+            get_next_dynamic_transform_rule(false, false, is_app_dir, false, mode, enable_mdx_rs)
+                .await?,
         );
 
         rules.extend(get_swc_ecma_transform_plugin_rule(next_config, project_path.clone()).await?);

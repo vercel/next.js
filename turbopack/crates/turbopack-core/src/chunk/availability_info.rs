@@ -2,7 +2,7 @@ use anyhow::Result;
 use bincode::{Decode, Encode};
 use bitfield::bitfield;
 use turbo_rcstr::RcStr;
-use turbo_tasks::{ResolvedVc, ShrinkToFit, Vc};
+use turbo_tasks::{ResolvedVc, ShrinkToFit, TryJoinIterExt, Vc};
 
 use crate::{
     chunk::available_chunk_groups::{
@@ -12,7 +12,8 @@ use crate::{
     module_graph::{
         ModuleGraph,
         chunk_group_info::{
-            AsyncLoaderRelevantChunkGroupsMap, ChunkGroupKey, chunk_group_ident_set_of_indices,
+            AsyncLoaderRelevantChunkGroupsMap, ChunkGroupIdentSet, ChunkGroupKey,
+            chunk_group_ident_set_of_indices,
         },
         module_batch::ChunkableModuleOrBatch,
     },
@@ -68,6 +69,47 @@ impl AvailabilityInfo {
                         .await?
                 } else {
                     AvailableChunkGroups::new(*module_graph, chunk_group)
+                        .to_resolved()
+                        .await?
+                },
+            ),
+            entry_group: self.entry_group,
+        })
+    }
+
+    /// Adds all `chunk_groups` at once. The same as calling [`AvailabilityInfo::with_chunk_group`]
+    /// for each of them, but with one availability task instead of a chain of one per chunk group.
+    pub async fn with_chunk_groups(
+        self,
+        module_graph: ResolvedVc<ModuleGraph>,
+        chunk_groups: impl IntoIterator<Item = ChunkGroupKey>,
+    ) -> Result<Self> {
+        let mut chunk_groups = chunk_groups.into_iter().collect::<Vec<_>>();
+        if chunk_groups.len() <= 1 {
+            // Keep the task identities of the common single chunk group case.
+            return match chunk_groups.pop() {
+                Some(chunk_group) => self.with_chunk_group(module_graph, chunk_group).await,
+                None => Ok(self),
+            };
+        }
+        // Resolve the keys to identities here, in the caller, so the availability task is keyed by
+        // identity. See `AvailableChunkGroups::new`.
+        let idents = chunk_groups
+            .into_iter()
+            .map(|chunk_group| chunk_group_ident_of(module_graph, chunk_group))
+            .try_join()
+            .await?;
+        let chunk_groups = ChunkGroupIdentSet::from_idents(module_graph, idents);
+        Ok(Self {
+            flags: self.flags,
+            available_chunk_groups: Some(
+                if let Some(available_chunk_groups) = self.available_chunk_groups {
+                    available_chunk_groups
+                        .with_chunk_groups(chunk_groups)
+                        .to_resolved()
+                        .await?
+                } else {
+                    AvailableChunkGroups::from_chunk_groups(chunk_groups)
                         .to_resolved()
                         .await?
                 },

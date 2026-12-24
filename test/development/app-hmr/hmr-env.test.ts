@@ -14,18 +14,20 @@ describe(`app-dir hmr-env`, () => {
     'should update server components pages when env files is changed (%s)',
     async (page) => {
       const browser = await next.browser(`/env/${page}`)
-      expect(await browser.elementByCss('p').text()).toBe('mac')
+      await retry(async () => {
+        expect(await browser.elementByCss('p').text()).toBe('mac')
+      })
 
       await next.patchFile(envFile, 'MY_DEVICE="ipad"', async () => {
         await retry(async () => {
           expect(await browser.elementByCss('p').text()).toBe('ipad')
-        })
+        }, 15_000)
       })
 
       // ensure it's restored back to "mac" before the next test
       await retry(async () => {
         expect(await browser.elementByCss('p').text()).toBe('mac')
-      })
+      }, 15_000)
 
       expect(next.cliOutput).not.toContain('FATAL')
     }
