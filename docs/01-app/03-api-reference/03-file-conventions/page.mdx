@@ -118,7 +118,9 @@ export default function Page({ searchParams }) {
   - In version 14 and earlier, `searchParams` was a synchronous prop. To help with backwards compatibility, you can still access it synchronously in Next.js 15, but this behavior will be deprecated in the future.
 - `searchParams` is a **[Request-time API](/docs/app/glossary#request-time-apis)** whose values cannot be known ahead of time. Using it will opt the page into **[dynamic rendering](/docs/app/glossary#dynamic-rendering)** at request time.
 - With [Cache Components](/docs/app/getting-started/caching), where you access `searchParams` in the component tree determines how much of the page can be prerendered. See [Maximizing the static shell](/docs/app/getting-started/caching#maximizing-the-static-shell).
+- When `searchParams` is read inside a `Suspense` boundary, the prerendered HTML contains the fallback, not the values from the URL. To update the DOM before the first paint, see [Preventing flash before hydration](/docs/app/guides/preventing-flash-before-hydration).
 - `searchParams` is a plain JavaScript object, not a `URLSearchParams` instance.
+- To show a pending state while a navigation updates `searchParams`, see [pending feedback](/docs/app/guides/interactive-apps#step-3-filter-with-pending-feedback) for an example.
 
 ### Page Props Helper
 

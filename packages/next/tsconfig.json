@@ -18,9 +18,6 @@
         "./src/client/app-find-source-map-url.ts"
       ],
       "next/dist/client/app-call-server": ["./src/client/app-call-server.ts"],
-      "next/dist/compiled/@edge-runtime/ponyfill": [
-        "./src/compiled/@edge-runtime/ponyfill"
-      ],
       "next/dist/compiled/@vercel/og/satori": [
         "./src/compiled/@vercel/og/satori"
       ],

@@ -1,4 +1,4 @@
-import { waitFor, retry } from 'next-test-utils'
+import { retry } from 'next-test-utils'
 import { nextTestSetup } from 'e2e-utils'
 
 describe('app-fetch-deduping', () => {
@@ -23,14 +23,15 @@ describe('app-fetch-deduping', () => {
         expect(currentValue).toBe(initialRandom)
       })
 
-      // wait for the revalidation period
-      await waitFor(3000)
-
-      await retry(async () => {
-        await browser.refresh()
-        const finalValue = await browser.elementById('random').text()
-        expect(finalValue).not.toBe(currentValue)
-      })
+      await retry(
+        async () => {
+          await browser.refresh()
+          const finalValue = await browser.elementById('random').text()
+          expect(finalValue).not.toBe(currentValue)
+        },
+        10_000,
+        500
+      )
     }
   )
 })

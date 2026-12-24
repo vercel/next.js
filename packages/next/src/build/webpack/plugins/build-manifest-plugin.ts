@@ -16,7 +16,7 @@ import {
 import type { BuildManifest } from '../../../server/get-page-files'
 import getRouteFromEntrypoint from '../../../server/get-route-from-entrypoint'
 import { getSortedRoutes } from '../../../shared/lib/router/utils'
-import { Span } from '../../../trace'
+import { trace } from '../../../trace'
 import { getCompilationSpan } from '../utils'
 import {
   createEdgeRuntimeManifest,
@@ -48,7 +48,7 @@ export function generateClientManifest(
     ? getCompilationSpan(compilation)
     : compiler
       ? getCompilationSpan(compiler)
-      : new Span({ name: 'client-manifest' })
+      : trace('client-manifest')
 
   const genClientManifestSpan = compilationSpan?.traceChild(
     'NextJsBuildManifest-generateClientManifest'
