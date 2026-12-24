@@ -28,8 +28,6 @@ import (
 //     AcceptWildcards option needs v1.20, which needs Go 1.25).
 //   - gzhttp leaves any Content-Encoding alone; the middleware treats
 //     "identity" as none and compresses.
-//   - gzhttp sends each compressed chunk as the worker flushes it; the
-//     middleware holds it in zlib until more output is ready.
 //
 // What stays as in the middleware: no compression for HEAD, for a response
 // without a Content-Type, for one that already has a Content-Encoding (other
