@@ -185,6 +185,17 @@ function ensureLinkedHeadersMap(): WeakMap<Headers, Headers> | undefined {
       enumerable: desc.enumerable,
       value: readWrapper,
     })
+    if (readMethod === 'entries' && proto[Symbol.iterator] === origRead) {
+      const iterDesc = Object.getOwnPropertyDescriptor(proto, Symbol.iterator)
+      if (iterDesc && iterDesc.configurable) {
+        Object.defineProperty(proto, Symbol.iterator, {
+          configurable: true,
+          writable: true,
+          enumerable: iterDesc.enumerable,
+          value: readWrapper,
+        })
+      }
+    }
   }
 
   return linkedTargets
