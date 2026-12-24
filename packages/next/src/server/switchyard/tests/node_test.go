@@ -1,4 +1,6 @@
-package main
+// Package tests has the tests that run several of Switchyard's systems
+// together. The tests of a single system are beside its code.
+package tests
 
 import (
 	"bufio"
@@ -17,9 +19,24 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/vercel/next.js/packages/next/src/server/switchyard/httpserver"
+	"github.com/vercel/next.js/packages/next/src/server/switchyard/services"
+	"github.com/vercel/next.js/packages/next/src/server/switchyard/services/node"
 )
 
 const testToken = "switchyard-test-token"
+
+// connectionHeader is where Node reads which client a request came from
+// (packages/next/src/server/lib/switchyard-connection.ts).
+const connectionHeader = "X-Nextjs-Switchyard-Connection"
+
+// newServer is the public server with handler, following its clients as main
+// does.
+func newServer(handler http.Handler, idleTimeout, headerTimeout, requestTimeout time.Duration, maxHeaderBytes int) *http.Server {
+	clients := &node.Clients{}
+	return httpserver.New(handler, clients.Connected, clients.Left, idleTimeout, headerTimeout, requestTimeout, maxHeaderBytes)
+}
 
 // received is what the stub upstream saw.
 type received struct {
@@ -46,8 +63,8 @@ func startProxy(t *testing.T, handler http.HandlerFunc) (string, <-chan received
 	if err != nil {
 		t.Fatal(err)
 	}
-	switchyard := newServer(newProxy(upstream.Listener.Addr().String(), ln.Addr().(*net.TCPAddr), 4*time.Second, testToken), 0, 0, 0, 16<<10)
-	go switchyard.Serve(clientSocketListener{ln})
+	switchyard := newServer(node.New(upstream.Listener.Addr().String(), ln.Addr().(*net.TCPAddr), 4*time.Second, testToken), 0, 0, 0, 16<<10)
+	go switchyard.Serve(httpserver.Listener{Listener: ln})
 	t.Cleanup(func() { switchyard.Close() })
 	return ln.Addr().String(), seen
 }
@@ -210,45 +227,6 @@ func TestUpstreamConnectionsKeepOneClientIdentity(t *testing.T) {
 	}
 }
 
-func TestRejectsOversizedIncompleteHeadersBeforeReachingNode(t *testing.T) {
-	for _, limit := range []int{8192, 16384, 32768} {
-		t.Run(fmt.Sprint(limit), func(t *testing.T) {
-			seen := make(chan struct{}, 1)
-			ln, err := net.Listen("tcp", "127.0.0.1:0")
-			if err != nil {
-				t.Fatal(err)
-			}
-			srv := newServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				seen <- struct{}{}
-			}), time.Second, 30*time.Second, 0, limit)
-			go srv.Serve(clientSocketListener{ln})
-			defer srv.Close()
-			conn, err := net.Dial("tcp", ln.Addr().String())
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer conn.Close()
-			conn.SetDeadline(time.Now().Add(5 * time.Second))
-			// No terminating blank line: rejection must happen while reading,
-			// without waiting for either Node or the 30-second header deadline.
-			io.WriteString(conn, "GET / HTTP/1.1\r\nHost: shop.example.com\r\nX-Large: "+strings.Repeat("a", limit))
-			res, err := http.ReadResponse(bufio.NewReader(conn), nil)
-			if err != nil {
-				t.Fatalf("oversized incomplete headers were not rejected: %v", err)
-			}
-			res.Body.Close()
-			if res.StatusCode != http.StatusRequestHeaderFieldsTooLarge {
-				t.Fatalf("status = %d, want 431", res.StatusCode)
-			}
-			select {
-			case <-seen:
-				t.Fatal("oversized headers reached the handler")
-			default:
-			}
-		})
-	}
-}
-
 func TestAddsNoUserAgentOrAcceptEncoding(t *testing.T) {
 	addr, seen := startProxy(t, nil)
 	rawRoundTrip(t, addr, get("/"))
@@ -361,7 +339,7 @@ func TestAddsNoContentTypeAfterAnEarlyHint(t *testing.T) {
 	}))
 	t.Cleanup(upstream.Close)
 	public := &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 3000}
-	handler := newProxy(upstream.Listener.Addr().String(), public, 4*time.Second, testToken)
+	handler := node.New(upstream.Listener.Addr().String(), public, 4*time.Second, testToken)
 
 	w := &finalHeaderRecorder{header: http.Header{}}
 	handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "http://shop.example.com/", nil))
@@ -468,24 +446,6 @@ func TestKeepsEverySetCookie(t *testing.T) {
 	res := rawRoundTrip(t, addr, get("/"))
 	if got := res.Header.Values("Set-Cookie"); strings.Join(got, "|") != "a=1|b=2" {
 		t.Errorf("Set-Cookie = %q", got)
-	}
-}
-
-func TestClientIP(t *testing.T) {
-	cases := []struct {
-		remote  string
-		mapIPv4 bool
-		want    string
-	}{
-		{"127.0.0.1:5000", false, "127.0.0.1"},
-		{"127.0.0.1:5000", true, "::ffff:127.0.0.1"},
-		{"[::1]:5000", true, "::1"},
-		{"[2001:db8::1]:5000", false, "2001:db8::1"},
-	}
-	for _, c := range cases {
-		if got := clientIP(c.remote, c.mapIPv4); got != c.want {
-			t.Errorf("clientIP(%q, %v) = %q, want %q", c.remote, c.mapIPv4, got, c.want)
-		}
 	}
 }
 
@@ -697,8 +657,8 @@ func TestCancelsAStreamWhenTheClientDisconnects(t *testing.T) {
 					upstream.Close()
 					t.Fatal(err)
 				}
-				switchyard := newServer(newProxy(upstream.Addr().String(), ln.Addr().(*net.TCPAddr), time.Second, testToken), 5*time.Second, 5*time.Second, 0, 16<<10)
-				go switchyard.Serve(clientSocketListener{ln})
+				switchyard := newServer(node.New(upstream.Addr().String(), ln.Addr().(*net.TCPAddr), time.Second, testToken), 5*time.Second, 5*time.Second, 0, 16<<10)
+				go switchyard.Serve(httpserver.Listener{Listener: ln})
 				t.Cleanup(func() {
 					close(release)
 					upstream.Close()
@@ -776,8 +736,8 @@ func TestStreamsACustomStatusDuringAnUpload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	switchyard := newServer(newProxy(upstream.Addr().String(), ln.Addr().(*net.TCPAddr), time.Second, testToken), 5*time.Second, 5*time.Second, 0, 16<<10)
-	go switchyard.Serve(clientSocketListener{ln})
+	switchyard := newServer(node.New(upstream.Addr().String(), ln.Addr().(*net.TCPAddr), time.Second, testToken), 5*time.Second, 5*time.Second, 0, 16<<10)
+	go switchyard.Serve(httpserver.Listener{Listener: ln})
 	t.Cleanup(func() {
 		switchyard.Close()
 		<-upstreamDone
@@ -823,8 +783,8 @@ func TestShutdownWaitsForACustomStatusLineResponse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	switchyard := newServer(newProxy(upstream.Listener.Addr().String(), ln.Addr().(*net.TCPAddr), 4*time.Second, testToken), 0, 0, 0, 16<<10)
-	go switchyard.Serve(clientSocketListener{ln})
+	switchyard := newServer(node.New(upstream.Listener.Addr().String(), ln.Addr().(*net.TCPAddr), 4*time.Second, testToken), 0, 0, 0, 16<<10)
+	go switchyard.Serve(httpserver.Listener{Listener: ln})
 
 	conn, err := net.Dial("tcp", ln.Addr().String())
 	if err != nil {
@@ -861,60 +821,7 @@ func TestShutdownWaitsForACustomStatusLineResponse(t *testing.T) {
 	}
 }
 
-func TestClosesAConnectionWhoseHeadersNeverFinish(t *testing.T) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	upstreamHit := make(chan struct{}, 1)
-	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { upstreamHit <- struct{}{} })
-	switchyard := newServer(handler, 5*time.Second, 200*time.Millisecond, 0, 16<<10)
-	go switchyard.Serve(clientSocketListener{ln})
-	t.Cleanup(func() { switchyard.Close() })
-
-	conn, err := net.Dial("tcp", ln.Addr().String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
-	// Headers without the blank line that ends them.
-	io.WriteString(conn, "GET / HTTP/1.1\r\nHost: shop.example.com\r\n")
-
-	conn.SetReadDeadline(time.Now().Add(5 * time.Second))
-	start := time.Now()
-	_, err = io.ReadAll(conn)
-	if err != nil {
-		t.Fatalf("connection not closed by the server: %v", err)
-	}
-	if elapsed := time.Since(start); elapsed > 2*time.Second {
-		t.Errorf("closed after %v, want about the 200ms header timeout", elapsed)
-	}
-	select {
-	case <-upstreamHit:
-		t.Error("an incomplete request reached the handler")
-	default:
-	}
-}
-
-func TestRequiresEveryFlag(t *testing.T) {
-	full := []string{"--listen", ":0", "--upstream", "127.0.0.1:1", "--idle-timeout-ms", "65000", "--header-timeout-ms", "60000", "--request-timeout-ms", "300000", "--upstream-idle-ms", "4000", "--max-header-bytes", "16384"}
-	cfg, err := parseConfig(full)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cfg.idleTimeout != 65*time.Second || cfg.headerTimeout != 60*time.Second || cfg.requestTimeout != 300*time.Second || cfg.upstreamIdle != 4*time.Second {
-		t.Errorf("parsed %+v", cfg)
-	}
-	for i := 0; i < len(full); i += 2 {
-		without := append(append([]string{}, full[:i]...), full[i+2:]...)
-		_, err := parseConfig(without)
-		if err == nil || !strings.Contains(err.Error(), full[i]) {
-			t.Errorf("without %s: err = %v, want it named", full[i], err)
-		}
-	}
-}
-
-// startServedProxy runs newServer and newProxy as main does, in front of an
+// startServedProxy runs newServer and node.New as main does, in front of an
 // upstream that records the request target and method it receives.
 func startServedProxy(t *testing.T, requestTimeout time.Duration) (string, <-chan string) {
 	t.Helper()
@@ -932,9 +839,9 @@ func startServedProxy(t *testing.T, requestTimeout time.Duration) (string, <-cha
 	if err != nil {
 		t.Fatal(err)
 	}
-	handler := newProxy(upstream.Listener.Addr().String(), ln.Addr().(*net.TCPAddr), 4*time.Second, testToken)
+	handler := node.New(upstream.Listener.Addr().String(), ln.Addr().(*net.TCPAddr), 4*time.Second, testToken)
 	switchyard := newServer(handler, 5*time.Second, 5*time.Second, requestTimeout, 16<<10)
-	go switchyard.Serve(clientSocketListener{ln})
+	go switchyard.Serve(httpserver.Listener{Listener: ln})
 	t.Cleanup(func() { switchyard.Close() })
 	return ln.Addr().String(), seen
 }
@@ -1025,51 +932,7 @@ func TestKeepsConcurrentLargeBodiesIntact(t *testing.T) {
 	wg.Wait()
 }
 
-// A buffer is zeroed when it goes back to the pool, so nothing from the
-// response that used it is left for the next one.
-func TestZeroesBuffersReturnedToThePool(t *testing.T) {
-	pool := bufferPool{pool: sync.Pool{}}
-	buf := pool.Get()
-	copy(buf, "an earlier response's body")
-	pool.Put(buf)
-	// Put clears the buffer in place, so buf shows what the pool now holds.
-	if bytes.ContainsFunc(buf, func(r rune) bool { return r != 0 }) {
-		t.Errorf("buffer still holds data after Put: %q", buf[:32])
-	}
-}
-
-func TestLimitsThreadsUnlessGOMAXPROCSIsSet(t *testing.T) {
-	cases := []struct {
-		env     string
-		current int
-		want    int
-	}{
-		{env: "", current: 16, want: 4},
-		{env: "", current: 8, want: 4},
-		{env: "", current: 4, want: 4},
-		{env: "", current: 2, want: 2},
-		{env: "", current: 1, want: 1},
-		{env: "8", current: 8, want: 8},
-		{env: "2", current: 2, want: 2},
-		{env: "1", current: 1, want: 1},
-		// Go ignores values that aren't a positive number, so Switchyard's
-		// limit still applies.
-		{env: "08", current: 8, want: 8},
-		{env: "0", current: 16, want: 4},
-		{env: "many", current: 16, want: 4},
-		{env: "+8", current: 16, want: 4},
-		{env: "-8", current: 16, want: 4},
-		{env: " 8", current: 16, want: 4},
-		{env: "2147483648", current: 16, want: 4}, // above 32 bits
-	}
-	for _, c := range cases {
-		if got := threadsToUse(c.env, c.current); got != c.want {
-			t.Errorf("threadsToUse(%q, %d) = %d, want %d", c.env, c.current, got, c.want)
-		}
-	}
-}
-
-// startSwitchyardFor runs newServer and newProxy as main does, in front of an
+// startSwitchyardFor runs newServer and node.New as main does, in front of an
 // upstream answering with handler.
 func startSwitchyardFor(t *testing.T, handler http.HandlerFunc) string {
 	t.Helper()
@@ -1079,9 +942,9 @@ func startSwitchyardFor(t *testing.T, handler http.HandlerFunc) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	proxy := newProxy(upstream.Listener.Addr().String(), ln.Addr().(*net.TCPAddr), 4*time.Second, testToken)
+	proxy := node.New(upstream.Listener.Addr().String(), ln.Addr().(*net.TCPAddr), 4*time.Second, testToken)
 	switchyard := newServer(proxy, 5*time.Second, 5*time.Second, 0, 16<<10)
-	go switchyard.Serve(clientSocketListener{ln})
+	go switchyard.Serve(httpserver.Listener{Listener: ln})
 	t.Cleanup(func() { switchyard.Close() })
 	return ln.Addr().String()
 }
@@ -1176,8 +1039,8 @@ func (b *lockedBuffer) String() string {
 // an error worth logging; Node logs nothing either.
 func TestLogsNothingWhenTheClientLeavesEarly(t *testing.T) {
 	var logged lockedBuffer
-	proxyErrorLog.SetOutput(&logged)
-	t.Cleanup(func() { proxyErrorLog.SetOutput(os.Stderr) })
+	services.ErrorLog.SetOutput(&logged)
+	t.Cleanup(func() { services.ErrorLog.SetOutput(os.Stderr) })
 
 	cancelled := make(chan struct{})
 	addr, _ := startProxy(t, func(w http.ResponseWriter, r *http.Request) {
@@ -1201,42 +1064,6 @@ func TestLogsNothingWhenTheClientLeavesEarly(t *testing.T) {
 	time.Sleep(200 * time.Millisecond)
 	if got := logged.String(); got != "" {
 		t.Errorf("logged %q, want nothing", got)
-	}
-}
-
-// Go reads 0 differently from Node for the client idle timeout and the pool
-// idle time, so those are refused; 0 header and request timeouts mean no
-// limit, as in Node.
-func TestRejectsTimeoutsGoWouldReadDifferently(t *testing.T) {
-	base := map[string]string{"--listen": ":0", "--upstream": "127.0.0.1:1", "--idle-timeout-ms": "65000", "--header-timeout-ms": "60000", "--request-timeout-ms": "300000", "--upstream-idle-ms": "4000", "--max-header-bytes": "16384"}
-	args := func(name, value string) []string {
-		var out []string
-		for k, v := range base {
-			if k == name {
-				v = value
-			}
-			out = append(out, k, v)
-		}
-		return out
-	}
-	for _, c := range []struct {
-		name, value string
-		ok          bool
-	}{
-		{"--max-header-bytes", "4096", false},
-		{"--max-header-bytes", "0", false},
-		{"--max-header-bytes", "8192", true},
-		{"--idle-timeout-ms", "0", false},
-		{"--upstream-idle-ms", "0", false},
-		{"--header-timeout-ms", "-1", false},
-		{"--request-timeout-ms", "-1", false},
-		{"--header-timeout-ms", "0", true},
-		{"--request-timeout-ms", "0", true},
-	} {
-		_, err := parseConfig(args(c.name, c.value))
-		if (err == nil) != c.ok {
-			t.Errorf("%s %s: err = %v, want ok=%v", c.name, c.value, err, c.ok)
-		}
 	}
 }
 
@@ -1276,291 +1103,6 @@ func TestKeepsTheConnectionOpenAfterACompleteUpload(t *testing.T) {
 		if res.Close {
 			t.Errorf("request %d: connection closed after a complete upload", i+1)
 		}
-	}
-}
-
-// startCountingProxy runs Switchyard in front of an upstream that counts its
-// open connections. With a long upstreamIdle, a connection to Node left idle
-// would still be open when the test looks.
-func startCountingProxy(t *testing.T, upstreamIdle time.Duration) (string, func() int, <-chan received) {
-	t.Helper()
-	return startCountingProxyWith(t, upstreamIdle, func(w http.ResponseWriter, r *http.Request) {
-		io.WriteString(w, "ok")
-	})
-}
-
-func startCountingProxyWith(t *testing.T, upstreamIdle time.Duration, handler http.HandlerFunc) (string, func() int, <-chan received) {
-	t.Helper()
-	var mu sync.Mutex
-	open := 0
-	seen := make(chan received, 64)
-	upstream := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		seen <- received{requestURI: r.RequestURI, remoteAddr: r.RemoteAddr, host: r.Host, header: nil}
-		handler(w, r)
-	}))
-	upstream.Config.ConnState = func(_ net.Conn, state http.ConnState) {
-		mu.Lock()
-		defer mu.Unlock()
-		switch state {
-		case http.StateNew:
-			open++
-		case http.StateClosed, http.StateHijacked:
-			open--
-		case http.StateActive, http.StateIdle:
-		}
-	}
-	upstream.Start()
-	t.Cleanup(upstream.Close)
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	switchyard := newServer(newProxy(upstream.Listener.Addr().String(), ln.Addr().(*net.TCPAddr), upstreamIdle, testToken), time.Minute, 5*time.Second, 0, 16<<10)
-	go switchyard.Serve(clientSocketListener{ln})
-	t.Cleanup(func() { switchyard.Close() })
-	count := func() int {
-		mu.Lock()
-		defer mu.Unlock()
-		return open
-	}
-	return ln.Addr().String(), count, seen
-}
-
-// Each client connection has its own connections to Node, so one that hangs
-// up must take its connection to Node with it, instead of leaving it idle in
-// a pool no other client can use.
-func TestClosesConnectionsToNodeWhenTheirClientsLeave(t *testing.T) {
-	addr, openToNode, _ := startCountingProxy(t, time.Minute)
-	for i := 0; i < 20; i++ {
-		conn, err := net.Dial("tcp", addr)
-		if err != nil {
-			t.Fatal(err)
-		}
-		io.WriteString(conn, "GET / HTTP/1.1\r\nHost: shop.example.com\r\n\r\n")
-		res, err := http.ReadResponse(bufio.NewReader(conn), nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		io.Copy(io.Discard, res.Body)
-		conn.Close()
-	}
-	deadline := time.Now().Add(2 * time.Second)
-	for openToNode() > 0 && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
-	if n := openToNode(); n > 0 {
-		t.Errorf("%d connections to Node still open after all 20 clients left", n)
-	}
-}
-
-// One client's requests still share one connection to Node, as Node's own
-// keep-alive would.
-func TestReusesOneConnectionToNodeForOneClient(t *testing.T) {
-	addr, openToNode, seen := startCountingProxy(t, time.Minute)
-	conn, err := net.Dial("tcp", addr)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
-	reader := bufio.NewReader(conn)
-	var upstreamPeers []string
-	for i := 0; i < 3; i++ {
-		io.WriteString(conn, "GET / HTTP/1.1\r\nHost: shop.example.com\r\n\r\n")
-		res, err := http.ReadResponse(reader, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		io.Copy(io.Discard, res.Body)
-		upstreamPeers = append(upstreamPeers, (<-seen).remoteAddr)
-	}
-	if upstreamPeers[0] != upstreamPeers[1] || upstreamPeers[1] != upstreamPeers[2] {
-		t.Errorf("requests reached Node from %v, want one connection", upstreamPeers)
-	}
-	if n := openToNode(); n != 1 {
-		t.Errorf("%d connections to Node open, want 1", n)
-	}
-}
-
-// All clients together keep at most maxKeptUpstreams connections to Node
-// open between requests. Clients beyond that are still served, but their
-// connections to Node close with each response.
-func TestCapsConnectionsToNodeKeptAcrossClients(t *testing.T) {
-	previous := maxKeptUpstreams
-	maxKeptUpstreams = 2
-	t.Cleanup(func() { maxKeptUpstreams = previous })
-	addr, openToNode, _ := startCountingProxy(t, time.Minute)
-
-	var clients []net.Conn
-	t.Cleanup(func() {
-		for _, c := range clients {
-			c.Close()
-		}
-	})
-	for i := 0; i < 5; i++ {
-		conn, err := net.Dial("tcp", addr)
-		if err != nil {
-			t.Fatal(err)
-		}
-		clients = append(clients, conn)
-		// Keep-alive: each client stays connected after its response.
-		io.WriteString(conn, "GET / HTTP/1.1\r\nHost: shop.example.com\r\n\r\n")
-		res, err := http.ReadResponse(bufio.NewReader(conn), nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		io.Copy(io.Discard, res.Body)
-		if res.StatusCode != http.StatusOK || res.Close {
-			t.Errorf("client %d: got %d with Close=%v, want 200 on a kept connection", i+1, res.StatusCode, res.Close)
-		}
-	}
-	deadline := time.Now().Add(2 * time.Second)
-	for openToNode() > 2 && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
-	if n := openToNode(); n > 2 {
-		t.Errorf("%d connections to Node open for 5 idle clients, want at most 2", n)
-	}
-}
-
-// A slot belongs to an open connection to Node, not to a client: when a
-// client's connection to Node idles out, its slot is free again for other
-// clients, even though the client itself is still connected.
-func TestFreesSlotsWhenConnectionsToNodeIdleOut(t *testing.T) {
-	previous := maxKeptUpstreams
-	maxKeptUpstreams = 2
-	t.Cleanup(func() { maxKeptUpstreams = previous })
-	addr, openToNode, seen := startCountingProxy(t, 200*time.Millisecond)
-
-	get := func(conn net.Conn, reader *bufio.Reader) string {
-		t.Helper()
-		io.WriteString(conn, "GET / HTTP/1.1\r\nHost: shop.example.com\r\n\r\n")
-		res, err := http.ReadResponse(reader, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		io.Copy(io.Discard, res.Body)
-		return (<-seen).remoteAddr
-	}
-	// Two clients take both slots and stay connected.
-	for i := 0; i < 2; i++ {
-		conn, err := net.Dial("tcp", addr)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { conn.Close() })
-		get(conn, bufio.NewReader(conn))
-	}
-	// Their connections to Node idle out after upstreamIdle.
-	deadline := time.Now().Add(3 * time.Second)
-	for openToNode() > 0 && time.Now().Before(deadline) {
-		time.Sleep(20 * time.Millisecond)
-	}
-	if n := openToNode(); n > 0 {
-		t.Fatalf("%d connections to Node still open after upstreamIdle", n)
-	}
-	// A third client can keep its connection to Node between requests.
-	conn, err := net.Dial("tcp", addr)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
-	reader := bufio.NewReader(conn)
-	first, second := get(conn, reader), get(conn, reader)
-	if first != second {
-		t.Errorf("third client's requests reached Node from %s and %s, want one kept connection", first, second)
-	}
-}
-
-// Clients that open connections to Node at the same moment can't keep more
-// of them between requests than there are slots.
-func TestCapsConnectionsToNodeDialedAtOnce(t *testing.T) {
-	previous := maxKeptUpstreams
-	maxKeptUpstreams = 2
-	t.Cleanup(func() { maxKeptUpstreams = previous })
-	addr, openToNode, _ := startCountingProxyWith(t, time.Minute, func(w http.ResponseWriter, r *http.Request) {
-		// Hold every request long enough that all ten dial before any ends.
-		time.Sleep(200 * time.Millisecond)
-		io.WriteString(w, "ok")
-	})
-	var wg sync.WaitGroup
-	conns := make([]net.Conn, 10)
-	for i := range conns {
-		conn, err := net.Dial("tcp", addr)
-		if err != nil {
-			t.Fatal(err)
-		}
-		conns[i] = conn
-		t.Cleanup(func() { conn.Close() })
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			io.WriteString(conn, "GET / HTTP/1.1\r\nHost: shop.example.com\r\n\r\n")
-			if res, err := http.ReadResponse(bufio.NewReader(conn), nil); err == nil {
-				io.Copy(io.Discard, res.Body)
-			}
-		}()
-	}
-	wg.Wait()
-	deadline := time.Now().Add(2 * time.Second)
-	for openToNode() > 2 && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
-	if n := openToNode(); n > 2 {
-		t.Errorf("%d connections to Node kept after 10 simultaneous requests, want at most 2", n)
-	}
-}
-
-// A connection to Node that has been upgraded (to a WebSocket, say) leaves
-// HTTP, so it gives its slot back while the tunnel stays open.
-func TestUpgradedConnectionsGiveTheirSlotBack(t *testing.T) {
-	previous := maxKeptUpstreams
-	maxKeptUpstreams = 1
-	t.Cleanup(func() { maxKeptUpstreams = previous })
-	tunnelDone := make(chan struct{})
-	t.Cleanup(func() { close(tunnelDone) })
-	addr, _, seen := startCountingProxyWith(t, time.Minute, func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Upgrade") == "" {
-			io.WriteString(w, "ok")
-			return
-		}
-		conn, buf, _ := w.(http.Hijacker).Hijack()
-		defer conn.Close()
-		io.WriteString(buf, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n")
-		buf.Flush()
-		<-tunnelDone
-	})
-
-	tunnel, err := net.Dial("tcp", addr)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tunnel.Close()
-	io.WriteString(tunnel, "GET /socket HTTP/1.1\r\nHost: shop.example.com\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n")
-	res, err := http.ReadResponse(bufio.NewReader(tunnel), nil)
-	if err != nil || res.StatusCode != http.StatusSwitchingProtocols {
-		t.Fatalf("upgrade: %v %v", res, err)
-	}
-	<-seen
-
-	// With the tunnel still open, another client can keep its connection.
-	conn, err := net.Dial("tcp", addr)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
-	reader := bufio.NewReader(conn)
-	var peers []string
-	for i := 0; i < 2; i++ {
-		io.WriteString(conn, "GET / HTTP/1.1\r\nHost: shop.example.com\r\n\r\n")
-		res, err := http.ReadResponse(reader, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		io.Copy(io.Discard, res.Body)
-		peers = append(peers, (<-seen).remoteAddr)
-	}
-	if peers[0] != peers[1] {
-		t.Errorf("requests reached Node from %v while a tunnel was open, want one kept connection", peers)
 	}
 }
 
@@ -1621,7 +1163,7 @@ func startRawUpstream(t *testing.T) (string, <-chan connEnd, <-chan struct{}) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	switchyard := newServer(newProxy(ln.Addr().String(), public.Addr().(*net.TCPAddr), time.Minute, testToken), time.Minute, 5*time.Second, 0, 16<<10)
+	switchyard := newServer(node.New(ln.Addr().String(), public.Addr().(*net.TCPAddr), time.Minute, testToken), time.Minute, 5*time.Second, 0, 16<<10)
 	go switchyard.Serve(public)
 	t.Cleanup(func() { switchyard.Close() })
 	return public.Addr().String(), ends, held
@@ -1724,8 +1266,8 @@ func earlyAnswer(t *testing.T, headers map[string]string, untilClose bool) (stri
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := newServer(newProxy(upstream.Listener.Addr().String(), ln.Addr().(*net.TCPAddr), 4*time.Second, testToken), 4*time.Second, time.Minute, 3*time.Second, 16<<10)
-	go srv.Serve(clientSocketListener{ln})
+	srv := newServer(node.New(upstream.Listener.Addr().String(), ln.Addr().(*net.TCPAddr), 4*time.Second, testToken), 4*time.Second, time.Minute, 3*time.Second, 16<<10)
+	go srv.Serve(httpserver.Listener{Listener: ln})
 	t.Cleanup(func() { srv.Close() })
 	conn, err := net.Dial("tcp", ln.Addr().String())
 	if err != nil {

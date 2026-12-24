@@ -372,9 +372,12 @@ function PageWithStyles() {
   const styleRef = useRef<HTMLStyleElement>(null)
 
   useLayoutEffect(() => {
-    if (styleRef.current) styleRef.current.media = ''
+    const style = styleRef.current
+    if (!style) return
+
+    style.media = ''
     return () => {
-      if (styleRef.current) styleRef.current.media = 'not all'
+      style.media = 'not all'
     }
   }, [])
 
