@@ -99,6 +99,10 @@ Both `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` can b
 
 > Check out [the docs for Local Development](https://supabase.com/docs/guides/getting-started/local-development) to also run Supabase locally.
 
+## When you add private data
+
+Add Row Level Security (RLS) policies for new tables exposed to the app. On a local or staging database, use two signed-in accounts to confirm the owner can access a seeded record and the second account cannot. Exercise the same route while signed out. See [Test Row Level Security policies](https://supabase.com/docs/guides/database/postgres/testing-row-level-security).
+
 ## Feedback and issues
 
 Please file feedback and issues over on the [Supabase GitHub org](https://github.com/supabase/supabase/issues/new/choose).
