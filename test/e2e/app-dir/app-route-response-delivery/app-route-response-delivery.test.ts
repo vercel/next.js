@@ -339,9 +339,15 @@ describe('app-route-response-delivery', () => {
       return (await res.json()) as { value: string }
     }
 
-    const first = await readCached()
-    const second = await readCached()
-    expect(second.value).toBe(first.value)
+    // Remote Data Cache writes run asynchronously via waitUntil in deploy mode,
+    // so wait until the entry is observed as cached before revalidating it.
+    let cachedValue = ''
+    await retry(async () => {
+      const first = await readCached()
+      const second = await readCached()
+      expect(second.value).toBe(first.value)
+      cachedValue = first.value
+    })
 
     // Trigger detached revalidateTag() after the 204 handler returns, before close.
     const reval204Res = await next.fetch(`/api/revalidation-204?key=${key}`)
@@ -350,7 +356,7 @@ describe('app-route-response-delivery', () => {
 
     await retry(async () => {
       const after = await readCached()
-      expect(after.value).not.toBe(first.value)
+      expect(after.value).not.toBe(cachedValue)
     })
   })
 
