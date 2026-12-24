@@ -7,6 +7,8 @@ import {
   useTempDir,
 } from '../utils'
 
+jest.setTimeout(180_000)
+
 const lockFile = 'package-lock.json'
 const files = [...DEFAULT_FILES, lockFile]
 

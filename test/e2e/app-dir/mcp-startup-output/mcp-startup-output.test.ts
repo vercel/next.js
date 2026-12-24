@@ -1,8 +1,56 @@
 import type { ChildProcess } from 'node:child_process'
+import http from 'node:http'
+import os from 'node:os'
 import { join } from 'node:path'
 import { nextTestSetup } from 'e2e-utils'
 import { fetchViaHTTP, findPort, killApp, retry } from 'next-test-utils'
 import stripAnsi from 'strip-ansi'
+
+function getNonLoopbackIPv4(): string | undefined {
+  for (const entries of Object.values(os.networkInterfaces())) {
+    for (const entry of entries ?? []) {
+      if (entry.family === 'IPv4' && !entry.internal) {
+        return entry.address
+      }
+    }
+  }
+  return undefined
+}
+
+function postMcp(
+  connectHost: string,
+  port: number,
+  hostHeader: string
+): Promise<number> {
+  const payload = JSON.stringify({
+    jsonrpc: '2.0',
+    id: 'loopback-check',
+    method: 'tools/list',
+    params: {},
+  })
+  return new Promise((resolve, reject) => {
+    const req = http.request(
+      {
+        host: connectHost,
+        port,
+        path: '/_next/mcp',
+        method: 'POST',
+        headers: {
+          Host: hostHeader,
+          'Content-Type': 'application/json',
+          Accept: 'application/json, text/event-stream',
+          'Content-Length': Buffer.byteLength(payload),
+        },
+      },
+      (res) => {
+        res.resume()
+        res.on('end', () => resolve(res.statusCode ?? 0))
+      }
+    )
+    req.on('error', reject)
+    req.end(payload)
+  })
+}
 
 // These tests start a local CLI subprocess and capture its stdout.
 // @force-gate !deploy
@@ -79,7 +127,7 @@ describe('MCP startup output', () => {
     it('does not print the endpoint when MCP is disabled', async () => {
       await next.patchFile(
         'next.config.ts',
-        'export default { experimental: { mcpServer: false } }',
+        'export default { mcpServer: false }',
         async () => {
           const port = await findPort()
           const output = await captureStartup(
@@ -89,6 +137,50 @@ describe('MCP startup output', () => {
           expect(output).not.toMatch(/^- MCP:/m)
         }
       )
+    })
+
+    it('rejects non-loopback peers and non-loopback Host headers on /_next/mcp', async () => {
+      const port = await findPort()
+      await captureStartup(
+        ['dev', next.testDir, '--hostname', '0.0.0.0', '--port', String(port)],
+        async (stdout) => {
+          await retry(() => {
+            expect(stdout()).toMatch(/^- MCP:\s*\S+$/m)
+          })
+
+          // Loopback peer with loopback Host succeeds
+          expect(await postMcp('127.0.0.1', port, `127.0.0.1:${port}`)).toBe(
+            200
+          )
+
+          // Loopback peer with DNS-rebound Host header is rejected
+          expect(await postMcp('127.0.0.1', port, `evil.example:${port}`)).toBe(
+            403
+          )
+
+          // Non-loopback peer is rejected even when spoofing Host: localhost
+          const lanIp = getNonLoopbackIPv4()
+          if (lanIp) {
+            expect(await postMcp(lanIp, port, `localhost:${port}`)).toBe(403)
+          }
+        }
+      )
+    })
+
+    it('does not print the MCP endpoint when bound to a non-loopback hostname', async () => {
+      const lanIp = getNonLoopbackIPv4()
+      if (!lanIp) return
+      const port = await findPort()
+      const output = await captureStartup(
+        ['dev', next.testDir, '--hostname', lanIp, '--port', String(port)],
+        async () => {
+          await retry(async () => {
+            const response = await fetch(`http://${lanIp}:${port}/`)
+            expect(response.status).toBe(200)
+          })
+        }
+      )
+      expect(output).not.toMatch(/^- MCP:/m)
     })
   })
 

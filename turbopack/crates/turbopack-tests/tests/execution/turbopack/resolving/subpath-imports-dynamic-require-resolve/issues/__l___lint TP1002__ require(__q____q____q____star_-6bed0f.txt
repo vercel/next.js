@@ -1,0 +1,19 @@
+suggestion - [analysis] /turbopack/crates/turbopack-tests/tests/execution/turbopack/resolving/subpath-imports-dynamic-require-resolve/input/index.js:5:12  lint TP1002 require(???*0*) is very dynamic
+  
+       1 | // A `require.resolve` of a subpath import that isn't a constant string can't be resolved at build
+       2 | // time. Inside a `try` it is only reported as a warning, and the module still builds.
+       3 | function load(name) {
+       4 |   try {
+         +            v--------------------------------------v
+       5 +     return require(require.resolve(`#foo/${name}`))
+         +            ^--------------------------------------^
+       6 |   } catch {
+       7 |     return null
+       8 |   }
+       9 | }
+  
+  - *0* require.resolve*1*(`#foo/${???*2*}`)
+    ⚠️  unresolvable request
+  - *1* require.resolve: The require.resolve method from CommonJS
+  - *2* arguments[0]
+    ⚠️  function calls are not analyzed yet

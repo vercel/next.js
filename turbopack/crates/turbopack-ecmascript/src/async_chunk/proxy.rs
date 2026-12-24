@@ -30,7 +30,7 @@ pub struct LazyCompilationState {
 
 impl LazyCompilationState {
     pub fn is_active(&self) -> bool {
-        *self.active.get()
+        self.active.get()
     }
 
     pub fn activate(&self) {
@@ -149,7 +149,7 @@ impl LazyCompilationReference {
 
 #[turbo_tasks::value_impl]
 impl ModuleReference for LazyCompilationReference {
-    #[turbo_tasks::function]
+    #[turbo_tasks::plain_function]
     async fn resolve_reference(&self) -> Result<Vc<ModuleResolveResult>> {
         let module = self.referenced_module().await?;
         Ok(*ModuleResolveResult::module(ResolvedVc::upcast(module)))

@@ -59,7 +59,7 @@ async fn root_operation(
     shape: Shape,
     root: u32,
 ) -> Result<Vc<()>> {
-    let current = *generation.await?.get();
+    let current = generation.await?.get();
     (0..shape.parents)
         .filter(|&parent_index| !shape.concurrent || connected(current, 0, root, parent_index))
         .map(|parent_index| parent(*generation, shape, parent_index))
@@ -71,7 +71,7 @@ async fn root_operation(
 
 #[turbo_tasks::function]
 async fn parent(generation: Vc<Generation>, shape: Shape, index: u32) -> Result<Vc<()>> {
-    let current = *generation.await?.get();
+    let current = generation.await?.get();
     (0..shape.children)
         .filter(|&child_index| {
             if shape.concurrent {

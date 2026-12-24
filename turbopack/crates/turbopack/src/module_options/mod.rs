@@ -339,6 +339,12 @@ impl ModuleOptions {
             ])
         });
 
+        // CSS that its producer has already scoped (e.g. with unique, hashed class names). It is
+        // not renamed like a CSS Module, but it is chunked like one. Only the exact content type
+        // opts in.
+        let isolated_css_condition =
+            RuleCondition::ContentTypeEquals("text/css+isolated".to_string());
+
         // For React Client References, the CSS Module "facade" module lives in the parent (server)
         // module context, but the facade's references should be transitioned to the client (and
         // only then be processed with Webpack/PostCSS).
@@ -963,6 +969,16 @@ impl ModuleOptions {
                     })],
                 ),
                 ModuleRule::new(
+                    isolated_css_condition.clone(),
+                    vec![ModuleRuleEffect::ModuleType(ModuleType::Css {
+                        ty: CssModuleType::Isolated,
+                        source_map_generation_options: css_source_map_generation_options,
+                        environment,
+                        lightningcss_features,
+                        module_css_debuggable_idents,
+                    })],
+                ),
+                ModuleRule::new(
                     RuleCondition::any(vec![
                         RuleCondition::ResourcePathEndsWith(".css".to_string()),
                         RuleCondition::ContentTypeStartsWith("text/css".to_string()),
@@ -1078,6 +1094,16 @@ impl ModuleOptions {
                     RuleCondition::all(vec![module_css_condition.clone()]),
                     vec![ModuleRuleEffect::ModuleType(ModuleType::CssModule {
                         source_map_generation_options: css_source_map_generation_options,
+                    })],
+                ),
+                ModuleRule::new_all(
+                    isolated_css_condition,
+                    vec![ModuleRuleEffect::ModuleType(ModuleType::Css {
+                        ty: CssModuleType::Isolated,
+                        source_map_generation_options: css_source_map_generation_options,
+                        environment,
+                        lightningcss_features,
+                        module_css_debuggable_idents,
                     })],
                 ),
                 ModuleRule::new_all(
