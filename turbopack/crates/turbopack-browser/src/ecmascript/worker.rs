@@ -226,19 +226,15 @@ fn generate_worker_bootstrap_code(
             abort("Worker entrypoint must be loaded in a worker context");
         }}
 
-        // Try querystring first (SharedWorker), then hash (regular Worker)
+        // Try querystring first (SharedWorker), then hash (legacy Worker URLs).
+        // Dedicated workers created by `createWorker` send params via
+        // postMessage instead so Cache Storage responses cannot strip or
+        // substitute the fragment via `location.href`.
         var url = new URL(location.href);
         var paramsString = url.searchParams.get("params");
         if (!paramsString && url.hash.startsWith("#params=")) {{
             paramsString = decodeURIComponent(url.hash.slice("#params=".length));
         }}
-
-        if (!paramsString) abort("Missing worker bootstrap config");
-
-        var params = JSON.parse(paramsString);
-        var param = (n) => typeof params[n] === 'string' ? params[n] : '';
-        var preloadUrls = Array.isArray(params[0]) ? params[0] : [];
-        var chunkUrls = Array.isArray(params[1]) ? params[1] : [];
 
         // Chunks are relative to the origin; only allow loading same-origin scripts.
         function sameOriginUrl(chunk) {{
@@ -248,6 +244,14 @@ fn generate_worker_bootstrap_code(
             }}
             return chunkUrl.toString();
         }}
+
+        function bootstrap(rawParams) {{
+            if (!rawParams) abort("Missing worker bootstrap config");
+
+            var params = JSON.parse(rawParams);
+            var param = (n) => typeof params[n] === 'string' ? params[n] : '';
+            var preloadUrls = Array.isArray(params[0]) ? params[0] : [];
+            var chunkUrls = Array.isArray(params[1]) ? params[1] : [];
         "##,
     )?;
 
@@ -316,6 +320,23 @@ fn generate_worker_bootstrap_code(
                 scriptsToLoad.push(sameOriginUrl(loadOrder[i]));
             }}
             importScripts.apply(self, scriptsToLoad);
+        }}
+        }}
+
+        if (paramsString) {{
+            bootstrap(paramsString);
+        }} else {{
+            function onBootstrapMessage(event) {{
+                if (
+                    event.data &&
+                    typeof event.data === "object" &&
+                    typeof event.data.__turbopack_worker_params__ === "string"
+                ) {{
+                    self.removeEventListener("message", onBootstrapMessage);
+                    bootstrap(event.data.__turbopack_worker_params__);
+                }}
+            }}
+            self.addEventListener("message", onBootstrapMessage);
         }}
         }})();
         "##,
