@@ -1,8 +1,8 @@
 // switchyard owns `next start`'s public port and forwards requests, unchanged,
 // to the Node server on a private loopback port. Once Node sends it a route
 // table, it sends route.go requests that Node would pass on unchanged straight
-// to their Go workers instead (direct.go, and the router package for the
-// decision).
+// to their Go workers instead (services/goworker, and the router package
+// for the decision).
 //
 // Contract with Node (packages/next/src/server/lib/switchyard.ts):
 //
@@ -70,7 +70,7 @@ func main() {
 
 	f := newSwitchyard(node.New(cfg.upstream, addr, cfg.upstreamIdle, token), addr, cfg.upstreamIdle)
 	clients := &node.Clients{}
-	srv := httpserver.New(f, clients.Connected, clients.Left, cfg.idleTimeout, cfg.headerTimeout, cfg.requestTimeout, cfg.maxHeaderBytes)
+	srv := httpserver.New(f.dispatch, clients.Connected, clients.Left, cfg.idleTimeout, cfg.headerTimeout, cfg.requestTimeout, cfg.maxHeaderBytes)
 
 	fmt.Printf("NEXT_SWITCHYARD_READY %d\n", addr.Port)
 
