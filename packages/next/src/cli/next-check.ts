@@ -13,14 +13,27 @@ import {
 import { launchBrowser } from './next-check-browser'
 import { randomBytes } from 'node:crypto'
 import { spawn, spawnSync, type ChildProcess } from 'child_process'
-import { NEXT_REQUEST_ID_HEADER } from '../client/components/app-router-headers'
+import {
+  NEXT_HTML_REQUEST_ID_HEADER,
+  NEXT_REQUEST_ID_HEADER,
+} from '../client/components/app-router-headers'
 import type { DevValidationStatus } from '../server/mcp/tools/next-instance-error-state'
 import { readLockfileContent, parseDevServerInfo } from '../build/lockfile'
 import { getProjectDir } from '../lib/get-project-dir'
 import {
   PHASE_DEVELOPMENT_SERVER,
   PRERENDER_MANIFEST,
+  REQUEST_INSIGHTS_DEV_ENDPOINT,
 } from '../shared/lib/constants'
+import { formatDuration } from '../shared/lib/format-duration'
+import type { RequestInsightsSnapshot } from '../shared/lib/request-insights'
+import {
+  SLOW_REQUEST_MS,
+  SLOW_WORK_MS,
+  getCompileAttribution,
+  getUniqueDisplayIds,
+  isRequestInsightsSnapshot,
+} from './next-request-insights'
 import loadConfig from '../server/config'
 import { defaultConfig } from '../server/config-shared'
 import { interopDefault } from '../lib/interop-default'
@@ -72,6 +85,13 @@ type CheckError = {
 
 type RouteRendering = 'static' | 'partial-prerender' | 'dynamic'
 
+type SlowRequestFinding = {
+  requestId: string
+  durationMs: number
+  compileMs?: number
+  slowestWorkMs?: number
+}
+
 type RouteInfoOutput = {
   routes?: {
     pathname: string
@@ -106,6 +126,12 @@ type RouteResult = {
   rendering?: RouteRendering
   /** From the browser pass: what the page warned about in the console. */
   warnings?: string[]
+  /**
+   * Recorded by Request Insights when the route's server work (excluding
+   * cold compilation) exceeded the slow-request threshold. Does not fail
+   * the check.
+   */
+  slowRequest?: SlowRequestFinding
 }
 
 export type CheckResult = {
@@ -249,7 +275,9 @@ export async function nextCheck(
       ]
         .filter(Boolean)
         .join(' '),
-      pagesAt
+      pagesAt,
+      directory,
+      options.url
     )
   }
   process.exit(result.ok ? 0 : 1)
@@ -257,6 +285,8 @@ export async function nextCheck(
 
 // The results whose path answered with a page: what a browser can open.
 const answeredWithPage = new WeakSet<RouteResult>()
+// Short, unambiguous Request Insights IDs for terminal hints; JSON keeps the full ID.
+const slowRequestDisplayIds = new WeakMap<SlowRequestFinding, string>()
 
 // A path as it can be pasted into a shell: `?`, `[` and `&` are quoted.
 function shellArg(value: string): string {
@@ -334,7 +364,10 @@ async function checkRoutes(
     return fetch(url, {
       headers: {
         Accept: 'text/html',
-        ...(requestId && { [NEXT_REQUEST_ID_HEADER]: requestId }),
+        ...(requestId && {
+          [NEXT_REQUEST_ID_HEADER]: requestId,
+          [NEXT_HTML_REQUEST_ID_HEADER]: requestId,
+        }),
       },
       redirect: 'manual',
       signal: AbortSignal.timeout(ROUTE_TIMEOUT_MS),
@@ -708,13 +741,60 @@ async function checkRoutes(
     add(owner ? owner.errors : otherErrors, entry)
   }
 
-  // How each page rendered. It is recorded when validation starts, before the
-  // errors above settle, and only a render of this check counts: an entry from
-  // before the request says nothing about the code as it is now.
-  const { routes: renderings = [] } = await callTool<RouteInfoOutput>(
-    devServerUrl,
-    'get_route_info'
-  )
+  // How each page rendered, plus Request Insights timings when enabled.
+  // Rendering is recorded when validation starts, before the errors above
+  // settle, and only a render of this check counts: an entry from before
+  // the request says nothing about the code as it is now.
+  const [{ routes: renderings = [] }, requestInsights] = await Promise.all([
+    callTool<RouteInfoOutput>(devServerUrl, 'get_route_info'),
+    loadRequestInsights(devServerUrl),
+  ])
+  if (requestInsights) {
+    const displayIds = getUniqueDisplayIds(requestInsights.requests)
+    for (const { result, requestId } of requests) {
+      if (
+        result.redirect !== undefined ||
+        result.status === null ||
+        result.status >= 500
+      ) {
+        continue
+      }
+      // Use the latest page request with this htmlRequestId so a trailingSlash
+      // redirect inspects the rendered response rather than the redirect.
+      const insight = requestInsights.requests.findLast(
+        (entry) =>
+          entry.kind === 'request' &&
+          entry.htmlRequestId === requestId &&
+          entry.durationMs !== undefined
+      )
+      if (!insight || insight.durationMs === undefined) continue
+      if (insight.durationMs <= SLOW_REQUEST_MS) continue
+      const attribution = getCompileAttribution(insight)
+      if (attribution) {
+        const nonCompileMs = insight.durationMs - attribution.compileMs
+        if (
+          attribution.slowestWorkMs <= SLOW_WORK_MS &&
+          nonCompileMs <= SLOW_REQUEST_MS
+        ) {
+          continue
+        }
+      }
+      const finding: SlowRequestFinding = {
+        requestId: insight.requestId,
+        durationMs: insight.durationMs,
+        ...(attribution && { compileMs: attribution.compileMs }),
+        ...(attribution &&
+          attribution.slowestWorkMs > SLOW_WORK_MS && {
+            slowestWorkMs: attribution.slowestWorkMs,
+          }),
+      }
+      slowRequestDisplayIds.set(
+        finding,
+        displayIds.get(insight) ?? insight.requestId
+      )
+      result.slowRequest = finding
+    }
+  }
   for (const { result, started } of requests) {
     // A response that failed is not a rendering of the page, and a route that
     // failed validation does not build, so it has none to name.
@@ -1266,6 +1346,23 @@ async function listRoutes(devServerUrl: URL): Promise<string[]> {
 /** The routes the Pages Router serves, known once the routes are listed. */
 const pagesRoutes = new Set<string>()
 
+/** Reads retained Request Insights when enabled on the dev server. */
+async function loadRequestInsights(
+  devServerUrl: URL
+): Promise<RequestInsightsSnapshot | undefined> {
+  try {
+    const response = await fetch(
+      new URL(REQUEST_INSIGHTS_DEV_ENDPOINT, devServerUrl),
+      { signal: AbortSignal.timeout(TOOL_TIMEOUT_MS) }
+    )
+    if (!response.ok) return undefined
+    const data: unknown = await response.json()
+    return isRequestInsightsSnapshot(data) ? data : undefined
+  } catch {
+    return undefined
+  }
+}
+
 /** Calls a tool of the dev server's MCP endpoint and parses its JSON text result. */
 async function callTool<T>(
   devServerUrl: URL,
@@ -1652,11 +1749,43 @@ function errorText(error: CheckError): string {
   return `${message}\n${error.stack.trimEnd()}`
 }
 
+function formatSlowRequest(
+  finding: SlowRequestFinding,
+  devServer: CheckResult['devServer'],
+  directory?: string,
+  url?: string
+): string {
+  const details = [formatDuration(finding.durationMs)]
+  if (finding.compileMs !== undefined) {
+    const work =
+      finding.slowestWorkMs !== undefined
+        ? `${formatDuration(finding.slowestWorkMs)} fetch/app work`
+        : `${formatDuration(Math.max(0, finding.durationMs - finding.compileMs))} server work`
+    details.push(`${formatDuration(finding.compileMs)} compile, ${work}`)
+  }
+  const summary = `Slow server request (${details.join('; ')})`
+  if (devServer !== 'running') {
+    return `${summary}. Start next dev to inspect the full trace with next experimental-request-insights.`
+  }
+  const displayId = slowRequestDisplayIds.get(finding) ?? finding.requestId
+  const inspect = [
+    'next experimental-request-insights get',
+    shellArg(displayId),
+    directory && shellArg(directory),
+    url && `--url ${shellArg(url)}`,
+  ]
+    .filter(Boolean)
+    .join(' ')
+  return `${summary}: run ${inspect}`
+}
+
 function printResult(
   result: CheckResult,
   command: string,
   /** The origin and base path of a dev server that keeps running. */
-  pagesAt?: string
+  pagesAt?: string,
+  directory?: string,
+  url?: string
 ) {
   const line = (mark: string, text: string) => console.log(`${mark} ${text}`)
   console.log(bold('\nnext check'))
@@ -1686,6 +1815,11 @@ function printResult(
         console.log(errorText(e).replace(/^/gm, '    '))
       }
       for (const w of r.warnings ?? []) console.log(`    Warning: ${w}`)
+    }
+    if (r.slowRequest !== undefined) {
+      console.log(
+        `    ${formatSlowRequest(r.slowRequest, result.devServer, directory, url)}`
+      )
     }
     if (r.validation !== undefined) {
       console.log(

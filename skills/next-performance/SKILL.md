@@ -10,14 +10,19 @@ description: >
 # Next.js performance
 
 Default: diagnose. Edit only on explicit request.
+When `next check` flags a slow server request and provides a
+`next experimental-request-insights get <id>` command, inspect that recorded
+request directly without replaying it.
 
 ## Route the bottleneck
 
 - **Server request:** For slow or intermittent App Router requests, keep the
-  current development server running. Reproduce the affected request, then use
-  its local `next experimental-request-insights list` to find the page or API
-  request and `get` to inspect it. Pass `--url` if lockfile discovery cannot
-  find a custom dev server. The server retains up to 500 completed requests.
+  current development server running. If `next check` already gave you a
+  request ID or `get` output, inspect that recorded request without replaying
+  it. Otherwise reproduce the affected request, then use its local
+  `next experimental-request-insights list` to find the page or API request
+  and `get` to inspect it. Pass `--url` if lockfile discovery cannot find a
+  custom dev server. The server retains up to 500 completed requests.
   If it reports that Request Insights is disabled, say so and ask before
   setting `experimental.requestInsights: true` in `next.config`. Once the user
   agrees, restart the same development command, wait until it is ready, and
