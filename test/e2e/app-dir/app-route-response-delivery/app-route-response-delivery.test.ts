@@ -227,6 +227,27 @@ describe('app-route-response-delivery', () => {
     expect(new URL(data.url).search).toBe('?foo=bar')
   })
 
+  it('supports Headers.prototype calls and preserves forEach parent identity on lazy NextRequest headers', async () => {
+    const res = await next.fetch('/api/lazy-next-url?mode=headers-proto', {
+      headers: {
+        'x-proto-in': 'from-client',
+        'x-proto-drop': 'remove-me',
+      },
+    })
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({
+      protoGet: 'from-client',
+      protoHas: true,
+      mutated: 'first, second',
+      dropped: false,
+      protoForEachValue: 'first, second',
+      protoForEachMatchesParent: true,
+      directForEachMatchesParent: true,
+      entriesHasMut: true,
+      iteratorHasMut: true,
+    })
+  })
+
   it('delivers gzip-compressed buffered NextResponse.json with pending revalidation', async () => {
     const res = await next.fetch('/api/revalidation-buffered', {
       headers: { 'accept-encoding': 'gzip' },
