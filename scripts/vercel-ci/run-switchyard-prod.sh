@@ -24,6 +24,12 @@ if [ "$GROUP" = "1/2" ]; then
   # Run Switchyard's own unit tests (request targets and headers byte for
   # byte, timeouts, shutdown) once before the routing tests.
   go -C packages/next/src/server/switchyard test ./...
+
+  # Lint rules from packages/next/src/server/switchyard/.golangci.yml. This
+  # golangci-lint needs a newer Go than the one this job installs. Go fetches
+  # it for this command only.
+  go -C packages/next/src/server/switchyard run \
+    github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0 run
 fi
 
 node scripts/test-routing.mjs --mode=start -g "$GROUP"
