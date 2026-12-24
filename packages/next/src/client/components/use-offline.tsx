@@ -3,10 +3,8 @@
 import React, {
   createContext,
   useContext,
-  useEffect,
   useState,
   useOptimistic,
-  useSyncExternalStore,
   startTransition,
 } from 'react'
 
@@ -48,55 +46,10 @@ export function OfflineProvider({ children }: { children: React.ReactNode }) {
   )
 }
 
-export type UseOfflineOptions = {
-  /** Optional delay (ms) while the document is visible before returning `true`. */
-  delayMs?: number
-}
-
-function subscribeVisibility(callback: () => void) {
-  document.addEventListener('visibilitychange', callback)
-  return () => document.removeEventListener('visibilitychange', callback)
-}
-
-function getVisibilitySnapshot() {
-  return document.visibilityState === 'visible'
-}
-
-function getVisibilityServerSnapshot() {
-  return true
-}
-
 /**
  * Returns whether the app is currently offline.
  * Returns `false` during SSR and hydration.
  */
-export function useOffline(options?: UseOfflineOptions): boolean {
-  const isOffline = useContext(OfflineContext)
-  const delayMs = options?.delayMs ?? 0
-  const isVisible = useSyncExternalStore(
-    subscribeVisibility,
-    getVisibilitySnapshot,
-    getVisibilityServerSnapshot
-  )
-  const [delayedOffline, setDelayedOffline] = useState(false)
-
-  useEffect(() => {
-    if (delayMs <= 0) {
-      return
-    }
-
-    if (isOffline && isVisible) {
-      const timerId = setTimeout(() => {
-        setDelayedOffline(true)
-      }, delayMs)
-      return () => {
-        clearTimeout(timerId)
-        setDelayedOffline(false)
-      }
-    }
-
-    setDelayedOffline(false)
-  }, [isOffline, isVisible, delayMs])
-
-  return delayMs > 0 ? delayedOffline : isOffline
+export function useOffline(): boolean {
+  return useContext(OfflineContext)
 }
