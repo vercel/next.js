@@ -1,11 +1,12 @@
 import type { BaseNextRequest } from '../../../base-http'
 import type { NodeNextRequest } from '../../../base-http/node'
 import type { WebNextRequest } from '../../../base-http/web'
+import type { IncomingMessage } from 'node:http'
 import type { Writable } from 'node:stream'
 
 import { getRequestMeta } from '../../../request-meta'
 import { fromNodeOutgoingHttpHeaders } from '../../utils'
-import { NextRequest } from '../request'
+import { createLazyNodeNextRequest, NextRequest } from '../request'
 import { isNodeNextRequest, isWebNextRequest } from '../../../base-http/helpers'
 
 export const ResponseAbortedName = 'ResponseAborted'
@@ -44,13 +45,72 @@ export function createAbortController(response: Writable): AbortController {
  * will "close" the readable stream and nothing fires after that).
  */
 export function signalFromNodeResponse(response: Writable): AbortSignal {
-  const { errored, destroyed } = response
-  if (errored || destroyed) {
+  const { errored, destroyed, closed, writableFinished } = response
+  if (errored || destroyed || (closed && !writableFinished)) {
     return AbortSignal.abort(errored ?? new ResponseAborted())
   }
 
   const { signal } = createAbortController(response)
   return signal
+}
+
+function isSimpleRelativeRequestUrl(reqUrl: string): boolean {
+  if (reqUrl.length === 0 || reqUrl.charCodeAt(0) !== 47 /* '/' */) {
+    return false
+  }
+  if (reqUrl.length > 1 && reqUrl.charCodeAt(1) === 47 /* '//' */) {
+    return false
+  }
+  for (let i = 1; i < reqUrl.length; i++) {
+    const ch = reqUrl.charCodeAt(i)
+    if (
+      ch <= 32 ||
+      ch >= 127 ||
+      ch === 35 /* '#' */ ||
+      ch === 92 /* '\\' */ ||
+      (ch === 46 /* '.' */ && reqUrl.charCodeAt(i - 1) === 47) /* '/.' */
+    ) {
+      return false
+    }
+  }
+  return true
+}
+
+function extractSimpleHttpOrigin(base: string): string | null {
+  let schemeLen: number
+  let defaultPort: string
+  if (base.startsWith('http://')) {
+    schemeLen = 7
+    defaultPort = ':80'
+  } else if (base.startsWith('https://')) {
+    schemeLen = 8
+    defaultPort = ':443'
+  } else {
+    return null
+  }
+  let end = base.length
+  for (let i = schemeLen; i < base.length; i++) {
+    const ch = base.charCodeAt(i)
+    if (ch === 47 /* '/' */) {
+      end = i
+      break
+    }
+    if (
+      ch <= 32 ||
+      ch >= 127 ||
+      ch === 35 /* '#' */ ||
+      ch === 63 /* '?' */ ||
+      ch === 64 /* '@' */ ||
+      ch === 92 /* '\\' */ ||
+      (ch >= 65 && ch <= 90) /* 'A'-'Z' */
+    ) {
+      return null
+    }
+  }
+  if (end === schemeLen) return null
+  const origin = base.slice(0, end)
+  if (origin.endsWith(defaultPort)) return null
+  return origin
 }
 
 export class NextRequestAdapter {
@@ -75,6 +135,44 @@ export class NextRequestAdapter {
     } else {
       throw new Error('Invariant: Unsupported NextRequest type')
     }
+  }
+
+  public static fromNodeNextRequestLazy(
+    request: NodeNextRequest,
+    response: Writable
+  ): NextRequest {
+    const reqUrl = request.url
+    let url: string
+    if (reqUrl.startsWith('http')) {
+      url = new URL(reqUrl).href
+    } else {
+      const base = getRequestMeta(request, 'initURL')
+      if (!base || !base.startsWith('http')) {
+        url = isSimpleRelativeRequestUrl(reqUrl)
+          ? `http://n${reqUrl}`
+          : new URL(reqUrl, 'http://n').href
+      } else {
+        const origin = isSimpleRelativeRequestUrl(reqUrl)
+          ? extractSimpleHttpOrigin(base)
+          : null
+        url = origin ? `${origin}${reqUrl}` : new URL(reqUrl, base).href
+      }
+    }
+
+    const method = request.method
+    const upperMethod = method.toUpperCase()
+    const body =
+      upperMethod !== 'GET' && upperMethod !== 'HEAD' && request.body
+        ? (request.body as unknown as IncomingMessage | ReadableStream)
+        : null
+
+    return createLazyNodeNextRequest(
+      request.originalRequest,
+      body,
+      url,
+      () => signalFromNodeResponse(response),
+      method
+    )
   }
 
   public static fromNodeNextRequest(

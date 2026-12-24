@@ -21,7 +21,7 @@ export async function browserWarningsCli(directory = '.', logFile?: string) {
   } catch (err) {
     if (file && isError(err) && err.code === 'ENOENT') {
       console.error(
-        `No development log found at ${file}. Start next dev with experimental.mcpServer enabled, or pass --log-file <path>.`
+        `No development log found at ${file}. Start next dev with mcpServer enabled, or pass --log-file <path>.`
       )
     } else {
       console.error(isError(err) ? err.message : err)

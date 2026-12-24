@@ -2,9 +2,12 @@ import { cache, use } from 'react'
 
 export default function Layout({ children }) {
   const getData = cache(() =>
-    fetch('https://next-data-api-endpoint.vercel.app/api/random?layout', {
-      next: { revalidate: 10 },
-    }).then((res) => res.text())
+    fetch(
+      'https://next-data-api-endpoint.vercel.app/api/random?app-static-edge-layout',
+      {
+        next: { revalidate: 10 },
+      }
+    ).then((res) => res.text())
   )
   const dataPromise = getData()
   const data = use(dataPromise)

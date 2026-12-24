@@ -26,7 +26,7 @@ type directFixture struct {
 	worker     chan *http.Request
 }
 
-const testTable = `{"contract":{"version":1},"basePath":"","maxHeaderBytes":16384,
+const testTable = `{"contract":{"version":2},"basePath":"","maxHeaderBytes":16384,
 "compress":true,"nodePrefixes":["/_next/"],"nodeRequestHeaders":["rsc"],
 "nodeExact":["/"],"goExact":{"/api/echo":"/api/echo/route"},
 "dynamic":[{"path":["api","users",{"param":"id"}],"go":"/api/users/[id]/route"}],
@@ -36,8 +36,17 @@ const testTable = `{"contract":{"version":1},"basePath":"","maxHeaderBytes":1638
 
 func startDirect(t *testing.T, worker http.HandlerFunc) *directFixture {
 	t.Helper()
+	return startDirectWithTimeout(t, time.Minute, worker)
+}
+
+func startDirectWithTimeout(t *testing.T, requestTimeout time.Duration, worker http.HandlerFunc) *directFixture {
+	t.Helper()
 	fx := &directFixture{node: make(chan *http.Request, 16), worker: make(chan *http.Request, 16)}
 	node := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Has("refuse") {
+			refuse(w)
+			return
+		}
 		body, _ := io.ReadAll(r.Body)
 		r = r.Clone(r.Context())
 		r.Body = io.NopCloser(strings.NewReader(string(body)))
@@ -69,13 +78,24 @@ func startDirect(t *testing.T, worker http.HandlerFunc) *directFixture {
 	}
 	public := ln.Addr().(*net.TCPAddr)
 	fx.switchyard = newSwitchyard(newProxy(node.Listener.Addr().String(), public, 4*time.Second, testToken), public, 4*time.Second)
-	srv := newServer(fx.switchyard, 4*time.Second, time.Minute, time.Minute, 16<<10)
+	srv := newServer(fx.switchyard, 4*time.Second, time.Minute, requestTimeout, 16<<10)
 	go srv.Serve(clientSocketListener{ln})
 	t.Cleanup(func() { srv.Close() })
 	fx.addr = ln.Addr().String()
 
 	fx.switchyard.apply(controlMessage{Event: "table", Table: json.RawMessage(testTable)})
 	fx.announce(fx.workerAddr, "/api/echo/route", "/api/users/[id]/route")
+	return fx
+}
+
+// startWithoutWorker is startDirect with a worker that is gone, which
+// Switchyard doesn't know yet.
+func startWithoutWorker(t *testing.T) *directFixture {
+	fx := startDirect(t, nil)
+	ln, _ := net.Listen("tcp", "127.0.0.1:0")
+	dead := ln.Addr().String()
+	ln.Close()
+	fx.announce(dead, "/api/echo/route")
 	return fx
 }
 
@@ -149,11 +169,7 @@ func TestFirstRequestGoesToNodeUntilTheWorkerIsAnnounced(t *testing.T) {
 }
 
 func TestAWorkerThatCannotBeReachedHandsTheRequestToNode(t *testing.T) {
-	fx := startDirect(t, func(w http.ResponseWriter, r *http.Request) {})
-	ln, _ := net.Listen("tcp", "127.0.0.1:0")
-	dead := ln.Addr().String()
-	ln.Close()
-	fx.announce(dead, "/api/echo/route")
+	fx := startWithoutWorker(t)
 	if res := fx.raw(t, "GET /api/echo HTTP/1.1"); !strings.HasSuffix(res, "node") {
 		t.Fatalf("%q", res)
 	}
@@ -171,11 +187,7 @@ func TestAWorkerThatCannotBeReachedHandsTheRequestToNode(t *testing.T) {
 // Node already chose whether to compress its answer, and adds its own Vary:
 // the compressor around the direct path leaves both alone.
 func TestNodesAnswerToAHandedBackRequestIsNotRecompressed(t *testing.T) {
-	fx := startDirect(t, func(w http.ResponseWriter, r *http.Request) {})
-	ln, _ := net.Listen("tcp", "127.0.0.1:0")
-	dead := ln.Addr().String()
-	ln.Close()
-	fx.announce(dead, "/api/echo/route")
+	fx := startWithoutWorker(t)
 	res := fx.raw(t, "GET /api/echo?big=1 HTTP/1.1\r\nAccept-Encoding: gzip")
 	<-fx.node
 	if strings.Contains(res, "Content-Encoding") || strings.Contains(res, "Vary") || strings.Contains(res, gzhttp.HeaderNoCompression) {
@@ -216,7 +228,7 @@ func TestReadControlSkipsBadLinesAndStopsAtEOF(t *testing.T) {
 
 func TestApplyKeepsTheTableAndWorkersNodeReports(t *testing.T) {
 	f := newSwitchyard(http.NotFoundHandler(), &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 3000}, time.Second)
-	f.apply(controlMessage{Event: "table", Table: json.RawMessage(`{"contract":{"version":1},"maxHeaderBytes":16384,"goExact":{"/api/echo":"/api/echo/route"}}`)})
+	f.apply(controlMessage{Event: "table", Table: json.RawMessage(`{"contract":{"version":2},"maxHeaderBytes":16384,"goExact":{"/api/echo":"/api/echo/route"}}`)})
 	f.apply(controlMessage{Event: "worker", Page: "/api/echo/route",
 		Address: "127.0.0.1:51300", TokenHeader: "x-next-internal-go-token", Token: "secret"})
 	s := f.state.Load()
@@ -392,7 +404,7 @@ func TestARequestTheWorkerAlreadyGotIsNotHandedToNode(t *testing.T) {
 
 func TestNodesInternalHeadersAreStrippedWithoutATableDirectBlock(t *testing.T) {
 	fx := startDirect(t, func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "go") })
-	fx.switchyard.apply(controlMessage{Event: "table", Table: json.RawMessage(`{"contract":{"version":1},"maxHeaderBytes":16384,"goExact":{"/api/echo":"/api/echo/route"}}`)})
+	fx.switchyard.apply(controlMessage{Event: "table", Table: json.RawMessage(`{"contract":{"version":2},"maxHeaderBytes":16384,"goExact":{"/api/echo":"/api/echo/route"}}`)})
 	fx.raw(t, "GET /api/echo HTTP/1.1\r\nX-Next-Internal-Forged: 1")
 	if got := (<-fx.worker).Header.Get("X-Next-Internal-Forged"); got != "" {
 		t.Errorf("worker got X-Next-Internal-Forged: %q", got)

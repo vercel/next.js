@@ -123,6 +123,7 @@ The shared parts of the route are prefetched, and the URL-dependent region strea
 
 ### Gotchas
 
+- If the `fallback` or [`loading.js`](/docs/app/api-reference/file-conventions/loading) depends on `params` or `searchParams`, Next.js can't reuse it across links. Use a message like "Loading results..." or [add a `<Suspense>` boundary inside the fallback](/docs/app/guides/instant-navigation#when-a-fallback-suspends).
 - [`cookies()`](/docs/app/api-reference/functions/cookies) and [`headers()`](/docs/app/api-reference/functions/headers) don't trigger this error, even outside `<Suspense>`. They vary per session, not per link, so the App Shell stays reusable across links. The initial load's [static shell](/docs/app/glossary#static-shell) may still need them behind `<Suspense>`, and that requirement surfaces separately as [runtime data during prerendering](/docs/messages/blocking-prerender-runtime).
 - Making the route static with [`generateStaticParams`](/docs/app/api-reference/functions/generate-static-params) does not resolve this error. A static param is still specific to one URL, so it can't be part of a prefetch shared across links.
 - The `params` and `searchParams` props are promises. Passing the promise down without awaiting it keeps the rest of the route in the shared prefetch. Awaiting it above the boundary pulls the URL data back in.

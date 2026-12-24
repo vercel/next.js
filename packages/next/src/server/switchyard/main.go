@@ -229,7 +229,7 @@ func newServer(handler http.Handler, idleTimeout, headerTimeout, requestTimeout 
 	// as the client's connection closes or is taken over for an upgrade.
 	var upstreams sync.Map // net.Conn -> *clientUpstream
 	return &http.Server{
-		Handler: handler,
+		Handler: forwardBodies(handler),
 		ConnContext: func(ctx context.Context, c net.Conn) context.Context {
 			upstream := newClientUpstream()
 			upstreams.Store(c, upstream)
@@ -378,6 +378,15 @@ func newProxy(upstream string, public *net.TCPAddr, upstreamIdle time.Duration, 
 		// Go's server fills in two headers a response doesn't have, and Node
 		// doesn't (markHeadersAbsent).
 		markHeadersAbsent(w.Header())
+		proxy.ServeHTTP(&clientWriter{ResponseWriter: w, sentInformational: false}, r)
+	})
+}
+
+// forwardBodies looks after a request's body while next forwards the request,
+// to Node or to a route.go worker: the body streams, the answer can overtake
+// it, and what is left of it is never read as another request.
+func forwardBodies(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Go's HTTP/1 server reads the rest of the request body before it
 		// sends any of the response. Node doesn't: it can answer (a 403, or a
 		// streamed response) while the client is still uploading. Full-duplex
@@ -407,11 +416,11 @@ func newProxy(upstream string, public *net.TCPAddr, upstreamIdle time.Duration, 
 					panic(p)
 				}
 			}()
-			proxy.ServeHTTP(&clientWriter{ResponseWriter: w, sentInformational: false}, r)
+			next.ServeHTTP(w, r)
 			finishRequestBody(body, w, r)
 			return
 		}
-		proxy.ServeHTTP(&clientWriter{ResponseWriter: w, sentInformational: false}, r)
+		next.ServeHTTP(w, r)
 	})
 }
 

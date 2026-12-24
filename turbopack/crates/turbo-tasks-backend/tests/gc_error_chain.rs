@@ -32,7 +32,7 @@ async fn inner(n: u32) -> Result<Vc<u32>> {
 /// Calls (and propagates the error of) `inner` only while the selector is `false`.
 #[turbo_tasks::function]
 async fn middle(selector: ResolvedVc<Selector>) -> Result<Vc<u32>> {
-    if *selector.await?.get() {
+    if selector.await?.get() {
         return Ok(Vc::cell(0));
     }
     Ok(Vc::cell(*inner(1).await? + 1))

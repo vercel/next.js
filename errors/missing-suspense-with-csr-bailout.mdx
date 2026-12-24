@@ -155,6 +155,8 @@ export function Searchbar() {
 }
 ```
 
+If you still see this error, check whether a component in the `fallback` or [`loading.js`](/docs/app/api-reference/file-conventions/loading) calls `useSearchParams()`. Use a loading message that doesn't depend on the query string or [wrap that component in its own `<Suspense>` boundary](/docs/app/guides/instant-navigation#when-a-fallback-suspends).
+
 ## Disabling
 
 > **Note**: This is only available with Next.js version 14.x. If you're in versions above 14 please fix it with the approach above.

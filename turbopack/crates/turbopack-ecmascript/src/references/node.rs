@@ -26,7 +26,7 @@ impl PackageJsonReference {
 
 #[turbo_tasks::value_impl]
 impl ModuleReference for PackageJsonReference {
-    #[turbo_tasks::function]
+    #[turbo_tasks::plain_function]
     async fn resolve_reference(&self) -> Result<Vc<ModuleResolveResult>> {
         Ok(*ModuleResolveResult::module(ResolvedVc::upcast(
             RawModule::new(Vc::upcast(FileSource::new(self.package_json.clone())))

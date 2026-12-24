@@ -21,10 +21,50 @@ const GENERIC_RSC_ERROR =
 
 type UseCacheTestContext = ReturnType<typeof nextTestSetup>
 
+// Only Webpack dev needs the extra shards. Keep sharing builds in start mode.
+function isWebpackDev(ctx: UseCacheTestContext) {
+  return ctx.isNextDev && !ctx.isTurbopack && !ctx.isRspack
+}
+
 const registerTests = {
-  'cache-and-revalidation': registerCacheAndRevalidationTests,
-  'server-actions-and-fetch': registerServerActionsAndFetchTests,
-  'metadata-and-deduplication': registerMetadataAndDeduplicationTests,
+  'cache-and-revalidation': (
+    ctx: UseCacheTestContext,
+    withCacheComponents: boolean
+  ) => {
+    registerCacheTests(ctx, withCacheComponents)
+    if (!isWebpackDev(ctx)) {
+      registerRevalidationTests(ctx, withCacheComponents)
+    }
+  },
+  revalidation: registerRevalidationTests,
+  'server-actions-and-fetch': (
+    ctx: UseCacheTestContext,
+    withCacheComponents: boolean
+  ) => {
+    registerServerActionsAndFetchTests(ctx)
+    if (!isWebpackDev(ctx)) {
+      registerDraftModeAndDiagnosticsTests(ctx, withCacheComponents)
+    }
+  },
+  'draft-mode-and-diagnostics': registerDraftModeAndDiagnosticsTests,
+  'metadata-and-deduplication': (
+    ctx: UseCacheTestContext,
+    withCacheComponents: boolean
+  ) => {
+    registerMetadataTests(ctx, withCacheComponents)
+    registerDeduplicationTests(ctx)
+  },
+  'metadata-partial': (
+    ctx: UseCacheTestContext,
+    withCacheComponents: boolean
+  ) => {
+    registerMetadataTests(ctx, withCacheComponents)
+    // Webpack dev runs deduplication in its own file. Reuse the build elsewhere.
+    if (!isWebpackDev(ctx)) {
+      registerDeduplicationTests(ctx)
+    }
+  },
+  deduplication: registerDeduplicationTests,
 }
 
 export function runUseCacheTests(group: keyof typeof registerTests) {
@@ -50,8 +90,8 @@ export function runUseCacheTests(group: keyof typeof registerTests) {
   registerTests[group](ctx, withCacheComponents)
 }
 
-function registerCacheAndRevalidationTests(
-  { next, isNextDev, isNextDeploy, isNextStart }: UseCacheTestContext,
+function registerCacheTests(
+  { next, isNextDeploy }: UseCacheTestContext,
   withCacheComponents: boolean
 ) {
   it('should warn that the `experimental.useCache` config option is deprecated', async () => {
@@ -260,7 +300,12 @@ function registerCacheAndRevalidationTests(
       expect(await browser.elementByCss('p').text()).toBe(threeRandomValues)
     })
   })
+}
 
+function registerRevalidationTests(
+  { next, isNextDev, isNextStart }: UseCacheTestContext,
+  withCacheComponents: boolean
+) {
   it('should update after revalidateTag correctly', async () => {
     const browser = await next.browser('/cache-tag')
     const initial = await browser.elementByCss('#a').text()
@@ -808,10 +853,10 @@ function registerCacheAndRevalidationTests(
   }
 }
 
-function registerServerActionsAndFetchTests(
-  { next, isNextDev, isNextDeploy, isNextStart }: UseCacheTestContext,
-  withCacheComponents: boolean
-) {
+function registerServerActionsAndFetchTests({
+  next,
+  isNextStart,
+}: UseCacheTestContext) {
   it('can reference server actions in "use cache" functions', async () => {
     const browser = await next.browser('/with-server-action')
     expect(await browser.elementByCss('p').text()).toBe('initial')
@@ -1076,7 +1121,12 @@ function registerServerActionsAndFetchTests(
     const text = await browser.elementByCss('h2').text()
     expect(text).toBe('This page could not be found.')
   })
+}
 
+function registerDraftModeAndDiagnosticsTests(
+  { next, isNextDev, isNextDeploy, isNextStart }: UseCacheTestContext,
+  withCacheComponents: boolean
+) {
   describe('should not read nor write cached data when draft mode is enabled', () => {
     it.each([
       {
@@ -1351,8 +1401,8 @@ function registerServerActionsAndFetchTests(
   })
 }
 
-function registerMetadataAndDeduplicationTests(
-  { next, isNextDev, isNextDeploy }: UseCacheTestContext,
+function registerMetadataTests(
+  { next, isNextDev }: UseCacheTestContext,
   withCacheComponents: boolean
 ) {
   it('shares caches between the page/layout and generateMetadata', async () => {
@@ -1661,7 +1711,13 @@ function registerMetadataAndDeduplicationTests(
     })
     // end withCacheComponents
   }
+}
 
+function registerDeduplicationTests({
+  next,
+  isNextDev,
+  isNextDeploy,
+}: UseCacheTestContext) {
   it('caches a higher-order component in a "use cache" module', async () => {
     const browser = await next.browser('/hoc/foo')
     const slug = await browser.elementById('slug').text()

@@ -28,7 +28,7 @@ import {
 } from '../../build/entries'
 import { createPagesMapping } from '../../build/route-discovery'
 import { getStaticInfoIncludingLayouts } from '../../build/get-static-info-including-layouts'
-import { watchCompilers } from '../../build/output'
+import { watchCompilers } from './watch-webpack-compilers'
 import * as Log from '../../build/output/log'
 import getBaseWebpackConfig, {
   getCacheDirectories,
@@ -276,6 +276,7 @@ export default class HotReloaderWebpack implements NextJsHotReloaderInterface {
   public serverStats: webpack.Stats | null
   public edgeServerStats: webpack.Stats | null
   public multiCompiler?: webpack.MultiCompiler
+  private compileWatcher?: ReturnType<typeof watchCompilers>
   public activeWebpackConfigs?: Array<
     UnwrapPromise<ReturnType<typeof getBaseWebpackConfig>>
   >
@@ -347,7 +348,7 @@ export default class HotReloaderWebpack implements NextJsHotReloaderInterface {
 
     // Initialize log monitor for file logging
     // Enable logging by default in development mode
-    const mcpServerEnabled = !!config.experimental.mcpServer
+    const mcpServerEnabled = !!config.mcpServer
     const fileLogger = getFileLogger()
     fileLogger.initialize(this.distDir, mcpServerEnabled)
 
@@ -1322,11 +1323,11 @@ export default class HotReloaderWebpack implements NextJsHotReloaderInterface {
     this.multiCompiler.hooks.done.tap('NextjsHotReloader', () => {
       inputFileSystem?.purge?.()
     })
-    watchCompilers(
+    const compileWatcher = (this.compileWatcher = watchCompilers(
       this.multiCompiler.compilers[0],
       this.multiCompiler.compilers[1],
       this.multiCompiler.compilers[2]
-    )
+    ))
 
     // Watch for changes to client/server page files so we can tell when just
     // the server file changes and trigger a reload for GS(S)P pages
@@ -1720,6 +1721,7 @@ export default class HotReloaderWebpack implements NextJsHotReloaderInterface {
 
     this.onDemandEntries = onDemandEntryHandler({
       hotReloader: this,
+      reportTrigger: compileWatcher.reportTrigger,
       multiCompiler: this.multiCompiler,
       pagesDir: this.pagesDir,
       appDir: this.appDir,
@@ -1768,7 +1770,7 @@ export default class HotReloaderWebpack implements NextJsHotReloaderInterface {
         },
       }),
       getAttachNodejsDebuggerMiddleware(),
-      ...(this.config.experimental.mcpServer
+      ...(this.config.mcpServer
         ? [
             getMcpMiddleware({
               projectPath: this.dir,
@@ -2004,6 +2006,8 @@ export default class HotReloaderWebpack implements NextJsHotReloaderInterface {
   }
 
   public close() {
+    this.compileWatcher?.close()
+
     // Report MCP telemetry if MCP server is enabled
     recordMcpTelemetry(this.telemetry)
 

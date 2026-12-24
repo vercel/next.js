@@ -258,25 +258,21 @@ describe('segment cache (revalidation)', () => {
       }
     )
 
-    // Install fake timers — freezes the 300ms cooldown setTimeout
-    await page.clock.install()
-
-    // Perform an action that calls revalidateTag. This should cause the
-    // corresponding entry to be evicted from the client cache, and a new
-    // prefetch to be requested.
-    await act(async () => {
-      const revalidateByTag = await browser.elementById('revalidate-by-tag')
-      await revalidateByTag.click()
-    })
-
-    // Advance past cooldown inside act() to intercept the re-prefetch
+    // The action invalidates the cache and starts a cooldown. Listen for
+    // the re-prefetch before submitting the action: clock.install() does
+    // not pause timers, so the cooldown can expire between act scopes.
     await act(
       async () => {
-        await page.clock.fastForward(300)
+        await Promise.all([
+          page.waitForRequest(
+            (req) => new URL(req.url()).pathname === '/greeting'
+          ),
+          act(async () => {
+            await browser.elementById('revalidate-by-tag').click()
+          }),
+        ])
       },
-      {
-        includes: 'random-greeting [1]',
-      }
+      { includes: 'random-greeting [1]' }
     )
     TestLog.assert(['REQUEST: random-greeting'])
 

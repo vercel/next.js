@@ -2,7 +2,7 @@ import styles from './Component2.module.scss'
 
 export default function Content2() {
   return (
-    <div className={styles.container}>
+    <div id="dynamic-scss-content" className={styles.container}>
       <h1 className={styles.header}>Where does it come from?</h1>
       <div className={styles.textContent}>
         Contrary to popular belief, Lorem Ipsum is not simply random text. It

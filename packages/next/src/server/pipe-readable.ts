@@ -1,5 +1,6 @@
 import type { ServerResponse } from 'node:http'
 import type { Readable } from 'node:stream'
+import { types } from 'node:util'
 
 import {
   ResponseAborted,
@@ -123,24 +124,238 @@ function createWriterFromResponse(
   })
 }
 
-export async function streamToNodeResponse(
+export function streamToNodeResponse(
   readable: ReadableStream<Uint8Array>,
-  res: ServerResponse
+  res: ServerResponse,
+  waitUntilForEnd?: Promise<unknown>,
+  buffered = false,
+  method?: string,
+  detached = false,
+  canCoalesceHeaders = false,
+  requireUint8Array = false
 ): Promise<void> {
-  if (res.errored || res.destroyed) return
+  const hasCompression = 'flush' in res && typeof res.flush === 'function'
+  const statusCode = res.statusCode
+  let reqMethod = method
+  if (reqMethod === undefined) {
+    try {
+      reqMethod = res.req?.method
+    } catch {}
+  }
+  const mustFlushHeadersFirst =
+    !canCoalesceHeaders ||
+    hasCompression ||
+    statusCode === 204 ||
+    statusCode === 304 ||
+    reqMethod === 'HEAD'
 
-  const reader = readable.getReader()
-  let resolveDrain: (() => void) | null = null
-  let closed = false
-  const waitForDrain = () =>
-    new Promise<void>((resolve) => {
-      resolveDrain = resolve
+  // Fast callback-driven pump for standard uncompressed streaming responses
+  // without waitUntil or single-chunk lookahead: avoids per-chunk async/await
+  // frames, upfront flushHeaders syscall (coalescing headers + first chunk),
+  // and eager drain listener registration.
+  if (
+    !buffered &&
+    !waitUntilForEnd &&
+    !hasCompression &&
+    !mustFlushHeadersFirst
+  ) {
+    if (res.errored || res.destroyed || res.writableFinished) {
+      return Promise.resolve()
+    }
+    let reader: ReadableStreamDefaultReader<Uint8Array>
+    try {
+      reader = readable.getReader()
+    } catch (err) {
+      return Promise.reject(
+        new Error('failed to pipe response', { cause: err })
+      )
+    }
+    return new Promise<void>((resolve, reject) => {
+      let closed = false
+      let settled = false
+      let started = false
+      let drainAttached = false
+      let waitingDrain = false
+
+      const cleanup = () => {
+        if (drainAttached) {
+          drainAttached = false
+          res.off('drain', onDrain)
+        }
+        res.off('close', onClose)
+        reader.releaseLock()
+      }
+
+      const doneOk = () => {
+        if (settled) return
+        settled = true
+        cleanup()
+        resolve()
+      }
+
+      const fail = (err: unknown) => {
+        if (settled) return
+        settled = true
+        if (drainAttached) {
+          drainAttached = false
+          res.off('drain', onDrain)
+        }
+        res.off('close', onClose)
+        res.socket?.uncork()
+        if (!res.writableFinished) {
+          res.destroy(err as Error)
+        }
+        reader.cancel(err).catch(() => {})
+        reader.releaseLock()
+        if (isAbortError(err)) {
+          resolve()
+        } else {
+          reject(new Error('failed to pipe response', { cause: err }))
+        }
+      }
+
+      const onDrain = () => {
+        if (!waitingDrain || closed || settled) return
+        waitingDrain = false
+        reader.read().then(onRead, fail)
+      }
+
+      const onClose = () => {
+        closed = true
+        waitingDrain = false
+        if (!res.writableFinished) {
+          reader.cancel(new ResponseAborted()).catch(() => {})
+        }
+        doneOk()
+      }
+
+      const onRead = (result: ReadableStreamReadResult<Uint8Array>) => {
+        if (closed || settled) return
+        if (result.done) {
+          cleanup()
+          if (res.writableFinished || res.destroyed) {
+            settled = true
+            resolve()
+            return
+          }
+          if (detached) {
+            settled = true
+            res.end()
+            resolve()
+            return
+          }
+          const onEnd = () => {
+            if (settled) return
+            settled = true
+            res.off('finish', onEnd)
+            res.off('close', onEnd)
+            resolve()
+          }
+          res.once('finish', onEnd)
+          res.once('close', onEnd)
+          res.end()
+          if (res.writableFinished || res.destroyed) {
+            onEnd()
+          }
+          return
+        }
+
+        if (!started) {
+          started = true
+          const tracer = getTracer()
+          if (tracer.isTracingActive()) {
+            tracer.trace(
+              NextNodeServerSpan.startResponse,
+              { spanName: 'start response' },
+              () => undefined
+            )
+          }
+        }
+
+        if (requireUint8Array && !types.isUint8Array(result.value)) {
+          fail(new TypeError('ReadableStream chunk is not a Uint8Array'))
+          return
+        }
+
+        let ok: boolean
+        try {
+          ok = res.write(result.value)
+        } catch (err) {
+          fail(err)
+          return
+        }
+
+        if (ok) {
+          if (!closed && !settled) {
+            reader.read().then(onRead, fail)
+          }
+        } else if (!closed) {
+          waitingDrain = true
+          if (!drainAttached) {
+            drainAttached = true
+            res.on('drain', onDrain)
+          }
+        }
+      }
+
+      res.once('close', onClose)
+      reader.read().then(onRead, fail)
     })
+  }
 
+  return streamToNodeResponseFull(
+    readable,
+    res,
+    waitUntilForEnd,
+    buffered,
+    hasCompression,
+    mustFlushHeadersFirst,
+    requireUint8Array
+  )
+}
+
+async function streamToNodeResponseFull(
+  readable: ReadableStream<Uint8Array>,
+  res: ServerResponse,
+  waitUntilForEnd: Promise<unknown> | undefined,
+  buffered: boolean,
+  hasCompression: boolean,
+  mustFlushHeadersFirst: boolean,
+  requireUint8Array: boolean
+): Promise<void> {
+  // Observe rejection immediately, even if the producer is still streaming or
+  // the client disconnects. Report it only after writing the body.
+  const pending = waitUntilForEnd?.then(
+    () => undefined,
+    (err) => new Error('failed to pipe response', { cause: err })
+  )
+  if (res.errored || res.destroyed || res.writableFinished) return
+
+  let reader: ReadableStreamDefaultReader<Uint8Array>
+  try {
+    reader = readable.getReader()
+  } catch (err) {
+    // A locked stream failed before any bytes were committed. Let the route
+    // send an error response rather than destroying the socket.
+    throw new Error('failed to pipe response', { cause: err })
+  }
+  let resolveDrain: (() => void) | null = null
+  let drainAttached = false
+  let closed = false
   const onDrain = () => {
     resolveDrain?.()
     resolveDrain = null
   }
+  const waitForDrain = () => {
+    if (!drainAttached) {
+      drainAttached = true
+      res.on('drain', onDrain)
+    }
+    return new Promise<void>((resolve) => {
+      resolveDrain = resolve
+    })
+  }
+
   const onClose = () => {
     closed = true
     onDrain()
@@ -148,19 +363,27 @@ export async function streamToNodeResponse(
       reader.cancel(new ResponseAborted()).catch(() => {})
     }
   }
-  res.on('drain', onDrain)
   res.once('close', onClose)
 
+  let finalChunk: Uint8Array | undefined
   try {
     let chunk = await reader.read()
+    let next: ReadableStreamReadResult<Uint8Array> | undefined
     if (!chunk.done && !closed) {
-      // Node ignores body writes for these responses, so flush headers explicitly.
-      if (
-        res.req.method === 'HEAD' ||
-        res.statusCode < 200 ||
-        res.statusCode === 204 ||
-        res.statusCode === 304
-      ) {
+      // Only look ahead on a known finite string/JSON stream. Never delay a
+      // live stream's first byte or hold back the body while waiting for work.
+      if (buffered && !pending) {
+        next = await reader.read()
+        if (closed) return
+        if (next.done) {
+          finalChunk = chunk.value
+          chunk = next
+        }
+      }
+
+      if (!chunk.done && mustFlushHeadersFirst) {
+        // zlib may not emit bytes before a producer error destroys the socket,
+        // and HEAD/204/304 responses ignore write(). Commit headers explicitly.
         res.flushHeaders()
       }
       getTracer().trace(
@@ -171,26 +394,19 @@ export async function streamToNodeResponse(
     }
 
     while (!chunk.done && !closed) {
+      if (requireUint8Array && !types.isUint8Array(chunk.value)) {
+        throw new TypeError('ReadableStream chunk is not a Uint8Array')
+      }
       const ok = res.write(chunk.value)
-      // Flush partial compressed output.
-      if ('flush' in res && typeof res.flush === 'function') {
-        res.flush()
+      if (hasCompression) {
+        ;(res as ServerResponse & { flush: () => void }).flush()
       }
       if (!ok && !closed) {
         await waitForDrain()
       }
-      chunk = await reader.read()
+      chunk = next ?? (await reader.read())
+      next = undefined
     }
-
-    if (closed || res.writableFinished) return
-
-    const finished = new Promise<void>((resolve) => {
-      res.once('finish', resolve)
-      res.once('close', resolve)
-    })
-    // `compression` wraps res.end(), so don't pass a callback.
-    res.end()
-    await finished
   } catch (err) {
     // Let bytes that were already produced reach the client first.
     res.socket?.uncork()
@@ -200,10 +416,54 @@ export async function streamToNodeResponse(
     if (isAbortError(err)) return
     throw new Error('failed to pipe response', { cause: err })
   } finally {
-    res.off('drain', onDrain)
+    if (drainAttached) {
+      res.off('drain', onDrain)
+    }
     res.off('close', onClose)
     reader.releaseLock()
   }
+
+  if (closed || res.writableFinished || res.destroyed) return
+
+  // A disconnect after EOF must also release the sender. Leave committed
+  // responses intact so the route can report a rejection and end them cleanly.
+  if (pending) {
+    const disconnected = createPromiseWithResolvers<void>()
+    res.once('close', disconnected.resolve)
+    try {
+      const failure = await Promise.race([pending, disconnected.promise])
+      if (res.writableFinished || res.destroyed || res.closed) return
+      if (failure && !isAbortError(failure.cause)) throw failure
+    } finally {
+      res.off('close', disconnected.resolve)
+    }
+  }
+
+  // The compression middleware commits headers before Node's end(chunk) can
+  // compute the length. It removes this header if it actually compresses.
+  if (
+    buffered &&
+    !pending &&
+    !res.headersSent &&
+    !res.hasHeader('content-length') &&
+    !res.hasHeader('transfer-encoding') &&
+    !res.hasHeader('trailer')
+  ) {
+    res.setHeader('Content-Length', finalChunk?.byteLength ?? 0)
+  }
+
+  const finished = new Promise<void>((resolve) => {
+    const onDone = () => {
+      res.off('finish', onDone)
+      res.off('close', onDone)
+      resolve()
+    }
+    res.once('finish', onDone)
+    res.once('close', onDone)
+  })
+  // `compression` wraps res.end(), so don't pass a callback.
+  res.end(finalChunk)
+  await finished
 }
 
 export async function pipeToNodeResponse(

@@ -6,7 +6,6 @@ import {
   waitForNoRedbox,
   findPort,
   getBrowserBodyText,
-  waitFor,
   normalizeRegEx,
   normalizeManifest,
   fetchViaRawHttp,
@@ -653,10 +652,13 @@ describe('Custom routes', () => {
     expect(await browser.eval('window.location.href')).toMatch(/\/first$/)
     expect(await getBrowserBodyText(browser)).toMatch(/Hello/)
 
+    await browser.eval('window.__beforeReload = true')
     await browser.eval('window.location.href = window.location.href')
-    await waitFor(500)
-    expect(await browser.eval('window.location.href')).toMatch(/\/first$/)
-    expect(await getBrowserBodyText(browser)).toMatch(/Hello/)
+    await retry(async () => {
+      expect(await browser.eval('window.__beforeReload')).toBeUndefined()
+      expect(await browser.eval('window.location.href')).toMatch(/\/first$/)
+      expect(await getBrowserBodyText(browser)).toMatch(/Hello/)
+    })
 
     await browser.elementByCss('#to-nav').click()
     await browser.waitForElementByCss('#to-hello-again')
@@ -666,10 +668,13 @@ describe('Custom routes', () => {
     expect(await browser.eval('window.location.href')).toMatch(/\/second$/)
     expect(await getBrowserBodyText(browser)).toMatch(/Hello again/)
 
+    await browser.eval('window.__beforeReload = true')
     await browser.eval('window.location.href = window.location.href')
-    await waitFor(500)
-    expect(await browser.eval('window.location.href')).toMatch(/\/second$/)
-    expect(await getBrowserBodyText(browser)).toMatch(/Hello again/)
+    await retry(async () => {
+      expect(await browser.eval('window.__beforeReload')).toBeUndefined()
+      expect(await browser.eval('window.location.href')).toMatch(/\/second$/)
+      expect(await getBrowserBodyText(browser)).toMatch(/Hello again/)
+    })
   })
 
   it('should work with rewrite when manually specifying href/as', async () => {

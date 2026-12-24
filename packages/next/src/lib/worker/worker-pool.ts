@@ -6,6 +6,8 @@ import type { Readable } from 'stream'
 import { finished } from 'stream/promises'
 import path from 'path'
 import { createPromiseWithResolvers } from '../../shared/lib/promise-with-resolvers'
+import { WORKER_OOM_SCORE_ADJ_ENV } from './oom-score'
+import type { ForkServer, ForkServerWorkerProcess } from './fork-server'
 import {
   CHILD_MESSAGE_INITIALIZE,
   CHILD_MESSAGE_CALL,
@@ -28,14 +30,26 @@ import {
 export class WorkerExitError extends Error {
   code: number | null
   signal: string | null
+  /**
+   * The pool killed the worker itself (e.g. it hung while booting), or the
+   * fork server that spawned it did (e.g. it was lost), so the exit wasn't
+   * caused by anything outside the pool, like the OOM killer.
+   */
+  killedByPool: boolean
 
-  constructor(code: number | null, signal: string | null, workerName?: string) {
+  constructor(
+    code: number | null,
+    signal: string | null,
+    workerName?: string,
+    { killedByPool = false }: { killedByPool?: boolean } = {}
+  ) {
     super(
       `${workerName ?? 'Worker'} exited with code: ${code} and signal: ${signal}`
     )
     this.name = 'WorkerExitError'
     this.code = code
     this.signal = signal
+    this.killedByPool = killedByPool
   }
 }
 
@@ -74,6 +88,12 @@ export interface WorkerPoolOptions {
    * flags are an error. (default: none inherited)
    */
   inheritedExecArgv?: readonly string[]
+  /**
+   * Spawn child_process workers through this fork server instead of forking
+   * the current process, while it is available. Has no effect for
+   * worker_threads. (default: fork the current process)
+   */
+  forkServer?: ForkServer
   /** Arguments passed to the optional setup() function in the worker module */
   setupArgs?: unknown[]
   /**
@@ -95,12 +115,29 @@ export interface WorkerPoolOptions {
   onActivity?: () => void
   /** Called when a worker process exits unexpectedly */
   onWorkerExit?: (code: number | null, signal: string | null) => void
+  /**
+   * Called synchronously when a worker was killed with SIGKILL from outside
+   * the pool (e.g. by the OOM killer), before its calls are rejected, with the
+   * methods it was running (none while booting or idle). When it returns a
+   * promise, queued and newly dispatched calls wait, and no workers are
+   * spawned for them, until that promise settles.
+   */
+  onExternalKill?: (kill: ExternalKill) => Promise<unknown> | undefined
   /** Called when a worker sends a custom message */
   onCustomMessage?: (message: unknown) => void
 }
 
+/** A worker killed with SIGKILL from outside the pool (see `onExternalKill`). */
+export interface ExternalKill {
+  code: number | null
+  signal: string
+  /** Methods of the calls the worker was running. */
+  methods: string[]
+}
+
 /** Resolve/reject callbacks stored for an in-flight request sent to a worker */
 interface PendingRequest {
+  method: string
   resolve: (value: unknown) => void
   reject: (error: unknown) => void
 }
@@ -126,8 +163,8 @@ const enum WorkerState {
 interface PoolWorker {
   /** Stable slot for callers that keep state on a worker between calls. */
   slot: number
-  /** The underlying child process or worker thread */
-  process: ChildProcess | NodeWorker
+  /** The underlying child process (forked or spawned by the fork server) or worker thread */
+  process: ChildProcess | ForkServerWorkerProcess | NodeWorker
   /** Uniform handle for message passing and lifecycle management */
   handle: WorkerHandle
   /** Map of in-flight request IDs to their resolve/reject callbacks */
@@ -158,16 +195,31 @@ const CPU_PROFILE_FORCE_EXIT_DELAY = 60_000
 const MAX_CONSECUTIVE_BOOT_FAILURES = 3
 
 /**
- * A worker abstraction that wraps `ChildProcess` and `NodeWorker`,
- * exposing a uniform interface for message passing, exit handling, and
- * lifecycle management. This avoids repeated `instanceof` checks
- * throughout the pool logic.
+ * The subset of the `ChildProcess` API used by the pool. Implemented by forked
+ * `ChildProcess`es and by `ForkServerWorkerProcess`.
+ */
+interface ChildProcessLike extends NodeJS.EventEmitter {
+  /** Undefined until the process started, and if it failed to start */
+  readonly pid?: number | undefined
+  send(message: unknown, callback: (error: Error | null) => void): boolean
+  kill(signal?: NodeJS.Signals): boolean
+  stdout: NodeJS.ReadableStream | null
+  stderr: NodeJS.ReadableStream | null
+  /** Set by `ForkServerWorkerProcess` when the fork server killed it. */
+  readonly killedByForkServer?: boolean
+}
+
+/**
+ * A worker abstraction that wraps `ChildProcess`, `ForkServerWorkerProcess`
+ * and `NodeWorker`, exposing a uniform interface for message passing, exit
+ * handling, and lifecycle management. This avoids repeated `instanceof`
+ * checks throughout the pool logic.
  */
 class WorkerHandle {
   private _thread: NodeWorker | null
-  private _process: ChildProcess | null
+  private _process: ChildProcessLike | null
 
-  constructor(proc: ChildProcess | NodeWorker) {
+  constructor(proc: ChildProcess | ForkServerWorkerProcess | NodeWorker) {
     if (proc instanceof NodeWorker) {
       this._thread = proc
       this._process = null
@@ -175,6 +227,14 @@ class WorkerHandle {
       this._thread = null
       this._process = proc
     }
+  }
+
+  /**
+   * Whether the fork server that spawned this worker killed it itself (see
+   * `ForkServerWorkerProcess.killedByForkServer`).
+   */
+  get killedByForkServer(): boolean {
+    return this._process?.killedByForkServer === true
   }
 
   /** Send a message to the worker */
@@ -188,8 +248,11 @@ class WorkerHandle {
 
   /** Listen for messages from the worker */
   onMessage(callback: (message: ParentMessage) => void): void {
-    const target = (this._thread ?? this._process)!
-    target.on('message', callback as (...args: unknown[]) => void)
+    if (this._thread) {
+      this._thread.on('message', callback)
+    } else {
+      this._process!.on('message', callback)
+    }
   }
 
   /** Listen for exit events. worker_threads only emits a code; signal is null. */
@@ -201,13 +264,21 @@ class WorkerHandle {
     }
   }
 
-  /** Wait for the worker to exit */
+  /**
+   * Wait for the worker to exit. A process that fails to start only emits
+   * 'error' and never exits, so that counts too.
+   */
   waitForExit(): Promise<void> {
     return new Promise<void>((resolve) => {
       if (this._thread) {
         this._thread.once('exit', () => resolve())
       } else {
-        this._process!.once('exit', () => resolve())
+        const proc = this._process!
+        proc.once('exit', () => resolve())
+        proc.on('error', () => {
+          // Errors of a running process don't mean that it exited.
+          if (proc.pid === undefined) resolve()
+        })
       }
     })
   }
@@ -217,8 +288,11 @@ class WorkerHandle {
    * "failed to fork" would surface as unhandled 'error' events.
    */
   onError(callback: (error: Error) => void): void {
-    const target = (this._thread ?? this._process)!
-    target.on('error', callback)
+    if (this._thread) {
+      this._thread.on('error', callback)
+    } else {
+      this._process!.on('error', callback)
+    }
   }
 
   /** Get a readable stream (stdout or stderr) from the worker */
@@ -280,6 +354,13 @@ export class WorkerPool {
   private _stdout: PassThrough
   /** Merged stderr from all workers, piped through a PassThrough stream */
   private _stderr: PassThrough
+
+  /**
+   * Set while queued calls are held back after a worker was killed from
+   * outside the pool (see `onExternalKill`).
+   */
+  private _paused = false
+  private _pauseToken = 0
 
   /** Interval handle for periodic timeout checks (null when timeout is disabled) */
   private _timeoutInterval: ReturnType<typeof setInterval> | null = null
@@ -352,6 +433,12 @@ export class WorkerPool {
     }
 
     return new Promise<unknown>((resolve, reject) => {
+      // While paused (see `onExternalKill`), calls wait in the queue.
+      if (this._paused) {
+        this._taskQueue.push({ method, args, slot, resolve, reject })
+        return
+      }
+
       // Try to find a ready worker with available concurrency slots
       const worker = this._findAvailableWorker(slot)
       if (worker) {
@@ -456,6 +543,18 @@ export class WorkerPool {
   /** Returns the number of currently alive workers (including booting ones) */
   getWorkerCount(): number {
     return this._allWorkers.size
+  }
+
+  /**
+   * Reject every queued call (not the ones already running) with `error`,
+   * e.g. when the caller gives up after workers kept getting killed.
+   */
+  rejectQueued(error: Error): void {
+    const queued = this._taskQueue
+    this._taskQueue = []
+    for (const task of queued) {
+      task.reject(error)
+    }
   }
 
   /**
@@ -718,8 +817,13 @@ export class WorkerPool {
 
   /** Spawn a new worker process/thread and register it with the pool. */
   private _spawnWorker(slot?: number): PoolWorker {
-    const { workerPath, enableWorkerThreads, forkOptions, setupArgs } =
-      this._options
+    const {
+      workerPath,
+      enableWorkerThreads,
+      forkOptions,
+      forkServer,
+      setupArgs,
+    } = this._options
     if (slot === undefined) {
       const occupied = new Set(
         [...this._allWorkers].map((worker) => worker.slot)
@@ -728,7 +832,7 @@ export class WorkerPool {
       while (occupied.has(slot)) slot++
     }
 
-    let proc: ChildProcess | NodeWorker
+    let proc: ChildProcess | ForkServerWorkerProcess | NodeWorker
 
     if (enableWorkerThreads) {
       const threadChildPath = path.resolve(__dirname, 'worker-thread-child.js')
@@ -738,17 +842,22 @@ export class WorkerPool {
         __dirname,
         'worker-process-child.js'
       )
-      proc = fork(processChildPath, [], {
+      const spawnOptions = {
         cwd: process.cwd(),
         env: {
           ...process.env,
+          // Opting into the OOM killer bias takes `forkOptions.env`; it's
+          // never inherited from the parent's environment (see `oom-score.ts`).
+          [WORKER_OOM_SCORE_ADJ_ENV]: undefined,
           ...(forkOptions?.env as NodeJS.ProcessEnv),
         },
         execArgv:
           forkOptions?.execArgv ??
           process.execArgv.filter((arg) => !/^--(debug|inspect)/.test(arg)),
-        silent: true,
-      })
+      }
+      proc = forkServer?.isAvailable
+        ? forkServer.spawn(processChildPath, spawnOptions)
+        : fork(processChildPath, [], { ...spawnOptions, silent: true })
     }
 
     const handle = new WorkerHandle(proc)
@@ -828,7 +937,7 @@ export class WorkerPool {
     reject: (error: unknown) => void
   ): number {
     const requestId = this._nextRequestId++
-    worker.activeRequests.set(requestId, { resolve, reject })
+    worker.activeRequests.set(requestId, { method, resolve, reject })
     this._reportActivity(worker)
     // If this worker is now at capacity, remove it from the available set
     if (worker.activeRequests.size >= this._options.concurrencyPerWorker) {
@@ -1008,8 +1117,26 @@ export class WorkerPool {
     // Notify the caller about the unexpected exit
     this._options.onWorkerExit?.(code, signal)
 
+    // A SIGKILL here didn't come from the pool (the pool marks the workers
+    // it kills as SHUTTING_DOWN), unless the fork server that spawned the
+    // worker killed it (e.g. because the fork server was lost); that's
+    // handled like a crash. The caller may hold back queued calls, so they
+    // don't start new workers while memory is still short.
+    const killedByPool =
+      signal === 'SIGKILL' && worker.handle.killedByForkServer
+    if (signal === 'SIGKILL' && !killedByPool) {
+      const until = this._options.onExternalKill?.({
+        code,
+        signal,
+        methods: [...worker.activeRequests.values()].map(
+          ({ method }) => method
+        ),
+      })
+      if (until) this._pauseUntil(until)
+    }
+
     // Reject all in-flight requests and remove from pool
-    const error = new WorkerExitError(code, signal)
+    const error = new WorkerExitError(code, signal, undefined, { killedByPool })
     this._rejectActiveRequests(worker, error)
 
     this._allWorkers.delete(worker)
@@ -1143,9 +1270,30 @@ export class WorkerPool {
   // Internal: task queue
   // ---------------------------------------------------------------------------
 
+  /**
+   * Hold back queued calls until `until` settles, then dispatch them to
+   * available workers and spawn workers for the rest.
+   */
+  private _pauseUntil(until: Promise<unknown>): void {
+    const token = ++this._pauseToken
+    this._paused = true
+    const resume = () => {
+      // A later kill paused the pool again; that one resumes it.
+      if (token !== this._pauseToken) return
+      this._paused = false
+      if (this._ending) return
+      for (const worker of this._availableWorkers) {
+        this._drainQueue(worker)
+      }
+      this._spawnForQueuedTasks()
+    }
+    until.then(resume, resume)
+  }
+
   /** Drain queued tasks first, then use any remaining capacity for probes. */
   private _drainQueue(worker: PoolWorker): void {
     while (
+      !this._paused &&
       this._taskQueue.length > 0 &&
       worker.state === WorkerState.RUNNING &&
       worker.activeRequests.size < this._options.concurrencyPerWorker
@@ -1192,6 +1340,7 @@ export class WorkerPool {
    */
   private _spawnForQueuedTasks(mode: 'all' | 'pinned' = 'all'): void {
     while (
+      !this._paused &&
       this._taskQueue.length > 0 &&
       !this._ending &&
       this._canSpawnWorker()
@@ -1279,7 +1428,10 @@ export class WorkerPool {
 
     if (wasBooting) {
       // A worker that hangs while booting (e.g. in setup()) likely hangs again.
-      this._handleBootFailure(worker.slot, new WorkerExitError(null, 'SIGKILL'))
+      this._handleBootFailure(
+        worker.slot,
+        new WorkerExitError(null, 'SIGKILL', undefined, { killedByPool: true })
+      )
     } else {
       // Spawn replacement workers for any queued tasks
       this._spawnForQueuedTasks()
