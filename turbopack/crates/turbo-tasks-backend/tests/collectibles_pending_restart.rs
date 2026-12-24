@@ -62,7 +62,7 @@ fn thing(name: RcStr, value: u32) -> Vc<Thing> {
 /// Emits `<name> <value of input>`.
 #[turbo_tasks::function]
 async fn emitter(name: RcStr, input: ResolvedVc<Input>) -> Result<Vc<()>> {
-    let value = *input.await?.get();
+    let value = input.await?.get();
     if name == "b" && BLOCK_B.load(Ordering::SeqCst) {
         // Keeps the emitter of `b` dirty until the session ends.
         std::future::pending::<()>().await;

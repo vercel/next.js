@@ -962,7 +962,7 @@ mod tests {
         step: ResolvedVc<ContentStep>,
         modules: ResolvedVc<TestModules>,
     ) -> Result<Vc<ChunkGroupContentInner>> {
-        let step = *step.await?.get();
+        let step = step.await?.get();
         let modules = modules.await?;
         let (a, b) = (modules[0], modules[1]);
         let async_modules = if step >= 3 { [b, a] } else { [a, b] };

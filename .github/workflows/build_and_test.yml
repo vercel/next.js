@@ -296,7 +296,14 @@ jobs:
           --concurrency 10
       testTimingsArtifact: 'test-timings'
       stepName: 'test-turbopack-dev-react-${{ matrix.react }}-${{ matrix.group }}'
-      runs_on_labels: '["ubuntu-latest-16-core-arm-oss"]'
+      # One shard runs on a self-hosted runner, only for pull requests from a
+      # branch of vercel/next.js. Pushes, forks, and copies don't use it.
+      runs_on_labels: >-
+        ${{ matrix.group == '1/7' && matrix.react == '' &&
+        github.repository == 'vercel/next.js' &&
+        github.event.pull_request.head.repo.full_name == github.repository &&
+        '{"group":"vercel-sandbox-public","labels":"vercel-sandbox-persistent-ubuntu-26.04-arm64-16"}' ||
+        '["ubuntu-latest-16-core-arm-oss"]' }}
     secrets: inherit
 
   test-turbopack-production:
