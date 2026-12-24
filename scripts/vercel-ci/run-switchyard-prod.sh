@@ -10,7 +10,7 @@ GROUP="$1"
 SWITCHYARD_BIN="${RUNNER_TEMP:-/tmp}/switchyard"
 
 # These tests run against a source build, not the published npm packages.
-go build -C packages/next/src/server/switchyard -trimpath -o "$SWITCHYARD_BIN" .
+go build -C packages/next/src/server/switchyard -trimpath -o "$SWITCHYARD_BIN" ./bootstrap
 export __NEXT_EXPERIMENTAL_SWITCHYARD_BINARY="$SWITCHYARD_BIN"
 export __NEXT_EXPERIMENTAL_SWITCHYARD=1
 

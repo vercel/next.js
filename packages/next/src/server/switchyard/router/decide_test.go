@@ -1,4 +1,4 @@
-package routing
+package router
 
 import (
 	"encoding/json"
@@ -11,14 +11,13 @@ import (
 type caseFile struct {
 	Tables map[string]json.RawMessage `json:"tables"`
 	Cases  []struct {
-		Table         string              `json:"table"`
-		Method        string              `json:"method"`
-		Target        string              `json:"target"`
-		Proto         string              `json:"proto"`
-		Header        map[string][]string `json:"header"`
-		ContentLength int64               `json:"contentLength"`
-		Route         string              `json:"route"`
-		Node          string              `json:"node"`
+		Table  string              `json:"table"`
+		Method string              `json:"method"`
+		Target string              `json:"target"`
+		Proto  string              `json:"proto"`
+		Header map[string][]string `json:"header"`
+		Route  string              `json:"route"`
+		Node   string              `json:"node"`
 	} `json:"cases"`
 }
 
@@ -44,7 +43,7 @@ func TestDecideCases(t *testing.T) {
 		if (c.Route == "") == (c.Node == "") {
 			t.Fatalf("case %s %s: set exactly one of route and node", c.Table, c.Target)
 		}
-		r := Request{Method: c.Method, Target: c.Target, Proto: c.Proto, Header: c.Header, ContentLength: c.ContentLength}
+		r := Request{Method: c.Method, Target: c.Target, Proto: c.Proto, Header: c.Header}
 		if r.Method == "" {
 			r.Method = "GET"
 		}
@@ -72,12 +71,12 @@ func TestDecideCases(t *testing.T) {
 
 func TestLoadRejectsUnknownVersionsAndPatterns(t *testing.T) {
 	for _, table := range []string{
-		`{"contract":{"version":2},"maxHeaderBytes":1}`,
-		`{"contract":{"version":1},"maxHeaderBytes":1,"goExact":{"/api/echo":""}}`,
-		`{"contract":{"version":1}}`,
-		`{"contract":{"version":1},"maxHeaderBytes":1,"dynamic":[{"path":[{"rest":"a","min":1},"x"]}]}`,
-		`{"contract":{"version":1},"maxHeaderBytes":1,"dynamic":[{"path":[{"param":"id","suffix":".json"}]}]}`,
-		`{"contract":{"version":1},"maxHeaderBytes":1,"dynamic":[{"path":[""]}]}`,
+		`{"contract":{"version":1},"maxHeaderBytes":1}`,
+		`{"contract":{"version":2},"maxHeaderBytes":1,"goExact":{"/api/echo":""}}`,
+		`{"contract":{"version":2}}`,
+		`{"contract":{"version":2},"maxHeaderBytes":1,"dynamic":[{"path":[{"rest":"a","min":1},"x"]}]}`,
+		`{"contract":{"version":2},"maxHeaderBytes":1,"dynamic":[{"path":[{"param":"id","suffix":".json"}]}]}`,
+		`{"contract":{"version":2},"maxHeaderBytes":1,"dynamic":[{"path":[""]}]}`,
 	} {
 		if _, err := Load([]byte(table)); err == nil {
 			t.Errorf("Load(%s) succeeded", table)
@@ -86,7 +85,7 @@ func TestLoadRejectsUnknownVersionsAndPatterns(t *testing.T) {
 }
 
 func TestLoadReadsAnAppWithoutDirectRoutes(t *testing.T) {
-	table, err := Load([]byte(`{"contract":{"version":1},"reason":"proxy"}`))
+	table, err := Load([]byte(`{"contract":{"version":2},"reason":"proxy"}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,7 +95,7 @@ func TestLoadReadsAnAppWithoutDirectRoutes(t *testing.T) {
 }
 
 func TestHostCountsTowardTheHeaderLimit(t *testing.T) {
-	table, err := Load([]byte(`{"contract":{"version":1},"maxHeaderBytes":16384,"goExact":{"/api/echo":"/api/echo/route"}}`))
+	table, err := Load([]byte(`{"contract":{"version":2},"maxHeaderBytes":16384,"goExact":{"/api/echo":"/api/echo/route"}}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,7 +106,7 @@ func TestHostCountsTowardTheHeaderLimit(t *testing.T) {
 }
 
 func TestRequestsWithMoreHeaderLinesThanNodeHandlesGoToNode(t *testing.T) {
-	table, err := Load([]byte(`{"contract":{"version":1},"maxHeaderBytes":1000000,"goExact":{"/api/echo":"/api/echo/route"}}`))
+	table, err := Load([]byte(`{"contract":{"version":2},"maxHeaderBytes":1000000,"goExact":{"/api/echo":"/api/echo/route"}}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,12 +118,13 @@ func TestRequestsWithMoreHeaderLinesThanNodeHandlesGoToNode(t *testing.T) {
 		return h
 	}
 	for _, c := range []struct {
-		names int
-		route string
-	}{{999, "/api/echo/route"}, {1000, ""}} {
-		got := table.Decide(Request{Method: "GET", Target: "/api/echo", Proto: "HTTP/1.1", Host: "x", Header: header(c.names)})
+		names   int
+		chunked bool
+		route   string
+	}{{999, false, "/api/echo/route"}, {1000, false, ""}, {999, true, ""}} {
+		got := table.Decide(Request{Method: "GET", Target: "/api/echo", Proto: "HTTP/1.1", Host: "x", Header: header(c.names), Chunked: c.chunked})
 		if got.Route != c.route {
-			t.Errorf("%d headers plus Host: got %+v", c.names, got)
+			t.Errorf("%d headers plus Host, chunked %v: got %+v", c.names, c.chunked, got)
 		}
 	}
 }

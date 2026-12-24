@@ -1,4 +1,4 @@
-// Package routing decides which route answers a request, from a route table
+// Package router decides which route answers a request, from a route table
 // that Next.js builds. It knows nothing about connections, upstreams or how
 // a route is served: a host (switchyard, or another server) asks Decide and
 // does the serving itself. It imports nothing from net/http, so any HTTP
@@ -7,7 +7,7 @@
 // Today the only decision is whether a request can go straight to a route.go
 // handler, skipping Node. Decide says yes only for requests Node would pass to
 // that handler unchanged; for everything else it answers "Node".
-package routing
+package router
 
 import (
 	"bytes"
@@ -16,21 +16,24 @@ import (
 	"net/textproto"
 )
 
-// Version is the route table format this package reads.
-const Version = 1
+// Version is the route table format this package reads. Version 2 added
+// basePath: a reader of version 1 would ignore it and answer requests outside
+// the base path, so it refuses these tables and leaves every request to Node.
+const Version = 2
 
 // Table is a loaded route table. It is never changed after Load, so one
 // Table can serve concurrent calls to Decide.
 type Table struct {
 	// Why the app gets no direct routes; empty when it does.
 	reason         string
+	basePath       string
 	maxHeaderBytes int
 	nodePrefixes   []string
 	// Request headers (canonical names) whose presence sends a request to
 	// Node, because a rule Node runs before routing reads them.
 	nodeHeaders []string
-	// Exact paths that Node answers: public files, app and pages routes that
-	// aren't route.go.
+	// Exact paths (basePath removed) that Node answers: public files, app
+	// and pages routes that aren't route.go.
 	nodeExact map[string]struct{}
 	// Paths answered by a route.go, to its route id. A dynamic route's path
 	// (with brackets) can be in here too; no request path matches it.
@@ -65,6 +68,7 @@ type tableJSON struct {
 		Version int `json:"version"`
 	} `json:"contract"`
 	Reason         string            `json:"reason"`
+	BasePath       string            `json:"basePath"`
 	MaxHeaderBytes int               `json:"maxHeaderBytes"`
 	NodePrefixes   []string          `json:"nodePrefixes"`
 	NodeHeaders    []string          `json:"nodeRequestHeaders"`
@@ -93,6 +97,7 @@ func Load(data []byte) (*Table, error) {
 		return nil, fmt.Errorf("route table: maxHeaderBytes must be positive")
 	}
 	t := &Table{
+		basePath:       raw.BasePath,
 		maxHeaderBytes: raw.MaxHeaderBytes,
 		nodePrefixes:   raw.NodePrefixes,
 		nodeHeaders:    make([]string, len(raw.NodeHeaders)),
