@@ -1,4 +1,4 @@
-import { ServerResponse } from 'node:http'
+import type { ServerResponse } from 'node:http'
 import type { BaseNextRequest, BaseNextResponse } from './base-http'
 import { isNodeNextResponse } from './base-http/helpers'
 
@@ -98,7 +98,7 @@ function tryBuildFastRawHeaders(
   originalResponse?: ServerResponse
 ): string[] | undefined {
   const rawHeaders: string[] = []
-  let existingKeys: Set<string> | undefined
+  let existingValueIndex: Map<string, number> | undefined
   let hasContentType = false
 
   if (originalResponse !== undefined) {
@@ -106,11 +106,19 @@ function tryBuildFastRawHeaders(
     if (existingNames.length > 0) {
       // Custom `writeHead` wrappers read headers from `getHeader()`, so only
       // pass a raw array with pre-existing headers directly to Node's native
-      // `ServerResponse.prototype.writeHead`.
-      if (originalResponse.writeHead !== ServerResponse.prototype.writeHead) {
+      // `ServerResponse.prototype.writeHead`. Check via the instance prototype
+      // to avoid importing `node:http` at runtime (this module is also bundled
+      // for the Edge runtime).
+      const proto = Object.getPrototypeOf(originalResponse) as {
+        constructor?: { name?: string }
+        writeHead?: ServerResponse['writeHead']
+      } | null
+      if (
+        proto?.constructor?.name !== 'ServerResponse' ||
+        originalResponse.writeHead !== proto.writeHead
+      ) {
         return undefined
       }
-      existingKeys = new Set<string>()
       for (let i = 0; i < existingNames.length; i++) {
         const lower = existingNames[i].toLowerCase()
         if (
@@ -121,21 +129,38 @@ function tryBuildFastRawHeaders(
           return undefined
         }
         const val = originalResponse.getHeader(lower)
+        let combined: string
         if (typeof val === 'string') {
           if (!isValidFastHeaderValue(val)) return undefined
-          rawHeaders.push(lower, val)
+          combined = val
         } else if (Array.isArray(val)) {
+          if (
+            val.length === 0 ||
+            !HEADERS_WITH_MULTIPLE_VALUES_ALLOWED.has(lower)
+          ) {
+            return undefined
+          }
+          let joined = ''
           for (let j = 0; j < val.length; j++) {
             const item = String(val[j])
-            if (!isValidFastHeaderValue(item)) return undefined
-            rawHeaders.push(lower, item)
+            if (item.length === 0 || !isValidFastHeaderValue(item)) {
+              return undefined
+            }
+            joined = j === 0 ? item : `${joined}, ${item}`
           }
+          combined = joined
         } else if (typeof val === 'number') {
-          rawHeaders.push(lower, String(val))
-        } else if (val !== undefined) {
+          combined = String(val)
+        } else {
           return undefined
         }
-        existingKeys.add(lower)
+        if (headersInit !== undefined) {
+          ;(existingValueIndex ??= new Map<string, number>()).set(
+            lower,
+            rawHeaders.length + 1
+          )
+        }
+        rawHeaders.push(lower, combined)
         if (lower === 'content-type') {
           hasContentType = true
         }
@@ -173,12 +198,22 @@ function tryBuildFastRawHeaders(
       } else {
         seen.add(lower)
       }
-      if (
-        existingKeys !== undefined &&
-        existingKeys.has(lower) &&
-        !HEADERS_WITH_MULTIPLE_VALUES_ALLOWED.has(lower)
-      ) {
-        continue
+      if (existingValueIndex !== undefined) {
+        const existingIdx = existingValueIndex.get(lower)
+        if (existingIdx !== undefined) {
+          if (!HEADERS_WITH_MULTIPLE_VALUES_ALLOWED.has(lower)) {
+            continue
+          }
+          // Combine multi-value headers (e.g. `vary`) into a single entry so
+          // Node 20's `writeHead(status, rawHeaders)` does not overwrite
+          // earlier values when keys repeat in the flat array.
+          const prev = rawHeaders[existingIdx]
+          if (prev.length === 0 || value.length === 0) {
+            return undefined
+          }
+          rawHeaders[existingIdx] = `${prev}, ${value}`
+          continue
+        }
       }
       if (lower === 'content-type') {
         hasContentType = true

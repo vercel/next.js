@@ -886,17 +886,22 @@ describe('sendResponse', () => {
     let usedSyncPath = false
     server = http.createServer(async (req, res) => {
       const origWriteHead = res.writeHead
-      res.writeHead = function (...args: Parameters<typeof res.writeHead>) {
+      res.writeHead = function (this: http.ServerResponse, ...args: unknown[]) {
         if (Array.isArray(args[1]) || Array.isArray(args[2])) {
           writeHeadArrayCalls++
         }
-        return origWriteHead.apply(this, args)
+        return (
+          origWriteHead as (
+            this: http.ServerResponse,
+            ...a: unknown[]
+          ) => http.ServerResponse
+        ).apply(this, args)
       } as typeof res.writeHead
 
       if (req.url === '/vary-native-writehead') {
         // Restore native writeHead identity so the fast path engages
         res.writeHead = http.ServerResponse.prototype.writeHead
-        res.appendHeader('vary', 'rsc, next-router-state-tree')
+        res.setHeader('vary', ['rsc', 'next-router-state-tree'])
         res.setHeader('x-preset', 'keep-me')
         const response = NextResponse.json(
           { ok: true },
@@ -951,7 +956,7 @@ describe('sendResponse', () => {
       }
 
       // Wrapped writeHead must still work safely via the general path
-      res.appendHeader('vary', 'rsc')
+      res.setHeader('vary', 'rsc')
       await sendResponse(
         new NodeNextRequest(req),
         new NodeNextResponse(res),
