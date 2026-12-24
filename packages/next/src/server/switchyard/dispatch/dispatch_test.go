@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/vercel/next.js/packages/next/src/server/switchyard/contracts"
+	"github.com/vercel/next.js/packages/next/src/server/switchyard/files"
 	"github.com/vercel/next.js/packages/next/src/server/switchyard/router"
 )
 
@@ -47,7 +48,7 @@ func TestSendsARequestToTheHandlerThatIsReadyForItsRoute(t *testing.T) {
 		{"no table yet", nil, ready, "/api/echo", "node"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			d := New(answer("node"))
+			d := New(answer("node"), nil)
 			d.Update(c.table, c.ready)
 			if got := get(d, c.path); got != c.want {
 				t.Errorf("%s answered %s, want %s", got, c.path, c.want)
@@ -57,7 +58,7 @@ func TestSendsARequestToTheHandlerThatIsReadyForItsRoute(t *testing.T) {
 }
 
 func TestSendsEveryRequestToNodeBeforeTheFirstUpdate(t *testing.T) {
-	if got := get(New(answer("node")), "/api/echo"); got != "node" {
+	if got := get(New(answer("node"), nil), "/api/echo"); got != "node" {
 		t.Errorf("%s answered, want node", got)
 	}
 }
@@ -66,7 +67,7 @@ func TestSendsEveryRequestToNodeBeforeTheFirstUpdate(t *testing.T) {
 // Go's server takes out of the headers. So the request comes over a real
 // connection here.
 func TestCountsTheTransferEncodingLineTowardNodesHeaderLimit(t *testing.T) {
-	d := New(answer("node"))
+	d := New(answer("node"), nil)
 	d.Update(tableFor("echo"), map[string]http.Handler{"echo": answer("worker")})
 	server := httptest.NewServer(d)
 	defer server.Close()
@@ -104,7 +105,7 @@ func TestCountsTheTransferEncodingLineTowardNodesHeaderLimit(t *testing.T) {
 // that saw the table of one update with the handlers of the other would go to
 // Node.
 func TestARequestNeverSeesHalfAnUpdate(t *testing.T) {
-	d := New(answer("node"))
+	d := New(answer("node"), nil)
 	first, second := tableFor("first"), tableFor("second")
 	d.Update(first, map[string]http.Handler{"first": answer("first")})
 
@@ -131,4 +132,15 @@ func TestARequestNeverSeesHalfAnUpdate(t *testing.T) {
 	}
 	close(stop)
 	updates.Wait()
+}
+
+func TestMissingFileReturnsToNode(t *testing.T) {
+	d := New(answer("node"), files.Serve)
+	var why string
+	d.Trace = func(_, _, _, reason string) { why = reason }
+	table := router.Load(&contracts.Table{MaxHeaderBytes: 16384, Files: []contracts.Folder{{Root: t.TempDir(), Entries: map[string]contracts.Asset{"/missing": {Name: "gone"}}}}})
+	d.Update(table, nil)
+	if got := get(d, "/missing"); got != "node" || why != "file needs Node" {
+		t.Fatalf("got %q (%s), want Node because of the file", got, why)
+	}
 }

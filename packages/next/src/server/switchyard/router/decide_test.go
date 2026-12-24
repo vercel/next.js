@@ -18,6 +18,7 @@ type caseFile struct {
 		RequestURI string              `json:"target"`
 		Proto      string              `json:"proto"`
 		Header     map[string][]string `json:"header"`
+		File       string              `json:"file"`
 		Route      string              `json:"route"`
 		Node       string              `json:"node"`
 	} `json:"cases"`
@@ -38,7 +39,7 @@ func TestDecideCases(t *testing.T) {
 		tables[name] = Load(raw)
 	}
 	for _, c := range file.Cases {
-		if (c.Route == "") == (c.Node == "") {
+		if c.File == "" && (c.Route == "") == (c.Node == "") {
 			t.Fatalf("case %s %s: set exactly one of route and node", c.Table, c.RequestURI)
 		}
 		r := Request{Method: c.Method, RequestURI: c.RequestURI, Proto: c.Proto, Header: c.Header}
@@ -63,6 +64,12 @@ func TestDecideCases(t *testing.T) {
 		want := Decision{Target: NodeServer, Why: c.Node}
 		if c.Route != "" {
 			want = Decision{Target: GoWorker, Route: c.Route}
+		}
+		if c.File != "" {
+			if got.Target != File || got.Asset.Name != c.File || got.Folder == nil {
+				t.Errorf("%s: got %+v, want file %s", c.RequestURI, got, c.File)
+			}
+			continue
 		}
 		if got != want {
 			t.Errorf("%s %s %s: got %+v, want %+v", c.Table, r.Method, c.RequestURI, got, want)

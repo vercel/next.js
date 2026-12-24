@@ -1,6 +1,10 @@
 package router
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/vercel/next.js/packages/next/src/server/switchyard/contracts"
+)
 
 // Request is what Decide reads, as the client sent it.
 type Request struct {
@@ -19,6 +23,8 @@ type Request struct {
 	Chunked bool
 	// Go removes the Trailer line from Header when reading a chunked body.
 	Trailers bool
+	// A positive Content-Length or a chunked request.
+	HasBody bool
 }
 
 // Target identifies the service that should handle the request.
@@ -29,11 +35,15 @@ const (
 	NodeServer Target = iota
 	// A Go worker runs the handler identified by Decision.Route.
 	GoWorker
+	// The file Decision.Asset in Decision.Folder is the whole answer.
+	File
 )
 
 // Decision is the router's answer. Its zero value selects the Node server.
 type Decision struct {
 	Target Target
+	Folder *contracts.Folder // Where a file is, and its headers.
+	Asset  contracts.Asset
 	Route  string // Route ID for a Go worker.
 	Why    string // Reason for selecting the Node server, for debugging.
 }
@@ -41,7 +51,8 @@ type Decision struct {
 func nodeServer(why string) Decision { return Decision{Target: NodeServer, Why: why} }
 func goWorker(route string) Decision { return Decision{Target: GoWorker, Route: route} }
 
-// Decide selects a worker only when Node would pass the request to it unchanged.
+// Decide selects a file or a worker only when Node would send the same file, or
+// pass the request to that worker unchanged. Files come first, as in Node.
 func (t *Table) Decide(r Request) Decision {
 	if t.reason != "" {
 		return nodeServer("app: " + t.reason)
@@ -50,6 +61,32 @@ func (t *Table) Decide(r Request) Decision {
 		return nodeServer(why)
 	}
 	path, query, hasQuery := strings.Cut(r.RequestURI, "?")
+	// Node ignores the query for build files. Match the raw path before
+	// /_next/ sends the rest to Node. No decoding or path cleanup.
+	for i := range t.files {
+		folder := &t.files[i]
+		asset, ok := folder.Entries[path]
+		if !ok {
+			continue
+		}
+		if r.Method != "GET" && r.Method != "HEAD" {
+			return nodeServer("file method")
+		}
+		// Node can finish the response while the client is still uploading.
+		if r.HasBody {
+			return nodeServer("file request with a body")
+		}
+		// Node handles ranges, validators, and compression.
+		for _, name := range []string{"Range", "If-Range", "If-Match", "If-None-Match", "If-Modified-Since", "If-Unmodified-Since"} {
+			if _, present := r.Header[name]; present {
+				return nodeServer("file header " + name)
+			}
+		}
+		if enc := r.Header["Accept-Encoding"]; asset.Compressible && len(enc) > 0 && enc[0] != "identity" {
+			return nodeServer("file compression")
+		}
+		return Decision{Target: File, Folder: folder, Asset: asset}
+	}
 	if hasQuery {
 		if why := checkQuery(query); why != "" {
 			return nodeServer(why)

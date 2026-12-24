@@ -8,7 +8,7 @@ import (
 const validTable = `{"contract":{"version":"` + TableVersion + `"},"basePath":"","compress":false,"maxHeaderBytes":1,
 "nodeExact":[],"nodePrefixes":[],"nodeRequestHeaders":[],"goExact":{"/x":"id"},
 "dynamic":[{"path":["x",{"param":"x"},{"rest":"tail","min":0}]}],
-"direct":{"stripRequestHeaderPrefixes":[],"stripRequestHeaders":[]}}`
+"files":[],"direct":{"stripRequestHeaderPrefixes":[],"stripRequestHeaders":[]}}`
 
 func TestReadTable(t *testing.T) {
 	const disabled = `{"contract":{"version":"` + TableVersion + `"},"reason":"proxy"}`

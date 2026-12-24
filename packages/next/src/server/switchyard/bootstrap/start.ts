@@ -108,7 +108,7 @@ export async function startSwitchyard(
             'route table: %s',
             'reason' in table
               ? `every request goes to Node (${table.reason})`
-              : `${Object.keys(table.goExact).length + table.dynamic.filter((route) => route.go).length} route.go routes`
+              : `${Object.keys(table.goExact).length + table.dynamic.filter((route) => route.go).length} route.go routes, ${table.files.reduce((count, folder) => count + Object.keys(folder.entries).length, 0)} files`
           )
           front.send({ event: 'table', table: writeTable(table) })
           // A standalone app without route.go files omits the worker runtime,
