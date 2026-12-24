@@ -360,6 +360,38 @@ describe('config-testing-utils', () => {
       })
       expect(response.headers.get('x-another-header')).toEqual('yes')
     })
+
+    it('keeps literal colons in values when the rule has params', async () => {
+      const response = await unstable_getResponseFromNextConfig({
+        url: 'https://nextjs.org/test',
+        headers: { 'x-authorized': 'yes' },
+        nextConfig: {
+          async headers() {
+            return [
+              {
+                source: '/test',
+                has: [
+                  {
+                    type: 'header',
+                    key: 'x-authorized',
+                    value: '(?<authorized>yes|true)',
+                  },
+                ],
+                headers: [
+                  {
+                    key: 'x-another-header',
+                    value: 'https://cdn.example.com/a',
+                  },
+                ],
+              },
+            ]
+          },
+        },
+      })
+      expect(response.headers.get('x-another-header')).toEqual(
+        'https://cdn.example.com/a'
+      )
+    })
   })
 
   describe('function config', () => {
