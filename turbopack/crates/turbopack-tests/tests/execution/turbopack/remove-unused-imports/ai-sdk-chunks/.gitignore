@@ -1,0 +1,4 @@
+# The fixture mirrors published package layouts, which keep their code in `dist/`. The repository
+# root ignores every `dist` directory, so include them again here.
+!dist/
+!dist/**

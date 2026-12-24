@@ -1,5 +1,6 @@
 {
   "name": "react-dom-experimental-builtin",
+  "version": "0.0.0-experimental-a1612768-20261130",
   "main": "index.js",
   "exports": {
     ".": {

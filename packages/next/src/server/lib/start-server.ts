@@ -707,7 +707,11 @@ export async function startServer(
         // Log config-dependent startup information.
         if (isDev) {
           if (initResult.mcpServer) {
-            Log.bootstrap(`- MCP:           ${appUrl}/_next/mcp`)
+            const { isLoopbackHostHeader } =
+              require('../mcp/loopback') as typeof import('../mcp/loopback')
+            if (isLoopbackHostHeader(formattedHostname)) {
+              Log.bootstrap(`- MCP:           ${appUrl}/_next/mcp`)
+            }
           }
 
           logExperimentalInfo({

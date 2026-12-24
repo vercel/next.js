@@ -14,6 +14,7 @@ describe('reload-scroll-back-restoration', () => {
 
   it('should restore the scroll position on navigating back', async () => {
     const browser = await next.browser('/0')
+    await browser.waitForElementByCss('[data-router-ready="true"]')
     await browser.eval(() => document.querySelector('#link').scrollIntoView())
 
     // check browser restoration setting
@@ -42,10 +43,7 @@ describe('reload-scroll-back-restoration', () => {
 
     // check restore value on history index: 1
     await browser.back()
-    await check(
-      () => browser.eval(() => document.documentElement.innerHTML),
-      /routeChangeComplete/
-    )
+    await browser.waitForElementByCss('[data-completed-url="/1"]')
 
     await check(async () => {
       assert.equal(
@@ -60,18 +58,11 @@ describe('reload-scroll-back-restoration', () => {
     }, 'success')
 
     await browser.refresh()
-
-    await check(async () => {
-      const isReady = await browser.eval('next.router.isReady')
-      return isReady ? 'success' : isReady
-    }, 'success')
+    await browser.waitForElementByCss('[data-router-ready="true"]')
 
     // check restore value on history index: 0
     await browser.back()
-    await check(
-      () => browser.eval(() => document.documentElement.innerHTML),
-      /routeChangeComplete/
-    )
+    await browser.waitForElementByCss('[data-completed-url="/0"]')
 
     await check(async () => {
       assert.equal(
@@ -88,6 +79,7 @@ describe('reload-scroll-back-restoration', () => {
 
   it('should restore the scroll position on navigating forward', async () => {
     const browser = await next.browser('/0')
+    await browser.waitForElementByCss('[data-router-ready="true"]')
     await browser.eval(() => document.querySelector('#link').scrollIntoView())
 
     // check browser restoration setting
@@ -121,12 +113,11 @@ describe('reload-scroll-back-restoration', () => {
 
     // check restore value on history index: 1
     await browser.back()
+    await browser.waitForElementByCss('[data-completed-url="/1"]')
     await browser.back()
+    await browser.waitForElementByCss('[data-completed-url="/0"]')
     await browser.forward()
-    await check(
-      () => browser.eval(() => document.documentElement.innerHTML),
-      /routeChangeComplete/
-    )
+    await browser.waitForElementByCss('[data-completed-url="/1"]')
 
     await check(async () => {
       assert.equal(
@@ -141,18 +132,11 @@ describe('reload-scroll-back-restoration', () => {
     }, 'success')
 
     await browser.refresh()
-
-    await check(async () => {
-      const isReady = await browser.eval('next.router.isReady')
-      return isReady ? 'success' : isReady
-    }, 'success')
+    await browser.waitForElementByCss('[data-router-ready="true"]')
 
     // check restore value on history index: 2
     await browser.forward()
-    await check(
-      () => browser.eval(() => document.documentElement.innerHTML),
-      /routeChangeComplete/
-    )
+    await browser.waitForElementByCss('[data-completed-url="/2"]')
 
     await check(async () => {
       assert.equal(

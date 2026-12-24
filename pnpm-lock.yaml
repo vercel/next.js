@@ -1400,9 +1400,6 @@ importers:
       '@edge-runtime/cookies':
         specifier: 6.0.0
         version: 6.0.0
-      '@edge-runtime/ponyfill':
-        specifier: 4.0.0
-        version: 4.0.0
       '@edge-runtime/primitives':
         specifier: 6.0.0
         version: 6.0.0
@@ -1577,9 +1574,6 @@ importers:
       '@types/ua-parser-js':
         specifier: 0.7.36
         version: 0.7.36
-      '@types/webpack-sources1':
-        specifier: npm:@types/webpack-sources@0.1.5
-        version: '@types/webpack-sources@0.1.5'
       '@types/ws':
         specifier: 8.2.0
         version: 8.2.0
@@ -1694,9 +1688,6 @@ importers:
       css-loader:
         specifier: 7.1.2
         version: 7.1.2(@rspack/core@1.6.7(patch_hash=4cf28ea116b0e27c7c80b09035905f9d16a7b18d1f2b7d312fc80d42cd57068d)(@swc/helpers@0.5.24))(webpack@5.98.0(@swc/core@1.11.24(@swc/helpers@0.5.24))(esbuild@0.25.9)(uglify-js@3.17.4))
-      css.escape:
-        specifier: 1.5.1
-        version: 1.5.1
       cssnano-preset-default:
         specifier: 7.0.6
         version: 7.0.6(postcss@8.5.23)
@@ -1799,9 +1790,6 @@ importers:
       neo-async:
         specifier: 2.6.1
         version: 2.6.1
-      node-html-parser:
-        specifier: 5.3.3
-        version: 5.3.3
       ora:
         specifier: 4.0.4
         version: 4.0.4
@@ -1841,9 +1829,6 @@ importers:
       postcss-preset-env:
         specifier: 7.4.3
         version: 7.4.3(postcss@8.5.23)
-      postcss-safe-parser:
-        specifier: 6.0.0
-        version: 6.0.0(postcss@8.5.23)
       postcss-scss:
         specifier: 4.0.3
         version: 4.0.3(patch_hash=88893e632b3e099730dc0ffcc93cf3654b31c277da9e2796e822f6b5aeedc093)(postcss@8.5.23)
@@ -1889,9 +1874,6 @@ importers:
       sass-loader:
         specifier: 16.0.5
         version: 16.0.5(@rspack/core@1.6.7(patch_hash=4cf28ea116b0e27c7c80b09035905f9d16a7b18d1f2b7d312fc80d42cd57068d)(@swc/helpers@0.5.24))(sass@1.54.0)(webpack@5.98.0(@swc/core@1.11.24(@swc/helpers@0.5.24))(esbuild@0.25.9)(uglify-js@3.17.4))
-      schema-utils2:
-        specifier: npm:schema-utils@2.7.1
-        version: schema-utils@2.7.1
       schema-utils3:
         specifier: npm:schema-utils@3.0.0
         version: schema-utils@3.0.0
@@ -1955,12 +1937,6 @@ importers:
       taskr:
         specifier: 1.1.0
         version: 1.1.0(patch_hash=1d0f571943b5d4761d4f2f39723796e402dd317f14a7c714e2021d3f12cc481c)
-      terser:
-        specifier: 5.27.0
-        version: 5.27.0
-      terser-webpack-plugin:
-        specifier: 5.3.9
-        version: 5.3.9(@swc/core@1.11.24(@swc/helpers@0.5.24))(esbuild@0.25.9)(uglify-js@3.17.4)(webpack@5.98.0(@swc/core@1.11.24(@swc/helpers@0.5.24))(esbuild@0.25.9)(uglify-js@3.17.4))
       text-table:
         specifier: 0.2.0
         version: 0.2.0
@@ -2000,9 +1976,6 @@ importers:
       webpack:
         specifier: 5.98.0
         version: 5.98.0(@swc/core@1.11.24(@swc/helpers@0.5.24))(esbuild@0.25.9)(uglify-js@3.17.4)
-      webpack-sources1:
-        specifier: npm:webpack-sources@1.4.3
-        version: webpack-sources@1.4.3
       webpack-sources3:
         specifier: npm:webpack-sources@3.2.3
         version: webpack-sources@3.2.3(patch_hash=26afc15966a3fc37a3d1d366312a95ce66723513f6a3a720e4166a37147da8bd)
@@ -8240,9 +8213,6 @@ packages:
   '@types/sockjs@0.3.36':
     resolution: {integrity: sha512-MK9V6NzAS1+Ud7JV9lJLFqW85VbC9dq3LmwZCuBe4wBDgKC0Kj/jd8Xl+nSviU+Qc3+m7umHHyHg//2KSa0a0Q==}
 
-  '@types/source-list-map@0.1.2':
-    resolution: {integrity: sha512-K5K+yml8LTo9bWJI/rECfIPrGgxdpeNbj+d53lwN4QjW1MCwlkhUms+gtdzigTeUyBr09+u8BwOIY3MXvHdcsA==}
-
   '@types/stack-utils@2.0.1':
     resolution: {integrity: sha512-Hl219/BT5fLAaz6NDkSuhzasy49dwQS/DSdu4MdggFB8zcXv7vflBI3xp7FEmkmdDkBUI2bPUNeMttp2knYdxw==}
 
@@ -8284,9 +8254,6 @@ packages:
 
   '@types/wait-on@5.3.4':
     resolution: {integrity: sha512-EBsPjFMrFlMbbUFf9D1Fp+PAB2TwmUn7a3YtHyD9RLuTIk1jDd8SxXVAoez2Ciy+8Jsceo2MYEYZzJ/DvorOKw==}
-
-  '@types/webpack-sources@0.1.5':
-    resolution: {integrity: sha512-zfvjpp7jiafSmrzJ2/i3LqOyTYTuJ7u1KOXlKgDlvsj9Rr0x7ZiYu5lZbXwobL7lmsRNtPXlBfmaUD8eU2Hu8w==}
 
   '@types/wrap-ansi@3.0.0':
     resolution: {integrity: sha512-ltIpx+kM7g/MLRZfkbL7EsCEjfzCcScLpkg37eXEtx5kmrAKBkTJwd1GIAjDSL8wTpM6Hzn5YO4pSb91BEwu1g==}
@@ -14974,9 +14941,6 @@ packages:
     resolution: {integrity: sha512-NTZVKn9IylLwUzaKjkas1e4u2DLNcV4rdYagA4PWdPwW87Bi7z+BznyKSRwS/761tV/lzCGXplWsiaMjLqP2zQ==}
     hasBin: true
 
-  node-html-parser@5.3.3:
-    resolution: {integrity: sha512-ncg1033CaX9UexbyA7e1N0aAoAYRDiV8jkTvzEnfd1GDvzFdrsXLzR4p4ik8mwLgnaKP/jyUFWDy9q3jvRT2Jw==}
-
   node-int64@0.4.0:
     resolution: {integrity: sha512-O5lz91xSOeoXP6DulyHfllpq+Eg00MWitZIbtPfoSEvqIHdl5gfcY6hYzDWnj0qD5tz52PI08u9qUvSVeUBeHw==}
 
@@ -16157,12 +16121,6 @@ packages:
     peerDependencies:
       postcss: 8.5.23
 
-  postcss-safe-parser@6.0.0:
-    resolution: {integrity: sha512-FARHN8pwH+WiS2OPCxJI8FuRJpTVnn6ZNFiqAM2aeW2LwTHWWmWgIyKC6cUo0L8aeKiF/14MNvnpls6R2PBeMQ==}
-    engines: {node: '>=12.0'}
-    peerDependencies:
-      postcss: 8.5.23
-
   postcss-scss@4.0.3:
     resolution: {integrity: sha512-j4KxzWovfdHsyxwl1BxkUal/O4uirvHgdzMKS1aWJBAV0qh2qj5qAZqpeBfVUYGWv+4iK9Az7SPyZ4fyNju1uA==}
     engines: {node: '>=12.0'}
@@ -17203,10 +17161,6 @@ packages:
   scheduler@0.28.0-canary-a1612768-20261130:
     resolution: {integrity: sha512-6s9YKrZou1jp11q3G3wKLf7gy+ba3xuHPoPPFU51ArZrfUKHs0jZbOt4gMVKZa8PNR1B2vXT/omZA+Akqq9CWQ==}
 
-  schema-utils@2.7.1:
-    resolution: {integrity: sha512-SHiNtMOUGWBQJwzISiVYKu82GiV4QYGePp3odlY1tuKO7gPtphAT5R/py0fA6xtbgLL/RvtJZnU9b8s0F1q0Xg==}
-    engines: {node: '>= 8.9.0'}
-
   schema-utils@3.0.0:
     resolution: {integrity: sha512-6D82/xSzO094ajanoOSbe4YvXWMfn2A//8Y1+MUqFAJul5Bs+yn36xbK9OtNDcRVSBJ9jjeoXftM6CfztsjOAA==}
     engines: {node: '>= 10.13.0'}
@@ -17508,9 +17462,6 @@ packages:
 
   sockjs@0.3.24:
     resolution: {integrity: sha512-GJgLTZ7vYb/JtPSSZ10hsOYIvEYsjbNU+zPdIHcUaWVNUEPivzxku31865sSSud0Da0W4lEeOPlmw93zLQchuQ==}
-
-  source-list-map@2.0.1:
-    resolution: {integrity: sha512-qnQ7gVMxGNxsiL4lEuJwe/To8UnK7fAnmbGEEH8RpLouuKbeEm0lhbQVFIrNSuB+G7tVrAlVsZgETT5nljf+Iw==}
 
   source-map-js@1.0.2:
     resolution: {integrity: sha512-R0XvVJ9WusLiqTCEiGCmICCMplcCkIwwR11mOSD9CR5u+IXYdiseeEuXCVAjS54zqwkLcPNnmU4OeJ6tUrWhDw==}
@@ -19111,9 +19062,6 @@ packages:
 
   webpack-hot-middleware@2.26.1:
     resolution: {integrity: sha512-khZGfAeJx6I8K9zKohEWWYN6KDlVw2DHownoe+6Vtwj1LP9WFgegXnVMSkZ/dBEBtXFwrkkydsaPFlB7f8wU2A==}
-
-  webpack-sources@1.4.3:
-    resolution: {integrity: sha512-lgTS3Xhv1lCOKo7SA5TjKXMjpSM4sBjNV5+q2bqesbSPs5FjGmU6jjtBSkX9b4qW87vDIsCIlUPOEhbZrMdjeQ==}
 
   webpack-sources@3.2.3:
     resolution: {integrity: sha512-/DyMEOrDgLKKIG0fmvtz+4dUX/3Ghozwgm6iPp8KRhvn+eQf9+Q7GWxVNMk3+uCPWfdXYC4ExGBckIXdFEfH1w==}
@@ -25665,8 +25613,6 @@ snapshots:
     dependencies:
       '@types/node': 20.17.7(patch_hash=fe6957869a9b616ec526ededb72bbe846b863bd2349204218772df5c1e62d6ab)
 
-  '@types/source-list-map@0.1.2': {}
-
   '@types/stack-utils@2.0.1': {}
 
   '@types/statuses@2.0.5': {}
@@ -25698,12 +25644,6 @@ snapshots:
   '@types/wait-on@5.3.4':
     dependencies:
       '@types/node': 20.17.7(patch_hash=fe6957869a9b616ec526ededb72bbe846b863bd2349204218772df5c1e62d6ab)
-
-  '@types/webpack-sources@0.1.5':
-    dependencies:
-      '@types/node': 20.17.7(patch_hash=fe6957869a9b616ec526ededb72bbe846b863bd2349204218772df5c1e62d6ab)
-      '@types/source-list-map': 0.1.2
-      source-map: 0.6.1
 
   '@types/wrap-ansi@3.0.0': {}
 
@@ -35000,11 +34940,6 @@ snapshots:
 
   node-gyp-build@4.6.0: {}
 
-  node-html-parser@5.3.3:
-    dependencies:
-      css-select: 4.3.0
-      he: 1.2.0
-
   node-int64@0.4.0: {}
 
   node-plop@0.31.1:
@@ -36312,10 +36247,6 @@ snapshots:
       postcss-value-parser: 4.2.0
 
   postcss-replace-overflow-wrap@4.0.0(postcss@8.5.23):
-    dependencies:
-      postcss: 8.5.23
-
-  postcss-safe-parser@6.0.0(postcss@8.5.23):
     dependencies:
       postcss: 8.5.23
 
@@ -37654,12 +37585,6 @@ snapshots:
 
   scheduler@0.28.0-canary-a1612768-20261130: {}
 
-  schema-utils@2.7.1:
-    dependencies:
-      '@types/json-schema': 7.0.15
-      ajv: 6.12.6
-      ajv-keywords: 3.5.2(ajv@6.12.6)
-
   schema-utils@3.0.0:
     dependencies:
       '@types/json-schema': 7.0.15
@@ -38116,8 +38041,6 @@ snapshots:
       faye-websocket: 0.11.3
       uuid: 8.3.2
       websocket-driver: 0.7.4
-
-  source-list-map@2.0.1: {}
 
   source-map-js@1.0.2: {}
 
@@ -40046,11 +39969,6 @@ snapshots:
       ansi-html-community: 0.0.8
       html-entities: 2.6.0
       strip-ansi: 6.0.0
-
-  webpack-sources@1.4.3:
-    dependencies:
-      source-list-map: 2.0.1
-      source-map: 0.6.1
 
   webpack-sources@3.2.3(patch_hash=26afc15966a3fc37a3d1d366312a95ce66723513f6a3a720e4166a37147da8bd): {}
 

@@ -63,6 +63,147 @@ describe('instant-navigation-testing-api', () => {
     await dynamicContent.waitFor({ state: 'visible' })
   })
 
+  it('clears a Domain-scoped instant cookie resurrected during unlock and streams dynamic content', async () => {
+    const page = await openPage(next, '/')
+    const browser = page.context().browser()
+    if (!browser) {
+      throw new Error('Expected the page context to expose a browser instance')
+    }
+    const otherContext = await browser.newContext()
+    try {
+      const otherPage = await otherContext.newPage()
+      otherPage.setDefaultTimeout(20_000)
+
+      // Deterministically trigger the late-write resurrection race on a locked
+      // MPA load: hold the second `cookieStore.get` (called by
+      // `writeCookieValue()` with the real pre-deletion Domain/Path cookie)
+      // until the external delete fires the `change` event, flush the held
+      // write first so it resurrects the cookie while `lockState` is still
+      // held, then forward the `deleted` event to Next.js's listener.
+      await otherPage.addInitScript(() => {
+        if (typeof cookieStore === 'undefined') {
+          return
+        }
+        const COOKIE_NAME = 'next-instant-navigation-testing'
+        const origGet = cookieStore.get.bind(cookieStore)
+        const origAddEventListener =
+          cookieStore.addEventListener.bind(cookieStore)
+        let getCount = 0
+        let releaseHeldWrite: (() => void) | null = null
+
+        cookieStore.get = ((...args: Parameters<typeof cookieStore.get>) => {
+          const promise = origGet(...args)
+          const firstArg = args[0]
+          const targetName =
+            typeof firstArg === 'string'
+              ? firstArg
+              : firstArg
+                ? firstArg.name
+                : undefined
+          if (
+            targetName === COOKIE_NAME &&
+            (self as { __next_instant_test?: unknown }).__next_instant_test
+          ) {
+            getCount++
+            if (getCount === 2) {
+              return promise.then(
+                (existing) =>
+                  new Promise((resolve) => {
+                    releaseHeldWrite = () => resolve(existing)
+                    ;(
+                      window as { __instantWriteHeld?: boolean }
+                    ).__instantWriteHeld = true
+                  })
+              )
+            }
+          }
+          return promise
+        }) as typeof cookieStore.get
+
+        cookieStore.addEventListener = ((
+          type: string,
+          listener: EventListenerOrEventListenerObject | null,
+          options?: boolean | AddEventListenerOptions
+        ) => {
+          if (type === 'change' && typeof listener === 'function') {
+            return origAddEventListener(
+              type,
+              (event: Event) => {
+                const deletedList = (event as CookieChangeEvent).deleted
+                const deleted =
+                  Array.isArray(deletedList) &&
+                  deletedList.some((c) => c.name === COOKIE_NAME)
+                if (deleted && releaseHeldWrite) {
+                  const flush = releaseHeldWrite
+                  releaseHeldWrite = null
+                  flush()
+                  // Yield a macrotask so `writeCookieValue()`'s `.then()`
+                  // resurrects the cookie via `document.cookie` before the
+                  // deleted-event handler releases the lock and clears it.
+                  setTimeout(() => listener(event), 0)
+                  return
+                }
+                listener(event)
+              },
+              options
+            )
+          }
+          return origAddEventListener(type, listener, options)
+        }) as typeof cookieStore.addEventListener
+      })
+
+      await instant(
+        otherPage,
+        async () => {
+          await otherPage.goto(next.url + '/target-page')
+
+          const loadingShell = otherPage.locator(
+            '[data-testid="loading-shell"]'
+          )
+          await loadingShell.waitFor({ state: 'visible' })
+          expect(
+            await otherPage.locator('[data-testid="dynamic-content"]').count()
+          ).toBe(0)
+
+          // Wait until `writeCookieValue()`'s `cookieStore.get` has resolved
+          // and is parked, ready to resurrect the cookie on unlock.
+          await otherPage.waitForFunction(() =>
+            Boolean(
+              (window as { __instantWriteHeld?: boolean }).__instantWriteHeld
+            )
+          )
+        },
+        { baseURL: next.url }
+      )
+
+      // After exiting `instant()`, the deleted-cookie handler must expire the
+      // resurrected Domain/Path-scoped cookie before refreshing so dynamic
+      // content streams in and subsequent reloads are not re-locked.
+      const dynamicContent = otherPage.locator(
+        '[data-testid="dynamic-content"]'
+      )
+      await dynamicContent.waitFor({ state: 'visible' })
+      expect(await dynamicContent.textContent()).toContain(
+        'Dynamic content loaded'
+      )
+
+      const remainingCookies = await otherContext.cookies()
+      expect(
+        remainingCookies.find(
+          (c) => c.name === 'next-instant-navigation-testing'
+        )
+      ).toBeUndefined()
+
+      await otherPage.reload()
+      await dynamicContent.waitFor({ state: 'visible' })
+      expect(await dynamicContent.textContent()).toContain(
+        'Dynamic content loaded'
+      )
+    } finally {
+      await otherContext.close()
+    }
+  })
+
   it('allows concurrent instant scopes across separate browser contexts', async () => {
     const page = await openPage(next, '/')
 

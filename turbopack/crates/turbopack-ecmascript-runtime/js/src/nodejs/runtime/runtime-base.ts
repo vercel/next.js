@@ -175,8 +175,10 @@ function loadChunkAsyncByUrl<TModule extends Module>(
   this: TurbopackBaseContext<TModule>,
   chunkUrl: string
 ) {
-  const path = url.fileURLToPath(new URL(chunkUrl, RUNTIME_ROOT)) as ChunkPath
-  return loadChunkAsync.call(this, path)
+  // Node's chunk loader only reads local files. The browser's optional
+  // load-event flag does not change how Node loads a chunk from disk.
+  const file = new URL(chunkUrl, url.pathToFileURL(RUNTIME_ROOT + path.sep))
+  return loadChunkAsync.call(this, url.fileURLToPath(file) as ChunkPath)
 }
 contextPrototype.L = loadChunkAsyncByUrl
 

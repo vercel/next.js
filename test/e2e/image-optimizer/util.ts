@@ -1347,33 +1347,30 @@ export function runTests(ctx: RunTestsCtx) {
       expect(four.res.headers.get('Content-Disposition')).toBe(
         `${contentDispositionType}; filename="test.webp"`
       )
-      await check(async () => {
-        const json3 = await fsToJson(imagesDir)
-        try {
-          assert.deepStrictEqual(json3, json1)
-          return 'fail'
-        } catch (err) {
-          return 'success'
-        }
-      }, 'success')
 
-      const five = await fetchWithDuration(next, '/_next/image', query, opts)
-      // expect(five.duration).toBeLessThan(one.duration) // TODO: investigate why this timing varies randomly
-      expect(five.res.status).toBe(200)
-      expect(five.res.headers.get('X-Nextjs-Cache')).toBe('HIT')
-      expect(five.res.headers.get('Content-Type')).toBe('image/webp')
-      expect(five.res.headers.get('Content-Disposition')).toBe(
+      // Wait for the stale requests to trigger a cache update before probing it.
+      // Revalidation removes the old directory before writing the new image,
+      // so even after the directory changes a request can still join the stale batch.
+      const fresh = await retry(async () => {
+        expect(await fsToJson(imagesDir)).not.toStrictEqual(json1)
+        const result = await fetchWithDuration(
+          next,
+          '/_next/image',
+          query,
+          opts
+        )
+        expect(result.res.headers.get('X-Nextjs-Cache')).not.toBe('STALE')
+        return result
+      })
+      expect(fresh.res.status).toBe(200)
+      expect(fresh.res.headers.get('X-Nextjs-Cache')).toBe('HIT')
+      expect(fresh.res.headers.get('Content-Type')).toBe('image/webp')
+      expect(fresh.res.headers.get('Content-Disposition')).toBe(
         `${contentDispositionType}; filename="test.webp"`
       )
-      await check(async () => {
-        const json5 = await fsToJson(imagesDir)
-        try {
-          assert.deepStrictEqual(json5, json1)
-          return 'fail'
-        } catch (err) {
-          return 'success'
-        }
-      }, 'success')
+      // The stateful endpoint serves a different image on each request.
+      expect(fresh.buffer).not.toEqual(one.buffer)
+      expect(await fsToJson(imagesDir)).not.toStrictEqual(json1)
     }
   })
 

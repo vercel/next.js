@@ -390,6 +390,9 @@ struct TestOptions {
     /// `__helpers__/browser.js` emulation of the page and its workers.
     #[serde(default)]
     browser: bool,
+    /// Include federation support in the browser runtime for this fixture.
+    #[serde(default)]
+    support_module_federation: bool,
     /// Only builds the browser page and checks the issues it reports: nothing runs. Requires
     /// `browser`. The build must report at least one error, which is compared to `issues/`.
     #[serde(default)]
@@ -427,6 +430,7 @@ impl Default for TestOptions {
             side_effect_free_packages: Vec::new(),
             server_relative_root: default_true(),
             browser: false,
+            support_module_federation: false,
             diagnostics_only: false,
         }
     }
@@ -949,6 +953,7 @@ async fn emit_browser_page_operation(
         env,
         RuntimeType::Development,
     )
+    .support_module_federation(options.support_module_federation)
     .module_merging(options.scope_hoisting)
     .export_usage(match binding_usage {
         Some(binding_usage) if options.remove_unused_exports => {

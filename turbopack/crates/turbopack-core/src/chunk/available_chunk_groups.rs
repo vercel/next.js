@@ -134,6 +134,25 @@ impl AvailableChunkGroups {
         .cell())
     }
 
+    /// Adds all `chunk_groups` to the set. The result is the same as chaining
+    /// [`AvailableChunkGroups::with_chunk_group`] for each of them, but it is one task instead of
+    /// one per chunk group. A chunk group made of many chunk groups (the client reference proxies
+    /// of a page, for example) would otherwise create a chain of availabilities, and only the last
+    /// one of each chain is ever used.
+    #[turbo_tasks::function]
+    pub fn with_chunk_groups(&self, chunk_groups: ChunkGroupIdentSet) -> Result<Vc<Self>> {
+        self.assert_module_graph(chunk_groups.module_graph())?;
+        let mut members = Vec::with_capacity(self.members.len() + chunk_groups.idents().len());
+        members.extend_from_slice(&self.members);
+        members.extend_from_slice(chunk_groups.idents());
+        sort_chunk_group_idents(&mut members);
+        Ok(Self {
+            module_graph: self.module_graph,
+            members: members.into_boxed_slice(),
+        }
+        .cell())
+    }
+
     /// The members as indices into the current `ChunkGroupInfo`. See
     /// [`available_chunk_group_indices`].
     ///

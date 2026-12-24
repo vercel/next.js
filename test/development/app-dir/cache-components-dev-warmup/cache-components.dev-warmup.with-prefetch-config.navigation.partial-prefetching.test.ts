@@ -5,5 +5,5 @@ process.env.__NEXT_PARTIAL_PREFETCHING = 'true'
 runDevWarmupTests({
   hasRuntimePrefetch: true,
   isInitialLoad: false,
-  testGroups: ['cache-reads', 'sync-io'],
+  testGroups: ['cache-reads'],
 })

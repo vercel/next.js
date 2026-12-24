@@ -2,7 +2,7 @@
   "comment": "Route table + request -> decision. Any host that implements this package's decisions can run these cases. A case with \"route\" goes direct to that route.go route; one with \"node\" goes to Node, and the value is the reason it names.",
   "tables": {
     "app": {
-      "contract": { "version": 1 },
+      "contract": { "version": 2 },
       "basePath": "",
       "maxHeaderBytes": 16384,
       "compress": true,
@@ -35,18 +35,23 @@
       ]
     },
     "base": {
-      "contract": { "version": 1 },
+      "contract": { "version": 2 },
       "basePath": "/shop",
       "maxHeaderBytes": 16384,
       "compress": false,
       "nodePrefixes": ["/_next/"],
-      "nodeExact": [],
+      "nodeExact": ["/api/users/new"],
       "goExact": { "/": "/route", "/api/echo": "/api/echo/route" },
-      "dynamic": []
+      "dynamic": [
+        {
+          "path": ["api", "users", { "param": "id" }],
+          "go": "/api/users/[id]/route"
+        }
+      ]
     },
-    "proxy": { "contract": { "version": 1 }, "reason": "proxy.ts" },
+    "proxy": { "contract": { "version": 2 }, "reason": "proxy.ts" },
     "overlap": {
-      "contract": { "version": 1 },
+      "contract": { "version": 2 },
       "maxHeaderBytes": 16384,
       "nodePrefixes": ["/_next/"],
       "nodeExact": [],
@@ -279,6 +284,12 @@
       "node": "header Rsc"
     },
     {
+      "table": "base",
+      "target": "/shop/api/echo",
+      "header": { "Rsc": ["1"] },
+      "route": "/api/echo/route"
+    },
+    {
       "table": "app",
       "target": "/api/echo",
       "header": { "Te": ["trailers"] },
@@ -313,8 +324,51 @@
     {
       "table": "app",
       "target": "/api/echo",
-      "contentLength": 5,
-      "node": "body on GET"
+      "header": { "Content-Length": ["5"] },
+      "route": "/api/echo/route"
+    },
+
+    { "table": "base", "target": "/shop/api/echo", "route": "/api/echo/route" },
+    {
+      "table": "base",
+      "target": "/shop/api/echo",
+      "header": { "Accept-Encoding": ["gzip;q=0.5"] },
+      "route": "/api/echo/route"
+    },
+    {
+      "table": "base",
+      "target": "/shop",
+      "node": "outside basePath or its root"
+    },
+    {
+      "table": "base",
+      "target": "/shop/",
+      "node": "outside basePath or its root"
+    },
+    {
+      "table": "base",
+      "target": "/shopping/api/echo",
+      "node": "outside basePath or its root"
+    },
+    {
+      "table": "base",
+      "target": "/api/echo",
+      "node": "outside basePath or its root"
+    },
+    {
+      "table": "base",
+      "target": "/shop/_next/static/x.js",
+      "node": "node prefix /_next/"
+    },
+    {
+      "table": "base",
+      "target": "/shop/api/users/42",
+      "route": "/api/users/[id]/route"
+    },
+    {
+      "table": "base",
+      "target": "/shop/api/users/new",
+      "node": "exact Node route"
     },
 
     { "table": "proxy", "target": "/api/echo", "node": "app: proxy.ts" },
@@ -322,8 +376,7 @@
       "table": "app",
       "target": "/api/echo",
       "method": "POST",
-      "contentLength": -1,
-      "node": "request body"
+      "route": "/api/echo/route"
     },
     {
       "table": "app",

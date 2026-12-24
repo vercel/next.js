@@ -229,7 +229,7 @@ func newServer(handler http.Handler, idleTimeout, headerTimeout, requestTimeout 
 	// as the client's connection closes or is taken over for an upgrade.
 	var upstreams sync.Map // net.Conn -> *clientUpstream
 	return &http.Server{
-		Handler: handler,
+		Handler: forwardBodies(handler),
 		ConnContext: func(ctx context.Context, c net.Conn) context.Context {
 			upstream := newClientUpstream()
 			upstreams.Store(c, upstream)
@@ -397,6 +397,15 @@ func newProxy(upstream string, public *net.TCPAddr, upstreamIdle time.Duration, 
 		if !r.ProtoAtLeast(1, 1) {
 			w.Header().Set("Connection", "close")
 		}
+		proxy.ServeHTTP(&clientWriter{ResponseWriter: w, sentInformational: false, http10: !r.ProtoAtLeast(1, 1)}, r)
+	})
+}
+
+// forwardBodies looks after a request's body while next forwards the request,
+// to Node or to a route.go worker: the body streams, the answer can overtake
+// it, and what is left of it is never read as another request.
+func forwardBodies(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Node parity: with the trailer sharing in Rewrite, Node gives the app
 		// declared and undeclared trailer fields alike. Go's server makes a
 		// trailer map only for the fields a Trailer request header declares,
@@ -437,11 +446,11 @@ func newProxy(upstream string, public *net.TCPAddr, upstreamIdle time.Duration, 
 					panic(p)
 				}
 			}()
-			proxy.ServeHTTP(&clientWriter{ResponseWriter: w, sentInformational: false, http10: !r.ProtoAtLeast(1, 1)}, r)
+			next.ServeHTTP(w, r)
 			finishRequestBody(body, w, r)
 			return
 		}
-		proxy.ServeHTTP(&clientWriter{ResponseWriter: w, sentInformational: false, http10: !r.ProtoAtLeast(1, 1)}, r)
+		next.ServeHTTP(w, r)
 	})
 }
 
