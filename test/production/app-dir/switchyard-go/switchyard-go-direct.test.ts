@@ -92,7 +92,7 @@ describe('switchyard-go direct path', () => {
   const { next, skipped } = nextTestSetup({
     files: __dirname,
     skipDeployment: true,
-    env: { [SWITCHYARD_ENV]: '1' },
+    env: { [SWITCHYARD_ENV]: '1', DEBUG: 'other,next:switch*' },
   })
   if (skipped) return
 
@@ -104,10 +104,36 @@ describe('switchyard-go direct path', () => {
     body?: string | string[]
   ) => receivedFrom(Number(next.appPort), target, headers, body)
 
-  it('starts the worker on the first request', async () => {
+  it('reports the requested path and destination without query or header values', async () => {
+    const readTrace = () =>
+      next.cliOutput
+        .split('\n')
+        .filter((line) => line.includes('next:switchyard dispatch'))
+        .join('\n')
+    // Node prints "Ready" before it loads the app and sends the route table.
+    // Requests until then have no route in their line.
+    await retry(async () => {
+      await get('/')
+      expect(readTrace()).toContain('reason="exact Node route" path="/"')
+    })
     expect(await received('/go/users/first')).toMatchObject({
       params: { id: 'first' },
       parentPid: expect.any(Number),
+    })
+    await received('/go/echo?key=privateValue', { cookie: 'id=privateCookie' })
+    await received('/go/echo?key=a+b')
+    await retry(() => {
+      const trace = readTrace()
+      expect(trace).toContain(
+        'node route="/go/users/[id]/route" reason="worker not ready" path="/go/users/first"'
+      )
+      expect(trace).toContain(
+        'worker route="/go/echo/route" reason="worker answered" path="/go/echo"'
+      )
+      expect(trace).toContain(
+        'node route="" reason="query characters" path="/go/echo"'
+      )
+      expect(trace).not.toMatch(/privateValue|privateCookie/)
     })
   })
 
