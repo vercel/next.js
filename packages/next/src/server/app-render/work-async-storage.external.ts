@@ -5,7 +5,10 @@ import type { DeepReadonly } from '../../shared/lib/deep-readonly'
 import type { AppSegmentConfig } from '../../build/segment-config/app/app-segment-config'
 import type { AfterContext } from '../after/after-context'
 import type { ResolvedCacheLifeProfiles } from '../config-shared'
-import type { SharedCacheResult } from '../use-cache/use-cache-wrapper'
+import type {
+  PendingCacheInvocation,
+  SharedCacheResult,
+} from '../use-cache/use-cache-wrapper'
 import type { ValidationLevel } from '../config-shared'
 
 // Share the instance module in the next-shared layer
@@ -114,7 +117,7 @@ export interface WorkStore {
    * generation), and joiners tee its result stream.
    * Root params are identical within a request, so the coarse key is sufficient.
    */
-  pendingCacheInvocations?: Map<string, Promise<SharedCacheResult>>
+  pendingCacheInvocations?: Map<string, PendingCacheInvocation>
 
   /**
    * Invocations from this request that have already completed, keyed the same

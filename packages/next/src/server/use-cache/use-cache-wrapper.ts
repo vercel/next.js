@@ -92,10 +92,34 @@ import type { CacheReadWriteHandler } from './tiered-cache-handler'
 import { cloneCacheEntry } from './clone-cache-entry'
 import { BufferedStream } from './buffered-stream'
 import {
+  cloneValidatedPlainArgsWithRefs,
+  collectPlainObjectReferences,
   decodePlainCacheKeyParts,
+  populateClientTemporaryReferences,
+  populateServerTemporaryReferences,
   tryEncodePlainCacheKeyParts,
   type PlainEncodedCacheKey,
 } from './plain-cache-key'
+import {
+  abortDirectCacheScope,
+  ensureDirectCacheScopeDispatcher,
+  encodePlainFlightRow,
+  hasActiveReactTaints,
+  invokeInDirectCacheScope,
+  runInDirectCacheScope,
+  tryClonePlainCacheValue,
+  tryDecodePlainFlightBuffer,
+  type ClonedPlainCacheValue,
+  type DirectCacheScope,
+} from './plain-cache-value'
+import {
+  DEFAULT_CACHE_GET_EXPIRATION_SYNC,
+  DEFAULT_CACHE_GET_SYNC,
+  DEFAULT_CACHE_PENDING_SET,
+  DEFAULT_CACHE_SET_BUFFER,
+  type DefaultCacheHandlerWithFastPath,
+} from '../lib/cache-handlers/default'
+import { streamFromBuffer } from '../stream-utils/node-web-streams-helper'
 import { NEXT_INSTANT_TEST_COOKIE } from '../../client/components/app-router-headers'
 import {
   RequestCookiesAdapter,
@@ -337,48 +361,65 @@ function ignoreReject() {}
  * settle. Later invocations can join while either remains pending. For
  * 'prerender-dynamic' and errors, cleanup is immediate.
  */
-// Tracks pending invocation promises that at least one intra-request or
-// cross-request joiner has awaited. Used to skip `SharedCacheEntry` and
-// `ReadableStream.tee()` on uncontended cache-handler hits.
-const joinedInvocations = new WeakSet<Promise<SharedCacheResult>>()
+export interface PendingCacheInvocation {
+  join(): Promise<SharedCacheResult>
+}
 
-class ResolvableSharedCacheResult {
-  private readonly deferred = createPromiseWithResolvers<SharedCacheResult>()
+class ResolvableSharedCacheResult implements PendingCacheInvocation {
+  private deferred: PromiseWithResolvers<SharedCacheResult> | undefined
+  private resolvedResult: SharedCacheResult | undefined
+  private rejectedError: unknown
+  private hasRejected = false
+  private intraMap: Map<string, PendingCacheInvocation> | undefined
+  private intraKey = ''
+  private intraRetentionMap: Map<string, Promise<SharedCacheResult>> | undefined
+  private crossMap: Map<string, PendingCacheInvocation> | undefined
+  private crossKey = ''
 
-  public get promise(): Promise<SharedCacheResult> {
-    return this.deferred.promise
+  public get hasJoiners(): boolean {
+    return this.deferred !== undefined
   }
 
-  private readonly registrations: Array<{
-    map: Map<string, Promise<SharedCacheResult>>
-    key: string
-    /**
-     * Where to move the entry once the invocation completes, instead of
-     * dropping it. Only set for the request-scoped map, and only for kinds
-     * whose entries are worth retaining; the module-scope cross-request map
-     * must never retain, since its entries would outlive the request that
-     * produced them.
-     */
-    retentionMap?: Map<string, Promise<SharedCacheResult>>
-  }> = []
+  public join(): Promise<SharedCacheResult> {
+    if (this.deferred !== undefined) {
+      return this.deferred.promise
+    }
+    if (this.resolvedResult !== undefined) {
+      return Promise.resolve(this.resolvedResult)
+    }
+    if (this.hasRejected) {
+      return Promise.reject(this.rejectedError)
+    }
+    return (this.deferred =
+      createPromiseWithResolvers<SharedCacheResult>()).promise
+  }
 
-  registerIn(
-    map: Map<string, Promise<SharedCacheResult>>,
+  registerIntra(
+    map: Map<string, PendingCacheInvocation>,
     key: string,
     retentionMap?: Map<string, Promise<SharedCacheResult>>
   ): void {
-    map.set(key, this.deferred.promise)
-    this.registrations.push({ map, key, retentionMap })
+    map.set(key, this)
+    this.intraMap = map
+    this.intraKey = key
+    this.intraRetentionMap = retentionMap
+  }
+
+  registerCross(map: Map<string, PendingCacheInvocation>, key: string): void {
+    map.set(key, this)
+    this.crossMap = map
+    this.crossKey = key
   }
 
   resolve(result: SharedCacheResult): void {
-    this.deferred.resolve(result)
+    this.resolvedResult = result
+    this.deferred?.resolve(result)
     if (result.type === 'cached') {
       // Retain only an entry that collected successfully. A failed collection
       // leaves metadata a later invocation cannot read, so it is dropped like
       // any other failure and the next invocation regenerates.
       result.entry.pendingCompletion.then(
-        () => this.cleanupAndRetain(),
+        () => this.cleanupAndRetain(result),
         () => this.cleanup()
       )
     } else {
@@ -391,8 +432,12 @@ class ResolvableSharedCacheResult {
     // invocation joined it, so we attach a noop catch handler to prevent the
     // rejection from being reported as unhandled. The leader rethrows the
     // error into the render, which is where it's surfaced.
-    this.deferred.promise.catch(ignoreReject)
-    this.deferred.reject(error)
+    this.hasRejected = true
+    this.rejectedError = error
+    if (this.deferred !== undefined) {
+      this.deferred.promise.catch(ignoreReject)
+      this.deferred.reject(error)
+    }
     this.cleanup()
   }
 
@@ -403,8 +448,11 @@ class ResolvableSharedCacheResult {
    * promise bound to the leader's render signal.
    */
   public cleanup(): void {
-    for (const { map, key } of this.registrations) {
-      map.delete(key)
+    if (this.intraMap !== undefined) {
+      this.intraMap.delete(this.intraKey)
+    }
+    if (this.crossMap !== undefined) {
+      this.crossMap.delete(this.crossKey)
     }
   }
 
@@ -413,10 +461,18 @@ class ResolvableSharedCacheResult {
    * where one was given, so a later invocation in the same request can reuse it
    * instead of repeating the lookup and, on a miss, the work.
    */
-  private cleanupAndRetain(): void {
-    for (const { map, key, retentionMap } of this.registrations) {
-      map.delete(key)
-      retentionMap?.set(key, this.deferred.promise)
+  private cleanupAndRetain(result: SharedCacheResult): void {
+    if (this.intraMap !== undefined) {
+      this.intraMap.delete(this.intraKey)
+      if (this.intraRetentionMap !== undefined) {
+        this.intraRetentionMap.set(
+          this.intraKey,
+          this.deferred?.promise ?? Promise.resolve(result)
+        )
+      }
+    }
+    if (this.crossMap !== undefined) {
+      this.crossMap.delete(this.crossKey)
     }
   }
 }
@@ -428,7 +484,7 @@ class ResolvableSharedCacheResult {
  */
 const crossRequestPendingCacheInvocations = new Map<
   string,
-  Promise<SharedCacheResult>
+  PendingCacheInvocation
 >()
 
 // Prevent duplicate background revalidations for the same key until generation
@@ -821,6 +877,12 @@ function saveToCacheHandler(
   })
 }
 
+type PreClonedPlainArgs = {
+  readonly args: unknown[]
+  readonly objectRefs: Set<object> | undefined
+  readonly implementationPart: CacheKeyParts[2]
+}
+
 function generateCacheEntry(
   workStore: WorkStore,
   cacheContext: CacheContext,
@@ -829,7 +891,9 @@ function generateCacheEntry(
   plainCacheKey: PlainEncodedCacheKey | null,
   fn: (...args: unknown[]) => Promise<unknown>,
   timeoutError: UseCacheTimeoutError | undefined,
-  deadlockError: UseCacheDeadlockError | undefined
+  deadlockError: UseCacheDeadlockError | undefined,
+  allowDirectPlainValue = false,
+  preClonedPlainArgs?: PreClonedPlainArgs
 ) {
   // We need to run this inside a clean AsyncLocalStorage snapshot so that the cache
   // generation cannot read anything from the context we're currently executing which
@@ -845,7 +909,9 @@ function generateCacheEntry(
     plainCacheKey,
     fn,
     timeoutError,
-    deadlockError
+    deadlockError,
+    allowDirectPlainValue,
+    preClonedPlainArgs
   )
 }
 
@@ -857,7 +923,9 @@ function generateCacheEntryWithRestoredWorkStore(
   plainCacheKey: PlainEncodedCacheKey | null,
   fn: (...args: unknown[]) => Promise<unknown>,
   timeoutError: UseCacheTimeoutError | undefined,
-  deadlockError: UseCacheDeadlockError | undefined
+  deadlockError: UseCacheDeadlockError | undefined,
+  allowDirectPlainValue: boolean,
+  preClonedPlainArgs: PreClonedPlainArgs | undefined
 ) {
   // Since we cleared the AsyncLocalStorage we need to restore the workStore.
   // Note: We explicitly don't restore the RequestStore nor the PrerenderStore.
@@ -876,7 +944,9 @@ function generateCacheEntryWithRestoredWorkStore(
     plainCacheKey,
     fn,
     timeoutError,
-    deadlockError
+    deadlockError,
+    allowDirectPlainValue,
+    preClonedPlainArgs
   )
 }
 
@@ -1043,6 +1113,37 @@ function getUseCacheFillTimeoutMs(
   return effectiveTimeout * 1000
 }
 
+// Tracks function IDs that have returned non-plain values (JSX, Promises,
+// Date/Map/Set, typed arrays, `$T` argument references, etc.) so subsequent
+// calls go straight to React Flight without speculative direct execution.
+const nonPlainCacheFunctionIds = new Set<string>()
+const MAX_NON_PLAIN_CACHE_FUNCTION_IDS = 4096
+
+// Cached single-element `[buildId]` tuples for `computeCacheKeyImplementationPart`
+// in production so we don't allocate a fresh array on every `"use cache"` call.
+let cachedBuildIdKey: string | undefined
+let cachedBuildIdTuple: [string] | undefined
+
+function createLazyBufferCacheEntry(
+  metadata: Omit<CacheEntry, 'value'>,
+  getBuffer: () => Buffer
+): CacheEntry {
+  let materializedStream: ReadableStream<Uint8Array> | undefined
+  return {
+    get value() {
+      return (materializedStream ??= streamFromBuffer(getBuffer()))
+    },
+    set value(next: ReadableStream<Uint8Array>) {
+      materializedStream = next
+    },
+    timestamp: metadata.timestamp,
+    revalidate: metadata.revalidate,
+    expire: metadata.expire,
+    stale: metadata.stale,
+    tags: metadata.tags,
+  }
+}
+
 function generateCacheEntryWithCacheContext(
   workStore: WorkStore,
   cacheContext: CacheContext,
@@ -1051,7 +1152,9 @@ function generateCacheEntryWithCacheContext(
   plainCacheKey: PlainEncodedCacheKey | null,
   fn: (...args: unknown[]) => Promise<unknown>,
   timeoutError: UseCacheTimeoutError | undefined,
-  deadlockError: UseCacheDeadlockError | undefined
+  deadlockError: UseCacheDeadlockError | undefined,
+  allowDirectPlainValue: boolean,
+  preClonedPlainArgs: PreClonedPlainArgs | undefined
 ) {
   const defaultCacheLife = workStore.cacheLifeProfiles.default
 
@@ -1061,6 +1164,31 @@ function generateCacheEntryWithCacheContext(
     cacheContext,
     defaultCacheLife
   )
+
+  const outerType = cacheContext.outerWorkUnitStore.type
+  const needsDynamicAccessStorage =
+    outerType === 'prerender' ||
+    outerType === 'prerender-runtime' ||
+    (outerType === 'cache' &&
+      cacheContext.outerWorkUnitStore.fallbackRootParamsPrerender !== null)
+
+  if (!needsDynamicAccessStorage) {
+    return workUnitAsyncStorage.run(
+      cacheStore,
+      generateCacheEntryImpl,
+      workStore,
+      cacheContext,
+      cacheStore,
+      clientReferenceManifest,
+      encodedArguments,
+      plainCacheKey,
+      fn,
+      timeoutError,
+      deadlockError,
+      allowDirectPlainValue,
+      preClonedPlainArgs
+    )
+  }
 
   return workUnitAsyncStorage.run(cacheStore, () =>
     dynamicAccessAsyncStorage.run(
@@ -1074,7 +1202,9 @@ function generateCacheEntryWithCacheContext(
       plainCacheKey,
       fn,
       timeoutError,
-      deadlockError
+      deadlockError,
+      allowDirectPlainValue,
+      preClonedPlainArgs
     )
   )
 }
@@ -1452,6 +1582,12 @@ type GenerateCacheEntryResult =
       readonly pendingCacheResult: Promise<CollectedCacheResult>
     }
   | {
+      readonly type: 'cached-plain'
+      readonly cloned: ClonedPlainCacheValue
+      readonly metadata: CacheResultMetadata
+      readonly readRootParamNames: Set<string>
+    }
+  | {
       readonly type: 'prerender-dynamic'
       readonly reason: typeof FALLBACK_PARAMS | typeof RUNTIME_DATA
       readonly hangingPromise: Promise<never>
@@ -1466,78 +1602,242 @@ async function generateCacheEntryImpl(
   plainCacheKey: PlainEncodedCacheKey | null,
   fn: (...args: unknown[]) => Promise<unknown>,
   timeoutError: UseCacheTimeoutError | undefined,
-  deadlockError: UseCacheDeadlockError | undefined
+  deadlockError: UseCacheDeadlockError | undefined,
+  allowDirectPlainValue: boolean,
+  preClonedPlainArgs: PreClonedPlainArgs | undefined
 ): Promise<GenerateCacheEntryResult> {
-  const temporaryReferences = createServerTemporaryReferenceSet()
   const outerWorkUnitStore = cacheContext.outerWorkUnitStore
+  const useDirectPlainPath =
+    allowDirectPlainValue &&
+    !process.env.__NEXT_DEV_SERVER &&
+    outerWorkUnitStore.type === 'request'
+
+  // On the direct plain-JSON path with a plain cache key, defer allocating and
+  // populating `serverTemporaryReferences` until we actually fall back to
+  // React Flight (eliminating WeakMap + path-string allocations on the hot path).
+  let temporaryReferences =
+    useDirectPlainPath && plainCacheKey !== null
+      ? undefined
+      : createServerTemporaryReferenceSet()
 
   const plainDecoded =
-    plainCacheKey !== null
+    preClonedPlainArgs === undefined && plainCacheKey !== null
       ? decodePlainCacheKeyParts<CacheKeyParts>(
           plainCacheKey,
           temporaryReferences
         )
       : null
 
-  const [, args] =
-    plainDecoded !== null
-      ? plainDecoded
-      : typeof encodedArguments === 'string'
-        ? await decodeReply<CacheKeyParts>(
-            encodedArguments,
-            getServerModuleMap(),
-            { temporaryReferences }
-          )
-        : await decodeReplyFromAsyncIterable<CacheKeyParts>(
-            {
-              async *[Symbol.asyncIterator]() {
-                for (const entry of encodedArguments) {
-                  yield entry
+  const args =
+    preClonedPlainArgs !== undefined
+      ? preClonedPlainArgs.args
+      : plainDecoded !== null
+        ? plainDecoded[1]
+        : (typeof encodedArguments === 'string'
+            ? await decodeReply<CacheKeyParts>(
+                encodedArguments,
+                getServerModuleMap(),
+                {
+                  temporaryReferences: (temporaryReferences ??=
+                    createServerTemporaryReferenceSet()),
                 }
+              )
+            : await decodeReplyFromAsyncIterable<CacheKeyParts>(
+                {
+                  async *[Symbol.asyncIterator]() {
+                    for (const entry of encodedArguments) {
+                      yield entry
+                    }
 
-                switch (outerWorkUnitStore.type) {
-                  case 'prerender-runtime':
-                  case 'prerender':
-                    // The encoded arguments might contain hanging promises. In
-                    // this case we don't want to reject with "Error: Connection
-                    // closed.", so we intentionally keep the iterable alive. This
-                    // is similar to the halting trick that we do while rendering.
-                    await new Promise<void>((resolve) => {
-                      if (outerWorkUnitStore.renderSignal.aborted) {
-                        resolve()
-                      } else {
-                        outerWorkUnitStore.renderSignal.addEventListener(
-                          'abort',
-                          () => resolve(),
-                          { once: true }
-                        )
-                      }
-                    })
-                    break
-                  case 'prerender-legacy':
-                  case 'request':
-                  case 'cache':
-                  case 'private-cache':
-                  case 'unstable-cache':
-                  case 'build-time-generator':
-                    break
-                  default:
-                    outerWorkUnitStore satisfies never
+                    switch (outerWorkUnitStore.type) {
+                      case 'prerender-runtime':
+                      case 'prerender':
+                        // The encoded arguments might contain hanging promises. In
+                        // this case we don't want to reject with "Error: Connection
+                        // closed.", so we intentionally keep the iterable alive. This
+                        // is similar to the halting trick that we do while rendering.
+                        await new Promise<void>((resolve) => {
+                          if (outerWorkUnitStore.renderSignal.aborted) {
+                            resolve()
+                          } else {
+                            outerWorkUnitStore.renderSignal.addEventListener(
+                              'abort',
+                              () => resolve(),
+                              { once: true }
+                            )
+                          }
+                        })
+                        break
+                      case 'prerender-legacy':
+                      case 'request':
+                      case 'cache':
+                      case 'private-cache':
+                      case 'unstable-cache':
+                      case 'build-time-generator':
+                        break
+                      default:
+                        outerWorkUnitStore satisfies never
+                    }
+                  },
+                },
+                getServerModuleMap(),
+                {
+                  temporaryReferences: (temporaryReferences ??=
+                    createServerTemporaryReferenceSet()),
                 }
-              },
-            },
-            getServerModuleMap(),
-            { temporaryReferences }
-          )
+              ))[1]
 
   // Track the timestamp when we started computing the result.
   const startTime = performance.timeOrigin + performance.now()
+
+  // Direct plain-JSON fast path for production request fills: execute `fn`
+  // inside an isolated React cache scope (supporting `React.cache()` and
+  // `React.cacheSignal()`) without spinning up a React Flight render. If `fn`
+  // returns a plain JSON / `undefined` value, return the cloned result
+  // directly and encode Flight bytes lazily only if persistence / RDC /
+  // joiners need them. If `fn` returns JSX, a Promise, binary data, a `$T`
+  // argument reference, or throws, fall back to `renderToReadableStream` with
+  // the already-settled result so `fn` is never executed twice.
+  let directFallbackPromise: Promise<unknown> | undefined
+  let directScopeForFallback: DirectCacheScope | undefined
+
+  if (useDirectPlainPath) {
+    const directScope: DirectCacheScope = {
+      cache: null,
+      controller: null,
+      handoffToFlight: false,
+    }
+    let rawValue: unknown
+    let fnError: unknown
+    let didThrow = false
+
+    try {
+      rawValue = await invokeInDirectCacheScope(directScope, fn, args)
+    } catch (error) {
+      didThrow = true
+      fnError = error
+    }
+
+    if (!didThrow) {
+      const excludedArgObjects =
+        rawValue !== null && typeof rawValue === 'object'
+          ? preClonedPlainArgs !== undefined
+            ? preClonedPlainArgs.objectRefs
+            : temporaryReferences !== undefined
+              ? (temporaryReferences as unknown as WeakMap<object, string>)
+              : collectPlainObjectReferences(args)
+          : undefined
+      const cloned = tryClonePlainCacheValue(rawValue, excludedArgObjects)
+      if (cloned !== null) {
+        abortDirectCacheScope(directScope)
+
+        while (innerCacheStore.pendingNestedCacheMetadata.size > 0) {
+          await Promise.allSettled(innerCacheStore.pendingNestedCacheMetadata)
+        }
+
+        const collectedRevalidate =
+          innerCacheStore.explicitRevalidate !== undefined
+            ? innerCacheStore.explicitRevalidate
+            : innerCacheStore.revalidate
+        const collectedExpire =
+          innerCacheStore.explicitExpire !== undefined
+            ? innerCacheStore.explicitExpire
+            : innerCacheStore.expire
+        const collectedStale =
+          innerCacheStore.explicitStale !== undefined
+            ? innerCacheStore.explicitStale
+            : innerCacheStore.stale
+        const collectedTags =
+          innerCacheStore.tags === null ? [] : innerCacheStore.tags
+
+        const metadata: CacheResultMetadata = {
+          tags: collectedTags,
+          revalidate: collectedRevalidate,
+          expire: collectedExpire,
+          stale: collectedStale,
+          timestamp: startTime,
+          hasExplicitRevalidate:
+            innerCacheStore.explicitRevalidate !== undefined,
+          hasExplicitExpire: innerCacheStore.explicitExpire !== undefined,
+          readRootParamNames: innerCacheStore.readRootParamNames,
+          dynamicNestedCacheError:
+            innerCacheStore.type === 'cache'
+              ? innerCacheStore.dynamicNestedCacheError
+              : undefined,
+        }
+
+        if (!cacheContext.skipPropagation) {
+          maybePropagateCacheEntryMetadata(cacheContext, metadata)
+          getCacheSignal(cacheContext.outerWorkUnitStore)?.endRead()
+        }
+
+        return {
+          type: 'cached-plain',
+          cloned,
+          metadata,
+          readRootParamNames: innerCacheStore.readRootParamNames,
+        }
+      }
+
+      if (nonPlainCacheFunctionIds.size < MAX_NON_PLAIN_CACHE_FUNCTION_IDS) {
+        nonPlainCacheFunctionIds.add(cacheContext.functionId)
+      }
+      if (temporaryReferences === undefined) {
+        temporaryReferences = createServerTemporaryReferenceSet()
+        const decodedPartsForTempRefs =
+          plainDecoded !== null
+            ? plainDecoded
+            : preClonedPlainArgs !== undefined
+              ? [
+                  cacheContext.functionId,
+                  preClonedPlainArgs.args,
+                  preClonedPlainArgs.implementationPart,
+                ]
+              : null
+        if (decodedPartsForTempRefs !== null) {
+          populateServerTemporaryReferences(
+            decodedPartsForTempRefs,
+            temporaryReferences
+          )
+        }
+      }
+      directFallbackPromise = Promise.resolve(rawValue)
+      if (directScope.cache !== null || directScope.controller !== null) {
+        directScope.handoffToFlight = true
+        directScopeForFallback = directScope
+      }
+    } else {
+      abortDirectCacheScope(directScope)
+      if (temporaryReferences === undefined) {
+        temporaryReferences = createServerTemporaryReferenceSet()
+        const decodedPartsForTempRefs =
+          plainDecoded !== null
+            ? plainDecoded
+            : preClonedPlainArgs !== undefined
+              ? [
+                  cacheContext.functionId,
+                  preClonedPlainArgs.args,
+                  preClonedPlainArgs.implementationPart,
+                ]
+              : null
+        if (decodedPartsForTempRefs !== null) {
+          populateServerTemporaryReferences(
+            decodedPartsForTempRefs,
+            temporaryReferences
+          )
+        }
+      }
+      directFallbackPromise = Promise.reject(fnError)
+      directFallbackPromise.catch(ignoreReject)
+    }
+  }
 
   // Invoke the inner function to load a new result. We delay the invocation
   // though, until React awaits the promise so that React's request store (ALS)
   // is available when the function is invoked. This allows us, for example, to
   // capture logs so that we can later replay them.
-  const resultPromise = createLazyResult(fn.bind(null, ...args))
+  const resultPromise =
+    directFallbackPromise ?? createLazyResult(fn.bind(null, ...args))
 
   const errors: Array<unknown> = []
 
@@ -1858,16 +2158,30 @@ async function generateCacheEntryImpl(
     case 'private-cache':
     case 'unstable-cache':
     case 'build-time-generator':
-      stream = renderToReadableStream(
-        resultPromise,
-        clientReferenceManifest.clientModules,
-        {
-          environmentName: 'Cache',
-          filterStackFrame,
-          temporaryReferences,
-          onError: handleError,
-        }
-      )
+      stream =
+        directScopeForFallback !== undefined
+          ? runInDirectCacheScope(directScopeForFallback, () =>
+              renderToReadableStream(
+                resultPromise,
+                clientReferenceManifest.clientModules,
+                {
+                  environmentName: 'Cache',
+                  filterStackFrame,
+                  temporaryReferences,
+                  onError: handleError,
+                }
+              )
+            )
+          : renderToReadableStream(
+              resultPromise,
+              clientReferenceManifest.clientModules,
+              {
+                environmentName: 'Cache',
+                filterStackFrame,
+                temporaryReferences,
+                onError: handleError,
+              }
+            )
       break
     default:
       return outerWorkUnitStore satisfies never
@@ -1885,6 +2199,10 @@ async function generateCacheEntryImpl(
     errors
   ).finally(() => {
     devTimeoutAbortController?.abort()
+    if (directScopeForFallback !== undefined) {
+      directScopeForFallback.handoffToFlight = false
+      abortDirectCacheScope(directScopeForFallback)
+    }
   })
 
   return {
@@ -2121,6 +2439,35 @@ function canCacheFillDeadlock(workUnitStore: WorkUnitStore): boolean {
   }
 }
 
+function isNonValidationRequestStore(workUnitStore: WorkUnitStore): boolean {
+  switch (workUnitStore.type) {
+    case 'request':
+      return !isValidationRender(workUnitStore)
+    case 'prerender':
+    case 'prerender-runtime':
+    case 'prerender-legacy':
+    case 'prerender-client':
+    case 'validation-client':
+    case 'cache':
+    case 'private-cache':
+    case 'unstable-cache':
+    case 'build-time-generator':
+      return false
+    default:
+      workUnitStore satisfies never
+      return false
+  }
+}
+
+function wrapAsInvalidDynamicUsageError(
+  workStore: WorkStore,
+  error: Error
+): Error {
+  Error.captureStackTrace(error, cache)
+  workStore.invalidDynamicUsageError ??= error
+  return error
+}
+
 export async function cache(
   kind: string,
   id: string,
@@ -2252,13 +2599,6 @@ export async function cache(
     )
   }
 
-  const wrapAsInvalidDynamicUsageError = (error: Error) => {
-    Error.captureStackTrace(error, cache)
-    workStore.invalidDynamicUsageError ??= error
-
-    return error
-  }
-
   const outerOwnerStack =
     process.env.NODE_ENV !== 'production'
       ? captureOuterOwnerStack(workUnitStore)
@@ -2297,11 +2637,13 @@ export async function cache(
         )
       case 'unstable-cache': {
         throw wrapAsInvalidDynamicUsageError(
+          workStore,
           createUseCachePrivateInsideUnstableCacheError(workStore.route)
         )
       }
       case 'cache': {
         throw wrapAsInvalidDynamicUsageError(
+          workStore,
           createUseCachePrivateInsidePublicUseCacheError(workStore.route)
         )
       }
@@ -2319,6 +2661,7 @@ export async function cache(
         break
       case 'build-time-generator':
         throw wrapAsInvalidDynamicUsageError(
+          workStore,
           createUseCachePrivateOutsideRequestContextError(
             workStore.route,
             workUnitStore.functionName
@@ -2541,7 +2884,10 @@ export async function cache(
     args.unshift(boundArgs)
   }
 
-  const temporaryReferences = createClientTemporaryReferenceSet()
+  let temporaryReferences:
+    | ReturnType<typeof createClientTemporaryReferenceSet>
+    | undefined
+  let deferredClientTempRefs = false
 
   // The base serialized cache key doesn't include runtime env var state or the
   // cookies and headers that private caches are allowed to read. Env var state
@@ -2554,14 +2900,9 @@ export async function cache(
   // caches are persisted across requests, so `cacheHandlerKeyBase` (below)
   // additionally scopes the handler key by the request's cookies and headers.
   const { implementationPart, runtimeEnvVarStateHash } =
-    await computeCacheKeyImplementationPart(workStore, workUnitStore, id)
+    computeCacheKeyImplementationPart(workStore, workUnitStore, id)
   const cacheKeyParts: CacheKeyParts = [id, args, implementationPart]
-
-  const encodeCacheKeyParts = () =>
-    encodeReply(cacheKeyParts, {
-      temporaryReferences,
-      signal: hangingInputAbortSignal,
-    })
+  let didAwaitInCache = boundArgsLength > 0
 
   let encodedCacheKeyParts: FormData | string
   let plainCacheKey: PlainEncodedCacheKey | null = null
@@ -2588,7 +2929,13 @@ export async function cache(
 
         encodedCacheKeyParts = await dynamicAccessAsyncStorage.run(
           dynamicAccessStore,
-          encodeCacheKeyParts
+          encodeReply,
+          cacheKeyParts,
+          {
+            temporaryReferences: (temporaryReferences ??=
+              createClientTemporaryReferenceSet()),
+            signal: hangingInputAbortSignal,
+          }
         )
 
         if (dynamicAccessStore.abortController.signal.aborted) {
@@ -2617,14 +2964,17 @@ export async function cache(
     case 'unstable-cache':
     case 'build-time-generator':
     case undefined:
-      plainCacheKey = tryEncodePlainCacheKeyParts(
-        cacheKeyParts,
-        temporaryReferences
-      )
+      plainCacheKey = tryEncodePlainCacheKeyParts(cacheKeyParts)
       if (plainCacheKey !== null) {
         encodedCacheKeyParts = plainCacheKey.encoded
+        deferredClientTempRefs = true
       } else {
-        encodedCacheKeyParts = await encodeCacheKeyParts()
+        didAwaitInCache = true
+        encodedCacheKeyParts = await encodeReply(cacheKeyParts, {
+          temporaryReferences: (temporaryReferences ??=
+            createClientTemporaryReferenceSet()),
+          signal: hangingInputAbortSignal,
+        })
       }
       break
     default:
@@ -2663,11 +3013,11 @@ export async function cache(
       timeoutError,
       undefined
     )
-    if (result.type === 'prerender-dynamic') {
-      // Unreachable in the probe: outer store is `'request'`-typed, which
-      // never produces this variant.
+    if (result.type !== 'cached') {
+      // Unreachable in the probe: outer store is `'request'`-typed and direct
+      // plain execution is disabled in probe mode.
       throw new InvariantError(
-        'Unexpected `prerender-dynamic` result in `use cache` probe mode.'
+        `Unexpected \`${result.type}\` result in \`use cache\` probe mode.`
       )
     }
     let probeTimeoutTimer: ReturnType<typeof setTimeout> | undefined
@@ -2845,6 +3195,7 @@ export async function cache(
                   shouldReportNestedCacheError
                 ) {
                   throw wrapAsInvalidDynamicUsageError(
+                    workStore,
                     createNestedCacheZeroRevalidateError(
                       workStore.route,
                       rdcResult.dynamicNestedCacheError
@@ -2863,6 +3214,7 @@ export async function cache(
                   shouldReportNestedCacheError
                 ) {
                   throw wrapAsInvalidDynamicUsageError(
+                    workStore,
                     createNestedCacheShortExpireError(
                       workStore.route,
                       rdcResult.dynamicNestedCacheError
@@ -2913,6 +3265,7 @@ export async function cache(
                   shouldReportNestedCacheError
                 ) {
                   throw wrapAsInvalidDynamicUsageError(
+                    workStore,
                     createNestedCacheZeroRevalidateError(
                       workStore.route,
                       rdcResult.dynamicNestedCacheError
@@ -2925,6 +3278,7 @@ export async function cache(
                   shouldReportNestedCacheError
                 ) {
                   throw wrapAsInvalidDynamicUsageError(
+                    workStore,
                     createNestedCacheShortExpireError(
                       workStore.route,
                       rdcResult.dynamicNestedCacheError
@@ -3246,12 +3600,12 @@ export async function cache(
         ? workStore.completedCacheInvocations?.get(serializedCacheKey)
         : undefined
 
-    const joinedInvocation = pendingInvocation ?? completedInvocation
+    const joinedInvocation =
+      pendingInvocation !== undefined
+        ? pendingInvocation.join()
+        : completedInvocation
 
     if (joinedInvocation) {
-      if (pendingInvocation !== undefined) {
-        joinedInvocations.add(pendingInvocation)
-      }
       const cacheSignal = getCacheSignal(workUnitStore)
       cacheSignal?.beginRead()
 
@@ -3330,6 +3684,129 @@ export async function cache(
     }
   }
 
+  // Zero-allocation synchronous plain-JSON cache hit fast path for production
+  // request renders backed by the built-in in-memory DefaultCacheHandler: when
+  // no intra- or cross-request fill is pending and the handler returns a fresh
+  // non-redirect plain hit synchronously, we return directly without awaiting
+  // or allocating leader-election machinery (`ResolvableSharedCacheResult`,
+  // `pendingCacheInvocations` map, Promises, or Web Streams).
+  // When the synchronous probe returns a miss (`undefined`), we record
+  // `syncMissAlreadyKnown` so the leader path immediately below skips repeating
+  // the cross-request lookup, `refreshTags` check, and `getSync` call.
+  let syncMissAlreadyKnown = false
+  if (
+    stream === undefined &&
+    !process.env.__NEXT_DEV_SERVER &&
+    !isPrivate &&
+    isNonValidationRequestStore(workUnitStore) &&
+    cacheHandler !== undefined &&
+    !shouldForceRevalidate(workStore, workUnitStore) &&
+    (workStore.isDraftMode ||
+      !crossRequestPendingCacheInvocations.has(cacheHandlerKey))
+  ) {
+    const fastHandler = cacheHandler as DefaultCacheHandlerWithFastPath
+    const getSync = fastHandler[DEFAULT_CACHE_GET_SYNC]
+    const lazyRefreshTags = workStore.refreshTagsByCacheKind.get(kind)
+    if (
+      getSync !== undefined &&
+      (!lazyRefreshTags || isResolvedLazyResult(lazyRefreshTags))
+    ) {
+      const syncResult = getSync(cacheHandlerKey)
+      if (syncResult === undefined) {
+        syncMissAlreadyKnown = true
+      } else if (syncResult !== DEFAULT_CACHE_PENDING_SET) {
+        const hitEntry = syncResult.entry
+        let isRedirectEntry = false
+        if (rootParams && hitEntry.tags.length > 0) {
+          for (let i = 0; i < hitEntry.tags.length; i++) {
+            if (hitEntry.tags[i].startsWith(NEXT_CACHE_ROOT_PARAM_TAG_ID)) {
+              isRedirectEntry = true
+              break
+            }
+          }
+        }
+        if (!isRedirectEntry) {
+          let implicitTagsExpiration = 0
+          let hasSyncExpiration = true
+          if (workUnitStore.implicitTags) {
+            const getExpirationSync =
+              fastHandler[DEFAULT_CACHE_GET_EXPIRATION_SYNC]
+            if (getExpirationSync !== undefined) {
+              const exp = getExpirationSync(workUnitStore.implicitTags.tags)
+              if (exp < Infinity) {
+                implicitTagsExpiration = exp
+              }
+            } else {
+              const lazyExpiration =
+                workUnitStore.implicitTags.expirationsByCacheKind.get(kind)
+              if (lazyExpiration) {
+                if (isResolvedLazyResult(lazyExpiration)) {
+                  if (lazyExpiration.value < Infinity) {
+                    implicitTagsExpiration = lazyExpiration.value
+                  }
+                } else {
+                  hasSyncExpiration = false
+                }
+              }
+            }
+          }
+          if (
+            hasSyncExpiration &&
+            !shouldDiscardCacheEntry(
+              hitEntry,
+              workStore,
+              workUnitStore,
+              implicitTags,
+              implicitTagsExpiration,
+              logPrefix
+            )
+          ) {
+            const currentTime = performance.timeOrigin + performance.now()
+            if (
+              currentTime <= hitEntry.timestamp + hitEntry.expire * 1000 &&
+              currentTime <= hitEntry.timestamp + hitEntry.revalidate * 1000
+            ) {
+              const decodedPlainHit = tryDecodePlainFlightBuffer(
+                syncResult.rawBuffer
+              )
+              if (decodedPlainHit !== null) {
+                const entryMetadata: CacheResultMetadata = {
+                  tags: hitEntry.tags,
+                  revalidate: hitEntry.revalidate,
+                  expire: hitEntry.expire,
+                  stale: hitEntry.stale,
+                  timestamp: hitEntry.timestamp,
+                  readRootParamNames: knownRootParamsByFunctionId.get(id),
+                  hasExplicitRevalidate: undefined,
+                  hasExplicitExpire: undefined,
+                  dynamicNestedCacheError: undefined,
+                }
+                maybePropagateCacheEntryMetadata(cacheContext, entryMetadata)
+                if (resumeDataCache?.mutable) {
+                  const rawHitBuf = syncResult.rawBuffer
+                  resumeDataCache.cache.set(
+                    serializedCacheKey,
+                    Promise.resolve({
+                      entry: createLazyBufferCacheEntry(
+                        hitEntry,
+                        () => rawHitBuf
+                      ),
+                      hasExplicitRevalidate: undefined,
+                      hasExplicitExpire: undefined,
+                      readRootParamNames: entryMetadata.readRootParamNames,
+                      dynamicNestedCacheError: undefined,
+                    })
+                  )
+                }
+                return decodedPlainHit.value
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
   // Leader path: no pending intra-request invocation found. Check for a
   // cross-request pending invocation, or become the leader for both.
   if (stream === undefined) {
@@ -3343,7 +3820,7 @@ export async function cache(
     const intraRequestPendingCacheInvocations =
       (workStore.pendingCacheInvocations ??= new Map<
         string,
-        Promise<SharedCacheResult>
+        PendingCacheInvocation
       >())
 
     // Retain the completed entry for the rest of the request where a later
@@ -3360,7 +3837,7 @@ export async function cache(
           >())
         : undefined
 
-    resolvableSharedCacheResult.registerIn(
+    resolvableSharedCacheResult.registerIntra(
       intraRequestPendingCacheInvocations,
       serializedCacheKey,
       completedCacheInvocations
@@ -3389,12 +3866,12 @@ export async function cache(
       // exits when stream is assigned (cross-request joiner match or leader
       // path) or via early return (prerender-dynamic).
       while (stream === undefined) {
-        const crossRequestPendingCacheInvocation = skipCrossRequestDedupe
-          ? undefined
-          : crossRequestPendingCacheInvocations.get(cacheHandlerKey)
+        const crossRequestPendingCacheInvocation =
+          skipCrossRequestDedupe || syncMissAlreadyKnown
+            ? undefined
+            : crossRequestPendingCacheInvocations.get(cacheHandlerKey)
 
         if (crossRequestPendingCacheInvocation) {
-          joinedInvocations.add(crossRequestPendingCacheInvocation)
           const cacheSignal = getCacheSignal(workUnitStore)
           cacheSignal?.beginRead()
 
@@ -3403,7 +3880,8 @@ export async function cache(
             'joining pending cross-request invocation',
             cacheHandlerKey
           )
-          const sharedCacheResult = await crossRequestPendingCacheInvocation
+          const sharedCacheResult =
+            await crossRequestPendingCacheInvocation.join()
 
           if (sharedCacheResult.type === 'cached') {
             // Verify root params before forking the stream. The shared
@@ -3545,7 +4023,7 @@ export async function cache(
             'registering as cross-request invocation leader',
             cacheHandlerKey
           )
-          resolvableSharedCacheResult.registerIn(
+          resolvableSharedCacheResult.registerCross(
             crossRequestPendingCacheInvocations,
             cacheHandlerKey
           )
@@ -3558,41 +4036,74 @@ export async function cache(
           cacheSignal.beginRead()
         }
 
-        const lazyRefreshTags = workStore.refreshTagsByCacheKind.get(kind)
-
-        if (lazyRefreshTags && !isResolvedLazyResult(lazyRefreshTags)) {
-          await lazyRefreshTags
-        }
-
         let entry: CacheEntry | undefined
+        let syncHitRawBuffer: Buffer | undefined
         let observedRevalidation: Promise<void> | undefined
 
-        // We ignore existing cache entries when force revalidating.
-        if (cacheHandler && !shouldForceRevalidate(workStore, workUnitStore)) {
-          // Record an existing revalidation before `get()` so a stale result
-          // does not start another revalidation. The existing revalidation may
-          // finish and remove its map entry before the lookup returns.
-          observedRevalidation = backgroundRevalidations.get(cacheHandlerKey)
-          entry = await cacheHandler.get(cacheHandlerKey, implicitTags)
+        if (syncMissAlreadyKnown) {
+          // The synchronous probe above already verified no pending
+          // refreshTags and returned a cache miss with no intervening awaits.
+          syncMissAlreadyKnown = false
+        } else {
+          const lazyRefreshTags = workStore.refreshTagsByCacheKind.get(kind)
 
-          // Check if this is a redirect entry (coarse key → specific key).
-          // Redirect entries have private tags encoding the root param names
-          // (one tag per param name, prefixed with _N_RP_).
-          if (entry && rootParams) {
-            const paramNames = new Set<string>()
-            for (const tag of entry.tags) {
-              if (tag.startsWith(NEXT_CACHE_ROOT_PARAM_TAG_ID)) {
-                paramNames.add(tag.slice(NEXT_CACHE_ROOT_PARAM_TAG_ID.length))
+          if (lazyRefreshTags && !isResolvedLazyResult(lazyRefreshTags)) {
+            didAwaitInCache = true
+            await lazyRefreshTags
+          }
+
+          // We ignore existing cache entries when force revalidating.
+          if (
+            cacheHandler &&
+            !shouldForceRevalidate(workStore, workUnitStore)
+          ) {
+            // Record an existing revalidation before `get()` so a stale result
+            // does not start another revalidation. The existing revalidation may
+            // finish and remove its map entry before the lookup returns.
+            observedRevalidation = backgroundRevalidations.get(cacheHandlerKey)
+            const getSync = (cacheHandler as DefaultCacheHandlerWithFastPath)[
+              DEFAULT_CACHE_GET_SYNC
+            ]
+            if (getSync !== undefined) {
+              const syncResult = getSync(cacheHandlerKey)
+              if (syncResult === DEFAULT_CACHE_PENDING_SET) {
+                didAwaitInCache = true
+                entry = await cacheHandler.get(cacheHandlerKey, implicitTags)
+              } else if (syncResult !== undefined) {
+                syncHitRawBuffer = syncResult.rawBuffer
+                entry = createLazyBufferCacheEntry(
+                  syncResult.entry,
+                  () => syncResult.rawBuffer
+                )
               }
-            }
-            if (paramNames.size > 0) {
-              addKnownRootParamNames(id, paramNames)
-              cacheHandlerKey =
-                cacheHandlerKeyBase +
-                computeRootParamsCacheKeySuffix(rootParams, paramNames)
-              observedRevalidation =
-                backgroundRevalidations.get(cacheHandlerKey)
+            } else {
+              didAwaitInCache = true
               entry = await cacheHandler.get(cacheHandlerKey, implicitTags)
+            }
+
+            // Check if this is a redirect entry (coarse key → specific key).
+            // Redirect entries have private tags encoding the root param names
+            // (one tag per param name, prefixed with _N_RP_).
+            if (entry && rootParams && entry.tags.length > 0) {
+              let paramNames: Set<string> | undefined
+              for (const tag of entry.tags) {
+                if (tag.startsWith(NEXT_CACHE_ROOT_PARAM_TAG_ID)) {
+                  ;(paramNames ??= new Set()).add(
+                    tag.slice(NEXT_CACHE_ROOT_PARAM_TAG_ID.length)
+                  )
+                }
+              }
+              if (paramNames !== undefined) {
+                addKnownRootParamNames(id, paramNames)
+                cacheHandlerKey =
+                  cacheHandlerKeyBase +
+                  computeRootParamsCacheKeySuffix(rootParams, paramNames)
+                observedRevalidation =
+                  backgroundRevalidations.get(cacheHandlerKey)
+                syncHitRawBuffer = undefined
+                didAwaitInCache = true
+                entry = await cacheHandler.get(cacheHandlerKey, implicitTags)
+              }
             }
           }
         }
@@ -3601,21 +4112,33 @@ export async function cache(
           let implicitTagsExpiration = 0
 
           if (workUnitStore.implicitTags) {
-            const lazyExpiration =
-              workUnitStore.implicitTags.expirationsByCacheKind.get(kind)
-
-            if (lazyExpiration) {
-              const expiration = isResolvedLazyResult(lazyExpiration)
-                ? lazyExpiration.value
-                : await lazyExpiration
-
-              // If a cache handler returns an expiration time of Infinity, it
-              // signals to Next.js that it handles checking cache entries for
-              // staleness based on the expiration of the implicit tags passed
-              // into the `get` method. In this case, we keep the default of 0,
-              // which means that the implicit tags are not considered expired.
+            const getExpirationSync = (
+              cacheHandler as DefaultCacheHandlerWithFastPath | undefined
+            )?.[DEFAULT_CACHE_GET_EXPIRATION_SYNC]
+            if (getExpirationSync !== undefined) {
+              const expiration = getExpirationSync(
+                workUnitStore.implicitTags.tags
+              )
               if (expiration < Infinity) {
                 implicitTagsExpiration = expiration
+              }
+            } else {
+              const lazyExpiration =
+                workUnitStore.implicitTags.expirationsByCacheKind.get(kind)
+
+              if (lazyExpiration) {
+                const expiration = isResolvedLazyResult(lazyExpiration)
+                  ? lazyExpiration.value
+                  : ((didAwaitInCache = true), await lazyExpiration)
+
+                // If a cache handler returns an expiration time of Infinity, it
+                // signals to Next.js that it handles checking cache entries for
+                // staleness based on the expiration of the implicit tags passed
+                // into the `get` method. In this case, we keep the default of 0,
+                // which means that the implicit tags are not considered expired.
+                if (expiration < Infinity) {
+                  implicitTagsExpiration = expiration
+                }
               }
             }
           }
@@ -3635,7 +4158,8 @@ export async function cache(
           }
         }
 
-        const currentTime = performance.timeOrigin + performance.now()
+        const currentTime =
+          entry !== undefined ? performance.timeOrigin + performance.now() : 0
         if (
           entry !== undefined &&
           (entry.revalidate === 0 || entry.expire < MIN_PRERENDERABLE_EXPIRE)
@@ -3854,6 +4378,31 @@ export async function cache(
             cacheSignalReadEnded = false
           }
 
+          const allowDirectPlainValue =
+            !process.env.__NEXT_DEV_SERVER &&
+            isNonValidationRequestStore(workUnitStore) &&
+            !nonPlainCacheFunctionIds.has(id) &&
+            !hasActiveReactTaints() &&
+            ensureDirectCacheScopeDispatcher()
+
+          let preClonedPlainArgs: PreClonedPlainArgs | undefined
+          // Ensure at least one microtask yield before `runInCleanSnapshot`
+          // so any synchronous stack-bound context is popped cleanly. When no
+          // await has occurred since `tryEncodePlainCacheKeyParts` validated
+          // `args`, snapshot-clone `args` and collect its object references
+          // synchronously before yielding to avoid `JSON.parse` + a second walk.
+          if (!didAwaitInCache) {
+            if (allowDirectPlainValue && plainCacheKey !== null) {
+              const clonedArgs = cloneValidatedPlainArgsWithRefs(args)
+              preClonedPlainArgs = {
+                args: clonedArgs.args,
+                objectRefs: clonedArgs.objectRefs,
+                implementationPart,
+              }
+            }
+            await undefined
+          }
+
           const result = await generateCacheEntry(
             workStore,
             cacheContext,
@@ -3862,7 +4411,9 @@ export async function cache(
             plainCacheKey,
             fn,
             timeoutError,
-            deadlockError
+            deadlockError,
+            allowDirectPlainValue,
+            preClonedPlainArgs
           )
 
           if (result.type === 'prerender-dynamic') {
@@ -3876,6 +4427,104 @@ export async function cache(
             }
             resolvableSharedCacheResult.resolve(result)
             return result.hangingPromise
+          }
+
+          if (result.type === 'cached-plain') {
+            const { cloned, metadata, readRootParamNames } = result
+            let encodedBuffer: Buffer | undefined
+            const getEncodedBuffer = (): Buffer => {
+              return (encodedBuffer ??= Buffer.from(
+                encodePlainFlightRow(cloned.value, cloned.needsFlightEscape),
+                'utf8'
+              ))
+            }
+
+            const makeCollectedPlainResult = (): CollectedCacheResult => ({
+              entry: createLazyBufferCacheEntry(
+                {
+                  timestamp: metadata.timestamp,
+                  revalidate: metadata.revalidate,
+                  expire: metadata.expire,
+                  stale: metadata.stale,
+                  tags: metadata.tags,
+                },
+                getEncodedBuffer
+              ),
+              hasExplicitRevalidate: metadata.hasExplicitRevalidate ?? false,
+              hasExplicitExpire: metadata.hasExplicitExpire ?? false,
+              readRootParamNames,
+              dynamicNestedCacheError: metadata.dynamicNestedCacheError,
+            })
+
+            let pendingWrite: Promise<void> | undefined
+            if (!workStore.isDraftMode) {
+              if (resumeDataCache?.mutable) {
+                resumeDataCache.cache.set(
+                  serializedCacheKey,
+                  Promise.resolve(makeCollectedPlainResult())
+                )
+              }
+
+              if (cacheHandler) {
+                const setDirectBuffer = (
+                  cacheHandler as DefaultCacheHandlerWithFastPath
+                )[DEFAULT_CACHE_SET_BUFFER]
+                const hasRootParams =
+                  readRootParamNames.size > 0 && rootParams !== undefined
+                if (
+                  isBuiltInCacheHandler(kind) &&
+                  metadata.expire === 0 &&
+                  !hasRootParams
+                ) {
+                  // DefaultCacheHandler skips storing `expire: 0` entries in
+                  // production; avoid encoding or scheduling a no-op write.
+                } else if (setDirectBuffer !== undefined && !hasRootParams) {
+                  setDirectBuffer(
+                    cacheHandlerKey,
+                    {
+                      timestamp: metadata.timestamp,
+                      revalidate: metadata.revalidate,
+                      expire: metadata.expire,
+                      stale: metadata.stale,
+                      tags: metadata.tags,
+                    },
+                    getEncodedBuffer()
+                  )
+                } else {
+                  pendingWrite = saveToCacheHandler(
+                    cacheHandler,
+                    id,
+                    cacheHandlerKeyBase,
+                    Promise.resolve(makeCollectedPlainResult()),
+                    rootParams
+                  )
+                  workStore.pendingRevalidateWrites ??= []
+                  workStore.pendingRevalidateWrites.push(pendingWrite)
+                }
+              }
+            }
+
+            if (
+              !resolvableSharedCacheResult.hasJoiners &&
+              completedCacheInvocations === undefined
+            ) {
+              resolvableSharedCacheResult.cleanup()
+            } else {
+              const bufferedStream = new BufferedStream()
+              bufferedStream.push(getEncodedBuffer())
+              bufferedStream.close()
+              const sharedCacheEntry = SharedCacheEntry.fromBufferedStream(
+                bufferedStream,
+                Promise.resolve(metadata),
+                pendingWrite
+              )
+              resolvableSharedCacheResult.resolve({
+                type: 'cached',
+                entry: sharedCacheEntry,
+              })
+            }
+
+            return cloned.value
           }
 
           const { bufferedStream, pendingCacheResult } = result
@@ -3964,6 +4613,50 @@ export async function cache(
 
           maybePropagateCacheEntryMetadata(cacheContext, entryMetadata)
 
+          // Fast path for uncontended in-memory plain-JSON cache hits in
+          // production: decode directly from the cached Flight buffer without
+          // wrapping in a Web ReadableStream or running createFromReadableStream.
+          if (
+            syncHitRawBuffer !== undefined &&
+            !process.env.__NEXT_DEV_SERVER &&
+            isNonValidationRequestStore(workUnitStore) &&
+            !resolvableSharedCacheResult.hasJoiners &&
+            completedCacheInvocations === undefined &&
+            currentTime <= entry.timestamp + entry.revalidate * 1000
+          ) {
+            const decodedPlainHit = tryDecodePlainFlightBuffer(syncHitRawBuffer)
+            if (decodedPlainHit !== null) {
+              if (resumeDataCache?.mutable) {
+                const rawHitBuf = syncHitRawBuffer
+                resumeDataCache.cache.set(
+                  serializedCacheKey,
+                  Promise.resolve({
+                    entry: createLazyBufferCacheEntry(
+                      {
+                        timestamp: entry.timestamp,
+                        revalidate: entry.revalidate,
+                        expire: entry.expire,
+                        stale: entry.stale,
+                        tags: entry.tags,
+                      },
+                      () => rawHitBuf
+                    ),
+                    hasExplicitRevalidate: entryMetadata.hasExplicitRevalidate,
+                    hasExplicitExpire: entryMetadata.hasExplicitExpire,
+                    readRootParamNames: entryMetadata.readRootParamNames,
+                    dynamicNestedCacheError:
+                      entryMetadata.dynamicNestedCacheError,
+                  })
+                )
+              }
+              if (!cacheSignalReadEnded) {
+                cacheSignal?.endRead()
+              }
+              resolvableSharedCacheResult.cleanup()
+              return decodedPlainHit.value
+            }
+          }
+
           // We want to return this stream, even if it's stale.
           stream = entry.value
 
@@ -4006,7 +4699,7 @@ export async function cache(
           )
 
           if (
-            !joinedInvocations.has(resolvableSharedCacheResult.promise) &&
+            !resolvableSharedCacheResult.hasJoiners &&
             completedCacheInvocations === undefined
           ) {
             // No concurrent caller joined this hit and the entry isn't retained
@@ -4161,6 +4854,11 @@ export async function cache(
     serverModuleMap: getServerModuleMap(),
   }
 
+  if (deferredClientTempRefs) {
+    temporaryReferences = createClientTemporaryReferenceSet()
+    populateClientTemporaryReferences(cacheKeyParts, temporaryReferences)
+  }
+
   return createFromReadableStream(stream, {
     findSourceMapURL,
     serverConsumerManifest,
@@ -4187,14 +4885,14 @@ export async function cache(
  * In case that granular information isn't available, fall back to
  * buildId/deploymentId/hmrRefreshHash, which is a correct hash but over-invalidates way too often.
  */
-async function computeCacheKeyImplementationPart(
+function computeCacheKeyImplementationPart(
   workStore: WorkStore,
   workUnitStore: WorkUnitStore,
   id: string
-): Promise<{
+): {
   implementationPart: unknown
   runtimeEnvVarStateHash: string | undefined
-}> {
+} {
   const entry = workStore.durableUseCacheEntries
     ? getServerActionsManifest().node[id]
     : undefined
@@ -4248,10 +4946,18 @@ async function computeCacheKeyImplementationPart(
     const hmrRefreshHash = getHmrRefreshHash(workUnitStore)
 
     // otherwise fall back to buildId and/or the HMR hash.
+    if (hmrRefreshHash) {
+      return {
+        implementationPart: [buildId, hmrRefreshHash],
+        runtimeEnvVarStateHash: undefined,
+      }
+    }
+    if (cachedBuildIdKey !== buildId || cachedBuildIdTuple === undefined) {
+      cachedBuildIdKey = buildId
+      cachedBuildIdTuple = [buildId]
+    }
     return {
-      implementationPart: hmrRefreshHash
-        ? [buildId, hmrRefreshHash]
-        : [buildId],
+      implementationPart: cachedBuildIdTuple,
       runtimeEnvVarStateHash: undefined,
     }
   }

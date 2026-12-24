@@ -26,6 +26,38 @@ import {
   streamToBuffer,
 } from '../../stream-utils/node-web-streams-helper'
 
+export const DEFAULT_CACHE_GET_SYNC = Symbol.for('next.defaultCache.getSync')
+export const DEFAULT_CACHE_SET_BUFFER = Symbol.for(
+  'next.defaultCache.setBuffer'
+)
+export const DEFAULT_CACHE_PENDING_SET = Symbol.for(
+  'next.defaultCache.pendingSet'
+)
+export const DEFAULT_CACHE_NOOP_REFRESH_TAGS = Symbol.for(
+  'next.defaultCache.noopRefreshTags'
+)
+export const DEFAULT_CACHE_GET_EXPIRATION_SYNC = Symbol.for(
+  'next.defaultCache.getExpirationSync'
+)
+
+export type DefaultCacheSyncHit = {
+  readonly entry: Omit<CacheEntry, 'value'>
+  readonly rawBuffer: Buffer
+}
+
+export interface DefaultCacheHandlerWithFastPath extends CacheHandler {
+  [DEFAULT_CACHE_GET_SYNC]?: (
+    cacheKey: string
+  ) => DefaultCacheSyncHit | typeof DEFAULT_CACHE_PENDING_SET | undefined
+  [DEFAULT_CACHE_SET_BUFFER]?: (
+    cacheKey: string,
+    entryMetadata: Omit<CacheEntry, 'value'>,
+    rawBuffer: Buffer
+  ) => void
+  [DEFAULT_CACHE_NOOP_REFRESH_TAGS]?: true
+  [DEFAULT_CACHE_GET_EXPIRATION_SYNC]?: (tags: string[]) => number
+}
+
 type PrivateCacheEntry = {
   entry: Omit<CacheEntry, 'value'>
   value: Buffer
@@ -47,18 +79,42 @@ type PrivateCacheEntry = {
   size: number
 }
 
-export function createDefaultCacheHandler(maxSize: number): CacheHandler {
+export function createDefaultCacheHandler(
+  maxSize: number
+): DefaultCacheHandlerWithFastPath {
   // If the max size is 0, return a cache handler that doesn't cache anything,
   // this avoids an unnecessary LRUCache instance and potential memory
   // allocation.
   if (maxSize === 0) {
-    return {
+    const noopHandler: DefaultCacheHandlerWithFastPath = {
       get: () => Promise.resolve(undefined),
       set: () => Promise.resolve(),
       refreshTags: () => Promise.resolve(),
       getExpiration: () => Promise.resolve(0),
       updateTags: () => Promise.resolve(),
     }
+    // Define internal fast-path hooks as non-enumerable so custom handlers
+    // wrapping the default handler with `{ ...defaultCacheHandler }` never
+    // accidentally inherit them and bypass overridden methods.
+    Object.defineProperties(noopHandler, {
+      [DEFAULT_CACHE_GET_SYNC]: {
+        value: () => undefined,
+        enumerable: false,
+      },
+      [DEFAULT_CACHE_SET_BUFFER]: {
+        value: () => {},
+        enumerable: false,
+      },
+      [DEFAULT_CACHE_NOOP_REFRESH_TAGS]: {
+        value: true,
+        enumerable: false,
+      },
+      [DEFAULT_CACHE_GET_EXPIRATION_SYNC]: {
+        value: () => 0,
+        enumerable: false,
+      },
+    })
+    return noopHandler
   }
 
   const memoryCache = new LRUCache<PrivateCacheEntry>(
@@ -71,7 +127,72 @@ export function createDefaultCacheHandler(maxSize: number): CacheHandler {
     ? console.debug.bind(console, 'DefaultCacheHandler:')
     : undefined
 
-  return {
+  function lookupMemoryEntry(cacheKey: string): DefaultCacheSyncHit | undefined {
+    const privateEntry = memoryCache.get(cacheKey)
+
+    if (!privateEntry) {
+      debug?.('get', cacheKey, 'not found')
+      return undefined
+    }
+
+    const entry = privateEntry.entry
+
+    if (entry.expire < 0) {
+      debug?.('get', cacheKey, 'evicted')
+      return undefined
+    }
+
+    const maxAgeSeconds = process.env.__NEXT_DEV_SERVER
+      ? Math.max(entry.expire, MIN_PRERENDERABLE_EXPIRE)
+      : entry.revalidate
+
+    if (
+      performance.timeOrigin + performance.now() >
+      entry.timestamp + maxAgeSeconds * 1000
+    ) {
+      debug?.('get', cacheKey, 'expired')
+      return undefined
+    }
+
+    let revalidate = entry.revalidate
+
+    if (areTagsExpired(entry.tags, entry.timestamp)) {
+      debug?.('get', cacheKey, 'had expired tag')
+      return undefined
+    }
+
+    if (areTagsStale(entry.tags, entry.timestamp)) {
+      debug?.('get', cacheKey, 'had stale tag')
+      revalidate = -1
+    }
+
+    debug?.('get', cacheKey, 'found', {
+      tags: entry.tags,
+      timestamp: entry.timestamp,
+      expire: entry.expire,
+      revalidate,
+      stale: entry.stale,
+    })
+
+    return {
+      entry: revalidate === entry.revalidate ? entry : { ...entry, revalidate },
+      rawBuffer: privateEntry.value,
+    }
+  }
+
+  function getExpirationSync(tags: string[]): number {
+    let expiration = 0
+    for (let i = 0; i < tags.length; i++) {
+      const entry = tagsManifest.get(tags[i])
+      if (entry && entry.expired && entry.expired > expiration) {
+        expiration = entry.expired
+      }
+    }
+    debug?.('getExpiration', { tags, expiration })
+    return expiration
+  }
+
+  const handler: DefaultCacheHandlerWithFastPath = {
     async get(cacheKey) {
       const pendingPromise = pendingSets.get(cacheKey)
 
@@ -80,74 +201,14 @@ export function createDefaultCacheHandler(maxSize: number): CacheHandler {
         await pendingPromise
       }
 
-      const privateEntry = memoryCache.get(cacheKey)
-
-      if (!privateEntry) {
-        debug?.('get', cacheKey, 'not found')
+      const hit = lookupMemoryEntry(cacheKey)
+      if (!hit) {
         return undefined
       }
-
-      const entry = privateEntry.entry
-
-      // A negative `expire` is an eviction sentinel: the tiered cache handler
-      // (dev-only) marks a front entry for deletion by overwriting it with a
-      // negative `expire`, since the cache-handler interface has no per-key
-      // delete. Treat it as missing here, independently of the minimum
-      // retention below (which would otherwise keep it alive). This is distinct
-      // from `revalidate = -1` below, which keeps serving the entry but forces
-      // a revalidation.
-      if (entry.expire < 0) {
-        debug?.('get', cacheKey, 'evicted')
-        return undefined
-      }
-
-      // The dev server serves stale entries until they expire (see the file
-      // overview); production drops them once past the revalidate time. In dev,
-      // an entry is retained for at least `MIN_PRERENDERABLE_EXPIRE` so that
-      // entries with a short `expire` (for example a `cacheLife({ expire: 0 })`
-      // client-only cache) still linger long enough that a reload hits the
-      // cache. That minimum is the same threshold below which the "use cache"
-      // wrapper treats an entry as dynamic, so it only extends the retention of
-      // entries that are dynamic anyway. It affects retention only; the
-      // returned entry keeps its real `expire`, so staging decisions are
-      // unchanged.
-      const maxAgeSeconds = process.env.__NEXT_DEV_SERVER
-        ? Math.max(entry.expire, MIN_PRERENDERABLE_EXPIRE)
-        : entry.revalidate
-
-      if (
-        performance.timeOrigin + performance.now() >
-        entry.timestamp + maxAgeSeconds * 1000
-      ) {
-        debug?.('get', cacheKey, 'expired')
-
-        return undefined
-      }
-
-      let revalidate = entry.revalidate
-
-      if (areTagsExpired(entry.tags, entry.timestamp)) {
-        debug?.('get', cacheKey, 'had expired tag')
-        return undefined
-      }
-
-      if (areTagsStale(entry.tags, entry.timestamp)) {
-        debug?.('get', cacheKey, 'had stale tag')
-        revalidate = -1
-      }
-
-      debug?.('get', cacheKey, 'found', {
-        tags: entry.tags,
-        timestamp: entry.timestamp,
-        expire: entry.expire,
-        revalidate,
-        stale: entry.stale,
-      })
 
       return {
-        ...entry,
-        revalidate,
-        value: streamFromBuffer(privateEntry.value),
+        ...hit.entry,
+        value: streamFromBuffer(hit.rawBuffer),
       }
     },
 
@@ -201,18 +262,7 @@ export function createDefaultCacheHandler(maxSize: number): CacheHandler {
     },
 
     async getExpiration(tags) {
-      const expirations = tags.map((tag) => {
-        const entry = tagsManifest.get(tag)
-        if (!entry) return 0
-        // Return the most recent timestamp (either expired or stale)
-        return entry.expired || 0
-      })
-
-      const expiration = Math.max(...expirations, 0)
-
-      debug?.('getExpiration', { tags, expiration })
-
-      return expiration
+      return getExpirationSync(tags)
     },
 
     async updateTags(tags, durations) {
@@ -242,4 +292,49 @@ export function createDefaultCacheHandler(maxSize: number): CacheHandler {
       }
     },
   }
+
+  // Define internal fast-path hooks as non-enumerable so custom handlers
+  // wrapping the default handler with `{ ...defaultCacheHandler }` never
+  // accidentally inherit them and bypass overridden methods.
+  Object.defineProperties(handler, {
+    [DEFAULT_CACHE_GET_SYNC]: {
+      value(cacheKey: string) {
+        if (pendingSets.has(cacheKey)) {
+          return DEFAULT_CACHE_PENDING_SET
+        }
+        return lookupMemoryEntry(cacheKey)
+      },
+      enumerable: false,
+    },
+    [DEFAULT_CACHE_SET_BUFFER]: {
+      value(
+        cacheKey: string,
+        entryMetadata: Omit<CacheEntry, 'value'>,
+        rawBuffer: Buffer
+      ) {
+        if (!process.env.__NEXT_DEV_SERVER && entryMetadata.expire === 0) {
+          debug?.('set', cacheKey, 'skipped dynamic entry')
+          return
+        }
+        memoryCache.set(cacheKey, {
+          entry: entryMetadata,
+          value: rawBuffer,
+          isErrored: false,
+          errorRetryCount: 0,
+          size: rawBuffer.byteLength,
+        })
+      },
+      enumerable: false,
+    },
+    [DEFAULT_CACHE_NOOP_REFRESH_TAGS]: {
+      value: true,
+      enumerable: false,
+    },
+    [DEFAULT_CACHE_GET_EXPIRATION_SYNC]: {
+      value: getExpirationSync,
+      enumerable: false,
+    },
+  })
+
+  return handler
 }

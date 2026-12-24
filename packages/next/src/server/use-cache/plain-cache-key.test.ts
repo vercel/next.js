@@ -1,4 +1,5 @@
 import {
+  cloneValidatedPlainArgsWithRefs,
   decodePlainCacheKeyParts,
   tryEncodePlainCacheKeyParts,
 } from './plain-cache-key'
@@ -367,10 +368,63 @@ describe('plain-cache-key', () => {
         '__proto__ own property',
         ['id', [JSON.parse('{"__proto__":{"a":1}}')], ['b']],
       ],
+      [
+        'non-enumerable thenable',
+        [
+          'id',
+          [
+            Object.defineProperty({}, 'then', {
+              value: () => {},
+              enumerable: false,
+            }),
+          ],
+          ['b'],
+        ],
+      ],
+      [
+        'non-enumerable toJSON hook',
+        [
+          'id',
+          [
+            Object.defineProperty({}, 'toJSON', {
+              value: () => 'x',
+              enumerable: false,
+            }),
+          ],
+          ['b'],
+        ],
+      ],
     ]
 
     it.each(bailoutCases)('returns null for %s', (_name, input) => {
       expect(tryEncodePlainCacheKeyParts(input)).toBeNull()
+    })
+  })
+
+  describe('cloneValidatedPlainArgsWithRefs', () => {
+    it('clones args with Flight undefined parity and collects all cloned object references', () => {
+      const inputArgs = [
+        { a: 1, omitted: undefined, nested: { ok: true } },
+        [1, undefined, 'x'],
+      ]
+      const { args: cloned, objectRefs } =
+        cloneValidatedPlainArgsWithRefs(inputArgs)
+
+      expect(cloned).toEqual([{ a: 1, nested: { ok: true } }, [1, undefined, 'x']])
+      expect('omitted' in (cloned[0] as object)).toBe(false)
+
+      // Mutation isolation
+      ;(cloned[0] as { a: number; nested: { ok: boolean } }).nested.ok = false
+      expect(inputArgs[0].nested.ok).toBe(true)
+
+      // Collects all cloned object/array refs (and none of the originals)
+      expect(objectRefs).toBeDefined()
+      expect(objectRefs!.has(cloned)).toBe(true)
+      expect(objectRefs!.has(cloned[0] as object)).toBe(true)
+      expect(objectRefs!.has((cloned[0] as { nested: object }).nested)).toBe(true)
+      expect(objectRefs!.has(cloned[1] as object)).toBe(true)
+      expect(objectRefs!.has(inputArgs)).toBe(false)
+      expect(objectRefs!.has(inputArgs[0])).toBe(false)
     })
   })
 })

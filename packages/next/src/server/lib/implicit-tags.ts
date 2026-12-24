@@ -1,6 +1,7 @@
 import { NEXT_CACHE_IMPLICIT_TAG_ID } from '../../lib/constants'
 import type { OpaqueFallbackRouteParams } from '../request/fallback-params'
 import { getCacheHandlerEntries } from '../use-cache/handlers'
+import { DEFAULT_CACHE_GET_EXPIRATION_SYNC } from './cache-handlers/default'
 import { encodeHeaderSafe } from './encode-header-safe'
 import { createLazyResult, type LazyResult } from './lazy-result'
 
@@ -68,7 +69,10 @@ function createTagsExpirationsByCacheKind(
 
   if (cacheHandlers) {
     for (const [kind, cacheHandler] of cacheHandlers) {
-      if ('getExpiration' in cacheHandler) {
+      if (
+        'getExpiration' in cacheHandler &&
+        !(DEFAULT_CACHE_GET_EXPIRATION_SYNC in cacheHandler)
+      ) {
         expirationsByCacheKind.set(
           kind,
           createLazyResult(async () => cacheHandler.getExpiration(tags))

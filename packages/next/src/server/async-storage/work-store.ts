@@ -15,6 +15,7 @@ import { normalizeAppPath } from '../../shared/lib/router/utils/app-paths'
 import { createLazyResult, type LazyResult } from '../lib/lazy-result'
 import { getCacheHandlerEntries } from '../use-cache/handlers'
 import { createSnapshot } from '../app-render/async-local-storage'
+import { DEFAULT_CACHE_NOOP_REFRESH_TAGS } from '../lib/cache-handlers/default'
 
 export type WorkStoreContext = {
   /**
@@ -185,7 +186,10 @@ function createRefreshTagsByCacheKind(): Map<string, LazyResult<void>> {
 
   if (cacheHandlers) {
     for (const [kind, cacheHandler] of cacheHandlers) {
-      if ('refreshTags' in cacheHandler) {
+      if (
+        'refreshTags' in cacheHandler &&
+        !(DEFAULT_CACHE_NOOP_REFRESH_TAGS in cacheHandler)
+      ) {
         refreshTagsByCacheKind.set(
           kind,
           createLazyResult(async () => cacheHandler.refreshTags())
