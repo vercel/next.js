@@ -63,8 +63,8 @@ declare global {
 
     /* prod */
     __NEXT_DATA__: NEXT_DATA
-    __NEXT_P: Omit<Array<[string, () => void]>, 'push'> & {
-      push: (input: [string, () => void]) => void
+    __NEXT_P: Omit<Array<[string, (() => unknown)?]>, 'push'> & {
+      push: (input: [string, (() => unknown)?]) => void
     }
   }
 }
@@ -74,7 +74,7 @@ type RenderRouteInfo = PrivateRouteInfo & {
   isHydratePass?: boolean
 }
 type RenderErrorProps = Omit<RenderRouteInfo, 'Component' | 'styleSheets'>
-type RegisterFn = (input: [string, () => void]) => void
+type RegisterFn = (input: [string, (() => unknown)?]) => void
 
 export const version = process.env.__NEXT_VERSION
 export let router: Router
@@ -294,7 +294,7 @@ export async function initialize(
     // latency in hydrating the page, but reduce the total blocking time.
     window.__NEXT_P.map((p) => setTimeout(() => register(p), 0))
   }
-  window.__NEXT_P = [] as Array<[string, () => void]>
+  window.__NEXT_P = [] as Array<[string, (() => unknown)?]>
   window.__NEXT_P.push = register
 
   headManager = initHeadManager()

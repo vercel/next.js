@@ -12,10 +12,7 @@ import type { VaryParamsIterable } from '../../shared/lib/segment-cache/vary-par
 import type { ManifestNode } from '../../build/webpack/plugins/flight-manifest-plugin'
 
 // oxlint-disable-next-line import-js/no-extraneous-dependencies
-import {
-  createFromReadableStream,
-  type Options,
-} from 'react-server-dom-webpack/client'
+import { createFromReadableStream } from 'react-server-dom-webpack/client'
 // oxlint-disable-next-line import-js/no-extraneous-dependencies
 import { prerender } from 'react-server-dom-webpack/static'
 // oxlint-disable-next-line import-js/no-extraneous-dependencies
@@ -162,7 +159,7 @@ export async function collectSegmentData(
   fullPageDataBuffer: Buffer,
   staleTime: number,
   clientModules: ManifestNode,
-  serverConsumerManifest: Options['serverConsumerManifest'],
+  serverConsumerManifest: any,
   prefetchInlining: boolean,
   hints: PrefetchHints | null,
   isUpgradeableISRFallback: boolean
@@ -396,7 +393,7 @@ export async function collectPrefetchHints(
   fullPageDataBuffer: Buffer,
   staleTime: number,
   clientModules: ManifestNode,
-  serverConsumerManifest: Options['serverConsumerManifest'],
+  serverConsumerManifest: any,
   inlining: { maxSize: number; maxBundleSize: number } | false,
   shouldAttemptStaticShell: boolean,
   shouldAttemptStaticPrefetch: boolean,
@@ -887,7 +884,7 @@ async function PrefetchTreeData({
 }: {
   isClientParamParsingEnabled: boolean
   pageDataStream: ReadableStream<Uint8Array>
-  serverConsumerManifest: Options['serverConsumerManifest']
+  serverConsumerManifest: any
   clientModules: ManifestNode
   staleTime: number
   segmentTasks: Array<Promise<[SegmentRequestKey, Buffer]>>

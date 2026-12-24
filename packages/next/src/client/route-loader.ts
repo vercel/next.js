@@ -84,7 +84,7 @@ function withFuture<T extends object>(
 
 export interface RouteLoader {
   whenEntrypoint(route: string): Promise<RouteEntrypoint>
-  onEntrypoint(route: string, execute: () => unknown): void
+  onEntrypoint(route: string, execute: (() => unknown) | undefined): void
   loadRoute(route: string, prefetch?: boolean): Promise<RouteLoaderEntry>
   prefetch(route: string): Promise<void>
 }
