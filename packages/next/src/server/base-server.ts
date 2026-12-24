@@ -661,7 +661,6 @@ export default abstract class Server<
               true),
         externalBrowserRuntime:
           this.nextConfig.experimental.externalBrowserRuntime === true,
-        flightTee: this.nextConfig.experimental.flightTee === true,
       },
       prefetchHints: {},
       reactMaxHeadersLength: this.nextConfig.reactMaxHeadersLength,

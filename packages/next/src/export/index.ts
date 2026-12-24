@@ -549,7 +549,6 @@ async function exportAppImpl(
         nextConfig.experimental.exposeTestingApiInProductionBuild === true,
       externalBrowserRuntime:
         nextConfig.experimental.externalBrowserRuntime === true,
-      flightTee: nextConfig.experimental.flightTee === true,
     },
     reactMaxHeadersLength: nextConfig.reactMaxHeadersLength,
   }

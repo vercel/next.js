@@ -33,11 +33,7 @@ import type {
 import type { NextParsedUrlQuery } from '../request-meta'
 import { UNDERSCORE_NOT_FOUND_ROUTE_ENTRY } from '../../shared/lib/entry-constants'
 import type { LoaderTree } from '../lib/app-dir-module'
-import {
-  MIN_PRERENDERABLE_EXPIRE,
-  MIN_SHELL_STALE,
-} from '../use-cache/constants'
-import { isDynamicRoute } from '../../shared/lib/router/utils/is-dynamic'
+import { MIN_PRERENDERABLE_EXPIRE } from '../use-cache/constants'
 import type {
   AppPageModule,
   DevRenderContext,
@@ -78,7 +74,7 @@ import {
   renderToNodeFizzStream,
   createNodeInlinedDataStream,
 } from './stream-ops'
-import type { AnyStream, InlineRuntimePrefetch } from './stream-ops'
+import type { AnyStream } from './stream-ops'
 import { encodeTextChunk } from '../stream-utils/node-web-streams-helper'
 import { createRenderInBrowserAbortSignal } from './render-in-browser'
 import { getInstantTestBootstrapScriptContent } from './instant-test-bootstrap'
@@ -192,12 +188,7 @@ import {
 } from './postponed-state'
 import { isDynamicServerError } from '../../client/components/hooks-server-context'
 import type { ServerActionRequestMetadata } from '../lib/server-action-request-meta'
-import {
-  createFlightTee,
-  getFlightStream,
-  getFlightTeeResponse,
-  type FlightTee,
-} from './use-flight-response'
+import { getFlightStream } from './use-flight-response'
 import {
   StaticGenBailoutError,
   isStaticGenBailoutError,
@@ -1132,15 +1123,16 @@ async function generateStagedDynamicFlightRenderResultNode(
 
 /**
  * Runs a final runtime prerender using the provided (already filled) cache and
- * returns its buffered chunks (with the leading isPartial marker byte), or
- * `null` if the runtime prerender fails.
+ * pipes its output into the provided writable stream. The caller is responsible
+ * for waiting until caches are warm before calling this function.
  */
-async function spawnRuntimePrefetchChunksWithFilledCaches(
+async function spawnRuntimePrefetchWithFilledCaches(
+  writable: WritableStream<Uint8Array>,
   ctx: AppRenderContext,
   prerenderResumeDataCache: PrerenderResumeDataCache,
   requestStore: RequestStore,
   onError: (err: unknown) => string | undefined
-): Promise<Array<Uint8Array> | null> {
+): Promise<void> {
   try {
     const { componentMod, getDynamicParamFromSegment } = ctx
     const { loaderTree } = componentMod.routeModule.userland
@@ -1174,40 +1166,7 @@ async function spawnRuntimePrefetchChunksWithFilledCaches(
       undefined
     )
 
-    return result.preludeChunks
-  } catch {
-    // Runtime prerender failed. Returning null closes the client stream
-    // gracefully — the navigation still works, we just won't cache runtime data.
-    return null
-  }
-}
-
-/**
- * Runs a final runtime prerender using the provided (already filled) cache and
- * pipes its output into the provided writable stream. The caller is responsible
- * for waiting until caches are warm before calling this function.
- */
-async function spawnRuntimePrefetchWithFilledCaches(
-  writable: WritableStream<Uint8Array>,
-  ctx: AppRenderContext,
-  prerenderResumeDataCache: PrerenderResumeDataCache,
-  requestStore: RequestStore,
-  onError: (err: unknown) => string | undefined
-): Promise<void> {
-  try {
-    const chunks = await spawnRuntimePrefetchChunksWithFilledCaches(
-      ctx,
-      prerenderResumeDataCache,
-      requestStore,
-      onError
-    )
-    if (chunks === null) {
-      await writable.close()
-      return
-    }
-    await new ReactServerPrerenderResult(chunks)
-      .consumeAsStream()
-      .pipeTo(writable)
+    await result.prelude.pipeTo(writable)
   } catch {
     // Runtime prerender failed. Close the stream gracefully — the navigation
     // still works, we just won't get cached runtime data.
@@ -1229,9 +1188,7 @@ async function stagedRenderWithoutCachesInDevNode(
   ctx: AppRenderContext,
   requestStore: RequestStore,
   getPayload: (requestStore: RequestStore) => Promise<RSCPayload>,
-  options: Omit<RenderToReadableStreamServerOptions, 'environmentName'> & {
-    tee?: FlightTee
-  }
+  options: Omit<RenderToReadableStreamServerOptions, 'environmentName'>
 ) {
   // We're rendering while bypassing caches,
   // so we have no hope of showing a useful runtime stage.
@@ -1941,32 +1898,18 @@ async function finalRuntimeServerPrerender(
     async () => {
       stageController.advanceStage(RenderStage.ShellStatic)
 
-      const stream =
-        process.env.__NEXT_USE_NODE_STREAMS && !debugChannel
-          ? workUnitAsyncStorage.run(
-              finalServerPrerenderStore,
-              renderToNodeFlightStream,
-              ComponentMod,
-              finalRSCPayload,
-              clientModules,
-              {
-                filterStackFrame,
-                onError,
-                signal: finalServerController.signal,
-              }
-            )
-          : workUnitAsyncStorage.run(
-              finalServerPrerenderStore,
-              ComponentMod.renderToReadableStream,
-              finalRSCPayload,
-              clientModules,
-              {
-                filterStackFrame,
-                onError,
-                signal: finalServerController.signal,
-                debugChannel,
-              }
-            )
+      let stream = workUnitAsyncStorage.run(
+        finalServerPrerenderStore,
+        ComponentMod.renderToReadableStream,
+        finalRSCPayload,
+        clientModules,
+        {
+          filterStackFrame,
+          onError,
+          signal: finalServerController.signal,
+          debugChannel,
+        }
+      )
 
       // Note: this await will only resolve after the last task (unless sync IO aborts the render earlier)
       // We await it here so that if the stream errors, it's not an unhandled rejection.
@@ -2063,19 +2006,13 @@ async function finalRuntimeServerPrerender(
     }
   )
 
-  const preludeChunks = prependIsPartialByteToChunks(
-    collectedChunks.prerenderChunks,
-    resultIsPartial
-  )
-  let preludeStream: ReadableStream<Uint8Array> | undefined
   const result = {
-    get prelude() {
-      preludeStream ??= new ReactServerPrerenderResult(
-        preludeChunks
-      ).consumeAsStream()
-      return preludeStream
-    },
-    preludeChunks,
+    prelude: new ReactServerPrerenderResult(
+      prependIsPartialByteToChunks(
+        collectedChunks.prerenderChunks,
+        resultIsPartial
+      )
+    ).consumeAsStream(),
   }
 
   return {
@@ -2407,7 +2344,6 @@ async function getErrorRSCPayload(
 // This component must run in an SSR context. It will render the RSC root component
 function App<T>({
   reactServerStream,
-  flightTee,
   reactDebugStream,
   debugEndTime,
   preinitScripts,
@@ -2416,8 +2352,7 @@ function App<T>({
   images,
 }: {
   /* eslint-disable @next/internal/no-ambiguous-jsx -- React Client */
-  reactServerStream: Readable | BinaryStreamOf<T> | undefined
-  flightTee?: FlightTee
+  reactServerStream: Readable | BinaryStreamOf<T>
   reactDebugStream: AnyStream | undefined
   debugEndTime: number | undefined
   preinitScripts: () => void
@@ -2428,22 +2363,14 @@ function App<T>({
   nonce?: string
 }): JSX.Element {
   preinitScripts()
-  let responsePromise: Promise<InitialRSCPayload>
-  if (flightTee) {
-    responsePromise = getFlightTeeResponse<InitialRSCPayload>(flightTee)
-  } else if (reactServerStream) {
-    responsePromise = getFlightStream<InitialRSCPayload>(
+  const response = ReactClient.use(
+    getFlightStream<InitialRSCPayload>(
       reactServerStream,
       reactDebugStream,
       debugEndTime,
       nonce
     )
-  } else {
-    throw new InvariantError(
-      'Expected either flightTee or reactServerStream when rendering App'
-    )
-  }
-  const response = ReactClient.use(responsePromise)
+  )
 
   const initialState = createInitialRouterState({
     // This is not used during hydration, so we don't have to pass a
@@ -3825,28 +3752,7 @@ async function renderToStream(
     )
 
     let reactServerResult: null | ReactServerResult = null
-    let flightTee: FlightTee | undefined
     let reactDebugStream: AnyStream | undefined
-    let inlineRuntimePrefetch: InlineRuntimePrefetch | undefined
-    let cancelInlineRuntimePrefetch: (() => void) | undefined
-    // Skip Flight tee on PPR resumes that already have a static HTML prelude
-    // (or complete static HTML in DynamicState.DATA): Fizz only reads the
-    // postponed dynamic holes while Flight still serializes the full static
-    // shell for client hydration. Because React's current `createTee` eagerly
-    // copies every emitted row into the SSR side (whereas `createFromNodeStream`
-    // leaves unread rows unparsed), teeing on a non-empty static shell copies
-    // static rows Fizz never reads. Once React clones tee rows lazily on read,
-    // the `DynamicHTMLPreludeState.Full` exclusion can be removed.
-    const canUseFlightTee =
-      process.env.__NEXT_USE_NODE_STREAMS &&
-      experimental.flightTee &&
-      !(
-        typeof renderOpts.postponed === 'string' &&
-        postponedState != null &&
-        (postponedState.type === DynamicState.DATA ||
-          (postponedState.type === DynamicState.HTML &&
-            postponedState.data[0] === DynamicHTMLPreludeState.Full))
-      )
 
     const setHeader = res.setHeader.bind(res)
     const appendHeader = res.appendHeader.bind(res)
@@ -3909,7 +3815,6 @@ async function renderToStream(
           // or draft mode.
           !isBypassingCachesInDev(requestStore, workStore)
         ) {
-          flightTee = canUseFlightTee ? createFlightTee(nonce) : undefined
           const { stream: serverStream, debugChannel: returnedDebugChannel } =
             await stagedRenderWithCachesInDev({
               prefetchMode,
@@ -3928,23 +3833,14 @@ async function renderToStream(
               },
               // We currently only abort HMR refresh requests.
               requestAbortSignal: undefined,
-              tee: flightTee,
             })
 
           reactServerResult = new ReactServerResult(serverStream)
 
           if (returnedDebugChannel) {
-            if (flightTee) {
-              setReactDebugChannel?.(
-                returnedDebugChannel.clientSide,
-                htmlRequestId,
-                requestId
-              )
-            } else {
-              debugChannelClientStream = new ReplayableNodeStream(
-                returnedDebugChannel.clientSide.readable
-              )
-            }
+            debugChannelClientStream = new ReplayableNodeStream(
+              returnedDebugChannel.clientSide.readable
+            )
           }
         } else {
           logValidationSkipped(ctx)
@@ -3953,7 +3849,6 @@ async function renderToStream(
           // Do a dynamic render, but with (basic) environment labels.
 
           const debugChannel = setReactDebugChannel && createNodeDebugChannel()
-          flightTee = canUseFlightTee ? createFlightTee(nonce) : undefined
 
           const serverStream = await stagedRenderWithoutCachesInDevNode(
             ctx,
@@ -3963,23 +3858,14 @@ async function renderToStream(
               onError: serverComponentsErrorHandler,
               filterStackFrame,
               debugChannel: debugChannel?.serverSide,
-              tee: flightTee,
             }
           )
           reactServerResult = new ReactServerResult(serverStream)
 
           if (debugChannel) {
-            if (flightTee) {
-              setReactDebugChannel?.(
-                debugChannel.clientSide,
-                htmlRequestId,
-                requestId
-              )
-            } else {
-              debugChannelClientStream = new ReplayableNodeStream(
-                debugChannel.clientSide.readable
-              )
-            }
+            debugChannelClientStream = new ReplayableNodeStream(
+              debugChannel.clientSide.readable
+            )
           }
         }
 
@@ -4061,80 +3947,18 @@ async function renderToStream(
           trackPendingModules(cacheSignal)
           requestStore.cacheSignal = cacheSignal
 
-          if (process.env.__NEXT_USE_NODE_STREAMS) {
-            // Track whether the render accesses any runtime-prefetchable data
-            // beyond the static shell (cookies, headers, draftMode,
-            // searchParams, private/short-lived caches, cache misses, or
-            // prefetch/navigation APIs). If none are accessed on a static-path
-            // PPR HTML resume, the runtime prefetch would duplicate the static
-            // shell already emitted in the main Flight stream, so we can reuse
-            // that prefix on the client without running a second server render.
-            const canReuseStaticShellForRuntimePrefetch =
-              typeof renderOpts.postponed === 'string' &&
-              postponedState?.type === DynamicState.HTML &&
-              postponedState.data[0] === DynamicHTMLPreludeState.Full &&
-              (postponedState.stagedFallbackParams ?? null) === null &&
-              !isDynamicRoute(workStore.route)
-            const initialRdcCacheSize = prerenderResumeDataCache.cache.size
-            const initialRdcFetchSize = prerenderResumeDataCache.fetch.size
-            if (canReuseStaticShellForRuntimePrefetch) {
-              requestStore.accessedRuntimePrefetchData = false
-            }
+          const runtimePrefetchTransform = new TransformStream<Uint8Array>()
+          runtimePrefetchStream = runtimePrefetchTransform.readable
 
-            // Stream the runtime prefetch payload as its own inline `__next_f`
-            // channel instead of embedding it in `RSCPayload.p`. SSR never reads
-            // `RSCPayload.p`, so keeping it out of the outer Flight payload lets
-            // the main Flight render and `flightTee` close as soon as the page
-            // render completes, and avoids copying/buffering runtime prefetch
-            // binary chunks on the SSR Flight client.
-            const runtimePrefetchDeferred = createPromiseWithResolvers<
-              Array<Uint8Array> | 'shell' | null
-            >()
-            let runtimePrefetchCancelled = false
-            inlineRuntimePrefetch = runtimePrefetchDeferred.promise
-            cancelInlineRuntimePrefetch = () => {
-              runtimePrefetchCancelled = true
-              runtimePrefetchDeferred.resolve(null)
-            }
-
-            startRuntimePrefetchRender = async () => {
-              await cacheSignal.cacheReady()
-              if (runtimePrefetchCancelled) {
-                return
-              }
-              if (
-                canReuseStaticShellForRuntimePrefetch &&
-                requestStore.accessedRuntimePrefetchData === false &&
-                stageController.syncInterruptReason === null &&
-                (requestStore.stale ?? 0) >= MIN_SHELL_STALE &&
-                prerenderResumeDataCache.cache.size === initialRdcCacheSize &&
-                prerenderResumeDataCache.fetch.size === initialRdcFetchSize
-              ) {
-                runtimePrefetchDeferred.resolve('shell')
-                return
-              }
-              const chunks = await spawnRuntimePrefetchChunksWithFilledCaches(
-                ctx,
-                prerenderResumeDataCache,
-                requestStore,
-                serverComponentsErrorHandler
-              )
-              runtimePrefetchDeferred.resolve(chunks)
-            }
-          } else {
-            const runtimePrefetchTransform = new TransformStream<Uint8Array>()
-            runtimePrefetchStream = runtimePrefetchTransform.readable
-
-            startRuntimePrefetchRender = async () => {
-              await cacheSignal.cacheReady()
-              return spawnRuntimePrefetchWithFilledCaches(
-                runtimePrefetchTransform.writable,
-                ctx,
-                prerenderResumeDataCache,
-                requestStore,
-                serverComponentsErrorHandler
-              )
-            }
+          startRuntimePrefetchRender = async () => {
+            await cacheSignal.cacheReady()
+            return spawnRuntimePrefetchWithFilledCaches(
+              runtimePrefetchTransform.writable,
+              ctx,
+              prerenderResumeDataCache,
+              requestStore,
+              serverComponentsErrorHandler
+            )
           }
         }
 
@@ -4166,7 +3990,6 @@ async function renderToStream(
                 immediateTracker,
                 runInSequentialTasks<Readable>
               ) as typeof runInSequentialTasks<Readable>)
-        flightTee = canUseFlightTee ? createFlightTee(nonce) : undefined
         const flightStream = await runRenderTasks(
           () => {
             stageController.advanceStage(RenderStage.ShellStatic)
@@ -4180,7 +4003,6 @@ async function renderToStream(
               {
                 onError: serverComponentsErrorHandler,
                 filterStackFrame,
-                tee: flightTee,
               }
             ) as Readable
 
@@ -4224,30 +4046,19 @@ async function renderToStream(
             )
 
           const debugChannel = setReactDebugChannel && createNodeDebugChannel()
-          flightTee = canUseFlightTee ? createFlightTee(nonce) : undefined
 
           if (debugChannel) {
-            if (flightTee) {
-              // The tee receives debug rows directly from the Flight server in
-              // order, so SSR doesn't consume a separate debug stream.
-              setReactDebugChannel(
-                debugChannel.clientSide,
-                htmlRequestId,
-                requestId
-              )
-            } else {
-              const [readableSsr, readableBrowser] = teeStream(
-                debugChannel.clientSide.readable
-              )
+            const [readableSsr, readableBrowser] = teeStream(
+              debugChannel.clientSide.readable
+            )
 
-              reactDebugStream = readableSsr
+            reactDebugStream = readableSsr
 
-              setReactDebugChannel(
-                { readable: readableBrowser },
-                htmlRequestId,
-                requestId
-              )
-            }
+            setReactDebugChannel(
+              { readable: readableBrowser },
+              htmlRequestId,
+              requestId
+            )
           }
 
           reactServerResult = new ReactServerResult(
@@ -4261,7 +4072,6 @@ async function renderToStream(
                 filterStackFrame,
                 onError: serverComponentsErrorHandler,
                 debugChannel: debugChannel?.serverSide,
-                tee: flightTee,
               }
             )
           )
@@ -4324,16 +4134,12 @@ async function renderToStream(
             // We have a complete HTML Document in the prerender but we need to
             // still include the new server component render because it was not included
             // in the static prelude.
-            const runtimePrefetch = inlineRuntimePrefetch
-            inlineRuntimePrefetch = undefined
-            cancelInlineRuntimePrefetch = undefined
             const inlinedDataStream = withTurbopackBootstrap(
               createNodeInlinedDataStream(
                 reactServerResult.tee(),
                 nonce,
                 formState,
-                externalBrowserRuntime,
-                runtimePrefetch
+                externalBrowserRuntime
               ),
               turbopackBootstrap,
               nonce
@@ -4352,10 +4158,7 @@ async function renderToStream(
 
             const resumeAppElement = (
               <App
-                reactServerStream={
-                  flightTee ? undefined : reactServerResult.tee()
-                }
-                flightTee={flightTee}
+                reactServerStream={reactServerResult.tee()}
                 reactDebugStream={reactDebugStream}
                 debugEndTime={undefined}
                 preinitScripts={preinitScripts}
@@ -4385,9 +4188,6 @@ async function renderToStream(
               }
             )
 
-            const runtimePrefetch = inlineRuntimePrefetch
-            inlineRuntimePrefetch = undefined
-            cancelInlineRuntimePrefetch = undefined
             return await continueDynamicHTMLResumeNode(htmlStream, {
               delayDataUntilFirstHtmlChunk:
                 preludeState === DynamicHTMLPreludeState.Empty,
@@ -4396,8 +4196,7 @@ async function renderToStream(
                   reactServerResult.consume(),
                   nonce,
                   formState,
-                  externalBrowserRuntime,
-                  runtimePrefetch
+                  externalBrowserRuntime
                 ),
                 turbopackBootstrap,
                 nonce
@@ -4420,8 +4219,7 @@ async function renderToStream(
 
         const appElement = (
           <App
-            reactServerStream={flightTee ? undefined : reactServerResult.tee()}
-            flightTee={flightTee}
+            reactServerStream={reactServerResult.tee()}
             // TODO: Pass Node.js debugStream
             reactDebugStream={reactDebugStream}
             debugEndTime={undefined}
@@ -4460,17 +4258,13 @@ async function renderToStream(
             )
         )
 
-        const runtimePrefetch = inlineRuntimePrefetch
-        inlineRuntimePrefetch = undefined
-        cancelInlineRuntimePrefetch = undefined
         return await continueFizzStream(htmlStream, {
           inlinedDataStream: withTurbopackBootstrap(
             createNodeInlinedDataStream(
               reactServerResult.consume(),
               nonce,
               formState,
-              externalBrowserRuntime,
-              runtimePrefetch
+              externalBrowserRuntime
             ),
             externalBrowserRuntime ? turbopackBootstrap : undefined,
             nonce
@@ -4632,12 +4426,6 @@ async function renderToStream(
       }
       // MARK: renderToStream errorRecovery
     } catch (err) {
-      if (cancelInlineRuntimePrefetch !== undefined) {
-        cancelInlineRuntimePrefetch()
-        cancelInlineRuntimePrefetch = undefined
-      }
-      inlineRuntimePrefetch = undefined
-
       if (
         isStaticGenBailoutError(err) ||
         (typeof err === 'object' &&
@@ -5904,7 +5692,6 @@ interface StreamStagedRenderInDevOptions extends StagedDevRenderOptions {
   cacheSignal: CacheSignal
   environmentName: () => string
   debugChannel: NodeDebugChannelPair | undefined
-  tee?: FlightTee
 }
 
 /**
@@ -5932,7 +5719,6 @@ async function streamStagedRenderInDev({
   debugChannel,
   navigationKind,
   requestAbortSignal,
-  tee,
 }: StreamStagedRenderInDevOptions): Promise<{
   stream: Readable
   resultPromise: Promise<StagedDevRenderResult>
@@ -6092,7 +5878,6 @@ async function streamStagedRenderInDev({
             filterStackFrame,
             debugChannel: debugChannel?.serverSide,
             signal: requestAbortSignal,
-            tee,
           }
         ) as Readable
       )
@@ -6306,7 +6091,6 @@ interface StagedRenderWithCachesInDevOptions extends StagedDevRenderOptions {
   shouldValidate: boolean
   fallbackRouteParams: OpaqueFallbackRouteParams | null
   getDevRenderDidError: () => boolean
-  tee?: FlightTee
 }
 
 async function prerenderWithWarmCachesForStaticValidationInDev(
@@ -6499,7 +6283,6 @@ async function stagedRenderWithCachesInDev({
   getDevRenderDidError,
   navigationKind,
   requestAbortSignal,
-  tee,
 }: StagedRenderWithCachesInDevOptions): Promise<{
   stream: Readable
   debugChannel: NodeDebugChannelPair | undefined
@@ -6544,7 +6327,6 @@ async function stagedRenderWithCachesInDev({
       debugChannel,
       navigationKind,
       requestAbortSignal,
-      tee,
     })
 
     if (validationGeneration === undefined) {
@@ -10613,10 +10395,6 @@ async function prerenderToStream(
         { is404: responseStatus.statusCode === 404, isPrerendering: true }
       )
 
-      const legacyFlightTee =
-        process.env.__NEXT_USE_NODE_STREAMS && experimental.flightTee
-          ? createFlightTee(nonce)
-          : undefined
       let reactServerResult: ReactServerPrerenderResult
       reactServerResult = reactServerPrerenderResult =
         await createReactServerPrerenderResultFromRender(
@@ -10629,7 +10407,6 @@ async function prerenderToStream(
             {
               filterStackFrame,
               onError: serverComponentsErrorHandler,
-              tee: legacyFlightTee,
             }
           )
         )
@@ -10639,10 +10416,7 @@ async function prerenderToStream(
         renderFizzStream,
         // eslint-disable-next-line @next/internal/no-ambiguous-jsx
         <App
-          reactServerStream={
-            legacyFlightTee ? undefined : reactServerResult.asUnclosingStream()
-          }
-          flightTee={legacyFlightTee}
+          reactServerStream={reactServerResult.asUnclosingStream()}
           reactDebugStream={undefined}
           debugEndTime={undefined}
           preinitScripts={preinitScripts}
