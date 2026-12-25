@@ -211,7 +211,7 @@ keeps the user logged in. Leave `next dev` up for the next loop.
 
 This section applies only when the project's `AGENTS.md` contains the managed
 `nextjs-agent-feedback` block. `next dev` writes that block only outside CI,
-when the project owner has set `experimental.agentFeedback: true` and Next.js
+when the project owner has set `agentFeedback: true` and Next.js
 Telemetry is enabled. Without the block, skip this section: do not collect or
 report feedback.
 
@@ -226,7 +226,7 @@ When the block is present:
   a draft in a review form in the user's browser. The user can edit it, remove
   details, or close it. Nothing is sent unless the user selects
   **Send feedback**.
-- **How to turn it off:** set `experimental.agentFeedback` to `false` or remove
+- **How to turn it off:** set `agentFeedback` to `false` or remove
   it, or run `next telemetry disable`. See
   https://nextjs.org/docs/app/api-reference/config/next-config-js/agentFeedback.
 

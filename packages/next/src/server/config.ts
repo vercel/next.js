@@ -511,11 +511,6 @@ function assignDefaultsAndValidate(
   const result = {
     ...defaults,
     ...config,
-    // Older create-next-app projects may still use the experimental key.
-    agentFeedback:
-      config.agentFeedback ??
-      config.experimental?.agentFeedback ??
-      defaults.agentFeedback,
     experimental: {
       ...defaults.experimental,
       ...config.experimental,
@@ -1194,6 +1189,18 @@ function assignDefaultsAndValidate(
     silent,
     configLog.warn
   )
+  warnOptionHasBeenMovedOutOfExperimental(
+    result,
+    'agentFeedback',
+    'agentFeedback',
+    configFileName,
+    silent,
+    configLog.warn
+  )
+  // An explicit top-level value takes precedence over the deprecated key.
+  if (config.agentFeedback !== undefined) {
+    result.agentFeedback = config.agentFeedback
+  }
 
   // TODO(as-any): pre-existing cast, not yet reviewed
   // eslint-disable-next-line @next/internal/no-as-any
@@ -2419,11 +2426,6 @@ async function loadConfigImpl(
       for (const name of Object.keys(
         loadedConfig.experimental
       ) as (keyof ExperimentalConfig)[]) {
-        // The old key is accepted for compatibility, but the feature is stable.
-        if (name === 'agentFeedback') {
-          continue
-        }
-
         const value = loadedConfig.experimental[name]
 
         if (name.startsWith('turbopack') && !process.env.TURBOPACK) {

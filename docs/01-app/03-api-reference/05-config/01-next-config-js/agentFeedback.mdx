@@ -30,7 +30,7 @@ const nextConfig = {
 module.exports = nextConfig
 ```
 
-Existing projects can keep using `experimental.agentFeedback`. If both options are set, the top-level `agentFeedback` takes precedence.
+`experimental.agentFeedback` is deprecated and logs a warning to migrate to the top-level `agentFeedback` option. If both options are set, the top-level `agentFeedback` takes precedence.
 
 ## Generated agent instructions
 
@@ -87,8 +87,8 @@ The feedback command does not return reporting instructions in CI or while telem
 
 ## Version History
 
-| Version   | Changes                                                                                                     |
-| --------- | ----------------------------------------------------------------------------------------------------------- |
-| `v16.6.0` | `agentFeedback` is stable as a top-level option. `experimental.agentFeedback` is still supported.           |
-| `v16.5.0` | With feedback and telemetry enabled outside CI, `next dev` synchronizes the managed block on every startup. |
-| `v16.4.0` | `experimental.agentFeedback` configuration option added.                                                    |
+| Version   | Changes                                                                                                         |
+| --------- | --------------------------------------------------------------------------------------------------------------- |
+| `v16.6.0` | `agentFeedback` stabilized and moved from `experimental.agentFeedback` to the top-level `agentFeedback` option. |
+| `v16.5.0` | With feedback and telemetry enabled outside CI, `next dev` synchronizes the managed block on every startup.     |
+| `v16.4.0` | `experimental.agentFeedback` configuration option added.                                                        |
