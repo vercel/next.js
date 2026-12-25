@@ -209,7 +209,7 @@ export async function runUpgrade(
     return
   }
 
-  const installedReactVersion = getInstalledReactVersion()
+  const installedReactVersion = getInstalledReactVersion(cwd, appPackageJson)
   // Align the prefix spaces
   console.log(`  Detected installed versions:`)
   console.log(`  - React: v${installedReactVersion}`)
@@ -579,21 +579,54 @@ function getInstalledNextVersion(): string {
   }
 }
 
-function getInstalledReactVersion(): string {
+export function getInstalledReactVersion(
+  projectDir: string = cwd,
+  packageJson?: {
+    dependencies?: Record<string, string>
+    devDependencies?: Record<string, string>
+  }
+): string {
+  const declaredReact =
+    packageJson?.dependencies?.react ?? packageJson?.devDependencies?.react
+  if (typeof declaredReact === 'string' && declaredReact.startsWith('npm:')) {
+    throw new BadInput(
+      `Detected npm alias "${declaredReact}" for "react" in "${projectDir}".\n` +
+        `Next.js requires React >=18.2.0 (and App Router requires official React rather than a compatibility alias such as @preact/compat). ` +
+        `Replace the "react" / "react-dom" aliases with official React packages before running \`@next/codemod upgrade\`.`
+    )
+  }
+
+  let reactPackageJson: { name?: string; version?: string }
   try {
-    return require(
+    reactPackageJson = require(
       require.resolve('react/package.json', {
-        paths: [cwd],
+        paths: [projectDir],
       })
-    ).version
+    )
   } catch (error) {
     throw new BadInput(
-      `Failed to detect the installed React version in "${cwd}".\nIf you're working in a monorepo, please run this command from the Next.js app directory.`,
+      `Failed to detect the installed React version in "${projectDir}".\nIf you're working in a monorepo, please run this command from the Next.js app directory.`,
       {
         cause: error,
       }
     )
   }
+
+  if (reactPackageJson.name && reactPackageJson.name !== 'react') {
+    throw new BadInput(
+      `Resolved "react" to "${reactPackageJson.name}@${reactPackageJson.version ?? 'unknown'}" in "${projectDir}".\n` +
+        `Next.js requires React >=18.2.0 (and App Router requires official React rather than a compatibility alias such as @preact/compat). ` +
+        `Replace the "react" / "react-dom" aliases with official React packages before running \`@next/codemod upgrade\`.`
+    )
+  }
+
+  if (!reactPackageJson.version) {
+    throw new BadInput(
+      `Failed to detect the installed React version in "${projectDir}".\nIf you're working in a monorepo, please run this command from the Next.js app directory.`
+    )
+  }
+
+  return reactPackageJson.version
 }
 
 function isUsingPagesDir(projectPath: string): boolean {
