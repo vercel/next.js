@@ -56,6 +56,12 @@ it('should reject async modules depending on rejected async modules', async () =
   )
 })
 
+it('should reject async modules depending on the require() result of rejected async modules', async () => {
+  await expect(require('./async-queue-dependent.js')).rejects.toThrow(
+    'queued async export value rejected'
+  )
+})
+
 it('should return a namespace with the value as default from import() of async modules', async () => {
   const ns = await import('./async-value.js')
   expect(ns.default).toBe(asyncValue)
