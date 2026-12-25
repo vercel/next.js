@@ -85,15 +85,61 @@ export function CurrentTime() {
 
 If an operation already suspends prerendering, such as an uncached `fetch` or async database query inside `<Suspense>`, you don't need an additional `io()` call before it.
 
-### Synchronous IO after request data
+## Synchronous IO after request data
 
-During build-time prerendering, awaiting [`cookies()`](/docs/app/api-reference/functions/cookies) or [`headers()`](/docs/app/api-reference/functions/headers) suspends before the following code executes. With [Partial Prefetching](/docs/app/api-reference/config/next-config-js/partialPrefetching), these APIs can resolve during runtime prerendering. An uncached read of time or randomness after these APIs can still trigger a prerender error, even inside `<Suspense>`.
+During build-time prerendering, awaiting request APIs such as [`cookies()`](/docs/app/api-reference/functions/cookies) or [`headers()`](/docs/app/api-reference/functions/headers) suspends before the following code executes. With [Partial Prefetching](/docs/app/api-reference/config/next-config-js/partialPrefetching), these APIs can resolve during runtime prerendering. An uncached read of time or randomness after these APIs can still trigger a prerender error, even inside `<Suspense>`.
 
-Call `await io()` before the synchronous read, or before calling a helper that performs it. To keep the helper eligible for runtime prefetching instead, [read the required request values outside a `use cache` scope and pass them as arguments](/docs/app/getting-started/caching#passing-runtime-values-to-cached-functions). Include the synchronous read in the cached scope.
+For a fresh value on every request, call `await io()` before the synchronous read or the helper that performs it. In this example, `await io()` suspends `CurrentTime` during prerendering so the rest of the route can finish rendering.
+
+```tsx filename="app/page.tsx" highlight={15} switcher
+import { Suspense } from 'react'
+import { io } from 'next/cache'
+import { cookies } from 'next/headers'
+
+export default function Page() {
+  return (
+    <Suspense fallback={<p>Loading the time…</p>}>
+      <CurrentTime />
+    </Suspense>
+  )
+}
+
+async function CurrentTime() {
+  const theme = (await cookies()).get('theme')?.value ?? 'system'
+  await io()
+  return <p data-theme={theme}>{Date.now()}</p>
+}
+```
+
+```jsx filename="app/page.js" highlight={15} switcher
+import { Suspense } from 'react'
+import { io } from 'next/cache'
+import { cookies } from 'next/headers'
+
+export default function Page() {
+  return (
+    <Suspense fallback={<p>Loading the time…</p>}>
+      <CurrentTime />
+    </Suspense>
+  )
+}
+
+async function CurrentTime() {
+  const theme = (await cookies()).get('theme')?.value ?? 'system'
+  await io()
+  return <p data-theme={theme}>{Date.now()}</p>
+}
+```
+
+If you can reuse the timestamp, move `Date.now()` into a function with `"use cache"`. Read the `theme` cookie outside the cached function and pass its value as an argument. The result can then be included in a runtime prefetch. See [Passing runtime values to cached functions](/docs/app/getting-started/caching#passing-runtime-values-to-cached-functions).
 
 ## How `io()` differs from `connection()`
 
-Unlike [`connection()`](/docs/app/api-reference/functions/connection), `io()` also works inside a [`"use cache"`](/docs/app/api-reference/directives/use-cache) scope, where it resolves immediately, so a function that calls it can run in cached and uncached code alike. Calling `connection()` inside a cache scope throws an error. Outside a cache scope, the two behave the same: the code after either one is excluded from every prerender, whether the prerender runs at build time or for a [prefetch](/docs/app/guides/prefetching). Prefer `io()` over `connection()`, and reach for `connection()` only when you need to wait for a real user request.
+`io()` works inside a [`"use cache"`](/docs/app/api-reference/directives/use-cache) scope, where it resolves immediately, so a function that calls it can run in cached and uncached code alike. Calling [`connection()`](/docs/app/api-reference/functions/connection) inside a cache scope throws an error.
+
+With Cache Components enabled, if you await either function outside a cache scope, the code that follows is excluded from every prerender, whether the prerender runs at build time or for a [prefetch](/docs/app/guides/prefetching). Prefer `io()` for synchronous reads, and reach for `connection()` only when you need to wait for a real user request.
+
+Without Cache Components, `io()` resolves immediately. Use `connection()` to defer rendering to request time.
 
 ## Reference
 
