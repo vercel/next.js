@@ -47,6 +47,7 @@ import {
 } from '../lib/constants'
 import { FileType, fileExists } from '../lib/file-exists'
 import { findPagesDir } from '../lib/find-pages-dir'
+import { findPageFile } from '../server/lib/find-page-file'
 import loadCustomRoutes, {
   normalizeRouteRegex,
 } from '../lib/load-custom-routes'
@@ -1880,6 +1881,37 @@ export default async function build(
       // Update appDirOnly from discovery (may have changed if no pages found)
       appDirOnly = discovery.appDirOnly
       NextBuildContext.appDirOnly = appDirOnly
+
+      if (appDir) {
+        const [rootNotFoundFile, rootLayoutFile, rootGlobalNotFoundFile] =
+          await Promise.all([
+            findPageFile(appDir, 'not-found', config.pageExtensions, true),
+            findPageFile(appDir, 'layout', config.pageExtensions, true),
+            findPageFile(
+              appDir,
+              'global-not-found',
+              config.pageExtensions,
+              true
+            ),
+          ])
+        if (rootNotFoundFile && !rootLayoutFile && !rootGlobalNotFoundFile) {
+          const appDirRel = path.relative(dir, appDir) || 'app'
+          const notFoundRel = path.relative(
+            dir,
+            path.join(appDir, rootNotFoundFile)
+          )
+          const globalNotFoundRel = path.join(
+            appDirRel,
+            `global-not-found${path.extname(rootNotFoundFile)}`
+          )
+          Log.warn(
+            `Detected "${notFoundRel}" without a root layout in "${appDirRel}". ` +
+              `Next.js wraps unmatched 404 responses in a minimal built-in <html><body> layout without lang/dir attributes ` +
+              `(and will produce nested <html> tags if "${notFoundRel}" renders its own <html>). ` +
+              `Use "${globalNotFoundRel}" instead to customize the root 404 document.`
+          )
+        }
+      }
 
       const pagesPaths = discovery.pagesPaths
 

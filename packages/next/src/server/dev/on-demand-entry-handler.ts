@@ -460,24 +460,24 @@ export async function findPagePathData(
   // Check appDir first falling back to pagesDir
   if (appDir) {
     if (page === UNDERSCORE_NOT_FOUND_ROUTE_ENTRY) {
-      // Load `global-not-found` when global-not-found is enabled.
-      // Prefer to load it when both `global-not-found` and root `not-found` present.
-      if (isGlobalNotFoundEnabled) {
-        const globalNotFoundPath = await findPageFile(
-          appDir,
-          'global-not-found',
-          extensions,
-          true
-        )
-        if (globalNotFoundPath) {
-          return {
-            filename: join(appDir, globalNotFoundPath),
-            bundlePath: `app${UNDERSCORE_NOT_FOUND_ROUTE_ENTRY}`,
-            page: UNDERSCORE_NOT_FOUND_ROUTE_ENTRY,
-          }
+      // Load `global-not-found` whenever present (preferring it when both
+      // `global-not-found` and root `not-found` exist).
+      const globalNotFoundPath = await findPageFile(
+        appDir,
+        'global-not-found',
+        extensions,
+        true
+      )
+      if (globalNotFoundPath) {
+        return {
+          filename: join(appDir, globalNotFoundPath),
+          bundlePath: `app${UNDERSCORE_NOT_FOUND_ROUTE_ENTRY}`,
+          page: UNDERSCORE_NOT_FOUND_ROUTE_ENTRY,
         }
-      } else {
-        // Then if global-not-found.js doesn't exist then load not-found.js
+      }
+
+      if (!isGlobalNotFoundEnabled) {
+        // If global-not-found doesn't exist and the flag is off, load root not-found
         const notFoundPath = await findPageFile(
           appDir,
           'not-found',
