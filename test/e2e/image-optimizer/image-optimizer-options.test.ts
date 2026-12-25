@@ -65,6 +65,23 @@ describe('Image Optimizer', () => {
     })
   })
 
+  describe('experimental.imgOptMaxPngChunksBeforeIdat in next.config.js', () => {
+    const { next, skipped } = nextTestSetup({
+      files: join(__dirname, 'app'),
+      nextConfig: {
+        experimental: { imgOptMaxPngChunksBeforeIdat: 3 },
+      },
+    })
+    if (skipped) return
+
+    it('rejects a PNG with more chunks before IDAT than the configured limit', async () => {
+      const query = { w: 256, q: 75, url: '/test.png' }
+      const res = await next.fetch(`/_next/image?${toQueryString(query)}`)
+      expect(res.status).toBe(400)
+      expect(await res.text()).toBe('Invalid PNG: too many chunks')
+    })
+  })
+
   // Only development accepts the implicit blur-placeholder width and quality.
   // @gate dev
   describe('dev support for dynamic blur placeholder', () => {

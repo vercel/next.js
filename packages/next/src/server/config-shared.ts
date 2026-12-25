@@ -19,6 +19,7 @@ import type { MemoryEvictionMode, TurbopackGcOptions } from '../build/swc/types'
 import type { CacheLife } from './use-cache/cache-life'
 import {
   DEFAULT_IMG_OPT_MAX_INPUT_PIXELS,
+  DEFAULT_IMG_OPT_MAX_PNG_CHUNKS_BEFORE_IDAT,
   DEFAULT_IMG_OPT_TIMEOUT_IN_SECONDS,
 } from '../shared/lib/image-optimizer-constants'
 
@@ -672,6 +673,11 @@ export interface ExperimentalConfig {
   imgOptOperationCache?: boolean | null
   imgOptTimeoutInSeconds?: number
   imgOptMaxInputPixels?: number
+  /**
+   * Maximum number of PNG chunks before the first image data (IDAT) chunk.
+   * Set a positive integer to override the default of 1,000.
+   */
+  imgOptMaxPngChunksBeforeIdat?: number
   imgOptSequentialRead?: boolean | null
   imgOptMozjpeg?: boolean
   /**
@@ -2593,6 +2599,7 @@ export const defaultConfig = Object.freeze({
     imgOptOperationCache: null,
     imgOptTimeoutInSeconds: DEFAULT_IMG_OPT_TIMEOUT_IN_SECONDS,
     imgOptMaxInputPixels: DEFAULT_IMG_OPT_MAX_INPUT_PIXELS,
+    imgOptMaxPngChunksBeforeIdat: DEFAULT_IMG_OPT_MAX_PNG_CHUNKS_BEFORE_IDAT,
     imgOptSequentialRead: null,
     imgOptMozjpeg: true,
     imgOptSafeMode: false,
@@ -2789,6 +2796,7 @@ export interface NextConfigRuntime {
     | 'imgOptConcurrency'
     | 'imgOptOperationCache'
     | 'imgOptMaxInputPixels'
+    | 'imgOptMaxPngChunksBeforeIdat'
     | 'imgOptSequentialRead'
     | 'imgOptTimeoutInSeconds'
     | 'imgOptMozjpeg'
@@ -2864,6 +2872,7 @@ export function getNextConfigRuntime(
     imgOptConcurrency: ex.imgOptConcurrency,
     imgOptOperationCache: ex.imgOptOperationCache,
     imgOptMaxInputPixels: ex.imgOptMaxInputPixels,
+    imgOptMaxPngChunksBeforeIdat: ex.imgOptMaxPngChunksBeforeIdat,
     imgOptSequentialRead: ex.imgOptSequentialRead,
     imgOptTimeoutInSeconds: ex.imgOptTimeoutInSeconds,
     imgOptMozjpeg: ex.imgOptMozjpeg,
