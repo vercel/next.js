@@ -5,6 +5,29 @@ describe('app dir - default error page UI', () => {
     files: __dirname,
   })
 
+  it('should restore the page styles after leaving the default 404', async () => {
+    const browser = await next.browser('/')
+    const getBodyStyles = () =>
+      browser.eval(() => {
+        const { backgroundColor, margin } = getComputedStyle(document.body)
+        return { backgroundColor, margin }
+      })
+
+    const homeStyles = await getBodyStyles()
+    expect(homeStyles).toEqual({
+      backgroundColor: 'rgb(245, 245, 220)',
+      margin: '8px',
+    })
+
+    await browser.elementByCss('#default-not-found-link').click()
+    await browser.waitForElementByCss('.next-error-h1')
+    expect(await browser.elementByCss('.next-error-h1').text()).toBe('404')
+
+    await browser.elementByCss('#home-link').click()
+    await browser.waitForElementByCss('#home-page')
+    expect(await getBodyStyles()).toEqual(homeStyles)
+  })
+
   it('should render client error page with correct UI elements', async () => {
     const browser = await next.browser('/trigger-error')
 
