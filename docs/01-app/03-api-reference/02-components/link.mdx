@@ -75,7 +75,7 @@ The following props can be passed to the `<Link>` component:
 | [`href`](#href-required)              | `href="/dashboard"`              | String or Object                                                    | Yes      |
 | [`replace`](#replace)                 | `replace={false}`                | Boolean                                                             | -        |
 | [`scroll`](#scroll)                   | `scroll={false}`                 | Boolean                                                             | -        |
-| [`prefetch`](#prefetch)               | `prefetch={true}`                | Boolean, `"auto"`, `"shell"`, `"prefetch"`, `"navigation"`, or null | -        |
+| [`prefetch`](#prefetch)               | `prefetch={false}`               | Boolean, `"auto"`, `"shell"`, `"prefetch"`, `"navigation"`, or null | -        |
 | [`onNavigate`](#onnavigate)           | `onNavigate={(e) => {}}`         | Function                                                            | -        |
 | [`transitionTypes`](#transitiontypes) | `transitionTypes={['slide-in']}` | `string[]`                                                          | -        |
 
@@ -313,7 +313,7 @@ import Link from 'next/link'
 
 export default function Page() {
   return (
-    <Link href="/dashboard" prefetch={true}>
+    <Link href="/dashboard" prefetch={false}>
       Dashboard
     </Link>
   )
@@ -325,7 +325,7 @@ import Link from 'next/link'
 
 export default function Page() {
   return (
-    <Link href="/dashboard" prefetch={true}>
+    <Link href="/dashboard" prefetch={false}>
       Dashboard
     </Link>
   )

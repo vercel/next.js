@@ -228,8 +228,6 @@ function NoPrefetchLink({
 
 For example, you may still want to have consistent usage of `<Link>` in your application, but links in your footer might not need to be prefetched when entering the viewport.
 
-With [Partial Prefetching](#partial-prefetching), this also disables the App Shell prefetch. See [Preventing too many prefetches](#preventing-too-many-prefetches).
-
 ## Troubleshooting
 
 ### Triggering unwanted side-effects during prefetching
@@ -330,9 +328,9 @@ Use a plain `<a>` element to link to Route Handlers, file downloads, and other U
 
 Next.js automatically prefetches links in the viewport when using the `<Link>` component.
 
-With [Partial Prefetching](#partial-prefetching), you don't need to prevent this for large lists of links. Links to the same route share one App Shell, and `prefetch={false}` can leave the user waiting for the server after a click. Keep the default, and use `prefetch={true}` only for the links a user is most likely to follow.
+You might want to prevent this to avoid unnecessary resource usage, such as when rendering a large list of links (e.g. an infinite scroll table).
 
-Without Partial Prefetching, each link prefetches its own route. You might want to prevent this to avoid unnecessary resource usage, such as when rendering a large list of links (e.g. an infinite scroll table).
+> **With [Partial Prefetching](#partial-prefetching) enabled**: don't disable prefetching for large lists of links. The links share one App Shell, and `prefetch={false}` turns that off too, so there may be nothing ready to show when the user clicks. Keep the default, and see [Hover-triggered prefetch](#hover-triggered-prefetch) to prefetch more when the user shows intent.
 
 You can disable prefetching by setting the `prefetch` prop of the `<Link>` component to `false`.
 
