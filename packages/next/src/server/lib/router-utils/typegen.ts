@@ -440,6 +440,25 @@ type ParamMatchingExports<Route extends keyof ParamMap> =
 
 `
 
+const API_ROUTE_CONFIG_TYPE_DEFINITION = `type ApiRouteConfig = {
+  default: (req: any, res: any) => ReturnType<NextApiHandler>
+  config?: {
+    api?: {
+      bodyParser?: boolean | { sizeLimit?: number | string }
+      responseLimit?: string | number | boolean
+      externalResolver?: boolean
+    }
+    runtime?: 'edge' | 'experimental-edge' | 'nodejs' | string // necessary unless config is exported as const
+    maxDuration?: number
+    regions?: string | string[]
+    supportsResponseStreaming?: boolean
+    env?: string[]
+    unstable_allowDynamic?: string[]
+  }
+}
+
+`
+
 function getPrerenderMatcherKeyValidation(
   route: string | undefined,
   type: string
@@ -634,20 +653,7 @@ export function generateValidatorFile(
   }
 
   if (pagesApiRouteValidations) {
-    typeDefinitions += `type ApiRouteConfig = {
-  default: (req: any, res: any) => ReturnType<NextApiHandler>
-  config?: {
-    api?: {
-      bodyParser?: boolean | { sizeLimit?: number | string }
-      responseLimit?: string | number | boolean
-      externalResolver?: boolean
-    }
-    runtime?: 'edge' | 'experimental-edge' | 'nodejs' | string // necessary unless config is exported as const
-    maxDuration?: number
-  }
-}
-
-`
+    typeDefinitions += API_ROUTE_CONFIG_TYPE_DEFINITION
   }
 
   // Build import statement based on what's actually needed
@@ -884,20 +890,7 @@ export function generateValidatorFileStrict(
   }
 
   if (pagesApiRouteValidations) {
-    typeDefinitions += `type ApiRouteConfig = {
-  default: (req: any, res: any) => ReturnType<NextApiHandler>
-  config?: {
-    api?: {
-      bodyParser?: boolean | { sizeLimit?: number | string }
-      responseLimit?: string | number | boolean
-      externalResolver?: boolean
-    }
-    runtime?: 'edge' | 'experimental-edge' | 'nodejs' | string // necessary unless config is exported as const
-    maxDuration?: number
-  }
-}
-
-`
+    typeDefinitions += API_ROUTE_CONFIG_TYPE_DEFINITION
   }
 
   // Build import statement based on what's actually needed

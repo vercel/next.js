@@ -85,6 +85,49 @@ describe('typed-routes-validator', () => {
       expect(exitCode).toBe(0)
     })
 
+    it('should pass type checking when Pages API config sets supportsResponseStreaming or regions', async () => {
+      await next.patchFile(
+        'pages/api/streaming-api.ts',
+        `
+    import type { NextApiRequest, NextApiResponse } from 'next'
+
+    export default function handler(
+      req: NextApiRequest,
+      res: NextApiResponse
+    ) {
+      res.status(200).json({ message: 'OK' })
+    }
+
+    export const config = {
+      supportsResponseStreaming: true,
+    }
+            `
+      )
+      await next.patchFile(
+        'pages/api/regions-api.ts',
+        `
+    import type { NextApiRequest, NextApiResponse } from 'next'
+
+    export default function handler(
+      req: NextApiRequest,
+      res: NextApiResponse
+    ) {
+      res.status(200).json({ message: 'OK' })
+    }
+
+    export const config = {
+      regions: ['iad1'],
+      env: ['MY_ENV'],
+    }
+            `
+      )
+
+      const { exitCode } = await next.build()
+      await next.deleteFile('pages/api/streaming-api.ts')
+      await next.deleteFile('pages/api/regions-api.ts')
+      expect(exitCode).toBe(0)
+    })
+
     it('should fail type checking with invalid API route exports', async () => {
       await next.patchFile(
         'pages/api/invalid-api.ts',
