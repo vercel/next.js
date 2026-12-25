@@ -532,7 +532,9 @@ export interface ExperimentalConfig {
    */
   agentUpgrade?: 'security' | 'latest' | 'experimental-future' | false
   /**
-   * @deprecated Use the top-level `agentFeedback` option instead.
+   * Adds managed instructions to AGENTS.md that let AI coding agents prepare
+   * anonymized Next.js feedback for user review. Written by `next dev` when
+   * enabled. Requires telemetry and does not run in CI.
    */
   agentFeedback?: boolean
   /**
@@ -2384,15 +2386,6 @@ export interface NextConfig {
   agentRules?: boolean
 
   /**
-   * Adds managed instructions to AGENTS.md that let AI coding agents prepare
-   * anonymized Next.js feedback for user review. Written by `next dev` when
-   * enabled. Requires telemetry and does not run in CI.
-   *
-   * @default false
-   */
-  agentFeedback?: boolean
-
-  /**
    * Options for deprecated features that are still available for backwards
    * compatibility.
    */
@@ -2567,10 +2560,10 @@ export const defaultConfig = Object.freeze({
     static: process.env.NEXT_STATIC_CACHE_HANDLER_PATH,
   },
   adapterPath: process.env.NEXT_ADAPTER_PATH || undefined,
-  agentFeedback: false,
   deprecated: {} as DeprecatedConfig,
   experimental: {
     agentUpgrade: 'security',
+    agentFeedback: false,
     coldCacheBadge: false,
     collapseAdapterRoutes: true,
     devValidationWorker: true,
@@ -2738,7 +2731,6 @@ export interface NextConfigRuntime {
   cacheComponents: NextConfigComplete['cacheComponents']
   partialPrefetching: NextConfigComplete['partialPrefetching']
   agentRules: NextConfigComplete['agentRules']
-  agentFeedback: NextConfigComplete['agentFeedback']
   htmlLimitedBots: NextConfigComplete['htmlLimitedBots']
   assetPrefix: NextConfigComplete['assetPrefix']
   output?: NextConfigComplete['output']
@@ -2768,6 +2760,7 @@ export interface NextConfigRuntime {
     NextConfigComplete['experimental'],
     | 'goRoutes'
     | 'taint'
+    | 'agentFeedback'
     | 'serverActions'
     | 'staleTimes'
     | 'dynamicOnHover'
@@ -2842,6 +2835,7 @@ export function getNextConfigRuntime(
 
   const experimental = {
     taint: ex.taint,
+    agentFeedback: ex.agentFeedback,
     serverActions: ex.serverActions,
     staleTimes: ex.staleTimes,
     dynamicOnHover: ex.dynamicOnHover,
@@ -2911,7 +2905,6 @@ export function getNextConfigRuntime(
     cacheComponents: config.cacheComponents,
     partialPrefetching: config.partialPrefetching,
     agentRules: config.agentRules,
-    agentFeedback: config.agentFeedback,
     htmlLimitedBots: config.htmlLimitedBots,
     assetPrefix: config.assetPrefix,
     output: config.output,
