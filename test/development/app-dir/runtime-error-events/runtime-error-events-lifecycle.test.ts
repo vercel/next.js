@@ -188,32 +188,35 @@ describe('runtime-error-events', () => {
   })
 
   it('clears server-only errors without reloading the document', async () => {
+    const fixturePath = 'app/server-console/content.tsx'
+    const original = await next.readFile(fixturePath)
     const observer = await observe(next.url)
-    const original = await next.readFile('app/server-console/page.tsx')
+    let browser: Awaited<ReturnType<typeof next.browser>> | undefined
     let lateObserver: Awaited<ReturnType<typeof observe>> | undefined
     try {
-      const browser = await next.browser('/server-console')
+      const preview = await next.browser('/server-console')
+      browser = preview
       const state = await waitForError(
         observer,
         '/server-console',
         'server console failed',
         undefined
       )
-      const documentId = await browser.eval(() => Reflect.get(self, '__next_r'))
+      const documentId = await preview.eval(() => Reflect.get(self, '__next_r'))
       const previousCount = observer.messages.length
       await next.patchFile(
-        'app/server-console/page.tsx',
+        fixturePath,
         original
-          .replace("console.error(new Error('server console failed'))", '')
+          .replace("error !== 'disabled'", "error === 'recur'")
           .replace('Before edit', 'After edit')
       )
       await retry(async () => {
-        expect(await browser.elementByCss('#content').text()).toBe('After edit')
+        expect(await preview.elementByCss('#content').text()).toBe('After edit')
         expect(observer.messages.slice(previousCount)).toContainEqual(
           expect.objectContaining({ clientId: state.clientId, errors: [] })
         )
       })
-      expect(await browser.eval(() => Reflect.get(self, '__next_r'))).toBe(
+      expect(await preview.eval(() => Reflect.get(self, '__next_r'))).toBe(
         documentId
       )
       lateObserver = await observe(next.url)
@@ -224,12 +227,18 @@ describe('runtime-error-events', () => {
       ).toEqual([])
 
       // Clearing must also reset deduplication so the same error can recur.
+      // Trigger it with client navigation so a second edit does not depend on
+      // bundler-specific reload behavior.
       const clearedCount = observer.messages.length
-      await next.patchFile('app/server-console/page.tsx', original)
-      await retry(() => {
+      await preview.elementByCss('#recur').click()
+      await retry(async () => {
+        const currentDocumentId = await preview.eval(() =>
+          Reflect.get(self, '__next_r')
+        )
         expect(observer.messages.slice(clearedCount)).toContainEqual(
           expect.objectContaining({
-            clientId: state.clientId,
+            pathname: '/server-console/recur',
+            htmlRequestId: currentDocumentId,
             errors: expect.arrayContaining([
               expect.objectContaining({ message: 'server console failed' }),
             ]),
@@ -239,7 +248,11 @@ describe('runtime-error-events', () => {
     } finally {
       observer.close()
       lateObserver?.close()
-      await next.patchFile('app/server-console/page.tsx', original)
+      try {
+        await browser?.close()
+      } finally {
+        await next.patchFile(fixturePath, original)
+      }
     }
   })
   it('republishes current state after client navigation', async () => {
