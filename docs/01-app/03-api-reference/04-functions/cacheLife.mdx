@@ -132,7 +132,7 @@ Maximum time before the server must regenerate cached content.
 cacheLife({ expire: 3600 }) // 1 hour
 ```
 
-> **Good to know**: In development, entries are kept for at least 5 minutes, even with a shorter `expire`, so that reloads are fast. An entry past its `revalidate` time is served once more while a new one is generated in the background.
+> **Good to know**: In development, an entry with an `expire` under 5 minutes is kept for 5 minutes. A reload during that time serves the previous value and regenerates the entry in the background.
 
 ### Preset cache profiles
 
