@@ -1,4 +1,5 @@
 import './node-environment'
+import { canDeferServerResponseHeaders } from './node-environment-baseline'
 import type { NativeRouteManager } from './lib/native-route.external'
 import './require-hook'
 import './node-polyfill-crypto'
@@ -602,20 +603,23 @@ export default class NextNodeServer extends BaseServer<
       // App Routes invoked here skip renderToResponseWithComponents. Compute
       // the same Vary and Next-URL policy without mutating `res` eagerly so
       // buffered responses can pass `Vary` directly to `writeHead()`. Keep
-      // eager header mutation for custom servers, which may have wrapped
-      // ServerResponse.prototype.writeHead before Next.js loaded or inspect
-      // outgoing headers on response finish.
+      // eager header mutation for custom servers and whenever native
+      // ServerResponse identity or absence of header-observing instrumentation
+      // (including --require / --import preloads) cannot be established.
       if (
         requestMeta.match?.definition.kind === RouteKind.APP_ROUTE &&
         requestMeta.invokePath
       ) {
-        if (this.serverOptions.customServer) {
-          this.setVaryHeader(req, res, true, requestMeta.invokePath)
-        } else {
+        if (
+          !this.serverOptions.customServer &&
+          canDeferServerResponseHeaders(res)
+        ) {
           requestMeta.defaultVaryHeader = this.resolveAppRouteVaryHeader(
             req,
             requestMeta.invokePath
           )
+        } else {
+          this.setVaryHeader(req, res, true, requestMeta.invokePath)
         }
       }
       return entry.handler(req, res, {
@@ -623,6 +627,13 @@ export default class NextNodeServer extends BaseServer<
         waitUntil: this.getWaitUntil(),
       })
     } catch (err) {
+      const vary = requestMeta.defaultVaryHeader
+      if (vary !== undefined) {
+        requestMeta.defaultVaryHeader = undefined
+        if (!res.headersSent) {
+          res.appendHeader('vary', vary)
+        }
+      }
       return Promise.reject(err)
     }
   }

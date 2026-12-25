@@ -10,7 +10,11 @@ import type { WorkUnitStore } from '../app-render/work-unit-async-storage.extern
 import { RouteModule } from './route-module'
 import { AppRouteRouteModule } from './app-route/module'
 import { RouteKind } from '../route-kind'
-import { addRequestMeta } from '../request-meta'
+import {
+  addRequestMeta,
+  setRequestMeta,
+  type RequestMeta,
+} from '../request-meta'
 import { createWorkStore } from '../async-storage/work-store'
 import { CloseController } from '../web/web-on-close'
 import { NextRequest } from '../web/spec-extension/request'
@@ -825,6 +829,146 @@ describe('RouteModule fast preparation & AppRoute lifecycle regressions', () => 
       bindSpy.mockRestore()
       globalRecord.AsyncLocalStorage = prevAls
       globalRecord[nodeAsyncHooksSymbol] = prevEntry
+    }
+  })
+
+  it('preserves Vary on 500 responses when prepareSync throws on warm invocations (matching cold failures)', async () => {
+    const http = require('node:http') as typeof import('node:http')
+    const NextNodeServer = (await import('../next-server')).default
+    const { NodeModuleLoader } =
+      await import('../lib/module-loader/node-module-loader')
+
+    const manifests = createMockManifests()
+    Object.assign(manifests.serverFilesManifest.config.experimental, {
+      runtimeServerDeploymentId: true,
+    })
+    const mod = new TestAppRouteModule('/api/items/[id]', manifests)
+
+    const prevDeploymentId = process.env.NEXT_DEPLOYMENT_ID
+    delete process.env.NEXT_DEPLOYMENT_ID
+
+    // Handler modeling app-route.ts: invokes prepareSync inside handler's
+    // top-level pre-commit error boundary, flushing deferred Vary on throw.
+    const routeEntry = {
+      handler(
+        req: IncomingMessage,
+        res: ServerResponse,
+        ctx: { requestMeta?: RequestMeta }
+      ): Promise<void | null> {
+        try {
+          if (ctx.requestMeta) {
+            setRequestMeta(req, ctx.requestMeta)
+          }
+          mod.prepareSync(req, res, {
+            srcPage: '/api/items/[id]',
+            multiZoneDraftMode: false,
+          })
+          res.statusCode = 200
+          res.end('ok')
+          return Promise.resolve()
+        } catch (err) {
+          const vary = ctx.requestMeta?.defaultVaryHeader
+          if (vary !== undefined) {
+            ctx.requestMeta!.defaultVaryHeader = undefined
+            if (!res.headersSent) {
+              res.appendHeader('vary', vary)
+            }
+          }
+          return Promise.reject(err)
+        }
+      },
+    }
+
+    // Minimal NextNodeServer instance exercising real invokeRouteModule & invokeRouteModuleCold
+    const fakeServer = Object.create(NextNodeServer.prototype)
+    fakeServer.routeModules = new Map()
+    fakeServer.serverOptions = { customServer: false }
+    fakeServer.isDev = false
+    fakeServer.minimalMode = false
+    fakeServer.interceptionRoutePatterns = []
+    fakeServer.getWaitUntil = () => undefined
+
+    const loadSpy = jest
+      .spyOn(NodeModuleLoader.prototype, 'load')
+      .mockResolvedValue(routeEntry)
+
+    const server = http.createServer(async (req, res) => {
+      const requestMeta: RequestMeta = {
+        invokePath: '/api/items/42',
+        match: {
+          definition: {
+            kind: RouteKind.APP_ROUTE,
+            page: '/api/items/[id]/route',
+            pathname: '/api/items/[id]',
+            filename: 'fake-app-route.js',
+            bundlePath: '',
+          },
+          params: { id: '42' },
+        },
+      }
+      try {
+        // Also test a warm handler that throws directly without its own catch
+        if (req.url === '/warm-direct-throw') {
+          fakeServer.routeModules.set('direct-throw.js', {
+            handler() {
+              throw new Error('sync throw before handler boundary')
+            },
+          })
+          await NextNodeServer.prototype.invokeRouteModule.call(
+            fakeServer,
+            'direct-throw.js',
+            req,
+            res,
+            requestMeta
+          )
+          return
+        }
+        await NextNodeServer.prototype.invokeRouteModule.call(
+          fakeServer,
+          'fake-app-route.js',
+          req,
+          res,
+          requestMeta
+        )
+      } catch {
+        // Matches start-server.ts outer 500 fallback
+        res.statusCode = 500
+        res.end('Internal Server Error')
+      }
+    })
+
+    try {
+      await new Promise<void>((resolve) =>
+        server.listen(0, '127.0.0.1', resolve)
+      )
+      const { port } = server.address() as import('node:net').AddressInfo
+      const baseUrl = `http://127.0.0.1:${port}`
+
+      // 1. Cold request (invokeRouteModuleCold -> eager setVaryHeader)
+      const coldRes = await fetch(`${baseUrl}/api/items/42`)
+      expect(coldRes.status).toBe(500)
+      expect(await coldRes.text()).toBe('Internal Server Error')
+
+      // 2. Warm request (invokeRouteModule -> deferred Vary + prepareSync throw)
+      const warmRes = await fetch(`${baseUrl}/api/items/42`)
+      expect(warmRes.status).toBe(500)
+      expect(await warmRes.text()).toBe('Internal Server Error')
+      expect(warmRes.headers.get('vary')).toBe(coldRes.headers.get('vary'))
+      expect(warmRes.headers.get('vary')).toContain('rsc')
+
+      // 3. Warm direct throw inside invokeRouteModule catch
+      const directThrowRes = await fetch(`${baseUrl}/warm-direct-throw`)
+      expect(directThrowRes.status).toBe(500)
+      expect(directThrowRes.headers.get('vary')).toBe(
+        coldRes.headers.get('vary')
+      )
+    } finally {
+      loadSpy.mockRestore()
+      if (prevDeploymentId !== undefined) {
+        process.env.NEXT_DEPLOYMENT_ID = prevDeploymentId
+      }
+      server.closeAllConnections()
+      await new Promise<void>((resolve) => server.close(() => resolve()))
     }
   })
 })

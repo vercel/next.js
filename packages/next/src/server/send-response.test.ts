@@ -2,6 +2,11 @@
 /**
  * @jest-environment node
  */
+import { execFile } from 'node:child_process'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { promisify } from 'node:util'
 import type { AddressInfo } from 'node:net'
 import http from 'node:http'
 import zlib from 'node:zlib'
@@ -1243,5 +1248,174 @@ describe('sendResponse', () => {
     expect(endedBody).toBe('{"sync":true}')
     expect(mockRes.on).not.toHaveBeenCalled()
     expect(mockRes.once).not.toHaveBeenCalled()
+  })
+
+  it('retains eager header visibility when instrumentation is preloaded via --require before baseline initialization', async () => {
+    const execFileAsync = promisify(execFile)
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'next-preload-hdr-'))
+    const baselinePath = require.resolve('./node-environment-baseline')
+    const sendResponsePath = require.resolve('./send-response')
+    const nodeHttpBasePath = require.resolve('./base-http/node')
+    const nextResponsePath = require.resolve('./web/spec-extension/response')
+    const tsxCjsPath = require.resolve('tsx/cjs')
+
+    const runScenario = async (preloadCode: string | null) => {
+      const args: string[] = []
+      if (preloadCode !== null) {
+        const preloadFile = path.join(
+          tmpDir,
+          `preload-${Math.random().toString(36).slice(2)}.cjs`
+        )
+        fs.writeFileSync(preloadFile, preloadCode)
+        args.push('--require', preloadFile)
+      }
+      args.push(
+        '--require',
+        tsxCjsPath,
+        '--eval',
+        `
+        const http = require('node:http')
+        const { canDeferServerResponseHeaders } = require(${JSON.stringify(baselinePath)})
+        const { sendResponseSyncOrAsync } = require(${JSON.stringify(sendResponsePath)})
+        const { NodeNextRequest, NodeNextResponse } = require(${JSON.stringify(nodeHttpBasePath)})
+        const { NextResponse } = require(${JSON.stringify(nextResponsePath)})
+
+        const defaultVary = 'rsc, next-router-state-tree, next-router-prefetch, next-router-segment-prefetch'
+        let canDefer = null
+        let finishHeaders = null
+        let headerNamesAfterSend = null
+
+        const server = http.createServer(async (req, res) => {
+          canDefer = canDeferServerResponseHeaders(res)
+          if (globalThis.__attachFinishInServer) {
+            res.on('finish', () => {
+              finishHeaders = res.getHeaders()
+            })
+          }
+          const nodeReq = new NodeNextRequest(req)
+          const nodeRes = new NodeNextResponse(res)
+          // Simulate NextNodeServer.invokeRouteModule eager vs deferred Vary decision
+          let deferredVary
+          if (canDefer) {
+            deferredVary = defaultVary
+          } else {
+            res.appendHeader('vary', defaultVary)
+          }
+          await sendResponseSyncOrAsync(
+            nodeReq,
+            nodeRes,
+            NextResponse.json({ ok: true }, { headers: { 'x-app': '1' } }),
+            undefined,
+            false,
+            deferredVary
+          )
+          headerNamesAfterSend = res.getHeaderNames()
+        })
+
+        server.listen(0, '127.0.0.1', async () => {
+          try {
+            const { port } = server.address()
+            const wireRes = await fetch('http://127.0.0.1:' + port + '/api/test')
+            const wireBody = await wireRes.json()
+            const wireHeaders = {
+              vary: wireRes.headers.get('vary'),
+              contentType: wireRes.headers.get('content-type'),
+              xApp: wireRes.headers.get('x-app'),
+            }
+            console.log(JSON.stringify({
+              canDefer,
+              wrapperSawVary: globalThis.__wrapperSawVary ?? null,
+              finishHeaders: globalThis.__finishHeaders ?? finishHeaders,
+              dcHeaders: globalThis.__dcHeaders ?? null,
+              headerNamesAfterSend,
+              wireHeaders,
+              wireBody,
+            }))
+          } finally {
+            server.close()
+          }
+        })
+        `
+      )
+      const { stdout } = await execFileAsync(process.execPath, args, {
+        cwd: path.resolve(__dirname, '../..'),
+        timeout: 15_000,
+        killSignal: 'SIGKILL',
+      })
+      return JSON.parse(stdout.trim())
+    }
+
+    try {
+      // 1. Preloaded --require patching ServerResponse.prototype.writeHead + finish listener
+      const writeHeadPreload = await runScenario(`
+        const http = require('node:http')
+        const origWriteHead = http.ServerResponse.prototype.writeHead
+        http.ServerResponse.prototype.writeHead = function (...args) {
+          globalThis.__wrapperSawVary = this.getHeader('vary') ?? null
+          this.on('finish', () => {
+            globalThis.__finishHeaders = this.getHeaders()
+          })
+          return origWriteHead.apply(this, args)
+        }
+      `)
+      expect(writeHeadPreload.canDefer).toBe(false)
+      expect(writeHeadPreload.wrapperSawVary).toBe(
+        'rsc, next-router-state-tree, next-router-prefetch, next-router-segment-prefetch'
+      )
+      expect(writeHeadPreload.finishHeaders).toMatchObject({
+        vary: 'rsc, next-router-state-tree, next-router-prefetch, next-router-segment-prefetch',
+        'content-type': 'application/json',
+        'x-app': '1',
+      })
+      expect(writeHeadPreload.wireHeaders.vary).toBe(
+        'rsc, next-router-state-tree, next-router-prefetch, next-router-segment-prefetch'
+      )
+      expect(writeHeadPreload.wireBody).toEqual({ ok: true })
+
+      // 2. Preloaded --require attaching finish listener via http.Server.prototype.emit (without touching writeHead)
+      const emitPreload = await runScenario(`
+        const http = require('node:http')
+        const origEmit = http.Server.prototype.emit
+        http.Server.prototype.emit = function (event, req, res, ...rest) {
+          if (event === 'request' && res) {
+            res.on('finish', () => {
+              globalThis.__finishHeaders = res.getHeaders()
+            })
+          }
+          return origEmit.call(this, event, req, res, ...rest)
+        }
+      `)
+      expect(emitPreload.canDefer).toBe(false)
+      expect(emitPreload.finishHeaders).toMatchObject({
+        vary: 'rsc, next-router-state-tree, next-router-prefetch, next-router-segment-prefetch',
+        'content-type': 'application/json',
+        'x-app': '1',
+      })
+
+      // 3. Preloaded --require subscribing to http.server.response.finish diagnostics_channel
+      const dcPreload = await runScenario(`
+        const dc = require('node:diagnostics_channel')
+        dc.subscribe('http.server.response.finish', ({ response }) => {
+          globalThis.__dcHeaders = response.getHeaders()
+        })
+      `)
+      expect(dcPreload.canDefer).toBe(false)
+      expect(dcPreload.dcHeaders).toMatchObject({
+        vary: 'rsc, next-router-state-tree, next-router-prefetch, next-router-segment-prefetch',
+        'content-type': 'application/json',
+        'x-app': '1',
+      })
+
+      // 4. Control: uninstrumented process keeps fast deferred path enabled
+      const uninstrumented = await runScenario(null)
+      expect(uninstrumented.canDefer).toBe(true)
+      expect(uninstrumented.headerNamesAfterSend).toEqual([])
+      expect(uninstrumented.wireHeaders.vary).toBe(
+        'rsc, next-router-state-tree, next-router-prefetch, next-router-segment-prefetch'
+      )
+      expect(uninstrumented.wireBody).toEqual({ ok: true })
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true })
+    }
   })
 })

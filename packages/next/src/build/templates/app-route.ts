@@ -147,7 +147,7 @@ function flushDefaultVaryHeader(
   res: ServerResponse
 ): void {
   const vary = consumeDefaultVaryHeader(req)
-  if (vary !== undefined) {
+  if (vary !== undefined && !res.headersSent) {
     res.appendHeader('vary', vary)
   }
 }
@@ -395,28 +395,53 @@ export function handler(
   res: ServerResponse,
   ctx: AppRouteHandlerCtx
 ): Promise<void | null> {
-  if (ctx.requestMeta) {
-    setRequestMeta(req, ctx.requestMeta)
-  }
-  if (routeModule.isDev) {
-    addRequestMeta(req, 'devRequestTimingInternalsEnd', process.hrtime.bigint())
-  }
-  const srcPage = normalizedTemplateSrcPage
-  const multiZoneDraftMode = MULTI_ZONE_DRAFT_MODE
+  try {
+    if (ctx.requestMeta) {
+      setRequestMeta(req, ctx.requestMeta)
+    }
+    if (routeModule.isDev) {
+      addRequestMeta(
+        req,
+        'devRequestTimingInternalsEnd',
+        process.hrtime.bigint()
+      )
+    }
+    const srcPage = normalizedTemplateSrcPage
+    const multiZoneDraftMode = MULTI_ZONE_DRAFT_MODE
 
-  const tracer = getTracer()
-  if (routeModule.isInstrumentationReady() && !tracer.isTracingActive()) {
-    const result = handleRequestSyncOrAsync(
+    const tracer = getTracer()
+    if (routeModule.isInstrumentationReady() && !tracer.isTracingActive()) {
+      const result = handleRequestSyncOrAsync(
+        req,
+        res,
+        ctx,
+        srcPage,
+        multiZoneDraftMode
+      )
+      return result === undefined ? RESOLVED_VOID : result
+    }
+
+    return handlerWithTracing(
       req,
       res,
       ctx,
       srcPage,
-      multiZoneDraftMode
+      multiZoneDraftMode,
+      tracer
     )
-    return result === undefined ? RESOLVED_VOID : result
+  } catch (err) {
+    // Flush any deferred Vary header before propagating pre-commit exceptions
+    // (e.g. synchronous throws from prepareSync) to the outer 500 handler.
+    flushDefaultVaryHeader(req, res)
+    if (ctx.requestMeta?.defaultVaryHeader !== undefined) {
+      const vary = ctx.requestMeta.defaultVaryHeader
+      ctx.requestMeta.defaultVaryHeader = undefined
+      if (!res.headersSent) {
+        res.appendHeader('vary', vary)
+      }
+    }
+    return Promise.reject(err)
   }
-
-  return handlerWithTracing(req, res, ctx, srcPage, multiZoneDraftMode, tracer)
 }
 
 async function handlerWithTracing(
@@ -504,6 +529,7 @@ function executeNonIsrSyncOrAsync(
   }
 
   const handleError = async (err: unknown) => {
+    flushDefaultVaryHeader(req, res)
     if (!(err instanceof NoFallbackError)) {
       await routeModule.onRequestError(
         req,
@@ -526,7 +552,6 @@ function executeNonIsrSyncOrAsync(
         res.end()
       }
     } else {
-      flushDefaultVaryHeader(req, res)
       await sendResponse(
         nodeNextReq,
         nodeNextRes,
