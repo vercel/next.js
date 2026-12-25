@@ -190,16 +190,57 @@ async function revalidateTags(
   await Promise.all(promises)
 }
 
+function hasOwnKeys(obj: Record<string, unknown>): boolean {
+  for (const key in obj) {
+    if (Object.prototype.hasOwnProperty.call(obj, key)) {
+      return true
+    }
+  }
+  return false
+}
+
+export function hasPendingRevalidations(store: WorkStore): boolean {
+  return (
+    (store.pendingRevalidatedTags !== undefined &&
+      store.pendingRevalidatedTags.length > 0) ||
+    (store.pendingRevalidateWrites !== undefined &&
+      store.pendingRevalidateWrites.length > 0) ||
+    (store.pendingRevalidates !== undefined &&
+      hasOwnKeys(store.pendingRevalidates))
+  )
+}
+
 export function executeRevalidates(
   workStore: WorkStore,
   state?: RevalidationState
 ): false | Promise<void> {
+  const pendingRevalidatedTags =
+    state !== undefined
+      ? state.pendingRevalidatedTags
+      : workStore.pendingRevalidatedTags
+  const pendingRevalidates =
+    state !== undefined
+      ? state.pendingRevalidates
+      : workStore.pendingRevalidates
+  const pendingRevalidateWrites =
+    state !== undefined
+      ? state.pendingRevalidateWrites
+      : workStore.pendingRevalidateWrites
+
+  const hasTags =
+    pendingRevalidatedTags !== undefined && pendingRevalidatedTags.length > 0
+  const hasWrites =
+    pendingRevalidateWrites !== undefined && pendingRevalidateWrites.length > 0
+  const hasPending =
+    pendingRevalidates !== undefined && hasOwnKeys(pendingRevalidates)
+
+  if (!hasTags && !hasWrites && !hasPending) {
+    return false
+  }
+
   const promises: Promise<unknown>[] = []
 
-  const pendingRevalidatedTags =
-    state?.pendingRevalidatedTags ?? workStore.pendingRevalidatedTags ?? []
-
-  if (pendingRevalidatedTags.length > 0) {
+  if (hasTags) {
     promises.push(
       revalidateTags(
         pendingRevalidatedTags,
@@ -209,19 +250,12 @@ export function executeRevalidates(
     )
   }
 
-  const pendingRevalidates = Object.values(
-    state?.pendingRevalidates ?? workStore.pendingRevalidates ?? {}
-  )
+  if (hasPending) {
+    promises.push(...Object.values(pendingRevalidates))
+  }
 
-  promises.push(...pendingRevalidates)
-
-  const pendingRevalidateWrites =
-    state?.pendingRevalidateWrites ?? workStore.pendingRevalidateWrites ?? []
-
-  promises.push(...pendingRevalidateWrites)
-
-  if (promises.length === 0) {
-    return false
+  if (hasWrites) {
+    promises.push(...pendingRevalidateWrites)
   }
 
   return Promise.all(promises).then(() => undefined)

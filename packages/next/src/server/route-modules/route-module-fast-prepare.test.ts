@@ -17,8 +17,13 @@ import { NextRequest } from '../web/spec-extension/request'
 import { revalidateTag } from '../web/spec-extension/revalidate'
 import { workAsyncStorage } from '../app-render/work-async-storage.external'
 import { actionAsyncStorage } from '../app-render/action-async-storage.external'
-import { runWithRequestStores } from '../app-render/async-local-storage'
-import { AsyncLocalStorage } from 'node:async_hooks'
+import {
+  bindSnapshot,
+  createSnapshot,
+  runWithRequestStores,
+} from '../app-render/async-local-storage'
+import { AsyncLocalStorage, AsyncResource } from 'node:async_hooks'
+import path from 'node:path'
 import vm from 'node:vm'
 import { notFound } from '../../client/components/not-found'
 
@@ -684,6 +689,142 @@ describe('RouteModule fast preparation & AppRoute lifecycle regressions', () => 
     } finally {
       ;(globalThis as { AsyncLocalStorage?: unknown }).AsyncLocalStorage =
         prevAls
+    }
+  })
+
+  it('memoizes projectDir and distDir in ensureInstrumentationSync when requestMeta.distDir is set and invalidates on overrides', () => {
+    class RealProjectPathRouteModule extends RouteModule<any, any> {
+      constructor() {
+        super({
+          definition: {
+            kind: RouteKind.APP_ROUTE,
+            page: '/api/paths/route',
+            pathname: '/api/paths',
+            filename: 'route.js',
+            bundlePath: 'app/api/paths/route',
+          },
+          userland: {},
+          distDir: '.next',
+          relativeProjectDir: '.',
+        })
+      }
+    }
+
+    const mod = new RealProjectPathRouteModule()
+    const cwd = process.cwd()
+    const distA = path.join(cwd, '.next-a')
+    const distB = path.join(cwd, 'nested', '.next-b')
+    const expectedProjectDir = path.join(cwd, '.')
+    const expectedDistA = path.relative(expectedProjectDir, distA)
+    const expectedDistB = path.relative(expectedProjectDir, distB)
+    const expectedNestedProjectDir = path.join(cwd, 'apps/web')
+    const expectedNestedDistB = path.relative(expectedNestedProjectDir, distB)
+
+    const joinSpy = jest.spyOn(path, 'join')
+    const relativeSpy = jest.spyOn(path, 'relative')
+    try {
+      const req1 = createReq('/api/paths')
+      addRequestMeta(req1, 'distDir', distA)
+      const res1 = mod.ensureInstrumentationSync(req1)
+      expect(res1.absoluteProjectDir).toBe(expectedProjectDir)
+      expect(mod.distDir).toBe(expectedDistA)
+
+      joinSpy.mockClear()
+      relativeSpy.mockClear()
+
+      // Warm repeat with the same distDir hits the cached tuple without calling path.join/relative.
+      const req2 = createReq('/api/paths')
+      addRequestMeta(req2, 'distDir', distA)
+      const res2 = mod.ensureInstrumentationSync(req2)
+      expect(res2.absoluteProjectDir).toBe(res1.absoluteProjectDir)
+      expect(joinSpy).not.toHaveBeenCalled()
+      expect(relativeSpy).not.toHaveBeenCalled()
+
+      // External mutation of this.distDir is still reconciled on warm hit.
+      mod.distDir = 'stale'
+      mod.ensureInstrumentationSync(req2)
+      expect(mod.distDir).toBe(expectedDistA)
+      expect(joinSpy).not.toHaveBeenCalled()
+      expect(relativeSpy).not.toHaveBeenCalled()
+
+      // Changing requestMeta.distDir invalidates the cache and updates this.distDir.
+      const req3 = createReq('/api/paths')
+      addRequestMeta(req3, 'distDir', distB)
+      const res3 = mod.ensureInstrumentationSync(req3)
+      expect(res3.absoluteProjectDir).toBe(expectedProjectDir)
+      expect(mod.distDir).toBe(expectedDistB)
+      expect(relativeSpy).toHaveBeenCalledTimes(1)
+
+      // Changing relativeProjectDir invalidates the cache as well.
+      const req4 = createReq('/api/paths')
+      addRequestMeta(req4, 'relativeProjectDir', 'apps/web')
+      addRequestMeta(req4, 'distDir', distB)
+      const res4 = mod.ensureInstrumentationSync(req4)
+      expect(res4.absoluteProjectDir).toBe(expectedNestedProjectDir)
+      expect(mod.distDir).toBe(expectedNestedDistB)
+    } finally {
+      joinSpy.mockRestore()
+      relativeSpy.mockRestore()
+    }
+  })
+
+  it('captures and restores outer user AsyncLocalStorage via fast AsyncResource without AsyncResource.bind', () => {
+    const nodeAsyncHooksSymbol = Symbol.for('@next/node-async-hooks')
+    const globalRecord = globalThis as typeof globalThis & {
+      AsyncLocalStorage?: unknown
+      [nodeAsyncHooksSymbol]?: unknown
+    }
+    const prevAls = globalRecord.AsyncLocalStorage
+    const prevEntry = globalRecord[nodeAsyncHooksSymbol]
+    const bindSpy = jest.spyOn(AsyncResource, 'bind')
+
+    try {
+      globalRecord.AsyncLocalStorage = AsyncLocalStorage
+      globalRecord[nodeAsyncHooksSymbol] = {
+        AsyncLocalStorage,
+        AsyncResource,
+      }
+
+      const outerAls = new AsyncLocalStorage<string>()
+      const innerAls = new AsyncLocalStorage<string>()
+
+      outerAls.run('outer-ctx', () => {
+        const snapshot = createSnapshot()
+        const bound = bindSnapshot((x: number) => ({
+          outer: outerAls.getStore(),
+          inner: innerAls.getStore(),
+          x,
+        }))
+
+        expect(bound.name).toBe('')
+        expect(bindSpy).not.toHaveBeenCalled()
+
+        innerAls.run('inner-ctx', () => {
+          outerAls.run('shadowed', () => {
+            expect(
+              snapshot(
+                (a: number, b: number) => ({
+                  outer: outerAls.getStore(),
+                  inner: innerAls.getStore(),
+                  sum: a + b,
+                }),
+                4,
+                5
+              )
+            ).toEqual({ outer: 'outer-ctx', inner: undefined, sum: 9 })
+
+            expect(bound(42)).toEqual({
+              outer: 'outer-ctx',
+              inner: undefined,
+              x: 42,
+            })
+          })
+        })
+      })
+    } finally {
+      bindSpy.mockRestore()
+      globalRecord.AsyncLocalStorage = prevAls
+      globalRecord[nodeAsyncHooksSymbol] = prevEntry
     }
   })
 })

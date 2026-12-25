@@ -33,6 +33,15 @@ function getLocalSpanRecorder(): LocalSpanRecorder | undefined {
 const { context, propagation, trace, SpanStatusCode, SpanKind, ROOT_CONTEXT } =
   api
 
+// Bundlers such as Turbopack can minify `NoopTracerProvider` to an anonymous
+// class expression (`b.NoopTracerProvider = class { ... }`), clearing
+// `constructor.name`. Capture the local API's default no-op delegate once so
+// `isOpenTelemetryEnabled()` stays accurate after minification.
+const DEFAULT_NOOP_TRACER_PROVIDER =
+  typeof api.ProxyTracerProvider === 'function'
+    ? new api.ProxyTracerProvider().getDelegate()
+    : undefined
+
 export class BubbledError extends Error {
   constructor(
     public readonly bubble?: boolean,
@@ -272,8 +281,11 @@ class NextTracerImpl implements NextTracer {
       return true
     }
 
+    const delegate = tracerProvider.getDelegate?.()
     return (
-      tracerProvider.getDelegate?.()?.constructor?.name !== 'NoopTracerProvider'
+      (DEFAULT_NOOP_TRACER_PROVIDER === undefined ||
+        delegate !== DEFAULT_NOOP_TRACER_PROVIDER) &&
+      delegate?.constructor?.name !== 'NoopTracerProvider'
     )
   }
 

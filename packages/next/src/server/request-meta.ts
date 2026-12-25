@@ -97,6 +97,13 @@ export interface RequestMeta {
   middlewareCookie?: string[]
 
   /**
+   * Precomputed `Vary` header for direct App Route invocations, applied when
+   * the response is sent so the buffered fast path can pass it directly to
+   * `writeHead()` without pre-populating Node's outgoing header map.
+   */
+  defaultVaryHeader?: string
+
+  /**
    * The match on the request for a given route.
    */
   match?: RouteMatch

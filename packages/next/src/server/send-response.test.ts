@@ -990,4 +990,175 @@ describe('sendResponse', () => {
     expect(wrappedRes.headers.get('vary')).toBe('rsc')
     expect(await wrappedRes.json()).toEqual({ wrapped: true })
   })
+
+  it('passes defaultVaryHeader directly to native writeHead without mutating res headers and merges user Vary safely', async () => {
+    const defaultVary = 'rsc, next-router-state-tree'
+    let nativeHadPresetHeaders: boolean | undefined
+    let wrappedSawVaryInGetHeader: string | number | string[] | undefined
+
+    server = http.createServer(async (req, res) => {
+      const nodeReq = new NodeNextRequest(req)
+      const nodeRes = new NodeNextResponse(res)
+
+      if (req.url === '/fast-buffered') {
+        nativeHadPresetHeaders = res.getHeaderNames().length > 0
+        await sendResponseSyncOrAsync(
+          nodeReq,
+          nodeRes,
+          NextResponse.json({ ok: true }, { headers: { Vary: 'Origin' } }),
+          undefined,
+          false,
+          defaultVary
+        )
+        return
+      }
+
+      if (req.url === '/fast-dedup') {
+        await sendResponseSyncOrAsync(
+          nodeReq,
+          nodeRes,
+          NextResponse.json({ ok: true }, { headers: { vary: defaultVary } }),
+          undefined,
+          false,
+          defaultVary
+        )
+        return
+      }
+
+      if (req.url === '/fast-stream') {
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode('streamed-vary'))
+            controller.close()
+          },
+        })
+        await sendResponseSyncOrAsync(
+          nodeReq,
+          nodeRes,
+          new Response(stream, {
+            headers: { 'content-type': 'text/plain', Vary: 'Accept-Language' },
+          }),
+          undefined,
+          false,
+          defaultVary
+        )
+        return
+      }
+
+      if (req.url === '/wrapped-writehead') {
+        const origWriteHead = res.writeHead
+        res.writeHead = function (
+          this: http.ServerResponse,
+          ...args: unknown[]
+        ) {
+          wrappedSawVaryInGetHeader = this.getHeader('vary')
+          return (
+            origWriteHead as (
+              this: http.ServerResponse,
+              ...a: unknown[]
+            ) => http.ServerResponse
+          ).apply(this, args)
+        } as typeof res.writeHead
+        await sendResponseSyncOrAsync(
+          nodeReq,
+          nodeRes,
+          NextResponse.json({ wrapped: true }),
+          undefined,
+          false,
+          defaultVary
+        )
+        return
+      }
+
+      if (req.url === '/head-method') {
+        await sendResponseSyncOrAsync(
+          nodeReq,
+          nodeRes,
+          NextResponse.json({ ok: true }),
+          undefined,
+          false,
+          defaultVary
+        )
+        return
+      }
+    })
+
+    const baseUrl = await listen(server)
+
+    const fastBuf = await fetch(`${baseUrl}/fast-buffered`)
+    expect(nativeHadPresetHeaders).toBe(false)
+    expect(fastBuf.status).toBe(200)
+    expect(fastBuf.headers.get('vary')).toBe(
+      'rsc, next-router-state-tree, Origin'
+    )
+    expect(await fastBuf.json()).toEqual({ ok: true })
+
+    const dedup = await fetch(`${baseUrl}/fast-dedup`)
+    expect(dedup.headers.get('vary')).toBe(defaultVary)
+
+    const fastStream = await fetch(`${baseUrl}/fast-stream`)
+    expect(fastStream.status).toBe(200)
+    expect(fastStream.headers.get('vary')).toBe(
+      'rsc, next-router-state-tree, Accept-Language'
+    )
+    expect(await fastStream.text()).toBe('streamed-vary')
+
+    const wrapped = await fetch(`${baseUrl}/wrapped-writehead`)
+    expect(wrappedSawVaryInGetHeader).toBe(defaultVary)
+    expect(wrapped.headers.get('vary')).toBe(defaultVary)
+
+    const headRes = await fetch(`${baseUrl}/head-method`, { method: 'HEAD' })
+    expect(headRes.status).toBe(200)
+    expect(headRes.headers.get('vary')).toBe(defaultVary)
+    expect(await headRes.text()).toBe('')
+  })
+
+  it('completes sendResponseSyncOrAsync synchronously when res.end finishes synchronously without detached mode', async () => {
+    let writableFinished = false
+    let headStatus = 0
+    let endedBody: unknown
+    const mockRes = {
+      statusCode: 200,
+      statusMessage: '',
+      errored: null,
+      destroyed: false,
+      get writableFinished() {
+        return writableFinished
+      },
+      getHeaderNames: () => [],
+      hasHeader: () => false,
+      getHeader: () => undefined,
+      setHeader: () => {},
+      writeHead(status: number) {
+        headStatus = status
+        return this
+      },
+      end(body?: unknown) {
+        endedBody = body
+        writableFinished = true
+        return this
+      },
+      on: jest.fn(),
+      once: jest.fn(),
+      off: jest.fn(),
+    } as unknown as http.ServerResponse
+
+    const ret = sendResponseSyncOrAsync(
+      new NodeNextRequest({
+        method: 'GET',
+        url: '/sync',
+        headers: {},
+      } as unknown as http.IncomingMessage),
+      new NodeNextResponse(mockRes),
+      NextResponse.json({ sync: true }),
+      undefined,
+      false
+    )
+
+    expect(ret).toBeUndefined()
+    expect(headStatus).toBe(200)
+    expect(endedBody).toBe('{"sync":true}')
+    expect(mockRes.on).not.toHaveBeenCalled()
+    expect(mockRes.once).not.toHaveBeenCalled()
+  })
 })

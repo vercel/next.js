@@ -588,26 +588,55 @@ export default class NextNodeServer extends BaseServer<
   private readonly routeModules = new Map<string, GenericComponentMod>()
 
   /** @internal Invoke the selected Node entrypoint with this server's request lifecycle. */
-  public async invokeRouteModule(
+  public invokeRouteModule(
     filename: string,
     req: IncomingMessage,
     res: ServerResponse,
     requestMeta: RequestMeta
-  ) {
-    // App Routes invoked here skip renderToResponseWithComponents. Apply the
-    // same Vary and Next-URL policy before user code observes the request.
+  ): Promise<void | null> {
+    const entry = this.routeModules.get(filename)
+    if (!entry) {
+      return this.invokeRouteModuleCold(filename, req, res, requestMeta)
+    }
+    try {
+      // App Routes invoked here skip renderToResponseWithComponents. Compute
+      // the same Vary and Next-URL policy without mutating `res` eagerly so
+      // buffered responses can pass `Vary` directly to `writeHead()`.
+      if (
+        requestMeta.match?.definition.kind === RouteKind.APP_ROUTE &&
+        requestMeta.invokePath
+      ) {
+        requestMeta.defaultVaryHeader = this.resolveAppRouteVaryHeader(
+          req,
+          requestMeta.invokePath
+        )
+      }
+      return entry.handler(req, res, {
+        requestMeta,
+        waitUntil: this.getWaitUntil(),
+      })
+    } catch (err) {
+      return Promise.reject(err)
+    }
+  }
+
+  private async invokeRouteModuleCold(
+    filename: string,
+    req: IncomingMessage,
+    res: ServerResponse,
+    requestMeta: RequestMeta
+  ): Promise<void | null> {
     if (
       requestMeta.match?.definition.kind === RouteKind.APP_ROUTE &&
       requestMeta.invokePath
     ) {
       this.setVaryHeader(req, res, true, requestMeta.invokePath)
     }
-    let entry = this.routeModules.get(filename)
-    if (!entry) {
-      entry = await new NodeModuleLoader().load<GenericComponentMod>(filename)
-      if (!this.isDev && !this.minimalMode) {
-        this.routeModules.set(filename, entry)
-      }
+    const entry = await new NodeModuleLoader().load<GenericComponentMod>(
+      filename
+    )
+    if (!this.isDev && !this.minimalMode) {
+      this.routeModules.set(filename, entry)
     }
     return entry.handler(req, res, {
       requestMeta,
@@ -2394,6 +2423,10 @@ export default class NextNodeServer extends BaseServer<
 
     // TODO(after): warn if the process exits before these are awaited
     this.onServerClose(() => awaiter.awaiting())
+
+    ;(awaiter.waitUntil as unknown as Record<symbol, unknown>)[
+      Symbol.for('next.deferredCloseWaitUntil')
+    ] = true
 
     return awaiter.waitUntil
   }

@@ -892,6 +892,58 @@ describe('AfterContext', () => {
       await flushed
       expect(write).toHaveBeenCalledTimes(1)
     })
+
+    it('skips eager waitUntil registration on clean requests when waitUntil supports deferred close registration, and still flushes late revalidations in registration context', async () => {
+      const completions: Promise<unknown>[] = []
+      const deferredWaitUntil = Object.assign(
+        (promise: Promise<unknown>) => {
+          completions.push(promise)
+        },
+        { [Symbol.for('next.deferredCloseWaitUntil')]: true }
+      )
+
+      // 1. Clean request: zero waitUntil registrations before or after close.
+      const cleanClose = createOnClose()
+      const cleanAfter = new AfterContext({
+        waitUntil: deferredWaitUntil,
+        onClose: cleanClose.onClose,
+        onTaskError: undefined,
+      })
+      const cleanStore = createMockWorkStore(cleanAfter)
+      expect(cleanAfter.executeRevalidations(cleanStore)).toBe(false)
+      expect(completions).toHaveLength(0)
+      cleanClose.triggerOnClose()
+      expect(completions).toHaveLength(0)
+
+      // 2. Late detached revalidation after empty initial flush: registers waitUntil at close in registration ALS context.
+      let observedStore: WorkStore | undefined
+      const lateClose = createOnClose()
+      const lateAfter = new AfterContext({
+        waitUntil: deferredWaitUntil,
+        onClose: lateClose.onClose,
+        onTaskError: undefined,
+      })
+      const lateWrite = createPromiseWithResolvers<void>()
+      const lateStore = createMockWorkStore(lateAfter, {
+        incrementalCache: {
+          revalidateTag: async () => {
+            observedStore = workAsyncStorage.getStore()
+            await lateWrite.promise
+          },
+        },
+      })
+      workAsyncStorage.run(lateStore, () => {
+        expect(lateAfter.executeRevalidations(lateStore)).toBe(false)
+      })
+      expect(completions).toHaveLength(0)
+
+      lateStore.pendingRevalidatedTags = [{ tag: 'late-tag', revalidatedAt: 1 }]
+      lateClose.triggerOnClose()
+      expect(completions).toHaveLength(1)
+      expect(observedStore).toBe(lateStore)
+      lateWrite.resolve()
+      await completions[0]
+    })
   })
 })
 

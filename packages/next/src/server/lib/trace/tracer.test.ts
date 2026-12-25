@@ -8,6 +8,7 @@ import type {
   TextMapGetter,
   TextMapPropagator,
   TextMapSetter,
+  TracerProvider,
 } from '@opentelemetry/api'
 import type { WorkStore } from '../../app-render/work-async-storage.external'
 import type { WorkUnitStore } from '../../app-render/work-unit-async-storage.external'
@@ -1294,5 +1295,47 @@ describe('recordSpanError', () => {
     expect(span.recordException).not.toHaveBeenCalled()
     expect(span.setStatus).not.toHaveBeenCalled()
     expect(span.end).not.toHaveBeenCalled()
+  })
+})
+
+describe('isOpenTelemetryEnabled', () => {
+  afterEach(() => {
+    trace.disable()
+    jest.restoreAllMocks()
+  })
+
+  it('treats the default NoopTracerProvider delegate as disabled even when constructor.name is minified away', () => {
+    trace.disable()
+    const defaultDelegate = (
+      trace.getTracerProvider() as unknown as {
+        getDelegate: () => { constructor: Function }
+      }
+    ).getDelegate()
+    const origNameDesc = Object.getOwnPropertyDescriptor(
+      defaultDelegate.constructor,
+      'name'
+    )
+    Object.defineProperty(defaultDelegate.constructor, 'name', {
+      value: '',
+      configurable: true,
+    })
+    try {
+      expect(defaultDelegate.constructor.name).toBe('')
+      expect(getTracer().isOpenTelemetryEnabled()).toBe(false)
+      expect(getTracer().isTracingActive()).toBe(false)
+
+      trace.setGlobalTracerProvider({
+        getTracer: () => ({
+          startSpan: jest.fn(),
+          startActiveSpan: jest.fn(),
+        }),
+      } as unknown as TracerProvider)
+      expect(getTracer().isOpenTelemetryEnabled()).toBe(true)
+      expect(getTracer().isTracingActive()).toBe(true)
+    } finally {
+      if (origNameDesc) {
+        Object.defineProperty(defaultDelegate.constructor, 'name', origNameDesc)
+      }
+    }
   })
 })

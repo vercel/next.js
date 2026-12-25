@@ -2,14 +2,23 @@
 // for later imports to work properly.
 
 // expose AsyncLocalStorage on global for react usage if it isn't already provided by the environment
-// TODO(as-any): pre-existing cast, not yet reviewed
-// eslint-disable-next-line @next/internal/no-as-any
-if (typeof (globalThis as any).AsyncLocalStorage !== 'function') {
-  const { AsyncLocalStorage } =
-    require('async_hooks') as typeof import('async_hooks')
-  // TODO(as-any): pre-existing cast, not yet reviewed
-  // eslint-disable-next-line @next/internal/no-as-any
-  ;(globalThis as any).AsyncLocalStorage = AsyncLocalStorage
+const NODE_ASYNC_HOOKS_SYMBOL = Symbol.for('@next/node-async-hooks')
+const asyncHooks = require('async_hooks') as typeof import('async_hooks')
+const globalWithAsyncHooks = globalThis as typeof globalThis & {
+  AsyncLocalStorage?: typeof asyncHooks.AsyncLocalStorage
+  [NODE_ASYNC_HOOKS_SYMBOL]?: {
+    AsyncLocalStorage: typeof asyncHooks.AsyncLocalStorage
+    AsyncResource: typeof asyncHooks.AsyncResource
+  }
+}
+
+if (typeof globalWithAsyncHooks.AsyncLocalStorage !== 'function') {
+  globalWithAsyncHooks.AsyncLocalStorage = asyncHooks.AsyncLocalStorage
+}
+
+globalWithAsyncHooks[NODE_ASYNC_HOOKS_SYMBOL] = {
+  AsyncLocalStorage: asyncHooks.AsyncLocalStorage,
+  AsyncResource: asyncHooks.AsyncResource,
 }
 
 if (typeof globalThis.WebSocket !== 'function') {
