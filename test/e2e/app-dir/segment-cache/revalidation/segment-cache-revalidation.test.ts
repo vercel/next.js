@@ -53,6 +53,15 @@ describe('segment cache (revalidation)', () => {
     server?.close()
   })
 
+  async function pauseClock(page: Playwright.Page) {
+    // `page.clock.install()` leaves fake timers running in real time; pause at
+    // the installed timestamp so the 300ms cooldown cannot expire between `act`
+    // scopes.
+    const now = Date.now()
+    await page.clock.install({ time: now })
+    await page.clock.pauseAt(now)
+  }
+
   it('evict client cache when Server Action calls revalidatePath', async () => {
     let act: ReturnType<typeof createRouterAct>
     let page: Playwright.Page
@@ -77,21 +86,25 @@ describe('segment cache (revalidation)', () => {
       }
     )
 
-    // The action invalidates the cache and starts a cooldown. Listen for
-    // the re-prefetch before submitting the action: clock.install() does
-    // not pause timers, so the cooldown can expire between act scopes.
+    // Install and pause fake timers — freezes the 300ms cooldown setTimeout
+    await pauseClock(page)
+
+    // Perform an action that calls revalidatePath. This should cause the
+    // corresponding entry to be evicted from the client cache, and a new
+    // prefetch to be requested.
+    await act(async () => {
+      const revalidateByPath = await browser.elementById('revalidate-by-path')
+      await revalidateByPath.click()
+    })
+
+    // Advance past cooldown inside act() to intercept the re-prefetch
     await act(
       async () => {
-        await Promise.all([
-          page.waitForRequest(
-            (req) => new URL(req.url()).pathname === '/greeting'
-          ),
-          act(async () => {
-            await browser.elementById('revalidate-by-path').click()
-          }),
-        ])
+        await page.clock.fastForward(300)
       },
-      { includes: 'random-greeting [1]' }
+      {
+        includes: 'random-greeting [1]',
+      }
     )
     TestLog.assert(['REQUEST: random-greeting'])
 
@@ -134,21 +147,25 @@ describe('segment cache (revalidation)', () => {
       }
     )
 
-    // The action invalidates the cache and starts a cooldown. Listen for
-    // the re-prefetch before submitting the action: clock.install() does
-    // not pause timers, so the cooldown can expire between act scopes.
+    // Install and pause fake timers — freezes the 300ms cooldown setTimeout
+    await pauseClock(page)
+
+    // Perform an action that calls revalidatePath. This should cause the
+    // corresponding entry to be evicted from the client cache, and a new
+    // prefetch to be requested.
+    await act(async () => {
+      const revalidateByPath = await browser.elementById('revalidate-by-path')
+      await revalidateByPath.click()
+    })
+
+    // Advance past cooldown inside act() to intercept the re-prefetch
     await act(
       async () => {
-        await Promise.all([
-          page.waitForRequest(
-            (req) => new URL(req.url()).pathname === '/greeting'
-          ),
-          act(async () => {
-            await browser.elementById('revalidate-by-path').click()
-          }),
-        ])
+        await page.clock.fastForward(300)
       },
-      { includes: 'random-greeting [1]' }
+      {
+        includes: 'random-greeting [1]',
+      }
     )
     TestLog.assert(['REQUEST: random-greeting'])
 
@@ -193,21 +210,25 @@ describe('segment cache (revalidation)', () => {
       }
     )
 
-    // The action invalidates the cache and starts a cooldown. Listen for
-    // the re-prefetch before submitting the action: clock.install() does
-    // not pause timers, so the cooldown can expire between act scopes.
+    // Install and pause fake timers — freezes the 300ms cooldown setTimeout
+    await pauseClock(page)
+
+    // Perform an action that calls revalidatePath. This should cause the
+    // corresponding entry to be evicted from the client cache, and a new
+    // prefetch to be requested.
+    await act(async () => {
+      const revalidateByPath = await browser.elementById('revalidate-by-path')
+      await revalidateByPath.click()
+    })
+
+    // Advance past cooldown inside act() to intercept the re-prefetch
     await act(
       async () => {
-        await Promise.all([
-          page.waitForRequest(
-            (req) => new URL(req.url()).pathname === '/greeting'
-          ),
-          act(async () => {
-            await browser.elementById('revalidate-by-path').click()
-          }),
-        ])
+        await page.clock.fastForward(300)
       },
-      { includes: 'random-greeting [1]' }
+      {
+        includes: 'random-greeting [1]',
+      }
     )
     TestLog.assert(['REQUEST: random-greeting'])
 
@@ -375,39 +396,16 @@ describe('segment cache (revalidation)', () => {
       }
     )
 
-    const revalidateByPath = await browser.elementById('revalidate-by-path')
-
-    // Install fake timers and pause the clock so the 300ms cooldown
-    // setTimeout in the browser is frozen until we explicitly advance it.
-    // Do not wrap the click in `act()` while the clock is paused, because
-    // `router-act` waits on `requestIdleCallback`, which Playwright freezes
-    // alongside `setTimeout`.
-    const now = Date.now()
-    await page.clock.install({ time: now })
-    await page.clock.pauseAt(now)
-
-    await page.evaluate(() => {
-      const origSetTimeout = window.setTimeout
-      const win = window as Window & { __cooldownScheduled?: Promise<void> }
-      win.__cooldownScheduled = new Promise<void>((resolve) => {
-        window.setTimeout = ((...args: Parameters<typeof setTimeout>) => {
-          if (args[1] === 300) {
-            window.setTimeout = origSetTimeout
-            resolve()
-          }
-          return Reflect.apply(origSetTimeout, window, args)
-        }) as typeof setTimeout
-      })
-    })
+    // Install and pause fake timers so the 300ms cooldown setTimeout in the
+    // browser is frozen until we explicitly advance the clock.
+    await pauseClock(page)
 
     // Perform an action that calls revalidatePath. This triggers a 300ms
     // cooldown before any new prefetch requests can be made.
-    await revalidateByPath.click()
-    await page.evaluate(
-      () =>
-        (window as Window & { __cooldownScheduled?: Promise<void> })
-          .__cooldownScheduled
-    )
+    await act(async () => {
+      const revalidateByPath = await browser.elementById('revalidate-by-path')
+      await revalidateByPath.click()
+    })
 
     // The cooldown timer is frozen, so no prefetch should have occurred.
     TestLog.assert([])
@@ -416,13 +414,13 @@ describe('segment cache (revalidation)', () => {
     await page.clock.fastForward(150)
     TestLog.assert([])
 
-    // Advance past the cooldown (300ms total) and resume the clock so
-    // `act()`'s `requestIdleCallback` can settle while intercepting the
-    // re-prefetch request.
+    // Advance past the cooldown (300ms total). This fires the cooldown
+    // callback, which triggers a re-prefetch. Use act() to intercept
+    // the prefetch request and ensure the response is fully delivered
+    // to the browser.
     await act(
       async () => {
         await page.clock.fastForward(150)
-        await page.clock.resume()
       },
       {
         includes: 'random-greeting [1]',

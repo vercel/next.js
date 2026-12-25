@@ -190,8 +190,24 @@ export function createRouterAct(
       try {
         await page.evaluate(
           () =>
-            new Promise<void>((res) =>
-              requestIdleCallback(() => res(), {
+            new Promise<void>((res) => {
+              // Playwright's `page.clock.pauseAt()` pauses global
+              // `requestIdleCallback`, which would hang `act()`. Prefer the
+              // native `requestIdleCallback` saved by Playwright's clock when
+              // present so `act()` still settles real browser tasks without
+              // advancing fake timers.
+              const scheduleIdle =
+                (
+                  globalThis as typeof globalThis & {
+                    __pwClock?: {
+                      builtins?: {
+                        requestIdleCallback?: typeof requestIdleCallback
+                      }
+                    }
+                  }
+                ).__pwClock?.builtins?.requestIdleCallback ??
+                requestIdleCallback
+              scheduleIdle(() => res(), {
                 // Add a timeout option to prevents the callback from being
                 // backgrounded indefinitely. Not sure why this happens but
                 // without it, the callback will never fire.
@@ -211,7 +227,7 @@ export function createRouterAct(
                 // script into each test app that needs it.
                 timeout: 100,
               })
-            )
+            })
         )
         return
       } catch (err) {
