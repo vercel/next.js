@@ -725,6 +725,15 @@ mod tests {
             export_value_statement("__turbopack_export_value__(() => { return 1 })"),
             Some(0)
         );
+        // Object-literal methods, getters and setters have their own `this` and
+        // `return` scope.
+        assert_eq!(
+            export_value_statement(
+                "__turbopack_export_value__({ m() { return this.a }, get b() { return this.a }, \
+                 set b(v) { this.a = v; return } })"
+            ),
+            Some(0)
+        );
     }
 
     #[test]

@@ -42,6 +42,20 @@ it('should keep returning the namespace from require of async ES modules', async
   expect(ns.x).toBe(1)
 })
 
+// An unhandled rejection fails the test, so these also check that a rejected module is reported
+// only to its consumers.
+it('should reject require of rejected async modules', async () => {
+  const promise = require('./async-reject.js')
+  expect(require('./async-reject.js')).toBe(promise)
+  await expect(promise).rejects.toThrow('async export value rejected')
+})
+
+it('should reject async modules depending on rejected async modules', async () => {
+  await expect(import('./async-reject-importer.js')).rejects.toThrow(
+    'async export value rejected'
+  )
+})
+
 it('should return a namespace with the value as default from import() of async modules', async () => {
   const ns = await import('./async-value.js')
   expect(ns.default).toBe(asyncValue)
