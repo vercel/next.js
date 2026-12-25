@@ -153,7 +153,7 @@ export const installTemplate = async ({
   if (agentFeedback) {
     configContent = configContent.replace(
       "/* config options here */\n",
-      "/* config options here */\n  experimental: {\n    agentFeedback: true,\n  },\n",
+      "/* config options here */\n  agentFeedback: true,\n",
     );
   }
 

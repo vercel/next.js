@@ -132,6 +132,8 @@ Maximum time before the server must regenerate cached content.
 cacheLife({ expire: 3600 }) // 1 hour
 ```
 
+> **Good to know**: In development, an entry with an `expire` under 5 minutes is kept for 5 minutes. A reload during that time serves the previous value and regenerates the entry in the background.
+
 ### Preset cache profiles
 
 If you don't specify a profile, Next.js uses the `default` profile. We recommend explicitly setting a profile to make caching behavior clear.
