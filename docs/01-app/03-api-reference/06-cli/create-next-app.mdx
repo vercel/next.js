@@ -42,7 +42,8 @@ The following options are available:
 | `--eslint`                              | Initialize with ESLint config                                     |
 | `--biome`                               | Initialize with Biome config                                      |
 | `--no-linter`                           | Skip linter configuration                                         |
-| `--app`                                 | Initialize as an App Router project                               |
+| `--app`                                 | Initialize as an App Router project (default)                     |
+| `--no-app`                              | Initialize as a Pages Router project                              |
 | `--api`                                 | Initialize a project with only route handlers                     |
 | `--src-dir`                             | Initialize inside a `src/` directory                              |
 | `--rspack`                              | Enable Rspack as the bundler                                      |
@@ -110,6 +111,26 @@ Would you like to help improve Next.js by letting agents prepare anonymized feed
 ```
 
 After the prompts, `create-next-app` will create a folder with your project name and install the required dependencies.
+
+### With the Pages Router
+
+The default template uses the App Router. Pass `--no-app` to create a project with the Pages Router.
+
+```bash package="pnpm"
+pnpm create next-app my-app --no-app
+```
+
+```bash package="npm"
+npx create-next-app@latest my-app --no-app
+```
+
+```bash package="yarn"
+yarn create next-app my-app --no-app
+```
+
+```bash package="bun"
+bunx create-next-app@latest my-app --no-app
+```
 
 ### Linter Options
 
