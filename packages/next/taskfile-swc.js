@@ -176,6 +176,14 @@ if ((typeof exports.default === 'function' || (typeof exports.default === 'objec
             return sourceIndex
           }
         )
+        if (process.env.NEXT_DEBUG_INTERNALS !== 'true') {
+          // Keep empty placeholders rather than omitting `sourcesContent` so
+          // Turbopack's `resolve_source_map_sources` skips disk lookups for
+          // unpublished `src/` paths during `next dev`.
+          sourceMapPayload.sourcesContent = sourceMapPayload.sources.map(
+            () => ''
+          )
+        }
 
         // add sourcemap to `files` array
         this._.files.push({
