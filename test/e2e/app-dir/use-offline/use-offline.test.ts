@@ -1,7 +1,7 @@
 import { nextTestSetup } from 'e2e-utils'
 import type * as Playwright from 'playwright'
 import { createRouterAct } from 'router-act'
-import { retry } from 'next-test-utils'
+import { retry, waitFor } from 'next-test-utils'
 
 // @force-gate prefetching
 // @force-gate useOffline
@@ -83,6 +83,49 @@ describe('useOffline', () => {
 
     // useOffline() should return false after reconnection
     expect(await browser.elementById('offline-status').text()).toBe('online')
+  })
+
+  it('loads a client component whose chunk failed to load while offline', async () => {
+    let act: ReturnType<typeof createRouterAct>
+    let page: Playwright.Page
+    const browser = await next.browser('/', {
+      beforePageLoad(p: Playwright.Page) {
+        page = p
+        act = createRouterAct(p)
+      },
+    })
+
+    await act(async () => {
+      const toggle = await browser.elementByCss(
+        'input[data-link-accordion="/with-client-component"]'
+      )
+      await toggle.click()
+    })
+
+    await goOffline(page!)
+
+    const link = await browser.elementByCss('a[href="/with-client-component"]')
+    await link.click()
+
+    // The prefetched shell commits while offline, so the chunk of the client
+    // component rendered behind the Suspense boundary is requested and fails.
+    await retry(async () => {
+      expect(
+        await browser.elementById('with-client-component-content').text()
+      ).toContain('Page with a client component')
+    })
+
+    // Stay offline long enough for the chunk request to fail before the
+    // connection comes back.
+    await waitFor(1500)
+
+    await goOnline(page!)
+
+    await retry(async () => {
+      expect(await browser.elementById('client-content').text()).toBe(
+        'Client component loaded'
+      )
+    })
   })
 
   it('shows offline indicator even without prefetch data', async () => {
