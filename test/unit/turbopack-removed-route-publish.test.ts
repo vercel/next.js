@@ -420,6 +420,191 @@ describe('Turbopack route removed while compiling', () => {
     expect(await hotReloader.getCompilationErrors('/healthy/page')).toEqual([])
   })
 
+  describe('with experimental.deferredEntries', () => {
+    async function createDeferredEntriesReloader(routes: Map<string, Route>) {
+      tempDir = mkdtempSync(join(tmpdir(), 'next-hmr-deferred-entries-'))
+      distDir = join(tempDir, '.next')
+      cleanupFns = []
+
+      entrypointsStream = createStream<TurbopackResult<RawEntrypointsPayload>>()
+      entrypointsStream.emit(createEntrypoints(routes))
+
+      currentCreateProject = jest.fn().mockResolvedValue({
+        value: {
+          entrypointsSubscribe: () => entrypointsStream.iterator,
+          compilationEventsSubscribe: () => createStream().iterator,
+          updateInfoSubscribe: () => createStream().iterator,
+          hmrEvents: () => createStream().iterator,
+          clientHmrEvents: () => createStream().iterator,
+          hmrIdentifiersSubscribe: () => createStream().iterator,
+          getSourceMapSync: () => null,
+          onExit: jest.fn().mockResolvedValue(undefined),
+          shutdown: jest.fn().mockResolvedValue(undefined),
+        },
+        issues: [],
+      })
+
+      hotReloader = await createHotReloaderTurbopack(
+        {
+          dir: tempDir,
+          isSrcDir: false,
+          appDir: join(tempDir, 'app'),
+          pagesDir: join(tempDir, 'pages'),
+          nextConfig: {
+            distDir: '.next',
+            pageExtensions: ['tsx', 'ts', 'jsx', 'js'],
+            images: { unoptimized: false },
+            experimental: { deferredEntries: ['/deferred'] },
+            turbopack: {},
+            logging: {},
+          },
+          fsChecker: {
+            rewrites: { beforeFiles: [], afterFiles: [], fallback: [] },
+            previewProps: {
+              previewModeId: 'test',
+              previewModeSigningKey: 'test',
+              previewModeEncryptionKey: 'test',
+            },
+            appFiles: new Set<string>(),
+            pageFiles: new Set<string>(),
+            getDynamicRoutes: () => [],
+          },
+          telemetry: { record: jest.fn() },
+          hasVulnerabilityInsight: Promise.resolve(false),
+          onDevServerCleanup: (fn: () => Promise<void>) => cleanupFns.push(fn),
+        },
+        {
+          actualMiddlewareFile: undefined,
+          actualInstrumentationHookFile: undefined,
+          appPathRoutes: undefined,
+          middleware: undefined,
+          hasAppNotFound: false,
+          interceptionRoutes: undefined,
+          setAppIsrStatus: undefined,
+          resetFetch: jest.fn(),
+        },
+        distDir,
+        jest.fn(),
+        { unlock: jest.fn().mockResolvedValue(undefined) }
+      )
+    }
+
+    // Fake timers keep the deferred entry's 100ms polling from running on its
+    // own, so a page that waits forever fails the test instead of hanging it.
+    beforeEach(() => {
+      jest.useFakeTimers()
+    })
+
+    afterEach(() => {
+      jest.clearAllTimers()
+      jest.useRealTimers()
+    })
+
+    async function expectToSettleWithin<T>(promise: Promise<T>, ms: number) {
+      let settled = false
+      promise.then(
+        () => {
+          settled = true
+        },
+        () => {
+          settled = true
+        }
+      )
+      await jest.advanceTimersByTimeAsync(ms)
+      expect(settled).toBe(true)
+      await promise
+    }
+
+    it.each([
+      {
+        name: 'the pages error page',
+        ensure: {
+          page: '/_error',
+          definition: {
+            page: '/_error',
+            bundlePath: 'pages/_error',
+            filename: '',
+          },
+        },
+        rejects: undefined,
+      },
+      {
+        name: 'a missing route',
+        ensure: {
+          page: '/missing/page',
+          isApp: true,
+          definition: {
+            page: '/missing/page',
+            bundlePath: 'app/missing/page',
+            filename: '',
+          },
+        },
+        rejects: PageNotFoundError,
+      },
+      {
+        name: 'a mis-matched route type',
+        ensure: {
+          page: '/pages-route',
+          isApp: true,
+          definition: {
+            page: '/pages-route',
+            bundlePath: 'pages/pages-route',
+            filename: '',
+          },
+        },
+        rejects: 'mis-matched route type',
+      },
+    ])(
+      'builds a deferred page after ensuring $name',
+      async ({ ensure, rejects }) => {
+        const deferredEndpoint = createEndpoint()
+        const deferredRoute: Route = {
+          type: 'app-page',
+          pages: [
+            {
+              originalName: '/deferred/page',
+              htmlEndpoint: deferredEndpoint,
+              rscHmrEndpoint: deferredEndpoint,
+            },
+          ],
+        }
+        const pagesRoute: Route = {
+          type: 'page',
+          htmlEndpoint: createEndpoint(),
+          dataEndpoint: createEndpoint(),
+        }
+        await createDeferredEntriesReloader(
+          new Map<string, Route>([
+            ['/deferred', deferredRoute],
+            ['/pages-route', pagesRoute],
+          ])
+        )
+
+        const ensured = hotReloader.ensurePage({ url: ensure.page, ...ensure })
+        if (rejects) {
+          await expect(ensured).rejects.toThrow(rejects)
+        } else {
+          await ensured
+        }
+
+        await expectToSettleWithin(
+          hotReloader.ensurePage({
+            page: '/deferred/page',
+            isApp: true,
+            url: '/deferred',
+            definition: {
+              page: '/deferred/page',
+              bundlePath: 'app/deferred/page',
+              filename: join(tempDir, 'app/deferred/page.tsx'),
+            },
+          }),
+          2000
+        )
+        expect(deferredEndpoint.writeToDisk).toHaveBeenCalledTimes(1)
+      }
+    )
+  })
+
   function createHandleRouteOptions() {
     const manifestLoader = {
       loadBuildManifest: jest.fn(),

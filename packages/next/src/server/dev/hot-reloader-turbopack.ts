@@ -2459,6 +2459,7 @@ export async function createHotReloaderTurbopack(
           }
 
           // Check if this is a deferred entry and wait for non-deferred entries first
+          let isNonDeferredEntry = false
           if (hasDeferredEntriesConfig) {
             const isDeferred = isDeferredEntry(
               routeDef.page,
@@ -2467,8 +2468,11 @@ export async function createHotReloaderTurbopack(
             if (isDeferred) {
               await processDeferredEntry()
             } else {
-              // Track non-deferred entry as building
-              nonDeferredBuildingEntries.add(routeDef.page)
+              // Tracked as building inside the try blocks below, whose
+              // finally removes it again. An early return or throw before
+              // them must not leave it in the set, or deferred entries wait
+              // forever.
+              isNonDeferredEntry = true
             }
           }
 
@@ -2491,6 +2495,9 @@ export async function createHotReloaderTurbopack(
             const finishBuilding = startBuilding(pathname, requestUrl, false)
             let succeeded = false
             try {
+              if (isNonDeferredEntry) {
+                nonDeferredBuildingEntries.add(routeDef.page)
+              }
               await handlePagesErrorRoute({
                 currentEntryIssues,
                 entrypoints: currentEntrypoints,
@@ -2511,6 +2518,9 @@ export async function createHotReloaderTurbopack(
               succeeded = true
             } finally {
               finishBuilding(succeeded)
+              if (isNonDeferredEntry) {
+                nonDeferredBuildingEntries.delete(routeDef.page)
+              }
             }
             return
           }
@@ -2559,6 +2569,10 @@ export async function createHotReloaderTurbopack(
           let serverHmrEntryPaths: string[] = []
           let succeeded = false
           try {
+            if (isNonDeferredEntry) {
+              // Track non-deferred entry as building
+              nonDeferredBuildingEntries.add(routeDef.page)
+            }
             await handleRouteType({
               dev,
               page,
