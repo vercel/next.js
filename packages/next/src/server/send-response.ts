@@ -153,7 +153,7 @@ if (process.env.NEXT_RUNTIME === 'edge') {
         'end',
         3,
         /^function end\(chunk,\s*encoding,\s*callback\)\s*\{/,
-        ['this[kSocket]', 'this._implicitHeader()']
+        ['this[kBytesWritten]', 'this[kCorked]', 'this._implicitHeader()']
       )
         ? rawEnd
         : null,

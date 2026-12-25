@@ -10,11 +10,7 @@ import type { WorkUnitStore } from '../app-render/work-unit-async-storage.extern
 import { RouteModule } from './route-module'
 import { AppRouteRouteModule } from './app-route/module'
 import { RouteKind } from '../route-kind'
-import {
-  addRequestMeta,
-  setRequestMeta,
-  type RequestMeta,
-} from '../request-meta'
+import { addRequestMeta, type RequestMeta } from '../request-meta'
 import { createWorkStore } from '../async-storage/work-store'
 import { CloseController } from '../web/web-on-close'
 import { NextRequest } from '../web/spec-extension/request'
@@ -832,52 +828,108 @@ describe('RouteModule fast preparation & AppRoute lifecycle regressions', () => 
     }
   })
 
-  it('preserves Vary on 500 responses when prepareSync throws on warm invocations (matching cold failures)', async () => {
+  it('preserves Vary on 500 responses when prepareSync throws on warm invocations of the real app-route template (matching cold failures)', async () => {
+    const fs = require('node:fs') as typeof import('node:fs')
     const http = require('node:http') as typeof import('node:http')
+    const { transformSync } = await import('../../build/swc')
     const NextNodeServer = (await import('../next-server')).default
     const { NodeModuleLoader } =
       await import('../lib/module-loader/node-module-loader')
+
+    // Load and execute the actual production app-route.ts template so any
+    // regression in its pre-commit Vary error boundary fails this test.
+    const templatePath = path.resolve(
+      __dirname,
+      '../../build/templates/app-route.ts'
+    )
+    const templateDir = path.dirname(templatePath)
+    const rawTemplate = fs.readFileSync(templatePath, 'utf8')
+    const substitutedTemplate = rawTemplate
+      .replace(
+        '../../server/route-modules/app-route/module.compiled',
+        '../../server/route-modules/app-route/module'
+      )
+      .replace(
+        '// INJECT:nextConfigOutput',
+        'const nextConfigOutput = undefined'
+      )
+      .replaceAll('VAR_DEFINITION_PAGE', '/api/items/[id]/route')
+      .replaceAll('VAR_DEFINITION_PATHNAME', '/api/items/[id]')
+      .replaceAll('VAR_DEFINITION_FILENAME', 'route.js')
+      .replaceAll('VAR_DEFINITION_BUNDLE_PATH', 'app/api/items/[id]/route')
+      .replaceAll('VAR_RESOLVED_PAGE_PATH', '/app/api/items/[id]/route.ts')
+      .replaceAll(
+        "require('VAR_USERLAND') as typeof import('VAR_USERLAND')",
+        '({ GET: async () => new Response(JSON.stringify({ ok: true }), { headers: { "content-type": "application/json" } }) })'
+      )
+
+    const { code: outputText } = transformSync(substitutedTemplate, {
+      filename: templatePath,
+      jsc: {
+        parser: { syntax: 'typescript' },
+        target: 'es2022',
+      },
+      module: { type: 'commonjs' },
+    })
+
+    const templateModule: { exports: Record<string, unknown> } = {
+      exports: {},
+    }
+    const templateRequire = (specifier: string) =>
+      specifier.startsWith('.')
+        ? require(path.resolve(templateDir, specifier))
+        : require(specifier)
+
+    vm.runInThisContext(
+      `(function (exports, require, module, __filename, __dirname) {\n${outputText}\n})`,
+      { filename: templatePath }
+    )(
+      templateModule.exports,
+      templateRequire,
+      templateModule,
+      templatePath,
+      templateDir
+    )
+
+    const routeEntry = templateModule.exports as {
+      handler: (
+        req: IncomingMessage,
+        res: ServerResponse,
+        ctx: {
+          requestMeta?: RequestMeta
+          waitUntil?: (p: Promise<void>) => void
+        }
+      ) => Promise<void | null>
+      routeModule: AppRouteRouteModule
+    }
 
     const manifests = createMockManifests()
     Object.assign(manifests.serverFilesManifest.config.experimental, {
       runtimeServerDeploymentId: true,
     })
-    const mod = new TestAppRouteModule('/api/items/[id]', manifests)
+    ;(
+      routeEntry.routeModule as unknown as { loadManifests: () => unknown }
+    ).loadManifests = () => manifests
+    routeEntry.routeModule.ensureInstrumentation = async () => {
+      ;(
+        routeEntry.routeModule as unknown as {
+          isInstrumentationReady: () => boolean
+        }
+      ).isInstrumentationReady = () => true
+      return {
+        absoluteProjectDir: process.cwd(),
+        instrumentation: undefined,
+      }
+    }
+    routeEntry.routeModule.ensureInstrumentationSync = () => ({
+      absoluteProjectDir: process.cwd(),
+      instrumentation: undefined,
+    })
+
+    const prepareSyncSpy = jest.spyOn(routeEntry.routeModule, 'prepareSync')
 
     const prevDeploymentId = process.env.NEXT_DEPLOYMENT_ID
     delete process.env.NEXT_DEPLOYMENT_ID
-
-    // Handler modeling app-route.ts: invokes prepareSync inside handler's
-    // top-level pre-commit error boundary, flushing deferred Vary on throw.
-    const routeEntry = {
-      handler(
-        req: IncomingMessage,
-        res: ServerResponse,
-        ctx: { requestMeta?: RequestMeta }
-      ): Promise<void | null> {
-        try {
-          if (ctx.requestMeta) {
-            setRequestMeta(req, ctx.requestMeta)
-          }
-          mod.prepareSync(req, res, {
-            srcPage: '/api/items/[id]',
-            multiZoneDraftMode: false,
-          })
-          res.statusCode = 200
-          res.end('ok')
-          return Promise.resolve()
-        } catch (err) {
-          const vary = ctx.requestMeta?.defaultVaryHeader
-          if (vary !== undefined) {
-            ctx.requestMeta!.defaultVaryHeader = undefined
-            if (!res.headersSent) {
-              res.appendHeader('vary', vary)
-            }
-          }
-          return Promise.reject(err)
-        }
-      },
-    }
 
     // Minimal NextNodeServer instance exercising real invokeRouteModule & invokeRouteModuleCold
     const fakeServer = Object.create(NextNodeServer.prototype)
@@ -907,7 +959,6 @@ describe('RouteModule fast preparation & AppRoute lifecycle regressions', () => 
         },
       }
       try {
-        // Also test a warm handler that throws directly without its own catch
         if (req.url === '/warm-direct-throw') {
           fakeServer.routeModules.set('direct-throw.js', {
             handler() {
@@ -944,25 +995,54 @@ describe('RouteModule fast preparation & AppRoute lifecycle regressions', () => 
       const { port } = server.address() as import('node:net').AddressInfo
       const baseUrl = `http://127.0.0.1:${port}`
 
-      // 1. Cold request (invokeRouteModuleCold -> eager setVaryHeader)
+      // 1. Cold request (invokeRouteModuleCold -> eager setVaryHeader -> handlerWithTracing -> prepare throws)
       const coldRes = await fetch(`${baseUrl}/api/items/42`)
       expect(coldRes.status).toBe(500)
       expect(await coldRes.text()).toBe('Internal Server Error')
 
-      // 2. Warm request (invokeRouteModule -> deferred Vary + prepareSync throw)
+      // 2. Warm request (invokeRouteModule -> deferred Vary -> real app-route.ts handleRequestSyncOrAsync -> prepareSync throws)
       const warmRes = await fetch(`${baseUrl}/api/items/42`)
       expect(warmRes.status).toBe(500)
       expect(await warmRes.text()).toBe('Internal Server Error')
+      expect(prepareSyncSpy).toHaveBeenCalledTimes(1)
       expect(warmRes.headers.get('vary')).toBe(coldRes.headers.get('vary'))
       expect(warmRes.headers.get('vary')).toContain('rsc')
 
-      // 3. Warm direct throw inside invokeRouteModule catch
+      // 3. Direct call to the real app-route.ts handler without invokeRouteModule's
+      //    outer catch: proves app-route.ts itself catches synchronous prepareSync
+      //    throws, flushes Vary, and rejects asynchronously.
+      const directVary =
+        'rsc, next-router-state-tree, next-router-prefetch, next-router-segment-prefetch'
+      const directResHeaders: Record<string, string> = {}
+      const directRes = {
+        headersSent: false,
+        appendHeader(name: string, value: string) {
+          directResHeaders[name.toLowerCase()] = value
+        },
+        getHeader(name: string) {
+          return directResHeaders[name.toLowerCase()]
+        },
+        setHeader(name: string, value: string) {
+          directResHeaders[name.toLowerCase()] = value
+        },
+      } as unknown as ServerResponse
+      const directReq = createReq('/api/items/42')
+      const directMeta: RequestMeta = { defaultVaryHeader: directVary }
+      const directPromise = routeEntry.handler(directReq, directRes, {
+        requestMeta: directMeta,
+      })
+      await expect(directPromise).rejects.toThrow(/NEXT_DEPLOYMENT_ID/)
+      expect(directResHeaders.vary).toBe(directVary)
+      expect(directMeta.defaultVaryHeader).toBeUndefined()
+
+      // 4. Warm direct throw inside invokeRouteModule catch
       const directThrowRes = await fetch(`${baseUrl}/warm-direct-throw`)
       expect(directThrowRes.status).toBe(500)
       expect(directThrowRes.headers.get('vary')).toBe(
         coldRes.headers.get('vary')
       )
     } finally {
+      prepareSyncSpy.mockRestore()
       loadSpy.mockRestore()
       if (prevDeploymentId !== undefined) {
         process.env.NEXT_DEPLOYMENT_ID = prevDeploymentId
