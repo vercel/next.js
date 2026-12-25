@@ -54,7 +54,10 @@ const program = new Command(packageJson.name)
   .option('--cache-components', 'Initialize with Cache Components enabled.')
   .option('--eslint', 'Initialize with ESLint config.')
   .option('--biome', 'Initialize with Biome config.')
-  .option('--app', 'Initialize as an App Router project.')
+  .option(
+    '--app',
+    'Initialize as an App Router project (default). Use --no-app for the Pages Router.'
+  )
   .option('--src-dir', "Initialize inside a 'src/' directory.")
   .option('--rspack', 'Enable Rspack as the bundler.')
   .option(
