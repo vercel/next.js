@@ -162,6 +162,70 @@ describe('app dir - navigation', () => {
   describe('relative hashes and queries', () => {
     const pathname = '/nested-relative-query-and-hash'
 
+    it('should preserve the fragment and scroll to the target after a relative redirect', async () => {
+      const browser = await next.browser(pathname)
+      await browser.elementByCss('#static-redirect').click()
+
+      await retry(async () => {
+        expect(await browser.url()).toBe(next.url + '/hash#hash-6')
+        expect(
+          await browser.eval(
+            () => document.getElementById('hash-6')?.getBoundingClientRect().top
+          )
+        ).toBe(0)
+      })
+    })
+
+    it('should preserve the fragment on a full page load after a build ID mismatch', async () => {
+      const target = '/nested-navigation/books'
+      let documentRequested = false
+      const browser = await next.browser(pathname, {
+        async beforePageLoad(page) {
+          await page.route(
+            (url) => url.pathname === target,
+            async (route) => {
+              const request = route.request()
+              if (request.isNavigationRequest()) {
+                documentRequested = true
+                return route.continue()
+              }
+              if (!request.headers().rsc) return route.continue()
+
+              const response = await route.fetch()
+              await route.fulfill({
+                response,
+                headers: {
+                  ...response.headers(),
+                  'x-nextjs-deployment-id': 'different-build',
+                },
+              })
+            }
+          )
+        },
+      })
+
+      await browser.elementByCss('#dynamic-direct').click()
+      await retry(async () => {
+        expect(documentRequested).toBe(true)
+        expect(await browser.url()).toBe(next.url + target + '#all-books')
+      })
+    })
+
+    it.each([
+      ['dynamic-redirect', '/nested-navigation/books#all-books'],
+      ['dynamic-direct', '/nested-navigation/books#all-books'],
+    ])(
+      'should preserve the fragment of a relative link (%s)',
+      async (id, target) => {
+        const browser = await next.browser(pathname)
+        await browser.elementByCss('#' + id).click()
+
+        await retry(() =>
+          expect(browser.url()).resolves.toEqual(next.url + target)
+        )
+      }
+    )
+
     it('should work with a hash-only href', async () => {
       const browser = await next.browser(pathname)
       await browser.elementByCss('#link-to-h1-hash-only').click()
