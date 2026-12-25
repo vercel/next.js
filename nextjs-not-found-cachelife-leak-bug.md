@@ -27,30 +27,30 @@ In `packages/next/src/server/app-render/create-component-tree.tsx`, whenever a l
 
 ```tsx
 // packages/next/src/server/app-render/create-component-tree.tsx:503-526 (canary 020f36fc)
-  const [notFoundElement, notFoundFilePath] =
-    await createBoundaryConventionElement({
-      ctx,
-      conventionName: 'not-found',
-      Component: NotFound,
-      styles: notFoundStyles,
-      tree,
-    })
-
-  const [forbiddenElement] = await createBoundaryConventionElement({
+const [notFoundElement, notFoundFilePath] =
+  await createBoundaryConventionElement({
     ctx,
-    conventionName: 'forbidden',
-    Component: Forbidden,
-    styles: forbiddenStyles,
+    conventionName: 'not-found',
+    Component: NotFound,
+    styles: notFoundStyles,
     tree,
   })
 
-  const [unauthorizedElement] = await createBoundaryConventionElement({
-    ctx,
-    conventionName: 'unauthorized',
-    Component: Unauthorized,
-    styles: unauthorizedStyles,
-    tree,
-  })
+const [forbiddenElement] = await createBoundaryConventionElement({
+  ctx,
+  conventionName: 'forbidden',
+  Component: Forbidden,
+  styles: forbiddenStyles,
+  tree,
+})
+
+const [unauthorizedElement] = await createBoundaryConventionElement({
+  ctx,
+  conventionName: 'unauthorized',
+  Component: Unauthorized,
+  styles: unauthorizedStyles,
+  tree,
+})
 ```
 
 ```tsx
@@ -74,9 +74,9 @@ In `packages/next/src/server/app-render/create-component-tree.tsx`, whenever a l
 
 ```tsx
 // packages/next/src/server/app-render/create-component-tree.tsx:1268-1270 (canary 020f36fc)
-  const element = Component
-    ? createElement(Fragment, null, createElement(Component, null), styles)
-    : undefined
+const element = Component
+  ? createElement(Fragment, null, createElement(Component, null), styles)
+  : undefined
 ```
 
 `<LayoutRouter>` is a Client Component (`packages/next/src/client/components/layout-router.tsx:749-753`) that forwards these props into `<HTTPAccessFallbackBoundary>` (`packages/next/src/client/components/http-access-fallback/error-boundary.tsx:113-120`), which only displays them if an HTTP access fallback error is caught at runtime.
@@ -168,7 +168,11 @@ In `NotionNext` migrated to App Router with `cacheComponents: true`:
 1. Create a Next.js app with `cacheComponents: true` in `next.config.ts`.
 2. Add `app/layout.tsx`:
    ```tsx
-   export default function RootLayout({ children }: { children: React.ReactNode }) {
+   export default function RootLayout({
+     children,
+   }: {
+     children: React.ReactNode
+   }) {
      return (
        <html lang="en">
          <body>{children}</body>
@@ -223,34 +227,34 @@ Observed separately on `ajnart/homarr` (`Next.js 16.5.3` with 32-locale Pages `i
 
 ```ts
 // packages/next/src/server/base-server.ts:3359-3387 (canary 020f36fc)
-      if (is404) {
-        if (hasAppDir) {
-          // Use the not-found entry in app directory
-          result = await this.findPageComponents({
-            locale: getRequestMeta(ctx.req, 'locale'),
-            page: UNDERSCORE_NOT_FOUND_ROUTE_ENTRY,
-            query,
-            params: {},
-            isAppPath: true,
-            shouldEnsure: true,
-            url: ctx.req.url,
-          })
-          using404Page = result !== null
-        }
+if (is404) {
+  if (hasAppDir) {
+    // Use the not-found entry in app directory
+    result = await this.findPageComponents({
+      locale: getRequestMeta(ctx.req, 'locale'),
+      page: UNDERSCORE_NOT_FOUND_ROUTE_ENTRY,
+      query,
+      params: {},
+      isAppPath: true,
+      shouldEnsure: true,
+      url: ctx.req.url,
+    })
+    using404Page = result !== null
+  }
 
-        if (!result && (await this.hasPage('/404'))) {
-          result = await this.findPageComponents({
-            locale: getRequestMeta(ctx.req, 'locale'),
-            page: '/404',
-            query,
-            params: {},
-            isAppPath: false,
-            shouldEnsure: true,
-            url: ctx.req.url,
-          })
-          using404Page = result !== null
-        }
-      }
+  if (!result && (await this.hasPage('/404'))) {
+    result = await this.findPageComponents({
+      locale: getRequestMeta(ctx.req, 'locale'),
+      page: '/404',
+      query,
+      params: {},
+      isAppPath: false,
+      shouldEnsure: true,
+      url: ctx.req.url,
+    })
+    using404Page = result !== null
+  }
+}
 ```
 
 - Because App Router's `/_not-found` does not participate in Pages Router `i18n` locale routing, introducing any `app/` route (and root `app/not-found.tsx` or default `/_not-found`) causes 404 responses triggered by **retained Pages Router `i18n` routes** (e.g. `getServerSideProps` returning `{ notFound: true }` on `/ar/b/nonexistent`, `/lv/onboard`, `/ro/user/preferences`) to bypass `pages/404.tsx` and render App Router's single unlocalized `/_not-found`, dropping per-locale `<html lang="...">` attributes across all non-default locales (96 probes on `homarr`).
