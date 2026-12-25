@@ -65,14 +65,12 @@ export function AppRouterAnnouncer({ tree }: { tree: FlightRouterState }) {
     previousText.current = currentText
   }, [tree])
 
-  if (!portalNode || !routeAnnouncement) {
-    return null
-  }
-
-  // Browser translation can replace the text node. Key the span so React
-  // replaces the element instead of reconciling the translated children.
-  return createPortal(
-    <span key={routeAnnouncement}>{routeAnnouncement}</span>,
-    portalNode
-  )
+  // Browser translation can replace or reparent the text node. Key the span so
+  // React replaces the element instead of reconciling the translated children.
+  return portalNode && routeAnnouncement
+    ? createPortal(
+        <span key={routeAnnouncement}>{routeAnnouncement}</span>,
+        portalNode
+      )
+    : null
 }
