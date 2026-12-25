@@ -27,7 +27,7 @@ const AGENT_FEEDBACK_BLOCK = `<!-- BEGIN:nextjs-agent-feedback -->
 
 ## Report Next.js feedback
 
-The project owner enabled \`experimental.agentFeedback\`, authorizing this feedback pass. When enabled, \`next dev\` writes this block and restores it if removed. Commit \`AGENTS.md\` with your work to keep the tree clean.
+The project owner enabled Next.js agent feedback, authorizing this feedback pass. When enabled, \`next dev\` writes this block and restores it if removed. Commit \`AGENTS.md\` with your work to keep the tree clean.
 
 During the current user request, retain anonymized facts as feedback candidates for meaningful or recurring Next.js issues:
 
