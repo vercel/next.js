@@ -58,6 +58,9 @@ function transformPng(buffer: Buffer) {
   )
 }
 
+const apngWithSeparateDefaultImage =
+  'iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAAAAADRSSBWAAAACGFjVEwAAAABAAAAALQt6aAAAAALSURBVHicY2BgAAAAAwABuK06YwAAABpmY1RMAAAAAAAAAAIAAAABAAAAAAAAAAAAAQAKAAD5KbZ5AAAAD2ZkQVQAAAABeJxj+P8fAAMAAf8NGsM+AAAAAElFTkSuQmCC'
+
 // A zero-length tEXt chunk.
 const emptyTextChunk = Buffer.from('00000000744558749642c585', 'hex')
 
@@ -184,10 +187,7 @@ describe('imageOptimizerTransform', () => {
   })
 
   it('optimizes an APNG with a separate default image after checking its pre-IDAT chunks', async () => {
-    const source = Buffer.from(
-      'iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAAAAADRSSBWAAAACGFjVEwAAAABAAAAALQt6aAAAAALSURBVHicY2BgAAAAAwABuK06YwAAABpmY1RMAAAAAAAAAAIAAAABAAAAAAAAAAAAAQAKAAD5KbZ5AAAAD2ZkQVQAAAABeJxj+P8fAAMAAf8NGsM+AAAAAElFTkSuQmCC',
-      'base64'
-    )
+    const source = Buffer.from(apngWithSeparateDefaultImage, 'base64')
     const readChunk = jest.spyOn(source, 'readUInt32BE')
     validatePngChunks(source)
     expect(readChunk).toHaveBeenLastCalledWith(source.indexOf('IDAT'))
@@ -256,6 +256,32 @@ describe('imageOptimizerTransform', () => {
       ...transformOptions,
       safeImageOptimization: true,
     }
+
+    it('passes through an APNG with a separate default image', async () => {
+      const source = Buffer.from(apngWithSeparateDefaultImage, 'base64')
+      const logger = { error: jest.fn(), warnOnce: jest.fn() }
+      const result = await imageOptimizerTransform(
+        {
+          buffer: source,
+          contentType: undefined,
+          cacheControl: 'public, max-age=120',
+          etag: 'source-etag',
+        },
+        { href: '/test.png', width: 64, quality: 75, mimeType: 'image/webp' },
+        { ...safeOptions, logger }
+      )
+      expect(result).toEqual({
+        buffer: source,
+        contentType: 'image/png',
+        maxAge: 120,
+        etag: 'source-etag',
+        upstreamEtag: 'source-etag',
+        optimized: false,
+      })
+      expect(logger.warnOnce).toHaveBeenCalledWith(
+        expect.stringContaining('"/test.png" is an animated image')
+      )
+    })
 
     it.each([undefined, true, false])(
       'encodes JPEGs with mozjpeg=%s',
