@@ -182,6 +182,7 @@ impl EcmascriptChunkPlaceable for EcmascriptCollectModuleWithChunkGroup {
                         liveness: Liveness::Constant,
                         // A generated array, not a function, so nothing can observe `this`.
                         maybe_uses_this: false,
+                        no_side_effects: false,
                     }),
                 )]
                 .into(),

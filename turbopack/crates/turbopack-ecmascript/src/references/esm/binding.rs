@@ -2,13 +2,24 @@ use anyhow::Result;
 use bincode::{Decode, Encode};
 use rustc_hash::FxHashMap;
 use swc_core::{
-    common::{DUMMY_SP, SyntaxContext, source_map::PURE_SP},
+    atoms::atom,
+    common::{
+        DUMMY_SP, Spanned, SyntaxContext,
+        comments::{Comment, CommentKind, Comments},
+        source_map::PURE_SP,
+    },
     ecma::{
         ast::{
             ComputedPropName, Decl, Expr, Ident, KeyValueProp, Lit, MemberExpr, MemberProp, Pat,
             Prop, PropName, SimpleAssignTarget, Stmt, Str, VarDecl, VarDeclKind, VarDeclarator,
         },
-        visit::{AstParentKind, fields::PropField},
+        visit::{
+            AstParentKind,
+            fields::{
+                CalleeField, ExprField, MemberExprField, ParenExprField, PropField, TaggedTplField,
+                VarDeclaratorField,
+            },
+        },
     },
 };
 use turbo_rcstr::RcStr;
@@ -22,7 +33,7 @@ use crate::{
         namespace_access::{enclosing_position, is_this_receiver_position},
     },
     ast_path_trie::{AstPathId, AstPathTrie},
-    code_gen::{CodeGeneration, CodeGenerationHoistedStmt, HoistedStmtKey},
+    code_gen::{CodeGeneration, CodeGenerationHoistedStmt, HoistedStmtKey, path_to},
     create_visitor,
     references::esm::{
         EsmAssetReference,
@@ -30,12 +41,16 @@ use crate::{
             ExportCapture, ImportSource, ReferencedAsset, ReferencedAssetIdent,
             can_capture_export_value,
         },
+        export::is_export_no_side_effects,
     },
+    swc_comments::MutableComments,
+    utils::unparen,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq, NonLocalValue, Encode, Decode, Hash)]
 struct EsmBinding {
     export: Option<RcStr>,
+    namespace_member: Option<RcStr>,
     ast_path: AstPathId,
     namespace_access: Option<NamespaceAccess>,
 }
@@ -70,11 +85,23 @@ impl EsmBindingsBuilder {
         ast_path: AstPathId,
         namespace_access: Option<NamespaceAccess>,
     ) {
+        self.add_with_namespace_member(reference, export, None, ast_path, namespace_access);
+    }
+
+    pub fn add_with_namespace_member(
+        &mut self,
+        reference: ResolvedVc<EsmAssetReference>,
+        export: Option<RcStr>,
+        namespace_member: Option<RcStr>,
+        ast_path: AstPathId,
+        namespace_access: Option<NamespaceAccess>,
+    ) {
         self.bindings
             .entry(reference)
             .or_default()
             .push(EsmBinding {
                 export,
+                namespace_member,
                 ast_path,
                 namespace_access,
             });
@@ -113,6 +140,8 @@ impl EsmBindings {
         // evaluating before anything can read its exports, so its functions only run once its
         // captures are assigned. Only looked up once a capture is possible.
         let mut importer_is_circuit_breaker = None;
+        let generated_comments = MutableComments::default();
+        let mut has_no_side_effects = false;
 
         let unused_references = chunking_context.unused_references();
 
@@ -141,13 +170,37 @@ impl EsmBindings {
             let imported_module = reference.get_referenced_asset().await?;
 
             let mut exports_cache: FxHashMap<Option<RcStr>, ResolvedExport> = FxHashMap::default();
+            let mut purity_cache: FxHashMap<(RcStr, Option<RcStr>), bool> = FxHashMap::default();
             for binding in bindings {
                 let EsmBinding {
-                    export, ast_path, ..
+                    export,
+                    namespace_member,
+                    ast_path,
+                    ..
                 } = binding;
                 // Whether calling the export could observe `this`, conservatively true until the
                 // capture analysis below says otherwise.
                 let mut maybe_uses_this = true;
+                let no_side_effects = if let (ReferencedAsset::Some(module), Some(export)) =
+                    (&imported_module, export)
+                {
+                    match purity_cache.entry((export.clone(), namespace_member.clone())) {
+                        std::collections::hash_map::Entry::Vacant(entry) => {
+                            let pure = *is_export_no_side_effects(
+                                **module,
+                                export.clone(),
+                                namespace_member.clone(),
+                            )
+                            .await?;
+                            entry.insert(pure);
+                            pure
+                        }
+                        std::collections::hash_map::Entry::Occupied(entry) => *entry.get(),
+                    }
+                } else {
+                    false
+                };
+                has_no_side_effects |= no_side_effects;
                 let imported_ident = match &imported_module {
                     ReferencedAsset::None => ImportedIdent::None,
                     ReferencedAsset::Empty => {
@@ -352,18 +405,118 @@ impl EsmBindings {
                                 trie.iter_rev(ast_path),
                             ));
 
+                            let is_invocation_of = |path| {
+                                let kind = trie.get(path);
+                                (
+                                    matches!(
+                                        kind,
+                                        Some(swc_core::ecma::visit::AstParentKind::Callee(
+                                            CalleeField::Expr
+                                        ))
+                                    ),
+                                    matches!(
+                                        kind,
+                                        Some(swc_core::ecma::visit::AstParentKind::TaggedTpl(
+                                            TaggedTplField::Tag
+                                        ))
+                                    ),
+                                )
+                            };
+                            // Classify the enclosing use while replacing only the imported base.
+                            let mut usage_path = ast_path;
+                            if namespace_member.is_some() {
+                                usage_path = walk_up_through(
+                                    trie,
+                                    usage_path,
+                                    swc_core::ecma::visit::AstParentKind::MemberExpr(
+                                        MemberExprField::Obj,
+                                    ),
+                                    swc_core::ecma::visit::AstParentKind::Expr(ExprField::Member),
+                                );
+                            }
+                            loop {
+                                let next = walk_up_through(
+                                    trie,
+                                    usage_path,
+                                    swc_core::ecma::visit::AstParentKind::ParenExpr(
+                                        ParenExprField::Expr,
+                                    ),
+                                    swc_core::ecma::visit::AstParentKind::Expr(ExprField::Paren),
+                                );
+                                if next == usage_path {
+                                    break;
+                                }
+                                usage_path = next;
+                            }
+                            let (is_call, is_tag) = is_invocation_of(usage_path);
+                            // A leading comment can also prefix a wider call/tag chain when
+                            // printed and re-parsed. Leave those invocations unannotated rather
+                            // than accidentally declaring the outer invocation pure as well.
+                            let annotate_invocation = no_side_effects
+                                && (is_call || is_tag)
+                                && !is_chained_invocation(trie, usage_path);
+                            if no_side_effects
+                                && matches!(
+                                    trie.get(usage_path),
+                                    Some(AstParentKind::VarDeclarator(VarDeclaratorField::Init))
+                                )
+                            {
+                                // Inspect the declarator, not just its initializer's path: a
+                                // destructuring pattern does not bind the annotated value itself.
+                                let generated_comments = generated_comments.clone();
+                                visitors.push(create_visitor!(
+                                    exact,
+                                    trie,
+                                    trie.parent_or_root(usage_path),
+                                    visit_mut_var_declarator,
+                                    |declarator: &mut VarDeclarator| {
+                                        if matches!(declarator.name, Pat::Ident(_))
+                                            && let Some(init) = &declarator.init
+                                        {
+                                            generated_comments.add_leading(
+                                                unparen(init).span().lo,
+                                                Comment {
+                                                    kind: CommentKind::Block,
+                                                    span: DUMMY_SP,
+                                                    text: atom!("#__NO_SIDE_EFFECTS__"),
+                                                },
+                                            );
+                                        }
+                                    }
+                                ));
+                            }
+                            let generated_comments = generated_comments.clone();
+
                             visitors.push(create_visitor!(
                                 exact,
                                 trie,
                                 ast_path,
                                 visit_mut_expr,
                                 |expr: &mut Expr| {
-                                    use swc_core::common::Spanned;
+                                    if annotate_invocation {
+                                        generated_comments.add_leading(
+                                            expr.span().lo,
+                                            Comment {
+                                                kind: CommentKind::Block,
+                                                span: DUMMY_SP,
+                                                text: atom!("#__PURE__"),
+                                            },
+                                        );
+                                    }
                                     match &imported_ident {
                                         ImportedIdent::Module(imported_ident, value_binding) => {
                                             *expr = value_binding.as_ref().map_or_else(
                                                 || imported_ident.as_expr(expr.span(), in_call),
-                                                |binding| Expr::Ident(binding.clone()),
+                                                |binding| {
+                                                    let mut binding = binding.clone();
+                                                    if no_side_effects {
+                                                        // The alias visitor attaches its marker to
+                                                        // the rewritten initializer's span, which
+                                                        // cannot be a dummy span.
+                                                        binding.span = expr.span();
+                                                    }
+                                                    Expr::Ident(binding)
+                                                },
                                             );
                                         }
                                         ImportedIdent::None => {
@@ -444,7 +597,7 @@ impl EsmBindings {
         } else {
             VarDeclKind::Var
         };
-        Ok(CodeGeneration::new(
+        let mut code_gen = CodeGeneration::new(
             visitors,
             captures
                 .into_iter()
@@ -453,7 +606,11 @@ impl EsmBindings {
             vec![],
             vec![],
             vec![],
-        ))
+        );
+        if has_no_side_effects {
+            code_gen.comments = Some(generated_comments);
+        }
+        Ok(code_gen)
     }
 }
 
@@ -512,5 +669,57 @@ impl ValueBindingCapture {
             },
             Stmt::Decl(Decl::Var(Box::new(decl))),
         )
+    }
+}
+
+/// Whether the invoked binding's result is the base of a wider invocation chain.
+fn is_chained_invocation(trie: &AstPathTrie, usage_path: AstPathId) -> bool {
+    use swc_core::ecma::visit::AstParentKind;
+
+    let mut path = path_to(trie, usage_path, |kind| {
+        matches!(
+            kind,
+            AstParentKind::Expr(ExprField::Call | ExprField::TaggedTpl)
+        )
+    });
+    loop {
+        let next = walk_up_through(
+            trie,
+            path,
+            AstParentKind::ParenExpr(ParenExprField::Expr),
+            AstParentKind::Expr(ExprField::Paren),
+        );
+        if next == path {
+            break;
+        }
+        path = next;
+    }
+    matches!(
+        trie.get(path),
+        Some(
+            AstParentKind::Callee(CalleeField::Expr)
+                | AstParentKind::TaggedTpl(TaggedTplField::Tag)
+                | AstParentKind::MemberExpr(MemberExprField::Obj)
+                | AstParentKind::OptCall(_)
+                | AstParentKind::NewExpr(_)
+        )
+    )
+}
+
+/// Skip a known wrapper around a binding when classifying its use site.
+fn walk_up_through(
+    trie: &AstPathTrie,
+    path: AstPathId,
+    field: swc_core::ecma::visit::AstParentKind,
+    wrapper: swc_core::ecma::visit::AstParentKind,
+) -> AstPathId {
+    if trie.get(path) != Some(field) {
+        return path;
+    }
+    let parent = trie.parent_or_root(path);
+    if trie.get(parent) == Some(wrapper) {
+        trie.parent_or_root(parent)
+    } else {
+        parent
     }
 }

@@ -14,6 +14,7 @@ use crate::{
     analyzer::{
         Bump, BumpVec, ConstantNumber, ConstantValue, ImportMap, JsValue, ObjectPart,
         WellKnownObjectKind, is_unresolved, is_unresolved_id,
+        no_side_effects::{NoSideEffectsInfo, collect_no_side_effects},
     },
     references::constant_value::parse_single_expr_lit,
     utils::unparen,
@@ -45,11 +46,33 @@ impl EvalContext {
         force_free_values: Arc<FxHashSet<Id>>,
         comments: Option<&dyn Comments>,
     ) -> Self {
+        let no_side_effects = module
+            .map(|program| collect_no_side_effects(program, comments))
+            .unwrap_or_default();
+        Self::new_with_no_side_effects(
+            module,
+            unresolved_mark,
+            top_level_mark,
+            force_free_values,
+            comments,
+            no_side_effects,
+        )
+    }
+
+    /// `no_side_effects` comes from the same program and comment store.
+    pub(crate) fn new_with_no_side_effects(
+        module: Option<&Program>,
+        unresolved_mark: Mark,
+        top_level_mark: Mark,
+        force_free_values: Arc<FxHashSet<Id>>,
+        comments: Option<&dyn Comments>,
+        no_side_effects: NoSideEffectsInfo,
+    ) -> Self {
         Self {
             unresolved_mark,
             top_level_mark,
-            imports: module.map_or(ImportMap::default(), |m| {
-                ImportMap::analyze(unresolved_mark, m, comments)
+            imports: module.map_or_else(ImportMap::default, |m| {
+                ImportMap::analyze(unresolved_mark, m, comments, no_side_effects)
             }),
             force_free_values,
         }
