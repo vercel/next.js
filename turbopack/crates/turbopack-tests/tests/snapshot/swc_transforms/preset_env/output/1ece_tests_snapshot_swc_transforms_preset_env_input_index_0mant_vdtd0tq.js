@@ -593,7 +593,11 @@ function ensureDynamicExports(module, exports) {
     }
 }
 contextPrototype.j = dynamicExport;
-function exportValue(value, id) {
+/**
+ * Exports a single value, like `export default value`: `require()` returns the value itself and
+ * the ESM namespace has the value as `default` (regardless of `__esModule`), plus its properties
+ * as named exports.
+ */ function exportValue(value, id) {
     var module;
     if (id != null) {
         module = getOverwrittenModule(this.c, id);
@@ -601,6 +605,9 @@ function exportValue(value, id) {
         module = this.m;
     }
     module.exports = value;
+    // Assigned last: in async modules both properties share the async payload, which must be the
+    // namespace.
+    module.namespaceObject = interopEsm(value, createNS(value));
 }
 contextPrototype.v = exportValue;
 function exportNamespace(namespace, id) {

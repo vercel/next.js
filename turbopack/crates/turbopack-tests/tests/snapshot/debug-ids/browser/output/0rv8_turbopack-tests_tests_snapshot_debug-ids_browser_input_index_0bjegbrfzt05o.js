@@ -1,4 +1,4 @@
-;!function(){try { var e="undefined"!=typeof globalThis?globalThis:"undefined"!=typeof global?global:"undefined"!=typeof window?window:"undefined"!=typeof self?self:{},n=(new e.Error).stack;n&&((e._debugIds|| (e._debugIds={}))[n]="cc15269c-256d-4fbb-1569-2b357c71e12a")}catch(e){}}();
+;!function(){try { var e="undefined"!=typeof globalThis?globalThis:"undefined"!=typeof global?global:"undefined"!=typeof window?window:"undefined"!=typeof self?self:{},n=(new e.Error).stack;n&&((e._debugIds|| (e._debugIds={}))[n]="a449812c-8c23-68e7-8b3c-9e3bacd8215d")}catch(e){}}();
 (globalThis["TURBOPACK"] || (globalThis["TURBOPACK"] = [])).push([
     "output/0rv8_turbopack-tests_tests_snapshot_debug-ids_browser_input_index_0bjegbrfzt05o.js",
     {"otherChunks":["output/0_9x_turbopack-tests_tests_snapshot_debug-ids_browser_input_index_03ibyvsq4xsbk.js"],"runtimeModuleIds":["[project]/turbopack/crates/turbopack-tests/tests/snapshot/debug-ids/browser/input/index.js [test] (ecmascript)"]}
@@ -414,7 +414,11 @@ function ensureDynamicExports(module, exports) {
     }
 }
 contextPrototype.j = dynamicExport;
-function exportValue(value, id) {
+/**
+ * Exports a single value, like `export default value`: `require()` returns the value itself and
+ * the ESM namespace has the value as `default` (regardless of `__esModule`), plus its properties
+ * as named exports.
+ */ function exportValue(value, id) {
     let module;
     if (id != null) {
         module = getOverwrittenModule(this.c, id);
@@ -422,6 +426,9 @@ function exportValue(value, id) {
         module = this.m;
     }
     module.exports = value;
+    // Assigned last: in async modules both properties share the async payload, which must be the
+    // namespace.
+    module.namespaceObject = interopEsm(value, createNS(value));
 }
 contextPrototype.v = exportValue;
 function exportNamespace(namespace, id) {
@@ -2768,5 +2775,5 @@ chunkListsToRegister.forEach(registerChunkList);
 })();
 
 
-//# debugId=cc15269c-256d-4fbb-1569-2b357c71e12a
+//# debugId=a449812c-8c23-68e7-8b3c-9e3bacd8215d
 //# sourceMappingURL=0_9x_turbopack-tests_tests_snapshot_debug-ids_browser_input_index_0bjegbrfzt05o.js.map
