@@ -2393,9 +2393,9 @@ async function fetchAndWritePerSegmentPrefetchResponse(
     : getRenderedPathname(response)
 
   // Write the payloads into the cache. Each payload is decoded like any
-  // other server response — a root-anchored tree plus an optional head, with
-  // no base overlay (the response covers its own spine) — and written
-  // through the same path as a live-render response. Notes on the
+  // other server response — a root-anchored tree plus an optional head (the
+  // response covers its own spine, so it inherits nothing from a base tree) —
+  // and written through the same path as a live-render response. Notes on the
   // arguments:
   // - Dynamic segments the server sent without a param value (`k: null`) are
   //   parsed from the rendered pathname, and the rendered search is the one
@@ -2423,10 +2423,15 @@ async function fetchAndWritePerSegmentPrefetchResponse(
     serverResponse,
     shellResponse,
     prefetchStageNeedsRuntimeRequest,
-    null,
-    // The payloads are root-anchored (no base tree), so there's no
-    // prediction to diverge from.
-    null,
+    // If the route was predicted, compare the response against the prediction.
+    // A rewrite can render the URL with different param values, in which case
+    // the response is keyed by those and never fulfills the predicted
+    // segments. Unless the prediction is disabled, they'd be requested again
+    // indefinitely.
+    route.predictedFrom !== null
+      ? convertRouteTreeToFlightRouterState(route.root.tree)
+      : null,
+    route.predictedFrom,
     renderedPathname,
     route.renderedSearch,
     undefined,
@@ -3193,8 +3198,9 @@ function writeServerResponseIntoCache(
   // The response's `u` as of the end of the prefetch stage, if the response
   // lists where that is (see the `a` field). Undefined otherwise.
   prefetchStageNeedsRuntimeRequest: NavigationFlightResponse['u'],
-  // The base router state the response overlays. Null when the response's
-  // tree is root-anchored (per-segment prefetch payloads).
+  // The base router state the response overlays. Per-segment prefetch payloads
+  // are root-anchored and have nothing to inherit from it, so for those it's
+  // only used to check a predicted route, and is null otherwise.
   baseTree: FlightRouterState | null,
   // Non-null when `baseTree` was predicted: the node in the known route tree
   // whose pattern it was predicted from (see matchKnownRoute). The
