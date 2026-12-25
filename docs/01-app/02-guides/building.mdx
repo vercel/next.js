@@ -27,9 +27,9 @@ When you run `next build`, the build moves through these phases:
 
 The build checks TypeScript unless [`typescript.ignoreBuildErrors`](/docs/app/api-reference/config/next-config-js/typescript) is enabled.
 
-You can run `next build` while `next dev` is running without setting a custom [`distDir`](/docs/app/api-reference/config/next-config-js/distDir). By default, `next build` writes to `.next` and preserves `.next/dev`, where `next dev` stores its output and incremental compilation caches.
+You can run `next build` while `next dev` is running. By default, `next build` writes to `.next` and preserves the development output and caches in `.next/dev`.
 
-Deleting or moving the entire `.next` directory still discards the development server's state and caches. If you need to remove the entire production output directory without affecting development, set non-overlapping `distDir` paths [for development and production](/docs/app/api-reference/config/next-config-js#phase).
+> **Good to know**: Deleting or moving `.next` can interrupt the development server because `.next/dev` is inside it. To delete the entire production output directory without affecting development, set [`distDir`](/docs/app/api-reference/config/next-config-js/distDir) separately for [development and production](/docs/app/api-reference/config/next-config-js#phase). Use separate paths, such as `build-dev` and `build-prod`, so neither directory is inside the other.
 
 ## Reading the build output
 
