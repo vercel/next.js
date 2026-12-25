@@ -140,11 +140,17 @@ impl ModuleReference for EcmascriptModulePartReference {
             // A synthesized named facade -> locals edge implements the facade export of the same
             // name. It is only needed when that facade export is used; telling the graph this lets
             // it propagate the facade's per-name usage into locals instead of keeping every local
-            // export alive. Normal (non-synthesized) references and structural evaluation edges
-            // are top-level dependencies.
+            // export alive. Normal (non-synthesized) references are top-level dependencies.
+            //
+            // The synthesized evaluation edge runs the module's own body. Using the facade as a
+            // whole (e.g. `require()`) uses the module, so the body has to run even if the module
+            // is declared side effect free.
             import: match (&self.mode, &self.export_usage) {
                 (EcmascriptModulePartReferenceMode::Synthesize, ExportUsage::Named(export)) => {
                     ImportUsage::Exports(std::iter::once(export.clone()).collect())
+                }
+                (EcmascriptModulePartReferenceMode::Synthesize, ExportUsage::Evaluation) => {
+                    ImportUsage::Namespace
                 }
                 _ => ImportUsage::TopLevel,
             },

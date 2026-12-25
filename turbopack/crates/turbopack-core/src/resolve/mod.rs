@@ -172,6 +172,13 @@ pub enum ImportUsage {
     /// effects
     #[default]
     TopLevel,
+    /// The referencing module's namespace object depends on this import: when that whole namespace
+    /// is used, the target has to be evaluated even if its side effect metadata says it could be
+    /// removed. Otherwise this behaves like [`ImportUsage::TopLevel`].
+    ///
+    /// (This is only set on the [`ExportUsage::Evaluation`] reference from a module facade to the
+    /// module's own body.)
+    Namespace,
     /// This import is used only by these specific exports, if all exports are unused, the import
     /// can also be removed.
     ///
