@@ -28,8 +28,12 @@ describe('native-route-go', () => {
       route,
       `${lines.join('\n')}\n\n${invalidLine}\n`,
       async () => {
-        expect((await next.fetch('/native/error')).status).toBe(500)
-        await waitForRedbox(browser)
+        // The Go worker may still be restarting/rebuilding right after patchFile,
+        // which can transiently reject the fetch with ECONNRESET before returning 500.
+        await retry(async () => {
+          expect((await next.fetch('/native/error')).status).toBe(500)
+        }, 15_000)
+        await waitForRedbox(browser, { waitInMs: 15_000 })
         const frame = await getRedboxSource(browser)
         expect(frame).toContain(`${route} (${line}:${column})`)
         expect(frame).toContain('Go compiler error: syntax error')

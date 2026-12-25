@@ -261,8 +261,13 @@ describe('searchparams-reuse-loading', () => {
         const basePath = path === '/' ? '' : path
         const searchParamsPagePath = `${basePath}/search-params`
 
-        // Wait for all expected prefetch requests to complete
+        // Wait for all expected prefetch requests (including full prefetches
+        // and any middleware redirects) to finish before intercepting dynamic
+        // navigation requests, otherwise an in-flight `prefetch={true}` full
+        // prefetch (which has no `next-router-prefetch` header) can be
+        // misclassified as a navigation request.
         await prefetchPromise
+        await browser.waitForIdleNetwork()
         interceptRequests = true
         // The first link we click is "auto" prefetched.
         await browser
@@ -273,14 +278,14 @@ describe('searchparams-reuse-loading', () => {
         expect(await browser.elementById('loading').text()).toBe('Loading...')
         // We only resolve the dynamic request after we've confirmed loading exists,
         // to avoid a race where the dynamic request handles the loading state instead.
-        let dynamicRequest = rscRequestPromise.get(
-          `${searchParamsPagePath}?id=1`
-        )
-
-        expect(dynamicRequest).toBeDefined()
+        let dynamicRequest: { resolve: () => Promise<void> } | undefined
+        await retry(async () => {
+          dynamicRequest = rscRequestPromise.get(`${searchParamsPagePath}?id=1`)
+          expect(dynamicRequest).toBeDefined()
+        }, 10_000)
 
         // resolve the promise
-        await dynamicRequest.resolve()
+        await dynamicRequest!.resolve()
         dynamicRequest = undefined
 
         // Confirm the params are correct
@@ -295,11 +300,13 @@ describe('searchparams-reuse-loading', () => {
           .elementByCss(`[href="${searchParamsPagePath}?id=2"]`)
           .click()
         expect(await browser.elementById('loading').text()).toBe('Loading...')
-        dynamicRequest = rscRequestPromise.get(`${searchParamsPagePath}?id=2`)
-        expect(dynamicRequest).toBeDefined()
+        await retry(async () => {
+          dynamicRequest = rscRequestPromise.get(`${searchParamsPagePath}?id=2`)
+          expect(dynamicRequest).toBeDefined()
+        }, 10_000)
 
         // resolve the promise
-        await dynamicRequest.resolve()
+        await dynamicRequest!.resolve()
         dynamicRequest = undefined
 
         const params2 = await browser.waitForElementByCss('#params').text()

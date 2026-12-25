@@ -53,8 +53,13 @@ export const run = async (
       }
 ) => {
   return execa('node', [CNA_PATH].concat(args), {
-    // tests with options.reject false are expected to exit(1) so don't inherit
-    stdio: options.reject === false ? 'pipe' : 'inherit',
+    // tests with options.reject false are expected to exit(1) so don't inherit;
+    // close stdin for non-interactive runs so unexpected fallback prompts
+    // fail fast instead of hanging until the Jest timeout.
+    stdio:
+      options.reject === false || 'input' in options
+        ? 'pipe'
+        : ['ignore', 'inherit', 'inherit'],
     ...options,
     env: {
       ...process.env,

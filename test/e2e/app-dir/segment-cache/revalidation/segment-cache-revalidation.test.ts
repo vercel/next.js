@@ -53,6 +53,15 @@ describe('segment cache (revalidation)', () => {
     server?.close()
   })
 
+  async function pauseClock(page: Playwright.Page) {
+    // `page.clock.install()` leaves fake timers running in real time; pause at
+    // the installed timestamp so the 300ms cooldown cannot expire between `act`
+    // scopes.
+    const now = Date.now()
+    await page.clock.install({ time: now })
+    await page.clock.pauseAt(now)
+  }
+
   it('evict client cache when Server Action calls revalidatePath', async () => {
     let act: ReturnType<typeof createRouterAct>
     let page: Playwright.Page
@@ -77,8 +86,8 @@ describe('segment cache (revalidation)', () => {
       }
     )
 
-    // Install fake timers — freezes the 300ms cooldown setTimeout
-    await page.clock.install()
+    // Install and pause fake timers — freezes the 300ms cooldown setTimeout
+    await pauseClock(page)
 
     // Perform an action that calls revalidatePath. This should cause the
     // corresponding entry to be evicted from the client cache, and a new
@@ -138,8 +147,8 @@ describe('segment cache (revalidation)', () => {
       }
     )
 
-    // Install fake timers — freezes the 300ms cooldown setTimeout
-    await page.clock.install()
+    // Install and pause fake timers — freezes the 300ms cooldown setTimeout
+    await pauseClock(page)
 
     // Perform an action that calls revalidatePath. This should cause the
     // corresponding entry to be evicted from the client cache, and a new
@@ -201,8 +210,8 @@ describe('segment cache (revalidation)', () => {
       }
     )
 
-    // Install fake timers — freezes the 300ms cooldown setTimeout
-    await page.clock.install()
+    // Install and pause fake timers — freezes the 300ms cooldown setTimeout
+    await pauseClock(page)
 
     // Perform an action that calls revalidatePath. This should cause the
     // corresponding entry to be evicted from the client cache, and a new
@@ -387,9 +396,9 @@ describe('segment cache (revalidation)', () => {
       }
     )
 
-    // Install fake timers so the 300ms cooldown setTimeout in the
+    // Install and pause fake timers so the 300ms cooldown setTimeout in the
     // browser is frozen until we explicitly advance the clock.
-    await page.clock.install()
+    await pauseClock(page)
 
     // Perform an action that calls revalidatePath. This triggers a 300ms
     // cooldown before any new prefetch requests can be made.

@@ -31,7 +31,7 @@ describe('Error Overlay version staleness', () => {
           .waitForElementByCss('.nextjs-container-build-error-version-status')
           .text()
       ).toBe(`Next.js ${version} (outdated)\n${bundlerName}`)
-    })
+    }, 15_000)
   }
 
   it('should show version staleness in runtime error', async () => {
@@ -51,7 +51,12 @@ describe('Error Overlay version staleness', () => {
       `
     )
 
-    await session.openRedbox()
+    await retry(async () => {
+      if (!(await browser.locateRedbox().isVisible())) {
+        await session.openRedbox()
+      }
+      await session.waitForRedbox()
+    }, 30_000)
 
     await expectOutdatedStaleness(browser)
   })

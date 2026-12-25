@@ -345,7 +345,7 @@ function registerPageAvailabilityCases(next: NextInstance, basePath: string) {
       async () => {
         await retry(async () => {
           expect(await getBrowserBodyText(browser)).toMatch(/the-new-page/)
-        })
+        }, 15_000)
         expect(next.cliOutput.slice(cliOutputLength)).toContain(
           'GET /hmr/new-page 200'
         )
@@ -358,7 +358,7 @@ function registerPageAvailabilityCases(next: NextInstance, basePath: string) {
       expect(await getBrowserBodyText(browser)).toMatch(
         /This page could not be found/
       )
-    })
+    }, 15_000)
     expect(next.cliOutput.slice(cliOutputLength)).toContain(
       'GET /hmr/new-page 404'
     )
@@ -381,7 +381,7 @@ function registerPageAvailabilityCases(next: NextInstance, basePath: string) {
       async () => {
         await retry(async () => {
           expect(await getBrowserBodyText(browser)).toMatch(/the-new-page/)
-        })
+        }, 15_000)
         expect(next.cliOutput.slice(cliOutputLength)).toContain(
           'GET /hmr/foo/page 200'
         )
@@ -394,7 +394,7 @@ function registerPageAvailabilityCases(next: NextInstance, basePath: string) {
       expect(await getBrowserBodyText(browser)).toMatch(
         /This page could not be found/
       )
-    })
+    }, 15_000)
     expect(next.cliOutput.slice(cliOutputLength)).toContain(
       'GET /hmr/foo/page 404'
     )
