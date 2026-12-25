@@ -14,10 +14,6 @@ export default function Layout({ children }) {
           /page-with-title
         </Link>
         <br />
-        <Link href="/page-without-title" id="page-without-title">
-          /page-without-title
-        </Link>
-        <br />
         <Link href="/noop-layout/page-1" id="noop-layout-page-1">
           /noop-layout/page-1
         </Link>
