@@ -132,6 +132,8 @@ Maximum time before the server must regenerate cached content.
 cacheLife({ expire: 3600 }) // 1 hour
 ```
 
+> **Good to know**: In development, the default cache handler keeps entries for at least 5 minutes, even with a shorter `expire`, so that reloads are fast. An entry past its `revalidate` time is served once more while a new one is generated in the background.
+
 ### Preset cache profiles
 
 If you don't specify a profile, Next.js uses the `default` profile. We recommend explicitly setting a profile to make caching behavior clear.
