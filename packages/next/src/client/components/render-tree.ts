@@ -1411,9 +1411,9 @@ function generateBFCacheId(freshness: FreshnessPolicy): number {
 let previousNavigationDidMismatch = false
 
 /**
- * Called when a retry is abandoned because a newer update replaced the
- * navigation that mismatched. That mismatch says nothing about the new state,
- * so it must not count towards the hard retry limit.
+ * Called when a retry is abandoned because the URL changed since the navigation
+ * that mismatched. That mismatch says nothing about the new URL, so it must not
+ * count towards the hard retry limit.
  */
 export function resetNavigationMismatch(): void {
   previousNavigationDidMismatch = false
@@ -1557,6 +1557,7 @@ export function spawnDynamicRequests(
   // discourage sequential network requests.
   const voidPromise = finishNavigationTask(
     navigation,
+    primaryUrl,
     nextUrl,
     primaryRequestPromise,
     refreshRequestPromises,
@@ -1571,6 +1572,7 @@ export function spawnDynamicRequests(
 
 async function finishNavigationTask(
   navigation: RootNavigationTask,
+  primaryUrl: URL,
   nextUrl: string | null,
   primaryRequestPromise: ReturnType<typeof fetchMissingDynamicData>,
   refreshRequestPromises: Array<
@@ -1651,6 +1653,7 @@ async function finishNavigationTask(
       const primaryRequestResult = await primaryRequestPromise
       dispatchRetryDueToTreeMismatch(
         isHardRetry,
+        primaryUrl,
         primaryRequestResult.url,
         nextUrl,
         primaryRequestResult.seed,
@@ -1670,6 +1673,7 @@ async function finishNavigationTask(
       const primaryRequestResult = await primaryRequestPromise
       dispatchRetryDueToTreeMismatch(
         isHardRetry,
+        primaryUrl,
         primaryRequestResult.url,
         nextUrl,
         primaryRequestResult.seed,
@@ -1688,6 +1692,7 @@ async function finishNavigationTask(
         const isHardRetry = true
         dispatchRetryDueToTreeMismatch(
           isHardRetry,
+          primaryUrl,
           primaryRequestResult.url,
           nextUrl,
           primarySeed,
@@ -1700,6 +1705,7 @@ async function finishNavigationTask(
       }
       retryWithUpdatedInactiveSearch(
         navigation,
+        primaryUrl,
         primaryRequestResult.url,
         nextUrl,
         primarySeed.renderedSearch,
@@ -1720,6 +1726,7 @@ async function finishNavigationTask(
       const primaryRequestResult = await primaryRequestPromise
       dispatchRetryDueToTreeMismatch(
         isHardRetry,
+        primaryUrl,
         primaryRequestResult.url,
         nextUrl,
         primaryRequestResult.seed,
@@ -1796,6 +1803,7 @@ function waitForRequestsToFinish(
  */
 function retryWithUpdatedInactiveSearch(
   navigation: RootNavigationTask,
+  requestedUrl: URL,
   retryUrl: URL,
   retryNextUrl: string | null,
   renderedSearch: string,
@@ -1811,6 +1819,7 @@ function retryWithUpdatedInactiveSearch(
   previousNavigationDidMismatch = true
   dispatchServerPatch(
     navigation,
+    requestedUrl,
     retryUrl,
     retryNextUrl,
     // Like a regular refresh, seed the navigation with the tree alone. All the
@@ -1892,6 +1901,9 @@ function updateInactiveRenderedSearch(
 
 function dispatchRetryDueToTreeMismatch(
   isHardRetry: boolean,
+  // The URL the navigation requested. Differs from `retryUrl` if the server
+  // redirected.
+  requestedUrl: URL,
   retryUrl: URL,
   retryNextUrl: string | null,
   seed: NavigationSeed | null,
@@ -1956,6 +1968,7 @@ function dispatchRetryDueToTreeMismatch(
 
   dispatchServerPatch(
     navigation,
+    requestedUrl,
     retryUrl,
     retryNextUrl,
     seed,
@@ -1968,6 +1981,7 @@ function dispatchRetryDueToTreeMismatch(
 
 function dispatchServerPatch(
   navigation: RootNavigationTask,
+  requestedUrl: URL,
   retryUrl: URL,
   retryNextUrl: string | null,
   seed: NavigationSeed | null,
@@ -2000,6 +2014,7 @@ function dispatchServerPatch(
   const retryAction: ServerPatchAction = {
     type: ACTION_SERVER_PATCH,
     previousTree: baseTree,
+    requestedUrl,
     url: retryUrl,
     nextUrl: retryNextUrl,
     seed,

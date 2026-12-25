@@ -39,7 +39,14 @@ export function serverPatchReducer(
     // There was another, more recent navigation since the one that
     // mismatched. We can abort the retry, but we still need to refresh the
     // page to evict any stale dynamic data.
-    resetNavigationMismatch()
+    if (
+      createHrefFromUrl(currentUrl) !== createHrefFromUrl(action.requestedUrl)
+    ) {
+      // The mismatch was for a different URL. If the URL is the same, keep
+      // counting it. Otherwise overlapping refreshes that all mismatch (e.g.
+      // because of a redirect) would supersede each other forever.
+      resetNavigationMismatch()
+    }
     return refreshReducer(state, { type: ACTION_REFRESH })
   }
   // There have been no new navigations since the mismatched one. Refresh,

@@ -158,6 +158,11 @@ export type AppHistoryState = {
 export interface ServerPatchAction {
   type: typeof ACTION_SERVER_PATCH
   previousTree: FlightRouterState
+  /**
+   * The URL requested by the navigation that mismatched. Differs from `url` if
+   * the server redirected.
+   */
+  requestedUrl: URL
   url: URL
   nextUrl: string | null
   seed: NavigationSeed | null
