@@ -50,6 +50,33 @@ if [ "$GROUP" = "1/2" ]; then
       test/production/app-dir/switchyard/switchyard-process.test.ts \
       test/production/app-dir/switchyard/switchyard-standalone.test.ts
 else
+  # Limit Go build parallelism for concurrent native Go route tests, matching
+  # scripts/vercel-ci/run-turbopack.sh and .github/workflows/build_reusable.yml.
+  if [ -z "${TURBOPACK_GO:-}" ] && [ "$(nproc)" -gt 4 ]; then
+    GO_BIN="$(command -v go || true)"
+    if [ -n "$GO_BIN" ]; then
+      GO_WRAPPER="${RUNNER_TEMP:-/tmp}/go-for-tests"
+      cat > "$GO_WRAPPER" <<EOF
+#!/bin/sh
+export GOMAXPROCS=4
+exec "$GO_BIN" "\$@"
+EOF
+      chmod 755 "$GO_WRAPPER"
+      export TURBOPACK_GO="$GO_WRAPPER"
+    fi
+  fi
+
+  # Pre-compile Go stdlib packages once before concurrent native Go route tests
+  # run so parallel builds do not all compile the stdlib from a cold cache.
+  REPO_ROOT="$(git rev-parse --show-toplevel)"
+  GOCACHE_DIR="${RUNNER_TEMP:-/tmp}/go-build-native-routes"
+  mkdir -p "$GOCACHE_DIR"
+  if GITHUB_WORKSPACE="$REPO_ROOT" bash .github/actions/warm-go-build-cache/warm.sh "$GOCACHE_DIR"; then
+    export GOCACHE="$GOCACHE_DIR"
+  else
+    echo "Warning: Go build cache warm-up failed; continuing without pre-warmed GOCACHE" >&2
+  fi
+
   # route.go requests Switchyard sends to Go workers directly, and the
   # route.go suite, whose proxy.ts and rewrites keep it on Node.
   NEXT_TEST_MODE=start IS_TURBOPACK_TEST=1 TURBOPACK_BUILD=1 \

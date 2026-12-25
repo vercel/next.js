@@ -217,7 +217,7 @@ function runRouteParamsTests({ next, isNextDev, isNextStart }: AppDirFixture) {
         expect(await browser.eval('window.next.__internal_src_page')).toBe(
           srcPage
         )
-      })
+      }, 15_000)
     }
   )
 
@@ -228,21 +228,21 @@ function runRouteParamsTests({ next, isNextDev, isNextStart }: AppDirFixture) {
       expect(await browser.eval('window.next.__internal_src_page')).toBe(
         '/dashboard/page'
       )
-    })
+    }, 15_000)
 
     await browser.eval(`window.next.router.push('/dynamic/category-1/id-2')`)
     await retry(async () => {
       expect(await browser.eval('window.next.__internal_src_page')).toBe(
         '/dynamic/[category]/[id]/page'
       )
-    })
+    }, 15_000)
 
     await browser.eval(`window.next.router.push('/dashboard/another')`)
     await retry(async () => {
       expect(await browser.eval('window.next.__internal_src_page')).toBe(
         '/(newroot)/dashboard/another/page'
       )
-    })
+    }, 15_000)
   })
 
   if (!isNextDev) {

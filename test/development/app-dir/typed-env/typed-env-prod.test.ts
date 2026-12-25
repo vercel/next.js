@@ -12,6 +12,7 @@ describe('typed-env', () => {
   it('should have env types from next config', async () => {
     await retry(async () => {
       const envDTS = await next.readFile(`${next.distDir}/types/env.d.ts`)
+      expect(envDTS.trim().length).toBeGreaterThan(0)
       // since NODE_ENV is production, env types will
       // not include development-specific env
       expect(envDTS).not.toContain('FROM_ENV_DEV')
@@ -37,7 +38,7 @@ describe('typed-env', () => {
         }
         export {}"
       `)
-    })
+    }, 15_000)
   })
 
   // TODO: test for deleting .env & updating env.d.ts

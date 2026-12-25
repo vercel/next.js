@@ -9,6 +9,10 @@ describe('mcp-server telemetry tracking', () => {
       CI: '1',
       NEXT_TELEMETRY_DISABLED: '',
       NEXT_TELEMETRY_DEBUG: '1',
+      // The parent `next dev` process escalates SIGTERM to SIGKILL after 100ms
+      // by default (`NEXT_EXIT_TIMEOUT_MS`), which can kill the child before
+      // shutdown cleanup flushes MCP telemetry events.
+      NEXT_EXIT_TIMEOUT_MS: '30000',
     },
   })
 

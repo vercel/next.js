@@ -12,12 +12,28 @@ export type RepoInfo = {
 }
 
 export async function isUrlOk(url: string): Promise<boolean> {
-  try {
-    const res = await fetch(url, { method: 'HEAD' })
-    return res.status === 200
-  } catch {
-    return false
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const res = await fetch(url, {
+        method: 'HEAD',
+        signal: AbortSignal.timeout(15_000),
+      })
+      if (res.status === 200) {
+        return true
+      }
+      // Only retry transient server / rate-limit errors; 4xx (such as 404)
+      // is a definitive miss.
+      if (res.status < 500 && res.status !== 429) {
+        return false
+      }
+    } catch {
+      // Retry transient network errors (e.g. ECONNRESET, ETIMEDOUT).
+    }
+    if (attempt < 2) {
+      await new Promise((resolve) => setTimeout(resolve, 1000 * (attempt + 1)))
+    }
   }
+  return false
 }
 
 export async function getRepoInfo(
@@ -92,8 +108,8 @@ export function existsInRepo(nameOrUrl: string): Promise<boolean> {
 async function downloadTarStream(url: string) {
   const res = await fetch(url)
 
-  if (!res.body) {
-    throw new Error(`Failed to download: ${url}`)
+  if (!res.ok || !res.body) {
+    throw new Error(`Failed to download: ${url} (status ${res.status})`)
   }
 
   return Readable.fromWeb(res.body as import('stream/web').ReadableStream)

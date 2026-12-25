@@ -7,6 +7,9 @@ export function registerAdapterValidationCase(
   fixtureDir: string,
   name: string
 ) {
+  // Each case runs two full Turbopack + Go builds back-to-back.
+  jest.setTimeout(180_000)
+
   const cases = matchedPathCases.rejected.filter(
     (testCase) => testCase.name === name
   )
