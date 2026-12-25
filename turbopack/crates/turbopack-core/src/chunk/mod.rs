@@ -7,6 +7,8 @@ pub mod chunking;
 pub mod chunking_context;
 pub(crate) mod data;
 pub(crate) mod evaluate;
+pub mod shared_worker_cycle;
+pub mod worker_type;
 
 use std::{fmt::Display, hash::Hash};
 
@@ -37,7 +39,7 @@ pub use crate::chunk::{
 };
 use crate::{
     asset::Asset,
-    chunk::availability_info::AvailabilityInfo,
+    chunk::{availability_info::AvailabilityInfo, worker_type::WorkerType},
     emit_collect::CollectingModule,
     ident::AssetIdent,
     module::Module,
@@ -188,14 +190,22 @@ pub trait MergeableModule: Module {
         entry_points: Vc<MergeableModules>,
     ) -> Vc<Box<dyn ChunkableModule>>;
 }
-#[turbo_tasks::value(transparent)]
+#[turbo_tasks::value(transparent, task_input)]
+#[derive(Clone, Debug, Hash)]
 pub struct MergeableModules(Box<[ResolvedVc<Box<dyn MergeableModule>>]>);
+
+impl MergeableModules {
+    pub fn interned(modules: Box<[ResolvedVc<Box<dyn MergeableModule>>]>) -> Vc<Self> {
+        // Share one allocation between the task input and the cell.
+        Self::interned_inner(ReadRef::new_owned(MergeableModules(modules)))
+    }
+}
 
 #[turbo_tasks::value_impl]
 impl MergeableModules {
-    #[turbo_tasks::function]
-    pub fn interned(modules: Box<[ResolvedVc<Box<dyn MergeableModule>>]>) -> Vc<Self> {
-        Vc::cell(modules)
+    #[turbo_tasks::function(skip_cell_serialization)]
+    fn interned_inner(modules: ReadRef<MergeableModules>) -> Vc<Self> {
+        ReadRef::cell(modules)
     }
 }
 
@@ -220,14 +230,22 @@ pub type MergeableModuleWithExposure = (
     MergeableModuleExposure,
 );
 
-#[turbo_tasks::value(transparent)]
+#[turbo_tasks::value(transparent, task_input)]
+#[derive(Clone, Debug, Hash)]
 pub struct MergeableModulesExposed(Box<[MergeableModuleWithExposure]>);
+
+impl MergeableModulesExposed {
+    pub fn interned(modules: Box<[MergeableModuleWithExposure]>) -> Vc<Self> {
+        // Share one allocation between the task input and the cell.
+        Self::interned_inner(ReadRef::new_owned(MergeableModulesExposed(modules)))
+    }
+}
 
 #[turbo_tasks::value_impl]
 impl MergeableModulesExposed {
-    #[turbo_tasks::function]
-    pub fn interned(modules: Box<[MergeableModuleWithExposure]>) -> Vc<Self> {
-        Vc::cell(modules)
+    #[turbo_tasks::function(skip_cell_serialization)]
+    fn interned_inner(modules: ReadRef<MergeableModulesExposed>) -> Vc<Self> {
+        ReadRef::cell(modules)
     }
 }
 
@@ -375,6 +393,9 @@ pub enum ChunkingType {
         inherit_async: bool,
         merge_tag: Option<RcStr>,
     },
+    /// A worker loader is placed into the referencing chunk and loads the
+    /// separate chunk group in which the module is placed.
+    Worker { ty: WorkerType },
     /// The module not placed in chunk group, but its references are still followed. This is used
     /// for NFT, to list all unbundled files that are still needed at runtime (some static assets,
     /// or externals and their transitive dependencies).
@@ -398,6 +419,7 @@ impl Display for ChunkingType {
             }
             ChunkingType::Async => write!(f, "Async"),
             ChunkingType::PerEntry => write!(f, "PerEntry"),
+            ChunkingType::Worker { ty } => write!(f, "Worker({ty:?})"),
             ChunkingType::Isolated {
                 _ty,
                 merge_tag: Some(merge_tag),
@@ -485,6 +507,7 @@ impl ChunkingType {
             },
             ChunkingType::Async => ChunkingType::Async,
             ChunkingType::PerEntry => ChunkingType::PerEntry,
+            ChunkingType::Worker { ty } => ChunkingType::Worker { ty: *ty },
             ChunkingType::Isolated { _ty, merge_tag } => ChunkingType::Isolated {
                 _ty: *_ty,
                 merge_tag: merge_tag.clone(),
@@ -527,6 +550,10 @@ pub struct ChunkGroupContentInner {
     pub async_modules: OrderedAutoSet<ResolvedVc<Box<dyn ChunkableModule>>>,
     /// All modules that implement CollectingModule
     pub collecting_modules: OrderedAutoSet<ResolvedVc<Box<dyn CollectingModule>>>,
+    /// The worker entry modules reached over `ChunkingType::Worker` edges, with the worker type
+    /// from the edge. The real `WorkerLoaderModule` is created from each of these during
+    /// `make_chunk_group`, so it can be given this chunk group's availability info.
+    pub worker_modules: OrderedAutoSet<(ResolvedVc<Box<dyn ChunkableModule>>, WorkerType)>,
 }
 
 pub struct ChunkGroupContent {

@@ -27,6 +27,7 @@ new ImageResponse(
       style: 'normal' | 'italic'
     }[]
     debug?: boolean = false
+    renderer?: 'resvg' | 'sharp' = 'resvg'
 
     // Options that will be passed to the HTTP response
     status?: number = 200
@@ -35,6 +36,8 @@ new ImageResponse(
   },
 )
 ```
+
+The default renderer is `resvg`. The `sharp` renderer is only available in the Node.js runtime, requires the `sharp` package to be installed, and falls back to `resvg` when it is not. The Edge runtime always uses `resvg`. Do not use `sharp` when image sources are user-controlled, since it rasterizes untrusted SVG through native libraries. Switching to `sharp` is otherwise valid when you need to match its output, which can differ slightly from `resvg`.
 
 > Examples are available in the [Vercel OG Playground](https://og-playground.vercel.app/).
 
@@ -63,40 +66,38 @@ import { ImageResponse } from 'next/og'
 export async function GET() {
   try {
     return new ImageResponse(
-      (
+      <div
+        style={{
+          height: '100%',
+          width: '100%',
+          display: 'flex',
+          flexDirection: 'column',
+          alignItems: 'center',
+          justifyContent: 'center',
+          backgroundColor: 'white',
+          padding: '40px',
+        }}
+      >
         <div
           style={{
-            height: '100%',
-            width: '100%',
-            display: 'flex',
-            flexDirection: 'column',
-            alignItems: 'center',
-            justifyContent: 'center',
-            backgroundColor: 'white',
-            padding: '40px',
+            fontSize: 60,
+            fontWeight: 'bold',
+            color: 'black',
+            textAlign: 'center',
           }}
         >
-          <div
-            style={{
-              fontSize: 60,
-              fontWeight: 'bold',
-              color: 'black',
-              textAlign: 'center',
-            }}
-          >
-            Welcome to My Site
-          </div>
-          <div
-            style={{
-              fontSize: 30,
-              color: '#666',
-              marginTop: '20px',
-            }}
-          >
-            Generated with Next.js ImageResponse
-          </div>
+          Welcome to My Site
         </div>
-      ),
+        <div
+          style={{
+            fontSize: 30,
+            color: '#666',
+            marginTop: '20px',
+          }}
+        >
+          Generated with Next.js ImageResponse
+        </div>
+      </div>,
       {
         width: 1200,
         height: 630,
@@ -130,22 +131,20 @@ export const contentType = 'image/png'
 // Image generation
 export default async function Image() {
   return new ImageResponse(
-    (
-      // ImageResponse JSX element
-      <div
-        style={{
-          fontSize: 128,
-          background: 'white',
-          width: '100%',
-          height: '100%',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-        }}
-      >
-        My site
-      </div>
-    ),
+    // ImageResponse JSX element
+    <div
+      style={{
+        fontSize: 128,
+        background: 'white',
+        width: '100%',
+        height: '100%',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+      }}
+    >
+      My site
+    </div>,
     // ImageResponse options
     {
       // For convenience, we can re-use the exported opengraph-image

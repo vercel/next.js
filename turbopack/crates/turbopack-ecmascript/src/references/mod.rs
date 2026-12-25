@@ -57,7 +57,7 @@ use swc_core::{
     ecma::{
         ast::*,
         visit::{
-            AstParentKind,
+            AstParentKind, Visit, VisitWith,
             fields::{
                 AssignExprField, AssignTargetField, BindingIdentField, SimpleAssignTargetField,
             },
@@ -73,6 +73,7 @@ use turbo_tasks::{
 };
 use turbo_tasks_fs::FileSystemPath;
 use turbopack_core::{
+    chunk::worker_type::WorkerType,
     compile_time_info::{
         CompileTimeDefineValue, CompileTimeDefines, CompileTimeInfo, DefinableNameSegment,
         DefinableNameSegmentRef, FreeVarReference, FreeVarReferences, FreeVarReferencesMembers,
@@ -81,7 +82,7 @@ use turbopack_core::{
     environment::Rendering,
     issue::{IssueExt, IssueSeverity, IssueSource, analyze::AnalyzeIssue},
     module::Module,
-    reference::{ModuleReference, ModuleReferences},
+    reference::{ModuleReference, ModuleReferences, SingleChunkableModuleReference},
     reference_type::{CommonJsReferenceSubType, InnerAssets},
     resolve::{
         ExportUsage, FindContextFileResult, ImportUsage, ModulePart, ResolveErrorMode,
@@ -111,7 +112,7 @@ use crate::{
         linker::link,
         parse_require_context,
         top_level_await::has_top_level_await,
-        well_known::{replace_well_known, replace_well_known_global},
+        well_known::{WellKnownEnvironment, replace_well_known, replace_well_known_global},
     },
     ast_path_trie::{AstPathId, AstPathTrieBuilder},
     chunk::CjsStaticExports,
@@ -155,15 +156,24 @@ use crate::{
     },
     source_map::parse_source_map_comment,
     utils::{AstPathRange, js_value_to_pattern, module_value_to_well_known_object},
+    worker_chunk::module::create_worker_module,
 };
 
 #[turbo_tasks::value(shared)]
 pub struct AnalyzeEcmascriptModuleResult {
-    references: Vec<ResolvedVc<Box<dyn ModuleReference>>>,
+    references: Box<[ResolvedVc<Box<dyn ModuleReference>>]>,
 
     pub esm_references: ResolvedVc<EsmAssetReferences>,
-    pub esm_local_references: ResolvedVc<EsmAssetReferences>,
-    pub esm_reexport_references: ResolvedVc<EsmAssetReferences>,
+    /// The ESM references of the module's locals, when they differ from `esm_references`. Read
+    /// through [`Self::esm_local_references`].
+    ///
+    /// Only modules with reexports are split into locals and a facade, so this and
+    /// `esm_reexport_references` are only populated for those. Most modules have no reexports, and
+    /// for them leaving these out saves two cells per module.
+    esm_local_references: Option<ResolvedVc<EsmAssetReferences>>,
+    /// The ESM references that are reexported, or `None` when there are none. Read through
+    /// [`Self::esm_reexport_references`].
+    esm_reexport_references: Option<ResolvedVc<EsmAssetReferences>>,
 
     pub code_generation: ResolvedVc<CodeGens>,
     pub async_module: ResolvedVc<OptionAsyncModule>,
@@ -177,7 +187,26 @@ pub struct AnalyzeEcmascriptModuleResult {
     /// its lexical scope by name. Such a module must not be merged with others.
     pub has_direct_eval: bool,
 
-    pub env_var_info: ResolvedVc<EnvVarInfo>,
+    /// `None` when the module accesses no environment variables, which is most modules. Read
+    /// through [`Self::env_var_info`].
+    env_var_info: Option<ResolvedVc<EnvVarInfo>>,
+}
+
+impl AnalyzeEcmascriptModuleResult {
+    /// The ESM references of the module's locals: all of them, except the reexports.
+    pub fn esm_local_references(&self) -> ResolvedVc<EsmAssetReferences> {
+        self.esm_local_references.unwrap_or(self.esm_references)
+    }
+
+    /// The ESM references that are reexported, or `None` when there are none.
+    pub fn esm_reexport_references(&self) -> Option<ResolvedVc<EsmAssetReferences>> {
+        self.esm_reexport_references
+    }
+
+    pub fn env_var_info(&self) -> Vc<EnvVarInfo> {
+        self.env_var_info
+            .map_or_else(EnvVarInfo::empty, |info| *info)
+    }
 }
 
 #[turbo_tasks::value_impl]
@@ -197,7 +226,7 @@ impl AnalyzeEcmascriptModuleResult {
     #[turbo_tasks::function]
     pub async fn local_references(&self) -> Result<Vc<ModuleReferences>> {
         Ok(Vc::cell(
-            self.esm_local_references
+            self.esm_local_references()
                 .await?
                 .iter()
                 .map(|r| ResolvedVc::upcast(*r))
@@ -214,12 +243,26 @@ type CodeGenCollection = FxIndexSet<CodeGen>;
 #[cfg(not(debug_assertions))]
 type CodeGenCollection = Vec<CodeGen>;
 
+struct PendingUrlAssetReference {
+    span: Span,
+    origin: ResolvedVc<Box<dyn ResolveOrigin>>,
+    pat: Pattern,
+    rendering: Rendering,
+    issue_source: IssueSource,
+    error_mode: ResolveErrorMode,
+    url_rewrite_behavior: UrlRewriteBehavior,
+    path: AstPathId,
+    link_context: ValueLinkContext,
+}
+
 /// A temporary analysis result builder to pass around, to be turned into an
 /// `Vc<AnalyzeEcmascriptModuleResult>` eventually.
 struct AnalyzeEcmascriptModuleResultBuilder {
     analyze_mode: AnalyzeMode,
 
     references: FxIndexSet<ResolvedVc<Box<dyn ModuleReference>>>,
+    pending_url_asset_references: Vec<PendingUrlAssetReference>,
+    worker_url_vars: FxHashMap<Id, FxHashSet<Span>>,
 
     esm_references: FxHashSet<usize>,
     esm_local_references: FxHashSet<usize>,
@@ -258,6 +301,8 @@ impl AnalyzeEcmascriptModuleResultBuilder {
         Self {
             analyze_mode,
             references: Default::default(),
+            pending_url_asset_references: Vec::new(),
+            worker_url_vars: Default::default(),
             esm_references: Default::default(),
             esm_local_references: Default::default(),
             esm_reexport_references: Default::default(),
@@ -320,6 +365,59 @@ impl AnalyzeEcmascriptModuleResultBuilder {
                 self.references.insert(reference.into_reference());
             }
         }
+    }
+
+    /// Defers a `UrlAssetReference` until effect processing finishes so `new URL(...)` initializers
+    /// bound to local variables that are only consumed by browser worker constructors can be
+    /// skipped.
+    pub fn add_pending_url_asset_reference(&mut self, pending: PendingUrlAssetReference) {
+        self.pending_url_asset_references.push(pending);
+    }
+
+    /// Records a local variable passed as the URL argument to a browser worker constructor
+    /// (`Worker`, `SharedWorker`, or `navigator.serviceWorker.register`) at `call_span`.
+    pub fn record_worker_url_var(&mut self, var_id: Id, call_span: Span) {
+        if !call_span.is_dummy() {
+            self.worker_url_vars
+                .entry(var_id)
+                .or_default()
+                .insert(call_span);
+        }
+    }
+
+    /// Emits all deferred `UrlAssetReference`s that are not exclusively consumed by browser worker
+    /// constructors.
+    pub async fn flush_pending_url_asset_references(&mut self, program: &Program) -> Result<()> {
+        if self.pending_url_asset_references.is_empty() {
+            return Ok(());
+        }
+
+        let skipped_url_spans = if !self.worker_url_vars.is_empty() && !self.has_direct_eval {
+            find_worker_only_url_spans(program, &self.worker_url_vars)
+        } else {
+            FxHashSet::default()
+        };
+
+        for pending in take(&mut self.pending_url_asset_references) {
+            if skipped_url_spans.contains(&pending.span) {
+                continue;
+            }
+            let request = Request::parse(pending.pat).to_resolved().await?;
+            self.add_reference_code_gen(
+                UrlAssetReference::new(
+                    pending.origin,
+                    request,
+                    pending.rendering,
+                    pending.issue_source,
+                    pending.error_mode,
+                    pending.url_rewrite_behavior,
+                ),
+                pending.path,
+                pending.link_context,
+            );
+        }
+
+        Ok(())
     }
 
     /// Adds an ESM asset reference to the analysis result.
@@ -443,10 +541,10 @@ impl AnalyzeEcmascriptModuleResultBuilder {
             return CodeGens::empty().to_resolved().await;
         }
 
-        let mut code_gens = std::mem::take(&mut self.code_gens);
-        code_gens.shrink_to_fit();
-        #[cfg(debug_assertions)]
-        let code_gens = code_gens.into_iter().collect::<Vec<_>>();
+        // Collecting into a boxed slice drops any spare capacity.
+        let code_gens = std::mem::take(&mut self.code_gens)
+            .into_iter()
+            .collect::<Box<[_]>>();
 
         Ok(CodeGens {
             code_gens,
@@ -466,6 +564,11 @@ impl AnalyzeEcmascriptModuleResultBuilder {
         track_reexport_references: bool,
         code_generation: ResolvedVc<CodeGens>,
     ) -> Vc<AnalyzeEcmascriptModuleResult> {
+        // The locals and reexports only differ from `esm_references` when there are reexports;
+        // without them the locals are all of `esm_references` and nothing is reexported.
+        let track_reexport_references =
+            track_reexport_references && !self.esm_reexport_references.is_empty();
+
         // esm_references_rewritten (and esm_references_synthetic) needs to be spliced in at the
         // correct index into esm_references and esm_local_references
         let mut esm_references = Vec::with_capacity(
@@ -514,24 +617,29 @@ impl AnalyzeEcmascriptModuleResultBuilder {
             }
         }
 
-        let references: Vec<_> = self.references.into_iter().collect();
+        let env_var_info = (!self.env_var_info_runtime.is_empty() || self.env_var_info_runtime_all)
+            .then(|| {
+                EnvVarInfo {
+                    runtime: self.env_var_info_runtime.into(),
+                    runtime_all: self.env_var_info_runtime_all,
+                }
+                .resolved_cell()
+            });
 
         AnalyzeEcmascriptModuleResult::cell(AnalyzeEcmascriptModuleResult {
-            references,
-            esm_references: ResolvedVc::cell(esm_references),
-            esm_local_references: ResolvedVc::cell(esm_local_references.unwrap_or_default()),
-            esm_reexport_references: ResolvedVc::cell(esm_reexport_references.unwrap_or_default()),
+            references: self.references.into_iter().collect(),
+            esm_references: ResolvedVc::cell(esm_references.into_boxed_slice()),
+            esm_local_references: esm_local_references
+                .map(|references| ResolvedVc::cell(references.into_boxed_slice())),
+            esm_reexport_references: esm_reexport_references
+                .map(|references| ResolvedVc::cell(references.into_boxed_slice())),
             code_generation,
             async_module: self.async_module,
             successful: self.successful,
             source_map: self.source_map,
             cjs_static_exports: self.cjs_static_exports,
             has_direct_eval: self.has_direct_eval,
-            env_var_info: EnvVarInfo {
-                runtime: self.env_var_info_runtime.into(),
-                runtime_all: self.env_var_info_runtime_all,
-            }
-            .resolved_cell(),
+            env_var_info,
         })
     }
 }
@@ -539,6 +647,8 @@ impl AnalyzeEcmascriptModuleResultBuilder {
 enum Action<'a> {
     Effect(Effect<'a>),
     LeaveScope(u32),
+    EnterSkipUrlAssetReferences,
+    LeaveSkipUrlAssetReferences,
 }
 
 /// Pushes `effects` onto the processing stack. They are appended in reverse order so that popping
@@ -560,6 +670,7 @@ struct AnalysisState<'a> {
     compile_time_info: ResolvedVc<CompileTimeInfo>,
     free_var_references_members: ResolvedVc<FreeVarReferencesMembers>,
     compile_time_info_ref: ReadRef<CompileTimeInfo>,
+    well_known_environment: ReadRef<WellKnownEnvironment>,
     arena: &'a ThreadLocal<Bump>,
     var_graph: VarGraph<'a>,
     /// Whether to allow tracing to reference files from the project root. This is used to prevent
@@ -600,6 +711,10 @@ struct AnalysisState<'a> {
     imports: &'a ImportMap,
     // Resolve overrides for imports
     inner_assets: Option<ReadRef<InnerAssets>>,
+    // Nesting depth of non-client browser worker URL arguments whose `new URL(...,
+    // import.meta.url)` calls should not emit static `UrlAssetReference`s (while nested effects
+    // like `import.meta` are still processed).
+    skip_url_asset_references: usize,
 }
 
 impl<'a> AnalysisState<'a> {
@@ -614,22 +729,7 @@ impl<'a> AnalysisState<'a> {
             &self.var_graph,
             value,
             &|value| early_value_visitor(self.arena, value),
-            &|value| {
-                value_visitor(
-                    self.arena,
-                    *self.origin,
-                    &self.origin_path,
-                    value,
-                    *self.compile_time_info,
-                    &self.compile_time_info_ref,
-                    &self.var_graph,
-                    attributes,
-                    self.allow_project_root_tracing,
-                    &self.constants_cache,
-                    self.import_references,
-                    self.cross_module_constants,
-                )
-            },
+            &|value| value_visitor(self, attributes, value),
             &self.fun_args_values,
             &self.var_cache,
         )
@@ -938,6 +1038,7 @@ async fn analyze_ecmascript_module_internal(
                 .members()
                 .to_resolved()
                 .await?,
+            well_known_environment: WellKnownEnvironment::read(*compile_time_info).await?,
             compile_time_info_ref,
             var_graph,
             allow_project_root_tracing: !source.ident().await?.path.is_in_node_modules(),
@@ -959,6 +1060,7 @@ async fn analyze_ecmascript_module_internal(
             import_references,
             imports: &eval_context.imports,
             inner_assets,
+            skip_url_asset_references: 0,
         };
 
         static UNREACHABLE_COMMENT: RcStr = rcstr!("TURBOPACK unreachable");
@@ -974,6 +1076,14 @@ async fn analyze_ecmascript_module_internal(
             let effect = match action {
                 Action::LeaveScope(func_ident) => {
                     analysis_state.fun_args_values.get_mut().remove(&func_ident);
+                    continue;
+                }
+                Action::EnterSkipUrlAssetReferences => {
+                    analysis_state.skip_url_asset_references += 1;
+                    continue;
+                }
+                Action::LeaveSkipUrlAssetReferences => {
+                    analysis_state.skip_url_asset_references -= 1;
                     continue;
                 }
                 Action::Effect(effect) => effect,
@@ -1445,6 +1555,7 @@ async fn analyze_ecmascript_module_internal(
                     esm_reference_index,
                     export,
                     member,
+                    namespace_access,
                     ast_path,
                     span: _,
                     usage,
@@ -1505,12 +1616,15 @@ async fn analyze_ecmascript_module_internal(
                             ValueLinkContext::Default,
                         )
                     } else {
-                        if options.follow_reexports && !options.module_fragments_enabled {
+                        if options.follow_reexports || options.module_fragments_enabled {
                             // TODO move this logic into Effect creation itself and don't create new
                             // references after the fact here.
                             let original_reference = r.await?;
-                            if original_reference.export_name.is_none()
-                                && export.is_some()
+                            if matches!(
+                                original_reference.export_name,
+                                None | Some(ModulePart::Exports)
+                            ) && !original_reference.has_internal_binding()
+                                && !eval_context.imports.should_import_all(esm_reference_index)
                                 && let Some(export) = export
                             {
                                 // Rewrite `import * as ns from 'foo'; foo.bar()` to behave like
@@ -1527,10 +1641,11 @@ async fn analyze_ecmascript_module_internal(
                                                 .resolved_cell()
                                         },
                                     );
-                                analysis.esm_bindings.add_keep_this(
+                                analysis.esm_bindings.add(
                                     named_reference,
                                     Some(export),
                                     analysis.intern_path(&ast_path),
+                                    namespace_access,
                                 );
                                 continue;
                             }
@@ -1558,15 +1673,19 @@ async fn analyze_ecmascript_module_internal(
                                     narrowed_reference,
                                     export,
                                     analysis.intern_path(&ast_path),
+                                    namespace_access,
                                 );
                                 continue;
                             }
                         }
 
                         analysis.add_esm_reference(esm_reference_index);
-                        analysis
-                            .esm_bindings
-                            .add(*r, export, analysis.intern_path(&ast_path));
+                        analysis.esm_bindings.add(
+                            *r,
+                            export,
+                            analysis.intern_path(&ast_path),
+                            namespace_access,
+                        );
                     }
                 }
                 Effect::TypeOf {
@@ -1626,6 +1745,7 @@ async fn analyze_ecmascript_module_internal(
                 }
             }
         }
+        analysis.flush_pending_url_asset_references(program).await?;
         anyhow::Ok(())
     }
     .instrument(span)
@@ -1765,29 +1885,202 @@ async fn compile_time_info_for_module_options(
     .cell())
 }
 
+/// Finds `new URL(...)` initializer spans for local variables whose only uses in the module are
+/// as the first argument to recorded browser worker calls (`new Worker(url)`, `new
+/// SharedWorker(url)`, `navigator.serviceWorker.register(url)`).
+fn find_worker_only_url_spans(
+    program: &Program,
+    worker_url_vars: &FxHashMap<Id, FxHashSet<Span>>,
+) -> FxHashSet<Span> {
+    fn unparen_only(mut expr: &Expr) -> &Expr {
+        while let Expr::Paren(paren) = expr {
+            expr = &paren.expr;
+        }
+        expr
+    }
+
+    struct WorkerOnlyUrlVarVisitor<'a> {
+        worker_url_vars: &'a FxHashMap<Id, FxHashSet<Span>>,
+        init_spans: FxHashMap<Id, Span>,
+        escaped: FxHashSet<Id>,
+        has_with_stmt: bool,
+    }
+
+    impl WorkerOnlyUrlVarVisitor<'_> {
+        fn is_worker_url_arg(&self, call_span: Span, args: &[ExprOrSpread]) -> bool {
+            let Some(ExprOrSpread { spread: None, expr }) = args.first() else {
+                return false;
+            };
+            let Expr::Ident(ident) = unparen_only(expr) else {
+                return false;
+            };
+            self.worker_url_vars
+                .get(&ident.to_id())
+                .is_some_and(|spans| spans.contains(&call_span))
+        }
+    }
+
+    impl Visit for WorkerOnlyUrlVarVisitor<'_> {
+        fn visit_with_stmt(&mut self, _: &WithStmt) {
+            self.has_with_stmt = true;
+        }
+
+        fn visit_import_decl(&mut self, _: &ImportDecl) {}
+
+        fn visit_named_export(&mut self, node: &NamedExport) {
+            if node.type_only || node.src.is_some() {
+                return;
+            }
+            node.visit_children_with(self);
+        }
+
+        fn visit_export_named_specifier(&mut self, node: &ExportNamedSpecifier) {
+            if node.is_type_only {
+                return;
+            }
+            // Only `orig` references a local binding; `exported` is the external export name.
+            node.orig.visit_with(self);
+        }
+
+        fn visit_export_decl(&mut self, node: &ExportDecl) {
+            if let Decl::Var(var) = &node.decl {
+                for decl in &var.decls {
+                    if let Pat::Ident(binding) = &decl.name {
+                        let id = binding.id.to_id();
+                        if self.worker_url_vars.contains_key(&id) {
+                            self.escaped.insert(id);
+                        }
+                    }
+                }
+            }
+            node.visit_children_with(self);
+        }
+
+        fn visit_var_declarator(&mut self, node: &VarDeclarator) {
+            if let Pat::Ident(binding) = &node.name {
+                let id = binding.id.to_id();
+                if self.worker_url_vars.contains_key(&id) {
+                    if let Some(init) = &node.init
+                        && let Expr::New(new_expr) = unparen_only(init)
+                        && !new_expr.span.is_dummy()
+                    {
+                        if self.init_spans.insert(id.clone(), new_expr.span).is_some() {
+                            // Declared more than once (e.g. duplicate `var` declaration).
+                            self.escaped.insert(id);
+                        }
+                    } else {
+                        self.escaped.insert(id);
+                    }
+                    // Visit `init` (so self-references escape) while skipping the binding itself.
+                    node.init.visit_with(self);
+                    return;
+                }
+            }
+            node.visit_children_with(self);
+        }
+
+        fn visit_new_expr(&mut self, node: &NewExpr) {
+            node.callee.visit_with(self);
+            if let Some(args) = &node.args {
+                if self.is_worker_url_arg(node.span, args) {
+                    for arg in &args[1..] {
+                        arg.visit_with(self);
+                    }
+                } else {
+                    for arg in args {
+                        arg.visit_with(self);
+                    }
+                }
+            }
+        }
+
+        fn visit_call_expr(&mut self, node: &CallExpr) {
+            node.callee.visit_with(self);
+            if self.is_worker_url_arg(node.span, &node.args) {
+                for arg in &node.args[1..] {
+                    arg.visit_with(self);
+                }
+            } else {
+                for arg in &node.args {
+                    arg.visit_with(self);
+                }
+            }
+        }
+
+        fn visit_ident(&mut self, ident: &Ident) {
+            let id = ident.to_id();
+            if self.worker_url_vars.contains_key(&id) {
+                self.escaped.insert(id);
+            }
+        }
+    }
+
+    let mut visitor = WorkerOnlyUrlVarVisitor {
+        worker_url_vars,
+        init_spans: FxHashMap::default(),
+        escaped: FxHashSet::default(),
+        has_with_stmt: false,
+    };
+    program.visit_with(&mut visitor);
+
+    if visitor.has_with_stmt {
+        return FxHashSet::default();
+    }
+
+    visitor
+        .init_spans
+        .into_iter()
+        .filter(|(id, _)| !visitor.escaped.contains(id))
+        .map(|(_, span)| span)
+        .collect()
+}
+
+struct ArgumentEffects<'a> {
+    effects: BumpBox<'a, [Effect<'a>]>,
+    skip_url_asset_references: bool,
+}
+
 // Keep argument effects separate until call handling has determined which arguments survive
 // codegen.
 fn process_effect_args<'a>(
     args: BumpVec<'a, EffectArg<'a>>,
-) -> (Vec<JsValue<'a>>, Vec<BumpBox<'a, [Effect<'a>]>>) {
+) -> (Vec<JsValue<'a>>, Vec<ArgumentEffects<'a>>) {
     args.into_iter()
-        .map(|effect_arg| match effect_arg {
-            EffectArg::Value(value, effects) => (value, effects),
-            EffectArg::Closure(value, block) => (value, BumpBox::into_inner(block).effects),
-            EffectArg::Spread(effects) => (
-                JsValue::unknown_empty(true, rcstr!("spread is not supported yet")),
-                effects,
-            ),
+        .map(|effect_arg| {
+            let (value, effects) = match effect_arg {
+                EffectArg::Value(value, effects) => (value, effects),
+                EffectArg::Closure(value, block) => (value, BumpBox::into_inner(block).effects),
+                EffectArg::Spread(effects) => (
+                    JsValue::unknown_empty(true, rcstr!("spread is not supported yet")),
+                    effects,
+                ),
+            };
+            (
+                value,
+                ArgumentEffects {
+                    effects,
+                    skip_url_asset_references: false,
+                },
+            )
         })
         .unzip()
 }
 
 fn add_argument_effects<'a>(
     queue_stack: &mut Vec<Action<'a>>,
-    argument_effects: Vec<BumpBox<'a, [Effect<'a>]>>,
+    argument_effects: Vec<ArgumentEffects<'a>>,
 ) {
-    for effects in argument_effects.into_iter().rev() {
-        add_effects(queue_stack, BumpVec::from(effects));
+    for arg in argument_effects.into_iter().rev() {
+        if arg.effects.is_empty() {
+            continue;
+        }
+        if arg.skip_url_asset_references {
+            queue_stack.push(Action::LeaveSkipUrlAssetReferences);
+            add_effects(queue_stack, BumpVec::from(arg.effects));
+            queue_stack.push(Action::EnterSkipUrlAssetReferences);
+        } else {
+            add_effects(queue_stack, BumpVec::from(arg.effects));
+        }
     }
 }
 
@@ -1826,7 +2119,7 @@ async fn handle_call<'a>(
     func: JsValue<'a>,
     this: Option<&JsValue<'a>>,
     unlinked_args: Vec<JsValue<'a>>,
-    argument_effects: &mut [BumpBox<'a, [Effect<'a>]>],
+    argument_effects: &mut [ArgumentEffects<'a>],
     state: &AnalysisState<'a>,
     analysis: &mut AnalyzeEcmascriptModuleResultBuilder,
     in_try: bool,
@@ -1878,6 +2171,7 @@ async fn handle_call<'a>(
                         new,
                         ValueLinkContext::InAlternative,
                         this,
+                        unlinked_args.first(),
                         &linked_args,
                         argument_effects,
                         handler,
@@ -1907,6 +2201,7 @@ async fn handle_call<'a>(
                 new,
                 link_context,
                 this,
+                unlinked_args.first(),
                 &linked_args,
                 argument_effects,
                 handler,
@@ -2099,8 +2394,9 @@ async fn handle_well_known_function_call<'a, 'l, F, Fut>(
     new: bool,
     link_context: ValueLinkContext,
     this: Option<&JsValue<'a>>,
+    first_unlinked_arg: Option<&JsValue<'a>>,
     linked_args: &F,
-    argument_effects: &mut [BumpBox<'a, [Effect<'a>]>],
+    argument_effects: &mut [ArgumentEffects<'a>],
     handler: &Handler,
     span: Span,
     ignore_dynamic_requests: bool,
@@ -2253,6 +2549,9 @@ where
     if new {
         match func {
             WellKnownFunctionKind::URLConstructor => {
+                if state.skip_url_asset_references > 0 {
+                    return Ok(());
+                }
                 let args = linked_args().await?;
                 if let [url, JsValue::Member(_, member_obj, member_prop)] = &args[..]
                     && let JsValue::WellKnownObject(WellKnownObjectKind::ImportMeta) = &**member_obj
@@ -2282,18 +2581,18 @@ where
                     } else {
                         ResolveErrorMode::Error
                     };
-                    analysis.add_reference_code_gen(
-                        UrlAssetReference::new(
-                            origin,
-                            Request::parse(pat).to_resolved().await?,
-                            *compile_time_info.environment().rendering().await?,
-                            issue_source(source, span),
-                            error_mode,
-                            url_rewrite_behavior.unwrap_or(UrlRewriteBehavior::Relative),
-                        ),
-                        analysis.intern_path(ast_path),
+                    analysis.add_pending_url_asset_reference(PendingUrlAssetReference {
+                        span,
+                        origin,
+                        pat,
+                        rendering: *compile_time_info.environment().rendering().await?,
+                        issue_source: issue_source(source, span),
+                        error_mode,
+                        url_rewrite_behavior: url_rewrite_behavior
+                            .unwrap_or(UrlRewriteBehavior::Relative),
+                        path: analysis.intern_path(ast_path),
                         link_context,
-                    );
+                    });
                 }
                 return Ok(());
             }
@@ -2331,13 +2630,30 @@ where
                             && !tracing_only
                             && request.await?.request().is_some()
                         {
-                            take(&mut argument_effects[0]);
+                            take(&mut argument_effects[0].effects);
+                            if let Some(JsValue::Variable(var_id)) = first_unlinked_arg {
+                                analysis.record_worker_url_var(var_id.clone(), span);
+                            }
                         }
                         let error_mode = if in_try {
                             ResolveErrorMode::Warn
                         } else {
                             ResolveErrorMode::Error
                         };
+                        // Include the createWorker runtime code in the caller's graph; codegen
+                        // passes its exported function to the late worker loader.
+                        if !tracing_only {
+                            add_create_worker_reference(
+                                analysis,
+                                origin,
+                                if is_shared {
+                                    WorkerType::SharedWebWorker
+                                } else {
+                                    WorkerType::WebWorker
+                                },
+                            )
+                            .await?;
+                        }
                         analysis.add_reference_code_gen(
                             WorkerAssetReference::new_web_worker(
                                 origin,
@@ -2350,6 +2666,15 @@ where
                             analysis.intern_path(ast_path),
                             link_context,
                         );
+                    } else if link_context == ValueLinkContext::Default {
+                        // On non-client targets (e.g. SSR), the `new Worker(...)` expression stays
+                        // in the output, so nested effects like `import.meta` must still be
+                        // processed; skip only creating a static `UrlAssetReference` for the worker
+                        // entry point.
+                        argument_effects[0].skip_url_asset_references = true;
+                        if let Some(JsValue::Variable(var_id)) = first_unlinked_arg {
+                            analysis.record_worker_url_var(var_id.clone(), span);
+                        }
                     }
 
                     return Ok(());
@@ -2442,6 +2767,12 @@ where
                     } else {
                         get_traced_project_dirs().await?
                     };
+                    // Include the createWorker runtime code in the caller's graph; codegen
+                    // passes its exported function to the late worker loader.
+                    if !tracing_only {
+                        add_create_worker_reference(analysis, origin, WorkerType::NodeWorkerThread)
+                            .await?;
+                    }
                     analysis.add_reference_code_gen(
                         WorkerAssetReference::new_node_worker_thread(
                             origin,
@@ -2722,6 +3053,7 @@ where
                     reference,
                     Some(rcstr!("default")),
                     analysis.intern_path(ast_path),
+                    None,
                 );
             }
         }
@@ -3162,7 +3494,7 @@ where
                         .origin_path()
                         .root()
                         .await?
-                        .join(s.trim_start_matches("/ROOT/"))?;
+                        .join(root_relative_path(s).unwrap_or(s))?;
                     analysis.add_reference(
                         NodeGypBuildReference::new(
                             current_context,
@@ -3241,7 +3573,7 @@ where
                 match s {
                     "views" => {
                         if let Pattern::Constant(p) = &pat {
-                            let abs_pattern = if p.starts_with("/ROOT/") {
+                            let abs_pattern = if root_relative_path(p).is_some() {
                                 pat
                             } else {
                                 let linked_func_call = state
@@ -3317,7 +3649,7 @@ where
         {
             let args = linked_args().await?;
             if let Some(p) = args.first().and_then(|arg| arg.as_str()) {
-                let abs_pattern = if p.starts_with("/ROOT/") {
+                let abs_pattern = if root_relative_path(p).is_some() {
                     Pattern::Constant(format!("{p}/intl").into())
                 } else {
                     let linked_func_call = state
@@ -3586,10 +3918,20 @@ where
                         // No options argument: register at the default scope.
                         _ => rcstr!("/"),
                     };
+                    let request = Request::parse(pat).to_resolved().await?;
+                    if link_context == ValueLinkContext::Default
+                        && !tracing_only
+                        && request.await?.request().is_some()
+                    {
+                        take(&mut argument_effects[0].effects);
+                        if let Some(JsValue::Variable(var_id)) = first_unlinked_arg {
+                            analysis.record_worker_url_var(var_id.clone(), span);
+                        }
+                    }
                     analysis.add_reference_code_gen(
                         ServiceWorkerAssetReference::new(
                             origin,
-                            Request::parse(pat).to_resolved().await?,
+                            request,
                             scope,
                             issue_source(source, span),
                             error_mode,
@@ -3597,6 +3939,14 @@ where
                         analysis.intern_path(ast_path),
                         link_context,
                     );
+                } else if link_context == ValueLinkContext::Default {
+                    // On non-client targets (e.g. SSR), keep rewriting nested effects like
+                    // `import.meta`, but don't emit the raw service worker source as a static URL
+                    // asset.
+                    argument_effects[0].skip_url_asset_references = true;
+                    if let Some(JsValue::Variable(var_id)) = first_unlinked_arg {
+                        analysis.record_worker_url_var(var_id.clone(), span);
+                    }
                 }
             }
             return Ok(());
@@ -4118,6 +4468,7 @@ async fn handle_free_var_reference(
                 esm_reference,
                 export.clone(),
                 analysis.intern_path(ast_path),
+                None,
             );
         }
         FreeVarReference::InputRelative(kind) => {
@@ -4182,6 +4533,33 @@ async fn set_runtime_all_if_process_env<'a>(
     if could_be_process_env(&value, state) {
         analysis.set_runtime_env_var_reference_all();
     }
+    Ok(())
+}
+
+/// Declares a reference to the `createWorker` runtime helper for `worker_type`.
+///
+/// The `WorkerLoaderModule` is created during chunking, after the module graph is built, so
+/// its own `references()` are never traversed and cannot put the helper into the graph. Declaring
+/// it here — on the module containing `new Worker(...)` — makes the helper reachable during
+/// graph construction and chunks it into the same group as the loader. This has to be a separate
+/// parallel reference: the `WorkerAssetReference` itself is a `ChunkingType::Worker` edge.
+/// Worker codegen derives the same (memoized) helper module and passes its exported function to
+/// the loader at runtime.
+async fn add_create_worker_reference(
+    analysis: &mut AnalyzeEcmascriptModuleResultBuilder,
+    origin: ResolvedVc<Box<dyn ResolveOrigin>>,
+    worker_type: WorkerType,
+) -> Result<()> {
+    let asset_context = origin.into_trait_ref().await?.asset_context();
+    analysis.add_reference(
+        SingleChunkableModuleReference::new(
+            create_worker_module(*asset_context, worker_type),
+            rcstr!("createWorker"),
+            ExportUsage::named(rcstr!("default")),
+        )
+        .to_resolved()
+        .await?,
+    );
     Ok(())
 }
 
@@ -4375,12 +4753,34 @@ async fn analyze_amd_define_with_deps(
 
 /// Used to generate the "root" path to a __filename/__dirname/import.meta.url
 /// reference.
+///
+/// Paths are in the form `/ROOT/<path>`. The root directory itself is `/ROOT`, without a trailing
+/// separator, like any other directory, so that e.g. `__dirname + '/' + name` has no `//` in it.
+/// Use [`root_relative_path`] to recognize paths in this form.
 pub fn as_abs_path(path: FileSystemPath) -> String {
     // TODO: This should be updated to generate a real system path on the fly
     // during runtime, so that the generated code is constant between systems
     // but the runtime evaluation can take into account the project's
     // actual root directory.
+    if path.path.is_empty() {
+        return ROOT_PATH.to_string();
+    }
     require_resolve(path)
+}
+
+/// The path of the root directory in the form generated by [`as_abs_path`].
+const ROOT_PATH: &str = "/ROOT";
+
+/// Returns the path relative to the root for a path in the form generated by [`as_abs_path`]:
+/// `""` for the root itself (`/ROOT`, or `/ROOT/`), and `<path>` for `/ROOT/<path>`. Returns
+/// `None` for any other value, e.g. a relative path or `/ROOTx`.
+pub fn root_relative_path(path: &str) -> Option<&str> {
+    let rest = path.strip_prefix(ROOT_PATH)?;
+    if rest.is_empty() {
+        Some(rest)
+    } else {
+        rest.strip_prefix('/')
+    }
 }
 
 /// Generates an absolute path usable for `require.resolve()` calls.
@@ -4397,60 +4797,30 @@ async fn early_value_visitor<'a>(
 }
 
 async fn value_visitor<'a>(
-    arena: &'a ThreadLocal<Bump>,
-    origin: Vc<Box<dyn ResolveOrigin>>,
-    origin_path: &FileSystemPath,
-    v: JsValue<'a>,
-    compile_time_info: Vc<CompileTimeInfo>,
-    compile_time_info_ref: &CompileTimeInfo,
-    var_graph: &VarGraph<'a>,
+    state: &AnalysisState<'a>,
     attributes: &ImportAttributes,
-    allow_project_root_tracing: bool,
-    constants_cache: &Mutex<FxHashMap<ModuleValue, Option<JsValue<'a>>>>,
-    import_references: &[ResolvedVc<EsmAssetReference>],
-    cross_module_constants: bool,
+    v: JsValue<'a>,
 ) -> Result<(JsValue<'a>, Modified)> {
-    let (mut v, modified) = value_visitor_inner(
-        arena,
-        origin,
-        origin_path,
-        v,
-        compile_time_info,
-        compile_time_info_ref,
-        var_graph,
-        attributes,
-        allow_project_root_tracing,
-        constants_cache,
-        import_references,
-        cross_module_constants,
-    )
-    .await?;
-    v.normalize_shallow(arena.get_or_default());
+    let (mut v, modified) = value_visitor_inner(state, attributes, v).await?;
+    v.normalize_shallow(state.arena.get_or_default());
     Ok((v, modified))
 }
 
 async fn value_visitor_inner<'a>(
-    arena: &'a ThreadLocal<Bump>,
-    origin: Vc<Box<dyn ResolveOrigin>>,
-    origin_path: &FileSystemPath,
-    mut v: JsValue<'a>,
-    compile_time_info: Vc<CompileTimeInfo>,
-    compile_time_info_ref: &CompileTimeInfo,
-    var_graph: &VarGraph<'a>,
+    state: &AnalysisState<'a>,
     attributes: &ImportAttributes,
-    allow_project_root_tracing: bool,
-    constants_cache: &Mutex<FxHashMap<ModuleValue, Option<JsValue<'a>>>>,
-    import_references: &[ResolvedVc<EsmAssetReference>],
-    cross_module_constants: bool,
+    mut v: JsValue<'a>,
 ) -> Result<(JsValue<'a>, Modified)> {
+    let arena = state.arena;
     if let JsValue::In(_, left, right) = &v
         && let Some(left) = left.as_str()
-        && let right_name = right.get_definable_name(Some(var_graph))
+        && let right_name = right.get_definable_name(Some(&state.var_graph))
         && right_name.len() == 1
         && let Some((mut right_name, false)) = right_name.into_iter().next().unwrap()
     {
         right_name.0.push(DefinableNameSegmentRef::Name(left));
-        if compile_time_info_ref
+        if state
+            .compile_time_info_ref
             .defines
             .contains_key(&right_name)
             .await?
@@ -4459,8 +4829,8 @@ async fn value_visitor_inner<'a>(
         }
     }
 
-    if let [Some((name, false))] = &*v.get_definable_name(Some(var_graph))
-        && let Some(value) = compile_time_info_ref.defines.get(name).await?
+    if let [Some((name, false))] = &*v.get_definable_name(Some(&state.var_graph))
+        && let Some(value) = state.compile_time_info_ref.defines.get(name).await?
     {
         return Ok((
             JsValue::from_compile_time_define_value_in(arena.get_or_default(), &value)?,
@@ -4480,7 +4850,7 @@ async fn value_visitor_inner<'a>(
             ) =>
         {
             let (_, args) = call.into_parts();
-            require_resolve_visitor(arena, origin, args).await?
+            require_resolve_visitor(arena, *state.origin, args).await?
         }
         JsValue::Call(_, ref call)
             if matches!(
@@ -4499,7 +4869,7 @@ async fn value_visitor_inner<'a>(
             ) =>
         {
             let (_, args) = call.into_parts();
-            require_context_visitor(arena, origin, origin_path, args).await?
+            require_context_visitor(arena, *state.origin, &state.origin_path, args).await?
         }
         JsValue::Call(_, ref call)
             if matches!(
@@ -4580,8 +4950,8 @@ async fn value_visitor_inner<'a>(
             }
         }
         JsValue::FreeVar(ref kind) => match &**kind {
-            "__dirname" => as_abs_path(origin_path.parent()).into(),
-            "__filename" => as_abs_path(origin_path.clone()).into(),
+            "__dirname" => as_abs_path(state.origin_path.parent()).into(),
+            "__filename" => as_abs_path(state.origin_path.clone()).into(),
 
             "require" => JsValue::unknown_if(
                 ignore,
@@ -4607,11 +4977,11 @@ async fn value_visitor_inner<'a>(
         },
 
         JsValue::Module(ref mv) => {
-            if *compile_time_info.environment().node_externals().await?
+            if state.well_known_environment.node_externals
                 && let Some(external) = module_value_to_well_known_object(mv)
             {
                 external
-            } else if cross_module_constants
+            } else if state.cross_module_constants
                 && (mv
                     .annotations
                     .as_ref()
@@ -4620,7 +4990,7 @@ async fn value_visitor_inner<'a>(
                 && let cache = {
                     // Without this inline block, constants_cache.lock() is held across the await
                     // point below.
-                    let constants_cache = constants_cache.lock();
+                    let constants_cache = state.constants_cache.lock();
                     constants_cache
                         .get(mv)
                         .as_ref()
@@ -4632,11 +5002,11 @@ async fn value_visitor_inner<'a>(
                     let module = module_value_to_constants_module(
                         arena,
                         mv,
-                        compile_time_info,
-                        import_references,
+                        *state.compile_time_info,
+                        state.import_references,
                     )
                     .await?;
-                    constants_cache.lock().insert(
+                    state.constants_cache.lock().insert(
                         mv.clone(),
                         module.as_ref().map(|v| v.clone_in(arena.get_or_default())),
                     );
@@ -4654,8 +5024,12 @@ async fn value_visitor_inner<'a>(
             rcstr!("cross function analyzing is not yet supported"),
         ),
         _ => {
-            let (mut v, mut modified) =
-                replace_well_known(arena, v, compile_time_info, allow_project_root_tracing).await?;
+            let (mut v, mut modified) = replace_well_known(
+                arena,
+                v,
+                &state.well_known_environment,
+                state.allow_project_root_tracing,
+            )?;
             if replace_builtin(arena.get_or_default(), &mut v).is_modified() {
                 modified = Modified::Yes;
             }

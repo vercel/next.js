@@ -62,12 +62,10 @@ export async function buildPagesStaticPaths({
     )
   }
 
-  if (
-    !(
-      typeof staticPathsResult.fallback === 'boolean' ||
-      staticPathsResult.fallback === 'blocking'
-    )
-  ) {
+  if (!(
+    typeof staticPathsResult.fallback === 'boolean' ||
+    staticPathsResult.fallback === 'blocking'
+  )) {
     throw new Error(
       `The \`fallback\` key must be returned from getStaticPaths in ${page}.\n` +
         expectedReturnVal

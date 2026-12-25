@@ -6,6 +6,7 @@
 
 pub mod evaluate_context;
 pub mod global_module_ids;
+pub mod module_federation;
 pub mod module_options;
 pub mod runtime_asset_context;
 pub mod transition;
@@ -36,7 +37,7 @@ use turbopack_core::{
     raw_module::RawModule,
     reference_type::{
         CssReferenceSubType, EcmaScriptModulesReferenceSubType, EntryReferenceSubType, InnerAssets,
-        ReferenceType,
+        ReferenceType, TurbopackUseAttributes,
     },
     renamed_source::RenamedSource,
     resolve::{
@@ -67,7 +68,7 @@ use turbopack_resolve::{
     typescript::type_resolve,
 };
 use turbopack_static::{css::StaticUrlCssModule, ecma::StaticUrlJsModule};
-use turbopack_wasm::{module_asset::WebAssemblyModuleAsset, source::WebAssemblySource};
+use turbopack_wasm::{module_asset::wasm_loader, source::WebAssemblySourceType};
 
 use crate::{
     evaluate_context::{config_tracing_module_context, node_evaluate_asset_context},
@@ -288,14 +289,15 @@ async fn apply_module_type(
                 .to_resolved()
                 .await?,
         ),
-        ModuleType::WebAssembly { source_ty } => ResolvedVc::upcast(
-            WebAssemblyModuleAsset::new(
-                WebAssemblySource::new(*source, *source_ty),
-                Vc::upcast(module_asset_context),
+        ModuleType::WebAssembly { source_ty } => {
+            return apply_webassembly_module_type(
+                source,
+                *source_ty,
+                module_asset_context,
+                reference_type,
             )
-            .to_resolved()
-            .await?,
-        ),
+            .await;
+        }
         ModuleType::Custom(custom) => {
             custom
                 .create_module(*source, module_asset_context, reference_type)
@@ -313,6 +315,33 @@ async fn apply_module_type(
     }
 
     Ok(ProcessResult::Module(module).cell())
+}
+
+/// The module for a WebAssembly source is its generated ES loader module, see [`wasm_loader`].
+async fn apply_webassembly_module_type(
+    source: ResolvedVc<Box<dyn Source>>,
+    source_ty: WebAssemblySourceType,
+    module_asset_context: Vc<ModuleAssetContext>,
+    reference_type: ReferenceType,
+) -> Result<Vc<ProcessResult>> {
+    let loader = wasm_loader(*source, source_ty, Vc::upcast(module_asset_context)).await?;
+    // The loader keeps the path of the WebAssembly file, so the module rules would make it a
+    // WebAssembly module again. Apply the ES module type for its directory instead.
+    let esm_module_type = ModuleOptions::new(
+        loader.source.ident().await?.path.parent(),
+        module_asset_context.module_options_context(),
+        module_asset_context.resolve_options_context(),
+    )
+    .await?
+    .esm_module_type;
+    Box::pin(apply_module_type(
+        loader.source,
+        module_asset_context,
+        *esm_module_type,
+        reference_type,
+        Some(loader.inner_assets),
+    ))
+    .await
 }
 
 #[turbo_tasks::value]
@@ -691,6 +720,7 @@ async fn apply_inline_loader(
         *resolve_options_context,
         generate_full_source_map,
         config_tracing_module_context(*execution_context),
+        webpack_loaders_options.emitted_files_location.map(|l| *l),
     )
     .to_resolved()
     .await?;
@@ -728,13 +758,14 @@ async fn process_default_internal(
     // loader (if any) as source transform, rename the source, then apply the module type (if any)
     // directly, overriding the module rules.
     if let ReferenceType::EcmaScriptModules(
-        EcmaScriptModulesReferenceSubType::ImportWithTurbopackUse {
-            ref loader,
-            ref rename_as,
-            ref module_type,
-        },
+        EcmaScriptModulesReferenceSubType::ImportWithTurbopackUse(ref attributes),
     ) = reference_type
     {
+        let TurbopackUseAttributes {
+            loader,
+            rename_as,
+            module_type,
+        } = &**attributes;
         let module_options_context = module_asset_context.module_options_context().await?;
         if let Some(loader) = loader {
             current_source = apply_inline_loader(
@@ -1077,7 +1108,8 @@ impl AssetContext for ModuleAssetContext {
             reference_type.clone(),
             request,
             resolve_options,
-        );
+        )
+        .await?;
 
         let mut result = self.process_resolve_result(*result.to_resolved().await?, reference_type);
         let this = self.await?;

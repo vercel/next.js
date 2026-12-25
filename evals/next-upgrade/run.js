@@ -192,6 +192,14 @@ function buildStableCandidate(runRoot, destination) {
         fs.symlinkSync(modules, path.join(directory, 'node_modules'), 'dir')
       }
     }
+    const analyzerDist = path.join(root, 'apps/bundle-analyzer/dist')
+    if (fs.existsSync(analyzerDist)) {
+      fs.symlinkSync(
+        analyzerDist,
+        path.join(checkout, 'apps/bundle-analyzer/dist'),
+        'dir'
+      )
+    }
     const manifestPath = path.join(checkout, 'packages/next/package.json')
     const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'))
     const originalVersion = manifest.version
@@ -199,10 +207,22 @@ function buildStableCandidate(runRoot, destination) {
     fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n')
     const log = fs.openSync(path.join(runRoot, 'stable-build.log'), 'w')
     try {
-      execFileSync('pnpm', ['--filter=next', 'build'], {
-        cwd: checkout,
-        stdio: ['ignore', log, log],
-      })
+      // Upstream workspace packages are already built in the parent checkout;
+      // run only next's own Turbo tasks so Turbopack does not rebuild
+      // apps/bundle-analyzer across worktree symlinks.
+      for (const tasks of [
+        ['build:code', 'build:docs', 'build:devtools'],
+        ['build'],
+      ]) {
+        execFileSync(
+          'pnpm',
+          ['exec', 'turbo', 'run', ...tasks, '--filter=next', '--only'],
+          {
+            cwd: checkout,
+            stdio: ['ignore', log, log],
+          }
+        )
+      }
     } finally {
       fs.closeSync(log)
     }

@@ -59,9 +59,10 @@ export const INTERNAL_HEADERS = [
 export const filterInternalHeaders = (
   headers: Record<string, undefined | string | string[]>
 ) => {
-  for (const header in headers) {
-    if (INTERNAL_HEADERS.includes(header)) {
-      delete headers[header]
+  for (let i = 0; i < INTERNAL_HEADERS.length; i++) {
+    const key = INTERNAL_HEADERS[i]
+    if (key in headers) {
+      delete headers[key]
     }
   }
 }

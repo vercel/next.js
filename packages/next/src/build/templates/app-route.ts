@@ -20,20 +20,24 @@ import {
 import { setManifestsSingleton } from '../../server/app-render/manifests-singleton'
 import { normalizeAppPath } from '../../shared/lib/router/utils/app-paths'
 import { NodeNextRequest, NodeNextResponse } from '../../server/base-http/node'
-import {
-  NextRequestAdapter,
-  signalFromNodeResponse,
-} from '../../server/web/spec-extension/adapters/next-request'
+import { NextRequestAdapter } from '../../server/web/spec-extension/adapters/next-request'
 import { BaseServerSpan } from '../../server/lib/trace/constants'
 import { getRevalidateReason } from '../../server/instrumentation/utils'
-import { sendResponse } from '../../server/send-response'
+import {
+  sendResponse,
+  sendResponseSyncOrAsync,
+} from '../../server/send-response'
 import { isNullBodyStatus } from '../../server/web/http'
 import {
   fromNodeOutgoingHttpHeaders,
   toNodeOutgoingHttpHeaders,
 } from '../../server/web/utils'
 import { getCacheControlHeader } from '../../server/lib/cache-control'
-import { INFINITE_CACHE, NEXT_CACHE_TAGS_HEADER } from '../../lib/constants'
+import {
+  INFINITE_CACHE,
+  NEXT_CACHE_REVALIDATED_TAGS_HEADER,
+  NEXT_CACHE_TAGS_HEADER,
+} from '../../lib/constants'
 import { NoFallbackError } from '../../shared/lib/no-fallback-error.external'
 import { isRouteCacheOwner } from '../../server/lib/route-cache-key'
 import {
@@ -88,6 +92,271 @@ const routeModule = new AppRouteRouteModule({
 // are used to hook into the route.
 const { workAsyncStorage, workUnitAsyncStorage, serverHooks } = routeModule
 
+let normalizedTemplateSrcPage = 'VAR_DEFINITION_PAGE'
+// turbopack doesn't normalize `/index` in the page name
+// so we need to to process dynamic routes properly
+// TODO: fix turbopack providing differing value from webpack
+if (process.env.TURBOPACK) {
+  normalizedTemplateSrcPage =
+    normalizedTemplateSrcPage.replace(/\/index$/, '') || '/'
+} else if (normalizedTemplateSrcPage === '/index') {
+  // we always normalize /index specifically
+  normalizedTemplateSrcPage = '/'
+}
+const normalizedSrcPage = normalizeAppPath(normalizedTemplateSrcPage)
+const MULTI_ZONE_DRAFT_MODE =
+  // TODO(as-any): pre-existing cast, not yet reviewed
+  // eslint-disable-next-line @next/internal/no-as-any
+  process.env.__NEXT_MULTI_ZONE_DRAFT_MODE as any as boolean
+
+const RESOLVED_VOID: Promise<void> = Promise.resolve()
+
+let cachedManifestsRegistered = false
+let cachedSharedContext: { buildId: string; deploymentId: string } | undefined
+let cachedExperimentalConfig:
+  | {
+      nextConfig: unknown
+      value: AppRouteRouteHandlerContext['renderOpts']['experimental']
+    }
+  | undefined
+
+const LAZY_INCREMENTAL_CACHE_SYMBOL = Symbol.for('next.lazyIncrementalCache')
+
+type AppRoutePrepareResult = NonNullable<
+  ReturnType<typeof routeModule.prepareSync>
+>
+
+type AppRouteHandlerCtx = {
+  waitUntil?: (prom: Promise<void>) => void
+  requestMeta?: RequestMeta
+}
+
+class AppRouteRenderOpts {
+  public readonly [LAZY_INCREMENTAL_CACHE_SYMBOL] = true
+  public experimental: AppRouteRouteHandlerContext['renderOpts']['experimental']
+  public cacheComponents: boolean
+  public validationLevel: AppRouteRouteHandlerContext['renderOpts']['validationLevel']
+  public isDraftMode: boolean
+  public hmrRefreshHash: string | undefined
+  public cacheLifeProfiles: AppRouteRouteHandlerContext['renderOpts']['cacheLifeProfiles']
+  public staticPageGenerationTimeout: number | undefined
+  public waitUntil: ((prom: Promise<void>) => void) | undefined
+  public onAfterTaskError: undefined = undefined
+  public fetchMetrics: AppRouteRouteHandlerContext['renderOpts']['fetchMetrics']
+  public pendingWaitUntil: Promise<void> | undefined
+  public collectedTags: string | undefined
+  public collectedRevalidate: number | undefined
+  public collectedExpire: number | undefined
+  public collectedStale: number | undefined
+
+  private _res: ServerResponse
+  private _req: IncomingMessage
+  private _nextConfig: AppRoutePrepareResult['nextConfig']
+  private _previewProps: AppRoutePrepareResult['previewProps']
+  private _prerenderManifest: AppRoutePrepareResult['prerenderManifest']
+  private _isMinimalMode: boolean
+  private _incrementalCache: ReturnType<
+    typeof routeModule.createIncrementalCacheSync
+  > | null
+
+  constructor(
+    req: IncomingMessage,
+    res: ServerResponse,
+    nextConfig: AppRoutePrepareResult['nextConfig'],
+    experimental: AppRouteRouteHandlerContext['renderOpts']['experimental'],
+    isDraftMode: boolean,
+    hmrRefreshHash: string | undefined,
+    waitUntil: ((prom: Promise<void>) => void) | undefined,
+    eagerIncrementalCache: ReturnType<
+      typeof routeModule.createIncrementalCacheSync
+    > | null,
+    previewProps: AppRoutePrepareResult['previewProps'],
+    prerenderManifest: AppRoutePrepareResult['prerenderManifest'],
+    isMinimalMode: boolean
+  ) {
+    this.experimental = experimental
+    this.cacheComponents = Boolean(nextConfig.cacheComponents)
+    this.validationLevel =
+      nextConfig.experimental.instantInsights.validationLevel
+    this.isDraftMode = isDraftMode
+    this.hmrRefreshHash = hmrRefreshHash
+    this.cacheLifeProfiles = nextConfig.cacheLife
+    this.staticPageGenerationTimeout = nextConfig.staticPageGenerationTimeout
+    this.waitUntil = waitUntil
+    this._res = res
+    this._req = req
+    this._nextConfig = nextConfig
+    this._previewProps = previewProps
+    this._prerenderManifest = prerenderManifest
+    this._isMinimalMode = isMinimalMode
+    this._incrementalCache = eagerIncrementalCache
+    this.onClose = this.onClose.bind(this)
+  }
+
+  public onClose(callback: () => void): void {
+    if (this._res.closed) {
+      callback()
+    } else {
+      this._res.once('close', callback)
+    }
+  }
+
+  get incrementalCache() {
+    if (!this._incrementalCache) {
+      this._incrementalCache = routeModule.createIncrementalCacheSync(
+        this._req,
+        this._nextConfig,
+        this._previewProps,
+        this._prerenderManifest,
+        this._isMinimalMode
+      )
+      this._incrementalCache?.resetRequestCache()
+    }
+    return this._incrementalCache
+  }
+
+  set incrementalCache(
+    value: ReturnType<typeof routeModule.createIncrementalCacheSync> | null
+  ) {
+    this._incrementalCache = value
+  }
+}
+
+function getCachedExperimentalConfig(
+  nextConfig: AppRoutePrepareResult['nextConfig']
+): AppRouteRouteHandlerContext['renderOpts']['experimental'] {
+  if (cachedExperimentalConfig?.nextConfig === nextConfig) {
+    return cachedExperimentalConfig.value
+  }
+  const value: AppRouteRouteHandlerContext['renderOpts']['experimental'] = {
+    authInterrupts: Boolean(nextConfig.experimental.authInterrupts),
+    useCacheTimeout: nextConfig.experimental.useCacheTimeout,
+    durableUseCacheEntries: Boolean(
+      nextConfig.experimental.durableUseCacheEntries
+    ),
+  }
+  cachedExperimentalConfig = { nextConfig, value }
+  return value
+}
+
+function getCachedSharedContext(
+  buildId: string,
+  deploymentId: string
+): { buildId: string; deploymentId: string } {
+  if (
+    cachedSharedContext &&
+    cachedSharedContext.buildId === buildId &&
+    cachedSharedContext.deploymentId === deploymentId
+  ) {
+    return cachedSharedContext
+  }
+  return (cachedSharedContext = { buildId, deploymentId })
+}
+
+function registerManifestsOnce(
+  srcPage: string,
+  clientReferenceManifest: AppRoutePrepareResult['clientReferenceManifest'],
+  serverActionsManifest: AppRoutePrepareResult['serverActionsManifest']
+): void {
+  if (
+    !cachedManifestsRegistered &&
+    serverActionsManifest &&
+    clientReferenceManifest
+  ) {
+    setManifestsSingleton({
+      page: srcPage,
+      clientReferenceManifest,
+      serverActionsManifest,
+    })
+    if (!routeModule.isDev) {
+      cachedManifestsRegistered = true
+    }
+  }
+}
+
+function buildHandlerContext(
+  req: IncomingMessage,
+  res: ServerResponse,
+  ctx: AppRouteHandlerCtx,
+  prepareResult: AppRoutePrepareResult,
+  eagerIncrementalCache: ReturnType<
+    typeof routeModule.createIncrementalCacheSync
+  > | null,
+  isMinimalMode: boolean
+): AppRouteRouteHandlerContext {
+  const {
+    buildId,
+    deploymentId,
+    params,
+    nextConfig,
+    parsedUrl,
+    originalPathname,
+    isDraftMode,
+    prerenderManifest,
+    previewProps,
+  } = prepareResult
+
+  const renderOpts = new AppRouteRenderOpts(
+    req,
+    res,
+    nextConfig,
+    getCachedExperimentalConfig(nextConfig),
+    isDraftMode,
+    getRequestMeta(req, 'hmrRefreshHash'),
+    ctx.waitUntil,
+    eagerIncrementalCache,
+    previewProps,
+    prerenderManifest,
+    isMinimalMode
+  ) as unknown as AppRouteRouteHandlerContext['renderOpts']
+
+  return {
+    params,
+    previewProps,
+    renderOpts,
+    sharedContext: getCachedSharedContext(buildId, deploymentId),
+    requestUrl: {
+      pathname: originalPathname,
+      search: parsedUrl.search || '',
+    },
+  }
+}
+
+function shouldInitializeIncrementalCacheEagerly(
+  req: IncomingMessage,
+  nextConfig: Parameters<typeof routeModule.isIncrementalCacheReady>[0],
+  isIsr: boolean,
+  isMinimalMode: boolean,
+  isOnDemandRevalidate: boolean
+): boolean {
+  if (
+    isIsr ||
+    !routeModule.isUserlandLoaded() ||
+    routeModule.isDev ||
+    isOnDemandRevalidate ||
+    (isMinimalMode && Boolean(req.headers[NEXT_CACHE_REVALIDATED_TAGS_HEADER]))
+  ) {
+    return true
+  }
+  const globalIncrementalCache = (
+    globalThis as typeof globalThis & {
+      __incrementalCache?: {
+        isOnDemandRevalidate?: boolean
+        revalidatedTags?: readonly string[]
+      }
+    }
+  ).__incrementalCache
+  return (
+    !globalIncrementalCache ||
+    Boolean(globalIncrementalCache.isOnDemandRevalidate) ||
+    Boolean(
+      globalIncrementalCache.revalidatedTags &&
+      globalIncrementalCache.revalidatedTags.length > 0
+    ) ||
+    !routeModule.isIncrementalCacheReady(nextConfig)
+  )
+}
+
 function patchFetch() {
   return _patchFetch({
     workAsyncStorage,
@@ -103,36 +372,43 @@ export {
   patchFetch,
 }
 
-export async function handler(
+export function handler(
   req: IncomingMessage,
   res: ServerResponse,
-  ctx: {
-    waitUntil?: (prom: Promise<void>) => void
-    requestMeta?: RequestMeta
-  }
-) {
+  ctx: AppRouteHandlerCtx
+): Promise<void | null> {
   if (ctx.requestMeta) {
     setRequestMeta(req, ctx.requestMeta)
   }
   if (routeModule.isDev) {
     addRequestMeta(req, 'devRequestTimingInternalsEnd', process.hrtime.bigint())
   }
-  let srcPage = 'VAR_DEFINITION_PAGE'
+  const srcPage = normalizedTemplateSrcPage
+  const multiZoneDraftMode = MULTI_ZONE_DRAFT_MODE
 
-  // turbopack doesn't normalize `/index` in the page name
-  // so we need to to process dynamic routes properly
-  // TODO: fix turbopack providing differing value from webpack
-  if (process.env.TURBOPACK) {
-    srcPage = srcPage.replace(/\/index$/, '') || '/'
-  } else if (srcPage === '/index') {
-    // we always normalize /index specifically
-    srcPage = '/'
+  const tracer = getTracer()
+  if (routeModule.isInstrumentationReady() && !tracer.isTracingActive()) {
+    const result = handleRequestSyncOrAsync(
+      req,
+      res,
+      ctx,
+      srcPage,
+      multiZoneDraftMode
+    )
+    return result === undefined ? RESOLVED_VOID : result
   }
-  const multiZoneDraftMode =
-    // TODO(as-any): pre-existing cast, not yet reviewed
-    // eslint-disable-next-line @next/internal/no-as-any
-    process.env.__NEXT_MULTI_ZONE_DRAFT_MODE as any as boolean
 
+  return handlerWithTracing(req, res, ctx, srcPage, multiZoneDraftMode, tracer)
+}
+
+async function handlerWithTracing(
+  req: IncomingMessage,
+  res: ServerResponse,
+  ctx: AppRouteHandlerCtx,
+  srcPage: string,
+  multiZoneDraftMode: boolean,
+  tracer: ReturnType<typeof getTracer>
+) {
   // Registering `instrumentation.ts` usually installs the tracer provider, so
   // do it before starting the request span. The span is started before
   // `prepare`, so route module preparation is part of the request's trace.
@@ -144,37 +420,122 @@ export async function handler(
   return routeModule.traceRequest(
     req,
     {
-      tracer: getTracer(),
+      tracer,
       spanName: `${req.method || 'GET'} ${srcPage}`,
       httpTarget: req.url,
       instrumentation,
     },
     (requestSpan, requestRootSpan) =>
-      handleRequest(
+      handleRequestAsync(
         req,
         res,
         ctx,
         srcPage,
         multiZoneDraftMode,
         requestSpan,
-        requestRootSpan
+        requestRootSpan,
+        true
       )
   )
 }
 
-async function handleRequest(
+function executeNonIsrSyncOrAsync(
   req: IncomingMessage,
   res: ServerResponse,
-  ctx: {
-    waitUntil?: (prom: Promise<void>) => void
-    requestMeta?: RequestMeta
-  },
+  ctx: AppRouteHandlerCtx,
+  prepareResult: AppRoutePrepareResult,
+  eagerIncrementalCache: ReturnType<
+    typeof routeModule.createIncrementalCacheSync
+  > | null,
+  isMinimalMode: boolean
+): void | Promise<void> {
+  const { routerServerContext, isOnDemandRevalidate } = prepareResult
+
+  const context = buildHandlerContext(
+    req,
+    res,
+    ctx,
+    prepareResult,
+    eagerIncrementalCache,
+    isMinimalMode
+  )
+  const nodeNextReq = new NodeNextRequest(req)
+  const nodeNextRes = new NodeNextResponse(res)
+  const nextReq = NextRequestAdapter.fromNodeNextRequestLazy(nodeNextReq, res)
+
+  const finishResponse = (response: Response): void | Promise<void> => {
+    ;(
+      req as IncomingMessage & {
+        fetchMetrics?: AppRouteRouteHandlerContext['renderOpts']['fetchMetrics']
+      }
+    ).fetchMetrics = context.renderOpts.fetchMetrics
+    let pendingWaitUntil = context.renderOpts.pendingWaitUntil
+    if (pendingWaitUntil && ctx.waitUntil) {
+      ctx.waitUntil(pendingWaitUntil)
+      pendingWaitUntil = undefined
+    }
+    return sendResponseSyncOrAsync(
+      nodeNextReq,
+      nodeNextRes,
+      response,
+      pendingWaitUntil,
+      false
+    )
+  }
+
+  const handleError = async (err: unknown) => {
+    if (!(err instanceof NoFallbackError)) {
+      await routeModule.onRequestError(
+        req,
+        err,
+        {
+          routerKind: 'App Router',
+          routePath: normalizedSrcPage,
+          routeType: 'route',
+          revalidateReason: getRevalidateReason({
+            isStaticGeneration: false,
+            isOnDemandRevalidate,
+          }),
+        },
+        false,
+        routerServerContext
+      )
+    }
+    if (res.headersSent) {
+      if (!res.writableEnded && !res.destroyed) {
+        res.end()
+      }
+    } else {
+      await sendResponse(
+        nodeNextReq,
+        nodeNextRes,
+        new Response(null, { status: 500 })
+      )
+    }
+  }
+
+  try {
+    const maybePromise = routeModule.handleSyncOrAsync(nextReq, context, false)
+    if (maybePromise instanceof Promise) {
+      return maybePromise
+        .then((response) => finishResponse(response))
+        .catch(handleError)
+    }
+    const sent = finishResponse(maybePromise)
+    return sent instanceof Promise ? sent.catch(handleError) : undefined
+  } catch (err) {
+    return handleError(err)
+  }
+}
+
+function handleRequestSyncOrAsync(
+  req: IncomingMessage,
+  res: ServerResponse,
+  ctx: AppRouteHandlerCtx,
   srcPage: string,
-  multiZoneDraftMode: boolean,
-  requestSpan: Span | undefined,
-  requestRootSpan: Span | undefined
-) {
-  const prepareResult = await routeModule.prepare(req, res, {
+  multiZoneDraftMode: boolean
+): void | Promise<void | null> {
+  const prepareResult = routeModule.prepareSync(req, res, {
     srcPage,
     multiZoneDraftMode,
   })
@@ -182,14 +543,126 @@ async function handleRequest(
   if (!prepareResult) {
     res.statusCode = 400
     res.end('Bad Request')
-    ctx.waitUntil?.(Promise.resolve())
+    ctx.waitUntil?.(RESOLVED_VOID)
+    return
+  }
+
+  const {
+    nextConfig,
+    prerenderManifest,
+    isOnDemandRevalidate,
+    revalidateOnlyGenerated,
+    resolvedPathname,
+    clientReferenceManifest,
+    serverActionsManifest,
+  } = prepareResult
+
+  const isPrerendered =
+    Boolean(prerenderManifest.routes[resolvedPathname]) &&
+    (routeModule.isDev ||
+      isRouteCacheOwner(
+        resolvedPathname,
+        routeModule.cacheOwner,
+        prerenderManifest.routes[resolvedPathname]
+      ))
+
+  const isIsr = Boolean(
+    prerenderManifest.dynamicRoutes[normalizedSrcPage] || isPrerendered
+  )
+
+  const isMinimalMode = Boolean(getRequestMeta(req, 'minimalMode'))
+  const existingIncrementalCache =
+    getRequestMeta(req, 'incrementalCache') ?? null
+
+  // Delegate ISR, cold route userland (whose top-level evaluation / top-level
+  // await may call unstable_cache() before createWorkStore runs and thus reads
+  // globalThis.__incrementalCache), dev mode (where Turbopack HMR may
+  // re-evaluate userland via getUserland), on-demand revalidation, minimal-mode
+  // revalidated-tags requests, stale revalidation global caches, or
+  // uninitialized custom cache handlers to the async handler, reusing
+  // prepareResult so req.url is not mutated twice.
+  if (
+    isIsr ||
+    (!existingIncrementalCache &&
+      shouldInitializeIncrementalCacheEagerly(
+        req,
+        nextConfig,
+        isIsr,
+        isMinimalMode,
+        isOnDemandRevalidate
+      )) ||
+    (!isMinimalMode && isOnDemandRevalidate && revalidateOnlyGenerated)
+  ) {
+    return handleRequestAsync(
+      req,
+      res,
+      ctx,
+      srcPage,
+      multiZoneDraftMode,
+      undefined,
+      undefined,
+      false,
+      prepareResult
+    )
+  }
+
+  registerManifestsOnce(srcPage, clientReferenceManifest, serverActionsManifest)
+
+  if (existingIncrementalCache) {
+    existingIncrementalCache.resetRequestCache()
+    ;(
+      globalThis as typeof globalThis & { __incrementalCache?: unknown }
+    ).__incrementalCache = existingIncrementalCache
+  }
+
+  const method = req.method
+  if (method === 'TRACE' || method === 'TRACK' || method === 'CONNECT') {
+    res.statusCode = 405
+    res.end()
+    return
+  }
+
+  return executeNonIsrSyncOrAsync(
+    req,
+    res,
+    ctx,
+    prepareResult,
+    existingIncrementalCache,
+    isMinimalMode
+  )
+}
+
+async function handleRequestAsync(
+  req: IncomingMessage,
+  res: ServerResponse,
+  ctx: AppRouteHandlerCtx,
+  srcPage: string,
+  multiZoneDraftMode: boolean,
+  requestSpan: Span | undefined,
+  requestRootSpan: Span | undefined,
+  tracingActive: boolean,
+  existingPrepareResult?: AppRoutePrepareResult
+) {
+  const prepareResult =
+    existingPrepareResult ??
+    (!tracingActive && routeModule.isInstrumentationReady()
+      ? routeModule.prepareSync(req, res, {
+          srcPage,
+          multiZoneDraftMode,
+        })
+      : await routeModule.prepare(req, res, {
+          srcPage,
+          multiZoneDraftMode,
+        }))
+
+  if (!prepareResult) {
+    res.statusCode = 400
+    res.end('Bad Request')
+    ctx.waitUntil?.(RESOLVED_VOID)
     return null
   }
 
   const {
-    buildId,
-    deploymentId,
-    params,
     nextConfig,
     parsedUrl,
     isDraftMode,
@@ -203,8 +676,6 @@ async function handleRequest(
     previewProps,
   } = prepareResult
 
-  const normalizedSrcPage = normalizeAppPath(srcPage)
-
   // Only this route's prerenders can establish ISR or admit generated params.
   const isPrerendered =
     Boolean(prerenderManifest.routes[resolvedPathname]) &&
@@ -215,7 +686,7 @@ async function handleRequest(
         prerenderManifest.routes[resolvedPathname]
       ))
 
-  let isIsr = Boolean(
+  const isIsr = Boolean(
     prerenderManifest.dynamicRoutes[normalizedSrcPage] || isPrerendered
   )
 
@@ -253,13 +724,7 @@ async function handleRequest(
   // Before rendering (which initializes component tree modules), we have to
   // set the reference manifests to our global store so Server Action's
   // encryption util can access to them at the top level of the page module.
-  if (serverActionsManifest && clientReferenceManifest) {
-    setManifestsSingleton({
-      page: srcPage,
-      clientReferenceManifest,
-      serverActionsManifest,
-    })
-  }
+  registerManifestsOnce(srcPage, clientReferenceManifest, serverActionsManifest)
 
   const method = req.method || 'GET'
   const tracer = getTracer()
@@ -268,56 +733,32 @@ async function handleRequest(
   )
   const isMinimalMode = Boolean(getRequestMeta(req, 'minimalMode'))
 
-  const incrementalCache =
-    getRequestMeta(req, 'incrementalCache') ||
-    (await routeModule.getIncrementalCache(
+  let eagerIncrementalCache = getRequestMeta(req, 'incrementalCache') ?? null
+  if (
+    !eagerIncrementalCache &&
+    shouldInitializeIncrementalCacheEagerly(
+      req,
+      nextConfig,
+      isIsr,
+      isMinimalMode,
+      isOnDemandRevalidate
+    )
+  ) {
+    eagerIncrementalCache = await routeModule.getIncrementalCache(
       req,
       nextConfig,
       previewProps,
       prerenderManifest,
       isMinimalMode
-    ))
-
-  incrementalCache?.resetRequestCache()
-  // TODO(as-any): pre-existing cast, not yet reviewed
-  // eslint-disable-next-line @next/internal/no-as-any
-  ;(globalThis as any).__incrementalCache = incrementalCache
-
-  const context: AppRouteRouteHandlerContext = {
-    params,
-    previewProps,
-    renderOpts: {
-      experimental: {
-        authInterrupts: Boolean(nextConfig.experimental.authInterrupts),
-        useCacheTimeout: nextConfig.experimental.useCacheTimeout,
-        durableUseCacheEntries: Boolean(
-          nextConfig.experimental.durableUseCacheEntries
-        ),
-      },
-      cacheComponents: Boolean(nextConfig.cacheComponents),
-      validationLevel: nextConfig.experimental.instantInsights.validationLevel,
-      isDraftMode,
-      incrementalCache,
-      hmrRefreshHash: getRequestMeta(req, 'hmrRefreshHash'),
-      cacheLifeProfiles: nextConfig.cacheLife,
-      staticPageGenerationTimeout: nextConfig.staticPageGenerationTimeout,
-      waitUntil: ctx.waitUntil,
-      onClose: (callback) => {
-        if (res.closed) {
-          callback()
-        } else {
-          res.once('close', callback)
-        }
-      },
-      onAfterTaskError: undefined,
-    },
-    sharedContext: {
-      buildId,
-      deploymentId,
-    },
+    )
   }
-  const nodeNextReq = new NodeNextRequest(req)
-  const nodeNextRes = new NodeNextResponse(res)
+
+  if (eagerIncrementalCache) {
+    eagerIncrementalCache.resetRequestCache()
+    ;(
+      globalThis as typeof globalThis & { __incrementalCache?: unknown }
+    ).__incrementalCache = eagerIncrementalCache
+  }
 
   // Fetch forbids these methods, so constructing a NextRequest would throw
   // before the route can return a Method Not Allowed response.
@@ -331,10 +772,33 @@ async function handleRequest(
     return null
   }
 
-  const nextReq = NextRequestAdapter.fromNodeNextRequest(
-    nodeNextReq,
-    signalFromNodeResponse(res)
+  if (
+    !isIsr &&
+    !tracingActive &&
+    !(!isMinimalMode && isOnDemandRevalidate && revalidateOnlyGenerated)
+  ) {
+    await executeNonIsrSyncOrAsync(
+      req,
+      res,
+      ctx,
+      prepareResult,
+      eagerIncrementalCache,
+      isMinimalMode
+    )
+    return
+  }
+
+  const context = buildHandlerContext(
+    req,
+    res,
+    ctx,
+    prepareResult,
+    eagerIncrementalCache,
+    isMinimalMode
   )
+  const nodeNextReq = new NodeNextRequest(req)
+  const nodeNextRes = new NodeNextResponse(res)
+  const nextReq = NextRequestAdapter.fromNodeNextRequestLazy(nodeNextReq, res)
 
   const responseGenerator: ResponseGenerator = async ({
     previousCacheEntry,
@@ -358,9 +822,11 @@ async function handleRequest(
           ? await routeModule.handle(nextReq, context)
           : await routeModule.prerender(nextReq, context)
 
-      // TODO(as-any): pre-existing cast, not yet reviewed
-      // eslint-disable-next-line @next/internal/no-as-any
-      ;(req as any).fetchMetrics = context.renderOpts.fetchMetrics
+      ;(
+        req as IncomingMessage & {
+          fetchMetrics?: AppRouteRouteHandlerContext['renderOpts']['fetchMetrics']
+        }
+      ).fetchMetrics = context.renderOpts.fetchMetrics
       let pendingWaitUntil = context.renderOpts.pendingWaitUntil
 
       // Attempt using provided waitUntil if available
@@ -455,6 +921,17 @@ async function handleRequest(
 
   const handleResponse = async (currentSpan: Span | undefined) => {
     try {
+      if (!isIsr) {
+        // Non-ISR routes always have cacheKey === null, so ResponseCache is a
+        // pass-through. Calling responseGenerator directly avoids allocating a
+        // ResponseCache and constructing a second IncrementalCache per request.
+        await responseGenerator({
+          hasResolved: false,
+          previousCacheEntry: null,
+        })
+        return
+      }
+
       const cacheEntry = await routeModule.handleResponse({
         req,
         nextConfig,
@@ -473,11 +950,6 @@ async function handleRequest(
 
       if (cacheEntry !== null && 'error' in cacheEntry) {
         throw cacheEntry.error
-      }
-
-      // we don't create a cacheEntry for ISR
-      if (!isIsr) {
-        return
       }
 
       if (cacheEntry?.value?.kind !== CachedRouteKind.APP_ROUTE) {

@@ -8,7 +8,8 @@ import { type InstantValidationCaseContext } from './harness.util'
 const partialPrefetching = !!process.env.__NEXT_PARTIAL_PREFETCHING
 
 export function registerHeadAndReportingTests(
-  ctx: InstantValidationCaseContext
+  ctx: InstantValidationCaseContext,
+  group: 'all' | 'prefetch' | 'blocking-and-reporting'
 ) {
   const {
     isNextDev,
@@ -18,7 +19,7 @@ export function registerHeadAndReportingTests(
     prerender,
   } = ctx
 
-  describe('head', () => {
+  function registerHeadPrefetchTests() {
     it('valid - runtime prefetch - dynamic generateMetadata does not block navigation', async () => {
       if (isNextDev) {
         // Metadata streams and does not block navigation, so it can access
@@ -182,6 +183,11 @@ export function registerHeadAndReportingTests(
         expectNoBuildValidationErrors(result)
       }
     })
+  }
+
+  describe('head', () => {
+    if (group !== 'blocking-and-reporting') registerHeadPrefetchTests()
+    if (group === 'prefetch') return
 
     it('valid - blocking layout - dynamic viewport is allowed to block', async () => {
       if (isNextDev) {
@@ -263,6 +269,8 @@ export function registerHeadAndReportingTests(
       }
     })
   })
+
+  if (group === 'prefetch') return
 
   describe('multi-depth fallback deferral', () => {
     // The validation outer loop iterates from deepest configured depth

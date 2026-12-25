@@ -1,3 +1,4 @@
+/* oxfmt-ignore */
 @import url('./a.css') layer(layer) supports(not(display: inline-grid)) print;
 
 .style {

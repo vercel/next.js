@@ -1,7 +1,7 @@
 use anyhow::{Context, Result, bail};
 use turbo_rcstr::RcStr;
 use turbo_tasks::{
-    NonLocalValue, OperationValue, ReadRef, ResolvedVc, State, TraitRef, Vc,
+    NonLocalValue, OperationValue, ReadRef, ResolvedVc, TraitRef, TransientState, Vc,
     debug::ValueDebugFormat,
 };
 use turbo_tasks_hash::HashAlgorithm;
@@ -245,7 +245,8 @@ impl Version for FileHashVersion {
 }
 
 /// This is a dummy wrapper type to (incorrectly) implement [`OperationValue`] (required by
-/// [`State`]), because the [`Version`] trait is not (yet?) a subtype of [`OperationValue`].
+/// [`TransientState`]), because the [`Version`] trait is not (yet?) a subtype of
+/// [`OperationValue`].
 #[derive(Debug, Eq, PartialEq, NonLocalValue, OperationValue)]
 struct VersionRef(
     // TODO: Remove this exemption if `Version` becomes a subtype of `OperationValue`.
@@ -256,12 +257,13 @@ struct VersionRef(
 
 #[turbo_tasks::value(serialization = "skip", evict = "never")]
 pub struct VersionState {
-    version: State<VersionRef>,
+    version: TransientState<VersionRef>,
 }
 
 #[turbo_tasks::value_impl]
 impl VersionState {
-    #[turbo_tasks::function]
+    // `session_dependent` because it reads the `TransientState`, which is lost with the session.
+    #[turbo_tasks::function(session_dependent)]
     pub fn get(&self) -> Vc<Box<dyn Version>> {
         TraitRef::cell(self.version.get().0.clone())
     }
@@ -270,7 +272,7 @@ impl VersionState {
 impl VersionState {
     pub async fn new(version: TraitRef<Box<dyn Version>>) -> Result<Vc<Self>> {
         Ok(Self::cell(VersionState {
-            version: State::new(VersionRef(version)),
+            version: TransientState::new(VersionRef(version)),
         }))
     }
 

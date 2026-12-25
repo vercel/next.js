@@ -15,6 +15,7 @@ import * as log from '../build/output/log'
 import loadConfig from './config'
 import path from 'node:path'
 import { NON_STANDARD_NODE_ENV } from '../lib/constants'
+import { warnWebpackDeprecated } from '../lib/bundler'
 import {
   PHASE_DEVELOPMENT_SERVER,
   SERVER_FILES_MANIFEST,
@@ -52,7 +53,7 @@ export type NextBundlerOptions = {
   turbo?: boolean
   /** Selects Turbopack as the bundler */
   turbopack?: boolean
-  /** Selects Webpack as the bundler */
+  /** @deprecated Webpack support will be removed in Next.js 17. Use `turbopack` instead. */
   webpack?: boolean
 }
 
@@ -210,6 +211,15 @@ export class NextServer implements NextWrapperServer {
           return requestHandler(req, res, parsedUrl)
         })
       )
+    }
+  }
+
+  /** @internal Bind once during router initialization, not per request. */
+  async getRouterServerHelpers() {
+    const server = await this.getServer()
+    return {
+      invokeRouteModule: server.invokeRouteModule.bind(server),
+      onClose: server.onServerClose.bind(server),
     }
   }
 
@@ -608,6 +618,13 @@ class NextCustomServer implements NextWrapperServer {
       this.init?.server.close(),
       this.cleanupListeners?.runAll(),
     ])
+
+    if (this.options.dev) {
+      // Custom servers own their shutdown and do not run startServer's cleanup.
+      const { flushAllTraces } =
+        require('../trace') as typeof import('../trace')
+      flushAllTraces()
+    }
   }
 }
 
@@ -633,6 +650,8 @@ function createServer(
       process.env.TURBOPACK ??= '1'
     } else if (!selectWebpack && !selectRspack) {
       process.env.TURBOPACK ??= 'auto'
+    } else if (options.webpack && !selectRspack) {
+      warnWebpackDeprecated('webpack')
     }
   } else {
     if (options && (options.webpack || options.turbo || options.turbopack)) {

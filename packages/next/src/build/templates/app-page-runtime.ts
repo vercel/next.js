@@ -7,36 +7,62 @@ import {
   type AppPageRouteHandlerContext,
   type DevRenderContext,
   type RouteMatch,
-} from '../../server/route-modules/app-page/module.compiled' with { 'turbopack-transition': 'next-ssr' }
-import { createDevRenderContext } from '../../server/route-modules/app-page/dev-render-context' with { 'turbopack-transition': 'next-server-utility' }
+} from '../../server/route-modules/app-page/module.compiled' with {
+  'turbopack-transition': 'next-ssr',
+}
+import { createDevRenderContext } from '../../server/route-modules/app-page/dev-render-context' with {
+  'turbopack-transition': 'next-server-utility',
+}
 
-import { RouteKind } from '../../server/route-kind' with { 'turbopack-transition': 'next-server-utility' }
+import { RouteKind } from '../../server/route-kind' with {
+  'turbopack-transition': 'next-server-utility',
+}
 
-import { getRevalidateReason } from '../../server/instrumentation/utils' with { 'turbopack-transition': 'next-server-utility' }
+import { getRevalidateReason } from '../../server/instrumentation/utils' with {
+  'turbopack-transition': 'next-server-utility',
+}
 import {
   getTracer,
   SpanStatusCode,
   type Span,
-} from '../../server/lib/trace/tracer' with { 'turbopack-transition': 'next-server-utility' }
+} from '../../server/lib/trace/tracer' with {
+  'turbopack-transition': 'next-server-utility',
+}
 import type { RequestMeta } from '../../server/request-meta'
 import {
   addRequestMeta,
   getRequestMeta,
   setRequestMeta,
-} from '../../server/request-meta' with { 'turbopack-transition': 'next-server-utility' }
-import { BaseServerSpan } from '../../server/lib/trace/constants' with { 'turbopack-transition': 'next-server-utility' }
-import { stripFlightHeaders } from '../../server/app-render/strip-flight-headers' with { 'turbopack-transition': 'next-server-utility' }
+} from '../../server/request-meta' with {
+  'turbopack-transition': 'next-server-utility',
+}
+import { BaseServerSpan } from '../../server/lib/trace/constants' with {
+  'turbopack-transition': 'next-server-utility',
+}
+import { stripFlightHeaders } from '../../server/app-render/strip-flight-headers' with {
+  'turbopack-transition': 'next-server-utility',
+}
 import {
   parseRequestHeaders,
   type ParsedRequestHeaders,
-} from '../../server/route-modules/app-page/parse-request-headers' with { 'turbopack-transition': 'next-server-utility' }
+} from '../../server/route-modules/app-page/parse-request-headers' with {
+  'turbopack-transition': 'next-server-utility',
+}
 import {
   NodeNextRequest,
   NodeNextResponse,
-} from '../../server/base-http/node' with { 'turbopack-transition': 'next-server-utility' }
-import { isRSCRequestHeader } from '../../server/lib/is-rsc-request' with { 'turbopack-transition': 'next-server-utility' }
-import { isNonHtmlSecFetchDest } from '../../server/lib/is-non-html-sec-fetch-dest' with { 'turbopack-transition': 'next-server-utility' }
-import { UNDERSCORE_NOT_FOUND_ROUTE } from '../../shared/lib/entry-constants' with { 'turbopack-transition': 'next-server-utility' }
+} from '../../server/base-http/node' with {
+  'turbopack-transition': 'next-server-utility',
+}
+import { isRSCRequestHeader } from '../../server/lib/is-rsc-request' with {
+  'turbopack-transition': 'next-server-utility',
+}
+import { isNonHtmlSecFetchDest } from '../../server/lib/is-non-html-sec-fetch-dest' with {
+  'turbopack-transition': 'next-server-utility',
+}
+import { UNDERSCORE_NOT_FOUND_ROUTE } from '../../shared/lib/entry-constants' with {
+  'turbopack-transition': 'next-server-utility',
+}
 import {
   getFallbackRouteParams,
   getPlaceholderFallbackRouteParams,
@@ -44,12 +70,24 @@ import {
   buildDynamicSegmentPlaceholder,
   createOpaqueFallbackRouteParams,
   type OpaqueFallbackRouteParams,
-} from '../../server/request/fallback-params' with { 'turbopack-transition': 'next-server-utility' }
-import { setManifestsSingleton } from '../../server/app-render/manifests-singleton' with { 'turbopack-transition': 'next-server-utility' }
-import { shouldServeStreamingMetadata } from '../../server/lib/streaming-metadata' with { 'turbopack-transition': 'next-server-utility' }
-import { normalizeAppPath } from '../../shared/lib/router/utils/app-paths' with { 'turbopack-transition': 'next-server-utility' }
-import { parseNormalizedAppRoute } from '../../shared/lib/router/routes/app' with { 'turbopack-transition': 'next-server-utility' }
-import { getServerActionRequestMetadata } from '../../server/lib/server-action-request-meta' with { 'turbopack-transition': 'next-server-utility' }
+} from '../../server/request/fallback-params' with {
+  'turbopack-transition': 'next-server-utility',
+}
+import { setManifestsSingleton } from '../../server/app-render/manifests-singleton' with {
+  'turbopack-transition': 'next-server-utility',
+}
+import { shouldServeStreamingMetadata } from '../../server/lib/streaming-metadata' with {
+  'turbopack-transition': 'next-server-utility',
+}
+import { normalizeAppPath } from '../../shared/lib/router/utils/app-paths' with {
+  'turbopack-transition': 'next-server-utility',
+}
+import { parseNormalizedAppRoute } from '../../shared/lib/router/routes/app' with {
+  'turbopack-transition': 'next-server-utility',
+}
+import { getServerActionRequestMetadata } from '../../server/lib/server-action-request-meta' with {
+  'turbopack-transition': 'next-server-utility',
+}
 import {
   RSC_HEADER,
   NEXT_PRELUDE_METADATA_HEADER,
@@ -60,23 +98,32 @@ import {
   NEXT_IS_PRERENDER_HEADER,
   NEXT_DID_POSTPONE_HEADER,
   RSC_CONTENT_TYPE_HEADER,
-} from '../../client/components/app-router-headers' with { 'turbopack-transition': 'next-server-utility' }
-import { getBotType } from '../../shared/lib/router/utils/is-bot' with { 'turbopack-transition': 'next-server-utility' }
+} from '../../client/components/app-router-headers' with {
+  'turbopack-transition': 'next-server-utility',
+}
+import { getBotType } from '../../shared/lib/router/utils/is-bot' with {
+  'turbopack-transition': 'next-server-utility',
+}
 import {
   CachedRouteKind,
   IncrementalCacheKind,
   type CachedAppPageValue,
   type ResponseCacheEntry,
   type ResponseGenerator,
-} from '../../server/response-cache' with { 'turbopack-transition': 'next-server-utility' }
-import { toResponseCacheEntry } from '../../server/response-cache/utils' with { 'turbopack-transition': 'next-server-utility' }
-import {
-  FallbackMode,
-  parseFallbackField,
-} from '../../lib/fallback' with { 'turbopack-transition': 'next-server-utility' }
+} from '../../server/response-cache' with {
+  'turbopack-transition': 'next-server-utility',
+}
+import { toResponseCacheEntry } from '../../server/response-cache/utils' with {
+  'turbopack-transition': 'next-server-utility',
+}
+import { FallbackMode, parseFallbackField } from '../../lib/fallback' with {
+  'turbopack-transition': 'next-server-utility',
+}
 import RenderResult, {
   type PrerenderFailure,
-} from '../../server/render-result' with { 'turbopack-transition': 'next-server-utility' }
+} from '../../server/render-result' with {
+  'turbopack-transition': 'next-server-utility',
+}
 import {
   CACHE_ONE_YEAR_SECONDS,
   HTML_CONTENT_TYPE_HEADER,
@@ -84,28 +131,60 @@ import {
   NEXT_NAV_DEPLOYMENT_ID_HEADER,
   NEXT_RESUME_HEADER,
   NEXT_RESUME_STATE_LENGTH_HEADER,
-} from '../../lib/constants' with { 'turbopack-transition': 'next-server-utility' }
+} from '../../lib/constants' with {
+  'turbopack-transition': 'next-server-utility',
+}
 import type { CacheControl } from '../../server/lib/cache-control'
-import { ENCODED_TAGS } from '../../server/stream-utils/encoded-tags' with { 'turbopack-transition': 'next-server-utility' }
-import { sendRenderResult } from '../../server/send-payload' with { 'turbopack-transition': 'next-server-utility' }
-import { NoFallbackError } from '../../shared/lib/no-fallback-error.external' with { 'turbopack-transition': 'next-server-utility' }
-import { isRouteCacheOwner } from '../../server/lib/route-cache-key' with { 'turbopack-transition': 'next-server-utility' }
-import { getRscPrerenderCompleteness } from '../../server/lib/prerender-rsc-completeness' with { 'turbopack-transition': 'next-server-utility' }
-import { parseMaxPostponedStateSize } from '../../shared/lib/size-limit' with { 'turbopack-transition': 'next-server-utility' }
+import { ENCODED_TAGS } from '../../server/stream-utils/encoded-tags' with {
+  'turbopack-transition': 'next-server-utility',
+}
+import { sendRenderResult } from '../../server/send-payload' with {
+  'turbopack-transition': 'next-server-utility',
+}
+import { NoFallbackError } from '../../shared/lib/no-fallback-error.external' with {
+  'turbopack-transition': 'next-server-utility',
+}
+import { isRouteCacheOwner } from '../../server/lib/route-cache-key' with {
+  'turbopack-transition': 'next-server-utility',
+}
+import { getRscPrerenderCompleteness } from '../../server/lib/prerender-rsc-completeness' with {
+  'turbopack-transition': 'next-server-utility',
+}
+import { parseMaxPostponedStateSize } from '../../shared/lib/size-limit' with {
+  'turbopack-transition': 'next-server-utility',
+}
 import {
   getMaxPostponedStateSize,
   getPostponedStateExceededErrorMessage,
   readBodyWithSizeLimit,
-} from '../../server/lib/postponed-request-body' with { 'turbopack-transition': 'next-server-utility' }
-import { parseUrl } from '../../lib/url' with { 'turbopack-transition': 'next-server-utility' }
+} from '../../server/lib/postponed-request-body' with {
+  'turbopack-transition': 'next-server-utility',
+}
+import { parseUrl } from '../../lib/url' with {
+  'turbopack-transition': 'next-server-utility',
+}
 
-import * as entryBase from '../../server/app-render/entry-base' with { 'turbopack-transition': 'next-server-utility' }
-import { RedirectStatusCode } from '../../client/components/redirect-status-code' with { 'turbopack-transition': 'next-server-utility' }
-import { InvariantError } from '../../shared/lib/invariant-error' with { 'turbopack-transition': 'next-server-utility' }
-import { scheduleOnNextTick } from '../../lib/scheduler' with { 'turbopack-transition': 'next-server-utility' }
-import { getSegmentParam } from '../../shared/lib/router/utils/get-segment-param' with { 'turbopack-transition': 'next-server-utility' }
-import { createTurbopackBootstrapStreamForPage } from '../../server/app-render/turbopack-bootstrap-script' with { 'turbopack-transition': 'next-server-utility' }
-import { getScriptNonceFromHeaders } from '../../server/app-render/get-script-nonce-from-header' with { 'turbopack-transition': 'next-server-utility' }
+import * as entryBase from '../../server/app-render/entry-base' with {
+  'turbopack-transition': 'next-server-utility',
+}
+import { RedirectStatusCode } from '../../client/components/redirect-status-code' with {
+  'turbopack-transition': 'next-server-utility',
+}
+import { InvariantError } from '../../shared/lib/invariant-error' with {
+  'turbopack-transition': 'next-server-utility',
+}
+import { scheduleOnNextTick } from '../../lib/scheduler' with {
+  'turbopack-transition': 'next-server-utility',
+}
+import { getSegmentParam } from '../../shared/lib/router/utils/get-segment-param' with {
+  'turbopack-transition': 'next-server-utility',
+}
+import { createTurbopackBootstrapStreamForPage } from '../../server/app-render/turbopack-bootstrap-script' with {
+  'turbopack-transition': 'next-server-utility',
+}
+import { getScriptNonceFromHeaders } from '../../server/app-render/get-script-nonce-from-header' with {
+  'turbopack-transition': 'next-server-utility',
+}
 
 type AppPageRenderOperation = 'render' | 'prerender'
 
@@ -603,7 +682,7 @@ export function createAppPageEntrypoint({
       (prerenderInfo ||
         isPrerendered ||
         prerenderManifest.routes[normalizedSrcPage]) &&
-        !shouldForceDynamicPPRRender
+      !shouldForceDynamicPPRRender
     )
 
     // In development, we always want to generate dynamic HTML.
@@ -1539,6 +1618,8 @@ export function createAppPageEntrypoint({
               }
             )
 
+            // Only `next start` reads these prerender manifest fields. Builds
+            // for an adapter with the `minimalModeOnly` capability omit them.
             const rscPrerenderCompleteness = getRscPrerenderCompleteness(
               prerenderManifestEntry
             )

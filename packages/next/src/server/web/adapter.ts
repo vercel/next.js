@@ -519,10 +519,10 @@ export async function adapter(
         // explicit locale in the Proxy's rewrite destination.
         rewriteLocaleWasInferred = Boolean(
           destination.locale &&
-            !getNextPathnameInfo(new URL(rewrite).pathname, {
-              nextConfig: params.request.nextConfig,
-              parseData: true,
-            }).locale
+          !getNextPathnameInfo(new URL(rewrite).pathname, {
+            nextConfig: params.request.nextConfig,
+            parseData: true,
+          }).locale
         )
         response.headers.set('x-middleware-rewrite', String(destination))
       }
