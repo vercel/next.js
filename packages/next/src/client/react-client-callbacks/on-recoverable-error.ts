@@ -1,5 +1,6 @@
 // This module can be shared between both pages router and app router
 
+import type { ErrorInfo } from 'react'
 import type { HydrationOptions } from 'react-dom/client'
 import { isBailoutToCSRError } from '../../shared/lib/lazy-dynamic/bailout-to-csr'
 import isError from '../../lib/is-error'
@@ -16,8 +17,39 @@ export function isRecoverableError(error: Error): boolean {
   return recoverableErrors.has(error)
 }
 
+/**
+ * Keep React's component stack for a recoverable error on the error object
+ * that is reported, as a non-enumerable `componentStack` property, so a global
+ * `error` listener (an error monitoring SDK, for example) can tell which
+ * component a production error such as a hydration mismatch came from.
+ * `window.reportError` only carries the error itself.
+ */
+function attachComponentStack(
+  error: unknown,
+  errorInfo: Pick<ErrorInfo, 'componentStack'> | undefined
+): void {
+  const componentStack = errorInfo?.componentStack
+  if (typeof componentStack !== 'string' || componentStack === '') return
+  if (
+    !isError(error) ||
+    Object.prototype.hasOwnProperty.call(error, 'componentStack')
+  )
+    return
+  try {
+    Object.defineProperty(error, 'componentStack', {
+      value: componentStack,
+      configurable: true,
+      enumerable: false,
+      writable: true,
+    })
+  } catch {
+    // A frozen or non-extensible error keeps only its own stack.
+  }
+}
+
 export const onRecoverableError: HydrationOptions['onRecoverableError'] = (
-  error
+  error,
+  errorInfo
 ) => {
   // x-ref: https://github.com/facebook/react/pull/28736
   let cause = isError(error) && 'cause' in error ? error.cause : error
@@ -47,5 +79,6 @@ export const onRecoverableError: HydrationOptions['onRecoverableError'] = (
     cause = causeError
   }
 
+  attachComponentStack(cause, errorInfo)
   reportGlobalError(cause)
 }
