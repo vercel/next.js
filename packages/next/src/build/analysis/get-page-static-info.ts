@@ -391,25 +391,43 @@ function validateMiddlewareProxyExports({
       node.type === 'ExportDeclaration' &&
       node.declaration?.type === 'VariableDeclaration'
     ) {
-      const id = node.declaration?.declarations[0]?.id.value
-      if (id === 'middleware') {
-        hasMiddlewareExport = true
+      for (const declaration of node.declaration.declarations ?? []) {
+        const id = declaration?.id?.value
+        if (id === 'middleware') {
+          hasMiddlewareExport = true
+        }
+        if (id === 'proxy') {
+          hasProxyExport = true
+        }
       }
-      if (id === 'proxy') {
-        hasProxyExport = true
-      }
+    }
+
+    if (node.type === 'ExportAllDeclaration') {
+      // `export * from '...'` can re-export named `middleware` or `proxy`
+      // functions (though not `default` in ESM); avoid false static rejection.
+      hasMiddlewareExport = true
+      hasProxyExport = true
     }
 
     if (node.type === 'ExportNamedDeclaration') {
       for (const specifier of node.specifiers) {
-        if (
-          specifier.type === 'ExportSpecifier' &&
-          specifier.orig?.type === 'Identifier'
-        ) {
-          // Use the exported name if it exists (for aliased exports like `export { foo as proxy }`),
-          // otherwise fall back to the original name (for simple re-exports like `export { proxy }`)
+        if (specifier.type === 'ExportDefaultSpecifier') {
+          hasDefaultExport = true
+          continue
+        }
+        if (specifier.type === 'ExportSpecifier') {
+          // Use the exported name if it exists (for aliased exports like `export { foo as proxy }`
+          // or `export { handler as default }`), otherwise fall back to the original name
+          // (for simple re-exports like `export { default } from '...'` or `export { proxy }`).
           const exportedIdentifier = specifier.exported || specifier.orig
-          const value = exportedIdentifier.value
+          const value =
+            exportedIdentifier?.type === 'Identifier' ||
+            exportedIdentifier?.type === 'StringLiteral'
+              ? exportedIdentifier.value
+              : undefined
+          if (value === 'default') {
+            hasDefaultExport = true
+          }
           if (value === 'middleware') {
             hasMiddlewareExport = true
           }
