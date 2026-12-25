@@ -87,6 +87,22 @@ export class MockedRequest extends Stream.Readable implements IncomingMessage {
     return headers
   }
 
+  public get rawHeaders(): string[] {
+    const headers: string[] = []
+
+    for (const [name, value] of Object.entries(this.headers)) {
+      if (Array.isArray(value)) {
+        for (const item of value) {
+          headers.push(name, item)
+        }
+      } else if (value !== undefined) {
+        headers.push(name, value)
+      }
+    }
+
+    return headers
+  }
+
   public _read(size: number): void {
     if (this.bodyReadable) {
       return this.bodyReadable._read(size)
@@ -126,10 +142,6 @@ export class MockedRequest extends Stream.Readable implements IncomingMessage {
 
   public get rawTrailers(): string[] {
     throw new Error('Method not implemented')
-  }
-
-  public get rawHeaders(): string[] {
-    throw new Error('Method not implemented.')
   }
 
   public setTimeout(): this {
