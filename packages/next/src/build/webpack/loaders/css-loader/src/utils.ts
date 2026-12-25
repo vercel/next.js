@@ -14,6 +14,7 @@ import extractImports from 'next/dist/compiled/postcss-modules-extract-imports'
 import modulesScope from 'next/dist/compiled/postcss-modules-scope'
 import camelCase from './camelcase'
 import { normalizePath } from '../../../../../lib/normalize-path'
+import { getProperError } from '../../../../../lib/is-error'
 
 const whitespace = '[\\x20\\t\\r\\n\\f]'
 const unescapeRegExp = new RegExp(
@@ -210,7 +211,7 @@ function getModulesPlugins<T extends object>(
       }),
     ]
   } catch (error) {
-    loaderContext.emitError(error as Error)
+    loaderContext.emitError(getProperError(error))
   }
 
   return plugins

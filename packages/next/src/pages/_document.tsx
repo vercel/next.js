@@ -1020,6 +1020,9 @@ export function Main() {
 export default class Document<P = {}> extends React.Component<
   DocumentProps & P
 > {
+  /** @internal */
+  static [NEXT_BUILTIN_DOCUMENT]?: DocumentType
+
   /**
    * `getInitialProps` hook returns the context object with the addition of `renderPage`.
    * `renderPage` callback executes `React` rendering logic synchronously to support server-rendering wrappers
@@ -1055,8 +1058,4 @@ const InternalFunctionDocument: DocumentType =
       </Html>
     )
   }
-;(
-  Document as typeof Document & {
-    [NEXT_BUILTIN_DOCUMENT]?: DocumentType
-  }
-)[NEXT_BUILTIN_DOCUMENT] = InternalFunctionDocument
+Document[NEXT_BUILTIN_DOCUMENT] = InternalFunctionDocument

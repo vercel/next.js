@@ -64,6 +64,7 @@ export async function handleRouteType({
   route: PageRoute | AppRoute
   manifestLoader: TurbopackManifestLoader
 }) {
+  const routeType: string = route.type
   switch (route.type) {
     case 'page': {
       const serverKey = getEntryKey('pages', 'server', page)
@@ -136,9 +137,8 @@ export async function handleRouteType({
       break
     }
     default: {
-      throw new Error(
-        `unknown route type ${(route as PageRoute | AppRoute).type} for ${page}`
-      )
+      route satisfies never
+      throw new Error(`unknown route type ${routeType} for ${page}`)
     }
   }
 }

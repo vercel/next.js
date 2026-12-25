@@ -74,7 +74,10 @@ function createServer({ release }: { release: boolean }) {
     res.setHeader('content-type', 'text/html')
     res.write(`<html><body>${'x'.repeat(4096)}`)
     // Flush so the client receives a chunk, then leave the response open.
-    ;(res as http.ServerResponse & { flush(): void }).flush()
+    if (!('flush' in res) || typeof res.flush !== 'function') {
+      throw new Error('Expected compression middleware to attach res.flush')
+    }
+    res.flush()
   })
 }
 

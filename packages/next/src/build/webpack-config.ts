@@ -302,10 +302,17 @@ export const getCacheDirectories = process.env.NEXT_RSPACK
       return new Set(
         configs
           .map((cfg) => {
-            const cache = cfg.cache as
-              | webpack.Configuration['cache']
-              | { type: 'persistent'; storage: { directory: string } }
-            if (typeof cache === 'object' && cache.type === 'persistent') {
+            const cache = cfg.cache
+            if (
+              typeof cache === 'object' &&
+              cache !== null &&
+              Object.is(cache.type, 'persistent') &&
+              'storage' in cache &&
+              typeof cache.storage === 'object' &&
+              cache.storage !== null &&
+              'directory' in cache.storage &&
+              typeof cache.storage.directory === 'string'
+            ) {
               return cache.storage.directory
             }
             return null
@@ -2579,7 +2586,7 @@ export default async function getBaseWebpackConfig(
     assetPrefix: config.assetPrefix || '',
     sassOptions: config.sassOptions,
     productionBrowserSourceMaps: config.productionBrowserSourceMaps,
-    future: (config as NextConfigComplete & { future?: unknown }).future,
+    future: 'future' in config ? config.future : undefined,
     experimental: config.experimental,
     disableStaticImages: config.images.disableStaticImages,
     transpilePackages: config.transpilePackages,
@@ -2778,15 +2785,11 @@ export default async function getBaseWebpackConfig(
   }
 
   // Backwards compat with webpack-dev-middleware options object
-  const webpackDevMiddleware = (
-    config as NextConfigComplete & {
-      webpackDevMiddleware?: (opts: {
-        watchOptions: webpack.Configuration['watchOptions']
-      }) => { watchOptions?: webpack.Configuration['watchOptions'] }
-    }
-  ).webpackDevMiddleware
-  if (typeof webpackDevMiddleware === 'function') {
-    const options = webpackDevMiddleware({
+  if (
+    'webpackDevMiddleware' in config &&
+    typeof config.webpackDevMiddleware === 'function'
+  ) {
+    const options = config.webpackDevMiddleware({
       watchOptions: webpackConfig.watchOptions,
     })
     if (options.watchOptions) {
@@ -2859,14 +2862,14 @@ export default async function getBaseWebpackConfig(
       webpackConfig.module.rules.forEach((r) => {
         if (!r || typeof r !== 'object') return
         if (Array.isArray(r.oneOf)) {
+          const cssRemoveKey = Symbol.for('__next_css_remove')
           r.oneOf = r.oneOf.filter(
             (o) =>
               !(
                 o &&
                 typeof o === 'object' &&
-                (o as webpack.RuleSetRule & Record<symbol, unknown>)[
-                  Symbol.for('__next_css_remove')
-                ] === true
+                cssRemoveKey in o &&
+                Reflect.get(o, cssRemoveKey) === true
               )
           )
         }
@@ -2911,11 +2914,13 @@ export default async function getBaseWebpackConfig(
   const originalEntry = webpackConfig.entry
   if (typeof originalEntry !== 'undefined') {
     const updatedEntry = async () => {
-      const entry = (
+      const entry =
         typeof originalEntry === 'function'
           ? await originalEntry()
           : originalEntry
-      ) as webpack.EntryObject
+      if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) {
+        return entry
+      }
       // Server compilation doesn't have main.js
       if (
         clientEntries &&

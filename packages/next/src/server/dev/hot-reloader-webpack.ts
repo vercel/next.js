@@ -144,7 +144,7 @@ export async function renderScriptError(
     'no-cache, no-store, max-age=0, must-revalidate'
   )
 
-  if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+  if ('code' in error && error.code === 'ENOENT') {
     return { finished: undefined }
   }
 
@@ -205,7 +205,10 @@ function erroredPages(compilation: webpack.Compilation) {
     }
 
     const entryModule = findEntryModule(error.module, compilation)
-    const { name } = entryModule as webpack.Module & { name?: string }
+    const name =
+      'name' in entryModule && typeof entryModule.name === 'string'
+        ? entryModule.name
+        : undefined
     if (!name) {
       continue
     }
@@ -1362,20 +1365,23 @@ export default class HotReloaderWebpack implements NextJsHotReloaderInterface {
               // TODO this doesn't handle on demand loaded chunks
               entry.chunks.forEach((chunk) => {
                 if (chunk.id === key) {
-                  const modsIterable = stats.chunkGraph.getChunkModulesIterable(
-                    chunk
-                  ) as Set<webpack.NormalModule>
+                  const modsIterable =
+                    stats.chunkGraph.getChunkModulesIterable(chunk)
 
                   let hasCSSModuleChanges = false
                   let chunksHash = new StringXor()
                   let chunksHashServerLayer = new StringXor()
 
-                  modsIterable.forEach((mod) => {
+                  for (const mod of modsIterable) {
+                    const modResource =
+                      'resource' in mod && typeof mod.resource === 'string'
+                        ? mod.resource
+                        : undefined
                     if (
-                      mod.resource &&
-                      mod.resource.replace(/\\/g, '/').includes(key) &&
+                      modResource &&
+                      modResource.replace(/\\/g, '/').includes(key) &&
                       // Shouldn't match CSS modules, etc.
-                      pageExtensionRegex.test(mod.resource)
+                      pageExtensionRegex.test(modResource)
                     ) {
                       // use original source to calculate hash since mod.hash
                       // includes the source map in development which changes
@@ -1417,9 +1423,9 @@ export default class HotReloaderWebpack implements NextJsHotReloaderInterface {
                       // components are tracked.
                       if (
                         key.startsWith('app/') &&
-                        /\.(css|scss|sass)$/.test(mod.resource || '')
+                        /\.(css|scss|sass)$/.test(modResource || '')
                       ) {
-                        const resourceKey = mod.layer + ':' + mod.resource
+                        const resourceKey = mod.layer + ':' + modResource
                         const prevHash =
                           prevCSSImportModuleHashes.get(resourceKey)
                         if (prevHash && prevHash !== hash) {
@@ -1428,7 +1434,7 @@ export default class HotReloaderWebpack implements NextJsHotReloaderInterface {
                         prevCSSImportModuleHashes.set(resourceKey, hash)
                       }
                     }
-                  })
+                  }
 
                   const prevHash = pageHashMap.get(key)
                   const curHash = chunksHash.toString()

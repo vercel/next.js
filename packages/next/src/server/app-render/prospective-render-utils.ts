@@ -27,12 +27,12 @@ export function printDebugThrownValueForProspectiveRender(
   if (
     typeof thrownValue === 'object' &&
     thrownValue !== null &&
-    typeof (thrownValue as { message?: unknown }).message === 'string'
+    'message' in thrownValue &&
+    typeof thrownValue.message === 'string'
   ) {
-    const thrownObject = thrownValue as { message: string; stack?: unknown }
-    message = thrownObject.message
-    if (typeof thrownObject.stack === 'string') {
-      const originalErrorStack = thrownObject.stack
+    message = thrownValue.message
+    if ('stack' in thrownValue && typeof thrownValue.stack === 'string') {
+      const originalErrorStack = thrownValue.stack
       const stackStart = originalErrorStack.indexOf('\n')
       if (stackStart > -1) {
         const error = new Error(

@@ -1,6 +1,7 @@
 import { createPromiseWithResolvers } from '../../shared/lib/promise-with-resolvers'
 import type {
   IncrementalResponseCache,
+  ResponseCacheBase,
   ResponseCacheEntry,
   ResponseGenerator,
 } from './types'
@@ -9,7 +10,7 @@ import type {
  * In the web server, there is currently no incremental cache provided and we
  * always SSR the page.
  */
-export default class WebResponseCache {
+export default class WebResponseCache implements ResponseCacheBase {
   pendingResponses: Map<string, Promise<ResponseCacheEntry | null>>
   previousCacheItem?: {
     key: string
@@ -125,7 +126,7 @@ export default class WebResponseCache {
         if (hasResolved) {
           console.error(err)
         } else {
-          rejecter(err as Error)
+          rejecter(err)
         }
       } finally {
         if (pendingResponseKey) {

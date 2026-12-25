@@ -2,13 +2,7 @@
 // for later imports to work properly.
 
 // expose AsyncLocalStorage on global for react usage if it isn't already provided by the environment
-if (
-  typeof (
-    globalThis as typeof globalThis & {
-      AsyncLocalStorage?: typeof import('async_hooks').AsyncLocalStorage
-    }
-  ).AsyncLocalStorage !== 'function'
-) {
+if (typeof Reflect.get(globalThis, 'AsyncLocalStorage') !== 'function') {
   const { AsyncLocalStorage } =
     require('async_hooks') as typeof import('async_hooks')
   ;(

@@ -189,15 +189,25 @@ export const createTSPlugin: tsModule.server.PluginModuleFactory = ({
         isClientEntry = entryInfo.client
         isServerEntry = entryInfo.server
       } catch (e) {
-        prior.push({
-          file: source,
-          category: ts.DiagnosticCategory.Error,
-          code: NEXT_TS_ERRORS.MISPLACED_ENTRY_DIRECTIVE,
-          ...(e as Pick<
-            tsModule.Diagnostic,
-            'messageText' | 'start' | 'length'
-          >),
-        })
+        if (
+          typeof e === 'object' &&
+          e !== null &&
+          'messageText' in e &&
+          typeof e.messageText === 'string'
+        ) {
+          prior.push({
+            file: source,
+            category: ts.DiagnosticCategory.Error,
+            code: NEXT_TS_ERRORS.MISPLACED_ENTRY_DIRECTIVE,
+            messageText: e.messageText,
+            start:
+              'start' in e && typeof e.start === 'number' ? e.start : undefined,
+            length:
+              'length' in e && typeof e.length === 'number'
+                ? e.length
+                : undefined,
+          })
+        }
         isClientEntry = false
         isServerEntry = false
       }

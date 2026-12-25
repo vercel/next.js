@@ -145,7 +145,7 @@ function createProcessPolyfill(env: Record<string, string>) {
         if (overriddenValue[key] !== undefined) {
           return overriddenValue[key]
         }
-        if (typeof process[key as keyof NodeJS.Process] === 'function') {
+        if (typeof Reflect.get(process, key) === 'function') {
           return () => throwUnsupportedAPIError(`process.${key}`)
         }
         return undefined

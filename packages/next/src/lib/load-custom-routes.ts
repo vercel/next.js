@@ -145,7 +145,16 @@ function checkHeader(route: Header): string[] {
 export type RouteType = 'rewrite' | 'redirect' | 'header'
 
 export function checkCustomRoutes(
-  routes: Redirect[] | Header[] | Rewrite[] | Middleware[],
+  routes:
+    | Redirect[]
+    | Header[]
+    | Rewrite[]
+    | Middleware[]
+    | {
+        beforeFiles?: Rewrite[]
+        afterFiles?: Rewrite[]
+        fallback?: Rewrite[]
+      },
   type: RouteType | 'middleware'
 ): void {
   if (!Array.isArray(routes)) {
@@ -643,8 +652,9 @@ async function loadRewrites(config: NextConfig) {
   let afterFiles: Rewrite[] = []
   let fallback: Rewrite[] = []
 
-  if (
-    !Array.isArray(_rewrites) &&
+  if (Array.isArray(_rewrites)) {
+    afterFiles = _rewrites
+  } else if (
     typeof _rewrites === 'object' &&
     Object.keys(_rewrites).every(
       (key) =>
@@ -655,7 +665,7 @@ async function loadRewrites(config: NextConfig) {
     afterFiles = _rewrites.afterFiles || []
     fallback = _rewrites.fallback || []
   } else {
-    afterFiles = _rewrites as Rewrite[]
+    checkCustomRoutes(_rewrites, 'rewrite')
   }
   // check before we process the routes and after to ensure
   // they are still valid

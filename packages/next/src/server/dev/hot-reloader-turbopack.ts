@@ -29,7 +29,6 @@ import type {
   Endpoint,
   WrittenEndpoint,
   TurbopackResult,
-  RawEntrypoints,
   Project,
   Entrypoints,
   NodeJsPartialHmrUpdate,
@@ -1517,7 +1516,7 @@ export async function createHotReloaderTurbopack(
       previousRouteKeys = new Set(routes.keys())
 
       await handleEntrypoints({
-        entrypoints: entrypoints as TurbopackResult<RawEntrypoints>,
+        entrypoints: { ...entrypoints, value: entrypoints.value },
 
         currentEntrypoints,
 

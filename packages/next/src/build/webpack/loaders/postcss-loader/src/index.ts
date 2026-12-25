@@ -66,7 +66,9 @@ export default async function loader(
           ? options.sourceMap
           : this.sourceMap
 
-      const processOptions: ProcessOptions & { map?: SourceMapOptions } = {
+      const processOptions: Omit<ProcessOptions, 'map'> & {
+        map?: SourceMapOptions
+      } = {
         from: file,
         to: file,
       }
@@ -75,7 +77,7 @@ export default async function loader(
         processOptions.map = {
           inline: false,
           annotation: false,
-          ...(processOptions.map as SourceMapOptions | undefined),
+          ...processOptions.map,
         }
       }
 

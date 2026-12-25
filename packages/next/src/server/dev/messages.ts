@@ -51,8 +51,16 @@ export function createBinaryHmrMessageData(
       return data
     }
     default: {
+      message satisfies never
+      const unknownMessage: unknown = message
+      const messageType =
+        typeof unknownMessage === 'object' &&
+        unknownMessage !== null &&
+        'type' in unknownMessage
+          ? unknownMessage.type
+          : undefined
       throw new InvariantError(
-        `Invalid binary HMR message of type ${(message as { type: unknown }).type}`
+        `Invalid binary HMR message of type ${messageType}`
       )
     }
   }

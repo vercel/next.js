@@ -11,12 +11,12 @@ import ReactDOM, {
 
 export function preloadStyle(
   href: string,
-  crossOrigin: string | undefined,
+  crossOrigin: PreloadOptions['crossOrigin'],
   nonce: string | undefined
 ) {
   const opts: PreloadOptions = { as: 'style' }
   if (typeof crossOrigin === 'string') {
-    opts.crossOrigin = crossOrigin as PreloadOptions['crossOrigin']
+    opts.crossOrigin = crossOrigin
   }
   if (typeof nonce === 'string') {
     opts.nonce = nonce
@@ -27,12 +27,12 @@ export function preloadStyle(
 export function preloadFont(
   href: string,
   type: string,
-  crossOrigin: string | undefined,
+  crossOrigin: PreloadOptions['crossOrigin'],
   nonce: string | undefined
 ) {
   const opts: PreloadOptions = { as: 'font', type }
   if (typeof crossOrigin === 'string') {
-    opts.crossOrigin = crossOrigin as PreloadOptions['crossOrigin']
+    opts.crossOrigin = crossOrigin
   }
   if (typeof nonce === 'string') {
     opts.nonce = nonce
@@ -42,12 +42,12 @@ export function preloadFont(
 
 export function preconnect(
   href: string,
-  crossOrigin: string | undefined,
+  crossOrigin: PreconnectOptions['crossOrigin'],
   nonce: string | undefined
 ) {
   const opts: PreconnectOptions & { nonce?: string } = {}
   if (typeof crossOrigin === 'string') {
-    opts.crossOrigin = crossOrigin as PreconnectOptions['crossOrigin']
+    opts.crossOrigin = crossOrigin
   }
   if (typeof nonce === 'string') {
     opts.nonce = nonce

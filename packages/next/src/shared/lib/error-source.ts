@@ -1,9 +1,8 @@
 const symbolError = Symbol.for('NextjsError')
 
 export function getErrorSource(error: Error): 'server' | 'edge-server' | null {
-  return (
-    (error as Error & { [symbolError]?: ErrorSourceType })[symbolError] || null
-  )
+  const source: unknown = Reflect.get(error, symbolError)
+  return source === 'server' || source === 'edge-server' ? source : null
 }
 
 export type ErrorSourceType = 'edge-server' | 'server'

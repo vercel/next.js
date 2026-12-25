@@ -77,7 +77,7 @@ export function loadManifest<T extends object>(
   let manifest: T | DeepReadonly<T> | string = rawManifest
 
   if (!skipParse) {
-    const parsed = JSON.parse(rawManifest) as T
+    const parsed: T = JSON.parse(rawManifest)
 
     // Freeze the manifest so it cannot be modified if we're caching it.
     manifest = shouldCache ? deepFreeze(parsed) : parsed

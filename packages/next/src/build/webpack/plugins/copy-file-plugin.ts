@@ -4,7 +4,7 @@ import { sources, webpack } from 'next/dist/compiled/webpack/webpack'
 
 const PLUGIN_NAME = 'CopyFilePlugin'
 
-export class CopyFilePlugin {
+export class CopyFilePlugin implements webpack.WebpackPluginInstance {
   private filePath: string
   private name: string
   private cacheKey: string

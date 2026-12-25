@@ -145,7 +145,7 @@ export function normalizeCdnUrl(
   if (!_parsedUrl) {
     return req.url
   }
-  delete (_parsedUrl as Partial<typeof _parsedUrl>).search
+  Reflect.deleteProperty(_parsedUrl, 'search')
   filterInternalQuery(_parsedUrl.query, paramKeys)
 
   req.url = formatUrl(_parsedUrl)
@@ -445,7 +445,7 @@ export function getServerUtils({
 
         Object.assign(rewriteParams, destQuery, params)
         Object.assign(rewrittenParsedUrl.query, parsedDestination.query)
-        delete (parsedDestination as Partial<typeof parsedDestination>).query
+        Reflect.deleteProperty(parsedDestination, 'query')
 
         Object.assign(rewrittenParsedUrl, parsedDestination)
 

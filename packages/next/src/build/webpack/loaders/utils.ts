@@ -6,17 +6,21 @@ const imageExtensions = ['jpg', 'jpeg', 'png', 'webp', 'avif', 'ico', 'svg']
 const imageRegex = new RegExp(`\\.(${imageExtensions.join('|')})$`)
 
 // Determine if the whole module is client action, 'use server' in nested closure in the client module
-function isActionClientLayerModule(mod: webpack.NormalModule) {
+function isActionClientLayerModule(mod: webpack.Module) {
   const rscInfo = getModuleBuildInfo(mod).rsc
   return !!(rscInfo?.actionIds && rscInfo?.type === RSC_MODULE_TYPES.client)
 }
 
-export function isClientComponentEntryModule(mod: webpack.NormalModule) {
+export function isClientComponentEntryModule(mod: webpack.Module) {
   const rscInfo = getModuleBuildInfo(mod).rsc
   const hasClientDirective = rscInfo?.isClientRef
   const isActionLayerEntry = isActionClientLayerModule(mod)
   return (
-    hasClientDirective || isActionLayerEntry || imageRegex.test(mod.resource)
+    hasClientDirective ||
+    isActionLayerEntry ||
+    ('resource' in mod &&
+      typeof mod.resource === 'string' &&
+      imageRegex.test(mod.resource))
   )
 }
 
@@ -25,7 +29,7 @@ export const regexCSS = /\.(css|scss|sass)(\?.*)?$/
 // This function checks if a module is able to emit CSS resources. You should
 // never only rely on a single regex to do that.
 export function isCSSMod(mod: {
-  resource: string
+  resource?: string
   type?: string
   loaders?: { loader: string }[]
 }): boolean {

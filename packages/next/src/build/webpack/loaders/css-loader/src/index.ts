@@ -143,9 +143,10 @@ function getModulesOptions(
     modulesOptions = { ...modulesOptions, ...(rawOptions.modules || {}) }
   }
 
-  if (typeof modulesOptions.mode === 'function') {
-    modulesOptions.mode = modulesOptions.mode(loaderContext.resourcePath)
-  }
+  const mode =
+    typeof modulesOptions.mode === 'function'
+      ? modulesOptions.mode(loaderContext.resourcePath)
+      : modulesOptions.mode
 
   if (modulesOptions.namedExport === true) {
     if (rawOptions.esModule === false) {
@@ -161,8 +162,9 @@ function getModulesOptions(
     }
   }
 
-  return modulesOptions as Omit<typeof modulesOptions, 'mode'> & {
-    mode: string
+  return {
+    ...modulesOptions,
+    mode,
   }
 }
 

@@ -43,6 +43,17 @@ import type { Span } from './trace/tracer'
 
 const isEdgeRuntime = process.env.NEXT_RUNTIME === 'edge'
 
+function isHeaders(
+  headers: HeadersInit | null | undefined
+): headers is Headers {
+  return (
+    headers != null &&
+    typeof headers === 'object' &&
+    'get' in headers &&
+    typeof headers.get === 'function'
+  )
+}
+
 /**
  * Whether fetch cache configuration needs to be processed for the current work
  * unit before an origin fetch. Static prerender stores use it for dynamic
@@ -392,11 +403,9 @@ export function createPatchedFetcher(
     // Do create a new span trace for internal fetches in the
     // non-verbose mode.
     const isInternal =
-      (
-        init?.next as
-          | (NextFetchRequestConfig & { internal?: boolean })
-          | undefined
-      )?.internal === true
+      init?.next != null &&
+      'internal' in init.next &&
+      init.next.internal === true
     const hideSpan = process.env.NEXT_OTEL_FETCH_DISABLED === '1'
     // We don't track fetch metrics for internal fetches
     // so it's not critical that we have a start time, as it won't be recorded.
@@ -446,20 +455,24 @@ export function createPatchedFetcher(
           return originFetch(input, init)
         }
 
-        const isRequestInput =
-          input &&
+        let requestInput: Request | null =
           typeof input === 'object' &&
-          typeof (input as Request).method === 'string'
+          input !== null &&
+          'method' in input &&
+          typeof input.method === 'string'
+            ? input
+            : null
 
         // With `fetch(new Request(url), init)`, native fetch lets `init`
         // override the base Request. Merge them into a single effective Request
         // so cacheability, the cache key, and the upstream request all describe
         // the same thing.
-        if (isRequestInput && init) {
+        if (requestInput && init) {
           // `next` (revalidate/tags) is Next-specific and dropped by
           // `new Request`, so keep it on `init` and move the rest onto input.
           const { next, ...overrides } = init
-          input = new Request(input as Request, overrides)
+          requestInput = new Request(requestInput, overrides)
+          input = requestInput
           init = next ? { next } : undefined
         }
 
@@ -470,25 +483,36 @@ export function createPatchedFetcher(
         ) => {
           // If request input is present but init is not, retrieve from input first.
           const value = init?.[field]
-          return value || (isRequestInput ? (input as Request)[field] : null)
+          return value || (requestInput ? requestInput[field] : null)
         }
 
         let finalRevalidate: number | undefined = undefined
-        const getNextField = <K extends 'revalidate' | 'tags'>(field: K) => {
-          return typeof init?.next?.[field] !== 'undefined'
-            ? init?.next?.[field]
-            : isRequestInput
-              ? (input as Request & { next?: NextFetchRequestConfig }).next?.[
-                  field
-                ]
-              : undefined
-        }
+        const requestNext =
+          requestInput &&
+          'next' in requestInput &&
+          typeof requestInput.next === 'object' &&
+          requestInput.next !== null
+            ? requestInput.next
+            : undefined
         // RequestInit doesn't keep extra fields e.g. next so it's
         // only available if init is used separate
-        const originalFetchRevalidate = getNextField('revalidate')
+        const originalFetchRevalidate =
+          typeof init?.next?.revalidate !== 'undefined'
+            ? init.next.revalidate
+            : requestNext && 'revalidate' in requestNext
+              ? requestNext.revalidate
+              : undefined
         let currentFetchRevalidate = originalFetchRevalidate
+        const rawTags =
+          typeof init?.next?.tags !== 'undefined'
+            ? init.next.tags
+            : requestNext &&
+                'tags' in requestNext &&
+                Array.isArray(requestNext.tags)
+              ? requestNext.tags
+              : undefined
         const tags: string[] = validateTags(
-          getNextField('tags') || [],
+          rawTags || [],
           `fetch ${input.toString()}`
         )
 
@@ -572,7 +596,9 @@ export function createPatchedFetcher(
               currentFetchRevalidate === 0) ||
             // revalidate: >0 or revalidate: false and cache: no-store
             (currentFetchCacheConfig === 'no-store' &&
-              (currentFetchRevalidate === false || currentFetchRevalidate > 0))
+              (currentFetchRevalidate === false ||
+                (typeof currentFetchRevalidate === 'number' &&
+                  currentFetchRevalidate > 0)))
 
           if (isConflictingRevalidate) {
             cacheWarning = `Specified "cache: ${currentFetchCacheConfig}" and "revalidate: ${currentFetchRevalidate}", only one should be specified.`
@@ -628,10 +654,9 @@ export function createPatchedFetcher(
         )
 
         const _headers = getRequestMeta('headers')
-        const initHeaders: Headers =
-          typeof (_headers as Headers | null)?.get === 'function'
-            ? (_headers as Headers)
-            : new Headers(_headers || {})
+        const initHeaders: Headers = isHeaders(_headers)
+          ? _headers
+          : new Headers(_headers || {})
 
         const hasUnCacheableHeader =
           initHeaders.get('authorization') || initHeaders.get('cookie')
@@ -909,7 +934,7 @@ export function createPatchedFetcher(
           try {
             cacheKey = await incrementalCache.generateCacheKey(
               fetchUrl,
-              isRequestInput ? (input as RequestInit) : init
+              requestInput ?? init
             )
           } catch (cause) {
             console.error(`Failed to generate cache key for`, input, cause)
@@ -943,19 +968,18 @@ export function createPatchedFetcher(
             ...(isStale ? [] : ['signal']),
           ]
 
-          if (isRequestInput) {
-            const reqInput = input as Request
+          if (requestInput) {
             const reqOptions: RequestInit = {
               body:
-                (reqInput as Request & { _ogBody?: RequestInit['body'] })
-                  ._ogBody || reqInput.body,
+                (requestInput as Request & { _ogBody?: RequestInit['body'] })
+                  ._ogBody || requestInput.body,
             }
 
             for (const field of requestInputFields) {
               // @ts-expect-error custom fields
-              reqOptions[field] = reqInput[field]
+              reqOptions[field] = requestInput[field]
             }
-            input = new Request(reqInput.url, reqOptions)
+            input = new Request(requestInput.url, reqOptions)
           } else if (init) {
             const { _ogBody, body, signal, ...otherInput } =
               init as RequestInit & { _ogBody?: RequestInit['body'] }

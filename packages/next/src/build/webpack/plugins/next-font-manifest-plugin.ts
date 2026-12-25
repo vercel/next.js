@@ -52,7 +52,7 @@ function getPageIsUsingSizeAdjust(fontFiles: string[]) {
  * { [webpackModuleRequest]: fontFile[]]}
  * When creating the component tree in app-render it looks for font files to preload: manifest.app[moduleBeingRendered]
  */
-export class NextFontManifestPlugin {
+export class NextFontManifestPlugin implements webpack.WebpackPluginInstance {
   private appDir: undefined | string
 
   constructor(options: { appDir: undefined | string }) {

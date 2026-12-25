@@ -17,6 +17,7 @@ import type {
   MiddlewareManifest,
 } from './webpack/plugins/middleware-plugin'
 import type { WebpackLayerName } from '../lib/constants'
+import isError from '../lib/is-error'
 import {
   INSTRUMENTATION_HOOK_FILENAME,
   MIDDLEWARE_FILENAME,
@@ -1160,9 +1161,12 @@ export async function isPageStatic({
         }))
       }
 
-      const isNextImageImported = (
-        globalThis as typeof globalThis & { __NEXT_IMAGE_IMPORTED?: boolean }
-      ).__NEXT_IMAGE_IMPORTED
+      const nextImageImported: unknown = Reflect.get(
+        globalThis,
+        '__NEXT_IMAGE_IMPORTED'
+      )
+      const isNextImageImported =
+        typeof nextImageImported === 'boolean' ? nextImageImported : undefined
 
       let isStatic = false
       if (!hasStaticProps && !hasGetInitialProps && !hasServerProps) {
@@ -1485,10 +1489,7 @@ export async function copyTracedFiles(
       try {
         isDirectory = (await fs.stat(sourcePath)).isDirectory()
       } catch (err) {
-        if (
-          (err as NodeJS.ErrnoException).code !== 'ENOENT' &&
-          (err as NodeJS.ErrnoException).code !== 'ELOOP'
-        ) {
+        if (!isError(err) || (err.code !== 'ENOENT' && err.code !== 'ELOOP')) {
           throw err
         }
       }
@@ -1511,11 +1512,8 @@ export async function copyTracedFiles(
       // Note: Junction targets are stored as absolute paths, so this fallback
       // is not relocatable even when the preferred symlink above is relative,
       // but it's the best we can do.
-      if (
-        process.platform === 'win32' &&
-        (err as NodeJS.ErrnoException).code === 'EPERM' &&
-        isDirectory
-      ) {
+      const errCode = isError(err) ? err.code : undefined
+      if (process.platform === 'win32' && errCode === 'EPERM' && isDirectory) {
         try {
           await fs.symlink(
             path.resolve(path.dirname(linkPath), target),
@@ -1523,11 +1521,11 @@ export async function copyTracedFiles(
             'junction'
           )
         } catch (junctionErr) {
-          if ((junctionErr as NodeJS.ErrnoException).code !== 'EEXIST') {
+          if (!isError(junctionErr) || junctionErr.code !== 'EEXIST') {
             throw junctionErr
           }
         }
-      } else if ((err as NodeJS.ErrnoException).code !== 'EEXIST') {
+      } else if (errCode !== 'EEXIST') {
         throw err
       }
     }
@@ -1871,10 +1869,7 @@ export function shouldUseReactServerCondition(
   layer: WebpackLayerName | null | undefined
 ): boolean {
   return Boolean(
-    layer &&
-    (WEBPACK_LAYERS.GROUP.serverOnly as readonly WebpackLayerName[]).includes(
-      layer
-    )
+    layer && WEBPACK_LAYERS.GROUP.serverOnly.some((l) => l === layer)
   )
 }
 
@@ -1882,10 +1877,7 @@ export function isWebpackClientOnlyLayer(
   layer: WebpackLayerName | null | undefined
 ): boolean {
   return Boolean(
-    layer &&
-    (WEBPACK_LAYERS.GROUP.clientOnly as readonly WebpackLayerName[]).includes(
-      layer
-    )
+    layer && WEBPACK_LAYERS.GROUP.clientOnly.some((l) => l === layer)
   )
 }
 
@@ -1904,22 +1896,14 @@ export function isWebpackDefaultLayer(
 export function isWebpackBundledLayer(
   layer: WebpackLayerName | null | undefined
 ): boolean {
-  return Boolean(
-    layer &&
-    (WEBPACK_LAYERS.GROUP.bundled as readonly WebpackLayerName[]).includes(
-      layer
-    )
-  )
+  return Boolean(layer && WEBPACK_LAYERS.GROUP.bundled.some((l) => l === layer))
 }
 
 export function isWebpackAppPagesLayer(
   layer: WebpackLayerName | null | undefined
 ): boolean {
   return Boolean(
-    layer &&
-    (WEBPACK_LAYERS.GROUP.appPages as readonly WebpackLayerName[]).includes(
-      layer
-    )
+    layer && WEBPACK_LAYERS.GROUP.appPages.some((l) => l === layer)
   )
 }
 

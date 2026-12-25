@@ -495,6 +495,9 @@ export abstract class RouteModule<
       const maybeJSONParse = (str?: string) =>
         str ? JSON.parse(str) : undefined
 
+      const interceptionRouteRewrites: ManifestRewriteRoute[] =
+        maybeJSONParse(self.__INTERCEPTION_ROUTE_REWRITE_MANIFEST) ?? []
+
       result = {
         buildId: process.env.__NEXT_BUILD_ID || '',
         // TODO(as-any): pre-existing cast, not yet reviewed
@@ -542,11 +545,9 @@ export abstract class RouteModule<
         // Edge pages are always dynamic so prefetch inlining hints
         // don't apply. The runtime handles missing hints gracefully.
         prefetchHintsManifest: undefined,
-        interceptionRoutePatterns: (
-          (maybeJSONParse(self.__INTERCEPTION_ROUTE_REWRITE_MANIFEST) as
-            | ManifestRewriteRoute[]
-            | undefined) ?? []
-        ).map((rewrite) => new RegExp(rewrite.regex)),
+        interceptionRoutePatterns: interceptionRouteRewrites.map(
+          (rewrite) => new RegExp(rewrite.regex)
+        ),
       }
     } else {
       if (!projectDir) {

@@ -566,8 +566,10 @@ export default function LinkComponent(
   let child: any
   if (legacyBehavior) {
     if (
-      (children as { $$typeof?: symbol } | null | undefined)?.$$typeof ===
-      Symbol.for('react.lazy')
+      typeof children === 'object' &&
+      children !== null &&
+      '$$typeof' in children &&
+      children.$$typeof === Symbol.for('react.lazy')
     ) {
       throw new Error(
         `\`<Link legacyBehavior>\` received a direct child that is either a Server Component, or JSX that was loaded with React.lazy(). This is not supported. Either remove legacyBehavior, or make the direct child a Client Component that renders the Link's \`<a>\` tag.`
@@ -605,7 +607,7 @@ export default function LinkComponent(
     }
   } else {
     if (process.env.NODE_ENV === 'development') {
-      if ((children as React.ReactElement | null | undefined)?.type === 'a') {
+      if (React.isValidElement(children) && children.type === 'a') {
         throw new Error(
           'Invalid <Link> with <a> child. Please remove <a> or use <Link legacyBehavior>.\nLearn more: https://nextjs.org/docs/messages/invalid-new-link-with-extra-anchor'
         )
@@ -679,7 +681,7 @@ export default function LinkComponent(
     href?: string
     ref?: React.Ref<HTMLAnchorElement>
   } = {
-    ref: mergedRef as React.RefCallback<HTMLAnchorElement | SVGAElement>,
+    ref: mergedRef,
     onClick(e) {
       if (process.env.NODE_ENV !== 'production') {
         if (!e) {

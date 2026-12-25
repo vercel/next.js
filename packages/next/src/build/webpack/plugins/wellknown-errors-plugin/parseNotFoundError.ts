@@ -7,6 +7,7 @@ import {
 import isInternal from '../../../../shared/lib/is-internal'
 import type { webpack } from 'next/dist/compiled/webpack/webpack'
 import type { RawSourceMap } from 'next/dist/compiled/source-map08'
+import isError from '../../../../lib/is-error'
 
 // Based on https://github.com/webpack/webpack/blob/fcdd04a833943394bbb0a9eeb54a962a24cc7e41/lib/stats/DefaultStatsFactoryPlugin.js#L422-L431
 /*
@@ -68,7 +69,10 @@ async function getSourceFrame(
   try {
     const loc =
       input.loc || input.dependencies?.map((d) => d.loc).filter(Boolean)[0]
-    const module = input.module as webpack.Module
+    const module = input.module
+    if (!module) {
+      return { frame: '', line1: '', column1: '' }
+    }
     const originalSource = module.originalSource()
     const sourceMap = originalSource?.map() ?? undefined
 
@@ -82,7 +86,7 @@ async function getSourceFrame(
           sourceMap,
           ignoredSources: getIgnoredSources(sourceMap),
           compilation,
-          moduleId: moduleId as string,
+          moduleId: String(moduleId ?? ''),
           moduleURL: fileName,
         },
         rootDirectory: compilation.options.context!,
@@ -121,18 +125,28 @@ async function getSourceFrame(
 
 function getFormattedFileName(
   fileName: string,
-  module: webpack.NormalModule,
+  module: webpack.Module,
   lineNumber?: string,
   column?: string
 ): string {
   if (
-    module.loaders?.find((loader) =>
+    'loaders' in module &&
+    Array.isArray(module.loaders) &&
+    module.loaders.find((loader) =>
       /next-font-loader[/\\]index.js/.test(loader.loader)
     )
   ) {
+    const query =
+      'resourceResolveData' in module &&
+      typeof module.resourceResolveData === 'object' &&
+      module.resourceResolveData !== null &&
+      'query' in module.resourceResolveData &&
+      typeof module.resourceResolveData.query === 'string'
+        ? module.resourceResolveData.query
+        : undefined
     // Parse the query and get the path of the file where the font function was called.
     // provided by next-swc next-transform-font
-    return JSON.parse(module.resourceResolveData!.query.slice(1)).path
+    return JSON.parse(query!.slice(1)).path
   } else {
     let formattedFileName: string = cyan(fileName)
     if (lineNumber && column) {
@@ -150,7 +164,7 @@ export async function getNotFoundError(
     dependencies?: webpack.Dependency[]
   },
   fileName: string,
-  module: webpack.NormalModule
+  module: webpack.Module
 ) {
   if (
     input.name !== 'ModuleNotFoundError' &&
@@ -169,7 +183,11 @@ export async function getNotFoundError(
       compilation
     )
 
-    const errorMessage = (input.error as Error).message
+    if (!isError(input.error)) {
+      return input
+    }
+
+    const errorMessage = input.error.message
       .replace(/ in '.*?'/, '')
       .replace(/Can't resolve '(.*)'/, `Can't resolve '${green('$1')}'`)
 
@@ -225,15 +243,19 @@ export async function getImageError(
 
   const moduleTrace = getModuleTrace(input, compilation)
   const { origin, module } = moduleTrace[0] || {}
-  if (!origin || !module) {
+  if (
+    !origin ||
+    !module ||
+    !('rawRequest' in origin) ||
+    typeof origin.rawRequest !== 'string' ||
+    !('rawRequest' in module) ||
+    typeof module.rawRequest !== 'string'
+  ) {
     return false
   }
-  const page = (origin as webpack.NormalModule).rawRequest.replace(
-    /^private-next-pages/,
-    './pages'
-  )
-  const importedFile = (module as webpack.NormalModule).rawRequest
-  const source = origin.originalSource()!.buffer().toString('utf8') as string
+  const page = origin.rawRequest.replace(/^private-next-pages/, './pages')
+  const importedFile = module.rawRequest
+  const source = origin.originalSource()!.buffer().toString('utf8')
   let lineNumber = -1
   source.split('\n').some((line) => {
     lineNumber++

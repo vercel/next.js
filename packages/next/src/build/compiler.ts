@@ -74,7 +74,10 @@ export function runCompiler(
                   errors: [
                     {
                       message: reason,
-                      details: (err as webpack.WebpackError).details,
+                      details:
+                        'details' in err && typeof err.details === 'string'
+                          ? err.details
+                          : undefined,
                     },
                   ],
                   warnings: [],

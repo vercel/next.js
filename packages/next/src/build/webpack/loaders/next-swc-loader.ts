@@ -209,7 +209,7 @@ async function loaderTransform(
       this.mode === 'development'
   }
 
-  return transform(source as string, programmaticOptions).then(
+  return transform(source, programmaticOptions).then(
     (
       output: {
         code: string

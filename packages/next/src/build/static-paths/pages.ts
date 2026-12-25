@@ -155,7 +155,7 @@ export async function buildPagesStaticPaths({
           params.hasOwnProperty(validParamKey) &&
           (paramValue === null ||
             paramValue === undefined ||
-            (paramValue as string | string[] | boolean | undefined) === false)
+            Object.is(paramValue, false))
         ) {
           paramValue = []
         }

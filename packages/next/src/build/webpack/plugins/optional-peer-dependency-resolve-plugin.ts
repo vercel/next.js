@@ -1,19 +1,18 @@
-import type { Resolver } from 'webpack'
+import type { ResolvePluginInstance, Resolver } from 'webpack'
 
 const pluginSymbol = Symbol('OptionalPeerDependencyResolverPlugin')
 
-export class OptionalPeerDependencyResolverPlugin {
+export class OptionalPeerDependencyResolverPlugin implements Exclude<
+  ResolvePluginInstance,
+  Function
+> {
   apply(resolver: Resolver) {
     const target = resolver.ensureHook('raw-module')
     target.tapAsync(
       'OptionalPeerDependencyResolverPlugin',
       (request, resolveContext, callback) => {
         // if we've already recursed into this plugin, we want to skip it
-        if (
-          (request as typeof request & { [pluginSymbol]?: boolean })[
-            pluginSymbol
-          ]
-        ) {
+        if (pluginSymbol in request && request[pluginSymbol]) {
           return callback()
         }
 
@@ -21,13 +20,11 @@ export class OptionalPeerDependencyResolverPlugin {
         // resolver exposes a Set while external resolver versions can expose
         // a stack with a pop method.
         if (resolveContext.stack) {
-          const stack = resolveContext.stack as typeof resolveContext.stack & {
-            pop?: () => unknown
-          }
+          const stack = resolveContext.stack
           if (typeof stack.delete === 'function') {
             stack.delete(Array.from(stack).pop()!)
-          } else {
-            stack.pop?.()
+          } else if ('pop' in stack && typeof stack.pop === 'function') {
+            stack.pop()
           }
         }
 

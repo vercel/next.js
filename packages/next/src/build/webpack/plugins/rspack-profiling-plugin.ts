@@ -6,7 +6,7 @@ import type {
   Compilation,
   LoaderContext,
   Module,
-  NormalModule,
+  RspackPluginInstance,
 } from '@rspack/core'
 import type { webpack } from 'next/dist/compiled/webpack/webpack'
 
@@ -22,7 +22,7 @@ export const compilationSpans: WeakMap<
   Span
 > = new WeakMap()
 
-export class RspackProfilingPlugin {
+export class RspackProfilingPlugin implements RspackPluginInstance {
   runWebpackSpan: Span
 
   constructor({ runWebpackSpan }: { runWebpackSpan: Span }) {
@@ -61,7 +61,12 @@ export class RspackProfilingPlugin {
 
         compilation.hooks.buildModule.tap(pluginName, (module) => {
           const span = compilationSpan.traceChild('build-module')
-          span.setAttribute('name', (module as NormalModule).userRequest)
+          span.setAttribute(
+            'name',
+            'userRequest' in module && typeof module.userRequest === 'string'
+              ? module.userRequest
+              : undefined
+          )
           span.setAttribute('layer', module.layer)
 
           moduleSpansByCompilation?.get(compilation)?.set(module, span)

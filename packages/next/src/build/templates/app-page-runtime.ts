@@ -1,5 +1,6 @@
 import type { LoaderTree } from '../../server/lib/app-dir-module'
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import type { FetchMetrics } from '../../server/base-http'
 import type { FallbackRouteParam } from '../static-paths/types'
 
 import {
@@ -358,7 +359,9 @@ export function createAppPageEntrypoint({
   }
 
   async function handleRequest(
-    req: IncomingMessage,
+    req: IncomingMessage & {
+      fetchMetrics?: FetchMetrics
+    },
     res: ServerResponse,
     ctx: {
       waitUntil?: (prom: Promise<void>) => void
@@ -1221,11 +1224,7 @@ export function createAppPageEntrypoint({
 
         // Keep recovery output separate from successful response cache entries.
         if ('error' in result) {
-          ;(
-            req as IncomingMessage & {
-              fetchMetrics?: typeof result.result.metadata.fetchMetrics
-            }
-          ).fetchMetrics = result.result.metadata.fetchMetrics
+          req.fetchMetrics = result.result.metadata.fetchMetrics
           return result
         }
 
@@ -1261,9 +1260,7 @@ export function createAppPageEntrypoint({
         }
 
         // Pull any fetch metrics from the render onto the request.
-        ;(
-          req as IncomingMessage & { fetchMetrics?: typeof fetchMetrics }
-        ).fetchMetrics = fetchMetrics
+        req.fetchMetrics = fetchMetrics
 
         // we don't throw static to dynamic errors in dev as isSSG
         // is a best guess in dev since we don't have the prerender pass

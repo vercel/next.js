@@ -90,7 +90,7 @@ export class TimeoutsManager extends ResourceManager<
 export type GlobalObject = import('edge-runtime').EdgeRuntime['context']
 
 function webSetIntervalPolyfill<TArgs extends any[]>(
-  globalObject: GlobalObject,
+  globalObject: Partial<GlobalObject>,
   callback: (...args: TArgs) => void,
   ms?: number,
   ...args: TArgs
@@ -104,7 +104,7 @@ function webSetIntervalPolyfill<TArgs extends any[]>(
 }
 
 function webSetTimeoutPolyfill<TArgs extends any[]>(
-  globalObject: GlobalObject,
+  globalObject: Partial<GlobalObject>,
   callback: (...args: TArgs) => void,
   ms?: number,
   ...args: TArgs

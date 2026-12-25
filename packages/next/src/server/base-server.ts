@@ -1793,7 +1793,8 @@ export default abstract class Server<
       if (
         (err &&
           typeof err === 'object' &&
-          (err as NodeJS.ErrnoException).code === 'ERR_INVALID_URL') ||
+          'code' in err &&
+          err.code === 'ERR_INVALID_URL') ||
         err instanceof DecodeError ||
         err instanceof NormalizeError
       ) {

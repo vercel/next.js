@@ -619,7 +619,7 @@ const nextDev = async (
             ) {
               allowedUpgradeRetries.add(msg.nextUpgradeRetryAllowed)
             } else if (msg.nextUpgradeContext) {
-              const context = msg.nextUpgradeContext as UpgradeContext
+              const context = msg.nextUpgradeContext
               distDir = context.distDir
               serverTelemetrySettings = { disabled: msg.telemetryDisabled }
               const initialAssessment =

@@ -6,7 +6,6 @@ import type {
   Module,
   ModuleGraph,
   Compiler,
-  dependencies,
 } from 'webpack'
 import type { ModuleGraphConnection } from 'webpack'
 import { getAppLoader } from '../entries'
@@ -36,9 +35,8 @@ export function traverseModules(
       for (const mod of chunkModules) {
         const modId = compilation.chunkGraph.getModuleId(mod)?.toString()
         if (modId) callback(mod, chunk, chunkGroup, modId)
-        const anyModule = mod as NormalModule & { modules?: NormalModule[] }
-        if (anyModule.modules) {
-          for (const subMod of anyModule.modules)
+        if ('modules' in mod && Array.isArray(mod.modules)) {
+          for (const subMod of mod.modules)
             if (modId) callback(subMod, chunk, chunkGroup, modId)
         }
       }
@@ -54,7 +52,7 @@ export function forEachEntryModule(
     entryModule,
   }: {
     name: string
-    entryModule: NormalModule
+    entryModule: Module
   }) => void
 ) {
   for (const [name, entry] of compilation.entries.entries()) {
@@ -64,11 +62,16 @@ export function forEachEntryModule(
     }
 
     // Check if the page entry is a server component or not.
-    const entryDependency = entry.dependencies?.[0] as
-      | dependencies.ModuleDependency
-      | undefined
+    const entryDependency = entry.dependencies?.[0]
     // Ensure only next-app-loader entries are handled.
-    if (!entryDependency || !entryDependency.request) continue
+    if (
+      !entryDependency ||
+      !('request' in entryDependency) ||
+      typeof entryDependency.request !== 'string' ||
+      !entryDependency.request
+    ) {
+      continue
+    }
 
     const request = entryDependency.request
 
@@ -79,22 +82,23 @@ export function forEachEntryModule(
     )
       continue
 
-    let entryModule = compilation.moduleGraph.getResolvedModule(
-      entryDependency
-    ) as NormalModule
+    let entryModule = compilation.moduleGraph.getResolvedModule(entryDependency)
+    if (!entryModule) continue
 
     if (
       request.startsWith('next-edge-ssr-loader?') ||
       request.startsWith('next-edge-app-route-loader?')
     ) {
       entryModule.dependencies.forEach((dependency) => {
-        const modRequest: string | undefined = (
-          dependency as dependencies.ModuleDependency
-        ).request
+        const modRequest =
+          'request' in dependency && typeof dependency.request === 'string'
+            ? dependency.request
+            : undefined
         if (modRequest?.includes(getAppLoader())) {
-          entryModule = compilation.moduleGraph.getResolvedModule(
-            dependency
-          ) as NormalModule
+          const resolved = compilation.moduleGraph.getResolvedModule(dependency)
+          if (resolved) {
+            entryModule = resolved
+          }
         }
       })
     }

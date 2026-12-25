@@ -89,6 +89,13 @@ declare global {
      */
     __next_r?: string
     __next_f: NextFlight
+    /** @internal */
+    __next_s?: [
+      src: string,
+      props: Omit<import('./script').ScriptProps, 'children'> & {
+        children: string
+      },
+    ][]
   }
 }
 

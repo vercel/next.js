@@ -225,7 +225,9 @@ function getArgumentsForLineNumber(
 function guessEditor(): string[] {
   // Explicit config always wins
   if (process.env.REACT_EDITOR) {
-    return shellQuote.parse(process.env.REACT_EDITOR) as string[]
+    return shellQuote
+      .parse(process.env.REACT_EDITOR)
+      .filter((entry): entry is string => typeof entry === 'string')
   }
 
   // We can find out which editor is currently running by:

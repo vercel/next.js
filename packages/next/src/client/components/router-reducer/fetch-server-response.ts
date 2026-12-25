@@ -546,7 +546,7 @@ function decodeNavigationResponse<T>(
   return createFromNextReadableStream<T>(stream, headers, {
     // Only a stream that closes on abort may end before the response does.
     allowPartialStream: signal !== undefined,
-  }) as Promise<T> & { _debugInfo?: Array<unknown> }
+  })
 }
 
 /**

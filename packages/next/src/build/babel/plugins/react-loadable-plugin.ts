@@ -30,7 +30,6 @@ WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWAR
 import type {
   NodePath,
   PluginObj,
-  TransformCaller,
   types as BabelTypes,
 } from 'next/dist/compiled/babel/core'
 
@@ -44,13 +43,15 @@ export default function ({
   return {
     visitor: {
       ImportDeclaration(path: NodePath<BabelTypes.ImportDeclaration>, state) {
-        const caller = state.file.opts.caller as
-          | (TransformCaller & {
-              isServer?: boolean
-              srcDir?: string
-              isDev?: boolean
-            })
-          | undefined
+        const caller = state.file.opts.caller
+        const isServer = Boolean(
+          caller && 'isServer' in caller && caller.isServer
+        )
+        const srcDir =
+          caller && 'srcDir' in caller && typeof caller.srcDir === 'string'
+            ? caller.srcDir
+            : undefined
+        const isDev = Boolean(caller && 'isDev' in caller && caller.isDev)
         let source = path.node.source.value
         if (source !== 'next/dynamic') return
 
@@ -111,8 +112,10 @@ export default function ({
           } = {}
 
           properties.forEach((property) => {
-            const key = property.get('key') as NodePath<BabelTypes.Identifier>
-            propertiesMap[key.node.name] = property
+            const key = property.get('key')
+            if (!Array.isArray(key) && key.isIdentifier()) {
+              propertiesMap[key.node.name] = property
+            }
           })
 
           if (propertiesMap.loadableGenerated) {
@@ -142,7 +145,7 @@ export default function ({
                 nodePath.node.type === 'BooleanLiteral' &&
                 nodePath.node.value === false
               // If `ssr` is set to `false`, erase the loader for server side
-              if (nonSSR && loader && caller?.isServer) {
+              if (nonSSR && loader && isServer) {
                 loader.replaceWith(
                   t.arrowFunctionExpression([], t.nullLiteral(), true)
                 )
@@ -154,14 +157,16 @@ export default function ({
             Import(importPath) {
               const importArguments = importPath.parentPath.get('arguments')
               if (!Array.isArray(importArguments)) return
-              const node = importArguments[0].node as BabelTypes.Expression
+              const arg = importArguments[0]
+              if (!arg?.isExpression()) return
+              const { node } = arg
               dynamicImports.push(node)
               dynamicKeys.push(
                 t.binaryExpression(
                   '+',
                   t.stringLiteral(
-                    (caller?.srcDir
-                      ? relativePath(caller.srcDir, state.file.opts.filename!)
+                    (srcDir
+                      ? relativePath(srcDir, state.file.opts.filename!)
                       : state.file.opts.filename!) + ' -> '
                   ),
                   node
@@ -176,7 +181,7 @@ export default function ({
             t.objectProperty(
               t.identifier('loadableGenerated'),
               t.objectExpression(
-                caller?.isDev || caller?.isServer
+                isDev || isServer
                   ? [
                       t.objectProperty(
                         t.identifier('modules'),

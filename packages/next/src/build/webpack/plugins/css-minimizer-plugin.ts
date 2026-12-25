@@ -15,7 +15,7 @@ type CssMinimizerPluginOptions = {
   }
 }
 
-export class CssMinimizerPlugin {
+export class CssMinimizerPlugin implements webpack.WebpackPluginInstance {
   __next_css_remove = true
 
   private options: CssMinimizerPluginOptions

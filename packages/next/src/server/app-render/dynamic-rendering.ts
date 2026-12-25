@@ -300,9 +300,9 @@ export function abortAndThrowOnSynchronousRequestDataAccess(
 const NEXT_PRERENDER_INTERRUPTED = 'NEXT_PRERENDER_INTERRUPTED'
 
 function createPrerenderInterruptedError(message: string): Error {
-  const error = new Error(message)
-  ;(error as DigestError).digest = NEXT_PRERENDER_INTERRUPTED
-  return error
+  return Object.assign(new Error(message), {
+    digest: NEXT_PRERENDER_INTERRUPTED,
+  })
 }
 
 type DigestError = Error & {
@@ -315,7 +315,8 @@ export function isPrerenderInterruptedError(
   return (
     typeof error === 'object' &&
     error !== null &&
-    (error as Partial<DigestError>).digest === NEXT_PRERENDER_INTERRUPTED &&
+    'digest' in error &&
+    error.digest === NEXT_PRERENDER_INTERRUPTED &&
     'name' in error &&
     'message' in error &&
     error instanceof Error

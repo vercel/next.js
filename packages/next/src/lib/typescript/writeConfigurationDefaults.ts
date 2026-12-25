@@ -180,6 +180,7 @@ export function getRequiredConfiguration(
       }
       res[optionKey] = moduleMap[value.toLowerCase()] ?? value
     } else if (optionKey === 'moduleResolution' && typeof value === 'string') {
+      const moduleResolutionKind: object = typescript.ModuleResolutionKind
       const moduleResolutionMap: Record<
         string,
         import('typescript').ModuleResolutionKind
@@ -187,11 +188,10 @@ export function getRequiredConfiguration(
         bundler: typescript.ModuleResolutionKind.Bundler,
         node16: typescript.ModuleResolutionKind.Node16,
         nodenext: typescript.ModuleResolutionKind.NodeNext,
-        node12: (
-          typescript.ModuleResolutionKind as typeof typescript.ModuleResolutionKind & {
-            Node12: import('typescript').ModuleResolutionKind
-          }
-        ).Node12,
+        ...('Node12' in moduleResolutionKind &&
+        typeof moduleResolutionKind.Node12 === 'number'
+          ? { node12: moduleResolutionKind.Node12 }
+          : {}),
         node:
           typescript.ModuleResolutionKind.Node10 ??
           typescript.ModuleResolutionKind.NodeJs,

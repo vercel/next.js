@@ -61,16 +61,17 @@ export async function validateTurboNextConfig({
   let rawNextConfig: NextConfigComplete = {} as NextConfigComplete
 
   try {
-    const loadedConfig = interopDefault(
-      await loadConfig(configPhase, dir, {
-        rawConfig: true,
-      })
-    ) as
+    const loadedConfig = interopDefault<
       | NextConfigComplete
       | ((
           phase: string,
           context: { defaultConfig: typeof defaultConfig }
         ) => NextConfigComplete)
+    >(
+      await loadConfig(configPhase, dir, {
+        rawConfig: true,
+      })
+    )
 
     rawNextConfig =
       typeof loadedConfig === 'function'

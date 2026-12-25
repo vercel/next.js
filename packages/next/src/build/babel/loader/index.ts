@@ -20,10 +20,7 @@ async function nextBabelLoader(
   const target = ctx.target
   const loaderOptions = parentTrace
     .traceChild('get-options')
-    // @ts-ignore TODO: remove ignore once webpack 5 types are used
-    .traceFn(() => ctx.getOptions()) as NextBabelLoaderOptions & {
-    exclude?: (filename: string) => boolean
-  }
+    .traceFn(() => ctx.getOptions())
 
   if (loaderOptions.exclude && loaderOptions.exclude(filename)) {
     return [inputSource, inputSourceMap]
@@ -77,7 +74,7 @@ function nextBabelLoaderOuter(
 // not to publicly rely on the webpack type since the generated typescript
 // declarations will be wrong.
 const _nextBabelLoaderOuter: webpack.LoaderDefinitionFunction<
-  {},
+  NextBabelLoaderOptions & { exclude?: (filename: string) => boolean },
   NextJsLoaderContext
 > = nextBabelLoaderOuter
 

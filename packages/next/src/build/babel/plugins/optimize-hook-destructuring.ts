@@ -35,7 +35,9 @@ export default function ({ types: t }: { types: typeof BabelTypes }): PluginObj<
         state.opts.lib &&
         (state.opts.lib === true
           ? ['react', 'preact/hooks']
-          : ([] as string[]).concat(state.opts.lib))
+          : Array.isArray(state.opts.lib)
+            ? state.opts.lib
+            : [state.opts.lib])
 
       // skip function calls that are not the init of a variable declaration:
       if (!t.isVariableDeclarator(path.parent)) return

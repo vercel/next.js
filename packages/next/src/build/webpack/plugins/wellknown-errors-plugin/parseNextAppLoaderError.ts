@@ -5,11 +5,15 @@ import { getAppLoader } from '../../../entries'
 
 export function getNextAppLoaderError(
   err: Error,
-  module: webpack.NormalModule,
+  module: webpack.Module,
   compiler: webpack.Compiler
 ): SimpleWebpackError | false {
   try {
-    if (!module.loaders[0].loader.includes(getAppLoader())) {
+    if (
+      !('loaders' in module) ||
+      !Array.isArray(module.loaders) ||
+      !module.loaders[0]?.loader.includes(getAppLoader())
+    ) {
       return false
     }
 

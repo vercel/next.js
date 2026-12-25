@@ -2,6 +2,7 @@ import picomatch from 'next/dist/compiled/picomatch'
 import { z } from 'next/dist/compiled/zod'
 import { tryToParsePath } from '../../../lib/try-to-parse-path'
 import type { RouteHas } from '../../../lib/load-custom-routes'
+import isError from '../../../lib/is-error'
 
 const RouteHasSchema = z.discriminatedUnion('type', [
   z
@@ -84,7 +85,7 @@ const GlobSchema = z.string().superRefine((val, ctx) => {
   } catch (err) {
     ctx.addIssue({
       code: z.ZodIssueCode.custom,
-      message: `Invalid glob pattern '${val}': ${(err as Error).message}`,
+      message: `Invalid glob pattern '${val}': ${isError(err) ? err.message : err}`,
     })
   }
 })

@@ -16,7 +16,7 @@ export async function proxyRequest(
   proxyTimeout?: number | null
 ) {
   const { query } = parsedUrl
-  delete (parsedUrl as Partial<NextUrlWithParsedQuery>).query
+  Reflect.deleteProperty(parsedUrl, 'query')
   parsedUrl.search = stringifyQuery(req, query)
 
   // Keep in mind that a WHATWG URL's hostname and the parsedUrl's hostname

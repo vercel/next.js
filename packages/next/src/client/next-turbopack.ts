@@ -15,10 +15,8 @@ window.next = {
   },
   emitter,
 }
-;(
-  self as typeof self & { __next_set_public_path__?: () => void }
-).__next_set_public_path__ = () => {}
-;(self as typeof self & { __webpack_hash__?: string }).__webpack_hash__ = ''
+self.__next_set_public_path__ = () => {}
+self.__webpack_hash__ = ''
 
 // for the page loader
 declare let __turbopack_load__: (chunk: unknown) => Promise<void>
@@ -26,14 +24,7 @@ declare let __turbopack_load__: (chunk: unknown) => Promise<void>
 initialize({})
   .then(() => {
     // for the page loader
-    ;(
-      self as typeof self & {
-        __turbopack_load_page_chunks__?: (
-          page: string,
-          chunksData: unknown[]
-        ) => void
-      }
-    ).__turbopack_load_page_chunks__ = (page, chunksData) => {
+    self.__turbopack_load_page_chunks__ = (page, chunksData) => {
       const chunkPromises = chunksData.map((c) => __turbopack_load__(c))
 
       Promise.all(chunkPromises).catch((err) =>

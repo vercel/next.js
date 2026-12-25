@@ -66,6 +66,15 @@ declare global {
     __NEXT_P: Omit<Array<[string, (() => unknown)?]>, 'push'> & {
       push: (input: [string, (() => unknown)?]) => void
     }
+    /** @internal */
+    __next_set_public_path__: (path: string) => void
+    /** @internal */
+    __webpack_hash__?: string
+    /** @internal */
+    __turbopack_load_page_chunks__?: (
+      page: string,
+      chunksData: unknown[]
+    ) => void
   }
 }
 type RenderRouteInfo = PrivateRouteInfo & {
@@ -220,11 +229,7 @@ export async function initialize(
   const prefix: string = initialData.assetPrefix || ''
   // With dynamic assetPrefix it's no longer possible to set assetPrefix at the build time
   // So, this is how we do it in the client side at runtime
-  ;(
-    self as typeof self & {
-      __next_set_public_path__: (path: string) => void
-    }
-  ).__next_set_public_path__(`${prefix}/_next/`)
+  self.__next_set_public_path__(`${prefix}/_next/`)
 
   asPath = getURL()
 
@@ -294,8 +299,8 @@ export async function initialize(
     // latency in hydrating the page, but reduce the total blocking time.
     window.__NEXT_P.map((p) => setTimeout(() => register(p), 0))
   }
-  window.__NEXT_P = [] as Array<[string, (() => unknown)?]>
-  window.__NEXT_P.push = register
+  const nextP: Array<[string, (() => unknown)?]> = []
+  window.__NEXT_P = Object.assign(nextP, { push: register })
 
   headManager = initHeadManager()
   headManager.getIsSsr = () => {

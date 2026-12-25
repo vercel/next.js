@@ -717,9 +717,11 @@ export function patchErrorInspectNodeJS(
     // avoid false-positive dynamic i/o warnings e.g. due to usage of `Math.random` in `source-map`.
     return workUnitAsyncStorage.exit(() => {
       const newError = sourceMapError(this, inspectOptions)
-      const inspectableError = newError as Error & { [key: symbol]: unknown }
 
-      const originalCustomInspect = inspectableError[inspectSymbol]
+      const originalCustomInspect: unknown = Reflect.get(
+        newError,
+        inspectSymbol
+      )
       // Prevent infinite recursion.
       // { customInspect: false } would result in `error.cause` not using our inspect.
       Object.defineProperty(newError, inspectSymbol, {
@@ -733,7 +735,7 @@ export function patchErrorInspectNodeJS(
           depth: getInspectDepth(newError, depth),
         })
       } finally {
-        inspectableError[inspectSymbol] = originalCustomInspect
+        Reflect.set(newError, inspectSymbol, originalCustomInspect)
       }
     })
   }
@@ -755,9 +757,11 @@ export function patchErrorInspectEdgeLite(
     // avoid false-positive dynamic i/o warnings e.g. due to usage of `Math.random` in `source-map`.
     return workUnitAsyncStorage.exit(() => {
       const newError = sourceMapError(this, {})
-      const inspectableError = newError as Error & { [key: symbol]: unknown }
 
-      const originalCustomInspect = inspectableError[inspectSymbol]
+      const originalCustomInspect: unknown = Reflect.get(
+        newError,
+        inspectSymbol
+      )
       // Prevent infinite recursion.
       Object.defineProperty(newError, inspectSymbol, {
         value: undefined,
@@ -767,7 +771,7 @@ export function patchErrorInspectEdgeLite(
       try {
         return format(newError)
       } finally {
-        inspectableError[inspectSymbol] = originalCustomInspect
+        Reflect.set(newError, inspectSymbol, originalCustomInspect)
       }
     })
   }

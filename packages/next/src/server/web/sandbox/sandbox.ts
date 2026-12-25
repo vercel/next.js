@@ -89,11 +89,11 @@ export async function getRuntimeContext(
 
   // expose router server context for access to dev handlers like
   // logErrorWithOriginalStack
-  ;(
-    runtime.context.globalThis as typeof runtime.context.globalThis & {
-      [RouterServerContextSymbol]?: (typeof routerServerGlobal)[typeof RouterServerContextSymbol]
-    }
-  )[RouterServerContextSymbol] = routerServerGlobal[RouterServerContextSymbol]
+  Reflect.set(
+    runtime.context.globalThis,
+    RouterServerContextSymbol,
+    routerServerGlobal[RouterServerContextSymbol]
+  )
 
   if (params.serverComponentsHmrCache) {
     runtime.context.globalThis.__serverComponentsHmrCache =

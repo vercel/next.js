@@ -8,33 +8,35 @@ import {
 } from 'next/dist/compiled/webpack/webpack'
 import pLimit from 'next/dist/compiled/p-limit'
 import { getCompilationSpan } from '../../../utils'
+import isError from '../../../../../lib/is-error'
 
-function buildError(
-  error: Error & { line?: number; col?: number },
-  file: string
-) {
-  if (error.line) {
+function buildError(error: unknown, file: string) {
+  const message = isError(error) ? error.message : String(error)
+  const stack = isError(error) ? error.stack : undefined
+  if (
+    typeof error === 'object' &&
+    error !== null &&
+    'line' in error &&
+    error.line
+  ) {
+    const col = 'col' in error ? error.col : undefined
     return new WebpackError(
-      `${file} from Minifier\n${error.message} [${file}:${error.line},${
-        error.col
-      }]${
-        error.stack ? `\n${error.stack.split('\n').slice(1).join('\n')}` : ''
+      `${file} from Minifier\n${message} [${file}:${error.line},${col}]${
+        stack ? `\n${stack.split('\n').slice(1).join('\n')}` : ''
       }`
     )
   }
 
-  if (error.stack) {
-    return new WebpackError(
-      `${file} from Minifier\n${error.message}\n${error.stack}`
-    )
+  if (stack) {
+    return new WebpackError(`${file} from Minifier\n${message}\n${stack}`)
   }
 
-  return new WebpackError(`${file} from Minifier\n${error.message}`)
+  return new WebpackError(`${file} from Minifier\n${message}`)
 }
 
 const debugMinify = process.env.NEXT_DEBUG_MINIFY
 
-export class MinifyPlugin {
+export class MinifyPlugin implements webpack.WebpackPluginInstance {
   constructor(
     private options: { noMangling?: boolean; disableCharFreq?: boolean }
   ) {}
@@ -194,12 +196,7 @@ export class MinifyPlugin {
                     inputSourceMap,
                   })
                 } catch (error) {
-                  compilation.errors.push(
-                    buildError(
-                      error as Error & { line?: number; col?: number },
-                      name
-                    )
-                  )
+                  compilation.errors.push(buildError(error, name))
 
                   return
                 }

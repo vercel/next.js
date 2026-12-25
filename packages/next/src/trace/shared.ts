@@ -1,12 +1,9 @@
 import { randomBytes } from 'node:crypto'
 
-let _traceGlobals: Map<string, any> | undefined = (
-  global as typeof globalThis & { _traceGlobals?: Map<string, any> }
-)._traceGlobals
-
-if (!_traceGlobals) {
-  _traceGlobals = new Map()
-}
+let _traceGlobals: Map<string, any> =
+  '_traceGlobals' in global && global._traceGlobals instanceof Map
+    ? global._traceGlobals
+    : new Map()
 ;(
   global as typeof globalThis & { _traceGlobals?: typeof _traceGlobals }
 )._traceGlobals = _traceGlobals

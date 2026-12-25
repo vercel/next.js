@@ -855,7 +855,7 @@ export function getResolveRoutes(
           })
 
           const { query } = parsedDestination
-          delete (parsedDestination as Partial<typeof parsedDestination>).query
+          Reflect.deleteProperty(parsedDestination, 'query')
 
           parsedDestination.search = stringifyQuery(req, query)
 

@@ -333,7 +333,7 @@ export function getImgProps(
 
   // Remove property so it's not spread on <img> element
   delete rest.loader
-  delete (rest as { srcSet?: string }).srcSet
+  Reflect.deleteProperty(rest, 'srcSet')
 
   // This special value indicates that the user
   // didn't define a "loader" prop or "loader" config.

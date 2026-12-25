@@ -69,12 +69,8 @@ const SYMBOL_MODIFY_COOKIE_VALUES = Symbol.for('next.mutated.cookies')
 export function getModifiedCookieValues(
   cookies: ResponseCookies
 ): ResponseCookie[] {
-  const modified = (
-    cookies as ResponseCookies & {
-      [SYMBOL_MODIFY_COOKIE_VALUES]?: ResponseCookie[]
-    }
-  )[SYMBOL_MODIFY_COOKIE_VALUES]
-  if (!modified || !Array.isArray(modified) || modified.length === 0) {
+  const modified: unknown = Reflect.get(cookies, SYMBOL_MODIFY_COOKIE_VALUES)
+  if (!Array.isArray(modified) || modified.length === 0) {
     return []
   }
 

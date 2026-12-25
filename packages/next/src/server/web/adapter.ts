@@ -1,5 +1,4 @@
 import type { RequestData, FetchEventResult } from './types'
-import type { BuildManifest } from '../get-page-files'
 import type { IncrementalCache } from '../lib/incremental-cache'
 import type { RequestInit } from './spec-extension/request'
 import { PageSignatureError } from './error'
@@ -171,9 +170,7 @@ export async function adapter(
 
   // TODO-APP: use explicit marker for this
   const isEdgeRendering =
-    typeof (
-      globalThis as typeof globalThis & { __BUILD_MANIFEST?: BuildManifest }
-    ).__BUILD_MANIFEST !== 'undefined'
+    typeof Reflect.get(globalThis, '__BUILD_MANIFEST') !== 'undefined'
 
   params.request.url = normalizeRscURL(params.request.url)
 

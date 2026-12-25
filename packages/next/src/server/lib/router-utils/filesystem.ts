@@ -159,7 +159,7 @@ export const buildCustomRoute = <T>(
     strict: true,
     removeUnnamedParams: true,
     regexModifier: (regex: string) => {
-      if (!(item as T & { source: string; internal?: boolean }).internal) {
+      if (!('internal' in item && item.internal)) {
         regex = modifyRouteRegex(
           regex,
           type === 'redirect' ? restrictedRedirectPaths : undefined

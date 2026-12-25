@@ -16,11 +16,12 @@ import {
   type ChildMessage,
 } from './types'
 import { createMessageHandler } from './worker-child-common'
+import type { ChildProcessLike } from './worker-pool'
 
 // ---------------------------------------------------------------------------
 // Fake child process used for all tests
 // ---------------------------------------------------------------------------
-class FakeChildProcess extends EventEmitter {
+class FakeChildProcess extends EventEmitter implements ChildProcessLike {
   stdout = new PassThrough()
   stderr = new PassThrough()
   pid = 1234
@@ -48,7 +49,7 @@ class FakeChildProcess extends EventEmitter {
     return result
   }
 
-  send(message: unknown, _cb?: () => void): boolean {
+  send(message: unknown, _cb?: (error: Error | null) => void): boolean {
     this.sent.push(message as unknown[])
     return true
   }
@@ -643,10 +644,12 @@ describe('WorkerPool', () => {
         await promise
         throw new Error('should have thrown')
       } catch (err) {
-        const error = err as Error & { code?: string; type?: string }
-        expect(error.message).toBe('oops')
-        expect(error.code).toBe('CUSTOM_CODE')
-        expect(error.type).toBe('Error')
+        if (!(err instanceof Error)) {
+          throw err
+        }
+        expect(err.message).toBe('oops')
+        expect('code' in err ? err.code : undefined).toBe('CUSTOM_CODE')
+        expect('type' in err ? err.type : undefined).toBe('Error')
       }
       pool.shutdownNow()
     })
@@ -1854,7 +1857,14 @@ describe('WorkerPool', () => {
       replyReady(proc)
       const callMsg = proc.sent.find((m) => m[0] === CHILD_MESSAGE_CALL)!
       // Function should still be present
-      expect((callMsg[3] as [{ key: string; fn: () => void }])[0].fn).toBe(fn)
+      const args = callMsg[3]
+      expect(Array.isArray(args)).toBe(true)
+      const firstArg = Array.isArray(args) ? args[0] : undefined
+      expect(
+        typeof firstArg === 'object' && firstArg !== null && 'fn' in firstArg
+          ? firstArg.fn
+          : undefined
+      ).toBe(fn)
       pool.shutdownNow()
     })
 
@@ -1872,12 +1882,20 @@ describe('WorkerPool', () => {
       replyReady(proc)
       const callMsg = proc.sent.find((m) => m[0] === CHILD_MESSAGE_CALL)!
       // Values that only survive structured clone must not be JSON round-tripped
-      expect(
-        (callMsg[3] as [{ bytes: Uint8Array }, SharedArrayBuffer])[0].bytes
-      ).toBe(bytes)
-      expect(
-        (callMsg[3] as [{ bytes: Uint8Array }, SharedArrayBuffer])[1]
-      ).toBe(buffer)
+      const args = callMsg[3]
+      if (!Array.isArray(args)) {
+        throw new Error('Expected callMsg[3] to be an array')
+      }
+      const firstArg = args[0]
+      if (
+        typeof firstArg !== 'object' ||
+        firstArg === null ||
+        !('bytes' in firstArg)
+      ) {
+        throw new Error('Expected firstArg to have bytes')
+      }
+      expect(firstArg.bytes).toBe(bytes)
+      expect(args[1]).toBe(buffer)
       pool.shutdownNow()
     })
   })
@@ -3169,7 +3187,10 @@ describe('worker-process-child', () => {
           (chunk, cb?: BufferEncoding | ((err?: Error | null) => void)) => {
             calls.push(`flush ${name}`)
             expect(chunk).toBe('')
-            flushCallbacks[name].push(cb as () => void)
+            expect(typeof cb).toBe('function')
+            if (typeof cb === 'function') {
+              flushCallbacks[name].push(cb)
+            }
             return true
           }
         )

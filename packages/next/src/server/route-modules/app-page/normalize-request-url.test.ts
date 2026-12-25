@@ -1,4 +1,5 @@
-import type { IncomingMessage } from 'node:http'
+import { IncomingMessage } from 'node:http'
+import { Socket } from 'node:net'
 import {
   NEXT_ROUTER_PREFETCH_HEADER,
   NEXT_ROUTER_SEGMENT_PREFETCH_HEADER,
@@ -87,40 +88,32 @@ describe('normalizeAppPageRequestUrl', () => {
 
 describe('applyAppPageRscRequestMetaFromHeaders', () => {
   it('sets RSC and prefetch request meta from headers', () => {
-    const req: Pick<IncomingMessage, 'headers' | 'url'> = {
-      headers: {
-        [RSC_HEADER]: '1',
-        [NEXT_ROUTER_PREFETCH_HEADER]: '1',
-        [NEXT_ROUTER_SEGMENT_PREFETCH_HEADER]: '/_tree',
-      },
-      url: '/docs/frameworks/frontend?foo=bar',
+    const req = new IncomingMessage(new Socket())
+    req.headers = {
+      [RSC_HEADER]: '1',
+      [NEXT_ROUTER_PREFETCH_HEADER]: '1',
+      [NEXT_ROUTER_SEGMENT_PREFETCH_HEADER]: '/_tree',
     }
+    req.url = '/docs/frameworks/frontend?foo=bar'
 
     applyAppPageRscRequestMetaFromHeaders(req)
 
-    expect(getRequestMeta(req as IncomingMessage, 'isRSCRequest')).toBe(true)
-    expect(getRequestMeta(req as IncomingMessage, 'isPrefetchRSCRequest')).toBe(
-      true
-    )
-    expect(
-      getRequestMeta(req as IncomingMessage, 'segmentPrefetchRSCRequest')
-    ).toBe('/_tree')
+    expect(getRequestMeta(req, 'isRSCRequest')).toBe(true)
+    expect(getRequestMeta(req, 'isPrefetchRSCRequest')).toBe(true)
+    expect(getRequestMeta(req, 'segmentPrefetchRSCRequest')).toBe('/_tree')
   })
 
   it('uses the first segment prefetch header value when provided as an array', () => {
-    const req: Pick<IncomingMessage, 'headers' | 'url'> = {
-      headers: {
-        [RSC_HEADER]: '1',
-        [NEXT_ROUTER_PREFETCH_HEADER]: '1',
-        [NEXT_ROUTER_SEGMENT_PREFETCH_HEADER]: ['/_tree', '/ignored'],
-      },
-      url: '/docs/frameworks/frontend?foo=bar',
+    const req = new IncomingMessage(new Socket())
+    req.headers = {
+      [RSC_HEADER]: '1',
+      [NEXT_ROUTER_PREFETCH_HEADER]: '1',
+      [NEXT_ROUTER_SEGMENT_PREFETCH_HEADER]: ['/_tree', '/ignored'],
     }
+    req.url = '/docs/frameworks/frontend?foo=bar'
 
     applyAppPageRscRequestMetaFromHeaders(req)
 
-    expect(
-      getRequestMeta(req as IncomingMessage, 'segmentPrefetchRSCRequest')
-    ).toBe('/_tree')
+    expect(getRequestMeta(req, 'segmentPrefetchRSCRequest')).toBe('/_tree')
   })
 })

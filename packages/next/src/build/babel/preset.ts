@@ -154,12 +154,11 @@ export default (
     // this case, we should assume we're in 'default' mode.
     (caller) =>
       !!caller &&
-      (caller as TransformCaller & { transformMode?: string }).transformMode ===
-        'standalone'
+      'transformMode' in caller &&
+      caller.transformMode === 'standalone'
   )
   const isServer = api.caller(
-    (caller) =>
-      !!caller && (caller as TransformCaller & { isServer?: boolean }).isServer
+    (caller) => !!caller && 'isServer' in caller && Boolean(caller.isServer)
   )
 
   // syntax plugins that are used in both standalone and default modes
@@ -194,9 +193,10 @@ export default (
   }
 
   const supportsESM = api.caller(supportsStaticESM)
-  const isCallerDevelopment = api.caller(
-    (caller) =>
-      (caller as (TransformCaller & { isDev?: boolean }) | undefined)?.isDev
+  const isCallerDevelopment = api.caller((caller) =>
+    caller && 'isDev' in caller && typeof caller.isDev === 'boolean'
+      ? caller.isDev
+      : undefined
   )
 
   // Look at external intent if used without a caller (e.g. via Jest):
@@ -222,9 +222,7 @@ export default (
     (Boolean(
       api.caller(
         (caller) =>
-          !!caller &&
-          (caller as TransformCaller & { hasJsxRuntime?: boolean })
-            .hasJsxRuntime
+          !!caller && 'hasJsxRuntime' in caller && Boolean(caller.hasJsxRuntime)
       )
     ) &&
       options['preset-react']?.runtime !== 'classic')

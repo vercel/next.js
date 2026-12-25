@@ -136,8 +136,15 @@ function createJoinForPredicate(
         accumulator: string[] & { isFound?: boolean; absolute?: string }
       ): string[] & { isFound?: boolean; absolute?: string } {
         const nextItem = iterator.next()
-        var base = !nextItem.done && nextItem.value
+        const base = !nextItem.done && nextItem.value
         if (typeof base === 'string') {
+          const next = (fallback: string | null) =>
+            runIterator(
+              Object.assign(
+                accumulator.concat(base),
+                typeof fallback === 'string' ? { absolute: fallback } : {}
+              )
+            )
           const element = predicate(
             filename,
             uri,
@@ -160,15 +167,6 @@ function createJoinForPredicate(
           }
         } else {
           return accumulator
-        }
-
-        function next(fallback: string | null) {
-          return runIterator(
-            Object.assign(
-              accumulator.concat(base as string),
-              typeof fallback === 'string' ? { absolute: fallback } : {}
-            )
-          )
         }
       }
     }
@@ -250,20 +248,21 @@ function createDebugLogger(
 ) {
   const log = !!debug && (typeof debug === 'function' ? debug : console.log)
   const cache: Record<string, boolean> = {}
-  return log ? actuallyLog : noop
-
-  function noop() {}
-
-  function actuallyLog<T extends unknown[]>(
+  if (!log) {
+    return noop
+  }
+  return function actuallyLog<T extends unknown[]>(
     msgFn: (...args: T) => string,
     params: T
   ) {
     const key = JSON.stringify(params)
     if (!cache[key]) {
       cache[key] = true
-      ;(log as (msg: string) => void)(msgFn.apply(null, params))
+      log(msgFn.apply(null, params))
     }
   }
+
+  function noop() {}
 }
 
 exports.createDebugLogger = createDebugLogger

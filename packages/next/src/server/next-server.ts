@@ -387,7 +387,12 @@ export default class NextNodeServer extends BaseServer<
           this.nextConfig.distDir
         )
       } catch (err) {
-        if ((err as NodeJS.ErrnoException).code !== 'MODULE_NOT_FOUND') {
+        if (!(
+          typeof err === 'object' &&
+          err !== null &&
+          'code' in err &&
+          err.code === 'MODULE_NOT_FOUND'
+        )) {
           throw new Error(
             'An error occurred while loading the instrumentation hook',
             { cause: err }
@@ -548,7 +553,12 @@ export default class NextNodeServer extends BaseServer<
         .readFileSync(/* turbopackIgnore: true */ buildIdFile, 'utf8')
         .trim()
     } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+      if (
+        typeof err === 'object' &&
+        err !== null &&
+        'code' in err &&
+        err.code === 'ENOENT'
+      ) {
         throw new Error(
           `Could not find a production build in the '${this.distDir}' directory. Try building your app with 'next build' before starting the production server. https://nextjs.org/docs/messages/production-start-no-build-id`
         )
@@ -1261,10 +1271,11 @@ export default class NextNodeServer extends BaseServer<
       }
 
       try {
+        const properError = getProperError(err)
         if (this.dev) {
           const { formatServerError } =
             require('../lib/format-server-error') as typeof import('../lib/format-server-error')
-          formatServerError(err as Error)
+          formatServerError(properError)
           this.logErrorWithOriginalStack(
             err,
             undefined,
@@ -1274,7 +1285,7 @@ export default class NextNodeServer extends BaseServer<
           this.logError(err)
         }
         res.statusCode = 500
-        await this.renderError(err as Error, req, res, pathname, query)
+        await this.renderError(properError, req, res, pathname, query)
         return true
       } catch {}
 

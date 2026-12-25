@@ -60,7 +60,7 @@ export async function exportAppPage(
 ): Promise<ExportRouteResult> {
   const afterRunner = new AfterRunner()
 
-  const renderOpts: RenderOpts = {
+  const renderOpts: RenderOpts & { store?: WorkStore } = {
     ...partialRenderOpts,
     waitUntil: afterRunner.context.waitUntil,
     onClose: afterRunner.context.onClose,
@@ -292,8 +292,8 @@ export async function exportAppPage(
 
     let fetchMetrics: FetchMetrics | undefined
 
-    if (debugOutput) {
-      const store = (renderOpts as RenderOpts & { store: WorkStore }).store
+    if (debugOutput && renderOpts.store) {
+      const store = renderOpts.store
       const { dynamicUsageDescription, dynamicUsageStack } = store
       fetchMetrics = store.fetchMetrics
 

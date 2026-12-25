@@ -291,12 +291,12 @@ export function getAppLoader() {
 }
 
 export function getAppEntry(opts: Readonly<AppLoaderOptions>) {
-  if (process.env.NEXT_RSPACK && process.env.BUILTIN_APP_LOADER) {
-    ;(opts as AppLoaderOptions & { projectRoot?: string }).projectRoot =
-      normalize(join(__dirname, '../../..'))
-  }
+  const query =
+    process.env.NEXT_RSPACK && process.env.BUILTIN_APP_LOADER
+      ? { ...opts, projectRoot: normalize(join(__dirname, '../../..')) }
+      : opts
   return {
-    import: `${getAppLoader()}?${stringify(opts)}!`,
+    import: `${getAppLoader()}?${stringify(query)}!`,
     layer: WEBPACK_LAYERS.reactServerComponents,
   }
 }

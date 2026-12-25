@@ -1,5 +1,6 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
+import isError from '../../lib/is-error'
 
 const INVALIDATION_MARKER = '__nextjs_invalidated_cache'
 
@@ -23,7 +24,7 @@ export async function invalidateFileSystemCache(cacheDirectory: string) {
     // later, e.g. a reason for the invalidation.
   } catch (err) {
     // it's valid for the cache to not exist at all
-    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+    if (!isError(err) || err.code !== 'ENOENT') {
       throw err
     }
   } finally {

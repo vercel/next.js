@@ -92,11 +92,10 @@ export function onCaughtError(
   if (process.env.NODE_ENV !== 'production') {
     const errorBoundaryName =
       // read react component displayName
-      (
-        errorBoundaryComponent as
-          | (Function & { displayName?: string })
-          | undefined
-      )?.displayName ||
+      (errorBoundaryComponent &&
+        'displayName' in errorBoundaryComponent &&
+        typeof errorBoundaryComponent.displayName === 'string' &&
+        errorBoundaryComponent.displayName) ||
       errorBoundaryComponent?.name ||
       'Unknown'
 

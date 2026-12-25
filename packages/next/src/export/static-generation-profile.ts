@@ -26,6 +26,13 @@ import v8 from 'v8'
 import { threadId } from 'worker_threads'
 import type { ExportPageResult } from './types'
 import type { IncrementalCache } from '../server/lib/incremental-cache'
+import type {
+  GetIncrementalFetchCacheContext,
+  GetIncrementalImageCacheContext,
+  GetIncrementalResponseCacheContext,
+  IncrementalFetchCacheEntry,
+  IncrementalResponseCacheEntry,
+} from '../server/response-cache/types'
 
 export const STATIC_GENERATION_PROFILE_ENV = 'NEXT_STATIC_GENERATION_PROFILE'
 
@@ -276,15 +283,31 @@ class StaticGenerationProfiler {
     if (this.instrumentedCaches.has(incrementalCache)) return
     this.instrumentedCaches.add(incrementalCache)
     const get = incrementalCache.get.bind(incrementalCache)
-    incrementalCache.get = (async (cacheKey, ctx) => {
+    const profiler = this
+    async function wrappedGet(
+      cacheKey: string,
+      ctx: GetIncrementalFetchCacheContext
+    ): Promise<IncrementalFetchCacheEntry | null>
+    async function wrappedGet(
+      cacheKey: string,
+      ctx: GetIncrementalResponseCacheContext | GetIncrementalImageCacheContext
+    ): Promise<IncrementalResponseCacheEntry | null>
+    async function wrappedGet(
+      cacheKey: string,
+      ctx:
+        | GetIncrementalFetchCacheContext
+        | GetIncrementalResponseCacheContext
+        | GetIncrementalImageCacheContext
+    ) {
       if (ctx?.kind === 'FETCH') {
         const entry = await get(cacheKey, ctx)
-        if (entry?.value && !entry.isStale) this.fetchHits++
-        else this.fetchMisses++
+        if (entry?.value && !entry.isStale) profiler.fetchHits++
+        else profiler.fetchMisses++
         return entry
       }
       return get(cacheKey, ctx)
-    }) as typeof incrementalCache.get
+    }
+    incrementalCache.get = wrappedGet
   }
 
   beginCall(distDir: string): {

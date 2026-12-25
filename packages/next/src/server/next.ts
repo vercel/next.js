@@ -518,18 +518,24 @@ class NextCustomServer implements NextWrapperServer {
   ) {
     if (!this.didWebSocketSetup) {
       this.didWebSocketSetup = true
-      customServer =
-        customServer ||
-        (
-          _req?.socket as
-            | (import('net').Socket & { server?: import('http').Server })
-            | undefined
-        )?.server
-
       if (customServer) {
         customServer.on('upgrade', async (req, socket, head) => {
           this.upgradeHandler(req, socket, head)
         })
+      } else if (
+        _req?.socket &&
+        'server' in _req.socket &&
+        _req.socket.server &&
+        typeof _req.socket.server === 'object' &&
+        'on' in _req.socket.server &&
+        typeof _req.socket.server.on === 'function'
+      ) {
+        _req.socket.server.on(
+          'upgrade',
+          async (req: IncomingMessage, socket: Duplex, head: Buffer) => {
+            this.upgradeHandler(req, socket, head)
+          }
+        )
       }
     }
   }
@@ -669,7 +675,9 @@ function createServer(
   if (
     options &&
     'typescript' in options &&
-    'version' in (options.typescript as object)
+    typeof options.typescript === 'object' &&
+    options.typescript !== null &&
+    'version' in options.typescript
   ) {
     const pluginMod: typeof import('./next-typescript') =
       require('./next-typescript') as typeof import('./next-typescript')

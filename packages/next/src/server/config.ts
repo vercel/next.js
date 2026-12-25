@@ -202,13 +202,16 @@ export function warnOptionHasBeenDeprecated(
 ): boolean {
   let hasWarned = false
   if (!silent) {
-    let current: Record<string, unknown> = config as NextConfig &
-      Record<string, unknown>
+    let current: unknown = config
     let found = true
     const nestedPropertyKeys = nestedPropertyKey.split('.')
     for (const key of nestedPropertyKeys) {
-      if (current[key] !== undefined) {
-        current = current[key] as Record<string, unknown>
+      if (
+        typeof current === 'object' &&
+        current !== null &&
+        Reflect.get(current, key) !== undefined
+      ) {
+        current = Reflect.get(current, key)
       } else {
         found = false
         break
@@ -342,17 +345,24 @@ export function warnOptionHasBeenMovedOutOfExperimental(
       )
     }
 
-    let current: Record<string, unknown> = config as NextConfig &
-      Record<string, unknown>
+    let current: object = config
     const newKeys = newKey.split('.')
     while (newKeys.length > 1) {
       const key = newKeys.shift()!
-      current[key] = current[key] || {}
-      current = current[key] as Record<string, unknown>
+      const existing: unknown = Reflect.get(current, key)
+      if (existing && typeof existing === 'object') {
+        current = existing
+      } else {
+        const nextObj = {}
+        Reflect.set(current, key, nextObj)
+        current = nextObj
+      }
     }
-    current[newKeys.shift()!] = (
-      config.experimental as Record<string, unknown>
-    )[oldExperimentalKey]
+    Reflect.set(
+      current,
+      newKeys.shift()!,
+      Reflect.get(config.experimental, oldExperimentalKey)
+    )
   }
 
   return config
@@ -368,15 +378,14 @@ function warnCustomizedOption(
   warn: ConfigWarningLogger['warn']
 ) {
   const segs = key.split('.')
-  let current: Record<string, unknown> = config as NextConfig &
-    Record<string, unknown>
+  let current: unknown = config
 
   while (segs.length >= 1) {
     const seg = segs.shift()!
-    if (!(seg in current)) {
+    if (typeof current !== 'object' || current === null || !(seg in current)) {
       return
     }
-    current = current[seg] as Record<string, unknown>
+    current = Reflect.get(current, seg)
   }
 
   if (!silent && current !== defaultValue) {
@@ -403,105 +412,98 @@ function assignDefaultsAndValidate(
   { skipBundlerValidation = false } = {}
 ): NextConfigComplete {
   const configFileName = userConfig.configFileName
-  const legacyUserConfig = userConfig as NextConfig & {
-    configFileName: string
-    exportTrailingSlash?: boolean
-  }
-  if (typeof legacyUserConfig.exportTrailingSlash !== 'undefined') {
+  if (
+    'exportTrailingSlash' in userConfig &&
+    typeof userConfig.exportTrailingSlash !== 'undefined'
+  ) {
     if (!silent) {
       configLog.warn(
         `The "exportTrailingSlash" option has been renamed to "trailingSlash". Please update your ${configFileName}.`
       )
     }
-    if (typeof userConfig.trailingSlash === 'undefined') {
-      userConfig.trailingSlash = legacyUserConfig.exportTrailingSlash
+    if (
+      typeof userConfig.trailingSlash === 'undefined' &&
+      typeof userConfig.exportTrailingSlash === 'boolean'
+    ) {
+      userConfig.trailingSlash = userConfig.exportTrailingSlash
     }
-    delete legacyUserConfig.exportTrailingSlash
+    Reflect.deleteProperty(userConfig, 'exportTrailingSlash')
   }
 
   // Normalization below writes into nested objects such as `images`. Merge from
   // a copy so those writes never reach the shared module-level defaults.
   const defaults = cloneObject(defaultConfig)
 
-  const config = Object.keys(userConfig).reduce<
-    NextConfig & { configFileName: string } & Record<string, unknown>
-  >(
-    (currentConfig, key) => {
-      const value = (
-        userConfig as NextConfig & { configFileName: string } & Record<
-            string,
-            unknown
-          >
-      )[key]
+  const config: NextConfig & { configFileName: string } & Record<
+      string,
+      unknown
+    > = { configFileName }
 
-      if (value === undefined || value === null) {
-        return currentConfig
+  for (const [key, rawValue] of Object.entries(userConfig)) {
+    const value: unknown = rawValue
+
+    if (value === undefined || value === null) {
+      continue
+    }
+
+    if (key === 'distDir') {
+      if (typeof value !== 'string') {
+        throw new Error(
+          `Specified distDir is not a string, found type "${typeof value}"`
+        )
+      }
+      const userDistDir = value.trim()
+
+      // make sure distDir isn't an empty string as it can result in the provided
+      // directory being deleted in development mode
+      if (userDistDir.length === 0) {
+        throw new Error(
+          `Invalid distDir provided, distDir can not be an empty string. Please remove this config or set it to undefined`
+        )
+      }
+    }
+
+    if (key === 'pageExtensions') {
+      if (!Array.isArray(value)) {
+        throw new Error(
+          `Specified pageExtensions is not an array of strings, found "${value}". Please update this config or remove it.`
+        )
       }
 
-      if (key === 'distDir') {
-        if (typeof value !== 'string') {
-          throw new Error(
-            `Specified distDir is not a string, found type "${typeof value}"`
-          )
-        }
-        const userDistDir = value.trim()
-
-        // make sure distDir isn't an empty string as it can result in the provided
-        // directory being deleted in development mode
-        if (userDistDir.length === 0) {
-          throw new Error(
-            `Invalid distDir provided, distDir can not be an empty string. Please remove this config or set it to undefined`
-          )
-        }
+      if (!value.length) {
+        throw new Error(
+          `Specified pageExtensions is an empty array. Please update it with the relevant extensions or remove it.`
+        )
       }
 
-      if (key === 'pageExtensions') {
-        if (!Array.isArray(value)) {
+      value.forEach((ext: unknown) => {
+        if (typeof ext !== 'string') {
           throw new Error(
-            `Specified pageExtensions is not an array of strings, found "${value}". Please update this config or remove it.`
+            `Specified pageExtensions is not an array of strings, found "${ext}" of type "${typeof ext}". Please update this config or remove it.`
           )
         }
+      })
+    }
 
-        if (!value.length) {
-          throw new Error(
-            `Specified pageExtensions is an empty array. Please update it with the relevant extensions or remove it.`
-          )
+    const defaultValue: unknown = Reflect.get(defaults, key)
+
+    if (
+      typeof value === 'object' &&
+      value.constructor === Object &&
+      typeof defaultValue === 'object'
+    ) {
+      const mergedValue: Record<string, unknown> = { ...defaultValue }
+      for (const [k, rawV] of Object.entries(value)) {
+        const v: unknown = rawV
+        if (v !== undefined && v !== null) {
+          mergedValue[k] = v
         }
-
-        value.forEach((ext) => {
-          if (typeof ext !== 'string') {
-            throw new Error(
-              `Specified pageExtensions is not an array of strings, found "${ext}" of type "${typeof ext}". Please update this config or remove it.`
-            )
-          }
-        })
       }
-
-      const defaultValue = (defaults as Record<string, unknown>)[key]
-
-      if (
-        !!value &&
-        value.constructor === Object &&
-        typeof defaultValue === 'object'
-      ) {
-        currentConfig[key] = {
-          ...defaultValue,
-          ...Object.keys(value).reduce<Record<string, unknown>>((c, k) => {
-            const v = (value as Record<string, unknown>)[k]
-            if (v !== undefined && v !== null) {
-              c[k] = v
-            }
-            return c
-          }, {}),
-        }
-      } else {
-        currentConfig[key] = value
-      }
-
-      return currentConfig
-    },
-    {} as NextConfig & { configFileName: string } & Record<string, unknown>
-  )
+      config[key] = mergedValue
+    } else {
+      config[key] = value
+    }
+  }
 
   const result = {
     ...defaults,
@@ -1186,8 +1188,8 @@ function assignDefaultsAndValidate(
   )
 
   if (
-    (result.experimental as ExperimentalConfig & { outputStandalone?: boolean })
-      .outputStandalone
+    'outputStandalone' in result.experimental &&
+    result.experimental.outputStandalone
   ) {
     if (!silent) {
       configLog.warn(
@@ -2446,13 +2448,9 @@ async function loadConfigImpl(
     // `experimental.turbopackGenerateComponentChunks` has moved into
     // `experimental.turbopackChunking.generateComponentChunks`.
     if (
-      (
-        userConfig.experimental as
-          | (ExperimentalConfig & {
-              turbopackGenerateComponentChunks?: unknown
-            })
-          | undefined
-      )?.turbopackGenerateComponentChunks !== undefined
+      userConfig.experimental &&
+      'turbopackGenerateComponentChunks' in userConfig.experimental &&
+      userConfig.experimental.turbopackGenerateComponentChunks !== undefined
     ) {
       throw new Error(
         `\`experimental.turbopackGenerateComponentChunks\` has been moved to \`experimental.turbopackChunking.generateComponentChunks\`. Please update your ${configFileName} file accordingly.`
@@ -2462,11 +2460,9 @@ async function loadConfigImpl(
     // `experimental.turbopackChunkingHeuristics` has been renamed to
     // `experimental.turbopackChunking`.
     if (
-      (
-        userConfig.experimental as
-          | (ExperimentalConfig & { turbopackChunkingHeuristics?: unknown })
-          | undefined
-      )?.turbopackChunkingHeuristics !== undefined
+      userConfig.experimental &&
+      'turbopackChunkingHeuristics' in userConfig.experimental &&
+      userConfig.experimental.turbopackChunkingHeuristics !== undefined
     ) {
       throw new Error(
         `\`experimental.turbopackChunkingHeuristics\` has been renamed to \`experimental.turbopackChunking\`. Please update your ${configFileName} file accordingly.`
@@ -2489,7 +2485,7 @@ async function loadConfigImpl(
       )
     }
 
-    const legacyTarget = (userConfig as NextConfig & { target?: string }).target
+    const legacyTarget = 'target' in userConfig ? userConfig.target : undefined
     if (legacyTarget && legacyTarget !== 'server') {
       throw new Error(
         `The "target" property is no longer supported in ${configFileName}.\n` +
@@ -2595,12 +2591,8 @@ async function loadConfigImpl(
       [
         `${configBaseName}.cjs`,
         `${configBaseName}.cts`,
-        // TODO: Remove cast once we bump @types/node to v22.10.0+
-        ...((
-          process.features as typeof process.features & {
-            typescript?: string | boolean
-          }
-        ).typescript
+        // TODO: Remove narrowing once we bump @types/node to v22.10.0+
+        ...('typescript' in process.features && process.features.typescript
           ? []
           : ['next.config.mts']),
         `${configBaseName}.json`,

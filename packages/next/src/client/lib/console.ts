@@ -95,11 +95,11 @@ export function formatConsoleArgs(args: unknown[]): string {
       }
       case 'd':
       case 'i': {
-        result += parseInt(args[idx++] as string, 10)
+        result += parseInt(String(args[idx++]), 10)
         break
       }
       case 'f': {
-        result += parseFloat(args[idx++] as string)
+        result += parseFloat(String(args[idx++]))
         break
       }
       case 's': {

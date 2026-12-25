@@ -105,7 +105,9 @@ export function getEntrypointFiles(entrypoint?: webpack.ChunkGroup): string[] {
 
 // This plugin creates a build-manifest.json for all assets that are being output
 // It has a mapping of "entry" filename to real filename. Because the real filename can be hashed in production
-export default class BuildManifestPlugin {
+export default class BuildManifestPlugin
+  implements webpack.WebpackPluginInstance
+{
   private buildId: string
   private rewrites: CustomRoutes['rewrites']
   private isDevFallback: boolean

@@ -1,4 +1,4 @@
-import { useCallback, useRef, type Ref } from 'react'
+import { useCallback, useRef, type Ref, type RefCallback } from 'react'
 
 // This is a compatibility hook to support React 18 and 19 refs.
 // In 19, a cleanup function from refs may be returned.
@@ -10,7 +10,7 @@ import { useCallback, useRef, type Ref } from 'react'
 export function useMergedRef<TElement>(
   refA: Ref<TElement>,
   refB: Ref<TElement>
-): Ref<TElement> {
+): RefCallback<TElement> {
   const cleanupA = useRef<(() => void) | null>(null)
   const cleanupB = useRef<(() => void) | null>(null)
 

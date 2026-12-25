@@ -28,7 +28,7 @@ export const processRoute = (r: Rewrite) => {
   // omit external rewrite destinations since these aren't
   // handled client-side
   if (!rewrite?.destination?.startsWith('/')) {
-    delete (rewrite as Partial<Rewrite>).destination
+    Reflect.deleteProperty(rewrite, 'destination')
   }
   return rewrite
 }

@@ -534,9 +534,15 @@ export async function handleRouteType({
       break
     }
     default: {
-      throw new Error(
-        `unknown route type ${(route as { type: unknown }).type} for ${page}`
-      )
+      route satisfies never
+      const unknownRoute: unknown = route
+      const routeType =
+        typeof unknownRoute === 'object' &&
+        unknownRoute !== null &&
+        'type' in unknownRoute
+          ? unknownRoute.type
+          : undefined
+      throw new Error(`unknown route type ${routeType} for ${page}`)
     }
   }
 }

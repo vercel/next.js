@@ -20,9 +20,11 @@ describe('RequestCookiesAdapter', () => {
     // These methods are not available on the sealed instance
     expect(() => sealed.set('foo', 'bar2')).toThrow(ReadonlyRequestCookiesError)
     expect(() => sealed.delete('foo')).toThrow(ReadonlyRequestCookiesError)
-    expect(() =>
-      (sealed as typeof sealed & Pick<RequestCookies, 'clear'>).clear()
-    ).toThrow(ReadonlyRequestCookiesError)
+    expect(() => {
+      if ('clear' in sealed && typeof sealed.clear === 'function') {
+        sealed.clear()
+      }
+    }).toThrow(ReadonlyRequestCookiesError)
 
     // Ensure nothing was actually changed.
     expect(sealed.get('foo')).toEqual({ name: 'foo', value: 'bar' })
@@ -41,9 +43,11 @@ describe('RequestCookiesAdapter', () => {
     // These methods are not available on the sealed instance
     expect(() => sealed.set('foo', 'bar2')).toThrow(ReadonlyRequestCookiesError)
     expect(() => sealed.delete('foo')).toThrow(ReadonlyRequestCookiesError)
-    expect(() =>
-      (sealed as typeof sealed & Pick<RequestCookies, 'clear'>).clear()
-    ).toThrow(ReadonlyRequestCookiesError)
+    expect(() => {
+      if ('clear' in sealed && typeof sealed.clear === 'function') {
+        sealed.clear()
+      }
+    }).toThrow(ReadonlyRequestCookiesError)
 
     // Ensure nothing was actually changed.
     expect(sealed.get('foo')).toEqual(undefined)

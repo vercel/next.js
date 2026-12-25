@@ -476,7 +476,7 @@ export class TurbopackManifestLoader {
     rewrites: CustomRoutes['rewrites'],
     sortedPageKeys: string[]
   ) {
-    const manifest = {
+    const manifest: Record<string, unknown> = {
       __rewrites: rewrites,
       sortedPages: sortedPageKeys,
     }
@@ -937,11 +937,11 @@ export class TurbopackManifestLoader {
   }
 }
 
-function sortObjectByKey<T extends Record<string, unknown>>(obj: T): T {
+function sortObjectByKey<V>(obj: Record<string, V>): Record<string, V> {
   return Object.keys(obj)
     .sort()
-    .reduce<Record<string, unknown>>((acc, key) => {
+    .reduce<Record<string, V>>((acc, key) => {
       acc[key] = obj[key]
       return acc
-    }, {}) as T
+    }, {})
 }

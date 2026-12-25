@@ -44,8 +44,8 @@ const NOT_TRACEABLE = [
 function getModuleFromDependency(
   compilation: webpack.Compilation,
   dep: webpack.Dependency
-): webpack.NormalModule | null {
-  return compilation.moduleGraph.getModule(dep) as webpack.NormalModule | null
+): webpack.Module | null {
+  return compilation.moduleGraph.getModule(dep)
 }
 
 export function getFilesMapFromReasons(
@@ -326,14 +326,14 @@ export class TraceEntryPointsPlugin implements webpack.WebpackPluginInstance {
             // look them up faster instead of having to iterate
             // over the compilation modules list
             const entryNameMap = new Map<string, string>()
-            const entryModMap = new Map<string, webpack.NormalModule>()
+            const entryModMap = new Map<string, webpack.Module>()
             const additionalEntries = new Map<
               string,
-              Map<string, webpack.NormalModule>
+              Map<string, webpack.Module>
             >()
             const absolutePathByEntryName = new Map<string, string>()
 
-            const depModMap = new Map<string, webpack.NormalModule>()
+            const depModMap = new Map<string, webpack.Module>()
 
             await finishModulesSpan
               .traceChild('get-entries')
@@ -358,7 +358,11 @@ export class TraceEntryPointsPlugin implements webpack.WebpackPluginInstance {
 
                       // Handle case where entry is a loader coming from Next.js.
                       // For example edge-loader or app-loader.
-                      if (entryMod && entryMod.resource === '') {
+                      if (
+                        entryMod &&
+                        'resource' in entryMod &&
+                        entryMod.resource === ''
+                      ) {
                         const moduleBuildInfo = getModuleBuildInfo(entryMod)
                         // All loaders that are used to create entries have a `route` property on the buildInfo.
                         if (moduleBuildInfo.route) {
@@ -393,7 +397,11 @@ export class TraceEntryPointsPlugin implements webpack.WebpackPluginInstance {
 
                         // If there was no `route` property, we can assume that it was something custom instead.
                         // In order to trace these we add them to the additionalEntries map.
-                        if (entryMod.request) {
+                        if (
+                          'request' in entryMod &&
+                          typeof entryMod.request === 'string' &&
+                          entryMod.request
+                        ) {
                           let curMap = additionalEntries.get(name)
 
                           if (!curMap) {
@@ -405,7 +413,12 @@ export class TraceEntryPointsPlugin implements webpack.WebpackPluginInstance {
                         }
                       }
 
-                      if (entryMod && entryMod.resource) {
+                      if (
+                        entryMod &&
+                        'resource' in entryMod &&
+                        typeof entryMod.resource === 'string' &&
+                        entryMod.resource
+                      ) {
                         entryNameMap.set(entryMod.resource, name)
                         entryModMap.set(entryMod.resource, entryMod)
 
@@ -439,7 +452,7 @@ export class TraceEntryPointsPlugin implements webpack.WebpackPluginInstance {
             const entryPaths = Array.from(entryModMap.keys())
 
             const collectDependencies = async (
-              mod: webpack.NormalModule | undefined,
+              mod: webpack.Module | undefined,
               parent: string
             ) => {
               if (!mod || !mod.dependencies) return
@@ -447,7 +460,13 @@ export class TraceEntryPointsPlugin implements webpack.WebpackPluginInstance {
               for (const dep of mod.dependencies) {
                 const depMod = getModuleFromDependency(compilation, dep)
 
-                if (depMod?.resource && !depModMap.get(depMod.resource)) {
+                if (
+                  depMod &&
+                  'resource' in depMod &&
+                  typeof depMod.resource === 'string' &&
+                  depMod.resource &&
+                  !depModMap.get(depMod.resource)
+                ) {
                   depModMap.set(depMod.resource, depMod)
                   await collectDependencies(depMod, parent)
                 }
@@ -545,8 +564,12 @@ export class TraceEntryPointsPlugin implements webpack.WebpackPluginInstance {
 
                     return (
                       !isAsset &&
-                      Array.isArray(depMod?.loaders) &&
-                      depMod.loaders.length > 0
+                      Boolean(
+                        depMod &&
+                        'loaders' in depMod &&
+                        Array.isArray(depMod.loaders) &&
+                        depMod.loaders.length > 0
+                      )
                     )
                   }
                 )

@@ -1,10 +1,23 @@
 import { PassThrough } from 'stream'
-import type { WorkerPoolOptions } from './worker/worker-pool'
+import type {
+  WorkerExitError,
+  WorkerPool,
+  WorkerPoolOptions,
+} from './worker/worker-pool'
 
 let latestPoolOptions: WorkerPoolOptions | undefined
 let latestPoolInstance: WorkerPoolMock | undefined
 
-class WorkerPoolMock {
+class WorkerPoolMock implements Pick<
+  WorkerPool,
+  | 'dispatch'
+  | 'getStdout'
+  | 'getStderr'
+  | 'getWorkerCount'
+  | 'rejectQueued'
+  | 'shutdown'
+  | 'shutdownNow'
+> {
   options: WorkerPoolOptions
   dispatches: Array<{ method: string; args: unknown[] }> = []
   _dispatchResult: unknown = undefined
@@ -58,7 +71,7 @@ class WorkerPoolMock {
   }
 }
 
-class WorkerExitErrorMock extends Error {
+class WorkerExitErrorMock extends Error implements WorkerExitError {
   code: number | null
   signal: string | null
   killedByPool: boolean
@@ -102,7 +115,7 @@ const overrideBooleanDescriptor = (
     if (descriptor) {
       Object.defineProperty(target, property, descriptor)
     } else {
-      delete (target as Partial<NodeJS.WriteStream>)[property]
+      Reflect.deleteProperty(target, property)
     }
   })
   Object.defineProperty(target, property, {
@@ -342,11 +355,9 @@ describe('lib/worker lazy spawning', () => {
     worker.shutdownNow()
 
     expect(
-      (
-        latestPoolOptions as
-          | (WorkerPoolOptions & { maxRespawns?: unknown })
-          | undefined
-      )?.maxRespawns
+      latestPoolOptions && 'maxRespawns' in latestPoolOptions
+        ? latestPoolOptions.maxRespawns
+        : undefined
     ).toBeUndefined()
   })
 })
@@ -1587,7 +1598,10 @@ describe('lib/worker workerName in error messages', () => {
       await worker.render()
       throw new Error('should have thrown')
     } catch (err) {
-      expect((err as Error).message).toBe(
+      if (!(err instanceof Error)) {
+        throw err
+      }
+      expect(err.message).toBe(
         'Next.js export worker exited with code: 1 and signal: null'
       )
     }
@@ -1612,9 +1626,10 @@ describe('lib/worker workerName in error messages', () => {
       await worker.render()
       throw new Error('should have thrown')
     } catch (err) {
-      expect((err as Error).message).toBe(
-        'Worker exited with code: 1 and signal: null'
-      )
+      if (!(err instanceof Error)) {
+        throw err
+      }
+      expect(err.message).toBe('Worker exited with code: 1 and signal: null')
     }
 
     worker.shutdownNow()

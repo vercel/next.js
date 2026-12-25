@@ -368,7 +368,7 @@ function createServerDefinitions() {
 
 const appTypesBasePath = path.join('types', 'app')
 
-export class NextTypesPlugin {
+export class NextTypesPlugin implements webpack.WebpackPluginInstance {
   dir: string
   distDir: string
   appDir: string

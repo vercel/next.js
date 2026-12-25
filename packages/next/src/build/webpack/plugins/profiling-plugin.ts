@@ -28,7 +28,7 @@ function inTraceLabelsSeal(label: string) {
   return TRACE_LABELS_SEAL.some((l) => label.startsWith(l))
 }
 
-export class ProfilingPlugin {
+export class ProfilingPlugin implements webpack.WebpackPluginInstance {
   compiler!: webpack.Compiler
   runWebpackSpan: Span
   rootDir: string
@@ -163,7 +163,10 @@ export class ProfilingPlugin {
       { name: pluginName, stage: -Infinity },
       (compilation) => {
         compilation.hooks.buildModule.tap(pluginName, (module) => {
-          const userRequest = (module as NormalModule).userRequest
+          const userRequest =
+            'userRequest' in module && typeof module.userRequest === 'string'
+              ? module.userRequest
+              : undefined
           const moduleType = (() => {
             const r = userRequest
             if (!r || r.endsWith('!')) {
@@ -237,16 +240,15 @@ export class ProfilingPlugin {
           },
         })
 
-        moduleHooks.loader.tap(pluginName, (loaderContext, module) => {
-          const moduleSpan = moduleSpansByCompilation
-            .get(compilation)
-            ?.get(module)
-          ;(
-            loaderContext as typeof loaderContext & {
-              currentTraceSpan?: Span
-            }
-          ).currentTraceSpan = moduleSpan
-        })
+        moduleHooks.loader.tap(
+          pluginName,
+          (loaderContext: object & { currentTraceSpan?: Span }, module) => {
+            const moduleSpan = moduleSpansByCompilation
+              .get(compilation)
+              ?.get(module)
+            loaderContext.currentTraceSpan = moduleSpan
+          }
+        )
 
         compilation.hooks.succeedModule.tap(pluginName, (module) => {
           moduleSpansByCompilation?.get(compilation)?.get(module)?.stop()
@@ -279,7 +281,9 @@ export class ProfilingPlugin {
           const addEntrySpan = parentSpan.traceChild('add-entry')
           addEntrySpan.setAttribute(
             'request',
-            (entry as webpack.dependencies.ModuleDependency).request
+            'request' in entry && typeof entry.request === 'string'
+              ? entry.request
+              : undefined
           )
           spans.set(entry, addEntrySpan)
         })

@@ -64,7 +64,7 @@ interface Options {
   encryptionKey: string
 }
 
-export class RspackFlightClientEntryPlugin {
+export class RspackFlightClientEntryPlugin implements RspackPluginInstance {
   plugin: RspackPluginInstance
   compiler?: Compiler
 

@@ -199,8 +199,9 @@ const MAX_CONSECUTIVE_BOOT_FAILURES = 3
 /**
  * The subset of the `ChildProcess` API used by the pool. Implemented by forked
  * `ChildProcess`es and by `ForkServerWorkerProcess`.
+ * @internal
  */
-interface ChildProcessLike extends NodeJS.EventEmitter {
+export interface ChildProcessLike extends NodeJS.EventEmitter {
   /** Undefined until the process started, and if it failed to start */
   readonly pid?: number | undefined
   send(message: unknown, callback: (error: Error | null) => void): boolean

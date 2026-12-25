@@ -81,6 +81,10 @@ interface TransitionOptions {
   locale?: string | false
   scroll?: boolean
   unstable_skipClientCache?: boolean
+  /** @internal */
+  _h?: number
+  /** @internal */
+  _shouldResolveHref?: boolean
 }
 
 interface NextHistoryState {
@@ -464,6 +468,8 @@ export type CompletePrivateRouteInfo = {
   route?: string
   resolvedAs?: string
   query?: ParsedUrlQuery
+  /** @internal */
+  __appRouter?: boolean
 }
 
 export type AppProps = Pick<CompletePrivateRouteInfo, 'Component' | 'err'> & {
@@ -955,9 +961,7 @@ export default class Router implements BaseRouter {
         }).then((matches) => {
           // if middleware matches we leave resolving to the change function
           // as the server needs to resolve for correct priority
-          ;(
-            options as TransitionOptions & { _shouldResolveHref?: boolean }
-          )._shouldResolveHref = as !== pathname
+          options._shouldResolveHref = as !== pathname
 
           this.changeState(
             'replaceState',
@@ -1336,8 +1340,7 @@ export default class Router implements BaseRouter {
     // WARNING: `_h` is an internal option for handing Next.js client-side
     // hydration. Your app should _never_ use this property. It may change at
     // any time without notice.
-    const isQueryUpdating =
-      (options as TransitionOptions & { _h?: number })._h === 1
+    const isQueryUpdating = options._h === 1
 
     if (!isQueryUpdating && !options.shallow) {
       if (process.env.NODE_ENV !== 'production') {
@@ -1349,8 +1352,7 @@ export default class Router implements BaseRouter {
 
     let shouldResolveHref =
       isQueryUpdating ||
-      (options as TransitionOptions & { _shouldResolveHref?: boolean })
-        ._shouldResolveHref ||
+      options._shouldResolveHref ||
       parsePath(url).pathname === parsePath(as).pathname
 
     const nextState = {
@@ -1599,16 +1601,8 @@ export default class Router implements BaseRouter {
     )
     if (
       (appRouterMarkerKey !== null &&
-        (
-          this.components[appRouterMarkerKey] as
-            | (PrivateRouteInfo & { __appRouter?: boolean })
-            | undefined
-        )?.__appRouter) ||
-      (
-        this.components[route] as
-          | (PrivateRouteInfo & { __appRouter?: boolean })
-          | undefined
-      )?.__appRouter
+        this.components[appRouterMarkerKey]?.__appRouter) ||
+      this.components[route]?.__appRouter
     ) {
       handleHardNavigation({ url: as, router: this })
       if (process.env.NODE_ENV !== 'production') {
@@ -1639,9 +1633,7 @@ export default class Router implements BaseRouter {
     }
 
     if (shouldResolveHref && pathname !== '/_error') {
-      ;(
-        options as TransitionOptions & { _shouldResolveHref?: boolean }
-      )._shouldResolveHref = true
+      options._shouldResolveHref = true
 
       if (process.env.__NEXT_HAS_REWRITES && as.startsWith('/')) {
         const rewritesResult = resolveRewrites(
@@ -1739,13 +1731,7 @@ export default class Router implements BaseRouter {
     // A config rewrite can resolve `href` to another pages route after the
     // marker guard above ran. That route can hold a marker from an earlier
     // prefetch, so check it again before `getRouteInfo()` reads the cache.
-    if (
-      (
-        this.components[route] as
-          | (PrivateRouteInfo & { __appRouter?: boolean })
-          | undefined
-      )?.__appRouter
-    ) {
+    if (this.components[route]?.__appRouter) {
       handleHardNavigation({ url: as, router: this })
       if (process.env.NODE_ENV !== 'production') {
         untrackDevNavigation(this, _navId)
@@ -1939,9 +1925,10 @@ export default class Router implements BaseRouter {
           | ReactElement<ScriptProps>[]
       } = routeInfo.Component
       if (component && component.unstable_scriptLoader) {
-        const scripts = ([] as ReactElement<ScriptProps>[]).concat(
-          component.unstable_scriptLoader()
-        )
+        const scriptResult = component.unstable_scriptLoader()
+        const scripts = Array.isArray(scriptResult)
+          ? scriptResult
+          : [scriptResult]
 
         scripts.forEach((script) => {
           handleClientScriptLoad(script.props)
@@ -2345,11 +2332,7 @@ export default class Router implements BaseRouter {
       // marker is not route info: it has no `Component` and no `props`, so
       // rendering it crashes `_app`. Treat it as a cache miss and fetch the
       // route info again; `change()` is responsible for the hard navigation.
-      if (
-        existingInfo &&
-        (existingInfo as PrivateRouteInfo & { __appRouter?: boolean })
-          .__appRouter
-      ) {
+      if (existingInfo?.__appRouter) {
         existingInfo = undefined
       }
 
@@ -2453,11 +2436,7 @@ export default class Router implements BaseRouter {
 
           // Check again the cache with the new destination.
           existingInfo = this.components[route]
-          if (
-            existingInfo &&
-            (existingInfo as PrivateRouteInfo & { __appRouter?: boolean })
-              .__appRouter
-          ) {
+          if (existingInfo?.__appRouter) {
             existingInfo = undefined
           }
           if (
@@ -2950,12 +2929,12 @@ export default class Router implements BaseRouter {
   ): Promise<Record<string, any>> {
     const { Component: App } = this.components['/_app']
     const AppTree = this._wrapApp(App as AppComponent)
-    ctx.AppTree = AppTree
+    const pageCtx = Object.assign(ctx, { AppTree }) satisfies NextPageContext
     return loadGetInitialProps<AppContextType<Router>>(App, {
       AppTree,
       Component,
       router: this,
-      ctx: ctx as NextPageContext,
+      ctx: pageCtx,
     })
   }
 

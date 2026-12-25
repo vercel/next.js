@@ -138,8 +138,8 @@ export class Telemetry {
 
   get anonymousId(): string {
     const val = this.conf && this.conf.get(TELEMETRY_KEY_ID)
-    if (val) {
-      return val as string
+    if (typeof val === 'string' && val) {
+      return val
     }
 
     const generated = randomBytes(32).toString('hex')
@@ -149,8 +149,8 @@ export class Telemetry {
 
   get salt(): string {
     const val = this.conf && this.conf.get(TELEMETRY_KEY_SALT)
-    if (val) {
-      return val as string
+    if (typeof val === 'string' && val) {
+      return val
     }
 
     const generated = randomBytes(16).toString('hex')

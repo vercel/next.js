@@ -221,7 +221,7 @@ function deduplicateCSSImportsForEntry(mergedCSSimports: CssImports) {
   return dedupedCSSImports
 }
 
-export class FlightClientEntryPlugin {
+export class FlightClientEntryPlugin implements webpack.WebpackPluginInstance {
   dev: boolean
   appDir: string
   projectDir: string
@@ -672,7 +672,7 @@ export class FlightClientEntryPlugin {
       entryRequest: string
       resolvedModule: webpack.Module | null
     }) => {
-      const collectActionsInDep = (mod: webpack.NormalModule): void => {
+      const collectActionsInDep = (mod: webpack.Module | null): void => {
         if (!mod) return
 
         const modResource = getModuleResource(mod)
@@ -704,9 +704,7 @@ export class FlightClientEntryPlugin {
         // Collect used exported actions transversely.
         getModuleReferencesInOrder(mod, compilation.moduleGraph).forEach(
           (connection) => {
-            collectActionsInDep(
-              connection.resolvedModule as webpack.NormalModule
-            )
+            collectActionsInDep(connection.resolvedModule)
           }
         )
       }
@@ -717,7 +715,7 @@ export class FlightClientEntryPlugin {
         !entryRequest.includes('next-flight-action-entry-loader')
       ) {
         // Traverse the module graph to find all client components.
-        collectActionsInDep(resolvedModule as webpack.NormalModule)
+        collectActionsInDep(resolvedModule)
       }
     }
 
@@ -768,7 +766,7 @@ export class FlightClientEntryPlugin {
     const CSSImports = new Set<string>()
 
     const filterClientComponents = (
-      mod: webpack.NormalModule,
+      mod: webpack.Module | null,
       importedIdentifiers: string[]
     ): void => {
       if (!mod) return
@@ -842,25 +840,20 @@ export class FlightClientEntryPlugin {
 
           // `ids` are the identifiers that are imported from the dependency,
           // if it's present, it's an array of strings.
-          const dep = connection.dependency as webpack.Dependency & {
-            ids?: string[]
-          }
-          if (dep?.ids) {
+          const dep = connection.dependency
+          if (dep && 'ids' in dep && Array.isArray(dep.ids)) {
             dependencyIds.push(...dep.ids)
           } else {
             dependencyIds = ['*']
           }
 
-          filterClientComponents(
-            connection.resolvedModule as webpack.NormalModule,
-            dependencyIds
-          )
+          filterClientComponents(connection.resolvedModule, dependencyIds)
         }
       )
     }
 
     // Traverse the module graph to find all client components.
-    filterClientComponents(resolvedModule as webpack.NormalModule, [])
+    filterClientComponents(resolvedModule, [])
 
     return {
       clientComponentImports,
@@ -1209,7 +1202,7 @@ export class FlightClientEntryPlugin {
 }
 
 function addClientImport(
-  mod: webpack.NormalModule,
+  mod: webpack.Module,
   modRequest: string,
   clientComponentImports: ClientComponentImports,
   importedIdentifiers: string[],
@@ -1254,9 +1247,25 @@ function addClientImport(
   }
 }
 
-function getModuleResource(mod: webpack.NormalModule): string {
-  const modPath: string = mod.resourceResolveData?.path || ''
-  const modQuery = mod.resourceResolveData?.query || ''
+function getModuleResource(mod: webpack.Module): string {
+  const resourceResolveData =
+    'resourceResolveData' in mod &&
+    typeof mod.resourceResolveData === 'object' &&
+    mod.resourceResolveData !== null
+      ? mod.resourceResolveData
+      : undefined
+  const modPath: string =
+    resourceResolveData &&
+    'path' in resourceResolveData &&
+    typeof resourceResolveData.path === 'string'
+      ? resourceResolveData.path
+      : ''
+  const modQuery =
+    resourceResolveData &&
+    'query' in resourceResolveData &&
+    typeof resourceResolveData.query === 'string'
+      ? resourceResolveData.query
+      : ''
   // We have to always use the resolved request here to make sure the
   // server and client are using the same module path (required by RSC), as
   // the server compiler and client compiler have different resolve configs.
@@ -1271,11 +1280,20 @@ function getModuleResource(mod: webpack.NormalModule): string {
   // because there will be 2 modules for the same file (same resource path)
   // but they're different modules and can't be deduped via `visitedModule`.
   // The first module is a virtual re-export module created by the loader.
-  if (mod.matchResource?.startsWith(BARREL_OPTIMIZATION_PREFIX)) {
+  if (
+    'matchResource' in mod &&
+    typeof mod.matchResource === 'string' &&
+    mod.matchResource.startsWith(BARREL_OPTIMIZATION_PREFIX)
+  ) {
     modResource = mod.matchResource + ':' + modResource
   }
 
-  if (mod.resource === `?${WEBPACK_RESOURCE_QUERIES.metadataRoute}`) {
+  if (
+    'resource' in mod &&
+    mod.resource === `?${WEBPACK_RESOURCE_QUERIES.metadataRoute}` &&
+    'rawRequest' in mod &&
+    typeof mod.rawRequest === 'string'
+  ) {
     return getMetadataRouteResource(mod.rawRequest).filePath
   }
 

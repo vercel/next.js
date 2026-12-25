@@ -104,9 +104,11 @@ function buildManifest(
         // We construct a "unique" key from origin module and request
         // It's not perfect unique, but that will be fine for us.
         // We also need to construct the same in the babel plugin.
-        const key = `${path.relative(projectSrcDir, originRequest)} -> ${
-          (dependency as webpack.dependencies.ModuleDependency).request
-        }`
+        const depRequest =
+          'request' in dependency && typeof dependency.request === 'string'
+            ? dependency.request
+            : undefined
+        const key = `${path.relative(projectSrcDir, originRequest)} -> ${depRequest}`
 
         // Capture all files that need to be loaded.
         const files = new Set<string>()
@@ -159,7 +161,7 @@ function buildManifest(
   manifest = Object.keys(manifest)
     .sort()
     // eslint-disable-next-line no-sequences
-    .reduce((a, c) => ((a[c] = manifest[c]), a), {} as ReactLoadableManifest)
+    .reduce<ReactLoadableManifest>((a, c) => ((a[c] = manifest[c]), a), {})
 
   return {
     reactLoadableManifest: manifest,
@@ -167,7 +169,7 @@ function buildManifest(
   }
 }
 
-export class ReactLoadablePlugin {
+export class ReactLoadablePlugin implements webpack.WebpackPluginInstance {
   private filename: string
   private pagesOrAppDir: string | undefined
   private isPagesDir: boolean

@@ -574,7 +574,9 @@ function handleRequestFast(
 }
 
 async function handleRequest(
-  req: IncomingMessage,
+  req: IncomingMessage & {
+    fetchMetrics?: AppRouteRouteHandlerContext['renderOpts']['fetchMetrics']
+  },
   res: ServerResponse,
   ctx: {
     waitUntil?: (prom: Promise<void>) => void
@@ -812,11 +814,7 @@ async function handleRequest(
       const response =
         maybePromise instanceof Promise ? await maybePromise : maybePromise
 
-      ;(
-        req as IncomingMessage & {
-          fetchMetrics?: AppRouteRouteHandlerContext['renderOpts']['fetchMetrics']
-        }
-      ).fetchMetrics = context.renderOpts.fetchMetrics
+      req.fetchMetrics = context.renderOpts.fetchMetrics
       let pendingWaitUntil = context.renderOpts.pendingWaitUntil
       if (pendingWaitUntil && ctx.waitUntil) {
         ctx.waitUntil(pendingWaitUntil)
@@ -879,11 +877,7 @@ async function handleRequest(
           ? await routeModule.handle(nextReq, context)
           : await routeModule.prerender(nextReq, context)
 
-      ;(
-        req as IncomingMessage & {
-          fetchMetrics?: AppRouteRouteHandlerContext['renderOpts']['fetchMetrics']
-        }
-      ).fetchMetrics = context.renderOpts.fetchMetrics
+      req.fetchMetrics = context.renderOpts.fetchMetrics
       let pendingWaitUntil = context.renderOpts.pendingWaitUntil
 
       // Attempt using provided waitUntil if available

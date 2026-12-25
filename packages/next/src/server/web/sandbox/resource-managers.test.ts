@@ -1,4 +1,4 @@
-import { timeoutsManager, type GlobalObject } from './resource-managers'
+import { timeoutsManager } from './resource-managers'
 
 describe('sandbox resource managers', () => {
   afterEach(() => {
@@ -6,7 +6,7 @@ describe('sandbox resource managers', () => {
   })
 
   it('does not retain one-shot timeouts after they run', async () => {
-    const context = {} as GlobalObject
+    const context = {}
     const clearTimeoutSpy = jest.spyOn(global, 'clearTimeout')
 
     try {
@@ -30,7 +30,7 @@ describe('sandbox resource managers', () => {
   })
 
   it('clears timeouts when they are removed explicitly', () => {
-    const context = {} as GlobalObject
+    const context = {}
     const clearTimeoutSpy = jest.spyOn(global, 'clearTimeout')
     const timeout = timeoutsManager.add([context, () => {}, 1000])
 
@@ -45,7 +45,7 @@ describe('sandbox resource managers', () => {
   })
 
   it('preserves timeout callback arguments that are functions', async () => {
-    const context = {} as GlobalObject
+    const context = {}
     const callbackArg = () => 'value'
     const callback = jest.fn(function (this: unknown, arg: () => string) {
       expect(this).toBe(context)

@@ -45,10 +45,10 @@ export default function process(
 ): Promise<{ content: string; map: RawSourceMap | null }> {
   // #107 libsass emits orphan CR not considered newline, postcss does consider newline (content vs source-map mismatch)
 
-  postcssPlugin.postcss = true as const
-
   // prepend file protocol to all sources to avoid problems with source map
-  return postcss([postcssPlugin])
+  return postcss([
+    Object.assign(postcssPlugin, { postcss: true } satisfies { postcss: true }),
+  ])
     .process(sourceContent, {
       from: prepend(sourceFile),
       map: params.outputSourceMap && {

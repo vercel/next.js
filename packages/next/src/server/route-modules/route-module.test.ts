@@ -1,7 +1,8 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import type { IncomingMessage, ServerResponse } from 'node:http'
+import { IncomingMessage, ServerResponse } from 'node:http'
+import { Socket } from 'node:net'
 
 const mockEnsureInstrumentationRegistered = jest.fn(async () => {})
 const mockEnsureInstrumentationRegisteredWithDeferredSpans = jest.fn(
@@ -94,22 +95,11 @@ function createFixtureProject(srcPage: string) {
 }
 
 function createMockReqRes(url: string, headers: Record<string, string> = {}) {
-  const req = {
-    url,
-    method: 'GET',
-    headers,
-  } as unknown as IncomingMessage
-  const resHeaders = new Map<string, number | string | readonly string[]>()
-  const res = {
-    statusCode: 200,
-    setHeader(name: string, value: number | string | readonly string[]) {
-      resHeaders.set(name.toLowerCase(), value)
-      return this
-    },
-    getHeader(name: string) {
-      return resHeaders.get(name.toLowerCase())
-    },
-  } as unknown as ServerResponse
+  const req = new IncomingMessage(new Socket())
+  req.url = url
+  req.method = 'GET'
+  req.headers = headers
+  const res = new ServerResponse(req)
   return { req, res }
 }
 

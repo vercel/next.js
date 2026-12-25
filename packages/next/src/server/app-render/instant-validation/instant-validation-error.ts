@@ -8,7 +8,8 @@ export function isInstantValidationError(
     err &&
     typeof err === 'object' &&
     err instanceof Error &&
-    (err as InstantValidationError).digest === INSTANT_VALIDATION_ERROR_DIGEST
+    'digest' in err &&
+    err.digest === INSTANT_VALIDATION_ERROR_DIGEST
   )
 }
 

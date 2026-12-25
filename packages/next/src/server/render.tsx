@@ -425,7 +425,10 @@ export function errorToJSON(err: Error) {
     source,
     message: stripAnsi(err.message),
     stack: err.stack,
-    digest: (err as Error & { digest?: string }).digest,
+    digest:
+      'digest' in err && typeof err.digest === 'string'
+        ? err.digest
+        : undefined,
   }
 }
 
@@ -533,26 +536,24 @@ export async function renderToHTMLImpl(
   const isBuildTimeSSG = isSSG && renderOpts.isBuildTimePrerendering
   const defaultAppGetInitialProps =
     App.getInitialProps ===
-    (App as AppType & { origGetInitialProps?: AppType['getInitialProps'] })
-      .origGetInitialProps
+    ('origGetInitialProps' in App ? App.origGetInitialProps : undefined)
 
   const hasPageGetInitialProps = !!Component?.getInitialProps
-  const hasPageScripts = (
-    Component as NextComponentType & {
-      unstable_scriptLoader?: () => JSX.Element | JSX.Element[]
-    }
-  )?.unstable_scriptLoader
+  const hasPageScripts =
+    Component &&
+    'unstable_scriptLoader' in Component &&
+    typeof Component.unstable_scriptLoader === 'function'
+      ? Component.unstable_scriptLoader
+      : undefined
 
   const pageIsDynamic = isDynamicRoute(pathname)
 
   const defaultErrorGetInitialProps =
     pathname === '/_error' &&
     Component.getInitialProps ===
-      (
-        Component as NextComponentType & {
-          origGetInitialProps?: NextComponentType['getInitialProps']
-        }
-      ).origGetInitialProps
+      ('origGetInitialProps' in Component
+        ? Component.origGetInitialProps
+        : undefined)
 
   if (
     renderOpts.isBuildTimePrerendering &&
@@ -679,15 +680,11 @@ export async function renderToHTMLImpl(
     'getStaticProps',
     'getServerSideProps',
     'getStaticPaths',
-  ] as const) {
+  ]) {
     if (
-      (
-        Component as NextComponentType & {
-          getStaticProps?: unknown
-          getServerSideProps?: unknown
-          getStaticPaths?: unknown
-        }
-      )?.[methodName]
+      Component &&
+      methodName in Component &&
+      Reflect.get(Component, methodName)
     ) {
       throw new Error(
         `page ${pathname} ${methodName} ${GSSP_COMPONENT_MEMBER_ERROR}`
@@ -752,8 +749,10 @@ export async function renderToHTMLImpl(
 
   let initialScripts: HtmlProps['scriptLoader'] = {}
   if (hasPageScripts) {
-    initialScripts.beforeInteractive = ([] as JSX.Element[])
-      .concat(hasPageScripts())
+    const pageScripts: JSX.Element | JSX.Element[] = hasPageScripts()
+    initialScripts.beforeInteractive = (
+      Array.isArray(pageScripts) ? pageScripts : [pageScripts]
+    )
       .filter((script) => script.props.strategy === 'beforeInteractive')
       .map((script) => script.props)
   }
@@ -917,10 +916,12 @@ export async function renderToHTMLImpl(
       // remove not found error code to prevent triggering legacy
       // 404 rendering
       if (
-        staticPropsError &&
-        (staticPropsError as NodeJS.ErrnoException).code === 'ENOENT'
+        typeof staticPropsError === 'object' &&
+        staticPropsError !== null &&
+        'code' in staticPropsError &&
+        staticPropsError.code === 'ENOENT'
       ) {
-        delete (staticPropsError as NodeJS.ErrnoException).code
+        Reflect.deleteProperty(staticPropsError, 'code')
       }
       throw staticPropsError
     }
@@ -947,8 +948,10 @@ export async function renderToHTMLImpl(
 
     if (process.env.NODE_ENV !== 'production') {
       if (
-        typeof (data as { notFound?: unknown }).notFound !== 'undefined' &&
-        typeof (data as { redirect?: unknown }).redirect !== 'undefined'
+        'notFound' in data &&
+        typeof data.notFound !== 'undefined' &&
+        'redirect' in data &&
+        typeof data.redirect !== 'undefined'
       ) {
         throw new Error(
           `\`redirect\` and \`notFound\` can not both be returned from ${
@@ -967,6 +970,9 @@ export async function renderToHTMLImpl(
 
       metadata.isNotFound = true
     }
+
+    let staticProps: Record<string, unknown> | undefined =
+      'props' in data ? data.props : undefined
 
     if (
       'redirect' in data &&
@@ -993,18 +999,14 @@ export async function renderToHTMLImpl(
       if (typeof data.redirect.basePath !== 'undefined') {
         redirectProps.__N_REDIRECT_BASE_PATH = data.redirect.basePath
       }
-      ;(data as { props?: typeof redirectProps }).props = redirectProps
+      staticProps = redirectProps
       metadata.isRedirect = true
     }
 
     if (
       (process.env.__NEXT_DEV_SERVER || isBuildTimeSSG) &&
       !metadata.isNotFound &&
-      !isSerializableProps(
-        pathname,
-        'getStaticProps',
-        (data as { props?: Record<string, unknown> }).props
-      )
+      !isSerializableProps(pathname, 'getStaticProps', staticProps)
     ) {
       // this fn should throw an error instead of ever returning `false`
       throw new Error(
@@ -1067,11 +1069,7 @@ export async function renderToHTMLImpl(
       revalidate = false
     }
 
-    props.pageProps = Object.assign(
-      {},
-      props.pageProps,
-      'props' in data ? data.props : undefined
-    )
+    props.pageProps = Object.assign({}, props.pageProps, staticProps)
 
     // pass up cache control and props for export
     metadata.cacheControl = { revalidate, expire: undefined }
@@ -1167,7 +1165,12 @@ export async function renderToHTMLImpl(
       throw new Error(GSSP_NO_RETURNED_VALUE)
     }
 
-    if ('props' in data && data.props instanceof Promise) {
+    let serverSideProps:
+      | Record<string, unknown>
+      | Promise<Record<string, unknown>>
+      | undefined = 'props' in data ? data.props : undefined
+
+    if (serverSideProps instanceof Promise) {
       deferredContent = true
     }
 
@@ -1175,12 +1178,12 @@ export async function renderToHTMLImpl(
       (key) => key !== 'props' && key !== 'redirect' && key !== 'notFound'
     )
 
-    if ((data as { unstable_notFound?: unknown }).unstable_notFound) {
+    if ('unstable_notFound' in data && data.unstable_notFound) {
       throw new Error(
         `unstable_notFound has been renamed to notFound, please update the field to continue. Page: ${pathname}`
       )
     }
-    if ((data as { unstable_redirect?: unknown }).unstable_redirect) {
+    if ('unstable_redirect' in data && data.unstable_redirect) {
       throw new Error(
         `unstable_redirect has been renamed to redirect, please update the field to continue. Page: ${pathname}`
       )
@@ -1217,24 +1220,17 @@ export async function renderToHTMLImpl(
       if (typeof data.redirect.basePath !== 'undefined') {
         redirectProps.__N_REDIRECT_BASE_PATH = data.redirect.basePath
       }
-      ;(data as { props?: typeof redirectProps }).props = redirectProps
+      serverSideProps = redirectProps
       metadata.isRedirect = true
     }
 
     if (deferredContent) {
-      const dataWithProps = data as {
-        props?: Promise<Record<string, unknown>> | Record<string, unknown>
-      }
-      dataWithProps.props = await dataWithProps.props
+      serverSideProps = await serverSideProps
     }
 
     if (
       (process.env.__NEXT_DEV_SERVER || isBuildTimeSSG) &&
-      !isSerializableProps(
-        pathname,
-        'getServerSideProps',
-        (data as { props?: Record<string, unknown> }).props
-      )
+      !isSerializableProps(pathname, 'getServerSideProps', serverSideProps)
     ) {
       // this fn should throw an error instead of ever returning `false`
       throw new Error(
@@ -1242,11 +1238,7 @@ export async function renderToHTMLImpl(
       )
     }
 
-    props.pageProps = Object.assign(
-      {},
-      props.pageProps,
-      (data as { props?: Record<string, unknown> }).props
-    )
+    props.pageProps = Object.assign({}, props.pageProps, serverSideProps)
     metadata.pageData = props
   }
 
@@ -1611,12 +1603,12 @@ export async function renderToHTMLImpl(
 
   if (process.env.NODE_ENV !== 'production') {
     const nonRenderedComponents = []
-    const expectedDocComponents = [
+    const expectedDocComponents: Array<keyof typeof docComponentsRendered> = [
       'Main',
       'Head',
       'NextScript',
       'Html',
-    ] as const
+    ]
 
     for (const comp of expectedDocComponents) {
       if (!docComponentsRendered[comp]) {

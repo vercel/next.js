@@ -62,7 +62,7 @@ export interface Binding {
   }
   minify(src: string, options: any): Promise<TransformOutput>
   minifySync(src: string, options: any): TransformOutput
-  transform(src: string, options: any): Promise<any>
+  transform(src: string | undefined, options: any): Promise<any>
   transformSync(src: string, options: any): TransformOutputResult
   parse(
     src: string,

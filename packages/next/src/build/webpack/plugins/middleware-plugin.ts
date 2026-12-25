@@ -595,9 +595,7 @@ function getCodeAnalyzer(params: {
         if (
           !dev &&
           (isNodeJsModule(importedModule) || isBunModule(importedModule)) &&
-          !(SUPPORTED_NATIVE_MODULES as readonly string[]).includes(
-            importedModule
-          )
+          !SUPPORTED_NATIVE_MODULES.some((m) => m === importedModule)
         ) {
           const isBun = isBunModule(importedModule)
           compilation.warnings.push(
@@ -891,7 +889,7 @@ interface Options {
   edgeEnvironments: EdgeRuntimeEnvironments
 }
 
-export default class MiddlewarePlugin {
+export default class MiddlewarePlugin implements webpack.WebpackPluginInstance {
   private readonly dev: Options['dev']
   private readonly sriEnabled: Options['sriEnabled']
   private readonly rewrites: Options['rewrites']

@@ -3,6 +3,7 @@ import crypto from 'crypto'
 import fs from 'fs/promises'
 import * as Log from '../output/log'
 import { isMiddlewareFilename } from '../utils'
+import isError from '../../lib/is-error'
 import { RenderingMode } from '../rendering-mode'
 import type { RouteHas } from '../../lib/load-custom-routes'
 import { recursiveReadDir } from '../../lib/recursive-readdir'
@@ -934,34 +935,9 @@ export async function handleBuildComplete({
         page: EdgeFunctionDefinition,
         isMiddleware: boolean = false
       ) {
-        let type:
-          | AdapterOutputType.PAGES
-          | AdapterOutputType.PAGES_API
-          | AdapterOutputType.APP_PAGE
-          | AdapterOutputType.APP_ROUTE
-          | AdapterOutputType.MIDDLEWARE = AdapterOutputType.PAGES
         const isAppPrefix = page.name.startsWith('app/')
         const isAppPage = isAppPrefix && page.name.endsWith('/page')
         const isAppRoute = isAppPrefix && page.name.endsWith('/route')
-        let currentOutputs: Array<
-          | AdapterOutput['PAGES']
-          | AdapterOutput['PAGES_API']
-          | AdapterOutput['APP_PAGE']
-          | AdapterOutput['APP_ROUTE']
-        > = outputs.pages
-
-        if (isMiddleware) {
-          type = AdapterOutputType.MIDDLEWARE
-        } else if (isAppPage) {
-          currentOutputs = outputs.appPages
-          type = AdapterOutputType.APP_PAGE
-        } else if (isAppRoute) {
-          currentOutputs = outputs.appRoutes
-          type = AdapterOutputType.APP_ROUTE
-        } else if (page.page.startsWith('/api')) {
-          currentOutputs = outputs.pagesApi
-          type = AdapterOutputType.PAGES_API
-        }
 
         const route = page.page.replace(/^(app|pages)\//, '')
         const pathname = isAppPrefix
@@ -976,11 +952,25 @@ export async function handleBuildComplete({
           edgeEntrypointRelativePath
         )
 
-        const output: Omit<AdapterOutput[typeof type], 'type' | 'runtime'> & {
-          type: typeof type
-          runtime: 'edge'
-        } = {
-          type,
+        const assets: Record<string, string> = {}
+        const wasmAssets: Record<string, string> = {}
+
+        for (const file of page.files) {
+          const originalPath = path.join(distDir, file)
+          const fileOutputPath = path.relative(
+            config.distDir,
+            path.join(path.relative(repoRoot, distDir), file)
+          )
+          assets[fileOutputPath] = originalPath
+        }
+        for (const item of [...(page.assets || [])]) {
+          assets[item.name] = path.join(distDir, item.filePath)
+        }
+        for (const item of page.wasm || []) {
+          wasmAssets[item.name] = path.join(distDir, item.filePath)
+        }
+
+        const baseOutput: SharedRouteFields = {
           id: page.name,
           runtime: 'edge',
           sourcePage: route,
@@ -991,10 +981,10 @@ export async function handleBuildComplete({
             entryKey: `middleware_${page.name}`,
             handlerExport: 'handler',
           },
-          assets: {},
+          assets,
           assetsHashes: {},
           // Computing assetsHash for edge functions isn't implemented for now
-          wasmAssets: {},
+          wasmAssets,
           config: {
             maxDuration: functionConfig.maxDuration,
             env: page.env,
@@ -1002,76 +992,75 @@ export async function handleBuildComplete({
           },
         }
 
-        for (const file of page.files) {
-          const originalPath = path.join(distDir, file)
-          const fileOutputPath = path.relative(
-            config.distDir,
-            path.join(path.relative(repoRoot, distDir), file)
-          )
-          output.assets[fileOutputPath] = originalPath
-        }
-        for (const item of [...(page.assets || [])]) {
-          output.assets[item.name] = path.join(distDir, item.filePath)
-        }
-        for (const item of page.wasm || []) {
-          if (!output.wasmAssets) {
-            output.wasmAssets = {}
+        if (isMiddleware) {
+          outputs.middleware = {
+            ...baseOutput,
+            type: AdapterOutputType.MIDDLEWARE,
+            pathname: '/_middleware',
+            id: page.name,
+            config: {
+              ...baseOutput.config,
+              matchers: page.matchers.map((item) => {
+                return {
+                  source: item.originalSource,
+                  sourceRegex: item.regexp,
+                  has: item.has,
+                  missing: [
+                    ...(item.missing || []),
+                    // always skip middleware for on-demand revalidate
+                    {
+                      type: 'header',
+                      key: 'x-prerender-revalidate',
+                      value: previewProps.previewModeId,
+                    },
+                  ],
+                }
+              }),
+            },
           }
-          output.wasmAssets[item.name] = path.join(distDir, item.filePath)
-        }
-
-        if (type === AdapterOutputType.MIDDLEWARE) {
-          ;(output as AdapterOutput['MIDDLEWARE']).config.matchers =
-            page.matchers.map((item) => {
-              return {
-                source: item.originalSource,
-                sourceRegex: item.regexp,
-                has: item.has,
-                missing: [
-                  ...(item.missing || []),
-                  // always skip middleware for on-demand revalidate
-                  {
-                    type: 'header',
-                    key: 'x-prerender-revalidate',
-                    value: previewProps.previewModeId,
-                  },
-                ],
-              }
-            })
-          output.pathname = '/_middleware'
-          output.id = page.name
-          outputs.middleware = output as AdapterOutput['MIDDLEWARE']
-        } else {
-          currentOutputs.push(
-            output as AdapterOutput[
-              | 'PAGES'
-              | 'PAGES_API'
-              | 'APP_PAGE'
-              | 'APP_ROUTE']
-          )
-        }
-
-        // need to add matching .rsc output
-        if (isAppPage) {
-          const rscPathname = normalizePagePath(output.pathname) + '.rsc'
+        } else if (isAppPage) {
+          const appPageOutput: AdapterOutput['APP_PAGE'] = {
+            ...baseOutput,
+            type: AdapterOutputType.APP_PAGE,
+          }
+          outputs.appPages.push(appPageOutput)
+          // need to add matching .rsc output
+          const rscPathname = normalizePagePath(appPageOutput.pathname) + '.rsc'
           outputs.appPages.push({
-            ...(output as AdapterOutput['APP_PAGE']),
+            ...appPageOutput,
             pathname: rscPathname,
             id: page.name + '.rsc',
           })
-        } else if (
-          type !== AdapterOutputType.MIDDLEWARE &&
-          serverPropsPages.has(pathname)
-        ) {
-          const nextDataPath = path.posix.join(
-            '/_next/data/',
-            buildId,
-            normalizePagePath(pathname) + '.json'
-          )
-          outputs.pages.push({
-            ...(output as AdapterOutput['PAGES']),
-            pathname: nextDataPath,
-          })
+        } else {
+          if (isAppRoute) {
+            outputs.appRoutes.push({
+              ...baseOutput,
+              type: AdapterOutputType.APP_ROUTE,
+            })
+          } else if (page.page.startsWith('/api')) {
+            outputs.pagesApi.push({
+              ...baseOutput,
+              type: AdapterOutputType.PAGES_API,
+            })
+          } else {
+            outputs.pages.push({
+              ...baseOutput,
+              type: AdapterOutputType.PAGES,
+            })
+          }
+
+          if (serverPropsPages.has(pathname)) {
+            const nextDataPath = path.posix.join(
+              '/_next/data/',
+              buildId,
+              normalizePagePath(pathname) + '.json'
+            )
+            outputs.pages.push({
+              ...baseOutput,
+              type: AdapterOutputType.PAGES,
+              pathname: nextDataPath,
+            })
+          }
         }
       }
 
@@ -3270,7 +3259,7 @@ async function hashFile(salt: string, filePath: string): Promise<string> {
     const linkTarget = await fs.readlink(filePath)
     return hashLinkTarget(salt, linkTarget)
   } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === 'EINVAL') {
+    if (isError(e) && e.code === 'EINVAL') {
       // Not a symlink
       const hash = crypto.createHash('sha256')
       hash.update(salt)

@@ -1,4 +1,4 @@
-import type { Params, ParamValue } from '../../server/request/params'
+import type { Params } from '../../server/request/params'
 import type { AppPageModule } from '../../server/route-modules/app-page/module'
 import type {
   AppSegment,
@@ -377,7 +377,7 @@ function validateParams(
         params.hasOwnProperty(key) &&
         (paramValue === null ||
           paramValue === undefined ||
-          (paramValue as ParamValue | boolean) === false)
+          Object.is(paramValue, false))
       ) {
         paramValue = []
       }

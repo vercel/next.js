@@ -18,6 +18,7 @@ import {
 } from '../../lib/constants'
 import { tryToParsePath } from '../../lib/try-to-parse-path'
 import { isAPIRoute } from '../../lib/is-api-route'
+import isError from '../../lib/is-error'
 import { isEdgeRuntime } from '../../lib/is-edge-runtime'
 import {
   warnAboutEdgeRuntime,
@@ -469,8 +470,9 @@ function tryToReadFile(filePath: string, shouldThrow: boolean) {
     })
   } catch (error) {
     if (shouldThrow) {
-      ;(error as Error).message =
-        `Next.js ERROR: Failed to read file ${filePath}:\n${(error as Error).message}`
+      if (isError(error)) {
+        error.message = `Next.js ERROR: Failed to read file ${filePath}:\n${error.message}`
+      }
       throw error
     }
   }

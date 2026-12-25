@@ -425,7 +425,7 @@ class NextTracerImpl implements NextTracer {
     const shouldDelegateSpan =
       !localSpanSinkActive &&
       !isolatedParentSpan &&
-      ((NextVanillaSpanAllowlist as ReadonlySet<SpanTypes>).has(type) ||
+      (NextVanillaSpanAllowlist.has(type) ||
         process.env.NEXT_OTEL_VERBOSE === '1')
     const shouldTraceSpan = shouldDelegateSpan || localSpanRecordingEnabled
 
@@ -476,7 +476,7 @@ class NextTracerImpl implements NextTracer {
           if (
             NEXT_OTEL_PERFORMANCE_PREFIX &&
             type &&
-            (LogSpanAllowList as ReadonlySet<SpanTypes>).has(type)
+            LogSpanAllowList.has(type)
           ) {
             startTime =
               'performance' in globalThis && 'measure' in performance

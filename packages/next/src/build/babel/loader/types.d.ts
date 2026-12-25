@@ -2,7 +2,9 @@ import type { webpack } from 'next/dist/compiled/webpack/webpack'
 import type { JSONValue } from '../../../server/config-shared'
 import type { Span } from '../../../trace'
 
-export interface NextJsLoaderContext extends webpack.LoaderContext<{}> {
+export interface NextJsLoaderContext extends webpack.LoaderContext<
+  NextBabelLoaderOptions & { exclude?: (filename: string) => boolean }
+> {
   currentTraceSpan: Span
   target: string
 }

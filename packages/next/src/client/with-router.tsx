@@ -28,15 +28,10 @@ export default function withRouter<
 
   WithRouterWrapper.getInitialProps = ComposedComponent.getInitialProps
   // This is needed to allow checking for custom getInitialProps in _app
-  ;(
-    WithRouterWrapper as typeof WithRouterWrapper & {
-      origGetInitialProps?: typeof ComposedComponent.getInitialProps
-    }
-  ).origGetInitialProps = (
-    ComposedComponent as typeof ComposedComponent & {
-      origGetInitialProps?: typeof ComposedComponent.getInitialProps
-    }
-  ).origGetInitialProps
+  WithRouterWrapper.origGetInitialProps =
+    'origGetInitialProps' in ComposedComponent
+      ? ComposedComponent.origGetInitialProps
+      : undefined
   if (process.env.NODE_ENV !== 'production') {
     const name =
       ComposedComponent.displayName || ComposedComponent.name || 'Unknown'

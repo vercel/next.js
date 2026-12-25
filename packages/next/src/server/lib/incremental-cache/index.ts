@@ -101,19 +101,29 @@ function isBodyByteSequence(
 }
 
 function isBodyReadableStream(body: Body): body is ReadableStream {
-  return typeof (body as Partial<ReadableStream>).getReader === 'function'
+  return (
+    typeof body === 'object' &&
+    'getReader' in body &&
+    typeof body.getReader === 'function'
+  )
 }
 
 function isBodyFormDataOrURLSearchParams(
   body: Body
 ): body is FormData | URLSearchParams {
   return (
-    typeof (body as Partial<FormData | URLSearchParams>).keys === 'function'
+    typeof body === 'object' &&
+    'keys' in body &&
+    typeof body.keys === 'function'
   )
 }
 
 function isBodyBlob(body: Body): body is Blob {
-  return typeof (body as Partial<Blob>).arrayBuffer === 'function'
+  return (
+    typeof body === 'object' &&
+    'arrayBuffer' in body &&
+    typeof body.arrayBuffer === 'function'
+  )
 }
 
 export class CacheHandler {

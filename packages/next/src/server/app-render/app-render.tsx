@@ -4504,6 +4504,14 @@ async function renderToStream(
         ? bootstrapScriptContent
         : errorBootstrap?.scriptContent
 
+      const errorDigest =
+        typeof err === 'object' &&
+        err !== null &&
+        'digest' in err &&
+        typeof err.digest === 'string'
+          ? err.digest
+          : undefined
+
       if (process.env.__NEXT_USE_NODE_STREAMS) {
         // MARK: nodeStreams errorRecovery RSC + HTML
         let errorRSCPayload: InitialRSCPayload
@@ -4515,7 +4523,8 @@ async function renderToStream(
             getErrorRSCPayload,
             tree,
             ctx,
-            reactServerErrorsByDigest.has((err as DigestedError).digest)
+            errorDigest !== undefined &&
+              reactServerErrorsByDigest.has(errorDigest)
               ? null
               : err,
             errorType,
@@ -4615,7 +4624,8 @@ async function renderToStream(
             getErrorRSCPayload,
             tree,
             ctx,
-            reactServerErrorsByDigest.has((err as DigestedError).digest)
+            errorDigest !== undefined &&
+              reactServerErrorsByDigest.has(errorDigest)
               ? null
               : err,
             errorType,

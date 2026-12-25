@@ -1,6 +1,7 @@
 import path from 'path'
 import { pathToFileURL } from 'url'
 import { resolveCacheHandlerPathToFilesystem } from '../../lib/format-dynamic-import-path'
+import isError from '../../lib/is-error'
 import { arch, platform } from 'os'
 import { platformArchTriples } from 'next/dist/compiled/@napi-rs/triples'
 import * as Log from '../output/log'
@@ -1405,11 +1406,11 @@ async function loadWasmRawBindings(importPath = ''): Promise<RawWasmBindings> {
       } catch (e) {
         // Only log attempts for loading wasm when loading as fallback
         if (importPath) {
-          if ((e as NodeJS.ErrnoException)?.code === 'ERR_MODULE_NOT_FOUND') {
+          if (isError(e) && e.code === 'ERR_MODULE_NOT_FOUND') {
             attempts.push(`Attempted to load ${pkg}, but it was not installed`)
           } else {
             attempts.push(
-              `Attempted to load ${pkg}, but an error occurred: ${(e as Error).message ?? e}`
+              `Attempted to load ${pkg}, but an error occurred: ${isError(e) ? e.message : e}`
             )
           }
         }
@@ -1467,8 +1468,11 @@ async function loadWasm(importPath = '') {
       },
     },
     isWasm: true,
-    transform(src: string, options: any): Promise<any> {
-      return rawBindings.transform(src.toString(), removeUndefined(options))
+    transform(src: string | undefined, options: any): Promise<any> {
+      return rawBindings.transform(
+        src?.toString() ?? '',
+        removeUndefined(options)
+      )
     },
     transformSync(src: string, options: any) {
       return rawBindings.transformSync(src.toString(), removeUndefined(options))
@@ -1642,7 +1646,7 @@ function loadNative(importPath?: string): Binding {
         break
       } catch (e) {
         attempts.push(
-          `Failed to load triple ${triple.platformArchABI}: ${(e as Error).message ?? e}`
+          `Failed to load triple ${triple.platformArchABI}: ${isError(e) ? e.message : e}`
         )
       }
     } else if (process.env.NEXT_TEST_NATIVE_IGNORE_LOCAL_INSTALL !== 'true') {
@@ -1677,15 +1681,16 @@ function loadNative(importPath?: string): Binding {
         }
         break
       } catch (e) {
-        const err = e as NodeJS.ErrnoException
-        if (err?.code === 'MODULE_NOT_FOUND') {
+        const errCode = isError(e) ? e.code : undefined
+        if (errCode === 'MODULE_NOT_FOUND') {
           attempts.push(`Attempted to load ${pkg}, but it was not installed`)
         } else {
           attempts.push(
-            `Attempted to load ${pkg}, but an error occurred: ${err.message ?? e}`
+            `Attempted to load ${pkg}, but an error occurred: ${isError(e) ? e.message : e}`
           )
         }
-        lastNativeBindingsLoadErrorCode = err?.code ?? 'unknown'
+        lastNativeBindingsLoadErrorCode =
+          typeof errCode === 'string' ? errCode : 'unknown'
       }
     }
   }
@@ -1693,7 +1698,7 @@ function loadNative(importPath?: string): Binding {
   if (bindings) {
     loadedBindings = {
       isWasm: false,
-      transform(src: string, options: any) {
+      transform(src: string | undefined, options: any) {
         const isModule =
           typeof src !== 'undefined' &&
           typeof src !== 'string' &&
@@ -1870,7 +1875,10 @@ function toBuffer(t: any) {
   return Buffer.from(JSON.stringify(t))
 }
 
-export async function transform(src: string, options?: any): Promise<any> {
+export async function transform(
+  src: string | undefined,
+  options?: any
+): Promise<any> {
   let bindings = getBindingsSync()
   return bindings.transform(src, options)
 }

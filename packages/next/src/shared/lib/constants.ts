@@ -116,11 +116,9 @@ export const CONFIG_FILES = [
   'next.config.mjs',
   'next.config.ts',
   // process.features can be undefined on Edge runtime
-  ...((
-    process?.features as
-      | (typeof process.features & { typescript?: boolean | string })
-      | undefined
-  )?.typescript
+  ...(process?.features &&
+  'typescript' in process.features &&
+  process.features.typescript
     ? ['next.config.mts']
     : []),
 ]

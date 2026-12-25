@@ -68,7 +68,7 @@ export async function getModuleBuildError(
   }
 
   const err: Error = input.error
-  const module = input.module as webpack.NormalModule
+  const module = input.module
   const [sourceFilename, sourceContent] = getFileData(compilation, input.module)
 
   const notFoundError = await getNotFoundError(

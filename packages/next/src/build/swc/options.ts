@@ -129,6 +129,23 @@ function getBaseSWCOptions({
       options,
     ])
 
+  const globals:
+    | {
+        typeofs?: { window?: string }
+        envs: Record<string, string>
+      }
+    | undefined = jest
+    ? undefined
+    : {
+        typeofs: {
+          window: globalWindow ? 'object' : 'undefined',
+        },
+        envs: {
+          NODE_ENV: development ? '"development"' : '"production"',
+        },
+        // TODO: handle process.browser to match babel replacing as well
+      }
+
   return {
     jsc: {
       ...(resolvedBaseUrl && paths
@@ -172,22 +189,7 @@ function getBaseSWCOptions({
         },
         optimizer: {
           simplify: false,
-          globals: (jest
-            ? undefined
-            : {
-                typeofs: {
-                  window: globalWindow ? 'object' : 'undefined',
-                },
-                envs: {
-                  NODE_ENV: development ? '"development"' : '"production"',
-                },
-                // TODO: handle process.browser to match babel replacing as well
-              }) as
-            | {
-                typeofs?: { window?: string }
-                envs: Record<string, string>
-              }
-            | undefined,
+          globals,
         },
         regenerator: {
           importPath: regeneratorRuntimePath,
@@ -223,13 +225,14 @@ function getBaseSWCOptions({
     // Always transform styled-jsx and error when `client-only` condition is triggered
     styledJsx: compilerOptions?.styledJsx ?? {
       useLightningcss:
-        (
-          jsConfig as
-            | (NonNullable<JsConfig> & {
-                experimental?: { useLightningcss?: boolean }
-              })
-            | undefined
-        )?.experimental?.useLightningcss ?? false,
+        jsConfig &&
+        'experimental' in jsConfig &&
+        typeof jsConfig.experimental === 'object' &&
+        jsConfig.experimental !== null &&
+        'useLightningcss' in jsConfig.experimental &&
+        typeof jsConfig.experimental.useLightningcss === 'boolean'
+          ? jsConfig.experimental.useLightningcss
+          : false,
     },
     // Disable css-in-js libs (without client-only integration) transform on server layer for server components
     ...(!isReactServerLayer && {

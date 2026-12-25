@@ -31,27 +31,27 @@ export function preLogSerializationClone<T>(
   value: T,
   seen = new WeakMap()
 ): any {
-  if (value === undefined) return UNDEFINED_MARKER
-  if (value === null || typeof value !== 'object') return value
-  if (seen.has(value as object)) return seen.get(value as object)
+  const val: unknown = value
+  if (val === undefined) return UNDEFINED_MARKER
+  if (val === null || typeof val !== 'object') return val
+  if (seen.has(val)) return seen.get(val)
 
   try {
-    Object.keys(value as object)
+    Object.keys(val)
   } catch {
     return UNAVAILABLE_MARKER
   }
 
   try {
-    if (typeof (value as { then?: unknown }).then === 'function')
-      return PROMISE_MARKER
+    if (typeof Reflect.get(val, 'then') === 'function') return PROMISE_MARKER
   } catch {
     return UNAVAILABLE_MARKER
   }
 
-  if (Array.isArray(value)) {
+  if (Array.isArray(val)) {
     const out: any[] = []
-    seen.set(value, out)
-    for (const item of value) {
+    seen.set(val, out)
+    for (const item of val) {
       try {
         out.push(preLogSerializationClone(item, seen))
       } catch {
@@ -61,16 +61,13 @@ export function preLogSerializationClone<T>(
     return out
   }
 
-  const proto = Object.getPrototypeOf(value)
+  const proto = Object.getPrototypeOf(val)
   if (proto === Object.prototype || proto === null) {
     const out: Record<string, unknown> = {}
-    seen.set(value as object, out)
-    for (const key of Object.keys(value as object)) {
+    seen.set(val, out)
+    for (const key of Object.keys(val)) {
       try {
-        out[key] = preLogSerializationClone(
-          (value as Record<string, unknown>)[key],
-          seen
-        )
+        out[key] = preLogSerializationClone(Reflect.get(val, key), seen)
       } catch {
         out[key] = UNAVAILABLE_MARKER
       }
@@ -78,7 +75,7 @@ export function preLogSerializationClone<T>(
     return out
   }
 
-  return Object.prototype.toString.call(value)
+  return Object.prototype.toString.call(val)
 }
 
 // only safe if passed safeClone data

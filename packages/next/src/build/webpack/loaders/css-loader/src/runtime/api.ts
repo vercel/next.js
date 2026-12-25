@@ -54,22 +54,15 @@ module.exports = function (useSourceMap: boolean) {
     }
 
     for (var _i = 0; _i < modules.length; _i++) {
-      var item = (
-        [] as (
-          | string
-          | number
-          | { sources: string[]; sourceRoot?: string }
-          | null
-          | undefined
-        )[]
-      ).concat(modules[_i]) as [
+      var item: [
         string | number | null,
         string,
         string?,
         { sources: string[]; sourceRoot?: string }?,
-      ]
+      ] = [...modules[_i]]
 
-      if (dedupe && alreadyImportedModules[item[0] as string | number]) {
+      var itemId = item[0]
+      if (dedupe && itemId != null && alreadyImportedModules[itemId]) {
         continue
       }
 

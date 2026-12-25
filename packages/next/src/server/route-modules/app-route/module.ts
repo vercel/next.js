@@ -690,13 +690,14 @@ export class AppRouteRouteModule extends RouteModule<
         if (
           typeof prospectiveResult === 'object' &&
           prospectiveResult !== null &&
-          typeof (prospectiveResult as { then?: unknown }).then === 'function'
+          'then' in prospectiveResult &&
+          typeof prospectiveResult.then === 'function'
         ) {
           // The handler returned a Thenable. We'll listen for rejections to determine
           // if the route is erroring for dynamic reasons.
-          ;(prospectiveResult as Promise<unknown>).then(
+          prospectiveResult.then(
             () => {},
-            (err) => {
+            (err: unknown) => {
               if (prospectiveController.signal.aborted) {
                 // the route handler called an API which is always dynamic
                 // there is no need to try again
