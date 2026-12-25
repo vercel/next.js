@@ -1756,7 +1756,11 @@ describe('agentic upgrade prompts', () => {
       null
     )
 
-    expect(prepareUpgrade).toHaveBeenCalledWith('/workspace/app', 'security')
+    expect(prepareUpgrade).toHaveBeenCalledWith(
+      '/workspace/app',
+      'security',
+      expect.any(Object)
+    )
     const [guidePath, guide] = jest.mocked(writeFile).mock.calls[0]
     expect(String(guidePath).replace(/\\+/g, '/')).toBe(
       '/tmp/next-upgrade-test/upgrade/different-major.md'
@@ -1832,7 +1836,66 @@ describe('agentic upgrade prompts', () => {
       '/workspace/app',
       { rawConfig: true }
     )
-    expect(prepareUpgrade).toHaveBeenCalledWith('/workspace/app', 'security')
+    expect(prepareUpgrade).toHaveBeenCalledWith(
+      '/workspace/app',
+      'security',
+      expect.any(Object)
+    )
+  })
+
+  it('defaults NODE_ENV to production and restores env and cwd around next.config loading', async () => {
+    const previousNodeEnv = process.env.NODE_ENV
+    const previousCwd = process.cwd()
+    let seenNodeEnv: string | undefined
+    let seenCwd: string | undefined
+    Reflect.deleteProperty(process.env, 'NODE_ENV')
+    jest.mocked(getProjectDir).mockReturnValueOnce('/tmp')
+    jest.mocked(loadConfig).mockImplementation(async () => {
+      seenNodeEnv = process.env.NODE_ENV
+      seenCwd = process.cwd()
+      return {} as never
+    })
+    try {
+      await spawnNextUpgrade(
+        '/tmp',
+        {
+          revision: 'latest',
+          verbose: false,
+          agent: 'security',
+        },
+        null
+      )
+      expect(seenNodeEnv).toBe('production')
+      expect(seenCwd).toBe(require('fs').realpathSync('/tmp'))
+      expect(process.cwd()).toBe(previousCwd)
+      expect('NODE_ENV' in process.env).toBe(false)
+    } finally {
+      if (previousNodeEnv !== undefined) {
+        Reflect.set(process.env, 'NODE_ENV', previousNodeEnv)
+      }
+    }
+  })
+
+  it('wraps next.config loading failures with actionable directory and env var context', async () => {
+    jest
+      .mocked(loadConfig)
+      .mockRejectedValueOnce(new Error('Please set NEXTAUTH_SECRET'))
+    await spawnNextUpgrade(
+      '/workspace/app',
+      {
+        revision: 'latest',
+        verbose: false,
+        agent: 'experimental-future',
+      },
+      null
+    )
+    expect(process.exitCode).toBe(1)
+    expect(Log.error).toHaveBeenCalledWith(
+      'Could not prepare the upgrade:',
+      expect.stringContaining(
+        'Failed to load Next.js config in /workspace/app: Please set NEXTAUTH_SECRET'
+      )
+    )
   })
 
   it.each(['security', 'latest', 'experimental-future'] as const)(
@@ -1852,7 +1915,9 @@ describe('agentic upgrade prompts', () => {
         null
       )
 
-      expect(prepareUpgrade).toHaveBeenCalledWith('/workspace/app', policy)
+      expect(prepareUpgrade).toHaveBeenCalledWith('/workspace/app', policy, {
+        experimental: { agentUpgrade: policy },
+      })
       expect(Log.bootstrap).toHaveBeenCalledWith(
         expect.stringContaining(
           `Set \`experimental.agentUpgrade\` to "${policy}"`
@@ -1881,7 +1946,11 @@ describe('agentic upgrade prompts', () => {
     )
 
     expect(loadConfig).toHaveBeenCalledTimes(1)
-    expect(prepareUpgrade).toHaveBeenCalledWith('/workspace/app', 'latest')
+    expect(prepareUpgrade).toHaveBeenCalledWith(
+      '/workspace/app',
+      'latest',
+      expect.any(Object)
+    )
     expect(readFile).toHaveBeenCalledTimes(0)
     expect(writeFile).toHaveBeenCalledTimes(0)
     expect(
@@ -2026,7 +2095,11 @@ describe('agentic upgrade prompts', () => {
         null
       )
 
-      expect(prepareUpgrade).toHaveBeenCalledWith('/workspace/app', policy)
+      expect(prepareUpgrade).toHaveBeenCalledWith(
+        '/workspace/app',
+        policy,
+        expect.any(Object)
+      )
       const prompt = normalizedBootstrapCalls().flat().join('\n')
       expect(prompt).toContain(
         'from Next.js 17.2.0-canary.4 to 17.2.0-canary.9'
@@ -2066,6 +2139,158 @@ describe('agentic upgrade prompts', () => {
     expect(prompt).toContain('newer stable Next.js release')
     expect(prompt).toContain('https://registry.npmjs.org/next/latest')
   })
+
+  it.each([
+    { cacheComponents: false, offline: true, installedVersion: '16.5.0' },
+    { cacheComponents: true, offline: true, installedVersion: '16.5.0' },
+    { cacheComponents: false, offline: false, installedVersion: '15.5.0' },
+  ])(
+    'hands off one reviewable Pages migration from $installedVersion (cacheComponents: $cacheComponents, offline: $offline)',
+    async ({ cacheComponents, offline, installedVersion }) => {
+      jest
+        .mocked(loadConfig)
+        .mockResolvedValue({ default: { cacheComponents } } as never)
+      const pagesRouter = {
+        pages: [
+          { route: '/recital', file: 'pages/recital.tsx' },
+          { route: '/café hall', file: 'pages/café hall.tsx' },
+          { route: '/show/[id]', file: 'pages/show/[id].tsx' },
+        ],
+        appPages: [],
+        appHandlers: [],
+        basePath: '/music',
+        api: [],
+        special: [],
+        cacheComponents,
+        distDir: '.next',
+        i18n: {
+          defaultLocale: 'en',
+          locales: ['en', 'it'],
+          domainRouting: false,
+          localeDetection: true,
+        },
+      }
+      jest.mocked(prepareUpgrade).mockResolvedValue({
+        status: 'ready',
+        installedVersion,
+        targetVersion: '16.5.0',
+        references: [],
+        pagesRouter,
+        futureDefaults: [
+          {
+            name: 'Cache Components',
+            availableSince: '16.3.0',
+            isAdopted: () => false,
+            isApplicable: () => true,
+            adoptionDoc: [
+              'docs/app/guides/migrating-to-cache-components.md',
+              'skills/next-cache-components-adoption/SKILL.md',
+            ],
+            optimizationDoc: [
+              'skills/next-cache-components-optimizer/SKILL.md',
+            ],
+          },
+        ],
+      })
+      // A failed remote skill download must not remove the local workflow.
+      crossSpawn.mockImplementation(() => {
+        if (offline) throw new Error('offline')
+        const child = Object.assign(new EventEmitter(), {
+          stdout: Object.assign(new EventEmitter(), { setEncoding: jest.fn() }),
+          stderr: Object.assign(new EventEmitter(), { setEncoding: jest.fn() }),
+        })
+        process.nextTick(() => {
+          child.stdout.emit('data', 'Choose a strategy before adopting.\n')
+          child.emit('close', 0)
+        })
+        return child
+      })
+      await spawnNextUpgrade(
+        '/workspace/app',
+        { revision: 'latest', verbose: false, agent: 'experimental-future' },
+        null
+      )
+      expectBundledDocsSnapshot()
+      expect(normalizedCopiedSources()).toEqual(
+        expect.arrayContaining([
+          expect.stringContaining('/lib/upgrade/pages-router.md'),
+          expect.stringContaining('/lib/upgrade/check-pages-router.js'),
+          expect.stringContaining('/lib/upgrade/replay-pages-router.js'),
+          expect.stringContaining('/compiled/node-html-parser'),
+        ])
+      )
+      const files = Object.fromEntries(
+        normalizedFileWriteCalls().map(([file, data]) => [
+          String(file),
+          String(data),
+        ])
+      )
+      expect(
+        JSON.parse(files['/tmp/next-upgrade-test/upgrade/routes.json'])
+      ).toEqual(pagesRouter)
+      expect(
+        JSON.parse(files['/tmp/next-upgrade-test/upgrade/requests.json'])
+      ).toEqual({
+        paths: {
+          '/recital': ['/recital'],
+          '/show/[id]': [],
+          '/café hall': ['/caf%C3%A9%20hall'],
+        },
+        browser: [],
+        exceptions: {},
+        sameRouter: [],
+      })
+      expect(
+        JSON.parse(files['/tmp/next-upgrade-test/upgrade/progress.json'])
+      ).toEqual({
+        '/café hall': { outcome: 'pending', evidence: '', buildId: '' },
+        '/show/[id]': { outcome: 'pending', evidence: '', buildId: '' },
+        '/recital': {
+          outcome: 'pending',
+          evidence: '',
+          buildId: '',
+        },
+      })
+      const prompt = normalizedBootstrapCalls().flat().join(' ')
+      expect(prompt).toMatch(
+        /pages-router\.md[\s\S]*check-pages-router\.cjs[\s\S]*migrating-to-cache-components\.md/
+      )
+      expect(prompt).toContain(
+        cacheComponents
+          ? 'Cache Components is already enabled'
+          : 'Cache Components is not enabled'
+      )
+      expect(prompt).toContain('--baseline PORT')
+      expect(prompt).toContain('--verify PORT')
+      expect(prompt).not.toContain('/recital')
+      expect(prompt).toContain('confirm scope')
+      expect(prompt).toContain('one reviewable change')
+      expect(prompt).toContain('sameRouter')
+      expect(prompt).toContain('exceptions')
+      expect(prompt).toContain('all UI routes in one candidate')
+      expect(prompt).toContain('frameworkChanges')
+      expect(prompt).toContain('defaultLocaleSlashRedirects')
+      expect(prompt).toContain('redirectHeaders')
+      expect(prompt).toContain('fallbackCacheHeaders')
+      expect(prompt).toContain('pagesVerified')
+      expect(prompt).toContain('previewCacheOnly')
+      expect(prompt).toContain('fullMigration')
+      expect(prompt).toContain('after capturing the original baseline')
+      expect(prompt).toContain('leave the group on Pages')
+      expect(prompt).toContain('continue with independent groups')
+      expect(prompt).toContain('move the existing code')
+      expect(prompt).toContain('App Router with cacheComponents: true')
+      expect(prompt).toContain('Direct repair and verification')
+      expect(prompt).toContain('Review the diff')
+      expect(prompt).toContain('blockers, not success')
+      expect(prompt).not.toContain('do not stop until')
+      if (!offline) {
+        expect(prompt).toMatch(
+          /version update[\s\S]*pages-router\.md[\s\S]*Direct[\s\S]*next-cache-components-adoption\/PROMPT\.md/
+        )
+      }
+    }
+  )
 
   it('adds the Future Defaults guide after a same-major update', async () => {
     jest.mocked(prepareUpgrade).mockResolvedValue({
@@ -2142,6 +2367,7 @@ describe('agentic upgrade prompts', () => {
      Set \`experimental.agentUpgrade\` to "experimental-future" in the app's Next.js config as part of this upgrade. Preserve unrelated configuration. If the target Next.js version does not support this option, skip the setting and report why.
 
      After completing and verifying the version update, read and follow "/tmp/next-upgrade-test/upgrade/future-defaults.md".
+     Cache Components is not enabled. Using the App Router does not enable it.
      Adopt these Future Defaults in order:
      - Cache Components
        - Read and follow "/tmp/next-upgrade-test/docs/app/guides/migrating-to-cache-components.md".
@@ -2246,6 +2472,7 @@ describe('agentic upgrade prompts', () => {
 
      Set \`experimental.agentUpgrade\` to "experimental-future" in the app's Next.js config as part of this upgrade. Preserve unrelated configuration. If the target Next.js version does not support this option, skip the setting and report why.
 
+     Cache Components is not enabled. Using the App Router does not enable it.
      Adopt these Future Defaults in order:
      - Cache Components
        - Read and follow "/tmp/next-upgrade-test/docs/app/guides/migrating-to-cache-components.md".
