@@ -522,7 +522,6 @@ contextPrototype.r = commonJsRequire;
  * `require.context` and require/import expression runtime.
  */ function moduleContextFactory(ids, mode = 0) {
     const context = this;
-    const parentModule = this.m;
     const map = {};
     for(let i = 0; i < ids.length; i += 2){
         const entry = ids[i + 1];
@@ -537,8 +536,9 @@ contextPrototype.r = commonJsRequire;
         } else {
             id = ()=>entry;
             if (mode === 0) {
-                // inlined require implementation, which gives an ignored module empty exports
-                module = ()=>entry === undefined ? {} : getOrInstantiateModuleFromParent(entry, parentModule).exports;
+                // Like `require()`, which has a different implementation when there are async modules. An
+                // ignored module has empty exports.
+                module = ()=>entry === undefined ? {} : context.r(entry);
             } else if (entry === undefined) {
                 module = ()=>Promise.resolve({});
             } else if (mode === 1) {

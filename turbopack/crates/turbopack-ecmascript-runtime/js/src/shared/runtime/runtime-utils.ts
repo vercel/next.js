@@ -746,7 +746,6 @@ function moduleContextFactory(
   mode: ModuleContextMode = ModuleContextMode.Require
 ): ModuleContext {
   const context = this
-  const parentModule = this.m
   const map: ModuleContextMap = {}
   for (let i = 0; i < ids.length; i += 2) {
     const entry = ids[i + 1]
@@ -761,11 +760,9 @@ function moduleContextFactory(
     } else {
       id = () => entry as ModuleId
       if (mode === ModuleContextMode.Require) {
-        // inlined require implementation, which gives an ignored module empty exports
-        module = () =>
-          entry === undefined
-            ? {}
-            : getOrInstantiateModuleFromParent(entry, parentModule).exports
+        // Like `require()`, which has a different implementation when there are async modules. An
+        // ignored module has empty exports.
+        module = () => (entry === undefined ? {} : context.r(entry))
       } else if (entry === undefined) {
         module = () => Promise.resolve({})
       } else if (mode === ModuleContextMode.Import) {

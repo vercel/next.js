@@ -42,6 +42,28 @@ it('should keep returning the namespace from require of async ES modules', async
   expect(ns.x).toBe(1)
 })
 
+it('should return the raw value from require.context', async () => {
+  const context = require.context('./context', false, /\.js$/)
+  const promise = context('./async-value.js')
+  expect(promise).toBe(require('./context/async-value.js'))
+  expect(await promise).toEqual({ async: true })
+  expect(context('./sync-value.js')).toEqual({ sync: true })
+  const ns = await context('./async-esm.js')
+  expect(ns.default).toBe('default')
+  expect(ns.x).toBe(1)
+})
+
+it('should return the raw value from dynamic require expressions', async () => {
+  const load = (name) => require(`./context/${name}.js`)
+  const promise = load('async-value')
+  expect(promise).toBe(require('./context/async-value.js'))
+  expect(await promise).toEqual({ async: true })
+  expect(load('sync-value')).toEqual({ sync: true })
+  const ns = await load('async-esm')
+  expect(ns.default).toBe('default')
+  expect(ns.x).toBe(1)
+})
+
 // An unhandled rejection fails the test, so these also check that a rejected module is reported
 // only to its consumers.
 it('should reject require of rejected async modules', async () => {

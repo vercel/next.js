@@ -765,9 +765,10 @@ contextPrototype.r = commonJsRequire;
                 return entry;
             };
             if (mode === 0) {
-                // inlined require implementation, which gives an ignored module empty exports
+                // Like `require()`, which has a different implementation when there are async modules. An
+                // ignored module has empty exports.
                 module = function module() {
-                    return entry === undefined ? {} : getOrInstantiateModuleFromParent(entry, parentModule).exports;
+                    return entry === undefined ? {} : context.r(entry);
                 };
             } else if (entry === undefined) {
                 module = function module() {
@@ -793,7 +794,6 @@ contextPrototype.r = commonJsRequire;
     };
     var mode = arguments.length > 1 && arguments[1] !== void 0 ? arguments[1] : 0;
     var context = this;
-    var parentModule = this.m;
     var map = {};
     for(var i = 0; i < ids.length; i += 2)_loop(i);
     function moduleContext(id) {
