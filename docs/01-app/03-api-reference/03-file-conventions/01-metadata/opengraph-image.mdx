@@ -21,6 +21,16 @@ These rules apply to both static image files and generated images, following [me
 
 For example, if `app/blog/page.tsx` sets `openGraph.images` to `['/custom-og.png']`, the page uses `/custom-og.png` even when `app/blog/opengraph-image.png` exists.
 
+## How Next.js resolves image URLs
+
+When an `opengraph-image` or `twitter-image` file supplies the image, Next.js chooses the base URL for `og:image` or `twitter:image` by environment. This applies to both image files and images generated with code.
+
+- **Development (`next dev`)**: Next.js uses `localhost` and the dev server's port, even if you set [`metadataBase`](/docs/app/api-reference/functions/generate-metadata#metadatabase).
+- **Vercel Preview**: Next.js uses the HTTPS origin from `VERCEL_BRANCH_URL`, then `VERCEL_URL` if the branch URL is unavailable. Either takes precedence over `metadataBase`.
+- **Otherwise**: Next.js uses `metadataBase` if you set it. Without it, Next.js uses `VERCEL_PROJECT_PRODUCTION_URL` when available, then falls back to `localhost`.
+
+Relative URLs you set explicitly in `openGraph.images`, `twitter.images`, `openGraph.url`, or `alternates.canonical` still use your configured `metadataBase`.
+
 ## Image files (.jpg, .png, .gif)
 
 Use an image file to set a route segment's shared image by placing an `opengraph-image` or `twitter-image` image file in the segment.
