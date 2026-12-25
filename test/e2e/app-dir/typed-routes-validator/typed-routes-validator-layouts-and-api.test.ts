@@ -85,6 +85,26 @@ describe('typed-routes-validator', () => {
       expect(exitCode).toBe(0)
     })
 
+    it('should skip colocated test and mock files in Pages Router validation', async () => {
+      await next.patchFile(
+        'pages/api/valid-api.test.ts',
+        `
+    export const testHelper = true
+            `
+      )
+      await next.patchFile(
+        'pages/api/__tests__/helper.ts',
+        `
+    export const nestedTestHelper = true
+            `
+      )
+
+      const { exitCode } = await next.build()
+      await next.deleteFile('pages/api/valid-api.test.ts')
+      await next.deleteFile('pages/api/__tests__/helper.ts')
+      expect(exitCode).toBe(0)
+    })
+
     it('should fail type checking with invalid API route exports', async () => {
       await next.patchFile(
         'pages/api/invalid-api.ts',
