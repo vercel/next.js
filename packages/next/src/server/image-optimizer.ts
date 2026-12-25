@@ -1163,6 +1163,7 @@ type ImageOptimizerNextConfig = {
     | 'imgOptConcurrency'
     | 'imgOptOperationCache'
     | 'imgOptMaxInputPixels'
+    | 'imgOptMaxPngChunksBeforeIdat'
     | 'imgOptSequentialRead'
     | 'imgOptTimeoutInSeconds'
     | 'imgOptMozjpeg'
@@ -1195,6 +1196,8 @@ export function getImageOptimizerTransformOptions(
     concurrency: nextConfig.experimental.imgOptConcurrency,
     operationCache: nextConfig.experimental.imgOptOperationCache,
     maxInputPixels: nextConfig.experimental.imgOptMaxInputPixels,
+    maxPngChunksBeforeIdat:
+      nextConfig.experimental.imgOptMaxPngChunksBeforeIdat,
     sequentialRead: nextConfig.experimental.imgOptSequentialRead,
     timeoutInSeconds: nextConfig.experimental.imgOptTimeoutInSeconds,
     mozjpeg: nextConfig.experimental.imgOptMozjpeg,
