@@ -375,18 +375,39 @@ describe('segment cache (revalidation)', () => {
       }
     )
 
+    const revalidateByPath = await browser.elementById('revalidate-by-path')
+
     // Install fake timers and pause the clock so the 300ms cooldown
     // setTimeout in the browser is frozen until we explicitly advance it.
+    // Do not wrap the click in `act()` while the clock is paused, because
+    // `router-act` waits on `requestIdleCallback`, which Playwright freezes
+    // alongside `setTimeout`.
     const now = Date.now()
     await page.clock.install({ time: now })
     await page.clock.pauseAt(now)
 
+    await page.evaluate(() => {
+      const origSetTimeout = window.setTimeout
+      const win = window as Window & { __cooldownScheduled?: Promise<void> }
+      win.__cooldownScheduled = new Promise<void>((resolve) => {
+        window.setTimeout = ((...args: Parameters<typeof setTimeout>) => {
+          if (args[1] === 300) {
+            window.setTimeout = origSetTimeout
+            resolve()
+          }
+          return Reflect.apply(origSetTimeout, window, args)
+        }) as typeof setTimeout
+      })
+    })
+
     // Perform an action that calls revalidatePath. This triggers a 300ms
     // cooldown before any new prefetch requests can be made.
-    await act(async () => {
-      const revalidateByPath = await browser.elementById('revalidate-by-path')
-      await revalidateByPath.click()
-    })
+    await revalidateByPath.click()
+    await page.evaluate(
+      () =>
+        (window as Window & { __cooldownScheduled?: Promise<void> })
+          .__cooldownScheduled
+    )
 
     // The cooldown timer is frozen, so no prefetch should have occurred.
     TestLog.assert([])
@@ -395,21 +416,19 @@ describe('segment cache (revalidation)', () => {
     await page.clock.fastForward(150)
     TestLog.assert([])
 
-    // Advance past the cooldown (300ms total). This fires the cooldown
-    // callback, which triggers a re-prefetch. Use act() to intercept
-    // the prefetch request and ensure the response is fully delivered
-    // to the browser.
+    // Advance past the cooldown (300ms total) and resume the clock so
+    // `act()`'s `requestIdleCallback` can settle while intercepting the
+    // re-prefetch request.
     await act(
       async () => {
         await page.clock.fastForward(150)
+        await page.clock.resume()
       },
       {
         includes: 'random-greeting [1]',
       }
     )
     TestLog.assert(['REQUEST: random-greeting'])
-
-    await page.clock.resume()
 
     // Navigate to the target page.
     await act(async () => {
