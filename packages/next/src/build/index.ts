@@ -1403,7 +1403,7 @@ export default async function build(
   NextBuildContext.isCompileMode = isCompileMode
   NextBuildContext.analyze = analyze
   const buildStartTime = Date.now()
-  // Inherited by the static workers, see `getBuildStartTime` in patch-fetch.
+  // Inherited by the static workers, see `createIncrementalCache`.
   process.env.__NEXT_BUILD_START_TIME = String(buildStartTime)
   let appType: RoutesManifest['appType']
 

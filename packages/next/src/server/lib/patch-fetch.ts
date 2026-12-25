@@ -167,15 +167,6 @@ export function validateTags(tags: any[], description: string) {
   return validTags
 }
 
-/**
- * When the running `next build` started, in ms. Set by the build and inherited
- * by its static workers.
- */
-function getBuildStartTime(): number | undefined {
-  const startTime = process.env.__NEXT_BUILD_START_TIME
-  return startTime ? Number(startTime) : undefined
-}
-
 function trackFetchMetric(
   workStore: WorkStore,
   span: Span | undefined,
@@ -1114,9 +1105,7 @@ export function createPatchedFetcher(
               // An implicitly cached fetch is only shared between the workers of
               // one build. The cache directory outlives the build, so without
               // this the next build would prerender with the old response.
-              minLastModified: isImplicitBuildTimeCache
-                ? getBuildStartTime()
-                : undefined,
+              currentBuildOnly: isImplicitBuildTimeCache,
             })
 
             if (hasNoExplicitCacheConfig && workUnitStore) {

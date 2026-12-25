@@ -230,10 +230,10 @@ export interface GetIncrementalFetchCacheContext {
   tags?: string[]
   softTags?: string[]
   /**
-   * Treat entries written before this time (in ms) as a miss. Handled by Next.js
-   * itself, not passed to the cache handler.
+   * Treat entries written before the running build started as a miss. Handled by
+   * Next.js itself, not passed to the cache handler.
    */
-  minLastModified?: number
+  currentBuildOnly?: boolean
 }
 
 export interface GetIncrementalResponseCacheHandlerContext {

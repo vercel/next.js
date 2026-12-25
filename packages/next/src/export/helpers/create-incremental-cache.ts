@@ -57,6 +57,11 @@ export async function createIncrementalCache({
     })
   }
 
+  // Set by `next build` and inherited by its static workers. Read here and not in
+  // modules that cached functions import, such as patch-fetch: there it would
+  // become part of their durable cache keys, which must not change per build.
+  const buildStartTime = process.env.__NEXT_BUILD_START_TIME
+
   let previewProps = {
     previewModeEncryptionKey: '',
     previewModeId: '',
@@ -79,6 +84,7 @@ export async function createIncrementalCache({
     serverDistDir: path.join(distDir, 'server'),
     CurCacheHandler: CacheHandler,
     minimalMode: hasNextSupport,
+    buildStartTime: buildStartTime ? Number(buildStartTime) : undefined,
   })
 
   // TODO(as-any): pre-existing cast, not yet reviewed

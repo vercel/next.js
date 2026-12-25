@@ -193,6 +193,9 @@ export class IncrementalCache implements IncrementalCacheType {
   private readonly cacheControls: SharedCacheControls
   private readonly locales?: readonly string[]
 
+  /** When the running `next build` started, in ms. Only set during a build. */
+  private readonly buildStartTime?: number
+
   constructor({
     fs,
     dev,
@@ -207,6 +210,7 @@ export class IncrementalCache implements IncrementalCacheType {
     CurCacheHandler,
     allowedRevalidateHeaderKeys,
     locales,
+    buildStartTime,
   }: {
     fs?: CacheFs
     dev: boolean
@@ -221,6 +225,7 @@ export class IncrementalCache implements IncrementalCacheType {
     prerenderManifest: DeepReadonly<PrerenderManifestRuntime>
     fetchCacheKeyPrefix?: string
     CurCacheHandler?: typeof CacheHandler
+    buildStartTime?: number
   }) {
     this.hasCustomCacheHandler = Boolean(CurCacheHandler)
 
@@ -269,6 +274,7 @@ export class IncrementalCache implements IncrementalCacheType {
     this.allowedRevalidateHeaderKeys = allowedRevalidateHeaderKeys
     this.previewProps = previewProps
     this.prerenderManifest = prerenderManifest
+    this.buildStartTime = buildStartTime
     this.locales = locales
     this.cacheControls = new SharedCacheControls(
       this.prerenderManifest,
@@ -621,7 +627,7 @@ export class IncrementalCache implements IncrementalCacheType {
       storageKey = getRouteCacheKey(cacheKey, route)
       handlerContext = responseContext
     } else {
-      const { minLastModified, ...fetchContext } = ctx
+      const { currentBuildOnly, ...fetchContext } = ctx
       handlerContext = fetchContext
     }
     const cacheData = await this.cacheHandler?.get(storageKey, handlerContext)
@@ -638,8 +644,9 @@ export class IncrementalCache implements IncrementalCacheType {
       }
 
       if (
-        ctx.minLastModified !== undefined &&
-        (cacheData.lastModified || 0) < ctx.minLastModified
+        ctx.currentBuildOnly &&
+        this.buildStartTime !== undefined &&
+        (cacheData.lastModified || 0) < this.buildStartTime
       ) {
         if (IncrementalCache.debug) {
           console.log('IncrementalCache: entry from a previous build', cacheKey)
