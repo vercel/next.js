@@ -157,14 +157,18 @@ module.exports = nextConfig
 
 ### Using Node.js Native TypeScript Resolver for `next.config.ts`
 
-> **Note**: Available on Node.js v22.10.0+ and only when the feature is enabled. Next.js does not enable it.
-
-Next.js detects the [Node.js native TypeScript resolver](https://nodejs.org/api/typescript.html) via [`process.features.typescript`](https://nodejs.org/api/process.html#processfeaturestypescript), added in **v22.10.0**. When present, `next.config.ts` can use native ESM, including top‑level `await` and dynamic `import()`. This mechanism inherits the capabilities and limitations of Node's resolver.
-
-In Node.js versions **v22.18.0+**, `process.features.typescript` is enabled by default. For versions between **v22.10.0** and **22.17.x**, opt in with `NODE_OPTIONS=--experimental-transform-types`:
+To use Node.js native TypeScript resolution for `next.config.ts`, pass `--experimental-next-config-strip-types` to `next dev`, `next build`, or `next start`. For example, to use top-level `await` in `next.config.ts` during development, run:
 
 ```bash filename="Terminal"
-NODE_OPTIONS=--experimental-transform-types next <command>
+next dev --experimental-next-config-strip-types
+```
+
+Node.js must also have [native TypeScript support](https://nodejs.org/api/typescript.html) enabled. Next.js checks [`process.features.typescript`](https://nodejs.org/api/process.html#processfeaturestypescript) to detect this support. When it is enabled, `next.config.mts` uses the native resolver without the Next.js flag.
+
+On Node.js 22, native TypeScript support is enabled by default starting in v22.18.0. For v22.10.0 through v22.17.x, enable it with `NODE_OPTIONS=--experimental-transform-types`:
+
+```bash filename="Terminal"
+NODE_OPTIONS=--experimental-transform-types next dev --experimental-next-config-strip-types
 ```
 
 #### For CommonJS Projects (Default)
