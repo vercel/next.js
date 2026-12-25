@@ -122,15 +122,22 @@ function createWorker(
   const paramsJson = JSON.stringify(params)
   if (isSharedWorker) {
     url.searchParams.set('params', paramsJson)
-  } else {
-    url.hash = '#params=' + encodeURIComponent(paramsJson)
   }
 
   // Remove type: "module" from options since our worker entrypoint is not a module
   const options = workerOptions
     ? { ...workerOptions, type: undefined }
     : undefined
-  return new WorkerConstructor(url, options)
+  const worker = new WorkerConstructor(url, options)
+  if (!isSharedWorker) {
+    // Dedicated workers receive bootstrap params via postMessage instead of the
+    // URL fragment. In Chrome, a worker's `location` is its response URL, so a
+    // service worker serving the shared entrypoint from Cache Storage either
+    // drops the fragment (precached) or returns another worker's fragment
+    // (cached on first use).
+    worker.postMessage({ __turbopack_worker_params__: paramsJson })
+  }
+  return worker
 }
 
 /**

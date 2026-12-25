@@ -1,0 +1,1 @@
+self.postMessage('worker-b')
