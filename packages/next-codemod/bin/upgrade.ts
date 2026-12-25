@@ -809,10 +809,41 @@ async function suggestReactTypesCodemods(
   return runReactTypesCodemod
 }
 
-function writeOverridesField(
+export function findYarnWorkspaceRoot(startDir: string): string | null {
+  let currentDir = path.dirname(path.resolve(startDir))
+
+  while (true) {
+    const candidatePath = path.join(currentDir, 'package.json')
+    if (fs.existsSync(candidatePath)) {
+      try {
+        const candidatePkg = JSON.parse(fs.readFileSync(candidatePath, 'utf8'))
+        const workspaces = candidatePkg?.workspaces
+        if (
+          Array.isArray(workspaces) ||
+          (workspaces &&
+            typeof workspaces === 'object' &&
+            Array.isArray(workspaces.packages))
+        ) {
+          return candidatePath
+        }
+      } catch {
+        // Ignore unreadable/malformed ancestor package.json files and keep walking up.
+      }
+    }
+
+    const parentDir = path.dirname(currentDir)
+    if (parentDir === currentDir) {
+      return null
+    }
+    currentDir = parentDir
+  }
+}
+
+export function writeOverridesField(
   packageJson: any,
   packageManager: PackageManager,
-  overrides: Record<string, string>
+  overrides: Record<string, string>,
+  projectDir: string = cwd
 ) {
   const entries = Object.entries(overrides)
   // Avoids writing an empty overrides field into package.json
@@ -857,6 +888,26 @@ function writeOverridesField(
       }
     }
   } else if (packageManager === 'yarn') {
+    const workspaceRootPkgPath = findYarnWorkspaceRoot(projectDir)
+    if (workspaceRootPkgPath) {
+      // Yarn ignores `resolutions` in child workspaces (YN0057); write them to
+      // the workspace root package.json instead.
+      const rootPackageJson = JSON.parse(
+        fs.readFileSync(workspaceRootPkgPath, 'utf8')
+      )
+      if (!rootPackageJson.resolutions) {
+        rootPackageJson.resolutions = {}
+      }
+      for (const [key, value] of entries) {
+        rootPackageJson.resolutions[key] = value
+      }
+      fs.writeFileSync(
+        workspaceRootPkgPath,
+        JSON.stringify(rootPackageJson, null, 2) + '\n'
+      )
+      return
+    }
+
     if (!packageJson.resolutions) {
       packageJson.resolutions = {}
     }
