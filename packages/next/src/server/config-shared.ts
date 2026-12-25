@@ -865,6 +865,10 @@ export interface ExperimentalConfig {
     algorithm?: SubresourceIntegrityAlgorithm
   }
 
+  inlineScriptHashes?: {
+    algorithm?: SubresourceIntegrityAlgorithm
+  }
+
   webVitalsAttribution?: Array<(typeof WEB_VITALS)[number]>
 
   /**
@@ -2847,6 +2851,7 @@ export interface NextConfigRuntime {
     | 'caseSensitiveRoutes'
     | 'validateRSCRequestHeaders'
     | 'sri'
+    | 'inlineScriptHashes'
     | 'useSkewCookie'
     | 'preloadEntriesOnStart'
     | 'hideLogsAfterAbort'
@@ -2920,6 +2925,7 @@ export function getNextConfigRuntime(
     caseSensitiveRoutes: ex.caseSensitiveRoutes,
     validateRSCRequestHeaders: ex.validateRSCRequestHeaders,
     sri: ex.sri,
+    inlineScriptHashes: ex.inlineScriptHashes,
     useSkewCookie: ex.useSkewCookie,
     preloadEntriesOnStart: ex.preloadEntriesOnStart,
     hideLogsAfterAbort: ex.hideLogsAfterAbort,
