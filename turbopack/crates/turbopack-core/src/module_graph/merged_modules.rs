@@ -13,8 +13,8 @@ use turbo_tasks::{FxIndexMap, FxIndexSet, ResolvedVc, TryFlatJoinIterExt, TryJoi
 
 use crate::{
     chunk::{
-        ChunkableModule, ChunkingType, MergeableModule, MergeableModuleExposure, MergeableModules,
-        MergeableModulesExposed,
+        ChunkableModule, ChunkingType, Mergeability, MergeableModule, MergeableModuleExposure,
+        MergeableModules, MergeableModulesExposed,
     },
     module::Module,
     module_graph::{GraphTraversalAction, ModuleGraph, RefData, SingleModuleGraphNode},
@@ -228,22 +228,26 @@ pub async fn compute_merged_modules(module_graph: Vc<ModuleGraph>) -> Result<Vc<
             FxHashSet::with_capacity_and_hasher(module_count, Default::default());
 
         let inner_span = tracing::info_span!("collect mergeable modules");
-        let mergeable = module_graph
+        let mergeable_modules = module_graph
             .iter_reachable_nodes()?
             .map(async |(idx, node)| {
                 match node {
                     SingleModuleGraphNode::Module(module) => {
-                        // Read the eagerly-resolved `is_mergeable` from the graph. The graph must
+                        // Read the eagerly-resolved `mergeability` from the graph. The graph must
                         // be built with `ModuleGraphOptions::include_mergeable` (we enable it
                         // wherever the chunking context merges modules), so a missing value is a
-                        // misconfigured graph; `node_is_mergeable` bails rather than silently
+                        // misconfigured graph; `node_mergeability` bails rather than silently
                         // treating everything as non-mergeable.
                         // Tracked read: the producing task was resolved at graph construction, so
                         // this is cheap while still depending on the value correctly.
-                        let is_mergeable = module_graph
-                            .node_is_mergeable(idx)?
+                        let mergeability = module_graph
+                            .node_mergeability(idx)?
                             .context("Module nodes always have mergeability when collected")?;
-                        Ok(is_mergeable.await?.then_some(*module))
+                        Ok(match *mergeability.await? {
+                            Mergeability::NotMergeable => None,
+                            Mergeability::Mergeable => Some((*module, false)),
+                            Mergeability::MergeableWithDefaultBinding => Some((*module, true)),
+                        })
                     }
                     // VisitedModule nodes belong to a parent graph; their mergeability was already
                     // accounted for there.
@@ -252,8 +256,15 @@ pub async fn compute_merged_modules(module_graph: Vc<ModuleGraph>) -> Result<Vc<
             })
             .try_flat_join()
             .instrument(inner_span)
-            .await?
+            .await?;
+        // The mergeable modules where only the `default` export can be bound directly.
+        let default_binding_only = mergeable_modules
+            .iter()
+            .filter_map(|&(module, default_binding_only)| default_binding_only.then_some(module))
+            .collect::<FxHashSet<_>>();
+        let mergeable = mergeable_modules
             .into_iter()
+            .map(|(module, _)| module)
             .collect::<FxHashSet<_>>();
 
         // Pre-fetch async status for all mergeable modules using keyed access to avoid
@@ -670,16 +681,18 @@ pub async fn compute_merged_modules(module_graph: Vc<ModuleGraph>) -> Result<Vc<
                     // necessarily needed for browser),
                     exposed_modules_imported.insert(module);
                 }
-                if parent_info.is_some_and(|(_, r)| {
-                    matches!(
-                        r.binding_usage.export,
-                        ExportUsage::All
-                            | ExportUsage::PartialNamespaceObject(_)
-                            | ExportUsage::Passthrough { .. }
-                    )
+                if parent_info.is_some_and(|(_, r)| match &r.binding_usage.export {
+                    ExportUsage::All
+                    | ExportUsage::PartialNamespaceObject(_)
+                    | ExportUsage::Passthrough { .. } => true,
+                    ExportUsage::Named(name) => {
+                        name != "default" && default_binding_only.contains(&module)
+                    }
+                    ExportUsage::Evaluation => false,
                 }) {
                     // This module needs to be exposed:
                     // - namespace import from another group
+                    // - named import that can't be bound directly
                     exposed_modules_namespace.insert(module);
                 }
                 Ok(())

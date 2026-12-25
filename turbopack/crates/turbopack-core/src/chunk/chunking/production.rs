@@ -55,7 +55,7 @@ pub async fn make_production_chunks(
         let heuristics = &*heuristics;
         // Merged modules only exist when module merging is enabled; computing `merged_modules()`
         // otherwise would force the (potentially expensive) merge analysis — and the module graph
-        // isn't even built to support it (it only collects `is_mergeable` when merging is on). So
+        // isn't even built to support it (it only collects `mergeability` when merging is on). So
         // only resolve it when merging is enabled; the lookup below is only reached for modules
         // that were merged away, which can't happen when merging is off.
         let merged_modules = if *(*split_context.chunking_context)

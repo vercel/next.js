@@ -94,8 +94,8 @@ use turbo_tasks_fs::{FileJsonContent, FileSystemPath, glob::Glob, rope::Rope};
 use turbopack_core::{
     chunk::{
         AsyncModuleInfo, ChunkItem, ChunkableModule, ChunkingContext, EvaluatableAsset,
-        MergeableModule, MergeableModuleExposure, MergeableModules, MergeableModulesExposed,
-        ModuleChunkItemIdExt, ModuleId,
+        Mergeability, MergeableModule, MergeableModuleExposure, MergeableModules,
+        MergeableModulesExposed, ModuleChunkItemIdExt, ModuleId,
     },
     compile_time_info::CompileTimeInfo,
     context::AssetContext,
@@ -1033,21 +1033,30 @@ impl EcmascriptChunkPlaceable for EcmascriptModuleAsset {
 #[turbo_tasks::value_impl]
 impl MergeableModule for EcmascriptModuleAsset {
     #[turbo_tasks::function]
-    async fn is_mergeable(self: ResolvedVc<Self>) -> Result<Vc<bool>> {
-        match &*self.get_exports().await? {
-            EcmascriptExports::EsmExports(_) => {}
+    async fn mergeability(self: ResolvedVc<Self>) -> Result<Vc<Mergeability>> {
+        let mergeability = match &*self.get_exports().await? {
+            EcmascriptExports::EsmExports(_) => Mergeability::Mergeable,
             // A single top-level `__turbopack_export_value__(expr)` is merged like
-            // `export default expr`.
+            // `export default expr`. Other exports are properties of the value, which are read
+            // through the runtime namespace.
             EcmascriptExports::Value
                 if compute_ecmascript_module_exports(*self, None)
                     .await?
-                    .mergeable_export_value => {}
-            _ => return Ok(Vc::cell(false)),
-        }
+                    .mergeable_export_value =>
+            {
+                Mergeability::MergeableWithDefaultBinding
+            }
+            _ => return Ok(Mergeability::NotMergeable.cell()),
+        };
 
         // A direct `eval` can access module bindings by name, which breaks when merging
         // renames them.
-        Ok(Vc::cell(!self.analyze().await?.has_direct_eval))
+        Ok(if self.analyze().await?.has_direct_eval {
+            Mergeability::NotMergeable
+        } else {
+            mergeability
+        }
+        .cell())
     }
 
     #[turbo_tasks::function]
@@ -2024,16 +2033,22 @@ struct ScopeHoistingOptions<'a> {
 
 /// Lowers the single top-level `__turbopack_export_value__(expr);` statement of a merged module
 /// (see [`find_export_value_statement`]) like `export default expr`, to
-/// `const __TURBOPACK__default__export__ = expr;` followed by
+/// `const __TURBOPACK__default__export__ = expr;`. If the module is exposed, it is followed by
 /// `__turbopack_export_value__(__TURBOPACK__default__export__, <module id>);`.
 ///
-/// `default` imports from the other modules of the group bind to the declaration. The value is
-/// still registered under the module id, so `require()`, `import()` and the other imports, which
-/// use the runtime namespace, keep working.
+/// `default` imports from the other modules of the group bind to the declaration. Everything else
+/// (`require()`, `import()`, and named and namespace imports) uses the value registered under the
+/// module id. Named imports from within the group expose the module too, see
+/// [`Mergeability::MergeableWithDefaultBinding`].
+///
+/// Registering the value also creates its namespace, which enumerates the properties of the value
+/// and its prototypes. This is intentionally skipped along with the registration, even though it is
+/// observable when the value is a `Proxy`.
 struct ExportValueLowering {
     /// The span of the statement, which identifies it after the code generations.
     span: Span,
-    module_id: ModuleId,
+    /// The id to register the value under, or `None` if the module isn't exposed.
+    module_id: Option<ModuleId>,
     /// Whether `const` can be used, otherwise `var` is used (like for `export default`).
     supports_block_scoping: bool,
 }
@@ -2045,6 +2060,7 @@ impl ExportValueLowering {
         eval_context: &EvalContext,
         module: ResolvedVc<Box<dyn EcmascriptChunkPlaceable>>,
         chunking_context: Vc<Box<dyn ChunkingContext>>,
+        skip_module_exports: bool,
     ) -> Result<Self> {
         // Only modules with such a statement are mergeable.
         let span = GLOBALS
@@ -2061,7 +2077,11 @@ impl ExportValueLowering {
         }
         Ok(Self {
             span,
-            module_id: module.chunk_item_id(chunking_context).await?,
+            module_id: if skip_module_exports {
+                None
+            } else {
+                Some(module.chunk_item_id(chunking_context).await?)
+            },
             supports_block_scoping: *chunking_context
                 .environment()
                 .runtime_versions()
@@ -2088,8 +2108,9 @@ impl ExportValueLowering {
                 let ModuleItem::Stmt(stmt) = &mut module.body[index] else {
                     bail!("export value statement is not a statement");
                 };
-                let register = self.lower(stmt)?;
-                module.body.insert(index + 1, ModuleItem::Stmt(register));
+                if let Some(register) = self.lower(stmt)? {
+                    module.body.insert(index + 1, ModuleItem::Stmt(register));
+                }
             }
             Program::Script(script) => {
                 let index = script
@@ -2097,15 +2118,17 @@ impl ExportValueLowering {
                     .iter()
                     .position(|stmt| stmt.span() == self.span)
                     .context("export value statement not found")?;
-                let register = self.lower(&mut script.body[index])?;
-                script.body.insert(index + 1, register);
+                if let Some(register) = self.lower(&mut script.body[index])? {
+                    script.body.insert(index + 1, register);
+                }
             }
         }
         Ok(())
     }
 
-    /// Replaces `stmt` with the declaration and returns the registration statement.
-    fn lower(&self, stmt: &mut Stmt) -> Result<Stmt> {
+    /// Replaces `stmt` with the declaration and returns the registration statement, if the module
+    /// is exposed.
+    fn lower(&self, stmt: &mut Stmt) -> Result<Option<Stmt>> {
         let Stmt::Expr(ExprStmt { expr, .. }) = stmt else {
             bail!("export value statement is not an expression statement");
         };
@@ -2117,17 +2140,19 @@ impl ExportValueLowering {
         };
         let init = arg.expr.take();
         let binding = Ident::from(Self::default_export_id());
-        let register = Stmt::Expr(ExprStmt {
-            span: DUMMY_SP,
-            expr: Box::new(Expr::Call(CallExpr {
+        let register = self.module_id.as_ref().map(|module_id| {
+            Stmt::Expr(ExprStmt {
                 span: DUMMY_SP,
-                callee: callee.take(),
-                args: vec![
-                    Expr::Ident(binding.clone()).into(),
-                    module_id_to_lit(&self.module_id).into(),
-                ],
-                ..Default::default()
-            })),
+                expr: Box::new(Expr::Call(CallExpr {
+                    span: DUMMY_SP,
+                    callee: callee.take(),
+                    args: vec![
+                        Expr::Ident(binding.clone()).into(),
+                        module_id_to_lit(module_id).into(),
+                    ],
+                    ..Default::default()
+                })),
+            })
         });
 
         *stmt = Stmt::Decl(Decl::Var(Box::new(VarDecl {
@@ -2179,6 +2204,7 @@ async fn process_parse_result(
                         is_import_mark,
                         globals,
                     };
+                    let skip_module_exports = ctx.skip_module_exports();
                     let (code_gens, ast_paths) =
                         options.unwrap().merged_code_gens(ctx, eval_context).await?;
 
@@ -2192,6 +2218,7 @@ async fn process_parse_result(
                                 eval_context,
                                 scope_hoisting_options.module,
                                 *options.unwrap().chunking_context,
+                                skip_module_exports,
                             )
                             .await?,
                         )

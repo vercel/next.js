@@ -18,7 +18,7 @@ use bincode::{Decode, Encode};
 use serde::{Deserialize, Serialize};
 use turbo_rcstr::RcStr;
 use turbo_tasks::{
-    NonLocalValue, OrderedAutoSet, ReadRef, ResolvedVc, Upcast, ValueToString, Vc,
+    NonLocalValue, OrderedAutoSet, ReadRef, ResolvedVc, Upcast, ValueDefault, ValueToString, Vc,
     debug::ValueDebugFormat,
 };
 use turbo_tasks_hash::DeterministicHash;
@@ -165,6 +165,29 @@ pub trait ChunkableModule: Module {
     ) -> Vc<Box<dyn ChunkItem>>;
 }
 
+/// Whether a module can be merged with other modules (scope hoisting), and how the other modules of
+/// the group can use its exports.
+#[turbo_tasks::value(shared)]
+#[derive(Copy, Clone, Debug, Default)]
+pub enum Mergeability {
+    #[default]
+    NotMergeable,
+    /// The other modules of the group can bind to every export directly.
+    Mergeable,
+    /// The other modules of the group can bind to the `default` export directly, but read all other
+    /// exports from the namespace object. Using one of these exposes the module (see
+    /// [`MergeableModuleExposure::Internal`]).
+    MergeableWithDefaultBinding,
+}
+
+#[turbo_tasks::value_impl]
+impl ValueDefault for Mergeability {
+    #[turbo_tasks::function]
+    fn value_default() -> Vc<Self> {
+        Mergeability::default().cell()
+    }
+}
+
 /// A [Module] that can be merged with other [Module]s (to perform scope hoisting)
 // TODO currently this is only used for ecmascript modules, and with the current API cannot be used
 // with other module types (as a MergeableModule cannot prevent itself from being merged with other
@@ -174,8 +197,8 @@ pub trait MergeableModule: Module {
     /// Even though MergeableModule is implemented, this allows a dynamic condition to determine
     /// mergeability
     #[turbo_tasks::function]
-    fn is_mergeable(self: Vc<Self>) -> Vc<bool> {
-        Vc::cell(true)
+    fn mergeability(self: Vc<Self>) -> Vc<Mergeability> {
+        Mergeability::Mergeable.cell()
     }
 
     /// Create a new module representing the merged content of the given `modules`.
@@ -214,10 +237,11 @@ impl MergeableModules {
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Encode, Decode)]
 pub enum MergeableModuleExposure {
     // This module is only used from within the current group, and only individual exports are
-    // used (and no namespace object is required).
+    // used that can be bound directly (and no namespace object is required).
     None,
-    // This module is only used from within the current group, and but the namespace object is
-    // needed.
+    // This module is only used from within the current group, but the namespace object is needed
+    // (also for exports that can't be bound directly, see
+    // [`Mergeability::MergeableWithDefaultBinding`]).
     Internal,
     // The exports of this module are read from outside this group (necessitating a namespace
     // object anyway).
