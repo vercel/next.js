@@ -30,6 +30,23 @@ const MIDDLEWARE_TYPE_IMPORT_MAP = {
   MiddlewareConfig: 'ProxyConfig',
 }
 
+// Client-only React APIs that fail under the `react-server` export condition used by `proxy`.
+const CLIENT_ONLY_REACT_APIS = new Set([
+  'createContext',
+  'useState',
+  'useEffect',
+  'useContext',
+  'useReducer',
+  'useRef',
+  'useLayoutEffect',
+  'useInsertionEffect',
+  'Component',
+  'PureComponent',
+])
+
+// Packages that rely on client React APIs or Pages Router client runtime.
+const CLIENT_ONLY_IMPORT_SOURCES = ['next/router', 'react-dom', '@trpc/next']
+
 export default function transformer(file: FileInfo) {
   const j = createParserFromPath(file.path)
   const root = j(file.source)
@@ -67,6 +84,8 @@ export default function transformer(file: FileInfo) {
     // Remove runtime segment config
     const runtimeChanges = removeRuntimeConfig(root, j)
     hasChanges = hasChanges || runtimeChanges
+
+    warnUnsupportedProxyImports(root, j, file.path)
   }
 
   if (isNextConfig) {
@@ -86,6 +105,64 @@ export default function transformer(file: FileInfo) {
   }
 
   return source
+}
+
+function warnUnsupportedProxyImports(
+  root: Collection<any>,
+  j: API['j'],
+  filePath: string
+): void {
+  const flaggedImports: string[] = []
+
+  root.find(j.ImportDeclaration).forEach((importPath: ASTPath<any>) => {
+    const source = importPath.node.source?.value
+    if (typeof source !== 'string') {
+      return
+    }
+    if (importPath.node.importKind === 'type') {
+      return
+    }
+
+    if (
+      CLIENT_ONLY_IMPORT_SOURCES.some(
+        (pkg) => source === pkg || source.startsWith(`${pkg}/`)
+      )
+    ) {
+      flaggedImports.push(source)
+      return
+    }
+
+    if (source === 'react') {
+      const specifiers = importPath.node.specifiers ?? []
+      const clientApis = specifiers
+        .filter((spec: unknown) => {
+          if (!j.ImportSpecifier.check(spec)) {
+            return false
+          }
+          const specImportKind =
+            'importKind' in spec
+              ? (spec as { importKind?: string }).importKind
+              : undefined
+          return (
+            specImportKind !== 'type' &&
+            CLIENT_ONLY_REACT_APIS.has(spec.imported?.name)
+          )
+        })
+        .map((spec) =>
+          j.ImportSpecifier.check(spec) ? spec.imported.name : ''
+        )
+        .filter(Boolean)
+      if (clientApis.length > 0) {
+        flaggedImports.push(`react (${clientApis.join(', ')})`)
+      }
+    }
+  })
+
+  if (flaggedImports.length > 0) {
+    console.warn(
+      `Warning: "${filePath}" imports ${flaggedImports.join(', ')}, which may fail in proxy under the "react-server" condition. Move client-only or Pages Router helpers out of modules imported by proxy.`
+    )
+  }
 }
 
 function checkForNextServerTypeImports(
