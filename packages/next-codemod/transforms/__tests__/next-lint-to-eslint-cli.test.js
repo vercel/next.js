@@ -520,8 +520,25 @@ describe('next-lint-to-eslint-cli', () => {
         "
       `)
 
-      // Run transformer (now async)
-      await transformer([testDir], { skipInstall: true })
+      const warnSpy = jest.spyOn(console, 'warn')
+      const logSpy = jest.spyOn(console, 'log')
+      try {
+        // Run transformer (now async)
+        await transformer([testDir], { skipInstall: true })
+
+        expect(warnSpy).not.toHaveBeenCalledWith(
+          expect.anything(),
+          expect.stringContaining('Manual migration required')
+        )
+        expect(logSpy).not.toHaveBeenCalledWith(
+          expect.stringContaining(
+            'Could not automatically update the existing flat config'
+          )
+        )
+      } finally {
+        warnSpy.mockRestore()
+        logSpy.mockRestore()
+      }
 
       // Check AFTER state - eslint.config.mjs was created and transformed
       const actualConfig = fs.readFileSync(
