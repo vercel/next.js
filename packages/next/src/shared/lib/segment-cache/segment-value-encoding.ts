@@ -61,13 +61,21 @@ export function appendSegmentRequestKeyPart(
 // by default for compactness, and for easier debugging.
 const simpleParamValueRegex = /^[a-zA-Z0-9\-_@]+$/
 
+const utf8Encoder = new TextEncoder()
+
 function encodeToFilesystemAndURLSafeString(value: string) {
   if (simpleParamValueRegex.test(value)) {
     return value
   }
-  // If there are any unsafe characters, base64url-encode the entire value.
+  // If there are any unsafe characters, UTF-8 encode then base64url-encode
+  // the entire value (`btoa` throws on characters outside Latin-1).
   // We also add a ! prefix so it doesn't collide with the simple case.
-  const base64url = btoa(value)
+  const bytes = utf8Encoder.encode(value)
+  let binary = ''
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i])
+  }
+  const base64url = btoa(binary)
     .replace(/\+/g, '-') // Replace '+' with '-'
     .replace(/\//g, '_') // Replace '/' with '_'
     .replace(/=+$/, '') // Remove trailing '='
