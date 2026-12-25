@@ -96,11 +96,11 @@ By skipping or partially prefetching dynamic routes, Next.js avoids unnecessary 
   height="748"
 />
 
-> **With Partial Prefetching enabled** ([`partialPrefetching: true`](/docs/app/api-reference/config/next-config-js/partialPrefetching)): the default changes. A link prefetches the route's [App Shell](/docs/app/glossary#app-shell) instead, for both static and dynamic routes. Links to the same route share one App Shell, so a long list of links to `/blog/[slug]` prefetches it once.
-
-> **Good to know:** See the [Prefetching guide](/docs/app/guides/prefetching) for the full behavior, including how to control prefetching per link and how it changes when you adopt [Partial Prefetching](/docs/app/guides/adopting-partial-prefetching). To include URL-dependent content in a link's prefetch, see [Optimizing prefetching](/docs/app/guides/optimizing-prefetching).
-
 To improve the navigation experience to dynamic routes, you can use [streaming](#streaming).
+
+With [Partial Prefetching](/docs/app/guides/adopting-partial-prefetching) enabled, `<Link>` prefetches the route's [App Shell](/docs/app/glossary#app-shell) by default, for both static and dynamic routes. Links to the same route share one App Shell, so a long list of links to `/blog/[slug]` prefetches it once.
+
+See [Prefetching](/docs/app/guides/prefetching) for the full behavior, including how to control prefetching per link. To include URL-dependent content in a link's prefetch, see [Optimizing prefetching](/docs/app/guides/optimizing-prefetching).
 
 ### Streaming
 
@@ -275,8 +275,6 @@ A navigation that only updates search params can keep the current page visible u
 
 You can opt out of prefetching by setting the `prefetch` prop to `false` on the `<Link>` component. This is useful to avoid unnecessary usage of resources when rendering large lists of links (e.g. an infinite scroll table).
 
-> **With Partial Prefetching enabled**: don't disable prefetching for large lists of links. The links share one [App Shell](/docs/app/glossary#app-shell), and `prefetch={false}` turns that off too, so there may be nothing ready to show when the user clicks. Keep the default instead.
-
 ```tsx
 <Link prefetch={false} href="/blog">
   Blog
@@ -338,7 +336,11 @@ function HoverPrefetchLink({ href, children }) {
 }
 ```
 
-With [Partial Prefetching](/docs/app/guides/adopting-partial-prefetching), use `prefetch={active ? true : 'auto'}` instead, which keeps the App Shell prefetched before the user hovers. See [Hover-triggered prefetch](/docs/app/guides/prefetching#hover-triggered-prefetch).
+#### With Partial Prefetching
+
+When [Partial Prefetching](/docs/app/guides/adopting-partial-prefetching) is enabled, keep the default for large lists of links. Links to the same route share one [App Shell](/docs/app/glossary#app-shell), and `prefetch={false}` turns that off too, so there may be nothing ready to show when the user clicks.
+
+To prefetch more when the user hovers, use `prefetch={active ? true : 'auto'}` in the example above. See [Hover-triggered prefetch](/docs/app/guides/prefetching#hover-triggered-prefetch).
 
 ### Hydration not completed
 
