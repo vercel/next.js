@@ -2479,16 +2479,6 @@ type PreparedAppPageRender = {
 
 type GenerateRequestId = (requestUrl: string) => string | Promise<string>
 
-const generateRenderRequestId = (): string => {
-  if (process.env.NEXT_RUNTIME === 'edge') {
-    return crypto.randomUUID()
-  } else {
-    return (
-      require('next/dist/compiled/nanoid') as typeof import('next/dist/compiled/nanoid')
-    ).nanoid()
-  }
-}
-
 const generatePrerenderRequestId: GenerateRequestId = async (requestUrl) => {
   return Buffer.from(
     await crypto.subtle.digest('SHA-1', Buffer.from(requestUrl))
@@ -3191,7 +3181,7 @@ async function renderToHTMLOrFlightImpl(
     interpolatedParams,
     fallbackRouteParams,
     routeMatch,
-    generateRenderRequestId,
+    () => crypto.randomUUID(),
     getMissingPrefetchHintPolicy(
       renderOpts.isBuildTimePrerendering ?? false,
       false,
@@ -5129,7 +5119,7 @@ async function runDevValidationTrace<T>(
   }
 
   const identity = {
-    requestId: generateRenderRequestId(),
+    requestId: crypto.randomUUID(),
     htmlRequestId: ctx.htmlRequestId,
     url: ctx.url.href,
   }

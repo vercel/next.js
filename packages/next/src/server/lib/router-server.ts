@@ -105,7 +105,6 @@ import {
   NEXT_HTML_REQUEST_ID_HEADER,
   NEXT_REQUEST_ID_HEADER,
 } from '../../client/components/app-router-headers'
-import { nanoid } from 'next/dist/compiled/nanoid'
 import { filterInvalidDevRequestIdHeaders } from './dev-request-id'
 import { resolveRequestInsightsIdentity } from './trace/request-insights-identity'
 import { waitForResponseToFinish } from '../app-render/wait-for-response'
@@ -460,7 +459,6 @@ export async function initialize(opts: {
           requestIdHeader: req.headers[NEXT_REQUEST_ID_HEADER],
           htmlRequestIdHeader: req.headers[NEXT_HTML_REQUEST_ID_HEADER],
           url: req.url,
-          createRequestId: nanoid,
         })
         addRequestMeta(req, 'requestInsightsIdentity', identity)
       }
