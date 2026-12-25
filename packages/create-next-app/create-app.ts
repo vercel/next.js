@@ -269,8 +269,6 @@ export async function createApp({
     // Examples don't get `experimental.agentFeedback` written to their config.
     generateAgentFiles(root, {
       agentFeedback: !example && agentFeedback,
-      // Examples can override the policy; next dev will sync their block.
-      agentUpgrade: !example,
     })
   }
 
