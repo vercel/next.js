@@ -65,5 +65,10 @@ export function AppRouterAnnouncer({ tree }: { tree: FlightRouterState }) {
     previousText.current = currentText
   }, [tree])
 
-  return portalNode ? createPortal(routeAnnouncement, portalNode) : null
+  return portalNode
+    ? createPortal(
+        <span key={routeAnnouncement}>{routeAnnouncement}</span>,
+        portalNode
+      )
+    : null
 }
