@@ -126,7 +126,7 @@ import type { ServerOnInstrumentationRequestError } from './app-render/types'
 import type { PrefetchHints } from '../shared/lib/app-router-types'
 import { RouteKind } from './route-kind'
 import { InvariantError } from '../shared/lib/invariant-error'
-import { AwaiterOnce } from './after/awaiter'
+import { createDeferredCloseAwaiter } from './after/awaiter'
 import { AsyncCallbackSet } from './lib/async-callback-set'
 import {
   initializeCacheHandlers,
@@ -601,15 +601,22 @@ export default class NextNodeServer extends BaseServer<
     try {
       // App Routes invoked here skip renderToResponseWithComponents. Compute
       // the same Vary and Next-URL policy without mutating `res` eagerly so
-      // buffered responses can pass `Vary` directly to `writeHead()`.
+      // buffered responses can pass `Vary` directly to `writeHead()`. Keep
+      // eager header mutation for custom servers, which may have wrapped
+      // ServerResponse.prototype.writeHead before Next.js loaded or inspect
+      // outgoing headers on response finish.
       if (
         requestMeta.match?.definition.kind === RouteKind.APP_ROUTE &&
         requestMeta.invokePath
       ) {
-        requestMeta.defaultVaryHeader = this.resolveAppRouteVaryHeader(
-          req,
-          requestMeta.invokePath
-        )
+        if (this.serverOptions.customServer) {
+          this.setVaryHeader(req, res, true, requestMeta.invokePath)
+        } else {
+          requestMeta.defaultVaryHeader = this.resolveAppRouteVaryHeader(
+            req,
+            requestMeta.invokePath
+          )
+        }
       }
       return entry.handler(req, res, {
         requestMeta,
@@ -2419,15 +2426,13 @@ export default class NextNodeServer extends BaseServer<
       )
     }
 
-    const awaiter = new AwaiterOnce({ onError: console.error })
+    const { waitUntil, awaiting } = createDeferredCloseAwaiter({
+      onError: console.error,
+    })
 
     // TODO(after): warn if the process exits before these are awaited
-    this.onServerClose(() => awaiter.awaiting())
+    this.onServerClose(awaiting)
 
-    ;(awaiter.waitUntil as unknown as Record<symbol, unknown>)[
-      Symbol.for('next.deferredCloseWaitUntil')
-    ] = true
-
-    return awaiter.waitUntil
+    return waitUntil
   }
 }

@@ -1113,6 +1113,89 @@ describe('sendResponse', () => {
     expect(await headRes.text()).toBe('')
   })
 
+  it('detects prototype-level ServerResponse.prototype.writeHead wrappers and retains defaultVaryHeader on pre-commit Response getter throws', async () => {
+    const defaultVary = 'rsc, next-router-state-tree'
+    const origProtoWriteHead = http.ServerResponse.prototype.writeHead
+    let protoWrapperSawVary: string | number | string[] | undefined
+
+    server = http.createServer(async (req, res) => {
+      const nodeReq = new NodeNextRequest(req)
+      const nodeRes = new NodeNextResponse(res)
+
+      if (req.url === '/proto-wrapped') {
+        await sendResponseSyncOrAsync(
+          nodeReq,
+          nodeRes,
+          NextResponse.json({ proto: true }),
+          undefined,
+          false,
+          defaultVary
+        )
+        return
+      }
+
+      if (req.url === '/throwing-status') {
+        const badResponse = Object.defineProperty(
+          new Response('ok'),
+          'status',
+          {
+            get() {
+              throw new Error('status unavailable')
+            },
+          }
+        )
+        try {
+          await sendResponseSyncOrAsync(
+            nodeReq,
+            nodeRes,
+            badResponse,
+            undefined,
+            false,
+            defaultVary
+          )
+        } catch {
+          if (!res.headersSent) {
+            await sendResponse(
+              nodeReq,
+              nodeRes,
+              new Response(null, { status: 500 })
+            )
+          }
+        }
+        return
+      }
+    })
+
+    const baseUrl = await listen(server)
+
+    http.ServerResponse.prototype.writeHead = function (
+      this: http.ServerResponse,
+      ...args: unknown[]
+    ) {
+      protoWrapperSawVary = this.getHeader('vary')
+      return (
+        origProtoWriteHead as (
+          this: http.ServerResponse,
+          ...a: unknown[]
+        ) => http.ServerResponse
+      ).apply(this, args)
+    } as typeof http.ServerResponse.prototype.writeHead
+
+    try {
+      const protoRes = await fetch(`${baseUrl}/proto-wrapped`)
+      expect(protoRes.status).toBe(200)
+      expect(protoWrapperSawVary).toBe(defaultVary)
+      expect(protoRes.headers.get('vary')).toBe(defaultVary)
+      expect(await protoRes.json()).toEqual({ proto: true })
+    } finally {
+      http.ServerResponse.prototype.writeHead = origProtoWriteHead
+    }
+
+    const errRes = await fetch(`${baseUrl}/throwing-status`)
+    expect(errRes.status).toBe(500)
+    expect(errRes.headers.get('vary')).toBe(defaultVary)
+  })
+
   it('completes sendResponseSyncOrAsync synchronously when res.end finishes synchronously without detached mode', async () => {
     let writableFinished = false
     let headStatus = 0
