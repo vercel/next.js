@@ -299,8 +299,10 @@ export async function runUpgrade(
     compareVersions(installedReactVersion, '19.0.0-0') < 0
   ) {
     shouldRunReactCodemods = await suggestReactCodemods(nonInteractive)
-    shouldRunReactTypesCodemods =
-      await suggestReactTypesCodemods(nonInteractive)
+    if (hasTypeScriptProject(cwd, appPackageJson)) {
+      shouldRunReactTypesCodemods =
+        await suggestReactTypesCodemods(nonInteractive)
+    }
 
     execCommand = getNpxCommand(packageManager)
   }
@@ -538,9 +540,20 @@ export async function runUpgrade(
     // https://react.dev/blog/2024/04/25/react-19-upgrade-guide#typescript-changes
     // `--yes` skips prompts and applies all codemods automatically
     // https://github.com/eps1lon/types-react-codemod/blob/8463103233d6b70aad3cd6bee1814001eae51b28/README.md?plain=1#L52
-    execSync(`${execCommand} types-react-codemod@latest --yes preset-19 .`, {
-      stdio: 'inherit',
-    })
+    // Exclude JavaScript files so TypeScript-only transforms (such as
+    // `react-prop-types-typescript`) never inject TS syntax into `.js`/`.jsx`.
+    try {
+      execSync(buildReactTypesCodemodCommand(execCommand), {
+        stdio: 'inherit',
+      })
+    } catch (error) {
+      console.warn(
+        new Error(
+          `${pc.yellow('⚠')} The React 19 Types codemod could not run. Continue the upgrade and review the React 19 TypeScript changes manually.`,
+          { cause: error }
+        )
+      )
+    }
   }
   console.log() // new line
   if (selectedCodemods.length > 0) {
@@ -594,6 +607,26 @@ function getInstalledReactVersion(): string {
       }
     )
   }
+}
+
+export function hasTypeScriptProject(
+  projectDir: string,
+  packageJson?: {
+    dependencies?: Record<string, string>
+    devDependencies?: Record<string, string>
+  }
+): boolean {
+  return (
+    fs.existsSync(path.resolve(projectDir, 'tsconfig.json')) ||
+    Boolean(
+      packageJson?.dependencies?.typescript ||
+      packageJson?.devDependencies?.typescript
+    )
+  )
+}
+
+export function buildReactTypesCodemodCommand(execCommand: string): string {
+  return `${execCommand} types-react-codemod@latest --yes --ignore-pattern "**/{node_modules/**,*.js,*.jsx,*.mjs,*.cjs}" preset-19 .`
 }
 
 function isUsingPagesDir(projectPath: string): boolean {
