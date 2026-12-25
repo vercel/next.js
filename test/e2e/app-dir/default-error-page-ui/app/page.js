@@ -1,3 +1,3 @@
 export default function Home() {
-  return <div>Home Page</div>
+  return <div id="home-page">Home Page</div>
 }
