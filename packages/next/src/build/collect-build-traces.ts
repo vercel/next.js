@@ -294,7 +294,7 @@ export async function collectBuildTraces({
       const serverIgnores = [
         ...sharedIgnores,
         '**/node_modules/react{,-dom,-dom-server-turbopack}/**/*.development.js',
-        '**/*.d.ts',
+        '**/*.d.{ts,cts,mts}',
         '**/*.map',
         '**/next/dist/pages/**/*',
         ...(ciEnvironment.hasNextSupport

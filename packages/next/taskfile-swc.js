@@ -126,7 +126,10 @@ module.exports = function (task) {
       const options = {
         filename: path.join(file.dir, file.base),
         sourceMaps: true,
-        inlineSourcesContent: true,
+        // Every compiled source is ignore-listed below, and Next.js never
+        // renders code frames for ignore-listed frames. Omit `sourcesContent`
+        // unless `NEXT_DEBUG_INTERNALS=true` (matching next-runtime bundles).
+        inlineSourcesContent: process.env.NEXT_DEBUG_INTERNALS === 'true',
         sourceFileName: path.relative(distFilePath, fullFilePath),
 
         ...swcOptions,

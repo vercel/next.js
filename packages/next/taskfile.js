@@ -265,7 +265,25 @@ export async function capsize_metrics() {
     'dist/server/capsize-font-metrics.json'
   )
 
-  await writeJson(outputPathDist, entireMetricsCollection, { spaces: 2 })
+  // Both `src/server/font-utils.ts` and Turbopack's
+  // `crates/next-core/src/next_font/google/font_fallback.rs` only read these
+  // six top-level metrics; omit unused metadata and `variants`.
+  const trimmedMetrics = {}
+  for (const [
+    key,
+    { category, ascent, descent, lineGap, unitsPerEm, xWidthAvg },
+  ] of Object.entries(entireMetricsCollection)) {
+    trimmedMetrics[key] = {
+      category,
+      ascent,
+      descent,
+      lineGap,
+      unitsPerEm,
+      xWidthAvg,
+    }
+  }
+
+  await writeJson(outputPathDist, trimmedMetrics)
 }
 
 externals['@babel/runtime'] = 'next/dist/compiled/@babel/runtime'
@@ -571,7 +589,11 @@ export async function ncc_next_font(task, opts) {
   for (const file of files) {
     const outputFile = join(destDir, file)
     await fs.mkdir(dirname(outputFile), { recursive: true })
-    await fs.cp(join(srcDir, file), outputFile)
+    if (file === 'dist/google/font-data.json') {
+      await writeJson(outputFile, await readJson(join(srcDir, file)))
+    } else {
+      await fs.cp(join(srcDir, file), outputFile)
+    }
   }
 
   await writeJson(join(destDir, 'package.json'), {
@@ -1652,7 +1674,37 @@ export async function copy_vendor_react(task_) {
       return statement.expression
     }
 
-    // Remove unused files
+    // Remove unused files from vendored react, react-dom, and scheduler
+    const schedulerCompiledDir = join(
+      __dirname,
+      `src/compiled/scheduler${packageSuffix}`
+    )
+    for (const item of [
+      'index.native.js',
+      'unstable_mock.js',
+      'unstable_post_task.js',
+      'cjs/scheduler.native.development.js',
+      'cjs/scheduler.native.production.js',
+      'cjs/scheduler-unstable_mock.development.js',
+      'cjs/scheduler-unstable_mock.production.js',
+      'cjs/scheduler-unstable_post_task.development.js',
+      'cjs/scheduler-unstable_post_task.production.js',
+    ]) {
+      yield rmrf(join(schedulerCompiledDir, item))
+    }
+
+    const reactCompiledDir = join(
+      __dirname,
+      `src/compiled/react${packageSuffix}`
+    )
+    for (const item of [
+      'cjs/react-jsx-runtime.profiling.js',
+      'cjs/react-jsx-dev-runtime.profiling.js',
+      'cjs/react-compiler-runtime.profiling.js',
+    ]) {
+      yield rmrf(join(reactCompiledDir, item))
+    }
+
     const reactDomCompiledDir = join(
       __dirname,
       `src/compiled/react-dom${packageSuffix}`
@@ -1661,11 +1713,16 @@ export async function copy_vendor_react(task_) {
       'static.js',
       'static.browser.js',
       'unstable_testing.js',
+      'unstable_testing.react-server.js',
       'test-utils.js',
       'server.bun.js',
+      'cjs/react-dom-unstable_testing.development.js',
+      'cjs/react-dom-unstable_testing.production.js',
       'cjs/react-dom-server.bun.development.js',
+      'cjs/react-dom-server.bun.production.js',
       'cjs/react-dom-server.bun.production.min.js',
       'cjs/react-dom-test-utils.development.js',
+      'cjs/react-dom-test-utils.production.js',
       'cjs/react-dom-test-utils.production.min.js',
       // `unstable_server-external-runtime.js` is deliberately kept. It is the
       // standalone browser runtime that applies Fizz's instruction set when
@@ -1733,6 +1790,19 @@ export async function copy_vendor_react(task_) {
         })
         .target(`src/compiled/react-server-dom-webpack${packageSuffix}`)
     )
+
+    const reactServerDomWebpackCompiledDir = join(
+      __dirname,
+      `src/compiled/react-server-dom-webpack${packageSuffix}`
+    )
+    for (const item of [
+      'plugin.js',
+      'node-register.js',
+      'cjs/react-server-dom-webpack-plugin.js',
+      'cjs/react-server-dom-webpack-node-register.js',
+    ]) {
+      yield rmrf(join(reactServerDomWebpackCompiledDir, item))
+    }
 
     // react-server-dom-turbopack
     // Currently, this `next` and `experimental` channels are always in sync so
@@ -2401,7 +2471,6 @@ export async function next_compile(task, opts) {
       'nextbuild',
       'nextbuildjest',
       'nextbuildstatic',
-      'nextbuildstatic_esm',
       'nextbuild_esm',
       'next_devtools_entrypoint',
       'next_devtools_server',
@@ -2521,7 +2590,7 @@ export async function bin(task, opts) {
 
 export async function cli(task, opts) {
   await task
-    .source('src/cli/**/*.+(js|ts|tsx)')
+    .source('src/cli/**/!(*.test).+(js|ts|tsx)')
     .swc('server', { dev: opts.dev })
     .target('dist/cli')
 }
@@ -2586,6 +2655,11 @@ export async function nextbuild_esm(task, opts) {
         '**/fixture/**',
         '**/tests/**',
         '**/jest/**',
+        '**/babel/**',
+        '**/analyze/**',
+        '**/turbopack-analyze/**',
+        '**/turbopack-build/**',
+        '**/webpack-build/**',
         '**/*.test.d.ts',
         '**/*.test.+(js|ts|tsx)',
       ],
@@ -2691,14 +2765,6 @@ export async function nextbuildstatic(task, opts) {
     .target('dist/export')
 }
 
-// export is a reserved keyword for functions
-export async function nextbuildstatic_esm(task, opts) {
-  await task
-    .source('src/export/**/!(*.test).+(js|ts|tsx)')
-    .swc('server', { dev: opts.dev, esm: true })
-    .target('dist/esm/export')
-}
-
 export async function pages_app(task, opts) {
   await task
     .source('src/pages/_app.tsx')
@@ -2771,21 +2837,21 @@ export async function pages_esm(task, opts) {
 
 export async function telemetry(task, opts) {
   await task
-    .source('src/telemetry/**/*.+(js|ts|tsx)')
+    .source('src/telemetry/**/!(*.test).+(js|ts|tsx)')
     .swc('server', { dev: opts.dev })
     .target('dist/telemetry')
 }
 
 export async function trace(task, opts) {
   await task
-    .source('src/trace/**/*.+(js|ts|tsx)')
+    .source('src/trace/**/!(*.test).+(js|ts|tsx)')
     .swc('server', { dev: opts.dev })
     .target('dist/trace')
 }
 
 export async function diagnostics(task, opts) {
   await task
-    .source('src/diagnostics/**/*.+(js|ts|tsx)')
+    .source('src/diagnostics/**/!(*.test).+(js|ts|tsx)')
     .swc('server', { dev: opts.dev })
     .target('dist/diagnostics')
 }
@@ -2844,7 +2910,6 @@ export default async function (task) {
   await task.watch('src/experimental/testing', 'experimental_testing', opts)
   await task.watch('src/experimental/testmode', 'experimental_testmode', opts)
   await task.watch('src/export', 'nextbuildstatic', opts)
-  await task.watch('src/export', 'nextbuildstatic_esm', opts)
   await task.watch('src/client', 'client', opts)
   await task.watch('src/client', 'client_esm', opts)
   await task.watch('src/diagnostics', 'diagnostics', opts)
