@@ -569,10 +569,14 @@ function exportValue(
   } else {
     module = this.m
   }
+  // Assigned first: creating the namespace can run user code (e.g. `Proxy` traps) that requires this
+  // module again.
   module.exports = value
+  const namespace = interopEsm(value, createNS(value))
+  federationCommonJsValues?.set(namespace, value)
   // Assigned last: in async modules both properties set the payload ESM imports resolve to, which
   // must be the namespace (`require()` resolves to the value assigned to `module.exports`).
-  module.namespaceObject = interopEsm(value, createNS(value))
+  module.namespaceObject = namespace
 }
 contextPrototype.v = exportValue
 

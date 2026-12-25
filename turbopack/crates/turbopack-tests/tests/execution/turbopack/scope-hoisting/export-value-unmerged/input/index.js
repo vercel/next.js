@@ -102,3 +102,9 @@ it('should return the raw value from require', () => {
     a: 1,
   })
 })
+
+it('should export the value before creating the namespace', () => {
+  const reentrantValue = require('./reentrant-value.js')
+  expect(reentrantValue.seen.length).toBeGreaterThan(0)
+  expect(reentrantValue.seen[0] === reentrantValue).toBe(true)
+})

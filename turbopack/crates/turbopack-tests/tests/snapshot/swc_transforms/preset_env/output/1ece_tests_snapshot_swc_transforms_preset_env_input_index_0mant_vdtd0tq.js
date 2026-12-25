@@ -604,10 +604,14 @@ contextPrototype.j = dynamicExport;
     } else {
         module = this.m;
     }
+    // Assigned first: creating the namespace can run user code (e.g. `Proxy` traps) that requires this
+    // module again.
     module.exports = value;
+    var namespace = interopEsm(value, createNS(value));
+    federationCommonJsValues === null || federationCommonJsValues === void 0 ? void 0 : federationCommonJsValues.set(namespace, value);
     // Assigned last: in async modules both properties set the payload ESM imports resolve to, which
     // must be the namespace (`require()` resolves to the value assigned to `module.exports`).
-    module.namespaceObject = interopEsm(value, createNS(value));
+    module.namespaceObject = namespace;
 }
 contextPrototype.v = exportValue;
 function exportNamespace(namespace, id) {

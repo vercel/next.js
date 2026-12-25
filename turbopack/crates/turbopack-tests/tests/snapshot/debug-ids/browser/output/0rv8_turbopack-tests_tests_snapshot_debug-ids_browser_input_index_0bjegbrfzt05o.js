@@ -1,4 +1,4 @@
-;!function(){try { var e="undefined"!=typeof globalThis?globalThis:"undefined"!=typeof global?global:"undefined"!=typeof window?window:"undefined"!=typeof self?self:{},n=(new e.Error).stack;n&&((e._debugIds|| (e._debugIds={}))[n]="0dfd3af9-5970-015a-0635-d91bd7a8377f")}catch(e){}}();
+;!function(){try { var e="undefined"!=typeof globalThis?globalThis:"undefined"!=typeof global?global:"undefined"!=typeof window?window:"undefined"!=typeof self?self:{},n=(new e.Error).stack;n&&((e._debugIds|| (e._debugIds={}))[n]="d4ae89ca-6def-5c70-f33c-28f0d46aa70c")}catch(e){}}();
 (globalThis["TURBOPACK"] || (globalThis["TURBOPACK"] = [])).push([
     "output/0rv8_turbopack-tests_tests_snapshot_debug-ids_browser_input_index_0bjegbrfzt05o.js",
     {"otherChunks":["output/0_9x_turbopack-tests_tests_snapshot_debug-ids_browser_input_index_03ibyvsq4xsbk.js"],"runtimeModuleIds":["[project]/turbopack/crates/turbopack-tests/tests/snapshot/debug-ids/browser/input/index.js [test] (ecmascript)"]}
@@ -425,10 +425,14 @@ contextPrototype.j = dynamicExport;
     } else {
         module = this.m;
     }
+    // Assigned first: creating the namespace can run user code (e.g. `Proxy` traps) that requires this
+    // module again.
     module.exports = value;
+    const namespace = interopEsm(value, createNS(value));
+    federationCommonJsValues?.set(namespace, value);
     // Assigned last: in async modules both properties set the payload ESM imports resolve to, which
     // must be the namespace (`require()` resolves to the value assigned to `module.exports`).
-    module.namespaceObject = interopEsm(value, createNS(value));
+    module.namespaceObject = namespace;
 }
 contextPrototype.v = exportValue;
 function exportNamespace(namespace, id) {
@@ -2824,5 +2828,5 @@ chunkListsToRegister.forEach(registerChunkList);
 })();
 
 
-//# debugId=0dfd3af9-5970-015a-0635-d91bd7a8377f
+//# debugId=d4ae89ca-6def-5c70-f33c-28f0d46aa70c
 //# sourceMappingURL=0_9x_turbopack-tests_tests_snapshot_debug-ids_browser_input_index_0bjegbrfzt05o.js.map
