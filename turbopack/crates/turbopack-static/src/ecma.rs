@@ -85,6 +85,13 @@ impl ChunkableModule for StaticUrlJsModule {
 #[turbo_tasks::value_impl]
 impl EcmascriptChunkPlaceable for StaticUrlJsModule {
     #[turbo_tasks::function]
+    fn runtime_capabilities(
+        &self,
+    ) -> Vc<turbopack_ecmascript::runtime_functions::EcmascriptRuntimeCapabilities> {
+        turbopack_ecmascript::runtime_functions::EcmascriptRuntimeCapabilities::EXPORT_URL.cell()
+    }
+
+    #[turbo_tasks::function]
     fn get_exports(&self) -> Vc<EcmascriptExports> {
         EcmascriptExports::Value.cell()
     }

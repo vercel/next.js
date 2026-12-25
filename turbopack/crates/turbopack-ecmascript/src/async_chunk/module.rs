@@ -167,6 +167,11 @@ impl ChunkableModule for AsyncLoaderModule {
 #[turbo_tasks::value_impl]
 impl EcmascriptChunkPlaceable for AsyncLoaderModule {
     #[turbo_tasks::function]
+    fn runtime_capabilities(&self) -> Vc<crate::runtime_functions::EcmascriptRuntimeCapabilities> {
+        crate::runtime_functions::EcmascriptRuntimeCapabilities::LOAD_CHUNK.cell()
+    }
+
+    #[turbo_tasks::function]
     fn get_exports(&self) -> Vc<EcmascriptExports> {
         EcmascriptExports::Value.cell()
     }

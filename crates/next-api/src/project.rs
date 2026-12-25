@@ -2260,8 +2260,23 @@ impl Project {
             ),
             (rcstr!("next/future/image"), "/next/future/image.js"),
             (rcstr!("next/legacy/image"), "/next/legacy/image.js"),
+            (
+                rcstr!("next/legacy/image"),
+                "/next/dist/esm/client/legacy/image.js",
+            ),
             (rcstr!("next/script"), "/next/script.js"),
+            (rcstr!("next/script"), "/next/dist/esm/api/script.js"),
+            (rcstr!("next/script"), "/next/dist/esm/client/script.js"),
             (rcstr!("next/dynamic"), "/next/dynamic.js"),
+            (rcstr!("next/dynamic"), "/next/dist/esm/api/dynamic.js"),
+            (
+                rcstr!("next/dynamic"),
+                "/next/dist/esm/shared/lib/dynamic.js",
+            ),
+            (
+                rcstr!("next/dynamic"),
+                "/next/dist/esm/shared/lib/app-dynamic.js",
+            ),
             (rcstr!("next/font/google"), "/next/font/google/target.css"),
             (rcstr!("next/font/local"), "/next/font/local/target.css"),
             (rcstr!("@next/font/google"), "/@next/font/google/target.css"),

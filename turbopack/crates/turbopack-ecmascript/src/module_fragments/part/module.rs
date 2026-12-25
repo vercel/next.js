@@ -365,6 +365,31 @@ impl EcmascriptChunkPlaceable for EcmascriptModulePartAsset {
     }
 
     #[turbo_tasks::function]
+    async fn runtime_capabilities(
+        self: Vc<Self>,
+    ) -> Result<Vc<crate::runtime_functions::EcmascriptRuntimeCapabilities>> {
+        let mut caps = self.analyze().await?.runtime_capabilities;
+        if let EcmascriptExports::EsmExports(esm_exports) = *self.get_exports().await?
+            && !esm_exports.await?.star_exports.is_empty()
+            && !esm_exports
+                .expand_exports(
+                    turbopack_core::module_graph::binding_usage_info::ModuleExportUsageInfo::all(),
+                )
+                .await?
+                .dynamic_exports
+                .is_empty()
+        {
+            caps.insert(crate::runtime_functions::EcmascriptRuntimeCapabilities::DYNAMIC_EXPORT);
+        }
+        Ok(caps.cell())
+    }
+
+    #[turbo_tasks::function]
+    fn is_browser_module(&self) -> Vc<Option<bool>> {
+        self.full_module.is_browser_module()
+    }
+
+    #[turbo_tasks::function]
     async fn chunk_item_content(
         self: Vc<Self>,
         chunking_context: Vc<Box<dyn ChunkingContext>>,

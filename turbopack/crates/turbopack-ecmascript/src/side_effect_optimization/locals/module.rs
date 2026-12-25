@@ -163,6 +163,18 @@ impl EcmascriptAnalyzable for EcmascriptModuleLocalsModule {
 #[turbo_tasks::value_impl]
 impl EcmascriptChunkPlaceable for EcmascriptModuleLocalsModule {
     #[turbo_tasks::function]
+    async fn runtime_capabilities(
+        &self,
+    ) -> Result<Vc<crate::runtime_functions::EcmascriptRuntimeCapabilities>> {
+        Ok(self.module.analyze().await?.runtime_capabilities.cell())
+    }
+
+    #[turbo_tasks::function]
+    fn is_browser_module(&self) -> Vc<Option<bool>> {
+        self.module.is_browser_module()
+    }
+
+    #[turbo_tasks::function]
     async fn get_exports(&self) -> Result<Vc<EcmascriptExports>> {
         let EcmascriptExports::EsmExports(exports) = *self.module.get_exports().await? else {
             bail!("EcmascriptModuleLocalsModule must only be used on modules with EsmExports");

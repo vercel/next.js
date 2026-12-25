@@ -15,6 +15,18 @@ var RELATIVE_ROOT_PATH = "../../../../../../..";
 var RUNTIME_PUBLIC_PATH = "";
 const SUPPORT_COMPONENT_CHUNKS = false;
 const SUPPORT_MODULE_FEDERATION = false;
+const SUPPORT_HMR = false;
+const SUPPORT_MODULE_WITH_DIRECTION = false;
+const SUPPORT_ASYNC_LOADER = false;
+const SUPPORT_RUNTIME_REQUIRE = false;
+const SUPPORT_REQUIRE_STUB = false;
+const SUPPORT_LOAD_CHUNK = false;
+const SUPPORT_RESOLVE_MODULE_ID_PATH = false;
+const SUPPORT_RESOLVE_ABSOLUTE_PATH = false;
+const SUPPORT_RESOLVE_FILE_URL = false;
+const SUPPORT_EXPORT_URL = false;
+const SUPPORT_CSS_CHUNK_LOADER = false;
+const SUPPORT_WORKER_RUNTIME = false;
 var ASSET_SUFFIX = "";
 var CROSS_ORIGIN = null;
 var CHUNK_LOAD_RETRY_MAX_ATTEMPTS = 1;
@@ -27,131 +39,7 @@ var CHUNK_LOAD_RETRY_MAX_JITTER_MS = 400;
  * It will be prepended to the runtime code of each runtime.
  */ /* eslint-disable @typescript-eslint/no-unused-vars */ /// <reference path="./runtime-types.d.ts" />
 /// <reference path="./async-module.ts" />
-function asyncGeneratorStep(gen, resolve, reject, _next, _throw, key, arg) {
-    try {
-        var info = gen[key](arg);
-        var value = info.value;
-    } catch (error) {
-        reject(error);
-        return;
-    }
-    if (info.done) resolve(value);
-    else Promise.resolve(value).then(_next, _throw);
-}
-function _async_to_generator(fn) {
-    return function() {
-        var self = this, args = arguments;
-        return new Promise(function(resolve, reject) {
-            var gen = fn.apply(self, args);
-            function _next(value) {
-                asyncGeneratorStep(gen, resolve, reject, _next, _throw, "next", value);
-            }
-            function _throw(err) {
-                asyncGeneratorStep(gen, resolve, reject, _next, _throw, "throw", err);
-            }
-            _next(undefined);
-        });
-    };
-}
-function _ts_generator(thisArg, body) {
-    var f, y, t, _ = {
-        label: 0,
-        sent: function() {
-            if (t[0] & 1) throw t[1];
-            return t[1];
-        },
-        trys: [],
-        ops: []
-    }, g = Object.create((typeof Iterator === "function" ? Iterator : Object).prototype), d = Object.defineProperty;
-    return d(g, "next", {
-        value: verb(0)
-    }), d(g, "throw", {
-        value: verb(1)
-    }), d(g, "return", {
-        value: verb(2)
-    }), typeof Symbol === "function" && d(g, Symbol.iterator, {
-        value: function() {
-            return this;
-        }
-    }), g;
-    function verb(n) {
-        return function(v) {
-            return step([
-                n,
-                v
-            ]);
-        };
-    }
-    function step(op) {
-        if (f) throw new TypeError("Generator is already executing.");
-        while(g && (g = 0, op[0] && (_ = 0)), _)try {
-            if (f = 1, y && (t = op[0] & 2 ? y["return"] : op[0] ? y["throw"] || ((t = y["return"]) && t.call(y), 0) : y.next) && !(t = t.call(y, op[1])).done) return t;
-            if (y = 0, t) op = [
-                op[0] & 2,
-                t.value
-            ];
-            switch(op[0]){
-                case 0:
-                case 1:
-                    t = op;
-                    break;
-                case 4:
-                    _.label++;
-                    return {
-                        value: op[1],
-                        done: false
-                    };
-                case 5:
-                    _.label++;
-                    y = op[1];
-                    op = [
-                        0
-                    ];
-                    continue;
-                case 7:
-                    op = _.ops.pop();
-                    _.trys.pop();
-                    continue;
-                default:
-                    if (!(t = _.trys, t = t.length > 0 && t[t.length - 1]) && (op[0] === 6 || op[0] === 2)) {
-                        _ = 0;
-                        continue;
-                    }
-                    if (op[0] === 3 && (!t || op[1] > t[0] && op[1] < t[3])) {
-                        _.label = op[1];
-                        break;
-                    }
-                    if (op[0] === 6 && _.label < t[1]) {
-                        _.label = t[1];
-                        t = op;
-                        break;
-                    }
-                    if (t && _.label < t[2]) {
-                        _.label = t[2];
-                        _.ops.push(op);
-                        break;
-                    }
-                    if (t[2]) _.ops.pop();
-                    _.trys.pop();
-                    continue;
-            }
-            op = body.call(thisArg, _);
-        } catch (e) {
-            op = [
-                6,
-                e
-            ];
-            y = 0;
-        } finally{
-            f = t = 0;
-        }
-        if (op[0] & 5) throw op[1];
-        return {
-            value: op[0] ? op[1] : void 0,
-            done: true
-        };
-    }
-}
+// Injected by rust runtime codegen
 function _type_of(obj) {
     "@swc/helpers - typeof";
     return obj && typeof Symbol !== "undefined" && obj.constructor === Symbol ? "symbol" : typeof obj;
@@ -185,7 +73,6 @@ function _type_of(obj) {
 /**
  * Maps module IDs to the factory functions that instantiate them.
  */ var moduleFactories = new Map();
-var REEXPORTED_OBJECTS = new WeakMap();
 /**
  * Constructs the `__turbopack_context__` object for a module.
  */ function Context(module, exports) {
@@ -219,7 +106,7 @@ function defineProp(obj, name, options) {
 function getOverwrittenModule(moduleCache, id) {
     var module = moduleCache.get(id);
     if (module === undefined) {
-        if (createModuleWithDirectionFlag) {
+        if (SUPPORT_MODULE_WITH_DIRECTION && createModuleWithDirectionFlag) {
             // set in development modes for hmr support
             module = createModuleWithDirection(id);
         } else {
@@ -430,169 +317,6 @@ function appendReexportBinding(bindings, exportedName, namespace, importedName) 
         return namespace[importedName];
     });
 }
-function ensureDynamicExports(module, exports) {
-    var reexportedObjects = REEXPORTED_OBJECTS.get(module);
-    if (!reexportedObjects) {
-        REEXPORTED_OBJECTS.set(module, reexportedObjects = []);
-        // Returns the re-exported object that provides `prop` as an own property,
-        // or `undefined` if none does. The traps share this logic so they always
-        // agree on which keys are synthesized from `reexportedObjects`. `default`
-        // is never re-exported by `export *`, so it is never synthesized.
-        var reexportOwning = function reexportOwning(prop) {
-            if (prop !== 'default') {
-                var _iteratorNormalCompletion = true, _didIteratorError = false, _iteratorError = undefined;
-                try {
-                    for(var _iterator = reexportedObjects[Symbol.iterator](), _step; !(_iteratorNormalCompletion = (_step = _iterator.next()).done); _iteratorNormalCompletion = true){
-                        var obj = _step.value;
-                        if (hasOwnProperty.call(obj, prop)) return obj;
-                    }
-                } catch (err) {
-                    _didIteratorError = true;
-                    _iteratorError = err;
-                } finally{
-                    try {
-                        if (!_iteratorNormalCompletion && _iterator.return != null) {
-                            _iterator.return();
-                        }
-                    } finally{
-                        if (_didIteratorError) {
-                            throw _iteratorError;
-                        }
-                    }
-                }
-            }
-            return undefined;
-        };
-        // Modules with dynamic re-exports are not sealed by `esm()`, so the
-        // target beneath the namespace stays extensible. That is what lets the
-        // `ownKeys` and `getOwnPropertyDescriptor` traps legally report keys that
-        // exist on `reexportedObjects` but not on the target itself.
-        module.exports = module.namespaceObject = new Proxy(exports, {
-            get: function get(target, prop) {
-                if (hasOwnProperty.call(target, prop) || prop === 'default' || prop === '__esModule') {
-                    return Reflect.get(target, prop);
-                }
-                var obj = reexportOwning(prop);
-                return obj && Reflect.get(obj, prop);
-            },
-            // The namespace is read-only, like a real esm namespace object. The
-            // re-exported modules can still mutate their own exports (exposed live
-            // via `get`), but mutating the namespace itself is rejected. Refusing
-            // here, rather than forwarding to the extensible target, also prevents an
-            // assignment/definition from shadowing a dynamic re-export. It also
-            // prevents delete from removing a static export.
-            set: function set() {
-                return false;
-            },
-            defineProperty: function defineProperty() {
-                return false;
-            },
-            deleteProperty: function deleteProperty() {
-                return false;
-            },
-            // The `has` trap ensures that `'exportName' in starImports` will reflect
-            // the truth of whether a key is exported.
-            has: function has(target, prop) {
-                if (Reflect.has(target, prop)) return true;
-                if (prop === 'default' || prop === '__esModule') return false;
-                return reexportOwning(prop) !== undefined;
-            },
-            // ownKeys and getOwnPropertyDescriptor together make the keys enumerable.
-            // If a value is returned from `ownKeys` but its property descriptor is
-            // not enumerable, it will not be visible to iterator methods.
-            // Collectively, they allow code like the following:
-            //
-            // ```
-            // // module.js re-exports dynamic CJS exports
-            // export * from './legacyModule.cjs'
-            //
-            // // from another JS file, reference the re-exported dynamic values
-            // import * as Namespace from './module.js'
-            // Object.keys(Namespace)
-            // ```
-            ownKeys: function ownKeys(target) {
-                var keys = Reflect.ownKeys(target);
-                var _iteratorNormalCompletion = true, _didIteratorError = false, _iteratorError = undefined;
-                try {
-                    for(var _iterator = reexportedObjects[Symbol.iterator](), _step; !(_iteratorNormalCompletion = (_step = _iterator.next()).done); _iteratorNormalCompletion = true){
-                        var obj = _step.value;
-                        var _iteratorNormalCompletion1 = true, _didIteratorError1 = false, _iteratorError1 = undefined;
-                        try {
-                            for(var _iterator1 = Reflect.ownKeys(obj)[Symbol.iterator](), _step1; !(_iteratorNormalCompletion1 = (_step1 = _iterator1.next()).done); _iteratorNormalCompletion1 = true){
-                                var key = _step1.value;
-                                if (key !== 'default' && !keys.includes(key)) keys.push(key);
-                            }
-                        } catch (err) {
-                            _didIteratorError1 = true;
-                            _iteratorError1 = err;
-                        } finally{
-                            try {
-                                if (!_iteratorNormalCompletion1 && _iterator1.return != null) {
-                                    _iterator1.return();
-                                }
-                            } finally{
-                                if (_didIteratorError1) {
-                                    throw _iteratorError1;
-                                }
-                            }
-                        }
-                    }
-                } catch (err) {
-                    _didIteratorError = true;
-                    _iteratorError = err;
-                } finally{
-                    try {
-                        if (!_iteratorNormalCompletion && _iterator.return != null) {
-                            _iterator.return();
-                        }
-                    } finally{
-                        if (_didIteratorError) {
-                            throw _iteratorError;
-                        }
-                    }
-                }
-                return keys;
-            },
-            getOwnPropertyDescriptor: function getOwnPropertyDescriptor(target, prop) {
-                var own = Reflect.getOwnPropertyDescriptor(target, prop);
-                if (own || prop === 'default' || prop === '__esModule') return own;
-                var obj = reexportOwning(prop);
-                if (obj) {
-                    // Synthetic keys don't exist on the target, so they MUST be
-                    // reported as configurable. However the set/delete traps above will
-                    // prevent them from actually being changed
-                    return {
-                        enumerable: true,
-                        configurable: true,
-                        get: function get() {
-                            return Reflect.get(obj, prop);
-                        }
-                    };
-                }
-                return undefined;
-            }
-        });
-    }
-    return reexportedObjects;
-}
-/**
- * Dynamically exports properties from an object
- */ function dynamicExport(object, id) {
-    var module;
-    var exports;
-    if (id != null) {
-        module = getOverwrittenModule(this.c, id);
-        exports = module.exports;
-    } else {
-        module = this.m;
-        exports = this.e;
-    }
-    var reexportedObjects = ensureDynamicExports(module, exports);
-    if ((typeof object === "undefined" ? "undefined" : _type_of(object)) === 'object' && object !== null) {
-        reexportedObjects.push(object);
-    }
-}
-contextPrototype.j = dynamicExport;
 function exportValue(value, id) {
     var module;
     if (id != null) {
@@ -709,128 +433,22 @@ function asyncLoader(moduleId) {
     var loader = getOrInstantiateModuleFromParent(moduleId, this.m).exports;
     return loader(esmImport.bind(this));
 }
-contextPrototype.A = asyncLoader;
+if (SUPPORT_ASYNC_LOADER) {
+    contextPrototype.A = asyncLoader;
+}
 // Add a simple runtime require so that environments without one can still pass
 // `typeof require` CommonJS checks so that exports are correctly registered.
-var runtimeRequire = // @ts-ignore
-typeof require === 'function' ? require : function require() {
-    throw new Error('Unexpected use of runtime require');
-};
-contextPrototype.t = runtimeRequire;
+if (SUPPORT_RUNTIME_REQUIRE) {
+    var runtimeRequire = // @ts-ignore
+    typeof require === 'function' ? require : function require() {
+        throw new Error('Unexpected use of runtime require');
+    };
+    contextPrototype.t = runtimeRequire;
+}
 function commonJsRequire(id) {
     return getOrInstantiateModuleFromParent(id, this.m).exports;
 }
 contextPrototype.r = commonJsRequire;
-/**
- * Remove fragments and query parameters since they are never part of the context map keys
- *
- * This matches how we parse patterns at resolving time.  Arguably we should only do this for
- * strings passed to `import` but the resolve does it for `import` and `require` and so we do
- * here as well.
- */ function parseRequest(request) {
-    // Per the URI spec fragments can contain `?` characters, so we should trim it off first
-    // https://datatracker.ietf.org/doc/html/rfc3986#section-3.5
-    var hashIndex = request.indexOf('#');
-    if (hashIndex !== -1) {
-        request = request.substring(0, hashIndex);
-    }
-    var queryIndex = request.indexOf('?');
-    if (queryIndex !== -1) {
-        request = request.substring(0, queryIndex);
-    }
-    return request;
-}
-/**
- * `require.context` and require/import expression runtime.
- */ function moduleContextFactory(ids) {
-    var _loop = function(i) {
-        var entry = ids[i + 1];
-        var id = void 0;
-        var module = void 0;
-        if (typeof entry === 'function') {
-            // A function is given for a module without an id to load it by: mostly a
-            // request that throws an error (e.g. one that can't be resolved), and also an
-            // external. As there is no id, `resolve` calls the function too, so that it
-            // throws the same error.
-            id = module = entry;
-        } else {
-            id = function id() {
-                return entry;
-            };
-            if (mode === 0) {
-                // inlined require implementation, which gives an ignored module empty exports
-                module = function module() {
-                    return entry === undefined ? {} : getOrInstantiateModuleFromParent(entry, parentModule).exports;
-                };
-            } else if (entry === undefined) {
-                module = function module() {
-                    return Promise.resolve({});
-                };
-            } else if (mode === 1) {
-                // Like `import()`, the module is evaluated asynchronously.
-                module = function module() {
-                    return Promise.resolve().then(function() {
-                        return esmImport.call(context, entry);
-                    });
-                };
-            } else {
-                module = function module() {
-                    return asyncLoader.call(context, entry);
-                };
-            }
-        }
-        map[ids[i]] = {
-            id: id,
-            module: module
-        };
-    };
-    var mode = arguments.length > 1 && arguments[1] !== void 0 ? arguments[1] : 0;
-    var context = this;
-    var parentModule = this.m;
-    var map = {};
-    for(var i = 0; i < ids.length; i += 2)_loop(i);
-    function moduleContext(id) {
-        id = parseRequest(id);
-        if (hasOwnProperty.call(map, id)) {
-            return map[id].module();
-        }
-        var e = new Error(`Cannot find module '${id}'`);
-        e.code = 'MODULE_NOT_FOUND';
-        throw e;
-    }
-    moduleContext.keys = function() {
-        return Object.keys(map);
-    };
-    moduleContext.resolve = function(id) {
-        id = parseRequest(id);
-        if (hasOwnProperty.call(map, id)) {
-            return map[id].id();
-        }
-        var e = new Error(`Cannot find module '${id}'`);
-        e.code = 'MODULE_NOT_FOUND';
-        throw e;
-    };
-    moduleContext.import = function(id) {
-        return _async_to_generator(function() {
-            return _ts_generator(this, function(_state) {
-                switch(_state.label){
-                    case 0:
-                        return [
-                            4,
-                            moduleContext(id)
-                        ];
-                    case 1:
-                        return [
-                            2,
-                            _state.sent()
-                        ];
-                }
-            });
-        })();
-    };
-    return moduleContext;
-}
-contextPrototype.f = moduleContextFactory;
 /**
  * Returns the path of a chunk defined by its data.
  */ function getChunkPath(chunkData) {
@@ -888,36 +506,6 @@ function installCompressedModuleFactories(chunkModules, offset, newModuleId) {
     }
 }
 /**
- * A pseudo "fake" URL object to resolve to its relative path.
- *
- * When UrlRewriteBehavior is set to relative, calls to the `new URL()` will construct url without base using this
- * runtime function to generate context-agnostic urls between different rendering context, i.e ssr / client to avoid
- * hydration mismatch.
- *
- * This is based on webpack's existing implementation:
- * https://github.com/webpack/webpack/blob/87660921808566ef3b8796f8df61bd79fc026108/lib/runtime/RelativeUrlRuntimeModule.js
- */ var relativeURL = function relativeURL(inputUrl) {
-    var realUrl = new URL(inputUrl, 'x:/');
-    var values = {};
-    for(var key in realUrl)values[key] = realUrl[key];
-    values.href = inputUrl;
-    values.pathname = inputUrl.replace(/[?#].*/, '');
-    values.origin = values.protocol = '';
-    values.toString = values.toJSON = function() {
-        for(var _len = arguments.length, _args = new Array(_len), _key = 0; _key < _len; _key++){
-            _args[_key] = arguments[_key];
-        }
-        return inputUrl;
-    };
-    for(var key1 in values)Object.defineProperty(this, key1, {
-        enumerable: true,
-        configurable: true,
-        value: values[key1]
-    });
-};
-relativeURL.prototype = URL.prototype;
-contextPrototype.U = relativeURL;
-/**
  * Utility function to ensure all variants of an enum are handled.
  */ function invariant(never, computeMessage) {
     throw new Error(`Invariant: ${computeMessage(never)}`);
@@ -926,20 +514,16 @@ contextPrototype.U = relativeURL;
  * Constructs an error message for when a module factory is not available.
  */ function factoryNotAvailableMessage(moduleId, sourceType, sourceData) {
     var instantiationReason;
-    switch(sourceType){
-        case 0:
-            instantiationReason = `as a runtime entry of chunk ${sourceData}`;
-            break;
-        case 1:
-            instantiationReason = `because it was required from module ${sourceData}`;
-            break;
-        case 2:
-            instantiationReason = 'because of an HMR update';
-            break;
-        default:
-            invariant(sourceType, function(sourceType) {
-                return `Unknown source type: ${sourceType}`;
-            });
+    if (sourceType === 0) {
+        instantiationReason = `as a runtime entry of chunk ${sourceData}`;
+    } else if (sourceType === 1) {
+        instantiationReason = `because it was required from module ${sourceData}`;
+    } else if (SUPPORT_HMR && sourceType === 2) {
+        instantiationReason = 'because of an HMR update';
+    } else {
+        invariant(sourceType, function(sourceType) {
+            return `Unknown source type: ${sourceType}`;
+        });
     }
     return `Module ${moduleId} was instantiated ${instantiationReason}, but the module factory is not available.`;
 }
@@ -956,7 +540,9 @@ contextPrototype.U = relativeURL;
  */ function requireStub(_moduleId) {
     throw new Error('dynamic usage of require is not supported');
 }
-contextPrototype.z = requireStub;
+if (SUPPORT_REQUIRE_STUB) {
+    contextPrototype.z = requireStub;
+}
 // Make `globalThis` available to the module in a way that cannot be shadowed by a local variable.
 contextPrototype.g = globalThis;
 function applyModuleFactoryName(factory) {
@@ -1146,12 +732,12 @@ function _unsupported_iterable_to_array(o, minLen) {
     if (n === "Arguments" || /^(?:Ui|I)nt(?:8|16|32)(?:Clamped)?Array$/.test(n)) return _array_like_to_array(o, minLen);
 }
 var browserContextPrototype = Context.prototype;
-var RUNTIME_CHUNK_BASE_PATH = typeof TURBOPACK_CHUNK_BASE_PATH === 'string' ? TURBOPACK_CHUNK_BASE_PATH : CHUNK_BASE_PATH;
+var RUNTIME_CHUNK_BASE_PATH = SUPPORT_WORKER_RUNTIME && typeof TURBOPACK_CHUNK_BASE_PATH === 'string' ? TURBOPACK_CHUNK_BASE_PATH : CHUNK_BASE_PATH;
 // The load caches below dedupe in-flight and successful loads. A failed load must not stay
 // cached, or every later load of the same chunk would reuse the rejection without requesting
 // the chunk again, so entries are added with `cacheLoadPromise`.
 var availableModules = new Map();
-var availableModuleChunks = new Map();
+var availableModuleChunks = SUPPORT_COMPONENT_CHUNKS ? new Map() : undefined;
 // Paths of the JS chunks whose module factories are installed in this runtime,
 // in registration order. Chunks that only evaluate (runtime params) are not
 // recorded. Created on the first registration.
@@ -1165,10 +751,10 @@ function getLoadedJsChunkPaths() {
     return loadedJsChunkPaths ? Array.from(loadedJsChunkPaths) : [];
 }
 // Registry mapping a merged chunk's path to its constituent component chunk paths.
-var chunkComponents = new Map();
+var chunkComponents = SUPPORT_COMPONENT_CHUNKS ? new Map() : undefined;
 // Registry mapping a component chunk's path to its size in bytes, used by the
 // split-vs-whole cost heuristic.
-var componentChunkSizes = new Map();
+var componentChunkSizes = SUPPORT_COMPONENT_CHUNKS ? new Map() : undefined;
 function registerComponentChunkSizes(componentChunks, sizes) {
     for(var i = 0; i < componentChunks.length; i++){
         var size = sizes[i];
@@ -1192,11 +778,13 @@ function registerComponentChunkSizes(componentChunks, sizes) {
     });
 }
 // Memoizes the composite promise returned for a merged chunk loaded by URL, keyed by URL.
-var splitChunkPromises = new Map();
+var splitChunkPromises = SUPPORT_COMPONENT_CHUNKS ? new Map() : undefined;
 function loadChunk(chunkData) {
     return loadChunkInternal(SourceType.Parent, this.m.id, chunkData);
 }
-browserContextPrototype.l = loadChunk;
+if (SUPPORT_LOAD_CHUNK) {
+    browserContextPrototype.l = loadChunk;
+}
 // `chunkPath` is the source chunk; it is `undefined` for entry-only registrations,
 // which have no self chunk.
 function loadInitialChunk(chunkPath, chunkData) {
@@ -1494,20 +1082,16 @@ function loadChunkByUrlWhole(sourceType, sourceData, chunkUrl) {
         var resolve = instrumentedBackendLoadChunks.set.bind(instrumentedBackendLoadChunks, thenable, loadedChunk);
         entry = thenable.then(resolve).catch(function(cause) {
             var loadReason;
-            switch(sourceType){
-                case SourceType.Runtime:
-                    loadReason = `as a runtime dependency of chunk ${sourceData}`;
-                    break;
-                case SourceType.Parent:
-                    loadReason = `from module ${sourceData}`;
-                    break;
-                case SourceType.Update:
-                    loadReason = 'from an HMR update';
-                    break;
-                default:
-                    invariant(sourceType, function(sourceType) {
-                        return `Unknown source type: ${sourceType}`;
-                    });
+            if (sourceType === SourceType.Runtime) {
+                loadReason = `as a runtime dependency of chunk ${sourceData}`;
+            } else if (sourceType === SourceType.Parent) {
+                loadReason = `from module ${sourceData}`;
+            } else if (SUPPORT_HMR && sourceType === SourceType.Update) {
+                loadReason = 'from an HMR update';
+            } else {
+                invariant(sourceType, function(sourceType) {
+                    return `Unknown source type: ${sourceType}`;
+                });
             }
             var error = new Error(`Failed to load chunk ${chunkUrl} ${loadReason}${cause ? `: ${cause}` : ''}`, cause ? {
                 cause: cause
@@ -1531,25 +1115,33 @@ function loadChunkPath(sourceType, sourceData, chunkPath) {
     var exported = getOrInstantiateModuleFromParent(moduleId, this.m).exports;
     return (_ref = exported === null || exported === void 0 ? void 0 : exported.default) !== null && _ref !== void 0 ? _ref : exported;
 }
-browserContextPrototype.R = resolvePathFromModule;
+if (SUPPORT_RESOLVE_MODULE_ID_PATH) {
+    browserContextPrototype.R = resolvePathFromModule;
+}
 /**
  * no-op for browser
  * @param modulePath
  */ function resolveAbsolutePath(modulePath) {
     return `/ROOT/${modulePath !== null && modulePath !== void 0 ? modulePath : ''}`;
 }
-browserContextPrototype.P = resolveAbsolutePath;
+if (SUPPORT_RESOLVE_ABSOLUTE_PATH) {
+    browserContextPrototype.P = resolveAbsolutePath;
+}
 /**
  * Returns a placeholder `file://` URL for the given module path, which is
  * relative to the project root or the named `root`. The browser runtime
  * intentionally does not expose the real filesystem path.
- */ browserContextPrototype.F = placeholderFileUrl;
+ */ if (SUPPORT_RESOLVE_FILE_URL) {
+    browserContextPrototype.F = placeholderFileUrl;
+}
 /**
  * Exports a URL with the static suffix appended.
  */ function exportUrl(url, id) {
     exportValue.call(this, `${url}${ASSET_SUFFIX}`, id);
 }
-browserContextPrototype.q = exportUrl;
+if (SUPPORT_EXPORT_URL) {
+    browserContextPrototype.q = exportUrl;
+}
 /**
  * Instantiates a runtime module.
  */ function instantiateRuntimeModule(moduleId, chunkPath) {
@@ -1569,13 +1161,15 @@ browserContextPrototype.q = exportUrl;
 }
 // Shared runtime primitives consumed by the bundled `createWorker` helper,
 // exposed as `__turbopack_chunk_base_path__` and `__turbopack_chunk_asset_suffix__`.
-browserContextPrototype.b = RUNTIME_CHUNK_BASE_PATH;
-browserContextPrototype.X = ASSET_SUFFIX;
+if (SUPPORT_WORKER_RUNTIME) {
+    browserContextPrototype.b = RUNTIME_CHUNK_BASE_PATH;
+    browserContextPrototype.X = ASSET_SUFFIX;
+    // Shared runtime primitive: paths of the JS chunks loaded in this runtime.
+    browserContextPrototype.G = getLoadedJsChunkPaths;
+}
 // Shared runtime primitive: build a chunk's URL. Used by the bundled worker
 // helper and the WASM helper, exposed as `__turbopack_chunk_relative_url__`.
 browserContextPrototype.h = getChunkRelativeUrl;
-// Shared runtime primitive: paths of the JS chunks loaded in this runtime.
-browserContextPrototype.G = getLoadedJsChunkPaths;
 function getPathFromScript(chunkScript) {
     if (typeof chunkScript === 'string') {
         return chunkScript;
@@ -1601,7 +1195,7 @@ function getPathFromScript(chunkScript) {
     if (typeof chunk === 'string') {
         return chunk;
     } else if (!chunk) {
-        if (typeof TURBOPACK_NEXT_CHUNK_URLS !== 'undefined') {
+        if (SUPPORT_WORKER_RUNTIME && typeof TURBOPACK_NEXT_CHUNK_URLS !== 'undefined') {
             return {
                 src: TURBOPACK_NEXT_CHUNK_URLS.pop()
             };
@@ -1700,7 +1294,9 @@ function registerChunk(registration) {
         runtimeParams = undefined;
         installCompressedModuleFactories(registration, /* offset= */ 1);
         // Module factories are available as soon as their chunk registers.
-        registerLoadedJsChunk(chunk);
+        if (SUPPORT_WORKER_RUNTIME) {
+            registerLoadedJsChunk(chunk);
+        }
     }
     return BACKEND.registerChunk(chunk, runtimeParams);
 }
@@ -1845,7 +1441,7 @@ function getAssetSuffixFromScriptSrc() {
     var _ref;
     var _document_currentScript_getAttribute, _document_currentScript;
     // TURBOPACK_ASSET_SUFFIX is set in web workers
-    if (self.TURBOPACK_ASSET_SUFFIX != null) return self.TURBOPACK_ASSET_SUFFIX;
+    if (SUPPORT_WORKER_RUNTIME && self.TURBOPACK_ASSET_SUFFIX != null) return self.TURBOPACK_ASSET_SUFFIX;
     var src = typeof document === 'undefined' ? '' : (_ref = (_document_currentScript = document.currentScript) === null || _document_currentScript === void 0 ? void 0 : (_document_currentScript_getAttribute = _document_currentScript.getAttribute) === null || _document_currentScript_getAttribute === void 0 ? void 0 : _document_currentScript_getAttribute.call(_document_currentScript, 'src')) !== null && _ref !== void 0 ? _ref : '';
     var qi = src.indexOf('?');
     return qi >= 0 ? src.slice(qi) : '';
@@ -1883,30 +1479,6 @@ function getAssetSuffixFromScriptSrc() {
         }
     }
     return result;
-}
-/**
- * Returns all `<link>` elements in `<head>` whose `href` refers to `url`.
- * With `stylesheetsOnly`, only links whose `rel` is exactly `stylesheet`
- * (ASCII case-insensitive) are returned.
- */ function findChunkLinks(url) {
-    var stylesheetsOnly = arguments.length > 1 && arguments[1] !== void 0 ? arguments[1] : false;
-    var decodedUrl = decodeURI(url);
-    var links = document.head.getElementsByTagName('link');
-    var result = [];
-    for(var i = 0; i < links.length; i++){
-        var _link_getAttribute;
-        var link = links[i];
-        if ((!stylesheetsOnly || ((_link_getAttribute = link.getAttribute('rel')) === null || _link_getAttribute === void 0 ? void 0 : _link_getAttribute.toLowerCase()) === 'stylesheet') && matchesChunkUrl(link.getAttribute('href'), url, decodedUrl)) {
-            result.push(link);
-        }
-    }
-    return result;
-}
-/**
- * Returns all `<link rel=stylesheet>` elements in `<head>` whose `href`
- * refers to `url`.
- */ function findChunkStylesheets(url) {
-    return findChunkLinks(url, true);
 }
 function importChunkInWorker(chunkUrl) {
     var urls = self.TURBOPACK_NEXT_CHUNK_URLS;
@@ -2125,7 +1697,7 @@ var BACKEND;
             });
             return;
         }
-        if (typeof importScripts === 'function') {
+        if (SUPPORT_WORKER_RUNTIME && typeof importScripts === 'function') {
             // We're in a classic web worker.
             if (isJs(chunkUrl)) {
                 try {
@@ -2140,37 +1712,8 @@ var BACKEND;
                 throw new Error(`can't infer type of chunk from URL ${chunkUrl} in worker`);
             }
         } else if (typeof document !== 'undefined') {
-            if (isCss(chunkUrl)) {
-                var previousLinks = findChunkStylesheets(chunkUrl);
-                if (previousLinks.length > 0) {
-                    // CSS chunks do not register themselves, and as such must be marked as
-                    // loaded instantly.
-                    markChunkRegistered(resolver);
-                } else {
-                    var createLink = function createLink1() {
-                        var link = document.createElement('link');
-                        link.rel = 'stylesheet';
-                        link.crossOrigin = CROSS_ORIGIN;
-                        link.href = chunkUrl;
-                        link.onerror = function() {
-                            // Re-insert a fresh tag at the same position on retry to preserve
-                            // cascade order.
-                            var anchor = document.createComment('');
-                            link.replaceWith(anchor);
-                            onChunkLoadError(sourceType, chunkUrl, resolver, undefined, function() {
-                                return anchor.replaceWith(createLink());
-                            });
-                        };
-                        link.onload = function() {
-                            // CSS chunks do not register themselves, and as such must be marked as
-                            // loaded instantly.
-                            markChunkRegistered(resolver);
-                        };
-                        return link;
-                    };
-                    // Append to the `head` for webpack compatibility.
-                    document.head.appendChild(createLink());
-                }
+            if (SUPPORT_CSS_CHUNK_LOADER && isCss(chunkUrl)) {
+                startCssChunkLoad(sourceType, chunkUrl, resolver, markChunkRegistered, onChunkLoadError);
             } else if (isJs(chunkUrl)) {
                 var previousScripts = findChunkScripts(chunkUrl);
                 if (previousScripts.length > 0) {

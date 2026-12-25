@@ -604,8 +604,8 @@ impl PagesProject {
             )),
             Request::parse(Pattern::Constant(
                 match *self.project().next_mode().await? {
-                    NextMode::Development => rcstr!("next/dist/client/next-dev-turbopack.js"),
-                    NextMode::Build => rcstr!("next/dist/client/next-turbopack.js"),
+                    NextMode::Development => rcstr!("next/dist/esm/client/next-dev-turbopack.js"),
+                    NextMode::Build => rcstr!("next/dist/esm/client/next-turbopack.js"),
                 },
             )),
             EcmaScriptModulesReferenceSubType::Undefined,

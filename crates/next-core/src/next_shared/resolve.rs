@@ -3,11 +3,13 @@ use async_trait::async_trait;
 use turbo_rcstr::{RcStr, rcstr};
 use turbo_tasks::{ResolvedVc, Vc};
 use turbo_tasks_fs::{
-    FileSystemPath,
+    FileContent, FileSystemEntryType, FileSystemPath,
     glob::{Glob, GlobOptions},
 };
 use turbopack_core::{
+    asset::AssetContent,
     file_source::FileSource,
+    ident::AssetIdent,
     issue::{Issue, IssueSeverity, IssueStage, StyledString},
     reference_type::ReferenceType,
     resolve::{
@@ -15,6 +17,7 @@ use turbopack_core::{
         parse::Request,
         plugin::{AfterResolvePlugin, AfterResolvePluginCondition},
     },
+    virtual_source::VirtualSource,
 };
 
 use crate::next_server::ServerContextType;
@@ -252,5 +255,165 @@ impl AfterResolvePlugin for NextSharedRuntimeResolvePlugin {
             ))
             .resolved_cell(),
         )))
+    }
+}
+
+/// Client-side canonicalization and CommonJS default-export bridge plugin.
+///
+/// 1. Canonicalizes any browser import landing on `next/dist/{api,client,shared,lib,pages}/**/*.js`
+///    to its `next/dist/esm/...` counterpart so `*.shared-runtime.js` React Contexts and
+///    `singletonRouter` never split across dual CJS/ESM module instances.
+/// 2. For CommonJS `require(...)` callers targeting public default-export entrypoints (e.g.
+///    `require('next/link')`, `require('next/router')`), returns a tiny virtual CJS-compat bridge
+///    that requires the exact same canonical ESM module and attaches named-export descriptors onto
+///    `mod.default` without eagerly invoking getters (critical for `singletonRouter`). ESM `import`
+///    callers bypass the bridge completely.
+#[turbo_tasks::value]
+pub(crate) struct NextClientEsmResolvePlugin {
+    condition: ResolvedVc<AfterResolvePluginCondition>,
+}
+
+#[turbo_tasks::value_impl]
+impl NextClientEsmResolvePlugin {
+    #[turbo_tasks::function]
+    pub async fn new() -> Result<Vc<Self>> {
+        let condition = AfterResolvePluginCondition::new_with_glob(
+            None,
+            Glob::new(
+                rcstr!("**/next/dist/{,esm/}{api,client,shared,lib,pages}/**/*.js"),
+                GlobOptions::default(),
+            ),
+        )
+        .to_resolved()
+        .await?;
+        Ok(NextClientEsmResolvePlugin { condition }.cell())
+    }
+}
+
+fn is_cjs_default_interop_subpath(subpath: &str) -> bool {
+    matches!(
+        subpath,
+        "api/link.js"
+            | "client/link.js"
+            | "client/app-dir/link.js"
+            | "api/router.js"
+            | "client/router.js"
+            | "api/image.js"
+            | "shared/lib/image-external.js"
+            | "client/legacy/image.js"
+            | "api/head.js"
+            | "shared/lib/head.js"
+            | "client/components/noop-head.js"
+            | "api/script.js"
+            | "client/script.js"
+            | "api/dynamic.js"
+            | "api/app-dynamic.js"
+            | "shared/lib/dynamic.js"
+            | "shared/lib/app-dynamic.js"
+            | "api/form.js"
+            | "client/form.js"
+            | "client/app-dir/form.js"
+            | "api/error.js"
+            | "pages/_error.js"
+            | "api/app.js"
+            | "pages/_app.js"
+            | "api/document.js"
+            | "pages/_document.js"
+    )
+}
+
+#[turbo_tasks::value_impl]
+impl AfterResolvePlugin for NextClientEsmResolvePlugin {
+    #[turbo_tasks::plain_function]
+    fn after_resolve_condition(&self) -> Vc<AfterResolvePluginCondition> {
+        *self.condition
+    }
+
+    #[turbo_tasks::function]
+    async fn after_resolve(
+        self: Vc<Self>,
+        fs_path: FileSystemPath,
+        lookup_path: FileSystemPath,
+        reference_type: ReferenceType,
+        _request: Vc<Request>,
+    ) -> Result<Vc<ResolveResultOption>> {
+        let path_str = fs_path.path.as_str();
+        let Some(dist_idx) = path_str.rfind("next/dist/") else {
+            return Ok(Vc::cell(None));
+        };
+        let after_dist_idx = dist_idx + "next/dist/".len();
+        let base_with_dist = &path_str[..after_dist_idx];
+        let rest = &path_str[after_dist_idx..];
+
+        let (is_already_esm, subpath) = match rest.strip_prefix("esm/") {
+            Some(s) => (true, s),
+            None => (false, rest),
+        };
+
+        let is_eligible_dir = subpath.starts_with("api/")
+            || subpath.starts_with("client/")
+            || subpath.starts_with("shared/")
+            || subpath.starts_with("lib/")
+            || subpath.starts_with("pages/");
+        if !is_eligible_dir {
+            return Ok(Vc::cell(None));
+        }
+
+        let root = fs_path.root().await?;
+        let esm_path = if is_already_esm {
+            fs_path.clone()
+        } else {
+            let candidate = root.join(&format!("{base_with_dist}esm/{subpath}"))?;
+            if !matches!(*candidate.get_type().await?, FileSystemEntryType::File) {
+                return Ok(Vc::cell(None));
+            }
+            candidate
+        };
+
+        if matches!(reference_type, ReferenceType::CommonJs(_))
+            && !lookup_path.path.contains("next/dist/cjs-compat/")
+            && is_cjs_default_interop_subpath(subpath)
+        {
+            let compat_path = root.join(&format!("{base_with_dist}cjs-compat/{subpath}"))?;
+            let depth = subpath.matches('/').count() + 1;
+            let rel_prefix = "../".repeat(depth);
+            let esm_request = format!("{rel_prefix}esm/{subpath}");
+            let bridge_code = format!(
+                "var mod = require({esm_request:?});\nvar def = mod.default;\nif ((typeof def === \
+                 'function' || (typeof def === 'object' && def !== null)) && typeof \
+                 def.__esModule === 'undefined' && Object.isExtensible(def)) \
+                 {{\nObject.defineProperty(def, '__esModule', {{ value: true }});\nvar keys = \
+                 Object.keys(mod);\nfor (var i = 0; i < keys.length; i++) {{\nvar key = \
+                 keys[i];\nif (!Object.prototype.hasOwnProperty.call(def, key)) {{\nvar desc = \
+                 Object.getOwnPropertyDescriptor(mod, key);\nif (desc) \
+                 {{\nObject.defineProperty(def, key, 'get' in desc ? {{ enumerable: true, \
+                 configurable: true, get: desc.get }} : {{ enumerable: true, configurable: true, \
+                 writable: true, value: desc.value }});\n}}\n}}\n}}\nmodule.exports = def;\n}} \
+                 else if ((typeof def === 'function' || (typeof def === 'object' && def !== \
+                 null)) && def.__esModule === true && def.default === def) {{\nmodule.exports = \
+                 def;\n}} else {{\nmodule.exports = mod;\n}}\n"
+            );
+            let ident = AssetIdent::from_path(compat_path).into_vc();
+            let source = VirtualSource::new_with_ident(
+                ident,
+                AssetContent::file(FileContent::Content(bridge_code.into()).cell()),
+            )
+            .to_resolved()
+            .await?;
+            return Ok(Vc::cell(Some(
+                ResolveResult::source(ResolvedVc::upcast(source)).resolved_cell(),
+            )));
+        }
+
+        if !is_already_esm {
+            return Ok(Vc::cell(Some(
+                ResolveResult::source(ResolvedVc::upcast(
+                    FileSource::new(esm_path).to_resolved().await?,
+                ))
+                .resolved_cell(),
+            )));
+        }
+
+        Ok(Vc::cell(None))
     }
 }

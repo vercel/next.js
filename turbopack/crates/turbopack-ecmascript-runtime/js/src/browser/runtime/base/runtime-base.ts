@@ -30,6 +30,13 @@ declare var CHUNK_LOAD_RETRY_BASE_DELAY_MS: number
 declare var CHUNK_LOAD_RETRY_MAX_JITTER_MS: number
 declare const SUPPORT_COMPONENT_CHUNKS: boolean
 declare const SUPPORT_MODULE_FEDERATION: boolean
+declare const SUPPORT_LOAD_CHUNK: boolean
+declare const SUPPORT_RESOLVE_MODULE_ID_PATH: boolean
+declare const SUPPORT_RESOLVE_ABSOLUTE_PATH: boolean
+declare const SUPPORT_RESOLVE_FILE_URL: boolean
+declare const SUPPORT_EXPORT_URL: boolean
+declare const SUPPORT_CSS_CHUNK_LOADER: boolean
+declare const SUPPORT_WORKER_RUNTIME: boolean
 
 interface TurbopackBrowserBaseContext<M> extends TurbopackBaseContext<M> {
   R: ResolvePathFromModule
@@ -39,7 +46,7 @@ const browserContextPrototype =
   Context.prototype as TurbopackBrowserBaseContext<unknown>
 
 const RUNTIME_CHUNK_BASE_PATH =
-  typeof TURBOPACK_CHUNK_BASE_PATH === 'string'
+  SUPPORT_WORKER_RUNTIME && typeof TURBOPACK_CHUNK_BASE_PATH === 'string'
     ? TURBOPACK_CHUNK_BASE_PATH
     : CHUNK_BASE_PATH
 
@@ -103,7 +110,8 @@ interface DevRuntimeBackend {
 // the chunk again, so entries are added with `cacheLoadPromise`.
 const availableModules: Map<ModuleId, Promise<any> | true> = new Map()
 
-const availableModuleChunks: Map<ChunkPath, Promise<any> | true> = new Map()
+const availableModuleChunks: Map<ChunkPath, Promise<any> | true> =
+  SUPPORT_COMPONENT_CHUNKS ? new Map() : (undefined as any)
 
 // Paths of the JS chunks whose module factories are installed in this runtime,
 // in registration order. Chunks that only evaluate (runtime params) are not
@@ -121,11 +129,15 @@ function getLoadedJsChunkPaths(): ChunkPath[] {
 }
 
 // Registry mapping a merged chunk's path to its constituent component chunk paths.
-const chunkComponents: Map<ChunkPath, ChunkPath[]> = new Map()
+const chunkComponents: Map<ChunkPath, ChunkPath[]> = SUPPORT_COMPONENT_CHUNKS
+  ? new Map()
+  : (undefined as any)
 
 // Registry mapping a component chunk's path to its size in bytes, used by the
 // split-vs-whole cost heuristic.
-const componentChunkSizes: Map<ChunkPath, number> = new Map()
+const componentChunkSizes: Map<ChunkPath, number> = SUPPORT_COMPONENT_CHUNKS
+  ? new Map()
+  : (undefined as any)
 
 function registerComponentChunkSizes(
   componentChunks: ChunkPath[],
@@ -162,7 +174,9 @@ function cacheLoadPromise<K>(
 type ChunkUrlOrMerged = ChunkUrl | [ChunkUrl, ChunkPath[], number[]]
 
 // Memoizes the composite promise returned for a merged chunk loaded by URL, keyed by URL.
-const splitChunkPromises: Map<ChunkUrl, Promise<any>> = new Map()
+const splitChunkPromises: Map<ChunkUrl, Promise<any>> = SUPPORT_COMPONENT_CHUNKS
+  ? new Map()
+  : (undefined as any)
 
 function loadChunk(
   this: TurbopackBrowserBaseContext<Module>,
@@ -170,7 +184,9 @@ function loadChunk(
 ): Promise<void> {
   return loadChunkInternal(SourceType.Parent, this.m.id, chunkData)
 }
-browserContextPrototype.l = loadChunk
+if (SUPPORT_LOAD_CHUNK) {
+  browserContextPrototype.l = loadChunk
+}
 
 // `chunkPath` is the source chunk; it is `undefined` for entry-only registrations,
 // which have no self chunk.
@@ -429,21 +445,17 @@ function loadChunkByUrlWhole(
     )
     entry = thenable.then(resolve).catch((cause) => {
       let loadReason: string
-      switch (sourceType) {
-        case SourceType.Runtime:
-          loadReason = `as a runtime dependency of chunk ${sourceData}`
-          break
-        case SourceType.Parent:
-          loadReason = `from module ${sourceData}`
-          break
-        case SourceType.Update:
-          loadReason = 'from an HMR update'
-          break
-        default:
-          invariant(
-            sourceType,
-            (sourceType) => `Unknown source type: ${sourceType}`
-          )
+      if (sourceType === SourceType.Runtime) {
+        loadReason = `as a runtime dependency of chunk ${sourceData}`
+      } else if (sourceType === SourceType.Parent) {
+        loadReason = `from module ${sourceData}`
+      } else if (SUPPORT_HMR && sourceType === SourceType.Update) {
+        loadReason = 'from an HMR update'
+      } else {
+        invariant(
+          sourceType as never,
+          (sourceType) => `Unknown source type: ${sourceType}`
+        )
       }
       let error = new Error(
         `Failed to load chunk ${chunkUrl} ${loadReason}${
@@ -481,7 +493,9 @@ function resolvePathFromModule(
     .exports as Exports
   return exported?.default ?? exported
 }
-browserContextPrototype.R = resolvePathFromModule
+if (SUPPORT_RESOLVE_MODULE_ID_PATH) {
+  browserContextPrototype.R = resolvePathFromModule
+}
 
 /**
  * no-op for browser
@@ -490,14 +504,18 @@ browserContextPrototype.R = resolvePathFromModule
 function resolveAbsolutePath(modulePath?: string): string {
   return `/ROOT/${modulePath ?? ''}`
 }
-browserContextPrototype.P = resolveAbsolutePath
+if (SUPPORT_RESOLVE_ABSOLUTE_PATH) {
+  browserContextPrototype.P = resolveAbsolutePath
+}
 
 /**
  * Returns a placeholder `file://` URL for the given module path, which is
  * relative to the project root or the named `root`. The browser runtime
  * intentionally does not expose the real filesystem path.
  */
-browserContextPrototype.F = placeholderFileUrl
+if (SUPPORT_RESOLVE_FILE_URL) {
+  browserContextPrototype.F = placeholderFileUrl
+}
 
 /**
  * Exports a URL with the static suffix appended.
@@ -509,7 +527,9 @@ function exportUrl(
 ) {
   exportValue.call(this, `${url}${ASSET_SUFFIX}`, id)
 }
-browserContextPrototype.q = exportUrl
+if (SUPPORT_EXPORT_URL) {
+  browserContextPrototype.q = exportUrl
+}
 
 /**
  * Instantiates a runtime module.
@@ -542,15 +562,16 @@ function getChunkRelativeUrl(
 
 // Shared runtime primitives consumed by the bundled `createWorker` helper,
 // exposed as `__turbopack_chunk_base_path__` and `__turbopack_chunk_asset_suffix__`.
-browserContextPrototype.b = RUNTIME_CHUNK_BASE_PATH as ChunkBasePath
-browserContextPrototype.X = ASSET_SUFFIX as AssetSuffix
+if (SUPPORT_WORKER_RUNTIME) {
+  browserContextPrototype.b = RUNTIME_CHUNK_BASE_PATH as ChunkBasePath
+  browserContextPrototype.X = ASSET_SUFFIX as AssetSuffix
+  // Shared runtime primitive: paths of the JS chunks loaded in this runtime.
+  browserContextPrototype.G = getLoadedJsChunkPaths
+}
 
 // Shared runtime primitive: build a chunk's URL. Used by the bundled worker
 // helper and the WASM helper, exposed as `__turbopack_chunk_relative_url__`.
 browserContextPrototype.h = getChunkRelativeUrl
-
-// Shared runtime primitive: paths of the JS chunks loaded in this runtime.
-browserContextPrototype.G = getLoadedJsChunkPaths
 
 /**
  * Return the ChunkPath from a ChunkScript.
@@ -594,7 +615,10 @@ function getChunkFromRegistration(
   if (typeof chunk === 'string') {
     return chunk
   } else if (!chunk) {
-    if (typeof TURBOPACK_NEXT_CHUNK_URLS !== 'undefined') {
+    if (
+      SUPPORT_WORKER_RUNTIME &&
+      typeof TURBOPACK_NEXT_CHUNK_URLS !== 'undefined'
+    ) {
       return { src: TURBOPACK_NEXT_CHUNK_URLS.pop()! } as CurrentScript
     } else {
       throw new Error('chunk path empty but not in a worker')

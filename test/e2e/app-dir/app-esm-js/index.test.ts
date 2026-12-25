@@ -127,7 +127,7 @@ describe('app-dir - esm js extension', () => {
          "link": "default namespace-default default-callable cjs-callable cjs-is-own-default",
          "navigation": "",
          "og": "default namespace-default",
-         "script": "default namespace-default default-callable absent-markers:handleClientScriptLoad,initScriptLoader",
+         "script": "default namespace-default default-callable",
          "server": "default namespace-default",
        }
       `)

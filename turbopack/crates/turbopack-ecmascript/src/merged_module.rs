@@ -107,6 +107,23 @@ impl ChunkableModule for MergedEcmascriptModule {
 #[turbo_tasks::value_impl]
 impl EcmascriptChunkPlaceable for MergedEcmascriptModule {
     #[turbo_tasks::function]
+    async fn runtime_capabilities(
+        &self,
+    ) -> Result<Vc<crate::runtime_functions::EcmascriptRuntimeCapabilities>> {
+        let mut caps = crate::runtime_functions::EcmascriptRuntimeCapabilities::empty();
+        for (m, _) in &self.modules {
+            if let Some(placeable) =
+                ResolvedVc::try_sidecast::<Box<dyn EcmascriptChunkPlaceable>>(*m)
+            {
+                caps |= *placeable.runtime_capabilities().await?;
+            } else {
+                caps |= m.analyze().await?.runtime_capabilities;
+            }
+        }
+        Ok(caps.cell())
+    }
+
+    #[turbo_tasks::function]
     fn get_exports(&self) -> Vc<EcmascriptExports> {
         panic!("get_exports() should not be called on merged modules")
     }

@@ -1,5 +1,6 @@
 use anyhow::{Result, bail};
 use turbo_tasks::{ResolvedVc, Vc};
+use turbo_tasks_fs::FileSystemEntryType;
 use turbopack::{ModuleAssetContext, transition::Transition};
 use turbopack_core::{
     context::ProcessResult,
@@ -54,17 +55,34 @@ impl Transition for NextEcmascriptClientReferenceTransition {
 
         let ident = source.ident();
         let ident_ref = ident.await?;
-        let client_source = if ident_ref.path.path.contains("next/dist/esm/") {
-            let path = ident_ref
-                .path
-                .root()
-                .await?
-                .join(&ident_ref.path.path.replace("next/dist/esm/", "next/dist/"))?;
-            Vc::upcast(FileSource::new_with_query_and_fragment(
-                path,
-                ident_ref.query.clone(),
-                ident_ref.fragment.clone(),
-            ))
+        let client_source = if let Some(dist_idx) = ident_ref.path.path.rfind("next/dist/") {
+            let after_dist_idx = dist_idx + "next/dist/".len();
+            let base_with_dist = &ident_ref.path.path[..after_dist_idx];
+            let rest = &ident_ref.path.path[after_dist_idx..];
+            let is_eligible_cjs = !rest.starts_with("esm/")
+                && (rest.starts_with("api/")
+                    || rest.starts_with("client/")
+                    || rest.starts_with("shared/")
+                    || rest.starts_with("lib/")
+                    || rest.starts_with("pages/"));
+            if is_eligible_cjs {
+                let path = ident_ref
+                    .path
+                    .root()
+                    .await?
+                    .join(&format!("{base_with_dist}esm/{rest}"))?;
+                if matches!(*path.get_type().await?, FileSystemEntryType::File) {
+                    Vc::upcast(FileSource::new_with_query_and_fragment(
+                        path,
+                        ident_ref.query.clone(),
+                        ident_ref.fragment.clone(),
+                    ))
+                } else {
+                    source
+                }
+            } else {
+                source
+            }
         } else {
             source
         };

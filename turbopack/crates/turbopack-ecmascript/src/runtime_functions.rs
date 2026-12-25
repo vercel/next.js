@@ -1,4 +1,7 @@
-use std::fmt::{Display, Formatter};
+use std::{
+    fmt::{Display, Formatter},
+    ops::{BitOr, BitOrAssign},
+};
 
 use swc_core::{
     atoms::atom,
@@ -6,6 +9,80 @@ use swc_core::{
 };
 use turbo_rcstr::rcstr;
 use turbopack_core::compile_time_info::FreeVarReference;
+
+/// Bitmask of optional runtime helpers and backend features referenced by bundled modules.
+///
+/// The browser runtime uses the union of capabilities across all modules in the build graph to
+/// omit unused runtime helpers (dynamic export proxies, `require.context`, fake relative URLs,
+/// dynamic CSS loading, worker `importScripts`, etc.) in production builds.
+#[turbo_tasks::value(shared, task_input)]
+#[derive(Debug, Clone, Copy, Default, Hash)]
+pub struct EcmascriptRuntimeCapabilities(u16);
+
+impl EcmascriptRuntimeCapabilities {
+    pub const EMPTY: Self = Self(0);
+    pub const DYNAMIC_EXPORT: Self = Self(1 << 0);
+    pub const MODULE_CONTEXT: Self = Self(1 << 1);
+    pub const RELATIVE_URL: Self = Self(1 << 2);
+    pub const ASYNC_LOADER: Self = Self(1 << 3);
+    pub const RUNTIME_REQUIRE: Self = Self(1 << 4);
+    pub const REQUIRE_STUB: Self = Self(1 << 5);
+    pub const LOAD_CHUNK: Self = Self(1 << 6);
+    pub const RESOLVE_MODULE_ID_PATH: Self = Self(1 << 7);
+    pub const RESOLVE_ABSOLUTE_PATH: Self = Self(1 << 8);
+    pub const RESOLVE_FILE_URL: Self = Self(1 << 9);
+    pub const EXPORT_URL: Self = Self(1 << 10);
+    pub const CSS_CHUNK_LOADER: Self = Self(1 << 11);
+    pub const WORKER_RUNTIME: Self = Self(1 << 12);
+
+    pub const fn empty() -> Self {
+        Self::EMPTY
+    }
+
+    pub const fn all() -> Self {
+        Self((1 << 13) - 1)
+    }
+
+    pub const fn contains(self, other: Self) -> bool {
+        (self.0 & other.0) == other.0
+    }
+
+    pub fn insert(&mut self, other: Self) {
+        self.0 |= other.0;
+    }
+
+    pub fn from_shortcut(shortcut: &str) -> Self {
+        match shortcut {
+            "j" => Self::DYNAMIC_EXPORT,
+            "f" => Self(Self::MODULE_CONTEXT.0 | Self::ASYNC_LOADER.0),
+            "U" => Self::RELATIVE_URL,
+            "A" => Self::ASYNC_LOADER,
+            "t" => Self::RUNTIME_REQUIRE,
+            "z" => Self::REQUIRE_STUB,
+            "l" => Self::LOAD_CHUNK,
+            "R" => Self::RESOLVE_MODULE_ID_PATH,
+            "P" => Self::RESOLVE_ABSOLUTE_PATH,
+            "F" => Self::RESOLVE_FILE_URL,
+            "q" => Self::EXPORT_URL,
+            "G" | "b" | "X" => Self::WORKER_RUNTIME,
+            _ => Self::EMPTY,
+        }
+    }
+}
+
+impl BitOr for EcmascriptRuntimeCapabilities {
+    type Output = Self;
+
+    fn bitor(self, rhs: Self) -> Self::Output {
+        Self(self.0 | rhs.0)
+    }
+}
+
+impl BitOrAssign for EcmascriptRuntimeCapabilities {
+    fn bitor_assign(&mut self, rhs: Self) {
+        self.0 |= rhs.0;
+    }
+}
 
 pub struct TurbopackRuntimeFunctionShortcut {
     pub shortcut: &'static str,

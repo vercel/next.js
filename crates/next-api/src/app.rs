@@ -924,7 +924,7 @@ impl AppProject {
                 self.project().project_path().await?.join("_")?,
             )),
             Request::parse(Pattern::Constant(rcstr!(
-                "next/dist/client/app-next-turbopack.js"
+                "next/dist/esm/client/app-next-turbopack.js"
             ))),
             CommonJsReferenceSubType::Undefined,
             None,

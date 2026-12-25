@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use anyhow::Result;
 use bincode::{Decode, Encode};
 use turbo_rcstr::{RcStr, rcstr};
-use turbo_tasks::{ResolvedVc, Vc};
+use turbo_tasks::{OrderedAutoMap, ResolvedVc, Vc};
 use turbo_tasks_fs::FileSystemPath;
 use turbopack::module_options::{
     CssOptionsContext, EcmascriptOptionsContext, JsxTransformOptions, TypescriptTransformOptions,
@@ -17,7 +17,10 @@ use turbopack_core::{
         AssetSuffix, ChunkLoadRetry, ChunkingConfig, ChunkingContext, ContentHashing, CrossOrigin,
         SourceMapSourceType, UnusedReferences, UrlBehavior, chunk_id_strategy::ModuleIdStrategy,
     },
-    compile_time_info::{CompileTimeDefines, CompileTimeInfo, FreeVarReference, FreeVarReferences},
+    compile_time_info::{
+        CompileTimeDefineValue, CompileTimeDefines, CompileTimeInfo, DefinableNameSegment,
+        FreeVarReference, FreeVarReferences,
+    },
     emitted_output::EmittedFilesLocation,
     environment::{BrowserEnvironment, Environment, ExecutionEnvironment},
     free_var_references,
@@ -59,7 +62,7 @@ use crate::{
         get_next_client_resolved_map,
     },
     next_shared::{
-        resolve::NextSharedRuntimeResolvePlugin,
+        resolve::NextClientEsmResolvePlugin,
         webpack_rules::{
             WebpackLoaderBuiltinCondition, babel::detect_react_compiler_target,
             webpack_loader_options,
@@ -76,9 +79,44 @@ use crate::{
     },
 };
 
+fn next_client_defines_map(
+    define_env: &OrderedAutoMap<RcStr, Option<RcStr>>,
+) -> CompileTimeDefines {
+    let mut client_defines = defines(define_env);
+    // In browser bundles `process` is polyfilled via `node:process` (`process/browser.js`),
+    // where `typeof process` is always `"object"` and `process.emit` is a no-op.
+    // Defining `typeof process` and `process.emit` at compile time lets Turbopack fold
+    // React 19's `"object" === typeof process && "function" === typeof process.emit`
+    // fallback in `reportError` to `false` without pulling `process/browser` into every app.
+    // Explicit user `compiler.define` overrides win via `or_insert`.
+    client_defines
+        .0
+        .entry(vec![
+            DefinableNameSegment::Name(rcstr!("process")),
+            DefinableNameSegment::TypeOf,
+        ])
+        .or_insert(CompileTimeDefineValue::String(rcstr!("object")));
+    client_defines
+        .0
+        .entry(vec![
+            DefinableNameSegment::Name(rcstr!("process")),
+            DefinableNameSegment::Name(rcstr!("emit")),
+        ])
+        .or_insert(CompileTimeDefineValue::Undefined);
+    client_defines
+        .0
+        .entry(vec![
+            DefinableNameSegment::Name(rcstr!("process")),
+            DefinableNameSegment::Name(rcstr!("emit")),
+            DefinableNameSegment::TypeOf,
+        ])
+        .or_insert(CompileTimeDefineValue::String(rcstr!("undefined")));
+    client_defines
+}
+
 #[turbo_tasks::function]
 async fn next_client_defines(define_env: Vc<OptionEnvMap>) -> Result<Vc<CompileTimeDefines>> {
-    Ok(defines(&*define_env.await?).cell())
+    Ok(next_client_defines_map(&*define_env.await?).cell())
 }
 
 #[turbo_tasks::function]
@@ -88,7 +126,7 @@ async fn next_client_free_vars(
 ) -> Result<Vc<FreeVarReferences>> {
     Ok(free_var_references!(
         ..free_var_references_with_vercel_system_env_warnings(
-            defines(&*define_env.await?),
+            next_client_defines_map(&*define_env.await?),
             *report_system_env_inlining.await?
         ),
         Buffer = FreeVarReference::EcmaScriptModule {
@@ -245,7 +283,7 @@ async fn get_client_resolve_options_context_with_federation(
         // necessarily the root of the filesystem (e.g. in a monorepo).
         server_relative_root: Some(project_path.clone()),
         after_resolve_plugins: vec![ResolvedVc::upcast(
-            NextSharedRuntimeResolvePlugin::new().to_resolved().await?,
+            NextClientEsmResolvePlugin::new().to_resolved().await?,
         )],
         ..Default::default()
     };
@@ -835,7 +873,7 @@ pub async fn get_client_runtime_entries(
         runtime_entries.push(
             RuntimeEntry::Request(
                 Request::parse(Pattern::Constant(rcstr!(
-                    "next/dist/client/app-next-turbopack.js"
+                    "next/dist/esm/client/app-next-turbopack.js"
                 )))
                 .to_resolved()
                 .await?,
