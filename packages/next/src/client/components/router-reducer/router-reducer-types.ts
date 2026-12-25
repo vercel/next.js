@@ -170,6 +170,7 @@ export interface ServerPatchAction {
    * redirect).
    */
   freshnessPolicy: FreshnessPolicy.RefreshAll | FreshnessPolicy.HistoryTraversal
+  scrollBehavior: ScrollBehavior
 }
 
 /**

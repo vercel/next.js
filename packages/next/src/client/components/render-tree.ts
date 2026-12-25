@@ -13,6 +13,7 @@ import { fetchServerResponse } from './router-reducer/fetch-server-response'
 import { dispatchAppRouterAction } from './use-action-queue'
 import {
   ACTION_SERVER_PATCH,
+  ScrollBehavior,
   type ServerPatchAction,
 } from './router-reducer/router-reducer-types'
 import { isNavigatingToNewRootLayout } from './router-reducer/is-navigating-to-new-root-layout'
@@ -55,6 +56,7 @@ import {
   writeToBFCache,
   updateBFCacheEntryFromDynamicResponse,
   computeDynamicStaleAt,
+  UnknownDynamicStaleTime,
   type BFCacheEntry,
 } from './segment-cache/bfcache'
 import type { VaryParams } from '../../shared/lib/segment-cache/vary-params-decoding'
@@ -77,6 +79,10 @@ export type NavigationTask = {
   // set on the top-most segment that needs to be fetched.
   dynamicRequestTree: FlightRouterState | null
   children: Map<string, NavigationTask> | null
+  // Set on a page in an inactive parallel route when the response for its
+  // refresh URL matched, except that the server rendered different search
+  // params. See retryWithUpdatedInactiveSearch.
+  updatedInactiveSearch: string | null
 }
 
 // The task-side counterpart of RootRouteTree; collapses into it once tasks
@@ -138,10 +144,16 @@ const enum NavigationTaskExitStatus {
    */
   SoftRetry = 1,
   /**
+   * The only data that failed to load in an inactive parallel route is for
+   * pages whose rendered search was out of date. Perform a soft retry using the
+   * search reported by the server.
+   */
+  InactiveSearchRetry = 2,
+  /**
    * Some data failed to load in an unrecoverable way, e.g. in an inactive
    * parallel route. Fall back to a hard (MPA-style) retry.
    */
-  HardRetry = 2,
+  HardRetry = 3,
   /**
    * The route tree matched, but the request was redirected, so the navigation
    * committed the wrong canonical URL. The route cache is no longer reliable
@@ -149,7 +161,7 @@ const enum NavigationTaskExitStatus {
    * so we re-resolve the route — but the data we already received is correct, so
    * the retry reuses it instead of re-fetching.
    */
-  RedirectRetry = 3,
+  RedirectRetry = 4,
 }
 
 export type NavigationRequestAccumulation = {
@@ -329,6 +341,7 @@ function createNavigationTask(
     node,
     dynamicRequestTree,
     children,
+    updatedInactiveSearch: null,
   }
 }
 
@@ -1397,6 +1410,15 @@ function generateBFCacheId(freshness: FreshnessPolicy): number {
 // mismatches, we will fall back to an MPA navigation, to prevent a retry loop.
 let previousNavigationDidMismatch = false
 
+/**
+ * Called when a retry is abandoned because a newer update replaced the
+ * navigation that mismatched. That mismatch says nothing about the new state,
+ * so it must not count towards the hard retry limit.
+ */
+export function resetNavigationMismatch(): void {
+  previousNavigationDidMismatch = false
+}
+
 // Writes a dynamic server response into the tree created by
 // updateRenderTreeOnNavigation. All pending promises that were spawned by the
 // navigation will be resolved, either with dynamic data from the server, or
@@ -1658,6 +1680,33 @@ async function finishNavigationTask(
       )
       return
     }
+    case NavigationTaskExitStatus.InactiveSearchRetry: {
+      const primaryRequestResult = await primaryRequestPromise
+      const primarySeed = primaryRequestResult.seed
+      if (previousNavigationDidMismatch || primarySeed === null) {
+        // Fall back to an MPA navigation, to prevent a retry loop.
+        const isHardRetry = true
+        dispatchRetryDueToTreeMismatch(
+          isHardRetry,
+          primaryRequestResult.url,
+          nextUrl,
+          primarySeed,
+          navigation,
+          routeCacheEntry,
+          navigateType,
+          FreshnessPolicy.RefreshAll
+        )
+        return
+      }
+      retryWithUpdatedInactiveSearch(
+        navigation,
+        primaryRequestResult.url,
+        nextUrl,
+        primarySeed.renderedSearch,
+        navigateType
+      )
+      return
+    }
     case NavigationTaskExitStatus.HardRetry: {
       // Some data failed to finish loading in a non-recoverable way, such as a
       // network error. Trigger an MPA navigation.
@@ -1736,6 +1785,111 @@ function waitForRequestsToFinish(
   })
 }
 
+/**
+ * An inactive parallel route is refreshed using the URL and rendered search
+ * stored in its refresh state. The two can disagree: pushState and replaceState
+ * update the URL without rendering, so the search that the server would render
+ * for that URL isn't known until it responds. When that happens, the response
+ * doesn't match the tree, even though the route is still reachable.
+ *
+ * Retry the refresh using the search that the server reported.
+ */
+function retryWithUpdatedInactiveSearch(
+  navigation: RootNavigationTask,
+  retryUrl: URL,
+  retryNextUrl: string | null,
+  renderedSearch: string,
+  navigateType: 'push' | 'replace'
+): void {
+  const renderedSearchByUrl = new Map<string, string>()
+  collectUpdatedInactiveSearch(navigation.tree, renderedSearchByUrl)
+  const updatedTree = updateInactiveRenderedSearch(
+    navigation.tree.route,
+    renderedSearchByUrl
+  )
+
+  previousNavigationDidMismatch = true
+  dispatchServerPatch(
+    navigation,
+    retryUrl,
+    retryNextUrl,
+    // Like a regular refresh, seed the navigation with the tree alone. All the
+    // data is requested again.
+    createNavigationSeed(
+      Date.now(),
+      updatedTree,
+      null,
+      null,
+      true,
+      null,
+      renderedSearch,
+      null,
+      UnknownDynamicStaleTime
+    ),
+    false,
+    navigateType,
+    FreshnessPolicy.RefreshAll,
+    // The user didn't navigate, so changing the search of an inactive page
+    // must not scroll to it.
+    ScrollBehavior.NoScroll
+  )
+}
+
+function collectUpdatedInactiveSearch(
+  task: NavigationTask,
+  renderedSearchByUrl: Map<string, string>
+): void {
+  const refreshState = task.node.refreshState
+  if (task.updatedInactiveSearch !== null && refreshState !== null) {
+    renderedSearchByUrl.set(
+      refreshState.canonicalUrl,
+      task.updatedInactiveSearch
+    )
+  }
+  if (task.children !== null) {
+    for (const child of task.children.values()) {
+      collectUpdatedInactiveSearch(child, renderedSearchByUrl)
+    }
+  }
+}
+
+// Returns the same object if nothing changed.
+function updateInactiveRenderedSearch(
+  tree: FlightRouterState,
+  renderedSearchByUrl: Map<string, string>
+): FlightRouterState {
+  const children = tree[1]
+  let newChildren: { [parallelRouteKey: string]: FlightRouterState } | null =
+    null
+  for (const parallelRouteKey in children) {
+    const child = children[parallelRouteKey]
+    const newChild = updateInactiveRenderedSearch(child, renderedSearchByUrl)
+    if (newChild !== child) {
+      if (newChildren === null) {
+        newChildren = { ...children }
+      }
+      newChildren[parallelRouteKey] = newChild
+    }
+  }
+
+  const refreshState = tree[2] ?? null
+  if (refreshState !== null) {
+    const [url, oldRenderedSearch] = refreshState
+    const renderedSearch = renderedSearchByUrl.get(url)
+    if (renderedSearch !== undefined && renderedSearch !== oldRenderedSearch) {
+      const clone = patchRouterStateWithNewChildren(
+        tree,
+        newChildren ?? children
+      )
+      clone[2] = [url, renderedSearch]
+      return clone
+    }
+  }
+  return newChildren !== null
+    ? patchRouterStateWithNewChildren(tree, newChildren)
+    : tree
+}
+
 function dispatchRetryDueToTreeMismatch(
   isHardRetry: boolean,
   retryUrl: URL,
@@ -1800,6 +1954,28 @@ function dispatchRetryDueToTreeMismatch(
   isHardRetry = isHardRetry || previousNavigationDidMismatch
   previousNavigationDidMismatch = true
 
+  dispatchServerPatch(
+    navigation,
+    retryUrl,
+    retryNextUrl,
+    seed,
+    isHardRetry,
+    originalNavigateType,
+    retryFreshnessPolicy,
+    ScrollBehavior.Default
+  )
+}
+
+function dispatchServerPatch(
+  navigation: RootNavigationTask,
+  retryUrl: URL,
+  retryNextUrl: string | null,
+  seed: NavigationSeed | null,
+  isHardRetry: boolean,
+  originalNavigateType: 'push' | 'replace',
+  freshnessPolicy: ServerPatchAction['freshnessPolicy'],
+  scrollBehavior: ScrollBehavior
+) {
   // If the original navigation hasn't committed to the browser history yet
   // (the transition suspended before React committed), inherit its push/replace
   // intent. Otherwise, the pushState already ran, so use 'replace' to avoid
@@ -1829,7 +2005,8 @@ function dispatchRetryDueToTreeMismatch(
     seed,
     mpa: isHardRetry,
     navigateType: retryNavigateType,
-    freshnessPolicy: retryFreshnessPolicy,
+    freshnessPolicy,
+    scrollBehavior,
   }
   dispatchAppRouterAction(retryAction)
 }
@@ -1912,9 +2089,17 @@ async function fetchMissingDynamicData(
     // Convert to an absolute timestamp using the centralized helper.
     const dynamicStaleAt = computeDynamicStaleAt(now, result.dynamicStaleTime)
 
+    const resolvedUrl = new URL(result.canonicalUrl, location.origin)
+    // If the request was redirected, the response says nothing about how the
+    // server renders the URL we asked for.
+    const requestHref = createHrefFromUrl(url)
+    const renderedHref =
+      createHrefFromUrl(resolvedUrl) === requestHref ? requestHref : null
+
     const didReceiveUnknownParallelRoute = writeDynamicDataIntoNavigationTask(
       tree,
       seed.root.tree,
+      renderedHref,
       dynamicStaleAt,
       result.debugInfo,
       result.revealAfter
@@ -1924,13 +2109,12 @@ async function fetchMissingDynamicData(
       writeDynamicDataIntoNavigationTask(
         head,
         seed.root.head,
+        renderedHref,
         dynamicStaleAt,
         result.debugInfo,
         result.revealAfter
       )
     }
-
-    const resolvedUrl = new URL(result.canonicalUrl, location.origin)
 
     // Decide whether the navigation needs to be retried.
     //
@@ -1995,6 +2179,8 @@ async function fetchMissingDynamicData(
 function writeDynamicDataIntoNavigationTask(
   task: NavigationTask,
   serverRouteTree: RouteTree<RSCSegmentData | null>,
+  // The URL that the server rendered, or null if the request was redirected.
+  renderedHref: string | null,
   dynamicStaleAt: number,
   debugInfo: Array<any> | null,
   revealAfter: Promise<void> | null
@@ -2052,23 +2238,40 @@ function writeDynamicDataIntoNavigationTask(
           // structure and same params, including the page's search params.
           if (
             doesRouteStructureMatch(taskChild.node, serverRouteTreeChild) &&
-            serverRouteTreeChild.data !== null &&
-            compareParams(
+            serverRouteTreeChild.data !== null
+          ) {
+            const paramsChange = compareParams(
               taskChild.node.varyPath,
               serverRouteTreeChild.varyPath
-            ) === ParamsChange.None
-          ) {
-            // Found a match for this task. Keep traversing down the task tree.
-            const childDidReceiveUnknownParallelRoute =
-              writeDynamicDataIntoNavigationTask(
-                taskChild,
-                serverRouteTreeChild,
-                dynamicStaleAt,
-                debugInfo,
-                revealAfter
+            )
+            const refreshState = taskChild.node.refreshState
+            if (paramsChange === ParamsChange.None) {
+              // Found a match for this task. Keep traversing down the task
+              // tree.
+              const childDidReceiveUnknownParallelRoute =
+                writeDynamicDataIntoNavigationTask(
+                  taskChild,
+                  serverRouteTreeChild,
+                  renderedHref,
+                  dynamicStaleAt,
+                  debugInfo,
+                  revealAfter
+                )
+              if (childDidReceiveUnknownParallelRoute) {
+                didReceiveUnknownParallelRoute = true
+              }
+            } else if (
+              paramsChange === ParamsChange.SearchParams &&
+              refreshState !== null &&
+              refreshState.canonicalUrl === renderedHref
+            ) {
+              // This is the response for this inactive page's own URL, but we
+              // were wrong about its rendered search. Don't write the data,
+              // since the task is keyed by the old search. Remember the new one
+              // so we can retry with it.
+              taskChild.updatedInactiveSearch = getRenderedSearchFromVaryPath(
+                serverRouteTreeChild.varyPath
               )
-            if (childDidReceiveUnknownParallelRoute) {
-              didReceiveUnknownParallelRoute = true
             }
           }
         }
@@ -2176,6 +2379,10 @@ function abortRemainingPendingTasks(
       // Trigger a "soft" refresh. Essentially the same as calling `refresh()`
       // in a Server Action.
       exitStatus = NavigationTaskExitStatus.SoftRetry
+    } else if (task.updatedInactiveSearch !== null) {
+      // The inactive parallel route is still reachable, but its rendered search
+      // was out of date.
+      exitStatus = NavigationTaskExitStatus.InactiveSearchRetry
     } else {
       // The mismatch was discovered inside an inactive parallel route. This
       // implies the inactive parallel route is no longer reachable at the URL
