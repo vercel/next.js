@@ -43,11 +43,23 @@ jobs:
           package-manager-cache: false
 
       - name: Setup pnpm
+        run: corepack enable
+
+      # The candidate checkout may predate the local store-path action.
+      - name: Get pnpm store directory
         id: store
         run: |
           set -euo pipefail
-          corepack enable
-          echo "path=$(pnpm store path)" >> "$GITHUB_OUTPUT"
+          store_path="$(pnpm store path)"
+          if [[ -z "$store_path" ]]; then
+            echo '::error::pnpm store path returned an empty path' >&2
+            exit 1
+          fi
+          if [[ "$store_path" == *$'\n'* || "$store_path" == *$'\r'* ]]; then
+            echo '::error::pnpm store path returned more than one line' >&2
+            exit 1
+          fi
+          printf 'STORE_PATH=%s\n' "$store_path" >> "$GITHUB_OUTPUT"
 
       # Use the same exact-lockfile store as the existing build workflow.
       - name: Cache pnpm store
@@ -55,7 +67,7 @@ jobs:
         uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
         timeout-minutes: 5
         with:
-          path: ${{ steps.store.outputs.path }}
+          path: ${{ steps.store.outputs.STORE_PATH }}
           key: pnpm-store-root-v1-${{ hashFiles('pnpm-lock.yaml') }}
 
       - name: Install dependencies
@@ -68,7 +80,7 @@ jobs:
         uses: actions/cache/save@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
         timeout-minutes: 5
         with:
-          path: ${{ steps.store.outputs.path }}
+          path: ${{ steps.store.outputs.STORE_PATH }}
           key: pnpm-store-root-v1-${{ hashFiles('pnpm-lock.yaml') }}
 
       - name: Set up Turborepo remote cache

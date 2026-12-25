@@ -38,48 +38,35 @@ To manually set up Vitest, install `vitest` and the following packages as dev de
 
 ```bash package="pnpm"
 # Using TypeScript
-pnpm add -D vitest @vitejs/plugin-react jsdom @testing-library/react @testing-library/dom vite-tsconfig-paths @types/node@24
+pnpm add -D vitest @vitejs/plugin-react jsdom @testing-library/react @testing-library/dom @types/node@24
 # Using JavaScript
 pnpm add -D vitest @vitejs/plugin-react jsdom @testing-library/react @testing-library/dom
 ```
 
 ```bash package="npm"
 # Using TypeScript
-npm install -D vitest @vitejs/plugin-react jsdom @testing-library/react @testing-library/dom vite-tsconfig-paths @types/node@24
+npm install -D vitest @vitejs/plugin-react jsdom @testing-library/react @testing-library/dom @types/node@24
 # Using JavaScript
 npm install -D vitest @vitejs/plugin-react jsdom @testing-library/react @testing-library/dom
 ```
 
 ```bash package="yarn"
 # Using TypeScript
-yarn add -D vitest @vitejs/plugin-react jsdom @testing-library/react @testing-library/dom vite-tsconfig-paths @types/node@24
+yarn add -D vitest @vitejs/plugin-react jsdom @testing-library/react @testing-library/dom @types/node@24
 # Using JavaScript
 yarn add -D vitest @vitejs/plugin-react jsdom @testing-library/react @testing-library/dom
 ```
 
 ```bash package="bun"
 # Using TypeScript
-bun add -D vitest @vitejs/plugin-react jsdom @testing-library/react @testing-library/dom vite-tsconfig-paths @types/node@24
+bun add -D vitest @vitejs/plugin-react jsdom @testing-library/react @testing-library/dom @types/node@24
 # Using JavaScript
 bun add -D vitest @vitejs/plugin-react jsdom @testing-library/react @testing-library/dom
 ```
 
 Create a `vitest.config.mts|js` file in the root of your project, and add the following options:
 
-```ts filename="vitest.config.mts" switcher
-import { defineConfig } from 'vitest/config'
-import react from '@vitejs/plugin-react'
-import tsconfigPaths from 'vite-tsconfig-paths'
-
-export default defineConfig({
-  plugins: [tsconfigPaths(), react()],
-  test: {
-    environment: 'jsdom',
-  },
-})
-```
-
-```js filename="vitest.config.js" switcher
+```ts filename="vitest.config.mts" switcher highlight={8}
 import { defineConfig } from 'vitest/config'
 import react from '@vitejs/plugin-react'
 
@@ -87,9 +74,46 @@ export default defineConfig({
   plugins: [react()],
   test: {
     environment: 'jsdom',
+    setupFiles: ['./vitest.setup.ts'],
+  },
+  resolve: {
+    tsconfigPaths: true,
   },
 })
 ```
+
+```js filename="vitest.config.js" switcher highlight={8}
+import { defineConfig } from 'vitest/config'
+import react from '@vitejs/plugin-react'
+
+export default defineConfig({
+  plugins: [react()],
+  test: {
+    environment: 'jsdom',
+    setupFiles: ['./vitest.setup.js'],
+  },
+})
+```
+
+> **Good to know:** `resolve.tsconfigPaths` enables Vite's built-in support for the `paths` aliases in your `tsconfig.json`, and is available from Vite 8. If your project uses an earlier version of Vite, keep using the [`vite-tsconfig-paths`](https://github.com/aleclarson/vite-tsconfig-paths) plugin compatible with your setup instead. See the [Vite `resolve.tsconfigPaths` docs](https://vite.dev/config/shared-options#resolve-tsconfigpaths) for details.
+
+Next, create the `vitest.setup.ts|js` file referenced by `setupFiles` to unmount rendered components after each test. React Testing Library only does this automatically when Vitest's globals are enabled. Without it, components rendered in earlier tests stay in the DOM, and queries in later tests can find duplicate elements.
+
+```ts filename="vitest.setup.ts" switcher
+import { afterEach } from 'vitest'
+import { cleanup } from '@testing-library/react'
+
+afterEach(cleanup)
+```
+
+```js filename="vitest.setup.js" switcher
+import { afterEach } from 'vitest'
+import { cleanup } from '@testing-library/react'
+
+afterEach(cleanup)
+```
+
+> **Good to know**: Alternatively, you can set `globals: true` in the `test` options, which lets React Testing Library [clean up automatically](https://testing-library.com/docs/react-testing-library/setup/#auto-cleanup-in-vitest) after each test.
 
 For more information on configuring Vitest, please refer to the [Vitest Configuration](https://vitest.dev/config/#configuration) docs.
 

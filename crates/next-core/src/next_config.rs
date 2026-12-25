@@ -19,9 +19,12 @@ use turbo_tasks_fs::{
     FileSystemPath,
     glob::{Glob, GlobOptions},
 };
-use turbopack::module_options::{
-    ConditionContentType, ConditionItem, ConditionPath, ConditionQuery, LoaderRuleItem,
-    WebpackRules, module_options_context::MdxTransformOptions,
+use turbopack::{
+    module_federation::{ModuleFederationConfig, UnnormalizedModuleFederationConfig},
+    module_options::{
+        ConditionContentType, ConditionItem, ConditionPath, ConditionQuery, LoaderRuleItem,
+        WebpackRules, module_options_context::MdxTransformOptions,
+    },
 };
 use turbopack_core::{
     chunk::{ChunkingConfig, CrossOrigin},
@@ -1137,6 +1140,8 @@ pub struct ExperimentalConfig {
 
     turbopack_chunking: Option<TurbopackChunkingConfig>,
 
+    turbopack_module_federation: Option<UnnormalizedModuleFederationConfig>,
+
     // ---
     // UNSUPPORTED
     // ---
@@ -1727,6 +1732,38 @@ impl Issue for AdjustedChunkingConfigIssue {
 }
 
 #[turbo_tasks::value(shared)]
+struct InvalidModuleFederationConfigIssue {
+    file_path: FileSystemPath,
+    error: RcStr,
+}
+
+#[async_trait]
+#[turbo_tasks::value_impl]
+impl Issue for InvalidModuleFederationConfigIssue {
+    fn severity(&self) -> IssueSeverity {
+        IssueSeverity::Error
+    }
+
+    fn stage(&self) -> IssueStage {
+        IssueStage::Config
+    }
+
+    async fn file_path(&self) -> Result<FileSystemPath> {
+        Ok(self.file_path.clone())
+    }
+
+    async fn title(&self) -> Result<StyledString> {
+        Ok(StyledString::Text(rcstr!(
+            "Invalid experimental.turbopackModuleFederation configuration"
+        )))
+    }
+
+    async fn description(&self) -> Result<Option<StyledString>> {
+        Ok(Some(StyledString::Text(self.error.clone())))
+    }
+}
+
+#[turbo_tasks::value(shared)]
 struct InvalidLoaderRuleRenameAsIssue {
     glob: RcStr,
     rename_as: RcStr,
@@ -1755,6 +1792,45 @@ impl Issue for InvalidLoaderRuleRenameAsIssue {
             "The extension {} contains a wildcard, but the `as` option does not: {}",
             self.glob, self.rename_as,
         )))))
+    }
+
+    fn documentation_link(&self) -> RcStr {
+        TURBOPACK_CONFIG_DOCUMENTATION_LINK.clone()
+    }
+}
+
+#[turbo_tasks::value(shared)]
+struct ConflictingLoaderRuleOptionsIssue {
+    glob: RcStr,
+    config_file_path: FileSystemPath,
+}
+
+#[async_trait]
+#[turbo_tasks::value_impl]
+impl Issue for ConflictingLoaderRuleOptionsIssue {
+    async fn file_path(&self) -> Result<FileSystemPath> {
+        Ok(self.config_file_path.clone())
+    }
+
+    fn stage(&self) -> IssueStage {
+        IssueStage::Config
+    }
+
+    async fn title(&self) -> Result<StyledString> {
+        Ok(StyledString::Text(
+            format!(
+                "`as` and `type` cannot be combined in a Turbopack rule: {}",
+                self.glob
+            )
+            .into(),
+        ))
+    }
+
+    async fn description(&self) -> Result<Option<StyledString>> {
+        Ok(Some(StyledString::Text(rcstr!(
+            "Use either `as` to match rules against the renamed file or `type` to set the module \
+             type directly."
+        ))))
     }
 
     fn documentation_link(&self) -> RcStr {
@@ -1972,11 +2048,16 @@ impl NextConfig {
         self.images.clone().cell()
     }
 
+    /// Configured order, used to choose between files with the same convention stem.
+    #[turbo_tasks::function]
+    pub fn page_extensions_in_config_order(&self) -> Vc<Vec<RcStr>> {
+        Vc::cell(self.page_extensions.clone())
+    }
+
     #[turbo_tasks::function]
     pub fn page_extensions(&self) -> Vc<Vec<RcStr>> {
-        // Sort page extensions by length descending. This mirrors the Webpack behavior in Next.js,
-        // which just builds a regex alternative, which greedily matches the longest
-        // extension: https://github.com/vercel/next.js/blob/32476071fe331948d89a35c391eb578aed8de979/packages/next/src/build/entries.ts#L409
+        // Match longer suffixes first so `index.page.ts` has basename `index` when both
+        // `page.ts` and `ts` are configured. This is not the order for ranking candidates.
         let mut extensions = self.page_extensions.clone();
         extensions.sort_by_key(|ext| std::cmp::Reverse(ext.len()));
         Vc::cell(extensions)
@@ -2078,6 +2159,19 @@ impl NextConfig {
                         condition,
                         module_type,
                     }) => {
+                        if rename_as.is_some() && module_type.is_some() {
+                            ConflictingLoaderRuleOptionsIssue {
+                                glob: glob.clone(),
+                                config_file_path: self
+                                    .config_file_path(project_path.clone())
+                                    .owned()
+                                    .await?,
+                            }
+                            .resolved_cell()
+                            .emit();
+                            continue;
+                        }
+
                         // If the extension contains a wildcard, and the rename_as does not,
                         // emit an issue to prevent users from encountering duplicate module
                         // names.
@@ -2179,6 +2273,38 @@ impl NextConfig {
     #[turbo_tasks::function]
     pub fn css_chunking(&self) -> Result<Vc<StyleGroupsAlgorithm>> {
         Ok(resolve_css_chunking_algorithm(self.experimental.css_chunking.as_ref())?.cell())
+    }
+
+    #[turbo_tasks::function]
+    pub fn turbopack_module_federation_enabled(&self) -> Vc<bool> {
+        Vc::cell(self.experimental.turbopack_module_federation.is_some())
+    }
+
+    #[turbo_tasks::function]
+    pub fn turbopack_module_federation(
+        &self,
+        project_path: FileSystemPath,
+    ) -> Result<Vc<ModuleFederationConfig>> {
+        let Some(config) = self.experimental.turbopack_module_federation.clone() else {
+            return Ok(UnnormalizedModuleFederationConfig::default()
+                .normalize()?
+                .cell());
+        };
+        Ok(match config.normalize() {
+            Ok(config) => config,
+            Err(error) => {
+                InvalidModuleFederationConfigIssue {
+                    file_path: project_path.join(&self.config_file_name)?,
+                    error: format!("{error:#}").into(),
+                }
+                .resolved_cell()
+                .emit();
+                // Keep the graph usable for reporting issues without enabling a
+                // partially validated federation configuration.
+                ModuleFederationConfig::default()
+            }
+        }
+        .cell())
     }
 
     #[turbo_tasks::function]
@@ -2658,6 +2784,12 @@ impl NextConfig {
 
     #[turbo_tasks::function]
     pub fn turbopack_plugin_runtime_strategy(&self) -> Vc<TurbopackPluginRuntimeStrategy> {
+        // Next.js resolves the user-facing default (`'auto'`) to a concrete
+        // strategy in `packages/next/src/server/config.ts`, where the Node.js version is known,
+        // so this fallback only applies when no value is passed. It stays on child processes
+        // because Rust cannot tell whether the host Node.js version is affected by
+        // https://github.com/nodejs/node/issues/65100.
+        //
         // Child processes cannot be spawned from inside wasm, so worker threads are the only
         // available runtime there.
         #[cfg(all(feature = "process_pool", not(target_family = "wasm")))]
@@ -2786,7 +2918,7 @@ impl NextConfig {
                 && self
                     .experimental
                     .turbopack_lazy_dynamic_imports
-                    .unwrap_or(false),
+                    .unwrap_or(true),
         )
     }
 
@@ -2797,7 +2929,7 @@ impl NextConfig {
                 && self
                     .experimental
                     .turbopack_lazy_dynamic_imports_ssr
-                    .unwrap_or(false),
+                    .unwrap_or(true),
         )
     }
 
@@ -2907,12 +3039,16 @@ impl NextConfig {
         )
     }
 
+    /// The name of the `globalThis[...]` queue that chunks are pushed onto and that the browser
+    /// runtime drains. This is the single place that applies the default, so that everything
+    /// pushing onto the queue agrees with the runtime.
     #[turbo_tasks::function]
-    pub fn turbopack_chunk_loading_global(&self) -> Vc<Option<RcStr>> {
+    pub fn turbopack_chunk_loading_global(&self) -> Vc<RcStr> {
         Vc::cell(
             self.turbopack
                 .as_ref()
-                .and_then(|t| t.chunk_loading_global.clone()),
+                .and_then(|t| t.chunk_loading_global.clone())
+                .unwrap_or_else(|| rcstr!("TURBOPACK")),
         )
     }
 
@@ -3121,6 +3257,23 @@ pub fn lightningcss_feature_names_to_mask(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn federation_config_round_trips_with_native_bincode() {
+        let config: NextConfig = serde_json::from_value(serde_json::json!({
+            "experimental": {
+                "turbopackModuleFederation": {
+                    "remotes": ["catalog@/primary", {"catalog": {"external": ["catalog@/secondary"]}}],
+                    "shared": ["plain", {"react": "^19.0.0"}, {"excluded": {"import": false}}]
+                }
+            }
+        }))
+        .unwrap();
+        let original = &config.experimental.turbopack_module_federation;
+        let bytes = turbo_bincode::turbo_bincode_encode(&config).unwrap();
+        let decoded: NextConfig = turbo_bincode::turbo_bincode_decode(&bytes).unwrap();
+        assert_eq!(decoded.experimental.turbopack_module_federation, *original);
+    }
 
     #[test]
     fn test_env_and_output_file_tracing_deserialization() {

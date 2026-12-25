@@ -12,6 +12,8 @@ related:
     - app/guides/optimizing-prefetching
     - app/getting-started/caching
     - app/getting-started/revalidating
+    - app/guides/interactive-apps
+    - app/api-reference/functions/use-link-status
     - app/guides/prefetching
 ---
 
@@ -84,9 +86,44 @@ With Cache Components, **caching directives** (`"use cache"` and its variants) a
 
 **`<Suspense>`** declares fallback UI for parts of the tree that read uncached data or runtime APIs like `cookies()` and `headers()`; the content streams into the fallback when it resolves.
 
-> **Good to know:** A fallback may access `cookies()`, `headers()`, or the full URL. At build time, the fallback itself suspends, and a `<Suspense>` boundary further up the tree is needed. For a link with `prefetch={true}`, [per-link prefetching](/docs/app/guides/optimizing-prefetching) makes URL data available before navigation, so the fallback can become part of the prefetched UI. Cached values like timestamps or data fetches can sit directly inside the fallback.
-
 Next.js can also generate an [**App Shell**](/docs/app/glossary#app-shell) per route, which renders during client navigations while remaining content streams. Partial Prefetching uses the App Shell as the default `<Link>` prefetch. A link with `prefetch={true}` can also resolve cached content that depends on that link's URL data.
+
+#### When a fallback suspends
+
+A `<Suspense>` fallback follows the same prerendering rules as the rest of the component tree. It suspends if it reads uncached data, calls `cookies()` or `headers()`, or reads the full URL. React looks for the next `<Suspense>` boundary higher in the tree. On a client navigation, only boundaries below the [shared layout](#what-instant-means) can show a fallback.
+
+Use a loading message or skeleton that can render immediately. Cached data can go directly in the fallback. If part of the fallback needs to wait for data, wrap that part in its own `<Suspense>` boundary. This also applies to [`loading.js`](/docs/app/api-reference/file-conventions/loading), which Next.js uses as the fallback for a route segment.
+
+For example, the loading message below includes the search term. The inner boundary lets Next.js show "Loading results..." before `searchParams` is available.
+
+```tsx filename="app/search/page.tsx" highlight={8-10}
+import { Suspense } from 'react'
+import { SearchResults } from './search-results'
+
+export default function Page({ searchParams }: PageProps<'/search'>) {
+  return (
+    <Suspense
+      fallback={
+        <Suspense fallback={<p>Loading results...</p>}>
+          <SearchMessage searchParams={searchParams} />
+        </Suspense>
+      }
+    >
+      <SearchResults searchParams={searchParams} />
+    </Suspense>
+  )
+}
+
+type SearchParams = PageProps<'/search'>['searchParams']
+
+async function SearchMessage({ searchParams }: { searchParams: SearchParams }) {
+  const { q } = await searchParams
+  const term = Array.isArray(q) ? q[0] : q
+  return <p>Loading results{term && ` for ${term}`}...</p>
+}
+```
+
+The App Shell can reuse "Loading results..." across links. With [per-link prefetching](/docs/app/guides/optimizing-prefetching) (`prefetch={true}`), Next.js can include "Loading results for shoes..." in the prefetch for `/search?q=shoes`.
 
 ### Prefetch URL data for a link
 
@@ -311,7 +348,7 @@ Now click a link with `prefetch={true}` from `/store/shoes` to `/store/hats`. Th
 
 If clicking the link closes the panel, reopen **Navigation Inspector**. Turn off **Pause on navigations** to load the inventory and stop pausing subsequent navigations. This also works if the panel shows **Waiting for navigation...** instead of **Resume**.
 
-> **Good to know:** Page loads and client navigations can produce different shells. Client-side hooks like `useSearchParams` suspend on page loads (search params are not known at build time) but resolve synchronously on client navigations (the router already has the params).
+> **Good to know:** Page loads and client navigations can produce different shells. Client-side hooks like `useSearchParams` suspend on page loads (search params are not known at build time) but resolve synchronously on client navigations (the router already has the params). To update the DOM before the first paint, see [Preventing flash before hydration](/docs/app/guides/preventing-flash-before-hydration).
 
 ### Inspect loading states with browser automation
 

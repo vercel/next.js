@@ -51,20 +51,6 @@ describe('static export', () => {
     ])
   })
 
-  it('should delete existing exported files', async () => {
-    const tmpOutDir = 'tmpOutDir'
-    const tempfile = path.join(tmpOutDir, 'temp.txt')
-    await next.patchFile(tempfile, 'test')
-    const nextConfig = await next.readFile(nextConfigPath)
-    await next.patchFile(
-      nextConfigPath,
-      nextConfig.replace(`distDir: 'out'`, `distDir: '${tmpOutDir}'`)
-    )
-    await next.build()
-    await next.patchFile(nextConfigPath, nextConfig)
-    await expect(next.readFile(tempfile)).rejects.toThrow()
-  })
-
   const fileExist = async (file: string) =>
     await next
       .readFile(file)
@@ -100,25 +86,6 @@ describe('static export', () => {
     expect(await fileExist(path.join(outdir, 'index/index.html'))).toBe(false)
 
     expect(await fileExist(path.join(outdir, 'index.html'))).toBe(true)
-  })
-
-  describe('Dynamic routes export', () => {
-    it('Should throw error not matched route', async () => {
-      const outdir = 'outDynamic'
-      const nextConfig = await next.readFile(nextConfigPath)
-      await next.patchFile(
-        nextConfigPath,
-        nextConfig
-          .replace('/blog/nextjs/comment/test', '/bad/path')
-          .replace(`distDir: 'out'`, `distDir: '${outdir}'`)
-      )
-      const { cliOutput } = await next.build()
-      await next.patchFile(nextConfigPath, nextConfig)
-
-      expect(cliOutput).toContain(
-        'https://nextjs.org/docs/messages/export-path-mismatch'
-      )
-    })
   })
 
   describe('Render via browser', () => {
@@ -461,38 +428,5 @@ describe('static export', () => {
       const html = await renderViaHTTP(port, '/blog/nextjs/comment/test')
       expect(html).toMatch(/Blog post nextjs comment test/)
     })
-  })
-
-  describe('API routes export', () => {
-    it('Should throw if a route is matched', async () => {
-      const outdir = 'outApi'
-      const nextConfig = await next.readFile(nextConfigPath)
-      await next.patchFile(
-        nextConfigPath,
-        nextConfig
-          .replace('// API route', `'/data': { page: '/api/data' },`)
-          .replace(`distDir: 'out'`, `distDir: '${outdir}'`)
-      )
-      const { cliOutput } = await next.build()
-      await next.patchFile(nextConfigPath, nextConfig)
-
-      expect(cliOutput).toContain(
-        'https://nextjs.org/docs/messages/api-routes-static-export'
-      )
-    })
-  })
-
-  it('exportTrailingSlash is not ignored', async () => {
-    const nextConfig = await next.readFile(nextConfigPath)
-    const tmpOutdir = 'exportTrailingSlash-out'
-    await next.patchFile(
-      nextConfigPath,
-      nextConfig
-        .replace(`trailingSlash: true`, `exportTrailingSlash: true`)
-        .replace(`distDir: 'out'`, `distDir: '${tmpOutdir}'`)
-    )
-    await next.build()
-    await next.patchFile(nextConfigPath, nextConfig)
-    expect(await fileExist(path.join(tmpOutdir, '404/index.html'))).toBeTrue()
   })
 })

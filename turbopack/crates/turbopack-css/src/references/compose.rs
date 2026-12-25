@@ -36,7 +36,7 @@ impl CssModuleComposeReference {
 
 #[turbo_tasks::value_impl]
 impl ModuleReference for CssModuleComposeReference {
-    #[turbo_tasks::function]
+    #[turbo_tasks::plain_function]
     async fn resolve_reference(&self) -> Result<Vc<ModuleResolveResult>> {
         let result = css_resolve(
             *self.origin,

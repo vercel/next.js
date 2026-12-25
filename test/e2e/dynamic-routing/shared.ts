@@ -7,12 +7,26 @@ import {
   retry,
 } from 'next-test-utils'
 
-export function runTests(ctx: {
+type TestContext = {
   next: any
   isNextDev: boolean
   isTurbopack: boolean
   middlewareEnabled: boolean
-}) {
+}
+
+export function runTests(
+  ctx: TestContext,
+  group?: 'navigation' | 'catch-all-and-assets'
+) {
+  if (group !== 'catch-all-and-assets') {
+    runNavigationTests(ctx)
+  }
+  if (group !== 'navigation') {
+    runCatchAllAndAssetsTests(ctx)
+  }
+}
+
+function runNavigationTests(ctx: TestContext) {
   const { next, isNextDev, middlewareEnabled } = ctx
 
   if (isNextStart) {
@@ -613,6 +627,10 @@ export function runTests(ctx: {
     const text = await browser.elementByCss('#asdf').text()
     expect(text).toMatch(/i am.*comment-1.*on.*post-1/i)
   })
+}
+
+function runCatchAllAndAssetsTests(ctx: TestContext) {
+  const { next, isNextDev, middlewareEnabled } = ctx
 
   it('should pass params in getInitialProps during SSR', async () => {
     const html = await next.render('/post-1/cmnt-1')
@@ -1018,22 +1036,27 @@ export function runTests(ctx: {
       `
       )
 
-      await retry(async () => {
-        const res = await next.fetch(
-          '/_next/static/development/_devPagesManifest.json'
+      try {
+        await retry(async () => {
+          const res = await next.fetch(
+            '/_next/static/development/_devPagesManifest.json'
+          )
+          expect(res.ok).toBe(true)
+          expect((await res.json()).pages).toContain('/added-later/[slug]')
+          // HMR updates the client's route list asynchronously, after the
+          // server can already serve the new manifest.
+          expect(
+            await browser.eval('window.__DEV_PAGES_MANIFEST?.pages')
+          ).toContain('/added-later/[slug]')
+        })
+
+        await browser.elementByCss('#added-later-link').click()
+        expect(await browser.waitForElementByCss('#added-later').text()).toBe(
+          'slug: first'
         )
-        expect(res.ok).toBe(true)
-        const contents = await res.text()
-        expect(contents).toContain('added-later')
-      })
-
-      await browser.elementByCss('#added-later-link').click()
-      await browser.waitForElementByCss('#added-later')
-
-      const text = await browser.elementByCss('#added-later').text()
-
-      await next.deleteFile('pages/added-later/[slug].js')
-      expect(text).toBe('slug: first')
+      } finally {
+        await next.deleteFile('pages/added-later/[slug].js')
+      }
     })
 
     if (!middlewareEnabled) {

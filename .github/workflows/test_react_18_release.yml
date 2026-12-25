@@ -1,0 +1,175 @@
+name: test-react-18-release
+
+on:
+  # Run on every published release/prerelease (nightly canary releases via trigger_release.yml)
+  release:
+    types: [published]
+  # Allow triggering manually as well
+  workflow_dispatch:
+
+permissions: {}
+
+env:
+  COREPACK_VERSION: 0.34.7
+  NODE_LTS_VERSION: 22
+
+run-name: test-react-18 ${{ (github.event_name == 'release' && github.event.release.tag_name) || github.ref_name }}
+
+jobs:
+  build-native:
+    name: build-native
+    if: github.repository == 'vercel/next.js'
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/build_reusable.yml
+    with:
+      skipInstallBuild: 'yes'
+      stepName: 'build-native'
+      uploadNativeArtifact: true
+    secrets: inherit
+
+  build-next:
+    name: build-next
+    if: github.repository == 'vercel/next.js'
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/build_reusable.yml
+    with:
+      needsPlaywright: 'no'
+      skipNativeBuild: 'yes'
+      stepName: 'build-next'
+    secrets: inherit
+
+  fetch-test-timings:
+    name: fetch test timings
+    if: github.repository == 'vercel/next.js'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Setup Node.js
+        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version: ${{ env.NODE_LTS_VERSION }}
+          check-latest: true
+          package-manager-cache: false
+
+      - name: Setup pnpm
+        run: |
+          set -euo pipefail
+          npm i -g "corepack@${COREPACK_VERSION}"
+          corepack enable
+
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          fetch-depth: 25
+          persist-credentials: false
+
+      # Match the reusable workflow's pnpm-store cache path so this setup-only
+      # job does not bottleneck the test matrix.
+      - name: Get pnpm store directory
+        id: get-store-path
+        uses: ./.github/actions/get-pnpm-store-path
+
+      - name: Cache pnpm store
+        uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        timeout-minutes: 5
+        id: cache-pnpm-store
+        with:
+          path: ${{ steps.get-store-path.outputs.STORE_PATH }}
+          key: pnpm-store-root-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
+          # Do not use restore-keys since it leads to indefinite growth of the cache.
+
+      - name: Install dependencies
+        run: pnpm install
+
+      - name: Fetch test timings
+        run: exec node run-tests.js --timings --write-timings -g 1/1
+        continue-on-error: true
+        env:
+          KV_REST_API_URL: ${{ secrets.KV_REST_API_URL }}
+          KV_REST_API_TOKEN: ${{ secrets.KV_REST_API_TOKEN }}
+
+      - name: Ensure test timings file exists
+        run: |
+          set -euo pipefail
+          if [ ! -f test-timings.json ]; then
+            echo "No timings fetched, creating empty timings file"
+            echo '{}' > test-timings.json
+          fi
+
+      - name: Upload test timings
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: test-timings
+          path: test-timings.json
+          # Allows "rerun failed jobs" for N days
+          retention-days: 5
+          if-no-files-found: error
+
+  test-turbopack-dev:
+    name: test turbopack dev
+    needs: ['build-next', 'build-native', 'fetch-test-timings']
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [1/7, 2/7, 3/7, 4/7, 5/7, 6/7, 7/7]
+        react: ['18.3.1']
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/build_reusable.yml
+    with:
+      limitGoBuildParallelism: true
+      afterBuild: |
+        export IS_TURBOPACK_TEST=1
+        export TURBOPACK_DEV=1
+        export NEXT_TEST_MODE=dev
+        export NEXT_TEST_REACT_VERSION="${{ matrix.react }}"
+        export __NEXT_EXPERIMENTAL_STRICT_ROUTE_TYPES=true
+        export RUST_BACKTRACE=1
+
+        exec node run-tests.js \
+          --test-pattern '^(test\/(development|e2e))/.*\.test\.(js|jsx|ts|tsx)$' \
+          --timings \
+          --require-timings \
+          -g ${{ matrix.group }} \
+          --concurrency 10
+      testTimingsArtifact: 'test-timings'
+      stepName: 'test-turbopack-dev-react-${{ matrix.react }}-${{ matrix.group }}'
+      runs_on_labels: '["ubuntu-latest-16-core-arm-oss"]'
+    secrets: inherit
+
+  test-turbopack-production:
+    name: test turbopack production
+    needs: ['build-next', 'build-native', 'fetch-test-timings']
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [1/7, 2/7, 3/7, 4/7, 5/7, 6/7, 7/7]
+        react: ['18.3.1']
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/build_reusable.yml
+    with:
+      limitGoBuildParallelism: true
+      nodeVersion: 20.9.0
+      afterBuild: |
+        export IS_TURBOPACK_TEST=1
+        export TURBOPACK_BUILD=1
+        export NEXT_TEST_MODE=start
+        export NEXT_TEST_REACT_VERSION="${{ matrix.react }}"
+        export __NEXT_EXPERIMENTAL_STRICT_ROUTE_TYPES=true
+        export RUST_BACKTRACE=1
+
+        exec node run-tests.js --timings --require-timings -g ${{ matrix.group }} --type production --concurrency 10
+      testTimingsArtifact: 'test-timings'
+      stepName: 'test-turbopack-production-react-${{ matrix.react }}-${{ matrix.group }}'
+      # Compile the Go standard library once before native routes build in parallel.
+      goBuildCacheTestMode: start
+      runs_on_labels: '["ubuntu-latest-16-core-arm-oss"]'
+    secrets: inherit

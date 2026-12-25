@@ -73,9 +73,8 @@ describe('config', () => {
   })
 
   it('Should not share image defaults between configs loaded in one process', async () => {
-    const { imageConfigDefault } = await import(
-      'next/dist/shared/lib/image-config'
-    )
+    const { imageConfigDefault } =
+      await import('next/dist/shared/lib/image-config')
     const defaultPath = imageConfigDefault.path
 
     // Different directories, so the second load is not served from the config
@@ -128,9 +127,8 @@ describe('config', () => {
 
     // The shared defaults are frozen too.
     const { defaultConfig } = await import('next/dist/server/config-shared')
-    const { imageConfigDefault } = await import(
-      'next/dist/shared/lib/image-config'
-    )
+    const { imageConfigDefault } =
+      await import('next/dist/shared/lib/image-config')
     expect(Object.isFrozen(defaultConfig.experimental)).toBe(true)
     expect(Object.isFrozen(imageConfigDefault)).toBe(true)
     expect(Object.isFrozen(imageConfigDefault.deviceSizes)).toBe(true)
@@ -147,9 +145,8 @@ describe('config', () => {
     // `beforeEach` imports `config.ts`; reset so only `config-shared.ts` loads.
     jest.resetModules()
     const { defaultConfig } = await import('next/dist/server/config-shared')
-    const { imageConfigDefault } = await import(
-      'next/dist/shared/lib/image-config'
-    )
+    const { imageConfigDefault } =
+      await import('next/dist/shared/lib/image-config')
 
     expect(Object.isFrozen(defaultConfig.experimental)).toBe(true)
     expect(Object.isFrozen(imageConfigDefault)).toBe(true)
@@ -213,9 +210,8 @@ describe('config', () => {
           },
         },
       })
-      const { getNextConfigRuntime } = await import(
-        'next/dist/server/config-shared'
-      )
+      const { getNextConfigRuntime } =
+        await import('next/dist/server/config-shared')
       expect(config.experimental.imgOptMozjpeg).toBe(imgOptMozjpeg ?? true)
       expect(getNextConfigRuntime(config).experimental.imgOptMozjpeg).toBe(
         imgOptMozjpeg ?? true

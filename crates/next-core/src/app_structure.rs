@@ -132,7 +132,9 @@ pub struct Metadata {
     pub icon: Vec<MetadataWithAltItem>,
     pub apple: Vec<MetadataWithAltItem>,
     pub twitter: Vec<MetadataWithAltItem>,
-    pub open_graph: Vec<MetadataWithAltItem>,
+    pub open_graph_image: Vec<MetadataWithAltItem>,
+    /// Static `opengraph-video.<ext>` file. Only a single file per segment is supported.
+    pub open_graph_video: Option<MetadataItem>,
     pub sitemap: Option<MetadataItem>,
     // The page indicates where the metadata is defined and captured.
     // The steps for capturing metadata (get_directory_tree) and constructing
@@ -150,14 +152,16 @@ impl Metadata {
             icon,
             apple,
             twitter,
-            open_graph,
+            open_graph_image,
+            open_graph_video,
             sitemap,
             base_page: _,
         } = self;
         icon.is_empty()
             && apple.is_empty()
             && twitter.is_empty()
-            && open_graph.is_empty()
+            && open_graph_image.is_empty()
+            && open_graph_video.is_none()
             && sitemap.is_none()
     }
 }
@@ -361,10 +365,11 @@ async fn get_directory_tree_internal(
 
     let mut subdirectories = BTreeMap::new();
     let mut modules = AppDirModules::default();
+    let mut module_extension_priorities = BTreeMap::new();
 
     let mut metadata_icon = Vec::new();
     let mut metadata_apple = Vec::new();
-    let mut metadata_open_graph = Vec::new();
+    let mut metadata_open_graph_image = Vec::new();
     let mut metadata_twitter = Vec::new();
 
     // `read_dir` returns entries in the filesystem's order, which differs between filesystems.
@@ -382,33 +387,46 @@ async fn get_directory_tree_internal(
                     continue;
                 }
                 if let Some((stem, ext)) = basename.split_once('.')
-                    && (page_extensions_value.iter().any(|e| e == ext) || basename == "route.go")
+                    && let Some(priority) = page_extensions_value
+                        .iter()
+                        .position(|e| e == ext)
+                        .or_else(|| (basename == "route.go").then_some(usize::MAX))
                 {
-                    match stem {
-                        "page" => modules.page = Some(file.clone()),
-                        "layout" => modules.layout = Some(file.clone()),
-                        "error" => modules.error = Some(file.clone()),
-                        "global-error" => modules.global_error = Some(file.clone()),
-                        "global-not-found" => modules.global_not_found = Some(file.clone()),
-                        "loading" => modules.loading = Some(file.clone()),
-                        "template" => modules.template = Some(file.clone()),
-                        "forbidden" => modules.forbidden = Some(file.clone()),
-                        "unauthorized" => modules.unauthorized = Some(file.clone()),
-                        "not-found" => modules.not_found = Some(file.clone()),
-                        "default" => modules.default = Some(file.clone()),
-                        "route" => {
-                            if let Some(existing) = &modules.route
-                                && (ext == "go" || existing.path.ends_with(".go"))
-                            {
-                                DirectoryTreeIssue {
-                                    app_dir: dir.clone(),
-                                    severity: IssueSeverity::Error,
-                                    message: StyledString::Text(format!("Conflicting App Router handlers: {} and {}", existing.path, file.path).into()).resolved_cell(),
-                                }.resolved_cell().emit();
-                            }
-                            modules.route = Some(file.clone());
-                        },
-                        _ => {}
+                    // Diagnose mixed native and JavaScript handlers even when extension priority
+                    // would otherwise discard one of them.
+                    if stem == "route"
+                        && let Some(existing) = &modules.route
+                        && (ext == "go" || existing.path.ends_with(".go"))
+                    {
+                        DirectoryTreeIssue {
+                            app_dir: dir.clone(),
+                            severity: IssueSeverity::Error,
+                            message: StyledString::Text(format!("Conflicting App Router handlers: {} and {}", existing.path, file.path).into()).resolved_cell(),
+                        }.resolved_cell().emit();
+                    }
+                    // Directory iteration order must not decide which extension wins.
+                    // Match webpack's first configured page extension for each special file.
+                    // This is the configured order, not the longest-suffix order.
+                    if module_extension_priorities
+                        .get(stem)
+                        .is_none_or(|previous| priority < *previous)
+                    {
+                        match stem {
+                            "page" => modules.page = Some(file.clone()),
+                            "layout" => modules.layout = Some(file.clone()),
+                            "error" => modules.error = Some(file.clone()),
+                            "global-error" => modules.global_error = Some(file.clone()),
+                            "global-not-found" => modules.global_not_found = Some(file.clone()),
+                            "loading" => modules.loading = Some(file.clone()),
+                            "template" => modules.template = Some(file.clone()),
+                            "forbidden" => modules.forbidden = Some(file.clone()),
+                            "unauthorized" => modules.unauthorized = Some(file.clone()),
+                            "not-found" => modules.not_found = Some(file.clone()),
+                            "default" => modules.default = Some(file.clone()),
+                            "route" => modules.route = Some(file.clone()),
+                            _ => {}
+                        }
+                        module_extension_priorities.insert(stem, priority);
                     }
                 }
 
@@ -425,7 +443,18 @@ async fn get_directory_tree_internal(
                     "icon" => &mut metadata_icon,
                     "apple-icon" => &mut metadata_apple,
                     "twitter-image" => &mut metadata_twitter,
-                    "opengraph-image" => &mut metadata_open_graph,
+                    "opengraph-image" => &mut metadata_open_graph_image,
+                    "opengraph-video" => {
+                        // Only a single video file is supported, prefer `.mp4` when both `.mp4`
+                        // and `.webm` exist to match the webpack behavior.
+                        if modules.metadata.open_graph_video.is_none()
+                            || basename.ends_with(".mp4")
+                        {
+                            modules.metadata.open_graph_video =
+                                Some(MetadataItem::Static { path: file });
+                        }
+                        continue;
+                    }
                     "sitemap" => {
                         if dynamic {
                             modules.metadata.sitemap = Some(MetadataItem::Dynamic { path: file });
@@ -479,7 +508,7 @@ async fn get_directory_tree_internal(
     modules.metadata.icon = sort(metadata_icon);
     modules.metadata.apple = sort(metadata_apple);
     modules.metadata.twitter = sort(metadata_twitter);
-    modules.metadata.open_graph = sort(metadata_open_graph);
+    modules.metadata.open_graph_image = sort(metadata_open_graph_image);
 
     Ok(DirectoryTree {
         subdirectories,
@@ -2325,7 +2354,8 @@ async fn directory_tree_to_entrypoints_internal_untraced(
         icon,
         apple,
         twitter,
-        open_graph,
+        open_graph_image,
+        open_graph_video,
         sitemap,
         base_page: _,
     } = &modules.metadata;
@@ -2333,10 +2363,11 @@ async fn directory_tree_to_entrypoints_internal_untraced(
     for meta in sitemap
         .iter()
         .cloned()
+        .chain(open_graph_video.iter().cloned())
         .chain(icon.iter().cloned().map(MetadataItem::from))
         .chain(apple.iter().cloned().map(MetadataItem::from))
         .chain(twitter.iter().cloned().map(MetadataItem::from))
-        .chain(open_graph.iter().cloned().map(MetadataItem::from))
+        .chain(open_graph_image.iter().cloned().map(MetadataItem::from))
     {
         let route_name = get_metadata_route_name(meta.clone()).await?;
         let metadata_page = match app_page.clone_push_str(&route_name) {
@@ -2908,7 +2939,8 @@ async fn directory_tree_has_entrypoints(directory_tree: Vc<DirectoryTree>) -> Re
         icon,
         apple,
         twitter,
-        open_graph,
+        open_graph_image,
+        open_graph_video,
         sitemap,
         base_page: _,
     } = &modules.metadata;
@@ -2918,7 +2950,8 @@ async fn directory_tree_has_entrypoints(directory_tree: Vc<DirectoryTree>) -> Re
         || !icon.is_empty()
         || !apple.is_empty()
         || !twitter.is_empty()
-        || !open_graph.is_empty()
+        || !open_graph_image.is_empty()
+        || open_graph_video.is_some()
         || sitemap.is_some()
     {
         return Ok(Vc::cell(true));

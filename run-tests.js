@@ -7,6 +7,7 @@ const fs = require('fs')
 const fsp = require('fs/promises')
 const { createClient } = require('@vercel/kv')
 const { promisify } = require('util')
+const { gunzipSync } = require('node:zlib')
 const { Sema } = require('async-sema')
 const { spawn, exec: execOrig } = require('child_process')
 const treeKill = require('tree-kill')
@@ -17,151 +18,15 @@ const exec = promisify(execOrig)
 const core = require('@actions/core')
 const { getTestFilter } = require('./test/get-test-filter')
 const { buildTestReport } = require('./scripts/test-report')
+const { passedTestKey, TestProfile } = require('./test/lib/test-result-cache')
+const { resolveWorkerCpuPlan } = require('./test/lib/test-worker-affinity')
 
-// --- Test profile and result caching via actions cache ---
-// On CI retry attempts, skip tests that already passed on this commit.
-// The file contains null-byte delimited filenames
-
-class TestProfile {
-  // Env vars that always affect test behavior (non-NEXT prefixed).
-  static EXTRA_ENV_VARS = [
-    'IS_WEBPACK_TEST',
-    'IS_TURBOPACK_TEST',
-    'TURBOPACK_DEV',
-    'TURBOPACK_BUILD',
-    'BROWSER_NAME',
-    'DEVICE_NAME',
-  ]
-
-  // NEXT_* / __NEXT* vars that are operational, not behavioral.
-  static IGNORED_VARS = new Set([
-    'NEXT_TELEMETRY_DISABLED',
-    'NEXT_TEST_JOB',
-    'NEXT_JUNIT_TEST_REPORT',
-    'NEXT_TEST_PREFER_OFFLINE',
-    'NEXT_CI_RUNNER',
-    'NEXT_E2E_TEST_TIMEOUT',
-    'NEXT_TURBOPACK_IO_CONCURRENCY',
-    'NEXT_TEST_PASSED_FILE',
-    'NEXT_TEST_BROWSER_WS_ENDPOINT',
-    'TURBO_TASKS_AVAILABLE_PARALLELISM',
-  ])
-
-  // All key=value pairs identifying this test profile, sorted by key.
-  // Used for the diagnostic `log()` output. Computed once at construction
-  // from a snapshot of process.env. The actual cache key for the workflow
-  // is `input_step_key` (see `.github/workflows/build_reusable.yml`).
-  entries
-  // NEXT_*/__NEXT* vars that matched the pattern but were ignored.
-  ignoredVars
-  cachingEnabled
-
-  constructor({ group = '', type = '', testPattern = '', runCount = 1 } = {}) {
-    this.cachingEnabled = !!(
-      process.env.CI &&
-      process.env.GITHUB_SHA &&
-      !process.env.NEXT_FLAKE_DETECTION &&
-      !process.env.NEXT_TEST_SKIP_RESULT_CACHE &&
-      runCount === 1
-    )
-
-    // Snapshot env at construction time so dynamic vars set during the run
-    // (e.g. NEXT_TEST_STARTER, NEXT_TEST_PKG_PATHS) don't pollute the key.
-    const env = { ...process.env }
-
-    // Collect env vars that affect test behavior
-    const vars = new Map()
-    for (const v of TestProfile.EXTRA_ENV_VARS) {
-      if (env[v]) vars.set(v, env[v])
-    }
-    const ignored = []
-    for (const key of Object.keys(env)) {
-      if (
-        (key.startsWith('NEXT_') || key.startsWith('__NEXT')) &&
-        !key.startsWith('NEXT_SKIP_')
-      ) {
-        if (TestProfile.IGNORED_VARS.has(key)) {
-          ignored.push(key)
-        } else {
-          vars.set(key, env[key])
-        }
-      }
-    }
-    this.ignoredVars = ignored.sort()
-
-    // Build the single sorted entries list used for hashing, logging, and descriptions.
-    const branch =
-      process.env.GITHUB_HEAD_REF || process.env.GITHUB_REF_NAME || ''
-    const map = new Map([
-      ['os', process.platform],
-      ['branch', branch],
-      ['sha', process.env.GITHUB_SHA || ''],
-      ['node', process.versions.node.split('.')[0]],
-    ])
-    if (group) map.set('group', group)
-    if (type) map.set('type', type)
-    if (testPattern) map.set('testPattern', testPattern)
-    for (const [k, v] of [...vars.entries()].sort((a, b) =>
-      a[0].localeCompare(b[0])
-    )) {
-      map.set(k, v)
-    }
-    this.entries = [...map.entries()]
-  }
-
-  get description() {
-    return this.entries
-      .map(([k, v]) => (k === 'sha' ? `sha=${v?.slice(0, 10)}` : `${k}=${v}`))
-      .join(' | ')
-  }
-
-  log() {
-    console.log(`\nTest profile:`)
-    for (const [k, v] of this.entries) {
-      console.log(`  ${k}=${k === 'sha' ? v?.slice(0, 10) : v}`)
-    }
-    if (this.ignoredVars.length > 0) {
-      console.log(`  Ignored: ${this.ignoredVars.join(', ')}`)
-    }
-    console.log(`  Caching: ${this.cachingEnabled ? 'enabled' : 'disabled'}`)
-    console.log('')
-  }
-
-  // Read the passed-tests file (restored from cache by the workflow
-  // before this script runs). Returns a Set of test filenames. Empty
-  // Set on miss / parse error — best-effort by design.
-  loadPassedTests() {
-    if (!this.cachingEnabled) return new Set()
-    const file = process.env.NEXT_TEST_PASSED_FILE
-    if (!file) return new Set()
-    try {
-      const data = fs.readFileSync(file, 'utf8')
-      // The file is created (in append mode) before any test runs, so it's
-      // empty when no test passed (or none ran at all) in the earlier
-      // attempt.
-      if (data === '') {
-        return new Set()
-      }
-      // Tolerate a partial trailing line from a hard kill mid-append by
-      // requiring an explicit '\0' terminator. Lines without it are
-      // dropped.
-      const lines = data.split('\0')
-      return new Set(data.endsWith('\0') ? lines : lines.slice(0, -1))
-    } catch (err) {
-      // ENOENT is the normal "no prior attempt" path — silent.
-      if (err && err.code !== 'ENOENT') {
-        console.log(`Test result cache: failed to load (${err.message})`)
-      }
-      return new Set()
-    }
-  }
-}
-
-const { nextjsReactPeerVersion } = require('./test/lib/default-test-deps')
+const { getDefaultTestDependencies } = require('./test/lib/default-test-deps')
 
 let argv = require('yargs/yargs')(process.argv.slice(2))
   .string('type')
   .string('test-pattern')
+  .string('timings-data')
   .boolean('timings')
   .boolean('write-timings')
   .number('retries')
@@ -204,6 +69,9 @@ const DEFAULT_NUM_RETRIES = 2
 const DEFAULT_CONCURRENCY = 2
 const RESULTS_EXT = `.results.json`
 const isTestJob = !!process.env.NEXT_TEST_JOB
+// Legacy flat `{ [file]: seconds }` map shared by every CI variant. Still read
+// as a fallback, but no longer written: CI runs on older versions of this
+// script keep reading and writing it.
 const KV_TIMINGS_KEY = 'test-timings'
 
 const kvClient =
@@ -247,18 +115,369 @@ async function retryKVOperation(operation, operationName, maxRetries = 3) {
   )
 }
 
+// --- Per-variant test timings ---
+// The same test file can take seconds in one CI variant and minutes in
+// another (e.g. dev vs. turbopack production), so timings are recorded per
+// variant. Each variant is its own Redis hash (`test-timings-v2:<variant>`,
+// field = test file, value = `<seconds>@<last write, epoch ms>`), so
+// parallel shards update individual fields atomically instead of overwriting
+// each other's read-modify-write. Values without an `@<epoch ms>` suffix
+// (plain seconds) are still read; they just have no last-write time yet.
+// `test-timings-v2:variants` lists the variants that have been recorded.
+//
+// Entries are kept for TIMINGS_TTL_SECONDS after their last write, because
+// branches whose checkout differs from the writer's (older or newer) may
+// still rely on them:
+// - A file missing from the writer's checkout is only deleted once its last
+//   write is longer ago than the TTL.
+// - Each variant hash gets the TTL as a Redis expiry, refreshed on every
+//   write, so a variant no CI job writes any more expires on its own; the
+//   fetch prunes it from the index afterwards.
+const KV_TIMINGS_V2_PREFIX = 'test-timings-v2:'
+const KV_TIMINGS_V2_VARIANTS_KEY = `${KV_TIMINGS_V2_PREFIX}variants`
+const TIMINGS_TTL_SECONDS = 30 * 24 * 60 * 60
+
+// Atomically handles stale-timing candidates (files missing from the
+// writer's checkout), re-reading each value on the server so that an entry
+// refreshed by a concurrent writer is never deleted:
+// - field gone in the meantime: nothing to do
+// - no (valid) last-write time: append `@now` to start the TTL clock
+// - last written before the cutoff: delete the field
+// Also gives the hash the TTL if it has none yet.
+// KEYS: timings hash. ARGV: now (ms), cutoff (ms), TTL (s), files...
+// Returns the deleted files.
+const CLEANUP_STALE_TIMINGS_SCRIPT = `
+local deleted = {}
+local cutoff = tonumber(ARGV[2])
+for i = 4, #ARGV do
+  local file = ARGV[i]
+  local value = redis.call('HGET', KEYS[1], file)
+  if value then
+    local seconds, updated = string.match(value, '^([^@]*)@(.*)$')
+    updated = tonumber(updated)
+    if not updated then
+      redis.call('HSET', KEYS[1], file, (seconds or value) .. '@' .. ARGV[1])
+    elseif updated < cutoff then
+      redis.call('HDEL', KEYS[1], file)
+      deleted[#deleted + 1] = file
+    end
+  end
+end
+if redis.call('TTL', KEYS[1]) == -1 then
+  redis.call('EXPIRE', KEYS[1], ARGV[3])
+end
+return deleted
+`
+
+// Maintains the whole variant index in one round trip. For each indexed
+// variant, atomically: if its timings hash no longer exists (expired), the
+// variant is removed from the index (a variant created concurrently can't be
+// removed, since the writer's MULTI and this script are each atomic);
+// otherwise the hash gets the TTL if it has none yet (keys written before
+// TTLs existed), without extending an existing one, so reading never keeps a
+// variant alive. The per-variant keys are derived from ARGV[1] at runtime,
+// because the variant list is read inside the script; this requires a KV
+// scripting backend that permits those derived-key accesses.
+// KEYS: index set. ARGV: timings key prefix, TTL (s).
+// Returns the number of variants removed.
+const MAINTAIN_VARIANTS_SCRIPT = `
+local removed = 0
+for _, variant in ipairs(redis.call('SMEMBERS', KEYS[1])) do
+  local key = ARGV[1] .. variant
+  if redis.call('EXISTS', key) == 0 then
+    removed = removed + redis.call('SREM', KEYS[1], variant)
+  elseif redis.call('TTL', key) == -1 then
+    redis.call('EXPIRE', key, ARGV[2])
+  end
+end
+return removed
+`
+
+/**
+ * Identifies the CI variant a run's timings belong to, from the env vars that
+ * distinguish the CI jobs using `--timings` (see `build_and_test.yml` and
+ * `test_e2e_deploy_release.yml`): mode, bundler, cache components, React
+ * version and adapter. Flags set identically on every timing job (e.g. strict
+ * route types) are deliberately not part of the key.
+ *
+ * @param {Record<string, string | undefined>} env
+ * @returns {string} e.g. `start|turbopack|cache-components`
+ */
+function getTimingsVariant(env) {
+  const mode = env.NEXT_TEST_MODE || 'none'
+  const bundler =
+    env.NEXT_TEST_USE_RSPACK === '1' || env.NEXT_RSPACK === '1'
+      ? 'rspack'
+      : env.IS_TURBOPACK_TEST
+        ? 'turbopack'
+        : 'webpack'
+  const parts = [mode, bundler]
+  if (env.__NEXT_CACHE_COMPONENTS === 'true') parts.push('cache-components')
+  const reactVersion = env.NEXT_TEST_REACT_VERSION?.trim()
+  if (reactVersion) parts.push(`react-${reactVersion}`)
+  if (env.NEXT_ENABLE_ADAPTER === '1') parts.push('adapter')
+  return parts.join('|')
+}
+
+/** @param {unknown} value */
+function isValidTiming(value) {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0
+}
+
+/**
+ * The longest recorded duration of each test file across all variants. Used
+ * as a conservative fallback for variants that haven't recorded a file yet.
+ *
+ * @param {Record<string, Record<string, unknown>>} variants
+ * @returns {Record<string, number>}
+ */
+function computeMaxTimings(variants) {
+  /** @type {Record<string, number>} */
+  const max = {}
+  for (const variantTimings of Object.values(variants)) {
+    for (const [file, seconds] of Object.entries(variantTimings)) {
+      if (isValidTiming(seconds)) {
+        max[file] = Math.max(max[file] ?? 0, /** @type {number} */ (seconds))
+      }
+    }
+  }
+  return max
+}
+
+/**
+ * @typedef {{
+ *   variants: Record<string, Record<string, unknown>>,
+ *   max: Record<string, unknown>,
+ *   legacy: Record<string, unknown>,
+ * }} TestTimings
+ */
+
+/**
+ * Normalizes loaded timings data. Accepts the versioned format written by
+ * `fetchTestTimings`, as well as a legacy flat `{ [file]: seconds }` map (or
+ * the `{}` the workflow writes when no timings could be fetched). The
+ * cross-variant `max` is always derived from `variants`, never stored.
+ *
+ * @param {unknown} data
+ * @returns {TestTimings | null}
+ */
+function normalizeTimings(data) {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
+    return null
+  }
+  const record = /** @type {Record<string, any>} */ (data)
+  if (record.version !== 2) {
+    return { variants: {}, max: {}, legacy: record }
+  }
+  /** @type {TestTimings['variants']} */
+  const variants = {}
+  for (const [variant, variantTimings] of Object.entries(
+    record.variants || {}
+  )) {
+    if (variantTimings && typeof variantTimings === 'object') {
+      variants[variant] = variantTimings
+    }
+  }
+  return {
+    variants,
+    max: computeMaxTimings(variants),
+    legacy:
+      record.legacy && typeof record.legacy === 'object' ? record.legacy : {},
+  }
+}
+
+/**
+ * Resolves the recorded duration of a test file for the given variant: the
+ * variant's own timing, else the maximum across all variants, else the legacy
+ * shared timing (only relevant until any variant has recorded the file).
+ *
+ * @param {TestTimings | null} testTimings
+ * @param {string} variant
+ * @param {string} file
+ * @returns {{ seconds: number, source: 'variant' | 'max' | 'legacy' } | undefined}
+ */
+function resolveTiming(testTimings, variant, file) {
+  if (!testTimings) return undefined
+  const fromVariant = testTimings.variants[variant]?.[file]
+  if (isValidTiming(fromVariant)) {
+    return { seconds: /** @type {number} */ (fromVariant), source: 'variant' }
+  }
+  const fromMax = testTimings.max[file]
+  if (isValidTiming(fromMax)) {
+    return { seconds: /** @type {number} */ (fromMax), source: 'max' }
+  }
+  const fromLegacy = testTimings.legacy[file]
+  if (isValidTiming(fromLegacy)) {
+    return { seconds: /** @type {number} */ (fromLegacy), source: 'legacy' }
+  }
+  return undefined
+}
+
+/**
+ * @param {Record<string, unknown> | null | undefined} hash
+ * @returns {Record<string, number>}
+ */
+function toTimingsMap(hash) {
+  /** @type {Record<string, number>} */
+  const result = {}
+  for (const [file, value] of Object.entries(hash || {})) {
+    // Redis returns hash values as numbers or strings; strings may carry an
+    // `@<epoch ms>` last-write suffix, which is not part of the timing.
+    const seconds =
+      typeof value === 'string' ? Number(value.split('@')[0]) : value
+    if (isValidTiming(seconds)) result[file] = /** @type {number} */ (seconds)
+  }
+  return result
+}
+
+/**
+ * Fetches the timings of every variant, plus the legacy shared map as a
+ * fallback, in the versioned format consumed by `normalizeTimings`.
+ * Returns `null` when no KV client is configured, an empty version-2 snapshot
+ * when a healthy KV store has no timings yet, and throws when KV reads fail
+ * without returning any timing data. Also prunes expired variants from the
+ * index (see MAINTAIN_VARIANTS_SCRIPT).
+ *
+ * @param {any} client KV client
+ * @param {typeof retryKVOperation} retry
+ */
+async function fetchTestTimings(client, retry) {
+  if (!client) {
+    console.warn('KV client not configured, skipping timing fetch')
+    return null
+  }
+
+  /** @type {Record<string, Record<string, number>>} */
+  let variants = {}
+  let variantFetchFailed = false
+  try {
+    variants = await retry(async () => {
+      /** @type {string[]} */
+      const names = (await client.smembers(KV_TIMINGS_V2_VARIANTS_KEY)) || []
+      /** @type {Record<string, Record<string, number>>} */
+      const result = {}
+      for (const name of names) {
+        const variantTimings = toTimingsMap(
+          await client.hgetall(`${KV_TIMINGS_V2_PREFIX}${name}`)
+        )
+        if (Object.keys(variantTimings).length > 0) {
+          result[name] = variantTimings
+        }
+      }
+      return result
+    }, 'fetch variant timings')
+  } catch (err) {
+    variantFetchFailed = true
+    console.log('Failed to fetch variant timings:', err.message)
+  }
+
+  try {
+    const removed = await client.eval(
+      MAINTAIN_VARIANTS_SCRIPT,
+      [KV_TIMINGS_V2_VARIANTS_KEY],
+      [KV_TIMINGS_V2_PREFIX, String(TIMINGS_TTL_SECONDS)]
+    )
+    if (removed > 0) {
+      console.log(`Removed ${removed} expired variant(s) from the index`)
+    }
+  } catch (err) {
+    console.log('Failed to maintain variant timings:', err.message)
+  }
+
+  /** @type {Record<string, number>} */
+  let legacy = {}
+  let legacyFetchFailed = false
+  try {
+    legacy = toTimingsMap(
+      await retry(() => client.get(KV_TIMINGS_KEY), 'fetch legacy timings')
+    )
+  } catch (err) {
+    legacyFetchFailed = true
+    console.log('Failed to fetch legacy timings:', err.message)
+  }
+
+  if (Object.keys(variants).length === 0 && Object.keys(legacy).length === 0) {
+    if (variantFetchFailed || legacyFetchFailed) {
+      throw new Error('Failed to fetch timing data from KV store')
+    }
+    console.log('No timing data found in KV store')
+    return { version: 2, variants: {}, legacy: {} }
+  }
+  return { version: 2, variants, legacy }
+}
+
+/**
+ * Records this run's timings for its variant. Only touches the variant's own
+ * keys and the variant index; other variants and the legacy key are left as
+ * they are.
+ *
+ * @param {any} client KV client
+ * @param {typeof retryKVOperation} retry
+ * @param {string} variant
+ * @param {Record<string, number>} curTimings seconds per test file
+ * @param {(file: string) => boolean} fileExists
+ * @param {number} [now] epoch ms
+ */
+async function writeTestTimings(
+  client,
+  retry,
+  variant,
+  curTimings,
+  fileExists,
+  now = Date.now()
+) {
+  const key = `${KV_TIMINGS_V2_PREFIX}${variant}`
+  const files = Object.keys(curTimings)
+  if (files.length > 0) {
+    const values = Object.fromEntries(
+      files.map((file) => [file, `${curTimings[file]}@${now}`])
+    )
+    await retry(
+      () =>
+        client
+          .multi()
+          .hset(key, values)
+          .sadd(KV_TIMINGS_V2_VARIANTS_KEY, variant)
+          .expire(key, TIMINGS_TTL_SECONDS)
+          .exec(),
+      'update timings'
+    )
+    console.log(`Successfully updated test timings for variant ${variant}`)
+  }
+
+  // Timings of files missing from this checkout are only deleted once no
+  // branch has written them for TIMINGS_TTL_SECONDS (within this variant)
+  const recorded =
+    (await retry(() => client.hgetall(key), 'read timings')) || {}
+  const candidates = Object.keys(recorded).filter((file) => !fileExists(file))
+  if (candidates.length > 0) {
+    /** @type {string[] | null} */
+    const deleted = await retry(
+      () =>
+        client.eval(
+          CLEANUP_STALE_TIMINGS_SCRIPT,
+          [key],
+          [
+            String(now),
+            String(now - TIMINGS_TTL_SECONDS * 1000),
+            String(TIMINGS_TTL_SECONDS),
+            ...candidates,
+          ]
+        ),
+      'clean up stale timings'
+    )
+    for (const file of deleted || []) {
+      console.log('removing stale timing', file)
+    }
+  }
+}
+
 const testFilters = {
   development: new RegExp('^(test/(development|e2e))'),
   production: new RegExp('^(test/(production|e2e))'),
   unit: new RegExp('^(test/unit|packages/.*/src|packages/next-codemod)'),
   e2e: 'test/e2e/',
 }
-
-const mockTrace = () => ({
-  traceAsyncFn: (fn) => fn(mockTrace()),
-  traceFn: (fn) => fn(mockTrace()),
-  traceChild: () => mockTrace(),
-})
 
 // which types we have configured to run separate
 // `examples/` additionally excludes test files inside example apps, which run
@@ -314,7 +533,7 @@ async function maybeLogSummary() {
         testPath: file,
         mode: process.env.NEXT_TEST_MODE,
         isTurbopack: !!process.env.IS_TURBOPACK_TEST,
-        isRspack: !!process.env.NEXT_RSPACK,
+        isRspack: process.env.NEXT_RSPACK === '1',
         isExperimental: process.env.__NEXT_CACHE_COMPONENTS === 'true',
         isPPR: process.env.__NEXT_EXPERIMENTAL_PPR === 'true',
         failedCases,
@@ -521,22 +740,6 @@ const isMatchingPattern = (pattern, file) => {
   }
 }
 
-async function getTestTimings() {
-  if (!kvClient) {
-    console.warn('KV client not configured, skipping timing fetch')
-    return null
-  }
-
-  const timings = await retryKVOperation(async () => {
-    const data = await kvClient.get(KV_TIMINGS_KEY)
-    if (!data) {
-      console.log('No timing data found in KV store')
-    }
-    return data
-  }, 'fetch timings')
-  return timings || null
-}
-
 async function main() {
   // Ensure we have the arguments awaited from yargs.
   argv = await argv
@@ -680,24 +883,28 @@ async function main() {
     try {
       prevTimings = JSON.parse(await fsp.readFile(timingsFile, 'utf8'))
       console.log('Loaded test timings from disk successfully')
-    } catch (_) {
+    } catch (err) {
       if (options.requireTimings) {
         console.error(
           'ERROR: --require-timings is set but test-timings.json could not be loaded from disk:',
-          _
+          err
         )
         await cleanUpAndExit(1)
         return
       }
-      console.error(
-        'Failed to load test timings from disk. Proceeding to fetch from KV store. Original error: ',
-        _
-      )
+      if (/** @type {NodeJS.ErrnoException} */ (err)?.code === 'ENOENT') {
+        console.log('No test-timings.json on disk, fetching timings from KV')
+      } else {
+        console.error(
+          'Failed to load test timings from disk. Proceeding to fetch from KV store. Original error: ',
+          err
+        )
+      }
     }
 
     if (!prevTimings && !options.requireTimings) {
       try {
-        prevTimings = await getTestTimings()
+        prevTimings = await fetchTestTimings(kvClient, retryKVOperation)
         if (prevTimings) {
           console.log('Fetched previous timings data successfully from KV')
         } else {
@@ -728,6 +935,9 @@ async function main() {
     tests = externalTestsFilter(tests)
   }
 
+  const timingsVariant = getTimingsVariant(process.env)
+  let testTimings = normalizeTimings(prevTimings)
+
   let testSet = new Set()
   tests = tests
     .map((test) => {
@@ -740,15 +950,57 @@ async function main() {
       return true
     })
 
+  let defaultTiming = 1
+  /** @param {TestFile} test */
+  const getSeconds = (test) =>
+    resolveTiming(testTimings, timingsVariant, test.file)?.seconds
+
+  if (typeof argv.timingsData === 'string') {
+    // An explicit flat `{ [file]: seconds }` map (e.g. from Storm's
+    // `--timings-file`). It describes the current run, so it becomes this
+    // variant's timings and overrides timings loaded from disk or KV.
+    testTimings = normalizeTimings({
+      version: 2,
+      variants: {
+        [timingsVariant]: JSON.parse(
+          gunzipSync(Buffer.from(argv.timingsData, 'base64url')).toString(
+            'utf8'
+          )
+        ),
+      },
+    })
+    const knownTimings = tests
+      .map(getSeconds)
+      .filter((time) => time !== undefined && time > 0)
+      .sort((a, b) => a - b)
+
+    if (knownTimings.length > 0) {
+      defaultTiming = knownTimings[Math.floor(knownTimings.length / 2)]
+      // Queue long suites first so they can run while the shard still has work.
+      tests.sort(
+        (a, b) =>
+          (getSeconds(b) || defaultTiming) - (getSeconds(a) || defaultTiming) ||
+          a.file.localeCompare(b.file)
+      )
+      console.log(
+        `Scheduling with timings for ${knownTimings.length}/${tests.length} test files`
+      )
+    } else {
+      testTimings = null
+    }
+  }
+
   if (options.group && typeof options.group === 'string') {
     const groupParts = options.group.split('/')
     const groupPos = parseInt(groupParts[0], 10)
     const groupTotal = parseInt(groupParts[1], 10)
 
-    if (prevTimings) {
+    if (testTimings) {
       /** @type {TestFile[][]} */
       const groups = [[]]
       const groupTimes = [0]
+      /** @type {Record<'variant' | 'max' | 'legacy' | 'none', number>} */
+      const timingSources = { variant: 0, max: 0, legacy: 0, none: 0 }
 
       for (const test of tests) {
         let smallestGroup = groupTimes[0]
@@ -768,15 +1020,52 @@ async function main() {
           }
         }
         groups[smallestGroupIdx].push(test)
-        groupTimes[smallestGroupIdx] += prevTimings[test.file] || 1
+        const timing = resolveTiming(testTimings, timingsVariant, test.file)
+        timingSources[timing?.source ?? 'none']++
+        groupTimes[smallestGroupIdx] += timing?.seconds || defaultTiming
       }
 
+      console.log(
+        `Test timings for variant ${timingsVariant}: ${timingSources.variant} from variant, ${timingSources.max} from max across variants, ${timingSources.legacy} from legacy, ${timingSources.none} without timing`
+      )
+
       const curGroupIdx = groupPos - 1
-      tests = groups[curGroupIdx]
+      // Filtering can leave the assignment loop above with no tests to group.
+      tests = groups[curGroupIdx] ?? []
+
+      // Space out competing Go builds within a shard, keeping explicit Storm
+      // schedules intact. Like the Go cache warm-up, identify fixtures by a
+      // go.mod next to the test rather than by their directory names.
+      if (process.env.IS_TURBOPACK_TEST && !argv.timingsData) {
+        const goTests = []
+        const otherTests = []
+        for (const test of tests) {
+          const dir = path.dirname(path.resolve(__dirname, test.file))
+          if (fs.existsSync(path.join(dir, 'go.mod'))) {
+            goTests.push(test)
+          } else {
+            otherTests.push(test)
+          }
+        }
+        if (goTests.length > 1) {
+          // Fill the earliest slots with the longest builds. Keep discovery
+          // order for ties and leave the order of unrelated suites alone.
+          goTests.sort(
+            (a, b) =>
+              (getSeconds(b) ?? defaultTiming) -
+              (getSeconds(a) ?? defaultTiming)
+          )
+          const stride = tests.length / goTests.length
+          goTests.forEach((test, i) => {
+            otherTests.splice(Math.floor(i * stride), 0, test)
+          })
+          tests = otherTests
+        }
+      }
 
       console.log(
         'Current group previous accumulated times:',
-        Math.round(groupTimes[curGroupIdx]) + 's'
+        Math.round(groupTimes[curGroupIdx] ?? 0) + 's'
       )
     } else {
       if (options.requireTimings) {
@@ -801,10 +1090,6 @@ async function main() {
         )
       }
     }
-  }
-
-  if (!tests) {
-    tests = []
   }
 
   if (tests.length === 0) {
@@ -841,14 +1126,8 @@ ${ENDGROUP}`)
       console.log(`${ENDGROUP}`)
     } else {
       console.log(`${GROUP}Creating shared Next.js install`)
-      const reactVersion =
-        process.env.NEXT_TEST_REACT_VERSION || nextjsReactPeerVersion
       const { installDir, pkgPaths } = await createNextInstall({
-        parentSpan: mockTrace(),
-        dependencies: {
-          react: reactVersion,
-          'react-dom': reactVersion,
-        },
+        dependencies: getDefaultTestDependencies(),
       })
 
       const serializedPkgPaths = []
@@ -863,10 +1142,12 @@ ${ENDGROUP}`)
     }
   }
 
-  // best-effort, don't spawn a browser for unit tests, if we don't spawn a
-  // browser but should've, that's okay, `next-webdriver` will still set it up
+  // best-effort, don't spawn a browser for unit tests (or suites that opt out
+  // because they never open a browser); if we don't spawn a browser but
+  // should've, that's okay, `next-webdriver` will still set it up
   if (
     !options.dry &&
+    !process.env.NEXT_TEST_SKIP_SHARED_BROWSER &&
     ((options.type && options.type !== 'unit') ||
       tests.some((test) => !testFilters.unit.test(test.file)))
   ) {
@@ -903,6 +1184,16 @@ ${ENDGROUP}`)
   }
 
   const sema = new Sema(options.concurrency, { capacity: testRuns.length })
+  const workerSlots = Array.from({ length: options.concurrency }, (_, i) => i)
+  const workerCpuPlan = resolveWorkerCpuPlan({
+    workerCpusRaw: process.env.NEXT_TEST_WORKER_CPUS,
+    concurrency: options.concurrency,
+  })
+  if (workerCpuPlan) {
+    console.log(
+      `Pinning each test worker to ${workerCpuPlan.workerCpus}/${workerCpuPlan.totalCpus} CPUs via taskset`
+    )
+  }
   const outputSema = new Sema(1, { capacity: testRuns.length })
   const jestPath = path.join(
     __dirname,
@@ -946,22 +1237,28 @@ ${ENDGROUP}`)
     /** @type {TestRun} */ testRun,
     isFinalRun,
     isRetry,
-    /** @type {string | undefined} */ testDirectory
+    /** @type {string | undefined} */ testDirectory,
+    /** @type {number | undefined} */ workerSlot
   ) =>
     new Promise((resolve, reject) => {
       const start = new Date().getTime()
       const outputChunks = []
+      const exactPath = fs
+        .statSync(testRun.file, { throwIfNoEntry: false })
+        ?.isFile()
 
       const args = [
         ...(process.env.CI ? ['--ci'] : []),
         '--runInBand',
         '--forceExit',
-        '--no-cache',
+        ...(process.env.NEXT_TEST_JEST_CACHE_DIR ? [] : ['--no-cache']),
         '--verbose',
         ...(isTestJob
           ? ['--json', `--outputFile=${getTestRunId(testRun)}${RESULTS_EXT}`]
           : []),
-        testRun.file,
+        ...(exactPath
+          ? ['--runTestsByPath', path.resolve(testRun.file)]
+          : [testRun.file]),
         ...(testRun.excludedCases.length === 0
           ? []
           : [
@@ -1061,7 +1358,16 @@ ${ENDGROUP}`)
       // cancellation handler exits the process.
       if (cancelSignal) return
 
-      const child = spawn(jestPath, args, {
+      const workerCpuList =
+        workerCpuPlan && workerSlot !== undefined
+          ? workerCpuPlan.slotCpuLists[workerSlot]
+          : undefined
+      const spawnCmd = workerCpuList ? 'taskset' : jestPath
+      const spawnArgs = workerCpuList
+        ? ['-c', workerCpuList, jestPath, ...args]
+        : args
+
+      const child = spawn(spawnCmd, spawnArgs, {
         stdio: ['ignore', 'pipe', 'pipe'],
         env: {
           ...process.env,
@@ -1196,19 +1502,22 @@ ${ENDGROUP}`)
     try {
       // Ensure durability of our writes by syncing each one.
       // This is a tiny bit of overhead but shouldn't really matter.
-      fs.writeSync(passedTestsFd, `${file}\0`)
+      fs.writeSync(passedTestsFd, `${passedTestKey(file)}\0`)
       fs.fdatasyncSync(passedTestsFd)
     } catch (err) {
       console.log(`Test result cache: append failed (${err.message})`)
     }
   }
 
-  const runTest = async (/** @type {TestRun} */ testRun) => {
+  const runTest = async (
+    /** @type {TestRun} */ testRun,
+    /** @type {number | undefined} */ workerSlot
+  ) => {
     const testDirectory = testRunsDirectory
       ? await fsp.mkdtemp(path.join(testRunsDirectory, 'run-'))
       : undefined
     // On CI retry attempts, skip tests that already passed on this commit
-    if (cachedPassedTests.has(testRun.file)) {
+    if (cachedPassedTests.has(passedTestKey(testRun.file))) {
       console.log(
         `${testRun.file} already passed on this commit (cached) — skipping`
       )
@@ -1227,7 +1536,8 @@ ${ENDGROUP}`)
           testRun,
           i === numRetries,
           i > 0,
-          testDirectory
+          testDirectory,
+          workerSlot
         )
         timings.push({
           file: testRun.file,
@@ -1331,10 +1641,14 @@ ${ENDGROUP}`)
       // TODO: Use explicit resource management instead of this acquire/release
       // pattern once CI runs with Node.js 24+.
       await sema.acquire()
+      const workerSlot = workerSlots.pop()
 
       try {
-        await runTest(testRun)
+        await runTest(testRun, workerSlot)
       } finally {
+        if (workerSlot !== undefined) {
+          workerSlots.push(workerSlot)
+        }
         sema.release()
       }
     })
@@ -1354,7 +1668,9 @@ ${ENDGROUP}`)
   }
 
   if (cachedPassedTests.size > 0) {
-    const skipped = tests.filter((t) => cachedPassedTests.has(t.file)).length
+    const skipped = tests.filter((t) =>
+      cachedPassedTests.has(passedTestKey(t.file))
+    ).length
     if (skipped > 0) {
       console.log(
         `Test result cache: skipped ${skipped} cached, re-ran ${tests.length - skipped}`
@@ -1363,6 +1679,7 @@ ${ENDGROUP}`)
   }
 
   if (options.timings) {
+    /** @type {Record<string, number>} */
     const curTimings = {}
     // let junitData = `<testsuites name="jest tests">`
     /*
@@ -1392,26 +1709,13 @@ ${ENDGROUP}`)
     if (shouldUseSharedTimings) {
       if (kvClient) {
         try {
-          // Fetch existing timings and merge with new ones
-          const existingTimings = (await getTestTimings()) || {}
-          const newTimings = {
-            ...existingTimings,
-            ...curTimings,
-          }
-
-          // Clean up stale timings for deleted tests
-          for (const test of Object.keys(newTimings)) {
-            if (!fs.existsSync(path.join(__dirname, test))) {
-              console.log('removing stale timing', test)
-              delete newTimings[test]
-            }
-          }
-
-          // Update KV store with retries
-          await retryKVOperation(async () => {
-            await kvClient.set(KV_TIMINGS_KEY, newTimings)
-            console.log('Successfully updated test timings in KV store')
-          }, 'update timings')
+          await writeTestTimings(
+            kvClient,
+            retryKVOperation,
+            timingsVariant,
+            curTimings,
+            (file) => fs.existsSync(path.join(__dirname, file))
+          )
         } catch (err) {
           console.log('Failed to update timings data', err)
         }
@@ -1421,6 +1725,11 @@ ${ENDGROUP}`)
     }
   }
 
+  // Windows and Switchyard run both bundlers in one job. Only the failing
+  // invocation knows whether the canary alert should name webpack.
+  if (hadFailures && process.env.IS_WEBPACK_TEST && process.env.GITHUB_OUTPUT) {
+    core.setOutput('webpack_failed', true)
+  }
   return hadFailures
 }
 

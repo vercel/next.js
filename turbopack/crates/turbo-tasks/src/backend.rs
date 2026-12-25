@@ -24,9 +24,9 @@ use turbo_bincode::{TurboBincodeDecoder, TurboBincodeEncoder};
 use turbo_rcstr::RcStr;
 
 use crate::{
-    CellId, RawVc, ReadCellOptions, ReadOutcome, ReadOutputOptions, ReadRef, SharedReference,
-    TaskId, TaskIdSet, TaskPriority, TraitRef, TraitTypeId, TurboTasksCallApi, TurboTasksPanic,
-    ValueTypeId, ValueTypePersistence, VcValueTrait, VcValueType,
+    CellId, CellKey, RawVc, ReadCellOptions, ReadOutcome, ReadOutputOptions, ReadRef,
+    SharedReference, TaskId, TaskPriority, TraitRef, TraitTypeId, TurboTasksCallApi,
+    TurboTasksPanic, ValueTypeId, ValueTypePersistence, VcValueTrait, VcValueType,
     dyn_task_inputs::DynTaskInputsStorage,
     macro_helpers::NativeFunction,
     manager::{TaskPersistence, TurboTasks},
@@ -71,6 +71,8 @@ impl Debug for TransientTaskType {
 pub struct TaskExecutionSpec<'a> {
     pub future: Pin<Box<dyn Future<Output = Result<RawVc>> + Send + 'a>>,
     pub span: Span,
+    /// Whether the executed function is `session_dependent`.
+    pub is_session_dependent: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
@@ -423,9 +425,19 @@ pub trait Backend: Sized + Sync + Send {
 
     /// Invalidates all `tasks`. `tasks` must not contain duplicates.
     fn invalidate_tasks(&self, tasks: &[TaskId], turbo_tasks: &TurboTasks<Self>);
-    fn invalidate_tasks_set(&self, tasks: &TaskIdSet, turbo_tasks: &TurboTasks<Self>);
 
-    fn invalidate_serialization(&self, _task: TaskId, _turbo_tasks: &TurboTasks<Self>) {}
+    /// Runs `mutate`, which changes data owned by `task` outside of the backend's view (such as
+    /// the interior of a [`State`][crate::State] stored in one of its cells), and records that the
+    /// task's persisted form is out of date. Then invalidates the tasks that `mutate` returns,
+    /// which read the data before it changed. They must not contain duplicates.
+    ///
+    /// The `mutate` callback must not call into `turbo_tasks`.
+    fn mutate_interior(
+        &self,
+        task: TaskId,
+        mutate: &mut dyn FnMut() -> SmallVec<[TaskId; 4]>,
+        turbo_tasks: &TurboTasks<Self>,
+    );
 
     fn try_start_task_execution<'a>(
         &'a self,
@@ -493,10 +505,11 @@ pub trait Backend: Sized + Sync + Send {
     /// `reader` on the cell `index` of `task`, which was created by a
     /// [`Vc::keyed_reader`][crate::Vc::keyed_reader] or
     /// [`Vc::lazy_reader`][crate::Vc::lazy_reader] read: it's replaced with
-    /// [`CellKeyKind::Hash`][crate::CellKeyKind::Hash] dependencies on each of the `key_hashes`, in
-    /// a single operation. With no `key_hashes`, the dependency is removed.
+    /// [`CellKeyKind::Hash`][crate::CellKeyKind::Hash] dependencies on each of the `keys`, in a
+    /// single operation. With no `keys`, the dependency is removed.
     ///
-    /// `key_hashes` must not contain duplicates. It can be iterated multiple times (by cloning
+    /// `keys` must be [`CellKeyKind::Hash`][crate::CellKeyKind::Hash] keys and must not contain
+    /// duplicates. It can be iterated multiple times (by cloning
     /// the iterator), so an implementation can process them in several passes without buffering
     /// them.
     ///
@@ -511,7 +524,7 @@ pub trait Backend: Sized + Sync + Send {
         index: CellId,
         reader: TaskId,
         id: u32,
-        key_hashes: impl IntoIterator<Item = u64, IntoIter: Clone>,
+        keys: impl IntoIterator<Item = CellKey, IntoIter: Clone>,
         turbo_tasks: &TurboTasks<Self>,
     ) -> Result<()>;
 
@@ -585,7 +598,7 @@ pub trait Backend: Sized + Sync + Send {
         task: TaskId,
         index: CellId,
         content: CellContent,
-        updated_key_hashes: Option<SmallVec<[u64; 2]>>,
+        updated_key_hashes: Option<SmallVec<[u32; 2]>>,
         content_hash: Option<CellHash>,
         verification_mode: VerificationMode,
         turbo_tasks: &TurboTasks<Self>,
@@ -662,6 +675,7 @@ mod cached_task_type_tests {
         &into_task_fn(dummy_fn_a),
         false,
         false,
+        false,
     );
 
     static FN_B: NativeFunction = NativeFunction::new(
@@ -669,6 +683,7 @@ mod cached_task_type_tests {
         "dummy_fn_b",
         ArgMeta::new::<(i32,)>(),
         &into_task_fn(dummy_fn_b),
+        false,
         false,
         false,
     );

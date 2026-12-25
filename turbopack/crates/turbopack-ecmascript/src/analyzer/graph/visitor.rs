@@ -27,7 +27,8 @@ use crate::{
             define_property_sets_es_module, is_exports_object, is_global, is_module_exports_chain,
         },
         graph::{
-            ConditionalKind, Effect, EffectArg, EffectsBlock, EvalContext, ValueUsage, VarGraph,
+            ConditionalKind, Effect, EffectArg, EffectsBlock, EvalContext, NamespaceAccess,
+            ValueUsage, VarGraph,
         },
         is_unresolved_id,
     },
@@ -2667,6 +2668,15 @@ impl VisitAstPath for Analyzer<'_, '_> {
         self.add_early_return_always(ast_path);
     }
 
+    fn visit_throw_stmt<'ast: 'r, 'r>(
+        &mut self,
+        stmt: &'ast ThrowStmt,
+        ast_path: &mut AstNodePath<AstParentNodeRef<'r>>,
+    ) {
+        stmt.visit_children_with_ast_path(self, ast_path);
+        self.add_early_return_always(ast_path);
+    }
+
     fn visit_ident<'ast: 'r, 'r>(
         &mut self,
         ident: &'ast Ident,
@@ -2728,6 +2738,10 @@ impl VisitAstPath for Analyzer<'_, '_> {
                     esm_reference_index,
                     export: Some(prop_str.into()),
                     member: None,
+                    // Without the ident's own entry, the path ends at `MemberExpr(Obj)`.
+                    namespace_access: Some(NamespaceAccess::of_member_access(
+                        &ast_path[..ast_path.len() - 1],
+                    )),
                     // point to the MemberExpression instead
                     ast_path: as_parent_path_skip_in(self.arena, ast_path, 1),
                     span: member.span(),
@@ -2748,6 +2762,7 @@ impl VisitAstPath for Analyzer<'_, '_> {
                     esm_reference_index,
                     export: export.map(|e| RcStr::from(e.as_str())),
                     member,
+                    namespace_access: None,
                     ast_path: as_parent_path_in(self.arena, ast_path),
                     span: ident.span(),
                     usage: value_usage(ast_path, self.eval_context.unresolved_mark),
@@ -3155,17 +3170,6 @@ impl VisitAstPath for Analyzer<'_, '_> {
         ast_path: &mut swc_core::ecma::visit::AstNodePath<'r>,
     ) {
         if node.is_type_only {
-            return;
-        }
-        // Exporting an imported binding is not a read of it: it is handled as a reexport with its
-        // own reference (see `visit_named_export` in `analyzer::imports`).
-        if let ModuleExportName::Ident(local) = &node.orig
-            && self
-                .eval_context
-                .imports
-                .get_binding(&local.to_id())
-                .is_some()
-        {
             return;
         }
         node.visit_children_with_ast_path(self, ast_path);

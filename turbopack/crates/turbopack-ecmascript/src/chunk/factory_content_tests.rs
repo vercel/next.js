@@ -4,7 +4,6 @@
 //! (sizing counts it as empty, code generation reports it and emits a throwing factory).
 
 use anyhow::{Result, bail};
-use async_trait::async_trait;
 use turbo_tasks::{OperationVc, ReadRef, ResolvedVc, Vc};
 use turbo_tasks_backend::{BackendOptions, TurboTasksBackend, noop_backing_storage};
 use turbo_tasks_fs::{FileSystem, VirtualFileSystem};
@@ -23,7 +22,7 @@ use crate::{
         chunk_type::{estimated_chunk_item_size, rounded_chunk_item_size},
         item::{ChunkItemFactoryContent, chunk_item_factory_content},
     },
-    emit_options::EcmascriptEmitOptions,
+    emit_options::{ChunkItemMinifyOptions, EcmascriptEmitOptions},
 };
 
 const CODE: &str = "(() => {\n  const value = 1 + 2;\n  console.log(value);\n})";
@@ -67,6 +66,7 @@ impl ChunkItem for TestItem {
         *self.ident
     }
 
+    #[turbo_tasks::plain_function]
     fn ty(&self) -> Vc<Box<dyn ChunkType>> {
         Vc::upcast(Vc::<EcmascriptChunkType>::default())
     }
@@ -76,14 +76,15 @@ impl ChunkItem for TestItem {
         bail!("not needed by the tests")
     }
 
+    #[turbo_tasks::plain_function]
     fn chunking_context(&self) -> Vc<Box<dyn ChunkingContext>> {
         unreachable!("not needed by the tests")
     }
 }
 
-#[async_trait]
 #[turbo_tasks::value_impl]
 impl EcmascriptChunkItem for TestItem {
+    #[turbo_tasks::plain_function]
     async fn content_with_async_module_info(
         &self,
         _async_module_info: Option<Vc<AsyncModuleInfo>>,
@@ -98,11 +99,12 @@ impl EcmascriptChunkItem for TestItem {
 
 /// Per-item minification options: minify without mangling.
 #[turbo_tasks::function]
-fn minify() -> Vc<EcmascriptEmitOptions> {
+fn minify() -> Vc<ChunkItemMinifyOptions> {
     EcmascriptEmitOptions::builder()
         .preset_minify_no_mangle()
         .build()
         .cell()
+        .chunk_item_minify()
 }
 
 #[turbo_tasks::value(shared, serialization = "skip")]

@@ -10,11 +10,13 @@ use std::{
     ops::ControlFlow,
     path::{Component, MAIN_SEPARATOR, Path, PathBuf, Prefix},
     sync::{Arc, LazyLock, Weak},
+    time::SystemTime,
 };
 
 use anyhow::{Context, Result, anyhow};
 use async_trait::async_trait;
 use bincode::{Decode, Encode};
+use futures::FutureExt;
 #[cfg(windows)]
 use omnipath::WinPathExt;
 use rustc_hash::FxHashSet;
@@ -35,11 +37,12 @@ use turbo_unix_path::{normalize_path, sys_to_unix, unix_to_sys};
 #[cfg(windows)]
 use crate::windows::{is_link_junction_point, to_verbatim_with_case_folded_disk};
 use crate::{
-    AnyhowWrapper, CellRope, ComposedFile, DiskFileSystemMap, File, FileComparison, FileContent,
-    FileMeta, FileSystem, FileSystemEntryType, FileSystemPath, FileSystemPathOption, LinkContent,
-    LinkTarget, PersistedFileContent, RawDirectoryContent, RawDirectoryEntry, WriteLinkContent,
-    WriteLinkTargetType,
+    AnyhowWrapper, CellRope, CompletionWithTimestamps, ComposedFile, DiskFileSystemMap, File,
+    FileComparison, FileContent, FileMeta, FileSystem, FileSystemEntryType, FileSystemPath,
+    FileSystemPathOption, LinkContent, LinkTarget, Mtime, PersistedFileContent,
+    RawDirectoryContent, RawDirectoryEntry, WriteLinkContent, WriteLinkTargetType,
     canonicalized_path_cache::CanonicalizedPathWalkCache,
+    completion_with_timestamps::system_time_to_nanos,
     created_dirs::CreatedDirs,
     invalidation::Write,
     invalidator_map::InvalidatorMap,
@@ -157,19 +160,35 @@ pub fn canonicalize_to_rcstr(path: &Path) -> io::Result<RcStr> {
         })
 }
 
-trait ConcurrencyLimitedExt {
-    type Output;
-    async fn concurrency_limited(self, semaphore: &tokio::sync::Semaphore) -> Self::Output;
+trait ConcurrencyLimitedExt: Future + Sized {
+    /// Waits for a permit from `semaphore`, then polls `self` to completion while holding it.
+    fn concurrency_limited<'a>(
+        self,
+        semaphore: &'a tokio::sync::Semaphore,
+    ) -> impl Future<Output = Self::Output> + 'a
+    where
+        Self: 'a;
 }
 
-impl<F, R> ConcurrencyLimitedExt for F
-where
-    F: Future<Output = R>,
-{
-    type Output = R;
-    async fn concurrency_limited(self, semaphore: &tokio::sync::Semaphore) -> Self::Output {
-        let _permit = semaphore.acquire().await;
-        self.await
+impl<F: Future> ConcurrencyLimitedExt for F {
+    fn concurrency_limited<'a>(
+        self,
+        semaphore: &'a tokio::sync::Semaphore,
+    ) -> impl Future<Output = Self::Output> + 'a
+    where
+        Self: 'a,
+    {
+        // Combinators instead of an `async fn`: an `async fn` stores `self` twice, once as the
+        // captured argument and once as the awaited value, which inflates callers' futures.
+        // `then` stores the waiting and running states in one enum, and `map` drops the
+        // completed future before the closure releases the permit. `acquire()` isn't polled until
+        // the returned future is, and a closed semaphore still runs `self`, as before.
+        semaphore.acquire().then(move |permit| {
+            self.map(move |output| {
+                drop(permit);
+                output
+            })
+        })
     }
 }
 
@@ -1004,6 +1023,25 @@ impl DiskFileSystem {
     }
 }
 
+/// Reads the modification time of `path`. A missing file is reported as `NotFound` without an
+/// ancestor modification time. Errors other than "not found" mean the file might have changed at
+/// any point.
+async fn stat_mtime(inner: &DiskFileSystemInner, path: &Path) -> Mtime {
+    let metadata = retry_blocking(|| std::fs::metadata(path))
+        .instrument(tracing::info_span!("stat file", name = ?path))
+        .concurrency_limited(&inner.read_semaphore)
+        .await;
+    match metadata {
+        Ok(metadata) => metadata.modified().map_or(Mtime::Unknown, |mtime| {
+            Mtime::Known(system_time_to_nanos(mtime))
+        }),
+        Err(err) if err.kind() == ErrorKind::NotFound => Mtime::NotFound {
+            ancestor_mtime: None,
+        },
+        Err(_) => Mtime::Unknown,
+    }
+}
+
 #[turbo_tasks::value_impl]
 impl FileSystem for DiskFileSystem {
     #[turbo_tasks::function(fs, session_dependent)]
@@ -1600,6 +1638,64 @@ impl FileSystem for DiskFileSystem {
 
         Ok(FileMeta::cell(meta.into()))
     }
+
+    /// Reports until when a change might have gone unnoticed based on when the tracking observed
+    /// the content subscription and the file's modification time (or, for a missing file, the
+    /// modification time of its nearest existing ancestor directory).
+    ///
+    /// This is intentionally not `session_dependent`, and doesn't register its own watcher. File
+    /// changes reach it through [`FileSystem::read`], either from a file watcher event or when
+    /// [`FileSystem::read`] reads different content after restoring from a persistent cache. A
+    /// changed modification time alone (e.g. after a fresh git clone) doesn't invalidate it through
+    /// that subscription, and the result doesn't store the modification time.
+    #[turbo_tasks::function(fs)]
+    async fn track_file_with_timestamps(
+        &self,
+        fs_path: FileSystemPath,
+    ) -> Result<Vc<CompletionWithTimestamps>> {
+        if self.inner.is_path_denied(&fs_path) {
+            return Ok(CompletionWithTimestamps::new(
+                Mtime::NotFound {
+                    ancestor_mtime: None,
+                },
+                system_time_to_nanos(SystemTime::now()),
+            )
+            .cell());
+        }
+        // Subscribe to the content. A read error is returned to the caller, like a plain content
+        // subscription would. It's not treated as a possible change: a file that can't be read at
+        // all would otherwise invalidate its readers again after every re-read.
+        fs_path.read().await?;
+        // Content changes from this point on invalidate this task. Since `read()` may have been
+        // cached, this is an upper bound on when the subscription started.
+        let read_timestamp = system_time_to_nanos(SystemTime::now());
+        let full_path = self.to_sys_path_raw(&fs_path);
+        let mut mtime = stat_mtime(&self.inner, &full_path).await;
+        if matches!(mtime, Mtime::NotFound { .. }) {
+            // The file might have been deleted after it was read. That changed the modification
+            // time of its directory, or of a further ancestor if the directory was deleted as well.
+            let root = self.inner.root_path();
+            let mut dir = full_path.parent();
+            while let Some(current) = dir
+                && current.starts_with(root)
+            {
+                match stat_mtime(&self.inner, current).await {
+                    Mtime::Known(ancestor_mtime) => {
+                        mtime = Mtime::NotFound {
+                            ancestor_mtime: Some(ancestor_mtime),
+                        };
+                        break;
+                    }
+                    Mtime::NotFound { .. } => dir = current.parent(),
+                    Mtime::Unknown => {
+                        mtime = Mtime::Unknown;
+                        break;
+                    }
+                }
+            }
+        }
+        Ok(CompletionWithTimestamps::new(mtime, read_timestamp).cell())
+    }
 }
 
 fn remove_symbolic_link_dir_helper(path: &Path) -> io::Result<()> {
@@ -2009,6 +2105,94 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn concurrency_limited_holds_permit_while_polling() {
+        use std::{
+            cell::Cell,
+            pin::pin,
+            task::{Context, Poll, Waker},
+        };
+
+        /// Records the available permits at the time the wrapped future is dropped.
+        struct DropProbe<'a> {
+            semaphore: &'a tokio::sync::Semaphore,
+            available_on_drop: &'a Cell<Option<usize>>,
+        }
+        impl Drop for DropProbe<'_> {
+            fn drop(&mut self) {
+                self.available_on_drop
+                    .set(Some(self.semaphore.available_permits()));
+            }
+        }
+
+        let mut cx = Context::from_waker(Waker::noop());
+        let semaphore = tokio::sync::Semaphore::new(0);
+        let polls = Cell::new(0);
+        let done = Cell::new(false);
+        let available_on_drop = Cell::new(None);
+        let (polls_ref, done_ref) = (&polls, &done);
+        let inner = || {
+            let probe = DropProbe {
+                semaphore: &semaphore,
+                available_on_drop: &available_on_drop,
+            };
+            std::future::poll_fn(move |_| {
+                let _probe = &probe;
+                polls_ref.set(polls_ref.get() + 1);
+                if done_ref.get() {
+                    Poll::Ready(42)
+                } else {
+                    Poll::Pending
+                }
+            })
+        };
+
+        // The wrapped future is not polled before a permit is available.
+        let mut fut = pin!(inner().concurrency_limited(&semaphore));
+        assert!(fut.as_mut().poll(&mut cx).is_pending());
+        assert_eq!(polls.get(), 0);
+
+        // Once a permit is available, it is held while the wrapped future is pending.
+        semaphore.add_permits(1);
+        assert!(fut.as_mut().poll(&mut cx).is_pending());
+        assert_eq!(polls.get(), 1);
+        assert_eq!(semaphore.available_permits(), 0);
+
+        // The wrapped future is dropped on completion, before the permit is released.
+        done.set(true);
+        assert_eq!(fut.as_mut().poll(&mut cx), Poll::Ready(42));
+        assert_eq!(available_on_drop.get(), Some(0));
+        assert_eq!(semaphore.available_permits(), 1);
+
+        // Dropping the wrapper while the wrapped future runs drops the wrapped future before
+        // releasing the permit.
+        done.set(false);
+        available_on_drop.set(None);
+        {
+            let mut fut = pin!(inner().concurrency_limited(&semaphore));
+            assert!(fut.as_mut().poll(&mut cx).is_pending());
+            assert_eq!(semaphore.available_permits(), 0);
+        }
+        assert_eq!(available_on_drop.get(), Some(0));
+        assert_eq!(semaphore.available_permits(), 1);
+
+        // Dropping the wrapper while waiting for a permit never polls the wrapped future.
+        polls.set(0);
+        {
+            let _held = semaphore.try_acquire().unwrap();
+            let mut fut = pin!(inner().concurrency_limited(&semaphore));
+            assert!(fut.as_mut().poll(&mut cx).is_pending());
+        }
+        assert_eq!(polls.get(), 0);
+        assert_eq!(semaphore.available_permits(), 1);
+
+        // A closed semaphore still runs the wrapped future.
+        semaphore.close();
+        done.set(true);
+        let mut fut = pin!(inner().concurrency_limited(&semaphore));
+        assert_eq!(fut.as_mut().poll(&mut cx), Poll::Ready(42));
+    }
+
     #[turbo_tasks::function(operation, root)]
     async fn extract_effects_operation(op: OperationVc<()>) -> anyhow::Result<Vc<Effects>> {
         let _ = op.resolve().strongly_consistent().await?;
@@ -2118,7 +2302,7 @@ mod tests {
 
         #[turbo_tasks::function]
         async fn item(switch: ResolvedVc<Switch>, text: RcStr) -> Result<Vc<Rope>> {
-            if *switch.await?.fail.get() {
+            if switch.await?.fail.get() {
                 bail!("item {text} failed");
             }
             Ok(Rope::from(text.to_string()).cell())
@@ -2309,7 +2493,7 @@ mod tests {
             fs: ResolvedVc<DiskFileSystem>,
             executable: ResolvedVc<Executable>,
         ) -> Result<()> {
-            let meta = meta(*executable.await?.executable.get());
+            let meta = meta(executable.await?.executable.get());
             let path = |name: &str| FileSystemPath {
                 fs: ResolvedVc::upcast(fs),
                 path: name.into(),
