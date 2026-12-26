@@ -554,3 +554,21 @@ export const invalid = ;`
     })
   }
 )
+;(process.env.IS_TURBOPACK_TEST ? describe : describe.skip)(
+  'Pages Router lazy dynamic imports during server rendering',
+  () => {
+    const { next } = nextTestSetup({
+      files: path.join(__dirname, 'pages-global-ssr'),
+    })
+
+    it('activates an import owned by _app', async () => {
+      const cliOutput = next.getCliOutputFromHere()
+      const res = await next.fetch('/')
+      expect(res.status).toBe(200)
+      expect(await res.text()).toContain('Hello from _app')
+      expect(cliOutput()).not.toMatch(
+        /PageNotFoundError|route not found \/_app/
+      )
+    })
+  }
+)
