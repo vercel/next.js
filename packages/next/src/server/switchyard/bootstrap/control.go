@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/textproto"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/vercel/next.js/packages/next/src/server/switchyard/contracts"
@@ -88,6 +89,12 @@ func newSwitchyard(node http.Handler, public *net.TCPAddr, upstreamIdle time.Dur
 	}
 }
 
+// Keep the path as received and leave query values out of the log.
+func traceDispatch(uri, target, route, why string) {
+	path, _, _ := strings.Cut(uri, "?")
+	services.ErrorLog.Printf("next:switchyard dispatch %s route=%q reason=%q path=%q", target, route, why, path)
+}
+
 // apply updates the state from one control message.
 func (f *switchyard) apply(msg controlMessage) {
 	switch msg.Event {
@@ -102,6 +109,7 @@ func (f *switchyard) apply(msg controlMessage) {
 			return
 		}
 		up := &goworker.Worker{
+			Page:    msg.Page,
 			Address: msg.Address,
 			// The header name as Go keys it, so nothing is converted per
 			// request.

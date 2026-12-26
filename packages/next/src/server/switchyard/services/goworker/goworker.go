@@ -22,6 +22,9 @@ import (
 
 // Forwarder forwards requests to route.go workers.
 type Forwarder struct {
+	// Trace is called with the outcome of each direct request. nil unless
+	// debugging.
+	Trace func(uri, target, route, why string)
 	// Answers a request whose worker can't be reached.
 	node http.Handler
 	// Forwards direct requests, to whichever worker the request's
@@ -56,6 +59,7 @@ type Settings struct {
 
 // Worker is one route.go worker.
 type Worker struct {
+	Page        string
 	Address     string
 	TokenHeader string
 	Token       []string // as a header value, set as is on each request
@@ -210,6 +214,10 @@ func (f *Forwarder) newDirectProxy(public *net.TCPAddr, upstreamIdle time.Durati
 			ExpectContinueTimeout: 1 * time.Second,
 		},
 		ModifyResponse: func(res *http.Response) error {
+			if f.Trace != nil {
+				attempt := attemptOf(res.Request.Context())
+				f.Trace(attempt.request.RequestURI, "worker", attempt.up.Page, "worker answered")
+			}
 			httpserver.SkipCompression(res)
 			return nil
 		},
@@ -226,6 +234,9 @@ func (f *Forwarder) newDirectProxy(public *net.TCPAddr, upstreamIdle time.Durati
 			if isDialError(err) && !attempt.sent.Load() {
 				if attempt.settings.compress {
 					httpserver.KeepNodesCompression(attempt.Header())
+				}
+				if f.Trace != nil {
+					f.Trace(attempt.request.RequestURI, "node", attempt.up.Page, "worker connection failed")
 				}
 				f.node.ServeHTTP(attempt.ResponseWriter, attempt.request)
 				return
@@ -247,6 +258,9 @@ func (f *Forwarder) newDirectProxy(public *net.TCPAddr, upstreamIdle time.Durati
 			// failed, which Node must be able to trust is from Switchyard.
 			// Until then the client gets a plain 500 here, where Node sends
 			// its error page.
+			if f.Trace != nil {
+				f.Trace(attempt.request.RequestURI, "switchyard", attempt.up.Page, "worker request failed")
+			}
 			writeInternalError(attempt.ResponseWriter)
 		},
 		ErrorLog: services.ErrorLog,

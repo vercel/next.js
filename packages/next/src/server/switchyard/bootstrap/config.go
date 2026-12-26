@@ -33,6 +33,7 @@ type config struct {
 	upstreamIdle time.Duration
 	// Node's effective public header budget, including --max-http-header-size.
 	maxHeaderBytes int
+	debug          bool
 }
 
 func parseConfig(args []string) (config, error) {
@@ -44,6 +45,7 @@ func parseConfig(args []string) (config, error) {
 	requestMs := flags.Int("request-timeout-ms", 0, "how long a client may take to send a whole request; 0 means no limit")
 	upstreamIdleMs := flags.Int("upstream-idle-ms", 0, "how long an idle connection to Node stays pooled")
 	maxHeaderBytes := flags.Int("max-header-bytes", 0, "Node's maximum request header size")
+	debug := flags.Bool("debug", false, "log the destination of each request")
 	if err := flags.Parse(args); err != nil {
 		return config{}, err
 	}
@@ -51,7 +53,8 @@ func parseConfig(args []string) (config, error) {
 	flags.Visit(func(f *flag.Flag) { set[f.Name] = true })
 	var missing []string
 	flags.VisitAll(func(f *flag.Flag) {
-		if !set[f.Name] {
+		// --debug changes no behavior, so it is optional.
+		if f.Name != "debug" && !set[f.Name] {
 			missing = append(missing, "--"+f.Name)
 		}
 	})
@@ -90,6 +93,7 @@ func parseConfig(args []string) (config, error) {
 		requestTimeout: ms(*requestMs),
 		upstreamIdle:   ms(*upstreamIdleMs),
 		maxHeaderBytes: *maxHeaderBytes,
+		debug:          *debug,
 	}, nil
 }
 

@@ -229,6 +229,7 @@ function spawnSwitchyard(
       String(options.upstreamIdleMs),
       '--max-header-bytes',
       String(options.maxHeaderBytes),
+      ...(debug.enabled ? ['--debug'] : []),
     ],
     {
       stdio: ['pipe', 'pipe', 'inherit'],

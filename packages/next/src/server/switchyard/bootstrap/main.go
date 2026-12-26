@@ -10,8 +10,8 @@
 //		  --idle-timeout-ms 5000 --header-timeout-ms 60000 \
 //		  --request-timeout-ms 300000 --upstream-idle-ms 4000 --max-header-bytes 16384
 //
-//	  - Every flag is required. Node passes every behavior value, read off its
-//	    own server, so Switchyard has no defaults of its own.
+//	  - Every flag except --debug is required. Node passes every behavior value,
+//	    read off its own server, so Switchyard has no defaults of its own.
 //	  - Node passes the connection metadata secret in __NEXT_PRIVATE_SWITCHYARD_TOKEN.
 //	  - Once it listens, it prints `NEXT_SWITCHYARD_READY <port>` on stdout.
 //	  - If it can't listen, it prints the error on stderr and exits 1; Node
@@ -73,6 +73,10 @@ func main() {
 	}
 
 	f := newSwitchyard(node.New(cfg.upstream, addr, cfg.upstreamIdle, token), addr, cfg.upstreamIdle)
+	if cfg.debug {
+		f.dispatch.Trace = traceDispatch
+		f.goworker.Trace = traceDispatch
+	}
 	clients := &node.Clients{}
 	srv := httpserver.New(f.dispatch, clients.Connected, clients.Left, cfg.idleTimeout, cfg.headerTimeout, cfg.requestTimeout, cfg.maxHeaderBytes)
 

@@ -123,11 +123,24 @@ func TestAnUploadWithTrailersGoesToNode(t *testing.T) {
 
 func TestAWorkerThatCannotBeReachedHandsTheBodyToNode(t *testing.T) {
 	fx := startWithoutWorker(t)
+	outcomes := make(chan string, 2)
+	fx.goworker.Trace = func(_ string, target, route, why string) {
+		outcomes <- target + " " + why
+	}
+	fx.update()
 	c := fx.connect(t)
 	for _, framing := range []string{"Content-Length: 5\r\n\r\nhello", "Transfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n"} {
 		c.send(post + framing)
 		if _, body := c.response(); body != "node" {
 			t.Fatalf("answer %q", body)
+		}
+		select {
+		case got := <-outcomes:
+			if got != "node worker connection failed" {
+				t.Errorf("reported %q", got)
+			}
+		default:
+			t.Error("no outcome for the failed connection")
 		}
 		if body, _ := io.ReadAll((<-fx.node).Body); string(body) != "hello" {
 			t.Errorf("Node got the body %q", body)
