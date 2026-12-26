@@ -611,12 +611,6 @@ function assignDefaultsAndValidate(
   ;(result as NextConfigComplete).experimental.turbopackGcOptions =
     turbopackGcOptions
 
-  // Enable cross-module constant inlining by default on canary production builds
-  // (off in development by default to avoid extra HMR/rebuild work, matching
-  // `turbopackMangleExportNames`).
-  result.experimental.turbopackCrossModuleConstants ??=
-    !isStableBuild() && phase !== PHASE_DEVELOPMENT_SERVER
-
   // Normalize experimental.browserDebugInfoInTerminal to logging.browserToTerminal
   if (
     result.logging !== false &&
