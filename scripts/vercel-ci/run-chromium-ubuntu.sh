@@ -4,10 +4,11 @@ set -euo pipefail
 # Runs Chromium-only Playwright test suites natively on Vercel CI's Ubuntu
 # runner (`ci:os:ubuntu`) without pulling the multi-browser Playwright Docker
 # image. The `vercel-ci-ubuntu` base image already preinstalls g++, make,
-# python3, git, curl, tar, xz, and util-linux (taskset), so setup only needs
-# the requested Node version, Chromium headless shell + shared libs, optional
-# Go, libnss-myhostname (for RFC 6761 *.localhost resolution), and a
-# hardlink-compatible pnpm store.
+# python3, git, curl, tar, xz, and util-linux (taskset). When Turbo restores
+# `.vercel-ci-cache/chromium-toolchains/linux-<arch>/` from
+# `//#ci:prepare-chromium-toolchains`, Node, Go, and the Chromium headless shell
+# are reused directly with no network downloads; otherwise each falls back to
+# downloading on demand.
 
 if [ $# -lt 2 ]; then
   echo "Usage: $0 <node-version> <command...>" >&2
@@ -58,31 +59,34 @@ case "$ARCH" in
     ;;
 esac
 
+TOOLCHAIN_CACHE="${REPO_ROOT}/.vercel-ci-cache/chromium-toolchains/linux-${NODE_ARCH}"
+
 # Capture host pnpm store path before switching PATH to the target Node version.
 HOST_PNPM_STORE=""
 if command -v pnpm >/dev/null 2>&1; then
   HOST_PNPM_STORE="$(pnpm store path 2>/dev/null | tail -n 1 || true)"
 fi
 
-# 1. Background: install minimal apt packages (tini for subreaper zombie reaping,
-#    libnss3-tools for trust-ci-ca.sh, libnss-myhostname for *.localhost DNS,
-#    and the Chromium headless-shell runtime libs without xvfb/CJK font bloat).
+# 1. Background: install only missing apt packages (tini for subreaper zombie
+#    reaping, libnss3-tools for trust-ci-ca.sh, libnss-myhostname for
+#    *.localhost DNS, and Ubuntu 24.04 Chromium headless-shell runtime libs
+#    without xvfb/CJK font bloat). On Vercel CI, prefer the regional AWS EC2
+#    Ubuntu mirror (much faster than default archive.ubuntu.com) with automatic
+#    fallback to the default sources on error.
 DEPS_PID=""
 (
-  APT_PKGS=()
+  CANDIDATE_PKGS=()
   if ! command -v tini >/dev/null 2>&1; then
-    APT_PKGS+=(tini)
+    CANDIDATE_PKGS+=(tini)
   fi
   if [ -n "${SSL_CERT_FILE:-}" ] && [ -f "${SSL_CERT_FILE}" ] && ! command -v certutil >/dev/null 2>&1; then
-    APT_PKGS+=(libnss3-tools)
+    CANDIDATE_PKGS+=(libnss3-tools)
   fi
-  if ! dpkg -s libnss-myhostname >/dev/null 2>&1; then
-    APT_PKGS+=(libnss-myhostname)
-  fi
+  CANDIDATE_PKGS+=(libnss-myhostname)
 
   USE_PLAYWRIGHT_INSTALL_DEPS=0
   if [ -f /etc/os-release ] && grep -q '^VERSION_ID="24.04"' /etc/os-release; then
-    APT_PKGS+=(
+    CANDIDATE_PKGS+=(
       fonts-liberation
       libasound2t64
       libatk-bridge2.0-0t64
@@ -112,21 +116,62 @@ DEPS_PID=""
     USE_PLAYWRIGHT_INSTALL_DEPS=1
   fi
 
-  if [ ${#APT_PKGS[@]} -gt 0 ]; then
-    $SUDO apt-get update -qq
-    DEBIAN_FRONTEND=noninteractive $SUDO apt-get install -y -qq --no-install-recommends "${APT_PKGS[@]}" >/dev/null
+  # Check all candidate packages in one dpkg-query invocation so pre-baked base
+  # images skip apt-get completely.
+  INSTALLED_PKGS="$(dpkg-query -W -f='${Package}\t${Status}\n' "${CANDIDATE_PKGS[@]}" 2>/dev/null \
+    | awk -F'\t' '$2 == "install ok installed" { print $1 }' || true)"
+
+  APT_PKGS=()
+  for pkg in "${CANDIDATE_PKGS[@]}"; do
+    if ! printf '%s\n' "$INSTALLED_PKGS" | grep -qxF "$pkg"; then
+      APT_PKGS+=("$pkg")
+    fi
+  done
+
+  run_apt_install() {
+    $SUDO apt-get update -qq -o Acquire::Retries=2 -o Acquire::Languages=none
+    if [ ${#APT_PKGS[@]} -gt 0 ]; then
+      DEBIAN_FRONTEND=noninteractive $SUDO apt-get install -y -qq --no-install-recommends \
+        -o Acquire::Retries=2 \
+        -o Dpkg::Options::=--force-unsafe-io \
+        "${APT_PKGS[@]}" >/dev/null
+    fi
+    if [ "$USE_PLAYWRIGHT_INSTALL_DEPS" = "1" ]; then
+      DEBIAN_FRONTEND=noninteractive $SUDO env "PATH=$PATH" ./node_modules/.bin/playwright install-deps chromium >/dev/null
+    fi
+  }
+
+  if [ ${#APT_PKGS[@]} -gt 0 ] || [ "$USE_PLAYWRIGHT_INSTALL_DEPS" = "1" ]; then
+    UBUNTU_SOURCES="/etc/apt/sources.list.d/ubuntu.sources"
+    APT_MIRROR="${VERCEL_CI_APT_MIRROR:-}"
+    if [ -z "$APT_MIRROR" ] && [ "${VERCEL_CI:-}" = "1" ]; then
+      APT_MIRROR="http://us-east-1.ec2.archive.ubuntu.com/ubuntu/"
+    fi
+
+    if [ -n "$APT_MIRROR" ] && [ -f "$UBUNTU_SOURCES" ] && grep -Eq 'http://(archive|security)\.ubuntu\.com/ubuntu/?' "$UBUNTU_SOURCES"; then
+      SOURCES_BACKUP="$(mktemp /tmp/vercel-ci-ubuntu-sources.XXXXXX)"
+      cp "$UBUNTU_SOURCES" "$SOURCES_BACKUP"
+      $SUDO sed -i -E "s#http://(archive|security)\.ubuntu\.com/ubuntu/?#${APT_MIRROR}#g" "$UBUNTU_SOURCES"
+      if ! run_apt_install; then
+        echo "Warning: apt install via ${APT_MIRROR} failed; retrying with default Ubuntu mirrors" >&2
+        $SUDO cp "$SOURCES_BACKUP" "$UBUNTU_SOURCES"
+        run_apt_install
+      fi
+      rm -f "$SOURCES_BACKUP"
+    else
+      run_apt_install
+    fi
   fi
-  if [ "$USE_PLAYWRIGHT_INSTALL_DEPS" = "1" ]; then
-    DEBIAN_FRONTEND=noninteractive $SUDO env "PATH=$PATH" ./node_modules/.bin/playwright install-deps chromium >/dev/null
-  fi
+
   if [ -f /etc/nsswitch.conf ] && ! grep -Eq '^hosts:.*\bmyhostname\b' /etc/nsswitch.conf; then
     $SUDO sed -i 's/^hosts:[[:space:]]*files/hosts: files myhostname/' /etc/nsswitch.conf
   fi
-  # Hive's CA hook bind-mounts a file under RHEL's /etc/pki/ca-trust/source/anchors/
-  # even on Ubuntu, which tricks mkcert (`next dev --experimental-https`) into
-  # writing its CA there and calling RHEL-only `update-ca-trust extract`. Provide
-  # a shim that mirrors those anchors into /usr/local/share/ca-certificates/ and
-  # runs Debian/Ubuntu's `update-ca-certificates`.
+  # Some container environments bind-mount a CA file under RHEL's
+  # /etc/pki/ca-trust/source/anchors/ even on Ubuntu, which tricks mkcert
+  # (`next dev --experimental-https`) into writing its CA there and calling
+  # RHEL-only `update-ca-trust extract`. Provide a shim that mirrors those
+  # anchors into /usr/local/share/ca-certificates/ and runs Debian/Ubuntu's
+  # `update-ca-certificates`.
   if command -v update-ca-certificates >/dev/null 2>&1 && ! command -v update-ca-trust >/dev/null 2>&1 && [ -d /etc/pki/ca-trust/source/anchors ]; then
     $SUDO tee /usr/local/bin/update-ca-trust >/dev/null <<'SHIM'
 #!/bin/sh
@@ -145,24 +190,47 @@ SHIM
 ) &
 DEPS_PID=$!
 
-# 2. Background: download Chromium headless shell (no apt-get, overlaps DEPS_PID).
+# 2. Reuse Turbo-cached Chromium headless shell when its revision matches
+#    the installed `playwright-core` browsers.json; otherwise download it in the
+#    background (overlapping DEPS_PID).
 PW_PID=""
-(
-  ./node_modules/.bin/playwright install --only-shell chromium >/dev/null
-) &
-PW_PID=$!
+CACHED_PW_DIR="${TOOLCHAIN_CACHE}/ms-playwright"
+EXPECTED_CHROMIUM_REV="$(node -e '
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const pwDir = path.dirname(require.resolve("playwright/package.json", { paths: [process.argv[1]] }));
+  const pwCoreDir = path.dirname(require.resolve("playwright-core/package.json", { paths: [pwDir] }));
+  const data = JSON.parse(fs.readFileSync(path.join(pwCoreDir, "browsers.json"), "utf8"));
+  const entry = (data.browsers || []).find((b) => b.name === "chromium-headless-shell");
+  if (entry && entry.revision) process.stdout.write(String(entry.revision));
+' "${REPO_ROOT}" 2>/dev/null || true)"
 
-# 3. Background: download Go when requested.
+if [ -n "$EXPECTED_CHROMIUM_REV" ] && [ -d "${CACHED_PW_DIR}/chromium_headless_shell-${EXPECTED_CHROMIUM_REV}" ] \
+  && find "${CACHED_PW_DIR}/chromium_headless_shell-${EXPECTED_CHROMIUM_REV}" -type f \( -name chrome-headless-shell -o -name headless_shell \) -executable 2>/dev/null | grep -q .; then
+  export PLAYWRIGHT_BROWSERS_PATH="$CACHED_PW_DIR"
+else
+  (
+    ./node_modules/.bin/playwright install --only-shell chromium >/dev/null
+  ) &
+  PW_PID=$!
+fi
+
+# 3. Reuse Turbo-cached Go when present; otherwise download Go in background.
 GO_PID=""
 GO_DIR="/tmp/vercel-ci-go"
+CACHED_GO_BIN="${TOOLCHAIN_CACHE}/go/bin/go"
 if [ "${VERCEL_CI_NEED_GO:-}" = "1" ] && ! command -v go >/dev/null 2>&1; then
-  (
-    rm -rf "$GO_DIR"
-    mkdir -p "$GO_DIR"
-    curl --retry 3 -fsSL "https://go.dev/dl/go1.24.4.linux-${GO_ARCH}.tar.gz" \
-      | tar -xz -C "$GO_DIR"
-  ) &
-  GO_PID=$!
+  if [ -x "$CACHED_GO_BIN" ] && "$CACHED_GO_BIN" version >/dev/null 2>&1; then
+    export PATH="${TOOLCHAIN_CACHE}/go/bin:$PATH"
+  else
+    (
+      rm -rf "$GO_DIR"
+      mkdir -p "$GO_DIR"
+      curl --retry 3 -fsSL "https://go.dev/dl/go1.24.13.linux-${GO_ARCH}.tar.gz" \
+        | tar -xz -C "$GO_DIR"
+    ) &
+    GO_PID=$!
+  fi
 fi
 
 # 4. Background: ensure isolated test installs can hard-link from the pnpm store
@@ -203,7 +271,8 @@ if [[ "$HOST_PNPM_STORE" = /* ]] && [ -d "$HOST_PNPM_STORE" ]; then
   PNPM_STORE_PID=$!
 fi
 
-# 5. Foreground: install pinned Node version into /tmp (keeps host /usr/local intact).
+# 5. Foreground: switch to pinned Node version (reusing Turbo-cached Node +
+#    Corepack when present, else downloading into /tmp).
 TARGET_VER="$NODE_VER"
 if [[ "$TARGET_VER" != *.*.* ]]; then
   TARGET_VER="$(curl --retry 3 -fsSL https://nodejs.org/dist/index.json | node -e '
@@ -216,19 +285,25 @@ if [[ "$TARGET_VER" != *.*.* ]]; then
 fi
 
 CURRENT_NODE="$(node -v 2>/dev/null || true)"
+CACHED_NODE_DIR="${TOOLCHAIN_CACHE}/node-${TARGET_VER}"
 if [ "$CURRENT_NODE" != "v${TARGET_VER}" ]; then
-  NODE_DIR="/tmp/vercel-ci-node-${TARGET_VER}"
-  if [ ! -x "${NODE_DIR}/bin/node" ]; then
-    rm -rf "$NODE_DIR"
-    mkdir -p "$NODE_DIR"
-    curl --retry 3 -fsSL "https://nodejs.org/dist/v${TARGET_VER}/node-v${TARGET_VER}-linux-${NODE_ARCH}.tar.xz" \
-      | tar -xJ -C "$NODE_DIR" --strip-components=1
+  if [ -x "${CACHED_NODE_DIR}/bin/node" ] && [ -x "${CACHED_NODE_DIR}/bin/pnpm" ] \
+    && [ "$("${CACHED_NODE_DIR}/bin/node" -v 2>/dev/null || true)" = "v${TARGET_VER}" ]; then
+    export PATH="${CACHED_NODE_DIR}/bin:$PATH"
+  else
+    NODE_DIR="/tmp/vercel-ci-node-${TARGET_VER}"
+    if [ ! -x "${NODE_DIR}/bin/node" ]; then
+      rm -rf "$NODE_DIR"
+      mkdir -p "$NODE_DIR"
+      curl --retry 3 -fsSL "https://nodejs.org/dist/v${TARGET_VER}/node-v${TARGET_VER}-linux-${NODE_ARCH}.tar.xz" \
+        | tar -xJ -C "$NODE_DIR" --strip-components=1
+    fi
+    export PATH="${NODE_DIR}/bin:$PATH"
+    # Install corepack@0.34.7 into the pinned Node prefix so `pnpm` lives under
+    # /tmp/vercel-ci-node-.../bin (not node_modules/.bin, which base.ts strips).
+    npm install -g corepack@0.34.7 >/dev/null 2>&1
+    corepack enable
   fi
-  export PATH="${NODE_DIR}/bin:$PATH"
-  # Install corepack@0.34.7 into the pinned Node prefix so `pnpm` lives under
-  # /tmp/vercel-ci-node-.../bin (not node_modules/.bin, which base.ts strips).
-  npm install -g corepack@0.34.7 >/dev/null 2>&1
-  corepack enable
 fi
 
 # test/lib/next-modes/base.ts strips every PATH entry containing
@@ -260,7 +335,9 @@ EOF
 fi
 
 wait "$DEPS_PID"
-wait "$PW_PID"
+if [ -n "$PW_PID" ]; then
+  wait "$PW_PID"
+fi
 if [ -n "$GO_PID" ]; then
   wait "$GO_PID"
   export PATH="${GO_DIR}/go/bin:$PATH"
@@ -273,8 +350,8 @@ if [ -n "$PNPM_STORE_PID" ]; then
   fi
 fi
 
-# Keep mkcert (`next dev --experimental-https`) out of Hive's read-only
-# bind-mounted system CA files by targeting Chromium's NSS trust store.
+# Keep mkcert (`next dev --experimental-https`) out of read-only bind-mounted
+# system CA files by targeting Chromium's NSS trust store.
 export TRUST_STORES="${TRUST_STORES:-nss}"
 
 # Run under `tini -s` (Linux PR_SET_CHILD_SUBREAPER) so orphaned descendants
