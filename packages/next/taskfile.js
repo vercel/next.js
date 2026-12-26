@@ -1501,12 +1501,19 @@ export async function copy_vendor_react(task_) {
     // Override the `react`, `react-dom` and `scheduler`'s package names to avoid
     // "The name `react` was looked up in the Haste module map" warnings.
     // TODO-APP: remove unused fields from package.json and unused files
-    function overridePackageName(source) {
+    function overridePackageName(source, removedExports = []) {
       const json = JSON.parse(source)
       // avoid infinite suffix addition in case the package name already has the suffix
       // e.g. if we install from src/compiled instead of npm registry.
       if (!json.name.endsWith(`-${channel}`)) {
         json.name = json.name + '-' + channel
+      }
+      let exportsField = json.exports
+      if (exportsField && removedExports.length > 0) {
+        exportsField = { ...exportsField }
+        for (const key of removedExports) {
+          delete exportsField[key]
+        }
       }
       return JSON.stringify(
         {
@@ -1514,7 +1521,7 @@ export async function copy_vendor_react(task_) {
           // Keep the version of the package that client imports resolve to.
           version: json.version,
           main: json.main,
-          exports: json.exports,
+          exports: exportsField,
           dependencies: json.dependencies,
           peerDependencies: json.peerDependencies,
           browser: json.browser,
@@ -1600,7 +1607,9 @@ export async function copy_vendor_react(task_) {
         // eslint-disable-next-line require-yield
         .run({ every: true }, function* (file) {
           if (file.base === 'package.json') {
-            file.data = overridePackageName(file.data.toString())
+            file.data = overridePackageName(file.data.toString(), [
+              './unstable_testing',
+            ])
           }
         })
         .target(`src/compiled/react-dom${packageSuffix}`)
@@ -1785,7 +1794,10 @@ export async function copy_vendor_react(task_) {
 
             file.data = recast.print(ast).code
           } else if (file.base === 'package.json') {
-            file.data = overridePackageName(file.data)
+            file.data = overridePackageName(file.data, [
+              './plugin',
+              './node-register',
+            ])
           }
         })
         .target(`src/compiled/react-server-dom-webpack${packageSuffix}`)

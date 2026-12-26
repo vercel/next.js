@@ -125,7 +125,7 @@ if (!isNextStart) {
     })
   })
 
-  describe('output: standalone with runtime file matching .d.mts substring', () => {
+  describe('output: standalone with runtime files matching .d.mts/.d.cts substrings', () => {
     const { next, skipped } = nextTestSetup({
       files: {
         'app/layout.js': `
@@ -143,6 +143,14 @@ if (!isNextStart) {
             return <h1>ok</h1>
           }
         `,
+        'cache-handler.js': `
+          const handler = require('./cache.d.mts.js')
+          const config = require('./settings.d.cts.json')
+          if (!config.enabled) {
+            throw new Error('missing cache settings')
+          }
+          module.exports = handler
+        `,
         'cache.d.mts.js': `
           module.exports = class CacheHandler {
             async get() {
@@ -150,12 +158,14 @@ if (!isNextStart) {
             }
             async set() {}
             async revalidateTag() {}
+            resetRequestCache() {}
           }
         `,
+        'settings.d.cts.json': JSON.stringify({ enabled: true }),
         'next.config.js': `
           module.exports = {
             output: 'standalone',
-            cacheHandler: require.resolve('./cache.d.mts.js'),
+            cacheHandler: require.resolve('./cache-handler.js'),
             cacheMaxMemorySize: 0,
           }
         `,
@@ -166,27 +176,42 @@ if (!isNextStart) {
       return
     }
 
-    it('traces cache.d.mts.js while still excluding .d.ts/.d.cts/.d.mts declarations', async () => {
+    it('preserves cache.d.mts.js and settings.d.cts.json while excluding declaration files', async () => {
       const trace = (await fs.readJSON(
         path.join(next.testDir, '.next/next-server.js.nft.json')
       )) as { files: string[] }
-
-      expect(
-        trace.files.some((file) =>
-          file.replace(/\\/g, '/').endsWith('/cache.d.mts.js')
-        )
-      ).toBe(true)
 
       const declarationFiles = trace.files.filter((file) =>
         /\.d\.[cm]?ts$/.test(file)
       )
       expect(declarationFiles).toEqual([])
 
+      if (!process.env.IS_TURBOPACK_TEST) {
+        expect(
+          trace.files.some((file) =>
+            file.replace(/\\/g, '/').endsWith('/cache.d.mts.js')
+          )
+        ).toBe(true)
+        expect(
+          trace.files.some((file) =>
+            file.replace(/\\/g, '/').endsWith('/settings.d.cts.json')
+          )
+        ).toBe(true)
+      }
+
+      const standaloneDir = path.join(next.testDir, '.next/standalone')
+      expect(
+        await fs.pathExists(path.join(standaloneDir, 'cache.d.mts.js'))
+      ).toBe(true)
+      expect(
+        await fs.pathExists(path.join(standaloneDir, 'settings.d.cts.json'))
+      ).toBe(true)
+
       const tmpFolder = path.join(
         os.tmpdir(),
         'next-standalone-cache-dmts-' + Date.now()
       )
-      await fs.move(path.join(next.testDir, '.next/standalone'), tmpFolder)
+      await fs.move(standaloneDir, tmpFolder)
       let server: any
 
       try {

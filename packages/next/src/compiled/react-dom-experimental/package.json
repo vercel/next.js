@@ -65,10 +65,6 @@
       "default": "./profiling.js"
     },
     "./test-utils": "./test-utils.js",
-    "./unstable_testing": {
-      "react-server": "./unstable_testing.react-server.js",
-      "default": "./unstable_testing.js"
-    },
     "./unstable_server-external-runtime": "./unstable_server-external-runtime.js",
     "./package.json": "./package.json"
   },
