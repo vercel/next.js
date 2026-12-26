@@ -233,7 +233,8 @@ export class WebpackHotMiddleware {
         devIndicatorServerState.disabledUntil = 0
       }
 
-      this.publish({
+      // This initial state is only needed by the client that just connected.
+      this.publishToClient(client, {
         type: HMR_MESSAGE_SENT_TO_BROWSER.SYNC,
         hash: stats.hash!,
         errors: [...(stats.errors || []), ...(middlewareStats.errors || [])],
