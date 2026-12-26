@@ -34,7 +34,7 @@ use tracing::trace_span;
 use turbo_persistence::CacheFileUnreadable;
 use turbo_tasks::{
     CellId, CellKey, DynTaskInputs, FxIndexMap, RawVc, SharedReference, TaskExecutionReason,
-    TaskId, TaskPriority, TurboTasks, TurboTasksCallApi, ValueTypePersistence,
+    TaskId, TaskPriority, TurboTasks, TurboTasksCallApi, ValueTypeId, ValueTypePersistence,
     cached_task_type::CachedTaskTypeArc, macro_helpers::NativeFunction,
 };
 
@@ -1836,6 +1836,48 @@ impl<'a> TaskGuard<'a> {
             .unwrap_or_default();
         dirty_count > clean_count
     }
+    // The `cell_data` accessors are written by hand (`custom_accessors`): the cells are grouped by
+    // value type rather than kept in a map, and their modification tracking is custom.
+
+    /// The value of `cell`, if it exists and is in memory.
+    pub fn get_cell_data(&self, cell: &CellId) -> Option<&SharedReference> {
+        self.check_access(SpecificTaskDataCategory::Data);
+        self.typed().cell_data().and_then(|cells| cells.get(cell))
+    }
+
+    /// Whether the value of `cell` is in memory.
+    pub fn cell_data_contains(&self, cell: &CellId) -> bool {
+        self.check_access(SpecificTaskDataCategory::Data);
+        self.typed()
+            .cell_data()
+            .is_some_and(|cells| cells.contains_key(cell))
+    }
+
+    /// The number of cells of value type `ty` the task created, or `None` when it created none.
+    pub fn cell_count(&self, ty: ValueTypeId) -> Option<u32> {
+        self.check_access(SpecificTaskDataCategory::Data);
+        self.typed()
+            .cell_data()
+            .and_then(|cells| cells.cell_count(ty))
+    }
+
+    /// Sets the number of cells of each value type to `counts` (sorted by type id), removing the
+    /// cells and value types past them. Returns the removed values, so they can be dropped outside
+    /// of the critical section.
+    pub fn set_cell_counts(&mut self, counts: &[(ValueTypeId, u32)]) -> Vec<SharedReference> {
+        self.check_access(SpecificTaskDataCategory::Data);
+        let matches = self
+            .typed()
+            .cell_data()
+            .map_or(counts.is_empty(), |cells| cells.cell_counts_match(counts));
+        if matches {
+            return Vec::new();
+        }
+        // The counts are persisted for every value type, even when the values aren't.
+        let _ = self.track_modification(SpecificTaskDataCategory::Data, "cell_data");
+        self.typed_mut().cell_data_mut().set_cell_counts(counts)
+    }
+
     /// Insert cell data, returning the old value if present.
     pub fn insert_cell_data(
         &mut self,
@@ -1846,11 +1888,17 @@ impl<'a> TaskGuard<'a> {
         // We implement this here instead of in the generated code to optimize how mutations are
         // tracked
         self.check_access(SpecificTaskDataCategory::Data);
-        if matches!(persistence, ValueTypePersistence::Persistable(..))
-            && !self.typed().skip_cell_serialization()
+        let persisted = matches!(persistence, ValueTypePersistence::Persistable(..))
+            && !self.typed().skip_cell_serialization();
+        // An insert always changes a persisted value (a fresh cell, or a replaced value). One that
+        // adds a cell also changes the number of cells of its value type, which is persisted for
+        // every value type. Neither is a no-op to undo.
+        if persisted
+            || self
+                .typed()
+                .cell_data()
+                .is_none_or(|cells| cells.insert_grows(&cell))
         {
-            // Unconditional track when persisted: an insert always changes the data snapshot
-            // (a fresh cell, or a replaced value). No no-op to undo.
             let _ = self.track_modification(SpecificTaskDataCategory::Data, "cell_data");
         }
         self.typed_mut().cell_data_mut().insert(cell, value)
@@ -3283,23 +3331,41 @@ mod cell_data_tracking_tests {
 
     #[test]
     fn insert_tracks_only_for_persistable() {
-        // Only `Persistable` cells reach the data snapshot, so only they dirty
-        // the task. `Skip` and `HashOnly` values are dropped by `CellData::encode`
-        // (HashOnly persists via the separate `cell_data_hash` field) — but both
-        // are still stored in memory. Tracking is monotonic: a later persistable
-        // write flips the flag even after skipped writes left it clean.
+        // Only `Persistable` values reach the data snapshot, so only writing one
+        // dirties the task. `Skip` and `HashOnly` values are dropped by `CellData`'s
+        // encoding (HashOnly persists via the separate `cell_data_hash` field) — but
+        // both are still stored in memory. Adding a cell does dirty the task for any
+        // value type, since the number of cells is persisted; the cells are seeded
+        // without tracking here, so only the value writes are tracked. Tracking is
+        // monotonic: a later persistable write flips the flag even after skipped
+        // writes left it clean.
         let storage = Storage::new(StorageOptions::for_tests());
         let mut g = guard_for(&storage, persistent_task(1));
 
         let skip = cell_of::<SkipCheapV>(0);
+        let hash_only = cell_of::<HashOnlyV>(0);
+        g.typed_mut().cell_data_mut().insert(skip, dummy_ref());
+        g.typed_mut().cell_data_mut().insert(hash_only, dummy_ref());
+
         g.insert_cell_data(skip, dummy_ref(), persistence_of(&skip));
         assert!(!g.data_modified(), "Skip write must not dirty data");
         assert!(g.cell_data_contains(&skip), "Skip value still in memory");
 
-        let hash_only = cell_of::<HashOnlyV>(0);
         g.insert_cell_data(hash_only, dummy_ref(), persistence_of(&hash_only));
         assert!(!g.data_modified(), "HashOnly write must not dirty data");
         assert!(g.cell_data_contains(&hash_only));
+
+        let new_skip = cell_of::<SkipCheapV>(1);
+        g.insert_cell_data(new_skip, dummy_ref(), persistence_of(&new_skip));
+        assert!(
+            g.data_modified(),
+            "adding a Skip cell dirties data: the number of cells is persisted"
+        );
+
+        let mut g = guard_for(&storage, persistent_task(2));
+        g.typed_mut().cell_data_mut().insert(skip, dummy_ref());
+        g.insert_cell_data(skip, dummy_ref(), persistence_of(&skip));
+        assert!(!g.data_modified());
 
         let persistable = cell_of::<PersistableV>(0);
         g.insert_cell_data(persistable, dummy_ref(), persistence_of(&persistable));
@@ -3315,9 +3381,10 @@ mod cell_data_tracking_tests {
         let skip = cell_of::<SkipCheapV>(0);
         let persistable = cell_of::<PersistableV>(0);
 
-        // Removing a Skip cell: no tracking.
+        // Removing a Skip cell: no tracking. Its value isn't persisted, and the cell
+        // still exists, so the persisted number of cells doesn't change either.
         let mut g = guard_for(&storage, persistent_task(1));
-        g.insert_cell_data(skip, dummy_ref(), persistence_of(&skip));
+        g.typed_mut().cell_data_mut().insert(skip, dummy_ref());
         assert!(!g.data_modified());
         assert!(g.remove_cell_data(&skip, persistence_of(&skip)).is_some());
         assert!(
@@ -3355,7 +3422,10 @@ mod cell_data_tracking_tests {
         let cell = cell_of::<SkipNeverV>(0);
 
         {
+            // The cell already exists (seeded without tracking, as if its count had been
+            // snapshotted), so writing its value leaves the task clean.
             let mut g = guard_for(&storage, task_id);
+            g.typed_mut().cell_data_mut().insert(cell, dummy_ref());
             g.insert_cell_data(cell, dummy_ref(), persistence_of(&cell));
             assert!(
                 !g.data_modified(),

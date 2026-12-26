@@ -26,7 +26,7 @@ use auto_hash_map::EdgeSet;
 use parking_lot::Mutex;
 use rustc_hash::FxHasher;
 use turbo_tasks::{
-    CellId, CellKey, SharedReference, TaskExecutionReason, TaskId, TraitTypeId, ValueTypeId,
+    CellId, CellKey, TaskExecutionReason, TaskId, TraitTypeId,
     backend::{CellHash, TransientTaskType},
     cached_task_type::CachedTaskTypeArc,
     event::Event,
@@ -410,14 +410,16 @@ struct TaskStorageSchema {
     #[field(storage = "auto_set", category = "meta", filter_transient)]
     collectibles_dependents: EdgeSet<(TraitTypeId, TaskId), 3>,
 
+    /// The task's cells, by value type. The number of cells of each value type is persisted for
+    /// every value type; the values only for `Persistable` value types, and not for tasks using
+    /// `skip_cell_serialization` (see [`TaskStorage::encode_cell_data`]).
     #[field(
         storage = "auto_map",
         category = "data",
         shrink_on_completion,
         custom_drop_partial,
-        custom_mutators,
-        skip_encode_if = "skip_cell_serialization",
-        as_type = "AutoMap<CellId, SharedReference, 1>"
+        custom_accessors,
+        encode_with = "encode_cell_data"
     )]
     cell_data: CellData,
 
@@ -430,10 +432,6 @@ struct TaskStorageSchema {
     /// alignment requirement.
     #[field(storage = "auto_map", category = "data", shrink_on_completion)]
     cell_data_hash: AutoMap<CellId, CellHash, 1>,
-
-    /// Maximum cell index per cell type.
-    #[field(storage = "auto_map", category = "data", shrink_on_completion)]
-    cell_type_max_index: AutoMap<ValueTypeId, u32, 3>,
 
     // =========================================================================
     // TRANSIENT EXECUTION STATE (transient)
@@ -700,6 +698,16 @@ impl TaskStorage {
     pub(crate) fn skip_cell_serialization(&self) -> bool {
         self.get_persistent_task_type()
             .is_some_and(|task_type| task_type.native_fn().is_skip_cell_serialization)
+    }
+
+    /// Encodes `cell_data`: the number of cells of each value type, and the persisted values unless
+    /// the task skips cell serialization.
+    fn encode_cell_data(
+        &self,
+        cell_data: &CellData,
+        encoder: &mut turbo_bincode::TurboBincodeEncoder<'_>,
+    ) -> Result<(), bincode::error::EncodeError> {
+        cell_data.encode_with_values(!self.skip_cell_serialization(), encoder)
     }
 
     /// Find a lazy field by predicate (immutable).
@@ -1933,7 +1941,7 @@ mod tests {
         //! clobbering it. The per-variant partitioning is covered in
         //! `cell_data.rs` — here we only need one non-recoverable entry as
         //! residue and one recoverable entry to be dropped.
-        use turbo_tasks::{self as turbo_tasks, VcValueType};
+        use turbo_tasks::{self as turbo_tasks, SharedReference, VcValueType};
 
         use super::*;
 
