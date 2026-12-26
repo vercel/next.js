@@ -1,4 +1,9 @@
-import type { HmrMessageSentToBrowser } from '../../../server/dev/hot-reloader-types'
+import type { EcmascriptModuleEntry } from '../../../build/swc/types'
+import {
+  HMR_MESSAGE_SENT_TO_BROWSER,
+  type HmrMessageSentToBrowser,
+} from '../../../server/dev/hot-reloader-types'
+import { InvariantError } from '../../../shared/lib/invariant-error'
 import {
   ALLOWED_DEV_ORIGINS_BUNDLED_DOC,
   ALLOWED_DEV_ORIGINS_DOC_URL,
@@ -14,6 +19,46 @@ export const REACT_REFRESH_FULL_RELOAD =
 
 export const REACT_REFRESH_FULL_RELOAD_FROM_ERROR =
   '[Fast Refresh] performing full reload because your application had an unrecoverable error'
+
+// Keep the dictionary local to this ordered socket. Expand references before
+// the runtime filters out updates for resources this tab hasn't subscribed to.
+export function createHmrMessageParser(): (
+  data: string
+) => HmrMessageSentToBrowser {
+  if (!process.env.TURBOPACK) return JSON.parse
+
+  const seen = new Map<string, EcmascriptModuleEntry>()
+  return (data) => {
+    const message: HmrMessageSentToBrowser = JSON.parse(data)
+    if (message.type === HMR_MESSAGE_SENT_TO_BROWSER.BUILT) seen.clear()
+    if (
+      message.type !== HMR_MESSAGE_SENT_TO_BROWSER.TURBOPACK_MESSAGE ||
+      !Array.isArray(message.data)
+    ) {
+      return message
+    }
+
+    for (const update of message.data) {
+      if (update.type !== 'partial' || !update.instruction.merged) continue
+      for (const group of update.instruction.merged) {
+        if (!group.entries) continue
+        for (const id of Object.keys(group.entries)) {
+          const entry = group.entries[id]
+          if (typeof entry === 'string') {
+            const previous = seen.get(id)
+            if (!previous) {
+              throw new InvariantError('Missing shared Turbopack module entry')
+            }
+            group.entries[id] = { ...previous, url: entry }
+          } else {
+            seen.set(id, entry)
+          }
+        }
+      }
+    }
+    return message
+  }
+}
 
 let reportedInitialConnectionFailure = false
 

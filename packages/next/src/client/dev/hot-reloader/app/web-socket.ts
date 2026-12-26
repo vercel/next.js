@@ -7,6 +7,7 @@ import {
   type TurbopackMessageSentToBrowser,
 } from '../../../../server/dev/hot-reloader-types'
 import {
+  createHmrMessageParser,
   reportInitialHmrConnectionFailure,
   reportInvalidHmrMessage,
 } from '../shared'
@@ -61,6 +62,7 @@ export function createWebSocket(staticIndicatorState: StaticIndicatorState) {
 
     const socketUrl = `${getSocketUrl(assetPrefix)}/_next/hmr?id=${self.__next_r}`
     const newWebSocket = new window.WebSocket(socketUrl)
+    const parseMessage = createHmrMessageParser()
 
     newWebSocket.binaryType = 'arraybuffer'
 
@@ -83,7 +85,7 @@ export function createWebSocket(staticIndicatorState: StaticIndicatorState) {
         const message: HmrMessageSentToBrowser =
           event.data instanceof ArrayBuffer
             ? parseBinaryMessage(event.data)
-            : JSON.parse(event.data)
+            : parseMessage(event.data)
 
         // Check for server restart in Turbopack mode
         if (message.type === HMR_MESSAGE_SENT_TO_BROWSER.TURBOPACK_CONNECTED) {

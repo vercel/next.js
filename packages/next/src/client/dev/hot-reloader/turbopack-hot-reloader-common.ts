@@ -1,5 +1,4 @@
 import type { TurbopackMessage } from '../../../server/dev/hot-reloader-types'
-import type { Update as TurbopackUpdate } from '../../../build/swc/types'
 import { DeferredEmit } from '../../../shared/lib/turbopack/deferred-emit'
 
 declare global {
@@ -121,7 +120,7 @@ export class TurbopackHmr {
 }
 
 function extractModulesFromTurbopackMessage(
-  data: TurbopackUpdate | TurbopackUpdate[]
+  data: TurbopackMessage['data']
 ): Set<string> {
   const updatedModules: Set<string> = new Set()
 
