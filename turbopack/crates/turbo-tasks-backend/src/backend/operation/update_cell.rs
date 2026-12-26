@@ -28,6 +28,35 @@ use crate::{
     data::CellRef,
 };
 
+/// The smallest number of hashed keyed dependents (`cell_dependents_keyed`) for which a keyed
+/// change may look up the dependents of the changed keys instead of scanning the set.
+///
+/// [`MIN_KEY_LOOKUP_ENTRIES`] and [`KEY_LOOKUP_COST`] come from a micro-benchmark that collects the
+/// dependents of the changed keys both ways (a scan of the flat set, and lookups in the double
+/// hashed set), for sets of 33 to 1.8M entries with one reader per key and with 64 readers per
+/// key, changing one key or 1%, 10% or 50% of the keys, with all changed keys present or as many
+/// absent ones. With one changed key, lookups were faster at every sampled size for both shapes,
+/// down to 33 entries. Lookups were only about as fast as the scan (the median of the paired
+/// runs' ratios was up to 1.06) when about half of the keys of a set with one reader per key
+/// changed, which `KEY_LOOKUP_COST` = 2 would already exclude. [`KEY_LOOKUP_COST`] is twice that,
+/// to keep away from where the two paths are about equally fast.
+const MIN_KEY_LOOKUP_ENTRIES: usize = 33;
+
+/// How many entries of the set a changed key may stand for at most, for the change to look up the
+/// dependents of the changed keys instead of scanning the set, see [`MIN_KEY_LOOKUP_ENTRIES`].
+const KEY_LOOKUP_COST: usize = 4;
+
+/// Whether a change of `changed_keys()` keys of a task with `entries` hashed keyed dependents is
+/// sparse: it looks up the dependents of each changed key in the double hashed set (switching a
+/// flat set first, see `update_cell`) instead of scanning the set. A change is sparse when the set
+/// has at least [`MIN_KEY_LOOKUP_ENTRIES`] entries and `changed_keys * KEY_LOOKUP_COST < entries`.
+/// Switching a flat set costs more than a scan (up to about 15 scans of a large set with one reader
+/// per key), which only later sparse changes make up for.
+/// `changed_keys` is only called for a set of at least [`MIN_KEY_LOOKUP_ENTRIES`] entries.
+fn use_key_lookup(entries: usize, changed_keys: impl FnOnce() -> usize) -> bool {
+    entries >= MIN_KEY_LOOKUP_ENTRIES && changed_keys().saturating_mul(KEY_LOOKUP_COST) < entries
+}
+
 /// Updates the content of `cell` of `task_id` and invalidates the dependents of the cell.
 pub fn update_cell(
     task_id: TaskId,
@@ -139,32 +168,80 @@ pub fn update_cell(
                         .push(None);
                 }
             }
-            for (
-                CellRef {
-                    task: dependent_task,
-                    cell: dependent_cell,
-                },
-                key,
-            ) in task.iter_keyed_cell_dependents()
-            {
-                if dependent_cell != cell {
-                    continue;
+            // A sparse keyed change looks up the dependents of the changed keys in the double
+            // hashed `cell_dependents_keyed` set, inflating a flat set first (it stays double
+            // hashed until it is shrunk). Other changes scan the set.
+            let key_lookup = updated_key_hashes_set
+                .as_ref()
+                .filter(|updated_key_hashes_set| {
+                    use_key_lookup(task.cell_dependents_keyed_len(), || {
+                        updated_key_hashes_set.len()
+                    })
+                });
+            if let Some(updated_key_hashes_set) = key_lookup {
+                // A set of at least `MIN_KEY_LOOKUP_ENTRIES` entries is larger than an array that
+                // `inflate` keeps flat, so it is double hashed after this.
+                task.cell_dependents_keyed_inflate();
+                let dependents = task
+                    .cell_dependents_keyed()
+                    .expect("a large set is allocated");
+                // Hashed dependents: invalidate only when the changed sub-value (key) matches.
+                for &key in updated_key_hashes_set.iter() {
+                    for dependent_task in dependents
+                        .group(&(cell, key))
+                        .expect("the set is double hashed")
+                    {
+                        dependent_tasks
+                            .entry(dependent_task)
+                            .or_default()
+                            .push(Some(key));
+                    }
                 }
-                let affected = match key.kind() {
-                    // Hashed dependents: invalidate only when the changed sub-value (key)
-                    // matches.
-                    CellKeyKind::Hash(_) => updated_key_hashes_set
-                        .as_ref()
-                        .is_none_or(|set| set.contains(&key)),
-                    // Provisional `keyed_reader()` / `lazy_reader()` read dependents: always
-                    // invalidate, like keyless dependents.
-                    CellKeyKind::Provisional(_) => true,
-                };
-                if affected {
-                    dependent_tasks
-                        .entry(dependent_task)
-                        .or_default()
-                        .push(Some(key));
+                // Provisional `keyed_reader()` / `lazy_reader()` read dependents: always
+                // invalidate, like keyless dependents.
+                for (
+                    CellRef {
+                        task: dependent_task,
+                        cell: dependent_cell,
+                    },
+                    key,
+                ) in task.iter_cell_dependents_provisional()
+                {
+                    if dependent_cell == cell {
+                        dependent_tasks
+                            .entry(dependent_task)
+                            .or_default()
+                            .push(Some(key));
+                    }
+                }
+            } else {
+                for (
+                    CellRef {
+                        task: dependent_task,
+                        cell: dependent_cell,
+                    },
+                    key,
+                ) in task.iter_keyed_cell_dependents()
+                {
+                    if dependent_cell != cell {
+                        continue;
+                    }
+                    let affected = match key.kind() {
+                        // Hashed dependents: invalidate only when the changed sub-value (key)
+                        // matches.
+                        CellKeyKind::Hash(_) => updated_key_hashes_set
+                            .as_ref()
+                            .is_none_or(|set| set.contains(&key)),
+                        // Provisional `keyed_reader()` / `lazy_reader()` read dependents: always
+                        // invalidate, like keyless dependents.
+                        CellKeyKind::Provisional(_) => true,
+                    };
+                    if affected {
+                        dependent_tasks
+                            .entry(dependent_task)
+                            .or_default()
+                            .push(Some(key));
+                    }
                 }
             }
         }
