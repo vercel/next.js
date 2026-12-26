@@ -144,11 +144,13 @@ function validateUrlParam(
   }
 
   if (url.startsWith('/')) {
-    if (
-      /\/_next\/image($|\/)/.test(
-        decodeURIComponent(parseUrl(url)?.pathname ?? '')
-      )
-    ) {
+    let decodedPathname: string
+    try {
+      decodedPathname = decodeURIComponent(parseUrl(url)?.pathname ?? '')
+    } catch (_error) {
+      return { errorMessage: '"url" parameter is invalid' }
+    }
+    if (/\/_next\/image($|\/)/.test(decodedPathname)) {
       return {
         errorMessage: '"url" parameter cannot be recursive',
       }
