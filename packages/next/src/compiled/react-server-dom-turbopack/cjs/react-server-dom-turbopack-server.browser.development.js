@@ -497,6 +497,39 @@
       temporaryReferences.set(reference, id);
       return reference;
     }
+    function getCacheNode(storage, fn, args) {
+      var root = storage.get(fn);
+      void 0 === root &&
+        ((root = { s: 0, v: void 0, o: null, p: null, u: null }),
+        storage.set(fn, root));
+      for (storage = 0; storage < args.length; storage++) {
+        fn = args[storage];
+        root =
+          "function" === typeof fn || ("object" === typeof fn && null !== fn)
+            ? root.o || (root.o = new WeakMap())
+            : root.p || (root.p = new Map());
+        var child = root.get(fn);
+        void 0 === child &&
+          ((child = { s: 0, v: void 0, o: null, p: null, u: null }),
+          root.set(fn, child));
+        root = child;
+      }
+      return root;
+    }
+    function cacheError(node, error) {
+      node.s = 2;
+      node.v = error;
+      if (
+        null !== error &&
+        ("object" === typeof error || "function" === typeof error) &&
+        "function" === typeof error.then
+      ) {
+        var expire = function () {
+          2 === node.s && node.v === error && ((node.s = 0), (node.v = void 0));
+        };
+        error.then(expire, expire);
+      }
+    }
     function getIteratorFn(maybeIterable) {
       if (null === maybeIterable || "object" !== typeof maybeIterable)
         return null;
@@ -567,6 +600,39 @@
       currentRequest$1 = request;
       return previousRequest;
     }
+    function replayCachedThenables(entry) {
+      var state = thenableState;
+      null !== state &&
+        void 0 !== state._cacheEnds &&
+        ((entry = state._cacheEnds.get(entry)),
+        void 0 !== entry &&
+          entry > thenableIndexCounter &&
+          (thenableIndexCounter = entry));
+    }
+    function runWithCacheEntry(entry, callback) {
+      var start = thenableIndexCounter;
+      try {
+        var value = callback();
+        entry.s = 1;
+        return (entry.v = value);
+      } catch (error) {
+        throw (
+          (cacheError(
+            entry,
+            error === SuspenseException ? suspendedThenable : error
+          ),
+          error)
+        );
+      } finally {
+        (callback = thenableState),
+          null !== callback &&
+            thenableIndexCounter > start &&
+            (callback._cacheEnds || (callback._cacheEnds = new WeakMap())).set(
+              entry,
+              thenableIndexCounter
+            );
+      }
+    }
     function getThenableStateAfterSuspending() {
       var state = thenableState || [];
       state._componentDebugInfo = currentComponentDebugInfo;
@@ -576,16 +642,23 @@
     function unsupportedHook() {
       throw Error("This Hook is not supported in Server Components.");
     }
-    function unsupportedRefresh() {
-      throw Error(
-        "Refreshing the cache is not supported in Server Components."
-      );
-    }
     function unsupportedContext() {
       throw Error("Cannot read a Client Context from a Server Component.");
     }
     function resolveOwner() {
       return currentOwner ? currentOwner : null;
+    }
+    function getCacheForType(resourceType) {
+      var request = resolveRequest();
+      if (null === request) return resourceType();
+      request = request.cache;
+      var entry = request.get(resourceType);
+      void 0 === entry &&
+        ((entry = resourceType()), request.set(resourceType, entry));
+      return entry;
+    }
+    function createCacheRoot() {
+      return new WeakMap();
     }
     function resetOwnerStackLimit() {
       var now = getCurrentTime();
@@ -835,7 +908,11 @@
         descriptor = Object.getOwnPropertyDescriptor(originalMethod, "name");
         var wrapperMethod = function () {
           var request = resolveRequest();
-          if (("assert" !== methodName || !arguments[0]) && null !== request) {
+          if (
+            ("assert" !== methodName || !arguments[0]) &&
+            null !== request &&
+            0 < request.abortableTasks.size
+          ) {
             a: {
               var error = Error("react-stack-top-frame");
               collectedStackTrace = null;
@@ -1493,11 +1570,12 @@
       return serializeByValueID(streamTask.id);
     }
     function emitHint(request, code, model) {
-      model = stringify(model);
-      request.completedHintChunks.push(
-        textEncoder.encode(":H" + code + model + "\n")
-      );
-      enqueueFlush(request);
+      0 < request.abortableTasks.size &&
+        ((model = stringify(model)),
+        request.completedHintChunks.push(
+          textEncoder.encode(":H" + code + model + "\n")
+        ),
+        enqueueFlush(request));
     }
     function readThenable(thenable) {
       if ("fulfilled" === thenable.status) return thenable.value;
@@ -2403,6 +2481,21 @@
     function escapeStringValue(value) {
       return "$" === value[0] ? "$" + value : value;
     }
+    function isWellFormedString(value) {
+      if ("function" === typeof value.isWellFormed) return value.isWellFormed();
+      var start = value.search(surrogateCodeUnit);
+      if (-1 === start) return !0;
+      for (; start < value.length; start++) {
+        var code = value.charCodeAt(start);
+        if (!(55296 > code || 57343 < code)) {
+          if (56319 < code) return !1;
+          code = start + 1 < value.length ? value.charCodeAt(start + 1) : 0;
+          if (56320 > code || 57343 < code) return !1;
+          start++;
+        }
+      }
+      return !0;
+    }
     function serializeImportString(request, value) {
       if (value.length < MIN_DEDUPLICATED_IMPORT_STRING_LENGTH)
         return escapeStringValue(value);
@@ -2752,7 +2845,9 @@
           "Z" === value[value.length - 1] &&
           parent[parentPropertyName] instanceof Date
             ? "$D" + value
-            : 1024 <= value.length && null !== byteLengthOfChunk
+            : 1024 <= value.length &&
+                null !== byteLengthOfChunk &&
+                isWellFormedString(value)
               ? serializeLargeTextString(request, value)
               : escapeStringValue(value)
         );
@@ -3467,10 +3562,13 @@
           if (0 >= counter.objectLimit)
             return serializeDeferredObject(request, value);
           counter.objectLimit--;
-          request.pendingDebugChunks++;
-          counter = request.nextChunkId++;
-          emitTextChunk(request, counter, value, !0);
-          return serializeByValueID(counter);
+          if (isWellFormedString(value))
+            return (
+              request.pendingDebugChunks++,
+              (counter = request.nextChunkId++),
+              emitTextChunk(request, counter, value, !0),
+              serializeByValueID(counter)
+            );
         }
         return escapeStringValue(value);
       }
@@ -3723,7 +3821,9 @@
     }
     function emitChunk(request, task, value) {
       var id = task.id;
-      "string" === typeof value && null !== byteLengthOfChunk
+      "string" === typeof value &&
+      null !== byteLengthOfChunk &&
+      isWellFormedString(value)
         ? emitTextChunk(request, id, value, !1)
         : value instanceof ArrayBuffer
           ? emitTypedArrayChunk(request, id, "A", new Uint8Array(value), !1)
@@ -5940,25 +6040,26 @@
             data[i] = REACT_MEMO_CACHE_SENTINEL;
           return data;
         },
-        useCacheRefresh: function () {
-          return unsupportedRefresh;
-        },
         useEffectEvent: unsupportedHook
       },
       currentOwner = null,
       DefaultAsyncDispatcher = {
-        getCacheForType: function (resourceType) {
-          var cache = (cache = resolveRequest()) ? cache.cache : new Map();
-          var entry = cache.get(resourceType);
-          void 0 === entry &&
-            ((entry = resourceType()), cache.set(resourceType, entry));
-          return entry;
+        cache: function (fn, args) {
+          var node = getCacheNode(getCacheForType(createCacheRoot), fn, args);
+          if (0 !== node.s) {
+            replayCachedThenables(node);
+            if (2 === node.s) throw node.v;
+            return node.v;
+          }
+          return runWithCacheEntry(node, function () {
+            return fn.apply(null, args);
+          });
         },
+        getCacheForType: getCacheForType,
         cacheSignal: function () {
           var request = resolveRequest();
           return request ? request.cacheController.signal : null;
-        },
-        units: null
+        }
       };
     DefaultAsyncDispatcher.getOwner = resolveOwner;
     var ReactSharedInternalsServer =
@@ -6056,6 +6157,7 @@
       MAX_ROW_SIZE = 3200,
       MIN_DEDUPLICATED_IMPORT_STRING_LENGTH = 16,
       MAX_DEDUPLICATED_IMPORT_STRINGS_SIZE = 32768,
+      surrogateCodeUnit = /[\uD800-\uDFFF]/,
       modelRoot = !1,
       importStringRequest = null,
       MAX_IMPORT_METADATA_DEPTH = 16,

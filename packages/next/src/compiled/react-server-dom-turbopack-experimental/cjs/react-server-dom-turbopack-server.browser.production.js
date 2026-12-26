@@ -528,6 +528,39 @@ function createTemporaryReference(temporaryReferences, id) {
   temporaryReferences.set(reference, id);
   return reference;
 }
+function getCacheNode(storage, fn, args) {
+  var root = storage.get(fn);
+  void 0 === root &&
+    ((root = { s: 0, v: void 0, o: null, p: null, u: null }),
+    storage.set(fn, root));
+  for (storage = 0; storage < args.length; storage++) {
+    fn = args[storage];
+    root =
+      "function" === typeof fn || ("object" === typeof fn && null !== fn)
+        ? root.o || (root.o = new WeakMap())
+        : root.p || (root.p = new Map());
+    var child = root.get(fn);
+    void 0 === child &&
+      ((child = { s: 0, v: void 0, o: null, p: null, u: null }),
+      root.set(fn, child));
+    root = child;
+  }
+  return root;
+}
+function cacheError(node, error) {
+  node.s = 2;
+  node.v = error;
+  if (
+    null !== error &&
+    ("object" === typeof error || "function" === typeof error) &&
+    "function" === typeof error.then
+  ) {
+    var expire = function () {
+      2 === node.s && node.v === error && ((node.s = 0), (node.v = void 0));
+    };
+    error.then(expire, expire);
+  }
+}
 var REACT_LEGACY_ELEMENT_TYPE = Symbol.for("react.element"),
   REACT_ELEMENT_TYPE = Symbol.for("react.transitional.element"),
   REACT_FRAGMENT_TYPE = Symbol.for("react.fragment"),
@@ -612,6 +645,39 @@ function switchHooksRequest(request) {
   currentRequest$1 = request;
   return previousRequest;
 }
+function replayCachedThenables(entry) {
+  var state = thenableState;
+  null !== state &&
+    void 0 !== state._cacheEnds &&
+    ((entry = state._cacheEnds.get(entry)),
+    void 0 !== entry &&
+      entry > thenableIndexCounter &&
+      (thenableIndexCounter = entry));
+}
+function runWithCacheEntry(entry, callback) {
+  var start = thenableIndexCounter;
+  try {
+    var value = callback();
+    entry.s = 1;
+    return (entry.v = value);
+  } catch (error) {
+    throw (
+      (cacheError(
+        entry,
+        error === SuspenseException ? suspendedThenable : error
+      ),
+      error)
+    );
+  } finally {
+    (callback = thenableState),
+      null !== callback &&
+        thenableIndexCounter > start &&
+        (callback._cacheEnds || (callback._cacheEnds = new WeakMap())).set(
+          entry,
+          thenableIndexCounter
+        );
+  }
+}
 function getThenableStateAfterSuspending() {
   var state = thenableState || [];
   thenableState = null;
@@ -648,16 +714,10 @@ var HooksDispatcher = {
       data[i] = REACT_MEMO_CACHE_SENTINEL;
     return data;
   },
-  useCacheRefresh: function () {
-    return unsupportedRefresh;
-  },
   useEffectEvent: unsupportedHook
 };
 function unsupportedHook() {
   throw Error(formatProdErrorMessage(373));
-}
-function unsupportedRefresh() {
-  throw Error(formatProdErrorMessage(384));
 }
 function unsupportedContext() {
   throw Error(formatProdErrorMessage(502));
@@ -687,24 +747,36 @@ function use(usable) {
   }
   throw Error(formatProdErrorMessage(438, String(usable)));
 }
+function getCacheForType(resourceType) {
+  var request = currentRequest ? currentRequest : null;
+  if (null === request) return resourceType();
+  request = request.cache;
+  var entry = request.get(resourceType);
+  void 0 === entry &&
+    ((entry = resourceType()), request.set(resourceType, entry));
+  return entry;
+}
+function createCacheRoot() {
+  return new WeakMap();
+}
 var DefaultAsyncDispatcher = {
-  getCacheForType: function (resourceType) {
-    var JSCompiler_inline_result = (JSCompiler_inline_result = currentRequest
-      ? currentRequest
-      : null)
-      ? JSCompiler_inline_result.cache
-      : new Map();
-    var entry = JSCompiler_inline_result.get(resourceType);
-    void 0 === entry &&
-      ((entry = resourceType()),
-      JSCompiler_inline_result.set(resourceType, entry));
-    return entry;
+  cache: function (fn, args) {
+    var node = getCacheNode(getCacheForType(createCacheRoot), fn, args);
+    if (0 !== node.s) {
+      replayCachedThenables(node);
+      null !== node.u && recordCacheHit(node.u);
+      if (2 === node.s) throw node.v;
+      return node.v;
+    }
+    return runWithCacheEntry(node, function () {
+      return fn.apply(null, args);
+    });
   },
+  getCacheForType: getCacheForType,
   cacheSignal: function () {
     var request = currentRequest ? currentRequest : null;
     return request ? request.cacheController.signal : null;
-  },
-  units: null
+  }
 };
 DefaultAsyncDispatcher.addToLedger = addToLedger;
 var ReactSharedInternalsServer =
@@ -1158,9 +1230,16 @@ function writeLedgerEntry(unit, type, entry) {
 function addToLedger(type, entry) {
   var unit = resolveRunningUnit();
   null !== unit &&
+    0 < unit.request.abortableTasks.size &&
     (("string" !== typeof entry && "bigint" !== typeof entry) ||
       throwIfTaintedValue(entry),
     writeLedgerEntry(unit, type, entry));
+}
+function recordCacheHit(unit) {
+  var running = resolveRunningUnit();
+  null !== running &&
+    running.request === unit.request &&
+    recordUnitReference(running, unit.id);
 }
 function serializeThenable(request, task, thenable) {
   switch (thenable.status) {
@@ -1199,8 +1278,8 @@ function serializeThenable(request, task, thenable) {
         settled = !1;
       thenable.then(
         function (value) {
-          settled ||
-            11 < request.status ||
+          !(settled || 11 < request.status) &&
+            0 < request.abortableTasks.size &&
             ((settled = !0),
             (value = createTaskWithID(
               request,
@@ -1214,7 +1293,10 @@ function serializeThenable(request, task, thenable) {
             pingTask(request, value));
         },
         function (reason) {
-          if (!(settled || 11 < request.status)) {
+          if (
+            !(settled || 11 < request.status) &&
+            0 < request.abortableTasks.size
+          ) {
             settled = !0;
             var newTask = createTaskWithID(
               request,
@@ -1454,12 +1536,13 @@ function serializeAsyncIterable(request, task, iterable, iterator) {
   return serializeByValueID(streamTask.id);
 }
 function emitHint(request, code, model) {
-  model = stringify(model);
-  code = ":H" + code + model + "\n";
-  request.completedHintChunks.push(textEncoder.encode(code));
-  teeWireRow(request, code);
-  completeWork(request);
-  enqueueFlush(request);
+  0 < request.abortableTasks.size &&
+    ((model = stringify(model)),
+    (code = ":H" + code + model + "\n"),
+    request.completedHintChunks.push(textEncoder.encode(code)),
+    teeWireRow(request, code),
+    completeWork(request),
+    enqueueFlush(request));
 }
 function readThenable(thenable) {
   if ("fulfilled" === thenable.status) return thenable.value;
@@ -2184,6 +2267,22 @@ function serializeBlob(request, blob) {
 function escapeStringValue(value) {
   return "$" === value[0] ? "$" + value : value;
 }
+var surrogateCodeUnit = /[\uD800-\uDFFF]/;
+function isWellFormedString(value) {
+  if ("function" === typeof value.isWellFormed) return value.isWellFormed();
+  var start = value.search(surrogateCodeUnit);
+  if (-1 === start) return !0;
+  for (; start < value.length; start++) {
+    var code = value.charCodeAt(start);
+    if (!(55296 > code || 57343 < code)) {
+      if (56319 < code) return !1;
+      code = start + 1 < value.length ? value.charCodeAt(start + 1) : 0;
+      if (56320 > code || 57343 < code) return !1;
+      start++;
+    }
+  }
+  return !0;
+}
 function serializeImportString(request, value) {
   if (16 > value.length) return escapeStringValue(value);
   var writtenStrings = request.writtenImportStrings,
@@ -2529,7 +2628,9 @@ function renderModelDestructive(
       "Z" === value[value.length - 1] &&
       parent[parentPropertyName] instanceof Date
         ? "$D" + value
-        : 1024 <= value.length && null !== byteLengthOfChunk
+        : 1024 <= value.length &&
+            null !== byteLengthOfChunk &&
+            isWellFormedString(value)
           ? (request.pendingChunks++,
             (task = request.nextChunkId++),
             emitTextChunk(request, task, value, !1),
@@ -2909,9 +3010,15 @@ function emitTextChunk(request, id, text, debug) {
 }
 function emitChunk(request, task, value, byValue) {
   var id = task.id;
-  if ("string" === typeof value && null !== byteLengthOfChunk)
-    throwIfTaintedValue(value), emitTextChunk(request, id, value, !1);
-  else if (
+  if (
+    "string" === typeof value &&
+    null !== byteLengthOfChunk &&
+    (throwIfTaintedValue(value), isWellFormedString(value))
+  ) {
+    emitTextChunk(request, id, value, !1);
+    return;
+  }
+  if (
     "object" === typeof value &&
     null !== value &&
     value.$$typeof === SERVER_REFERENCE_TAG

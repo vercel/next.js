@@ -342,6 +342,11 @@
           testStringCoercion(value)
         );
     }
+    function getValidSuspenseThrottle(value) {
+      return "number" === typeof value && 0 <= value && Infinity !== value
+        ? value
+        : null;
+    }
     function isAttributeNameSafe(attributeName) {
       if (hasOwnProperty.call(validatedAttributeNameCache, attributeName))
         return !0;
@@ -4445,8 +4450,19 @@
           index
         );
     }
-    function unsupportedRefresh() {
-      throw Error("Cache cannot be refreshed during server rendering.");
+    function cacheError(node, error) {
+      node.s = 2;
+      node.v = error;
+      if (
+        null !== error &&
+        ("object" === typeof error || "function" === typeof error) &&
+        "function" === typeof error.then
+      ) {
+        var expire = function () {
+          2 === node.s && node.v === error && ((node.s = 0), (node.v = void 0));
+        };
+        error.then(expire, expire);
+      }
     }
     function disabledLog() {}
     function disableLogs() {
@@ -4566,8 +4582,8 @@
                 } else {
                   try {
                     Fake.call();
-                  } catch (x$0) {
-                    control = x$0;
+                  } catch (x$1) {
+                    control = x$1;
                   }
                   Fake = !1;
                   try {
@@ -4597,8 +4613,8 @@
               } else {
                 try {
                   throw Error();
-                } catch (x$1) {
-                  control = x$1;
+                } catch (x$2) {
+                  control = x$2;
                 }
                 (Fake = fn()) &&
                   "function" === typeof Fake.catch &&
@@ -4836,7 +4852,12 @@
       this.onFatalError = void 0 === onFatalError ? noop : onFatalError;
       this.renderLifetimeController = null;
       this.formState = void 0 === formState ? null : formState;
-      this.didWarnForKey = this.requestContext = null;
+      this.dispatcher = DefaultAsyncDispatcher;
+      this.cache = null;
+      resumableState = ReactSharedInternals.asyncContext;
+      this.requestContext =
+        null === resumableState ? null : resumableState.capture(this);
+      this.didWarnForKey = null;
     }
     function createRequest(
       children,
@@ -4901,6 +4922,15 @@
       resumableState.pingedTasks.push(children);
       return resumableState;
     }
+    function resolveRequest() {
+      if (currentRequest) return currentRequest;
+      var context = ReactSharedInternals.asyncContext;
+      return null !== context &&
+        (context = context.getStore()) &&
+        context.dispatcher === DefaultAsyncDispatcher
+        ? context
+        : null;
+    }
     function pingTask(request, task) {
       request.pingedTasks.push(task);
       1 === request.pingedTasks.length &&
@@ -4931,7 +4961,8 @@
         tracked: null,
         errorMessage: null,
         errorStack: null,
-        errorComponentStack: null
+        errorComponentStack: null,
+        throttle: null
       };
       null !== row &&
         (row.pendingTasks++,
@@ -5340,6 +5371,24 @@
         ? ((request.status = CLOSED), request.destination.destroy(error))
         : ((request.status = 12),
           request.aborted || (request.fatalError = error));
+    }
+    function setSuspenseBoundaryThrottle(boundary, value) {
+      void 0 === value ||
+        null === value ||
+        null !== getValidSuspenseThrottle(value) ||
+        didWarnAboutInvalidThrottle.has(
+          "The `unstable_throttle` prop on <Suspense>"
+        ) ||
+        (didWarnAboutInvalidThrottle.add(
+          "The `unstable_throttle` prop on <Suspense>"
+        ),
+        console.error(
+          "%s must be a finite number greater than or equal to 0, but received `%s`. The default throttle will be used instead.",
+          "The `unstable_throttle` prop on <Suspense>",
+          "number" === typeof value ? value : typeof value
+        ));
+      value = getValidSuspenseThrottle(value);
+      boundary.throttle = value;
     }
     function finishSuspenseListRow(request, row) {
       unblockSuspenseListRow(request, row.next, row.hoistables);
@@ -6370,15 +6419,16 @@
                   fallbackAbortSet,
                   null,
                   defer
-                ),
-                boundarySegment = createPendingSegment(
-                  request,
-                  parentSegment.chunks.length,
-                  newBoundary,
-                  task.formatContext,
-                  !1,
-                  !1
                 );
+              setSuspenseBoundaryThrottle(newBoundary, props.unstable_throttle);
+              var boundarySegment = createPendingSegment(
+                request,
+                parentSegment.chunks.length,
+                newBoundary,
+                task.formatContext,
+                !1,
+                !1
+              );
               parentSegment.children.push(boundarySegment);
               parentSegment.lastPushedText = !1;
               var contentRootSegment = createPendingSegment(
@@ -6520,14 +6570,14 @@
                     null !== prevRow$jscomp$0 &&
                       prevRow$jscomp$0.together &&
                       tryToResolveTogetherRow(request, prevRow$jscomp$0);
-                } catch (thrownValue$2) {
+                } catch (thrownValue$3) {
                   newBoundary.status = CLIENT_RENDERED;
                   if (request.aborted) {
                     contentRootSegment.status = ABORTED;
                     var error = request.fatalError;
                   } else
                     (contentRootSegment.status = ERRORED),
-                      (error = thrownValue$2);
+                      (error = thrownValue$3);
                   var thrownInfo = getThrownInfo(task.componentStack),
                     errorDigest = logRecoverableError(
                       request,
@@ -6737,7 +6787,7 @@
       keyOrIndex,
       childIndex,
       type,
-      props,
+      props$jscomp$0,
       ref,
       replay
     ) {
@@ -6763,7 +6813,7 @@
               pendingTasks: 1
             };
             try {
-              renderElement(request, task, keyPath, type, props, ref);
+              renderElement(request, task, keyPath, type, props$jscomp$0, ref);
               if (
                 1 === task.replay.pendingTasks &&
                 0 < task.replay.nodes.length
@@ -6789,7 +6839,7 @@
               task.replay.pendingTasks--;
               keyPath = getThrownInfo(task.componentStack);
               currentNode = request;
-              props = task.blockedBoundary;
+              props$jscomp$0 = task.blockedBoundary;
               request = request.aborted ? request.fatalError : x;
               type = logRecoverableError(
                 currentNode,
@@ -6799,7 +6849,7 @@
               );
               abortRemainingReplayNodes(
                 currentNode,
-                props,
+                props$jscomp$0,
                 childNodes,
                 childSlots,
                 request,
@@ -6819,35 +6869,37 @@
             a: {
               replay = request;
               request = keyPath;
-              var id = node[5];
-              keyPath = node[2];
-              type = node[3];
-              ref = null === node[4] ? [] : node[4][2];
+              var props = props$jscomp$0,
+                id = node[5];
+              props$jscomp$0 = node[2];
+              keyPath = node[3];
+              type = null === node[4] ? [] : node[4][2];
               node = null === node[4] ? null : node[4][3];
-              name = task.keyPath;
-              keyOrIndex = task.formatContext;
-              var prevRow = task.row,
-                previousReplaySet = task.replay,
+              ref = task.keyPath;
+              name = task.formatContext;
+              keyOrIndex = task.row;
+              var previousReplaySet = task.replay,
                 parentBoundary = task.blockedBoundary,
                 parentHoistableState = task.hoistableState,
                 content = props.children,
                 fallback = props.fallback,
-                defer = !0 === props.defer;
-              props = new Set();
+                defer = !0 === props.defer,
+                fallbackAbortSet = new Set();
               defer = createSuspenseBoundary(
                 replay,
                 task.row,
-                props,
+                fallbackAbortSet,
                 null,
                 defer
               );
+              setSuspenseBoundaryThrottle(defer, props.unstable_throttle);
               defer.parentFlushed = !0;
               defer.rootSegmentID = id;
-              id = [request[0], "Suspense Fallback", request[2]];
-              var trackedPostpones = replay.trackedPostpones;
-              if (null !== trackedPostpones) {
-                var fallbackReplayNode = [id[1], id[2], [], null];
-                trackedPostpones.workingMap.set(id, fallbackReplayNode);
+              props = [request[0], "Suspense Fallback", request[2]];
+              id = replay.trackedPostpones;
+              if (null !== id) {
+                var fallbackReplayNode = [props[1], props[2], [], null];
+                id.workingMap.set(props, fallbackReplayNode);
                 defer.tracked = {
                   contentKeyPath: request,
                   fallbackNode: fallbackReplayNode
@@ -6858,10 +6910,14 @@
               task.keyPath = request;
               task.formatContext = getSuspenseContentFormatContext(
                 replay.resumableState,
-                keyOrIndex
+                name
               );
               task.row = null;
-              task.replay = { nodes: keyPath, slots: type, pendingTasks: 1 };
+              task.replay = {
+                nodes: props$jscomp$0,
+                slots: keyPath,
+                pendingTasks: 1
+              };
               try {
                 renderNode(replay, task, content, -1);
                 if (
@@ -6902,20 +6958,20 @@
                 (task.blockedBoundary = parentBoundary),
                   (task.hoistableState = parentHoistableState),
                   (task.replay = previousReplaySet),
-                  (task.keyPath = name),
-                  (task.formatContext = keyOrIndex),
-                  (task.row = prevRow);
+                  (task.keyPath = ref),
+                  (task.formatContext = name),
+                  (task.row = keyOrIndex);
               }
               childNodes = createReplayTask(
                 replay,
                 null,
-                { nodes: ref, slots: node, pendingTasks: 0 },
+                { nodes: type, slots: node, pendingTasks: 0 },
                 fallback,
                 -1,
                 parentBoundary,
                 defer.fallbackState,
+                fallbackAbortSet,
                 props,
-                id,
                 getSuspenseFallbackFormatContext(
                   replay.resumableState,
                   task.formatContext
@@ -7588,15 +7644,15 @@
           chunkLength = segment.chunks.length;
         try {
           return renderNodeDestructive(request, task, node, childIndex);
-        } catch (thrownValue$3) {
+        } catch (thrownValue$4) {
           if (
             (resetHooksState(),
             (segment.children.length = childrenLength),
             (segment.chunks.length = chunkLength),
             (node =
-              thrownValue$3 === SuspenseException
+              thrownValue$4 === SuspenseException
                 ? getSuspendedThenable()
-                : thrownValue$3),
+                : thrownValue$4),
             request.aborted)
           ) {
             if (
@@ -7604,7 +7660,7 @@
               null !== task.blockedBoundary
             ) {
               segment =
-                thrownValue$3 === SuspenseException
+                thrownValue$4 === SuspenseException
                   ? getThenableStateAfterSuspending()
                   : null;
               segment = spawnNewSuspendedRenderTask(request, task, segment);
@@ -7624,7 +7680,7 @@
             if ("function" === typeof node.then) {
               segment = node;
               node =
-                thrownValue$3 === SuspenseException
+                thrownValue$4 === SuspenseException
                   ? getThenableStateAfterSuspending()
                   : null;
               request = spawnNewSuspendedRenderTask(request, task, node).ping;
@@ -7640,7 +7696,7 @@
             }
             if ("Maximum call stack size exceeded" === node.message) {
               segment =
-                thrownValue$3 === SuspenseException
+                thrownValue$4 === SuspenseException
                   ? getThenableStateAfterSuspending()
                   : null;
               segment = spawnNewSuspendedRenderTask(request, task, segment);
@@ -8694,18 +8750,21 @@
       );
       completedSegments = request.resumableState;
       request = request.renderState;
-      i = boundary.rootSegmentID;
-      boundary = boundary.contentState;
-      var requiresStyleInsertion = request.stylesToHoist,
+      var id = boundary.rootSegmentID;
+      i = boundary.contentState;
+      var boundaryThrottle = boundary.throttle,
+        requiresStyleInsertion = request.stylesToHoist,
         requiresViewTransitions =
           (completedSegments.instructions & NeedUpgradeToViewTransitions) !==
           NothingSent;
       request.stylesToHoist = !1;
-      var scriptFormat =
-        completedSegments.streamingFormat === ScriptStreamingFormat;
-      scriptFormat
+      (boundary = completedSegments.streamingFormat === ScriptStreamingFormat)
         ? (destination.push(request.startInlineScript),
           destination.push(endOfStartTag),
+          void 0 !== completedSegments.suspenseThrottle &&
+            (completedSegments.instructions & SentCompleteBoundaryFunction) ===
+              NothingSent &&
+            destination.push("$RG=" + completedSegments.suspenseThrottle + ";"),
           requiresStyleInsertion
             ? ((completedSegments.instructions & SentClientRenderFunction) ===
                 NothingSent &&
@@ -8753,22 +8812,29 @@
         : requiresStyleInsertion
           ? destination.push(completeBoundaryWithStylesData1)
           : destination.push(completeBoundaryData1);
-      completedSegments = i.toString(16);
+      id = id.toString(16);
       destination.push(request.boundaryPrefix);
-      destination.push(completedSegments);
-      scriptFormat
+      destination.push(id);
+      boundary
         ? destination.push(completeBoundaryScript2)
         : destination.push(completeBoundaryData2);
       destination.push(request.segmentPrefix);
-      destination.push(completedSegments);
+      destination.push(id);
       requiresStyleInsertion
-        ? scriptFormat
+        ? boundary
           ? (destination.push(completeBoundaryScript3a),
-            writeStyleResourceDependenciesInJS(destination, boundary))
+            writeStyleResourceDependenciesInJS(destination, i))
           : (destination.push(completeBoundaryData3a),
-            writeStyleResourceDependenciesInAttr(destination, boundary))
-        : scriptFormat && destination.push(completeBoundaryScript3b);
-      completedSegments = scriptFormat
+            writeStyleResourceDependenciesInAttr(destination, i))
+        : boundary && destination.push(completeBoundaryScript3b);
+      completedSegments = boundary
+        ? boundaryThrottle
+        : null != boundaryThrottle
+          ? boundaryThrottle
+          : completedSegments.suspenseThrottle;
+      null != completedSegments &&
+        destination.push((boundary ? "," : '" data-thr="') + completedSegments);
+      completedSegments = boundary
         ? destination.push(completeBoundaryScriptEnd)
         : destination.push(completeBoundaryDataEnd);
       return writeBootstrap(destination, request) && completedSegments;
@@ -9255,6 +9321,11 @@
     }
     function runInRequestContext(request, callback, arg) {
       var requestContext = request.requestContext;
+      if (null === requestContext) {
+        var context = ReactSharedInternals.asyncContext;
+        null !== context &&
+          (requestContext = request.requestContext = context.capture(request));
+      }
       null !== requestContext
         ? requestContext(callback, request, arg)
         : callback(request, arg);
@@ -9286,10 +9357,10 @@
         request.destination = destination;
         try {
           flushCompletedQueues(request, destination);
-        } catch (error$4) {
+        } catch (error$5) {
           (destination = {}),
-            logRecoverableError(request, error$4, destination, null),
-            fatalError(request, error$4, destination, null);
+            logRecoverableError(request, error$5, destination, null),
+            fatalError(request, error$5, destination, null);
         }
       }
     }
@@ -9304,10 +9375,10 @@
         }
         null !== request.destination &&
           flushCompletedQueues(request, request.destination);
-      } catch (error$5) {
+      } catch (error$6) {
         (abortableTasks = {}),
-          logRecoverableError(request, error$5, abortableTasks, null),
-          fatalError(request, error$5, abortableTasks, null);
+          logRecoverableError(request, error$6, abortableTasks, null),
+          fatalError(request, error$6, abortableTasks, null);
       }
     }
     function endRenderLifetime(request) {
@@ -9433,6 +9504,7 @@
       jsxChildrenParents = new WeakMap(),
       CLIENT_REFERENCE_TAG = Symbol.for("react.client.reference"),
       assign = Object.assign,
+      didWarnAboutInvalidThrottle = new Set(),
       hasOwnProperty = Object.prototype.hasOwnProperty,
       VALID_ATTRIBUTE_NAME_REGEX = RegExp(
         "^[:A-Z_a-z\\u00C0-\\u00D6\\u00D8-\\u00F6\\u00F8-\\u02FF\\u0370-\\u037D\\u037F-\\u1FFF\\u200C-\\u200D\\u2070-\\u218F\\u2C00-\\u2FEF\\u3001-\\uD7FF\\uF900-\\uFDCF\\uFDF0-\\uFFFD][:A-Z_a-z\\u00C0-\\u00D6\\u00D8-\\u00F6\\u00F8-\\u02FF\\u0370-\\u037D\\u037F-\\u1FFF\\u200C-\\u200D\\u2070-\\u218F\\u2C00-\\u2FEF\\u3001-\\uD7FF\\uF900-\\uFDCF\\uFDF0-\\uFFFD\\-.0-9\\u00B7\\u0300-\\u036F\\u203F-\\u2040]*$"
@@ -10130,7 +10202,7 @@
       f: previousDispatcher.f,
       r: previousDispatcher.r,
       D: function (href) {
-        var request = currentRequest ? currentRequest : null;
+        var request = resolveRequest();
         if (request) {
           var resumableState = request.resumableState,
             renderState = request.renderState;
@@ -10163,7 +10235,7 @@
         } else previousDispatcher.D(href);
       },
       C: function (href, crossOrigin) {
-        var request = currentRequest ? currentRequest : null;
+        var request = resolveRequest();
         if (request) {
           var resumableState = request.resumableState,
             renderState = request.renderState;
@@ -10217,7 +10289,7 @@
         } else previousDispatcher.C(href, crossOrigin);
       },
       L: function (href, as, options) {
-        var request = currentRequest ? currentRequest : null;
+        var request = resolveRequest();
         if (request) {
           var resumableState = request.resumableState,
             renderState = request.renderState;
@@ -10339,7 +10411,7 @@
         } else previousDispatcher.L(href, as, options);
       },
       m: function (href, options) {
-        var request = currentRequest ? currentRequest : null;
+        var request = resolveRequest();
         if (request) {
           var resumableState = request.resumableState,
             renderState = request.renderState;
@@ -10379,7 +10451,7 @@
         } else previousDispatcher.m(href, options);
       },
       X: function (src, options) {
-        var request = currentRequest ? currentRequest : null;
+        var request = resolveRequest();
         if (request) {
           var resumableState = request.resumableState,
             renderState = request.renderState;
@@ -10405,7 +10477,7 @@
         } else previousDispatcher.X(src, options);
       },
       S: function (href, precedence, options) {
-        var request = currentRequest ? currentRequest : null;
+        var request = resolveRequest();
         if (request) {
           var resumableState = request.resumableState,
             renderState = request.renderState;
@@ -10449,7 +10521,7 @@
         } else previousDispatcher.S(href, precedence, options);
       },
       M: function (src, options) {
-        var request = currentRequest ? currentRequest : null;
+        var request = resolveRequest();
         if (request) {
           var resumableState = request.resumableState,
             renderState = request.renderState;
@@ -10582,12 +10654,12 @@
       completeSegmentData2 = '" data-pid="',
       completeSegmentDataEnd = '"></template>',
       completeBoundaryScriptFunctionOnly =
-        '$RB=[];$RV=function(a){$RT=performance.now();for(var b=0;b<a.length;b+=2){var c=a[b],e=a[b+1];null!==e.parentNode&&e.parentNode.removeChild(e);var f=c.parentNode;if(f){var g=c.previousSibling,h=0;do{if(c&&8===c.nodeType){var d=c.data;if("/$"===d||"/&"===d)if(0===h)break;else h--;else"$"!==d&&"$?"!==d&&"$~"!==d&&"$!"!==d&&"&"!==d||h++}d=c.nextSibling;f.removeChild(c);c=d}while(c);for(;e.firstChild;)f.insertBefore(e.firstChild,c);g.data="$";g._reactRetry&&requestAnimationFrame(g._reactRetry)}}a.length=0};\n$RC=function(a,b){if(b=document.getElementById(b))(a=document.getElementById(a))?(a.previousSibling.data="$~",$RB.push(a,b),2===$RB.length&&("number"!==typeof $RT?requestAnimationFrame($RV.bind(null,$RB)):(a=performance.now(),setTimeout($RV.bind(null,$RB),2300>a&&2E3<a?2300-a:$RT+300-a)))):b.parentNode.removeChild(b)};',
+        '$RV=function(f){for(var k=performance.now(),e=1;e<f.length;e+=2)for(var g=f[e].querySelectorAll("template[id]"),h=0;h<g.length;h++)g[h]._reactFallbackTime=k;for(k=0;k<f.length;k+=2){var c=f[k];e=f[k+1];null!==e.parentNode&&e.parentNode.removeChild(e);if(g=c.parentNode){h=c.previousSibling;var b=0;do{if(c&&8===c.nodeType){var a=c.data;if("/$"===a||"/&"===a)if(0===b)break;else b--;else"$"!==a&&"$?"!==a&&"$~"!==a&&"$!"!==a&&"&"!==a||b++}a=c.nextSibling;g.removeChild(c);c=a}while(c);for(;e.firstChild;)g.insertBefore(e.firstChild,c);h.data="$";h._reactRetry&&requestAnimationFrame(h._reactRetry)}}f.length=0};\n$RC=function(){function f(b){var a,d=null!=(a=b[0]._reactFallbackTime)?a:$RT;return Math.min(d+b[2],b[3])}function k(b){b<c&&(clearTimeout(h),c=b,h=setTimeout(e,b-performance.now()))}function e(){for(var b=[],a=[],d=Math.max(c,performance.now())+10,m=0;m<g.length;m++){var l=g[m];-1===c||f(l)<=d?b.push(l[0],l[1]):a.push(l)}g=a;c=Infinity;b.length&&$RV(b);b=Infinity;for(d=0;d<a.length;d++)b=Math.min(b,f(a[d]));k(b)}var g=[],h,c=Infinity;return function(b,a,d){"string"!==typeof a&&\n(d=a[1],a=a[0]);if(a=document.getElementById(a))(b=document.getElementById(b))?(b.previousSibling.data="$~",void 0===d&&(d="number"===typeof $RG?$RG:300),d=[b,a,d,2300>performance.now()?2300:Infinity],g.push(d),"number"!==typeof $RT?-1!==c&&(c=-1,requestAnimationFrame(e)):k(f(d))):a.parentNode.removeChild(a)}}();',
       completeBoundaryUpgradeToViewTransitionsInstruction =
         '$RV=function(B,g){function h(a,c){var e=a.getAttribute(c);e&&(c=a.style,l.push(a,c.viewTransitionName,c.viewTransitionClass),"auto"!==e&&(c.viewTransitionClass=e),(a=a.getAttribute("vt-name"))||(a="_T_"+N++ +"_"),a=CSS.escape(a)!==a?"r-"+btoa(a).replace(/=/g,""):a,c.viewTransitionName=a,C=!0)}var C=!1,N=0,l=[];try{var f=document.__reactViewTransition;if(f){f.finished.finally($RV.bind(null,g));return}var m=new Map;for(f=1;f<g.length;f+=2)for(var k=g[f].querySelectorAll("[vt-share]"),d=0;d<k.length;d++){var b=k[d];m.set(b.getAttribute("vt-name"),b)}var u=[];for(k=0;k<g.length;k+=2){var D=g[k],x=D.parentNode;if(x){var v=x.getBoundingClientRect();if(v.left||v.top||v.width||v.height){b=D;for(f=0;b;){if(8===b.nodeType){var t=b.data;if("/$"===t)if(0===f)break;else f--;else"$"!==t&&"$?"!==t&&"$~"!==t&&"$!"!==t||f++}else if(1===b.nodeType){d=b;var E=d.getAttribute("vt-name"),y=m.get(E);h(d,y?"vt-share":"vt-exit");y&&(h(y,"vt-share"),m.set(E,null));for(var F=d.querySelectorAll("[vt-share]"),\nz=0;z<F.length;z++){var G=F[z],H=G.getAttribute("vt-name"),I=m.get(H);I&&(h(G,"vt-share"),h(I,"vt-share"),m.set(H,null))}var J=d.querySelectorAll("[vt-parent-exit]");for(d=0;d<J.length;d++)h(J[d],"vt-parent-exit")}b=b.nextSibling}for(var K=g[k+1],n=K.firstElementChild;n;){null!==m.get(n.getAttribute("vt-name"))&&h(n,"vt-enter");var L=n.querySelectorAll("[vt-parent-enter]");for(b=0;b<L.length;b++)h(L[b],"vt-parent-enter");n=n.nextElementSibling}b=x;do for(var p=b.firstElementChild;p;){var M=p.getAttribute("vt-update");\nM&&"none"!==M&&!l.includes(p)&&h(p,"vt-update");p=p.nextElementSibling}while((b=b.parentNode)&&1===b.nodeType&&"none"!==b.getAttribute("vt-update"));u.push.apply(u,K.querySelectorAll(\'img[src]:not([loading="lazy"])\'))}}}if(C){var A=document.__reactViewTransition=document.startViewTransition({update:function(){B(g);for(var a=[document.documentElement.clientHeight,document.fonts.ready],c={},e=0;e<u.length;c={g:c.g},e++)if(c.g=u[e],!c.g.complete){var q=c.g.getBoundingClientRect();0<q.bottom&&0<q.right&&\nq.top<window.innerHeight&&q.left<window.innerWidth&&(q=new Promise(function(w){return function(r){w.g.addEventListener("load",r);w.g.addEventListener("error",r)}}(c)),a.push(q))}return Promise.race([Promise.all(a),new Promise(function(w){var r=performance.now();setTimeout(w,2300>r&&2E3<r?2300-r:500)})])},types:[]});A.ready.finally(function(){for(var a=l.length-3;0<=a;a-=3){var c=l[a],e=c.style;e.viewTransitionName=l[a+1];e.viewTransitionClass=l[a+1];""===c.getAttribute("style")&&c.removeAttribute("style")}});\nA.finished.finally(function(){document.__reactViewTransition===A&&(document.__reactViewTransition=null)});$RB=[];return}}catch(a){}B(g)}.bind(null,$RV);',
       completeBoundaryScript1Partial = '$RC("',
       completeBoundaryWithStylesScript1FullPartial =
-        '$RM=new Map;$RR=function(n,w,p){function u(q){this._p=null;q()}for(var r=new Map,t=document,h,b,e=t.querySelectorAll("link[data-precedence],style[data-precedence]"),v=[],k=0;b=e[k++];)"not all"===b.getAttribute("media")?v.push(b):("LINK"===b.tagName&&$RM.set(b.getAttribute("href"),b),r.set(b.dataset.precedence,h=b));e=0;b=[];var l,a;for(k=!0;;){if(k){var f=p[e++];if(!f){k=!1;e=0;continue}var c=!1,m=0;var d=f[m++];if(a=$RM.get(d)){var g=a._p;c=!0}else{a=t.createElement("link");a.href=d;a.rel=\n"stylesheet";for(a.dataset.precedence=l=f[m++];g=f[m++];)a.setAttribute(g,f[m++]);g=a._p=new Promise(function(q,x){a.onload=u.bind(a,q);a.onerror=u.bind(a,x)});$RM.set(d,a)}d=a.getAttribute("media");!g||d&&!matchMedia(d).matches||b.push(g);if(c)continue}else{a=v[e++];if(!a)break;l=a.getAttribute("data-precedence");a.removeAttribute("media")}c=r.get(l)||h;c===h&&(h=a);r.set(l,a);c?c.parentNode.insertBefore(a,c.nextSibling):(c=t.head,c.insertBefore(a,c.firstChild))}if(p=document.getElementById(n))p.previousSibling.data=\n"$~";Promise.all(b).then($RC.bind(null,n,w),$RX.bind(null,n,"CSS failed to load"))};$RR("',
+        '$RM=new Map;$RR=function(e){return function(t,f,m,g){e(t,[f,g],m)}}(function(e,t,f){function m(u){this._p=null;u()}for(var g=new Map,v=document,n,b,h=v.querySelectorAll("link[data-precedence],style[data-precedence]"),w=[],p=0;b=h[p++];)"not all"===b.getAttribute("media")?w.push(b):("LINK"===b.tagName&&$RM.set(b.getAttribute("href"),b),g.set(b.dataset.precedence,n=b));h=0;b=[];var q,a;for(p=!0;;){if(p){var k=f[h++];if(!k){p=!1;h=0;continue}var c=!1,r=0;var d=k[r++];if(a=$RM.get(d)){var l=a._p;\nc=!0}else{a=v.createElement("link");a.href=d;a.rel="stylesheet";for(a.dataset.precedence=q=k[r++];l=k[r++];)a.setAttribute(l,k[r++]);l=a._p=new Promise(function(u,x){a.onload=m.bind(a,u);a.onerror=m.bind(a,x)});$RM.set(d,a)}d=a.getAttribute("media");!l||d&&!matchMedia(d).matches||b.push(l);if(c)continue}else{a=w[h++];if(!a)break;q=a.getAttribute("data-precedence");a.removeAttribute("media")}c=g.get(q)||n;c===n&&(n=a);g.set(q,a);c?c.parentNode.insertBefore(a,c.nextSibling):(c=v.head,\nc.insertBefore(a,c.firstChild))}if(f=document.getElementById(e))f.previousSibling.data="$~";Promise.all(b).then($RC.bind(null,e,t),$RX.bind(null,e,"CSS failed to load"))});$RR("',
       completeBoundaryWithStylesScript1Partial = '$RR("',
       completeBoundaryScript2 = '","',
       completeBoundaryScript3a = '",',
@@ -10802,22 +10874,50 @@
             data[i] = REACT_MEMO_CACHE_SENTINEL;
           return data;
         },
-        useCacheRefresh: function () {
-          return unsupportedRefresh;
-        },
         useEffectEvent: function () {
           return throwOnUseEffectEventCall;
         }
       },
       currentResumableState = null,
       DefaultAsyncDispatcher = {
-        getCacheForType: function () {
-          throw Error("Not implemented.");
+        cache: function (fn, args) {
+          var cache = resolveRequest();
+          null === cache
+            ? (cache = null)
+            : (null === cache.cache && (cache.cache = new WeakMap()),
+              (cache = cache.cache));
+          if (null === cache) return fn.apply(null, args);
+          var root = cache.get(fn);
+          if (void 0 === root) {
+            var node = { s: 0, v: void 0, o: null, p: null, u: null };
+            cache.set(fn, node);
+          } else node = root;
+          for (cache = 0; cache < args.length; cache++) {
+            root = args[cache];
+            node =
+              "function" === typeof root ||
+              ("object" === typeof root && null !== root)
+                ? node.o || (node.o = new WeakMap())
+                : node.p || (node.p = new Map());
+            var child = node.get(root);
+            void 0 === child &&
+              ((child = { s: 0, v: void 0, o: null, p: null, u: null }),
+              node.set(root, child));
+            node = child;
+          }
+          cache = node;
+          if (0 !== cache.s) {
+            if (2 === cache.s) throw cache.v;
+            return cache.v;
+          }
+          try {
+            var value = fn.apply(null, args);
+            cache.s = 1;
+            return (cache.v = value);
+          } catch (error) {
+            throw (cacheError(cache, error), error);
+          }
         },
-        cacheSignal: function () {
-          throw Error("Not implemented.");
-        },
-        units: null,
         getOwner: function () {
           return null === currentTaskInDEV
             ? null
@@ -10884,8 +10984,10 @@
       ERRORED = 4,
       POSTPONED = 5,
       CLOSED = 13,
-      RENDER_ENDED = "The render ended.",
-      currentRequest = null,
+      RENDER_ENDED = "The render ended.";
+    null == ReactSharedInternals.asyncContext &&
+      (ReactSharedInternals.asyncContext = null);
+    var currentRequest = null,
       didWarnAboutBadClass = {},
       didWarnAboutContextTypes = {},
       didWarnAboutContextTypeOnFunctionComponent = {},
@@ -10911,5 +11013,5 @@
         'The server used "renderToString" which does not support Suspense. If you intended for this Suspense boundary to render the fallback content on the server consider throwing an Error somewhere within the Suspense boundary. If you intended to have the server wait for the suspended component please switch to "renderToReadableStream" which supports Suspense on the server'
       );
     };
-    exports.version = "19.3.0-experimental-a1612768-20261130";
+    exports.version = "19.3.0-experimental-ad68f00c-20261219";
   })();

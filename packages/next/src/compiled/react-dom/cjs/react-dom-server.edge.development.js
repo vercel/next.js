@@ -4444,9 +4444,6 @@
       null === thenableState && (thenableState = []);
       return trackUsedThenable(thenableState, thenable, index);
     }
-    function unsupportedRefresh() {
-      throw Error("Cache cannot be refreshed during server rendering.");
-    }
     function disabledLog() {}
     function disableLogs() {
       if (0 === disabledDepth) {
@@ -4875,9 +4872,11 @@
       this.onFatalError = void 0 === onFatalError ? noop : onFatalError;
       this.renderLifetimeController = null;
       this.formState = void 0 === formState ? null : formState;
-      this.requestContext = supportsRequestStorage
-        ? captureRequestContext(this)
-        : null;
+      this.dispatcher = DefaultAsyncDispatcher;
+      this.cache = null;
+      resumableState = localContext;
+      this.requestContext =
+        null === resumableState ? null : resumableState.capture(this);
       this.didWarnForKey = null;
     }
     function createRequest(
@@ -5091,11 +5090,12 @@
     }
     function resolveRequest() {
       if (currentRequest) return currentRequest;
-      if (supportsRequestStorage) {
-        var store = requestStorage.getStore();
-        if (store) return store;
-      }
-      return null;
+      var context = localContext;
+      return null !== context &&
+        (context = context.getStore()) &&
+        context.dispatcher === DefaultAsyncDispatcher
+        ? context
+        : null;
     }
     function pingTask(request, task) {
       request.pingedTasks.push(task);
@@ -9536,11 +9536,11 @@
     }
     function ensureCorrectIsomorphicReactVersion() {
       var isomorphicReactPackageVersion = React.version;
-      if ("19.3.0-canary-a1612768-20261130" !== isomorphicReactPackageVersion)
+      if ("19.3.0-canary-ad68f00c-20261219" !== isomorphicReactPackageVersion)
         throw Error(
           'Incompatible React versions: The "react" and "react-dom" packages must have the exact same version. Instead got:\n  - react:      ' +
             (isomorphicReactPackageVersion +
-              "\n  - react-dom:  19.3.0-canary-a1612768-20261130\nLearn more: https://react.dev/warnings/version-mismatch")
+              "\n  - react-dom:  19.3.0-canary-ad68f00c-20261219\nLearn more: https://react.dev/warnings/version-mismatch")
         );
     }
     var React = require("next/dist/compiled/react"),
@@ -11016,22 +11016,12 @@
             data[i] = REACT_MEMO_CACHE_SENTINEL;
           return data;
         },
-        useCacheRefresh: function () {
-          return unsupportedRefresh;
-        },
         useEffectEvent: function () {
           return throwOnUseEffectEventCall;
         }
       },
       currentResumableState = null,
       DefaultAsyncDispatcher = {
-        getCacheForType: function () {
-          throw Error("Not implemented.");
-        },
-        cacheSignal: function () {
-          throw Error("Not implemented.");
-        },
-        units: null,
         getOwner: function () {
           return null === currentTaskInDEV
             ? null
@@ -11099,6 +11089,18 @@
       POSTPONED = 5,
       CLOSED = 13,
       RENDER_ENDED = "The render ended.",
+      localContext = supportsRequestStorage
+        ? {
+            getDispatcher: function () {
+              var request = requestStorage.getStore();
+              return void 0 === request ? null : request.dispatcher;
+            },
+            getStore: function () {
+              return requestStorage.getStore();
+            },
+            capture: captureRequestContext
+          }
+        : null,
       currentRequest = null,
       didWarnAboutBadClass = {},
       didWarnAboutContextTypes = {},
@@ -11313,5 +11315,5 @@
         startWork(request);
       });
     };
-    exports.version = "19.3.0-canary-a1612768-20261130";
+    exports.version = "19.3.0-canary-ad68f00c-20261219";
   })();
