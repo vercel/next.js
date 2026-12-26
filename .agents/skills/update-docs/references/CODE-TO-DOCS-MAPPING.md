@@ -6,22 +6,22 @@ Maps Next.js source code directories to their corresponding documentation files.
 
 ### Components
 
-| Source Path                                      | Documentation Path                                      |
-| ------------------------------------------------ | ------------------------------------------------------- |
-| `packages/next/src/client/components/image.tsx`  | `docs/01-app/03-api-reference/02-components/image.mdx`  |
-| `packages/next/src/client/components/link.tsx`   | `docs/01-app/03-api-reference/02-components/link.mdx`   |
-| `packages/next/src/client/components/script.tsx` | `docs/01-app/03-api-reference/02-components/script.mdx` |
-| `packages/next/src/client/components/form.tsx`   | `docs/01-app/03-api-reference/02-components/form.mdx`   |
+| Source Path                                     | Documentation Path                                      |
+| ----------------------------------------------- | ------------------------------------------------------- |
+| `packages/next/src/client/components/image.tsx` | `docs/01-app/03-api-reference/02-components/image.mdx`  |
+| `packages/next/src/client/link.tsx`             | `docs/01-app/03-api-reference/02-components/link.mdx`   |
+| `packages/next/src/client/script.tsx`           | `docs/01-app/03-api-reference/02-components/script.mdx` |
+| `packages/next/src/client/form.tsx`             | `docs/01-app/03-api-reference/02-components/form.mdx`   |
 
 ### Functions
 
-| Source Path                                          | Documentation Path                                                |
-| ---------------------------------------------------- | ----------------------------------------------------------------- |
-| `packages/next/src/server/request/`                  | `docs/01-app/03-api-reference/04-functions/`                      |
-| `packages/next/src/server/lib/metadata/`             | `docs/01-app/03-api-reference/04-functions/generate-metadata.mdx` |
-| `packages/next/src/client/components/navigation.tsx` | `docs/01-app/03-api-reference/04-functions/use-router.mdx`        |
-| `packages/next/src/client/components/navigation.tsx` | `docs/01-app/03-api-reference/04-functions/use-pathname.mdx`      |
-| `packages/next/src/client/components/navigation.tsx` | `docs/01-app/03-api-reference/04-functions/use-search-params.mdx` |
+| Source Path                                         | Documentation Path                                                |
+| --------------------------------------------------- | ----------------------------------------------------------------- |
+| `packages/next/src/server/request/`                 | `docs/01-app/03-api-reference/04-functions/`                      |
+| `packages/next/src/lib/metadata/`                   | `docs/01-app/03-api-reference/04-functions/generate-metadata.mdx` |
+| `packages/next/src/client/components/navigation.ts` | `docs/01-app/03-api-reference/04-functions/use-router.mdx`        |
+| `packages/next/src/client/components/navigation.ts` | `docs/01-app/03-api-reference/04-functions/use-pathname.mdx`      |
+| `packages/next/src/client/components/navigation.ts` | `docs/01-app/03-api-reference/04-functions/use-search-params.mdx` |
 
 ### File Conventions
 
@@ -70,11 +70,11 @@ Maps Next.js source code directories to their corresponding documentation files.
 
 ### CLI Commands
 
-| Source Path                           | Documentation Path                                   |
-| ------------------------------------- | ---------------------------------------------------- |
-| `packages/next/src/cli/next-dev.ts`   | `docs/01-app/03-api-reference/06-cli/next-dev.mdx`   |
-| `packages/next/src/cli/next-build.ts` | `docs/01-app/03-api-reference/06-cli/next-build.mdx` |
-| `packages/next/src/cli/next-start.ts` | `docs/01-app/03-api-reference/06-cli/next-start.mdx` |
+| Source Path                           | Documentation Path                             |
+| ------------------------------------- | ---------------------------------------------- |
+| `packages/next/src/cli/next-dev.ts`   | `docs/01-app/03-api-reference/06-cli/next.mdx` |
+| `packages/next/src/cli/next-build.ts` | `docs/01-app/03-api-reference/06-cli/next.mdx` |
+| `packages/next/src/cli/next-start.ts` | `docs/01-app/03-api-reference/06-cli/next.mdx` |
 
 ## Finding Related Documentation
 
