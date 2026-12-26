@@ -1542,18 +1542,18 @@ describe('sendResponse', () => {
   it('verifies native ServerResponse methods across Node 20–26 shapes and rejects wrappers', () => {
     // Node 20 style OutgoingMessage.prototype.end (uses this.socket, not this[kSocket])
     const node20End = vm.runInNewContext(
-      '(function end(chunk, encoding, callback) { if (this.finished) { new ERR_STREAM_WRITE_AFTER_END(); } if (!this._header) { this._implicitHeader(); } return this; })'
+      "'use strict'; (function end(chunk, encoding, callback) { if (this.finished) { new ERR_STREAM_WRITE_AFTER_END(); } if (!this._header) { this._implicitHeader(); } return this; })"
     )
     // Node 22–26 style OutgoingMessage.prototype.end (uses this[kSocket])
     const node24End = vm.runInNewContext(
-      '(function end(chunk, encoding, callback) { if (this.finished) { new ERR_STREAM_WRITE_AFTER_END(); } if (this[kSocket]) { this[kSocket].cork(); } if (!this._header) { this._implicitHeader(); } return this; })'
+      "'use strict'; (function end(chunk, encoding, callback) { if (this.finished) { new ERR_STREAM_WRITE_AFTER_END(); } if (this[kSocket]) { this[kSocket].cork(); } if (!this._header) { this._implicitHeader(); } return this; })"
     )
     const userWrapper = function end(...args: unknown[]) {
       return args
     }
     const shimmerWrapped = Object.assign(
       vm.runInNewContext(
-        '(function end(chunk, encoding, callback) { ERR_STREAM_WRITE_AFTER_END; this._implicitHeader(); })'
+        "'use strict'; (function end(chunk, encoding, callback) { ERR_STREAM_WRITE_AFTER_END; this._implicitHeader(); })"
       ),
       { __wrapped: true }
     )
@@ -1574,13 +1574,20 @@ describe('sendResponse', () => {
         NATIVE_SERVER_RESPONSE_METHOD_TOKENS.end
       )
     ).toBe(true)
-    expect(
-      isUnmodifiedNativeServerResponseMethod(
-        http.ServerResponse.prototype.writeHead,
-        'writeHead',
-        NATIVE_SERVER_RESPONSE_METHOD_TOKENS.writeHead
-      )
-    ).toBe(true)
+    for (const method of [
+      'writeHead',
+      'end',
+      'setHeader',
+      'appendHeader',
+    ] as const) {
+      expect(
+        isUnmodifiedNativeServerResponseMethod(
+          http.ServerResponse.prototype[method],
+          method,
+          NATIVE_SERVER_RESPONSE_METHOD_TOKENS[method]
+        )
+      ).toBe(true)
+    }
     expect(
       isUnmodifiedNativeServerResponseMethod(
         userWrapper,
