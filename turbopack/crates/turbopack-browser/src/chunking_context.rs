@@ -12,11 +12,12 @@ use turbo_tasks_hash::HashAlgorithm;
 use turbopack_core::{
     asset::{Asset, AssetContent},
     chunk::{
-        AssetSuffix, Chunk, ChunkGroupResult, ChunkItem, ChunkItemOrBatchWithAsyncModuleInfo,
-        ChunkItemWithAsyncModuleInfo, ChunkLoadRetry, ChunkType, ChunkableModule, ChunkingConfig,
-        ChunkingConfigs, ChunkingContext, ContentHashing, CrossOrigin, EmitOption, EmitOptions,
-        EntryChunkGroupResult, EvaluatableAsset, EvaluatableAssets, HmrChunkListSource,
-        SourceMapSourceType, UnusedReferences, UrlBehavior, WorkerConfigurationOptions,
+        AssetSuffix, AsyncChunkingMode, Chunk, ChunkGroupResult, ChunkItem,
+        ChunkItemOrBatchWithAsyncModuleInfo, ChunkItemWithAsyncModuleInfo, ChunkLoadRetry,
+        ChunkType, ChunkableModule, ChunkingConfig, ChunkingConfigs, ChunkingContext,
+        ContentHashing, CrossOrigin, EmitOption, EmitOptions, EntryChunkGroupResult,
+        EvaluatableAsset, EvaluatableAssets, HmrChunkListSource, SourceMapSourceType,
+        UnusedReferences, UrlBehavior, WorkerConfigurationOptions,
         availability_info::AvailabilityInfo,
         chunk_group::{MakeChunkGroupResult, make_chunk_group},
         chunk_id_strategy::ModuleIdStrategy,
@@ -85,8 +86,8 @@ impl BrowserChunkingContextBuilder {
         self
     }
 
-    pub fn nested_async_availability(mut self, enable_nested_async_availability: bool) -> Self {
-        self.chunking_context.enable_nested_async_availability = enable_nested_async_availability;
+    pub fn async_chunking_mode(mut self, async_chunking_mode: AsyncChunkingMode) -> Self {
+        self.chunking_context.async_chunking_mode = async_chunking_mode;
         self
     }
 
@@ -384,8 +385,8 @@ pub struct BrowserChunkingContext {
     default_url_behavior: Option<UrlBehavior>,
     /// Enable HMR for this chunking
     enable_hot_module_replacement: bool,
-    /// Enable nested async availability for this chunking
-    enable_nested_async_availability: bool,
+    /// How async chunk groups are created when they are reached through other async chunk groups
+    async_chunking_mode: AsyncChunkingMode,
     /// Enable module merging
     enable_module_merging: bool,
     /// Enable dynamic chunk content loading.
@@ -478,7 +479,7 @@ impl BrowserChunkingContext {
                 url_behaviors: Default::default(),
                 default_url_behavior: None,
                 enable_hot_module_replacement: false,
-                enable_nested_async_availability: false,
+                async_chunking_mode: AsyncChunkingMode::Flat,
                 enable_module_merging: false,
                 enable_dynamic_chunk_content_loading: false,
                 debug_ids: false,
@@ -888,8 +889,13 @@ impl ChunkingContext for BrowserChunkingContext {
     }
 
     #[turbo_tasks::function]
-    fn is_nested_async_availability_enabled(&self) -> Vc<bool> {
-        Vc::cell(self.enable_nested_async_availability)
+    fn async_chunking_mode(&self) -> Vc<AsyncChunkingMode> {
+        self.async_chunking_mode.cell()
+    }
+
+    #[turbo_tasks::function]
+    fn is_chunk_content_hashing_enabled(&self) -> Vc<bool> {
+        Vc::cell(self.chunk_content_hashing.is_some())
     }
 
     #[turbo_tasks::function]

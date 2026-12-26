@@ -46,6 +46,7 @@ import type { ZodError } from 'next/dist/compiled/zod'
 import { hasNextSupport } from '../server/ci-info'
 import { transpileConfig } from '../build/next-config-ts/transpile-config'
 import { dset } from '../shared/lib/dset'
+import { isPlainObject } from '../shared/lib/is-plain-object'
 import { cloneObject } from './lib/clone-object'
 import { deepFreeze, deepFreezePlainValues } from '../shared/lib/deep-freeze'
 import { HTML_LIMITED_BOT_UA_RE_STRING } from '../shared/lib/router/utils/is-bot'
@@ -328,6 +329,64 @@ function checkDeprecations(
   }
 }
 
+const REMOVED_NESTED_ASYNC_CHUNKING_OPTIONS = [
+  ['turbopackClientSideNestedAsyncChunking', 'asyncChunkingMode'],
+  ['turbopackServerSideNestedAsyncChunking', 'serverAsyncChunkingMode'],
+] as const
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return isPlainObject(value)
+}
+
+/**
+ * `experimental.turbopackClientSideNestedAsyncChunking` and
+ * `experimental.turbopackServerSideNestedAsyncChunking` have been replaced by
+ * `experimental.turbopackChunking.asyncChunkingMode` and
+ * `experimental.turbopackChunking.serverAsyncChunkingMode`. Warns about the old options and maps
+ * them onto the new ones (`true` to `'nested'`, `false` to `'flat'`), unless the new option is set
+ * too. Mutates `userConfig`, which must be a copy of the user's config.
+ */
+export function migrateRemovedNestedAsyncChunkingOptions(
+  userConfig: NextConfig,
+  configFileName: string,
+  silent: boolean,
+  warnOnce: (message: string) => void
+): void {
+  // The removed options are no longer part of `ExperimentalConfig`.
+  const experimental: unknown = userConfig.experimental
+  if (!isPlainRecord(experimental)) {
+    return
+  }
+  for (const [oldKey, newKey] of REMOVED_NESTED_ASYNC_CHUNKING_OPTIONS) {
+    if (!Object.hasOwn(experimental, oldKey)) {
+      continue
+    }
+    const value = experimental[oldKey]
+    if (!silent) {
+      warnOnce(
+        `\`experimental.${oldKey}\` has been removed. Use \`experimental.turbopackChunking.${newKey}\` (\`'nested'\`, \`'flat'\` or \`'single'\`) instead in ${configFileName}. \`true\` corresponds to \`'nested'\` and \`false\` to \`'flat'\`.`
+      )
+    }
+    const turbopackChunking = experimental.turbopackChunking
+    if (turbopackChunking === undefined) {
+      if (typeof value === 'boolean') {
+        experimental.turbopackChunking = {
+          [newKey]: value ? 'nested' : 'flat',
+        }
+      }
+    } else if (!isPlainRecord(turbopackChunking)) {
+      // Leave the invalid `turbopackChunking` value to schema validation.
+      continue
+    } else if (
+      typeof value === 'boolean' &&
+      turbopackChunking[newKey] === undefined
+    ) {
+      turbopackChunking[newKey] = value ? 'nested' : 'flat'
+    }
+    delete experimental[oldKey]
+  }
+}
+
 export function warnOptionHasBeenMovedOutOfExperimental(
   config: NextConfig,
   oldExperimentalKey: string,
@@ -411,6 +470,12 @@ function assignDefaultsAndValidate(
   { skipBundlerValidation = false } = {}
 ): NextConfigComplete {
   const configFileName = userConfig.configFileName
+  migrateRemovedNestedAsyncChunkingOptions(
+    userConfig,
+    configFileName,
+    silent,
+    configLog.warnOnce
+  )
   // TODO(as-any): pre-existing cast, not yet reviewed
   // eslint-disable-next-line @next/internal/no-as-any
   if (typeof (userConfig as any).exportTrailingSlash !== 'undefined') {
@@ -2433,6 +2498,16 @@ async function loadConfigImpl(
           continue
         }
 
+        if (
+          REMOVED_NESTED_ASYNC_CHUNKING_OPTIONS.some(
+            ([oldKey]): boolean => name === (oldKey as string)
+          )
+        ) {
+          // Mapped onto `turbopackChunking` with a warning, see
+          // `migrateRemovedNestedAsyncChunkingOptions`.
+          continue
+        }
+
         addConfiguredExperimentalFeature(
           configuredExperimentalFeatures,
           name,
@@ -2486,6 +2561,13 @@ async function loadConfigImpl(
         `\`experimental.turbopackChunkingHeuristics\` has been renamed to \`experimental.turbopackChunking\`. Please update your ${configFileName} file accordingly.`
       )
     }
+
+    migrateRemovedNestedAsyncChunkingOptions(
+      userConfig,
+      configFileName,
+      silent,
+      configLog.warnOnce
+    )
 
     // Always validate the config against schema in non minimal mode
     if (!process.env.NEXT_MINIMAL && !silent) {

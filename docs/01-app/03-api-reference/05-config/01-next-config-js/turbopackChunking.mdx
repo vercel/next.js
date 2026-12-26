@@ -189,6 +189,45 @@ const nextConfig = {
 module.exports = nextConfig
 ```
 
+## Async Chunking
+
+Each dynamic `import()` (including `next/dynamic`) loads an async chunk group. These options
+control how Turbopack creates async chunk groups that are reached through other async chunk
+groups:
+
+- **`asyncChunkingMode`**: for client (browser) chunks. Defaults to `'flat'` in development and
+  `'nested'` in production builds.
+- **`serverAsyncChunkingMode`**: for server (Node.js and Edge runtime) chunks, where download
+  size matters less. Defaults to `'flat'` in development and `'single'` in production builds.
+
+Both accept the following values:
+
+| Value      | Async chunk groups                                                                                                                                         | Trade-off                                                                                                                     |
+| ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `'nested'` | Each path through dynamic imports can get its own async chunk groups, which leave out everything that is already loaded on that path.                      | A dynamic import downloads only what it needs. Computing all paths can be slow and use a lot of memory in large applications. |
+| `'flat'`   | One level of async chunk groups per page: each dynamic import gets one async chunk group per page, which only leaves out what the page has already loaded. | Fast to compute. A nested dynamic import might download modules that are already loaded.                                      |
+| `'single'` | Usually one async chunk group per dynamic import target, shared by all pages and paths, which leaves out what is loaded on every path to it.               | Fast to compute, with the fewest async chunk groups. A dynamic import might download modules that are already loaded.         |
+
+```js filename="next.config.js"
+/** @type {import('next').NextConfig} */
+const nextConfig = {
+  experimental: {
+    turbopackChunking: {
+      asyncChunkingMode: 'single',
+      serverAsyncChunkingMode: 'nested',
+    },
+  },
+}
+
+module.exports = nextConfig
+```
+
+> **Good to know**: In production builds, client chunk file names are hashes of the chunk content.
+> With `asyncChunkingMode: 'flat'` or `'single'`, client chunks that load each other through a
+> cycle of dynamic imports are therefore emitted in two variants (one that is loaded from outside
+> the cycle, and one that is loaded from inside it), so that no chunk file name depends on itself.
+> This doesn't apply to development or to server chunks, whose file names aren't content hashes.
+
 <AppOnly>
 
 ## Component Chunks

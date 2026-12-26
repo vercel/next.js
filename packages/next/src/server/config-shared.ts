@@ -564,6 +564,11 @@ export interface DeprecatedConfig {
   looseRouteMatching?: true
 }
 
+/**
+ * How Turbopack creates async chunk groups, see `experimental.turbopackChunking.asyncChunkingMode`.
+ */
+export type TurbopackAsyncChunkingMode = 'nested' | 'flat' | 'single'
+
 export interface ExperimentalConfig {
   /** Enable native Go route handlers and proxies. Requires Turbopack. */
   goRoutes?: boolean
@@ -1103,6 +1108,30 @@ export interface ExperimentalConfig {
      * (40 KB). Doesn't apply to Edge runtime chunks.
      */
     maxMergeServerChunkSize?: number
+    /**
+     * How Turbopack creates the async chunk groups that `import()` loads, for client (browser)
+     * chunks:
+     *
+     * - `'nested'`: each path through `import()`s can get its own async chunk groups, which
+     *   leave out everything that is already loaded on that path. An `import()` downloads only
+     *   what it needs. This computes all possible paths through `import()`s in the application,
+     *   which can be slow and memory-intensive for large applications.
+     * - `'flat'`: one level of async chunk groups per page: a nested `import()` gets one async
+     *   chunk group per page, which only leaves out what the page has loaded. A nested
+     *   `import()` might download more than it needs.
+     * - `'single'`: one async chunk group per `import()` target, shared by all pages and paths,
+     *   which leaves out what is loaded on every path to it. An `import()` might download more
+     *   than it needs. Much faster to compute than `'nested'`. A few cases still get more than
+     *   one variant, e.g. targets in an `import()` cycle with content-hashed chunk names.
+     *
+     * Defaults to `'flat'` in development and `'nested'` in production builds.
+     */
+    asyncChunkingMode?: TurbopackAsyncChunkingMode
+    /**
+     * Like `asyncChunkingMode`, but for server (Node.js and edge) chunks, where download size
+     * matters less. Defaults to `'flat'` in development and `'single'` in production builds.
+     */
+    serverAsyncChunkingMode?: TurbopackAsyncChunkingMode
   }
 
   /**
@@ -1135,18 +1164,6 @@ export interface ExperimentalConfig {
    * ```
    */
   turbopackWorkerAssetPrefix?: string
-
-  /**
-   * Enable nested async chunking for client side assets. Defaults to true in build mode and false in dev mode.
-   * This optimization computes all possible paths through dynamic imports in the applications to figure out the modules needed at dynamic imports for every path.
-   */
-  turbopackClientSideNestedAsyncChunking?: boolean
-
-  /**
-   * Enable nested async chunking for server side assets. Defaults to false in dev and build mode.
-   * This optimization computes all possible paths through dynamic imports in the applications to figure out the modules needed at dynamic imports for every path.
-   */
-  turbopackServerSideNestedAsyncChunking?: boolean
 
   /**
    * Compile client dynamic import targets when they are first used in development.

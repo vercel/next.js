@@ -37,11 +37,11 @@ use turbo_tasks_hash::{HashAlgorithm, deterministic_hash};
 use turbopack_core::{
     asset::{Asset, AssetContent},
     chunk::{
-        ChunkGroupResult, ChunkItem, ChunkItemExt, ChunkableModule, ChunkingConfigs,
-        ChunkingContext, EmitOptions, EntryChunkGroupResult, EvaluatableAsset, HmrChunkListSource,
-        ModuleId, SourceMapSourceType, UnusedReferences, UrlBehavior, WorkerConfigurationOptions,
-        availability_info::AvailabilityInfo, chunk_id_strategy::ModuleIdStrategy,
-        worker_type::WorkerType,
+        AsyncChunkingMode, ChunkGroupResult, ChunkItem, ChunkItemExt, ChunkableModule,
+        ChunkingConfigs, ChunkingContext, EmitOptions, EntryChunkGroupResult, EvaluatableAsset,
+        HmrChunkListSource, ModuleId, SourceMapSourceType, UnusedReferences, UrlBehavior,
+        WorkerConfigurationOptions, availability_info::AvailabilityInfo,
+        chunk_id_strategy::ModuleIdStrategy, worker_type::WorkerType,
     },
     context::AssetContext,
     environment::{ChunkLoading, Environment},
@@ -1262,11 +1262,8 @@ impl ChunkingContext for UseCacheContentHashChunkingContext {
     }
 
     #[turbo_tasks::function]
-    fn is_nested_async_availability_enabled(self: Vc<Self>) -> Result<Vc<bool>> {
-        bail!(
-            "is_nested_async_availability_enabled should not be called in \
-             UseCacheContentHashChunkingContext"
-        )
+    fn async_chunking_mode(self: Vc<Self>) -> Result<Vc<AsyncChunkingMode>> {
+        bail!("async_chunking_mode should not be called in UseCacheContentHashChunkingContext")
     }
 
     #[turbo_tasks::function]

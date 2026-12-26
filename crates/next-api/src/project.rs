@@ -2004,9 +2004,9 @@ impl Project {
             source_map_generation_options: self.client_source_map_generation_options(),
             no_mangling: self.no_mangling(),
             scope_hoisting: self.next_config().turbo_scope_hoisting(self.next_mode()),
-            nested_async_chunking: self
+            async_chunking_mode: self
                 .next_config()
-                .turbo_nested_async_chunking(self.next_mode(), true),
+                .turbo_async_chunking_mode(self.next_mode(), true),
             shared_runtime: self.next_config().turbo_shared_runtime(self.next_mode()),
             external_browser_runtime: self.next_config().enable_external_browser_runtime(),
             support_module_federation: self.next_config().turbopack_module_federation_enabled(),
@@ -2107,9 +2107,9 @@ impl Project {
             source_map_generation_options: self.server_source_map_generation_options(),
             no_mangling: self.no_mangling(),
             scope_hoisting: self.next_config().turbo_scope_hoisting(self.next_mode()),
-            nested_async_chunking: self
+            async_chunking_mode: self
                 .next_config()
-                .turbo_nested_async_chunking(self.next_mode(), false),
+                .turbo_async_chunking_mode(self.next_mode(), false),
             debug_ids: self.next_config().turbopack_debug_ids(),
             client_root: self.client_relative_path().owned().await?,
             client_static_folder_name: self
@@ -2158,9 +2158,9 @@ impl Project {
             source_map_generation_options: self.server_source_map_generation_options(),
             no_mangling: self.no_mangling(),
             scope_hoisting: self.next_config().turbo_scope_hoisting(self.next_mode()),
-            nested_async_chunking: self
+            async_chunking_mode: self
                 .next_config()
-                .turbo_nested_async_chunking(self.next_mode(), false),
+                .turbo_async_chunking_mode(self.next_mode(), false),
             client_root: self.client_relative_path().owned().await?,
             client_static_folder_name: self
                 .next_config()
