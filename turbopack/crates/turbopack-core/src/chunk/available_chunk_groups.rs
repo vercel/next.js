@@ -394,21 +394,25 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn merged_chunk_group_with_unknown_parent_is_an_error() {
+    async fn chunk_group_with_unknown_parent_is_an_error() {
         // A key can carry a parent index from another (e.g. newer) `ChunkGroupInfo` than `keys`.
-        for key in [isolated_merged(1, "x"), shared_merged(1, "x")] {
+        let nested_entry = ChunkGroupKey::NestedEntry {
+            parent: ChunkGroupId::from(1),
+            entries: vec![],
+        };
+        for key in [isolated_merged(1, "x"), shared_merged(1, "x"), nested_entry] {
             let keys = OrderedAutoSet::from_iter([key]);
             let error = keys
                 .get_index(0)
                 .unwrap()
                 .ident_str(&keys)
                 .await
-                .expect_err("an unknown merged parent must be reported as an error");
+                .expect_err("an unknown parent must be reported as an error");
 
             assert!(
                 error
                     .to_string()
-                    .contains("parent chunk group 1 of a merged chunk group"),
+                    .contains("parent chunk group 1 is not a known chunk group"),
                 "unexpected error: {error:?}"
             );
         }

@@ -4922,6 +4922,300 @@ pub mod tests {
         .unwrap();
     }
 
+    // ---- nested entries ----
+
+    #[turbo_tasks::value]
+    struct NestedEntryTestReport {
+        /// One line per chunk group, in index order: its identity, name hash and heuristics.
+        chunk_groups: Vec<RcStr>,
+        /// `collecting module in [entry modules]: collected modules`
+        collected: Vec<RcStr>,
+    }
+
+    /// Builds a graph of these modules:
+    ///
+    /// ```text
+    /// page -async-> lazy
+    ///  |-emitted-> emit         (only if `with_collector`)
+    ///  |-per entry-> collect    (only if `with_collector`)
+    /// app1, app2 (no references)
+    /// ```
+    ///
+    /// A collecting module must only be reachable from one entry, so use `with_collector` only when
+    /// `page` is registered once.
+    ///
+    /// Each of `entries` is a path of modules: the last one is registered as an entry, nested in
+    /// the ones before it (outermost first). Its heuristics are the cluster `path length` and high
+    /// priority if it is nested. The entries from index `second_graph_start` on are in a second
+    /// graph of the same [`ModuleGraph`].
+    #[turbo_tasks::function(operation, root)]
+    async fn nested_entry_test_report(
+        entries: Vec<Vec<RcStr>>,
+        second_graph_start: usize,
+        with_collector: bool,
+    ) -> Result<Vc<NestedEntryTestReport>> {
+        let fs = VirtualFileSystem::new_with_name(rcstr!("test"));
+        let root = fs.root().await?;
+        let repo = TestRepo::new_with_chunking_types(
+            &root,
+            [(
+                "page.js",
+                if with_collector {
+                    vec!["lazy.js", "emit.js", "collect.js"]
+                } else {
+                    vec!["lazy.js"]
+                },
+            )],
+            [
+                ("page.js", "lazy.js", test_chunking_type("async")),
+                ("page.js", "emit.js", test_chunking_type("emitted")),
+                ("page.js", "collect.js", test_chunking_type("per-entry")),
+            ],
+        );
+        let mut graph_entries = Vec::new();
+        for path in &entries {
+            let mut entry = None;
+            for (depth, name) in path.iter().enumerate() {
+                let modules = vec![mock_module(root.join(name)?, repo).to_resolved().await?];
+                // Only the heuristics of the registered entry itself may count.
+                let heuristics = if depth + 1 == path.len() {
+                    EntryHeuristics {
+                        clusters: vec![path.len() as u16],
+                        high_priority: path.len() > 1,
+                    }
+                } else {
+                    EntryHeuristics {
+                        clusters: vec![9],
+                        high_priority: true,
+                    }
+                };
+                entry = Some(match entry {
+                    None => ChunkGroupEntry::Entry {
+                        modules,
+                        heuristics,
+                    },
+                    Some(parent) => ChunkGroupEntry::NestedEntry {
+                        parent: Box::new(parent),
+                        modules,
+                        heuristics,
+                    },
+                });
+            }
+            graph_entries.push(entry.context("empty path")?);
+        }
+        let second = graph_entries.split_off(second_graph_start.min(graph_entries.len()));
+        let first_graph = SingleModuleGraph::new_with_entries(
+            GraphEntries::from_chunk_groups(graph_entries).resolved_cell(),
+            ModuleGraphOptions::default(),
+        );
+        let mut graphs = vec![first_graph];
+        if !second.is_empty() {
+            graphs.push(SingleModuleGraph::new_with_entries_visited(
+                GraphEntries::from_chunk_groups(second).resolved_cell(),
+                VisitedModules::from_graph(first_graph),
+                ModuleGraphOptions::default(),
+            ));
+        }
+        let module_graph = ModuleGraph::from_graphs(graphs, None).connect();
+
+        let info = module_graph.chunk_group_info();
+        let chunk_groups = info.chunk_groups().await?;
+        let hashes = info.chunk_group_ident_hashes().await?;
+        let idents = info.chunk_group_idents().await?;
+        let heuristics = info.await?.chunking_heuristics.await?;
+        let keys = chunk_groups
+            .iter()
+            .map(|group| group.key())
+            .collect::<turbo_tasks::OrderedAutoSet<_>>();
+        assert_eq!(idents.len(), chunk_groups.len());
+        assert_eq!(keys.len(), chunk_groups.len());
+
+        let mut lines = Vec::new();
+        for (index, key) in keys.iter().enumerate() {
+            // key -> index -> identity -> index
+            assert_eq!(info.get_index_of(key.clone()).await?, index);
+            let ident = *info
+                .chunk_group_key_to_ident()
+                .get(key)
+                .await?
+                .context("key without identity")?;
+            assert_eq!(ident, idents[index]);
+            assert_eq!(
+                info.chunk_group_ident_to_index()
+                    .get(&ident)
+                    .await?
+                    .as_deref(),
+                Some(&(index as u32))
+            );
+            lines.push(
+                format!(
+                    "{} | {} | {:x} | {:?} {}",
+                    key.ident_str(&keys).await?,
+                    ident.describe().await?,
+                    hashes[index],
+                    heuristics.clusters[index],
+                    heuristics.priority_routes.contains(index as u32),
+                )
+                .into(),
+            );
+        }
+
+        let names = async |modules: &[ResolvedVc<Box<dyn Module>>]| -> Result<String> {
+            let mut names = Vec::new();
+            for module in modules {
+                names.push(module.ident().await?.path.path.to_string());
+            }
+            Ok(names.join(","))
+        };
+        let mut collected = Vec::new();
+        for (module, groups) in module_graph.collected_modules().await?.iter() {
+            for (entry_modules, references) in groups {
+                let targets = references.iter().map(|(_, m)| *m).collect::<Vec<_>>();
+                collected.push(
+                    format!(
+                        "{} in [{}]: {}",
+                        names(&[*module]).await?,
+                        names(entry_modules).await?,
+                        names(&targets).await?
+                    )
+                    .into(),
+                );
+            }
+        }
+
+        Ok(NestedEntryTestReport {
+            chunk_groups: lines,
+            collected,
+        }
+        .cell())
+    }
+
+    fn entry_paths(paths: &[&[&str]]) -> Vec<Vec<RcStr>> {
+        paths
+            .iter()
+            .map(|path| path.iter().map(|name| RcStr::from(*name)).collect())
+            .collect()
+    }
+
+    /// The same page as an entry and nested in two different entries are three chunk groups. Their
+    /// identities and heuristics don't depend on the order the entries are registered in, although
+    /// the indices, including the ones of the parents, do.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_nested_entry_identity() {
+        run_turbo_test(async {
+            let report = async |paths: &[&[&str]], second_graph_start| {
+                nested_entry_test_report(entry_paths(paths), second_graph_start, false)
+                    .read_strongly_consistent()
+                    .await
+            };
+            let first = report(
+                &[
+                    &["app1.js"],
+                    &["app2.js"],
+                    &["page.js"],
+                    &["app1.js", "page.js"],
+                    &["app2.js", "page.js"],
+                ],
+                usize::MAX,
+            )
+            .await?;
+            let find = |prefix: &str| {
+                let mut matches = first.chunk_groups.iter().filter(|l| l.starts_with(prefix));
+                let line = matches
+                    .next()
+                    .unwrap_or_else(|| panic!("no {prefix} in {:#?}", first.chunk_groups));
+                assert!(matches.next().is_none(), "two chunk groups {prefix}");
+                line.as_str()
+            };
+            let page = "[\"[test]/page.js\"]";
+            let plain = find(&format!("Entry({page})"));
+            assert!(plain.ends_with("| [1] false"), "{plain}");
+            for app in ["app1.js", "app2.js"] {
+                let nested = find(&format!(
+                    "NestedEntry {{ parent: Entry([\"[test]/{app}\"]), entries: {page} }}"
+                ));
+                assert!(nested.ends_with("| [2] true"), "{nested}");
+                assert!(
+                    nested.contains(&format!(
+                        "| nested entry chunk group of [[test]/page.js] in entry chunk group of \
+                         [[test]/{app}] |"
+                    )),
+                    "{nested}"
+                );
+            }
+
+            // Reordered, with each nested entry before its parent, and split into two graphs.
+            let sorted = |report: &NestedEntryTestReport| {
+                let mut lines = report.chunk_groups.clone();
+                lines.sort();
+                lines
+            };
+            for second_graph_start in [usize::MAX, 2] {
+                let other = report(
+                    &[
+                        &["app2.js", "page.js"],
+                        &["app1.js", "page.js"],
+                        &["page.js"],
+                        &["app2.js"],
+                        &["app1.js"],
+                    ],
+                    second_graph_start,
+                )
+                .await?;
+                assert_ne!(first.chunk_groups, other.chunk_groups);
+                assert_eq!(sorted(&first), sorted(&other));
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_nested_entry_collects_emitted_modules() {
+        run_turbo_test(async {
+            let report = nested_entry_test_report(
+                entry_paths(&[&["app1.js"], &["app1.js", "page.js"]]),
+                usize::MAX,
+                true,
+            )
+            .read_strongly_consistent()
+            .await?;
+            assert_eq!(
+                report.collected,
+                vec![rcstr!("collect.js in [page.js]: emit.js")]
+            );
+            Ok(())
+        })
+        .await
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_nested_entry_requires_registered_parent() {
+        run_turbo_test(async {
+            for paths in [
+                // The parent isn't registered at all.
+                &[&["app1.js", "page.js"][..]][..],
+                // The parent is only registered nested in another entry.
+                &[
+                    &["app2.js"],
+                    &["app2.js", "app1.js"],
+                    &["app1.js", "page.js"],
+                ],
+            ] {
+                let Err(error) = nested_entry_test_report(entry_paths(paths), usize::MAX, false)
+                    .read_strongly_consistent()
+                    .await
+                else {
+                    panic!("{paths:?} must be rejected");
+                };
+                let error = format!("{error:?}");
+                assert!(error.contains("is not registered as an entry"), "{error}");
+            }
+            Ok(())
+        })
+        .await
+    }
+
     // ---- merge-tagged self-references ----
 
     /// A module with a merge-tagged isolated self-reference, reached from the entry and from an
