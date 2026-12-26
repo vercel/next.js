@@ -447,6 +447,8 @@ export function SearchField({ query }) {
 
 The [page](/docs/app/api-reference/file-conventions/page#searchparams-optional) passes the current `query` search param to `SearchField`. When the query changes in another way, such as through a link or the browser's back button, the field updates with it. `router.replace` doesn't add a history entry for each keystroke.
 
+The page reads `searchParams` before it renders the field, so with [Cache Components](/docs/app/getting-started/caching) the field is not part of the static shell. To show it with its value on the first paint, see [preventing flash for search fields](/docs/app/guides/preventing-flash-before-hydration#search-fields).
+
 ## Version History
 
 | Version   | Changes                       |

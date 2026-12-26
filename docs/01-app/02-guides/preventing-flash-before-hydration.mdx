@@ -42,7 +42,7 @@ Some common approaches to this problem:
 - Updating state in `useEffect` after hydration avoids the error but can introduce a visible flash and adds a render.
 - Rendering only on the server means giving up on client-specific formatting entirely.
 
-Using an **inline script** that runs synchronously as the browser parses the HTML, you can update the DOM **before the first paint**. This guide covers dates, themes, and persisted UI state.
+Using an **inline script** that runs synchronously as the browser parses the HTML, you can update the DOM **before the first paint**. This guide covers dates, themes, persisted UI state, and search fields.
 
 ## Example
 
@@ -518,6 +518,136 @@ export function Accordion() {
 ```
 
 The inline script and the lazy `useState` initializer both read from `localStorage`. They always agree, so React's initial state matches the DOM.
+
+## Search fields
+
+A search field often shows a value from the URL, such as `/search?query=shoes`. The search params aren't known when a page is [prerendered](/docs/app/glossary#prerendering), so a field that receives its value from the server is not part of the static shell. To show the field with its value on the first paint, render an uncontrolled input in the shell and fill it with an inline script:
+
+```tsx filename="app/components/search-field.tsx" switcher
+'use client'
+
+import {
+  startTransition,
+  Suspense,
+  useId,
+  useLayoutEffect,
+  useRef,
+  type RefObject,
+} from 'react'
+import { useRouter, useSearchParams } from 'next/navigation'
+import { InlineScript } from './inline-script'
+
+export function SearchField() {
+  const router = useRouter()
+  const id = useId()
+  const inputRef = useRef<HTMLInputElement>(null)
+
+  return (
+    <>
+      <input
+        ref={inputRef}
+        id={id}
+        type="search"
+        aria-label="Search"
+        suppressHydrationWarning
+        onChange={(event) => {
+          const query = event.target.value
+          startTransition(() => {
+            router.replace(`/search?query=${encodeURIComponent(query)}`, {
+              scroll: false,
+            })
+          })
+        }}
+      />
+      <Suspense>
+        <SyncQuery inputRef={inputRef} />
+      </Suspense>
+      <InlineScript
+        html={`{var n=document.getElementById("${id}");if(n)n.value=new URLSearchParams(location.search).get("query")??""}`}
+      />
+    </>
+  )
+}
+
+function SyncQuery({
+  inputRef,
+}: {
+  inputRef: RefObject<HTMLInputElement | null>
+}) {
+  const query = useSearchParams().get('query') ?? ''
+
+  useLayoutEffect(() => {
+    const input = inputRef.current
+    // Keep what the user is typing
+    if (input && input !== document.activeElement) input.value = query
+  }, [inputRef, query])
+
+  return null
+}
+```
+
+```jsx filename="app/components/search-field.js" switcher
+'use client'
+
+import {
+  startTransition,
+  Suspense,
+  useId,
+  useLayoutEffect,
+  useRef,
+} from 'react'
+import { useRouter, useSearchParams } from 'next/navigation'
+import { InlineScript } from './inline-script'
+
+export function SearchField() {
+  const router = useRouter()
+  const id = useId()
+  const inputRef = useRef(null)
+
+  return (
+    <>
+      <input
+        ref={inputRef}
+        id={id}
+        type="search"
+        aria-label="Search"
+        suppressHydrationWarning
+        onChange={(event) => {
+          const query = event.target.value
+          startTransition(() => {
+            router.replace(`/search?query=${encodeURIComponent(query)}`, {
+              scroll: false,
+            })
+          })
+        }}
+      />
+      <Suspense>
+        <SyncQuery inputRef={inputRef} />
+      </Suspense>
+      <InlineScript
+        html={`{var n=document.getElementById("${id}");if(n)n.value=new URLSearchParams(location.search).get("query")??""}`}
+      />
+    </>
+  )
+}
+
+function SyncQuery({ inputRef }) {
+  const query = useSearchParams().get('query') ?? ''
+
+  useLayoutEffect(() => {
+    const input = inputRef.current
+    // Keep what the user is typing
+    if (input && input !== document.activeElement) input.value = query
+  }, [inputRef, query])
+
+  return null
+}
+```
+
+- **Hard navigation:** The script fills the input during HTML parsing.
+- **Client-side navigation:** The script is ignored. `SyncQuery` reads [`useSearchParams`](/docs/app/api-reference/functions/use-search-params) and updates the input when a link or the browser's back button changes the query. The [`<Suspense>`](https://react.dev/reference/react/Suspense) boundary keeps the input itself in the static shell.
+
+If the field can appear once the server has read the search params, use a controlled input with `useOptimistic` instead. See [updating `searchParams` while typing](/docs/app/api-reference/functions/use-search-params#updating-searchparams-while-typing).
 
 ## Re-applying attributes in development
 
