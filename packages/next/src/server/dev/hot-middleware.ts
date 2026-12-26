@@ -233,7 +233,7 @@ export class WebpackHotMiddleware {
         devIndicatorServerState.disabledUntil = 0
       }
 
-      this.publish({
+      this.publishToClient(client, {
         type: HMR_MESSAGE_SENT_TO_BROWSER.SYNC,
         hash: stats.hash!,
         errors: [...(stats.errors || []), ...(middlewareStats.errors || [])],
