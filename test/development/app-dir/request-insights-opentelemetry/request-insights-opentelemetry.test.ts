@@ -165,9 +165,14 @@ describe.each(sdks)('request insights with OpenTelemetry SDK %s', (_, sdk) => {
         return {
           label: row?.querySelector('.request-insights-span-attribute-label')
             ?.textContent,
+          inspectorText:
+            root?.querySelector('.request-insights-trace-inspector')
+              ?.textContent ?? '',
         }
       })
       expect(state.label).toBe('GET account:123')
+      expect(state.inspectorText).toContain('db.pool.idle')
+      expect(state.inspectorText).toContain('GET account:123')
     })
   })
 })
