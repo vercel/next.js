@@ -9,6 +9,13 @@ export const styles: Record<string, React.CSSProperties> = {
     flexDirection: 'column',
     alignItems: 'center',
     justifyContent: 'center',
+    // The page colors live on this container instead of a global `body {}`
+    // rule: when the router keeps a past page offscreen (React Activity), the
+    // retained DOM's global stylesheet would still recolor the body of the
+    // page the user navigated to (#103767). A display:none container takes
+    // its own styles out of effect with it.
+    color: '#000',
+    background: '#fff',
   },
 
   desc: {

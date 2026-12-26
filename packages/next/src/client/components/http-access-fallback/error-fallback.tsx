@@ -12,24 +12,24 @@ export function HTTPAccessErrorFallback({
       {/* <head> */}
       <title>{`${status}: ${message}`}</title>
       {/* </head> */}
-      <div style={styles.error}>
+      <div className="next-error-container" style={styles.error}>
         <div>
           <style
             dangerouslySetInnerHTML={{
               /* Minified CSS from
-                body { margin: 0; color: #000; background: #fff; }
+                body { margin: 0; }
                 .next-error-h1 {
                   border-right: 1px solid rgba(0, 0, 0, .3);
                 }
 
                 @media (prefers-color-scheme: dark) {
-                  body { color: #fff; background: #000; }
+                  .next-error-container { color: #fff; background: #000; }
                   .next-error-h1 {
                     border-right: 1px solid rgba(255, 255, 255, .3);
                   }
                 }
               */
-              __html: `body{color:#000;background:#fff;margin:0}.next-error-h1{border-right:1px solid rgba(0,0,0,.3)}@media (prefers-color-scheme:dark){body{color:#fff;background:#000}.next-error-h1{border-right:1px solid rgba(255,255,255,.3)}}`,
+              __html: `body{margin:0}.next-error-h1{border-right:1px solid rgba(0,0,0,.3)}@media (prefers-color-scheme:dark){.next-error-container{color:#fff;background:#000}.next-error-h1{border-right:1px solid rgba(255,255,255,.3)}}`,
             }}
           />
           <h1 className="next-error-h1" style={styles.h1}>

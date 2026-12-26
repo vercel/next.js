@@ -96,4 +96,25 @@ describe('app dir - not found with default 404 page', () => {
     await browser.waitForElementByCss('.group-root-layout')
     expect(await browser.elementByCss('.next-error-h1').text()).toBe('404')
   })
+
+  it('should not leak the default 404 styles into the page navigated back to', async () => {
+    const browser = await next.browser('/')
+
+    await browser.elementByCss('#navigate-not-found').click()
+    await browser.waitForElementByCss('.next-error-h1')
+
+    // Go back home. The router may keep the past page offscreen, but its
+    // stylesheet must stop applying — it recolors the body globally, so a
+    // leaked <style> would repaint the home page (#103767).
+    await browser.back()
+    await browser.waitForElementByCss('#navigate-not-found')
+
+    const leakedStyles = await browser.execute(
+      () =>
+        Array.from(document.querySelectorAll('style')).filter((s) =>
+          (s.textContent || '').includes('next-error-h1')
+        ).length
+    )
+    expect(leakedStyles).toBe(0)
+  })
 })
