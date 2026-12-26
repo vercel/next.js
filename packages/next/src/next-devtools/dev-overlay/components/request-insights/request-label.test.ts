@@ -98,8 +98,19 @@ describe('request insight request labels', () => {
         spanId: 'span-1',
         label: 'render',
       })
-    ).toBe(
-      'Inspect Request Insights request request-1 with the get_request_insights MCP tool and focus on span span-1 (render). Explain what the span did, where its time went, and whether its children, fetches, cache behavior, or errors explain the duration.'
-    )
+    ).toContain('span-1 (render)')
+  })
+
+  it('keeps observed React labels out of copied prompts', () => {
+    for (const kind of ['component', 'await', 'incomplete'] as const) {
+      const prompt = getRequestInsightSpanAgentPrompt('request-1', {
+        spanId: 'span-1',
+        label: 'Observed component name',
+        reactTimingKind: kind,
+      })
+      expect(prompt).toContain('request-1')
+      expect(prompt).toContain('span-1')
+      expect(prompt).not.toContain('Observed component name')
+    }
   })
 })

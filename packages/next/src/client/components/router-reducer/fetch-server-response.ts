@@ -768,32 +768,21 @@ export function createFromNextReadableStream<T>(
   options?: { allowPartialStream?: boolean; observeTiming?: boolean }
 ): Promise<T> {
   const debugChannel = createDebugChannel && createDebugChannel(requestHeaders)
-  if (
+  const reactTimingRequestId =
+    process.env.TURBOPACK &&
     process.env.__NEXT_DEV_SERVER &&
     process.env.__NEXT_REQUEST_INSIGHTS &&
-    options?.observeTiming &&
-    requestHeaders
-  ) {
-    const { createBrowserReactTiming } =
-      require('../../dev/react-render-timing') as typeof import('../../dev/react-render-timing')
-    const timing = createBrowserReactTiming(requestHeaders)
-    if (debugChannel?.readable) {
-      debugChannel.readable = timing.wrapStream(debugChannel.readable)
-    }
-    return timing.run(() =>
-      createFromReadableStream<T>(timing.wrapStream(flightStream), {
-        callServer,
-        findSourceMapURL,
-        debugChannel,
-        unstable_allowPartialStream: options.allowPartialStream,
-      })
-    )
-  } else {
-    return createFromReadableStream(flightStream, {
-      callServer,
-      findSourceMapURL,
-      debugChannel,
-      unstable_allowPartialStream: options?.allowPartialStream,
-    })
-  }
+    options?.observeTiming
+      ? (
+          require('../../dev/react-render-timing') as typeof import('../../dev/react-render-timing')
+        ).observeReactTimings(requestHeaders?.[NEXT_REQUEST_ID_HEADER])
+      : undefined
+
+  return createFromReadableStream(flightStream, {
+    callServer,
+    findSourceMapURL,
+    debugChannel,
+    unstable_allowPartialStream: options?.allowPartialStream,
+    unstable_requestId: reactTimingRequestId,
+  })
 }

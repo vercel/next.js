@@ -1,11 +1,14 @@
 import type { AttributeValue } from 'next/dist/compiled/@opentelemetry/api'
 import {
+  REACT_INCOMPLETE_SPAN_TYPE,
   isSameRequestInsightFetch,
   MAX_LIVE_COMPLETED_REQUEST_INSIGHTS,
   MAX_REQUEST_INSIGHT_SPANS,
   REQUEST_INSIGHT_PROXY_SPAN_TYPE,
   REQUEST_INSIGHT_REQUEST_SPAN_TYPE,
   type RequestInsight,
+  type ReactTimingWarning,
+  type RequestInsightLiveMetadata,
   type RequestInsightFetch,
   getRequestInsightRelation,
   type RequestInsightSource,
@@ -24,7 +27,6 @@ import { AppRenderSpan } from './constants'
 import {
   RequestInsightCorrelations,
   type DebugRequestIdentity,
-  type RequestInsightDebugContext,
   type RequestInsightIdentity,
 } from './request-insights-correlation'
 export { isRequestInsightsEnabled }
@@ -37,8 +39,10 @@ const REQUEST_INSIGHTS_STORE_KEY = Symbol.for('@next/request-insights-store')
 const CLIENT_COMPONENT_LOADING_SPAN_TYPE =
   'NextNodeServer.clientComponentLoading'
 
+type RecordedRequest = RequestInsight & RequestInsightLiveMetadata
+
 type RequestInsightsListener = (
-  insight: RequestInsight,
+  insight: RecordedRequest,
   spanWindowStart: number
 ) => void
 
@@ -63,17 +67,11 @@ const SAFE_SPAN_ATTRIBUTE_KEYS = new Set([
   'next.rsc.kind',
   'next.rsc.render_id',
   'next.rsc.incomplete_reason',
-  'next.rsc.owner',
-  'next.rsc.component_path',
   'next.rsc.environment',
   'next.rsc.observation',
   'next.rsc.outcome',
   'next.rsc.observation_partial',
   'next.rsc.timing',
-  'next.rsc.source.file',
-  'next.rsc.source.line',
-  'next.rsc.source.column',
-  'next.rsc.source.name',
   'next.segment',
   'next.span_category',
   'next.span_name',
@@ -86,7 +84,7 @@ class InMemoryRequestInsightsStore {
     string,
     DebugRequestIdentity & { matchedRoute?: string }
   >()
-  private readonly requests = new Map<string, RequestInsight>()
+  private readonly requests = new Map<string, RecordedRequest>()
   // Track evictions, not late drops. Transport state stays out of snapshots
   // returned to the CLI and MCP.
   private readonly spanWindowStarts = new WeakMap<RequestInsight, number>()
@@ -98,21 +96,13 @@ class InMemoryRequestInsightsStore {
   private readonly completedRequestOrder: string[] = []
   private readonly listeners = new Set<RequestInsightsListener>()
   private readonly correlations = new RequestInsightCorrelations()
-  private readonly debugRequests = new Map<string, RequestInsightDebugContext>()
 
   startRequest(identity: DebugRequestIdentity): void {
     if (!identity.requestId) {
       return
     }
     const requestId = identity.requestId
-    const context = this.correlations.register({
-      ...identity,
-      requestId: identity.requestId,
-    })
-    if (context) {
-      this.debugRequests.get(requestId)?.release()
-      this.debugRequests.set(requestId, context)
-    }
+    this.correlations.register({ ...identity, requestId })
     if (this.requests.get(requestId)?.completedAt === undefined) {
       this.activeRequests.set(requestId, identity)
     }
@@ -121,7 +111,7 @@ class InMemoryRequestInsightsStore {
   recordSpan(
     span: SpanStoreRecord,
     shouldNotify: boolean = true
-  ): RequestInsight | undefined {
+  ): RecordedRequest | undefined {
     if (!span.requestId) {
       return
     }
@@ -163,12 +153,18 @@ class InMemoryRequestInsightsStore {
     if (insight.completedAt === undefined) {
       this.updateTiming(insight, spanStartTime, span.durationMs, isRequestSpan)
     }
-    insight.status =
-      insight.status === 'error' || span.status === 'error'
-        ? 'error'
-        : span.status === 'ok'
-          ? 'ok'
-          : insight.status
+    // A decoded component failure describes a React interval, not the request.
+    if (
+      span.category !== 'application' ||
+      span.attributes?.['next.rsc.observation'] !== 'decoded'
+    ) {
+      insight.status =
+        insight.status === 'error' || span.status === 'error'
+          ? 'error'
+          : span.status === 'ok'
+            ? 'ok'
+            : insight.status
+    }
 
     if (insight.completedAt === undefined) {
       // Spans end children-first, so evicting the oldest keeps every retained
@@ -267,7 +263,11 @@ class InMemoryRequestInsightsStore {
     const requestId = identity.requestId
     this.activeRequests.delete(requestId)
     const insight = this.requests.get(requestId)
-    if (!insight || insight.completedAt !== undefined) {
+    if (!insight) {
+      this.correlations.remove(requestId)
+      return
+    }
+    if (insight.completedAt !== undefined) {
       return
     }
 
@@ -275,11 +275,34 @@ class InMemoryRequestInsightsStore {
     this.notify(insight)
   }
 
+  recordReactTimingWarning(
+    identity: RequestInsightIdentity,
+    warning: ReactTimingWarning
+  ): void {
+    const insight = this.getOrCreateRequest(identity, warning.startTime)
+    if (!insight || insight.reactTimingWarning) return
+    insight.reactTimingWarning = warning
+    this.notify(insight)
+  }
+
+  private getOrderedRequests(): RecordedRequest[] {
+    return this.requestOrder.flatMap((id) => this.requests.get(id) ?? [])
+  }
+
   getSnapshot(): RequestInsightsSnapshot {
     return {
-      requests: this.requestOrder
-        .map((requestId) => this.requests.get(requestId))
-        .filter((request): request is RequestInsight => request !== undefined),
+      requests: this.getOrderedRequests().map(
+        ({ reactTimingWarning, ...request }) =>
+          reactTimingWarning
+            ? {
+                ...request,
+                spans: [
+                  ...request.spans,
+                  projectReactTimingWarning(reactTimingWarning),
+                ],
+              }
+            : request
+      ),
     }
   }
 
@@ -287,7 +310,9 @@ class InMemoryRequestInsightsStore {
     const context = this.correlations.get(debugRequestId, htmlRequestId)
     if (!context) return undefined
     return {
-      ...context,
+      identity: context.identity,
+      parent: context.parent,
+      browserTimings: context.browserTimings,
       insight: this.requests.get(context.identity.requestId),
     }
   }
@@ -303,7 +328,7 @@ class InMemoryRequestInsightsStore {
       !parent.spanId
     )
       return
-    const context = this.debugRequests.get(identity.requestId)
+    const context = this.correlations.getByRequestId(identity.requestId)
     if (context && !context.parent) {
       context.parent = {
         traceId: parent.traceId,
@@ -314,7 +339,7 @@ class InMemoryRequestInsightsStore {
 
   getWindowSnapshot(): RequestInsightsWindowSnapshot {
     return {
-      requests: this.getSnapshot().requests.map((insight) => ({
+      requests: this.getOrderedRequests().map((insight) => ({
         ...insight,
         spanWindowStart: this.getSpanWindowStart(insight),
       })),
@@ -338,8 +363,7 @@ class InMemoryRequestInsightsStore {
     this.requestTimings.clear()
     this.requestOrder.length = 0
     this.completedRequestOrder.length = 0
-    for (const context of this.debugRequests.values()) context.release()
-    this.debugRequests.clear()
+    this.correlations.clear()
   }
 
   private updateTiming(
@@ -391,7 +415,7 @@ class InMemoryRequestInsightsStore {
     insight.durationMs = Math.max(requestEndTime, endTime) - insight.startTime
   }
 
-  private notify(insight: RequestInsight): void {
+  private notify(insight: RecordedRequest): void {
     for (const listener of this.listeners) {
       listener(insight, this.getSpanWindowStart(insight))
     }
@@ -400,7 +424,7 @@ class InMemoryRequestInsightsStore {
   private getOrCreateRequest(
     identity: RequestInsightIdentity,
     startTime: number
-  ): RequestInsight | undefined {
+  ): RecordedRequest | undefined {
     const requestId = identity.requestId!
     let insight = this.requests.get(requestId)
 
@@ -507,8 +531,7 @@ class InMemoryRequestInsightsStore {
         1
       )
       if (evictedRequestId) {
-        this.debugRequests.get(evictedRequestId)?.release()
-        this.debugRequests.delete(evictedRequestId)
+        this.correlations.remove(evictedRequestId)
         this.requests.delete(evictedRequestId)
         this.requestTimings.delete(evictedRequestId)
         const completedIndex = this.requestOrder.indexOf(evictedRequestId)
@@ -533,6 +556,30 @@ export function registerRequestInsightsExporter(): void {
       )
     },
   })
+}
+
+// CLI and MCP clients still consume the warning as a span. The live
+// protocol keeps it out of the evictable window and out of cursor arithmetic.
+function projectReactTimingWarning(
+  warning: ReactTimingWarning
+): RequestInsightSpan {
+  return {
+    name: REACT_INCOMPLETE_SPAN_TYPE,
+    category: 'application',
+    startTime: warning.startTime,
+    traceId: warning.traceId,
+    spanId: warning.spanId,
+    parentSpanId: warning.parentSpanId,
+    attributes: {
+      'next.span_type': REACT_INCOMPLETE_SPAN_TYPE,
+      'next.span_name': 'Some decoded React observations were dropped',
+      'next.span_category': 'application',
+      'next.rsc.render_id': warning.renderId,
+      'next.rsc.observation': 'decoded',
+      'next.rsc.observation_partial': true,
+      'next.rsc.incomplete_reason': warning.reason,
+    },
+  }
 }
 
 function sanitizeRecordedSpan(span: SpanStoreRecord): RequestInsightSpan {
@@ -659,6 +706,15 @@ export function setRequestInsightRootParent(
 ): void {
   if (isRequestInsightsEnabled() && identity && parent) {
     getRequestInsightsStore().setDebugRequestParent(identity, parent)
+  }
+}
+
+export function recordRequestInsightReactTimingWarning(
+  identity: RequestInsightIdentity,
+  warning: ReactTimingWarning
+): void {
+  if (isRequestInsightsEnabled() && identity.requestId) {
+    getRequestInsightsStore().recordReactTimingWarning(identity, warning)
   }
 }
 
