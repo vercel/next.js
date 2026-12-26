@@ -9,10 +9,12 @@ describe('typed-links', () => {
     files: __dirname,
   })
 
-  it('should generate types for next/link', async () => {
+  it('should generate the default Route overload before the generic Link overload', async () => {
     await retry(async () => {
       const dts = await next.readFile(`${next.distDir}/types/link.d.ts`)
-      expect(dts).toContain(`declare module 'next/link'`)
+      expect(dts).toMatch(
+        /export default function Link\(props: LinkProps<string>\): JSX\.Element\s+export default function Link<RouteType>/
+      )
     })
   })
 
@@ -30,7 +32,26 @@ describe('typed-links', () => {
       await next.patchFile(
         'app/valid-links.tsx',
         `
+import type { Route } from 'next'
 import Link from 'next/link'
+import { createRef, forwardRef } from 'react'
+
+const WrappedLink = forwardRef<HTMLAnchorElement, React.ComponentProps<typeof Link>>(
+  (props, ref) => <Link {...props} ref={ref} />
+)
+
+function GenericLink<T extends string>({ href }: { href: Route<T> }) {
+  return <Link<T> href={href} />
+}
+
+function RouteLinks({ href }: { href: Route }) {
+  return (
+    <>
+      <Link href={href} ref={createRef<HTMLAnchorElement>()} prefetch={false} />
+      <WrappedLink href={href} />
+    </>
+  )
+}
 
 export default function ValidLinks() {
   return (
@@ -43,6 +64,8 @@ export default function ValidLinks() {
       <Link href="/docs/some/thing">Catchall Route</Link>
       <Link href="/api-legacy/v1/testing">Rewrite Route</Link>
       <Link href="/blog/category/testing">Redirect Route</Link>
+      <RouteLinks href="/about" />
+      <GenericLink<"/project/123"> href="/project/123" />
     </div>
   )
 }

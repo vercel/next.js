@@ -343,6 +343,8 @@ declare module 'next/link' {
     href: __next_route_internal_types__.RouteImpl<RouteInferType> | UrlObject
   }
 
+  // Skip dynamic route inference when href already fits the default Route type.
+  export default function Link(props: LinkProps<string>): JSX.Element
   export default function Link<RouteType>(props: LinkProps<RouteType>): JSX.Element
 }
 
