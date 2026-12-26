@@ -258,5 +258,25 @@ runInstantValidationBuildTests(({ prerender }) => {
       expectNoBuildValidationErrors(result)
       expect(result.cliOutput).not.toContain('AssertionError')
     })
+
+    it('valid - cookies are correctly read from samples inside "use cache: private"', async () => {
+      const result = await prerender(
+        '/(default)/cookies/valid-cookies-in-private-cache'
+      )
+      expectNoBuildValidationErrors(result)
+      expect(result.cliOutput).not.toContain('AssertionError')
+    })
+
+    it('error - .get() of cookie not present in samples inside "use cache: private"', async () => {
+      const result = await prerender(
+        '/(default)/cookies/invalid-undeclared-cookie-in-private-cache'
+      )
+      expect(extractBuildValidationError(result.cliOutput)).toContain(
+        'Route "/cookies/invalid-undeclared-cookie-in-private-cache" accessed cookie "undeclaredCookie" which is not defined in the `unstable_samples` of `instant`.'
+      )
+      expect(result.cliOutput).not.toContain('InvariantError')
+      expect(result.cliOutput).not.toContain('AssertionError')
+      expect(result.exitCode).toBe(1)
+    })
   })
 })
