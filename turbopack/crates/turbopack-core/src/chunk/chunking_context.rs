@@ -276,7 +276,7 @@ pub struct EntryChunkGroupResult {
 }
 
 #[turbo_tasks::task_input]
-#[derive(Default, Debug, Clone, PartialEq, Eq, Hash, Encode, Decode)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Encode, Decode)]
 pub struct ChunkingConfig {
     /// Try to avoid creating more than 1 chunk smaller than this size.
     /// It merges multiple small chunks into bigger ones to avoid that.
@@ -322,19 +322,57 @@ pub struct ChunkingConfig {
     pub style_groups_algorithm: StyleGroupsAlgorithm,
 
     /// First-page-load priority as an integer percentage (`0..=100`), or `None` to use the
-    /// default. Used by the production chunker's merge heuristics.
+    /// default. Used by the chunker's merge heuristics.
     pub first_page_load_priority: Option<u32>,
 
     /// Priority boost as an integer percentage (e.g. `150` for a 1.5x boost), or `None` to use the
-    /// default. Used by the production chunker's merge heuristics.
+    /// default. Used by the chunker's merge heuristics.
     pub priority_boost_percent: Option<u32>,
 
-    /// Estimated request cost in bytes, or `None` to use the default. Used by the production
-    /// chunker's merge heuristics.
+    /// Estimated request cost in bytes, or `None` to use the default. Used by the chunker's merge
+    /// heuristics.
     pub request_cost: Option<u64>,
+
+    /// Groups chunk items by the set of chunk groups that contain them, so that code shared by
+    /// multiple chunk groups is put into chunks of its own instead of being duplicated. When
+    /// disabled, all chunk items of a chunk group are chunked together. Defaults to `true`. Not
+    /// used for style chunk types.
+    pub split_shared: bool,
+
+    /// Splits the chunk items of each group (see `split_shared`) by path heuristics: app code
+    /// and vendor code (`node_modules`), and vendor code by package name when it is bigger than
+    /// `max_chunk_size`. Parts smaller than `min_chunk_size` are folded together. A size of `0`
+    /// disables the respective step. Defaults to `false`. Not used for style chunk types.
+    pub split_vendor_packages: bool,
+
+    /// Merges small chunk candidates into bigger chunks, see `min_chunk_size`,
+    /// `max_chunk_count_per_group`, `max_merge_chunk_size` and `request_cost`. Defaults to `true`.
+    /// Not used for style chunk types.
+    pub merge_small: bool,
 
     #[allow(dead_code)]
     pub placeholder_for_future_extensions: (),
+}
+
+impl Default for ChunkingConfig {
+    fn default() -> Self {
+        Self {
+            min_chunk_size: 0,
+            max_chunk_count_per_group: 0,
+            max_merge_chunk_size: 0,
+            max_chunk_size: 0,
+            generate_component_chunks: false,
+            min_component_chunk_size: 0,
+            style_groups_algorithm: Default::default(),
+            first_page_load_priority: None,
+            priority_boost_percent: None,
+            request_cost: None,
+            split_shared: true,
+            split_vendor_packages: false,
+            merge_small: true,
+            placeholder_for_future_extensions: (),
+        }
+    }
 }
 
 #[turbo_tasks::value(transparent)]
@@ -348,7 +386,7 @@ impl ChunkingConfig {
     /// 2. `max_merge_chunk_size` is lowered to `max_chunk_size` if it is bigger or `0` (no limit),
     ///    since chunks bigger than `max_chunk_size` are never merged anyway.
     ///
-    /// The production chunking algorithm always uses the normalized config. Compare with the
+    /// The chunking algorithm always uses the normalized config. Compare with the
     /// original config to find out whether anything was adjusted.
     pub fn normalized(&self) -> Self {
         let mut config = self.clone();
@@ -498,6 +536,8 @@ pub trait ChunkingContext {
         .cell()
     }
 
+    /// The chunking configs per chunk type. The chunk items of a chunk type without a chunking
+    /// config are put into a single chunk.
     #[turbo_tasks::function]
     fn chunking_configs(self: Vc<Self>) -> Vc<ChunkingConfigs> {
         Vc::cell(Default::default())

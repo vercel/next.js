@@ -27,7 +27,8 @@ use crate::{
     app_structure::CollectedRootParams,
     mode::NextMode,
     next_config::{
-        EDGE_CHUNKING_CONFIG_OPTION_NAMES, NextConfig, warn_on_adjusted_chunking_config,
+        EDGE_CHUNKING_CONFIG_OPTION_NAMES, NextConfig, dev_ecmascript_chunking_config,
+        warn_on_adjusted_chunking_config,
     },
     next_import_map::{get_next_edge_and_server_fallback_import_map, get_next_edge_import_map},
     next_server::context::ServerContextType,
@@ -305,6 +306,11 @@ pub async fn get_edge_chunking_context_with_client_assets(
                 },
             )
             .module_merging(*scope_hoisting.await?);
+    } else {
+        builder = builder.chunking_config(
+            Vc::<EcmascriptChunkType>::default().to_resolved().await?,
+            dev_ecmascript_chunking_config(),
+        );
     }
 
     Ok(Vc::upcast(builder.build()))
@@ -430,6 +436,11 @@ pub async fn get_edge_chunking_context(
                 },
             )
             .module_merging(*scope_hoisting.await?);
+    } else {
+        builder = builder.chunking_config(
+            Vc::<EcmascriptChunkType>::default().to_resolved().await?,
+            dev_ecmascript_chunking_config(),
+        );
     }
 
     Ok(Vc::upcast(builder.build()))

@@ -1,0 +1,6 @@
+{
+  "devChunking": true,
+  "mergeSmall": false,
+  "scopeHoisting": false,
+  "minChunkSize": 4000
+}
