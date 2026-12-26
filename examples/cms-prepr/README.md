@@ -33,7 +33,7 @@ pnpm create next-app --example cms-prepr cms-prepr-app
 
 **1.2** After you sign up, create a new environment in Prepr. For more details, [check out the environment docs](https://docs.prepr.io/developing-with-prepr/set-up-environments).
 
-![Create Prepr environment](https://assets-site.prepr.io//1bynxkn1084r-create-enviroment.png)
+![Create Prepr environment](https://assets-site.prepr.io//1bynxkn1084r-create-environment.png)
 
 **1.3** Once you’ve created the environment, choose to **Load demo data**. With that, Prepr will automatically upload sample models, content items, and other data you can use for your example Next.js app.
 
