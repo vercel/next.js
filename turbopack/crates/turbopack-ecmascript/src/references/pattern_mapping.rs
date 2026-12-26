@@ -464,9 +464,9 @@ async fn to_single_pattern_mapping(
     Ok(SinglePatternMapping::Invalid)
 }
 
-/// Whether [`PatternMapping::resolve_request`] will emit a [`PatternMapping::Map`]
+/// Whether `PatternMapping::resolve_request` will emit a `PatternMapping::Map`
 /// (which calls `TURBOPACK_MODULE_CONTEXT` at runtime).
-pub async fn pattern_mapping_uses_module_context(
+pub(crate) async fn pattern_mapping_uses_module_context(
     request: Vc<Request>,
     resolve_result: Vc<ModuleResolveResult>,
 ) -> Result<bool> {

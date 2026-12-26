@@ -978,7 +978,32 @@ pub(crate) async fn analyze_runtime_capabilities(
     analysis: &AnalyzeEcmascriptModuleResult,
 ) -> Result<crate::runtime_functions::EcmascriptRuntimeCapabilities> {
     let mut caps = analysis.runtime_capabilities;
+    let codegen_mask = crate::runtime_functions::EcmascriptRuntimeCapabilities::MODULE_CONTEXT
+        | crate::runtime_functions::EcmascriptRuntimeCapabilities::ASYNC_LOADER
+        | crate::runtime_functions::EcmascriptRuntimeCapabilities::WORKER_RUNTIME;
+    if caps.contains(codegen_mask) {
+        return Ok(caps);
+    }
     for code_gen in &analysis.code_generation.await?.code_gens {
+        if caps.contains(codegen_mask) {
+            break;
+        }
+        // Only await async resolution when the variant can contribute a bit not yet present.
+        let potential = match code_gen {
+            crate::code_gen::CodeGen::AmdDefineWithDependenciesCodeGen(_)
+            | crate::code_gen::CodeGen::CollectReferenceCodeGen(_)
+            | crate::code_gen::CodeGen::CjsRequireAssetReferenceCodeGen(_)
+            | crate::code_gen::CodeGen::CjsRequireResolveAssetReferenceCodeGen(_)
+            | crate::code_gen::CodeGen::EsmAsyncAssetReferenceCodeGen(_) => {
+                crate::runtime_functions::EcmascriptRuntimeCapabilities::MODULE_CONTEXT
+                    | crate::runtime_functions::EcmascriptRuntimeCapabilities::ASYNC_LOADER
+            }
+            crate::code_gen::CodeGen::WorkerAssetReferenceCodeGen(_) => codegen_mask,
+            _ => continue,
+        };
+        if caps.contains(potential) {
+            continue;
+        }
         caps |= code_gen.runtime_capabilities().await?;
     }
     Ok(caps)
