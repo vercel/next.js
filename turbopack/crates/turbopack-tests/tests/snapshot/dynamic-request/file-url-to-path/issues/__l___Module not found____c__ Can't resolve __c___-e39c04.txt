@@ -1,0 +1,18 @@
+error - [resolve] /turbopack/crates/turbopack-tests/tests/snapshot/dynamic-request/file-url-to-path/input/index.js:9:13  Module not found: Can't resolve <dynamic>
+  
+       5 | // Bundled code keeps its current handling of computed glue paths. Only file tracing evaluates
+       6 | // `fileURLToPath()`.
+       7 | const require = createRequire(import.meta.url)
+       8 | console.log(require(fileURLToPath(new URL('./glue.cjs', import.meta.url))))
+         +             v-------------------------------------------------v
+       9 + console.log(require(path.join(import.meta.dirname, 'glue.cjs')))
+         +             ^-------------------------------------------------^
+      10 | 
+  
+  
+  
+  | It was not possible to find the requested file.
+  | Parsed request as written in source code: dynamic or dynamic
+  | Path where resolving has started: [project]/turbopack/crates/turbopack-tests/tests/snapshot/dynamic-request/file-url-to-path/input/index.js
+  | Type of request: commonjs request
+  |

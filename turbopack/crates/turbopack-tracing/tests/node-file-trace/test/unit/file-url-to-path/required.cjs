@@ -1,0 +1,1 @@
+require('./required-dep.cjs')
