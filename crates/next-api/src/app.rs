@@ -115,7 +115,7 @@ use crate::{
         Route, Routes,
     },
     server_actions::{build_server_actions_loader, create_server_actions_manifest},
-    service_worker::service_worker_output_assets,
+    service_worker::{service_worker_module_graphs, service_worker_output_assets},
     sri_manifest::get_sri_manifest_asset,
 };
 
@@ -2817,6 +2817,7 @@ impl Endpoint for GoEndpoint {
                     output_paths: self.output_paths().to_resolved().await?,
                     native_build: build,
                     first_load_chunks: None,
+                    service_worker_module_graphs: None,
                 }
                 .cell(),
             )
@@ -3105,6 +3106,7 @@ impl Endpoint for GoEndpoint {
             output_paths: self.output_paths().to_resolved().await?,
             native_build: Some(result),
             first_load_chunks: None,
+            service_worker_module_graphs: None,
         }
         .cell())
     }
@@ -3563,6 +3565,17 @@ impl AppEndpoint {
                 .iter()
                 .copied(),
         );
+        // The graphs of the service workers just compiled, for the import traces of their issues
+        // in builds. Route handlers aren't covered.
+        let service_worker_module_graphs = if is_app_page {
+            Some(
+                service_worker_module_graphs(project, *module_graphs.base)
+                    .to_resolved()
+                    .await?,
+            )
+        } else {
+            None
+        };
 
         let client_assets: ResolvedVc<OutputAssets> =
             ResolvedVc::cell(client_assets.into_iter().collect::<Vec<_>>());
@@ -3994,6 +4007,7 @@ impl AppEndpoint {
                     server_assets,
                     client_assets,
                     first_load_chunks,
+                    service_worker_module_graphs,
                 }
             }
             NextRuntime::NodeJs => {
@@ -4092,6 +4106,7 @@ impl AppEndpoint {
                     client_assets,
                     server_dynamic_import_hmr_chunk_list,
                     first_load_chunks,
+                    service_worker_module_graphs,
                 }
             }
         }
@@ -4491,13 +4506,17 @@ impl Endpoint for AppEndpoint {
                 },
             };
 
-            let first_load_chunks = match &*output.await? {
+            let (first_load_chunks, service_worker_module_graphs) = match &*output.await? {
                 AppEndpointOutput::NodeJs {
-                    first_load_chunks, ..
+                    first_load_chunks,
+                    service_worker_module_graphs,
+                    ..
                 }
                 | AppEndpointOutput::Edge {
-                    first_load_chunks, ..
-                } => first_load_chunks.clone(),
+                    first_load_chunks,
+                    service_worker_module_graphs,
+                    ..
+                } => (first_load_chunks.clone(), *service_worker_module_graphs),
             };
 
             anyhow::Ok(
@@ -4507,6 +4526,7 @@ impl Endpoint for AppEndpoint {
                     project: project.to_resolved().await?,
                     native_build: None,
                     first_load_chunks,
+                    service_worker_module_graphs,
                 }
                 .cell(),
             )
@@ -4778,7 +4798,18 @@ impl Endpoint for AppEndpoint {
                 is_app_page.then(|| this.app_project.client_runtime_entries()),
             )
             .await?;
-        Ok(Vc::cell(vec![module_graphs.full]))
+        let mut graphs = vec![module_graphs.full];
+        if is_app_page {
+            // Like the output, which compiles the service workers registered by pages from their
+            // own graphs.
+            graphs.extend(
+                service_worker_module_graphs(this.app_project.project(), *module_graphs.base)
+                    .await?
+                    .iter()
+                    .copied(),
+            );
+        }
+        Ok(Vc::cell(graphs))
     }
 
     #[turbo_tasks::function]
@@ -4803,6 +4834,8 @@ enum AppEndpointOutput {
         server_dynamic_import_hmr_chunk_list: Option<ResolvedVc<Box<dyn OutputAsset>>>,
         /// Only set for pages in production builds.
         first_load_chunks: Option<FirstLoadChunks>,
+        /// See [`EndpointOutput::service_worker_module_graphs`].
+        service_worker_module_graphs: Option<ResolvedVc<ModuleGraphs>>,
     },
     Edge {
         files: ResolvedVc<OutputAssets>,
@@ -4810,6 +4843,8 @@ enum AppEndpointOutput {
         client_assets: ResolvedVc<OutputAssets>,
         /// Only set for pages in production builds.
         first_load_chunks: Option<FirstLoadChunks>,
+        /// See [`EndpointOutput::service_worker_module_graphs`].
+        service_worker_module_graphs: Option<ResolvedVc<ModuleGraphs>>,
     },
 }
 

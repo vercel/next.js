@@ -10,13 +10,16 @@ use bincode::{Decode, Encode};
 use serde::{Deserialize, Serialize};
 use turbo_rcstr::{RcStr, rcstr};
 use turbo_tasks::{
-    FxIndexMap, NonLocalValue, OperationValue, OperationVc, ReadRef, ResolvedVc, Vc,
+    FxIndexMap, NonLocalValue, OperationValue, OperationVc, ReadRef, ResolvedVc, ValueDefault, Vc,
 };
 use turbo_tasks_fs::{
     DiskFileSystem, DiskFileSystemMap, DiskWatcherConfig, FileSystemPath, canonicalize_to_rcstr,
 };
 use turbo_unix_path::unix_to_sys;
-use turbopack_core::issue::{Issue, IssueSeverity, IssueStage, PlainIssue, StyledString};
+use turbopack_core::{
+    issue::{Issue, IssueSeverity, IssueStage, PlainIssue, StyledString},
+    module_graph::ModuleGraphs,
+};
 use turbopack_nodejs::global_virtual_store::{
     GlobalVirtualStoreError, find_global_virtual_store_untracked,
 };
@@ -415,7 +418,8 @@ async fn additional_root_issue_operation(
     let filter = container.project().issue_filter().await?;
     Ok(Vc::cell(if filter.matches_ref(&issue).await? {
         Some(ReadRef::new_owned(
-            PlainIssue::from_issue_ref(&issue, None).await?,
+            PlainIssue::from_issue_ref(&issue, ModuleGraphs::value_default().to_resolved().await?)
+                .await?,
         ))
     } else {
         None

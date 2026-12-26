@@ -13,8 +13,8 @@ use serde::Deserialize;
 use tracing_subscriber::{Registry, layer::SubscriberExt, util::SubscriberInitExt};
 use turbo_rcstr::{RcStr, rcstr};
 use turbo_tasks::{
-    Completion, Effects, NonLocalValue, OperationVc, ReadRef, ResolvedVc, TurboTasks, Vc,
-    debug::ValueDebugFormat, read_strongly_consistent_and_apply_effects,
+    Completion, Effects, NonLocalValue, OperationVc, ReadRef, ResolvedVc, TurboTasks, ValueDefault,
+    Vc, debug::ValueDebugFormat, read_strongly_consistent_and_apply_effects,
     resolve_strongly_consistent_and_take_and_apply_effects, take_effects,
 };
 use turbo_tasks_backend::{BackendOptions, TurboTasksBackend, noop_backing_storage};
@@ -46,7 +46,7 @@ use turbopack_core::{
     issue::{CollectibleIssuesExt, IssueFilter, IssueSeverity},
     module::Module,
     module_graph::{
-        GraphEntries, ModuleGraph, ModuleGraphOptions, SingleModuleGraph,
+        GraphEntries, ModuleGraph, ModuleGraphOptions, ModuleGraphs, SingleModuleGraph,
         binding_usage_info::{BindingUsageInfo, compute_binding_usage_info},
         chunk_group_info::{ChunkGroupEntry, ChunkGroupKey, EntryHeuristics},
     },
@@ -85,6 +85,8 @@ use crate::util::REPO_ROOT;
 struct RunTestResult {
     js_result: ResolvedVc<JsResult>,
     path: FileSystemPath,
+    /// The graphs the test was compiled with, for the import traces of its issues.
+    module_graphs: ResolvedVc<ModuleGraphs>,
 }
 
 #[turbo_tasks::value]
@@ -281,9 +283,10 @@ async fn run(resource: PathBuf, snapshot_mode: IssueSnapshotMode) -> Result<JsRe
         let result = (*run_result_op.connect().await?.js_result.await?).clone();
 
         if result.diagnostics_only {
+            // Only the severities are checked, so the issues need no import traces.
             let issues = run_result_op
                 .peek_issues()
-                .get_plain_issues(&IssueFilter::everything())
+                .get_plain_issues(&IssueFilter::everything(), ModuleGraphs::value_default())
                 .await?;
             if !issues.iter().any(|issue| {
                 matches!(
@@ -666,23 +669,28 @@ async fn run_test_operation(prepared_test: ResolvedVc<PreparedTest>) -> Result<V
         options,
     } = prepared;
 
-    if options.browser {
+    // The graphs the browser page was compiled with, for the import traces of its issues.
+    let browser_module_graphs = if options.browser {
         // The page must be on disk before the test loads it. Like the evaluate pool does for the
         // Node.js chunks, apply the effects from inside this task. They may be applied again when
         // this task is invalidated, which only rewrites the same files.
-        resolve_strongly_consistent_and_take_and_apply_effects(emit_browser_page_operation(
-            prepared_test,
-        ))
+        let browser_module_graphs = resolve_strongly_consistent_and_take_and_apply_effects(
+            emit_browser_page_operation(prepared_test),
+        )
         .await?;
 
         if options.diagnostics_only {
             return Ok(RunTestResult {
                 js_result: JsResult::diagnostics_only().to_resolved().await?,
                 path: path.clone(),
+                module_graphs: browser_module_graphs,
             }
             .cell());
         }
-    }
+        browser_module_graphs.owned().await?
+    } else {
+        Vec::new()
+    };
 
     let jest_entry_path = tests_path.join("js/jest-entry.ts")?;
     let test_path = project_path.join("input/index.js")?;
@@ -734,6 +742,12 @@ async fn run_test_operation(prepared_test: ResolvedVc<PreparedTest>) -> Result<V
 
     let (module_graph, binding_usage) =
         test_module_graph(entries.graph_entries().to_resolved().await?, options);
+    let module_graphs = ResolvedVc::cell(
+        [module_graph.to_resolved().await?]
+            .into_iter()
+            .chain(browser_module_graphs)
+            .collect(),
+    );
 
     let mut builder = NodeJsChunkingContext::builder(
         project_root.clone(),
@@ -818,6 +832,7 @@ async fn run_test_operation(prepared_test: ResolvedVc<PreparedTest>) -> Result<V
         return Ok(RunTestResult {
             js_result: JsResult::empty().to_resolved().await?,
             path: path.clone(),
+            module_graphs,
         }
         .cell());
     };
@@ -825,6 +840,7 @@ async fn run_test_operation(prepared_test: ResolvedVc<PreparedTest>) -> Result<V
     Ok(RunTestResult {
         js_result: JsResult::resolved_cell(parse_json_with_source_context(str)?),
         path: path.clone(),
+        module_graphs,
     }
     .cell())
 }
@@ -893,10 +909,12 @@ fn production_chunking_configs(options: &TestOptions) -> (ChunkingConfig, Chunki
 /// Builds `input/page.js` for the browser and writes the output to `output/browser/`, together
 /// with `page.json`, which lists the chunks the page loads initially, in order. The emulated page
 /// in `__helpers__/browser.js` loads them like `<script>` tags in the HTML would.
+///
+/// Returns the graphs the page was compiled with, for the import traces of its issues.
 #[turbo_tasks::function(operation, root)]
 async fn emit_browser_page_operation(
     prepared_test: ResolvedVc<PreparedTest>,
-) -> Result<Vc<Completion>> {
+) -> Result<Vc<ModuleGraphs>> {
     let prepared = &*prepared_test.await?;
     let PreparedTest {
         path,
@@ -1038,7 +1056,7 @@ async fn emit_browser_page_operation(
         emit_asset(*asset).as_side_effect().await?;
     }
 
-    Ok(Completion::new())
+    Ok(Vc::cell(vec![module_graph.to_resolved().await?]))
 }
 
 #[turbo_tasks::function]
@@ -1047,11 +1065,14 @@ async fn snapshot_issues(
     run_result_op: OperationVc<RunTestResult>,
 ) -> Result<()> {
     let PreparedTest { path, .. } = &*prepared_test.await?;
-    let _ = run_result_op.resolve().strongly_consistent().await;
+    let module_graphs = match run_result_op.read_strongly_consistent().await {
+        Ok(result) => *result.module_graphs,
+        Err(_) => ModuleGraphs::value_default(),
+    };
 
     let plain_issues = run_result_op
         .peek_issues()
-        .get_plain_issues(&IssueFilter::everything())
+        .get_plain_issues(&IssueFilter::everything(), module_graphs)
         .await?;
 
     turbopack_test_utils::snapshot::snapshot_issues(plain_issues, path.join("issues")?, &REPO_ROOT)
