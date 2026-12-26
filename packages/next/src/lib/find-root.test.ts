@@ -274,6 +274,49 @@ describe('findRootDirAndLockFiles', () => {
     }
   )
 
+  it.each([
+    ['a string', 'apps/*'],
+    ['an array', ['apps/*']],
+    ['an object', { apps: 'apps/*', packages: ['packages/*'] }],
+  ])(
+    'recognizes vlt.json workspaces declared as %s',
+    async (_name, workspaces) => {
+      const directory = await temporaryDirectory()
+      const workspace = join(directory, 'workspace')
+      const app = join(workspace, 'apps', 'web')
+      await writePackage(workspace)
+      await writeFile(
+        join(workspace, 'vlt.json'),
+        JSON.stringify({ workspaces })
+      )
+      await writePackageLock(app)
+
+      expect(findRootDirAndLockFiles(app)).toMatchObject({
+        lockFiles: [],
+        rootDir: workspace,
+      })
+    }
+  )
+
+  it('does not treat a vlt.json without workspaces as a workspace marker', async () => {
+    const directory = await temporaryDirectory()
+    const project = join(directory, 'project')
+    const app = join(project, 'app')
+    // vlt.json also holds settings such as registries, so it only marks a
+    // workspace root when it declares workspaces.
+    await writePackage(project)
+    await writeFile(
+      join(project, 'vlt.json'),
+      JSON.stringify({ registry: 'https://registry.npmjs.org/' })
+    )
+    await writePackageLock(app)
+
+    expect(findRootDirAndLockFiles(app)).toMatchObject({
+      lockFiles: [join(app, 'package-lock.json')],
+      rootDir: app,
+    })
+  })
+
   it('does not climb above a workspace marker to a stray lockfile', async () => {
     const directory = await temporaryDirectory()
     const workspace = join(directory, 'workspace')
@@ -313,20 +356,23 @@ describe('findRootDirAndLockFiles', () => {
     })
   })
 
-  it.each(['pnpm-lock.yaml', 'package-lock.json', 'yarn.lock', 'bun.lock'])(
-    'selects a %s as the root',
-    async (name) => {
-      const directory = await temporaryDirectory()
-      const app = join(directory, 'app')
-      await writePackage(app)
-      await writeFile(join(app, name), '')
+  it.each([
+    'pnpm-lock.yaml',
+    'package-lock.json',
+    'yarn.lock',
+    'bun.lock',
+    'vlt-lock.json',
+  ])('selects a %s as the root', async (name) => {
+    const directory = await temporaryDirectory()
+    const app = join(directory, 'app')
+    await writePackage(app)
+    await writeFile(join(app, name), '')
 
-      expect(findRootDirAndLockFiles(app)).toMatchObject({
-        lockFiles: [join(app, name)],
-        rootDir: app,
-      })
-    }
-  )
+    expect(findRootDirAndLockFiles(app)).toMatchObject({
+      lockFiles: [join(app, name)],
+      rootDir: app,
+    })
+  })
 })
 
 it('warns when a soft boundary changes the inferred root', () => {
