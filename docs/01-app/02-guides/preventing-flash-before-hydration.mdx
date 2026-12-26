@@ -578,17 +578,17 @@ function SyncQuery({
   isPending: boolean
 }) {
   const query = useSearchParams().get('query') ?? ''
-  const hasSynced = useRef(false)
+  const syncedQuery = useRef(query)
 
   useLayoutEffect(() => {
     const input = inputRef.current
     // Keep what the user is typing while its navigation is pending
     if (!input || isPending) return
     // Keep what the user typed before hydration
-    if (hasSynced.current || input !== document.activeElement) {
+    if (query !== syncedQuery.current || input !== document.activeElement) {
       input.value = query
     }
-    hasSynced.current = true
+    syncedQuery.current = query
   }, [inputRef, isPending, query])
 
   return null
@@ -637,17 +637,17 @@ export function SearchField() {
 
 function SyncQuery({ inputRef, isPending }) {
   const query = useSearchParams().get('query') ?? ''
-  const hasSynced = useRef(false)
+  const syncedQuery = useRef(query)
 
   useLayoutEffect(() => {
     const input = inputRef.current
     // Keep what the user is typing while its navigation is pending
     if (!input || isPending) return
     // Keep what the user typed before hydration
-    if (hasSynced.current || input !== document.activeElement) {
+    if (query !== syncedQuery.current || input !== document.activeElement) {
       input.value = query
     }
-    hasSynced.current = true
+    syncedQuery.current = query
   }, [inputRef, isPending, query])
 
   return null
