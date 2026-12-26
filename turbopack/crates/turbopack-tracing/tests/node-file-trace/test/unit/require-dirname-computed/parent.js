@@ -1,0 +1,1 @@
+require('./parent-dep.js')

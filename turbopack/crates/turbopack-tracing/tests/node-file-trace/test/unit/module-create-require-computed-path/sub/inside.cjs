@@ -1,0 +1,1 @@
+require('./inside-dep.cjs')

@@ -1,0 +1,1 @@
+require('./outside-dep.cjs')
