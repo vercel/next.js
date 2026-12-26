@@ -10,7 +10,11 @@ import type { AppRouteRouteDefinition } from '../../route-definitions/app-route-
 import type { AppGoRouteRouteDefinition } from '../../route-definitions/app-go-route-route-definition'
 import type { LocaleRouteDefinition } from '../../route-definitions/locale-route-definition'
 
-import { createDefineEnv } from '../../../build/swc'
+import {
+  createDefineEnv,
+  getBindingsSync,
+  getNativeBindingsLoadFailureMessage,
+} from '../../../build/swc'
 import { installBindings } from '../../../build/swc/install-bindings'
 import fs from 'fs'
 import path from 'path'
@@ -1758,6 +1762,16 @@ export async function setupDevBundler(opts: SetupOpts) {
     .relative(opts.dir, opts.pagesDir || opts.appDir || '')
     .startsWith('src')
   await installBindings(opts.nextConfig.experimental?.useWasmBinary)
+
+  // Turbopack can't run on the WASM bindings and reports this failure as an error instead.
+  if (!opts.turbo) {
+    const nativeLoadFailure = getNativeBindingsLoadFailureMessage()
+    if (nativeLoadFailure && getBindingsSync().isWasm) {
+      Log.warn(
+        `${nativeLoadFailure}\n\nContinuing with the slower WebAssembly (WASM) bindings.`
+      )
+    }
+  }
 
   // Set up code frame renderer for error formatting
   const { installCodeFrameSupport } =

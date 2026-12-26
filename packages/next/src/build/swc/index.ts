@@ -162,6 +162,9 @@ let lastNativeBindingsLoadErrorCode:
   | 'unsupported_target'
   | string
   | undefined = undefined
+// Errors from native bindings that were found but could not be loaded. Bindings that are not
+// installed are not included.
+const nativeBindingsLoadErrors: string[] = []
 // Used to cache racing calls to `loadBindings`
 let pendingBindings: Promise<Binding> | undefined
 // The cached loaded bindings
@@ -185,6 +188,31 @@ export function getBindingsSync(): Binding {
     )
   }
   return loadedBindings
+}
+
+function recordNativeBindingsLoadError(request: string, error: any) {
+  if (error?.code !== 'MODULE_NOT_FOUND') {
+    nativeBindingsLoadErrors.push(`${request}: ${error?.message ?? error}`)
+  }
+}
+
+/**
+ * Describes why native bindings that are present could not be loaded. Returns `undefined` if there
+ * was no such failure, e.g. because there are no native bindings for this platform.
+ */
+export function getNativeBindingsLoadFailureMessage(): string | undefined {
+  if (nativeBindingsLoadErrors.length === 0) {
+    return undefined
+  }
+
+  return (
+    `Failed to load the native Next.js bindings for ${PlatformName}/${ArchName}. They are present, but Node.js could not load them:\n` +
+    nativeBindingsLoadErrors.map((error) => `  ${error}\n`).join('') +
+    `\nLikely causes:\n` +
+    `- The Node.js binary in use can't load this native addon, for example because of its code signing restrictions. Try a different Node.js installation. Current: ${process.execPath} (${process.version}, ${process.platform}/${process.arch})\n` +
+    `- The installed bindings are damaged, or a system library they need is missing. Try reinstalling your dependencies.\n\n` +
+    `For more information, see: https://nextjs.org/docs/messages/failed-loading-swc`
+  )
 }
 
 /**
@@ -290,9 +318,13 @@ export async function loadBindings(
 
     await logLoadFailure(attempts, true)
     // Reject the promise to propagate the error (process.exit was removed to allow telemetry flush)
+    const nativeLoadFailure = process.env.__NEXT_DEV_SERVER
+      ? getNativeBindingsLoadFailureMessage()
+      : undefined
     reject(
       new Error(
-        `Failed to load SWC binary for ${PlatformName}/${ArchName}, see more info here: https://nextjs.org/docs/messages/failed-loading-swc`
+        nativeLoadFailure ??
+          `Failed to load SWC binary for ${PlatformName}/${ArchName}, see more info here: https://nextjs.org/docs/messages/failed-loading-swc`
       )
     )
   })
@@ -369,8 +401,11 @@ async function tryLoadWasmWithFallback(
 
     // still log native load attempts so user is
     // aware it failed and should be fixed
-    for (const attempt of attempts) {
-      Log.warn(attempt)
+    // (the dev server reports native load failures itself, with more details)
+    if (!process.env.__NEXT_DEV_SERVER || !nativeBindingsLoadErrors.length) {
+      for (const attempt of attempts) {
+        Log.warn(attempt)
+      }
     }
     return bindings
   } catch (a: any) {
@@ -1629,15 +1664,21 @@ function loadNative(importPath?: string): Binding {
         attempts.push(
           `Failed to load triple ${triple.platformArchABI}: ${e.message ?? e}`
         )
+        recordNativeBindingsLoadError(
+          `next-swc.${triple.platformArchABI}.node`,
+          e
+        )
       }
     } else if (process.env.NEXT_TEST_NATIVE_IGNORE_LOCAL_INSTALL !== 'true') {
+      const normalBinding = `@next/swc/native/next-swc.${triple.platformArchABI}.node`
       try {
-        const normalBinding = `@next/swc/native/next-swc.${triple.platformArchABI}.node`
         bindings = require(normalBinding)
         bindingsPath = require.resolve(normalBinding)
         infoLog('next-swc build: local built @next/swc')
         break
-      } catch (e) {}
+      } catch (e) {
+        recordNativeBindingsLoadError(normalBinding, e)
+      }
     }
   }
 
@@ -1669,6 +1710,7 @@ function loadNative(importPath?: string): Binding {
             `Attempted to load ${pkg}, but an error occurred: ${e.message ?? e}`
           )
         }
+        recordNativeBindingsLoadError(pkg, e)
         lastNativeBindingsLoadErrorCode = e?.code ?? 'unknown'
       }
     }
