@@ -119,9 +119,8 @@ The root should be an absolute path, and it must be the project directory or one
 
 > **Good to know**:
 >
-> - `turbopack.root` and [`outputFileTracingRoot`](/docs/app/api-reference/config/next-config-js/output#caveats) share the same resolved workspace root. Setting either option configures both and silences workspace-root warnings across `next dev`, `next build`, and `next start`.
-> - `next dev` and `next build` name `turbopack.root` in workspace-root warnings when running with Turbopack, while `next start` (and webpack builds) name `outputFileTracingRoot` for the same condition. You only need to set one: use `turbopack.root` when configuring Turbopack options, or `outputFileTracingRoot` when configuring output file tracing or webpack builds.
-> - You do not need to set both options. If both are set, they must have the same value; otherwise Next.js logs a warning and uses `outputFileTracingRoot`.
+> - `turbopack.root` and [`outputFileTracingRoot`](/docs/app/api-reference/config/next-config-js/output#caveats) share the same resolved workspace root. Setting either option configures both and silences workspace-root warnings across `next dev`, `next build`, and `next start` (Turbopack commands name `turbopack.root`, while `next start` and webpack builds name `outputFileTracingRoot`).
+> - You do not need to set both options. Use `turbopack.root` when configuring Turbopack options, or `outputFileTracingRoot` when configuring output file tracing or webpack builds. If both are set with different values, Next.js logs a warning and uses `outputFileTracingRoot`.
 
 To resolve files from linked dependencies outside the project root (e.g. [`npm link`]), you must either configure the `turbopack.root` to the parent directory of both the project and the linked dependencies or configure an additional root.
 
