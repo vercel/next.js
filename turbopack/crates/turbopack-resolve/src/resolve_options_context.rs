@@ -49,7 +49,7 @@ pub struct ResolveOptionsContext {
     /// Mark well-known Edge modules as external imports and load them using
     /// native `require`. e.g. buffer, events, assert
     pub enable_edge_node_externals: bool,
-    /// Enables the "browser" field and export condition in package.json
+    /// Enables the "browser" field and the "browser" and "webpack" conditions in package.json
     pub browser: bool,
     /// Enables the "module" field and export condition in package.json
     pub module: bool,
