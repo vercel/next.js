@@ -386,7 +386,7 @@ export abstract class RouteModule<
     const revalidate = meta?.revalidate
     const render404 = meta?.render404
     const relativeProjectDir =
-      meta?.relativeProjectDir || this.relativeProjectDir
+      meta?.relativeProjectDir ?? this.relativeProjectDir
     const routerServerContext =
       routerServerGlobal[RouterServerContextSymbol]?.[relativeProjectDir]
 
@@ -439,7 +439,7 @@ export abstract class RouteModule<
       const absoluteProjectDir = join(
         /* turbopackIgnore: true */
         process.cwd(),
-        getRequestMeta(req, 'relativeProjectDir') || this.relativeProjectDir
+        getRequestMeta(req, 'relativeProjectDir') ?? this.relativeProjectDir
       )
 
       const { instrumentationOnRequestError } =
@@ -762,7 +762,7 @@ export abstract class RouteModule<
           const absoluteProjectDir = join(
             /* turbopackIgnore: true */
             process.cwd(),
-            getRequestMeta(req, 'relativeProjectDir') || this.relativeProjectDir
+            getRequestMeta(req, 'relativeProjectDir') ?? this.relativeProjectDir
           )
 
           setCacheHandler(
@@ -819,7 +819,7 @@ export abstract class RouteModule<
           : undefined
       const relOverride = getRequestMeta(req, 'relativeProjectDir')
       let projectDir: string
-      const rel = relOverride || this.relativeProjectDir
+      const rel = relOverride ?? this.relativeProjectDir
       const cwd = process.cwd()
       if (
         this.cachedDefaultProjectDir?.cwd === cwd &&
@@ -1102,7 +1102,7 @@ export abstract class RouteModule<
       )
       const absoluteDistDir = getRequestMeta(req, 'distDir')
       if (!absoluteDistDir) {
-        const rel = relativeProjectDirOverride || this.relativeProjectDir
+        const rel = relativeProjectDirOverride ?? this.relativeProjectDir
         const cwd = process.cwd()
         if (
           this.cachedDefaultProjectDir?.cwd === cwd &&
@@ -1119,7 +1119,7 @@ export abstract class RouteModule<
           require('node:path') as typeof import('node:path')
         absoluteProjectDir = join(
           /* turbopackIgnore: true */ process.cwd(),
-          relativeProjectDirOverride || this.relativeProjectDir
+          relativeProjectDirOverride ?? this.relativeProjectDir
         )
         this.distDir = relative(absoluteProjectDir, absoluteDistDir)
       }
@@ -1166,7 +1166,7 @@ export abstract class RouteModule<
       const absoluteDistDir = getRequestMeta(req, 'distDir')
 
       if (!absoluteDistDir) {
-        const rel = relativeProjectDirOverride || this.relativeProjectDir
+        const rel = relativeProjectDirOverride ?? this.relativeProjectDir
         const cwd = process.cwd()
         if (
           this.cachedDefaultProjectDir?.cwd === cwd &&
@@ -1189,7 +1189,7 @@ export abstract class RouteModule<
         absoluteProjectDir = join(
           /* turbopackIgnore: true */
           process.cwd(),
-          relativeProjectDirOverride || this.relativeProjectDir
+          relativeProjectDirOverride ?? this.relativeProjectDir
         )
 
         this.distDir = relative(absoluteProjectDir, absoluteDistDir)
