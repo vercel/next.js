@@ -75,7 +75,14 @@ assign(pureComponentPrototype, Component.prototype);
 pureComponentPrototype.isPureReactComponent = !0;
 var isArrayImpl = Array.isArray;
 function noop() {}
-var ReactSharedInternals = { H: null, A: null, T: null, S: null },
+var ReactSharedInternals = {
+    H: null,
+    A: null,
+    T: null,
+    S: null,
+    C: null,
+    asyncContext: null
+  },
   hasOwnProperty = Object.prototype.hasOwnProperty;
 function ReactElement(type, key, props) {
   var refProp = props.ref;
@@ -496,9 +503,6 @@ exports.memo = function (type, compare) {
   };
 };
 exports.startTransition = startTransition;
-exports.unstable_useCacheRefresh = function () {
-  return ReactSharedInternals.H.useCacheRefresh();
-};
 exports.use = function (usable) {
   return ReactSharedInternals.H.use(usable);
 };
@@ -562,4 +566,4 @@ exports.useSyncExternalStore = function (
 exports.useTransition = function () {
   return ReactSharedInternals.H.useTransition();
 };
-exports.version = "19.3.0-canary-a1612768-20261130";
+exports.version = "19.3.0-canary-ad68f00c-20261219";
