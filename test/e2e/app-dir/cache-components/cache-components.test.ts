@@ -1,13 +1,16 @@
 import http from 'node:http'
 import path from 'node:path'
-import { nextTestSetup } from 'e2e-utils'
+import { isNextDev, nextTestSetup } from 'e2e-utils'
 import { computeCacheBustingSearchParam } from 'next/dist/shared/lib/router/utils/cache-busting-search-param'
 import cheerio from 'cheerio'
-import { fetchViaHTTP, findPort } from 'next-test-utils'
+import { fetchViaHTTP, findPort, retry } from 'next-test-utils'
 
 describe('cache-components', () => {
-  const { next, isNextDev, isNextStart } = nextTestSetup({
+  const { next, isNextStart } = nextTestSetup({
     files: __dirname,
+    env: isNextDev
+      ? { __NEXT_EXPERIMENTAL_STATIC_SHELL_DEBUGGING: '1' }
+      : undefined,
   })
 
   it('should not have route specific errors', async () => {
@@ -16,6 +19,28 @@ describe('cache-components', () => {
   })
 
   if (isNextDev) {
+    it('only logs dynamic accesses for an instant shell when explicitly debugging', async () => {
+      const route = '/cases/static-rsc-dynamic-client'
+      const headers = { cookie: 'next-instant-navigation-testing=1' }
+      const start = next.cliOutput.length
+      const $ = await next.render$(route, {}, { headers })
+
+      expect($('main').text()).toContain('Loading...')
+      expect($('#time')).toHaveLength(0)
+      const output = next.cliOutput.slice(start)
+      expect(output).not.toContain('The following dynamic usage was detected')
+      expect(output).not.toContain('Dynamic API Usage Debug')
+
+      // An explicit debug query should still work with the same cookie.
+      const debugStart = next.cliOutput.length
+      await next.render(route, { __nextppronly: '1' }, { headers })
+      await retry(() => {
+        expect(next.cliOutput.slice(debugStart)).toContain(
+          'Dynamic API Usage Debug'
+        )
+      })
+    })
+
     it('should not log not-found errors', async () => {
       const cliOutputLength = next.cliOutput.length
       await next.browser('/cases/not-found')
