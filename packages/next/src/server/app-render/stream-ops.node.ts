@@ -562,11 +562,33 @@ export function renderToNodeFlightStream(
 
   // React writes long rows as strings and its Node reader parses them as
   // written. A byte-mode stream would encode them, so this one is object mode.
+  // However, when a 0-byte binary row (e.g. an empty Uint8Array) ends a byte
+  // chunk right after `0,`, React's Node client leaves `_rowState = 4` and
+  // throws "Binary RSC chunks cannot be encoded as strings" if the very next
+  // chunk is a `string`. Encoding that next string chunk as a Buffer lets
+  // `processBinaryChunk` finish the 0-byte row before reading the next row.
+  let endsWithZeroLengthHeader = false
   const pt = new Transform({
     objectMode: true,
     transform(chunk: string | Uint8Array, _encoding, callback) {
-      // TODO: We can remove this if React starts escaping lone surrogates.
-      callback(null, typeof chunk === 'string' ? chunk.toWellFormed() : chunk)
+      if (typeof chunk === 'string') {
+        // TODO: We can remove toWellFormed if React starts escaping lone surrogates.
+        const wellFormed = chunk.toWellFormed()
+        if (endsWithZeroLengthHeader) {
+          endsWithZeroLengthHeader = false
+          callback(null, Buffer.from(wellFormed, 'utf8'))
+          return
+        }
+        callback(null, wellFormed)
+        return
+      }
+      if (chunk.byteLength > 0) {
+        endsWithZeroLengthHeader =
+          chunk.byteLength >= 2 &&
+          chunk[chunk.byteLength - 1] === 0x2c &&
+          chunk[chunk.byteLength - 2] === 0x30
+      }
+      callback(null, chunk)
     },
   })
   const pipeable = ComponentMod.renderToPipeableStream!(
