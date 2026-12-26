@@ -2,6 +2,7 @@ import type { IncomingHttpHeaders } from 'node:http'
 import type { ParsedUrlQuery } from 'querystring'
 import { match } from 'next/dist/compiled/path-to-regexp'
 import {
+  compileNonPath,
   matchHas,
   prepareDestination,
 } from '../../../shared/lib/router/utils/prepare-destination'
@@ -24,8 +25,8 @@ import { searchParamsToUrlQuery } from '../../../shared/lib/router/utils/queryst
 
 /**
  * Tries to match the current request against the provided route. If there is
- * a match, it returns the params extracted from the path. If not, it returns
- * undefined.
+ * a match, it returns the params extracted from the path and from the named
+ * groups of the `has` items. If not, it returns undefined.
  */
 function matchRoute(
   route: ManifestHeaderRoute | ManifestRedirectRoute | ManifestRewriteRoute,
@@ -43,9 +44,11 @@ function matchRoute(
       )
     }
     if (route.has || route.missing) {
-      if (!matchHas(request, query, route.has, route.missing)) {
+      const hasParams = matchHas(request, query, route.has, route.missing)
+      if (!hasParams) {
         return
       }
+      return { ...pathMatch.params, ...hasParams }
     }
     return pathMatch.params
   }
@@ -112,8 +115,14 @@ export async function unstable_getResponseFromNextConfig({
   for (const route of headerRoutes) {
     const matched = matchRoute(route, request, pathname, query)
     if (matched) {
+      const hasParams = Object.keys(matched).length > 0
       for (const header of route.headers) {
-        respHeaders[header.key] = header.value
+        let { key, value } = header
+        if (hasParams) {
+          key = compileNonPath(key, matched)
+          value = compileNonPath(value, matched)
+        }
+        respHeaders[key] = value
       }
     }
   }
