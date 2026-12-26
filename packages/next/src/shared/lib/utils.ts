@@ -31,7 +31,7 @@ export type DocumentType = NextComponentType<
 export type AppType<P = {}> = NextComponentType<
   AppContextType,
   P,
-  AppPropsType<any, P>
+  P & AppPropsType<any>
 >
 
 export type AppTreeType = ComponentType<
