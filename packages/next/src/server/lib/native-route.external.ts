@@ -66,6 +66,12 @@ function decodeMiddlewareBody(response: IncomingMessage): Readable {
   return decoded
 }
 
+type NativePage = Readonly<{
+  page: string
+  pathname: string
+  entry: string
+}>
+
 interface Worker {
   child: ChildProcess
   token: string
@@ -109,7 +115,8 @@ export class NativeRouteManager {
   constructor(
     private readonly distDir: string,
     private readonly dev: boolean,
-    private readonly report?: (event: NativeRouteWorkerEvent) => void
+    private readonly report?: (event: NativeRouteWorkerEvent) => void,
+    private readonly pages?: readonly NativePage[]
   ) {}
 
   private reportGone(worker: Worker) {
@@ -161,6 +168,59 @@ export class NativeRouteManager {
       throw new Error('Native route executable is outside the server output')
     }
     return { executable, route: descriptor.route }
+  }
+
+  private announce(worker: Worker, page: string, route: string | undefined) {
+    if (this.report && !worker.announced.has(page)) {
+      worker.announced.add(page)
+      this.report({
+        event: 'worker',
+        page,
+        ...(route !== undefined && { route }),
+        address: `127.0.0.1:${worker.port}`,
+        tokenHeader: 'x-next-internal-go-token',
+        token: worker.token,
+      })
+    }
+  }
+
+  private targetFor(entry: string) {
+    if (this.dev) return this.readTarget(entry)
+    const cached = this.targets.get(entry)
+    if (cached) return cached
+    const pending = this.readTarget(entry).then((target) => {
+      this.targets.set(entry, target)
+      return target
+    })
+    this.targets.set(entry, pending)
+    return pending
+  }
+
+  // Run once per launch. Concurrent requests for the same executable
+  // share this work and the descriptor reads with the first request.
+  private async announcePages(
+    worker: Worker,
+    executable: string,
+    pages: readonly NativePage[]
+  ) {
+    const siblings = await Promise.all(
+      pages.map(async (page) => {
+        const target = this.targetFor(page.entry)
+        try {
+          const { executable: file, route } = await target
+          if (file === executable && route === page.pathname) return page
+        } catch {
+          // A failed speculative read must not prevent a later request
+          // for that page from trying its descriptor again.
+          if (this.targets.get(page.entry) === target)
+            this.targets.delete(page.entry)
+        }
+      })
+    )
+    if (this.closed || worker.retired) return
+    for (const sibling of siblings) {
+      if (sibling) this.announce(worker, sibling.page, sibling.pathname)
+    }
   }
 
   private async start(executable: string): Promise<Worker> {
@@ -275,6 +335,7 @@ export class NativeRouteManager {
         })
         .catch(() => {})
     })
+    if (this.pages) await this.announcePages(worker, executable, this.pages)
     if (this.closed) {
       this.retire(worker)
       throw new Error('Next.js server is closing')
@@ -298,17 +359,8 @@ export class NativeRouteManager {
     entry: string
   ): Promise<{ worker: Worker; route: string | undefined }> {
     if (this.closed) throw new Error('Next.js server is closing')
-    // Development output can change between requests; production output cannot.
-    let target = this.dev ? undefined : this.targets.get(entry)
-    if (!target) {
-      target = this.readTarget(entry)
-      if (!this.dev) this.targets.set(entry, target)
-    }
-    if (target instanceof Promise) {
-      const resolved = await target
-      if (!this.dev) this.targets.set(entry, resolved)
-      target = resolved
-    }
+    let target = this.targetFor(entry)
+    if (target instanceof Promise) target = await target
     const { executable, route } = target
     if (this.closed) throw new Error('Next.js server is closing')
     if (this.activePages && !this.activePages.has(page)) {
@@ -341,17 +393,7 @@ export class NativeRouteManager {
       this.workers.delete(previous)
       old?.then((value) => this.retire(value)).catch(() => {})
     }
-    if (this.report && !worker.announced.has(page)) {
-      worker.announced.add(page)
-      this.report({
-        event: 'worker',
-        page,
-        ...(route !== undefined && { route }),
-        address: `127.0.0.1:${worker.port}`,
-        tokenHeader: 'x-next-internal-go-token',
-        token: worker.token,
-      })
-    }
+    this.announce(worker, page, route)
     return { worker, route }
   }
 

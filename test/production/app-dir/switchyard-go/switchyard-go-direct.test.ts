@@ -111,13 +111,9 @@ describe('switchyard-go direct path', () => {
     })
   })
 
-  it('sends plain requests directly while Node is paused', async () => {
-    // Each route.go has its own worker, started by its first request.
-    for (const target of ['/go/users/warm-up', '/go/echo', '/go/files/x']) {
-      await received(target)
-    }
-    await get('/go/compress?size=2048')
-    const { parentPid } = await received('/go/echo')
+  it('serves a first catch-all request and warm routes while Node is paused', async () => {
+    // The production build puts these routes in one executable.
+    const { parentPid } = await received('/go/users/warm-up')
     process.kill(parentPid, 'SIGSTOP')
     try {
       for (const target of [
@@ -247,11 +243,6 @@ describe('switchyard-go direct path with a basePath', () => {
     receivedFrom(Number(next.appPort), target)
 
   it('sends requests under the basePath directly while Node is paused', async () => {
-    // Node answers each route's first request, so these show the URL Node
-    // gives the worker.
-    for (const target of ['/docs/go/users/warm-up', '/docs/go/echo']) {
-      expect((await received(target)).requestURI).toBe(target)
-    }
     const { parentPid } = await received('/docs/go/echo')
     process.kill(parentPid, 'SIGSTOP')
     try {
@@ -265,15 +256,8 @@ describe('switchyard-go direct path with a basePath', () => {
     }
   })
 
-  // Node starts a route's worker on its first request; the tests below need
-  // both running, so that a wrong direct send would reach a worker.
-  const startWorkers = async () => {
-    await received('/docs/go/echo')
-    await received('/docs/go/users/warm-up')
-  }
-
   it('leaves paths outside the basePath to Node', async () => {
-    await startWorkers()
+    await received('/docs/go/echo')
     // The echo worker would answer a path without the basePath with a
     // plain-text 404; Node answers with its HTML 404 page.
     const res = await get('/go/echo')
@@ -282,7 +266,7 @@ describe('switchyard-go direct path with a basePath', () => {
   })
 
   it('serves a public file that shadows the dynamic route', async () => {
-    await startWorkers()
+    await received('/docs/go/echo')
     // Node's exact paths are kept without the basePath; Switchyard removes
     // it before matching, so the file still wins over /go/users/[id].
     const res = await get('/docs/go/users/from-public.txt')
