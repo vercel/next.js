@@ -121,7 +121,7 @@ use crate::{
     ast_path_trie::AstPathTrie,
     chunk::{
         EcmascriptChunkItemContent, EcmascriptChunkPlaceable, EcmascriptExports,
-        ecmascript_chunk_item,
+        OptionCjsExportThisInfo, ecmascript_chunk_item,
         placeable::{SideEffectsDeclaration, get_side_effect_free_declaration},
     },
     code_gen::{
@@ -991,6 +991,11 @@ impl EcmascriptChunkPlaceable for EcmascriptModuleAsset {
     #[turbo_tasks::function]
     async fn get_async_module(self: Vc<Self>) -> Result<Vc<OptionAsyncModule>> {
         Ok(*self.analyze().await?.async_module)
+    }
+
+    #[turbo_tasks::function]
+    async fn cjs_export_this_info(self: Vc<Self>) -> Result<Vc<OptionCjsExportThisInfo>> {
+        Ok(Vc::cell(self.analyze().await?.cjs_export_this_info.clone()))
     }
 
     #[turbo_tasks::function]

@@ -121,6 +121,9 @@ struct SnapshotOptions {
     chunk_loading_global: String,
     #[serde(default)]
     enable_rust_react_compiler: bool,
+    /// The compile-time value of `process.env.NODE_ENV`.
+    #[serde(default = "default_node_env")]
+    node_env: String,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -206,6 +209,7 @@ impl Default for SnapshotOptions {
             source_map_source_type: SourceMapSourceType::default(),
             chunk_loading_global: default_chunk_loading_global(),
             enable_rust_react_compiler: false,
+            node_env: default_node_env(),
         }
     }
 }
@@ -230,6 +234,10 @@ fn default_runtime_type() -> RuntimeType {
 
 fn default_chunk_loading_global() -> String {
     "TURBOPACK".to_owned()
+}
+
+fn default_node_env() -> String {
+    "development".to_owned()
 }
 
 fn is_empty_dir_tree(dir_entries: impl IntoIterator<Item = io::Result<fs::DirEntry>>) -> bool {
@@ -388,7 +396,7 @@ async fn run_test_operation(resource: RcStr) -> Result<Vc<FileSystemPath>> {
     let mut defines = compile_time_defines!(
         process.turbopack = true,
         process.env.TURBOPACK = "1",
-        process.env.NODE_ENV = "development",
+        process.env.NODE_ENV = options.node_env.as_str(),
         DEFINED_VALUE = "value",
         DEFINED_TRUE = true,
         DEFINED_NULL = json!(null),

@@ -45,7 +45,7 @@ use turbopack_resolve::ecmascript::esm_resolve;
 use crate::{
     EcmascriptModuleAsset, EcmascriptParsable, ScopeHoistingContext,
     analyzer::imports::{ImportAnnotations, ImportedSymbol},
-    chunk::{EcmascriptChunkPlaceable, EcmascriptExports},
+    chunk::{CjsExportThisInfo, EcmascriptChunkPlaceable, EcmascriptExports},
     code_gen::{CodeGeneration, CodeGenerationHoistedStmt, HoistedStmtKey},
     export::Liveness,
     magic_identifier,
@@ -513,6 +513,93 @@ pub(crate) async fn can_capture_export_value(
         value_binding_name: Some(value_binding_name),
         maybe_uses_this: capturable.maybe_uses_this,
     })
+}
+
+/// How many `module.exports = require("…")` forwards [`cjs_this_free_exports`] follows. Chains
+/// are short in practice (`react` has one), and the bound also ends a forwarding cycle.
+const MAX_CJS_FORWARDS: u32 = 4;
+
+/// The CommonJS exports of a module that provably never observe `this` when called, after
+/// following `module.exports = require("…")` forwards. See [`cjs_export_is_this_free`].
+#[turbo_tasks::value(shared)]
+#[derive(Debug, Default)]
+pub struct CjsThisFreeExports {
+    /// Sorted.
+    names: Vec<RcStr>,
+    /// The module and every module it forwards to: the answer relies on all of them having
+    /// finished evaluating before an export is read.
+    modules: Vec<ResolvedVc<Box<dyn EcmascriptChunkPlaceable>>>,
+}
+
+#[turbo_tasks::function]
+async fn cjs_this_free_exports(
+    module: ResolvedVc<Box<dyn EcmascriptChunkPlaceable>>,
+    forwards_left: u32,
+) -> Result<Vc<CjsThisFreeExports>> {
+    Ok(match &*module.cjs_export_this_info().await? {
+        Some(CjsExportThisInfo::ThisFree(names)) => CjsThisFreeExports {
+            names: names.clone(),
+            modules: vec![module],
+        }
+        .cell(),
+        Some(CjsExportThisInfo::Forward(reference)) if forwards_left > 0 => {
+            let resolved = reference.resolve_reference().await?;
+            let target = match &resolved.primary[..] {
+                [(_, ModuleResolveResultItem::Module(target))] => {
+                    ResolvedVc::try_downcast::<Box<dyn EcmascriptChunkPlaceable>>(*target)
+                }
+                _ => None,
+            };
+            let Some(target) = target else {
+                return Ok(CjsThisFreeExports::default().cell());
+            };
+            let forwarded = cjs_this_free_exports(*target, forwards_left - 1).await?;
+            if forwarded.names.is_empty() {
+                return Ok(CjsThisFreeExports::default().cell());
+            }
+            CjsThisFreeExports {
+                names: forwarded.names.clone(),
+                modules: [module]
+                    .into_iter()
+                    .chain(forwarded.modules.iter().copied())
+                    .collect(),
+            }
+            .cell()
+        }
+        _ => CjsThisFreeExports::default().cell(),
+    })
+}
+
+/// Whether calling `export` of the CommonJS module `module` provably never observes `this`, so a
+/// call can keep the namespace as its receiver instead of detaching the callee with `(0, …)`.
+///
+/// False for anything that isn't a CommonJS module with a proven answer. The answer also needs
+/// that no importer can read the export before the module (and every module it forwards to) has
+/// finished evaluating, i.e. that none of them is a circuit breaker. Where the whole-graph export
+/// usage analysis didn't run, every module counts as one, so nothing is proven.
+///
+/// This trusts the module's own writes. If something else replaces the export at runtime, such as
+/// a test mock or `sinon.stub(require("m"), "f")`, and the replacement reads `this`, it observes
+/// the namespace object instead of `undefined`.
+pub(crate) async fn cjs_export_is_this_free(
+    module: ResolvedVc<Box<dyn EcmascriptChunkPlaceable>>,
+    export: &RcStr,
+    chunking_context: Vc<Box<dyn ChunkingContext>>,
+) -> Result<bool> {
+    let this_free = cjs_this_free_exports(*module, MAX_CJS_FORWARDS).await?;
+    if this_free.names.binary_search(export).is_err() {
+        return Ok(false);
+    }
+    for module in &this_free.modules {
+        if chunking_context
+            .module_export_usage(*ResolvedVc::upcast(*module))
+            .await?
+            .is_circuit_breaker
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 impl ReferencedAsset {

@@ -679,6 +679,16 @@ pub(crate) struct ImportMap {
     /// Whether the value bound to each name can observe `this` when called.
     pub(super) this_usage: FxHashMap<Id, ThisUsage>,
 
+    /// How often each binding is assigned anywhere in the module, counting its declaration, as
+    /// seen by `register_assignment_scope`. A function declaration counts once.
+    assignment_counts: FxHashMap<Id, u32>,
+
+    /// The bindings declared by a function declaration.
+    function_bindings: FxHashSet<Id>,
+
+    /// The bindings declared by a `const` declaration, which can never be reassigned.
+    const_bindings: FxHashSet<Id>,
+
     pub(crate) import_usage: FxHashMap<usize, ImportUsage>,
 
     /// Map from exported name to local binding id (includes the syntax context).
@@ -1064,6 +1074,23 @@ impl ImportMap {
             || !matches!(self.this_usage.get(id), Some(ThisUsage::NotUsingThis))
     }
 
+    /// Whether calling the value of the binding `id` may observe `this`, for a binding a CommonJS
+    /// export is written from, as in `exports.f = id`.
+    ///
+    /// Conservative: false only for a module-scope function declaration, or `const` declaration
+    /// of a function, that is never reassigned and provably never reaches `this`. Anything else,
+    /// such as a `let`, a free variable or an import, answers true.
+    pub(crate) fn binding_maybe_uses_this(&self, id: &Id) -> bool {
+        let never_reassigned = self.const_bindings.contains(id)
+            || (self.function_bindings.contains(id) && self.assignment_counts.get(id) == Some(&1));
+        !never_reassigned
+            || !matches!(
+                self.assignment_scopes.get(id),
+                Some(AssignmentScopes::AllInModuleEvalScope)
+            )
+            || !matches!(self.this_usage.get(id), Some(ThisUsage::NotUsingThis))
+    }
+
     /// Returns the liveness of a given export identifier. An export is live if it might change
     /// values after module evaluation.
     fn get_export_ident_liveness(&self, id: Id, unresolved_mark: Mark) -> Liveness {
@@ -1302,7 +1329,7 @@ mod analyzer_state {
 ///
 /// Only a function literal can be seen through. An arrow never observes its call receiver, since it
 /// takes `this` from where it was defined. Anything else is opaque.
-fn value_this_usage(value: &Expr, unresolved_mark: Mark) -> ThisUsage {
+pub(crate) fn value_this_usage(value: &Expr, unresolved_mark: Mark) -> ThisUsage {
     match unparen(value) {
         Expr::Arrow(_) => ThisUsage::NotUsingThis,
         Expr::Fn(f) => function_this_usage(&f.function, unresolved_mark),
@@ -1313,7 +1340,7 @@ fn value_this_usage(value: &Expr, unresolved_mark: Mark) -> ThisUsage {
 }
 
 /// Whether calling `function` can observe the receiver it is called with.
-fn function_this_usage(function: &Function, unresolved_mark: Mark) -> ThisUsage {
+pub(crate) fn function_this_usage(function: &Function, unresolved_mark: Mark) -> ThisUsage {
     let mut finder = ReceiverFinder {
         unresolved_mark,
         found: false,
@@ -1328,7 +1355,8 @@ fn function_this_usage(function: &Function, unresolved_mark: Mark) -> ThisUsage 
     }
 }
 
-/// Looks for a read of the receiver of the function it is started in.
+/// Looks for a read of the receiver of the function it is started in: `this`, a `super` property
+/// access, or a direct `eval` that could contain either.
 ///
 /// Only the parts of the function that share its `this` are visited. Nested functions, object
 /// accessors and class bodies bind their own, so they are skipped entirely. Arrows do not, so they
@@ -1352,6 +1380,11 @@ impl Visit for ReceiverFinder {
     }
 
     fn visit_this_expr(&mut self, _node: &ThisExpr) {
+        self.found = true;
+    }
+
+    // `super.f()` looks `f` up on the prototype, but calls it with the method's own receiver.
+    fn visit_super_prop_expr(&mut self, _node: &SuperPropExpr) {
         self.found = true;
     }
 
@@ -1505,6 +1538,7 @@ impl Analyzer<'_> {
     }
 
     fn register_assignment_scope(&mut self, id: Id) {
+        *self.data.assignment_counts.entry(id.clone()).or_default() += 1;
         let scope = if self.state.is_in_fn() {
             AssignmentScope::Function
         } else {
@@ -2228,6 +2262,7 @@ impl Visit for Analyzer<'_> {
                 self.register_assignment_scope(c.ident.to_id());
             }
             Decl::Fn(f) => {
+                self.data.function_bindings.insert(f.ident.to_id());
                 self.register_assignment_scope(f.ident.to_id());
             }
             Decl::Using(v) => {
@@ -2239,6 +2274,9 @@ impl Visit for Analyzer<'_> {
             Decl::Var(v) => {
                 let ids: Vec<Id> = find_pat_ids(&v.decls);
                 for id in ids {
+                    if v.kind == VarDeclKind::Const {
+                        self.data.const_bindings.insert(id.clone());
+                    }
                     self.register_assignment_scope(id);
                 }
             }
