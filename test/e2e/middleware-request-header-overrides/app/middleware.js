@@ -22,9 +22,13 @@ export async function middleware(request) {
     }
   }
 
-  return NextResponse.next({
+  const response = NextResponse.next({
     request: {
       headers,
     },
   })
+  if (request.nextUrl.searchParams.has('replace-on-response')) {
+    response.headers.set('x-from-client', 'from-response')
+  }
+  return response
 }
