@@ -165,7 +165,7 @@ pub async fn diff(path: FileSystemPath, actual: Vc<AssetContent>) -> Result<()> 
 
 async fn get_contents(file: Vc<AssetContent>) -> Result<Option<String>> {
     Ok(match &*file.await? {
-        AssetContent::File(file) => match &*file.await? {
+        AssetContent::File(_) | AssetContent::Composed(_) => match &*file.file_content().await? {
             FileContent::NotFound => None,
             FileContent::Content(expected) => {
                 let rope = expected.content();
