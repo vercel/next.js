@@ -313,4 +313,139 @@ describe('instant-navigation-testing-api', () => {
       'Dynamic content loaded'
     )
   })
+
+  it('runs a Server Action inside instant() and locks the navigation it starts', async () => {
+    const page = await openPage(next, '/server-action-page')
+    await page
+      .locator('[data-testid="server-action-title"]')
+      .waitFor({ state: 'visible' })
+
+    await instant(page, async () => {
+      const actionResponse = page.waitForResponse(
+        (response) =>
+          response.request().method() === 'POST' &&
+          response.request().headers()['next-action'] !== undefined
+      )
+      await page.click('#submit-action')
+
+      // The action request must reach the Server Action and receive a Flight
+      // response, not the page's static HTML shell.
+      const response = await actionResponse
+      expect((await response.request().allHeaders())['cookie']).toContain(
+        'next-instant-navigation-testing='
+      )
+      expect(response.headers()['content-type']).toContain('text/x-component')
+
+      // The form only navigates after it receives the action's result, so
+      // seeing the target's loading shell proves the action completed. That
+      // navigation is still held by the lock: only the prefetched loading
+      // shell is shown.
+      const loadingShell = page.locator('[data-testid="loading-shell"]')
+      await loadingShell.waitFor({ state: 'visible' })
+      const dynamicContent = page.locator('[data-testid="dynamic-content"]')
+      expect(await dynamicContent.count()).toBe(0)
+    })
+
+    // After exiting the instant scope, the navigation completes.
+    const dynamicContent = page.locator('[data-testid="dynamic-content"]')
+    await dynamicContent.waitFor({ state: 'visible' })
+    expect(await dynamicContent.textContent()).toContain(
+      'Dynamic content loaded'
+    )
+    expect(new URL(page.url()).pathname).toBe('/target-page')
+  })
+
+  it('fully renders the page a Server Action redirects to inside instant()', async () => {
+    const page = await openPage(next, '/server-action-page')
+    await page
+      .locator('[data-testid="server-action-title"]')
+      .waitFor({ state: 'visible' })
+
+    const redirectTargetContent = page.locator(
+      '[data-testid="redirect-target-content"]'
+    )
+
+    // Read the action response while it passes through the test, before the
+    // browser receives it. The browser discards the body of a response once
+    // the redirect navigates away, so reading it from the page afterwards is
+    // not reliable.
+    const actionResponse = new Promise<{
+      requestCookie: string | undefined
+      headers: Record<string, string>
+      body: string
+    }>((resolve, reject) => {
+      page
+        .route('**/server-action-page', async (route) => {
+          const request = route.request()
+          if (
+            request.method() !== 'POST' ||
+            request.headers()['next-action'] === undefined
+          ) {
+            return route.fallback()
+          }
+          try {
+            const response = await route.fetch()
+            const body = await response.text()
+            resolve({
+              requestCookie: (await request.allHeaders())['cookie'],
+              headers: response.headers(),
+              body,
+            })
+            await route.fulfill({ response, body })
+          } catch (error) {
+            reject(error)
+          }
+        })
+        .catch(reject)
+    })
+
+    await instant(page, async () => {
+      await page.click('#submit-redirect-action')
+
+      const response = await actionResponse
+      expect(response.requestCookie).toContain(
+        'next-instant-navigation-testing='
+      )
+      expect(response.headers['x-action-redirect']).toContain(
+        '/server-action-page/redirect-target'
+      )
+      expect(response.headers['content-type']).toContain('text/x-component')
+
+      // The action handler renders the redirect target with a server-side
+      // request that forwards the action request's cookies, the instant
+      // testing cookie included. That inner request must not be treated as a
+      // test render: the action response holds the fully rendered page, with
+      // the content that reads the cookie, not only its static shell.
+      expect(response.body).toContain(
+        'Redirect target content (instant cookie: forwarded)'
+      )
+
+      // The client navigates with the page from the action response instead
+      // of fetching it again, so the redirect target is shown in full while
+      // the lock is still held, not stuck on its fallback.
+      await page
+        .locator('[data-testid="redirect-target-title"]')
+        .waitFor({ state: 'visible' })
+      await redirectTargetContent.waitFor({ state: 'visible' })
+      expect(await redirectTargetContent.textContent()).toBe(
+        'Redirect target content (instant cookie: forwarded)'
+      )
+      expect(
+        await page.locator('[data-testid="redirect-target-fallback"]').count()
+      ).toBe(0)
+      expect(new URL(page.url()).pathname).toBe(
+        '/server-action-page/redirect-target'
+      )
+    })
+
+    // Releasing the lock keeps the page as it is, without a hard reload.
+    await redirectTargetContent.waitFor({ state: 'visible' })
+    expect(
+      await page.locator('[data-testid="redirect-target-fallback"]').count()
+    ).toBe(0)
+    expect(navigationRequests).toEqual(['/server-action-page'])
+    expect(new URL(page.url()).pathname).toBe(
+      '/server-action-page/redirect-target'
+    )
+  })
 })
