@@ -50,17 +50,14 @@ function writeJson(filePath: string, value: unknown) {
   fs.writeFileSync(filePath, JSON.stringify(value, null, 2))
 }
 
-async function upgradeProject(eslintSpecifier: string) {
+async function upgradeProject(devDependencies: Record<string, string>) {
   const projectDir = fs.mkdtempSync(
     path.join(os.tmpdir(), 'codemod-upgrade-eslint-')
   )
   writeJson(path.join(projectDir, 'package.json'), {
     name: 'fixture',
     dependencies: { next: '16.4.6', react: '19.2.0', 'react-dom': '19.2.0' },
-    devDependencies: {
-      eslint: eslintSpecifier,
-      'eslint-config-next': '16.4.6',
-    },
+    devDependencies,
   })
   for (const [name, version] of [
     ['next', '16.4.6'],
@@ -119,7 +116,10 @@ describe('codemod upgrade: eslint selection', () => {
   it.each(['10.0.0', '^10.0.0', '^9', '9.0.0'])(
     'keeps eslint %s, which satisfies the eslint-config-next peer range',
     async (eslintSpecifier) => {
-      const packageJson = await upgradeProject(eslintSpecifier)
+      const packageJson = await upgradeProject({
+        eslint: eslintSpecifier,
+        'eslint-config-next': '16.4.6',
+      })
 
       expect(packageJson.dependencies.next).toBe('16.5.2')
       expect(packageJson.devDependencies).toEqual({
@@ -132,7 +132,10 @@ describe('codemod upgrade: eslint selection', () => {
   it.each(['^8', '8.57.1', '^8.57.0 || ^9.0.0', '10.0.0-rc.0', 'latest'])(
     'bumps eslint %s to the highest ESLint 9 release',
     async (eslintSpecifier) => {
-      const packageJson = await upgradeProject(eslintSpecifier)
+      const packageJson = await upgradeProject({
+        eslint: eslintSpecifier,
+        'eslint-config-next': '16.4.6',
+      })
 
       expect(packageJson.dependencies.next).toBe('16.5.2')
       expect(packageJson.devDependencies).toEqual({
@@ -141,6 +144,40 @@ describe('codemod upgrade: eslint selection', () => {
       })
     }
   )
+})
+
+describe('codemod upgrade: @next/playwright', () => {
+  beforeEach(() => {
+    jest.spyOn(console, 'log').mockImplementation(() => {})
+    jest.spyOn(console, 'warn').mockImplementation(() => {})
+  })
+  afterEach(() => {
+    jest.restoreAllMocks()
+  })
+
+  it('upgrades an installed @next/playwright and keeps it in devDependencies', async () => {
+    const packageJson = await upgradeProject({ '@next/playwright': '16.4.6' })
+
+    expect(packageJson.dependencies).toEqual({
+      next: '16.5.2',
+      react: '19.2.0',
+      'react-dom': '19.2.0',
+    })
+    expect(packageJson.devDependencies).toEqual({
+      '@next/playwright': '16.5.2',
+    })
+  })
+
+  it('does not add @next/playwright when it is not installed', async () => {
+    const packageJson = await upgradeProject({ typescript: '5.9.3' })
+
+    expect(packageJson.dependencies).toEqual({
+      next: '16.5.2',
+      react: '19.2.0',
+      'react-dom': '19.2.0',
+    })
+    expect(packageJson.devDependencies).toEqual({ typescript: '5.9.3' })
+  })
 })
 
 describe('eslintSpecifierSatisfiesPeer', () => {
