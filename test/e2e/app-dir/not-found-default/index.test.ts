@@ -67,7 +67,9 @@ describe('app dir - not found with default 404 page', () => {
     await browser.elementByCss('#navigate-not-found').click()
     await browser.waitForElementByCss('.next-error-h1')
 
-    expect(await browser.elementByCss('h1').text()).toBe('404')
+    expect(await browser.elementByCss('main[role="alert"] h1').text()).toBe(
+      '404'
+    )
     expect(await browser.elementByCss('h2').text()).toBe(
       'This page could not be found.'
     )
