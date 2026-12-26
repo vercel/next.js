@@ -13,6 +13,24 @@ describe('Flight native chunks', () => {
     expect($('#later-code-unit').text()).toBe('65533')
   })
 
+  it('renders an empty typed array next to a long model row during SSR', async () => {
+    const $ = await next.render$('/empty-binary')
+    expect($('#empty-binary-result').text()).toBe('0 bytes, 40 entries')
+  })
+
+  it('hydrates an empty typed array next to a long model row', async () => {
+    const browser = await next.browser('/empty-binary')
+    expect(await browser.elementByCss('#empty-binary-result').text()).toBe(
+      '0 bytes, 40 entries'
+    )
+    await browser.elementByCss('button').click()
+    await retry(async () => {
+      expect(await browser.elementByCss('button').text()).toBe('1')
+    })
+    const logs = await browser.log()
+    expect(logs.filter((log) => log.source === 'error')).toEqual([])
+  })
+
   it('sends the same text on the RSC response', async () => {
     const res = await next.fetch('/', { headers: { RSC: '1' } })
     expect(res.headers.get('content-type')).toBe('text/x-component')
