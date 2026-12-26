@@ -17,6 +17,7 @@ import { denormalizePagePath } from '../../shared/lib/page-path/denormalize-page
 import { getResponseCacheOwner, isRouteCacheOwner } from './route-cache-key'
 import { formatHostname } from './format-hostname'
 import { createProductionRouteMatcher } from './router-utils/production-route-matcher'
+import { hasRouteFilename } from '../route-definitions/route-definition'
 import {
   getServerRequestOrigin,
   setForwardedHeaders,
@@ -1379,6 +1380,7 @@ export async function initialize(opts: {
         const { definition, params } = match
         if (
           definition.kind !== RouteKind.APP_ROUTE ||
+          !hasRouteFilename(definition) ||
           !definition.filename.endsWith('.js') ||
           fsChecker.edgeFunctions.has(definition.page) ||
           fsChecker.edgeFunctions.has(definition.pathname) ||

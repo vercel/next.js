@@ -254,6 +254,23 @@ const { handleRouteType } = jest.requireActual(
   '../../packages/next/src/server/dev/turbopack-utils'
 )
 
+const { createTurbopackDevRouteSnapshot } = jest.requireActual(
+  '../../packages/next/src/server/lib/router-utils/dev-route-snapshot'
+)
+
+// The dev server passes the hot reloader a route publisher, which also writes
+// route types and editor tooling. These tests only need the route snapshot
+// that ensurePage looks routes up in.
+function createRoutePublisher(nextConfig: Record<string, unknown>) {
+  return {
+    sortedRoutes: [],
+    install: (entrypoints: unknown) =>
+      createTurbopackDevRouteSnapshot(entrypoints, nextConfig),
+    publish: async () => {},
+    watchConfig: async () => {},
+  }
+}
+
 async function flushMicrotasks(turns = 20) {
   for (let i = 0; i < turns; i++) {
     await Promise.resolve()
@@ -295,6 +312,9 @@ describe('Turbopack route removed while compiling', () => {
 
     const brokenRoute: Route = {
       type: 'app-page',
+      appPaths: ['/p/page'],
+      pageFiles: [{ appPath: '/p/page', sourcePath: 'app/p/page.tsx' }],
+      isInternal: false,
       pages: [
         {
           originalName: '/p/page',
@@ -305,6 +325,11 @@ describe('Turbopack route removed while compiling', () => {
     }
     const healthyRoute: Route = {
       type: 'app-page',
+      appPaths: ['/healthy/page'],
+      pageFiles: [
+        { appPath: '/healthy/page', sourcePath: 'app/healthy/page.tsx' },
+      ],
+      isInternal: false,
       pages: [
         {
           originalName: '/healthy/page',
@@ -339,20 +364,21 @@ describe('Turbopack route removed while compiling', () => {
       issues: [],
     })
 
+    const nextConfig = {
+      distDir: '.next',
+      pageExtensions: ['tsx', 'ts', 'jsx', 'js'],
+      images: { unoptimized: false },
+      experimental: {},
+      turbopack: {},
+      logging: {},
+    }
     hotReloader = await createHotReloaderTurbopack(
       {
         dir: tempDir,
         isSrcDir: false,
         appDir: join(tempDir, 'app'),
         pagesDir: join(tempDir, 'pages'),
-        nextConfig: {
-          distDir: '.next',
-          pageExtensions: ['tsx', 'ts', 'jsx', 'js'],
-          images: { unoptimized: false },
-          experimental: {},
-          turbopack: {},
-          logging: {},
-        },
+        nextConfig,
         fsChecker: {
           rewrites: { beforeFiles: [], afterFiles: [], fallback: [] },
           previewProps: {
@@ -380,7 +406,9 @@ describe('Turbopack route removed while compiling', () => {
       },
       distDir,
       jest.fn(),
-      { unlock: jest.fn().mockResolvedValue(undefined) }
+      { unlock: jest.fn().mockResolvedValue(undefined) },
+      undefined,
+      createRoutePublisher(nextConfig)
     )
 
     // Start compiling /p and hold while writeToDisk() is in flight.
@@ -388,11 +416,6 @@ describe('Turbopack route removed while compiling', () => {
       page: '/p/page',
       isApp: true,
       url: '/p',
-      definition: {
-        page: '/p/page',
-        bundlePath: 'app/p/page',
-        filename: join(tempDir, 'app/p/page.tsx'),
-      },
     })
     await flushMicrotasks()
     expect(brokenEndpoint.writeToDisk).toHaveBeenCalledTimes(1)

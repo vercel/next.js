@@ -295,6 +295,23 @@ const { createHotReloaderTurbopack } = jest.requireActual(
   '../../packages/next/src/server/dev/hot-reloader-turbopack'
 )
 
+const { createTurbopackDevRouteSnapshot } = jest.requireActual(
+  '../../packages/next/src/server/lib/router-utils/dev-route-snapshot'
+)
+
+// The dev server passes the hot reloader a route publisher, which also writes
+// route types and editor tooling. These tests only need the route snapshot
+// that ensurePage looks routes up in.
+function createRoutePublisher(nextConfig: Record<string, unknown>) {
+  return {
+    sortedRoutes: [],
+    install: (entrypoints: unknown) =>
+      createTurbopackDevRouteSnapshot(entrypoints, nextConfig),
+    publish: async () => {},
+    watchConfig: async () => {},
+  }
+}
+
 async function flushMicrotasks(turns = 15) {
   for (let i = 0; i < turns; i++) {
     await Promise.resolve()
@@ -319,6 +336,9 @@ function makeAppPageRoute(
   }
   const route: Route = {
     type: 'app-page',
+    appPaths: ['/p/page'],
+    pageFiles: [{ appPath: '/p/page', sourcePath: 'app/p/page.tsx' }],
+    isInternal: false,
     pages: [
       {
         originalName: '/p/page',
@@ -428,7 +448,9 @@ describe('Turbopack replaced change subscriptions', () => {
       serverFields,
       distDir,
       jest.fn(),
-      lockfile
+      lockfile,
+      undefined,
+      createRoutePublisher(opts.nextConfig)
     )
     await flushMicrotasks(20)
 
@@ -447,11 +469,6 @@ describe('Turbopack replaced change subscriptions', () => {
           page: '/p/page',
           isApp: true,
           url: '/p',
-          definition: {
-            page: '/p/page',
-            bundlePath: 'app/p/page',
-            filename: join(tempDir, 'app/p/page.tsx'),
-          },
         }),
       async pushEntrypoints(next: TurbopackResult<RawEntrypointsPayload>) {
         entrypointsStream.emit(next)
