@@ -14,6 +14,7 @@ mod counter_map;
 pub(crate) mod edge_codec;
 mod eviction;
 mod gc;
+pub(crate) mod lazy_store;
 mod operation;
 mod snapshot_coordinator;
 mod storage;
