@@ -78,7 +78,7 @@ it('loads a local chunk through the Node URL loader with the script flag', async
   }
 })
 
-it('keeps bundled browser chunk promises stable and retries rejected loads', async () => {
+it('keeps bundled browser chunk promises stable, retries rejected loads and shares raw values', async () => {
   const externalFixture = path.join(
     process.cwd(),
     'output',
@@ -100,6 +100,7 @@ it('keeps bundled browser chunk promises stable and retries rejected loads', asy
       initiallyRegisteredIsStable: true,
       extensionlessLoaded: true,
       rejectedTwice: true,
+      sharedValueIsRaw: true,
     })
     expect(page.errors).toEqual([])
   } finally {

@@ -413,14 +413,25 @@ function ensureDynamicExports(module, exports) {
     }
 }
 contextPrototype.j = dynamicExport;
-function exportValue(value, id) {
+/**
+ * Exports a single value, like `export default value`: `require()` returns the value itself (for
+ * async modules, a promise resolving to it) and the ESM namespace has the value as `default`
+ * (regardless of `__esModule`), plus its properties as named exports.
+ */ function exportValue(value, id) {
     let module;
     if (id != null) {
         module = getOverwrittenModule(this.c, id);
     } else {
         module = this.m;
     }
+    // Assigned first: creating the namespace can run user code (e.g. `Proxy` traps) that requires this
+    // module again.
     module.exports = value;
+    const namespace = interopEsm(value, createNS(value));
+    federationCommonJsValues?.set(namespace, value);
+    // Assigned last: in async modules both properties set the payload ESM imports resolve to, which
+    // must be the namespace (`require()` resolves to the value assigned to `module.exports`).
+    module.namespaceObject = namespace;
 }
 contextPrototype.v = exportValue;
 function exportNamespace(namespace, id) {
@@ -538,7 +549,6 @@ contextPrototype.r = commonJsRequire;
  * `require.context` and require/import expression runtime.
  */ function moduleContextFactory(ids, mode = 0) {
     const context = this;
-    const parentModule = this.m;
     const map = {};
     for(let i = 0; i < ids.length; i += 2){
         const entry = ids[i + 1];
@@ -553,8 +563,9 @@ contextPrototype.r = commonJsRequire;
         } else {
             id = ()=>entry;
             if (mode === 0) {
-                // inlined require implementation, which gives an ignored module empty exports
-                module = ()=>entry === undefined ? {} : getOrInstantiateModuleFromParent(entry, parentModule).exports;
+                // Like `require()`, which has a different implementation when there are async modules. An
+                // ignored module has empty exports.
+                module = ()=>entry === undefined ? {} : context.r(entry);
             } else if (entry === undefined) {
                 module = ()=>Promise.resolve({});
             } else if (mode === 1) {
@@ -737,6 +748,7 @@ function applyModuleFactoryName(factory) {
  */ const turbopackQueues = Symbol('turbopack queues');
 const turbopackExports = Symbol('turbopack exports');
 const turbopackError = Symbol('turbopack error');
+const turbopackRequireExports = Symbol('turbopack require exports');
 function isPromise(maybePromise) {
     return maybePromise != null && typeof maybePromise === 'object' && 'then' in maybePromise && typeof maybePromise.then === 'function';
 }
@@ -806,7 +818,23 @@ function asyncModule(body, hasAwait) {
             promise['catch'](()=>{});
         }
     });
-    const attributes = {
+    // The value last assigned to `module.exports`. It is the ESM namespace, unless the module
+    // exports a single value (`exportValue`): then `require()` resolves to the value itself, while
+    // ESM imports resolve to the namespace.
+    let requireExports = module.exports;
+    let requirePromise;
+    Object.defineProperty(module, 'exports', {
+        get () {
+            return promise;
+        },
+        set (v) {
+            if (v !== promise) {
+                requireExports = v;
+                promise[turbopackExports] = v;
+            }
+        }
+    });
+    Object.defineProperty(module, 'namespaceObject', {
         get () {
             return promise;
         },
@@ -816,9 +844,28 @@ function asyncModule(body, hasAwait) {
                 promise[turbopackExports] = v;
             }
         }
+    });
+    module[turbopackRequireExports] = ()=>{
+        if (!requirePromise) {
+            const derivedPromise = promise.then(()=>requireExports);
+            requirePromise = Object.assign(derivedPromise, {
+                [turbopackQueues]: (fn)=>{
+                    promise[turbopackQueues](fn);
+                    // The error is propagated through `turbopackError` to the dependent async module.
+                    derivedPromise['catch'](()=>{});
+                }
+            });
+            Object.defineProperties(requirePromise, {
+                [turbopackExports]: {
+                    get: ()=>requireExports
+                },
+                [turbopackError]: {
+                    get: ()=>promise[turbopackError]
+                }
+            });
+        }
+        return requirePromise;
     };
-    Object.defineProperty(module, 'exports', attributes);
-    Object.defineProperty(module, 'namespaceObject', attributes);
     function handleAsyncDependencies(deps) {
         const currentDeps = wrapDeps(deps);
         const getResult = ()=>currentDeps.map((d)=>{
@@ -855,6 +902,19 @@ function asyncModule(body, hasAwait) {
     }
 }
 contextPrototype.a = asyncModule;
+/**
+ * Replaces `commonJsRequire` when the module graph contains async modules: `require()` of an
+ * async module resolves to its `module.exports` rather than to its ESM namespace.
+ *
+ * For an async module this returns a promise derived from the module promise, not the module
+ * promise itself: the value a module exports with `exportValue` is only known once the module has
+ * evaluated. The derived promise implements the same async dependency protocol.
+ */ function asyncModuleCommonJsRequire(id) {
+    const module = getOrInstantiateModuleFromParent(id, this.m);
+    const requireExports = module[turbopackRequireExports];
+    return requireExports ? requireExports() : module.exports;
+}
+contextPrototype.r = asyncModuleCommonJsRequire;
 /**
  * This file contains runtime types and functions that are shared between all
  * Turbopack *browser* ECMAScript runtimes.

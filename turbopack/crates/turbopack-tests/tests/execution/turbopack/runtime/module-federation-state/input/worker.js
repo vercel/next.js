@@ -50,7 +50,20 @@ async function checkChunkLoading() {
   }
 }
 
-checkChunkLoading().then(
-  (result) => self.postMessage(result),
+// Share providers must expose the value of an export value module, not the
+// namespace that import() resolves to.
+async function checkSharedValue() {
+  const namespace = await import('./shared-value.js')
+  const value = __turbopack_federation_shared_value__(namespace)
+  return {
+    sharedValueIsRaw:
+      value !== namespace &&
+      value === namespace.default &&
+      value === require('./shared-value.js'),
+  }
+}
+
+Promise.all([checkChunkLoading(), checkSharedValue()]).then(
+  (results) => self.postMessage(Object.assign({}, ...results)),
   (error) => self.postMessage({ error: String(error) })
 )

@@ -593,14 +593,25 @@ function ensureDynamicExports(module, exports) {
     }
 }
 contextPrototype.j = dynamicExport;
-function exportValue(value, id) {
+/**
+ * Exports a single value, like `export default value`: `require()` returns the value itself (for
+ * async modules, a promise resolving to it) and the ESM namespace has the value as `default`
+ * (regardless of `__esModule`), plus its properties as named exports.
+ */ function exportValue(value, id) {
     var module;
     if (id != null) {
         module = getOverwrittenModule(this.c, id);
     } else {
         module = this.m;
     }
+    // Assigned first: creating the namespace can run user code (e.g. `Proxy` traps) that requires this
+    // module again.
     module.exports = value;
+    var namespace = interopEsm(value, createNS(value));
+    federationCommonJsValues === null || federationCommonJsValues === void 0 ? void 0 : federationCommonJsValues.set(namespace, value);
+    // Assigned last: in async modules both properties set the payload ESM imports resolve to, which
+    // must be the namespace (`require()` resolves to the value assigned to `module.exports`).
+    module.namespaceObject = namespace;
 }
 contextPrototype.v = exportValue;
 function exportNamespace(namespace, id) {
@@ -758,9 +769,10 @@ contextPrototype.r = commonJsRequire;
                 return entry;
             };
             if (mode === 0) {
-                // inlined require implementation, which gives an ignored module empty exports
+                // Like `require()`, which has a different implementation when there are async modules. An
+                // ignored module has empty exports.
                 module = function module() {
-                    return entry === undefined ? {} : getOrInstantiateModuleFromParent(entry, parentModule).exports;
+                    return entry === undefined ? {} : context.r(entry);
                 };
             } else if (entry === undefined) {
                 module = function module() {
@@ -786,7 +798,6 @@ contextPrototype.r = commonJsRequire;
     };
     var mode = arguments.length > 1 && arguments[1] !== void 0 ? arguments[1] : 0;
     var context = this;
-    var parentModule = this.m;
     var map = {};
     for(var i = 0; i < ids.length; i += 2)_loop(i);
     function moduleContext(id) {
