@@ -1,5 +1,6 @@
 import { chmod, mkdir, readFile, writeFile } from 'fs/promises'
 import { join } from 'path'
+import stripAnsi from 'strip-ansi'
 import {
   writeAgentFeedbackFiles,
   writeAgentFiles,
@@ -571,6 +572,40 @@ describe('create-next-app', () => {
       )
       expect(res.stdout).toContain('Starts the development server.')
       expect(res.stdout).toContain('We suggest that you begin by typing:')
+    })
+  })
+
+  it('should print help message when project directory is not specified and --yes is provided', async () => {
+    await useTempDir(async (cwd) => {
+      const res = await run(['--yes'], nextTgzFilename, {
+        cwd,
+        reject: false,
+        env: { CI: 'false' },
+      })
+
+      const stdout = stripAnsi(res.stdout)
+      expect(res.exitCode).toBe(1)
+      expect(stdout).toContain('Please specify the project directory:')
+      expect(stdout).toContain('create-next-app <project-directory>')
+      expect(stdout).toContain('create-next-app --help')
+      expect(res.stderr).not.toContain('TypeError: opts.name is not a function')
+    })
+  })
+
+  it('should print help message when project directory is not specified in CI', async () => {
+    await useTempDir(async (cwd) => {
+      const res = await run([], nextTgzFilename, {
+        cwd,
+        reject: false,
+        env: { CI: '1' },
+      })
+
+      const stdout = stripAnsi(res.stdout)
+      expect(res.exitCode).toBe(1)
+      expect(stdout).toContain('Please specify the project directory:')
+      expect(stdout).toContain('create-next-app <project-directory>')
+      expect(stdout).toContain('create-next-app --help')
+      expect(res.stderr).not.toContain('TypeError: opts.name is not a function')
     })
   })
 })
