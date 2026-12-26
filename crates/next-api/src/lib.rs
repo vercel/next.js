@@ -34,4 +34,5 @@ mod server_actions;
 mod service_worker;
 pub mod shutdown;
 mod sri_manifest;
+mod static_info_manifest;
 mod versioned_content_map;
