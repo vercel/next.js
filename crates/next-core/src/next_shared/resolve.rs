@@ -408,19 +408,20 @@ impl AfterResolvePlugin for NextClientEsmResolvePlugin {
             let rel_prefix = "../".repeat(depth);
             let esm_request = format!("{rel_prefix}esm/{subpath}");
             let bridge_code = format!(
-                "var mod = require({esm_request:?});\nvar def = mod.default;\nif ((typeof def === \
-                 'function' || (typeof def === 'object' && def !== null)) && typeof \
-                 def.__esModule === 'undefined' && Object.isExtensible(def)) \
-                 {{\nObject.defineProperty(def, '__esModule', {{ value: true }});\nvar keys = \
-                 Object.keys(mod);\nfor (var i = 0; i < keys.length; i++) {{\nvar key = \
-                 keys[i];\nif (!Object.prototype.hasOwnProperty.call(def, key)) {{\nvar desc = \
+                "var mod = require({esm_request:?});\nvar def = mod.default;\nvar canReuse = \
+                 (typeof def === 'function' || (typeof def === 'object' && def !== null)) && \
+                 (typeof def.__esModule === 'undefined' || (def.__esModule === true && \
+                 def.default === def));\nif (canReuse && Object.isExtensible(def)) {{\nif (typeof \
+                 def.__esModule === 'undefined') {{\nObject.defineProperty(def, '__esModule', {{ \
+                 value: true }});\n}}\nvar keys = Object.keys(mod);\nfor (var i = 0; i < \
+                 keys.length; i++) {{\nvar key = keys[i];\nif \
+                 (!Object.prototype.hasOwnProperty.call(def, key)) {{\nvar desc = \
                  Object.getOwnPropertyDescriptor(mod, key);\nif (desc) \
                  {{\nObject.defineProperty(def, key, 'get' in desc ? {{ enumerable: true, \
                  configurable: true, get: desc.get }} : {{ enumerable: true, configurable: true, \
                  writable: true, value: desc.value }});\n}}\n}}\n}}\nmodule.exports = def;\n}} \
-                 else if ((typeof def === 'function' || (typeof def === 'object' && def !== \
-                 null)) && def.__esModule === true && def.default === def) {{\nmodule.exports = \
-                 def;\n}} else {{\nmodule.exports = mod;\n}}\n"
+                 else if (canReuse && def.__esModule === true) {{\nmodule.exports = def;\n}} else \
+                 {{\nmodule.exports = mod;\n}}\n"
             );
             let ident = AssetIdent::from_path(compat_path).into_vc();
             let source = VirtualSource::new_with_ident(

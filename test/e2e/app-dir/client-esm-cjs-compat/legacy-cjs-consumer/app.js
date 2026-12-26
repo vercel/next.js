@@ -10,6 +10,8 @@ const ScriptMod = require('next/script')
 const Script = ScriptMod.default || ScriptMod
 const dynamicMod = require('next/dynamic')
 const dynamic = dynamicMod.default || dynamicMod
+const PagesErrorMod = require('next/dist/pages/_error')
+const ErrorMod = require('next/error')
 const { useRouter: useCompatRouter } = require('next/compat/router')
 
 const DynamicBox = dynamic(function () {
@@ -84,6 +86,10 @@ function AppCjsConsumer() {
         scriptModIsFn: typeof ScriptMod === 'function',
         dynamicIsFn: typeof dynamic === 'function',
         dynamicModIsFn: typeof dynamicMod === 'function',
+        errorDefaultSame:
+          (ErrorMod.default || ErrorMod) ===
+          (PagesErrorMod.default || PagesErrorMod),
+        errorCatchErrorIsFn: typeof ErrorMod.catchError === 'function',
       })
     )
   )

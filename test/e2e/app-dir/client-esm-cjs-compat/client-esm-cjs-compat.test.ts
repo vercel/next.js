@@ -45,6 +45,8 @@ describe('client-esm-cjs-compat', () => {
       scriptModIsFn: isTurbopack ? true : expect.any(Boolean),
       dynamicIsFn: true,
       dynamicModIsFn: isTurbopack ? true : expect.any(Boolean),
+      errorDefaultSame: true,
+      errorCatchErrorIsFn: true,
     })
 
     await browser.elementByCss('#cjs-app-link').click()
