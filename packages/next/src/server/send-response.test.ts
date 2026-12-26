@@ -7,6 +7,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
+import vm from 'node:vm'
 import type { AddressInfo } from 'node:net'
 import http from 'node:http'
 import zlib from 'node:zlib'
@@ -18,6 +19,10 @@ import { releaseCompressionStream } from './lib/release-compression-stream'
 import { NextNodeServerSpan } from './lib/trace/constants'
 import { getTracer } from './lib/trace/tracer'
 import { sendResponse, sendResponseSyncOrAsync } from './send-response'
+import {
+  isUnmodifiedNativeServerResponseMethod,
+  NATIVE_SERVER_RESPONSE_METHOD_TOKENS,
+} from './native-server-response'
 import { NextResponse } from './web/spec-extension/response'
 import { NEXT_RESPONSE_FAST_SEND } from './web/utils'
 
@@ -1393,20 +1398,39 @@ describe('sendResponse', () => {
       })
 
       // 3. Preloaded --require subscribing to http.server.response.finish diagnostics_channel
-      const dcPreload = await runScenario(`
+      const dcFinishPreload = await runScenario(`
         const dc = require('node:diagnostics_channel')
         dc.subscribe('http.server.response.finish', ({ response }) => {
           globalThis.__dcHeaders = response.getHeaders()
         })
       `)
-      expect(dcPreload.canDefer).toBe(false)
-      expect(dcPreload.dcHeaders).toMatchObject({
+      expect(dcFinishPreload.canDefer).toBe(false)
+      expect(dcFinishPreload.dcHeaders).toMatchObject({
         vary: 'rsc, next-router-state-tree, next-router-prefetch, next-router-segment-prefetch',
         'content-type': 'application/json',
         'x-app': '1',
       })
 
-      // 4. Control: uninstrumented process keeps fast deferred path enabled
+      // 4. Preloaded --require subscribing to http.server.response.created and inspecting headers on prefinish
+      const dcCreatedPreload = await runScenario(`
+        const dc = require('node:diagnostics_channel')
+        dc.subscribe('http.server.response.created', ({ response }) => {
+          response.on('prefinish', () => {
+            globalThis.__dcHeaders = response.getHeaders()
+          })
+        })
+      `)
+      expect(dcCreatedPreload.canDefer).toBe(false)
+      // On Node 22.12+ (where http.server.response.created fires), assert prefinish observed full headers.
+      if (dcCreatedPreload.dcHeaders !== null) {
+        expect(dcCreatedPreload.dcHeaders).toMatchObject({
+          vary: 'rsc, next-router-state-tree, next-router-prefetch, next-router-segment-prefetch',
+          'content-type': 'application/json',
+          'x-app': '1',
+        })
+      }
+
+      // 5. Control: uninstrumented process keeps fast deferred path enabled
       const uninstrumented = await runScenario(null)
       expect(uninstrumented.canDefer).toBe(true)
       expect(uninstrumented.headerNamesAfterSend).toEqual([])
@@ -1417,5 +1441,173 @@ describe('sendResponse', () => {
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true })
     }
+  })
+
+  it('populates response headers when late close or prefinish listeners are attached after initial eligibility check', async () => {
+    const defaultVary = 'rsc, next-router-state-tree'
+    let lateCloseHeaders: http.OutgoingHttpHeaders | undefined
+    let latePrefinishHeaders: http.OutgoingHttpHeaders | undefined
+    let internalOnlyHeaderNames: string[] | undefined
+
+    server = http.createServer(async (req, res) => {
+      const nodeReq = new NodeNextRequest(req)
+      const nodeRes = new NodeNextResponse(res)
+
+      if (req.url === '/internal-close-only') {
+        // Simulates Next.js registering its own AfterContext onClose listener
+        res.once('close', () => {})
+        await sendResponseSyncOrAsync(
+          nodeReq,
+          nodeRes,
+          NextResponse.json({ ok: true }, { headers: { 'x-tag': 'fast' } }),
+          undefined,
+          false,
+          defaultVary,
+          1
+        )
+        internalOnlyHeaderNames = res.getHeaderNames()
+        return
+      }
+
+      if (req.url === '/late-close-listener') {
+        // 1 internal Next.js close listener + 1 external late close listener
+        res.once('close', () => {})
+        res.on('close', () => {
+          lateCloseHeaders = res.getHeaders()
+        })
+        await sendResponseSyncOrAsync(
+          nodeReq,
+          nodeRes,
+          NextResponse.json(
+            { ok: true },
+            { headers: { 'x-tag': 'late-close' } }
+          ),
+          undefined,
+          false,
+          defaultVary,
+          1
+        )
+        return
+      }
+
+      if (req.url === '/late-prefinish-listener') {
+        res.once('close', () => {})
+        res.on('prefinish', () => {
+          latePrefinishHeaders = res.getHeaders()
+        })
+        await sendResponseSyncOrAsync(
+          nodeReq,
+          nodeRes,
+          NextResponse.json(
+            { ok: true },
+            { headers: { 'x-tag': 'late-prefinish' } }
+          ),
+          undefined,
+          false,
+          defaultVary,
+          1
+        )
+        return
+      }
+    })
+
+    const baseUrl = await listen(server)
+
+    const fastRes = await fetch(`${baseUrl}/internal-close-only`)
+    expect(fastRes.status).toBe(200)
+    expect(fastRes.headers.get('vary')).toBe(defaultVary)
+    expect(internalOnlyHeaderNames).toEqual([])
+
+    const lateCloseRes = await fetch(`${baseUrl}/late-close-listener`)
+    expect(lateCloseRes.status).toBe(200)
+    await lateCloseRes.json()
+    // Wait a tick for close event after finish
+    await new Promise((r) => setTimeout(r, 20))
+    expect(lateCloseHeaders).toMatchObject({
+      vary: defaultVary,
+      'content-type': 'application/json',
+      'x-tag': 'late-close',
+    })
+
+    const latePrefinishRes = await fetch(`${baseUrl}/late-prefinish-listener`)
+    expect(latePrefinishRes.status).toBe(200)
+    await latePrefinishRes.json()
+    expect(latePrefinishHeaders).toMatchObject({
+      vary: defaultVary,
+      'content-type': 'application/json',
+      'x-tag': 'late-prefinish',
+    })
+  })
+
+  it('verifies native ServerResponse methods across Node 20–26 shapes and rejects wrappers', () => {
+    // Node 20 style OutgoingMessage.prototype.end (uses this.socket, not this[kSocket])
+    const node20End = vm.runInNewContext(
+      '(function end(chunk, encoding, callback) { if (this.finished) { new ERR_STREAM_WRITE_AFTER_END(); } if (!this._header) { this._implicitHeader(); } return this; })'
+    )
+    // Node 22–26 style OutgoingMessage.prototype.end (uses this[kSocket])
+    const node24End = vm.runInNewContext(
+      '(function end(chunk, encoding, callback) { if (this.finished) { new ERR_STREAM_WRITE_AFTER_END(); } if (this[kSocket]) { this[kSocket].cork(); } if (!this._header) { this._implicitHeader(); } return this; })'
+    )
+    const userWrapper = function end(...args: unknown[]) {
+      return args
+    }
+    const shimmerWrapped = Object.assign(
+      vm.runInNewContext(
+        '(function end(chunk, encoding, callback) { ERR_STREAM_WRITE_AFTER_END; this._implicitHeader(); })'
+      ),
+      { __wrapped: true }
+    )
+    const proxiedEnd = new Proxy(http.ServerResponse.prototype.end, {})
+    const boundEnd = http.ServerResponse.prototype.end.bind(null)
+
+    expect(
+      isUnmodifiedNativeServerResponseMethod(
+        node20End,
+        'end',
+        NATIVE_SERVER_RESPONSE_METHOD_TOKENS.end
+      )
+    ).toBe(true)
+    expect(
+      isUnmodifiedNativeServerResponseMethod(
+        node24End,
+        'end',
+        NATIVE_SERVER_RESPONSE_METHOD_TOKENS.end
+      )
+    ).toBe(true)
+    expect(
+      isUnmodifiedNativeServerResponseMethod(
+        http.ServerResponse.prototype.writeHead,
+        'writeHead',
+        NATIVE_SERVER_RESPONSE_METHOD_TOKENS.writeHead
+      )
+    ).toBe(true)
+    expect(
+      isUnmodifiedNativeServerResponseMethod(
+        userWrapper,
+        'end',
+        NATIVE_SERVER_RESPONSE_METHOD_TOKENS.end
+      )
+    ).toBe(false)
+    expect(
+      isUnmodifiedNativeServerResponseMethod(
+        shimmerWrapped,
+        'end',
+        NATIVE_SERVER_RESPONSE_METHOD_TOKENS.end
+      )
+    ).toBe(false)
+    expect(
+      isUnmodifiedNativeServerResponseMethod(
+        proxiedEnd,
+        'end',
+        NATIVE_SERVER_RESPONSE_METHOD_TOKENS.end
+      )
+    ).toBe(false)
+    expect(
+      isUnmodifiedNativeServerResponseMethod(
+        boundEnd,
+        'end',
+        NATIVE_SERVER_RESPONSE_METHOD_TOKENS.end
+      )
+    ).toBe(false)
   })
 })

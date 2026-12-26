@@ -169,6 +169,7 @@ class AppRouteRenderOpts {
   public collectedRevalidate: number | undefined
   public collectedExpire: number | undefined
   public collectedStale: number | undefined
+  public internalCloseListeners: number = 0
   public readonly onClose: (callback: () => void) => void
 
   private _req: IncomingMessage
@@ -214,6 +215,7 @@ class AppRouteRenderOpts {
       if (res.closed) {
         callback()
       } else {
+        this.internalCloseListeners++
         res.once('close', callback)
       }
     }
@@ -301,7 +303,11 @@ function buildHandlerContext(
     typeof routeModule.createIncrementalCacheSync
   > | null,
   isMinimalMode: boolean
-): AppRouteRouteHandlerContext {
+): AppRouteRouteHandlerContext & {
+  renderOpts: AppRouteRouteHandlerContext['renderOpts'] & {
+    internalCloseListeners: number
+  }
+} {
   const {
     buildId,
     deploymentId,
@@ -326,7 +332,9 @@ function buildHandlerContext(
     previewProps,
     prerenderManifest,
     isMinimalMode
-  ) as unknown as AppRouteRouteHandlerContext['renderOpts']
+  ) as unknown as AppRouteRouteHandlerContext['renderOpts'] & {
+    internalCloseListeners: number
+  }
 
   return {
     params,
@@ -505,7 +513,13 @@ function executeNonIsrSyncOrAsync(
   )
   const nodeNextReq = new NodeNextRequest(req)
   const nodeNextRes = new NodeNextResponse(res)
-  const nextReq = NextRequestAdapter.fromNodeNextRequestLazy(nodeNextReq, res)
+  const nextReq = NextRequestAdapter.fromNodeNextRequestLazy(
+    nodeNextReq,
+    res,
+    () => {
+      context.renderOpts.internalCloseListeners++
+    }
+  )
 
   const finishResponse = (response: Response): void | Promise<void> => {
     ;(
@@ -524,7 +538,8 @@ function executeNonIsrSyncOrAsync(
       response,
       pendingWaitUntil,
       false,
-      consumeDefaultVaryHeader(req)
+      consumeDefaultVaryHeader(req),
+      context.renderOpts.internalCloseListeners
     )
   }
 
@@ -847,7 +862,13 @@ async function handleRequestAsync(
   )
   const nodeNextReq = new NodeNextRequest(req)
   const nodeNextRes = new NodeNextResponse(res)
-  const nextReq = NextRequestAdapter.fromNodeNextRequestLazy(nodeNextReq, res)
+  const nextReq = NextRequestAdapter.fromNodeNextRequestLazy(
+    nodeNextReq,
+    res,
+    () => {
+      context.renderOpts.internalCloseListeners++
+    }
+  )
 
   const responseGenerator: ResponseGenerator = async ({
     previousCacheEntry,
@@ -940,7 +961,14 @@ async function handleRequestAsync(
         return cacheEntry
       } else {
         // send response without caching if not ISR
-        await sendResponse(nodeNextReq, nodeNextRes, response, pendingWaitUntil)
+        await sendResponse(
+          nodeNextReq,
+          nodeNextRes,
+          response,
+          pendingWaitUntil,
+          undefined,
+          context.renderOpts.internalCloseListeners
+        )
         return null
       }
     } catch (err) {

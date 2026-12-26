@@ -881,14 +881,15 @@ describe('RouteModule fast preparation & AppRoute lifecycle regressions', () => 
         : require(specifier)
 
     vm.runInThisContext(
-      `(function (exports, require, module, __filename, __dirname) {\n${outputText}\n})`,
+      `(function (exports, require, module, __filename, __dirname, Promise) {\n${outputText}\n})`,
       { filename: templatePath }
     )(
       templateModule.exports,
       templateRequire,
       templateModule,
       templatePath,
-      templateDir
+      templateDir,
+      Promise
     )
 
     const routeEntry = templateModule.exports as {
@@ -1047,6 +1048,215 @@ describe('RouteModule fast preparation & AppRoute lifecycle regressions', () => 
       if (prevDeploymentId !== undefined) {
         process.env.NEXT_DEPLOYMENT_ID = prevDeploymentId
       }
+      server.closeAllConnections()
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+    }
+  })
+
+  it('exposes full response headers to late close listeners attached during async request processing on the real app-route template', async () => {
+    const fs = require('node:fs') as typeof import('node:fs')
+    const http = require('node:http') as typeof import('node:http')
+    const { transformSync } = await import('../../build/swc')
+    const NextNodeServer = (await import('../next-server')).default
+    const { NodeModuleLoader } =
+      await import('../lib/module-loader/node-module-loader')
+    const { NextResponse } = await import('../web/spec-extension/response')
+
+    const templatePath = path.resolve(
+      __dirname,
+      '../../build/templates/app-route.ts'
+    )
+    const templateDir = path.dirname(templatePath)
+    const rawTemplate = fs.readFileSync(templatePath, 'utf8')
+    let activeRes: ServerResponse | undefined
+    const observedHeaders: Array<import('node:http').OutgoingHttpHeaders> = []
+
+    const substitutedTemplate = rawTemplate
+      .replace(
+        '../../server/route-modules/app-route/module.compiled',
+        '../../server/route-modules/app-route/module'
+      )
+      .replace(
+        '// INJECT:nextConfigOutput',
+        'const nextConfigOutput = undefined'
+      )
+      .replaceAll('VAR_DEFINITION_PAGE', '/api/late-close/route')
+      .replaceAll('VAR_DEFINITION_PATHNAME', '/api/late-close')
+      .replaceAll('VAR_DEFINITION_FILENAME', 'route.js')
+      .replaceAll('VAR_DEFINITION_BUNDLE_PATH', 'app/api/late-close/route')
+      .replaceAll('VAR_RESOLVED_PAGE_PATH', '/app/api/late-close/route.ts')
+      .replaceAll(
+        "require('VAR_USERLAND') as typeof import('VAR_USERLAND')",
+        "require('__late_close_userland__')"
+      )
+
+    const lateCloseUserland = {
+      GET: async (req: Request) => {
+        // Attach a late close listener during async handler execution (after
+        // NextNodeServer.invokeRouteModule already deferred Vary and after
+        // AfterContext registered its own internal onClose listener).
+        await Promise.resolve()
+        if (req.headers.get('x-attach-late-close') === '1' && activeRes) {
+          const res = activeRes
+          res.on('close', () => {
+            observedHeaders.push(res.getHeaders())
+          })
+        }
+        return NextResponse.json({ ok: true })
+      },
+    }
+
+    const { code: outputText } = transformSync(substitutedTemplate, {
+      filename: templatePath,
+      jsc: {
+        parser: { syntax: 'typescript' },
+        target: 'es2022',
+      },
+      module: { type: 'commonjs' },
+    })
+
+    const templateModule: { exports: Record<string, unknown> } = {
+      exports: {},
+    }
+    const templateRequire = (specifier: string) =>
+      specifier === '__late_close_userland__'
+        ? lateCloseUserland
+        : specifier.startsWith('.')
+          ? require(path.resolve(templateDir, specifier))
+          : require(specifier)
+
+    vm.runInThisContext(
+      `(function (exports, require, module, __filename, __dirname, Promise) {\n${outputText}\n})`,
+      { filename: templatePath }
+    )(
+      templateModule.exports,
+      templateRequire,
+      templateModule,
+      templatePath,
+      templateDir,
+      Promise
+    )
+
+    const routeEntry = templateModule.exports as {
+      handler: (
+        req: IncomingMessage,
+        res: ServerResponse,
+        ctx: {
+          requestMeta?: RequestMeta
+          waitUntil?: (p: Promise<void>) => void
+        }
+      ) => Promise<void | null>
+      routeModule: AppRouteRouteModule
+    }
+
+    const manifests = createMockManifests()
+    Object.assign(manifests.serverFilesManifest.config.experimental, {
+      instantInsights: { validationLevel: 'off' },
+    })
+    ;(
+      routeEntry.routeModule as unknown as { loadManifests: () => unknown }
+    ).loadManifests = () => manifests
+    routeEntry.routeModule.ensureInstrumentation = async () => {
+      ;(
+        routeEntry.routeModule as unknown as {
+          isInstrumentationReady: () => boolean
+        }
+      ).isInstrumentationReady = () => true
+      return {
+        absoluteProjectDir: process.cwd(),
+        instrumentation: undefined,
+      }
+    }
+    routeEntry.routeModule.ensureInstrumentationSync = () => ({
+      absoluteProjectDir: process.cwd(),
+      instrumentation: undefined,
+    })
+
+    const fakeServer = Object.create(NextNodeServer.prototype)
+    fakeServer.routeModules = new Map()
+    fakeServer.serverOptions = { customServer: false }
+    fakeServer.isDev = false
+    fakeServer.minimalMode = false
+    fakeServer.interceptionRoutePatterns = []
+    fakeServer.getWaitUntil = () => undefined
+
+    const loadSpy = jest
+      .spyOn(NodeModuleLoader.prototype, 'load')
+      .mockResolvedValue(routeEntry)
+
+    let uninstrumentedHeaderNames: string[] | undefined
+    const server = http.createServer(async (req, res) => {
+      activeRes = res
+      const requestMeta: RequestMeta = {
+        invokePath: '/api/late-close',
+        match: {
+          definition: {
+            kind: RouteKind.APP_ROUTE,
+            page: '/api/late-close/route',
+            pathname: '/api/late-close',
+            filename: 'late-close.js',
+            bundlePath: '',
+          },
+          params: {},
+        },
+      }
+      try {
+        await NextNodeServer.prototype.invokeRouteModule.call(
+          fakeServer,
+          'late-close.js',
+          req,
+          res,
+          requestMeta
+        )
+        if (req.headers['x-attach-late-close'] !== '1') {
+          uninstrumentedHeaderNames = res.getHeaderNames()
+        }
+      } catch (err) {
+        res.statusCode = 500
+        res.end(String(err))
+      }
+    })
+
+    try {
+      await new Promise<void>((resolve) =>
+        server.listen(0, '127.0.0.1', resolve)
+      )
+      const { port } = server.address() as import('node:net').AddressInfo
+      const baseUrl = `http://127.0.0.1:${port}`
+
+      // 1. Cold request with late close listener
+      const coldRes = await fetch(`${baseUrl}/api/late-close`, {
+        headers: { 'x-attach-late-close': '1' },
+      })
+      expect(coldRes.status).toBe(200)
+      await coldRes.json()
+      await new Promise((r) => setTimeout(r, 20))
+
+      // 2. Warm request with late close listener (must match cold header visibility)
+      const warmLateRes = await fetch(`${baseUrl}/api/late-close`, {
+        headers: { 'x-attach-late-close': '1' },
+      })
+      expect(warmLateRes.status).toBe(200)
+      await warmLateRes.json()
+      await new Promise((r) => setTimeout(r, 20))
+
+      expect(observedHeaders).toHaveLength(2)
+      expect(observedHeaders[0]).toMatchObject({
+        'content-type': 'application/json',
+        'content-length': 11,
+      })
+      expect(String(observedHeaders[0].vary)).toContain('rsc')
+      expect(observedHeaders[1]).toEqual(observedHeaders[0])
+
+      // 3. Warm uninstrumented request (only Next.js's internal onClose listener)
+      //    still keeps the deferred raw-array writeHead fast path.
+      const warmFastRes = await fetch(`${baseUrl}/api/late-close`)
+      expect(warmFastRes.status).toBe(200)
+      expect(warmFastRes.headers.get('vary')).toContain('rsc')
+      expect(await warmFastRes.json()).toEqual({ ok: true })
+      expect(uninstrumentedHeaderNames).toEqual([])
+    } finally {
+      loadSpy.mockRestore()
       server.closeAllConnections()
       await new Promise<void>((resolve) => server.close(() => resolve()))
     }

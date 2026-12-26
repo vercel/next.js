@@ -694,6 +694,7 @@ async function readNormalizedNFT(next, name) {
            "/node_modules/next/dist/server/lib/trace/otel-api.js",
            "/node_modules/next/dist/server/lib/trace/tracer.js",
            "/node_modules/next/dist/server/load-manifest.external.js",
+           "/node_modules/next/dist/server/native-server-response.js",
            "/node_modules/next/dist/server/node-environment-baseline.js",
            "/node_modules/next/dist/server/node-environment-extensions/console-dim.external.js",
            "/node_modules/next/dist/server/node-environment-extensions/console-exit.js",

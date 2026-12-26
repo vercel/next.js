@@ -58,155 +58,38 @@ function hasNonAsciiHeaders(res: ServerResponse): boolean {
 const noop = () => {}
 
 const VALID_FAST_HEADER_NAME = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/
-const NATIVE_SERVER_RESPONSE_SYMBOL = Symbol.for('@next/native-server-response')
 
-type NativeServerResponseBaseline = {
-  ServerResponse: typeof ServerResponse
-  writeHead: ServerResponse['writeHead'] | null
-  end: ServerResponse['end'] | null
-  setHeader: ServerResponse['setHeader'] | null
-  appendHeader: ServerResponse['appendHeader'] | null
-  responseFinishChannel: { readonly hasSubscribers: boolean }
-  requestStartChannel: { readonly hasSubscribers: boolean }
-}
-
-let nativeServerResponseBaseline: NativeServerResponseBaseline | undefined
+let nativeServerResponseBaseline:
+  | import('./native-server-response').NativeServerResponseBaseline
+  | undefined
+let checkUninstrumentedServerResponse:
+  | typeof import('./native-server-response').isUninstrumentedServerResponse
+  | undefined
 if (process.env.NEXT_RUNTIME === 'edge') {
   nativeServerResponseBaseline = undefined
+  checkUninstrumentedServerResponse = undefined
 } else {
-  const globalWithBaseline = globalThis as typeof globalThis & {
-    [NATIVE_SERVER_RESPONSE_SYMBOL]?: NativeServerResponseBaseline
-  }
-  if (globalWithBaseline[NATIVE_SERVER_RESPONSE_SYMBOL] !== undefined) {
-    nativeServerResponseBaseline =
-      globalWithBaseline[NATIVE_SERVER_RESPONSE_SYMBOL]
-  } else {
-    const nodeHttp = require('node:http') as typeof import('node:http')
-    const diagnosticsChannel =
-      require('node:diagnostics_channel') as typeof import('node:diagnostics_channel')
-    const proto = nodeHttp.ServerResponse.prototype
-    const getProtoMethod = <K extends keyof ServerResponse>(
-      key: K
-    ): ServerResponse[K] | null => {
-      for (
-        let cur: object | null = proto;
-        cur !== null;
-        cur = Object.getPrototypeOf(cur)
-      ) {
-        const desc = Object.getOwnPropertyDescriptor(cur, key)
-        if (desc) {
-          return 'value' in desc && typeof desc.value === 'function'
-            ? (desc.value as ServerResponse[K])
-            : null
-        }
-      }
-      return null
-    }
-    const verifyMethod = (
-      fn: unknown,
-      expectedName: string,
-      expectedLength: number,
-      headerPattern: RegExp,
-      requiredTokens: readonly string[]
-    ): boolean => {
-      if (
-        typeof fn !== 'function' ||
-        fn.name !== expectedName ||
-        fn.length !== expectedLength ||
-        Reflect.ownKeys(fn).length > 3
-      ) {
-        return false
-      }
-      let src: string
-      try {
-        src = Function.prototype.toString.call(fn)
-      } catch {
-        return false
-      }
-      if (!headerPattern.test(src)) {
-        return false
-      }
-      for (let i = 0; i < requiredTokens.length; i++) {
-        if (!src.includes(requiredTokens[i])) {
-          return false
-        }
-      }
-      return true
-    }
-    const rawWriteHead = getProtoMethod('writeHead')
-    const rawEnd = getProtoMethod('end')
-    const rawSetHeader = getProtoMethod('setHeader')
-    const rawAppendHeader = getProtoMethod('appendHeader')
-    nativeServerResponseBaseline = {
-      ServerResponse: nodeHttp.ServerResponse,
-      writeHead: verifyMethod(
-        rawWriteHead,
-        'writeHead',
-        3,
-        /^function writeHead\(statusCode,\s*reason,\s*obj\)\s*\{/,
-        ['this[kOutHeaders]', 'this._storeHeader(']
-      )
-        ? rawWriteHead
-        : null,
-      end: verifyMethod(
-        rawEnd,
-        'end',
-        3,
-        /^function end\(chunk,\s*encoding,\s*callback\)\s*\{/,
-        ['this[kBytesWritten]', 'this[kCorked]', 'this._implicitHeader()']
-      )
-        ? rawEnd
-        : null,
-      setHeader: verifyMethod(
-        rawSetHeader,
-        'setHeader',
-        2,
-        /^function setHeader\(name,\s*value\)\s*\{/,
-        ['kOutHeaders', 'ERR_HTTP_HEADERS_SENT']
-      )
-        ? rawSetHeader
-        : null,
-      appendHeader: verifyMethod(
-        rawAppendHeader,
-        'appendHeader',
-        2,
-        /^function appendHeader\(name,\s*value\)\s*\{/,
-        ['kOutHeaders', 'ERR_HTTP_HEADERS_SENT']
-      )
-        ? rawAppendHeader
-        : null,
-      responseFinishChannel: diagnosticsChannel.channel(
-        'http.server.response.finish'
-      ),
-      requestStartChannel: diagnosticsChannel.channel(
-        'http.server.request.start'
-      ),
-    }
-    globalWithBaseline[NATIVE_SERVER_RESPONSE_SYMBOL] =
-      nativeServerResponseBaseline
-  }
+  const nativeMod =
+    require('./native-server-response') as typeof import('./native-server-response')
+  nativeServerResponseBaseline = nativeMod.getNativeServerResponseBaseline()
+  checkUninstrumentedServerResponse = nativeMod.isUninstrumentedServerResponse
 }
 
 function isUninstrumentedNativeResponse(
-  originalResponse: ServerResponse
+  originalResponse: ServerResponse,
+  expectedInternalCloseListeners: number
 ): boolean {
   if (process.env.NEXT_RUNTIME === 'edge') {
     return false
   } else {
-    const baseline = nativeServerResponseBaseline
     return (
-      baseline !== undefined &&
-      baseline.writeHead !== null &&
-      originalResponse.writeHead === baseline.writeHead &&
-      baseline.end !== null &&
-      originalResponse.end === baseline.end &&
-      baseline.setHeader !== null &&
-      originalResponse.setHeader === baseline.setHeader &&
-      baseline.appendHeader !== null &&
-      originalResponse.appendHeader === baseline.appendHeader &&
-      !baseline.responseFinishChannel.hasSubscribers &&
-      !baseline.requestStartChannel.hasSubscribers &&
-      originalResponse.listenerCount('finish') <= 1
+      checkUninstrumentedServerResponse !== undefined &&
+      nativeServerResponseBaseline !== undefined &&
+      checkUninstrumentedServerResponse(
+        originalResponse,
+        expectedInternalCloseListeners,
+        nativeServerResponseBaseline
+      )
     )
   }
 }
@@ -250,7 +133,8 @@ function tryBuildFastRawHeaders(
   contentLength: number | undefined,
   originalResponse?: ServerResponse,
   defaultVaryHeader?: string,
-  checkNativeWriteHead = true
+  checkNativeWriteHead = true,
+  expectedInternalCloseListeners = 0
 ): string[] | undefined {
   const rawHeaders: string[] = []
   let existingValueIndex: Map<string, number> | undefined
@@ -260,15 +144,19 @@ function tryBuildFastRawHeaders(
   if (originalResponse !== undefined) {
     const existingNames = originalResponse.getHeaderNames()
     // Instrumentation wrapping writeHead/end/setHeader/appendHeader, attaching
-    // finish listeners, or subscribing to http.server diagnostics channels
-    // reads outgoing headers from `getHeader()`/`getHeaders()`, which Node
-    // leaves empty when `writeHead(status, rawHeaders)` is called directly.
-    // Only take the raw-array fast path when the response is provably
-    // uninstrumented (still allowing non-ServerResponse test mocks when no
-    // preset/deferred headers are involved).
+    // prefinish/finish/close listeners, or subscribing to http.server
+    // diagnostics channels reads outgoing headers from `getHeader()` /
+    // `getHeaders()`, which Node leaves empty when `writeHead(status,
+    // rawHeaders)` is called directly. Only take the raw-array fast path when
+    // the response is provably uninstrumented (still allowing
+    // non-ServerResponse test mocks when no preset/deferred headers are
+    // involved).
     if (
       checkNativeWriteHead &&
-      !isUninstrumentedNativeResponse(originalResponse) &&
+      !isUninstrumentedNativeResponse(
+        originalResponse,
+        expectedInternalCloseListeners
+      ) &&
       (existingNames.length > 0 ||
         defaultVaryHeader !== undefined ||
         (nativeServerResponseBaseline !== undefined &&
@@ -486,7 +374,8 @@ function trySendFastBuffered(
   hasCompression: boolean,
   detached: boolean,
   guardTracingActive: boolean,
-  defaultVaryHeader?: string
+  defaultVaryHeader?: string,
+  expectedInternalCloseListeners = 0
 ): typeof FAST_HANDLED | Promise<void> | undefined {
   if (
     fast.rawStream !== undefined ||
@@ -512,7 +401,9 @@ function trySendFastBuffered(
       ? undefined
       : byteLen,
     originalResponse,
-    defaultVaryHeader
+    defaultVaryHeader,
+    true,
+    expectedInternalCloseListeners
   )
   if (rawHeaders === undefined) {
     return undefined
@@ -572,7 +463,8 @@ export function sendResponseSyncOrAsync(
   },
   waitUntil?: Promise<unknown>,
   detached = false,
-  defaultVaryHeader?: string
+  defaultVaryHeader?: string,
+  expectedInternalCloseListeners = 0
 ): void | Promise<void> {
   if (process.env.NEXT_RUNTIME !== 'edge' && isNodeNextResponse(res)) {
     const { originalResponse } = res
@@ -598,7 +490,8 @@ export function sendResponseSyncOrAsync(
         hasCompression,
         detached,
         true,
-        defaultVaryHeader
+        defaultVaryHeader,
+        expectedInternalCloseListeners
       )
       if (bufferedResult === FAST_HANDLED) return
       if (bufferedResult !== undefined) return bufferedResult
@@ -666,7 +559,14 @@ export function sendResponseSyncOrAsync(
       }
     }
   }
-  return sendResponse(req, res, response, waitUntil, defaultVaryHeader)
+  return sendResponse(
+    req,
+    res,
+    response,
+    waitUntil,
+    defaultVaryHeader,
+    expectedInternalCloseListeners
+  )
 }
 
 /**
@@ -684,7 +584,8 @@ export async function sendResponse(
     [NEXT_RESPONSE_FAST_SEND]?: () => FastSendPayload | undefined
   },
   waitUntil?: Promise<unknown>,
-  defaultVaryHeader?: string
+  defaultVaryHeader?: string,
+  expectedInternalCloseListeners = 0
 ): Promise<void> {
   if (
     // The type check here ensures that `req` is correctly typed, and the
@@ -719,7 +620,8 @@ export async function sendResponse(
         hasCompression,
         false,
         false,
-        defaultVaryHeader
+        defaultVaryHeader,
+        expectedInternalCloseListeners
       )
       if (bufferedResult === FAST_HANDLED) return
       if (bufferedResult !== undefined) {
