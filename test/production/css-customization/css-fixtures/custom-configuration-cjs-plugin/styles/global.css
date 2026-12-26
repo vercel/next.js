@@ -1,0 +1,7 @@
+.cjs-no-options {
+  -cjs-no-options: red;
+}
+
+.cjs-with-options {
+  -cjs-with-options: 10px;
+}

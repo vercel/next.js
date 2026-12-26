@@ -1,0 +1,6 @@
+{
+  "plugins": [
+    "esm-postcss-no-options",
+    ["esm-postcss-with-options", { "prop": "max-width" }]
+  ]
+}

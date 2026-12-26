@@ -1,0 +1,6 @@
+{
+  "plugins": [
+    "cjs-postcss-no-options",
+    ["cjs-postcss-with-options", { "prop": "max-width" }]
+  ]
+}
