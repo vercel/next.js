@@ -10,12 +10,15 @@ export const CACHE_BUSTING_SEARCH_PARAM_DIGEST_BYTES = 12
 const textEncoder = new TextEncoder()
 
 function encodeCacheBustingSearchParam(bytes: Uint8Array): string {
-  let binary = ''
+  // Hex-encode so the value is alphanumeric only. The previous base64url
+  // encoding could contain `--`, which SQL injection WAF rules flag and
+  // block with a 403 (see #103723).
+  let hex = ''
   for (let i = 0; i < bytes.length; i++) {
-    binary += String.fromCharCode(bytes[i])
+    hex += bytes[i].toString(16).padStart(2, '0')
   }
 
-  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+  return hex
 }
 
 function normalizeCacheBustingInput(
