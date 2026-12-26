@@ -166,7 +166,8 @@ impl EcmascriptChunkPlaceable for EcmascriptModuleLocalsModule {
     async fn runtime_capabilities(
         &self,
     ) -> Result<Vc<crate::runtime_functions::EcmascriptRuntimeCapabilities>> {
-        Ok(self.module.analyze().await?.runtime_capabilities.cell())
+        let analysis = self.module.analyze().await?;
+        Ok(crate::analyze_runtime_capabilities(&analysis).await?.cell())
     }
 
     #[turbo_tasks::function]

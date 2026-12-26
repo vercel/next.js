@@ -1538,11 +1538,15 @@ pub(crate) async fn compute_browser_runtime_capabilities(
 ) -> Result<Vc<EcmascriptRuntimeCapabilities>> {
     let mut caps = EcmascriptRuntimeCapabilities::empty();
 
-    if let ExecutionEnvironment::Browser(browser_env) = environment.await?.execution() {
-        let browser_env = browser_env.await?;
-        if browser_env.web_worker || browser_env.service_worker {
-            caps.insert(EcmascriptRuntimeCapabilities::WORKER_RUNTIME);
-        }
+    let env = environment.await?;
+    let ExecutionEnvironment::Browser(browser_env) = env.execution() else {
+        // Non-browser targets using BrowserChunkingContext (e.g. EdgeWorker)
+        // keep the full runtime rather than browser-only capability gating.
+        return Ok(EcmascriptRuntimeCapabilities::all().cell());
+    };
+    let browser_env = browser_env.await?;
+    if browser_env.web_worker || browser_env.service_worker {
+        caps.insert(EcmascriptRuntimeCapabilities::WORKER_RUNTIME);
     }
 
     let graph = module_graph.await?;

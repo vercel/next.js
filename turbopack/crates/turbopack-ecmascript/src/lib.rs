@@ -974,6 +974,16 @@ impl ChunkableModule for EcmascriptModuleAsset {
     }
 }
 
+pub(crate) async fn analyze_runtime_capabilities(
+    analysis: &AnalyzeEcmascriptModuleResult,
+) -> Result<crate::runtime_functions::EcmascriptRuntimeCapabilities> {
+    let mut caps = analysis.runtime_capabilities;
+    for code_gen in &analysis.code_generation.await?.code_gens {
+        caps |= code_gen.runtime_capabilities().await?;
+    }
+    Ok(caps)
+}
+
 #[turbo_tasks::value_impl]
 impl EcmascriptChunkPlaceable for EcmascriptModuleAsset {
     #[turbo_tasks::function]
@@ -997,7 +1007,8 @@ impl EcmascriptChunkPlaceable for EcmascriptModuleAsset {
     async fn runtime_capabilities(
         self: Vc<Self>,
     ) -> Result<Vc<crate::runtime_functions::EcmascriptRuntimeCapabilities>> {
-        let mut caps = self.analyze().await?.runtime_capabilities;
+        let analysis = self.analyze().await?;
+        let mut caps = analyze_runtime_capabilities(&analysis).await?;
         if let EcmascriptExports::EsmExports(esm_exports) = *self.get_exports().await?
             && !esm_exports.await?.star_exports.is_empty()
             && !esm_exports

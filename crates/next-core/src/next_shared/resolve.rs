@@ -277,10 +277,21 @@ pub(crate) struct NextClientEsmResolvePlugin {
 impl NextClientEsmResolvePlugin {
     #[turbo_tasks::function]
     pub async fn new() -> Result<Vc<Self>> {
+        // Match all non-ESM `next/dist/{api,client,shared,lib,pages}/**/*.js` so they are
+        // canonicalized to `next/dist/esm/`, plus only the public default-export entrypoints
+        // already under `next/dist/esm/` that may need a virtual CJS-compat bridge when
+        // targeted by `require(...)`. Avoiding a blanket `next/dist/esm/**/*.js` glob keeps
+        // internal ESM-to-ESM imports inside Next.js from invoking this plugin at all.
         let condition = AfterResolvePluginCondition::new_with_glob(
             None,
             Glob::new(
-                rcstr!("**/next/dist/{,esm/}{api,client,shared,lib,pages}/**/*.js"),
+                rcstr!(
+                    "**/next/dist/{{api,client,shared,lib,pages}/**/*.js,esm/{api/{link,router,\
+                     image,head,script,dynamic,app-dynamic,form,error,app,document},client/{link,\
+                     app-dir/link,router,legacy/image,components/noop-head,script,form,app-dir/\
+                     form},shared/lib/{image-external,head,dynamic,app-dynamic},pages/{_error,\
+                     _app,_document}}.js}"
+                ),
                 GlobOptions::default(),
             ),
         )
@@ -337,6 +348,24 @@ impl AfterResolvePlugin for NextClientEsmResolvePlugin {
         reference_type: ReferenceType,
         _request: Vc<Request>,
     ) -> Result<Vc<ResolveResultOption>> {
+        let lookup_str = lookup_path.path.as_str();
+        // Do not rewrite imports originating from server/build-only CJS internals
+        // (e.g. when a page erroneously imports `next/dist/compiled/next-server/...`).
+        // Rewriting their `next/dist/shared/...` imports into `next/dist/esm/` causes
+        // relative imports inside `dist/esm/` to look for `dist/esm/{telemetry,trace}/`
+        // and duplicates server error traces across both `dist/` and `dist/esm/`.
+        if lookup_str.contains("next/dist/server/")
+            || lookup_str.contains("next/dist/build/")
+            || lookup_str.contains("next/dist/export/")
+            || lookup_str.contains("next/dist/cli/")
+            || lookup_str.contains("next/dist/telemetry/")
+            || lookup_str.contains("next/dist/trace/")
+            || lookup_str.contains("next/dist/diagnostics/")
+            || lookup_str.contains("next/dist/compiled/next-server/")
+        {
+            return Ok(Vc::cell(None));
+        }
+
         let path_str = fs_path.path.as_str();
         let Some(dist_idx) = path_str.rfind("next/dist/") else {
             return Ok(Vc::cell(None));

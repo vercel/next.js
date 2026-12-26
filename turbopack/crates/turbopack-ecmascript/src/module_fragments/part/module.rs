@@ -368,7 +368,8 @@ impl EcmascriptChunkPlaceable for EcmascriptModulePartAsset {
     async fn runtime_capabilities(
         self: Vc<Self>,
     ) -> Result<Vc<crate::runtime_functions::EcmascriptRuntimeCapabilities>> {
-        let mut caps = self.analyze().await?.runtime_capabilities;
+        let analysis = self.analyze().await?;
+        let mut caps = crate::analyze_runtime_capabilities(&analysis).await?;
         if let EcmascriptExports::EsmExports(esm_exports) = *self.get_exports().await?
             && !esm_exports.await?.star_exports.is_empty()
             && !esm_exports

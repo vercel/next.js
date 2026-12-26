@@ -2393,14 +2393,21 @@ impl Project {
             .into_iter()
             .map(async |(feature, parent)| {
                 let ident = module_graph.module_ident(parent)?.await?;
+                // Exclude Next.js's own internal imports (e.g. `client/index.js` and
+                // `shared/lib/router/router.js` importing `client/script.js` for
+                // `initScriptLoader`/`handleClientScriptLoad`), which are not user
+                // invocations of public `next/*` feature entry points.
+                if ident.path.path.contains("/next/dist/") {
+                    return Ok(None);
+                }
                 let key = (
                     ident.path.path.clone(),
                     ident.query.clone(),
                     ident.fragment.clone(),
                 );
-                Ok((feature, key))
+                Ok(Some((feature, key)))
             })
-            .try_join()
+            .try_flat_join()
             .await?;
 
         let mut importers: FxHashMap<&'static RcStr, FxHashSet<(RcStr, RcStr, RcStr)>> =

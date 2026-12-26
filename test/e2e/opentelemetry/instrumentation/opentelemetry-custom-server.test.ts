@@ -5,7 +5,7 @@ import { expectTrace, setupCollector } from '../instrumentation-test-utils'
 // which is not supported in deploy mode.
 // @force-gate !deploy
 describe('opentelemetry with custom server', () => {
-  const { next } = nextTestSetup({
+  const { next, isTurbopack } = nextTestSetup({
     files: __dirname,
     skipStart: true,
     dependencies: require('./package.json').dependencies,
@@ -50,7 +50,13 @@ describe('opentelemetry with custom server', () => {
             spans: [
               {
                 attributes: {
-                  'next.clientComponentLoadCount': isNextDev ? 8 : 7,
+                  'next.clientComponentLoadCount': isTurbopack
+                    ? isNextDev
+                      ? 7
+                      : 6
+                    : isNextDev
+                      ? 8
+                      : 7,
                   'next.span_type': 'NextNodeServer.clientComponentLoading',
                 },
                 kind: 0,

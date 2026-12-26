@@ -15,7 +15,7 @@ export function runOpenTelemetryRequestTests({
   useDirectEntrypointHandler?: boolean
 }) {
   const {
-    next: { next, skipped, isNextDev },
+    next: { next, skipped, isNextDev, isTurbopack },
     getCollector,
   } = setupOpenTelemetry({
     useDirectEntrypointHandler,
@@ -117,7 +117,13 @@ export function runOpenTelemetryRequestTests({
                   spans: [
                     {
                       attributes: {
-                        'next.clientComponentLoadCount': isNextDev ? 8 : 7,
+                        'next.clientComponentLoadCount': isTurbopack
+                          ? isNextDev
+                            ? 7
+                            : 6
+                          : isNextDev
+                            ? 8
+                            : 7,
                         'next.span_type':
                           'NextNodeServer.clientComponentLoading',
                       },
@@ -817,7 +823,13 @@ export function runOpenTelemetryRequestTests({
                   spans: [
                     {
                       attributes: {
-                        'next.clientComponentLoadCount': isNextDev ? 12 : 10,
+                        'next.clientComponentLoadCount': isTurbopack
+                          ? isNextDev
+                            ? 10
+                            : 8
+                          : isNextDev
+                            ? 12
+                            : 10,
                         'next.span_type':
                           'NextNodeServer.clientComponentLoading',
                       },
@@ -950,7 +962,13 @@ export function runOpenTelemetryRequestTests({
                   spans: [
                     {
                       attributes: {
-                        'next.clientComponentLoadCount': isNextDev ? 9 : 8,
+                        'next.clientComponentLoadCount': isTurbopack
+                          ? isNextDev
+                            ? 8
+                            : 7
+                          : isNextDev
+                            ? 9
+                            : 8,
                         'next.span_type':
                           'NextNodeServer.clientComponentLoading',
                       },

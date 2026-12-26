@@ -117,7 +117,8 @@ impl EcmascriptChunkPlaceable for MergedEcmascriptModule {
             {
                 caps |= *placeable.runtime_capabilities().await?;
             } else {
-                caps |= m.analyze().await?.runtime_capabilities;
+                let analysis = m.analyze().await?;
+                caps |= crate::analyze_runtime_capabilities(&analysis).await?;
             }
         }
         Ok(caps.cell())

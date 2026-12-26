@@ -14,6 +14,8 @@
     "dist/esm/server/**",
     "dist/next-devtools/**",
     "dist/esm/next-devtools/**",
+    "dist/client/dev/**",
+    "dist/esm/client/dev/**",
     "dist/build/**",
     "dist/esm/build/**",
     "dist/export/**",
