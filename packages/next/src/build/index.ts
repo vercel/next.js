@@ -104,6 +104,7 @@ import { normalizePagePath } from '../shared/lib/page-path/normalize-page-path'
 import { getPrerenderManifestRoutePath } from '../shared/lib/page-path/prerender-manifest-route-path'
 import { getPagePath } from '../server/require'
 import * as ciEnvironment from '../server/ci-info'
+import { getAgentName } from '../telemetry/agent-name'
 import {
   turborepoTraceAccess,
   TurborepoAccessTraceResult,
@@ -5377,6 +5378,18 @@ export default async function build(
 
       if (process.env.NEXT_PRIVATE_DEBUG_PARAM_MATCHING) {
         printPrerenderMatchers(prerenderManifest, routesManifest.dynamicRoutes)
+      }
+
+      // An agent that tests each change on the production server pays for a
+      // build per edit. Said here because this is where that loop passes.
+      if (
+        config.experimental.agentVerification === true &&
+        !ciEnvironment.isCI &&
+        (await getAgentName()) !== null
+      ) {
+        console.log(
+          'Still changing code? A build is not needed to test each change: next check route <path> checks a route on next dev, and interactions can be tested there. Build once, after the last change.\n'
+        )
       }
 
       await nextBuildSpan

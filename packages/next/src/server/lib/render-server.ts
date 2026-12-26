@@ -30,6 +30,8 @@ export type ServerInitResult = {
   agentRules?: boolean
   // Whether managed agent-feedback instructions are enabled (default false)
   agentFeedback?: boolean
+  // Whether managed verification instructions are enabled (default false)
+  agentVerification?: boolean
   // Whether managed upgrade instructions are enabled by the reminder policy
   agentUpgrade: boolean | undefined
   // Whether the development server memory threshold restart is enabled

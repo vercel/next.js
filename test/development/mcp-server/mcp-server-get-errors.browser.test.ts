@@ -127,6 +127,9 @@ describe('mcp-server get_errors tool', () => {
         "browserConnected": true,
         "buildErrors": [],
         "configErrors": [],
+        "loadedPages": [
+          "/",
+        ],
         "serverErrors": [],
         "sessionErrors": [],
       }

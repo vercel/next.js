@@ -149,6 +149,12 @@ Playwright will simulate a user navigating your application using three browsers
 
 Run `npm run build` and `npm run start`, then run `npx playwright test` in another terminal window to run the Playwright tests.
 
+<AgentsOnly>
+
+> **For coding agents**: While you are still changing code, run the tests against `next dev`: interactions can be tested there, and [`instant()`](#testing-instant-navigations) asserts what a navigation shows before its data arrives. Build and run them against `next start` once, after your last change.
+
+</AgentsOnly>
+
 > **Good to know**: Alternatively, you can use the [`webServer`](https://playwright.dev/docs/test-webserver/) feature to let Playwright start the development server and wait until it's fully available.
 
 #### Testing standalone output
