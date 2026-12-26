@@ -103,6 +103,8 @@ export const dynamic = 'auto'
   - Setting the segment config to `fetchCache = 'only-cache'`.
 - **`'force-static'`**: Force prerendering and cache the data of a layout or page by forcing [`cookies`](/docs/app/api-reference/functions/cookies), [`headers()`](/docs/app/api-reference/functions/headers) and [`useSearchParams()`](/docs/app/api-reference/functions/use-search-params) to return empty values. It is possible to [`revalidate`](#route-segment-config-revalidate), [`revalidatePath`](/docs/app/api-reference/functions/revalidatePath), or [`revalidateTag`](/docs/app/api-reference/functions/revalidateTag), in pages or layouts rendered with `force-static`.
 
+Parallel branches that render the same page must agree on `dynamic` if more than one branch sets it. Compare the explicit values after applying layout-to-page inheritance within each branch. A branch that omits the option does not conflict with one that sets it.
+
 #### `fetchCache`
 
 <details>
@@ -134,13 +136,14 @@ export const fetchCache = 'auto'
 
 ##### Cross-route segment behavior
 
-- Any options set across each layout and page of a single route need to be compatible with each other.
+- Options set along a single layout → page branch of a route need to be compatible with each other.
   - If both the `'only-cache'` and `'force-cache'` are provided, then `'force-cache'` wins. If both `'only-no-store'` and `'force-no-store'` are provided, then `'force-no-store'` wins. The force option changes the behavior across the route so a single segment with `'force-*'` would prevent any errors caused by `'only-*'`.
   - The intention of the `'only-*'` and `'force-*'` options is to guarantee the whole route is either fully static or fully dynamic. This means:
     - A combination of `'only-cache'` and `'only-no-store'` in a single route is not allowed.
     - A combination of `'force-cache'` and `'force-no-store'` in a single route is not allowed.
   - A parent cannot provide `'default-no-store'` if a child provides `'auto'` or `'*-cache'` since that could make the same fetch have different behavior.
-- It is generally recommended to leave shared parent layouts as `'auto'` and customize the options where child segments diverge.
+- Parallel branches that render the same page have a stricter rule: after applying inheritance within each branch, their explicit `fetchCache` values must match exactly. A branch that omits the option does not conflict with one that sets it. For example, `'only-cache'` and `'force-cache'` can coexist along a single branch but cannot be set on separate parallel branches.
+- It is generally recommended to leave shared parent layouts as `'auto'` and customize the options where child segments diverge into separate routes.
 
 </details>
 
