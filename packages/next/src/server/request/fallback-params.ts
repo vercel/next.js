@@ -25,17 +25,13 @@ export function createOpaqueFallbackRouteParams(
   // If there are no fallback route params, we can return early.
   if (fallbackRouteParams.length === 0) return null
 
-  // As we're creating unique keys for each of the dynamic route params, we only
-  // need to generate a unique ID once per request because each of the keys will
-  // be also be unique.
-  const uniqueID = Math.random().toString(16).slice(2)
-
   const keys = new Map<string, string>()
 
-  // Generate a unique key for the fallback route param, if this key is found
-  // in the static output, it represents a bug in cache components.
+  // The route tree of a prerendered shell contains these placeholders, so they
+  // must be deterministic for the build output to be reproducible. An encoded
+  // param value can't contain `%%`, so it can't collide with a placeholder.
   for (const { paramName } of fallbackRouteParams) {
-    keys.set(paramName, `%%drp:${paramName}:${uniqueID}%%`)
+    keys.set(paramName, `%%drp:${paramName}%%`)
   }
 
   return keys
