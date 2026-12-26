@@ -28,7 +28,7 @@ import (
 const testToken = "switchyard-test-token"
 
 // connectionHeader is where Node reads which client a request came from
-// (packages/next/src/server/lib/switchyard-connection.ts).
+// (packages/next/src/server/switchyard/services/node/connection.ts).
 const connectionHeader = "X-Nextjs-Switchyard-Connection"
 
 // newServer is the public server with handler, following its clients as main

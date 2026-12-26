@@ -6,11 +6,11 @@ import path from 'path'
 import { promisify } from 'util'
 import { FileRef, nextTestSetup } from 'e2e-utils'
 import { fetchViaHTTP, findPort, killApp, retry } from 'next-test-utils'
-import { getSwitchyardBinaryName } from 'next/dist/server/lib/switchyard-binary'
+import { getSwitchyardBinaryName } from 'next/dist/server/switchyard/bootstrap/binary'
 import {
   SWITCHYARD_BINARY_ENV,
   SWITCHYARD_ENV,
-} from 'next/dist/server/lib/switchyard-env'
+} from 'next/dist/server/switchyard/bootstrap/env'
 
 const execFileAsync = promisify(execFile)
 
@@ -89,6 +89,9 @@ describe('switchyard standalone', () => {
           expect.arrayContaining([
             `switchyard/${name}`,
             expect.stringMatching(/\/next\/dist\/server\/lib\/switchyard\.js$/),
+            expect.stringMatching(
+              /\/next\/dist\/server\/switchyard\/bootstrap\/start\.js$/
+            ),
           ])
         )
         expect(trace.files).not.toContainEqual(

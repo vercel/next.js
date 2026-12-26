@@ -1564,7 +1564,7 @@ export async function initialize(opts: {
     devMemoryThresholdRestart,
     getSwitchyardRouteTable: () => {
       const { collectSwitchyardRouteTable } =
-        require('./switchyard-route-table') as typeof import('./switchyard-route-table')
+        require('../switchyard/router/table') as typeof import('../switchyard/router/table')
       return collectSwitchyardRouteTable({
         dir: opts.dir,
         config,

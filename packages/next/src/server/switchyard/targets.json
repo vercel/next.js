@@ -1,5 +1,5 @@
 {
-  "//": "Read by packages/next/taskfile.js (what to build) and src/server/lib/switchyard-binary.ts (what to look for). The minimum Go version is go.mod's `go` line.",
+  "//": "Read by packages/next/taskfile.js (what to build) and src/server/switchyard/bootstrap/binary.ts (what to look for). The minimum Go version is go.mod's `go` line.",
   "binaryName": "switchyard-{os}-{arch}",
   "goArch": { "x64": "amd64", "arm64": "arm64" },
   "targets": [

@@ -2,8 +2,8 @@ import { execFileSync } from 'child_process'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
-import { findSwitchyardBinary } from 'next/dist/server/lib/switchyard-binary'
-import { SWITCHYARD_BINARY_ENV } from 'next/dist/server/lib/switchyard-env'
+import { findSwitchyardBinary } from 'next/dist/server/switchyard/bootstrap/binary'
+import { SWITCHYARD_BINARY_ENV } from 'next/dist/server/switchyard/bootstrap/env'
 
 describe('findSwitchyardBinary', () => {
   it('resolves the Switchyard binary from @next/swc-* on darwin', () => {
@@ -112,26 +112,25 @@ describe('findSwitchyardBinary', () => {
   it('resolves Switchyard via the default require.resolve path without mocking resolvePackage', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'switchyard-resolve-'))
     try {
-      const nextLibDir = path.join(dir, 'node_modules/next/dist/server/lib')
       const nextSwitchyardDir = path.join(
         dir,
         'node_modules/next/dist/server/switchyard'
       )
+      const bootstrapDir = path.join(nextSwitchyardDir, 'bootstrap')
       const linuxSwcDir = path.join(dir, 'node_modules/@next/swc-linux-x64-gnu')
       const darwinSwcDir = path.join(dir, 'node_modules/@next/swc-darwin-arm64')
-      fs.mkdirSync(nextLibDir, { recursive: true })
-      fs.mkdirSync(nextSwitchyardDir, { recursive: true })
+      fs.mkdirSync(bootstrapDir, { recursive: true })
       fs.mkdirSync(linuxSwcDir, { recursive: true })
       fs.mkdirSync(darwinSwcDir, { recursive: true })
 
       const repoNextDist = path.join(__dirname, '../../packages/next/dist')
       fs.copyFileSync(
-        path.join(repoNextDist, 'server/lib/switchyard-binary.js'),
-        path.join(nextLibDir, 'switchyard-binary.js')
+        path.join(repoNextDist, 'server/switchyard/bootstrap/binary.js'),
+        path.join(bootstrapDir, 'binary.js')
       )
       fs.copyFileSync(
-        path.join(repoNextDist, 'server/lib/switchyard-env.js'),
-        path.join(nextLibDir, 'switchyard-env.js')
+        path.join(repoNextDist, 'server/switchyard/bootstrap/env.js'),
+        path.join(bootstrapDir, 'env.js')
       )
       fs.copyFileSync(
         path.join(repoNextDist, 'server/switchyard/targets.json'),
@@ -154,7 +153,7 @@ describe('findSwitchyardBinary', () => {
         'binary'
       )
 
-      const modPath = path.join(nextLibDir, 'switchyard-binary.js')
+      const modPath = path.join(bootstrapDir, 'binary.js')
       const script = `
         const fs = require('fs');
         const { findSwitchyardBinary } = require(${JSON.stringify(modPath)});

@@ -116,7 +116,7 @@
         "const assert = require(\"node:assert/strict\")",
         "const fs = require(\"node:fs\")",
         "require(\"next/constants\")",
-        "const { findSwitchyardBinary } = require(\"next/dist/server/lib/switchyard-binary\")",
+        "const { findSwitchyardBinary } = require(\"next/dist/server/switchyard/bootstrap/binary\")",
         "const binary = findSwitchyardBinary({ env: {}, platform: process.platform, arch: process.arch, exists: fs.existsSync })",
         "assert.equal(binary.source, \"bundled\")",
         "fs.accessSync(binary.path, fs.constants.X_OK)",
