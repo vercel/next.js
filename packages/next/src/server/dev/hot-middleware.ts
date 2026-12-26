@@ -36,7 +36,7 @@ import { devIndicatorServerState } from './dev-indicator-server-state'
 import { createBinaryHmrMessageData } from './messages'
 import type { NextConfigComplete } from '../config-shared'
 import {
-  getRequestInsightsSnapshot,
+  getRequestInsightsWindowSnapshot,
   isRequestInsightsEnabled,
 } from '../lib/trace/request-insights'
 
@@ -250,7 +250,7 @@ export class WebpackHotMiddleware {
         devToolsConfig: this.devToolsConfig,
         requestInsights:
           this.config.experimental.requestInsights || isRequestInsightsEnabled()
-            ? getRequestInsightsSnapshot()
+            ? getRequestInsightsWindowSnapshot()
             : undefined,
       })
     }

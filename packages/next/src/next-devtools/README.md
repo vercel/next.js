@@ -79,3 +79,11 @@ export function ComponentStyles() {
 The dev overlay implements a dark theme automatically by system preferences. Users can manually toggle between light and dark themes via the DevTools Indicator preferences panel.
 
 To make changes to the dark theme, you can edit the [`ui/styles/dark-theme.tsx`](./ui/styles/dark-theme.tsx) file.
+
+## Request Insights live span windows
+
+The dev server keeps up to 2,000 spans per request in delivery order. While a request is active, a new span can evict the oldest one; after completion, late spans that do not fit increment `omittedSpans` without evicting the root or moving the window. Fetches are independently append-only and capped. CLI and MCP snapshots keep their existing shape.
+
+HMR `sync` establishes an authoritative retained window for each row. `spanWindowStart` is the absolute position of the first retained span; live `requestInsightsWindowUpdate` frames carry that position, the absolute position of their first span (`spanOffset`), and the existing append-only `fetchOffset`. Receivers discard evicted prefixes and account for overlap without reordering records. Normal updates remain batched at 128 combined records. A sender behind the retained window starts a bounded replay at the new window start and marks its first frame `reset`, including a fresh fetch cursor. Metadata-only updates convey completion, error, and omitted counts even when no record fits. Once the batch is applied, the live rows match the retained snapshot, including the ending request span and summary counts.
+
+Clients apply `sync` again on reconnect. A live gap or invalid update is not appended; the overlay waits for a fresh `sync` and tries at most one recovery reconnect per page, after the initial handshake. Windowed updates have a distinct message type so an older overlay will not interpret absolute offsets as indexes; reload the page to pair the dev server with its matching overlay bundle. A newer overlay can consume legacy append-only updates when no span omission or windowed state makes their offsets ambiguous. Otherwise it waits for a fresh snapshot instead of guessing positions.

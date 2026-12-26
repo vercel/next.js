@@ -1,5 +1,6 @@
 import { nextTestSetup } from 'e2e-utils'
 import { retry, waitForNoRedbox } from 'next-test-utils'
+import { openRequestInsightsPanel } from './request-insights-panel-utils'
 import type { RequestInsight } from './request-insights.types'
 
 describe('request insights', () => {
@@ -317,6 +318,50 @@ describe('request insights', () => {
         expect(span.durationMs).toBeGreaterThanOrEqual(0)
       }
     })
+  })
+
+  it('resumes live Request Insights from the HMR snapshot on reconnect', async () => {
+    // Compile the route before the handshake. Webpack intentionally reloads
+    // on reconnect if its compilation hash changed while the page was open.
+    expect((await next.fetch('/products/warm-for-reconnect')).status).toBe(200)
+    let connections = 0
+    let closeSocket!: () => Promise<void>
+    let synced = 0
+    const browser = await next.browser('/', {
+      beforePageLoad(page) {
+        return page.routeWebSocket(/\/_next\/hmr/, (client) => {
+          connections++
+          const server = client.connectToServer()
+          closeSocket = () => server.close()
+          server.onMessage((message) => {
+            if (
+              typeof message === 'string' &&
+              JSON.parse(message).type === 'sync'
+            ) {
+              synced++
+            }
+            client.send(message)
+          })
+        })
+      },
+    })
+    await retry(() => expect(synced).toBe(1))
+    await openRequestInsightsPanel(browser)
+    expect((await next.fetch('/products/before-reconnect')).status).toBe(200)
+    await retry(async () => {
+      const list = await browser.elementByCss('.request-insights-panel')
+      expect(await list.text()).toContain('/products/before-reconnect')
+    })
+    await closeSocket()
+    await retry(() => expect(synced).toBe(2))
+    expect((await next.fetch('/products/after-reconnect')).status).toBe(200)
+    await retry(async () => {
+      const list = await browser.elementByCss('.request-insights-panel')
+      const text = await list.text()
+      expect(text).toContain('/products/before-reconnect')
+      expect(text).toContain('/products/after-reconnect')
+    })
+    expect(connections).toBe(2)
   })
 
   it('classifies static files as assets in the serialized snapshot', async () => {
