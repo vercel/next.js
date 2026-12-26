@@ -1629,23 +1629,13 @@ fn insert_wildcard_alias_map(
     }
 }
 
-/// Alias Next.js client internals and public client API entrypoints to `next/dist/esm/`
+/// Alias public Next.js client API entrypoints (`next/*`) to `next/dist/esm/api/*`
 /// so Turbopack can tree-shake, scope-hoist, and mangle exports without SWC CJS boilerplate.
+/// Direct `next/dist/{api,client,shared,lib,pages}/*` imports are canonicalized by
+/// `NextClientEsmResolvePlugin` (after checking issuer exclusions and file existence), and
 /// CommonJS `require(...)` callers of default-export entrypoints are bridged back to their
-/// default export by `NextClientEsmResolvePlugin`.
+/// default export by the same plugin.
 fn insert_next_client_esm_aliases(import_map: &mut ImportMap, project_path: FileSystemPath) {
-    insert_wildcard_alias_map(
-        import_map,
-        project_path.clone(),
-        fxindexmap! {
-            rcstr!("next/dist/api/") => rcstr!("next/dist/esm/api/*"),
-            rcstr!("next/dist/client/") => rcstr!("next/dist/esm/client/*"),
-            rcstr!("next/dist/shared/") => rcstr!("next/dist/esm/shared/*"),
-            rcstr!("next/dist/pages/") => rcstr!("next/dist/esm/pages/*"),
-            rcstr!("next/dist/lib/") => rcstr!("next/dist/esm/lib/*"),
-        },
-    );
-
     for (name, request) in fxindexmap! {
         rcstr!("app") => rcstr!("next/dist/esm/api/app"),
         rcstr!("client") => rcstr!("next/dist/esm/api/client"),

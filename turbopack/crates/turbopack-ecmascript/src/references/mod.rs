@@ -704,6 +704,7 @@ struct AnalysisState<'a> {
     // the object allocation.
     first_webpack_exports_info: bool,
     module_fragments_enabled: bool,
+    load_by_url_is_js_only: bool,
     cjs_tree_shaking: bool,
     cross_module_constants: bool,
     lazy_compilation: bool,
@@ -905,6 +906,7 @@ async fn analyze_ecmascript_module_internal(
         *raw_module.compile_time_info,
         is_esm,
         options.enable_typeof_window_inlining,
+        options.extra_defines.map(|d| *d),
     )
     .to_resolved()
     .await?;
@@ -1061,6 +1063,7 @@ async fn analyze_ecmascript_module_internal(
             first_import_meta: true,
             first_webpack_exports_info: true,
             module_fragments_enabled: options.module_fragments_enabled,
+            load_by_url_is_js_only: options.load_by_url_is_js_only,
             cjs_tree_shaking: options.cjs_tree_shaking,
             cross_module_constants: options.cross_module_constants,
             lazy_compilation: options.lazy_compilation,
@@ -1783,6 +1786,7 @@ async fn compile_time_info_for_module_options(
     compile_time_info: Vc<CompileTimeInfo>,
     is_esm: bool,
     enable_typeof_window_inlining: Option<TypeofWindow>,
+    extra_defines: Option<ResolvedVc<CompileTimeDefines>>,
 ) -> Result<Vc<CompileTimeInfo>> {
     let compile_time_info = compile_time_info.await?;
     let free_var_references = compile_time_info.free_var_references;
@@ -1888,6 +1892,15 @@ async fn compile_time_info_for_module_options(
                 DefinableNameSegment::TypeOf,
             ])
             .or_insert(value.into());
+    }
+
+    if let Some(extra_defines) = extra_defines {
+        for (k, v) in &*extra_defines.await? {
+            free_var_references
+                .entry(k.clone())
+                .or_insert_with(|| FreeVarReference::Value(v.clone()));
+            defines.entry(k.clone()).or_insert_with(|| v.clone());
+        }
     }
 
     Ok(CompileTimeInfo {
@@ -4456,7 +4469,7 @@ async fn handle_free_var_reference(
             ));
         }
         FreeVarReference::Member(key, value) => {
-            if key == "__turbopack_context__" {
+            if key == "__turbopack_context__" && !(value == "L" && state.load_by_url_is_js_only) {
                 analysis.add_runtime_capabilities(EcmascriptRuntimeCapabilities::from_shortcut(
                     value.as_str(),
                 ));

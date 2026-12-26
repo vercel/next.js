@@ -13,7 +13,7 @@ use next_core::{
     app_structure::find_app_dir,
     client_emitted_files_location, emit_assets, get_edge_chunking_context,
     get_edge_chunking_context_with_client_assets, get_edge_compile_time_info,
-    get_edge_resolve_options_context,
+    get_edge_resolve_options_context, get_next_package,
     instrumentation::instrumentation_files,
     middleware::middleware_files,
     mode::NextMode,
@@ -2420,6 +2420,8 @@ impl Project {
             Ok(())
         })?;
 
+        let next_package = get_next_package(self.project_path().owned().await?).await?;
+
         // Dedupe parents by their source location (path + query + fragment), ignoring
         // `ident().layer` and other modifiers. In Turbopack the same user file often appears as
         // separate modules per layer (e.g. SSR, client, edge), but webpack counts one "importer"
@@ -2432,7 +2434,7 @@ impl Project {
                 // `shared/lib/router/router.js` importing `client/script.js` for
                 // `initScriptLoader`/`handleClientScriptLoad`), which are not user
                 // invocations of public `next/*` feature entry points.
-                if ident.path.path.contains("/next/dist/") {
+                if ident.path.is_inside_ref(&next_package) {
                     return Ok(None);
                 }
                 let key = (

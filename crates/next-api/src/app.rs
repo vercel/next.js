@@ -369,7 +369,9 @@ impl AppProject {
     pub async fn ecmascript_client_reference_transition(
         self: Vc<Self>,
     ) -> Result<Vc<Box<dyn Transition>>> {
-        let use_client_esm = !self.project().next_mode().await?.is_development();
+        let project = self.project();
+        let use_client_esm = !project.next_mode().await?.is_development();
+        let next_package = get_next_package(project.project_path().owned().await?).await?;
         // Flight payloads can be decoded by a consumer that has only loaded the RSC entry chunks:
         // the dev validation worker, or a `use cache` hit in a process that never ran the
         // dynamic import that loads a proxy. So the proxies get their own RSC chunk group. See
@@ -379,6 +381,7 @@ impl AppProject {
             Vc::upcast(self.ssr_transition()),
             true,
             use_client_esm,
+            next_package,
         )))
     }
 
@@ -386,13 +389,16 @@ impl AppProject {
     pub async fn edge_ecmascript_client_reference_transition(
         self: Vc<Self>,
     ) -> Result<Vc<Box<dyn Transition>>> {
-        let use_client_esm = !self.project().next_mode().await?.is_development();
+        let project = self.project();
+        let use_client_esm = !project.next_mode().await?.is_development();
+        let next_package = get_next_package(project.project_path().owned().await?).await?;
         // The edge runtime can't load chunks, so there is no RSC chunk group for the proxies.
         Ok(Vc::upcast(NextEcmascriptClientReferenceTransition::new(
             Vc::upcast(self.client_transition()),
             Vc::upcast(self.edge_ssr_transition()),
             false,
             use_client_esm,
+            next_package,
         )))
     }
 

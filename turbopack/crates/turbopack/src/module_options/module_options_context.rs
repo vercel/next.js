@@ -10,9 +10,13 @@ use turbo_tasks_fs::{
     glob::{Glob, GlobOptions},
 };
 use turbopack_core::{
-    compile_time_info::CompileTimeInfo, condition::ContextCondition,
-    emitted_output::EmittedFilesLocation, environment::Environment, loader::WebpackLoaderItems,
-    resolve::options::ImportMapping, source_map::SourceMapGenerationOptions,
+    compile_time_info::{CompileTimeDefines, CompileTimeInfo},
+    condition::ContextCondition,
+    emitted_output::EmittedFilesLocation,
+    environment::Environment,
+    loader::WebpackLoaderItems,
+    resolve::options::ImportMapping,
+    source_map::SourceMapGenerationOptions,
 };
 use turbopack_ecmascript::{
     AnalyzeMode, TypeofWindow,
@@ -256,6 +260,12 @@ pub struct EcmascriptOptionsContext {
     // (currently) wouldn't be possible to have different replacement values in user code vs
     // node_modules.
     pub enable_typeof_window_inlining: Option<TypeofWindow>,
+    /// Additional per-module compile-time defines applied with `or_insert` (preserving
+    /// higher-precedence `CompileTimeInfo.defines`, such as user `compiler.define`).
+    pub extra_defines: Option<ResolvedVc<CompileTimeDefines>>,
+    /// Whether `__turbopack_load_by_url__` (`L`) calls in matching modules only load JS chunks
+    /// (never CSS).
+    pub load_by_url_is_js_only: bool,
     pub enable_jsx: Option<ResolvedVc<JsxTransformOptions>>,
     pub enable_rust_react_compiler: Option<ReactCompilerTransformOptions>,
     pub rust_react_compiler_target: ReactCompilerTarget,

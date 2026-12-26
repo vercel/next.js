@@ -21,6 +21,7 @@ use turbopack_core::{
         CompileTimeDefineValue, CompileTimeDefines, CompileTimeInfo, DefinableNameSegment,
         FreeVarReference, FreeVarReferences,
     },
+    condition::ContextCondition,
     emitted_output::EmittedFilesLocation,
     environment::{BrowserEnvironment, Environment, ExecutionEnvironment},
     free_var_references,
@@ -59,7 +60,7 @@ use crate::{
     },
     next_import_map::{
         get_next_client_fallback_import_map, get_next_client_import_map,
-        get_next_client_resolved_map,
+        get_next_client_resolved_map, get_next_package,
     },
     next_shared::{
         resolve::{NextClientEsmResolvePlugin, NextSharedRuntimeResolvePlugin},
@@ -83,14 +84,9 @@ fn next_client_defines_map(
     define_env: &OrderedAutoMap<RcStr, Option<RcStr>>,
 ) -> CompileTimeDefines {
     let mut client_defines = defines(define_env);
-    // In browser bundles `process` is polyfilled via `node:process` (`process/browser.js`),
-    // where `typeof process` is always `"object"` and `process.emit` is a no-op.
-    // Defining `typeof process` and `typeof process.emit` at compile time lets Turbopack fold
-    // React 19's `"object" === typeof process && "function" === typeof process.emit`
-    // fallback in `reportError` to `false` without pulling `process/browser` into every app,
-    // while leaving unguarded `process.emit(...)` calls bound to the callable `process/browser`
-    // no-op shim instead of replacing the callee with `undefined`.
-    // Explicit user `compiler.define` overrides win via `or_insert`.
+    // In browser bundles `process` is unconditionally polyfilled via `node:process`
+    // (`packages/next/src/build/polyfills/process.ts`), so `typeof process` is always `"object"`.
+    // Explicit user `compiler.define` overrides (including `"typeof process"`) win via `or_insert`.
     client_defines
         .0
         .entry(vec![
@@ -99,14 +95,23 @@ fn next_client_defines_map(
         ])
         .or_insert(CompileTimeDefineValue::String(rcstr!("object")));
     client_defines
-        .0
-        .entry(vec![
+}
+
+/// Per-module define scoped strictly to React's production browser CJS bundles so React 19's
+/// Node-only `"object" === typeof process && "function" === typeof process.emit` fallback in
+/// `reportGlobalError` folds to `false` without pulling `process/browser` into default bundles,
+/// while never altering `typeof process.emit` in user code or third-party dependencies.
+fn react_browser_extra_defines() -> ResolvedVc<CompileTimeDefines> {
+    let mut map = OrderedAutoMap::default();
+    map.insert(
+        vec![
             DefinableNameSegment::Name(rcstr!("process")),
             DefinableNameSegment::Name(rcstr!("emit")),
             DefinableNameSegment::TypeOf,
-        ])
-        .or_insert(CompileTimeDefineValue::String(rcstr!("undefined")));
-    client_defines
+        ],
+        CompileTimeDefineValue::String(rcstr!("undefined")),
+    );
+    CompileTimeDefines(map).resolved_cell()
 }
 
 #[turbo_tasks::function]
@@ -267,6 +272,16 @@ async fn get_client_resolve_options_context_with_federation(
     };
 
     let is_production = !mode.await?.is_development();
+    let after_resolve_plugin = if is_production {
+        let next_package = get_next_package(project_path.clone()).await?;
+        ResolvedVc::upcast(
+            NextClientEsmResolvePlugin::new(next_package)
+                .to_resolved()
+                .await?,
+        )
+    } else {
+        ResolvedVc::upcast(NextSharedRuntimeResolvePlugin::new().to_resolved().await?)
+    };
     let resolve_options_context = ResolveOptionsContext {
         enable_node_modules: Some(project_path.root().owned().await?),
         custom_conditions,
@@ -278,11 +293,7 @@ async fn get_client_resolve_options_context_with_federation(
         // A request starting with `/` is resolved from the project directory, which is not
         // necessarily the root of the filesystem (e.g. in a monorepo).
         server_relative_root: Some(project_path.clone()),
-        after_resolve_plugins: vec![if is_production {
-            ResolvedVc::upcast(NextClientEsmResolvePlugin::new().to_resolved().await?)
-        } else {
-            ResolvedVc::upcast(NextSharedRuntimeResolvePlugin::new().to_resolved().await?)
-        }],
+        after_resolve_plugins: vec![after_resolve_plugin],
         ..Default::default()
     };
 
@@ -545,6 +556,68 @@ pub async fn get_client_module_options_context(
         ..module_options_context.clone()
     };
 
+    let mut context_rules = Vec::new();
+    if !next_mode.is_development() {
+        let next_package = get_next_package(project_path.clone()).await?;
+        // Scope `typeof process.emit = "undefined"` strictly to React's production browser CJS
+        // bundles (App Router's compiled React and Pages Router's user `react`/`react-dom`) so
+        // React's Node-only `process.emit("uncaughtException", ...)` fallback folds away without
+        // affecting user code or third-party dependencies.
+        let react_browser_context = ModuleOptionsContext {
+            ecmascript: EcmascriptOptionsContext {
+                extra_defines: Some(react_browser_extra_defines()),
+                ..foreign_codes_options_context.ecmascript.clone()
+            },
+            ..foreign_codes_options_context.clone()
+        };
+        let react_browser_condition = ContextCondition::any(vec![
+            ContextCondition::InPath(next_package.join("dist/compiled/react/cjs")?),
+            ContextCondition::InPath(next_package.join("dist/compiled/react-dom/cjs")?),
+            ContextCondition::InPath(next_package.join("dist/compiled/react-experimental/cjs")?),
+            ContextCondition::InPath(
+                next_package.join("dist/compiled/react-dom-experimental/cjs")?,
+            ),
+            ContextCondition::InDirectory("node_modules/react/cjs".into()),
+            ContextCondition::InDirectory("node_modules/react-dom/cjs".into()),
+        ]);
+        context_rules.push((
+            react_browser_condition,
+            react_browser_context.resolved_cell(),
+        ));
+
+        // Flight client manifests (`client_reference_manifest.rs`) filter chunk URLs to `.js`
+        // only, so `__turbopack_load_by_url__` calls inside `react-server-dom-turbopack` never
+        // load CSS; all other `__turbopack_load_by_url__` callers conservatively retain the CSS
+        // chunk loader.
+        let flight_client_context = ModuleOptionsContext {
+            ecmascript: EcmascriptOptionsContext {
+                load_by_url_is_js_only: true,
+                ..foreign_codes_options_context.ecmascript.clone()
+            },
+            ..foreign_codes_options_context.clone()
+        };
+        let flight_client_condition = ContextCondition::any(vec![
+            ContextCondition::InPath(
+                next_package.join("dist/compiled/react-server-dom-turbopack/cjs")?,
+            ),
+            ContextCondition::InPath(
+                next_package.join("dist/compiled/react-server-dom-turbopack-experimental/cjs")?,
+            ),
+        ]);
+        context_rules.push((
+            flight_client_condition,
+            flight_client_context.resolved_cell(),
+        ));
+    }
+    context_rules.push((
+        foreign_code_context_condition(next_config, project_path).await?,
+        foreign_codes_options_context.resolved_cell(),
+    ));
+    context_rules.push((
+        internal_assets_conditions().await?,
+        internal_context.resolved_cell(),
+    ));
+
     let module_options_context = ModuleOptionsContext {
         // We don't need to resolve React Refresh for each module. Instead,
         // we try resolve it once at the root and pass down a context to all
@@ -559,16 +632,7 @@ pub async fn get_client_module_options_context(
         },
         enable_webpack_loaders,
         enable_mdx_rs,
-        rules: vec![
-            (
-                foreign_code_context_condition(next_config, project_path).await?,
-                foreign_codes_options_context.resolved_cell(),
-            ),
-            (
-                internal_assets_conditions().await?,
-                internal_context.resolved_cell(),
-            ),
-        ],
+        rules: context_rules,
         module_rules: next_client_rules,
         ..module_options_context
     }

@@ -6,6 +6,7 @@ describe('client-esm-cjs-compat', () => {
     files: __dirname,
     dependencies: {
       'legacy-cjs-consumer': 'file:./legacy-cjs-consumer',
+      'my-next': 'file:./my-next',
     },
   })
 
@@ -25,6 +26,12 @@ describe('client-esm-cjs-compat', () => {
         'true'
       )
     })
+    expect(
+      await browser.elementByCss('#cjs-app-process-emit-guarded').text()
+    ).toBe('function')
+    expect(await browser.elementByCss('#my-next-widget').text()).toBe(
+      'my-next-cjs-widget'
+    )
     expect(await browser.elementByCss('#cjs-app-compat').text()).toBe('null')
     expect(await browser.elementByCss('#cjs-app-link-status').text()).toBe(
       'idle'
@@ -49,12 +56,14 @@ describe('client-esm-cjs-compat', () => {
       errorCatchErrorIsFn: true,
     })
 
+    await browser.eval('window.__spaNavSentinel = "app-alive"')
     await browser.elementByCss('#cjs-app-link').click()
     await retry(async () => {
       expect(await browser.elementByCss('#app-about-heading').text()).toBe(
         'App About Page'
       )
     })
+    expect(await browser.eval('window.__spaNavSentinel')).toBe('app-alive')
 
     expect(errors).toEqual([])
   })
@@ -84,6 +93,14 @@ describe('client-esm-cjs-compat', () => {
     expect(await browser.elementByCss('#cjs-pages-with-router').text()).toBe(
       '/pages-home'
     )
+    expect(
+      await browser.elementByCss('#cjs-pages-with-router-deep').text()
+    ).toBe('true')
+    if (isTurbopack) {
+      expect(
+        await browser.elementByCss('#cjs-pages-with-router-deep-direct').text()
+      ).toBe('true')
+    }
     expect(await browser.elementByCss('#cjs-pages-compat').text()).toBe(
       '/pages-home'
     )
@@ -91,27 +108,34 @@ describe('client-esm-cjs-compat', () => {
       await browser.elementByCss('#cjs-pages-image').getAttribute('alt')
     ).toBe('pixel')
 
-    // Test imperative Router.push via CJS require('next/router')
+    // Test imperative Router.push via CJS require('next/router') and verify true SPA navigation
+    await browser.eval('window.__spaNavSentinel = "pages-alive"')
     await browser.elementByCss('#cjs-pages-push-btn').click()
     await retry(async () => {
       expect(await browser.elementByCss('#pages-about-heading').text()).toBe(
         'Pages About Page'
       )
     })
+    expect(await browser.eval('window.__spaNavSentinel')).toBe('pages-alive')
+    expect(await browser.eval('window.__pagesRouteEvents')).toContain(
+      '/pages-about'
+    )
 
-    // Navigate back and verify CJS <Link> click
+    // Navigate back and verify CJS <Link> click is also a client-side SPA transition
     await browser.back()
     await retry(async () => {
       expect(await browser.elementByCss('#cjs-pages-link').text()).toBe(
         'Pages Link About'
       )
     })
+    expect(await browser.eval('window.__spaNavSentinel')).toBe('pages-alive')
     await browser.elementByCss('#cjs-pages-link').click()
     await retry(async () => {
       expect(await browser.elementByCss('#pages-about-heading').text()).toBe(
         'Pages About Page'
       )
     })
+    expect(await browser.eval('window.__spaNavSentinel')).toBe('pages-alive')
 
     expect(errors).toEqual([])
   })

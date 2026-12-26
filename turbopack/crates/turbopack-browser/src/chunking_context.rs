@@ -1552,7 +1552,7 @@ pub(crate) async fn compute_browser_runtime_capabilities(
 
     let graph = module_graph.await?;
     let classified = graph
-        .iter_nodes()
+        .iter_reachable_modules()?
         .map(async |node| {
             let is_browser = if let Some(placeable) =
                 ResolvedVc::try_sidecast::<Box<dyn EcmascriptChunkPlaceable>>(node)

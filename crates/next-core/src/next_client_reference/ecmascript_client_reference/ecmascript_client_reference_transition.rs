@@ -1,6 +1,6 @@
 use anyhow::{Result, bail};
 use turbo_tasks::{ResolvedVc, Vc};
-use turbo_tasks_fs::FileSystemEntryType;
+use turbo_tasks_fs::{FileSystemEntryType, FileSystemPath};
 use turbopack::{ModuleAssetContext, transition::Transition};
 use turbopack_core::{
     context::ProcessResult,
@@ -22,6 +22,9 @@ pub struct NextEcmascriptClientReferenceTransition {
     /// CommonJS to avoid ESM export/re-export canonicalization overhead across framework
     /// internals).
     use_client_esm: bool,
+    /// Verified root directory of the `next` package, so third-party packages with a similar
+    /// suffix (e.g. `my-next/dist/...`) are never rewritten.
+    next_package: FileSystemPath,
 }
 
 #[turbo_tasks::value_impl]
@@ -32,12 +35,14 @@ impl NextEcmascriptClientReferenceTransition {
         ssr_transition: ResolvedVc<Box<dyn Transition>>,
         rsc_chunk_group: bool,
         use_client_esm: bool,
+        next_package: FileSystemPath,
     ) -> Vc<Self> {
         NextEcmascriptClientReferenceTransition {
             client_transition,
             ssr_transition,
             rsc_chunk_group,
             use_client_esm,
+            next_package,
         }
         .cell()
     }
@@ -61,52 +66,43 @@ impl Transition for NextEcmascriptClientReferenceTransition {
 
         let ident = source.ident();
         let ident_ref = ident.await?;
-        let client_source = if this.use_client_esm {
-            if let Some(dist_idx) = ident_ref.path.path.rfind("next/dist/") {
-                let after_dist_idx = dist_idx + "next/dist/".len();
-                let base_with_dist = &ident_ref.path.path[..after_dist_idx];
-                let rest = &ident_ref.path.path[after_dist_idx..];
-                let is_eligible_cjs = !rest.starts_with("esm/")
-                    && (rest.starts_with("api/")
-                        || rest.starts_with("client/")
-                        || rest.starts_with("shared/")
-                        || rest.starts_with("lib/")
-                        || rest.starts_with("pages/"));
-                if is_eligible_cjs {
-                    let path = ident_ref
-                        .path
-                        .root()
-                        .await?
-                        .join(&format!("{base_with_dist}esm/{rest}"))?;
-                    if matches!(*path.get_type().await?, FileSystemEntryType::File) {
-                        Vc::upcast(FileSource::new_with_query_and_fragment(
-                            path,
-                            ident_ref.query.clone(),
-                            ident_ref.fragment.clone(),
-                        ))
+        let client_source =
+            if let Some(rel_in_next) = this.next_package.get_path_to(&ident_ref.path) {
+                if this.use_client_esm {
+                    if let Some(rest) = rel_in_next.strip_prefix("dist/")
+                        && !rest.starts_with("esm/")
+                        && (rest.starts_with("api/")
+                            || rest.starts_with("client/")
+                            || rest.starts_with("shared/")
+                            || rest.starts_with("lib/")
+                            || rest.starts_with("pages/"))
+                    {
+                        let path = this.next_package.join(&format!("dist/esm/{rest}"))?;
+                        if matches!(*path.get_type().await?, FileSystemEntryType::File) {
+                            Vc::upcast(FileSource::new_with_query_and_fragment(
+                                path,
+                                ident_ref.query.clone(),
+                                ident_ref.fragment.clone(),
+                            ))
+                        } else {
+                            source
+                        }
                     } else {
                         source
                     }
+                } else if let Some(rest) = rel_in_next.strip_prefix("dist/esm/") {
+                    let path = this.next_package.join(&format!("dist/{rest}"))?;
+                    Vc::upcast(FileSource::new_with_query_and_fragment(
+                        path,
+                        ident_ref.query.clone(),
+                        ident_ref.fragment.clone(),
+                    ))
                 } else {
                     source
                 }
             } else {
                 source
-            }
-        } else if ident_ref.path.path.contains("next/dist/esm/") {
-            let path = ident_ref
-                .path
-                .root()
-                .await?
-                .join(&ident_ref.path.path.replace("next/dist/esm/", "next/dist/"))?;
-            Vc::upcast(FileSource::new_with_query_and_fragment(
-                path,
-                ident_ref.query.clone(),
-                ident_ref.fragment.clone(),
-            ))
-        } else {
-            source
-        };
+            };
         let client_module = this.client_transition.process(
             client_source,
             module_asset_context,

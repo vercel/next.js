@@ -271,12 +271,13 @@ impl AfterResolvePlugin for NextSharedRuntimeResolvePlugin {
 #[turbo_tasks::value]
 pub(crate) struct NextClientEsmResolvePlugin {
     condition: ResolvedVc<AfterResolvePluginCondition>,
+    next_package: FileSystemPath,
 }
 
 #[turbo_tasks::value_impl]
 impl NextClientEsmResolvePlugin {
     #[turbo_tasks::function]
-    pub async fn new() -> Result<Vc<Self>> {
+    pub async fn new(next_package: FileSystemPath) -> Result<Vc<Self>> {
         // Match all non-ESM `next/dist/{api,client,shared,lib,pages}/**/*.js` so they are
         // canonicalized to `next/dist/esm/`, plus only the public default-export entrypoints
         // already under `next/dist/esm/` that may need a virtual CJS-compat bridge when
@@ -288,16 +289,20 @@ impl NextClientEsmResolvePlugin {
                 rcstr!(
                     "**/next/dist/{{api,client,shared,lib,pages}/**/*.js,esm/{api/{link,router,\
                      image,head,script,dynamic,app-dynamic,form,error,app,document},client/{link,\
-                     app-dir/link,router,legacy/image,components/noop-head,script,form,app-dir/\
-                     form},shared/lib/{image-external,head,dynamic,app-dynamic},pages/{_error,\
-                     _app,_document}}.js}"
+                     app-dir/link,router,with-router,legacy/image,components/noop-head,script,\
+                     form,app-dir/form},shared/lib/{image-external,head,dynamic,app-dynamic},\
+                     pages/{_error,_app,_document}}.js}"
                 ),
                 GlobOptions::default(),
             ),
         )
         .to_resolved()
         .await?;
-        Ok(NextClientEsmResolvePlugin { condition }.cell())
+        Ok(NextClientEsmResolvePlugin {
+            condition,
+            next_package,
+        }
+        .cell())
     }
 }
 
@@ -309,6 +314,7 @@ fn is_cjs_default_interop_subpath(subpath: &str) -> bool {
             | "client/app-dir/link.js"
             | "api/router.js"
             | "client/router.js"
+            | "client/with-router.js"
             | "api/image.js"
             | "shared/lib/image-external.js"
             | "client/legacy/image.js"
@@ -333,6 +339,32 @@ fn is_cjs_default_interop_subpath(subpath: &str) -> bool {
     )
 }
 
+/// Checks whether `lookup_path` (which is the issuer's parent directory) lies inside a
+/// server/build-only Next.js internal directory (e.g. `next/dist/server` or
+/// `next/dist/server/api-utils`).
+fn is_excluded_server_issuer(lookup_path: &FileSystemPath, next_package: &FileSystemPath) -> bool {
+    let Some(rel) = next_package.get_path_to(lookup_path) else {
+        return false;
+    };
+    let Some(rest) = rel.strip_prefix("dist/") else {
+        return false;
+    };
+    let rest = rest.strip_prefix("esm/").unwrap_or(rest);
+    const EXCLUDED_DIRS: &[&str] = &[
+        "server",
+        "build",
+        "export",
+        "cli",
+        "telemetry",
+        "trace",
+        "diagnostics",
+        "compiled/next-server",
+    ];
+    EXCLUDED_DIRS
+        .iter()
+        .any(|dir| rest == *dir || rest.starts_with(&format!("{dir}/")))
+}
+
 #[turbo_tasks::value_impl]
 impl AfterResolvePlugin for NextClientEsmResolvePlugin {
     #[turbo_tasks::plain_function]
@@ -348,31 +380,13 @@ impl AfterResolvePlugin for NextClientEsmResolvePlugin {
         reference_type: ReferenceType,
         _request: Vc<Request>,
     ) -> Result<Vc<ResolveResultOption>> {
-        let lookup_str = lookup_path.path.as_str();
-        // Do not rewrite imports originating from server/build-only CJS internals
-        // (e.g. when a page erroneously imports `next/dist/compiled/next-server/...`).
-        // Rewriting their `next/dist/shared/...` imports into `next/dist/esm/` causes
-        // relative imports inside `dist/esm/` to look for `dist/esm/{telemetry,trace}/`
-        // and duplicates server error traces across both `dist/` and `dist/esm/`.
-        if lookup_str.contains("next/dist/server/")
-            || lookup_str.contains("next/dist/build/")
-            || lookup_str.contains("next/dist/export/")
-            || lookup_str.contains("next/dist/cli/")
-            || lookup_str.contains("next/dist/telemetry/")
-            || lookup_str.contains("next/dist/trace/")
-            || lookup_str.contains("next/dist/diagnostics/")
-            || lookup_str.contains("next/dist/compiled/next-server/")
-        {
-            return Ok(Vc::cell(None));
-        }
-
-        let path_str = fs_path.path.as_str();
-        let Some(dist_idx) = path_str.rfind("next/dist/") else {
+        let this = self.await?;
+        let Some(rel_in_next) = this.next_package.get_path_to(&fs_path) else {
             return Ok(Vc::cell(None));
         };
-        let after_dist_idx = dist_idx + "next/dist/".len();
-        let base_with_dist = &path_str[..after_dist_idx];
-        let rest = &path_str[after_dist_idx..];
+        let Some(rest) = rel_in_next.strip_prefix("dist/") else {
+            return Ok(Vc::cell(None));
+        };
 
         let (is_already_esm, subpath) = match rest.strip_prefix("esm/") {
             Some(s) => (true, s),
@@ -388,22 +402,43 @@ impl AfterResolvePlugin for NextClientEsmResolvePlugin {
             return Ok(Vc::cell(None));
         }
 
-        let root = fs_path.root().await?;
+        // Do not rewrite general imports originating from server/build-only CJS internals
+        // (e.g. when a page erroneously imports `next/dist/compiled/next-server/...` or
+        // `next/dist/server/api-utils`). Rewriting their `next/dist/shared/...` imports into
+        // `next/dist/esm/` causes relative imports inside `dist/esm/` to look for
+        // `dist/esm/{telemetry,trace}/` and duplicates server error traces across both `dist/`
+        // and `dist/esm/`. Still canonicalize `*.shared-runtime.js` React Context singletons
+        // and pure-constant `lib/constants.js` (zero runtime imports) so singletons and
+        // constants never split across CJS and ESM.
+        if is_excluded_server_issuer(&lookup_path, &this.next_package)
+            && !subpath.ends_with(".shared-runtime.js")
+            && subpath != "lib/constants.js"
+        {
+            return Ok(Vc::cell(None));
+        }
+
         let esm_path = if is_already_esm {
             fs_path.clone()
         } else {
-            let candidate = root.join(&format!("{base_with_dist}esm/{subpath}"))?;
+            let candidate = this.next_package.join(&format!("dist/esm/{subpath}"))?;
             if !matches!(*candidate.get_type().await?, FileSystemEntryType::File) {
                 return Ok(Vc::cell(None));
             }
             candidate
         };
 
+        let is_from_cjs_compat = this
+            .next_package
+            .get_path_to(&lookup_path)
+            .is_some_and(|rel| rel == "dist/cjs-compat" || rel.starts_with("dist/cjs-compat/"));
+
         if matches!(reference_type, ReferenceType::CommonJs(_))
-            && !lookup_path.path.contains("next/dist/cjs-compat/")
+            && !is_from_cjs_compat
             && is_cjs_default_interop_subpath(subpath)
         {
-            let compat_path = root.join(&format!("{base_with_dist}cjs-compat/{subpath}"))?;
+            let compat_path = this
+                .next_package
+                .join(&format!("dist/cjs-compat/{subpath}"))?;
             let depth = subpath.matches('/').count() + 1;
             let rel_prefix = "../".repeat(depth);
             let esm_request = format!("{rel_prefix}esm/{subpath}");

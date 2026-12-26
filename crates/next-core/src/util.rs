@@ -40,23 +40,35 @@ pub fn defines(define_env: &OrderedAutoMap<RcStr, Option<RcStr>>) -> CompileTime
     let mut defines = OrderedAutoMap::default();
 
     for (k, v) in define_env {
-        defines
-            .entry(
+        let key = if let Some(rest) = k.strip_prefix("typeof ") {
+            let trimmed = rest.trim_start();
+            if !trimmed.is_empty() {
+                trimmed
+                    .split('.')
+                    .map(|s| DefinableNameSegment::Name(s.into()))
+                    .chain(std::iter::once(DefinableNameSegment::TypeOf))
+                    .collect::<Vec<_>>()
+            } else {
                 k.split('.')
                     .map(|s| DefinableNameSegment::Name(s.into()))
-                    .collect::<Vec<_>>(),
-            )
-            .or_insert_with(|| {
-                if let Some(v) = v {
-                    let val = serde_json::Value::from_str(v);
-                    match val {
-                        Ok(v) => v.into(),
-                        _ => CompileTimeDefineValue::Evaluate(v.clone()),
-                    }
-                } else {
-                    CompileTimeDefineValue::Undefined
+                    .collect::<Vec<_>>()
+            }
+        } else {
+            k.split('.')
+                .map(|s| DefinableNameSegment::Name(s.into()))
+                .collect::<Vec<_>>()
+        };
+        defines.entry(key).or_insert_with(|| {
+            if let Some(v) = v {
+                let val = serde_json::Value::from_str(v);
+                match val {
+                    Ok(v) => v.into(),
+                    _ => CompileTimeDefineValue::Evaluate(v.clone()),
                 }
-            });
+            } else {
+                CompileTimeDefineValue::Undefined
+            }
+        });
     }
 
     CompileTimeDefines(defines)
@@ -600,4 +612,42 @@ pub async fn minify_emit_options(
         ResolvedVc::upcast(ecma_opts.resolved_cell()),
         ResolvedVc::upcast(css_opts.resolved_cell()),
     ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defines_parses_typeof_keys() {
+        let mut map = OrderedAutoMap::default();
+        map.insert(rcstr!("typeof process"), Some(rcstr!("\"undefined\"")));
+        map.insert(rcstr!("typeof process.emit"), Some(rcstr!("\"function\"")));
+        map.insert(rcstr!("process.env.FOO"), Some(rcstr!("\"bar\"")));
+
+        let parsed = defines(&map);
+        assert_eq!(
+            parsed.0.get(&vec![
+                DefinableNameSegment::Name(rcstr!("process")),
+                DefinableNameSegment::TypeOf,
+            ]),
+            Some(&CompileTimeDefineValue::String(rcstr!("undefined")))
+        );
+        assert_eq!(
+            parsed.0.get(&vec![
+                DefinableNameSegment::Name(rcstr!("process")),
+                DefinableNameSegment::Name(rcstr!("emit")),
+                DefinableNameSegment::TypeOf,
+            ]),
+            Some(&CompileTimeDefineValue::String(rcstr!("function")))
+        );
+        assert_eq!(
+            parsed.0.get(&vec![
+                DefinableNameSegment::Name(rcstr!("process")),
+                DefinableNameSegment::Name(rcstr!("env")),
+                DefinableNameSegment::Name(rcstr!("FOO")),
+            ]),
+            Some(&CompileTimeDefineValue::String(rcstr!("bar")))
+        );
+    }
 }

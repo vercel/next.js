@@ -60,6 +60,7 @@ impl EcmascriptRuntimeCapabilities {
             "t" => Self::RUNTIME_REQUIRE,
             "z" => Self::REQUIRE_STUB,
             "l" => Self::LOAD_CHUNK,
+            "L" => Self::CSS_CHUNK_LOADER,
             "R" => Self::RESOLVE_MODULE_ID_PATH,
             "P" => Self::RESOLVE_ABSOLUTE_PATH,
             "F" => Self::RESOLVE_FILE_URL,

@@ -31,10 +31,18 @@ function LinkStatusLabel() {
 
 function AppCjsConsumer() {
   const compatRouter = useCompatRouter()
+  // Rendered on both SSR and client to verify `typeof process.emit` is not falsified
+  // in user/third-party code (no hydration mismatch and guarded check succeeds).
+  const guardedProcessEmitType =
+    typeof process !== 'undefined' && typeof process.emit === 'function'
+      ? 'function'
+      : typeof process.emit
   const [processEmitOk, setProcessEmitOk] = React.useState(false)
   React.useEffect(function () {
-    process.emit('client-esm-cjs-compat-test')
-    setProcessEmitOk(true)
+    if (typeof process.emit === 'function') {
+      process.emit('client-esm-cjs-compat-test')
+      setProcessEmitOk(true)
+    }
   }, [])
   return React.createElement(
     'div',
@@ -68,6 +76,11 @@ function AppCjsConsumer() {
       'span',
       { id: 'cjs-app-compat' },
       compatRouter === null ? 'null' : 'non-null'
+    ),
+    React.createElement(
+      'span',
+      { id: 'cjs-app-process-emit-guarded' },
+      guardedProcessEmitType
     ),
     React.createElement(
       'span',

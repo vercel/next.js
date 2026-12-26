@@ -2,6 +2,7 @@ const React = require('react')
 const Link = require('next/link')
 const Router = require('next/router')
 const { useRouter, withRouter } = require('next/router')
+const withRouterDeep = require('next/dist/client/with-router')
 const { useRouter: useCompatRouter } = require('next/compat/router')
 const ImageMod = require('next/image')
 const Image = ImageMod.default || ImageMod
@@ -47,6 +48,11 @@ function PagesCjsConsumer(props) {
         String(props.esmRouter === Router && Router === Router.default)
       )
       function onStart(url) {
+        if (typeof window !== 'undefined') {
+          window.__pagesRouteEvents = (window.__pagesRouteEvents || []).concat(
+            url
+          )
+        }
         setEventsLog(function (prev) {
           return prev.concat('start:' + url)
         })
@@ -108,6 +114,16 @@ function PagesCjsConsumer(props) {
       'span',
       { id: 'cjs-pages-events-load' },
       String(eventsAvailableAtLoad)
+    ),
+    React.createElement(
+      'span',
+      { id: 'cjs-pages-with-router-deep' },
+      String(typeof (withRouterDeep.default || withRouterDeep) === 'function')
+    ),
+    React.createElement(
+      'span',
+      { id: 'cjs-pages-with-router-deep-direct' },
+      String(typeof withRouterDeep === 'function')
     ),
     React.createElement('span', { id: 'cjs-pages-events' }, eventsLog.join(','))
   )

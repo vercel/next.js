@@ -96,7 +96,7 @@ use turbopack_core::{
         MergeableModule, MergeableModuleExposure, MergeableModules, MergeableModulesExposed,
         ModuleChunkItemIdExt, ModuleId,
     },
-    compile_time_info::CompileTimeInfo,
+    compile_time_info::{CompileTimeDefines, CompileTimeInfo},
     context::AssetContext,
     emitted_output::source_output_assets,
     ident::AssetIdent,
@@ -253,6 +253,13 @@ pub struct EcmascriptOptions {
     // node_modules.
     /// Whether to replace `typeof window` with some constant value.
     pub enable_typeof_window_inlining: Option<TypeofWindow>,
+    /// Additional per-module compile-time defines applied with `or_insert` (preserving
+    /// higher-precedence `CompileTimeInfo.defines`, such as user `compiler.define`).
+    pub extra_defines: Option<ResolvedVc<CompileTimeDefines>>,
+    /// Whether `__turbopack_load_by_url__` (`L`) calls in this module only load JS chunks
+    /// (never CSS), allowing the production runtime to omit the CSS chunk loader unless
+    /// statically discovered styles require it.
+    pub load_by_url_is_js_only: bool,
     /// Whether to allow accessing exports info via `__webpack_exports_info__`.
     pub enable_exports_info_inlining: bool,
 
