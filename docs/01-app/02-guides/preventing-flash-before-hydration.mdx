@@ -598,13 +598,7 @@ function SyncQuery({
 ```jsx filename="app/components/search-field.js" switcher
 'use client'
 
-import {
-  Suspense,
-  useId,
-  useLayoutEffect,
-  useRef,
-  useTransition,
-} from 'react'
+import { Suspense, useId, useLayoutEffect, useRef, useTransition } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { InlineScript } from './inline-script'
 
