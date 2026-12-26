@@ -23,6 +23,7 @@ import {
   RSC_SEGMENTS_DIR_SUFFIX,
   RSC_SUFFIX,
 } from '../../../lib/constants'
+import { BUILD_ID_FILE } from '../../../shared/lib/constants'
 import { areTagsExpired, tagsManifest } from './tags-manifest.external'
 import { MultiFileWriter } from '../../../lib/multi-file-writer'
 import { getMemoryCache } from './memory-cache.external'
@@ -52,6 +53,7 @@ export default class FileSystemCache implements CacheHandler {
     string,
     { readers: number; version: number; promotion?: Promise<void> }
   >()
+  private static readonly buildIds = new Map<string, string | undefined>()
 
   constructor(ctx: FileSystemCacheContext) {
     this.fs = ctx.fs
@@ -75,6 +77,44 @@ export default class FileSystemCache implements CacheHandler {
   }
 
   public resetRequestCache(): void {}
+
+  /** Read once, as a newer build may be copied over a running server. */
+  private getBuildId(): string | undefined {
+    const { buildIds } = FileSystemCache
+    if (!buildIds.has(this.serverDistDir)) {
+      let buildId: string | undefined
+      try {
+        buildId = this.fs.readFileSync(
+          path.join(this.serverDistDir, '..', BUILD_ID_FILE),
+          'utf8'
+        )
+      } catch {}
+      buildIds.set(this.serverDistDir, buildId)
+    }
+    return buildIds.get(this.serverDistDir)
+  }
+
+  /**
+   * A runtime entry outlives its build when the next build is copied over the
+   * same folder. It names assets of the old build, so it must not be served.
+   * Entries written by the build itself have no `routeCacheLastModified`.
+   */
+  private isFromAnotherBuild(primaryPath: string): boolean {
+    try {
+      const meta = JSON.parse(
+        this.fs.readFileSync(
+          primaryPath.replace(/\.(body|html)$/, NEXT_META_SUFFIX),
+          'utf8'
+        )
+      ) as RouteMetadata
+      return (
+        meta.routeCacheLastModified !== undefined &&
+        meta.routeCacheBuildId !== this.getBuildId()
+      )
+    } catch {
+      return false
+    }
+  }
 
   private getSeedReadState(key: string) {
     return FileSystemCache.seedReads.get(`${this.serverDistDir}:${key}`)
@@ -176,7 +216,8 @@ export default class FileSystemCache implements CacheHandler {
         kind === IncrementalCacheKind.APP_ROUTE ? `${key}.body` : `${key}.html`,
         kind
       )
-      if (!this.fs.existsSync(primaryPath)) {
+      const isFromAnotherBuild = this.isFromAnotherBuild(primaryPath)
+      if (isFromAnotherBuild || !this.fs.existsSync(primaryPath)) {
         const marker = key.indexOf('/$/')
         if (marker !== -1) {
           const legacyKey = key.slice(marker + 2)
@@ -208,11 +249,12 @@ export default class FileSystemCache implements CacheHandler {
             }
           } catch {}
         }
+        if (isFromAnotherBuild && !seedRead) return null
       }
     }
 
     // Check the scoped disk entry first, or a verified immutable build seed
-    // only when its scoped primary payload is genuinely absent.
+    // only when its scoped primary payload is absent or from another build.
     if (!data && process.env.NEXT_RUNTIME !== 'edge') {
       try {
         if (kind === IncrementalCacheKind.APP_ROUTE) {
@@ -533,6 +575,7 @@ export default class FileSystemCache implements CacheHandler {
         await this.fs.readFile(seedMetaPath, 'utf8')
       ) as RouteMetadata
       meta.routeCacheLastModified = data.lastModified
+      meta.routeCacheBuildId = this.getBuildId()
 
       // Copy every ancillary seed file first. The scoped primary payload is
       // the publication marker and is written only after metadata is complete.
@@ -663,6 +706,7 @@ export default class FileSystemCache implements CacheHandler {
         prefetchHints: undefined,
         cacheControl,
         routeCacheLastModified: lastModified,
+        routeCacheBuildId: this.getBuildId(),
       }
 
       writer.append(
@@ -725,6 +769,7 @@ export default class FileSystemCache implements CacheHandler {
           prefetchHints: undefined,
           cacheControl,
           routeCacheLastModified: lastModified,
+          routeCacheBuildId: this.getBuildId(),
         }
 
         writer.append(
@@ -740,6 +785,7 @@ export default class FileSystemCache implements CacheHandler {
           prefetchHints: undefined,
           cacheControl,
           routeCacheLastModified: lastModified,
+          routeCacheBuildId: this.getBuildId(),
         }
         writer.append(
           htmlPath.replace(/\.html$/, NEXT_META_SUFFIX),
