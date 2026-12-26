@@ -19,6 +19,7 @@ import {
   ViewportBoundary,
   OutletBoundary,
 } from '../framework/boundary-components'
+import { StreamedMetadata } from './streamed-metadata'
 import {
   createMetadataElements,
   createViewportElements,
@@ -109,11 +110,6 @@ export function createMetadataComponents({
     })
   }
 
-  async function Metadata() {
-    return await getSelectedMetadata()
-  }
-  Metadata.displayName = 'Next.Metadata'
-
   function MetadataBlocker() {
     return serveStreamingMetadata
       ? null
@@ -130,9 +126,7 @@ export function createMetadataComponents({
     return (
       <MetadataBoundary>
         <div hidden>
-          <Suspense name="Next.Metadata">
-            <Metadata />
-          </Suspense>
+          <StreamedMetadata metadata={getSelectedMetadata()} />
         </div>
         <MetadataBlocker />
       </MetadataBoundary>
