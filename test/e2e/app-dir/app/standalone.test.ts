@@ -138,7 +138,6 @@ if (!isNextStart) {
           }
         `,
         'app/page.js': `
-          export const dynamic = 'force-dynamic'
           export default function Page() {
             return <h1>ok</h1>
           }
