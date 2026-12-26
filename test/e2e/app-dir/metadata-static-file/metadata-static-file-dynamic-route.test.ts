@@ -8,6 +8,8 @@ import {
 describe('metadata-files-static-output-dynamic-route', () => {
   const { next, skipped } = nextTestSetup({
     files: __dirname,
+    // The build table includes static app icon paths in debug output.
+    buildArgs: isNextStart ? ['--debug'] : undefined,
   })
 
   if (skipped) {
