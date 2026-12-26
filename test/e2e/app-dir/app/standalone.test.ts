@@ -33,6 +33,23 @@ if (!isNextStart) {
       await next.start()
     })
 
+    it('should exclude declaration files (.d.ts, .d.cts, .d.mts) from next-server.js.nft.json', async () => {
+      const trace = (await fs.readJSON(
+        path.join(next.testDir, '.next/next-server.js.nft.json')
+      )) as { files: string[] }
+
+      expect(
+        trace.files.some((file) =>
+          file.replace(/\\/g, '/').includes('/node_modules/sharp/')
+        )
+      ).toBe(true)
+
+      const declarationFiles = trace.files.filter((file) =>
+        /\.d\.[cm]?ts$/.test(file)
+      )
+      expect(declarationFiles).toEqual([])
+    })
+
     it('should handle trace files correctly for route groups (nodejs only)', async () => {
       expect(next.cliOutput).not.toContain('Failed to copy traced files')
       for (const page of [

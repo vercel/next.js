@@ -3013,7 +3013,7 @@ async function getSharedNodeAssets({
       '**/next/dist/server/lib/route-resolver*',
       'next/dist/compiled/semver/semver/**/*.js',
       '**/node_modules/react{,-dom,-dom-server-turbopack}/**/*.development.js',
-      '**/*.d.ts',
+      '**/*.d.{ts,cts,mts}',
       '**/*.map',
       '**/next/dist/pages/**/*',
       '**/node_modules/sharp/**/*',
