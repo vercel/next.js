@@ -1,5 +1,7 @@
 import { FileRef, nextTestSetup } from 'e2e-utils'
-import { findPort, retry } from 'next-test-utils'
+import { retry } from 'next-test-utils'
+import { once } from 'node:events'
+import type { AddressInfo, Server } from 'node:net'
 import path from 'path'
 import { type Collector, connectCollector } from './instrumentation/collector'
 import type { SavedSpan } from './instrumentation/constants'
@@ -39,10 +41,12 @@ export function setupCollector(next: NextInstance) {
 }
 
 export function setupOpenTelemetry({
+  gateServer,
   useDirectEntrypointHandler,
   useNodeMiddleware,
   withParentSpan = false,
 }: {
+  gateServer?: Server
   useDirectEntrypointHandler?: boolean
   useNodeMiddleware?: boolean
   withParentSpan?: boolean
@@ -83,10 +87,18 @@ export function setupOpenTelemetry({
         }
       : undefined,
   })
-  if (!testSetup.skipped && !useDirectEntrypointHandler) {
+  if (!testSetup.skipped && gateServer) {
+    // Bind before the collector and Next start so neither can take the gate's port.
     beforeAll(async () => {
-      testSetup.next.env.TEST_CLIENT_COMPONENT_GATE_PORT = String(
-        await findPort()
+      await once(gateServer.listen(0), 'listening')
+      const { port } = gateServer.address() as AddressInfo
+      testSetup.next.env.TEST_CLIENT_COMPONENT_GATE_PORT = String(port)
+    })
+    afterAll(async () => {
+      if (!gateServer.listening) return
+      // HTTP Server.close() returns undefined on Node 20.9.
+      await new Promise<void>((resolve, reject) =>
+        gateServer.close((err) => (err ? reject(err) : resolve()))
       )
     })
   }

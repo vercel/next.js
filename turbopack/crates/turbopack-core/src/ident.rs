@@ -160,7 +160,7 @@ impl AssetIdent {
 
 #[turbo_tasks::value_impl]
 impl AssetIdent {
-    #[turbo_tasks::function]
+    #[turbo_tasks::function(skip_cell_serialization)]
     fn new_inner(ident: ReadRef<AssetIdent>) -> Vc<Self> {
         debug_assert!(
             ident.query.is_empty() || ident.query.starts_with("?"),

@@ -62,16 +62,20 @@ function writeJson(file: string, value: unknown) {
   fs.writeFileSync(file, JSON.stringify(value))
 }
 
-function runPublishRelease(outcomes: Outcome[]) {
+function runPublishRelease(outcomes: Outcome[], setup?: (dir: string) => void) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'publish-release-'))
   try {
-    return runPublishReleaseIn(dir, outcomes)
+    return runPublishReleaseIn(dir, outcomes, setup)
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }
 }
 
-function runPublishReleaseIn(dir: string, outcomes: Outcome[]) {
+function runPublishReleaseIn(
+  dir: string,
+  outcomes: Outcome[],
+  setup?: (dir: string) => void
+) {
   // The script reads the release version relative to its own location, so
   // run a copy of it inside the fixture.
   fs.mkdirSync(path.join(dir, 'scripts'))
@@ -101,6 +105,7 @@ function runPublishReleaseIn(dir: string, outcomes: Outcome[]) {
   fs.mkdirSync(path.join(dir, 'crates/next-napi-bindings/npm'), {
     recursive: true,
   })
+  setup?.(dir)
   writeJson(path.join(dir, 'outcomes.json'), outcomes)
   const binDir = path.join(dir, 'bin')
   fs.mkdirSync(binDir)
@@ -210,5 +215,123 @@ describeUnix('scripts/publish-release.js workspace publish', () => {
       ['@next/env'],
     ])
     expect(result.status).toBe(1)
+  })
+
+  it('copies Switchyard binaries into supported @next/swc-* packages with executable permissions', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'publish-release-'))
+    try {
+      const result = runPublishReleaseIn(
+        dir,
+        [{ exitCode: 0, published: ['@next/env', '@next/mdx', 'next'] }],
+        (fixtureDir) => {
+          fs.mkdirSync(
+            path.join(fixtureDir, 'packages/next/src/server/switchyard'),
+            { recursive: true }
+          )
+          fs.copyFileSync(
+            path.join(
+              repoRoot,
+              'packages/next/src/server/switchyard/targets.json'
+            ),
+            path.join(
+              fixtureDir,
+              'packages/next/src/server/switchyard/targets.json'
+            )
+          )
+          fs.mkdirSync(path.join(fixtureDir, 'packages/next-swc/native'), {
+            recursive: true,
+          })
+          fs.writeFileSync(
+            path.join(
+              fixtureDir,
+              'packages/next-swc/native/next-swc.linux-x64-gnu.node'
+            ),
+            'swc'
+          )
+          fs.writeFileSync(
+            path.join(
+              fixtureDir,
+              'packages/next-swc/native/next-swc.win32-x64-msvc.node'
+            ),
+            'swc'
+          )
+          // Simulate GitHub Actions artifact extraction stripping +x.
+          fs.writeFileSync(
+            path.join(
+              fixtureDir,
+              'packages/next-swc/native/switchyard-linux-amd64'
+            ),
+            'switchyard',
+            { mode: 0o644 }
+          )
+          writeJson(
+            path.join(
+              fixtureDir,
+              'crates/next-napi-bindings/npm/linux-x64-gnu/package.json'
+            ),
+            { name: '@next/swc-linux-x64-gnu', version: '0.0.0' }
+          )
+          writeJson(
+            path.join(
+              fixtureDir,
+              'crates/next-napi-bindings/npm/win32-x64-msvc/package.json'
+            ),
+            { name: '@next/swc-win32-x64-msvc', version: '0.0.0' }
+          )
+        }
+      )
+
+      expect(result.status).toBe(0)
+      const stagedBinary = path.join(
+        dir,
+        'crates/next-napi-bindings/npm/linux-x64-gnu/switchyard-linux-amd64'
+      )
+      expect(fs.readFileSync(stagedBinary, 'utf8')).toBe('switchyard')
+      expect(fs.statSync(stagedBinary).mode & 0o777).toBe(0o755)
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('fails when a Switchyard binary is missing for a supported platform', () => {
+    const result = runPublishRelease(
+      [{ exitCode: 0, published: ['@next/env', '@next/mdx', 'next'] }],
+      (fixtureDir) => {
+        fs.mkdirSync(
+          path.join(fixtureDir, 'packages/next/src/server/switchyard'),
+          { recursive: true }
+        )
+        fs.copyFileSync(
+          path.join(
+            repoRoot,
+            'packages/next/src/server/switchyard/targets.json'
+          ),
+          path.join(
+            fixtureDir,
+            'packages/next/src/server/switchyard/targets.json'
+          )
+        )
+        fs.mkdirSync(path.join(fixtureDir, 'packages/next-swc/native'), {
+          recursive: true,
+        })
+        fs.writeFileSync(
+          path.join(
+            fixtureDir,
+            'packages/next-swc/native/next-swc.linux-x64-gnu.node'
+          ),
+          'swc'
+        )
+        writeJson(
+          path.join(
+            fixtureDir,
+            'crates/next-napi-bindings/npm/linux-x64-gnu/package.json'
+          ),
+          { name: '@next/swc-linux-x64-gnu', version: '0.0.0' }
+        )
+      }
+    )
+
+    expect(result.status).toBe(1)
+    expect(result.output).toContain('switchyard-linux-amd64')
   })
 })

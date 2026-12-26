@@ -348,7 +348,7 @@ packages/next/src/build/webpack/plugins/profiling-plugin.ts
 packages/next/src/server/client-component-renderer-logger.ts
 packages/next/src/server/create-deduped-by-callsite-server-error-logger.ts
 crates/next-core/src/{next_telemetry,tracing_presets}.rs
-scripts/{analyze-profile.js,trace-to-event-format.mjs,trace-to-tree.mjs,analyze-dev-server-bundle.js,profile-next-dev-boot.js,devlow-bench.mjs}
+scripts/{analyze-profile.js,trace-to-event-format.mjs,trace-to-tree.mjs,analyze-dev-server-bundle.js,profile-next-dev-boot.js}
 scripts/send-trace-to-jaeger/**
 test/e2e/opentelemetry/**
 test/e2e/instrumentation-*/**
@@ -671,7 +671,6 @@ packages/next-playwright/**
 packages/next-plugin-storybook/**
 packages/next-polyfill-module/**
 packages/next-polyfill-nomodule/**
-packages/devlow-bench/**
 packages/next/src/build/polyfills/**
 packages/next/src/api/**
 packages/next/*.js
@@ -703,8 +702,10 @@ pnpm-lock.yaml
 turbo.json
 turbo/**
 lint-staged.config.js
+scripts/format.mjs
 eslint.config.mjs
-eslint.cli.config.mjs
+.oxlintrc.jsonc
+scripts/lint-oxlint.mjs
 sgconfig.yml
 socket.yaml
 vercel.json
@@ -717,8 +718,7 @@ conductor.json
 .cursor/**
 .claude/**
 .claude-plugin/**
-.prettierrc.json
-.prettierignore
+.oxfmtrc.jsonc
 .typos.toml
 .rustfmt.toml
 .node-version

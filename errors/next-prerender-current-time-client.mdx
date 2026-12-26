@@ -66,52 +66,30 @@ export default function Article({ articleData }) {
 
 ### Only access the time in the browser
 
-If you do not want to provide a fallback UI you may be able to move the time access into an effect. React does not run effects during server rendering so the time access will only occur in the browser.
-
-Before:
+If the relative time only needs to appear in the browser, call [`use(browser())`](/docs/app/guides/single-page-applications#rendering-components-only-in-the-browser) (React 19.3) before reading the clock. A `<Suspense>` boundary can render an empty placeholder on the server. In the browser, a lazy state initializer captures the time once per mount, and the `key` resets it when the timestamp changes.
 
 ```jsx filename="app/article.js"
 'use client'
 
+import { Suspense, use, useState } from 'react'
+import { browser } from 'react-dom'
+
 export function RelativeTime({ timestamp }) {
-  const now = Date.now()
-  return (
-    <span suppressHydrationWarning>{computeTimeAgo({ timestamp, now })}</span>
-  )
+  use(browser())
+  const [now] = useState(() => Date.now())
+  return <span>{computeTimeAgo({ timestamp, now })}</span>
 }
 
 export default function Article({ articleData }) {
   return (
     <article>
       <h1>...</h1>
-      <RelativeTime timestamp={articleData.publishedAt} />
-    </article>
-  )
-}
-```
-
-After:
-
-```jsx filename="app/article.js"
-'use client'
-
-import { useState, useEffect } from 'react'
-
-export function RelativeTime({ timestamp }) {
-  const [timeAgo, setTimeAgo] = useState('')
-  useEffect(() => {
-    // The effect won't run while rendering on the server
-    const now = Date.now()
-    setTimeAgo(computeTimeAgo({ timestamp, now }))
-  }, [timestamp])
-  return <span>{timeAgo}</span>
-}
-
-export default function Article({ articleData }) {
-  return (
-    <article>
-      <h1>...</h1>
-      <RelativeTime timestamp={articleData.publishedAt} />
+      <Suspense fallback={<span />}>
+        <RelativeTime
+          key={articleData.publishedAt}
+          timestamp={articleData.publishedAt}
+        />
+      </Suspense>
     </article>
   )
 }

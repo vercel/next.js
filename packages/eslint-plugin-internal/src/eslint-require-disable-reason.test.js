@@ -1,9 +1,10 @@
-const { RuleTester } = require('eslint')
+const { Linter, RuleTester } = require('eslint')
+const tsParser = require('@typescript-eslint/parser')
 const rule = require('./eslint-require-disable-reason')
 
 const ruleTester = new RuleTester({
   languageOptions: {
-    parser: require('@typescript-eslint/parser'),
+    parser: tsParser,
     parserOptions: {
       ecmaVersion: 2020,
       sourceType: 'module',
@@ -55,7 +56,7 @@ describe('require-disable-reason ESLint rule', () => {
         options,
       },
       {
-        // Prettier puts comments on a ternary branch after the \`?\` or \`:\`.
+        // A ternary branch can have a comment after the \`?\` or \`:\`.
         code: `
           const log = verbose
             ? // Prints the build summary.
@@ -80,6 +81,29 @@ describe('require-disable-reason ESLint rule', () => {
         code: `
           /* eslint-disable-next-line no-console -- prints the build summary */
           console.log(summary)
+        `,
+        options,
+      },
+      {
+        code: `
+          // Prints the build summary.
+          // oxlint-disable-next-line no-console
+          console.log(summary)
+        `,
+        options,
+      },
+      {
+        code: `console.log(summary) // oxlint-disable-line no-console -- prints the build summary`,
+        options,
+      },
+      {
+        code: `console.log(summary) // oxlint-disable-line no-console - prints the build summary`,
+        options,
+      },
+      {
+        code: `
+          // oxlint-disable-next-line no-alert no-console -- prints the build summary
+          alert(console.log(summary))
         `,
         options,
       },
@@ -151,10 +175,103 @@ describe('require-disable-reason ESLint rule', () => {
           console.log(summary)
         `,
         options,
-        errors: [{ messageId: 'missingReason', data: { rules: 'no-console' } }],
+        errors: [
+          {
+            messageId: 'missingReason',
+            data: { rules: 'no-console', linter: 'eslint' },
+          },
+        ],
       },
       {
         code: `console.log(summary) // eslint-disable-line no-console`,
+        options,
+        errors: [{ messageId: 'missingReason' }],
+      },
+      {
+        code: `
+          // oxlint-disable-next-line no-alert, no-console
+          alert(console.log(summary))
+        `,
+        options,
+        errors: [
+          {
+            messageId: 'missingReason',
+            data: { rules: 'no-console', linter: 'oxlint' },
+          },
+        ],
+      },
+      {
+        code: `console.log(summary) // oxlint-disable-line no-console -- TODO fix this`,
+        options,
+        errors: [{ messageId: 'vagueReason' }],
+      },
+      {
+        // Oxlint splits rule lists on whitespace as well as commas.
+        code: `
+          // oxlint-disable-next-line no-alert no-console
+          alert(console.log(summary))
+        `,
+        options,
+        errors: [
+          {
+            messageId: 'missingReason',
+            data: { rules: 'no-console', linter: 'oxlint' },
+          },
+        ],
+      },
+      {
+        code: `
+          // oxlint-disable no-alert no-console
+          alert(console.log(summary))
+        `,
+        options,
+        errors: [
+          {
+            messageId: 'rangeDisable',
+            data: { rules: 'no-console', linter: 'oxlint' },
+          },
+        ],
+      },
+      {
+        // Oxlint starts descriptions on whitespace-bounded `-` or any `--`.
+        code: `
+          // oxlint-disable-next-line no-console - TODO fix this
+          console.log(summary)
+        `,
+        options,
+        errors: [{ messageId: 'vagueReason' }],
+      },
+      {
+        code: `
+          // oxlint-disable no-console - prints the build summary
+          console.log(summary)
+        `,
+        options,
+        errors: [{ messageId: 'rangeDisable' }],
+      },
+      {
+        code: `
+          // oxlint-disable-next-line no-console --
+          console.log(summary)
+        `,
+        options,
+        errors: [{ messageId: 'missingReason' }],
+      },
+      {
+        code: `
+          // oxlint-disable-next-line no-console--TODO
+          console.log(summary)
+        `,
+        options,
+        errors: [{ messageId: 'vagueReason' }],
+      },
+      {
+        // A tool directive is not a reason, even across linters.
+        code: `
+          // oxlint-disable-next-line no-alert
+          // eslint-disable-next-line no-console
+          console.log(summary)
+        `,
         options,
         errors: [{ messageId: 'missingReason' }],
       },
@@ -165,7 +282,12 @@ describe('require-disable-reason ESLint rule', () => {
           alert(console.log(summary))
         `,
         options,
-        errors: [{ messageId: 'missingReason', data: { rules: 'no-console' } }],
+        errors: [
+          {
+            messageId: 'missingReason',
+            data: { rules: 'no-console', linter: 'eslint' },
+          },
+        ],
       },
       {
         // A directive with no rule list turns off the guarded rules too.
@@ -177,7 +299,7 @@ describe('require-disable-reason ESLint rule', () => {
         errors: [
           {
             messageId: 'missingReason',
-            data: { rules: 'no-console, no-debugger' },
+            data: { rules: 'no-console, no-debugger', linter: 'eslint' },
           },
         ],
       },
@@ -237,6 +359,15 @@ describe('require-disable-reason ESLint rule', () => {
         options,
         errors: [{ messageId: 'missingReason' }],
       },
+      ...['oxfmt-ignore', 'prettier-ignore'].map((directive) => ({
+        code: `
+          // ${directive}
+          // eslint-disable-next-line no-console
+          console.log(summary)
+        `,
+        options,
+        errors: [{ messageId: 'missingReason' }],
+      })),
       {
         // A trailing disable comment takes its reason after \` -- \`; a
         // comment above the code line doesn't count.
@@ -249,6 +380,23 @@ describe('require-disable-reason ESLint rule', () => {
       },
       {
         code: `
+          /* oxlint-disable no-console -- prints the build summary */
+          console.log(summary)
+          /* oxlint-enable no-console */
+        `,
+        options,
+        errors: [{ messageId: 'rangeDisable' }],
+      },
+      {
+        code: `
+          // oxlint-disable no-console
+          console.log(summary)
+        `,
+        options,
+        errors: [{ messageId: 'rangeDisable' }],
+      },
+      {
+        code: `
           /* eslint-disable no-console -- prints the build summary */
           console.log(summary)
         `,
@@ -256,5 +404,85 @@ describe('require-disable-reason ESLint rule', () => {
         errors: [{ messageId: 'rangeDisable' }],
       },
     ],
+  })
+
+  describe('under Oxlint parser', () => {
+    const linter = new Linter()
+
+    function lintWithOxlintParser(code) {
+      return linter.verify(
+        code,
+        [
+          {
+            languageOptions: {
+              parser: {
+                name: 'oxlint',
+                parseForESLint: tsParser.parseForESLint,
+              },
+              parserOptions: {
+                ecmaVersion: 2020,
+                sourceType: 'module',
+              },
+            },
+            plugins: {
+              '@next/internal': {
+                rules: { 'require-disable-reason': rule },
+              },
+            },
+            rules: {
+              '@next/internal/require-disable-reason': ['error', ...options],
+            },
+          },
+        ],
+        {
+          // Skip ESLint's directive parser so Oxlint-only forms on
+          // `eslint-disable*` comments reach the rule directly.
+          allowInlineConfig: false,
+        }
+      )
+    }
+
+    it('accepts single-hyphen inline reasons on eslint-disable-line', () => {
+      expect(
+        lintWithOxlintParser(
+          `console.log(summary) // eslint-disable-line no-console - prints the build summary`
+        )
+      ).toEqual([])
+    })
+
+    it('rejects line-comment // eslint-disable as a range disable', () => {
+      const messages = lintWithOxlintParser(`
+        // eslint-disable no-console
+        console.log(summary)
+      `)
+      expect(messages).toHaveLength(1)
+      expect(messages[0].messageId).toBe('rangeDisable')
+      expect(messages[0].message).toContain('eslint-disable-next-line')
+    })
+
+    it('catches whitespace-separated rule lists on eslint-disable-next-line', () => {
+      const messages = lintWithOxlintParser(`
+        // eslint-disable-next-line no-alert no-console
+        alert(console.log(summary))
+      `)
+      expect(messages).toHaveLength(1)
+      expect(messages[0].messageId).toBe('missingReason')
+    })
+
+    it('catches single-hyphen vague reasons and trailing -- on eslint-disable-next-line', () => {
+      const vague = lintWithOxlintParser(`
+        // eslint-disable-next-line no-console - TODO fix this
+        console.log(summary)
+      `)
+      expect(vague).toHaveLength(1)
+      expect(vague[0].messageId).toBe('vagueReason')
+
+      const trailing = lintWithOxlintParser(`
+        // eslint-disable-next-line no-console --
+        console.log(summary)
+      `)
+      expect(trailing).toHaveLength(1)
+      expect(trailing[0].messageId).toBe('missingReason')
+    })
   })
 })

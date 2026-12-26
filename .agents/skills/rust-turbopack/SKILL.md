@@ -20,9 +20,11 @@ rules live in `turbopack/AGENTS.md`. Benchmark guidance is in
 
 ## Rebuild before Next.js tests
 
-Next.js e2e tests use the compiled native binding, not Rust source. After a
-Rust change, rebuild before running Next.js tests, even when `cargo check`
-passes:
+Next.js e2e tests use the compiled native binding, not Rust source.
+
+**Prefer Storm when available:** Check `command -v storm >/dev/null && storm doctor`. When Storm is set up, `pnpm test-storm` incrementally rebuilds changed native bindings on 32-vCPU Linux sandboxes using warm Cargo `target/` + `sccache` snapshots directly from your uncommitted edits (no local `pnpm build-all` needed), and `storm exec -- cargo nextest ...` can offload heavy Rust test runs. See `scripts/storm/AGENT_GUIDE.md`.
+
+**Local fallback** (when `storm` is not installed or `storm doctor` fails, such as for external contributors): after a Rust change, rebuild locally before running Next.js tests, even when `cargo check` passes:
 
 ```bash
 (cd packages/next-swc && CARGO_PROFILE_DEV_DEBUG=0 pnpm build-native)
@@ -76,8 +78,7 @@ pnpm build-all
   `turbopack-ecmascript/src/references/tests.rs`) so Cargo rebuilds it.
 - Execution fixtures enable scope hoisting by default. Add a
   `"scopeHoisting": false` fixture when testing generated cross-module code.
-- Prettier can rewrite syntax-sensitive fixture input. Use `// prettier-ignore`
-  when the exact syntax is what the test checks.
+- Use `// oxfmt-ignore` when a JavaScript or TypeScript fixture tests exact syntax.
 - Snapshot tests embed the workspace root at compile time
   (`TURBO_PNPM_WORKSPACE_DIR` in `.cargo/config.toml`). Run them from the
   checkout that built the test binary.

@@ -289,6 +289,8 @@ The `data-pending` attribute on the `ChipGroup` root element lets ancestor compo
 
 The "Frontend" chip now highlights on the current frame. The board dims while the filtered data loads, then updates with the filtered tasks.
 
+> **Good to know:** If the filter chips are rendered as [`<Link>`](/docs/app/api-reference/components/link) components instead, [`useLinkStatus`](/docs/app/api-reference/functions/use-link-status) is an alternative for showing a pending state on the link itself.
+
 ### Step 4: Add comments with instant feedback
 
 The task detail page has a comment section. Submitting a comment writes new data on the server, but a server component renders the persisted list, so it can't include the new comment until the next server render arrives.

@@ -14,7 +14,7 @@ const getData = unstable_cache(
 
     return JSON.stringify(
       {
-        random: Math.floor(Math.random() * 1000).toString(),
+        random: crypto.randomUUID(),
         data: {
           forceCache,
           noStore,

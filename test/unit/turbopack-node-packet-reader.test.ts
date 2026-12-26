@@ -28,7 +28,7 @@ function splitEvery(buffer: Buffer, size: number): Buffer[] {
 
 function splitRandomly(buffer: Buffer, seed: number): Buffer[] {
   const chunks: Buffer[] = []
-  for (let i = 0; i < buffer.length; ) {
+  for (let i = 0; i < buffer.length;) {
     seed = (seed * 1103515245 + 12345) & 0x7fffffff
     const size = 1 + (seed % 9000)
     chunks.push(buffer.subarray(i, i + size))

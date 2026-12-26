@@ -10,7 +10,7 @@ import type { ParsedUrlQuery } from 'querystring'
 import type { StaticMetadata } from './types/icons'
 import type { Params } from '../../server/request/params'
 import type { IconDescriptor } from './types/metadata-types'
-// eslint-disable-next-line import/no-extraneous-dependencies
+// oxlint-disable-next-line import-js/no-extraneous-dependencies
 import 'server-only'
 
 import {
@@ -626,12 +626,12 @@ function hasStaticMetadataFiles(tree: LoaderTree): boolean {
   const metadata = tree[2].metadata
   return Boolean(
     metadata &&
-      ((metadata.icon?.length ?? 0) > 0 ||
-        (metadata.apple?.length ?? 0) > 0 ||
-        (metadata.openGraphImage?.length ?? 0) > 0 ||
-        (metadata.twitter?.length ?? 0) > 0 ||
-        (metadata.openGraphVideo?.length ?? 0) > 0 ||
-        metadata.manifest !== undefined)
+    ((metadata.icon?.length ?? 0) > 0 ||
+      (metadata.apple?.length ?? 0) > 0 ||
+      (metadata.openGraphImage?.length ?? 0) > 0 ||
+      (metadata.twitter?.length ?? 0) > 0 ||
+      (metadata.openGraphVideo?.length ?? 0) > 0 ||
+      metadata.manifest !== undefined)
   )
 }
 
@@ -764,26 +764,30 @@ async function walkMetadataTree(
   }
   const errorLayer = layer.errorLayer || state.errorLayer
 
-  let parallelRouteKeys = Object.keys(parallelRoutes)
+  let selectedParallelRoutes = parallelRoutes
   if (context.selectedKeyPath !== null) {
     const selectedKey = context.selectedKeyPath[depth]
-    if (parallelRouteKeys.length === 0) {
+    if (parallelRoutes.length === 0) {
       if (selectedKey !== undefined) {
         throw new InvariantError(
           'Expected selected metadata branch to end at a leaf'
         )
       }
     } else {
-      if (selectedKey === undefined || !parallelRoutes[selectedKey]) {
+      const selectedParallelRoute =
+        selectedKey === undefined
+          ? undefined
+          : parallelRoutes.find(([key]) => key === selectedKey)
+      if (selectedParallelRoute === undefined) {
         throw new InvariantError(
           'Expected selected metadata branch to match loader tree'
         )
       }
-      parallelRouteKeys = [selectedKey]
+      selectedParallelRoutes = [selectedParallelRoute]
     }
   }
 
-  if (parallelRouteKeys.length === 0) {
+  if (selectedParallelRoutes.length === 0) {
     if (context.errorConvention) {
       if (hasHeadDefinition(errorLayer)) {
         definitionDepth = depth + 1
@@ -828,13 +832,12 @@ async function walkMetadataTree(
     }
   }
 
-  const cloneAtFork = parallelRouteKeys.length > 1
+  const cloneAtFork = selectedParallelRoutes.length > 1
   const pendingChildBranches: Array<{
     key: string
     branch: Promise<MetadataBranch>
   }> = []
-  for (const parallelRouteKey of parallelRouteKeys) {
-    const childTree = parallelRoutes[parallelRouteKey]
+  for (const [parallelRouteKey, childTree] of selectedParallelRoutes) {
     const childKeyPath = [...state.keyPath, parallelRouteKey]
     const branch = walkMetadataTree(context, {
       tree: childTree,

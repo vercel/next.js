@@ -12,6 +12,7 @@ use turbopack_core::{
     file_source::FileSource,
     module::Module,
     output::{OutputAsset, OutputAssets, OutputAssetsReference},
+    source_map::SourceMapAsset,
 };
 
 use crate::{
@@ -151,6 +152,9 @@ impl Asset for NftJsonAsset {
                 .map(async |referenced| {
                     let (referenced_chunk_path, hash, symlink_target) = match referenced {
                         AssetOrModule::Asset(v) => {
+                            if ResolvedVc::try_downcast_type::<SourceMapAsset>(v).is_some() {
+                                return Ok(None);
+                            }
                             let content = v.content().to_resolved().await?;
                             (
                                 v.path().owned().await?,
@@ -173,10 +177,6 @@ impl Asset for NftJsonAsset {
                             )
                         }
                     };
-
-                    if referenced_chunk_path.has_extension(".map") {
-                        return Ok(None);
-                    }
 
                     Ok(Some((referenced_chunk_path, hash, symlink_target)))
                 })

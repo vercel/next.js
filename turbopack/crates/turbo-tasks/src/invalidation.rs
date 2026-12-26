@@ -9,7 +9,7 @@ use turbo_dyn_eq_hash::{
 
 use crate::{
     FxIndexMap, FxIndexSet, NonLocalValue, OperationValue, TaskId, TurboTasksApi,
-    manager::{current_task_if_available, mark_invalidator},
+    manager::{current_task_if_available, mark_invalidator, turbo_tasks},
     util::StaticOrArc,
 };
 
@@ -25,11 +25,24 @@ pub fn get_invalidator() -> Option<Invalidator> {
     }
 }
 
+/// Invalidates the currently executing task, so it executes again after the current execution.
+///
+/// Use this when the task learned that it might have computed its result from outdated inputs,
+/// e.g. when an external process reports a dependency only after reading it, and the dependency
+/// might have changed in between.
+///
+/// Does nothing if called outside of a task context.
+pub fn invalidate_current_task() {
+    if let Some(invalidator) = get_invalidator() {
+        invalidator.invalidate(&*turbo_tasks());
+    }
+}
+
 /// A lightweight handle to invalidate a task. Only stores the task ID.
 /// The caller must provide the `TurboTasksApi` when calling invalidation methods.
 #[derive(Clone, Copy, Hash, PartialEq, Eq, Encode, Decode, Debug)]
 pub struct Invalidator {
-    task: TaskId,
+    pub(crate) task: TaskId,
 }
 
 impl Invalidator {

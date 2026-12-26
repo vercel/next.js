@@ -195,32 +195,39 @@ describe('CLI Usage', () => {
   }
 
   const testExitSignal = async (
-    killSignal: NodeJS.Signals | '' = '',
-    args: string[] = [],
+    killSignal: NodeJS.Signals,
+    args: string[],
     readyRegex = /Creating an optimized production/,
     expectedCode = 0
   ) => {
-    let instance: ChildProcess | undefined
+    const isBuild = args[0] === 'build'
+    let instance!: ChildProcess
     let output = ''
 
-    const cmdPromise = next
-      .runCommand(args, {
-        ignoreFail: true,
-        instance: (p) => {
-          instance = p
-        },
-        onStdout: (msg) => {
-          output += stripAnsi(msg)
-        },
-      })
-      .catch((err) => expect.fail(err.message))
-
-    await retry(() => {
-      expect(output).toMatch(readyRegex)
+    const cmdPromise = next.runCommand(args, {
+      instance: (p) => {
+        instance = p
+      },
+      onStdout: (msg) => {
+        output += msg
+        // A warm build can finish between polls. Signal it as soon as the
+        // readiness marker arrives, even if it spans multiple chunks.
+        if (isBuild && !instance.killed && readyRegex.test(stripAnsi(output))) {
+          instance.kill(killSignal)
+        }
+      },
     })
-    instance!.kill(killSignal as NodeJS.Signals)
+
+    // `next start` prints its URL before installing its signal handlers, so
+    // don't signal long-running servers directly from the output callback.
+    if (!isBuild) {
+      await retry(() => expect(stripAnsi(output)).toMatch(readyRegex))
+      instance.kill(killSignal)
+    }
 
     const { code, signal } = await cmdPromise
+    expect(stripAnsi(output)).toMatch(readyRegex)
+    expect(instance.killed).toBe(true)
     // Node can only partially emulate signals on Windows. Our signal handlers won't affect the exit code.
     // See: https://nodejs.org/api/process.html#process_signal_events
     const expectedExitSignal = process.platform === `win32` ? killSignal : null
@@ -481,6 +488,25 @@ describe('CLI Usage', () => {
 
       test('should exit when SIGTERM is signalled', async () => {
         await testExitSignal('SIGTERM', ['build', next.testDir], undefined, 143)
+      })
+
+      test('should succeed when .next/diagnostics/build-diagnostics.json is empty or truncated', async () => {
+        const diagnosticsDir = join(next.testDir, '.next', 'diagnostics')
+        const diagnosticsFile = join(diagnosticsDir, 'build-diagnostics.json')
+        await fs.mkdir(diagnosticsDir, { recursive: true })
+
+        for (const corruptContent of ['', '{"buildStage":']) {
+          await fs.writeFile(diagnosticsFile, corruptContent)
+
+          const result = await next.runCommand(['build', next.testDir])
+          expect(result.code).toBe(0)
+          expect(stripAnsi(result.stdout)).toContain(
+            'Creating an optimized production build'
+          )
+
+          const parsed = JSON.parse(await fs.readFile(diagnosticsFile, 'utf8'))
+          expect(parsed.buildStage).toBeDefined()
+        }
       })
 
       test('invalid directory', async () => {

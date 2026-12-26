@@ -32,7 +32,9 @@ describe('no-double-tailwind-execution', () => {
       ].length
     }
 
-    expect(getTailwindProcessingCount()).toBe(1) // initial
+    await retry(() => {
+      expect(getTailwindProcessingCount()).toBe(1) // initial
+    })
 
     if (isNextDev) {
       await next.patchFile(
@@ -45,14 +47,11 @@ describe('no-double-tailwind-execution', () => {
           })
         }
       )
-      // Wait for the patchFile revert to get processed
+      // Wait for the patchFile revert and Tailwind stdout flush to settle
       await retry(async () => {
         expect(await browser.elementByCss('p').text()).toBe('hello world')
+        expect(getTailwindProcessingCount()).toBe(3) // dev: initial + hmr + hmr (revert)
       })
-    }
-
-    if (isNextDev) {
-      expect(getTailwindProcessingCount()).toBe(3) // dev: initial + hmr + hmr (revert)
     } else {
       expect(getTailwindProcessingCount()).toBe(1) // build
     }

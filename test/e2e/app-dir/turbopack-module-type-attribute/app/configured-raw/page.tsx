@@ -1,7 +1,9 @@
 // `turbopack.rules` makes `*.raw.js` files raw text. `turbopackModuleType`
 // overrides that for one import.
 import rawValue from './value.raw.js'
-import parsedValue from './value.raw.js' with { turbopackModuleType: 'ecmascript' }
+import parsedValue from './value.raw.js' with {
+  turbopackModuleType: 'ecmascript',
+}
 
 export default function Page() {
   return (

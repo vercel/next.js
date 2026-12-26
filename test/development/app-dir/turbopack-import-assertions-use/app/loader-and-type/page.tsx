@@ -1,6 +1,10 @@
 // The loader output must stay a separate module from an import of the same
 // file without the attributes, also with a module type
-import replaced from '../../data-loader-and-type.js' with { turbopackLoader: 'test-replace-loader', turbopackLoaderOptions: '{"search":"PLACEHOLDER","replace":"replaced by the loader"}', turbopackModuleType: 'ecmascript' }
+import replaced from '../../data-loader-and-type.js' with {
+  turbopackLoader: 'test-replace-loader',
+  turbopackLoaderOptions: '{"search":"PLACEHOLDER","replace":"replaced by the loader"}',
+  turbopackModuleType: 'ecmascript',
+}
 import original from '../../data-loader-and-type.js'
 
 export default function Page() {

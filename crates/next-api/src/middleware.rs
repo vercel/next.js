@@ -5,7 +5,9 @@ use next_core::{
     app_structure::FileSystemPathVec,
     middleware::get_middleware_module,
     next_edge::entry::wrap_edge_entry,
-    next_manifests::{EdgeFunctionDefinition, MiddlewaresManifestV2, ProxyMatcher, Regions},
+    next_manifests::{
+        EdgeFunctionDefinition, MiddlewaresManifestV2, ProxyMatcher, Regions, manifest_to_string,
+    },
     segment_config::{NextSegmentConfig, NextSegmentRegion},
     util::NextRuntime,
 };
@@ -201,8 +203,9 @@ impl MiddlewareEndpoint {
                     .await?
                     .join("server/middleware/middleware-manifest.json")?,
                 AssetContent::file(
-                    FileContent::Content(File::from(serde_json::to_string_pretty(
+                    FileContent::Content(File::from(manifest_to_string(
                         &middleware_manifest_v2,
+                        *this.project.next_mode().await?,
                     )?))
                     .cell(),
                 ),
@@ -267,8 +270,9 @@ impl MiddlewareEndpoint {
             let middleware_manifest_v2 = VirtualOutputAsset::new(
                 node_root.join("server/middleware/middleware-manifest.json")?,
                 AssetContent::file(
-                    FileContent::Content(File::from(serde_json::to_string_pretty(
+                    FileContent::Content(File::from(manifest_to_string(
                         &middleware_manifest_v2,
+                        *this.project.next_mode().await?,
                     )?))
                     .cell(),
                 ),

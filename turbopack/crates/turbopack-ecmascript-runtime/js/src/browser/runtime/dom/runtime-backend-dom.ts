@@ -12,7 +12,10 @@
 function getAssetSuffixFromScriptSrc() {
   // TURBOPACK_ASSET_SUFFIX is set in web workers
   if (self.TURBOPACK_ASSET_SUFFIX != null) return self.TURBOPACK_ASSET_SUFFIX
-  const src = document?.currentScript?.getAttribute?.('src') ?? ''
+  const src =
+    typeof document === 'undefined'
+      ? ''
+      : (document.currentScript?.getAttribute?.('src') ?? '')
   const qi = src.indexOf('?')
   return qi >= 0 ? src.slice(qi) : ''
 }
@@ -99,13 +102,31 @@ function findChunkStylesheets(url: string): HTMLLinkElement[] {
   return findChunkLinks(url, true)
 }
 
-type ChunkResolver = {
-  resolved: boolean
+type LazyChunkPromise = {
+  promise?: Promise<void>
+  resolve?: () => void
+  reject?: (error?: Error) => void
+}
+
+type ChunkResolver = LazyChunkPromise & {
+  loaded?: true
+  registered: boolean
   loadingStarted: boolean
   retryAttempts: number
-  resolve: () => void
-  reject: (error?: Error) => void
-  promise: Promise<any>
+  load?: LazyChunkPromise
+  stopExternalLoad?: () => void
+}
+
+function importChunkInWorker(chunkUrl: ChunkUrl) {
+  const urls = self.TURBOPACK_NEXT_CHUNK_URLS!
+  const depth = urls.length
+  urls.push(chunkUrl)
+  try {
+    importScripts(chunkUrl)
+  } finally {
+    // Failed loads and scripts that don't register leave the entry in place.
+    if (urls.length > depth) urls.length = depth
+  }
 }
 
 let BACKEND: RuntimeBackend
@@ -123,7 +144,7 @@ const chunkResolvers: Map<ChunkUrl, ChunkResolver> = new Map()
       if (chunk != null) {
         chunkPath = getPathFromScript(chunk)
         const resolver = getOrCreateResolver(getUrlFromScript(chunk))
-        resolver.resolve()
+        markChunkRegistered(resolver)
       }
 
       if (params == null) {
@@ -156,34 +177,54 @@ const chunkResolvers: Map<ChunkUrl, ChunkResolver> = new Map()
      * Loads the given chunk, and returns a promise that resolves once the chunk
      * has been loaded.
      */
-    loadChunkCached(sourceType: SourceType, chunkUrl: ChunkUrl) {
-      return doLoadChunk(sourceType, chunkUrl)
+    loadChunkCached(
+      sourceType: SourceType,
+      chunkUrl: ChunkUrl,
+      resolveOnLoad = false
+    ) {
+      return doLoadChunk(sourceType, chunkUrl, resolveOnLoad)
     },
   }
 
   function getOrCreateResolver(chunkUrl: ChunkUrl): ChunkResolver {
     let resolver = chunkResolvers.get(chunkUrl)
     if (!resolver) {
-      let resolve: () => void
-      let reject: (error?: Error) => void
-      const promise = new Promise<void>((innerResolve, innerReject) => {
-        resolve = innerResolve
-        reject = innerReject
-      })
       resolver = {
-        resolved: false,
+        registered: false,
         loadingStarted: false,
         retryAttempts: 0,
-        promise,
-        resolve: () => {
-          resolver!.resolved = true
-          resolve()
-        },
-        reject: reject!,
       }
       chunkResolvers.set(chunkUrl, resolver)
     }
     return resolver
+  }
+
+  function getOrCreatePromise(
+    state: LazyChunkPromise,
+    completed: boolean
+  ): Promise<void> {
+    // The whole-chunk runtime caches instrumentation by promise identity.
+    return (state.promise ||= completed
+      ? Promise.resolve()
+      : new Promise<void>((resolve, reject) => {
+          state.resolve = resolve
+          state.reject = reject
+        }))
+  }
+
+  function getResolverPromise(
+    resolver: ChunkResolver,
+    resolveOnLoad: boolean
+  ): Promise<void> {
+    return SUPPORT_MODULE_FEDERATION && resolveOnLoad
+      ? getOrCreatePromise((resolver.load ??= {}), resolver.loaded === true)
+      : getOrCreatePromise(resolver, resolver.registered)
+  }
+
+  function markChunkRegistered(resolver: ChunkResolver) {
+    resolver.registered = true
+    if (SUPPORT_MODULE_FEDERATION) markExternalScriptLoaded(resolver)
+    resolver.resolve?.()
   }
 
   /**
@@ -199,7 +240,8 @@ const chunkResolvers: Map<ChunkUrl, ChunkResolver> = new Map()
     if (chunkResolvers.get(chunkUrl) === resolver) {
       chunkResolvers.delete(chunkUrl)
     }
-    resolver.reject(error)
+    if (SUPPORT_MODULE_FEDERATION) rejectExternalScriptLoad(resolver, error)
+    resolver.reject?.(error)
   }
 
   function getChunkLoadRetryDelayMs() {
@@ -226,10 +268,12 @@ const chunkResolvers: Map<ChunkUrl, ChunkResolver> = new Map()
     error?: Error,
     reload?: () => void
   ) {
+    if (resolver.registered || chunkResolvers.get(chunkUrl) !== resolver) {
+      return
+    }
     if (
       !isRetryableChunkLoadError(error) ||
-      resolver.retryAttempts >= CHUNK_LOAD_RETRY_MAX_ATTEMPTS ||
-      chunkResolvers.get(chunkUrl) !== resolver
+      resolver.retryAttempts >= CHUNK_LOAD_RETRY_MAX_ATTEMPTS
     ) {
       rejectChunkResolver(chunkUrl, resolver, error)
       return
@@ -240,7 +284,7 @@ const chunkResolvers: Map<ChunkUrl, ChunkResolver> = new Map()
       // if this chunk is being fetched multiple times, and one of those
       // attempts succeeds. or, if this chunk has another resolver
       // mapped to it - it's safe to skip retrying.
-      if (resolver.resolved || chunkResolvers.get(chunkUrl) !== resolver) {
+      if (resolver.registered || chunkResolvers.get(chunkUrl) !== resolver) {
         return
       }
       if (reload) {
@@ -256,10 +300,20 @@ const chunkResolvers: Map<ChunkUrl, ChunkResolver> = new Map()
    * Loads the given chunk, and returns a promise that resolves once the chunk
    * has been loaded.
    */
-  function doLoadChunk(sourceType: SourceType, chunkUrl: ChunkUrl) {
+  function doLoadChunk(
+    sourceType: SourceType,
+    chunkUrl: ChunkUrl,
+    resolveOnLoad = false
+  ) {
     const resolver = getOrCreateResolver(chunkUrl)
-    if (resolver.loadingStarted) {
-      return resolver.promise
+    const promise = getResolverPromise(resolver, resolveOnLoad)
+    if (
+      resolver.loadingStarted ||
+      (SUPPORT_MODULE_FEDERATION && resolveOnLoad
+        ? resolver.loaded
+        : resolver.registered)
+    ) {
+      return promise
     }
 
     if (sourceType === SourceType.Runtime) {
@@ -270,39 +324,61 @@ const chunkResolvers: Map<ChunkUrl, ChunkResolver> = new Map()
       if (isCss(chunkUrl)) {
         // CSS chunks do not register themselves, and as such must be marked as
         // loaded instantly.
-        resolver.resolve()
+        markChunkRegistered(resolver)
       }
 
       // We need to wait for JS chunks to register themselves within `registerChunk`
       // before we can start instantiating runtime modules, hence the absence of
-      // `resolver.resolve()` in this branch.
+      // `markChunkRegistered()` in this branch.
 
-      return resolver.promise
+      return promise
     }
 
+    resolver.loadingStarted = true
+    try {
+      startChunkLoad(sourceType, chunkUrl, resolver, resolveOnLoad)
+    } catch (error) {
+      // Synchronous failures must settle the promise and allow another attempt.
+      rejectChunkResolver(chunkUrl, resolver, error as Error)
+    }
+    return promise
+  }
+
+  function startChunkLoad(
+    sourceType: SourceType,
+    chunkUrl: ChunkUrl,
+    resolver: ChunkResolver,
+    resolveOnLoad: boolean
+  ) {
+    if (SUPPORT_MODULE_FEDERATION && resolveOnLoad) {
+      startExternalScriptLoad(chunkUrl, resolver, (error) =>
+        rejectChunkResolver(chunkUrl, resolver, error)
+      )
+      return
+    }
     if (typeof importScripts === 'function') {
-      // We're in a web worker
-      if (isCss(chunkUrl)) {
-        // ignore
-      } else if (isJs(chunkUrl)) {
-        self.TURBOPACK_NEXT_CHUNK_URLS!.push(chunkUrl)
+      // We're in a classic web worker.
+      if (isJs(chunkUrl)) {
         try {
-          importScripts(chunkUrl)
+          importChunkInWorker(chunkUrl)
+          if (SUPPORT_MODULE_FEDERATION) markExternalScriptLoaded(resolver)
         } catch (error) {
           onChunkLoadError(sourceType, chunkUrl, resolver, error as Error)
         }
+      } else if (isCss(chunkUrl)) {
+        // ignore
       } else {
         throw new Error(
           `can't infer type of chunk from URL ${chunkUrl} in worker`
         )
       }
-    } else {
+    } else if (typeof document !== 'undefined') {
       if (isCss(chunkUrl)) {
         const previousLinks = findChunkStylesheets(chunkUrl)
         if (previousLinks.length > 0) {
           // CSS chunks do not register themselves, and as such must be marked as
           // loaded instantly.
-          resolver.resolve()
+          markChunkRegistered(resolver)
         } else {
           const createLink = () => {
             const link = document.createElement('link')
@@ -321,7 +397,7 @@ const chunkResolvers: Map<ChunkUrl, ChunkResolver> = new Map()
             link.onload = () => {
               // CSS chunks do not register themselves, and as such must be marked as
               // loaded instantly.
-              resolver.resolve()
+              markChunkRegistered(resolver)
             }
             return link
           }
@@ -332,6 +408,15 @@ const chunkResolvers: Map<ChunkUrl, ChunkResolver> = new Map()
         const previousScripts = findChunkScripts(chunkUrl)
         if (previousScripts.length > 0) {
           for (const script of previousScripts) {
+            if (SUPPORT_MODULE_FEDERATION) {
+              script.addEventListener(
+                'load',
+                () => markExternalScriptLoaded(resolver),
+                {
+                  once: true,
+                }
+              )
+            }
             script.addEventListener(
               'error',
               () => {
@@ -346,9 +431,9 @@ const chunkResolvers: Map<ChunkUrl, ChunkResolver> = new Map()
           const script = document.createElement('script')
           script.crossOrigin = CROSS_ORIGIN
           script.src = chunkUrl
-          // We'll only mark the chunk as loaded once the script has been executed,
-          // which happens in `registerChunk`. Hence the absence of `resolve()` in
-          // this branch.
+          if (SUPPORT_MODULE_FEDERATION) {
+            script.onload = () => markExternalScriptLoaded(resolver)
+          }
           script.onerror = () => {
             // Drop the failed tag so a retry can re-add it cleanly.
             script.remove()
@@ -360,9 +445,8 @@ const chunkResolvers: Map<ChunkUrl, ChunkResolver> = new Map()
       } else {
         throw new Error(`can't infer type of chunk from URL ${chunkUrl}`)
       }
+    } else {
+      throw new Error('chunk loading is not supported in module workers')
     }
-
-    resolver.loadingStarted = true
-    return resolver.promise
   }
 })()

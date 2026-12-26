@@ -5,8 +5,10 @@ use turbo_tasks_fs::{File, FileContent, FileJsonContent};
 use turbopack_core::{
     asset::{Asset, AssetContent},
     context::AssetContext,
+    emitted_output::source_output_assets,
     ident::AssetIdent,
     issue::{IssueExt, IssueSeverity, IssueSource, StyledString, code_gen::CodeGenerationIssue},
+    output::{OutputAssetsReference, OutputAssetsWithReferenced},
     source::Source,
     source_transform::SourceTransform,
 };
@@ -169,5 +171,13 @@ impl Asset for JsonSource {
         Ok(AssetContent::file(
             FileContent::Content(File::from(code)).cell(),
         ))
+    }
+}
+
+#[turbo_tasks::value_impl]
+impl OutputAssetsReference for JsonSource {
+    #[turbo_tasks::function]
+    fn references(&self) -> Vc<OutputAssetsWithReferenced> {
+        source_output_assets(*self.source)
     }
 }

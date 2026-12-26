@@ -182,7 +182,7 @@ export function extractPathnameRouteParamSegmentsFromLoaderTree(
     }
 
     // Continue traversing all parallel routes to find matching segments
-    for (const parallelRoute of Object.values(parallelRoutes)) {
+    for (const [, parallelRoute] of parallelRoutes) {
       queue.push({
         tree: parallelRoute,
         depth: nextDepth,

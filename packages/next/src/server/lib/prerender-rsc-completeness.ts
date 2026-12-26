@@ -6,10 +6,8 @@ import { RenderingMode } from '../../build/rendering-mode'
  */
 export function getRscPrerenderCompleteness(
   route:
-    | Pick<
-        PrerenderManifestRoute,
-        'renderingMode' | 'prefetchDataRoute' | 'response'
-      >
+    | (Pick<PrerenderManifestRoute, 'renderingMode'> &
+        Partial<Pick<PrerenderManifestRoute, 'prefetchDataRoute' | 'response'>>)
     | undefined
 ): 'complete' | 'empty' | undefined {
   if (route === undefined || route.response === undefined) {

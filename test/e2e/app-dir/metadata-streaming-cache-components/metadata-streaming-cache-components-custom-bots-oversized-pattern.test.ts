@@ -10,11 +10,10 @@ describeCacheComponents(
     const { next } = nextTestSetup({
       files: __dirname,
       overrideFiles: {
-        // The pattern must exceed the largest `htmlLimitedBots` pattern the
-        // deployment adapter's matcher accepts (4096 UTF-8 bytes for the Vercel
-        // adapter). `é` is 2 bytes, so this is about 4.2 KB. If an adapter
-        // raises its limit, grow the pattern; the capability log below makes
-        // that failure explicit.
+        // Keep `htmlLimitedBots` above the Vercel adapter's 5,120-byte limit
+        // to exercise the per-route fallback. `MyBot|` plus 3,000 two-byte
+        // `é` characters totals 6,006 UTF-8 bytes. If the adapter raises its
+        // limit, the capability assertion below tells us to grow the pattern.
         'next.config.js': `
         module.exports = (phase, { defaultConfig }) => {
           if (defaultConfig.adapterPath) {
@@ -39,7 +38,7 @@ describeCacheComponents(
           }
           return {
             cacheComponents: true,
-            htmlLimitedBots: new RegExp('MyBot|' + 'é'.repeat(2100)),
+            htmlLimitedBots: new RegExp('MyBot|' + 'é'.repeat(3000)),
           }
         }
       `,

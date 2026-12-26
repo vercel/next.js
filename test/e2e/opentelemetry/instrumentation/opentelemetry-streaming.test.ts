@@ -5,22 +5,25 @@ import type { SavedSpan } from './constants'
 import { setupOpenTelemetry } from '../instrumentation-test-utils'
 
 describe('opentelemetry - default', () => {
+  const pendingGates = new Map<string, () => void>()
+  let gateArrivals = createTestLog()
+  const gateServer = createTestDataServer((id, response) => {
+    pendingGates.set(id, () => response.resolve())
+    gateArrivals.log(id)
+  })
   const {
     next: { next, skipped },
     getCollector,
-  } = setupOpenTelemetry({ useNodeMiddleware: false })
+  } = setupOpenTelemetry({
+    useNodeMiddleware: false,
+    gateServer: gateServer._server,
+  })
 
   if (skipped) {
     return
   }
 
   describe('client component loading across streamed renders', () => {
-    const pendingGates = new Map<string, () => void>()
-    const gateServer = createTestDataServer((id, response) => {
-      pendingGates.set(id, () => response.resolve())
-      gateArrivals.log(id)
-    })
-    let gateArrivals = createTestLog()
     let traceNumber = 0
 
     function newTraceId() {
@@ -31,9 +34,6 @@ describe('opentelemetry - default', () => {
       return `00-${traceId}-${'1'.repeat(16)}-01`
     }
 
-    beforeAll(() => {
-      gateServer.listen(Number(next.env.TEST_CLIENT_COMPONENT_GATE_PORT))
-    })
     beforeEach(() => {
       gateArrivals = createTestLog()
     })
@@ -41,7 +41,6 @@ describe('opentelemetry - default', () => {
       for (const release of pendingGates.values()) release()
       pendingGates.clear()
     })
-    afterAll(() => gateServer.close())
 
     function releaseGate(id: string) {
       const gate = pendingGates.get(id)

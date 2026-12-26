@@ -40,16 +40,16 @@ Therefore there are these value types:
 
 ### Value type trade-offs
 
-|                       | Inline            | Small                                           | Medium                                | Blob                                      |
-| --------------------- | ----------------- | ----------------------------------------------- | ------------------------------------- | ----------------------------------------- |
-| Size                  | ≤ 8 B             | 9 B .. 4 kB                                     | 4 kB .. 64 MB                         | > 64 MB                                   |
-| Compression unit      | key block         | shared value block (≥ 8 kB)                     | dedicated value block                 | separate file                             |
-| Compression unit size | ≤ 16 kB           | 8 kB .. 12 kB                                   | 4 kB .. 64 MB                         | > 64 MB                                   |
-| Access cost           | no extra overhead | decompress shared block (~8 kB)                 | decompress value size                 | open separate file, decompress value size |
-| Storage overhead      | 0                 | 8 B in key block + 8 B per ~8 kB in block table | 2 B in key block + 8 B in block table | 4 B in key block + 8 B in blob header     |
-| Compaction            | re-compressed     | re-compressed                                   | copied compressed                     | pointer copied                            |
+|                       | Inline            | Small                                            | Medium                                | Blob                                      |
+| --------------------- | ----------------- | ------------------------------------------------ | ------------------------------------- | ----------------------------------------- |
+| Size                  | ≤ 8 B             | 9 B .. 4 kB                                      | 4 kB .. 64 MB                         | > 64 MB                                   |
+| Compression unit      | key block         | shared value block (≥ 16 kB)                     | dedicated value block                 | separate file                             |
+| Compression unit size | ≤ 16 kB           | 16 kB .. 20 kB                                   | 4 kB .. 64 MB                         | > 64 MB                                   |
+| Access cost           | no extra overhead | decompress shared block (~16 kB)                 | decompress value size                 | open separate file, decompress value size |
+| Storage overhead      | 0                 | 8 B in key block + 8 B per ~16 kB in block table | 2 B in key block + 8 B in block table | 4 B in key block + 8 B in blob header     |
+| Compaction            | re-compressed     | re-compressed                                    | copied compressed                     | pointer copied                            |
 
-Small value blocks are emitted once they accumulate at least `MIN_SMALL_VALUE_BLOCK_SIZE` (8 kB) of data. This means actual block sizes range from 8 kB up to 8 kB + `MAX_SMALL_VALUE_SIZE` (4 kB) = 12 kB. This provides a good balance between compression efficiency (blocks ≥ 4 kB compress well with LZ4) and access cost (only ~8–12 kB needs to be decompressed per lookup).
+Small value blocks are emitted once they accumulate at least `MIN_SMALL_VALUE_BLOCK_SIZE` (16 kB) of data. This means actual block sizes range from 16 kB up to 16 kB + `MAX_SMALL_VALUE_SIZE` (4 kB) = 20 kB. This provides a good balance between compression efficiency and access cost (only ~16–20 kB needs to be decompressed per lookup).
 
 ### Meta file
 
@@ -59,6 +59,7 @@ A meta file can contain metadata about multiple SST files. The metadata is store
   - 4 bytes magic number (0xFE4ADA4A)
   - 4 bytes key family
   - 1 byte compression algorithm, which must match the configuration used to open the database
+  - 1 byte key hash strategy, which must match the configuration used to open the database
   - 1 byte shard bits: the family had `2^bits` shards when the SST files were split
   - 4 bytes count of obsolete SST files
   - foreach obsolete SST file

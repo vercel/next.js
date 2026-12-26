@@ -53,7 +53,7 @@ Next, open the command palette again, and search for `Markdown: Preview File` or
 We also recommend the following extensions for VSCode users:
 
 - [MDX](https://marketplace.visualstudio.com/items?itemName=unifiedjs.vscode-mdx): Intellisense and syntax highlighting for MDX.
-- [Prettier](https://marketplace.visualstudio.com/items?itemName=esbenp.prettier-vscode): Format MDX files on save.
+- [Oxc](https://marketplace.visualstudio.com/items?itemName=oxc.oxc-vscode): Format MDX files with oxfmt.
 
 ### Review Process
 
@@ -61,7 +61,7 @@ Once you've submitted your contribution, the Next.js or Developer Experience tea
 
 Please let us know if you have any questions or need further assistance in your PR's comments. Thank you for contributing to the Next.js docs and being a part of our community!
 
-> **Tip:** Run `pnpm prettier-fix` to run Prettier before submitting your PR.
+> **Tip:** Run `pnpm format-fix` to format your changes before submitting your PR.
 
 ## File Structure
 
@@ -287,11 +287,11 @@ Currently, we write TS and JS examples one after the other, and link them with `
 
 ### Line Highlighting
 
-Code lines can be highlighted. This is useful when you want to draw attention to a specific part of the code. You can highlight lines by passing a number to the `highlight` prop.
+Use `highlight` to draw attention to specific lines of code. Count from 1 and include blank lines.
 
 **Single Line:** `highlight={1}`
 
-```tsx filename="app/page.tsx" {1}
+```tsx filename="app/page.tsx" highlight={1}
 import Link from 'next/link'
 
 export default function Page() {
@@ -318,6 +318,8 @@ export default function Page() {
   return <Link href="/about">About</Link>
 }
 ```
+
+After running `pnpm format-fix`, check that `highlight` still points to the intended lines. If oxfmt combines lines you need to highlight separately, place `{/* prettier-ignore */}` directly above the opening code fence. In MDX, oxfmt skips that block.
 
 ## Icons
 

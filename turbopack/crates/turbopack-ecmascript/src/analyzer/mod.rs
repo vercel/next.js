@@ -68,7 +68,7 @@ pub mod test_utils {
         ConstantValue, JsValue, JsValueUrlKind, Modified, ModuleValue, WellKnownFunctionKind,
         WellKnownObjectKind,
         builtin::early_replace_builtin,
-        well_known::{replace_well_known, replace_well_known_global},
+        well_known::{WellKnownEnvironment, replace_well_known, replace_well_known_global},
     };
     use crate::{
         analyzer::{
@@ -241,7 +241,8 @@ pub mod test_utils {
                 }
             }
             _ => {
-                let (mut v, m1) = replace_well_known(arena, v, compile_time_info, true).await?;
+                let environment = WellKnownEnvironment::read(compile_time_info).await?;
+                let (mut v, m1) = replace_well_known(arena, v, &environment, true)?;
                 let m2 = replace_builtin(arena.get_or_default(), &mut v);
                 let m = if m1.is_modified() || m2.is_modified() {
                     Modified::Yes
@@ -292,7 +293,10 @@ mod tests {
     };
     use crate::{
         AnalyzeMode, SpecifiedModuleType,
-        analyzer::{Bump, ThreadLocal, graph::AssignmentScopes, imports::ImportAttributes},
+        analyzer::{
+            Bump, ThreadLocal,
+            imports::{AssignmentScopes, ImportAttributes},
+        },
     };
 
     #[fixture("tests/analyzer/graph/**/input.js")]

@@ -2,5 +2,51 @@
   "github": {
     "silent": true,
     "autoJobCancelation": true
+  },
+  "ci": {
+    "bootstrapping": {
+      "resources": {
+        "vcpus": 16
+      },
+      "installEnv": {
+        "NEXT_SKIP_NATIVE_POSTINSTALL": {
+          "constant": {
+            "value": "1"
+          }
+        },
+        "NEXT_TELEMETRY_DISABLED": {
+          "constant": {
+            "value": "1"
+          }
+        },
+        "BASELINE_BROWSER_MAPPING_IGNORE_OLD_DATA": {
+          "constant": {
+            "value": "1"
+          }
+        }
+      }
+    },
+    "tasks": [
+      {
+        "name": "lint-oxlint",
+        "env": {
+          "NODE_OPTIONS": {
+            "constant": {
+              "value": "--max-old-space-size=8192"
+            }
+          }
+        }
+      },
+      {
+        "name": "lint-mdx",
+        "env": {
+          "NODE_OPTIONS": {
+            "constant": {
+              "value": "--max-old-space-size=8192"
+            }
+          }
+        }
+      }
+    ]
   }
 }

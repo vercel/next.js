@@ -119,6 +119,7 @@ The earlier prefetch contains the fallback instead of the deferred content. A pe
 ### Gotchas
 
 - The boundary must be above the component that awaits the navigation stage API. Adding a boundary inside that component does not catch the suspension.
+- If your `fallback` or [`loading.js`](/docs/app/api-reference/file-conventions/loading) also calls `prefetch()` or `navigation()`, the loading UI has to wait for that stage too. Move the call into the content you're loading or [add a `<Suspense>` boundary inside the fallback](/docs/app/guides/instant-navigation#when-a-fallback-suspends).
 - Navigation stage APIs cannot run inside a `use cache`, `use cache: private`, or [`unstable_cache`](/docs/app/api-reference/functions/unstable_cache) scope. Put the cache directive on a function called after the stage boundary.
 - Static prerenders resolve both functions because the work runs once and is shared. Next.js still requires a boundary so the route remains valid if it later needs a runtime App Shell.
 
@@ -179,7 +180,7 @@ Navigations to this route are not instant. The browser waits for the full server
 
 After applying a fix, navigate to the route and confirm the insight no longer appears. The page should paint meaningful UI immediately. Keep `<Suspense>` fallbacks scoped to the regions that stream in. A boundary around the whole page can pass validation with an empty shell, which defeats instant navigation.
 
-In [`next dev`](/docs/app/api-reference/cli/next#next-dev-options), the error overlay identifies the failing component with a file path and line number. The default [`next build`](/docs/app/api-reference/cli/next#next-build-options) output is shorter. Run `next build --debug-prerender` for full user-frame stack traces or `next build --debug-build-paths /dashboard /settings` to inspect specific routes.
+In [`next dev`](/docs/app/api-reference/cli/next#next-dev-options), the error overlay identifies the failing component with a file path and line number. The default [`next build`](/docs/app/api-reference/cli/next#next-build-options) output is shorter. Run `next build --debug-prerender` for full user-frame stack traces or use [`--debug-build-paths`](/docs/app/guides/building#build-specific-routes) to inspect specific routes.
 
 ## Don't want this validation?
 

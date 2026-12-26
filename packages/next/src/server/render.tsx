@@ -741,7 +741,7 @@ export async function renderToHTMLImpl(
   let scriptLoader: any = {}
   const jsxStyleRegistry = createStyleRegistry()
 
-  let head: JSX.Element[] = defaultHead()
+  let head: RenderPageResult['head'] = defaultHead()
   const reactLoadableModules: string[] = []
 
   let initialScripts: any = {}
@@ -1457,8 +1457,8 @@ export async function renderToHTMLImpl(
 
     let styles
     if (hasDocumentGetInitialProps) {
-      styles = docProps.styles
-      head = docProps.head
+      styles = docProps!.styles
+      head = docProps!.head
     } else {
       styles = jsxStyleRegistry.styles()
       jsxStyleRegistry.flush()

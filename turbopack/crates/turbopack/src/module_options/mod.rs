@@ -224,6 +224,9 @@ pub struct ModuleOptions {
     pub rules: Vec<ModuleRule>,
     // Directory-selected options before any rule-specific effects.
     pub(crate) ecmascript_options: ResolvedVc<EcmascriptOptions>,
+    /// The module type of an ES module (`.mjs`) in this directory, for generated modules that
+    /// are processed as ES modules without matching the module rules.
+    pub(crate) esm_module_type: ResolvedVc<ModuleType>,
 }
 
 #[turbo_tasks::value_impl]
@@ -338,6 +341,12 @@ impl ModuleOptions {
                 RuleCondition::ContentTypeStartsWith("text/css+module".to_string()),
             ])
         });
+
+        // CSS that its producer has already scoped (e.g. with unique, hashed class names). It is
+        // not renamed like a CSS Module, but it is chunked like one. Only the exact content type
+        // opts in.
+        let isolated_css_condition =
+            RuleCondition::ContentTypeEquals("text/css+isolated".to_string());
 
         // For React Client References, the CSS Module "facade" module lives in the parent (server)
         // module context, but the facade's references should be transitioned to the client (and
@@ -578,6 +587,7 @@ impl ModuleOptions {
                                     resolve_options_context,
                                     ecmascript_source_map_generation_options.full,
                                     config_tracing_module_context(*execution_context),
+                                    webpack_loaders_options.emitted_files_location.map(|l| *l),
                                 )
                                 .to_resolved()
                                 .await?,
@@ -761,7 +771,7 @@ impl ModuleOptions {
             ),
             ModuleRule::new_all(
                 RuleCondition::ResourcePathEndsWith(".mjs".to_string()),
-                vec![ModuleRuleEffect::ModuleType(esm_module_type)],
+                vec![ModuleRuleEffect::ModuleType(esm_module_type.clone())],
             ),
             ModuleRule::new_all(
                 RuleCondition::ResourcePathEndsWith(".cjs".to_string()),
@@ -962,6 +972,16 @@ impl ModuleOptions {
                     })],
                 ),
                 ModuleRule::new(
+                    isolated_css_condition.clone(),
+                    vec![ModuleRuleEffect::ModuleType(ModuleType::Css {
+                        ty: CssModuleType::Isolated,
+                        source_map_generation_options: css_source_map_generation_options,
+                        environment,
+                        lightningcss_features,
+                        module_css_debuggable_idents,
+                    })],
+                ),
+                ModuleRule::new(
                     RuleCondition::any(vec![
                         RuleCondition::ResourcePathEndsWith(".css".to_string()),
                         RuleCondition::ContentTypeStartsWith("text/css".to_string()),
@@ -1015,6 +1035,7 @@ impl ModuleOptions {
                                 *execution_context,
                                 options.config_location,
                                 css_source_map_generation_options.full,
+                                options.emitted_files_location.map(|l| *l),
                             )
                             .to_resolved()
                             .await?,
@@ -1079,6 +1100,16 @@ impl ModuleOptions {
                     })],
                 ),
                 ModuleRule::new_all(
+                    isolated_css_condition,
+                    vec![ModuleRuleEffect::ModuleType(ModuleType::Css {
+                        ty: CssModuleType::Isolated,
+                        source_map_generation_options: css_source_map_generation_options,
+                        environment,
+                        lightningcss_features,
+                        module_css_debuggable_idents,
+                    })],
+                ),
+                ModuleRule::new_all(
                     RuleCondition::Any(vec![
                         RuleCondition::ResourcePathEndsWith(".css".to_string()),
                         RuleCondition::ContentTypeStartsWith("text/css".to_string()),
@@ -1097,6 +1128,7 @@ impl ModuleOptions {
         Ok(ModuleOptions::cell(ModuleOptions {
             rules,
             ecmascript_options: ecmascript_options_vc,
+            esm_module_type: esm_module_type.resolved_cell(),
         }))
     }
 }

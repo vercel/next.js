@@ -2,6 +2,7 @@ import { isNextDev, isNextStart, nextTestSetup, Playwright } from 'e2e-utils'
 import { getPrerenderOutput } from './cache-components-errors/utils'
 import {
   openRedbox,
+  retry,
   waitForNoRedbox,
   waitForRedbox,
 } from '../../lib/next-test-utils'
@@ -1011,7 +1012,7 @@ export function registerEnsureStaticNavigationTests(
         let errors = await createRedboxSnapshot(browser, next)
 
         // We should not report any errors related to `ensureStatic`.
-        expect(ensureArray(errors)).not.toContain(
+        expect(ensureArray(errors)).not.toContainEqual(
           matchAnyStaticRouteValidationErrorSnapshot()
         )
 
@@ -1077,29 +1078,37 @@ export function registerEnsureStaticNavigationTests(
 
         // In SSR, the redbox will be open due to the missing tags error.
         await waitForRedbox(browser)
-        let errors = await createRedboxSnapshot(browser, next)
+
+        // The instant validation error is reported asynchronously, after the
+        // missing tags error, so retry until both expected errors are present.
+        const { snapshot, errors } = await retry(async () => {
+          // A previous attempt may have paginated past the first error.
+          await goToFirstRedboxError(browser)
+          const snapshot = await createRedboxSnapshot(browser, next)
+
+          // The root layout is blocked, which triggers the "missing tags" error
+          // TODO: this seems like a false positive caused by react's "switched to client rendering" HTML?
+          let remaining = removeExpectedError(snapshot, (err) => {
+            return (
+              err.label === 'Runtime Error' &&
+              err.description.startsWith(
+                'Missing <html> and <body> tags in the root layout.'
+              )
+            )
+          })
+          // Instant validation will fail, because the root is blocked in SSR.
+          remaining = removeExpectedError(remaining, (err) => {
+            return err.description.startsWith(
+              `Route "${route}": Could not validate \`instant\` because an error prevented the target segment from rendering.`
+            )
+          })
+          return { snapshot, errors: remaining }
+        }, 10_000)
 
         // We should not report any errors related to `ensureStatic`.
-        expect(ensureArray(errors)).not.toContain(
+        expect(ensureArray(snapshot)).not.toContainEqual(
           matchAnyStaticRouteValidationErrorSnapshot()
         )
-
-        // The root layout is blocked, which triggers the "missing tags" error
-        // TODO: this seems like a false positive caused by react's "switched to client rendering" HTML?
-        errors = removeExpectedError(errors, (err) => {
-          return (
-            err.label === 'Runtime Error' &&
-            err.description.startsWith(
-              'Missing <html> and <body> tags in the root layout.'
-            )
-          )
-        })
-        // Instant validation will fail, because the root is blocked in SSR.
-        errors = removeExpectedError(errors, (err) => {
-          return err.description.startsWith(
-            `Route "${route}": Could not validate \`instant\` because an error prevented the target segment from rendering.`
-          )
-        })
 
         // There should be no other errors.
         expect(errors).toEqual([])
@@ -1404,6 +1413,13 @@ export function registerEnsureStaticNavigationTests(
 
 function ensureArray<T>(value: T | T[]): T[] {
   return Array.isArray(value) ? value : [value]
+}
+
+async function goToFirstRedboxError(browser: Playwright) {
+  const previous = browser.locator('[data-nextjs-dialog-error-previous]')
+  while ((await previous.count()) > 0 && (await previous.isEnabled())) {
+    await previous.click()
+  }
 }
 
 function removeExpectedError(

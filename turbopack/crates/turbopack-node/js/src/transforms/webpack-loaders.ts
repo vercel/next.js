@@ -1,15 +1,17 @@
-declare const __turbopack_external_require__: {
-  resolve: (name: string, opt?: { paths: string[] }) => string
-} & ((id: string, thunk: () => any, esm?: boolean) => any)
-
 import type { Channel as Ipc } from '../types'
 import { dirname, resolve as pathResolve } from 'path'
 import {
   StackFrame,
   parse as parseStackTrace,
 } from '../compiled/stacktrace-parser'
-import { structuredError, type StructuredError } from '../error'
-import { getReadEnvVariables, type TransformIpc } from './transforms'
+import { structuredError } from '../error'
+import {
+  getReadEnvVariables,
+  normalizeEmittedFileName,
+  type IpcInfoMessage,
+  type IpcRequestMessage,
+  type TransformIpc,
+} from './transforms'
 import {
   evaluateBundle,
   type ImportModuleResult,
@@ -19,43 +21,47 @@ import path from 'path'
 import { absolutify, contextify, createHash } from './webpack-loaders-utils'
 import { fileURLToPath } from 'url'
 import { parse as parseQuery } from 'querystring'
+import { createRequire } from 'module'
+import { types } from 'util'
 
-export type IpcInfoMessage =
-  | {
-      type: 'dependencies'
-      envVariables?: string[]
-      directories?: Array<[string, string]>
-      filePaths?: string[]
-      buildFilePaths?: string[]
-      buildDependencyRequests?: Array<[string, boolean]>
-    }
-  | {
-      type: 'emittedError'
-      severity: 'warning' | 'error'
-      error: StructuredError
-    }
-  | {
-      type: 'log'
-      logs: Array<{
-        time: number
-        logType: string
-        args: any[]
-        trace?: StackFrame[]
-      }>
-    }
+export type { IpcInfoMessage, IpcRequestMessage } from './transforms'
 
-export type IpcRequestMessage =
-  | {
-      type: 'resolve'
-      options: any
-      lookupPath: string
-      request: string
-    }
-  | {
-      type: 'importModule'
-      lookupPath: string
-      request: string
-    }
+const contextRelativePaths = new Map<string, string>()
+
+// Build dependencies are reported relative to the context directory, which keeps them portable
+// task inputs and lets transforms by the same loaders share one tracking task.
+function contextRelative(filename: string): string {
+  let relative = contextRelativePaths.get(filename)
+  if (relative === undefined) {
+    relative = path.relative(contextDir, filename) || '.'
+    contextRelativePaths.set(filename, relative)
+  }
+  return relative
+}
+
+const nodeModulesSegment = `${path.sep}node_modules${path.sep}`
+
+// Purely lexical package root inside `node_modules` (e.g. `.../node_modules/pkg` or
+// `.../node_modules/@scope/pkg`). Returns `null` for files outside `node_modules`.
+function nodeModulesPackage(
+  filename: string
+): { root: string; subpath: string } | null {
+  const index = filename.lastIndexOf(nodeModulesSegment)
+  if (index === -1) return null
+  const subpath = filename.slice(index + nodeModulesSegment.length)
+  const firstSep = subpath.indexOf(path.sep)
+  if (firstSep === -1) return null
+  let packageEnd = firstSep
+  if (subpath.startsWith('@')) {
+    const secondSep = subpath.indexOf(path.sep, firstSep + 1)
+    if (secondSep === -1) return null
+    packageEnd = secondSep
+  }
+  return {
+    root: filename.slice(0, index + nodeModulesSegment.length + packageEnd),
+    subpath,
+  }
+}
 
 type LoaderConfig =
   | string
@@ -69,6 +75,69 @@ const {
 }: typeof import('loader-runner') = require('@vercel/turbopack/loader-runner')
 
 const contextDir = process.cwd()
+
+type ModuleChildEdges = {
+  childCount: number
+  packageManifests: string[]
+  requests: Array<[string, [string, string, string]]>
+}
+const moduleChildEdgesCache = new WeakMap<NodeJS.Module, ModuleChildEdges>()
+
+// Reconstructs cached CommonJS child requests following webpack's
+// FileSystemInfo.resolveBuildDependencies without hooking Node's module resolver.
+// Node only appends to `children`, so the result stays valid until another child is added.
+function moduleChildEdges(
+  loadedModule: NodeJS.Module,
+  filename: string
+): ModuleChildEdges {
+  const children = loadedModule.children ?? []
+  const cached = moduleChildEdgesCache.get(loadedModule)
+  if (cached?.childCount === children.length) return cached
+  const edges: ModuleChildEdges = {
+    childCount: children.length,
+    packageManifests: [],
+    requests: [],
+  }
+  const lookupPath = path.dirname(filename)
+  const relativeLookupPath = contextRelative(lookupPath)
+  const parentPackage = nodeModulesPackage(filename)
+  for (const child of children) {
+    if (!child.filename) continue
+    const childPackage = nodeModulesPackage(child.filename)
+    const isPackageChild =
+      childPackage !== null &&
+      childPackage.root !== parentPackage?.root &&
+      Boolean(
+        loadedModule.paths?.some((modulePath) =>
+          child.filename.startsWith(`${modulePath}${path.sep}`)
+        )
+      )
+    let request: string
+    if (isPackageChild) {
+      edges.packageManifests.push(path.join(childPackage.root, 'package.json'))
+      request = childPackage.subpath
+    } else {
+      request = path.relative(lookupPath, child.filename)
+      if (
+        !path.isAbsolute(request) &&
+        !request.startsWith(`..${path.sep}`) &&
+        request !== '..'
+      ) {
+        request = `./${request}`
+      }
+    }
+    if (path.sep !== '/') {
+      request = request.replaceAll(path.sep, '/')
+    }
+    const expected = contextRelative(child.filename)
+    edges.requests.push([
+      `${relativeLookupPath}\0${request}\0${expected}`,
+      [relativeLookupPath, request, expected],
+    ])
+  }
+  moduleChildEdgesCache.set(loadedModule, edges)
+  return edges
+}
 
 const LogType = Object.freeze({
   error: 'error',
@@ -155,6 +224,11 @@ type ResolveOptions = {
   importFields?: string[]
 }
 
+interface EmittedAsset {
+  file: string
+  content: string | { binary: string }
+}
+
 const transform = (
   ipc: TransformIpc,
   content: string | { binary: string },
@@ -165,15 +239,50 @@ const transform = (
   mode: 'development' | 'production',
   sourceMap: boolean,
   inputSourceMap: Record<string, unknown> | null
-) => {
+): Promise<{
+  source: string | { binary: string } | null
+  map?: string
+  assets: EmittedAsset[]
+}> => {
   return new Promise((resolve, reject) => {
     const resource = pathResolve(contextDir, name)
     const resourceDir = dirname(resource)
-
-    const loadersWithOptions = loaders.map((loader) =>
-      typeof loader === 'string' ? { loader, options: {} } : loader
+    const nodeRequire = createRequire(path.join(contextDir, 'package.json'))
+    const loaderLookupPaths = [contextDir, resourceDir]
+    const relativeResourceDir = contextRelative(resourceDir)
+    const loaderLookupRelativePaths =
+      relativeResourceDir === '.' ? ['.'] : ['.', relativeResourceDir]
+    const loaderResolutions: Array<[string[], string, string]> = []
+    const resolvedLoaders = loaders.map((config) => {
+      const { loader, options } =
+        typeof config === 'string' ? { loader: config, options: {} } : config
+      const resolvedPath = nodeRequire.resolve(loader, {
+        paths: loaderLookupPaths,
+      })
+      loaderResolutions.push([
+        loaderLookupRelativePaths,
+        loader,
+        contextRelative(resolvedPath),
+      ])
+      return { loader: resolvedPath, options }
+    })
+    const buildDependencies = new Set(
+      resolvedLoaders.map((loader) => loader.loader)
     )
-    const buildDependencies = new Set<string>()
+    const buildDependencyRequests = new Map<string, string | null>()
+    const addBuildDependency = (dependency: string) => {
+      if (buildDependencyRequests.has(dependency)) return
+      let resolved: string | null = null
+      if (!/[\\/]$/.test(dependency) && !dependency.endsWith('.mjs')) {
+        try {
+          // Node resolution is only used to inspect the runtime cache. Rust tracks the request,
+          // classifies filesystem inputs, and reports unresolved dependencies.
+          resolved = nodeRequire.resolve(dependency)
+        } catch {}
+      }
+      buildDependencyRequests.set(dependency, resolved)
+    }
+    const emittedAssets = new Map<string, EmittedAsset>()
 
     const logs: Array<{
       time: number
@@ -198,6 +307,28 @@ const transform = (
           target,
           mode,
           sourceMap,
+          emitFile(name: string, content: string | Buffer) {
+            if (typeof name !== 'string') {
+              throw new TypeError(
+                'emitFile(name, content): name must be a string'
+              )
+            }
+            if (typeof content !== 'string' && !Buffer.isBuffer(content)) {
+              throw new TypeError(
+                'emitFile(name, content): content must be a string or Buffer'
+              )
+            }
+            const file = normalizeEmittedFileName(name)
+            // Re-insert so iteration order reflects last-write order even for
+            // path aliases that only resolve to the same target on the Rust side.
+            emittedAssets.delete(file)
+            emittedAssets.set(file, {
+              file,
+              content: Buffer.isBuffer(content)
+                ? { binary: content.toString('base64') }
+                : content,
+            })
+          },
           utils: { absolutify, contextify, createHash },
           getOptions(schema?: any) {
             const entry = loaderContext.loaders[loaderContext.loaderIndex]
@@ -238,9 +369,7 @@ const transform = (
             }
             return options
           },
-          addBuildDependency(dependency: string) {
-            buildDependencies.add(dependency)
-          },
+          addBuildDependency,
           fs: {
             readdir(p: fs.PathLike, optionsOrCb: any, maybeCb?: any) {
               // Subscribe before reading, including when the directory is missing.
@@ -629,12 +758,7 @@ const transform = (
           },
         }),
 
-        loaders: loadersWithOptions.map((loader) => ({
-          loader: __turbopack_external_require__.resolve(loader.loader, {
-            paths: [contextDir, resourceDir],
-          }),
-          options: loader.options,
-        })),
+        loaders: resolvedLoaders,
         readResource: (
           _filename,
           callback: (
@@ -656,6 +780,45 @@ const transform = (
           ipc.sendInfo({ type: 'log', logs: logs })
           logs.length = 0
         }
+        for (const resolved of buildDependencyRequests.values()) {
+          if (resolved && nodeRequire.cache[resolved]) {
+            buildDependencies.add(resolved)
+          }
+        }
+        const pendingBuildDependencies = [...buildDependencies]
+        const loadedBuildFiles = new Set(buildDependencies)
+        const buildModuleRequests = new Map<string, [string, string, string]>()
+        for (const dependency of pendingBuildDependencies) {
+          const loadedModule = nodeRequire.cache[dependency]
+          if (!loadedModule) continue
+          const edges = moduleChildEdges(loadedModule, dependency)
+          for (const manifest of edges.packageManifests) {
+            loadedBuildFiles.add(manifest)
+          }
+          for (const [key, request] of edges.requests) {
+            buildModuleRequests.set(key, request)
+          }
+          for (const child of loadedModule.children ?? []) {
+            if (!child.filename) continue
+            if (!buildDependencies.has(child.filename)) {
+              buildDependencies.add(child.filename)
+              loadedBuildFiles.add(child.filename)
+              pendingBuildDependencies.push(child.filename)
+            }
+          }
+        }
+        // Static tracing covers uncached modules and ESM modules loaded via require(esm)
+        // (which sit in require.cache with empty children).
+        const buildModuleDependencies = [...buildDependencies].filter(
+          (dependency) => {
+            const loaded = nodeRequire.cache[dependency]
+            return (
+              !loaded ||
+              dependency.endsWith('.mjs') ||
+              types.isModuleNamespaceObject(loaded.exports)
+            )
+          }
+        )
         ipc.sendInfo({
           type: 'dependencies',
           envVariables: getReadEnvVariables(),
@@ -664,10 +827,13 @@ const transform = (
             ...result.missingDependencies,
           ],
           directories: result.contextDependencies.map((dep) => [dep, '**']),
-          buildDependencyRequests: [...buildDependencies]
+          loadedBuildFilePaths: [...loadedBuildFiles].map(contextRelative),
+          buildModulePaths: buildModuleDependencies.map(contextRelative),
+          loaderResolutions,
+          buildDependencyRequests: [...buildDependencyRequests.keys()]
             .map((dependency) => {
-              // Webpack uses a trailing slash or backslash to identify directory build dependencies:
-              // https://github.com/webpack/webpack/blob/v5.98.0/lib/FileSystemInfo.js#L1741-L1748
+              // Webpack identifies directory build dependencies by a trailing slash or backslash.
+              // https://github.com/webpack/webpack/blob/f1bdec5cc70236083e45b665831d5d79d6485db7/lib/FileSystemInfo.js#L1741-L1748
               const isDirectory = /[\\/]$/.test(dependency)
               let request = isDirectory ? dependency.slice(0, -1) : dependency
               if (path.isAbsolute(request)) {
@@ -684,19 +850,15 @@ const transform = (
               return [request, isDirectory] as [string, boolean]
             })
             .sort(([a], [b]) => a.localeCompare(b)),
+          // Sorted so identical dependency sets share a task.
+          buildModuleRequests: [...buildModuleRequests.keys()]
+            .sort()
+            .map((key) => buildModuleRequests.get(key)!),
         })
         if (err) {
-          // Resolve loader paths to include in the error message using
+          // Include resolved loader paths in the error message using
           // the same "(from ...)" style as webpack's format-webpack-messages.
-          const loaderPathList = loadersWithOptions.map((l) => {
-            try {
-              return __turbopack_external_require__.resolve(l.loader, {
-                paths: [contextDir, resourceDir],
-              })
-            } catch {
-              return l.loader
-            }
-          })
+          const loaderPathList = resolvedLoaders.map((loader) => loader.loader)
           const loaderPaths = loaderPathList.join(', ')
 
           if (!(err instanceof Error)) {
@@ -720,6 +882,7 @@ const transform = (
         if (!result.result) return reject(new Error('No result from loaders'))
         const [source, map] = result.result
         const resolvedValue = {
+          assets: [...emittedAssets.values()],
           source: Buffer.isBuffer(source)
             ? { binary: source.toString('base64') }
             : source,

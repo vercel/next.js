@@ -117,25 +117,21 @@ function getOrCreateId(ref) {
 export default function Workflow({ currentStep, onNext, onPrev }) {
   const idRef = useRef(null)
 
-  const next = onNext
-    ? () => {
-        trackEvent(getOrCreateId(idRef), 'forward')
-        onNext()
-      }
-    : null
+  function handleNext() {
+    trackEvent(getOrCreateId(idRef), 'forward')
+    onNext()
+  }
 
-  const previous = onPrev
-    ? () => {
-        trackEvent(getOrCreateId(idRef), 'previous')
-        onPrev()
-      }
-    : null
+  function handlePrevious() {
+    trackEvent(getOrCreateId(idRef), 'previous')
+    onPrev()
+  }
 
   return (
     <>
       {currentStep}
-      {next ? <button onClick={next}>Next</button> : null}
-      {previous ? <button onClick={previous}>Previous</button> : null}
+      {onNext ? <button onClick={handleNext}>Next</button> : null}
+      {onPrev ? <button onClick={handlePrevious}>Previous</button> : null}
     </>
   )
 }

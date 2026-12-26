@@ -607,7 +607,14 @@ function shouldInvokeMiddlewareForRequest(
         continue
       }
 
-      const hasResult = checkHasConditions(matcher.has, url, requestHeaders)
+      // Test every value of a repeated query key so that a duplicate can't
+      // skip middleware for a handler that reads a different value.
+      const hasResult = checkHasConditions(
+        matcher.has,
+        url,
+        requestHeaders,
+        'every-value'
+      )
       if (!hasResult.matched) {
         continue
       }
@@ -615,7 +622,8 @@ function shouldInvokeMiddlewareForRequest(
       const missingMatched = checkMissingConditions(
         matcher.missing,
         url,
-        requestHeaders
+        requestHeaders,
+        'every-value'
       )
       if (!missingMatched) {
         continue

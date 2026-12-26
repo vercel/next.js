@@ -44,13 +44,11 @@ export default function Form({
 
   // Validate `prefetch`
   if (process.env.NODE_ENV === 'development') {
-    if (
-      !(
-        prefetchProp === undefined ||
-        prefetchProp === false ||
-        prefetchProp === null
-      )
-    ) {
+    if (!(
+      prefetchProp === undefined ||
+      prefetchProp === false ||
+      prefetchProp === null
+    )) {
       console.error('The `prefetch` prop of <Form> must be `false` or `null`')
     }
 

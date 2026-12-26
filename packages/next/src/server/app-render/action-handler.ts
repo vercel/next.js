@@ -398,6 +398,44 @@ function getAppRelativeRedirectUrl(
     : null
 }
 
+function isRedirectStatus(status: number): boolean {
+  return [301, 302, 303, 307, 308].includes(status)
+}
+
+// Redirects encountered while streaming an app-relative redirect are only
+// followed while they stay on this server, mirroring the app-relative check
+// for the initial redirect: either on the internal origin, or pointing back
+// at the request's public host under the `basePath`. Anything else returns
+// `null` so that the forwarded headers, which may carry credentials, are
+// never sent to another origin. In that case the client navigates instead
+// (see the `x-action-redirect` header set by the caller).
+function getRedirectFollowUrl(
+  basePath: string,
+  host: Host,
+  origin: string,
+  location: string,
+  currentUrl: URL
+): URL | null {
+  let nextUrl: URL
+  try {
+    nextUrl = new URL(location, currentUrl)
+  } catch {
+    return null
+  }
+
+  if (nextUrl.origin === origin) {
+    return nextUrl
+  }
+
+  if (host?.value === nextUrl.host && nextUrl.pathname.startsWith(basePath)) {
+    return new URL(`${origin}${nextUrl.pathname}${nextUrl.search}`)
+  }
+
+  return null
+}
+
+const MAX_FOLLOWED_REDIRECTS = 5
+
 async function createRedirectRenderResult(
   req: BaseNextRequest,
   res: BaseNextResponse,
@@ -484,14 +522,45 @@ async function createRedirectRenderResult(
       )
       setCacheBustingSearchParamWithHash(fetchUrl, cacheBustingSearchParam)
 
-      const response = await fetch(fetchUrl, {
-        method: 'GET',
-        headers: forwardedHeaders,
-        next: {
-          // @ts-ignore
-          internal: 1,
-        },
-      })
+      let url = fetchUrl
+      let response: Response
+      let followedRedirects = 0
+      while (true) {
+        response = await fetch(url, {
+          method: 'GET',
+          headers: forwardedHeaders,
+          redirect: 'manual',
+          next: {
+            // @ts-ignore
+            internal: 1,
+          },
+        })
+
+        const location = response.headers.get('location')
+        if (
+          !isRedirectStatus(response.status) ||
+          !location ||
+          followedRedirects >= MAX_FOLLOWED_REDIRECTS
+        ) {
+          break
+        }
+
+        const nextUrl = getRedirectFollowUrl(
+          basePath,
+          originalHost,
+          origin,
+          location,
+          url
+        )
+        if (!nextUrl) {
+          break
+        }
+
+        // Since we aren't consuming the response body, we cancel it to avoid memory leaks
+        response.body?.cancel()
+        url = nextUrl
+        followedRedirects++
+      }
 
       if (
         response.headers

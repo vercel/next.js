@@ -12,8 +12,10 @@ use turbo_tasks_fs::{File, FileContent, FileSystemPath, rope::Rope};
 use turbopack_core::{
     asset::{Asset, AssetContent},
     context::AssetContext,
+    emitted_output::source_output_assets,
     ident::AssetIdent,
     issue::{Issue, IssueExt, IssueSource, IssueStage, StyledString},
+    output::{OutputAssetsReference, OutputAssetsWithReferenced},
     source::Source,
     source_pos::SourcePos,
     source_transform::SourceTransform,
@@ -121,6 +123,14 @@ impl Asset for MdxTransformedAsset {
     #[turbo_tasks::function]
     async fn content(self: Vc<Self>) -> Result<Vc<AssetContent>> {
         Ok(*self.process().await?.content)
+    }
+}
+
+#[turbo_tasks::value_impl]
+impl OutputAssetsReference for MdxTransformedAsset {
+    #[turbo_tasks::function]
+    fn references(&self) -> Vc<OutputAssetsWithReferenced> {
+        source_output_assets(*self.source)
     }
 }
 

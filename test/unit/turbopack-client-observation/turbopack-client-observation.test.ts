@@ -39,11 +39,17 @@ function setup() {
   const observe = jest.fn(async (_key: EntryKey, endpoint: Endpoint) => {
     await endpoint.clientChanged()
   })
+  const route = {
+    type: 'page',
+    htmlEndpoint: html,
+    dataEndpoint: createEndpoint(),
+  }
   const options = {
     dev: true,
     page: '/',
+    entryName: '/',
     pathname: '/',
-    route: { type: 'page', htmlEndpoint: html, dataEndpoint: createEndpoint() },
+    route,
     currentEntryIssues: new Map(),
     entrypoints: {
       global: {
@@ -53,8 +59,11 @@ function setup() {
         middleware: undefined,
         instrumentation: undefined,
       },
-      page: new Map(),
-      app: new Map(),
+      page: new Map<string, unknown>([
+        ['/', route],
+        ['/other', route],
+      ]),
+      app: new Map<string, unknown>(),
     },
     manifestLoader: {
       loadBuildManifest: jest.fn(),
@@ -62,6 +71,7 @@ function setup() {
       loadClientBuildManifest: jest.fn(),
       loadFontManifest: jest.fn(),
       deleteMiddlewareManifest: jest.fn(),
+      delete: jest.fn(),
       writeManifests: jest.fn(),
     },
     devRewrites: undefined,
@@ -110,7 +120,12 @@ describe('Pages global client observation', () => {
   it('uses one dedicated global key across distinct ensured Pages', async () => {
     const { options, app, observe } = setup()
     await handleRouteType(options)
-    await handleRouteType({ ...options, page: '/other', pathname: '/other' })
+    await handleRouteType({
+      ...options,
+      page: '/other',
+      entryName: '/other',
+      pathname: '/other',
+    })
     const globalKeys = observe.mock.calls
       .filter(([, endpoint]) => endpoint === app)
       .map(([key]) => key)
@@ -191,15 +206,18 @@ describe('App Route written baselines', () => {
         expect(baselines.get(key)).toBe(written.value)
         return Promise.resolve()
       })
+      const appRoute = {
+        type: type === 'native' ? 'app-route-go' : 'app-route',
+        endpoint,
+        hasActionManifest: false,
+      }
+      options.entrypoints.app.set('/api', appRoute)
       await handleRouteType({
         ...options,
         page: '/api',
+        entryName: '/api',
         pathname: '/api',
-        route: {
-          type: type === 'native' ? 'app-route-go' : 'app-route',
-          endpoint,
-          hasActionManifest: false,
-        },
+        route: appRoute,
         manifestLoader: {
           ...options.manifestLoader,
           loadAppPathsManifest: jest.fn(),

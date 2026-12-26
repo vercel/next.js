@@ -9,7 +9,9 @@ use turbopack_core::{
     ident::AssetIdent,
     module::{Module, ModuleSideEffects, StyleModule, StyleType},
     module_graph::ModuleGraph,
-    output::{OutputAssetsReference, OutputAssetsWithReferenced},
+    output::{
+        OutputAssets, OutputAssetsReference, OutputAssetsReferences, OutputAssetsWithReferenced,
+    },
     reference::{ModuleReference, ModuleReferences},
     reference_type::ImportContext,
     resolve::origin::ResolveOrigin,
@@ -31,8 +33,9 @@ use crate::{
     },
 };
 
-/// A global CSS module. Notably not a `.module.css` module, which is [`EcmascriptCssModule`]
-/// instead.
+/// A CSS stylesheet module. Its [`CssModuleType`] decides whether it is global CSS, already-scoped
+/// CSS ([`CssModuleType::Isolated`]), or the stylesheet of a `.module.css` module (whose exports
+/// are provided by the [`EcmascriptCssModule`] facade).
 ///
 /// [`EcmascriptCssModule`]: crate::EcmascriptCssModule
 #[turbo_tasks::value]
@@ -191,7 +194,7 @@ impl StyleModule for CssModule {
     fn style_type(&self) -> Vc<StyleType> {
         match self.ty {
             CssModuleType::Default => StyleType::GlobalStyle.cell(),
-            CssModuleType::Module => StyleType::IsolatedStyle.cell(),
+            CssModuleType::Module | CssModuleType::Isolated => StyleType::IsolatedStyle.cell(),
         }
     }
 }
@@ -248,9 +251,18 @@ impl OutputAssetsReference for CssModuleChunkItem {
                 }
             }
         }
-        Ok(OutputAssetsWithReferenced::from_assets(Vc::cell(
-            references,
-        )))
+        let source_references = match ResolvedVc::try_sidecast::<Box<dyn OutputAssetsReference>>(
+            self.module.await?.source,
+        ) {
+            Some(reference) => ResolvedVc::cell(vec![reference]),
+            None => OutputAssetsReferences::empty_resolved(),
+        };
+        Ok(OutputAssetsWithReferenced {
+            assets: ResolvedVc::cell(references),
+            referenced_assets: OutputAssets::empty_resolved(),
+            references: source_references,
+        }
+        .cell())
     }
 }
 
@@ -292,6 +304,7 @@ impl CssChunkItem for CssModuleChunkItem {
                 for &module in import_ref
                     .resolve_reference()
                     .await?
+                    .await?
                     .primary_modules()
                     .await?
                     .iter()
@@ -312,6 +325,7 @@ impl CssChunkItem for CssModuleChunkItem {
             {
                 for &module in compose_ref
                     .resolve_reference()
+                    .await?
                     .await?
                     .primary_modules()
                     .await?

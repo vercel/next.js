@@ -1,6 +1,6 @@
 /* eslint-env jest */
 import cheerio from 'cheerio'
-import { check, renderViaHTTP, waitFor } from 'next-test-utils'
+import { check, renderViaHTTP, retry, waitFor } from 'next-test-utils'
 import { setupProductionPages } from './fixture'
 
 describe('Production Usage', () => {
@@ -146,9 +146,10 @@ describe('Production Usage', () => {
       .back()
       .waitForElementByCss('p')
 
-    await waitFor(1000)
-    const newText = await browser.elementByCss('p').text()
-    expect(newText).toBe('client')
+    await retry(async () => {
+      const newText = await browser.elementByCss('p').text()
+      expect(newText).toBe('client')
+    })
   })
 
   it('should navigate to external site and back (with query)', async () => {
@@ -273,23 +274,24 @@ describe('Production Usage', () => {
       })()`)
       }
 
-      await waitFor(2000)
-
       if (global.browserName === 'safari') {
+        await waitFor(2000)
         const elements = await browser.elementsByCss('link[rel=preload]')
         // optimized preloading uses defer instead of preloading and prefetches
         // aren't generated client-side since safari does not support prefetch
         expect(elements.length).toBe(0)
       } else {
-        const elements = await browser.elementsByCss('link[rel=prefetch]')
-        expect(elements.length).toBe(4)
+        await retry(async () => {
+          const elements = await browser.elementsByCss('link[rel=prefetch]')
+          expect(elements.length).toBe(4)
 
-        for (const element of elements) {
-          const rel = await element.getAttribute('rel')
-          const as = await element.getAttribute('as')
-          expect(rel).toBe('prefetch')
-          expect(as).toBe('script')
-        }
+          for (const element of elements) {
+            const rel = await element.getAttribute('rel')
+            const as = await element.getAttribute('as')
+            expect(rel).toBe('prefetch')
+            expect(as).toBe('script')
+          }
+        })
       }
       await browser.close()
     })

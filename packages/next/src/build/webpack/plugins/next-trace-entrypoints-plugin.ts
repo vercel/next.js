@@ -184,6 +184,19 @@ export class TraceEntryPointsPlugin implements webpack.WebpackPluginInstance {
           return file.endsWith(suffix)
         })
 
+      // Webpack keeps query strings on asset names in chunk.files and
+      // chunk.auxiliaryFiles, then strips from the first `?` when writing
+      // files to disk in Compiler.emitAssets.
+      const addChunkFile = (entryFiles: Set<string>, file: string) => {
+        const queryIdx = file.indexOf('?')
+        const outputFile = queryIdx >= 0 ? file.slice(0, queryIdx) : file
+        if (outputFile && isTraceable(outputFile)) {
+          const filePath = nodePath.join(outputPath, outputFile)
+          chunksToTrace.add(filePath)
+          entryFiles.add(filePath)
+        }
+      }
+
       for (const entrypoint of compilation.entrypoints.values()) {
         const entryFiles = new Set<string>()
 
@@ -191,18 +204,10 @@ export class TraceEntryPointsPlugin implements webpack.WebpackPluginInstance {
           .getEntrypointChunk()
           .getAllReferencedChunks()) {
           for (const file of chunk.files) {
-            if (isTraceable(file)) {
-              const filePath = nodePath.join(outputPath, file)
-              chunksToTrace.add(filePath)
-              entryFiles.add(filePath)
-            }
+            addChunkFile(entryFiles, file)
           }
           for (const file of chunk.auxiliaryFiles) {
-            if (isTraceable(file)) {
-              const filePath = nodePath.join(outputPath, file)
-              chunksToTrace.add(filePath)
-              entryFiles.add(filePath)
-            }
+            addChunkFile(entryFiles, file)
           }
         }
         entryFilesMap.set(entrypoint, entryFiles)

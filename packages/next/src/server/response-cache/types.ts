@@ -248,8 +248,7 @@ export interface GetIncrementalResponseCacheHandlerContext {
   isFallback: boolean
 }
 
-export interface GetIncrementalResponseCacheContext
-  extends GetIncrementalResponseCacheHandlerContext {
+export interface GetIncrementalResponseCacheContext extends GetIncrementalResponseCacheHandlerContext {
   /** Internal ownership used before invoking the storage handler. */
   route: ResponseCacheOwner
 }
@@ -288,8 +287,7 @@ export interface SetIncrementalResponseCacheHandlerContext {
   isFallback?: boolean
 }
 
-export interface SetIncrementalResponseCacheContext
-  extends SetIncrementalResponseCacheHandlerContext {
+export interface SetIncrementalResponseCacheContext extends SetIncrementalResponseCacheHandlerContext {
   /** Internal ownership used before invoking the storage handler. */
   route: ResponseCacheOwner
 }

@@ -108,8 +108,6 @@ export async function walkTreeWithFlightRouterState({
 
   const [segment, parallelRoutes, modules] = loaderTreeToFilter
 
-  const parallelRoutesKeys = Object.keys(parallelRoutes)
-
   const { layout } = modules
   const isLayout = typeof layout !== 'undefined'
 
@@ -309,9 +307,7 @@ export async function walkTreeWithFlightRouterState({
   let children: Map<string, PartialTransportNode> | undefined
   let firstSubtree: NavigationResponseTree | null = null
 
-  for (const parallelRouteKey of parallelRoutesKeys) {
-    const parallelRoute = parallelRoutes[parallelRouteKey]
-
+  for (const [parallelRouteKey, parallelRoute] of parallelRoutes) {
     const subtreeResult = await walkTreeWithFlightRouterState({
       ctx,
       loaderTreeToFilter: parallelRoute,

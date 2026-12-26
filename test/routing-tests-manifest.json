@@ -4,6 +4,10 @@
   "rules": {
     "include": [
       "test/e2e/routing-server/**/*.test.ts",
+      "test/development/app-dir/parallel-routes-navigation-trailing-slash.test.ts",
+      "test/development/app-dir/parallel-routes-navigation.test.ts",
+      "test/development/app-dir/route-interception-dynamic-trailing-slash.test.ts",
+      "test/development/app-dir/route-interception-dynamic.test.ts",
       "test/development/basic/allowed-dev-origins.test.ts",
       "test/e2e/api-support/api-support.test.ts",
       "test/e2e/app-dir/actions/app-action-progressive-enhancement.test.ts",

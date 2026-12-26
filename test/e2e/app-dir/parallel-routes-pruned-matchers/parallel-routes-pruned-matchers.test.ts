@@ -64,10 +64,13 @@ describe('parallel-routes-pruned-matchers', () => {
         await browser.elementByCss(`button[data-router-push="${path}"]`).click()
       })
 
-      await browser.waitForElementByCss('#root-not-found')
-      expect(await browser.elementById('root-not-found').text()).toBe(
-        'root not found'
-      )
+      // The 404 can fall back to a document navigation. Wait for the
+      // destination UI, not the load event for all of its resources.
+      const notFound = await browser.waitForElementByCss('#root-not-found', {
+        waitUntil: false,
+      })
+      expect(await notFound.text()).toBe('root not found')
+      expect(new URL(await browser.url()).pathname).toBe(path)
       expect(await browser.hasElementByCss(`#${layoutId}`)).toBe(false)
       expect(responseStatuses).toContain(404)
     }

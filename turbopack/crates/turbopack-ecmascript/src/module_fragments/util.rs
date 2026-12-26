@@ -13,7 +13,7 @@ use swc_core::{
 };
 use turbo_tasks::FxIndexSet;
 
-use crate::TURBOPACK_HELPER;
+use crate::{TURBOPACK_HELPER, module_fragments::SplitFailureReason};
 
 #[derive(Debug, Default, Clone, Copy)]
 enum Mode {
@@ -390,9 +390,10 @@ where
     v.bindings
 }
 
-pub fn should_skip_tree_shaking(m: &Program) -> bool {
+/// Returns why the module can't be split into fragments, or `None` if it can be split.
+pub fn tree_shaking_skip_reason(m: &Program) -> Option<SplitFailureReason> {
     let Program::Module(m) = m else {
-        return true;
+        return Some(SplitFailureReason::NotAnEsModule);
     };
 
     // If there's no export, we will result in module evaluation containing all code, so just we
@@ -403,7 +404,7 @@ pub fn should_skip_tree_shaking(m: &Program) -> bool {
             ModuleItem::ModuleDecl(ModuleDecl::Import(..)) | ModuleItem::Stmt(..)
         )
     }) {
-        return true;
+        return Some(SplitFailureReason::NoExports);
     }
 
     for item in m.body.iter() {
@@ -416,7 +417,7 @@ pub fn should_skip_tree_shaking(m: &Program) -> bool {
                     for item in with.values.iter() {
                         if item.key.sym == *TURBOPACK_HELPER {
                             // Skip tree shaking if the import is from turbopack-helper
-                            return true;
+                            return Some(SplitFailureReason::TurbopackHelperImport);
                         }
                     }
                 }
@@ -426,7 +427,7 @@ pub fn should_skip_tree_shaking(m: &Program) -> bool {
                     if let ImportSpecifier::Named(is) = s
                         && matches!(is.imported, Some(ModuleExportName::Str(..)))
                     {
-                        return true;
+                        return Some(SplitFailureReason::StringExportName);
                     }
                 }
             }
@@ -442,7 +443,7 @@ pub fn should_skip_tree_shaking(m: &Program) -> bool {
                         && (matches!(es.orig, ModuleExportName::Str(..))
                             || matches!(es.exported, Some(ModuleExportName::Str(..))))
                     {
-                        return true;
+                        return Some(SplitFailureReason::StringExportName);
                     }
                 }
             }
@@ -454,16 +455,14 @@ pub fn should_skip_tree_shaking(m: &Program) -> bool {
     let mut visitor = ShouldSkip::default();
     m.visit_with(&mut visitor);
     if visitor.skip {
-        return true;
+        return Some(SplitFailureReason::WasmModule);
     }
 
-    for item in m.body.iter() {
-        if item.is_module_decl() {
-            return false;
-        }
+    if m.body.iter().any(|item| item.is_module_decl()) {
+        None
+    } else {
+        Some(SplitFailureReason::NoExports)
     }
-
-    true
 }
 
 #[derive(Default)]

@@ -112,7 +112,7 @@ use crate::{
         linker::link,
         parse_require_context,
         top_level_await::has_top_level_await,
-        well_known::{replace_well_known, replace_well_known_global},
+        well_known::{WellKnownEnvironment, replace_well_known, replace_well_known_global},
     },
     ast_path_trie::{AstPathId, AstPathTrieBuilder},
     chunk::CjsStaticExports,
@@ -161,11 +161,19 @@ use crate::{
 
 #[turbo_tasks::value(shared)]
 pub struct AnalyzeEcmascriptModuleResult {
-    references: Vec<ResolvedVc<Box<dyn ModuleReference>>>,
+    references: Box<[ResolvedVc<Box<dyn ModuleReference>>]>,
 
     pub esm_references: ResolvedVc<EsmAssetReferences>,
-    pub esm_local_references: ResolvedVc<EsmAssetReferences>,
-    pub esm_reexport_references: ResolvedVc<EsmAssetReferences>,
+    /// The ESM references of the module's locals, when they differ from `esm_references`. Read
+    /// through [`Self::esm_local_references`].
+    ///
+    /// Only modules with reexports are split into locals and a facade, so this and
+    /// `esm_reexport_references` are only populated for those. Most modules have no reexports, and
+    /// for them leaving these out saves two cells per module.
+    esm_local_references: Option<ResolvedVc<EsmAssetReferences>>,
+    /// The ESM references that are reexported, or `None` when there are none. Read through
+    /// [`Self::esm_reexport_references`].
+    esm_reexport_references: Option<ResolvedVc<EsmAssetReferences>>,
 
     pub code_generation: ResolvedVc<CodeGens>,
     pub async_module: ResolvedVc<OptionAsyncModule>,
@@ -179,7 +187,26 @@ pub struct AnalyzeEcmascriptModuleResult {
     /// its lexical scope by name. Such a module must not be merged with others.
     pub has_direct_eval: bool,
 
-    pub env_var_info: ResolvedVc<EnvVarInfo>,
+    /// `None` when the module accesses no environment variables, which is most modules. Read
+    /// through [`Self::env_var_info`].
+    env_var_info: Option<ResolvedVc<EnvVarInfo>>,
+}
+
+impl AnalyzeEcmascriptModuleResult {
+    /// The ESM references of the module's locals: all of them, except the reexports.
+    pub fn esm_local_references(&self) -> ResolvedVc<EsmAssetReferences> {
+        self.esm_local_references.unwrap_or(self.esm_references)
+    }
+
+    /// The ESM references that are reexported, or `None` when there are none.
+    pub fn esm_reexport_references(&self) -> Option<ResolvedVc<EsmAssetReferences>> {
+        self.esm_reexport_references
+    }
+
+    pub fn env_var_info(&self) -> Vc<EnvVarInfo> {
+        self.env_var_info
+            .map_or_else(EnvVarInfo::empty, |info| *info)
+    }
 }
 
 #[turbo_tasks::value_impl]
@@ -199,7 +226,7 @@ impl AnalyzeEcmascriptModuleResult {
     #[turbo_tasks::function]
     pub async fn local_references(&self) -> Result<Vc<ModuleReferences>> {
         Ok(Vc::cell(
-            self.esm_local_references
+            self.esm_local_references()
                 .await?
                 .iter()
                 .map(|r| ResolvedVc::upcast(*r))
@@ -514,10 +541,10 @@ impl AnalyzeEcmascriptModuleResultBuilder {
             return CodeGens::empty().to_resolved().await;
         }
 
-        let mut code_gens = std::mem::take(&mut self.code_gens);
-        code_gens.shrink_to_fit();
-        #[cfg(debug_assertions)]
-        let code_gens = code_gens.into_iter().collect::<Vec<_>>();
+        // Collecting into a boxed slice drops any spare capacity.
+        let code_gens = std::mem::take(&mut self.code_gens)
+            .into_iter()
+            .collect::<Box<[_]>>();
 
         Ok(CodeGens {
             code_gens,
@@ -537,6 +564,11 @@ impl AnalyzeEcmascriptModuleResultBuilder {
         track_reexport_references: bool,
         code_generation: ResolvedVc<CodeGens>,
     ) -> Vc<AnalyzeEcmascriptModuleResult> {
+        // The locals and reexports only differ from `esm_references` when there are reexports;
+        // without them the locals are all of `esm_references` and nothing is reexported.
+        let track_reexport_references =
+            track_reexport_references && !self.esm_reexport_references.is_empty();
+
         // esm_references_rewritten (and esm_references_synthetic) needs to be spliced in at the
         // correct index into esm_references and esm_local_references
         let mut esm_references = Vec::with_capacity(
@@ -585,24 +617,29 @@ impl AnalyzeEcmascriptModuleResultBuilder {
             }
         }
 
-        let references: Vec<_> = self.references.into_iter().collect();
+        let env_var_info = (!self.env_var_info_runtime.is_empty() || self.env_var_info_runtime_all)
+            .then(|| {
+                EnvVarInfo {
+                    runtime: self.env_var_info_runtime.into(),
+                    runtime_all: self.env_var_info_runtime_all,
+                }
+                .resolved_cell()
+            });
 
         AnalyzeEcmascriptModuleResult::cell(AnalyzeEcmascriptModuleResult {
-            references,
-            esm_references: ResolvedVc::cell(esm_references),
-            esm_local_references: ResolvedVc::cell(esm_local_references.unwrap_or_default()),
-            esm_reexport_references: ResolvedVc::cell(esm_reexport_references.unwrap_or_default()),
+            references: self.references.into_iter().collect(),
+            esm_references: ResolvedVc::cell(esm_references.into_boxed_slice()),
+            esm_local_references: esm_local_references
+                .map(|references| ResolvedVc::cell(references.into_boxed_slice())),
+            esm_reexport_references: esm_reexport_references
+                .map(|references| ResolvedVc::cell(references.into_boxed_slice())),
             code_generation,
             async_module: self.async_module,
             successful: self.successful,
             source_map: self.source_map,
             cjs_static_exports: self.cjs_static_exports,
             has_direct_eval: self.has_direct_eval,
-            env_var_info: EnvVarInfo {
-                runtime: self.env_var_info_runtime.into(),
-                runtime_all: self.env_var_info_runtime_all,
-            }
-            .resolved_cell(),
+            env_var_info,
         })
     }
 }
@@ -633,6 +670,7 @@ struct AnalysisState<'a> {
     compile_time_info: ResolvedVc<CompileTimeInfo>,
     free_var_references_members: ResolvedVc<FreeVarReferencesMembers>,
     compile_time_info_ref: ReadRef<CompileTimeInfo>,
+    well_known_environment: ReadRef<WellKnownEnvironment>,
     arena: &'a ThreadLocal<Bump>,
     var_graph: VarGraph<'a>,
     /// Whether to allow tracing to reference files from the project root. This is used to prevent
@@ -691,22 +729,7 @@ impl<'a> AnalysisState<'a> {
             &self.var_graph,
             value,
             &|value| early_value_visitor(self.arena, value),
-            &|value| {
-                value_visitor(
-                    self.arena,
-                    *self.origin,
-                    &self.origin_path,
-                    value,
-                    *self.compile_time_info,
-                    &self.compile_time_info_ref,
-                    &self.var_graph,
-                    attributes,
-                    self.allow_project_root_tracing,
-                    &self.constants_cache,
-                    self.import_references,
-                    self.cross_module_constants,
-                )
-            },
+            &|value| value_visitor(self, attributes, value),
             &self.fun_args_values,
             &self.var_cache,
         )
@@ -1015,6 +1038,7 @@ async fn analyze_ecmascript_module_internal(
                 .members()
                 .to_resolved()
                 .await?,
+            well_known_environment: WellKnownEnvironment::read(*compile_time_info).await?,
             compile_time_info_ref,
             var_graph,
             allow_project_root_tracing: !source.ident().await?.path.is_in_node_modules(),
@@ -1531,6 +1555,7 @@ async fn analyze_ecmascript_module_internal(
                     esm_reference_index,
                     export,
                     member,
+                    namespace_access,
                     ast_path,
                     span: _,
                     usage,
@@ -1616,10 +1641,11 @@ async fn analyze_ecmascript_module_internal(
                                                 .resolved_cell()
                                         },
                                     );
-                                analysis.esm_bindings.add_keep_this(
+                                analysis.esm_bindings.add(
                                     named_reference,
                                     Some(export),
                                     analysis.intern_path(&ast_path),
+                                    namespace_access,
                                 );
                                 continue;
                             }
@@ -1647,15 +1673,19 @@ async fn analyze_ecmascript_module_internal(
                                     narrowed_reference,
                                     export,
                                     analysis.intern_path(&ast_path),
+                                    namespace_access,
                                 );
                                 continue;
                             }
                         }
 
                         analysis.add_esm_reference(esm_reference_index);
-                        analysis
-                            .esm_bindings
-                            .add(*r, export, analysis.intern_path(&ast_path));
+                        analysis.esm_bindings.add(
+                            *r,
+                            export,
+                            analysis.intern_path(&ast_path),
+                            namespace_access,
+                        );
                     }
                 }
                 Effect::TypeOf {
@@ -3023,6 +3053,7 @@ where
                     reference,
                     Some(rcstr!("default")),
                     analysis.intern_path(ast_path),
+                    None,
                 );
             }
         }
@@ -3463,7 +3494,7 @@ where
                         .origin_path()
                         .root()
                         .await?
-                        .join(s.trim_start_matches("/ROOT/"))?;
+                        .join(root_relative_path(s).unwrap_or(s))?;
                     analysis.add_reference(
                         NodeGypBuildReference::new(
                             current_context,
@@ -3542,7 +3573,7 @@ where
                 match s {
                     "views" => {
                         if let Pattern::Constant(p) = &pat {
-                            let abs_pattern = if p.starts_with("/ROOT/") {
+                            let abs_pattern = if root_relative_path(p).is_some() {
                                 pat
                             } else {
                                 let linked_func_call = state
@@ -3618,7 +3649,7 @@ where
         {
             let args = linked_args().await?;
             if let Some(p) = args.first().and_then(|arg| arg.as_str()) {
-                let abs_pattern = if p.starts_with("/ROOT/") {
+                let abs_pattern = if root_relative_path(p).is_some() {
                     Pattern::Constant(format!("{p}/intl").into())
                 } else {
                     let linked_func_call = state
@@ -4437,6 +4468,7 @@ async fn handle_free_var_reference(
                 esm_reference,
                 export.clone(),
                 analysis.intern_path(ast_path),
+                None,
             );
         }
         FreeVarReference::InputRelative(kind) => {
@@ -4721,12 +4753,34 @@ async fn analyze_amd_define_with_deps(
 
 /// Used to generate the "root" path to a __filename/__dirname/import.meta.url
 /// reference.
+///
+/// Paths are in the form `/ROOT/<path>`. The root directory itself is `/ROOT`, without a trailing
+/// separator, like any other directory, so that e.g. `__dirname + '/' + name` has no `//` in it.
+/// Use [`root_relative_path`] to recognize paths in this form.
 pub fn as_abs_path(path: FileSystemPath) -> String {
     // TODO: This should be updated to generate a real system path on the fly
     // during runtime, so that the generated code is constant between systems
     // but the runtime evaluation can take into account the project's
     // actual root directory.
+    if path.path.is_empty() {
+        return ROOT_PATH.to_string();
+    }
     require_resolve(path)
+}
+
+/// The path of the root directory in the form generated by [`as_abs_path`].
+const ROOT_PATH: &str = "/ROOT";
+
+/// Returns the path relative to the root for a path in the form generated by [`as_abs_path`]:
+/// `""` for the root itself (`/ROOT`, or `/ROOT/`), and `<path>` for `/ROOT/<path>`. Returns
+/// `None` for any other value, e.g. a relative path or `/ROOTx`.
+pub fn root_relative_path(path: &str) -> Option<&str> {
+    let rest = path.strip_prefix(ROOT_PATH)?;
+    if rest.is_empty() {
+        Some(rest)
+    } else {
+        rest.strip_prefix('/')
+    }
 }
 
 /// Generates an absolute path usable for `require.resolve()` calls.
@@ -4743,60 +4797,30 @@ async fn early_value_visitor<'a>(
 }
 
 async fn value_visitor<'a>(
-    arena: &'a ThreadLocal<Bump>,
-    origin: Vc<Box<dyn ResolveOrigin>>,
-    origin_path: &FileSystemPath,
-    v: JsValue<'a>,
-    compile_time_info: Vc<CompileTimeInfo>,
-    compile_time_info_ref: &CompileTimeInfo,
-    var_graph: &VarGraph<'a>,
+    state: &AnalysisState<'a>,
     attributes: &ImportAttributes,
-    allow_project_root_tracing: bool,
-    constants_cache: &Mutex<FxHashMap<ModuleValue, Option<JsValue<'a>>>>,
-    import_references: &[ResolvedVc<EsmAssetReference>],
-    cross_module_constants: bool,
+    v: JsValue<'a>,
 ) -> Result<(JsValue<'a>, Modified)> {
-    let (mut v, modified) = value_visitor_inner(
-        arena,
-        origin,
-        origin_path,
-        v,
-        compile_time_info,
-        compile_time_info_ref,
-        var_graph,
-        attributes,
-        allow_project_root_tracing,
-        constants_cache,
-        import_references,
-        cross_module_constants,
-    )
-    .await?;
-    v.normalize_shallow(arena.get_or_default());
+    let (mut v, modified) = value_visitor_inner(state, attributes, v).await?;
+    v.normalize_shallow(state.arena.get_or_default());
     Ok((v, modified))
 }
 
 async fn value_visitor_inner<'a>(
-    arena: &'a ThreadLocal<Bump>,
-    origin: Vc<Box<dyn ResolveOrigin>>,
-    origin_path: &FileSystemPath,
-    mut v: JsValue<'a>,
-    compile_time_info: Vc<CompileTimeInfo>,
-    compile_time_info_ref: &CompileTimeInfo,
-    var_graph: &VarGraph<'a>,
+    state: &AnalysisState<'a>,
     attributes: &ImportAttributes,
-    allow_project_root_tracing: bool,
-    constants_cache: &Mutex<FxHashMap<ModuleValue, Option<JsValue<'a>>>>,
-    import_references: &[ResolvedVc<EsmAssetReference>],
-    cross_module_constants: bool,
+    mut v: JsValue<'a>,
 ) -> Result<(JsValue<'a>, Modified)> {
+    let arena = state.arena;
     if let JsValue::In(_, left, right) = &v
         && let Some(left) = left.as_str()
-        && let right_name = right.get_definable_name(Some(var_graph))
+        && let right_name = right.get_definable_name(Some(&state.var_graph))
         && right_name.len() == 1
         && let Some((mut right_name, false)) = right_name.into_iter().next().unwrap()
     {
         right_name.0.push(DefinableNameSegmentRef::Name(left));
-        if compile_time_info_ref
+        if state
+            .compile_time_info_ref
             .defines
             .contains_key(&right_name)
             .await?
@@ -4805,8 +4829,8 @@ async fn value_visitor_inner<'a>(
         }
     }
 
-    if let [Some((name, false))] = &*v.get_definable_name(Some(var_graph))
-        && let Some(value) = compile_time_info_ref.defines.get(name).await?
+    if let [Some((name, false))] = &*v.get_definable_name(Some(&state.var_graph))
+        && let Some(value) = state.compile_time_info_ref.defines.get(name).await?
     {
         return Ok((
             JsValue::from_compile_time_define_value_in(arena.get_or_default(), &value)?,
@@ -4826,7 +4850,7 @@ async fn value_visitor_inner<'a>(
             ) =>
         {
             let (_, args) = call.into_parts();
-            require_resolve_visitor(arena, origin, args).await?
+            require_resolve_visitor(arena, *state.origin, args).await?
         }
         JsValue::Call(_, ref call)
             if matches!(
@@ -4845,7 +4869,7 @@ async fn value_visitor_inner<'a>(
             ) =>
         {
             let (_, args) = call.into_parts();
-            require_context_visitor(arena, origin, origin_path, args).await?
+            require_context_visitor(arena, *state.origin, &state.origin_path, args).await?
         }
         JsValue::Call(_, ref call)
             if matches!(
@@ -4926,8 +4950,8 @@ async fn value_visitor_inner<'a>(
             }
         }
         JsValue::FreeVar(ref kind) => match &**kind {
-            "__dirname" => as_abs_path(origin_path.parent()).into(),
-            "__filename" => as_abs_path(origin_path.clone()).into(),
+            "__dirname" => as_abs_path(state.origin_path.parent()).into(),
+            "__filename" => as_abs_path(state.origin_path.clone()).into(),
 
             "require" => JsValue::unknown_if(
                 ignore,
@@ -4953,11 +4977,11 @@ async fn value_visitor_inner<'a>(
         },
 
         JsValue::Module(ref mv) => {
-            if *compile_time_info.environment().node_externals().await?
+            if state.well_known_environment.node_externals
                 && let Some(external) = module_value_to_well_known_object(mv)
             {
                 external
-            } else if cross_module_constants
+            } else if state.cross_module_constants
                 && (mv
                     .annotations
                     .as_ref()
@@ -4966,7 +4990,7 @@ async fn value_visitor_inner<'a>(
                 && let cache = {
                     // Without this inline block, constants_cache.lock() is held across the await
                     // point below.
-                    let constants_cache = constants_cache.lock();
+                    let constants_cache = state.constants_cache.lock();
                     constants_cache
                         .get(mv)
                         .as_ref()
@@ -4978,11 +5002,11 @@ async fn value_visitor_inner<'a>(
                     let module = module_value_to_constants_module(
                         arena,
                         mv,
-                        compile_time_info,
-                        import_references,
+                        *state.compile_time_info,
+                        state.import_references,
                     )
                     .await?;
-                    constants_cache.lock().insert(
+                    state.constants_cache.lock().insert(
                         mv.clone(),
                         module.as_ref().map(|v| v.clone_in(arena.get_or_default())),
                     );
@@ -5000,8 +5024,12 @@ async fn value_visitor_inner<'a>(
             rcstr!("cross function analyzing is not yet supported"),
         ),
         _ => {
-            let (mut v, mut modified) =
-                replace_well_known(arena, v, compile_time_info, allow_project_root_tracing).await?;
+            let (mut v, mut modified) = replace_well_known(
+                arena,
+                v,
+                &state.well_known_environment,
+                state.allow_project_root_tracing,
+            )?;
             if replace_builtin(arena.get_or_default(), &mut v).is_modified() {
                 modified = Modified::Yes;
             }

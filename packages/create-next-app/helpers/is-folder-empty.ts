@@ -1,4 +1,4 @@
-/* eslint-disable import/no-extraneous-dependencies */
+/* oxlint-disable import-js/no-extraneous-dependencies */
 import { lstatSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { green, blue } from 'picocolors'

@@ -305,7 +305,7 @@ export function createRouterAct(
 
     // Attach a route handler to intercept router requests for the duration
     // of the `act` scope. It will be removed before `act` exits.
-    let onDidIssueFirstRequest: (() => void) | null = null
+    let onDidIssueRequest: (() => void) | null = null
     const routeHandler = async (route: Playwright.Route) => {
       const request = route.request()
 
@@ -407,9 +407,9 @@ export function createRouterAct(
           // one request" watchdog, since it proves the router reacted to the
           // `act` scope.
           batch.didReceiveRouterRequest = true
-          if (onDidIssueFirstRequest !== null) {
-            onDidIssueFirstRequest()
-            onDidIssueFirstRequest = null
+          if (onDidIssueRequest !== null) {
+            onDidIssueRequest()
+            onDidIssueRequest = null
           }
           return
         }
@@ -446,6 +446,30 @@ export function createRouterAct(
       await Promise.all(prevChecks)
     }
 
+    function waitForRouterRequest(): Promise<boolean> {
+      return new Promise((resolve) => {
+        let timerId: ReturnType<typeof setTimeout>
+        const onExpiry = () => {
+          // A viewport App Shell started outside this scope can gate its
+          // first request. Keep the watchdog alive until that shell settles.
+          if (
+            !batch.didReceiveRouterRequest &&
+            inFlightAppShellRequests.size > 0
+          ) {
+            timerId = setTimeout(onExpiry, 500)
+            return
+          }
+          onDidIssueRequest = null
+          resolve(false)
+        }
+        timerId = setTimeout(onExpiry, 500)
+        onDidIssueRequest = () => {
+          clearTimeout(timerId)
+          resolve(true)
+        }
+      })
+    }
+
     const prevBatch = currentBatch
 
     const batch: Batch = {
@@ -460,31 +484,13 @@ export function createRouterAct(
       // Call the user-provided scope function
       const returnValue = await scope()
 
-      // Wait until the first request is initiated, up to some timeout.
-      if (expectedResponses !== null && !batch.didReceiveRouterRequest) {
-        await new Promise<void>((resolve, reject) => {
-          let timerId: ReturnType<typeof setTimeout>
-          const onExpiry = () => {
-            // Before timing out, check for App Shell requests in flight
-            // elsewhere on the page (e.g. spawned by a viewport prefetch
-            // during page load, before this `act` scope began, so it was
-            // never intercepted here). The prefetch scheduler's Shell phase
-            // doesn't complete until its shell responses arrive, so the
-            // first observable request may be legitimately gated on one.
-            // Keep the watchdog alive until it settles.
-            if (inFlightAppShellRequests.size > 0) {
-              timerId = setTimeout(onExpiry, 500)
-              return
-            }
-            error.message = 'Timed out waiting for a request to be initiated.'
-            reject(error)
-          }
-          timerId = setTimeout(onExpiry, 500)
-          onDidIssueFirstRequest = () => {
-            clearTimeout(timerId)
-            resolve()
-          }
-        })
+      if (
+        expectedResponses !== null &&
+        !batch.didReceiveRouterRequest &&
+        !(await waitForRouterRequest())
+      ) {
+        error.message = 'Timed out waiting for a request to be initiated.'
+        throw error
       }
 
       // Fulfill all the requests that were initiated by the scope function. But
@@ -521,6 +527,8 @@ export function createRouterAct(
         ResponseKind | undefined
       >()
 
+      let lastWaitedAt = -1
+      let releasedPrerequisite = false
       while (batch.pendingRequests.size > 0) {
         const pending = batch.pendingRequests
         batch.pendingRequests = new Set()
@@ -531,8 +539,14 @@ export function createRouterAct(
           let shouldBlock = false
           const fulfilled = await item.result
           if (item.didProcess) {
-            // This response was already processed by an inner `act` call.
+            // Releasing a response blocked by an inner act can start queued work.
+            releasedPrerequisite = true
           } else {
+            // A route tree or static segment can unblock another prefetch,
+            // as can a shell excluded from matching.
+            if (item.kind === 'static' || item.isAppShell) {
+              releasedPrerequisite = true
+            }
             item.didProcess = true
             if (!item.isAppShell && expectedResponses === null) {
               error.message = `
@@ -824,6 +838,22 @@ ${fulfilled.body}
         await waitForIdleCallback()
 
         await waitForPendingRequestChecks()
+
+        // Don't spend a watchdog interval on an ordinary mismatch. Before the
+        // first match, only wait if we released a prerequisite. Wait at most
+        // once per match count, even if more unrelated requests arrive.
+        if (
+          !didHardNavigate &&
+          remaining.size === 0 &&
+          batch.pendingRequests.size === 0 &&
+          expectedResponses !== null &&
+          (releasedPrerequisite || actualResponses.length > 0) &&
+          actualResponses.length > lastWaitedAt &&
+          actualResponses.length < expectedResponses.length
+        ) {
+          lastWaitedAt = actualResponses.length
+          await waitForRouterRequest()
+        }
       }
 
       if (didHardNavigate) {

@@ -6,11 +6,11 @@ describe('Errors on output to static', () => {
     skipStart: true,
   })
 
-  it('Throws error when export out dir is static', async () => {
+  it('Throws error when `distDir` is set to static', async () => {
     await next.build()
 
     expect(next.cliOutput).toMatch(
-      /The 'static' directory is reserved in Next\.js and can not be used as/
+      /The 'static' directory is reserved in Next\.js and can not be set as/
     )
   })
 })

@@ -34,7 +34,7 @@ fn create_input() -> Vc<Input> {
 /// The task whose cell fans out to all dependents.
 #[turbo_tasks::function]
 async fn source(input: ResolvedVc<Input>) -> Result<Vc<u32>> {
-    Ok(Vc::cell(*input.await?.get()))
+    Ok(Vc::cell(input.await?.get()))
 }
 
 #[turbo_tasks::function]

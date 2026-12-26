@@ -5,7 +5,7 @@
   "scripts": {
     "lint": "eslint src/",
     "build": "ncc build src/index.ts -t -o dist",
-    "lint:prettier": "prettier -c . --cache --ignore-path=../../../.prettierignore"
+    "lint:format": "pnpm --dir ../../.. format-check .github/actions/next-integration-stat"
   },
   "devDependencies": {
     "@types/node": "^18.11.18",

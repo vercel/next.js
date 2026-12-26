@@ -159,6 +159,20 @@ impl Code {
         ))
     }
 
+    /// The structured source maps of this code's sections, of every source map type. A map
+    /// composed from this code's maps (e.g. after minifying the code) can share their
+    /// `sourcesContent`, see [`StructuredSourceMap::share_sources_content_from`].
+    pub fn structured_section_maps(&self) -> impl Iterator<Item = &StructuredSourceMap> + Clone {
+        self.mappings
+            .mappings
+            .iter()
+            .flat_map(|(_, maps)| maps.iter())
+            .filter_map(|map| match map {
+                SectionMap::Structured(map) => Some(&**map),
+                SectionMap::Raw(_) => None,
+            })
+    }
+
     // Whether this code should have a debug id generated for it
     pub fn should_generate_debug_id(&self) -> bool {
         self.should_generate_debug_id

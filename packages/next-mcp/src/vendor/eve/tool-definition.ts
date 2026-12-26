@@ -218,8 +218,10 @@ interface AgentOnlyToolFields<TInput, TOutput> {
 }
 
 /** A tool, as authored in a tool file and served by `mcpRoute`. */
-export interface ToolDefinition<TInput = unknown, TOutput = unknown>
-  extends AgentOnlyToolFields<TInput, TOutput> {
+export interface ToolDefinition<
+  TInput = unknown,
+  TOutput = unknown,
+> extends AgentOnlyToolFields<TInput, TOutput> {
   /** What the tool does, shown to the connecting model. Required. */
   readonly description: string
   /**

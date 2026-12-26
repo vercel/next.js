@@ -4,7 +4,7 @@ import fs, { existsSync } from 'fs-extra'
 import globOriginal from 'glob'
 import {
   renderViaHTTP,
-  waitFor,
+  retry,
   getPageFileFromPagesManifest,
   fetchViaHTTP,
   listClientChunks,
@@ -308,12 +308,12 @@ describe('Production Usage', () => {
       it('should polyfill RegExp successfully', async () => {
         const browser = await next.browser('/regexp-polyfill')
         expect(await browser.eval('window.didRender')).toBe(true)
-        // wait a second for the script to be loaded
-        await waitFor(1000)
 
-        expect(await browser.eval('window.isSticky')).toBe(true)
-        expect(await browser.eval('window.isMatch1')).toBe(true)
-        expect(await browser.eval('window.isMatch2')).toBe(false)
+        await retry(async () => {
+          expect(await browser.eval('window.isSticky')).toBe(true)
+          expect(await browser.eval('window.isMatch1')).toBe(true)
+          expect(await browser.eval('window.isMatch2')).toBe(false)
+        })
       })
     }
 
@@ -657,31 +657,34 @@ describe('Production Usage', () => {
   describe('Runtime errors', () => {
     it('should render a server side error on the client side', async () => {
       const browser = await next.browser('/error-in-ssr-render')
-      await waitFor(2000)
-      const text = await browser.elementByCss('body').text()
-      // this makes sure we don't leak the actual error to the client side in production
-      expect(text).toMatch(/Internal Server Error\./)
-      const headingText = await browser.elementByCss('h1').text()
-      // This makes sure we render statusCode on the client side correctly
-      expect(headingText).toBe('500')
+      await retry(async () => {
+        const text = await browser.elementByCss('body').text()
+        // this makes sure we don't leak the actual error to the client side in production
+        expect(text).toMatch(/Internal Server Error\./)
+        const headingText = await browser.elementByCss('h1').text()
+        // This makes sure we render statusCode on the client side correctly
+        expect(headingText).toBe('500')
+      })
       await browser.close()
     })
 
     it('should render a client side component error', async () => {
       const browser = await next.browser('/error-in-browser-render')
-      await waitFor(2000)
-      const text = await browser.elementByCss('body').text()
-      expect(text).toMatch(
-        /Application error: a client-side exception has occurred/
-      )
+      await retry(async () => {
+        const text = await browser.elementByCss('body').text()
+        expect(text).toMatch(
+          /Application error: a client-side exception has occurred/
+        )
+      })
       await browser.close()
     })
 
     it('should call getInitialProps on _error page during a client side component error', async () => {
       const browser = await next.browser('/error-in-browser-render-status-code')
-      await waitFor(2000)
-      const text = await browser.elementByCss('body').text()
-      expect(text).toMatch(/This page could not be found\./)
+      await retry(async () => {
+        const text = await browser.elementByCss('body').text()
+        expect(text).toMatch(/This page could not be found\./)
+      })
       await browser.close()
     })
   })

@@ -40,7 +40,7 @@ Then:
 - Prioritize blocking jobs first: build, lint, types, then test jobs.
 - Common fast checks:
   - `rust check / build` → Run `cargo fmt -- --check`, then `cargo fmt`
-  - `lint / build` → Run `pnpm prettier --write <file>` for prettier errors
+  - `lint / build` → Run `pnpm format-fix <file>` for formatting errors
   - test failures → Run the specific failing test path locally
 
 Run tests in the mode (e.g.):

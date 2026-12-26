@@ -26,10 +26,6 @@ module.exports = {
     '/index': ['public/exclude-me/**/*'],
   },
   experimental: {
-    turbotrace: {
-      contextDirectory: path.join(__dirname, '..', '..', '..', '..'),
-      memoryLimit: 2048,
-    },
     webpackBuildWorker: true,
   },
 }

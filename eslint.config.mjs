@@ -1,20 +1,17 @@
-import { defineConfig } from 'eslint/config'
+import { defineConfig, globalIgnores } from 'eslint/config'
+import { readFileSync } from 'node:fs'
+import JSON5 from 'json5'
 import react from 'eslint-plugin-react'
 import reactHooks from 'eslint-plugin-react-hooks'
-import jest from 'eslint-plugin-jest'
 import _import from 'eslint-plugin-import'
-import jsdoc from 'eslint-plugin-jsdoc'
 import { fixupPluginRules } from '@eslint/compat'
 import globals from 'globals'
-import babelParser from '@babel/eslint-parser'
 import tseslint from 'typescript-eslint'
-import nextEslintPluginInternal from '@next/eslint-plugin-internal'
 import mdxParser from 'eslint-mdx'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import js from '@eslint/js'
 import { FlatCompat } from '@eslint/eslintrc'
-import eslintignore from './.config/eslintignore.mjs'
 
 const __filename = fileURLToPath(import.meta.url)
 const __dirname = path.dirname(__filename)
@@ -24,15 +21,15 @@ const compat = new FlatCompat({
   allConfig: js.configs.all,
 })
 
-// This is the default eslint config that is used by IDEs. It does not use
-// computation-heavy type-checked rules to ensure maximum responsiveness while
-// writing code. In addition, there is .eslintrc.cli.json that does use
-// type-checked rules in addition to the rules defined here, and it is used
-// when running `pnpm lint-eslint` locally or in CI.
+// Keep the complete MDX parser, remark processor and applicable rules here.
+// The contributor JS/TS lint and shared repository exclusions live in Oxlint.
+const { ignorePatterns } = JSON5.parse(
+  readFileSync(new URL('./.oxlintrc.jsonc', import.meta.url), 'utf8')
+)
 export default defineConfig([
-  eslintignore,
+  globalIgnores([...ignorePatterns, '**/*.{js,mjs,cjs}']),
   {
-    files: ['**/*.{js,jsx,mjs,ts,tsx,mts,mdx}'],
+    files: ['**/*.mdx'],
     linterOptions: {
       reportUnusedDisableDirectives: 'error',
     },
@@ -40,9 +37,7 @@ export default defineConfig([
       '@typescript-eslint': tseslint.plugin,
       react,
       'react-hooks': reactHooks,
-      jest,
       import: fixupPluginRules(_import),
-      jsdoc,
     },
     languageOptions: {
       globals: {
@@ -53,21 +48,9 @@ export default defineConfig([
         __turbopack_emit__: true,
         __turbopack_collect__: true,
       },
-      parser: babelParser,
+      parser: mdxParser,
       ecmaVersion: 2020,
       sourceType: 'module',
-      parserOptions: {
-        requireConfigFile: false,
-        ecmaFeatures: {
-          jsx: true,
-        },
-        babelOptions: {
-          presets: ['next/babel'],
-          caller: {
-            supportsTopLevelAwait: true,
-          },
-        },
-      },
     },
     settings: {
       react: {
@@ -285,247 +268,7 @@ export default defineConfig([
     },
   },
   {
-    files: [
-      'test/**/*.js',
-      'test/**/*.ts',
-      'test/**/*.tsx',
-      '**/*.test.ts',
-      '**/*.test.tsx',
-    ],
-    ignores: ['test/tmp/**'],
-    extends: compat.extends('plugin:jest/recommended'),
-    rules: {
-      'jest/expect-expect': 'off',
-      'jest/no-disabled-tests': 'off',
-      'jest/no-conditional-expect': 'off',
-      'jest/valid-title': 'off',
-      'jest/no-interpolation-in-snapshots': 'off',
-      'jest/no-export': 'off',
-
-      'jest/no-standalone-expect': [
-        'error',
-        {
-          additionalTestBlockFunctions: [
-            'retry',
-            'itSkipDeploy',
-            'itCI',
-            'itHeaded',
-          ],
-        },
-      ],
-    },
-  },
-  {
-    files: ['**/__tests__/**'],
-    languageOptions: {
-      globals: {
-        ...globals.jest,
-      },
-    },
-  },
-  {
-    files: ['**/*.ts', '**/*.tsx', '**/*.mts'],
-    extends: [tseslint.configs.recommended, tseslint.configs.stylistic],
-    languageOptions: {
-      ecmaVersion: 2020,
-      sourceType: 'module',
-      parserOptions: {
-        warnOnUnsupportedTypeScriptVersion: false,
-      },
-    },
-    rules: {
-      '@typescript-eslint/array-type': 'off',
-      '@typescript-eslint/ban-ts-comment': 'off',
-      '@typescript-eslint/ban-tslint-comment': 'off',
-      '@typescript-eslint/no-empty-object-type': 'off',
-      '@typescript-eslint/no-restricted-types': 'off',
-      '@typescript-eslint/no-unsafe-function-type': 'off',
-      '@typescript-eslint/no-wrapper-object-types': 'off',
-      '@typescript-eslint/class-literal-property-style': 'off',
-      '@typescript-eslint/consistent-generic-constructors': 'off',
-      '@typescript-eslint/consistent-indexed-object-style': 'off',
-      '@typescript-eslint/consistent-type-definitions': 'off',
-      '@typescript-eslint/no-empty-function': 'off',
-      '@typescript-eslint/no-namespace': 'off',
-      '@typescript-eslint/no-shadow': 'off',
-      '@typescript-eslint/no-empty-interface': 'off',
-      '@typescript-eslint/no-explicit-any': 'off',
-      '@typescript-eslint/no-inferrable-types': 'off',
-      '@typescript-eslint/no-require-imports': 'off',
-      '@typescript-eslint/no-var-requires': 'off',
-      '@typescript-eslint/prefer-for-of': 'off',
-      '@typescript-eslint/prefer-function-type': 'off',
-      '@typescript-eslint/no-this-alias': 'off',
-      '@typescript-eslint/triple-slash-reference': 'off',
-      'no-var': 'off',
-      'prefer-const': 'off',
-      'prefer-rest-params': 'off',
-      'prefer-spread': 'off',
-      'no-unused-expressions': 'off',
-
-      '@typescript-eslint/no-unused-expressions': [
-        'error',
-        {
-          allowShortCircuit: true,
-          allowTernary: true,
-          allowTaggedTemplates: true,
-        },
-      ],
-
-      'no-unused-vars': 'off',
-
-      '@typescript-eslint/no-unused-vars': [
-        'error',
-        {
-          args: 'none',
-          ignoreRestSiblings: true,
-          argsIgnorePattern: '^_',
-          caughtErrors: 'none',
-          caughtErrorsIgnorePattern: '^_',
-          destructuredArrayIgnorePattern: '^_',
-          varsIgnorePattern: '^_',
-        },
-      ],
-
-      'no-use-before-define': 'off',
-      'no-useless-constructor': 'off',
-      '@typescript-eslint/no-use-before-define': 'off',
-      '@typescript-eslint/no-useless-constructor': 'error',
-      '@typescript-eslint/prefer-literal-enum-member': 'error',
-    },
-  },
-  {
-    // This block mirrors the `files`/`ignores` of the type-checked config in
-    // eslint.cli.config.mjs, so it targets exactly the files for which those
-    // type-aware rules run. Use it to override non-type-checked rules whose
-    // behavior overlaps with a type-checked rule. Keep the globs below in sync
-    // with eslint.cli.config.mjs.
-    files: ['**/*.ts', '**/*.tsx'],
-    ignores: [
-      'bench/**/*',
-      // Eval fixtures are sandbox workspaces with their own package.json and
-      // tsconfig, not repo code — EVAL.ts files may import modules that only
-      // resolve inside the sandbox (e.g. @vercel/agent-eval/eval).
-      'evals/evals/**/*',
-      'evals/next-upgrade/cases/**/*',
-      'evals/next-upgrade/results/**/*',
-      'evals/next-upgrade/shared/**/*',
-      'evals/next-upgrade/verifier/upgrade.ts',
-      'evals/next-upgrade/verifier/nudge.ts',
-      'evals/next-upgrade/verifier/judge/**/*',
-      'evals/next-upgrade/apps/member-dashboard/behavior.spec.ts',
-      'examples/**/*',
-      'test/**/*',
-      '**/*.d.ts',
-      'turbopack/**/*',
-    ],
-    rules: {
-      // `@typescript-eslint/switch-exhaustiveness-check` already enforces
-      // complete switch coverage on these files: every member of a union or
-      // enum must be handled, and with `requireDefaultForNonUnion` a default
-      // is required for switches on plain types (string, number, …). Leaving
-      // `default-case` on would additionally force a redundant default on
-      // exhaustive union/enum switches.
-      'default-case': 'off',
-    },
-  },
-  {
-    files: ['packages/**/*.ts', 'packages/**/*.tsx'],
-    plugins: {
-      '@next/internal': nextEslintPluginInternal,
-    },
-    rules: {
-      '@next/internal/typechecked-require': 'error',
-      'jsdoc/no-types': 'error',
-      'jsdoc/no-undefined-types': 'error',
-    },
-  },
-  {
-    // Test fixture apps are left out: their casts are often deliberate misuse
-    // of an API, and tests snapshot the fixture's source lines in error
-    // output, so a disable comment would shift them.
-    files: [
-      'packages/**/*.{ts,tsx,mts}',
-      'test/**/*.test.{ts,tsx}',
-      'test/lib/**/*.{ts,tsx}',
-    ],
-    plugins: {
-      '@next/internal': nextEslintPluginInternal,
-    },
-    rules: {
-      '@next/internal/no-as-any': 'error',
-      '@next/internal/require-disable-reason': [
-        'error',
-        { rules: ['@next/internal/no-as-any'] },
-      ],
-    },
-  },
-  {
-    files: [
-      'packages/next/src/server/**/*.js',
-      'packages/next/src/server/**/*.jsx',
-      'packages/next/src/server/**/*.ts',
-      'packages/next/src/server/**/*.tsx',
-    ],
-    plugins: {
-      '@next/internal': nextEslintPluginInternal,
-    },
-    rules: {
-      '@next/internal/no-ambiguous-jsx': 'error',
-    },
-  },
-  {
-    files: ['packages/next/src/server/app-render/**/*.{ts,tsx}'],
-    rules: {
-      'no-restricted-properties': [
-        'error',
-        {
-          object: 'req',
-          property: 'url',
-          message: 'Use the explicit `requestUrl` input instead.',
-        },
-      ],
-    },
-  },
-  {
-    files: ['packages/next/src/server/app-render/app-render.tsx'],
-    rules: {
-      'no-restricted-properties': [
-        'error',
-        {
-          object: 'req',
-          property: 'url',
-          message: 'Use the explicit `requestUrl` input instead.',
-        },
-        {
-          object: 'req',
-          property: 'headers',
-          message: 'Use the explicit `requestHeaders` input instead.',
-        },
-      ],
-      '@typescript-eslint/no-restricted-imports': [
-        'error',
-        {
-          paths: [
-            {
-              name: '../../client/components/app-router-headers',
-              importNames: ['NEXT_URL'],
-              message: 'Use the explicit route interception input instead.',
-            },
-          ],
-          patterns: [
-            {
-              group: ['**/request-meta'],
-              allowTypeImports: true,
-              message: 'Pass request metadata through explicit render inputs.',
-            },
-          ],
-        },
-      ],
-    },
-  },
-  {
-    files: ['examples/**/*'],
+    files: ['examples/**/*.mdx'],
     linterOptions: {
       reportUnusedDisableDirectives: 'off',
     },
@@ -556,125 +299,10 @@ export default defineConfig([
     },
   },
   {
-    files: ['packages/**'],
-    ignores: [
-      'packages/next/taskfile*.js',
-      'packages/next/next-devtools.webpack-config.js',
-      'packages/next/next-runtime.webpack-config.js',
-    ],
-    rules: {
-      'no-shadow': [
-        'error',
-        {
-          builtinGlobals: false,
-        },
-      ],
-
-      'import/no-extraneous-dependencies': [
-        'error',
-        {
-          devDependencies: false,
-        },
-      ],
-    },
-  },
-  {
-    files: ['packages/**/*.tsx', 'packages/**/*.ts'],
-
-    rules: {
-      'no-shadow': 'off',
-
-      '@typescript-eslint/no-shadow': [
-        'error',
-        {
-          builtinGlobals: false,
-        },
-      ],
-
-      '@typescript-eslint/no-unused-vars': [
-        'error',
-        {
-          args: 'all',
-          argsIgnorePattern: '^_',
-          caughtErrors: 'none',
-          ignoreRestSiblings: true,
-          varsIgnorePattern: '^_',
-        },
-      ],
-    },
-  },
-  {
-    files: [
-      'packages/eslint-plugin-next/**/*.js',
-      'test/unit/eslint-plugin-next/**/*.test.ts',
-    ],
-    extends: compat.extends('plugin:eslint-plugin/recommended'),
-    languageOptions: {
-      ecmaVersion: 5,
-      sourceType: 'script',
-    },
-    rules: {
-      'eslint-plugin/prefer-replace-text': 'error',
-      'eslint-plugin/report-message-format': [
-        'error',
-        '.+\\. See: https://nextjs.org/docs/messages/[a-z\\-]+$',
-      ],
-      'eslint-plugin/require-meta-docs-description': [
-        'error',
-        {
-          pattern: '.+',
-        },
-      ],
-      'eslint-plugin/require-meta-docs-url': 'error',
-    },
-  },
-  {
-    files: ['packages/**/*.tsx', 'packages/**/*.ts'],
-    rules: {
-      '@typescript-eslint/consistent-type-imports': [
-        'error',
-        {
-          disallowTypeAnnotations: false,
-        },
-      ],
-      '@typescript-eslint/no-import-type-side-effects': 'error',
-    },
-  },
-  {
     files: ['**/*.mdx'],
     extends: compat.extends('plugin:mdx/recommended'),
-    languageOptions: {
-      parser: mdxParser,
-    },
     rules: {
       'react/jsx-no-undef': 'off',
-    },
-  },
-  {
-    files: [
-      'packages/next/src/next-devtools/dev-overlay/**/*.tsx',
-      'packages/next/src/next-devtools/dev-overlay/**/*.ts',
-    ],
-    extends: [reactHooks.configs.flat['recommended']],
-    rules: {
-      'react-hooks/exhaustive-deps': 'error',
-    },
-  },
-  {
-    // auto-generated file
-    files: [
-      'packages/next/src/build/swc/generated-native.d.ts',
-      'packages/next/src/build/swc/generated-wasm.d.ts',
-      'rspack/crates/binding/index.d.ts',
-    ],
-    linterOptions: {
-      reportUnusedDisableDirectives: 'off',
-    },
-  },
-  {
-    files: ['turbopack/crates/turbopack-tests/tests/**/*'],
-    rules: {
-      'no-console': 'off',
     },
   },
 ])

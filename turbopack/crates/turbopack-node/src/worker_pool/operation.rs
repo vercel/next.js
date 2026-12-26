@@ -6,58 +6,17 @@ use std::{
 
 use anyhow::{Context, Result};
 use bytes::Bytes;
-use parking_lot::Mutex;
-use rustc_hash::FxHashMap;
-use tokio::sync::{
-    Mutex as AsyncMutex,
-    mpsc::{self, UnboundedReceiver, UnboundedSender},
-};
 use turbo_rcstr::RcStr;
 
 use crate::{
-    evaluate::Operation,
+    evaluate::{Operation, WorkerExitedError},
+    ids::{TaskId, WorkerId},
+    task_channels::{TaskChannel, TaskChannelMap},
+    worker_channels::{WorkerChannel, WorkerChannels, recv_task_message},
     worker_permits::OperationPermits,
     worker_pool::worker_thread,
     worker_pool_state::{PoolState, PoolWorker},
 };
-
-/// A bidirectional message channel using unbounded mpsc.
-#[derive(Clone)]
-struct MessageChannel<T: Send + Sync + 'static> {
-    sender: UnboundedSender<T>,
-    receiver: Arc<AsyncMutex<UnboundedReceiver<T>>>,
-}
-
-impl<T: Send + Sync + 'static> MessageChannel<T> {
-    fn unbounded() -> Self {
-        let (sender, receiver) = mpsc::unbounded_channel();
-        Self {
-            sender,
-            receiver: Arc::new(AsyncMutex::new(receiver)),
-        }
-    }
-
-    async fn send(&self, message: T) -> Result<()> {
-        self.sender
-            .send(message)
-            .map_err(|_| anyhow::anyhow!("failed to send message"))
-    }
-
-    /// Synchronous, non-blocking send (the channel is unbounded). Lets callers
-    /// on the napi env thread enqueue without going async.
-    fn send_sync(&self, message: T) -> Result<()> {
-        self.sender
-            .send(message)
-            .map_err(|_| anyhow::anyhow!("failed to send message"))
-    }
-
-    async fn recv(&self) -> Result<T> {
-        let mut rx = self.receiver.lock().await;
-        rx.recv()
-            .await
-            .ok_or_else(|| anyhow::anyhow!("failed to recv message"))
-    }
-}
 
 #[turbo_tasks::value(cell = "new", serialization = "skip", eq = "manual", shared)]
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -69,137 +28,101 @@ pub(super) struct WorkerOptions {
 // Allow dead_code for test builds where napi exports are not entry points
 #[allow(dead_code)]
 pub(super) struct TaskMessage {
-    pub(super) task_id: u32,
+    pub(super) task_id: TaskId,
     pub(super) data: Bytes,
 }
 
 #[derive(Default)]
 pub(super) struct WorkerPoolOperation {
-    #[allow(clippy::type_complexity)]
-    worker_routed_channel: Mutex<FxHashMap<u32, Arc<MessageChannel<(u32, Bytes)>>>>,
-    #[allow(clippy::type_complexity)]
-    task_routed_channel: Mutex<FxHashMap<u32, Arc<MessageChannel<Bytes>>>>,
+    /// Rust -> Worker channels, by worker id.
+    pub(super) worker_channels: Arc<WorkerChannels>,
+    /// Worker -> Rust channels, by task id.
+    task_channels: Arc<TaskChannelMap>,
 }
 
 impl WorkerPoolOperation {
-    fn terminate_worker(&self, worker_options: Arc<WorkerOptions>, worker_id: u32) -> Result<()> {
-        self.remove_worker_channel(worker_id);
-        worker_thread::terminate_worker(worker_options, worker_id);
-        Ok(())
-    }
-
-    fn remove_worker_channel(&self, worker_id: u32) {
-        self.worker_routed_channel.lock().remove(&worker_id);
-    }
-
-    pub(super) async fn recv_task_message_in_worker(&self, worker_id: u32) -> Result<(u32, Bytes)> {
-        let channel = {
-            let mut map = self.worker_routed_channel.lock();
-            map.entry(worker_id)
-                .or_insert_with(|| Arc::new(MessageChannel::unbounded()))
-                .clone()
-        };
-        channel
-            .recv()
-            .await
-            .with_context(|| format!("failed to recv message in worker {worker_id}"))
-    }
-
-    pub(super) fn send_task_message(&self, message: TaskMessage) -> Result<()> {
-        let Some(channel) = self
-            .task_routed_channel
-            .lock()
-            .get(&message.task_id)
-            .cloned()
-        else {
-            // The task already completed or was cancelled and its channel was dropped.
-            // Drop late messages rather than recreating an unread channel entry.
-            return Ok(());
-        };
-        channel
-            .send_sync(message.data)
-            .with_context(|| format!("failed to send response for task {}", message.task_id))
+    /// Delivers a message from a worker to its task. A message for a task that already finished,
+    /// e.g. because its operation was cancelled, is dropped.
+    pub(super) fn send_task_message(&self, message: TaskMessage) {
+        // Synchronous and non-blocking, so it can be called on the napi env thread.
+        self.task_channels.send(message.task_id, message.data);
     }
 }
 
 pub(super) static WORKER_POOL_OPERATION: LazyLock<WorkerPoolOperation> =
     LazyLock::new(WorkerPoolOperation::default);
 
-pub(super) fn terminate_worker(worker_options: Arc<WorkerOptions>, worker_id: u32) -> Result<()> {
-    WORKER_POOL_OPERATION.terminate_worker(worker_options, worker_id)
+/// Terminates the worker `worker_id`: closes its channel and stops its thread.
+pub(super) fn terminate_worker(
+    worker_options: Arc<WorkerOptions>,
+    worker_id: WorkerId,
+) -> Result<()> {
+    WORKER_POOL_OPERATION.worker_channels.terminate(
+        worker_options,
+        worker_id,
+        worker_thread::terminate_worker_thread,
+    );
+    Ok(())
 }
 
 /// [`TerminateWorker`](crate::worker_pool_state::TerminateWorker) for pool states.
-pub(super) fn terminate_pool_worker(worker_options: &Arc<WorkerOptions>, worker_id: u32) {
+pub(super) fn terminate_pool_worker(worker_options: &Arc<WorkerOptions>, worker_id: WorkerId) {
     // Terminating a worker never fails.
     let _ = terminate_worker(worker_options.clone(), worker_id);
+}
+
+/// [`IsAlive`](crate::worker_pool_state::IsAlive) for pool states: a worker is alive until it exits
+/// on its own or is terminated, which closes its channel.
+pub(super) fn is_worker_alive(worker_id: WorkerId) -> bool {
+    WORKER_POOL_OPERATION.worker_channels.is_open(worker_id)
 }
 
 /// Pre-allocated channels for a single task's communication.
 /// Holds Arc references to avoid HashMap lookups during send/recv.
 pub(super) struct TaskChannels {
     /// Channel for Rust -> Worker communication (task_id, data)
-    worker_channel: Arc<MessageChannel<(u32, Bytes)>>,
-    /// Channel for Worker -> Rust communication (data)
-    task_channel: Arc<MessageChannel<Bytes>>,
-    task_id: u32,
+    worker_channel: Arc<WorkerChannel>,
+    /// Channel for Worker -> Rust communication (data), closed when this is dropped
+    task_channel: TaskChannel,
+    task_id: TaskId,
 }
 
 impl TaskChannels {
-    /// Create and register channels for a new task.
-    /// Channels are inserted into the global maps so JS workers can find them.
-    pub(super) fn new(task_id: u32, worker_id: u32) -> Self {
-        let worker_channel = {
-            let mut map = WORKER_POOL_OPERATION.worker_routed_channel.lock();
-            map.entry(worker_id)
-                .or_insert_with(|| Arc::new(MessageChannel::unbounded()))
-                .clone()
+    /// Create and register channels for a new task on the running worker `worker_id`.
+    /// The task channel is open until this is dropped, so the JS worker can respond.
+    pub(super) fn new(task_id: TaskId, worker_id: WorkerId) -> Result<Self> {
+        let Some(worker_channel) = WORKER_POOL_OPERATION.worker_channels.get(worker_id) else {
+            // The worker exited after it was handed to this operation.
+            return Err(WorkerExitedError.into());
         };
 
-        let task_channel = {
-            let mut map = WORKER_POOL_OPERATION.task_routed_channel.lock();
-            map.entry(task_id)
-                .or_insert_with(|| Arc::new(MessageChannel::unbounded()))
-                .clone()
-        };
+        let task_channel = WORKER_POOL_OPERATION.task_channels.open(task_id);
 
-        Self {
+        Ok(Self {
             worker_channel,
             task_channel,
             task_id,
-        }
+        })
     }
 
     /// Send message to worker (Rust -> JS Worker)
     async fn send_to_worker(&self, message: Bytes) -> Result<()> {
         self.worker_channel
             .send((self.task_id, message))
-            .await
             .context("failed to send message to worker")
     }
 
-    /// Receive message from worker (JS Worker -> Rust)
+    /// Receive message from worker (JS Worker -> Rust). Fails if the worker exits first.
     async fn recv_from_worker(&self) -> Result<Bytes> {
-        self.task_channel
-            .recv()
+        recv_task_message(&self.task_channel, &self.worker_channel)
             .await
             .context("failed to recv task message")
     }
 }
 
-impl Drop for TaskChannels {
-    fn drop(&mut self) {
-        // Only remove task channel, worker channel is shared across tasks
-        WORKER_POOL_OPERATION
-            .task_routed_channel
-            .lock()
-            .remove(&self.task_id);
-    }
-}
-
 pub(super) struct WorkerOperation {
     pub(super) worker_options: Arc<WorkerOptions>,
-    pub(super) worker_id: u32,
+    pub(super) worker_id: WorkerId,
     /// The time the worker spent in operations before this one.
     pub(super) invested: Duration,
     pub(super) state: Arc<PoolState>,

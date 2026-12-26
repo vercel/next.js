@@ -23,7 +23,7 @@ console.log(
 let FOO5, FOO6, FOO18
 ;({ FOO5 } = process.env)
 ;(({ FOO6 } = process.env), console.log(FOO5, FOO6))
-for ({ FOO18 } = process.env; FOO18; ) {
+for ({ FOO18 } = process.env; FOO18;) {
   break
 }
 

@@ -43,6 +43,8 @@ describe('static Go config', () => {
         ['missing', 'header'],
         ['has', 'cookie'],
         ['missing', 'cookie'],
+        ['has', 'query'],
+        ['missing', 'query'],
       ] as const) {
         expect(matchers).toEqual(
           expect.arrayContaining([

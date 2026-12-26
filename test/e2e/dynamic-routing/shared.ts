@@ -1036,22 +1036,27 @@ function runCatchAllAndAssetsTests(ctx: TestContext) {
       `
       )
 
-      await retry(async () => {
-        const res = await next.fetch(
-          '/_next/static/development/_devPagesManifest.json'
+      try {
+        await retry(async () => {
+          const res = await next.fetch(
+            '/_next/static/development/_devPagesManifest.json'
+          )
+          expect(res.ok).toBe(true)
+          expect((await res.json()).pages).toContain('/added-later/[slug]')
+          // HMR updates the client's route list asynchronously, after the
+          // server can already serve the new manifest.
+          expect(
+            await browser.eval('window.__DEV_PAGES_MANIFEST?.pages')
+          ).toContain('/added-later/[slug]')
+        })
+
+        await browser.elementByCss('#added-later-link').click()
+        expect(await browser.waitForElementByCss('#added-later').text()).toBe(
+          'slug: first'
         )
-        expect(res.ok).toBe(true)
-        const contents = await res.text()
-        expect(contents).toContain('added-later')
-      })
-
-      await browser.elementByCss('#added-later-link').click()
-      await browser.waitForElementByCss('#added-later')
-
-      const text = await browser.elementByCss('#added-later').text()
-
-      await next.deleteFile('pages/added-later/[slug].js')
-      expect(text).toBe('slug: first')
+      } finally {
+        await next.deleteFile('pages/added-later/[slug].js')
+      }
     })
 
     if (!middlewareEnabled) {

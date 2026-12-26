@@ -7,7 +7,7 @@ use turbopack_core::{
         MergeableModules, MergeableModulesExposed,
     },
     ident::AssetIdent,
-    module::{Module, ModuleSideEffects},
+    module::{ExportBindings, Module, ModuleSideEffects},
     module_graph::ModuleGraph,
     reference::ModuleReferences,
     resolve::{ExportUsage, ModulePart},
@@ -27,7 +27,7 @@ use crate::{
     export::Liveness,
     references::{
         async_module::{AsyncModule, OptionAsyncModule},
-        esm::{EsmExport, EsmExports, base::EsmAssetReferences},
+        esm::{EsmExport, EsmExports, base::EsmAssetReferences, export::esm_export_bindings},
     },
     side_effect_optimization::reference::EcmascriptModulePartReference,
 };
@@ -73,7 +73,7 @@ impl EcmascriptModuleFacadeModule {
         &self,
     ) -> Result<(
         Vec<ResolvedVc<EcmascriptModulePartReference>>,
-        ResolvedVc<EsmAssetReferences>,
+        Option<ResolvedVc<EsmAssetReferences>>,
     )> {
         let Some(module) = ResolvedVc::try_sidecast::<Box<dyn EcmascriptAnalyzable>>(self.module)
         else {
@@ -116,7 +116,7 @@ impl EcmascriptModuleFacadeModule {
             }
         }
 
-        Ok((part_references, result.esm_reexport_references))
+        Ok((part_references, result.esm_reexport_references()))
     }
 }
 
@@ -141,11 +141,13 @@ impl Module for EcmascriptModuleFacadeModule {
     #[turbo_tasks::function]
     async fn references(&self) -> Result<Vc<ModuleReferences>> {
         let (part_references, esm_references) = self.specific_references().await?;
-        let references = part_references
+        let mut references: Vec<_> = part_references
             .iter()
             .map(|r| ResolvedVc::upcast(*r))
-            .chain(esm_references.await?.iter().map(|r| ResolvedVc::upcast(*r)))
             .collect();
+        if let Some(esm_references) = esm_references {
+            references.extend(esm_references.await?.iter().map(|r| ResolvedVc::upcast(*r)));
+        }
         Ok(Vc::cell(references))
     }
 
@@ -160,6 +162,12 @@ impl Module for EcmascriptModuleFacadeModule {
             .to_resolved()
             .await?;
         Ok(*is_self_async)
+    }
+
+    /// See `esm_export_bindings`.
+    #[turbo_tasks::function]
+    async fn export_bindings(self: Vc<Self>) -> Result<Vc<ExportBindings>> {
+        Ok(esm_export_bindings(self.get_exports()).await?.cell())
     }
 
     #[turbo_tasks::function]
@@ -230,7 +238,7 @@ impl EcmascriptChunkPlaceable for EcmascriptModuleFacadeModule {
         for (name, export) in &esm_exports.exports {
             let name = name.clone();
             match export {
-                EsmExport::LocalBinding(_, liveness) => {
+                EsmExport::LocalBinding(binding) => {
                     exports.push((
                         name.clone(),
                         EsmExport::ImportedBinding(
@@ -244,7 +252,7 @@ impl EcmascriptChunkPlaceable for EcmascriptModuleFacadeModule {
                                 .await?,
                             ),
                             name,
-                            *liveness == Liveness::Mutable,
+                            binding.liveness == Liveness::Mutable,
                         ),
                     ));
                 }

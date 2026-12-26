@@ -99,7 +99,8 @@ First, let's create the main page component in `app/page.tsx`. We'll break it do
 ```tsx switcher
 'use client'
 
-import { useState, useEffect } from 'react'
+import { Suspense, use, useEffect, useState } from 'react'
+import { browser } from 'react-dom'
 import { subscribeUser, unsubscribeUser, sendNotification } from './actions'
 
 function urlBase64ToUint8Array(base64String: string) {
@@ -119,7 +120,8 @@ function urlBase64ToUint8Array(base64String: string) {
 ```jsx switcher
 'use client'
 
-import { useState, useEffect } from 'react'
+import { Suspense, use, useEffect, useState } from 'react'
+import { browser } from 'react-dom'
 import { subscribeUser, unsubscribeUser, sendNotification } from './actions'
 
 function urlBase64ToUint8Array(base64String) {
@@ -136,34 +138,34 @@ function urlBase64ToUint8Array(base64String) {
 }
 ```
 
-Let’s now add a component to manage subscribing, unsubscribing, and sending push notifications.
+Let’s now add a component to manage subscribing, unsubscribing, and sending push notifications. Use [`use(browser())`](/docs/app/guides/single-page-applications#rendering-components-only-in-the-browser) (React 19.3) to check for push support only in the browser. Registering the service worker still happens in an effect.
 
 ```tsx switcher
 function PushNotificationManager() {
-  const [isSupported, setIsSupported] = useState(false)
+  use(browser())
+  const isSupported = 'serviceWorker' in navigator && 'PushManager' in window
   const [subscription, setSubscription] = useState<PushSubscription | null>(
     null
   )
   const [message, setMessage] = useState('')
 
   useEffect(() => {
-    if ('serviceWorker' in navigator && 'PushManager' in window) {
-      setIsSupported(true)
-      registerServiceWorker()
-    }
-  }, [])
+    if (!isSupported) return
 
-  async function registerServiceWorker() {
-    const registration = await navigator.serviceWorker.register(
-      new URL('../lib/service-worker.js', import.meta.url),
-      {
-        scope: '/',
-        updateViaCache: 'none',
-      }
-    )
-    const sub = await registration.pushManager.getSubscription()
-    setSubscription(sub)
-  }
+    async function registerServiceWorker() {
+      const registration = await navigator.serviceWorker.register(
+        new URL('../lib/service-worker.js', import.meta.url),
+        {
+          scope: '/',
+          updateViaCache: 'none',
+        }
+      )
+      const sub = await registration.pushManager.getSubscription()
+      setSubscription(sub)
+    }
+
+    registerServiceWorker()
+  }, [isSupported])
 
   async function subscribeToPush() {
     const registration = await navigator.serviceWorker.ready
@@ -223,28 +225,28 @@ function PushNotificationManager() {
 
 ```jsx switcher
 function PushNotificationManager() {
-  const [isSupported, setIsSupported] = useState(false)
+  use(browser())
+  const isSupported = 'serviceWorker' in navigator && 'PushManager' in window
   const [subscription, setSubscription] = useState(null)
   const [message, setMessage] = useState('')
 
   useEffect(() => {
-    if ('serviceWorker' in navigator && 'PushManager' in window) {
-      setIsSupported(true)
-      registerServiceWorker()
-    }
-  }, [])
+    if (!isSupported) return
 
-  async function registerServiceWorker() {
-    const registration = await navigator.serviceWorker.register(
-      new URL('../lib/service-worker.js', import.meta.url),
-      {
-        scope: '/',
-        updateViaCache: 'none',
-      }
-    )
-    const sub = await registration.pushManager.getSubscription()
-    setSubscription(sub)
-  }
+    async function registerServiceWorker() {
+      const registration = await navigator.serviceWorker.register(
+        new URL('../lib/service-worker.js', import.meta.url),
+        {
+          scope: '/',
+          updateViaCache: 'none',
+        }
+      )
+      const sub = await registration.pushManager.getSubscription()
+      setSubscription(sub)
+    }
+
+    registerServiceWorker()
+  }, [isSupported])
 
   async function subscribeToPush() {
     const registration = await navigator.serviceWorker.ready
@@ -302,20 +304,14 @@ function PushNotificationManager() {
 }
 ```
 
-Finally, let’s create a component to show a message for iOS devices to instruct them to install to their home screen, and only show this if the app is not already installed.
+Finally, add an install prompt that checks the device and display mode in the browser. Wrap each browser-only component in a `<Suspense>` boundary. The empty fallbacks keep both widgets out of the initial HTML without displaying an unsupported-browser message before the capability check runs.
 
 ```tsx switcher
 function InstallPrompt() {
-  const [isIOS, setIsIOS] = useState(false)
-  const [isStandalone, setIsStandalone] = useState(false)
-
-  useEffect(() => {
-    setIsIOS(
-      /iPad|iPhone|iPod/.test(navigator.userAgent) && !(window as any).MSStream
-    )
-
-    setIsStandalone(window.matchMedia('(display-mode: standalone)').matches)
-  }, [])
+  use(browser())
+  const isIOS =
+    /iPad|iPhone|iPod/.test(navigator.userAgent) && !('MSStream' in window)
+  const isStandalone = window.matchMedia('(display-mode: standalone)').matches
 
   if (isStandalone) {
     return null // Don't show install button if already installed
@@ -332,7 +328,7 @@ function InstallPrompt() {
             {' '}
             ⎋{' '}
           </span>
-          and then "Add to Home Screen"
+          and then &quot;Add to Home Screen&quot;
           <span role="img" aria-label="plus icon">
             {' '}
             ➕{' '}
@@ -347,8 +343,12 @@ function InstallPrompt() {
 export default function Page() {
   return (
     <div>
-      <PushNotificationManager />
-      <InstallPrompt />
+      <Suspense fallback={null}>
+        <PushNotificationManager />
+      </Suspense>
+      <Suspense fallback={null}>
+        <InstallPrompt />
+      </Suspense>
     </div>
   )
 }
@@ -356,14 +356,10 @@ export default function Page() {
 
 ```jsx switcher
 function InstallPrompt() {
-  const [isIOS, setIsIOS] = useState(false)
-  const [isStandalone, setIsStandalone] = useState(false)
-
-  useEffect(() => {
-    setIsIOS(/iPad|iPhone|iPod/.test(navigator.userAgent) && !window.MSStream)
-
-    setIsStandalone(window.matchMedia('(display-mode: standalone)').matches)
-  }, [])
+  use(browser())
+  const isIOS =
+    /iPad|iPhone|iPod/.test(navigator.userAgent) && !('MSStream' in window)
+  const isStandalone = window.matchMedia('(display-mode: standalone)').matches
 
   if (isStandalone) {
     return null // Don't show install button if already installed
@@ -380,7 +376,7 @@ function InstallPrompt() {
             {' '}
             ⎋{' '}
           </span>
-          and then "Add to Home Screen"
+          and then &quot;Add to Home Screen&quot;
           <span role="img" aria-label="plus icon">
             {' '}
             ➕{' '}
@@ -395,8 +391,12 @@ function InstallPrompt() {
 export default function Page() {
   return (
     <div>
-      <PushNotificationManager />
-      <InstallPrompt />
+      <Suspense fallback={null}>
+        <PushNotificationManager />
+      </Suspense>
+      <Suspense fallback={null}>
+        <InstallPrompt />
+      </Suspense>
     </div>
   )
 }

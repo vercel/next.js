@@ -372,12 +372,10 @@ export function ignoreListAnonymousStackFramesIfSandwiched<Frame>(
 ): void {
   for (let i = 1; i < frames.length; i++) {
     const currentFrame = frames[i]
-    if (
-      !(
-        isAnonymousFrame(currentFrame) &&
-        isAnonymousFrameLikelyJSNative(getMethodName(currentFrame))
-      )
-    ) {
+    if (!(
+      isAnonymousFrame(currentFrame) &&
+      isAnonymousFrameLikelyJSNative(getMethodName(currentFrame))
+    )) {
       continue
     }
 

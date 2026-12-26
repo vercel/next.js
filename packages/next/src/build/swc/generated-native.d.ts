@@ -1072,6 +1072,11 @@ export interface NapiTaskMessage {
 }
 
 export interface NapiWorkerCreation {
+  /**
+   * The id of the new worker, allocated before it is launched. The worker reports it back
+   * through `workerCreated` and uses it for its whole lifetime.
+   */
+  workerId: number
   options: NapiWorkerOptions
 }
 
@@ -1085,15 +1090,40 @@ export interface NapiWorkerTermination {
   workerId: number
 }
 
+/**
+ * Receives the next message for this worker thread. Returns `null` once the worker was
+ * terminated: it then stops receiving.
+ */
 export declare function recvTaskMessageInWorker(
   workerId: number
-): Promise<NapiTaskMessage>
+): Promise<NapiTaskMessage | null>
 
 export declare function registerWorkerScheduler(
   creator: (arg: NapiWorkerCreation) => any,
   terminator: (arg: NapiWorkerTermination) => any
 ): void
 
+/**
+ * Sends a message from a worker thread to its task. A message for a task that already finished is
+ * dropped.
+ */
 export declare function sendTaskMessage(message: NapiTaskMessage): void
 
+/** Called by a worker thread once it is ready, with the id it was created with. */
 export declare function workerCreated(workerId: number): void
+
+/**
+ * Called when a worker thread failed before it was ready: its constructor threw, or it emitted
+ * `error` or `exit`. Returns whether the creation was still pending, i.e. whether the failure was
+ * handled here. It is not for a worker that already reported itself as ready.
+ */
+export declare function workerCreationFailed(
+  workerId: number,
+  reason: string
+): boolean
+/**
+ * Called when a worker thread that was already ready exits, e.g. because it called
+ * `process.exit()`. The worker is not used anymore: operations waiting on it fail, and its pool
+ * discards it. Does nothing for a worker that was terminated.
+ */
+export declare function workerExited(workerId: number): void

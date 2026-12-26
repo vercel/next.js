@@ -77,7 +77,7 @@ impl ConstantValueCodeGen {
 
 impl From<ConstantValueCodeGen> for CodeGen {
     fn from(val: ConstantValueCodeGen) -> Self {
-        CodeGen::ConstantValueCodeGen(val)
+        CodeGen::ConstantValueCodeGen(Box::new(val))
     }
 }
 

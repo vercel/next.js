@@ -45,6 +45,7 @@ function getDesiredCompilerOptions(
     semver.gte(typescriptVersion, '5.0.0') &&
     configuredModule !== moduleKindCommonJS &&
     configuredModule !== moduleKindAMD
+  const esModuleInteropAlwaysEnabled = semver.major(typescriptVersion) >= 7
 
   // Jsx
   const jsxEmitReactJSX = 'react-jsx'
@@ -93,10 +94,16 @@ function getDesiredCompilerOptions(
           // This means that if the user is using Preserve, they don't need these options
         }
       : {
-          esModuleInterop: {
-            value: true,
-            reason: 'requirement for SWC / babel',
-          },
+          // TypeScript 7 enables `esModuleInterop` unconditionally and marks
+          // the compiler option as deprecated.
+          ...(esModuleInteropAlwaysEnabled
+            ? undefined
+            : {
+                esModuleInterop: {
+                  value: true,
+                  reason: 'requirement for SWC / babel',
+                },
+              }),
           moduleResolution: {
             parsedValue: preferBundlerResolution
               ? moduleResolutionKindBundler

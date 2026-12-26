@@ -250,13 +250,13 @@ pub async fn make_production_chunks(
                                 components,
                             } = heap.pop().unwrap();
                             chunks_to_merge_size += size;
-                            chunks_to_merge.push(MergeCandidate {
+                            chunks_to_merge.push(MergeCandidate::new(
                                 size,
                                 chunk_items,
                                 batch_groups,
                                 chunk_groups,
                                 components,
-                            });
+                            ));
                             continue;
                         }
                     }
@@ -541,6 +541,7 @@ pub async fn make_production_chunks(
                             mut batch_groups,
                             chunk_groups,
                             components: other_components,
+                            ..
                         } = other;
                         candidate.components.extend(other_components);
                         candidate.size += size;
@@ -557,8 +558,10 @@ pub async fn make_production_chunks(
                             });
                             candidate.batch_groups.extend(batch_groups);
                         }
-                        candidate.chunk_groups =
-                            merge_chunk_groups(&candidate.chunk_groups, &chunk_groups);
+                        candidate.set_chunk_groups(merge_chunk_groups(
+                            &candidate.chunk_groups,
+                            &chunk_groups,
+                        ));
 
                         // Merged candidate is pushed back into the queue
                         chunks_to_merge.push(candidate);
@@ -601,6 +604,7 @@ pub async fn make_production_chunks(
                             batch_groups,
                             chunk_groups,
                             components,
+                            ..
                         } = candidate;
                         heap.push(ChunkCandidate {
                             size,
@@ -853,16 +857,47 @@ struct MergeCandidate<'l> {
     chunk_items: Vec<&'l ChunkItemOrBatchWithInfo>,
     batch_groups: SmallVec<[ResolvedVc<ChunkItemBatchGroup>; 1]>,
     chunk_groups: Option<Cow<'l, Bitset>>,
+    /// The number of chunk groups in `chunk_groups` (0 for `None`). Counting the bits takes time
+    /// proportional to the size of the bitset, and the heap ordering and the merge loop need this
+    /// value very often, so it is computed once and updated together with `chunk_groups`.
+    chunk_groups_len: u64,
     /// Original groups this candidate covers; one per chunk, > 1 once merged.
     components: Vec<ChunkComponent<'l>>,
 }
 
-impl MergeCandidate<'_> {
-    fn chunk_groups_len(&self) -> u64 {
-        self.chunk_groups
-            .as_ref()
-            .map_or(0, |chunk_groups| chunk_groups.count_ones() as u64)
+impl<'l> MergeCandidate<'l> {
+    fn new(
+        size: usize,
+        chunk_items: Vec<&'l ChunkItemOrBatchWithInfo>,
+        batch_groups: SmallVec<[ResolvedVc<ChunkItemBatchGroup>; 1]>,
+        chunk_groups: Option<Cow<'l, Bitset>>,
+        components: Vec<ChunkComponent<'l>>,
+    ) -> Self {
+        Self {
+            size,
+            chunk_items,
+            batch_groups,
+            chunk_groups_len: count_chunk_groups(&chunk_groups),
+            chunk_groups,
+            components,
+        }
     }
+
+    fn chunk_groups_len(&self) -> u64 {
+        self.chunk_groups_len
+    }
+
+    /// Replaces the chunk groups and updates the cached `chunk_groups_len`.
+    fn set_chunk_groups(&mut self, chunk_groups: Option<Cow<'l, Bitset>>) {
+        self.chunk_groups_len = count_chunk_groups(&chunk_groups);
+        self.chunk_groups = chunk_groups;
+    }
+}
+
+fn count_chunk_groups(chunk_groups: &Option<Cow<'_, Bitset>>) -> u64 {
+    chunk_groups
+        .as_ref()
+        .map_or(0, |chunk_groups| chunk_groups.count_ones() as u64)
 }
 
 impl Ord for MergeCandidate<'_> {

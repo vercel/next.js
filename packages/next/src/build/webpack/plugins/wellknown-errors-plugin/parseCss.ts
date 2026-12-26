@@ -8,15 +8,13 @@ export function getCssError(
   fileName: string,
   err: Error
 ): SimpleWebpackError | false {
-  if (
-    !(
-      (err.name === 'CssSyntaxError' || err.name === 'SyntaxError') &&
-      // TODO(as-any): pre-existing cast, not yet reviewed
-      // eslint-disable-next-line @next/internal/no-as-any
-      (err as any).stack === false &&
-      !(err instanceof SyntaxError)
-    )
-  ) {
+  if (!(
+    (err.name === 'CssSyntaxError' || err.name === 'SyntaxError') &&
+    // TODO(as-any): pre-existing cast, not yet reviewed
+    // eslint-disable-next-line @next/internal/no-as-any
+    (err as any).stack === false &&
+    !(err instanceof SyntaxError)
+  )) {
     return false
   }
 

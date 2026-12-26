@@ -34,8 +34,8 @@ export class AfterContext {
   private initialOnCloseError: null | { error: unknown } = null
 
   private runCallbacksOnClosePromise: Promise<void> | undefined
-  private callbackQueue: PromiseQueue
-  private workUnitStores = new Set<WorkUnitStore>()
+  private callbackQueue: PromiseQueue | undefined = undefined
+  private workUnitStores: Set<WorkUnitStore> | undefined = undefined
   private executedRevalidations: RevalidationState | undefined = undefined
   private revalidateOnClose: (() => void) | undefined = undefined
 
@@ -44,17 +44,16 @@ export class AfterContext {
     this.onClose = onClose
     this.onTaskError = onTaskError
 
-    this.callbackQueue = new PromiseQueue()
-    this.callbackQueue.pause()
-
     try {
       onClose(() => {
         this.isRequestClosed = true
 
         // TODO(after): it's not ideal that we'll only switch the `phase` of a WorkUnitStore
         // if `after()` was called inside it. We should probably track this whenever a store is created
-        for (const workUnitStore of this.workUnitStores) {
-          workUnitStore.phase = 'after'
+        if (this.workUnitStores) {
+          for (const workUnitStore of this.workUnitStores) {
+            workUnitStore.phase = 'after'
+          }
         }
 
         const revalidate = this.revalidateOnClose
@@ -122,6 +121,9 @@ export class AfterContext {
     }
 
     // Save the workUnitStore so we can switch its phase later.
+    if (!this.workUnitStores) {
+      this.workUnitStores = new Set()
+    }
     this.workUnitStores.add(workUnitStore)
 
     if (isThenable(task)) {
@@ -196,6 +198,10 @@ export class AfterContext {
       }
     )
 
+    if (!this.callbackQueue) {
+      this.callbackQueue = new PromiseQueue()
+      this.callbackQueue.pause()
+    }
     this.callbackQueue.add(wrappedCallback)
   }
 
@@ -212,16 +218,17 @@ export class AfterContext {
   }
 
   private async runCallbacks(): Promise<void> {
-    if (this.callbackQueue.size === 0) return
+    if (!this.callbackQueue || this.callbackQueue.size === 0) return
 
     const workStore = workAsyncStorage.getStore()
     if (!workStore) {
       throw new InvariantError('Missing workStore in AfterContext.runCallbacks')
     }
 
+    const callbackQueue = this.callbackQueue
     return withExecuteRevalidates(workStore, () => {
-      this.callbackQueue.start()
-      return this.callbackQueue.onIdle()
+      callbackQueue.start()
+      return callbackQueue.onIdle()
     })
   }
 

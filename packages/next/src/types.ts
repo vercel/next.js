@@ -84,7 +84,6 @@ export type Route<RouteInferType = any> = string & {}
 // Extend the React types with missing properties
 declare module 'react' {
   // <img fetchPriority=""> support
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars -- It's actually required for module augmentation to work.
   interface ImgHTMLAttributes<T> {
     fetchPriority?: 'high' | 'low' | 'auto' | undefined
   }

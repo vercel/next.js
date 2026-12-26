@@ -60,7 +60,7 @@ impl AmdDefineAssetReference {
 
 #[turbo_tasks::value_impl]
 impl ModuleReference for AmdDefineAssetReference {
-    #[turbo_tasks::function]
+    #[turbo_tasks::plain_function]
     fn resolve_reference(&self) -> Vc<ModuleResolveResult> {
         cjs_resolve(
             *self.origin,

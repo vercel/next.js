@@ -5,7 +5,9 @@ use turbo_tasks_fs::FileContent;
 
 use crate::{
     asset::{Asset, AssetContent},
+    emitted_output::source_output_assets,
     ident::AssetIdent,
+    output::{OutputAssetsReference, OutputAssetsWithReferenced},
     source::Source,
     source_map::{GenerateSourceMap, SourceMapType},
 };
@@ -69,5 +71,13 @@ impl GenerateSourceMap for SourceWithTurbopackModuleType {
             Some(source) => source.generate_source_map(ty),
             None => FileContent::NotFound.cell(),
         }
+    }
+}
+
+#[turbo_tasks::value_impl]
+impl OutputAssetsReference for SourceWithTurbopackModuleType {
+    #[turbo_tasks::function]
+    fn references(&self) -> Vc<OutputAssetsWithReferenced> {
+        source_output_assets(*self.source)
     }
 }

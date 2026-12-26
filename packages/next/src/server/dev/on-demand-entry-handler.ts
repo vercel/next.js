@@ -20,7 +20,6 @@ import { normalizePathSep } from '../../shared/lib/page-path/normalize-path-sep'
 import { normalizePagePath } from '../../shared/lib/page-path/normalize-page-path'
 import { ensureLeadingSlash } from '../../shared/lib/page-path/ensure-leading-slash'
 import { removePagePathTail } from '../../shared/lib/page-path/remove-page-path-tail'
-import { reportTrigger } from '../../build/output'
 import getRouteFromEntrypoint from '../get-route-from-entrypoint'
 import {
   isInstrumentationHookFile,
@@ -496,9 +495,8 @@ export async function findPagePathData(
 
       // If they're not presented, then fallback to global-not-found
       return {
-        filename: require.resolve(
-          'next/dist/client/components/builtin/global-not-found'
-        ),
+        filename:
+          require.resolve('next/dist/client/components/builtin/global-not-found'),
         bundlePath: `app${UNDERSCORE_NOT_FOUND_ROUTE_ENTRY}`,
         page: UNDERSCORE_NOT_FOUND_ROUTE_ENTRY,
       }
@@ -556,6 +554,7 @@ export async function findPagePathData(
 
 export function onDemandEntryHandler({
   hotReloader,
+  reportTrigger,
   maxInactiveAge,
   multiCompiler,
   nextConfig,
@@ -566,6 +565,7 @@ export function onDemandEntryHandler({
   hasInstrumentationInject,
 }: {
   hotReloader: NextJsHotReloaderInterface
+  reportTrigger: (trigger: string, url?: string) => void
   maxInactiveAge: number
   multiCompiler: webpack.MultiCompiler
   nextConfig: NextConfigComplete

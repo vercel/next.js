@@ -70,6 +70,16 @@ impl<T: NonLocalValue> SourceMaps<T> {
         }
     }
 
+    /// Each distinct source map: a [`SourceMaps::Shared`] map is yielded once.
+    pub fn iter(&self) -> impl Iterator<Item = &T> + Clone {
+        let (first, second) = match self {
+            Self::None => (None, None),
+            Self::Full(map) | Self::Shallow(map) | Self::Shared(map) => (Some(map), None),
+            Self::Both { full, shallow } => (Some(full), Some(shallow)),
+        };
+        first.into_iter().chain(second)
+    }
+
     pub fn map<U: NonLocalValue>(self, mut f: impl FnMut(T) -> U) -> SourceMaps<U> {
         match self {
             Self::None => SourceMaps::None,

@@ -40,8 +40,6 @@ export type MemorySnapshot = {
   heapLimit: number
   /** Advisory heap observed when the latest major GC event was delivered. */
   postGcHeap: number | undefined
-  /** Lowest advisory heap reading at recent major GC event deliveries. */
-  postGcFloor: number | undefined
 }
 
 export type WorkerSessionOptions = {
@@ -100,6 +98,8 @@ export class AdaptiveWorkerSession {
   }
 
   private capacity(): number {
+    // Don't put unrelated pages at risk if this retry crashes again.
+    if (this.runningIsolated) return 0
     return this.controller.acceptable(
       this.running,
       this.queue.length,
@@ -111,20 +111,13 @@ export class AdaptiveWorkerSession {
     const state = this.controller.state
     const memory = this.memory
     return {
-      workerId: this.options.workerId,
       running: this.running,
       queued: this.queue.length,
       capacity: this.capacity(),
-      concurrency: state.limit,
       saturated: state.saturated,
-      eventLoopUtilization: state.eventLoopUtilization,
       rss: memory?.liveRss ?? 0,
       rawRss: memory?.rss ?? 0,
-      heapUsed: memory?.heapUsed ?? 0,
-      heapLimit: memory?.heapLimit ?? 0,
       memoryUsage: state.memoryUsage,
-      memoryPerPage: state.memoryPerPage,
-      postGcFloor: memory?.postGcFloor,
     }
   }
 

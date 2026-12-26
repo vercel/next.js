@@ -34,14 +34,14 @@ use crate::{
     analyzer::{
         Bump, ConstantString, ConstantValue, ObjectPart,
         cjs_ast::{is_global, is_module_dot_exports},
-        graph::{AssignmentScope, AssignmentScopes, EvalContext},
+        graph::EvalContext,
         is_unresolved, is_unresolved_id,
     },
     magic_identifier::{MAGIC_IDENTIFIER_DEFAULT_EXPORT, MAGIC_IDENTIFIER_DEFAULT_EXPORT_ATOM},
     module_fragments::{PartId, find_turbopack_part_id_in_asserts},
     references::{
         cross_module_constants::is_import_name_eligible_for_exports,
-        esm::{EsmAssetReference, EsmExport, Liveness},
+        esm::{EsmAssetReference, EsmExport, Liveness, export::LocalBinding},
         util::{SpecifiedChunkingType, parse_chunking_type_annotation},
     },
     utils::{extract_name_from_member_prop, extract_names_from_object_pat, unparen},
@@ -321,12 +321,20 @@ pub(crate) struct ProgramDeclUsage {
     pub(crate) named_reexports: FxHashMap<usize, AutoSet<RcStr>>,
     // export name -> top level decl
     pub(crate) exports: FxHashMap<RcStr, Id>,
+    // whether the module contains a direct `eval(...)`
+    pub(crate) has_direct_eval: bool,
 }
 impl ProgramDeclUsage {
     fn compute_import_usage(&self) -> FxHashMap<usize, ImportUsage> {
         let mut import_usage =
             FxHashMap::with_capacity_and_hasher(self.import_usages.len(), Default::default());
         for (reference, usage) in &self.import_usages {
+            // A direct `eval` can read any import binding by name, without the read appearing in
+            // the source. It can also call any function, so it doesn't matter where it is.
+            if self.has_direct_eval {
+                import_usage.insert(*reference, ImportUsage::TopLevel);
+                continue;
+            }
             // TODO make this more efficient, i.e. cache the result?
             if let DeclUsage::Bindings(ids) = usage {
                 // compute transitive closure of `ids` over `top_level_mappings`
@@ -389,6 +397,157 @@ impl ProgramDeclUsage {
     }
 }
 
+/// Whether evaluating `expr` can't call any function, including the functions created by `expr`
+/// itself. That excludes calls, but also implicit calls: getters (property reads), iterators
+/// (spreads) and conversions to a primitive (`valueOf`, `toString`, `Symbol.toPrimitive`).
+///
+/// This is stricter than the module side effect analysis ([crate::analyzer::side_effects]), which
+/// treats property reads, all operators and `/*#__PURE__*/` calls as side effect free. Any call
+/// can run code that reads an import, and reading a removed import throws.
+///
+/// This decides whether a top level declaration (`const x = <expr>`) gets its own scope in
+/// [ProgramDeclUsage]: references inside the functions of a call-free expression are attributed to
+/// the declaration, because those functions can only run after the declared binding is read.
+/// Function bodies aren't evaluated with the expression, so they can contain anything. Reads of
+/// other local bindings in the expression itself are attributed to the declaration too, they only
+/// copy or compare a value.
+fn is_call_free_expr(expr: &Expr) -> bool {
+    match expr {
+        Expr::Lit(_) | Expr::Ident(_) | Expr::This(_) | Expr::Arrow(_) | Expr::Fn(_) => true,
+        Expr::Paren(ParenExpr { expr, .. }) => is_call_free_expr(expr),
+        // Substitutions are converted to strings, which can call `toString`. (A tagged template
+        // is an `Expr::TaggedTpl`, a call.)
+        Expr::Tpl(Tpl { exprs, .. }) => exprs.is_empty(),
+        // A spread element calls the value's iterator.
+        Expr::Array(ArrayLit { elems, .. }) => elems
+            .iter()
+            .flatten()
+            .all(|elem| elem.spread.is_none() && is_call_free_expr(&elem.expr)),
+        Expr::Object(ObjectLit { props, .. }) => props.iter().all(|prop| match prop {
+            // A spread reads every property of the value, which calls its getters.
+            PropOrSpread::Spread(_) => false,
+            PropOrSpread::Prop(prop) => match &**prop {
+                Prop::Shorthand(_) => true,
+                Prop::KeyValue(KeyValueProp { key, value }) => {
+                    is_call_free_prop_name(key) && is_call_free_expr(value)
+                }
+                Prop::Getter(GetterProp { key, .. })
+                | Prop::Setter(SetterProp { key, .. })
+                | Prop::Method(MethodProp { key, .. }) => is_call_free_prop_name(key),
+                // `{ a = 1 }` is only valid as a destructuring pattern, never in an expression.
+                Prop::Assign(_) => false,
+            },
+        }),
+        Expr::Class(ClassExpr { class, .. }) => is_call_free_class(class),
+        Expr::Unary(UnaryExpr {
+            op: UnaryOp::Bang | UnaryOp::TypeOf | UnaryOp::Void,
+            arg,
+            ..
+        }) => is_call_free_expr(arg),
+        Expr::Seq(SeqExpr { exprs, .. }) => exprs.iter().all(|expr| is_call_free_expr(expr)),
+        Expr::Cond(CondExpr {
+            test, cons, alt, ..
+        }) => is_call_free_expr(test) && is_call_free_expr(cons) && is_call_free_expr(alt),
+        // These operators don't convert their operands. Arithmetic, comparison and loose equality
+        // convert objects to primitives (`valueOf`, `toString`, `Symbol.toPrimitive`), `instanceof`
+        // calls `Symbol.hasInstance`, and `in` can call a proxy trap.
+        Expr::Bin(BinExpr {
+            op:
+                BinaryOp::LogicalAnd
+                | BinaryOp::LogicalOr
+                | BinaryOp::NullishCoalescing
+                | BinaryOp::EqEqEq
+                | BinaryOp::NotEqEq,
+            left,
+            right,
+            ..
+        }) => is_call_free_expr(left) && is_call_free_expr(right),
+        _ => false,
+    }
+}
+
+/// Whether evaluating a property key can't call any function. A computed key is converted to a
+/// property key, which calls `toString` (or `Symbol.toPrimitive`) if the value is an object. A
+/// call-free expression like an identifier can still be an object, so only literals are allowed.
+fn is_call_free_prop_name(key: &PropName) -> bool {
+    match key {
+        PropName::Ident(_) | PropName::Str(_) | PropName::Num(_) | PropName::BigInt(_) => true,
+        PropName::Computed(ComputedPropName { expr, .. }) => matches!(&**expr, Expr::Lit(_)),
+    }
+}
+
+/// Whether defining `class` can't call any function, see [is_call_free_expr]. Defining a class
+/// evaluates its superclass, decorators, computed keys and static members. Methods, the
+/// constructor and instance fields only run when they are called or the class is instantiated.
+fn is_call_free_class(class: &Class) -> bool {
+    fn is_call_free_value(is_static: bool, value: &Option<Box<Expr>>) -> bool {
+        !is_static || value.as_deref().is_none_or(is_call_free_expr)
+    }
+    fn has_param_decorators<'a>(mut params: impl Iterator<Item = &'a [Decorator]>) -> bool {
+        params.any(|decorators| !decorators.is_empty())
+    }
+
+    class.decorators.is_empty()
+        // Extending a class reads its `prototype`. Only allow a plain binding, a member
+        // expression could call a getter.
+        && class
+            .super_class
+            .as_deref()
+            .is_none_or(|super_class| matches!(unparen(super_class), Expr::Ident(_)))
+        && class.body.iter().all(|member| match member {
+            ClassMember::Constructor(Constructor { key, params, .. }) => {
+                is_call_free_prop_name(key)
+                    && !has_param_decorators(params.iter().map(|param| match param {
+                        ParamOrTsParamProp::Param(param) => &param.decorators[..],
+                        ParamOrTsParamProp::TsParamProp(param) => &param.decorators[..],
+                    }))
+            }
+            ClassMember::Method(ClassMethod { key, function, .. }) => {
+                is_call_free_prop_name(key)
+                    && function.decorators.is_empty()
+                    && !has_param_decorators(
+                        function.params.iter().map(|param| &param.decorators[..]),
+                    )
+            }
+            ClassMember::PrivateMethod(PrivateMethod { function, .. }) => {
+                function.decorators.is_empty()
+                    && !has_param_decorators(
+                        function.params.iter().map(|param| &param.decorators[..]),
+                    )
+            }
+            ClassMember::ClassProp(ClassProp {
+                key,
+                value,
+                is_static,
+                decorators,
+                ..
+            }) => decorators.is_empty() && is_call_free_prop_name(key) && is_call_free_value(*is_static, value),
+            ClassMember::PrivateProp(PrivateProp {
+                value,
+                is_static,
+                decorators,
+                ..
+            }) => decorators.is_empty() && is_call_free_value(*is_static, value),
+            ClassMember::AutoAccessor(AutoAccessor {
+                key,
+                value,
+                is_static,
+                decorators,
+                ..
+            }) => {
+                decorators.is_empty()
+                    && match key {
+                        Key::Private(_) => true,
+                        Key::Public(key) => is_call_free_prop_name(key),
+                    }
+                    && is_call_free_value(*is_static, value)
+            }
+            // A static block is evaluated with the class.
+            ClassMember::StaticBlock(StaticBlock { body, .. }) => body.stmts.is_empty(),
+            ClassMember::TsIndexSignature(_) | ClassMember::Empty(_) => true,
+        })
+}
+
 /// A version of [crate::references::esm::export::EsmExport] with usize instead of the module
 /// reference Vc, and missing the liveness fields.
 #[derive(Debug)]
@@ -405,6 +564,64 @@ pub enum Export {
     ImportedNamespace(usize),
     /// An error occurred while resolving the export
     Error,
+}
+
+#[derive(Debug)]
+pub(crate) enum AssignmentScope {
+    /// assigned in the root scope
+    ModuleEval,
+    /// assigned in a function scopes
+    Function,
+}
+
+/// Whether the value bound to a name can observe `this` when called.
+/// Intentionally phrased conservatively since we often do not know.
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub(crate) enum ThisUsage {
+    /// A directly visible function whose body provably never reaches `this`.
+    NotUsingThis,
+    /// Anything else. Either the value was seen to reach `this`, or it is not a function literal
+    /// this analysis can see through, such as a call, a conditional or an imported value.
+    MaybeUsingThis,
+}
+
+impl ThisUsage {
+    /// Combines two bindings of the same name. `MaybeUsingThis` wins.
+    pub(crate) fn merge(self, other: ThisUsage) -> Self {
+        match (self, other) {
+            (ThisUsage::NotUsingThis, ThisUsage::NotUsingThis) => ThisUsage::NotUsingThis,
+            _ => ThisUsage::MaybeUsingThis,
+        }
+    }
+}
+
+/// Tracks the locations where this was assigned to:
+/// This is used to track the _liveness_ of exports.
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub(crate) enum AssignmentScopes {
+    /// assigned only in the root scope
+    AllInModuleEvalScope,
+    /// assigned in any set of function scopes
+    AllInFunctionScopes,
+    /// assigned in both module and function scopes
+    Mixed,
+}
+impl AssignmentScopes {
+    pub(crate) fn new(initial: AssignmentScope) -> Self {
+        match initial {
+            AssignmentScope::ModuleEval => AssignmentScopes::AllInModuleEvalScope,
+            AssignmentScope::Function => AssignmentScopes::AllInFunctionScopes,
+        }
+    }
+
+    pub(crate) fn merge(self, other: AssignmentScope) -> Self {
+        // If the other assignment kind is the same as the current one, return the current one.
+        if self == Self::new(other) {
+            self
+        } else {
+            AssignmentScopes::Mixed
+        }
+    }
 }
 
 /// The storage for all kinds of imports.
@@ -458,6 +675,9 @@ pub(crate) struct ImportMap {
     /// Map from export binding id to the scopes where it's assigned. This is used to determine
     /// whether an export is live or not.
     pub(super) assignment_scopes: FxHashMap<Id, AssignmentScopes>,
+
+    /// Whether the value bound to each name can observe `this` when called.
+    pub(super) this_usage: FxHashMap<Id, ThisUsage>,
 
     pub(crate) import_usage: FxHashMap<usize, ImportUsage>,
 
@@ -784,26 +1004,32 @@ impl ImportMap {
                 .iter()
                 .map(|(name, value)| {
                     let value = match value {
-                        Export::LocalBinding(local, is_fake_esm) => EsmExport::LocalBinding(
-                            local.clone(),
-                            if *is_fake_esm {
+                        Export::LocalBinding(local, is_fake_esm) => {
+                            let id = self
+                                .exports_ids
+                                .get(name)
+                                .cloned()
+                                .with_context(|| {
+                                    format!("Exported binding {name} not found in exports_ids")
+                                })?
+                                .0;
+                            let liveness = if *is_fake_esm {
                                 // it is likely that these are not always actually mutable.
                                 Liveness::Mutable
                             } else {
                                 eval_context.imports.get_export_ident_liveness(
-                                    self.exports_ids
-                                        .get(name)
-                                        .cloned()
-                                        .with_context(|| {
-                                            format!(
-                                                "Exported binding {name} not found in exports_ids"
-                                            )
-                                        })?
-                                        .0,
+                                    id.clone(),
                                     eval_context.unresolved_mark,
                                 )
-                            },
-                        ),
+                            };
+                            EsmExport::LocalBinding(LocalBinding {
+                                name: local.clone(),
+                                maybe_uses_this: eval_context
+                                    .imports
+                                    .get_export_ident_maybe_uses_this(&id, liveness),
+                                liveness,
+                            })
+                        }
                         Export::ImportedBinding(i, name, is_fake_esm) => {
                             EsmExport::ImportedBinding(
                                 ResolvedVc::upcast(import_references[*i]),
@@ -826,9 +1052,21 @@ impl ImportMap {
         self.reexport_namespaces.iter().copied()
     }
 
+    /// Whether the value exported as `id`, whose liveness is `liveness`, may observe `this` when
+    /// called.
+    ///
+    /// Conservative: true unless the binding is [`Liveness::Constant`] and was seen to be a
+    /// function that provably never reaches `this`. The this-usage analysis only looks at
+    /// module-scope binding sites, so it says nothing about a binding that is reassigned later
+    /// (e.g. inside a function): such a binding is not constant, and is answered with true here.
+    pub(crate) fn get_export_ident_maybe_uses_this(&self, id: &Id, liveness: Liveness) -> bool {
+        liveness != Liveness::Constant
+            || !matches!(self.this_usage.get(id), Some(ThisUsage::NotUsingThis))
+    }
+
     /// Returns the liveness of a given export identifier. An export is live if it might change
     /// values after module evaluation.
-    pub fn get_export_ident_liveness(&self, id: Id, unresolved_mark: Mark) -> Liveness {
+    fn get_export_ident_liveness(&self, id: Id, unresolved_mark: Mark) -> Liveness {
         if let Some(assignment_scopes) = self.assignment_scopes.get(&id) {
             // If all assignments are in module scope, the export is not live.
             if *assignment_scopes != AssignmentScopes::AllInModuleEvalScope {
@@ -1002,7 +1240,7 @@ impl ImportMap {
 }
 
 mod analyzer_state {
-    use swc_core::ecma::ast::{Id, Ident};
+    use swc_core::ecma::ast::Id;
 
     use super::Analyzer;
 
@@ -1022,18 +1260,24 @@ mod analyzer_state {
         pub(super) fn is_in_fn(&self) -> bool {
             self.is_in_fn
         }
+
+        /// Returns whether the current context is code that runs while the module is evaluated,
+        /// outside of any top level declaration.
+        pub(super) fn is_module_eval(&self) -> bool {
+            !self.is_in_fn && self.cur_top_level_decl_name.is_none()
+        }
     }
 
     impl Analyzer<'_> {
         /// Runs `visitor` with the current top level declaration identifier
         pub(super) fn enter_top_level_decl<T>(
             &mut self,
-            name: &Ident,
+            name: Id,
             visitor: impl FnOnce(&mut Self) -> T,
         ) -> T {
             let is_top_level_fn = self.state.cur_top_level_decl_name.is_none();
             if is_top_level_fn {
-                self.state.cur_top_level_decl_name = Some(name.to_id());
+                self.state.cur_top_level_decl_name = Some(name);
             }
             let result = visitor(self);
             if is_top_level_fn {
@@ -1049,6 +1293,159 @@ mod analyzer_state {
             let result = visitor(self);
             self.state.is_in_fn = old_is_in_fn;
             result
+        }
+    }
+}
+
+/// Whether calling `value` can observe the receiver it is called with, when a name is bound to
+/// `value`.
+///
+/// Only a function literal can be seen through. An arrow never observes its call receiver, since it
+/// takes `this` from where it was defined. Anything else is opaque.
+fn value_this_usage(value: &Expr, unresolved_mark: Mark) -> ThisUsage {
+    match unparen(value) {
+        Expr::Arrow(_) => ThisUsage::NotUsingThis,
+        Expr::Fn(f) => function_this_usage(&f.function, unresolved_mark),
+        // Other values such as literals can't be called meaningfully, so it isn't worth
+        // classifying them more precisely.
+        _ => ThisUsage::MaybeUsingThis,
+    }
+}
+
+/// Whether calling `function` can observe the receiver it is called with.
+fn function_this_usage(function: &Function, unresolved_mark: Mark) -> ThisUsage {
+    let mut finder = ReceiverFinder {
+        unresolved_mark,
+        found: false,
+    };
+    // Default parameter values are evaluated with the function's receiver too.
+    function.params.visit_with(&mut finder);
+    function.body.visit_with(&mut finder);
+    if finder.found {
+        ThisUsage::MaybeUsingThis
+    } else {
+        ThisUsage::NotUsingThis
+    }
+}
+
+/// Looks for a read of the receiver of the function it is started in.
+///
+/// Only the parts of the function that share its `this` are visited. Nested functions, object
+/// accessors and class bodies bind their own, so they are skipped entirely. Arrows do not, so they
+/// are looked through. The search stops at the first read it finds.
+struct ReceiverFinder {
+    unresolved_mark: Mark,
+    found: bool,
+}
+
+impl Visit for ReceiverFinder {
+    fn visit_stmt(&mut self, node: &Stmt) {
+        if !self.found {
+            node.visit_children_with(self);
+        }
+    }
+
+    fn visit_expr(&mut self, node: &Expr) {
+        if !self.found {
+            node.visit_children_with(self);
+        }
+    }
+
+    fn visit_this_expr(&mut self, _node: &ThisExpr) {
+        self.found = true;
+    }
+
+    fn visit_call_expr(&mut self, node: &CallExpr) {
+        // A direct `eval` runs in the enclosing scope, so the evaluated code can read `this`
+        // without it appearing anywhere in the source. `new Function(...)`, an indirect `eval` and
+        // a string passed to `setTimeout` are all compiled in the global scope, so they cannot.
+        if let Callee::Expr(callee) = &node.callee
+            && let Expr::Ident(ident) = unparen(callee)
+            && ident.sym == atom!("eval")
+            && is_unresolved_id(&ident.to_id(), self.unresolved_mark)
+        {
+            self.found = true;
+            return;
+        }
+        node.visit_children_with(self);
+    }
+
+    fn visit_function(&mut self, _node: &Function) {}
+
+    // An accessor's key is evaluated with our receiver, but its body has its own.
+    fn visit_getter_prop(&mut self, node: &GetterProp) {
+        node.key.visit_with(self);
+    }
+    fn visit_setter_prop(&mut self, node: &SetterProp) {
+        node.key.visit_with(self);
+    }
+
+    fn visit_class(&mut self, node: &Class) {
+        // The class body sees the class or an instance as `this`. Only the parts evaluated with
+        // the receiver around the class can read ours: the superclass, decorators and computed
+        // member keys. They are visited with this finder rather than just searched for `this`, so
+        // that a direct `eval` in them counts too.
+        node.super_class.visit_with(self);
+        self.visit_class_outer_parts(node);
+    }
+}
+
+impl ReceiverFinder {
+    /// Visits the decorators and computed member keys of `class`.
+    ///
+    /// Both are evaluated with the receiver around the class rather than the class's own, even
+    /// though they sit inside the class body.
+    fn visit_class_outer_parts(&mut self, class: &Class) {
+        fn visit_key(finder: &mut ReceiverFinder, key: &PropName) {
+            if let PropName::Computed(key) = key {
+                key.visit_with(finder);
+            }
+        }
+        fn visit_function_decorators(finder: &mut ReceiverFinder, function: &Function) {
+            function.decorators.visit_with(finder);
+            for param in &function.params {
+                param.decorators.visit_with(finder);
+            }
+        }
+
+        class.decorators.visit_with(self);
+        for member in &class.body {
+            if self.found {
+                return;
+            }
+            match member {
+                ClassMember::Method(method) => {
+                    visit_key(self, &method.key);
+                    visit_function_decorators(self, &method.function);
+                }
+                ClassMember::PrivateMethod(method) => {
+                    visit_function_decorators(self, &method.function)
+                }
+                ClassMember::ClassProp(prop) => {
+                    visit_key(self, &prop.key);
+                    prop.decorators.visit_with(self);
+                }
+                ClassMember::PrivateProp(prop) => prop.decorators.visit_with(self),
+                ClassMember::AutoAccessor(accessor) => {
+                    if let Key::Public(key) = &accessor.key {
+                        visit_key(self, key);
+                    }
+                    accessor.decorators.visit_with(self);
+                }
+                ClassMember::Constructor(constructor) => {
+                    for param in &constructor.params {
+                        match param {
+                            ParamOrTsParamProp::Param(param) => param.decorators.visit_with(self),
+                            ParamOrTsParamProp::TsParamProp(param) => {
+                                param.decorators.visit_with(self)
+                            }
+                        }
+                    }
+                }
+                ClassMember::StaticBlock(_)
+                | ClassMember::TsIndexSignature(_)
+                | ClassMember::Empty(_) => {}
+            }
         }
     }
 }
@@ -1085,6 +1482,26 @@ impl Analyzer<'_> {
         };
         self.data
             .ensure_reference(reference, self.current_module_item_order)
+    }
+
+    /// Merges one binding site's [`ThisUsage`] into the answer for `id`.
+    ///
+    /// Only module-scope binding sites are recorded. Assigning an export inside a function makes
+    /// it live, and [`ImportMap::get_export_ident_maybe_uses_this`] answers true for any binding
+    /// that is not constant, so `usage` is not even computed there.
+    fn merge_this_usage(&mut self, id: Id, usage: impl FnOnce() -> ThisUsage) {
+        if self.state.is_in_fn() {
+            return;
+        }
+        let usage = usage();
+        match self.data.this_usage.entry(id) {
+            Entry::Occupied(mut e) => {
+                *e.get_mut() = e.get().merge(usage);
+            }
+            Entry::Vacant(e) => {
+                e.insert(usage);
+            }
+        }
     }
 
     fn register_assignment_scope(&mut self, id: Id) {
@@ -1402,8 +1819,25 @@ impl Visit for Analyzer<'_> {
             .insert(rcstr!("default"), (id.clone(), n.span));
         self.program_decl_usage
             .exports
-            .insert(rcstr!("default"), id);
-        n.visit_children_with(self);
+            .insert(rcstr!("default"), id.clone());
+        // A class is left unanswered: calling `ns.default()` throws, and `new ns.default()` never
+        // passes the namespace, so the answer cannot matter.
+        if let DefaultDecl::Fn(f) = &n.decl {
+            let unresolved_mark = self.unresolved_mark;
+            self.merge_this_usage(id.clone(), || {
+                function_this_usage(&f.function, unresolved_mark)
+            });
+        }
+        let is_decl = match &n.decl {
+            DefaultDecl::Fn(_) => true,
+            DefaultDecl::Class(c) => is_call_free_class(&c.class),
+            DefaultDecl::TsInterfaceDecl(_) => false,
+        };
+        if is_decl && self.state.is_module_eval() {
+            self.enter_top_level_decl(id, |this| n.visit_children_with(this));
+        } else {
+            n.visit_children_with(self);
+        }
     }
 
     fn visit_export_default_expr(&mut self, n: &ExportDefaultExpr) {
@@ -1430,8 +1864,20 @@ impl Visit for Analyzer<'_> {
             ),
         );
 
-        self.register_assignment_scope(default_id);
-        n.visit_children_with(self);
+        self.program_decl_usage
+            .exports
+            .insert(rcstr!("default"), default_id.clone());
+
+        self.register_assignment_scope(default_id.clone());
+        let unresolved_mark = self.unresolved_mark;
+        self.merge_this_usage(default_id.clone(), || {
+            value_this_usage(&n.expr, unresolved_mark)
+        });
+        if self.state.is_module_eval() && is_call_free_expr(&n.expr) {
+            self.enter_top_level_decl(default_id, |this| n.visit_children_with(this));
+        } else {
+            n.visit_children_with(self);
+        }
     }
 
     fn visit_export_named_specifier(&mut self, n: &ExportNamedSpecifier) {
@@ -1447,7 +1893,18 @@ impl Visit for Analyzer<'_> {
         self.program_decl_usage
             .exports
             .insert(exported, local.to_id());
-        n.visit_children_with(self);
+
+        // Exporting a local binding doesn't evaluate it, so don't visit it: `visit_ident` would
+        // record a top-level use, which keeps every import the binding uses even when the export
+        // is unused. The export is tracked through `program_decl_usage.exports` instead.
+        //
+        // An exported imported binding is still recorded as a top-level use of the import. Such an
+        // export becomes a reexport through the import's reference, and removing that reference
+        // based on the export usage breaks modules split by the side effect optimization (e.g. the
+        // `basic/async-chunk` and `wasm/simple` execution tests).
+        if self.data.get_binding(&local.to_id()).is_some() {
+            local.visit_with(self);
+        }
     }
 
     fn visit_export_default_specifier(&mut self, n: &ExportDefaultSpecifier) {
@@ -1503,6 +1960,16 @@ impl Visit for Analyzer<'_> {
             {
                 self.data.attributes.insert(callee_span.lo, attributes);
             }
+        }
+
+        // A direct eval (`eval(…)` or `(eval)(…)` calling the global `eval`). `(0, eval)(…)` is an
+        // indirect eval, which runs in the global scope.
+        if let Callee::Expr(callee) = &n.callee
+            && let Expr::Ident(ident) = callee.unwrap_parens()
+            && ident.sym == atom!("eval")
+            && is_unresolved(ident, self.unresolved_mark)
+        {
+            self.program_decl_usage.has_direct_eval = true;
         }
 
         n.visit_children_with(self);
@@ -1635,6 +2102,12 @@ impl Visit for Analyzer<'_> {
 
     fn visit_ident(&mut self, node: &Ident) {
         let id = node.to_id();
+        // A reference inside a function of a top level declaration is only evaluated when that
+        // function is called, which requires reading the declared binding. Any other reference is
+        // evaluated with the module. See `is_call_free_expr` for why the functions of a declaration
+        // can't be called while the declaration is evaluated.
+        let top_level = self.state.cur_top_level_decl_name().as_ref();
+        let deferred_top_level = top_level.filter(|_| self.state.is_in_fn());
         if let Some((esm_reference_index, _)) = self.data.get_binding(&id) {
             // An import binding
             let usage = self
@@ -1642,7 +2115,7 @@ impl Visit for Analyzer<'_> {
                 .import_usages
                 .entry(esm_reference_index)
                 .or_default();
-            if let Some(top_level) = self.state.cur_top_level_decl_name() {
+            if let Some(top_level) = deferred_top_level {
                 usage.add_usage(top_level);
             } else {
                 usage.make_side_effects();
@@ -1650,14 +2123,19 @@ impl Visit for Analyzer<'_> {
         } else {
             // A regular variable
             if !is_unresolved(node, self.unresolved_mark) {
-                if let Some(top_level) = self.state.cur_top_level_decl_name() {
-                    if &id != top_level {
-                        self.program_decl_usage
-                            .decl_usages
-                            .entry(id)
-                            .or_default()
-                            .add_usage(top_level);
-                    }
+                if top_level == Some(&id) {
+                    // The declaration itself
+                } else if let Some(top_level) = top_level {
+                    // Also when the declaration reads the binding while it is evaluated
+                    // (`const alias = impl`, `class Sub extends Base {}`): such a declaration is
+                    // call-free, so the read only copies or compares the value and runs none of
+                    // its code. The binding is only used if the declaration is. Imports are
+                    // different: reading a removed import throws.
+                    self.program_decl_usage
+                        .decl_usages
+                        .entry(id)
+                        .or_default()
+                        .add_usage(top_level);
                 } else {
                     self.program_decl_usage
                         .decl_usages
@@ -1677,9 +2155,71 @@ impl Visit for Analyzer<'_> {
     }
 
     fn visit_fn_decl(&mut self, node: &FnDecl) {
-        self.enter_top_level_decl(&node.ident, |this| {
+        let unresolved_mark = self.unresolved_mark;
+        self.merge_this_usage(node.ident.to_id(), || {
+            function_this_usage(&node.function, unresolved_mark)
+        });
+        self.enter_top_level_decl(node.ident.to_id(), |this| {
             node.visit_children_with(this);
         });
+    }
+
+    fn visit_class_decl(&mut self, node: &ClassDecl) {
+        if self.state.is_module_eval() && is_call_free_class(&node.class) {
+            self.enter_top_level_decl(node.ident.to_id(), |this| {
+                node.visit_children_with(this);
+            });
+        } else {
+            node.visit_children_with(self);
+        }
+    }
+
+    fn visit_var_decl(&mut self, node: &VarDecl) {
+        // `using` declarations aren't handled here: disposing them calls a method of the value
+        // when the module finishes evaluating.
+        for decl in &node.decls {
+            if self.state.is_module_eval()
+                && let Pat::Ident(binding) = &decl.name
+                && let Some(init) = &decl.init
+                && is_call_free_expr(init)
+            {
+                self.enter_top_level_decl(binding.to_id(), |this| decl.visit_with(this));
+            } else {
+                decl.visit_with(self);
+            }
+        }
+    }
+
+    fn visit_class_prop(&mut self, node: &ClassProp) {
+        if node.is_static {
+            node.visit_children_with(self);
+        } else {
+            node.key.visit_with(self);
+            node.decorators.visit_with(self);
+            // Instance fields are initialized when the class is instantiated, like the
+            // constructor.
+            self.enter_fn(|this| node.value.visit_with(this));
+        }
+    }
+
+    fn visit_private_prop(&mut self, node: &PrivateProp) {
+        if node.is_static {
+            node.visit_children_with(self);
+        } else {
+            node.key.visit_with(self);
+            node.decorators.visit_with(self);
+            self.enter_fn(|this| node.value.visit_with(this));
+        }
+    }
+
+    fn visit_auto_accessor(&mut self, node: &AutoAccessor) {
+        if node.is_static {
+            node.visit_children_with(self);
+        } else {
+            node.key.visit_with(self);
+            node.decorators.visit_with(self);
+            self.enter_fn(|this| node.value.visit_with(this));
+        }
     }
 
     fn visit_decl(&mut self, node: &Decl) {
@@ -1709,10 +2249,51 @@ impl Visit for Analyzer<'_> {
 
     fn visit_var_declarator(&mut self, node: &VarDeclarator) {
         self.record_require_usage_var(node);
+        // A declarator without an initializer assigns nothing, so it contributes nothing.
+        if let Some(init) = &node.init {
+            let unresolved_mark = self.unresolved_mark;
+            if let Pat::Ident(binding) = &node.name {
+                self.merge_this_usage(binding.to_id(), || value_this_usage(init, unresolved_mark));
+            } else {
+                // A destructuring pattern binds values this analysis does not track through.
+                for id in find_pat_ids::<_, Id>(&node.name) {
+                    self.merge_this_usage(id, || ThisUsage::MaybeUsingThis);
+                }
+            }
+        }
+        node.visit_children_with(self);
+    }
+
+    fn visit_for_in_stmt(&mut self, node: &ForInStmt) {
+        // The loop head assigns each name it binds without an assignment expression.
+        for id in find_pat_ids::<_, Id>(&node.left) {
+            self.merge_this_usage(id, || ThisUsage::MaybeUsingThis);
+        }
+        node.visit_children_with(self);
+    }
+
+    fn visit_for_of_stmt(&mut self, node: &ForOfStmt) {
+        for id in find_pat_ids::<_, Id>(&node.left) {
+            self.merge_this_usage(id, || ThisUsage::MaybeUsingThis);
+        }
         node.visit_children_with(self);
     }
 
     fn visit_assign_expr(&mut self, node: &AssignExpr) {
+        // A plain `f = <value>` can be answered from the value. Anything else -- a compound
+        // assignment, or a destructuring pattern whose elements this analysis does not track
+        // through -- is opaque, so the names it binds fall back to "maybe".
+        if node.op == AssignOp::Assign
+            && let AssignTarget::Simple(SimpleAssignTarget::Ident(i)) = &node.left
+        {
+            let unresolved_mark = self.unresolved_mark;
+            self.merge_this_usage(i.to_id(), || value_this_usage(&node.right, unresolved_mark));
+        } else {
+            for id in find_pat_ids::<_, Id>(&node.left) {
+                self.merge_this_usage(id, || ThisUsage::MaybeUsingThis);
+            }
+        }
+
         if node.op == AssignOp::Assign
             && let AssignTarget::Simple(SimpleAssignTarget::Member(target)) = &node.left
             && is_module_dot_exports(target, self.unresolved_mark)

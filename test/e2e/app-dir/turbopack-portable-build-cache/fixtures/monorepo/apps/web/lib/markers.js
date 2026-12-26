@@ -1,4 +1,9 @@
 import { loaderMarker } from './loaded.marker.js'
+import {
+  fileDependencyMarker,
+  contextDependencyMarker,
+  missingDependencyMarker,
+} from './loaded.deps.js'
 import { resolveAliasMarker } from 'resolve-alias-target'
 // Resolved through the `paths` alias in `jsconfig.json`, outside of the app.
 import { jsconfigPathsMarker } from '@shared/paths-target.js'
@@ -9,6 +14,9 @@ import { workspaceMarker } from '@portable/ui'
 
 export const markers = [
   loaderMarker,
+  fileDependencyMarker,
+  contextDependencyMarker,
+  missingDependencyMarker,
   resolveAliasMarker,
   jsconfigPathsMarker,
   symlinkMarker,

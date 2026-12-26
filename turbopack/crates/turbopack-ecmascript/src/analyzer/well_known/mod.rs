@@ -5,10 +5,17 @@ pub mod require_context;
 
 use anyhow::Result;
 use either::Either;
-use smallvec::SmallVec;
-use turbo_rcstr::rcstr;
-use turbo_tasks::Vc;
-use turbopack_core::{compile_time_info::CompileTimeInfo, environment::Rendering};
+use smallvec::{SmallVec, smallvec};
+use turbo_rcstr::{RcStr, rcstr};
+use turbo_tasks::{ResolvedVc, Vc};
+use turbo_tasks_fs::FileSystemPath;
+use turbopack_core::{
+    compile_time_info::{
+        CompileTimeDefineValue, CompileTimeInfo, DefinableNameSegmentRef, DefinableNameSegmentRefs,
+    },
+    environment::Rendering,
+    target::CompileTarget,
+};
 use url::Url;
 
 use super::{
@@ -17,10 +24,58 @@ use super::{
 };
 use crate::analyzer::{Bump, BumpVec, RequireContextValue, ThreadLocal};
 
-pub async fn replace_well_known<'a>(
+/// What replacing well-known values needs to know about the environment. It's cached once per
+/// [`CompileTimeInfo`], so replacing a value never has to wait for anything.
+#[turbo_tasks::value]
+pub struct WellKnownEnvironment {
+    /// Whether Node.js builtin modules like `fs` are available, as well-known objects.
+    pub node_externals: bool,
+    compile_target: CompileTarget,
+    cwd: Option<FileSystemPath>,
+    rendering: Rendering,
+    hot_module_replacement_enabled: bool,
+    import_meta_env_base_url: RcStr,
+    /// The compile time define of `process.env.NODE_ENV`, which `import.meta.env` reports.
+    node_env: Option<RcStr>,
+}
+
+#[turbo_tasks::value_impl]
+impl WellKnownEnvironment {
+    #[turbo_tasks::function]
+    pub async fn read(compile_time_info: ResolvedVc<CompileTimeInfo>) -> Result<Vc<Self>> {
+        let compile_time_info = compile_time_info.await?;
+        let environment = compile_time_info.environment;
+        let node_env_key = DefinableNameSegmentRefs(smallvec![
+            DefinableNameSegmentRef::Name("process"),
+            DefinableNameSegmentRef::Name("env"),
+            DefinableNameSegmentRef::Name("NODE_ENV"),
+        ]);
+        let node_env = match compile_time_info
+            .defines
+            .get(&node_env_key)
+            .await?
+            .as_deref()
+        {
+            Some(CompileTimeDefineValue::String(s)) => Some(s.clone()),
+            _ => None,
+        };
+        Ok(Self {
+            node_externals: *environment.node_externals().await?,
+            compile_target: *environment.compile_target().await?,
+            cwd: environment.cwd().owned().await?,
+            rendering: *environment.rendering().await?,
+            hot_module_replacement_enabled: compile_time_info.hot_module_replacement_enabled,
+            import_meta_env_base_url: compile_time_info.import_meta_env_base_url.clone(),
+            node_env,
+        }
+        .cell())
+    }
+}
+
+pub fn replace_well_known<'a>(
     arena: &'a ThreadLocal<Bump>,
     value: JsValue<'a>,
-    compile_time_info: Vc<CompileTimeInfo>,
+    environment: &WellKnownEnvironment,
     allow_project_root_tracing: bool,
 ) -> Result<(JsValue<'a>, Modified)> {
     Ok(match value {
@@ -35,10 +90,9 @@ pub async fn replace_well_known<'a>(
                     kind,
                     JsValue::unknown_empty(false, rcstr!("this is not analyzed yet")),
                     args,
-                    compile_time_info,
+                    environment,
                     allow_project_root_tracing,
-                )
-                .await?,
+                )?,
                 Modified::Yes,
             )
         }
@@ -46,7 +100,7 @@ pub async fn replace_well_known<'a>(
             let JsValue::WellKnownObject(kind) = take(&mut *obj) else {
                 unreachable!()
             };
-            well_known_object_member(arena, kind, take(&mut *prop), compile_time_info).await?
+            well_known_object_member(arena, kind, take(&mut *prop), environment)
         }
         JsValue::Member(_, mut obj, mut prop) if matches!(&*obj, JsValue::WellKnownFunction(_)) => {
             let JsValue::WellKnownFunction(kind) = take(&mut *obj) else {
@@ -78,7 +132,7 @@ pub async fn replace_well_known<'a>(
         JsValue::Member(_, obj, prop)
             if matches!(&*obj, JsValue::FreeVar(name) if &**name == "module")
                 && prop.as_str() == Some("hot")
-                && compile_time_info.await?.hot_module_replacement_enabled =>
+                && environment.hot_module_replacement_enabled =>
         {
             (
                 JsValue::WellKnownObject(WellKnownObjectKind::ModuleHot),
@@ -186,12 +240,12 @@ pub fn replace_well_known_global<'a>(value: &mut JsValue<'a>, ignore: bool) -> b
     true
 }
 
-pub async fn well_known_function_call<'a>(
+pub fn well_known_function_call<'a>(
     arena: &'a ThreadLocal<Bump>,
     kind: WellKnownFunctionKind<'a>,
     _this: JsValue<'a>,
     args: BumpVec<'a, JsValue<'a>>,
-    compile_time_info: Vc<CompileTimeInfo>,
+    environment: &WellKnownEnvironment,
     allow_project_root_tracing: bool,
 ) -> Result<JsValue<'a>> {
     Ok(match kind {
@@ -215,25 +269,11 @@ pub async fn well_known_function_call<'a>(
             require_context_require_resolve(arena.get_or_default(), value, args)?
         }
         WellKnownFunctionKind::PathToFileUrl => path_to_file_url(arena.get_or_default(), args),
-        WellKnownFunctionKind::OsArch => compile_time_info
-            .environment()
-            .compile_target()
-            .await?
-            .arch
-            .as_str()
-            .into(),
-        WellKnownFunctionKind::OsPlatform => compile_time_info
-            .environment()
-            .compile_target()
-            .await?
-            .platform
-            .as_str()
-            .into(),
+        WellKnownFunctionKind::OsArch => environment.compile_target.arch.as_str().into(),
+        WellKnownFunctionKind::OsPlatform => environment.compile_target.platform.as_str().into(),
         WellKnownFunctionKind::ProcessCwd => {
-            if allow_project_root_tracing
-                && let Some(cwd) = &*compile_time_info.environment().cwd().await?
-            {
-                format!("/ROOT/{}", cwd.path).into()
+            if allow_project_root_tracing && let Some(cwd) = &environment.cwd {
+                crate::references::as_abs_path(cwd.clone()).into()
             } else {
                 JsValue::unknown(
                     JsValue::call_from_parts(
@@ -246,13 +286,9 @@ pub async fn well_known_function_call<'a>(
                 )
             }
         }
-        WellKnownFunctionKind::OsEndianness => compile_time_info
-            .environment()
-            .compile_target()
-            .await?
-            .endianness
-            .as_str()
-            .into(),
+        WellKnownFunctionKind::OsEndianness => {
+            environment.compile_target.endianness.as_str().into()
+        }
         WellKnownFunctionKind::NodeExpress => {
             JsValue::WellKnownObject(WellKnownObjectKind::NodeExpressApp)
         }
@@ -773,16 +809,16 @@ fn well_known_function_member<'a>(
     (new_value, Modified::Yes)
 }
 
-async fn well_known_object_member<'a>(
+fn well_known_object_member<'a>(
     arena: &'a ThreadLocal<Bump>,
     kind: WellKnownObjectKind,
     prop: JsValue<'a>,
-    compile_time_info: Vc<CompileTimeInfo>,
-) -> Result<(JsValue<'a>, Modified)> {
+    environment: &WellKnownEnvironment,
+) -> (JsValue<'a>, Modified) {
     let new_value = match kind {
         WellKnownObjectKind::ObjectConstructor => global_object(arena.get_or_default(), prop),
         WellKnownObjectKind::PathModule | WellKnownObjectKind::PathModuleDefault => {
-            path_module_member(arena, kind, prop, compile_time_info).await?
+            path_module_member(arena, kind, prop, environment)
         }
         WellKnownObjectKind::FsModule
         | WellKnownObjectKind::FsModuleDefault
@@ -812,7 +848,7 @@ async fn well_known_object_member<'a>(
             os_module_member(arena.get_or_default(), kind, prop)
         }
         WellKnownObjectKind::NodeProcessModule | WellKnownObjectKind::NodeProcessModuleDefault => {
-            node_process_member(arena, kind, prop, compile_time_info).await?
+            node_process_member(arena, kind, prop, environment)
         }
         WellKnownObjectKind::NodeProcessEnv => {
             let method = prop.as_str().and_then(object_prototype_method);
@@ -833,14 +869,14 @@ async fn well_known_object_member<'a>(
                     ))
                 }
                 None => {
-                    return Ok((
+                    return (
                         JsValue::member(
                             arena.get_or_default(),
                             JsValue::WellKnownObject(kind),
                             prop,
                         ),
                         Modified::No,
-                    ));
+                    );
                 }
             }
         }
@@ -860,7 +896,7 @@ async fn well_known_object_member<'a>(
         WellKnownObjectKind::ImportMeta => match prop.as_str() {
             Some("env") => JsValue::WellKnownObject(WellKnownObjectKind::ImportMetaEnv),
             // import.meta.turbopackHot is the ESM equivalent of module.hot for HMR
-            Some("turbopackHot") if compile_time_info.await?.hot_module_replacement_enabled => {
+            Some("turbopackHot") if environment.hot_module_replacement_enabled => {
                 JsValue::WellKnownObject(WellKnownObjectKind::ModuleHot)
             }
             // import.meta.glob is the Vite-compatible glob import.
@@ -868,19 +904,16 @@ async fn well_known_object_member<'a>(
             // not supported. Users should migrate to import.meta.glob('...', { eager: true }).
             Some("glob") => JsValue::WellKnownFunction(WellKnownFunctionKind::ImportMetaGlob),
             _ => {
-                return Ok((
+                return (
                     JsValue::member(arena.get_or_default(), JsValue::WellKnownObject(kind), prop),
                     Modified::No,
-                ));
+                );
             }
         },
         WellKnownObjectKind::ImportMetaEnv => {
-            let compile_time_info = compile_time_info.await?;
-            let mode = compile_time_info
-                .defines
-                .read_process_env(rcstr!("NODE_ENV"))
-                .owned()
-                .await?
+            let mode = environment
+                .node_env
+                .clone()
                 .unwrap_or_else(|| rcstr!("development"));
             let is_prod = mode == "production";
 
@@ -888,23 +921,21 @@ async fn well_known_object_member<'a>(
                 Some("MODE") => JsValue::from(mode),
                 Some("PROD") => JsValue::from(ConstantValue::from(is_prod)),
                 Some("DEV") => JsValue::from(ConstantValue::from(!is_prod)),
-                Some("BASE_URL") => {
-                    JsValue::from(compile_time_info.import_meta_env_base_url.clone())
-                }
+                Some("BASE_URL") => JsValue::from(environment.import_meta_env_base_url.clone()),
                 Some("SSR") => JsValue::from(ConstantValue::from(matches!(
-                    *compile_time_info.environment.rendering().await?,
+                    environment.rendering,
                     Rendering::Server
                 ))),
                 Some(_) => JsValue::Constant(ConstantValue::Undefined),
                 None => {
-                    return Ok((
+                    return (
                         JsValue::member(
                             arena.get_or_default(),
                             JsValue::WellKnownObject(kind),
                             prop,
                         ),
                         Modified::No,
-                    ));
+                    );
                 }
             }
         }
@@ -912,7 +943,7 @@ async fn well_known_object_member<'a>(
             Some("accept") => JsValue::WellKnownFunction(WellKnownFunctionKind::ModuleHotAccept),
             Some("decline") => JsValue::WellKnownFunction(WellKnownFunctionKind::ModuleHotDecline),
             _ => {
-                return Ok((
+                return (
                     JsValue::unknown(
                         JsValue::member(
                             arena.get_or_default(),
@@ -923,7 +954,7 @@ async fn well_known_object_member<'a>(
                         rcstr!("unsupported property on module.hot"),
                     ),
                     Modified::Yes,
-                ));
+                );
             }
         },
         WellKnownObjectKind::Navigator => match prop.as_str() {
@@ -931,10 +962,10 @@ async fn well_known_object_member<'a>(
                 JsValue::WellKnownObject(WellKnownObjectKind::NavigatorServiceWorker)
             }
             _ => {
-                return Ok((
+                return (
                     JsValue::member(arena.get_or_default(), JsValue::WellKnownObject(kind), prop),
                     Modified::No,
-                ));
+                );
             }
         },
         WellKnownObjectKind::NavigatorServiceWorker => match prop.as_str() {
@@ -942,21 +973,21 @@ async fn well_known_object_member<'a>(
                 JsValue::WellKnownFunction(WellKnownFunctionKind::ServiceWorkerRegister)
             }
             _ => {
-                return Ok((
+                return (
                     JsValue::member(arena.get_or_default(), JsValue::WellKnownObject(kind), prop),
                     Modified::No,
-                ));
+                );
             }
         },
         #[allow(unreachable_patterns)]
         _ => {
-            return Ok((
+            return (
                 JsValue::member(arena.get_or_default(), JsValue::WellKnownObject(kind), prop),
                 Modified::No,
-            ));
+            );
         }
     };
-    Ok((new_value, Modified::Yes))
+    (new_value, Modified::Yes)
 }
 
 fn global_object<'a>(arena: &'a Bump, prop: JsValue<'a>) -> JsValue<'a> {
@@ -992,13 +1023,13 @@ fn global_object<'a>(arena: &'a Bump, prop: JsValue<'a>) -> JsValue<'a> {
     }
 }
 
-async fn path_module_member<'a>(
+fn path_module_member<'a>(
     arena: &'a ThreadLocal<Bump>,
     kind: WellKnownObjectKind,
     prop: JsValue<'a>,
-    compile_time_info: Vc<CompileTimeInfo>,
-) -> Result<JsValue<'a>> {
-    Ok(match (kind, prop.as_str()) {
+    environment: &WellKnownEnvironment,
+) -> JsValue<'a> {
+    match (kind, prop.as_str()) {
         (.., Some("join")) => JsValue::WellKnownFunction(WellKnownFunctionKind::PathJoin),
         (.., Some("dirname")) => JsValue::WellKnownFunction(WellKnownFunctionKind::PathDirname),
         (.., Some("resolve")) => {
@@ -1007,13 +1038,7 @@ async fn path_module_member<'a>(
                 arena.get_or_default().alloc(JsValue::from("")),
             ))
         }
-        (.., Some("sep")) => compile_time_info
-            .environment()
-            .compile_target()
-            .await?
-            .platform
-            .path_separator()
-            .into(),
+        (.., Some("sep")) => environment.compile_target.platform.path_separator().into(),
         (WellKnownObjectKind::PathModule, Some("default")) => {
             JsValue::WellKnownObject(WellKnownObjectKind::PathModuleDefault)
         }
@@ -1026,7 +1051,7 @@ async fn path_module_member<'a>(
             true,
             rcstr!("unsupported property on Node.js path module"),
         ),
-    })
+    }
 }
 
 fn fs_module_member<'a>(
@@ -1240,30 +1265,18 @@ fn os_module_member<'a>(
     }
 }
 
-async fn node_process_member<'a>(
+fn node_process_member<'a>(
     arena: &'a ThreadLocal<Bump>,
     kind: WellKnownObjectKind,
     prop: JsValue<'a>,
-    compile_time_info: Vc<CompileTimeInfo>,
-) -> Result<JsValue<'a>> {
-    Ok(match (&kind, prop.as_str()) {
+    environment: &WellKnownEnvironment,
+) -> JsValue<'a> {
+    match (&kind, prop.as_str()) {
         (WellKnownObjectKind::NodeProcessModule, Some("default")) => {
             JsValue::WellKnownObject(WellKnownObjectKind::NodeProcessModuleDefault)
         }
-        (.., Some("arch")) => compile_time_info
-            .environment()
-            .compile_target()
-            .await?
-            .arch
-            .as_str()
-            .into(),
-        (.., Some("platform")) => compile_time_info
-            .environment()
-            .compile_target()
-            .await?
-            .platform
-            .as_str()
-            .into(),
+        (.., Some("arch")) => environment.compile_target.arch.as_str().into(),
+        (.., Some("platform")) => environment.compile_target.platform.as_str().into(),
         (.., Some("cwd")) => JsValue::WellKnownFunction(WellKnownFunctionKind::ProcessCwd),
         (.., Some("argv")) => JsValue::WellKnownObject(WellKnownObjectKind::NodeProcessArgv),
         (.., Some("env")) => JsValue::WellKnownObject(WellKnownObjectKind::NodeProcessEnv),
@@ -1272,7 +1285,7 @@ async fn node_process_member<'a>(
             true,
             rcstr!("unsupported property on Node.js process object"),
         ),
-    })
+    }
 }
 
 /// The `Object.prototype` methods that are modeled as well-known functions. They are also

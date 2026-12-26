@@ -653,15 +653,15 @@ function registerPageLoadErrorCases(next: NextInstance, basePath: string) {
 
         await retry(async () => {
           await browser.refresh()
-          await waitFor(2000)
           const text = await getBrowserBodyText(browser)
           if (text.includes('Hello')) {
             throw new Error('waiting')
           }
+          await waitForRedbox(browser)
           return expect(await getRedboxSource(browser)).toMatch(
             /an-expected-error-in-gip/
           )
-        })
+        }, 10_000)
       }
     )
   })
@@ -685,14 +685,14 @@ function registerPageLoadErrorCases(next: NextInstance, basePath: string) {
 
     await retry(async () => {
       await browser.refresh()
-      await waitFor(2000)
       const text = await getBrowserBodyText(browser)
       if (text.includes('Hello')) {
         throw new Error('waiting')
       }
+      await waitForRedbox(browser)
       return expect(await getRedboxSource(browser)).toMatch(
         /an-expected-error-in-gip/
       )
-    })
+    }, 10_000)
   })
 }

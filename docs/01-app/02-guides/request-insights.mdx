@@ -84,9 +84,8 @@ If your app or database client emits [OpenTelemetry](/docs/app/guides/open-telem
 export async function register() {
   if (process.env.NEXT_RUNTIME === 'nodejs') {
     const { NodeTracerProvider } = await import('@opentelemetry/sdk-trace-node')
-    const { createRequestInsightsSpanProcessor } = await import(
-      'next/experimental/request-insights'
-    )
+    const { createRequestInsightsSpanProcessor } =
+      await import('next/experimental/request-insights')
 
     new NodeTracerProvider({
       spanProcessors: [createRequestInsightsSpanProcessor()],
@@ -99,9 +98,8 @@ export async function register() {
 export async function register() {
   if (process.env.NEXT_RUNTIME === 'nodejs') {
     const { NodeTracerProvider } = await import('@opentelemetry/sdk-trace-node')
-    const { createRequestInsightsSpanProcessor } = await import(
-      'next/experimental/request-insights'
-    )
+    const { createRequestInsightsSpanProcessor } =
+      await import('next/experimental/request-insights')
 
     new NodeTracerProvider({
       spanProcessors: [createRequestInsightsSpanProcessor()],

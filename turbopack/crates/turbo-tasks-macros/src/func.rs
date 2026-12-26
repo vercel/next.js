@@ -842,6 +842,9 @@ pub struct FunctionArguments {
     /// when restored from persistent cache because they depend on external state (filesystem,
     /// environment, network) that may change between sessions.
     pub session_dependent: Option<Span>,
+    /// Should cell contents produced by this function be omitted from the persistent cache? Use
+    /// this for cheap interning functions whose cells can be recomputed from persisted inputs.
+    pub skip_cell_serialization: Option<Span>,
     /// Set by `#[turbo_tasks::plain_function]` instead of `#[turbo_tasks::function]`: calls run
     /// the body inside the calling task, instead of in a task of its own. Only supported on trait
     /// methods, where it keeps dynamic dispatch without creating a task.
@@ -886,11 +889,14 @@ impl Parse for FunctionArguments {
                 ("session_dependent", Meta::Path(_)) => {
                     parsed_args.session_dependent = Some(meta.span());
                 }
+                ("skip_cell_serialization", Meta::Path(_)) => {
+                    parsed_args.skip_cell_serialization = Some(meta.span());
+                }
                 (_, meta) => {
                     return Err(syn::Error::new_spanned(
                         meta,
                         "unexpected token, expected one of: \"fs\", \"network\", \"operation\", \
-                         \"root\", or \"session_dependent\"",
+                         \"root\", \"session_dependent\", or \"skip_cell_serialization\"",
                     ));
                 }
             }
@@ -1236,6 +1242,7 @@ pub struct NativeFn {
     pub filter_trait_call_args: Option<FilterTraitCallArgsTokens>,
     pub is_root: bool,
     pub is_session_dependent: bool,
+    pub is_skip_cell_serialization: bool,
 }
 
 impl NativeFn {
@@ -1249,6 +1256,7 @@ impl NativeFn {
             filter_trait_call_args,
             is_root,
             is_session_dependent,
+            is_skip_cell_serialization,
         } = self;
 
         let task_fn = if *is_method && *is_self_used {
@@ -1294,6 +1302,7 @@ impl NativeFn {
                     &#task_fn,
                     #is_root,
                     #is_session_dependent,
+                    #is_skip_cell_serialization,
                 )
             }
         }

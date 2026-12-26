@@ -17,6 +17,10 @@ tagVersionPrefix: ''
 verifyDepsBeforeRun: false
 publicHoistPattern:
   - '*eslint*'
+# The private root uses workspace peers for next, @next/mcp and
+# @next/third-parties. Install their local links for tests and the CLI without
+# making all of packages/next an input to every Turbo task.
+autoInstallPeers: true
 allowBuilds:
   '@ast-grep/cli': true
   '@datadog/native-appsec': false
@@ -93,8 +97,14 @@ packageExtensions:
   eslint-plugin-react-hooks@0.0.0-experimental-6de32a5a-20250822:
     dependencies:
       '@babel/plugin-proposal-private-methods': ^7.18.6
+  # remark-mdx imports Processor from unified in its type declarations.
+  remark-mdx@3.1.1:
+    dependencies:
+      unified: 11.0.5
 
 patchedDependencies:
+  # Node 20.9 can't load TS 7's extensionless ESM bin. Use the JS entry it imports.
+  typescript@7.0.2: patches/typescript@7.0.2.patch
   webpack-sources@3.2.3: patches/webpack-sources@3.2.3.patch
   stacktrace-parser@0.1.10: patches/stacktrace-parser@0.1.10.patch
   taskr@1.1.0: patches/taskr@1.1.0.patch

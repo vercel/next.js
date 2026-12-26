@@ -1,8 +1,8 @@
 /**
  * ESLint rule: require-disable-reason
- * Requires a reason on every eslint-disable comment that turns off one of the
- * configured rules, and forbids turning those rules off for a range of lines
- * or a whole file.
+ * Requires a reason on every ESLint or Oxlint disable comment that turns off
+ * one of the configured rules, and forbids turning those rules off for a range
+ * of lines or a whole file.
  *
  * The reason goes in the comments directly above the disable comment:
  *
@@ -21,13 +21,17 @@
  * the rest of the file, so it can't be reported here.
  */
 
-// Matches the directive at the start of a comment, the same way ESLint does.
-const DIRECTIVE_PATTERN = /^\s*(eslint-disable(?:-next-line|-line)?)(?:\s|$)/u
+// Match the linter and the directive at the start of a comment.
+const DIRECTIVE_PATTERN =
+  /^\s*(eslint|oxlint)-(disable(?:-next-line|-line)?)(?=\s|$)/u
 // ESLint splits the reason off the directive at the first ` -- `.
-const REASON_SEPARATOR = /\s-{2,}\s/u
+const ESLINT_REASON_SEPARATOR = /\s-{2,}\s/u
+// Oxlint splits the reason off at any `--` or a whitespace-bounded `-`.
+const OXLINT_REASON_SEPARATOR = /-{2,}|\s-\s/u
 // Comments that are instructions to a tool rather than prose, so they can't
 // be the reason for a disable comment below them.
-const TOOL_COMMENT_PATTERN = /^\s*(?:eslint|@ts-|prettier-ignore|istanbul|c8)/u
+const TOOL_COMMENT_PATTERN =
+  /^\s*(?:eslint|oxlint|@ts-|oxfmt-ignore|prettier-ignore|istanbul|c8)/u
 // Words that say nothing about why a rule is disabled. A reason made up only
 // of these (e.g. "TODO fix this") is rejected.
 const FILLER_WORDS = new Set([
@@ -61,37 +65,48 @@ const FILLER_WORDS = new Set([
 ])
 
 /**
- * Parses an ESLint disable directive out of a comment.
+ * Parses an ESLint or Oxlint disable directive out of a comment.
  * Returns `null` when the comment isn't one.
  */
-function parseDisableDirective(comment) {
-  const [directivePart, ...reasonParts] = comment.value.split(REASON_SEPARATOR)
-  const match = DIRECTIVE_PATTERN.exec(directivePart)
+function parseDisableDirective(comment, isOxlint) {
+  const match = DIRECTIVE_PATTERN.exec(comment.value)
   if (!match) {
     return null
   }
 
-  const kind = match[1]
-  // `// eslint-disable` is not a directive; only the block form is.
-  if (kind === 'eslint-disable' && comment.type !== 'Block') {
+  const [, linter, kind] = match
+  // ESLint only honors block range directives. Oxlint also honors both
+  // `// oxlint-disable` and `// eslint-disable`.
+  if (
+    kind === 'disable' &&
+    comment.type !== 'Block' &&
+    linter === 'eslint' &&
+    !isOxlint
+  ) {
     return null
   }
 
-  const ruleNames = directivePart
-    .slice(match[0].length)
-    .split(',')
+  const useOxlintSyntax = isOxlint || linter === 'oxlint'
+  const rest = comment.value.slice(match[0].length)
+  const separator = (
+    useOxlintSyntax ? OXLINT_REASON_SEPARATOR : ESLINT_REASON_SEPARATOR
+  ).exec(rest)
+  const ruleListPart = separator ? rest.slice(0, separator.index) : rest
+  const inlineReason = separator
+    ? rest.slice(separator.index + separator[0].length).trim()
+    : ''
+  const ruleNames = ruleListPart
+    .split(useOxlintSyntax ? /[,\s]+/u : ',')
     .map((name) => name.trim())
     .filter(Boolean)
-  const inlineReason =
-    reasonParts.length > 0 ? reasonParts.join(' -- ').trim() : ''
 
-  return { kind, ruleNames, inlineReason }
+  return { linter, kind, ruleNames, inlineReason }
 }
 
 /**
  * Whether a comment is the only thing on its lines, apart from the `{` and
- * `}` that wrap a comment in JSX, or the `?` or `:` that prettier puts before
- * a comment on a ternary branch.
+ * `}` that wrap a comment in JSX, or the `?` or `:` before a comment on
+ * a ternary branch.
  */
 function isOnOwnLine(comment, lines) {
   const before = lines[comment.loc.start.line - 1].slice(
@@ -126,12 +141,12 @@ function getReasonAbove(comments, index, lines) {
 
 /**
  * Collects the reason given for a directive: the comments above an
- * `eslint-disable-next-line` that sits on its own line, plus any ` -- ` text.
+ * `disable-next-line` that sits on its own line, plus any ` -- ` text.
  */
 function getReason(directive, comments, index, lines) {
   const comment = comments[index]
   const reasonAbove =
-    directive.kind === 'eslint-disable-next-line' && isOnOwnLine(comment, lines)
+    directive.kind === 'disable-next-line' && isOnOwnLine(comment, lines)
       ? getReasonAbove(comments, index, lines)
       : ''
   return [reasonAbove, directive.inlineReason].filter(Boolean).join(' ')
@@ -158,7 +173,7 @@ function isVagueReason(reason) {
  * Returns the message id to report for a directive, or `null` if it's fine.
  */
 function getProblem(directive, reason) {
-  if (directive.kind === 'eslint-disable') {
+  if (directive.kind === 'disable') {
     return 'rangeDisable'
   }
   if (reason === '') {
@@ -179,7 +194,7 @@ module.exports = {
     type: 'suggestion',
     docs: {
       description:
-        'Require a reason on eslint-disable comments for the configured rules, and only allow disabling them one line at a time.',
+        'Require a reason on ESLint or Oxlint disable comments for the configured rules, and only allow disabling them one line at a time.',
       recommended: true,
     },
     schema: [
@@ -199,24 +214,25 @@ module.exports = {
     messages: {
       missingReason:
         'Say why `{{rules}}` is disabled here, in a comment directly above: ' +
-        '`// <reason>` followed by `// eslint-disable-next-line {{rules}}`. ' +
-        'A trailing `eslint-disable-line` takes the reason after ` -- ` instead.',
+        '`// <reason>` followed by `// {{linter}}-disable-next-line {{rules}}`. ' +
+        'A trailing `{{linter}}-disable-line` takes the reason after ` -- ` instead.',
       vagueReason:
         'The reason for disabling `{{rules}}` should say why it is needed here, not only that it is a TODO.',
       rangeDisable:
-        'Disable `{{rules}}` one line at a time with `eslint-disable-next-line` or `eslint-disable-line`, each with a reason.',
+        'Disable `{{rules}}` one line at a time with `{{linter}}-disable-next-line` or `{{linter}}-disable-line`, each with a reason.',
     },
   },
 
   create(context) {
     const guardedRules = new Set(context.options[0].rules)
+    const isOxlint = context.languageOptions?.parser?.name === 'oxlint'
 
     return {
       Program() {
         const { lines } = context.sourceCode
         const comments = context.sourceCode.getAllComments()
         for (const [index, comment] of comments.entries()) {
-          const directive = parseDisableDirective(comment)
+          const directive = parseDisableDirective(comment, isOxlint)
           if (
             !directive ||
             !disablesGuardedRule(directive.ruleNames, guardedRules)
@@ -233,7 +249,11 @@ module.exports = {
                     .filter((name) => guardedRules.has(name))
                     .join(', ')
                 : [...guardedRules].join(', ')
-            context.report({ loc: comment.loc, messageId, data: { rules } })
+            context.report({
+              loc: comment.loc,
+              messageId,
+              data: { rules, linter: directive.linter },
+            })
           }
         }
       },

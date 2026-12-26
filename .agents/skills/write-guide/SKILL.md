@@ -81,8 +81,8 @@ You now know how to {summary}.
 
 Next, learn how to:
 
-- [Related guide 1]()
-- [Related guide 2]()
+- [Related guide 1](<>)
+- [Related guide 2](<>)
 ````
 
 ### Workflow

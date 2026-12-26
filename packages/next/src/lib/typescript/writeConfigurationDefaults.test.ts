@@ -1,9 +1,9 @@
 import { mkdtemp, writeFile, readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-// eslint-disable-next-line import/no-extraneous-dependencies
+// oxlint-disable-next-line import-js/no-extraneous-dependencies
 import ts from 'typescript'
-// eslint-disable-next-line import/no-extraneous-dependencies
+// oxlint-disable-next-line import-js/no-extraneous-dependencies
 import stripAnsi from 'strip-ansi'
 import { writeConfigurationDefaults } from './writeConfigurationDefaults'
 
@@ -166,6 +166,77 @@ describe('writeConfigurationDefaults()', () => {
       expect(stripAnsi(consoleLogSpy.mock.calls.flat().join('\n'))).toContain(
         '- moduleResolution was set to bundler (to match modern bundler resolution)'
       )
+    })
+
+    it('does not insert deprecated esModuleInterop for TypeScript 7+', async () => {
+      await writeFile(
+        tsConfigPath,
+        JSON.stringify({ compilerOptions: { module: 'esnext' } }),
+        { encoding: 'utf8' }
+      )
+
+      await writeConfigurationDefaults(
+        '7.1.2',
+        tsConfigPath,
+        isFirstTimeSetup,
+        hasAppDir,
+        distDir,
+        hasPagesDir,
+        experimentalStrictRouteTypes
+      )
+
+      const tsConfig = JSON.parse(
+        await readFile(tsConfigPath, { encoding: 'utf8' })
+      )
+
+      expect(tsConfig.compilerOptions.esModuleInterop).toBeUndefined()
+      expect(
+        stripAnsi(consoleLogSpy.mock.calls.flat().join('\n'))
+      ).not.toContain('esModuleInterop')
+    })
+
+    it('does not rewrite an already-valid TypeScript 7 tsconfig without esModuleInterop', async () => {
+      const initialConfig =
+        JSON.stringify(
+          {
+            compilerOptions: {
+              target: 'ES2017',
+              lib: ['dom', 'dom.iterable', 'esnext'],
+              allowJs: true,
+              skipLibCheck: true,
+              strict: true,
+              noEmit: true,
+              module: 'esnext',
+              moduleResolution: 'bundler',
+              resolveJsonModule: true,
+              isolatedModules: true,
+              jsx: 'react-jsx',
+              incremental: true,
+              plugins: [{ name: 'next' }],
+            },
+            include: ['next-env.d.ts', '**/*.ts', '**/*.tsx'],
+            exclude: ['node_modules'],
+          },
+          null,
+          2
+        ) + '\n'
+
+      await writeFile(tsConfigPath, initialConfig, { encoding: 'utf8' })
+
+      await writeConfigurationDefaults(
+        '7.0.0-dev.20260701',
+        tsConfigPath,
+        isFirstTimeSetup,
+        hasAppDir,
+        distDir,
+        hasPagesDir,
+        experimentalStrictRouteTypes
+      )
+
+      expect(await readFile(tsConfigPath, { encoding: 'utf8' })).toBe(
+        initialConfig
+      )
+      expect(consoleLogSpy).not.toHaveBeenCalled()
     })
 
     describe('with tsconfig extends', () => {

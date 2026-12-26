@@ -18,13 +18,14 @@ use turbopack_core::{
         SourceMapSourceType, UnusedReferences, UrlBehavior, chunk_id_strategy::ModuleIdStrategy,
     },
     compile_time_info::{CompileTimeDefines, CompileTimeInfo, FreeVarReference, FreeVarReferences},
+    emitted_output::EmittedFilesLocation,
     environment::{BrowserEnvironment, Environment, ExecutionEnvironment},
     free_var_references,
     issue::IssueSeverity,
     module_graph::{
         binding_usage_info::OptionBindingUsageInfo, style_groups::StyleGroupsAlgorithm,
     },
-    resolve::{parse::Request, pattern::Pattern},
+    resolve::{options::ResolveOptions, parse::Request, pattern::Pattern},
     source_map::{OptionSourceMapType, SourceMapGenerationOptions},
 };
 use turbopack_css::chunk::CssChunkType;
@@ -38,7 +39,10 @@ use turbopack_node::{
     execution_context::ExecutionContext,
     transforms::postcss::{PostCssConfigLocation, PostCssTransformOptions},
 };
-use turbopack_resolve::resolve_options_context::{ResolveOptionsContext, TsConfigHandling};
+use turbopack_resolve::{
+    resolve::resolve_options,
+    resolve_options_context::{ResolveOptionsContext, TsConfigHandling},
+};
 
 use crate::{
     mode::NextMode,
@@ -151,12 +155,58 @@ pub async fn get_client_resolve_options_context(
     next_config: Vc<NextConfig>,
     execution_context: Vc<ExecutionContext>,
 ) -> Result<Vc<ResolveOptionsContext>> {
+    let provider_resolve_options = if next_config
+        .turbopack_module_federation(project_path.clone())
+        .await?
+        .remotes
+        .is_empty()
+    {
+        None
+    } else {
+        // Resolve providers with the client rules, but without the federation aliases
+        // that are about to be backed by these options.
+        let base_resolve_context = get_client_resolve_options_context_with_federation(
+            project_path.clone(),
+            ty.clone(),
+            mode,
+            next_config,
+            execution_context,
+            None,
+        );
+        let runtime_import_map = turbopack_ecmascript_runtime::turbopack_runtime_import_map()
+            .to_resolved()
+            .await?;
+        Some(
+            resolve_options(project_path.clone(), base_resolve_context)
+                .with_extended_import_map(*runtime_import_map),
+        )
+    };
+    Ok(get_client_resolve_options_context_with_federation(
+        project_path,
+        ty,
+        mode,
+        next_config,
+        execution_context,
+        provider_resolve_options,
+    ))
+}
+
+#[turbo_tasks::function]
+async fn get_client_resolve_options_context_with_federation(
+    project_path: FileSystemPath,
+    ty: ClientContextType,
+    mode: Vc<NextMode>,
+    next_config: Vc<NextConfig>,
+    execution_context: Vc<ExecutionContext>,
+    provider_resolve_options: Option<ResolvedVc<ResolveOptions>>,
+) -> Result<Vc<ResolveOptionsContext>> {
     let next_client_import_map = get_next_client_import_map(
         project_path.clone(),
         ty.clone(),
         next_config,
         mode,
         execution_context,
+        provider_resolve_options.map(|options| *options),
     )
     .to_resolved()
     .await?;
@@ -234,6 +284,7 @@ pub async fn get_client_module_options_context(
     next_config: Vc<NextConfig>,
     encryption_key: ResolvedVc<RcStr>,
     source_map_generation_options: Vc<SourceMapGenerationOptions>,
+    emitted_files_location: ResolvedVc<EmittedFilesLocation>,
 ) -> Result<Vc<ModuleOptionsContext>> {
     let next_mode = mode.await?;
     let resolve_options_context = get_client_resolve_options_context(
@@ -277,12 +328,22 @@ pub async fn get_client_module_options_context(
     // implicitly does by default.
     let mut foreign_conditions = loader_conditions.clone();
     foreign_conditions.insert(WebpackLoaderBuiltinCondition::Foreign);
-    let foreign_enable_webpack_loaders =
-        *webpack_loader_options(project_path.clone(), next_config, foreign_conditions).await?;
+    let foreign_enable_webpack_loaders = *webpack_loader_options(
+        project_path.clone(),
+        next_config,
+        foreign_conditions,
+        *emitted_files_location,
+    )
+    .await?;
 
     // Now creates a webpack rules that applies to all code.
-    let enable_webpack_loaders =
-        *webpack_loader_options(project_path.clone(), next_config, loader_conditions).await?;
+    let enable_webpack_loaders = *webpack_loader_options(
+        project_path.clone(),
+        next_config,
+        loader_conditions,
+        *emitted_files_location,
+    )
+    .await?;
 
     let module_fragments_enabled_for_user_code = *next_config
         .module_fragments_enabled_for_user_code(next_mode.is_development())
@@ -328,6 +389,7 @@ pub async fn get_client_module_options_context(
                 .await?,
         ),
         config_location: postcss_config_location,
+        emitted_files_location: Some(emitted_files_location),
         ..Default::default()
     };
     let postcss_foreign_transform_options = PostCssTransformOptions {
@@ -501,6 +563,7 @@ pub struct ClientChunkingContextOptions {
     pub nested_async_chunking: Vc<bool>,
     pub shared_runtime: Vc<bool>,
     pub external_browser_runtime: Vc<bool>,
+    pub support_module_federation: Vc<bool>,
     pub per_page_module_graph: Vc<bool>,
     pub lazy_dynamic_imports: Vc<bool>,
     pub debug_ids: Vc<bool>,
@@ -509,7 +572,7 @@ pub struct ClientChunkingContextOptions {
     pub css_url_suffix: Vc<Option<RcStr>>,
     pub hash_salt: ResolvedVc<RcStr>,
     pub cross_origin: Vc<CrossOrigin>,
-    pub chunk_loading_global: Vc<Option<RcStr>>,
+    pub chunk_loading_global: Vc<RcStr>,
     pub style_groups_algorithm: StyleGroupsAlgorithm,
     pub chunking_first_page_load_priority: Option<u32>,
     pub chunking_priority_boost_percent: Option<u32>,
@@ -556,6 +619,7 @@ pub async fn get_client_chunking_context(
         nested_async_chunking,
         shared_runtime,
         external_browser_runtime,
+        support_module_federation,
         per_page_module_graph,
         lazy_dynamic_imports,
         debug_ids,
@@ -605,6 +669,7 @@ pub async fn get_client_chunking_context(
     .current_chunk_method(CurrentChunkMethod::DocumentCurrentScript)
     .cross_origin(cross_origin_loading)
     .chunk_load_retry(NEXT_CHUNK_LOAD_RETRY)
+    .support_module_federation(*support_module_federation.await?)
     .export_usage(*export_usage.await?)
     .unused_references(unused_references.to_resolved().await?)
     .module_id_strategy(module_id_strategy.to_resolved().await?)
@@ -614,14 +679,11 @@ pub async fn get_client_chunking_context(
     .nested_async_availability(*nested_async_chunking.await?)
     .worker_forwarded_globals(worker_forwarded_globals())
     .hash_salt(hash_salt)
+    .chunk_loading_global(chunk_loading_global.owned().await?)
     .default_url_behavior(UrlBehavior {
         suffix: AssetSuffix::Inferred,
         static_suffix: css_url_suffix.to_resolved().await?,
     });
-
-    if let Some(g) = &*chunk_loading_global.await? {
-        builder = builder.chunk_loading_global(g.clone());
-    }
 
     // Per-page graphs each see only one page, so none of them can decide what the shared runtime
     // chunk may leave out.

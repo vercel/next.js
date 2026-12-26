@@ -18,13 +18,21 @@ Use this skill when running, adding, or debugging tests in the Next.js repo.
 The basic commands are in the root `AGENTS.md`. For flaky tests, read
 [flaky-tests.md](./flaky-tests.md).
 
+## Cloud runs with Storm (when available)
+
+Before bootstrapping a full local build or running multiple isolated test files locally, check whether Storm is set up: `command -v storm >/dev/null && storm doctor`.
+
+- When Storm is available, prefer `pnpm test-storm` (see `scripts/storm/AGENT_GUIDE.md`) for multi-file e2e/development/production runs (`--sandboxes <N>`), multi-mode verification (`--mode dev --mode start`), Rust/Turbopack edits, and CI-parity Linux checks. Storm applies your uncommitted edits on top of a prebuilt canary snapshot without needing a local `pnpm build` or `pnpm build-all`.
+- Keep fast unit tests (`pnpm test-unit`) and narrow single-file JS checks local when a warm watch build (`pnpm --filter=next dev`) is already running.
+- If `storm` is not installed or `storm doctor` fails (for example, external contributors or environments without Vercel team access), fall back to the local bootstrap and `pnpm test-*` commands below without attempting interactive logins.
+
 ## Bootstrap a fresh checkout
 
 1. Run `pnpm install --frozen-lockfile`. If you are deliberately building native
    bindings from source and the native postinstall fails, use
    `NEXT_SKIP_NATIVE_POSTINSTALL=1` (see `scripts/install-native.mjs`).
-2. Build JS with workspace dependencies: `pnpm build`. In a fresh checkout, a bare
-   `pnpm --filter=next build` can miss workspace outputs such as polyfills.
+2. Build JS with workspace dependencies: `pnpm build` (or `pnpm build --filter=next`
+   for `next` and its workspace prerequisites).
 3. Install the browser version that matches the repo's Playwright:
    `pnpm exec playwright install chromium`. A different Chromium can still fail
    with `Executable doesn't exist`.
@@ -106,8 +114,8 @@ needs to resolve the linked `next` package.
   `pnpm types-and-precompiled` when its clean-tree check is appropriate).
 - `pnpm lint-language` runs `alex` on Markdown files. After editing docs, run
   `pnpm exec alex <files> --quiet`.
-- CI checks the PR merged with current canary. If Prettier passes locally but
-  fails in CI, compare `.prettierignore` and the formatter config with canary.
+- CI checks the PR merged with current canary. If `pnpm format-check` passes locally
+  but fails in CI, compare `.oxfmtrc.jsonc` with canary.
 - Common test-file ESLint rules include `jest/no-standalone-expect` and
   `@typescript-eslint/prefer-as-const`.
 - Treat unexpected snapshot churn as a possible regression. Find the source of
@@ -118,3 +126,4 @@ needs to resolve the linked `next` package.
 - `$pr-status-triage` - CI failure triage and exact CI env reproduction
 - `$gate-tests` - `@gate` / `@force-gate` instead of skips
 - `$router-act` - deterministic client-router tests
+- `$storm-concurrency` - tuning Storm sandbox count and in-sandbox test concurrency (see also `scripts/storm/AGENT_GUIDE.md`)
