@@ -1,4 +1,54 @@
+import type { ReactElement } from 'react'
+import type { GetRasterizer } from 'next/dist/compiled/@vercel/og/types'
+import type { LegacyCompatibilityOptions } from 'next/dist/compiled/@vercel/og/satori'
+import {
+  DEFAULT_IMAGE_RESPONSE_LEGACY_COMPATIBILITY,
+  type ImageResponseLegacyCompatibilityConfig,
+} from './legacy-compatibility'
+
 type OgModule = typeof import('next/dist/compiled/@vercel/og')
+type OgImageResponseArgs = ConstructorParameters<OgModule['ImageResponse']>
+
+export type ImageResponseOptions = Omit<
+  NonNullable<OgImageResponseArgs[1]>,
+  'legacyCompatibility'
+> & {
+  /**
+   * The renderer used to convert the generated SVG to a PNG. Ignored when
+   * `rasterizer` is provided.
+   *
+   * Defaults to `'resvg'`. Do not use `'sharp'` when image sources are
+   * user-controlled. `'sharp'` is only available in the Node.js runtime;
+   * the Edge runtime always uses `'resvg'`. If `'sharp'` is selected but
+   * `sharp` is not installed, `'resvg'` is used instead.
+   *
+   * @default 'resvg'
+   */
+  renderer?: 'resvg' | 'sharp'
+  /**
+   * Experimental options for `ImageResponse`. These options may change or be
+   * removed in future versions.
+   */
+  experimental?: {
+    /**
+     * Per-image override for Satori's `legacyCompatibility` layout options.
+     * Pass an object to override individual options, or `false` to opt into
+     * all of Satori's browser-like layout defaults.
+     *
+     * Takes precedence over `experimental.imageResponseLegacyCompatibility`
+     * in `next.config.js`.
+     *
+     * @see https://github.com/vercel/satori#legacy-compatibility
+     */
+    imageResponse?: ImageResponseLegacyCompatibilityConfig
+  }
+}
+
+// Inlined from `experimental.imageResponseLegacyCompatibility` by the bundler.
+const configLegacyCompatibility: LegacyCompatibilityOptions =
+  (process.env.__NEXT_IMAGE_RESPONSE_LEGACY_COMPATIBILITY as
+    | LegacyCompatibilityOptions
+    | undefined) ?? DEFAULT_IMAGE_RESPONSE_LEGACY_COMPATIBILITY
 
 function importModule(): Promise<
   typeof import('next/dist/compiled/@vercel/og')
@@ -9,6 +59,10 @@ function importModule(): Promise<
       : 'next/dist/compiled/@vercel/og/index.node.js'
   )
 }
+
+// `@vercel/og` prefers `sharp` when it's installed, so select resvg explicitly.
+const getResvgRasterizer: GetRasterizer = async () =>
+  (await importModule()).getResvgRasterizer()
 
 // The Cache Components-specific caching path (and its React Flight and Node
 // stream dependencies) lives in a separate module that is only required for
@@ -42,7 +96,28 @@ if (
  */
 export class ImageResponse extends Response {
   public static displayName = 'ImageResponse'
-  constructor(...args: ConstructorParameters<OgModule['ImageResponse']>) {
+  constructor(element: ReactElement, options: ImageResponseOptions = {}) {
+    const { renderer, experimental, ...ogOptions } = options
+    const legacyCompatibility =
+      experimental?.imageResponse === false
+        ? {}
+        : {
+            ...configLegacyCompatibility,
+            ...experimental?.imageResponse,
+          }
+    // Resolve Next.js's defaults before the args reach the Cache Components
+    // path, so they're part of its cache key.
+    const args: OgImageResponseArgs = [
+      element,
+      {
+        ...ogOptions,
+        legacyCompatibility,
+        rasterizer:
+          ogOptions.rasterizer ??
+          (renderer === 'sharp' ? undefined : getResvgRasterizer),
+      },
+    ]
+
     // Under Cache Components, route the render through the cache so metadata
     // image routes can be statically prerendered. Otherwise stream the rendered
     // image directly from the underlying `@vercel/og` response.
@@ -70,8 +145,6 @@ export class ImageResponse extends Response {
             }
           },
         })
-
-    const options = args[1] || {}
 
     const headers = new Headers({
       'content-type': 'image/png',

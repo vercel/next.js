@@ -7,6 +7,8 @@ import type { ProxyMatcher } from './analysis/get-page-static-info'
 import type { Rewrite } from '../lib/load-custom-routes'
 import path from 'node:path'
 import { needsExperimentalReact } from '../lib/needs-experimental-react'
+import type { LegacyCompatibilityOptions } from 'next/dist/compiled/@vercel/og/satori'
+import { resolveImageResponseLegacyCompatibility } from '../server/og/legacy-compatibility'
 import { getBuildDistDir } from '../export/utils'
 import {
   getNextConfigEnv,
@@ -53,6 +55,7 @@ interface DefineEnv {
     | ProxyMatcher[]
     | BloomFilter
     | Partial<NextConfigComplete['images']>
+    | LegacyCompatibilityOptions
     | NextConfigComplete['cacheLife']
     | I18NDomains
     | I18NConfig
@@ -184,6 +187,10 @@ export function getDefineEnv({
     'process.env.__NEXT_EXPERIMENTAL_COLD_CACHE_BADGE': Boolean(
       config.experimental.coldCacheBadge
     ),
+    'process.env.__NEXT_IMAGE_RESPONSE_LEGACY_COMPATIBILITY':
+      resolveImageResponseLegacyCompatibility(
+        config.experimental.imageResponseLegacyCompatibility
+      ),
     'process.env.__NEXT_REQUEST_INSIGHTS':
       dev && !!config.experimental.requestInsights,
     'process.env.__NEXT_USE_CACHE': isUseCacheEnabled,
