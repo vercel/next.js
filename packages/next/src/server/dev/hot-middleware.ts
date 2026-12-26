@@ -233,7 +233,10 @@ export class WebpackHotMiddleware {
         devIndicatorServerState.disabledUntil = 0
       }
 
-      this.publish({
+      // Only the client that just connected needs to sync. Publishing to every
+      // client would make the ones that are already up to date compare their
+      // hash against this one and reload when it differs.
+      this.publishToClient(client, {
         type: HMR_MESSAGE_SENT_TO_BROWSER.SYNC,
         hash: stats.hash!,
         errors: [...(stats.errors || []), ...(middlewareStats.errors || [])],
