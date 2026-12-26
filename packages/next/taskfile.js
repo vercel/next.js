@@ -2442,11 +2442,16 @@ export async function next_compile(task, opts) {
 // ship each binary inside the matching @next/swc-* platform package. The file
 // names come from targets.json; the minimum Go version from its go.mod.
 export async function switchyard(task, opts) {
+  // The watch task reuses this process when the definition changes.
+  const generator =
+    require.resolve('./src/server/switchyard/contracts/generate.cjs')
+  delete require.cache[generator]
   // bootstrap/binary.ts reads this at runtime, with or without the binaries.
   await task
     .source('src/server/switchyard/targets.json')
     .target('dist/server/switchyard')
   if (nodeProcess.env.NEXT_BUILD_SWITCHYARD !== '1') {
+    require(generator)(true, false)
     return
   }
 
@@ -2471,6 +2476,7 @@ export async function switchyard(task, opts) {
     )
   }
 
+  require(generator)(true, true)
   const os = nodeProcess.platform
   const arch = targets.goArch[nodeProcess.arch]
   if (!targets.targets.some((t) => t.os === os && t.arch === arch)) {

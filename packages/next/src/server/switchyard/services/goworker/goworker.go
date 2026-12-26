@@ -4,7 +4,6 @@ package goworker
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"net"
@@ -16,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/vercel/next.js/packages/next/src/server/switchyard/contracts"
 	"github.com/vercel/next.js/packages/next/src/server/switchyard/httpserver"
 	"github.com/vercel/next.js/packages/next/src/server/switchyard/services"
 )
@@ -65,33 +65,22 @@ type Worker struct {
 	MatchedPath []string
 }
 
-// LoadSettings reads the settings from the route table: its "compress" and
-// "direct" fields.
-func LoadSettings(data []byte) (*Settings, error) {
-	var raw struct {
-		Compress bool `json:"compress"`
-		Direct   struct {
-			StripRequestHeaders        []string `json:"stripRequestHeaders"`
-			StripRequestHeaderPrefixes []string `json:"stripRequestHeaderPrefixes"`
-		} `json:"direct"`
-	}
-	if err := json.Unmarshal(data, &raw); err != nil {
-		return nil, err
-	}
+// LoadSettings prepares the worker header rules once for each table.
+func LoadSettings(compress bool, direct contracts.Direct) *Settings {
 	s := &Settings{}
 	s.strip = map[string]bool{}
-	for _, name := range raw.Direct.StripRequestHeaders {
+	for _, name := range direct.StripRequestHeaders {
 		s.strip[textproto.CanonicalMIMEHeaderKey(name)] = true
 	}
 	// Node always removes x-next-internal-* (proxyNativeRequest), so the
 	// prefix is stripped even from a table that doesn't list it.
 	s.stripPrefixes = []string{"X-Next-Internal-"}
-	for _, prefix := range raw.Direct.StripRequestHeaderPrefixes {
+	for _, prefix := range direct.StripRequestHeaderPrefixes {
 		// "x-next-internal-" → "X-Next-Internal-", how Go keys such headers.
 		s.stripPrefixes = append(s.stripPrefixes, textproto.CanonicalMIMEHeaderKey(prefix))
 	}
-	s.compress = raw.Compress
-	return s, nil
+	s.compress = compress
+	return s
 }
 
 // keepAlive is the Connection header Node's client sends the worker; Go's

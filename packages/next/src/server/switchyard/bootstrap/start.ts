@@ -16,7 +16,7 @@ import type {
   NativeRouteManager,
   NativeRouteWorkerEvent,
 } from '../../lib/native-route.external'
-import type { SwitchyardRouteTable } from '../router/table'
+import { writeTable } from '../contracts/table.generated'
 import { SWITCHYARD_ENV, SWITCHYARD_TOKEN_ENV } from './env'
 import { formatHostname } from '../../lib/format-hostname'
 import { printAndExit } from '../../lib/utils'
@@ -105,7 +105,7 @@ export async function startSwitchyard(
               ? `every request goes to Node (${table.reason})`
               : `${Object.keys(table.goExact).length + table.dynamic.filter((route) => route.go).length} route.go routes`
           )
-          front.send({ event: 'table', table })
+          front.send({ event: 'table', table: writeTable(table) })
           // A standalone app without route.go files omits the worker runtime,
           // even if goRoutes is enabled. Load it on the first invocation.
           return {
@@ -150,7 +150,7 @@ type SwitchyardProcess = {
   send: (
     message:
       | NativeRouteWorkerEvent
-      | { event: 'table'; table: SwitchyardRouteTable }
+      | { event: 'table'; table: ReturnType<typeof writeTable> }
   ) => void
 }
 
