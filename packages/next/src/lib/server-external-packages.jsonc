@@ -18,6 +18,8 @@
   "@prisma/client",
   "@react-pdf/renderer",
   // Native Node.js addons
+  "@rentnerkev/pdf",
+  // Native Node.js addons
   "@sentry/profiling-node",
   "@sparticuz/chromium",
   "@sparticuz/chromium-min",
