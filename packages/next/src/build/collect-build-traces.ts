@@ -29,6 +29,11 @@ import { getPrerenderManifestRoutePath } from '../shared/lib/page-path/prerender
 
 const debug = debugOriginal('next:build:build-traces')
 
+// End-anchored check so `makeIgnoreFn`'s substring matching (`contains: true`)
+// does not accidentally exclude runtime files like `cache.d.mts.js`.
+export const isDeclarationFile = (pathname: string) =>
+  /\.d\.[cm]?ts$/.test(pathname)
+
 export const makeIgnoreFn = (root: string, ignores: string[]) => {
   // pre compile the ignore globs
   const isMatch = picomatch(ignores, {
@@ -294,7 +299,6 @@ export async function collectBuildTraces({
       const serverIgnores = [
         ...sharedIgnores,
         '**/node_modules/react{,-dom,-dom-server-turbopack}/**/*.development.js',
-        '**/*.d.{ts,cts,mts}',
         '**/*.map',
         '**/next/dist/pages/**/*',
         ...(ciEnvironment.hasNextSupport
@@ -313,7 +317,9 @@ export async function collectBuildTraces({
               '**/node_modules/@next/safe-image-optimization*/**/*',
             ]),
       ].filter(nonNullable)
-      const serverIgnoreFn = makeIgnoreFn(root, serverIgnores)
+      const serverGlobIgnoreFn = makeIgnoreFn(root, serverIgnores)
+      const serverIgnoreFn = (pathname: string) =>
+        isDeclarationFile(pathname) || serverGlobIgnoreFn(pathname)
 
       const minimalServerIgnores = [
         ...serverIgnores,
@@ -321,7 +327,9 @@ export async function collectBuildTraces({
         '**/next/dist/server/web/sandbox/**/*',
         '**/next/dist/server/post-process.js',
       ]
-      const minimalServerIgnoreFn = makeIgnoreFn(root, minimalServerIgnores)
+      const minimalServerGlobIgnoreFn = makeIgnoreFn(root, minimalServerIgnores)
+      const minimalServerIgnoreFn = (pathname: string) =>
+        isDeclarationFile(pathname) || minimalServerGlobIgnoreFn(pathname)
 
       const routesIgnores = [
         ...sharedIgnores,

@@ -2471,6 +2471,7 @@ export async function next_compile(task, opts) {
       'nextbuild',
       'nextbuildjest',
       'nextbuildstatic',
+      'nextbuildstatic_esm',
       'nextbuild_esm',
       'next_devtools_entrypoint',
       'next_devtools_server',
@@ -2655,11 +2656,6 @@ export async function nextbuild_esm(task, opts) {
         '**/fixture/**',
         '**/tests/**',
         '**/jest/**',
-        '**/babel/**',
-        '**/analyze/**',
-        '**/turbopack-analyze/**',
-        '**/turbopack-build/**',
-        '**/webpack-build/**',
         '**/*.test.d.ts',
         '**/*.test.+(js|ts|tsx)',
       ],
@@ -2763,6 +2759,14 @@ export async function nextbuildstatic(task, opts) {
     .source('src/export/**/!(*.test).+(js|ts|tsx)')
     .swc('server', { dev: opts.dev })
     .target('dist/export')
+}
+
+// export is a reserved keyword for functions
+export async function nextbuildstatic_esm(task, opts) {
+  await task
+    .source('src/export/**/!(*.test).+(js|ts|tsx)')
+    .swc('server', { dev: opts.dev, esm: true })
+    .target('dist/esm/export')
 }
 
 export async function pages_app(task, opts) {
@@ -2910,6 +2914,7 @@ export default async function (task) {
   await task.watch('src/experimental/testing', 'experimental_testing', opts)
   await task.watch('src/experimental/testmode', 'experimental_testmode', opts)
   await task.watch('src/export', 'nextbuildstatic', opts)
+  await task.watch('src/export', 'nextbuildstatic_esm', opts)
   await task.watch('src/client', 'client', opts)
   await task.watch('src/client', 'client_esm', opts)
   await task.watch('src/diagnostics', 'diagnostics', opts)

@@ -124,4 +124,95 @@ if (!isNextStart) {
       }
     })
   })
+
+  describe('output: standalone with runtime file matching .d.mts substring', () => {
+    const { next, skipped } = nextTestSetup({
+      files: {
+        'app/layout.js': `
+          export default function RootLayout({ children }) {
+            return (
+              <html>
+                <body>{children}</body>
+              </html>
+            )
+          }
+        `,
+        'app/page.js': `
+          export const dynamic = 'force-dynamic'
+          export default function Page() {
+            return <h1>ok</h1>
+          }
+        `,
+        'cache.d.mts.js': `
+          module.exports = class CacheHandler {
+            async get() {
+              return null
+            }
+            async set() {}
+            async revalidateTag() {}
+          }
+        `,
+        'next.config.js': `
+          module.exports = {
+            output: 'standalone',
+            cacheHandler: require.resolve('./cache.d.mts.js'),
+            cacheMaxMemorySize: 0,
+          }
+        `,
+      },
+    })
+
+    if (skipped) {
+      return
+    }
+
+    it('traces cache.d.mts.js while still excluding .d.ts/.d.cts/.d.mts declarations', async () => {
+      const trace = (await fs.readJSON(
+        path.join(next.testDir, '.next/next-server.js.nft.json')
+      )) as { files: string[] }
+
+      expect(
+        trace.files.some((file) =>
+          file.replace(/\\/g, '/').endsWith('/cache.d.mts.js')
+        )
+      ).toBe(true)
+
+      const declarationFiles = trace.files.filter((file) =>
+        /\.d\.[cm]?ts$/.test(file)
+      )
+      expect(declarationFiles).toEqual([])
+
+      const tmpFolder = path.join(
+        os.tmpdir(),
+        'next-standalone-cache-dmts-' + Date.now()
+      )
+      await fs.move(path.join(next.testDir, '.next/standalone'), tmpFolder)
+      let server: any
+
+      try {
+        const testServer = path.join(tmpFolder, 'server.js')
+        const appPort = await findPort()
+        server = await initNextServerScript(
+          testServer,
+          /- Local:/,
+          {
+            ...process.env,
+            ...next.env,
+            PORT: appPort.toString(),
+          },
+          undefined,
+          {
+            cwd: tmpFolder,
+          }
+        )
+
+        const res = await fetchViaHTTP(appPort, '/')
+        expect(res.status).toBe(200)
+        expect(await res.text()).toContain('ok')
+      } finally {
+        if (server) await killApp(server)
+        await fs.remove(tmpFolder)
+      }
+    })
+  })
 }
