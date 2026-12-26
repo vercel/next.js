@@ -12,6 +12,32 @@ describe('proxy redirect of an RSC request', () => {
     expect(response.headers.get('location')).toBe('/target?foo=bar&_rsc=abc123')
   })
 
+  it('preserves a present but empty cache key', async () => {
+    for (const path of ['/redirect?_rsc', '/redirect?_rsc=']) {
+      const response = await next.fetch(path, {
+        headers: { RSC: '1' },
+        redirect: 'manual',
+      })
+      const location = new URL(
+        response.headers.get('location')!,
+        'http://localhost'
+      )
+      expect(location.searchParams.get('_rsc')).toBe('')
+    }
+  })
+
+  it('does not add a cache key when the request has none', async () => {
+    const response = await next.fetch('/redirect', {
+      headers: { RSC: '1' },
+      redirect: 'manual',
+    })
+    const location = new URL(
+      response.headers.get('location')!,
+      'http://localhost'
+    )
+    expect(location.searchParams.get('_rsc')).toBeNull()
+  })
+
   it('does not overwrite a cache key already on the destination', async () => {
     const response = await next.fetch('/redirect-with-rsc?_rsc=abc123', {
       headers: { RSC: '1' },
