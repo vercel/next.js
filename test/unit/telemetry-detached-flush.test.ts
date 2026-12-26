@@ -42,6 +42,7 @@ function runProcess(
       NODE_OPTIONS: '',
       NEXT_TELEMETRY_DISABLED: '',
       NEXT_TELEMETRY_DEBUG: '1',
+      DO_NOT_TRACK: '',
       ...env,
     },
     stdio: ['ignore', 'pipe', 'pipe'],

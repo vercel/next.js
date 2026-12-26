@@ -14,6 +14,7 @@ describe('page features telemetry', () => {
     env: {
       CI: '1',
       NEXT_TELEMETRY_DISABLED: '',
+      DO_NOT_TRACK: '',
     },
   })
 

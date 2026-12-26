@@ -48,6 +48,7 @@ describe('telemetry preference storage', () => {
   let cwdSpy: jest.SpyInstance
   const originalDisabled = process.env.NEXT_TELEMETRY_DISABLED
   const originalDebug = process.env.NEXT_TELEMETRY_DEBUG
+  const originalDoNotTrack = process.env.DO_NOT_TRACK
 
   const telemetry = (distDir: string) =>
     new Telemetry({ distDir: join(directory, distDir), skipNotify: true })
@@ -63,6 +64,7 @@ describe('telemetry preference storage', () => {
     jest.mocked(postNextTelemetryPayload).mockClear()
     delete process.env.NEXT_TELEMETRY_DISABLED
     delete process.env.NEXT_TELEMETRY_DEBUG
+    delete process.env.DO_NOT_TRACK
   })
 
   afterEach(async () => {
@@ -76,6 +78,11 @@ describe('telemetry preference storage', () => {
       delete process.env.NEXT_TELEMETRY_DEBUG
     } else {
       process.env.NEXT_TELEMETRY_DEBUG = originalDebug
+    }
+    if (originalDoNotTrack === undefined) {
+      delete process.env.DO_NOT_TRACK
+    } else {
+      process.env.DO_NOT_TRACK = originalDoNotTrack
     }
     await rm(directory, { recursive: true, force: true })
   })
@@ -111,6 +118,29 @@ describe('telemetry preference storage', () => {
     process.env.NEXT_TELEMETRY_DISABLED = '1'
 
     expect(telemetry('app/.next/dev').isEnabled).toBe(false)
+  })
+
+  it.each([
+    ['1', false],
+    ['0', true],
+    ['true', true],
+    ['', true],
+  ])('treats DO_NOT_TRACK=%j as enabled=%s', async (value, expected) => {
+    telemetry('app').setEnabled(true)
+    process.env.NEXT_TELEMETRY_DISABLED = ''
+    process.env.DO_NOT_TRACK = value
+
+    const instance = telemetry('app/.next/dev')
+    expect(instance.isEnabled).toBe(expected)
+    await instance.record({
+      eventName: 'TEST_DO_NOT_TRACK',
+      payload: {},
+    })
+    if (expected) {
+      expect(postNextTelemetryPayload).toHaveBeenCalledTimes(1)
+    } else {
+      expect(postNextTelemetryPayload).not.toHaveBeenCalled()
+    }
   })
 
   it('preserves an existing opt-out in the ephemeral store', () => {
