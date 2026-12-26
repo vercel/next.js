@@ -547,6 +547,14 @@ Read the [Instant navigation guide](/docs/app/guides/instant-navigation) for exa
 
 With [Partial Prefetching](/docs/app/api-reference/config/next-config-js/partialPrefetching) enabled, the router prefetches each route's [App Shell](/docs/app/glossary#app-shell) by default. The App Shell includes static content and session data derived from `cookies()` and `headers()`. To also prefetch cached content that depends on a link's **URL data**, such as `searchParams` or dynamic `params`, set `prefetch={true}` on that link.
 
+<Image
+  alt="The Shell, Prefetch, and Navigation stages under Partial Prefetching, showing that static, cached, and session shell content renders in the default App Shell, cached URL data renders when prefetch={true} is set, and uncached dynamic data streams on navigation"
+  srcLight="/docs/light/partial-prefetching-model.png"
+  srcDark="/docs/dark/partial-prefetching-model.png"
+  width="1200"
+  height="550"
+/>
+
 With [`<Link prefetch={true}>`](/docs/app/api-reference/components/link#prefetch) pointing at a [Partial Prefetching](/docs/app/api-reference/config/next-config-js/partialPrefetching) route, Next.js renders that route's component tree again at prefetch time, this time with the destination URL resolved. The same rules apply, but more of the tree resolves now that its `searchParams` and `params` are in scope:
 
 - [`use cache`](#usage) called with values extracted from runtime APIs (passed as arguments) joins the per-link prefetch

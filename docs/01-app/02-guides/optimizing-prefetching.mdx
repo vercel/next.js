@@ -20,6 +20,14 @@ With [Cache Components](/docs/app/getting-started/caching) and [Partial Prefetch
 2. A [`<Link prefetch={true}>`](/docs/app/api-reference/components/link#prefetch), or [`router.prefetch(href, { kind: 'full' })`](/docs/app/api-reference/functions/use-router), also loads static or cached content that depends on the link's [URL data](/docs/app/glossary#url-data), such as [`searchParams`](/docs/app/api-reference/file-conventions/page#searchparams-optional) and [`params`](/docs/app/api-reference/file-conventions/page#params-optional), which the shared shell cannot include.
 3. When the user follows the link, the navigation renders the rest of the route.
 
+<Image
+  alt="The Shell, Prefetch, and Navigation stages under Partial Prefetching, showing that static, cached, and session shell content renders in the default App Shell, cached URL data renders when prefetch={true} is set, and uncached dynamic data streams on navigation"
+  srcLight="/docs/light/partial-prefetching-model.png"
+  srcDark="/docs/dark/partial-prefetching-model.png"
+  width="1200"
+  height="550"
+/>
+
 Use [`prefetch()`](/docs/app/api-reference/functions/prefetch) and [`navigation()`](/docs/app/api-reference/functions/navigation) to move expensive work to a later stage. To require that a stage stays static across a route, see [Keeping pages static](/docs/app/guides/keeping-pages-static).
 
 ## Use the optimizer skill (recommended)
