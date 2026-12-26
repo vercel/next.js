@@ -1,5 +1,5 @@
 import {
-  MAX_LIVE_COMPLETED_REQUEST_INSIGHTS,
+  getMaxLiveCompletedRequestInsights,
   MAX_REQUEST_INSIGHT_SPANS,
   isReactIncompleteSpan,
   type ReactTimingWarning,
@@ -335,7 +335,7 @@ function retainRequestInsights(
   const completed = requests.filter(
     (request) => request.completedAt !== undefined
   )
-  let excess = completed.length - MAX_LIVE_COMPLETED_REQUEST_INSIGHTS
+  let excess = completed.length - getMaxLiveCompletedRequestInsights()
   if (excess <= 0) return requests
   const retained = getLatestPageRequestIds(completed)
   return requests.filter((request) => {

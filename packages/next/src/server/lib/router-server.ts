@@ -104,6 +104,7 @@ import {
   recordRequestInsightMatchedRoute,
   recordRequestInsightSource,
   registerRequestInsightsExporter,
+  setRequestInsightsMaxRequests,
 } from './trace/request-insights'
 import {
   NEXT_HTML_REQUEST_ID_HEADER,
@@ -252,9 +253,15 @@ export async function initialize(opts: {
     finalizeBundlerFromConfig(bundlerBeforeConfig)
   }
   // Set before workers fork so they inherit the opt-in.
-  if (opts.dev && config.experimental.requestInsights) {
+  const requestInsights = config.experimental.requestInsights
+  if (opts.dev && requestInsights) {
     process.env.__NEXT_REQUEST_INSIGHTS = 'true'
     registerRequestInsightsExporter()
+    setRequestInsightsMaxRequests(
+      typeof requestInsights === 'object'
+        ? requestInsights.maxRequests
+        : undefined
+    )
     if (opts.devStartup) {
       const { beginDevActivity } =
         require('./trace/dev-activity') as typeof import('./trace/dev-activity')
