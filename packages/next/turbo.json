@@ -29,7 +29,7 @@
         "src/server/lib/parse-stack.ts",
         "src/build/webpack/loaders/devtool/**"
       ],
-      "env": ["NEXT_SERVER_NO_MANGLE"],
+      "env": ["NEXT_DEBUG_INTERNALS", "NEXT_SERVER_NO_MANGLE"],
       "outputs": [
         "dist/compiled/next-devtools/**",
         ".next-build/devtools.json"

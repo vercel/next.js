@@ -4,7 +4,6 @@
   "main": "index.js",
   "exports": {
     ".": "./index.js",
-    "./plugin": "./plugin.js",
     "./client": {
       "workerd": "./client.edge.js",
       "deno": "./client.edge.js",
@@ -44,7 +43,6 @@
     "./static.edge": "./static.edge.js",
     "./static.node": "./static.node.js",
     "./node-loader": "./esm/react-server-dom-webpack-node-loader.production.js",
-    "./node-register": "./node-register.js",
     "./package.json": "./package.json"
   },
   "dependencies": {
