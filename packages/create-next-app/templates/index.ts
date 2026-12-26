@@ -1,4 +1,5 @@
 import { install } from "../helpers/install";
+import { runFormat } from "../helpers/format";
 import { runTypegen } from "../helpers/typegen";
 import { copy } from "../helpers/copy";
 import {
@@ -55,6 +56,7 @@ export const installTemplate = async ({
   tailwind,
   eslint,
   biome,
+  ultracite,
   srcDir,
   importAlias,
   skipInstall,
@@ -73,7 +75,7 @@ export const installTemplate = async ({
   const templatePath = path.join(__dirname, template, mode);
   const copySource = ["**"];
   if (!eslint) copySource.push("!eslint.config.mjs");
-  if (!biome) copySource.push("!biome.json");
+  if (!biome || ultracite) copySource.push("!biome.json");
   if (!tailwind || bundler === Bundler.Turbopack) {
     copySource.push("!postcss.config.mjs");
   }
@@ -97,6 +99,60 @@ export const installTemplate = async ({
       }
     },
   });
+
+  if (ultracite) {
+    // The starter files don't follow every Ultracite rule. Allow only what they
+    // need, so new apps pass linting and the rules still apply to new code.
+    const hasStarterFiles = !isApi && !template.endsWith("-empty");
+    const overrides: object[] = [];
+
+    if (hasStarterFiles) {
+      // The images in `public` get their alt text where they're used.
+      overrides.push({
+        includes: ["**/*.svg"],
+        linter: { rules: { a11y: { noSvgWithoutTitle: "off" } } },
+      });
+    }
+    if (hasStarterFiles && template.startsWith("default")) {
+      overrides.push({
+        includes: ["**/pages/api/hello.*"],
+        linter: {
+          rules: {
+            correctness: { noUnusedFunctionParameters: "off" },
+            style: { useConsistentTypeDefinitions: "off" },
+          },
+        },
+      });
+    }
+
+    const biomeConfig = {
+      $schema: "./node_modules/@biomejs/biome/configuration_schema.json",
+      extends: [
+        "ultracite/biome/core",
+        "ultracite/biome/react",
+        "ultracite/biome/next",
+      ],
+      // The starter CSS modules use `text-wrap: balance`.
+      ...(hasStarterFiles &&
+        !tailwind && {
+          linter: {
+            rules: {
+              suspicious: {
+                useBaseline: {
+                  level: "error",
+                  options: { allowProperties: ["text-wrap"] },
+                },
+              },
+            },
+          },
+        }),
+      ...(overrides.length > 0 && { overrides }),
+    };
+    await fs.writeFile(
+      path.join(root, "biome.json"),
+      JSON.stringify(biomeConfig, null, 2) + os.EOL,
+    );
+  }
 
   const nextConfigFile = path.join(
     root,
@@ -278,6 +334,7 @@ export const installTemplate = async ({
       start: "next start",
       ...(eslint && { lint: "eslint" }),
       ...(biome && { lint: "biome check", format: "biome format --write" }),
+      ...(ultracite && { lint: "ultracite check", format: "ultracite fix" }),
     },
     /**
      * Default dependencies.
@@ -342,6 +399,15 @@ export const installTemplate = async ({
     packageJson.devDependencies = {
       ...packageJson.devDependencies,
       "@biomejs/biome": "2.4.2",
+    };
+  }
+
+  /* Ultracite, with the Biome version its presets are written for. */
+  if (ultracite) {
+    packageJson.devDependencies = {
+      ...packageJson.devDependencies,
+      "@biomejs/biome": "2.6.12",
+      ultracite: "8.4.2",
     };
   }
 
@@ -521,6 +587,17 @@ export const installTemplate = async ({
   } catch (err) {
     console.error("Error running typegen:", err);
     // Best effort: do not fail app creation if typegen fails
+  }
+
+  // The templates follow the default formatting, so apply Ultracite's.
+  if (ultracite && !isApi) {
+    try {
+      await runFormat(packageManager);
+      console.log();
+    } catch (err) {
+      console.error("Error formatting with Ultracite:", err);
+      // Best effort: do not fail app creation if formatting fails
+    }
   }
 };
 
