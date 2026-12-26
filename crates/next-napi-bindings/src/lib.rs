@@ -43,6 +43,7 @@ pub mod code_frame;
 pub mod css;
 pub mod lockfile;
 pub mod mdx;
+pub mod memory;
 pub mod minify;
 pub mod next_api;
 pub mod parse;
