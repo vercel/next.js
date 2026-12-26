@@ -43,7 +43,6 @@ describe('create-next-app Biome configuration', () => {
     ['--ultracite', true],
     ['--biome --ultracite', true],
     ['--biome', false],
-    ['--eslint --ultracite', false],
     ['--no-linter --ultracite', false],
   ])('should handle the Ultracite presets for %s', async (flags, enabled) => {
     await useTempDir(async (cwd) => {

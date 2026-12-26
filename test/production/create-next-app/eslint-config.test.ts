@@ -1,3 +1,4 @@
+import execa from 'execa'
 import { existsSync } from 'fs'
 import { readFile } from 'fs/promises'
 import { load } from 'js-yaml'
@@ -93,6 +94,47 @@ describe('create-next-app ESLint configuration', () => {
       expect(packageJson.scripts.lint).toBe('eslint')
       expect(packageJson.devDependencies.eslint).toBe('^10')
       expect(packageJson.devDependencies['eslint-config-next']).toBeTruthy()
+    })
+  })
+
+  it.each([
+    '--ts --app --tailwind',
+    // The template with the most exceptions to the preset.
+    '--js --no-app --no-tailwind --src-dir',
+  ])('should pass the Ultracite core preset with %s', async (flags) => {
+    await useTempDir(async (cwd) => {
+      const projectName = 'test-eslint-ultracite'
+      const { exitCode } = await run(
+        [projectName, '--eslint', '--ultracite', ...flags.split(' ')],
+        nextTgzFilename,
+        { cwd }
+      )
+      expect(exitCode).toBe(0)
+
+      const projectDir = join(cwd, projectName)
+      const { scripts, devDependencies } = await readProjectJson(projectDir)
+      expect(scripts.lint).toBe('eslint')
+      expect(scripts['lint:fix']).toBe('eslint --fix')
+      expect(devDependencies).toHaveProperty('ultracite')
+      expect(devDependencies).toHaveProperty('eslint-config-next')
+      expect(devDependencies).not.toHaveProperty(['@biomejs/biome'])
+
+      // Throws if ESLint reports an error.
+      const lint = await execa('npm', ['run', 'lint'], { cwd: projectDir })
+      expect(lint.stdout).not.toContain('warning')
+
+      // The preset is active for the app's own files.
+      const page = flags.includes('--no-app')
+        ? 'src/pages/index.js'
+        : 'app/page.tsx'
+      const { stdout } = await execa(
+        'npx',
+        ['eslint', '--print-config', page],
+        { cwd: projectDir }
+      )
+      expect(JSON.parse(stdout).rules).toHaveProperty([
+        'unicorn/prefer-node-protocol',
+      ])
     })
   })
 

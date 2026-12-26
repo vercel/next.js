@@ -54,7 +54,10 @@ const program = new Command(packageJson.name)
   .option('--cache-components', 'Initialize with Cache Components enabled.')
   .option('--eslint', 'Initialize with ESLint config.')
   .option('--biome', 'Initialize with Biome config.')
-  .option('--ultracite', 'Initialize with Biome and the Ultracite presets.')
+  .option(
+    '--ultracite',
+    'Initialize with the Ultracite presets for Biome, or for ESLint with --eslint.'
+  )
   .option(
     '--app',
     'Initialize as an App Router project (default). Use --no-app for the Pages Router.'
@@ -477,7 +480,7 @@ async function run(): Promise<void> {
     const noLinter =
       args.includes('--no-linter') || args.includes('--no-eslint')
 
-    // The Ultracite presets are for Biome, so asking for them picks Biome.
+    // The Ultracite presets need a linter, so asking for them alone picks Biome.
     if (opts.ultracite && !opts.eslint && !noLinter) {
       opts.biome = true
     }
@@ -544,7 +547,7 @@ async function run(): Promise<void> {
       preferences.eslint = false
     }
 
-    if (!opts.biome) {
+    if (!opts.eslint && !opts.biome) {
       opts.ultracite = false
     } else if (opts.ultracite) {
       preferences.ultracite = true
@@ -557,7 +560,7 @@ async function run(): Promise<void> {
           onState: onPromptState,
           type: 'toggle',
           name: 'ultracite',
-          message: `Would you like to use the stricter ${styledUltracite} presets for Biome?`,
+          message: `Would you like to use the stricter ${styledUltracite} presets for ${opts.biome ? 'Biome' : 'ESLint'}?`,
           initial: getPrefOrDefault('ultracite'),
           active: 'Yes',
           inactive: 'No',

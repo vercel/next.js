@@ -68,6 +68,7 @@ export function runCacheComponentsPromptTest(promptCase: {
             for (const prompt of [
               'Would you like to use TypeScript?',
               'Which linter would you like to use?',
+              'stricter Ultracite presets for ESLint?',
               'Would you like to use React Compiler?',
               'Would you like to use Tailwind CSS?',
               'Would you like your code inside a',
