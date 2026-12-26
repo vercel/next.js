@@ -657,6 +657,8 @@ function SyncQuery({ inputRef, isPending }) {
 - **Hard navigation:** The script fills the input during HTML parsing.
 - **Client-side navigation:** The script is ignored. `SyncQuery` reads [`useSearchParams`](/docs/app/api-reference/functions/use-search-params) and updates the input when a link or the browser's back button changes the query. The [`<Suspense>`](https://react.dev/reference/react/Suspense) boundary keeps the input itself in the static shell.
 
+With [Cache Components](/docs/app/getting-started/caching), the input keeps its text when the user leaves the page and comes back. `SyncQuery` updates it to match the URL. To clear an input that isn't tied to the URL, see [resetting forms and inputs](/docs/app/guides/preserving-ui-state#forms-inputs-and-state).
+
 If the field can appear once the server has read the search params, use a controlled input with `useOptimistic` instead. See [updating `searchParams` while typing](/docs/app/api-reference/functions/use-search-params#updating-searchparams-while-typing).
 
 ## Re-applying attributes in development
