@@ -703,6 +703,7 @@ Use Route Handlers to receive event notifications from third-party applications.
 For example, revalidate a route when content changes in a CMS. Configure the CMS to call a specific endpoint on changes.
 
 ```ts filename="/app/webhook/route.ts" switcher
+import { revalidateTag } from 'next/cache'
 import { type NextRequest, NextResponse } from 'next/server'
 
 export async function GET(request: NextRequest) {
@@ -725,6 +726,7 @@ export async function GET(request: NextRequest) {
 ```
 
 ```js filename="/app/webhook/route.js" switcher
+import { revalidateTag } from 'next/cache'
 import { NextResponse } from 'next/server'
 
 export async function GET(request) {
