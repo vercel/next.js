@@ -4,7 +4,10 @@ import type { RouteHas } from '../../lib/load-custom-routes'
 import { readFileSync } from 'fs'
 import { relative } from 'path'
 import { LRUCache } from '../../server/lib/lru-cache'
-import { extractExportedConstValue } from './extract-const-value'
+import {
+  extractExportedConstValue,
+  getDestructuredBindingNames,
+} from './extract-const-value'
 import { parseModule } from './parse-module'
 import * as Log from '../output/log'
 import {
@@ -47,8 +50,25 @@ import { normalizeAppPath } from '../../shared/lib/router/utils/app-paths'
 import { normalizePagePath } from '../../shared/lib/page-path/normalize-page-path'
 import { isProxyFile } from '../utils'
 
+/**
+ * Cheap prefilter: a file that cannot contain a route segment config, a special
+ * export or a middleware/proxy config is skipped without parsing it.
+ *
+ * The destructuring alternative has to let through every pattern the
+ * destructuring report needs to see: any declaration kind, and a comment or
+ * extra whitespace between `export` and the keyword. A `{` or `[` binding
+ * pattern must follow the keyword directly, so a direct `export const x = …` is
+ * only matched by the `export const` alternative.
+ *
+ * Both comment alternatives are written so the group cannot be split in more
+ * than one way, which would make a run of comment characters take exponential
+ * time to fail. The block comment body is tempered rather than lazy, since a
+ * lazy body may run past the comment's closing delimiter; the line comment is
+ * anchored to the end of its line, since a shorter body can hand the rest of a
+ * run of slashes to the next iteration.
+ */
 const PARSE_PATTERN =
-  /(?<!(_jsx|jsx-))runtime|preferredRegion|getStaticProps|getServerSideProps|generateStaticParams|unstable_paramMatching|unstable_generateParamMatching|export const|generateImageMetadata|generateSitemaps|middleware|proxy/
+  /(?<!(_jsx|jsx-))runtime|preferredRegion|getStaticProps|getServerSideProps|generateStaticParams|unstable_paramMatching|unstable_generateParamMatching|export\s+(?:(?:\/\*(?:[^*]|\*(?!\/))*\*\/|\/\/[^\n]*(?![^\n]))\s*)*(?:const|let|var)\s*(?:\{|\[)|export const|generateImageMetadata|generateSitemaps|middleware|proxy/
 
 export type ProxyMatcher = {
   regexp: string
@@ -173,7 +193,15 @@ export function getRSCModuleInformation(
 function checkExports(
   ast: any,
   expectedExports: string[],
-  page: string
+  page: string,
+  /**
+   * Route segment config names this caller covers that are not keys of
+   * `expectedExports`: a pages-style `config` object in an app entry is read
+   * separately, and `experimental_ppr` is only read by the other bundler's
+   * reader. They feed the destructuring report alone, so they never enter
+   * `exports` and cannot reach a config schema.
+   */
+  extraDestructuredExports: string[] = []
 ): {
   getStaticProps?: boolean
   getServerSideProps?: boolean
@@ -184,6 +212,12 @@ function checkExports(
   generateStaticParams?: boolean
   directives?: Set<string>
   exports?: Set<string>
+  /**
+   * Route segment configs bound by a destructuring pattern. The readings below
+   * cannot see the exported value of a pattern, while the runtime still uses
+   * it, so callers report these instead of silently ignoring them.
+   */
+  destructuredExports?: Set<string>
 } {
   const exportsSet = new Set<string>([
     'getStaticProps',
@@ -207,6 +241,7 @@ function checkExports(
     let generateParamMatching = false
     let generateStaticParams = false
     let exports = new Set<string>()
+    const destructuredExports = new Set<string>()
     let directives = new Set<string>()
     let hasLeadingNonDirectiveNode = false
 
@@ -233,8 +268,21 @@ function checkExports(
         node.declaration?.type === 'VariableDeclaration'
       ) {
         for (const declaration of node.declaration?.declarations) {
-          if (expectedExports.includes(declaration.id.value)) {
-            exports.add(declaration.id.value)
+          const id = declaration.id
+          if (id.type !== 'ObjectPattern' && id.type !== 'ArrayPattern') {
+            if (expectedExports.includes(id.value)) {
+              exports.add(id.value)
+            }
+            continue
+          }
+
+          for (const name of getDestructuredBindingNames(id)) {
+            if (
+              expectedExports.includes(name) ||
+              extraDestructuredExports.includes(name)
+            ) {
+              destructuredExports.add(name)
+            }
           }
         }
       }
@@ -328,6 +376,7 @@ function checkExports(
       generateStaticParams,
       directives,
       exports,
+      destructuredExports,
     }
   } catch {}
 
@@ -636,6 +685,50 @@ function warnAboutUnsupportedValue(
   }
 }
 
+/**
+ * Route segment configs bound by a destructuring pattern are invisible to the
+ * readings in the functions below, while the runtime still reads the exported
+ * value — so the config would silently take effect without being validated.
+ * Report them instead, one line per name, so a pattern hiding several configs
+ * reports all of them.
+ *
+ * The Turbopack reader reports these itself
+ * (`crates/next-core/src/segment_config.rs`), so this is limited to the webpack
+ * build and dev server, which do not run that reader.
+ */
+function reportDestructuredSegmentConfigs(
+  destructuredExports: Set<string> | undefined,
+  isDev: boolean,
+  page: string,
+  pageFilePath: string
+) {
+  if (process.env.TURBOPACK || !destructuredExports?.size) {
+    return
+  }
+
+  const lines = [...destructuredExports].map((name) => {
+    const replacement =
+      name === 'config'
+        ? 'export const config = { ... }'
+        : `export const ${name} = ...`
+    return `Route segment config "${name}" cannot be destructured. Use \`${replacement}\` instead.`
+  })
+
+  // Name the entry too: the pattern can sit in a layout that the reported route
+  // inherits, in which case the route's own file looks fine.
+  const entry = page ? `route "${page}" (${pageFilePath})` : `"${pageFilePath}"`
+  const message = `${lines.join('\n')}\nIn ${entry}.`
+
+  // A build has to fail; the dev server keeps serving and reports instead.
+  if (isDev) {
+    for (const line of message.split('\n')) {
+      Log.error(line)
+    }
+  } else {
+    throw new Error(message)
+  }
+}
+
 type GetPageStaticInfoParams = {
   pageFilePath: string
   nextConfig: Partial<NextConfig>
@@ -689,8 +782,19 @@ export async function getAppPageStaticInfo({
     generateImageMetadata,
     generateSitemaps,
     exports,
+    destructuredExports,
     directives,
-  } = checkExports(ast, AppSegmentConfigSchemaKeys, page)
+  } = checkExports(ast, AppSegmentConfigSchemaKeys, page, [
+    'config',
+    'experimental_ppr',
+  ])
+
+  reportDestructuredSegmentConfigs(
+    destructuredExports,
+    isDev,
+    page,
+    pageFilePath
+  )
 
   const exportedConfig: Record<string, unknown> = {}
   if (exports) {
@@ -852,7 +956,22 @@ export async function getPagesPageStaticInfo({
     isDev,
   })
 
-  const { exports } = checkExports(ast, PagesSegmentConfigSchemaKeys, page)
+  const { exports, destructuredExports } = checkExports(
+    ast,
+    PagesSegmentConfigSchemaKeys,
+    page
+  )
+
+  // A destructured route segment config is invisible to the readings below
+  // while the runtime still reads the exported value, so it would silently be
+  // ignored. Report it instead, one line per name so that a pattern hiding
+  // several configs reports all of them.
+  reportDestructuredSegmentConfigs(
+    destructuredExports,
+    isDev,
+    page,
+    pageFilePath
+  )
 
   const exportedConfig: Record<string, unknown> = {}
   if (exports) {

@@ -6,12 +6,13 @@ use bincode::{Decode, Encode};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use swc_core::{
+    atoms::Atom,
     common::{DUMMY_SP, GLOBALS, Span, Spanned, source_map::SmallPos},
     ecma::{
         ast::{
             ClassExpr, Decl, ExportSpecifier, Expr, ExprStmt, FnExpr, Lit, ModuleDecl,
-            ModuleExportName, ModuleItem, Program, Stmt, Str, TsAsExpr, TsConstAssertion,
-            TsSatisfiesExpr, TsTypeAssertion,
+            ModuleExportName, ModuleItem, ObjectPatProp, Pat, Program, Stmt, Str, TsAsExpr,
+            TsConstAssertion, TsSatisfiesExpr, TsTypeAssertion,
         },
         utils::IsDirective,
     },
@@ -572,6 +573,23 @@ pub async fn parse_segment_config_from_source(
                         Decl::Var(decl) => {
                             for decl in &decl.decls {
                                 let Some(ident) = decl.name.as_ident() else {
+                                    // This reader only sees identifier declarators, so a
+                                    // destructuring pattern would hide the config from it
+                                    // while the runtime still reads the value.
+                                    let mut bound = Vec::new();
+                                    collect_pattern_bindings(&decl.name, &mut bound);
+
+                                    for (name, span) in bound {
+                                        if is_route_segment_config(mode, name.as_str()) {
+                                            report_destructured_route_segment_config(
+                                                source,
+                                                name.as_str(),
+                                                span,
+                                            )
+                                            .await?;
+                                        }
+                                    }
+
                                     continue;
                                 };
 
@@ -723,6 +741,105 @@ async fn invalid_config(
     .await?
     .emit();
     Ok(())
+}
+
+/// Route segment config exports read by the pages and proxy readers. Keep this
+/// limited to the pages config schema: rejecting an app-only name here would
+/// make Turbopack reject a pages file that the webpack reader accepts.
+const PAGES_ROUTE_SEGMENT_CONFIG_EXPORTS: &[&str] = &["config", "maxDuration", "runtime"];
+
+/// Route segment config exports read by app entries. Their values are read
+/// from the module's exports, so they have to be bound by a single identifier:
+/// a destructuring pattern hides the exported name from this reader while the
+/// runtime still reads the value, which would leave the config silently in
+/// effect and unvalidated. `experimental_ppr` is read by the other bundler's
+/// reader, and `unstable_dynamicStaleTime` by the TypeScript schema; both are
+/// listed here so the bundlers reject the same app-entry names.
+///
+/// The entry exports that are only recorded (`generateStaticParams`,
+/// `generateSitemaps`, `generateImageMetadata`) are deliberately not listed.
+const APP_ROUTE_SEGMENT_CONFIG_EXPORTS: &[&str] = &[
+    "config",
+    "dynamic",
+    "dynamicParams",
+    "ensureStatic",
+    "experimental_ppr",
+    "fetchCache",
+    "instant",
+    "maxDuration",
+    "prefetch",
+    "preferredRegion",
+    "revalidate",
+    "runtime",
+    "unstable_dynamicStaleTime",
+];
+
+fn is_route_segment_config(mode: ParseSegmentMode, name: &str) -> bool {
+    match mode {
+        ParseSegmentMode::App => APP_ROUTE_SEGMENT_CONFIG_EXPORTS.contains(&name),
+        ParseSegmentMode::Base | ParseSegmentMode::Proxy => {
+            PAGES_ROUTE_SEGMENT_CONFIG_EXPORTS.contains(&name)
+        }
+    }
+}
+
+/// Collects the names a destructuring pattern binds, in source order. Property
+/// keys are not bindings, so `{ dynamic: local }` contributes `local` while
+/// `{ dynamic }` contributes `dynamic`.
+fn collect_pattern_bindings(pat: &Pat, found: &mut Vec<(Atom, Span)>) {
+    match pat {
+        Pat::Ident(ident) => found.push((ident.sym.clone(), ident.span)),
+        Pat::Array(array) => {
+            for element in array.elems.iter().flatten() {
+                collect_pattern_bindings(element, found);
+            }
+        }
+        Pat::Object(object) => {
+            for prop in &object.props {
+                match prop {
+                    ObjectPatProp::KeyValue(key_value) => {
+                        collect_pattern_bindings(&key_value.value, found)
+                    }
+                    ObjectPatProp::Assign(assign) => {
+                        found.push((assign.key.sym.clone(), assign.key.span))
+                    }
+                    ObjectPatProp::Rest(rest) => collect_pattern_bindings(&rest.arg, found),
+                }
+            }
+        }
+        Pat::Rest(rest) => collect_pattern_bindings(&rest.arg, found),
+        Pat::Assign(assign) => collect_pattern_bindings(&assign.left, found),
+        _ => {}
+    }
+}
+
+/// The pattern is rejected as syntax and the value is never evaluated, so
+/// `export const { dynamic } = { dynamic: 'force-dynamic' }` is an error even
+/// though the pattern's value is statically known.
+async fn report_destructured_route_segment_config(
+    source: ResolvedVc<Box<dyn Source>>,
+    name: &str,
+    span: Span,
+) -> Result<()> {
+    let replacement = if name == "config" {
+        "config = { ... }".to_string()
+    } else {
+        format!("{name} = ...")
+    };
+
+    invalid_config(
+        source,
+        name,
+        span,
+        format!(
+            "Route segment config \"{name}\" cannot be destructured. Use `export const \
+             {replacement}` instead."
+        )
+        .into(),
+        None,
+        IssueSeverity::Error,
+    )
+    .await
 }
 
 async fn parse_config_value(
