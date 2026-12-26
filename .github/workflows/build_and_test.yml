@@ -453,9 +453,19 @@ jobs:
         pnpm dlx turbo@${TURBO_VERSION} run build-wasm ${TURBO_ARGS} -- --target nodejs
         git checkout .
 
-        export NEXT_TEST_MODE=start
         export NEXT_TEST_WASM=true
         export IS_WEBPACK_TEST=1
+
+        # More tests follow, so this can't use `exec`. Forward cancellation to
+        # run-tests.js and wait for it to print its buffered output.
+        NEXT_TEST_MODE=dev node run-tests.js \
+          test/development/lockfile/lockfile.test.ts &
+        test_pid=$!
+        trap 'kill -TERM "$test_pid"; wait "$test_pid"' INT TERM
+        wait "$test_pid"
+        trap - INT TERM
+
+        export NEXT_TEST_MODE=start
         exec node run-tests.js \
           test/production/pages-dir/production/test/index.test.ts \
           test/production/pages-dir/production/test/navigation.test.ts \

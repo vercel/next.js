@@ -93,6 +93,23 @@ describe('lockfile', () => {
     }
   )
 
+  it.each(['SIGTERM', 'SIGKILL'] as const)(
+    'can start again after the running server got %s',
+    async (signal) => {
+      const lockfilePath = path.join(next.testDir, '.next', 'dev', 'lock')
+      const { pid } = JSON.parse(fs.readFileSync(lockfilePath, 'utf-8'))
+
+      process.kill(pid, signal)
+      await next.stop()
+      await next.start()
+
+      const browser = await next.browser('/')
+      expect(await browser.elementByCss('p').text()).toBe('Page')
+      const serverInfo = JSON.parse(fs.readFileSync(lockfilePath, 'utf-8'))
+      expect(serverInfo.pid).not.toBe(pid)
+    }
+  )
+
   it('names the process that holds an explicitly chosen port', async () => {
     const browser = await next.browser('/')
     expect(await browser.elementByCss('p').text()).toBe('Page')
