@@ -772,6 +772,22 @@ class DeflateDecoder extends Transform {
     this.decoder = undefined
     callback()
   }
+
+  _destroy(
+    error: Error | null,
+    callback: (error?: Error | null) => void
+  ): void {
+    const decoder = this.decoder
+    this.decoder = undefined
+    if (decoder) {
+      decoder.removeAllListeners('data')
+      decoder.removeAllListeners('end')
+      decoder.removeAllListeners('error')
+      decoder.on('error', () => {})
+      decoder.destroy()
+    }
+    callback(error)
+  }
 }
 
 // Matches the chain limit of native fetch (undici), so an upstream cannot
