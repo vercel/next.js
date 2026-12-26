@@ -47,8 +47,18 @@ describe('@next/third-parties basic usage', () => {
     const mapContainer = $(
       '[src^="https://www.google.com/maps/embed/v1/place?key=XYZ"]'
     )
-    expect(baseContainer.length).toBe(1)
+    expect(baseContainer.length).toBe(2)
     expect(mapContainer.length).toBe(1)
+
+    const directions = $('iframe#maps-directions')
+    const url = new URL(directions.attr('src')!)
+    expect(url.pathname).toBe('/maps/embed/v1/directions')
+    expect(url.searchParams.get('key')).toBe('XYZ')
+    expect(url.searchParams.get('origin')).toBe('Brooklyn Bridge & Park')
+    expect(url.searchParams.get('destination')).toBe('Café + Bakery #2')
+    expect(url.searchParams.get('language')).toBe('fr')
+    expect(directions.attr('origin')).toBeUndefined()
+    expect(directions.attr('destination')).toBeUndefined()
   })
 
   it('renders GTM', async () => {

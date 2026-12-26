@@ -12,6 +12,14 @@ const Page = () => {
         id="maps-embed"
         q="Brooklyn+Bridge,New+York,NY"
       />
+      <GoogleMapsEmbed
+        apiKey="XYZ"
+        mode="directions"
+        id="maps-directions"
+        origin="Brooklyn Bridge & Park"
+        destination="Café + Bakery #2"
+        language="fr"
+      />
     </div>
   )
 }

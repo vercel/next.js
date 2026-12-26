@@ -48,6 +48,8 @@ export type GoogleMapsEmbed = {
   allowfullscreen?: boolean
   loading?: 'eager' | 'lazy'
   q?: string
+  origin?: string
+  destination?: string
   id?: string
   center?: string
   zoom?: string
