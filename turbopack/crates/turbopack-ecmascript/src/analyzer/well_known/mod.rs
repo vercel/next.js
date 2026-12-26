@@ -848,19 +848,7 @@ fn well_known_object_member<'a>(
             os_module_member(arena.get_or_default(), kind, prop)
         }
         WellKnownObjectKind::NodeProcessModule | WellKnownObjectKind::NodeProcessModuleDefault => {
-            match node_process_member(&kind, &prop, environment) {
-                Some(value) => value,
-                None => {
-                    return (
-                        JsValue::member(
-                            arena.get_or_default(),
-                            JsValue::WellKnownObject(kind),
-                            prop,
-                        ),
-                        Modified::No,
-                    );
-                }
-            }
+            node_process_member(arena, kind, prop, environment)
         }
         WellKnownObjectKind::NodeProcessEnv => {
             let method = prop.as_str().and_then(object_prototype_method);
@@ -1278,11 +1266,12 @@ fn os_module_member<'a>(
 }
 
 fn node_process_member<'a>(
-    kind: &WellKnownObjectKind,
-    prop: &JsValue<'a>,
+    arena: &'a ThreadLocal<Bump>,
+    kind: WellKnownObjectKind,
+    prop: JsValue<'a>,
     environment: &WellKnownEnvironment,
-) -> Option<JsValue<'a>> {
-    Some(match (kind, prop.as_str()) {
+) -> JsValue<'a> {
+    match (&kind, prop.as_str()) {
         (WellKnownObjectKind::NodeProcessModule, Some("default")) => {
             JsValue::WellKnownObject(WellKnownObjectKind::NodeProcessModuleDefault)
         }
@@ -1291,8 +1280,12 @@ fn node_process_member<'a>(
         (.., Some("cwd")) => JsValue::WellKnownFunction(WellKnownFunctionKind::ProcessCwd),
         (.., Some("argv")) => JsValue::WellKnownObject(WellKnownObjectKind::NodeProcessArgv),
         (.., Some("env")) => JsValue::WellKnownObject(WellKnownObjectKind::NodeProcessEnv),
-        _ => return None,
-    })
+        _ => JsValue::unknown(
+            JsValue::member(arena.get_or_default(), JsValue::WellKnownObject(kind), prop),
+            true,
+            rcstr!("unsupported property on Node.js process object"),
+        ),
+    }
 }
 
 /// The `Object.prototype` methods that are modeled as well-known functions. They are also

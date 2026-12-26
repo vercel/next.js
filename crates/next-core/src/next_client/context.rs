@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use anyhow::Result;
 use bincode::{Decode, Encode};
 use turbo_rcstr::{RcStr, rcstr};
-use turbo_tasks::{OrderedAutoMap, ResolvedVc, Vc};
+use turbo_tasks::{ResolvedVc, Vc};
 use turbo_tasks_fs::FileSystemPath;
 use turbopack::module_options::{
     CssOptionsContext, EcmascriptOptionsContext, JsxTransformOptions, TypescriptTransformOptions,
@@ -17,10 +17,7 @@ use turbopack_core::{
         AssetSuffix, ChunkLoadRetry, ChunkingConfig, ChunkingContext, ContentHashing, CrossOrigin,
         SourceMapSourceType, UnusedReferences, UrlBehavior, chunk_id_strategy::ModuleIdStrategy,
     },
-    compile_time_info::{
-        CompileTimeDefineValue, CompileTimeDefines, CompileTimeInfo, DefinableNameSegment,
-        FreeVarReference, FreeVarReferences,
-    },
+    compile_time_info::{CompileTimeDefines, CompileTimeInfo, FreeVarReference, FreeVarReferences},
     condition::ContextCondition,
     emitted_output::EmittedFilesLocation,
     environment::{BrowserEnvironment, Environment, ExecutionEnvironment},
@@ -80,43 +77,9 @@ use crate::{
     },
 };
 
-fn next_client_defines_map(
-    define_env: &OrderedAutoMap<RcStr, Option<RcStr>>,
-) -> CompileTimeDefines {
-    let mut client_defines = defines(define_env);
-    // In browser bundles `process` is unconditionally polyfilled via `node:process`
-    // (`packages/next/src/build/polyfills/process.ts`), so `typeof process` is always `"object"`.
-    // Explicit user `compiler.define` overrides (including `"typeof process"`) win via `or_insert`.
-    client_defines
-        .0
-        .entry(vec![
-            DefinableNameSegment::Name(rcstr!("process")),
-            DefinableNameSegment::TypeOf,
-        ])
-        .or_insert(CompileTimeDefineValue::String(rcstr!("object")));
-    client_defines
-}
-
-/// Per-module define scoped strictly to React's production browser CJS bundles so React 19's
-/// Node-only `"object" === typeof process && "function" === typeof process.emit` fallback in
-/// `reportGlobalError` folds to `false` without pulling `process/browser` into default bundles,
-/// while never altering `typeof process.emit` in user code or third-party dependencies.
-fn react_browser_extra_defines() -> ResolvedVc<CompileTimeDefines> {
-    let mut map = OrderedAutoMap::default();
-    map.insert(
-        vec![
-            DefinableNameSegment::Name(rcstr!("process")),
-            DefinableNameSegment::Name(rcstr!("emit")),
-            DefinableNameSegment::TypeOf,
-        ],
-        CompileTimeDefineValue::String(rcstr!("undefined")),
-    );
-    CompileTimeDefines(map).resolved_cell()
-}
-
 #[turbo_tasks::function]
 async fn next_client_defines(define_env: Vc<OptionEnvMap>) -> Result<Vc<CompileTimeDefines>> {
-    Ok(next_client_defines_map(&*define_env.await?).cell())
+    Ok(defines(&*define_env.await?).cell())
 }
 
 #[turbo_tasks::function]
@@ -126,7 +89,7 @@ async fn next_client_free_vars(
 ) -> Result<Vc<FreeVarReferences>> {
     Ok(free_var_references!(
         ..free_var_references_with_vercel_system_env_warnings(
-            next_client_defines_map(&*define_env.await?),
+            defines(&*define_env.await?),
             *report_system_env_inlining.await?
         ),
         Buffer = FreeVarReference::EcmaScriptModule {
@@ -559,32 +522,6 @@ pub async fn get_client_module_options_context(
     let mut context_rules = Vec::new();
     if !next_mode.is_development() {
         let next_package = get_next_package(project_path.clone()).await?;
-        // Scope `typeof process.emit = "undefined"` strictly to React's production browser CJS
-        // bundles (App Router's compiled React and Pages Router's user `react`/`react-dom`) so
-        // React's Node-only `process.emit("uncaughtException", ...)` fallback folds away without
-        // affecting user code or third-party dependencies.
-        let react_browser_context = ModuleOptionsContext {
-            ecmascript: EcmascriptOptionsContext {
-                extra_defines: Some(react_browser_extra_defines()),
-                ..foreign_codes_options_context.ecmascript.clone()
-            },
-            ..foreign_codes_options_context.clone()
-        };
-        let react_browser_condition = ContextCondition::any(vec![
-            ContextCondition::InPath(next_package.join("dist/compiled/react/cjs")?),
-            ContextCondition::InPath(next_package.join("dist/compiled/react-dom/cjs")?),
-            ContextCondition::InPath(next_package.join("dist/compiled/react-experimental/cjs")?),
-            ContextCondition::InPath(
-                next_package.join("dist/compiled/react-dom-experimental/cjs")?,
-            ),
-            ContextCondition::InDirectory("node_modules/react/cjs".into()),
-            ContextCondition::InDirectory("node_modules/react-dom/cjs".into()),
-        ]);
-        context_rules.push((
-            react_browser_condition,
-            react_browser_context.resolved_cell(),
-        ));
-
         // Flight client manifests (`client_reference_manifest.rs`) filter chunk URLs to `.js`
         // only, so `__turbopack_load_by_url__` calls inside `react-server-dom-turbopack` never
         // load CSS; all other `__turbopack_load_by_url__` callers conservatively retain the CSS

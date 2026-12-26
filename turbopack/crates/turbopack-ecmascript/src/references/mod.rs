@@ -906,7 +906,6 @@ async fn analyze_ecmascript_module_internal(
         *raw_module.compile_time_info,
         is_esm,
         options.enable_typeof_window_inlining,
-        options.extra_defines.map(|d| *d),
     )
     .to_resolved()
     .await?;
@@ -1786,7 +1785,6 @@ async fn compile_time_info_for_module_options(
     compile_time_info: Vc<CompileTimeInfo>,
     is_esm: bool,
     enable_typeof_window_inlining: Option<TypeofWindow>,
-    extra_defines: Option<ResolvedVc<CompileTimeDefines>>,
 ) -> Result<Vc<CompileTimeInfo>> {
     let compile_time_info = compile_time_info.await?;
     let free_var_references = compile_time_info.free_var_references;
@@ -1892,15 +1890,6 @@ async fn compile_time_info_for_module_options(
                 DefinableNameSegment::TypeOf,
             ])
             .or_insert(value.into());
-    }
-
-    if let Some(extra_defines) = extra_defines {
-        for (k, v) in &*extra_defines.await? {
-            free_var_references
-                .entry(k.clone())
-                .or_insert_with(|| FreeVarReference::Value(v.clone()));
-            defines.entry(k.clone()).or_insert_with(|| v.clone());
-        }
     }
 
     Ok(CompileTimeInfo {
