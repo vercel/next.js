@@ -39,6 +39,25 @@ async function assertSymbolicatedSSRError(
 // Symbolication must work in project directories whose absolute path
 // contains characters that need percent-encoding in URLs.
 describe('special project paths', () => {
+  describe('under ".git-projects"', () => {
+    const { next } = setup(path.join('.git-projects', 'example'))
+
+    it('preserves client state across Fast Refresh', async () => {
+      const browser = await next.browser('/')
+      await browser.elementByCss('button').click()
+      await retry(async () => {
+        expect(await browser.elementByCss('button').text()).toBe('Count: 1')
+      })
+
+      await next.patchFile('app/page.js', (content) =>
+        content.replace('Count:', 'Updated:')
+      )
+      await retry(async () => {
+        expect(await browser.elementByCss('button').text()).toBe('Updated: 1')
+      })
+    })
+  })
+
   describe('in "space dir"', () => {
     const { next } = setup('space dir')
 
