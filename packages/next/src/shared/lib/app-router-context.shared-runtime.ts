@@ -144,6 +144,16 @@ export const LayoutRouterContext = React.createContext<{
  */
 export const IsRouteActiveContext = React.createContext<boolean>(true)
 
+/**
+ * Changes every time the route segment a component is rendered in is shown
+ * again after it was hidden in an `<Activity>`. The sum of the bfcache entry
+ * `activations` at every level down to that segment.
+ *
+ * Unlike IsRouteActiveContext, it doesn't change when the route is hidden, so
+ * reading it doesn't depend on the route rendering while it is hidden.
+ */
+export const RouteActivationIdContext = React.createContext<number>(0)
+
 export const GlobalLayoutRouterContext = React.createContext<{
   tree: FlightRouterState
   scrollRef: ScrollHandlerRef
@@ -159,6 +169,7 @@ if (process.env.NODE_ENV !== 'production') {
   AppRouterContext.displayName = 'AppRouterContext'
   LayoutRouterContext.displayName = 'LayoutRouterContext'
   IsRouteActiveContext.displayName = 'IsRouteActiveContext'
+  RouteActivationIdContext.displayName = 'RouteActivationIdContext'
   GlobalLayoutRouterContext.displayName = 'GlobalLayoutRouterContext'
   TemplateContext.displayName = 'TemplateContext'
 }
