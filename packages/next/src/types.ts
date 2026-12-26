@@ -58,15 +58,15 @@ export type ParamMatching<ParamName extends string = string> = Partial<
 >
 
 export type { Instrumentation } from './server/instrumentation/types'
-export type {
-  RouterTransitionType,
-  RouterTransitionPrefetchIntent,
-  RouterTransitionEvent,
-  RouterTransitionStartEvent,
-} from './client/router-transition-types'
 
 /**
- * Stub route type for typedRoutes before `next dev` or `next build` is run
+ * Augmented by Next.js's generated `link.d.ts` when `typedRoutes` is enabled.
+ */
+export interface TypedRouteTypes<T extends string = string> {}
+
+/**
+ * Route type for typedRoutes. Resolves to `string` before `next dev`, `next build`,
+ * or `next typegen` generates `link.d.ts`.
  * @link https://nextjs.org/docs/app/api-reference/config/typescript#statically-typed-links
  * @example
  * ```ts
@@ -75,11 +75,16 @@ export type {
  * router.push(returnToPath as Route)
  * ```
  */
-
-// `RouteInferType` is a stub here to avoid breaking `typedRoutes` when the type
-// isn't generated yet. It will be replaced when type generation runs.
-// eslint-disable-next-line @typescript-eslint/no-unused-vars
-export type Route<RouteInferType = any> = string & {}
+export type Route<T extends string = string> =
+  'route' extends keyof TypedRouteTypes<T>
+    ? TypedRouteTypes<T>['route' & keyof TypedRouteTypes<T>]
+    : string
+export type {
+  RouterTransitionType,
+  RouterTransitionPrefetchIntent,
+  RouterTransitionEvent,
+  RouterTransitionStartEvent,
+} from './client/router-transition-types'
 
 // Extend the React types with missing properties
 declare module 'react' {

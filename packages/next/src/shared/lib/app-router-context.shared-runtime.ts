@@ -4,6 +4,7 @@ import type { RouteTree } from '../../client/components/segment-cache/cache'
 
 import type { ScrollHandlerRef } from '../../client/components/router-reducer/router-reducer-types'
 import type { Params } from '../../server/request/params'
+import type { Route } from '../../types'
 import type {
   FlightRouterState,
   FlightSegmentPath,
@@ -68,16 +69,25 @@ export interface AppRouterInstance {
    * Navigate to the provided href.
    * Pushes a new history entry.
    */
-  push(href: string, options?: NavigateOptions): void
+  push<RouteType extends string = string>(
+    href: Route<RouteType>,
+    options?: NavigateOptions
+  ): void
   /**
    * Navigate to the provided href.
    * Replaces the current history entry.
    */
-  replace(href: string, options?: NavigateOptions): void
+  replace<RouteType extends string = string>(
+    href: Route<RouteType>,
+    options?: NavigateOptions
+  ): void
   /**
    * Prefetch the provided href.
    */
-  prefetch(href: string, options?: PrefetchOptions): void
+  prefetch<RouteType extends string = string>(
+    href: Route<RouteType>,
+    options?: PrefetchOptions
+  ): void
   /**
    * Perform a gesture navigation using prefetched data.
    * Only available when experimental.gestureTransition is enabled.

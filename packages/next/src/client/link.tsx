@@ -7,6 +7,7 @@ import type {
 
 import React, { createContext, useContext } from 'react'
 import type { UrlObject } from 'url'
+import type { Route } from '../types'
 import { resolveHref } from './resolve-href'
 import { isLocalURL } from '../shared/lib/router/utils/is-local-url'
 import { formatUrl } from '../shared/lib/router/utils/format-url'
@@ -132,13 +133,19 @@ type InternalLinkProps = {
 // TODO-APP: Include the full set of Anchor props
 // adding this to the publicly exported type currently breaks existing apps
 
-// `RouteInferType` is a stub here to avoid breaking `typedRoutes` when the type
-// isn't generated yet. It will be replaced when type generation runs.
 // WARNING: This should be an interface to prevent TypeScript from inlining it
-// in declarations of libraries dependending on Next.js.
-// Not trivial to reproduce so only convert to an interface when needed.
-// eslint-disable-next-line @typescript-eslint/no-unused-vars
-export interface LinkProps<RouteInferType = any> extends InternalLinkProps {}
+// in declarations of libraries depending on Next.js.
+export interface LinkProps<RouteInferType = string>
+  extends Omit<InternalLinkProps, 'href'> {
+  /**
+   * The path or URL to navigate to. This is the only required prop. It can also be an object.
+   *
+   * @example https://nextjs.org/docs/api-reference/next/link#with-url-object
+   */
+  href:
+    | (RouteInferType extends string ? Route<RouteInferType> : never)
+    | UrlObject
+}
 type LinkPropsRequired = RequiredKeys<LinkProps>
 type LinkPropsOptional = OptionalKeys<InternalLinkProps>
 
@@ -285,9 +292,12 @@ function linkClicked(
   navigate()
 }
 
-type LinkPropsReal = React.PropsWithChildren<
-  Omit<React.AnchorHTMLAttributes<HTMLAnchorElement>, keyof LinkProps> &
-    LinkProps
+type LinkPropsReal<RouteInferType = string> = React.PropsWithChildren<
+  Omit<
+    React.AnchorHTMLAttributes<HTMLAnchorElement>,
+    keyof LinkProps<RouteInferType>
+  > &
+    LinkProps<RouteInferType>
 >
 
 function formatStringOrUrl(urlObjOrString: UrlObject | string): string {
@@ -746,4 +756,6 @@ export const useLinkStatus = () => {
   return useContext(LinkStatusContext)
 }
 
-export default Link
+export default Link as <RouteType extends string = string>(
+  props: LinkPropsReal<RouteType> & { ref?: React.Ref<HTMLAnchorElement> }
+) => React.JSX.Element

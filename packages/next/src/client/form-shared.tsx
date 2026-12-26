@@ -1,4 +1,5 @@
 import type { HTMLProps } from 'react'
+import type { Route } from '../types'
 
 export const DISALLOWED_FORM_PROPS = ['method', 'encType', 'target'] as const
 
@@ -43,10 +44,20 @@ type InternalFormProps = {
   scroll?: boolean
 } & Omit<HTMLFormProps, 'action' | DisallowedFormProps>
 
-// `RouteInferType` is a stub here to avoid breaking `typedRoutes` when the type
-// isn't generated yet. It will be replaced when type generation runs.
-// eslint-disable-next-line @typescript-eslint/no-unused-vars
-export type FormProps<RouteInferType = any> = InternalFormProps
+export type FormProps<RouteInferType = string> = Omit<
+  InternalFormProps,
+  'action'
+> & {
+  /**
+   * `action` can be either a `string` or a function.
+   * - If `action` is a string, it will be interpreted as a path or URL to navigate to when the form is submitted.
+   *   The path will be prefetched when the form becomes visible.
+   * - If `action` is a function, it will be called when the form is submitted. See the [React docs](https://react.dev/reference/react-dom/components/form#props) for more.
+   */
+  action:
+    | (RouteInferType extends string ? Route<RouteInferType> : never)
+    | ((formData: FormData) => void | Promise<void>)
+}
 
 export function createFormSubmitDestinationUrl(
   action: string,
