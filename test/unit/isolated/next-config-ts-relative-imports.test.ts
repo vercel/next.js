@@ -10,8 +10,9 @@ const configDir = join(resolveData, 'typescript-config-relative-import')
 // of transpileConfig(), so the SWC require hook is only exercised in a real
 // Node.js process. A child process also gives each case its own cwd and a
 // clean module cache.
-function loadConfigFrom(cwd: string) {
+function loadConfigFrom(cwd: string, setup = '', check = '') {
   const script = `
+    ${setup}
     const loadConfig = require(${JSON.stringify(
       require.resolve('next/dist/server/config')
     )}).default
@@ -20,6 +21,7 @@ function loadConfigFrom(cwd: string) {
     )}).then(
       (config) => {
         console.log('RESULT=' + JSON.stringify(config.__test__relativeImport))
+        ${check}
       },
       (err) => {
         console.error(err)
@@ -43,6 +45,7 @@ function loadConfigFrom(cwd: string) {
   return {
     status: result.status,
     stderr: result.stderr,
+    stdout: result.stdout,
     value: match ? JSON.parse(match[1]) : undefined,
   }
 }
@@ -68,5 +71,31 @@ describe('next.config.ts relative imports', () => {
     )
     expect(result.stderr).not.toContain('Cannot find module')
     expect(result.value).toBe('config-dir')
+  })
+
+  it('should restore existing require extension handlers after loading next.config.ts', () => {
+    // Use a sentinel .mjs handler so this also covers Node versions where
+    // require(esm) does not register a handler in require.extensions.
+    const result = loadConfigFrom(
+      configDir,
+      `
+        const sentinelCtsHook = () => {}
+        const sentinelMjsHook = () => {}
+        require.extensions['.cts'] = sentinelCtsHook
+        require.extensions['.mjs'] = sentinelMjsHook
+      `,
+      `
+        console.log(
+          'CTS_HOOK_RESTORED=' + (require.extensions['.cts'] === sentinelCtsHook)
+        )
+        console.log(
+          'MJS_HOOK_RESTORED=' + (require.extensions['.mjs'] === sentinelMjsHook)
+        )
+      `
+    )
+    expect(result.status).toBe(0)
+    expect(result.stderr).not.toContain('Cannot find module')
+    expect(result.stdout).toMatch(/^CTS_HOOK_RESTORED=true$/m)
+    expect(result.stdout).toMatch(/^MJS_HOOK_RESTORED=true$/m)
   })
 })
