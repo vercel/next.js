@@ -20,8 +20,13 @@ export function parseRelativeURL(
   const baseURL = typeof base === 'string' ? new URL(base) : base
   const relative = new URL(url, base)
 
-  // The URL is relative if the origin is the same as the base URL.
-  const isRelative = relative.origin === baseURL.origin
+  // The URL is relative if the origin is the same as the base URL. A URL
+  // with credentials stays absolute: its string form does not start with the
+  // origin, so slicing the origin off would cut into the userinfo instead.
+  const isRelative =
+    relative.origin === baseURL.origin &&
+    !relative.username &&
+    !relative.password
 
   return {
     url: isRelative
