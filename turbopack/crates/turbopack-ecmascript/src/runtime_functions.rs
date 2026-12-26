@@ -59,7 +59,7 @@ impl EcmascriptRuntimeCapabilities {
             "A" => Self::ASYNC_LOADER,
             "t" => Self::RUNTIME_REQUIRE,
             "z" => Self::REQUIRE_STUB,
-            "l" => Self::LOAD_CHUNK,
+            "l" => Self(Self::LOAD_CHUNK.0 | Self::CSS_CHUNK_LOADER.0),
             "L" => Self::CSS_CHUNK_LOADER,
             "R" => Self::RESOLVE_MODULE_ID_PATH,
             "P" => Self::RESOLVE_ABSOLUTE_PATH,
@@ -232,3 +232,18 @@ pub const TURBOPACK_RUNTIME_FUNCTION_SHORTCUTS: [(&str, &TurbopackRuntimeFunctio
     ("__turbopack_chunk_asset_suffix__", TURBOPACK_ASSET_SUFFIX),
     ("__turbopack_runtime_root__", TURBOPACK_RUNTIME_ROOT),
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::EcmascriptRuntimeCapabilities;
+
+    #[test]
+    fn explicit_load_shortcuts_retain_css_chunk_loader() {
+        let load = EcmascriptRuntimeCapabilities::from_shortcut("l");
+        assert!(load.contains(EcmascriptRuntimeCapabilities::LOAD_CHUNK));
+        assert!(load.contains(EcmascriptRuntimeCapabilities::CSS_CHUNK_LOADER));
+
+        let load_by_url = EcmascriptRuntimeCapabilities::from_shortcut("L");
+        assert!(load_by_url.contains(EcmascriptRuntimeCapabilities::CSS_CHUNK_LOADER));
+    }
+}
