@@ -414,6 +414,11 @@
           testStringCoercion(value)
         );
     }
+    function getValidSuspenseThrottle(value) {
+      return "number" === typeof value && 0 <= value && Infinity !== value
+        ? value
+        : null;
+    }
     function isAttributeNameSafe(attributeName) {
       if (hasOwnProperty.call(validatedAttributeNameCache, attributeName))
         return !0;
@@ -1126,6 +1131,31 @@
         moduleUnknownResources: {},
         moduleScriptResources: {}
       };
+    }
+    function setResumableStateSuspenseThrottle(
+      resumableState,
+      suspenseThrottle
+    ) {
+      void 0 === suspenseThrottle ||
+        null === suspenseThrottle ||
+        null !== getValidSuspenseThrottle(suspenseThrottle) ||
+        didWarnAboutInvalidThrottle.has(
+          "The `unstable_suspenseThrottle` option"
+        ) ||
+        (didWarnAboutInvalidThrottle.add(
+          "The `unstable_suspenseThrottle` option"
+        ),
+        console.error(
+          "%s must be a finite number greater than or equal to 0, but received `%s`. The default throttle will be used instead.",
+          "The `unstable_suspenseThrottle` option",
+          "number" === typeof suspenseThrottle
+            ? suspenseThrottle
+            : typeof suspenseThrottle
+        ));
+      suspenseThrottle = getValidSuspenseThrottle(suspenseThrottle);
+      null !== suspenseThrottle &&
+        300 !== suspenseThrottle &&
+        (resumableState.suspenseThrottle = suspenseThrottle);
     }
     function createPreambleState() {
       return { htmlChunks: null, headChunks: null, bodyChunks: null };
@@ -9221,20 +9251,45 @@
         request.renderState
       );
       completedSegments = request.resumableState;
+      i = request.renderState;
+      var globalThrottle = completedSegments.suspenseThrottle;
+      void 0 !== globalThrottle &&
+        (completedSegments.instructions & SentUpgradeToThrottle) ===
+          NothingSent &&
+        ((completedSegments.instructions |= SentUpgradeToThrottle),
+        completedSegments.streamingFormat === ScriptStreamingFormat
+          ? (writeChunk(destination, i.startInlineScript),
+            writeChunk(destination, endOfStartTag),
+            (completedSegments.instructions & SentCompleteBoundaryFunction) ===
+              NothingSent &&
+              ((completedSegments.instructions |= SentCompleteBoundaryFunction),
+              writeChunk(destination, completeBoundaryScriptFunctionOnly)),
+            writeChunk(destination, suspenseThrottleScriptGlobal),
+            writeChunk(destination, stringToChunk(globalThrottle.toString())),
+            writeChunk(destination, suspenseThrottleScriptStatementEnd),
+            writeChunk(
+              destination,
+              completeBoundaryUpgradeToThrottleInstruction
+            ),
+            writeChunk(destination, suspenseThrottleScriptEnd))
+          : (writeChunk(destination, suspenseThrottleData1),
+            writeChunk(destination, stringToChunk(globalThrottle.toString())),
+            writeChunk(destination, dataElementQuotedEnd)));
+      completedSegments = request.resumableState;
       request = request.renderState;
       i = boundary.rootSegmentID;
       boundary = boundary.contentState;
-      var requiresStyleInsertion = request.stylesToHoist,
-        requiresViewTransitions =
-          (completedSegments.instructions & NeedUpgradeToViewTransitions) !==
-          NothingSent;
+      globalThrottle = request.stylesToHoist;
+      var requiresViewTransitions =
+        (completedSegments.instructions & NeedUpgradeToViewTransitions) !==
+        NothingSent;
       request.stylesToHoist = !1;
       var scriptFormat =
         completedSegments.streamingFormat === ScriptStreamingFormat;
       scriptFormat
         ? (writeChunk(destination, request.startInlineScript),
           writeChunk(destination, endOfStartTag),
-          requiresStyleInsertion
+          globalThrottle
             ? ((completedSegments.instructions & SentClientRenderFunction) ===
                 NothingSent &&
                 ((completedSegments.instructions |= SentClientRenderFunction),
@@ -9284,7 +9339,7 @@
                   completeBoundaryUpgradeToViewTransitionsInstruction
                 )),
               writeChunk(destination, completeBoundaryScript1Partial)))
-        : requiresStyleInsertion
+        : globalThrottle
           ? writeChunk(destination, completeBoundaryWithStylesData1)
           : writeChunk(destination, completeBoundaryData1);
       completedSegments = stringToChunk(i.toString(16));
@@ -9295,17 +9350,17 @@
         : writeChunk(destination, completeBoundaryData2);
       writeChunk(destination, request.segmentPrefix);
       writeChunk(destination, completedSegments);
-      requiresStyleInsertion
+      globalThrottle
         ? scriptFormat
           ? (writeChunk(destination, completeBoundaryScript3a),
             writeStyleResourceDependenciesInJS(destination, boundary))
           : (writeChunk(destination, completeBoundaryData3a),
             writeStyleResourceDependenciesInAttr(destination, boundary))
         : scriptFormat && writeChunk(destination, completeBoundaryScript3b);
-      completedSegments = scriptFormat
+      boundary = scriptFormat
         ? writeChunkAndReturn(destination, completeBoundaryScriptEnd)
         : writeChunkAndReturn(destination, completeBoundaryDataEnd);
-      return writeBootstrap(destination, request) && completedSegments;
+      return writeBootstrap(destination, request) && boundary;
     }
     function flushPartiallyCompletedSegment(
       request,
@@ -9991,11 +10046,11 @@
     }
     function ensureCorrectIsomorphicReactVersion() {
       var isomorphicReactPackageVersion = React.version;
-      if ("19.3.0-experimental-a1612768-20261130" !== isomorphicReactPackageVersion)
+      if ("19.3.0-experimental-fa623797-20261215" !== isomorphicReactPackageVersion)
         throw Error(
           'Incompatible React versions: The "react" and "react-dom" packages must have the exact same version. Instead got:\n  - react:      ' +
             (isomorphicReactPackageVersion +
-              "\n  - react-dom:  19.3.0-experimental-a1612768-20261130\nLearn more: https://react.dev/warnings/version-mismatch")
+              "\n  - react-dom:  19.3.0-experimental-fa623797-20261215\nLearn more: https://react.dev/warnings/version-mismatch")
         );
     }
     var React = require("next/dist/compiled/react-experimental"),
@@ -10046,6 +10101,7 @@
       writtenBytes = 0,
       textEncoder = new TextEncoder(),
       assign = Object.assign,
+      didWarnAboutInvalidThrottle = new Set(),
       VALID_ATTRIBUTE_NAME_REGEX = RegExp(
         "^[:A-Z_a-z\\u00C0-\\u00D6\\u00D8-\\u00F6\\u00F8-\\u02FF\\u0370-\\u037D\\u037F-\\u1FFF\\u200C-\\u200D\\u2070-\\u218F\\u2C00-\\u2FEF\\u3001-\\uD7FF\\uF900-\\uFDCF\\uFDF0-\\uFFFD][:A-Z_a-z\\u00C0-\\u00D6\\u00D8-\\u00F6\\u00F8-\\u02FF\\u0370-\\u037D\\u037F-\\u1FFF\\u200C-\\u200D\\u2070-\\u218F\\u2C00-\\u2FEF\\u3001-\\uD7FF\\uF900-\\uFDCF\\uFDF0-\\uFFFD\\-.0-9\\u00B7\\u0300-\\u036F\\u203F-\\u2040]*$"
       ),
@@ -11099,6 +11155,7 @@
       SentMarkShellTime = 64,
       NeedUpgradeToViewTransitions = 128,
       SentUpgradeToViewTransitions = 256,
+      SentUpgradeToThrottle = 512,
       EXISTS = null,
       PRELOAD_NO_CREDS = [];
     Object.freeze(PRELOAD_NO_CREDS);
@@ -11271,6 +11328,15 @@
       completeBoundaryData2 = stringToPrecomputedChunk('" data-sid="'),
       completeBoundaryData3a = stringToPrecomputedChunk('" data-sty="'),
       completeBoundaryDataEnd = dataElementQuotedEnd,
+      completeBoundaryUpgradeToThrottleInstruction = stringToPrecomputedChunk(
+        '$RC=function(b,a){if(a=document.getElementById(a))(b=document.getElementById(b))?(b.previousSibling.data="$~",$RB.push(b,a),2===$RB.length&&("number"!==typeof $RT?requestAnimationFrame($RV.bind(null,$RB)):(b=$RG,a=performance.now(),setTimeout($RV.bind(null,$RB),2300>a&&a>2300-b?2300-a:$RT+b-a)))):a.parentNode.removeChild(a)};'
+      ),
+      suspenseThrottleScriptGlobal = stringToPrecomputedChunk("$RG="),
+      suspenseThrottleScriptStatementEnd = stringToPrecomputedChunk(";"),
+      suspenseThrottleScriptEnd = stringToPrecomputedChunk("\x3c/script>"),
+      suspenseThrottleData1 = stringToPrecomputedChunk(
+        '<template data-rti="" data-thg="'
+      ),
       clientRenderScriptFunctionOnly = stringToPrecomputedChunk(
         '$RX=function(b,c,d,e,f){var a=document.getElementById(b);a&&(b=a.previousSibling,b.data="$!",a=a.dataset,null!=c&&(a.dgst=c),d&&(a.msg=d),e&&(a.stck=e),f&&(a.cstck=f),b._reactRetry&&b._reactRetry())};'
       ),
@@ -11593,51 +11659,53 @@
             onHeaders(new Headers(headersDescriptor));
           });
         var resources = createResumableState(
-            options ? options.identifierPrefix : void 0,
-            options ? options.unstable_externalRuntimeSrc : void 0,
-            options ? options.bootstrapScriptContent : void 0,
-            options ? options.bootstrapScripts : void 0,
-            options ? options.bootstrapModules : void 0
-          ),
-          request = createPrerenderRequest(
-            children,
+          options ? options.identifierPrefix : void 0,
+          options ? options.unstable_externalRuntimeSrc : void 0,
+          options ? options.bootstrapScriptContent : void 0,
+          options ? options.bootstrapScripts : void 0,
+          options ? options.bootstrapModules : void 0
+        );
+        options &&
+          setResumableStateSuspenseThrottle(
             resources,
-            createRenderState(
-              resources,
-              void 0,
-              options ? options.unstable_externalRuntimeSrc : void 0,
-              options ? options.importMap : void 0,
-              onHeadersImpl,
-              options ? options.maxHeadersLength : void 0
-            ),
-            createRootFormatContext(options ? options.namespaceURI : void 0),
-            options ? options.progressiveChunkSize : void 0,
-            options ? options.onError : void 0,
-            options ? options.onBrowserBailout : void 0,
-            function () {
-              var stream = new ReadableStream(
-                {
-                  type: "bytes",
-                  pull: function (controller) {
-                    startFlowing(request, controller);
-                  },
-                  cancel: function (reason) {
-                    request.destination = null;
-                    abort(request, reason);
-                  }
-                },
-                { highWaterMark: 0 }
-              );
-              stream = {
-                postponed: getPostponedState(request),
-                prelude: stream
-              };
-              resolve(stream);
-            },
-            void 0,
-            void 0,
-            reject
+            options.unstable_suspenseThrottle
           );
+        var request = createPrerenderRequest(
+          children,
+          resources,
+          createRenderState(
+            resources,
+            void 0,
+            options ? options.unstable_externalRuntimeSrc : void 0,
+            options ? options.importMap : void 0,
+            onHeadersImpl,
+            options ? options.maxHeadersLength : void 0
+          ),
+          createRootFormatContext(options ? options.namespaceURI : void 0),
+          options ? options.progressiveChunkSize : void 0,
+          options ? options.onError : void 0,
+          options ? options.onBrowserBailout : void 0,
+          function () {
+            var stream = new ReadableStream(
+              {
+                type: "bytes",
+                pull: function (controller) {
+                  startFlowing(request, controller);
+                },
+                cancel: function (reason) {
+                  request.destination = null;
+                  abort(request, reason);
+                }
+              },
+              { highWaterMark: 0 }
+            );
+            stream = { postponed: getPostponedState(request), prelude: stream };
+            resolve(stream);
+          },
+          void 0,
+          void 0,
+          reject
+        );
         options && options.signal && attachAbortSignal(request, options.signal);
         startWork(request);
       });
@@ -11657,52 +11725,57 @@
             onHeaders(new Headers(headersDescriptor));
           });
         var resumableState = createResumableState(
-            options ? options.identifierPrefix : void 0,
-            options ? options.unstable_externalRuntimeSrc : void 0,
-            options ? options.bootstrapScriptContent : void 0,
-            options ? options.bootstrapScripts : void 0,
-            options ? options.bootstrapModules : void 0
-          ),
-          request = createRequest(
-            children,
+          options ? options.identifierPrefix : void 0,
+          options ? options.unstable_externalRuntimeSrc : void 0,
+          options ? options.bootstrapScriptContent : void 0,
+          options ? options.bootstrapScripts : void 0,
+          options ? options.bootstrapModules : void 0
+        );
+        options &&
+          setResumableStateSuspenseThrottle(
             resumableState,
-            createRenderState(
-              resumableState,
-              options ? options.nonce : void 0,
-              options ? options.unstable_externalRuntimeSrc : void 0,
-              options ? options.importMap : void 0,
-              onHeadersImpl,
-              options ? options.maxHeadersLength : void 0
-            ),
-            createRootFormatContext(options ? options.namespaceURI : void 0),
-            options ? options.progressiveChunkSize : void 0,
-            options ? options.onError : void 0,
-            options ? options.onBrowserBailout : void 0,
-            onAllReady,
-            function () {
-              var stream = new ReadableStream(
-                {
-                  type: "bytes",
-                  pull: function (controller) {
-                    startFlowing(request, controller);
-                  },
-                  cancel: function (reason) {
-                    request.destination = null;
-                    abort(request, reason);
-                  }
-                },
-                { highWaterMark: 0 }
-              );
-              stream.allReady = allReady;
-              resolve(stream);
-            },
-            function (error) {
-              allReady.catch(function () {});
-              reject(error);
-            },
-            onFatalError,
-            options ? options.formState : void 0
+            options.unstable_suspenseThrottle
           );
+        var request = createRequest(
+          children,
+          resumableState,
+          createRenderState(
+            resumableState,
+            options ? options.nonce : void 0,
+            options ? options.unstable_externalRuntimeSrc : void 0,
+            options ? options.importMap : void 0,
+            onHeadersImpl,
+            options ? options.maxHeadersLength : void 0
+          ),
+          createRootFormatContext(options ? options.namespaceURI : void 0),
+          options ? options.progressiveChunkSize : void 0,
+          options ? options.onError : void 0,
+          options ? options.onBrowserBailout : void 0,
+          onAllReady,
+          function () {
+            var stream = new ReadableStream(
+              {
+                type: "bytes",
+                pull: function (controller) {
+                  startFlowing(request, controller);
+                },
+                cancel: function (reason) {
+                  request.destination = null;
+                  abort(request, reason);
+                }
+              },
+              { highWaterMark: 0 }
+            );
+            stream.allReady = allReady;
+            resolve(stream);
+          },
+          function (error) {
+            allReady.catch(function () {});
+            reject(error);
+          },
+          onFatalError,
+          options ? options.formState : void 0
+        );
         options && options.signal && attachAbortSignal(request, options.signal);
         startWork(request);
       });
@@ -11785,5 +11858,5 @@
         startWork(request);
       });
     };
-    exports.version = "19.3.0-experimental-a1612768-20261130";
+    exports.version = "19.3.0-experimental-fa623797-20261215";
   })();
