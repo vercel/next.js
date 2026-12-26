@@ -29,6 +29,7 @@ import {
   GlobalLayoutRouterContext,
   TemplateContext,
 } from '../../shared/lib/app-router-context.shared-runtime'
+import { resolvedThenable } from './resolved-thenable'
 import { unresolvedThenable } from './unresolved-thenable'
 import { ErrorBoundary } from './error-boundary'
 import { disableSmoothScrollDuringRouteTransition } from '../../shared/lib/router/utils/disable-smooth-scroll'
@@ -419,9 +420,12 @@ function InnerLayoutRouter({
     resolvedRsc = unwrappedRsc
   } else {
     // This is not a deferred RSC promise. Don't need to unwrap it.
-    if (rsc === null) {
-      use(unresolvedThenable) as never
-    }
+    //
+    // A segment can suspend on a deferred promise and then retry with a plain
+    // node, for example when a server action's response replaces the pending
+    // navigation. React warns when a component that suspended with `use()`
+    // finishes without calling it, so call it in this branch, too.
+    use(rsc === null ? unresolvedThenable : resolvedThenable)
     resolvedRsc = rsc
   }
 
