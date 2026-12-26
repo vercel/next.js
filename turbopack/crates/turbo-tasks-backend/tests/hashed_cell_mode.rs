@@ -36,7 +36,7 @@ impl PartialEq for HashedValue {
 
 impl Eq for HashedValue {}
 
-#[turbo_tasks::value(transparent)]
+#[turbo_tasks::value(transparent, evict = "never")]
 struct Step(State<u32>);
 
 #[turbo_tasks::value]

@@ -34,7 +34,7 @@ trait Shape {
     }
 }
 
-#[turbo_tasks::value]
+#[turbo_tasks::value(evict = "never")]
 struct Square {
     side: State<u32>,
 }

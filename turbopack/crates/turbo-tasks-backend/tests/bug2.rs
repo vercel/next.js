@@ -28,7 +28,7 @@ pub struct TaskSpec {
     change: Option<Box<TaskSpec>>,
 }
 
-#[turbo_tasks::value(transparent)]
+#[turbo_tasks::value(transparent, evict = "never")]
 struct Iteration(State<usize>);
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -23,7 +23,7 @@ use turbo_tasks_backend::{BackendOptions, TurboTasksBackend, noop_backing_storag
 /// Length of the chain below each child. Chains increase the aggregation numbers of the tasks.
 const CHAIN: u32 = 4;
 
-#[turbo_tasks::value(transparent)]
+#[turbo_tasks::value(transparent, evict = "never")]
 struct Generation(State<u32>);
 
 #[turbo_tasks::function(operation, root)]

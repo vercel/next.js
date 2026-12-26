@@ -344,7 +344,7 @@ mod tests {
             .count()
     }
 
-    #[turbo_tasks::value]
+    #[turbo_tasks::value(evict = "never")]
     struct Switch {
         fail: State<bool>,
     }
@@ -438,7 +438,7 @@ mod tests {
     }
 
     /// The bytes and skip range a [`skippable_operation`] produces.
-    #[turbo_tasks::value]
+    #[turbo_tasks::value(evict = "never")]
     struct SkippableInput {
         value: State<(RcStr, Option<(usize, usize)>)>,
     }

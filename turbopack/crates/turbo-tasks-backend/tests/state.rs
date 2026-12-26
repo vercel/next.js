@@ -18,7 +18,7 @@ use crate::util::{create_persistence_dir, reopen_tt_without_gc};
 /// `set` never invalidates it and it serves a stale value.
 ///
 /// Each session is a fresh backend over the same persistence directory, so every read in it comes
-/// from disk. Eviction drops the in-memory copy the same way.
+/// from disk.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn state_reader_registered_after_persisting() {
     let dir = create_persistence_dir("state_reader_registered_after_persisting");
@@ -114,7 +114,7 @@ async fn transient_state_reader_is_not_persisted() {
     }
 }
 
-#[turbo_tasks::value(transparent)]
+#[turbo_tasks::value(transparent, evict = "never")]
 struct Step(State<u32>);
 
 #[turbo_tasks::function(operation, root)]

@@ -16,7 +16,7 @@ use crate::util::create_tt;
 
 static CREATE_STATE_EXECUTIONS: AtomicU32 = AtomicU32::new(0);
 
-#[turbo_tasks::value(transparent)]
+#[turbo_tasks::value(transparent, evict = "never")]
 struct Step(State<u32>);
 
 #[turbo_tasks::function(operation, root)]

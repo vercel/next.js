@@ -53,7 +53,7 @@ fn get_state_operation() -> Vc<ChangingInput> {
     .cell()
 }
 
-#[turbo_tasks::value]
+#[turbo_tasks::value(evict = "never")]
 struct ChangingInput {
     state: State<u32>,
 }

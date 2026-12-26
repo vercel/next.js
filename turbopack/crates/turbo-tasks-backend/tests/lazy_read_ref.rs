@@ -14,7 +14,7 @@ use turbo_tasks_testing::{Registration, register, run};
 
 static REGISTRATION: Registration = register!();
 
-#[turbo_tasks::value(transparent)]
+#[turbo_tasks::value(transparent, evict = "never")]
 struct Step(State<u32>);
 
 #[turbo_tasks::function(operation, root)]
@@ -22,7 +22,7 @@ fn create_state_operation() -> Vc<Step> {
     Step(State::new(0)).cell()
 }
 
-#[turbo_tasks::value(transparent)]
+#[turbo_tasks::value(transparent, evict = "never")]
 struct Flag(State<bool>);
 
 #[turbo_tasks::function(operation, root)]
@@ -30,7 +30,7 @@ fn create_flag_operation() -> Vc<Flag> {
     Flag(State::new(false)).cell()
 }
 
-#[turbo_tasks::value(transparent)]
+#[turbo_tasks::value(transparent, evict = "never")]
 struct Executions(State<u32>);
 
 #[turbo_tasks::function(operation, root)]

@@ -14,7 +14,7 @@ use turbo_tasks_testing::{Registration, register, run};
 
 static REGISTRATION: Registration = register!();
 
-#[turbo_tasks::value(transparent)]
+#[turbo_tasks::value(transparent, evict = "never")]
 struct Step(State<u32>);
 
 #[turbo_tasks::function(operation, root)]
@@ -418,7 +418,7 @@ async fn keyed_reader_future_dropped_unawaited() {
 
 // --- A change while the `KeyedReadRef` is alive must invalidate the task. ---
 
-#[turbo_tasks::value(transparent)]
+#[turbo_tasks::value(transparent, evict = "never")]
 struct Executions(State<u32>);
 
 #[turbo_tasks::function(operation, root)]

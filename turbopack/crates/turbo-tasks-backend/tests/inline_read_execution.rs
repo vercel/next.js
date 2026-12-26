@@ -203,7 +203,7 @@ async fn test_stale_during_execution_terminates() {
     );
 }
 
-#[turbo_tasks::value]
+#[turbo_tasks::value(evict = "never")]
 struct ChangingInput {
     state: State<u32>,
 }
