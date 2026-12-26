@@ -10,6 +10,8 @@ import {
 import { execSync } from 'child_process'
 import path from 'path'
 import pc from 'picocolors'
+import findUp from 'find-up'
+import globby from 'globby'
 import {
   getPkgManager,
   getPnpmMajorVersion,
@@ -23,6 +25,7 @@ import { eslintSpecifierSatisfiesPeer } from '../lib/eslint-specifier'
 import { BadInput } from './shared'
 
 type PackageManager = 'pnpm' | 'npm' | 'yarn' | 'bun'
+const PACKAGE_MANAGERS: PackageManager[] = ['npm', 'pnpm', 'yarn', 'bun']
 
 const optionalNextjsPackages = [
   'create-next-app',
@@ -121,9 +124,18 @@ export async function runUpgrade(
     skipAdoption?: boolean
     skipReactUpgrade: boolean | undefined
     skipEslintUpgrade: boolean | undefined
+    packageManager?: string
   }
 ): Promise<void> {
   const { verbose } = options
+  if (
+    options.packageManager !== undefined &&
+    !PACKAGE_MANAGERS.includes(options.packageManager as PackageManager)
+  ) {
+    throw new BadInput(
+      `Invalid --package-manager "${options.packageManager}". Expected one of: ${PACKAGE_MANAGERS.join(', ')}.`
+    )
+  }
   const nonInteractive = options.yes === true || !process.stdin.isTTY
   if (nonInteractive) {
     console.log(
@@ -286,7 +298,8 @@ export async function runUpgrade(
     nonInteractive,
     options.skipAdoption
   )
-  const packageManager: PackageManager = getPkgManager(cwd)
+  const packageManager: PackageManager =
+    (options.packageManager as PackageManager | undefined) ?? getPkgManager(cwd)
 
   let shouldRunReactCodemods = false
   let shouldRunReactTypesCodemods = false
@@ -459,7 +472,34 @@ export async function runUpgrade(
     overrides['@types/react-dom'] = versionMapping['@types/react-dom'].version
   }
 
-  writeOverridesField(appPackageJson, packageManager, overrides)
+  // A workspace reads overrides from its root only, so write them there.
+  const overridesDir = findOverridesDir(packageManager)
+  if (overridesDir === cwd) {
+    writeOverridesField(appPackageJson, packageManager, overrides, cwd)
+  } else {
+    const rootPackageJsonPath = path.join(overridesDir, 'package.json')
+    const rootPackageJson = fs.existsSync(rootPackageJsonPath)
+      ? JSON.parse(fs.readFileSync(rootPackageJsonPath, 'utf8'))
+      : null
+    const original = JSON.stringify(rootPackageJson)
+    writeOverridesField(
+      rootPackageJson ?? {},
+      packageManager,
+      overrides,
+      overridesDir
+    )
+    // pnpm v11 writes the overrides to pnpm-workspace.yaml, so rewrite the
+    // root manifest, and its formatting, only when an override landed in it.
+    if (
+      rootPackageJson !== null &&
+      JSON.stringify(rootPackageJson) !== original
+    ) {
+      fs.writeFileSync(
+        rootPackageJsonPath,
+        JSON.stringify(rootPackageJson, null, 2) + os.EOL
+      )
+    }
+  }
 
   for (const [packageName, { version, required }] of Object.entries(
     versionMapping
@@ -809,10 +849,65 @@ async function suggestReactTypesCodemods(
   return runReactTypesCodemod
 }
 
+/**
+ * The directory whose manifest holds overrides: the workspace root when the
+ * app is a workspace member, otherwise the app. pnpm's root is the nearest
+ * `pnpm-workspace.yaml`; npm, Yarn and Bun use the nearest `package.json` with
+ * `workspaces`. The search stops at the git root.
+ */
+function findOverridesDir(packageManager: PackageManager): string {
+  const found = findUp.sync(
+    (directory) => {
+      if (packageManager === 'pnpm') {
+        if (fs.existsSync(path.join(directory, 'pnpm-workspace.yaml'))) {
+          return directory
+        }
+      } else {
+        const manifestPath = path.join(directory, 'package.json')
+        if (fs.existsSync(manifestPath)) {
+          try {
+            const { workspaces } = JSON.parse(
+              fs.readFileSync(manifestPath, 'utf8')
+            )
+            const patterns = Array.isArray(workspaces)
+              ? workspaces
+              : workspaces?.packages
+            // npm and Yarn treat a parent as the root only for the packages
+            // its workspaces match, so another app installs on its own.
+            if (
+              Array.isArray(patterns) &&
+              globby
+                .sync(patterns, {
+                  cwd: directory,
+                  onlyDirectories: true,
+                  ignore: ['**/node_modules/**'],
+                })
+                .some(
+                  (match) =>
+                    path.resolve(directory, match) === path.resolve(cwd)
+                )
+            ) {
+              return directory
+            }
+          } catch {
+            // An unreadable manifest is not a workspace root.
+          }
+        }
+      }
+      return fs.existsSync(path.join(directory, '.git'))
+        ? findUp.stop
+        : undefined
+    },
+    { cwd, type: 'directory' }
+  )
+  return found ?? cwd
+}
+
 function writeOverridesField(
   packageJson: any,
   packageManager: PackageManager,
-  overrides: Record<string, string>
+  overrides: Record<string, string>,
+  directory: string
 ) {
   const entries = Object.entries(overrides)
   // Avoids writing an empty overrides field into package.json
@@ -836,7 +931,7 @@ function writeOverridesField(
     // since that's the surface where silently-dropped overrides hurt most.
     const pnpmMajorVersion = getPnpmMajorVersion()
     if (pnpmMajorVersion === null || pnpmMajorVersion >= 11) {
-      writePnpmWorkspaceOverrides(overrides)
+      writePnpmWorkspaceOverrides(overrides, directory)
       return
     }
 
@@ -882,13 +977,16 @@ function writeOverridesField(
   }
 }
 
-function writePnpmWorkspaceOverrides(overrides: Record<string, string>) {
+function writePnpmWorkspaceOverrides(
+  overrides: Record<string, string>,
+  directory: string
+) {
   // Deferred require so `js-yaml` is only loaded when we hit the pnpm v11+
   // branch (i.e. not for npm/yarn/bun/pnpm-v10 upgrades). The package is CJS,
   // so a sync `require()` keeps this function synchronous.
   const yaml = require('js-yaml') as typeof import('js-yaml')
 
-  const filePath = path.join(cwd, 'pnpm-workspace.yaml')
+  const filePath = path.join(directory, 'pnpm-workspace.yaml')
 
   let doc: Record<string, any> = {}
   if (fs.existsSync(filePath)) {
