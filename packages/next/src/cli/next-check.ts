@@ -136,6 +136,8 @@ export type CheckResult = {
 
 const DEV_SERVER_START_TIMEOUT_MS = 60_000
 const ROUTE_TIMEOUT_MS = 60_000
+// Lowercase, as a rewrite's conditions read them.
+const ROUTE_REQUEST_HEADERS = { accept: 'text/html' }
 // A dev server that has stopped answering must not hold the check, or the
 // server and browser it started, open.
 const TOOL_TIMEOUT_MS = 30_000
@@ -333,7 +335,7 @@ async function checkRoutes(
     if (url.origin !== devServerUrl.origin) return null
     return fetch(url, {
       headers: {
-        Accept: 'text/html',
+        ...ROUTE_REQUEST_HEADERS,
         ...(requestId && { [NEXT_REQUEST_ID_HEADER]: requestId }),
       },
       redirect: 'manual',
@@ -831,7 +833,6 @@ async function checkRoutes(
   }
 }
 
-/** Whether `pathname` is a path of the dynamic route `pattern`. */
 /** `/dashboard/?tab=1` and `/dashboard` are the same page. */
 const pathnameOf = (asked: string) =>
   asked.split(/[?#]/)[0].replace(/(?<=.)\/$/, '')
@@ -853,15 +854,19 @@ function rewrittenTo(
     }
     if (rewrite.has || rewrite.missing) {
       // A check sends no cookies and no headers of the app's own.
+      const headers = { ...ROUTE_REQUEST_HEADERS, host }
       const query = Object.fromEntries(
         new URL(asked, 'http://n').searchParams.entries()
       )
-      if (
-        matchHas({ headers: { host } }, query, rewrite.has, rewrite.missing) ===
-        false
-      ) {
-        return undefined
-      }
+      const captured = matchHas(
+        { headers },
+        query,
+        rewrite.has,
+        rewrite.missing
+      )
+      if (captured === false) return undefined
+      // The destination can use what a condition captured.
+      Object.assign(params, captured)
     }
     return compile(pathnameOf(rewrite.destination), { validate: false })(params)
   } catch {

@@ -15,6 +15,16 @@ describe('next check with the Pages Router', () => {
                 destination: '/item/:id',
                 has: [{ type: 'header', key: 'x-preview', value: 'yes' }],
               },
+              {
+                source: '/by-query',
+                destination: '/item/:id',
+                has: [{ type: 'query', key: 'id' }],
+              },
+              {
+                source: '/as-html/:id',
+                destination: '/item/:id',
+                has: [{ type: 'header', key: 'accept', value: 'text/html' }],
+              },
             ]
           },
         }
@@ -119,6 +129,24 @@ describe('next check with the Pages Router', () => {
       { route: '/alias/1', status: 200, servedBy: '/item/[id]' },
     ])
     expect(json.notChecked).not.toContain('/item/[id]')
+  })
+
+  it('follows a rewrite whose condition holds for the request a check makes', async () => {
+    const result = await next.runCommand([
+      'check',
+      'route',
+      '/by-query?id=gone',
+      '/by-query?id=1',
+      '/as-html/gone',
+      '--no-browser',
+      '--json',
+    ])
+
+    expect(JSON.parse(result.stdout).routes).toMatchObject([
+      { route: '/by-query?id=gone', status: 404, errors: [] },
+      { route: '/by-query?id=1', status: 200, servedBy: '/item/[id]' },
+      { route: '/as-html/gone', status: 404, errors: [] },
+    ])
   })
 
   it('does not take a rewrite whose condition a check does not meet', async () => {
