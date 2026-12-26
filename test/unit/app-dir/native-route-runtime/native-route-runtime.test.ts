@@ -7,7 +7,6 @@ import { PassThrough } from 'stream'
 import { brotliCompressSync, deflateSync, gzipSync } from 'zlib'
 import {
   NativeRouteManager,
-  observeNativeRouteWorkers,
   type NativeRouteWorkerEvent,
 } from 'next/dist/server/lib/native-route.external'
 import { filterInternalHeaders } from 'next/dist/server/lib/server-ipc/utils'
@@ -230,7 +229,6 @@ describe('native route runtime', () => {
       '/users/%255Bid%255D': ['/users/%5Bid%5D/route', '/users/%5Bid%5D'],
     }
     const events: NativeRouteWorkerEvent[] = []
-    observeNativeRouteWorkers((event) => events.push(event))
     jest.spyOn(fs, 'readFile').mockImplementation((async (file: string) => {
       // The manager joins the descriptor path with the platform separator.
       const descriptorPath = String(file).replace(/\\/g, '/')
@@ -249,7 +247,9 @@ describe('native route runtime', () => {
               : process.arch,
       })
     }) as typeof fs.readFile)
-    const manager = new NativeRouteManager(__dirname, false)
+    const manager = new NativeRouteManager(__dirname, false, (event) =>
+      events.push(event)
+    )
     const front = http.createServer((req, res) => {
       const [page] = routes[req.url!]
       manager
@@ -348,7 +348,6 @@ describe('native route runtime', () => {
         '/users/%5Bid%5D/route',
       ])
     } finally {
-      observeNativeRouteWorkers(() => {})
       child.exitCode = 0
       child.emit('exit', 0)
       child.stdout.destroy()

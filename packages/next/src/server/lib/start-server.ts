@@ -173,19 +173,22 @@ export type PrivateServer = {
   maxHeaderSize: number
 }
 
+type RouteTableInput = Parameters<
+  typeof import('../switchyard/router/table').collectSwitchyardRouteTable
+>[0]
+type RouteHandler = Pick<
+  import('./native-route.external').NativeRouteManager,
+  'invoke'
+>
+
 /** The address clients use, when it isn't the one this server listens on. */
 export type PublicServer = {
   hostname: string | undefined
   port: number
-  /** Stops accepting connections and resolves once in-flight requests end. */
-  close: () => Promise<void>
-  /**
-   * Gives Switchyard the route table, once the router has loaded the
-   * app. Until then Switchyard sends every request to this Node server.
-   */
-  setRouteTable?: (
-    table: import('../switchyard/router/table').SwitchyardRouteTable
-  ) => void
+  /** Publish the routes once Node has loaded them and return the route.go handler. */
+  startRoutes: (app: RouteTableInput) => RouteHandler
+  /** Drain the public listener first, then call closeNode before stopping route.go workers. */
+  close: (closeNode: () => Promise<void>) => Promise<void>
 }
 
 /**
@@ -230,6 +233,7 @@ export async function getRequestHandlers({
   keepAliveTimeout,
   experimentalHttpsServer,
   serverFastRefresh,
+  startRoutes,
   quiet,
 }: {
   dir: string
@@ -243,6 +247,7 @@ export async function getRequestHandlers({
   keepAliveTimeout?: number
   experimentalHttpsServer?: boolean
   serverFastRefresh?: boolean
+  startRoutes?: PublicServer['startRoutes']
   quiet?: boolean
 }): ReturnType<typeof initialize> {
   return initialize({
@@ -258,6 +263,7 @@ export async function getRequestHandlers({
     experimentalHttpsServer,
     serverFastRefresh,
     startServerSpan,
+    startRoutes,
     quiet,
   })
 }
@@ -600,22 +606,19 @@ export async function startServer(
 
             // first, stop accepting new connections and finish pending requests,
             // because they might affect `nextServer.close()` (e.g. by scheduling an `after`)
-            //
-            // With Switchyard on, it stops first: it stops accepting and
-            // finishes the requests it already has, which still need Node.
-            // Closing Node's server at the same time would refuse Switchyard's
-            // new connections to Node and turn those requests into 502s.
-            await publicServer?.close()
-            await new Promise<void>((res) => {
-              server.close((err) => {
-                if (err) console.error(err)
-                res()
+            const closeNode = () =>
+              new Promise<void>((res) => {
+                server.close((err) => {
+                  if (err) console.error(err)
+                  res()
+                })
+                if (isDev) {
+                  server.closeAllConnections()
+                  closeUpgraded?.()
+                }
               })
-              if (isDev) {
-                server.closeAllConnections()
-                closeUpgraded?.()
-              }
-            })
+            if (publicServer) await publicServer.close(closeNode)
+            else await closeNode()
 
             // now that no new requests can come in, clean up the rest
             await Promise.all([
@@ -685,6 +688,7 @@ export async function startServer(
           port,
           isDev,
           onDevServerLockAcquired: isDev ? logStartup : undefined,
+          startRoutes: publicServer?.startRoutes,
           onDevServerCleanup: cleanupListeners
             ? cleanupListeners.add.bind(cleanupListeners)
             : undefined,
@@ -700,9 +704,6 @@ export async function startServer(
         upgradeHandler = initResult.upgradeHandler
         nextServer = initResult.server
         closeUpgraded = initResult.closeUpgraded
-        if (publicServer?.setRouteTable && initResult.getSwitchyardRouteTable) {
-          publicServer.setRouteTable(initResult.getSwitchyardRouteTable())
-        }
 
         // Log config-dependent startup information.
         if (isDev) {

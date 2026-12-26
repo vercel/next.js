@@ -3,6 +3,7 @@ package route
 import (
 	"bytes"
 	"net/http"
+	"os"
 	"strconv"
 )
 
@@ -20,6 +21,7 @@ import (
 //	status=N          that status code
 //	etag=1            a strong ETag
 func GET(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("X-Worker-Pid", strconv.Itoa(os.Getpid()))
 	q := r.URL.Query()
 	size, _ := strconv.Atoi(q.Get("size"))
 	typ := map[string]string{

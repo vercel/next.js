@@ -34,9 +34,6 @@ export type ServerInitResult = {
   agentUpgrade: boolean | undefined
   // Whether the development server memory threshold restart is enabled
   devMemoryThresholdRestart: boolean
-  // The route table for Switchyard (switchyard/bootstrap/start.ts),
-  // built from what the router loaded
-  getSwitchyardRouteTable?: () => import('../switchyard/router/table').SwitchyardRouteTable
 }
 
 let initializations: Record<string, Promise<ServerInitResult> | undefined> = {}
@@ -103,7 +100,7 @@ async function initializeImpl(opts: {
   minimalMode?: boolean
   hostname?: string
   keepAliveTimeout?: number
-  serverFields?: any
+  serverFields?: import('./router-utils/setup-dev-bundler').ServerFields
   server?: any
   experimentalTestProxy: boolean
   experimentalHttpsServer: boolean
