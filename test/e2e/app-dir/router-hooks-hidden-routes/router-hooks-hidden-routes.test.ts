@@ -22,16 +22,15 @@ type ProbeState = {
 
 // With Cache Components, every layout slot keeps up to 3 recently active
 // segments mounted, the inactive ones inside `<Activity mode="hidden">`.
-// These tests document what `useParams()`, `usePathname()` and
-// `useSearchParams()` return inside those hidden trees, and which trees
-// re-render on each navigation.
+// Inside a hidden tree, `useParams()`, `usePathname()` and `useSearchParams()`
+// return the values the tree had when it was hidden. So hidden trees don't
+// re-render when the active route changes. A tree that is shown again gets the
+// current values and re-renders.
 //
-// Today, the hooks read router-wide contexts, so hidden trees re-render and
-// commit with the active route's values, while the segment's own params (from
-// the server) still describe the hidden route. They should probably reflect
-// the navigation state of the hidden route instead (`params` equal to
-// `segmentParams`, `pathname` and search params equal to the URL the route was
-// last shown at), and hidden trees should not re-render.
+// React still calls hidden components that read these hooks when the router's
+// values change, because it propagates a context change to every consumer
+// below the changed provider, including below a nested provider with an
+// unchanged value. They read unchanged values and bail out ('bailout').
 //
 // Hidden routes (`<Activity mode="hidden">`) are only kept with Cache
 // Components.
@@ -108,7 +107,7 @@ describe('router-hooks-hidden-routes', () => {
     return result
   }
 
-  it('hidden routes see the active route params and pathname', async () => {
+  it('hidden routes keep the params and pathname they were hidden with', async () => {
     const browser = await next.browser('/acme/a')
     await waitForIdle(browser)
     const initial = await readProbes(browser)
@@ -138,9 +137,8 @@ describe('router-hooks-hidden-routes', () => {
           label: 'project-page',
           hidden: true,
           segmentParams: { team: 'acme', project: 'a' },
-          // TODO: should be { team: 'acme', project: 'a' }, '/acme/a' and ''.
-          params: { team: 'acme', project: 'b' },
-          pathname: '/acme/b',
+          params: { team: 'acme', project: 'a' },
+          pathname: '/acme/a',
           search: '',
         },
       ])
@@ -152,8 +150,7 @@ describe('router-hooks-hidden-routes', () => {
       expect(rerendered(initial, onB)).toEqual({
         // Visible, and its params changed.
         'team-layout acme': 'render',
-        // TODO: hidden, should not re-render.
-        'project-page acme/a': 'render',
+        'project-page acme/a': 'bailout',
       })
     })
 
@@ -174,27 +171,24 @@ describe('router-hooks-hidden-routes', () => {
           label: 'project-page',
           hidden: true,
           segmentParams: { team: 'acme', project: 'a' },
-          // TODO: should be { team: 'acme', project: 'a' }, '/acme/a' and ''.
-          params: {},
-          pathname: '/account',
+          params: { team: 'acme', project: 'a' },
+          pathname: '/acme/a',
           search: '',
         },
         {
           label: 'project-page',
           hidden: true,
           segmentParams: { team: 'acme', project: 'b' },
-          // TODO: should be { team: 'acme', project: 'b' }, '/acme/b' and ''.
-          params: {},
-          pathname: '/account',
+          params: { team: 'acme', project: 'b' },
+          pathname: '/acme/b',
           search: '',
         },
         {
           label: 'team-layout',
           hidden: true,
           segmentParams: { team: 'acme' },
-          // TODO: should be { team: 'acme', project: 'b' }, '/acme/b' and ''.
-          params: {},
-          pathname: '/account',
+          params: { team: 'acme', project: 'b' },
+          pathname: '/acme/b',
           search: '',
         },
       ])
@@ -204,10 +198,9 @@ describe('router-hooks-hidden-routes', () => {
     await retry(async () => {
       onAccount = await readProbes(browser)
       expect(rerendered(onB, onAccount)).toEqual({
-        // TODO: hidden, should not re-render.
-        'team-layout acme': 'render',
-        'project-page acme/a': 'render',
-        'project-page acme/b': 'render',
+        'team-layout acme': 'bailout',
+        'project-page acme/a': 'bailout',
+        'project-page acme/b': 'bailout',
       })
     })
 
@@ -236,18 +229,16 @@ describe('router-hooks-hidden-routes', () => {
           label: 'account-page',
           hidden: true,
           segmentParams: {},
-          // TODO: should be {}, '/account' and ''.
-          params: { team: 'acme', project: 'b' },
-          pathname: '/acme/b',
+          params: {},
+          pathname: '/account',
           search: '',
         },
         {
           label: 'project-page',
           hidden: true,
           segmentParams: { team: 'acme', project: 'a' },
-          // TODO: should be { team: 'acme', project: 'a' }, '/acme/a' and ''.
-          params: { team: 'acme', project: 'b' },
-          pathname: '/acme/b',
+          params: { team: 'acme', project: 'a' },
+          pathname: '/acme/a',
           search: '',
         },
       ])
@@ -257,17 +248,16 @@ describe('router-hooks-hidden-routes', () => {
     await retry(async () => {
       backOnB = await readProbes(browser)
       expect(rerendered(onAccount, backOnB)).toEqual({
-        // TODO: the account page is hidden, and the team subtree shows the
-        // same values as when it was hidden. None of these should re-render.
-        'account-page': 'render',
+        'account-page': 'bailout',
+        // Shown again.
         'team-layout acme': 'render',
-        'project-page acme/a': 'render',
         'project-page acme/b': 'render',
+        'project-page acme/a': 'bailout',
       })
     })
 
-    // /acme/b → /acme/a?x=1: project page `a` is shown again, but with
-    // different search params than it was hidden with, so it re-renders.
+    // /acme/b → /acme/a?x=1: project page `a` is shown again, with different
+    // search params than it was hidden with.
     await browser.elementByCss('a[href="/acme/a?x=1"]').click()
     await retry(async () => {
       expect(await readValues(browser)).toEqual([
@@ -291,19 +281,17 @@ describe('router-hooks-hidden-routes', () => {
           label: 'account-page',
           hidden: true,
           segmentParams: {},
-          // TODO: should be {}, '/account' and ''.
-          params: { team: 'acme', project: 'a' },
-          pathname: '/acme/a',
-          search: 'x=1',
+          params: {},
+          pathname: '/account',
+          search: '',
         },
         {
           label: 'project-page',
           hidden: true,
           segmentParams: { team: 'acme', project: 'b' },
-          // TODO: should be { team: 'acme', project: 'b' }, '/acme/b' and ''.
-          params: { team: 'acme', project: 'a' },
-          pathname: '/acme/a',
-          search: 'x=1',
+          params: { team: 'acme', project: 'b' },
+          pathname: '/acme/b',
+          search: '',
         },
       ])
     })
@@ -312,18 +300,16 @@ describe('router-hooks-hidden-routes', () => {
     await retry(async () => {
       onAWithSearch = await readProbes(browser)
       expect(rerendered(backOnB, onAWithSearch)).toEqual({
-        // Shown again with different values.
+        // Shown again.
         'project-page acme/a': 'render',
         'team-layout acme': 'render',
-        // TODO: hidden, should not re-render.
-        'account-page': 'render',
-        'project-page acme/b': 'render',
+        'account-page': 'bailout',
+        'project-page acme/b': 'bailout',
       })
     })
 
     // Back to /acme/b: project page `a` is hidden with its search params, and
-    // `b` is shown again with the values it was hidden with. (A link click
-    // would refetch the page in dev and re-render it with new elements.)
+    // `b` is shown again.
     await browser.back()
     await retry(async () => {
       expect(await readValues(browser)).toEqual([
@@ -347,32 +333,27 @@ describe('router-hooks-hidden-routes', () => {
           label: 'account-page',
           hidden: true,
           segmentParams: {},
-          // TODO: should be {}, '/account' and ''.
-          params: { team: 'acme', project: 'b' },
-          pathname: '/acme/b',
+          params: {},
+          pathname: '/account',
           search: '',
         },
         {
           label: 'project-page',
           hidden: true,
           segmentParams: { team: 'acme', project: 'a' },
-          // TODO: should be { team: 'acme', project: 'a' }, '/acme/a' and 'x=1'.
-          params: { team: 'acme', project: 'b' },
-          pathname: '/acme/b',
-          search: '',
+          params: { team: 'acme', project: 'a' },
+          pathname: '/acme/a',
+          search: 'x=1',
         },
       ])
     })
     await waitForIdle(browser)
     await retry(async () => {
       expect(rerendered(onAWithSearch, await readProbes(browser))).toEqual({
-        // TODO: shown again with the values it was hidden with, should not
-        // re-render.
         'project-page acme/b': 'render',
         'team-layout acme': 'render',
-        // TODO: hidden, should not re-render.
-        'account-page': 'render',
-        'project-page acme/a': 'render',
+        'account-page': 'bailout',
+        'project-page acme/a': 'bailout',
       })
     })
   })
@@ -416,9 +397,9 @@ describe('router-hooks-hidden-routes', () => {
   ]
 
   // `error.js`, `not-found.js` and `catchError()` boundaries reset when the
-  // pathname changes. A hidden route sees the active route's pathname, so its
-  // boundaries reset while it is hidden, and the route is shown without its
-  // fallback when navigating back to it.
+  // pathname changes. The pathname of a hidden route doesn't change, and it is
+  // the same again when navigating back to the route, so the boundaries also
+  // reset when their route is shown again.
   describe.each([
     {
       away: '/acme/b',
@@ -447,7 +428,7 @@ describe('router-hooks-hidden-routes', () => {
           expect(new URL(await browser.url()).pathname).toBe(away)
           expect(await readBoundaryMarkers(browser)).toEqual(awayMarkers)
         })
-        // Let the hidden route render with the pathname of the active route.
+        // Let the hidden route render, so that it knows it was hidden.
         await waitForIdle(browser)
 
         await browser.elementByCss('a[href="/acme/a"]').click()
@@ -460,8 +441,7 @@ describe('router-hooks-hidden-routes', () => {
 
     // Hidden routes render at the lowest priority, after the navigation that
     // hides them commits. When navigating back before that render, the
-    // boundaries never see the pathname of the `away` route, so they don't
-    // reset.
+    // boundaries never see that their route was hidden, so they don't reset.
     // TODO: the boundaries should reset here too.
     for (const { action, fallback } of boundaries) {
       it(`keeps the ${action} boundary fallback when navigating back right away`, async () => {
