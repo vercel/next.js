@@ -161,10 +161,13 @@ describe('turbopack module federation with a webpack remote', () => {
   // @force-gate !react18
   it('loads a module exposed by webpack', async () => {
     const browser = await next.browser('/')
+    // Hydration can finish before dev has compiled the remote's lazy providers.
     await retry(async () => {
       expect(await browser.elementByCss('#remote-message').text()).toBe(
         'hello from Turbopack host sharing'
       )
+    }, 30_000)
+    await retry(async () => {
       expect(await browser.elementByCss('#remote-react-component').text()).toBe(
         'next/dynamic from webpack remote'
       )
@@ -235,16 +238,20 @@ describe('turbopack module federation with a webpack remote', () => {
     ).toBe(1)
   }, 45_000)
 
-  it.each(['within the deadline', 'after fallback'])(
-    'handles a page-owned script that completes %s',
-    async (completion) => {
+  it.each([
+    ['head', 'within the deadline'],
+    ['head', 'after fallback'],
+    ['body', 'within the deadline'],
+  ])(
+    'handles a page-owned script in %s that completes %s',
+    async (parent, completion) => {
       const entry = await next.readFile('remote-dist/browser/remoteEntry')
       let page!: PlaywrightPage
       let release!: () => void
       let requestPaused = false
       const responsePaused = new Promise<void>((resolve) => (release = resolve))
       try {
-        await next.browser('/preloaded-remotes?stalled&page-owned', {
+        await next.browser(`/preloaded-remotes?stalled&page-owned=${parent}`, {
           waitUntil: 'domcontentloaded',
           // The held script can block load, which the hydration helper waits for.
           waitHydration: false,
@@ -268,14 +275,21 @@ describe('turbopack module federation with a webpack remote', () => {
               await responsePaused
               await route.fulfill({
                 contentType: 'application/javascript',
-                body: `${entry}\nglobalThis.stalledCatalog = catalog; document.currentScript.dataset.executed = 'true';`,
+                body: `${entry}\nglobalThis.stalledCatalog = catalog; document.body.dataset.remoteExecutions = String(Number(document.body.dataset.remoteExecutions || 0) + 1); document.currentScript.dataset.executed = 'true';`,
               })
             })
           },
         })
         const script = page.locator(
-          'head script[data-page-owned][data-observed]'
+          `${parent} script[data-page-owned][data-observed]`
         )
+        const importsStarted = page.locator(
+          'script[data-page-owned][data-observed], script[src="/stalled-catalog"]:not([data-page-owned])'
+        )
+        await importsStarted.first().waitFor({ state: 'attached' })
+        expect(
+          await page.locator('script[src="/stalled-catalog"]').count()
+        ).toBe(1)
         await script.waitFor({ state: 'attached' })
         await retry(() => expect(requestPaused).toBe(true))
         await page.clock.fastForward(6_000)
@@ -297,7 +311,7 @@ describe('turbopack module federation with a webpack remote', () => {
           expect(await fallbackScript.count()).toBe(1)
         }
         const executed = page.locator(
-          'head script[data-page-owned][data-executed]'
+          `${parent} script[data-page-owned][data-executed]`
         )
         expect(await executed.count()).toBe(0)
         release()
@@ -307,8 +321,11 @@ describe('turbopack module federation with a webpack remote', () => {
           completion === 'after fallback' ? 1 : 0
         )
         expect(
-          await page.locator('head script[src="/stalled-catalog"]').count()
+          await page.locator('script[src="/stalled-catalog"]').count()
         ).toBe(1)
+        expect(
+          await page.locator('body').getAttribute('data-remote-executions')
+        ).toBe('1')
         expect(await script.count()).toBe(1)
       } finally {
         release()
@@ -555,6 +572,60 @@ describe('server-side webpack federation imports', () => {
     }
   })
 
+  it.each(['app', 'pages'])(
+    'explains the SSR opt-out for an effect-imported wrapper in %s',
+    async (router) => {
+      const appRouter = router === 'app'
+      const pathname = '/effect-federation-wrapper'
+      const page = appRouter ? `app${pathname}/page.js` : `pages${pathname}.js`
+      const wrapper = 'effect-federation-reexport.js'
+      await next.patchFile(
+        wrapper,
+        `export { message } from 'catalog/message'`,
+        async () => {
+          await next.patchFile(
+            page,
+            `${appRouter ? "'use client';" : ''}
+             import { useEffect } from 'react'
+             export default function Page() {
+               useEffect(() => {
+                 import('${appRouter ? '../../' : '../'}effect-federation-reexport')
+               }, [])
+               return <p>Browser effect</p>
+             }`,
+            async () => {
+              if (isNextDev) {
+                // Dev serves this route; the production graph reports the issue.
+                await next.start()
+                try {
+                  expect((await next.fetch(pathname)).status).toBe(200)
+                } finally {
+                  await next.stop()
+                }
+              } else {
+                const build = await next.build()
+                const output = stripAnsi(build.cliOutput).replaceAll(
+                  '\r\n',
+                  '\n'
+                )
+                expect(build.exitCode).not.toBe(0)
+                expect(output).toContain(
+                  `./${wrapper}\nError: A static Module Federation import cannot be compiled for server rendering`
+                )
+                expect(output).toContain(
+                  'dynamically import the remote specifier itself'
+                )
+                expect(output).toContain(
+                  'use next/dynamic with ssr: false for that component'
+                )
+              }
+            }
+          )
+        }
+      )
+    }
+  )
+
   it('reports the malformed manifest of a shared provider', async () => {
     const manifest =
       'node_modules/aliased-shared-provider/dist/esm/package.json'
@@ -581,6 +652,57 @@ describe('server-side webpack federation imports', () => {
       }
     })
   })
+
+  it.each([false, true])(
+    'names the missing shared provider request (eager=%s)',
+    async (eager) => {
+      const request = '@federation-test/missing-provider'
+      const config = await next.readFile('next.config.js')
+      await next.patchFile(
+        'next.config.js',
+        `${config}
+         module.exports.experimental.turbopackModuleFederation.shared = {
+           'shared-alias': { import: '${request}', eager: ${eager} },
+         }`,
+        async () => {
+          const expectMissingProvider = (output: string) => {
+            expect(stripAnsi(output)).toContain(`Can't resolve '${request}'`)
+          }
+          const pathname = '/missing-federation-provider'
+          await next.patchFile(
+            `app${pathname}/page.js`,
+            `'use client'
+             import { useEffect } from 'react'
+             export default function Page() {
+               useEffect(() => {
+                 // Dev compiles the lazy provider only when a container calls get().
+                 globalThis.catalog = {
+                   init(scope) { return scope['shared-alias']['0'].get() },
+                 }
+                 import('catalog/message').catch(() => {})
+               }, [])
+               return <p>Loading a missing shared provider</p>
+             }`,
+            async () => {
+              if (isNextDev) {
+                await next.start()
+                try {
+                  await next.browser(pathname)
+                  await retry(() => expectMissingProvider(next.cliOutput))
+                } finally {
+                  await next.stop()
+                }
+              } else {
+                const build = await next.build()
+                expect(build.exitCode).not.toBe(0)
+                expectMissingProvider(build.cliOutput)
+              }
+            }
+          )
+        }
+      )
+    }
+  )
 
   it.each([
     [
@@ -624,5 +746,218 @@ describe('server-side webpack federation imports', () => {
   // @force-gate !cacheComponents
   it('rejects a remote in an Edge route', async () => {
     await expectRejectedRemote('edge')
+  })
+})
+
+// @force-gate turbopack
+describe('classic eager federation shares with a webpack remote', () => {
+  const { next, skipped } = nextTestSetup({
+    files: __dirname,
+    skipStart: true,
+    // The fixture runs a separate local webpack server.
+    skipDeployment: true,
+  })
+  if (skipped) return
+
+  let remoteServer: Server | undefined
+
+  beforeAll(async () => {
+    const remotePort = await findPort()
+    const origin = `http://localhost:${remotePort}`
+    const output = join(next.testDir, 'eager-remote-dist')
+    const providerSources = {
+      'eager-class': {
+        file: 'index.cjs',
+        content: `module.exports = class SharedClass {
+          message = 'host class'; static self() { return module.exports }
+        }`,
+      },
+      'eager-marked': {
+        file: 'index.cjs',
+        content: `Object.defineProperty(exports, '__esModule', { value: true });
+          exports.default = 'marked host value'; exports.self = () => module.exports;
+          exports.then = () => { throw new Error('Shared export was assimilated') };`,
+      },
+      'eager-esm': {
+        file: 'index.mjs',
+        content: `export let value = 'before';
+          export function reset() { value = 'before' }
+          export function update() { value = 'after' }`,
+      },
+      'eager-async': {
+        file: 'index.mjs',
+        content: `export const value = await Promise.resolve('async')`,
+      },
+      'eager-transitive': {
+        file: 'index.mjs',
+        content: `export { value } from '../eager-async/index.mjs'`,
+      },
+    }
+    const names = Object.keys(providerSources)
+    await writeSharedProvider(next)
+    for (const [name, { file, content }] of Object.entries(providerSources)) {
+      await next.patchFile(
+        `node_modules/${name}/package.json`,
+        JSON.stringify({
+          name,
+          version: '1.0.0',
+          ...(name === 'eager-class'
+            ? { exports: { import: './index.cjs', require: './wrong.cjs' } }
+            : { main: file }),
+        })
+      )
+      await next.patchFile(`node_modules/${name}/${file}`, content)
+    }
+    await next.patchFile(
+      'node_modules/eager-class/wrong.cjs',
+      `throw new Error('A share must resolve with import conditions')`
+    )
+    await next.patchFile(
+      'remote/eager-exports.cjs',
+      `const Value = require('eager-class');
+       const marked = require('eager-marked');
+       const esm = require('eager-esm');
+       esm.reset();
+       const before = esm.value;
+       esm.update();
+       exports.message = [new Value().message, Value.self() === Value,
+         marked.default, marked.self() === marked, before, esm.value].join(' | ');`
+    )
+    for (const name of ['eager-async', 'eager-transitive']) {
+      await next.patchFile(
+        `remote/${name}.cjs`,
+        `exports.message = require('${name}').value`
+      )
+    }
+    await new Promise<void>((resolve, reject) => {
+      webpack(
+        {
+          mode: 'development',
+          context: join(next.testDir, 'remote'),
+          entry: {},
+          target: 'web',
+          output: {
+            path: output,
+            publicPath: `${origin}/`,
+            uniqueName: 'webpack-eager-catalog',
+            asyncChunks: false,
+            globalObject: 'globalThis',
+          },
+          plugins: [
+            new webpack.container.ModuleFederationPlugin({
+              name: 'eagerCatalog',
+              filename: 'remoteEntry.js',
+              exposes: {
+                './exports': './eager-exports.cjs',
+                './async': './eager-async.cjs',
+                './transitive': './eager-transitive.cjs',
+              },
+              shared: Object.fromEntries(
+                names.map((name) => [
+                  name,
+                  {
+                    import: false,
+                    eager: true,
+                    strictVersion: true,
+                    requiredVersion: '1.0.0',
+                  },
+                ])
+              ),
+            }),
+          ],
+        },
+        (error, stats) => {
+          if (error) return reject(error)
+          if (stats?.hasErrors()) {
+            return reject(new Error(stats.toString({ errors: true })))
+          }
+          resolve()
+        }
+      )
+    })
+    remoteServer = await startStaticServer(output, undefined, remotePort)
+    const config = (await next.readFile('next.config.js')).replaceAll(
+      `\${process.env.MF_REMOTE_ORIGIN}`,
+      origin
+    )
+    const eagerShares = Object.fromEntries(
+      names.map((name) => [name, { eager: true }])
+    )
+    await next.patchFile(
+      'next.config.js',
+      `${config}
+       const federation = module.exports.experimental.turbopackModuleFederation
+       federation.remotes.push({ eagerCatalog: 'eagerCatalog@${origin}/remoteEntry.js' })
+       const eagerShares = ${JSON.stringify(eagerShares)}
+       if (Array.isArray(federation.shared)) federation.shared.push(eagerShares)
+       else Object.assign(federation.shared, eagerShares)`
+    )
+    await next.patchFile(
+      'app/eager-federation/page.js',
+      `'use client'
+       import { useEffect, useState } from 'react'
+       const requests = {
+         exports: () => import('eagerCatalog/exports'),
+         direct: () => import('eagerCatalog/async'),
+         transitive: () => import('eagerCatalog/transitive'),
+       }
+       export default function Page() {
+         const [results, setResults] = useState({})
+         useEffect(() => {
+           const report = (key, value) => setResults(previous => ({ ...previous, [key]: value }))
+           import('eager-class').then(async before => {
+             await Promise.all(Object.entries(requests).map(async ([key, load]) => {
+               try { report(key, (await load()).message) }
+               catch (error) { report(key, error.message) }
+             }))
+             const after = await import('eager-class')
+             report('ordinary', [before === after, before !== before.default,
+               before.default === before.default.self()].join(' | '))
+           })
+         }, [])
+         return [...Object.keys(requests), 'ordinary'].map(key => (
+           <p key={key} id={key}>{results[key] || 'loading'}</p>
+         ))
+       }`
+    )
+    await next.start()
+  })
+
+  afterAll(async () => {
+    const server = remoteServer
+    if (server) {
+      await new Promise<void>((resolve, reject) => {
+        server.close((error) => (error ? reject(error) : resolve()))
+        server.closeAllConnections()
+      })
+    }
+  })
+
+  it('returns synchronous factories and rejects asynchronous evaluation', async () => {
+    expect(await next.readFile('eager-remote-dist/remoteEntry.js')).toContain(
+      'Shared module is not available for eager consumption:'
+    )
+    const browser = await next.browser('/eager-federation')
+    await retry(async () => {
+      expect(await browser.elementByCss('#ordinary').text()).toBe(
+        'true | true | true'
+      )
+      expect(await browser.elementByCss('#exports').text()).toBe(
+        'host class | true | marked host value | true | before | after'
+      )
+      for (const [element, share] of [
+        ['direct', 'eager-async'],
+        ['transitive', 'eager-transitive'],
+      ]) {
+        const error = await browser.elementByCss(`#${element}`).text()
+        expect(error).toContain(
+          `Module Federation shared provider '${share}' requires asynchronous module evaluation`
+        )
+        expect(error).toContain('Set eager: false for this share.')
+        expect(error).not.toContain(
+          'Shared module is not available for eager consumption'
+        )
+      }
+    })
   })
 })

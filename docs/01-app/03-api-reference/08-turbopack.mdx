@@ -138,6 +138,53 @@ Turbopack supports webpack-compatible magic comments for controlling import beha
 
 See [Lazy Loading](/docs/app/guides/lazy-loading#magic-comments) for usage examples.
 
+## Experimental Module Federation
+
+Set `experimental.turbopackModuleFederation` to load modules from webpack-compatible script containers in the browser. The Next.js app is the **host**; this option does not publish exposes or a remote entry from your Next.js app.
+
+```js filename="next.config.js"
+module.exports = {
+  experimental: {
+    turbopackModuleFederation: {
+      name: 'storefront',
+      remotes: {
+        catalog: 'catalog@https://catalog.example.com/remoteEntry.js',
+      },
+    },
+  },
+}
+```
+
+The `remotes` key (`catalog` above) prefixes imports such as `import('catalog/Product')`. In each `globalName@url` value, the classic script at `url` must expose its container as `globalName`. Use an array of values to specify fallback URLs in order, or `{ external, shareScope }` to configure a remote's share scope. You can also supply `remotes` as an array of strings or objects. ESM and other non-script remote transports are not supported.
+
+### Loading a remote in the browser
+
+Remote imports are not supported in server-rendered code. In a Client Component or a Pages Router page, dynamically import the **remote specifier itself** inside browser-only code such as `useEffect`. If a component statically imports a remote, load that component with [`next/dynamic`](/docs/app/guides/lazy-loading#skipping-ssr) and `{ ssr: false }`. Dynamically importing a local wrapper in `useEffect` does not opt that wrapper out of server rendering validation. Do not run a deferred remote import on the server.
+
+```jsx filename="app/page.js"
+'use client'
+
+import dynamic from 'next/dynamic'
+
+const Product = dynamic(() => import('catalog/Product'), { ssr: false })
+
+export default function Page() {
+  return <Product />
+}
+```
+
+### Providing shared packages
+
+Use `shared` to offer local dependencies to compatible remotes. The supported entry options are `import` (an override request or `false` to omit the provider), `shareKey`, `shareScope`, `version`, and `eager`. The top-level `shareScope` defaults to `'default'`. A provider is registered only for remotes with a matching scope. Turbopack infers a version from the resolved package when `version` is omitted; use `version` to override it.
+
+For example, `shared: { react: '^19.0.0' }` offers the resolved `react` package. This range shorthand does not enforce a version on the host. The consuming remote applies its own version requirements. Host-side shared dependency consumption and options such as `requiredVersion`, `singleton`, and `strictVersion` are not supported by this configuration.
+
+`eager: true` can provide a synchronous factory to a remote only if the provider evaluates synchronously. Use `eager: false` (the default) for a provider that uses top-level `await` or depends on a module that does. A shared configuration requires at least one remote.
+
+### External scripts and fallback
+
+If a matching script is already loading in the page, Turbopack observes it instead of adding a duplicate. It does not remove page-owned scripts to retry a load. If the container is not available and the loader did not observe a completed script event, it can wait up to 30 seconds before trying the next configured candidate.
+
 ## import.meta.env
 
 Turbopack supports built-in environment metadata through `import.meta.env`:

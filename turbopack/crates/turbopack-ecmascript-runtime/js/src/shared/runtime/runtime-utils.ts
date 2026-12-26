@@ -651,10 +651,6 @@ function createNS(raw: Module['exports']): EsmNamespaceObject {
   }
 }
 
-// Initialized only by the federation-enabled browser runtime. Keep provenance
-// out of the namespace itself so normal import() results are unchanged.
-let federationCommonJsValues: WeakMap<EsmNamespaceObject, Exports> | undefined
-
 function esmImport(
   this: TurbopackBaseContext<Module>,
   id: ModuleId
@@ -666,13 +662,11 @@ function esmImport(
 
   // only ESM can be an async module, so we don't need to worry about exports being a promise here.
   const raw = module.exports
-  const namespace = interopEsm(
+  return (module.namespaceObject = interopEsm(
     raw,
     createNS(raw),
     raw && (raw as any).__esModule
-  )
-  federationCommonJsValues?.set(namespace, raw)
-  return (module.namespaceObject = namespace)
+  ))
 }
 contextPrototype.i = esmImport
 

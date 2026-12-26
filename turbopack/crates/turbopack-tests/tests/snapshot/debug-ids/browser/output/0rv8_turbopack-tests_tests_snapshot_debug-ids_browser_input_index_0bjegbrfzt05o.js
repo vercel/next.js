@@ -1,4 +1,4 @@
-;!function(){try { var e="undefined"!=typeof globalThis?globalThis:"undefined"!=typeof global?global:"undefined"!=typeof window?window:"undefined"!=typeof self?self:{},n=(new e.Error).stack;n&&((e._debugIds|| (e._debugIds={}))[n]="cc15269c-256d-4fbb-1569-2b357c71e12a")}catch(e){}}();
+;!function(){try { var e="undefined"!=typeof globalThis?globalThis:"undefined"!=typeof global?global:"undefined"!=typeof window?window:"undefined"!=typeof self?self:{},n=(new e.Error).stack;n&&((e._debugIds|| (e._debugIds={}))[n]="d379c10f-27bd-6527-9e94-a1a0aa338b42")}catch(e){}}();
 (globalThis["TURBOPACK"] || (globalThis["TURBOPACK"] = [])).push([
     "output/0rv8_turbopack-tests_tests_snapshot_debug-ids_browser_input_index_0bjegbrfzt05o.js",
     {"otherChunks":["output/0_9x_turbopack-tests_tests_snapshot_debug-ids_browser_input_index_03ibyvsq4xsbk.js"],"runtimeModuleIds":["[project]/turbopack/crates/turbopack-tests/tests/snapshot/debug-ids/browser/input/index.js [test] (ecmascript)"]}
@@ -486,18 +486,13 @@ function createNS(raw) {
         return Object.create(null);
     }
 }
-// Initialized only by the federation-enabled browser runtime. Keep provenance
-// out of the namespace itself so normal import() results are unchanged.
-let federationCommonJsValues;
 function esmImport(id) {
     const module = getOrInstantiateModuleFromParent(id, this.m);
     // any ES module has to have `module.namespaceObject` defined.
     if (module.namespaceObject) return module.namespaceObject;
     // only ESM can be an async module, so we don't need to worry about exports being a promise here.
     const raw = module.exports;
-    const namespace = interopEsm(raw, createNS(raw), raw && raw.__esModule);
-    federationCommonJsValues?.set(namespace, raw);
-    return module.namespaceObject = namespace;
+    return module.namespaceObject = interopEsm(raw, createNS(raw), raw && raw.__esModule);
 }
 contextPrototype.i = esmImport;
 function asyncLoader(moduleId) {
@@ -2507,10 +2502,8 @@ let BACKEND;
     /**
    * Handles a failed chunk load: retries the load once after a short delay.
    */ function onChunkLoadError(sourceType, chunkUrl, resolver, error, reload) {
-        if (resolver.registered || chunkResolvers.get(chunkUrl) !== resolver) {
-            return;
-        }
-        if (!isRetryableChunkLoadError(error) || resolver.retryAttempts >= CHUNK_LOAD_RETRY_MAX_ATTEMPTS) {
+        if (resolver.registered) return;
+        if (chunkResolvers.get(chunkUrl) !== resolver || !isRetryableChunkLoadError(error) || resolver.retryAttempts >= CHUNK_LOAD_RETRY_MAX_ATTEMPTS) {
             rejectChunkResolver(chunkUrl, resolver, error);
             return;
         }
@@ -2768,5 +2761,5 @@ chunkListsToRegister.forEach(registerChunkList);
 })();
 
 
-//# debugId=cc15269c-256d-4fbb-1569-2b357c71e12a
+//# debugId=d379c10f-27bd-6527-9e94-a1a0aa338b42
 //# sourceMappingURL=0_9x_turbopack-tests_tests_snapshot_debug-ids_browser_input_index_0bjegbrfzt05o.js.map

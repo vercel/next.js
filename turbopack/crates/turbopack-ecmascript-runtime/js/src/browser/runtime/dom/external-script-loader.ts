@@ -16,7 +16,9 @@ function rejectExternalScriptLoad(resolver: ChunkResolver, error?: Error) {
 /** External scripts may be declared with an equivalent absolute or relative URL. */
 function findExternalScripts(url: string): HTMLScriptElement[] {
   const requested = new URL(url, document.baseURI).href
-  const scripts = document.head.getElementsByTagName('script')
+  // Unlike ordinary chunk tags, the page can insert an external script in
+  // either the head or body (for example through a script component).
+  const scripts = document.scripts
   const result: HTMLScriptElement[] = []
   for (let i = 0; i < scripts.length; i++) {
     const script = scripts[i]
