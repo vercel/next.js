@@ -50,6 +50,7 @@ import DefaultGlobalError from './builtin/global-error'
 import { RootLayoutBoundary } from '../../lib/framework/boundary-components'
 import type { StaticIndicatorState } from '../dev/hot-reloader/app/hot-reloader-app'
 import { getAssetTokenQuery } from '../../shared/lib/deployment-id'
+import { warnOnce } from '../../shared/lib/utils/warn-once'
 
 const globalMutable: {
   pendingMpaPath?: string
@@ -366,8 +367,22 @@ function Router({
       const href = window.location.href
       const appHistoryState: AppHistoryState | undefined =
         window.history.state?.__PRIVATE_NEXTJS_INTERNALS_TREE
+      const newUrl = new URL(url ?? href, href)
 
-      restore(new URL(url ?? href, href), appHistoryState)
+      if (
+        process.env.NODE_ENV !== 'production' &&
+        newUrl.pathname !== window.location.pathname
+      ) {
+        warnOnce(
+          '`window.history.pushState` or `window.history.replaceState` changed the pathname without a Next.js navigation. ' +
+            '`useParams` keeps the previous values until the router fetches the new URL, for example on `router.refresh()`. ' +
+            'If a dynamic segment changed, that update remounts the segment and resets its client state. ' +
+            'Use `router.push` or `router.replace` to change dynamic segments. ' +
+            'Learn more: https://nextjs.org/docs/app/getting-started/linking-and-navigating#native-history-api'
+        )
+      }
+
+      restore(newUrl, appHistoryState)
     }
 
     /**

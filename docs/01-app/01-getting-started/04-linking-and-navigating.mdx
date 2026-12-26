@@ -436,3 +436,5 @@ export function LocaleSwitcher() {
   )
 }
 ```
+
+> **Good to know**: Changing the pathname with `pushState` or `replaceState` does not change the rendered route, so [`useParams`](/docs/app/api-reference/functions/use-params) and the `params` prop keep their previous values. The next update that fetches the route from the server, such as [`router.refresh()`](/docs/app/api-reference/functions/use-router), uses the new URL. If a dynamic segment (for example `[lang]`) has a different value in that URL, the segment remounts and its client state is lost. To change a dynamic segment, use `router.push` or `router.replace`.
