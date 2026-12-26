@@ -117,12 +117,10 @@ export function runOpenTelemetryRequestTests({
                   spans: [
                     {
                       attributes: {
-                        'next.clientComponentLoadCount': isTurbopack
-                          ? isNextDev
-                            ? 7
-                            : 6
-                          : isNextDev
-                            ? 8
+                        'next.clientComponentLoadCount': isNextDev
+                          ? 8
+                          : isTurbopack
+                            ? 6
                             : 7,
                         'next.span_type':
                           'NextNodeServer.clientComponentLoading',
@@ -823,12 +821,10 @@ export function runOpenTelemetryRequestTests({
                   spans: [
                     {
                       attributes: {
-                        'next.clientComponentLoadCount': isTurbopack
-                          ? isNextDev
-                            ? 10
-                            : 8
-                          : isNextDev
-                            ? 12
+                        'next.clientComponentLoadCount': isNextDev
+                          ? 12
+                          : isTurbopack
+                            ? 8
                             : 10,
                         'next.span_type':
                           'NextNodeServer.clientComponentLoading',
@@ -962,12 +958,10 @@ export function runOpenTelemetryRequestTests({
                   spans: [
                     {
                       attributes: {
-                        'next.clientComponentLoadCount': isTurbopack
-                          ? isNextDev
-                            ? 8
-                            : 7
-                          : isNextDev
-                            ? 9
+                        'next.clientComponentLoadCount': isNextDev
+                          ? 9
+                          : isTurbopack
+                            ? 7
                             : 8,
                         'next.span_type':
                           'NextNodeServer.clientComponentLoading',

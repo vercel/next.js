@@ -62,7 +62,7 @@ use crate::{
         get_next_client_resolved_map,
     },
     next_shared::{
-        resolve::NextClientEsmResolvePlugin,
+        resolve::{NextClientEsmResolvePlugin, NextSharedRuntimeResolvePlugin},
         webpack_rules::{
             WebpackLoaderBuiltinCondition, babel::detect_react_compiler_target,
             webpack_loader_options,
@@ -271,6 +271,7 @@ async fn get_client_resolve_options_context_with_federation(
         custom_conditions.push(rcstr!("next-js"));
     };
 
+    let is_production = !mode.await?.is_development();
     let resolve_options_context = ResolveOptionsContext {
         enable_node_modules: Some(project_path.root().owned().await?),
         custom_conditions,
@@ -282,9 +283,11 @@ async fn get_client_resolve_options_context_with_federation(
         // A request starting with `/` is resolved from the project directory, which is not
         // necessarily the root of the filesystem (e.g. in a monorepo).
         server_relative_root: Some(project_path.clone()),
-        after_resolve_plugins: vec![ResolvedVc::upcast(
-            NextClientEsmResolvePlugin::new().to_resolved().await?,
-        )],
+        after_resolve_plugins: vec![if is_production {
+            ResolvedVc::upcast(NextClientEsmResolvePlugin::new().to_resolved().await?)
+        } else {
+            ResolvedVc::upcast(NextSharedRuntimeResolvePlugin::new().to_resolved().await?)
+        }],
         ..Default::default()
     };
 
@@ -870,13 +873,16 @@ pub async fn get_client_runtime_entries(
     }
 
     if matches!(ty, ClientContextType::App { .. },) {
+        let app_next_entry = if mode.await?.is_development() {
+            rcstr!("next/dist/client/app-next-turbopack.js")
+        } else {
+            rcstr!("next/dist/esm/client/app-next-turbopack.js")
+        };
         runtime_entries.push(
             RuntimeEntry::Request(
-                Request::parse(Pattern::Constant(rcstr!(
-                    "next/dist/esm/client/app-next-turbopack.js"
-                )))
-                .to_resolved()
-                .await?,
+                Request::parse(Pattern::Constant(app_next_entry))
+                    .to_resolved()
+                    .await?,
                 project_root.join("_")?,
             )
             .resolved_cell(),

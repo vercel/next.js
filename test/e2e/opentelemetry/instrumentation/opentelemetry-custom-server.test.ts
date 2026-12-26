@@ -50,12 +50,10 @@ describe('opentelemetry with custom server', () => {
             spans: [
               {
                 attributes: {
-                  'next.clientComponentLoadCount': isTurbopack
-                    ? isNextDev
-                      ? 7
-                      : 6
-                    : isNextDev
-                      ? 8
+                  'next.clientComponentLoadCount': isNextDev
+                    ? 8
+                    : isTurbopack
+                      ? 6
                       : 7,
                   'next.span_type': 'NextNodeServer.clientComponentLoading',
                 },

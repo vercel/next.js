@@ -152,8 +152,16 @@ pub async fn get_next_client_import_map(
     provider_resolve_options: Option<ResolvedVc<ResolveOptions>>,
 ) -> Result<Vc<ImportMap>> {
     let mut import_map = ImportMap::empty();
+    let use_client_esm = !next_mode.await?.is_development();
 
-    insert_next_client_esm_aliases(&mut import_map, project_path.clone());
+    if use_client_esm {
+        insert_next_client_esm_aliases(&mut import_map, project_path.clone());
+    } else {
+        import_map.insert_exact_alias(
+            rcstr!("next/image"),
+            request_to_import_mapping(project_path.clone(), rcstr!("next/dist/api/image")),
+        );
+    }
 
     insert_next_shared_aliases(
         &mut import_map,
@@ -183,9 +191,15 @@ pub async fn get_next_client_import_map(
 
     match &ty {
         ClientContextType::Pages { .. } => {
-            // `next/error` is already mapped to `next/dist/esm/api/error` by
-            // `insert_next_client_esm_aliases`, allowing the bundler to tree-shake
-            // `catchError` from Pages Router bundles that only use the default Error component.
+            // In production builds, `next/error` is already mapped to `next/dist/esm/api/error`
+            // by `insert_next_client_esm_aliases`. In development, keep the direct CJS entry.
+            if !use_client_esm {
+                insert_exact_alias_or_js(
+                    &mut import_map,
+                    rcstr!("next/error"),
+                    request_to_import_mapping(project_path.clone(), rcstr!("next/dist/api/error")),
+                );
+            }
         }
         ClientContextType::App { app_dir } => {
             let react_channel = if *next_config.use_react_experimental().await? {
@@ -264,12 +278,17 @@ pub async fn get_next_client_import_map(
                         .into(),
                 ),
             );
+            let dist_prefix = if use_client_esm {
+                "next/dist/esm"
+            } else {
+                "next/dist"
+            };
             insert_exact_alias_or_js(
                 &mut import_map,
                 rcstr!("next/head"),
                 request_to_import_mapping(
                     project_path.clone(),
-                    rcstr!("next/dist/esm/client/components/noop-head"),
+                    format!("{dist_prefix}/client/components/noop-head").into(),
                 ),
             );
             insert_exact_alias_or_js(
@@ -277,7 +296,7 @@ pub async fn get_next_client_import_map(
                 rcstr!("next/dynamic"),
                 request_to_import_mapping(
                     project_path.clone(),
-                    rcstr!("next/dist/esm/shared/lib/app-dynamic"),
+                    format!("{dist_prefix}/shared/lib/app-dynamic").into(),
                 ),
             );
             insert_exact_alias_or_js(
@@ -285,7 +304,7 @@ pub async fn get_next_client_import_map(
                 rcstr!("next/link"),
                 request_to_import_mapping(
                     project_path.clone(),
-                    rcstr!("next/dist/esm/client/app-dir/link"),
+                    format!("{dist_prefix}/client/app-dir/link").into(),
                 ),
             );
             insert_exact_alias_or_js(
@@ -293,7 +312,7 @@ pub async fn get_next_client_import_map(
                 rcstr!("next/form"),
                 request_to_import_mapping(
                     project_path.clone(),
-                    rcstr!("next/dist/esm/client/app-dir/form"),
+                    format!("{dist_prefix}/client/app-dir/form").into(),
                 ),
             );
         }
@@ -671,10 +690,15 @@ async fn insert_unsupported_node_internal_aliases(import_map: &mut ImportMap) ->
 
 pub async fn get_next_client_resolved_map(
     context_path: FileSystemPath,
-    _mode: NextMode,
+    mode: NextMode,
     expose_testing_api: bool,
     concurrent_router_queue: bool,
 ) -> Result<Vc<ResolvedMap>> {
+    let dist_prefix = if mode.is_development() {
+        "next/dist"
+    } else {
+        "next/dist/esm"
+    };
     // In the browser bundle, swap every module that has a `.browser` sibling (see
     // BROWSER_VARIANT_MODULES, generated from the filesystem) for that sibling. The default
     // module holds the full server logic, and bundling it would drag server-only modules
@@ -696,7 +720,7 @@ pub async fn get_next_client_resolved_map(
             .await?,
             request_to_import_mapping(
                 context_path.clone(),
-                format!("next/dist/esm/{module}.browser").into(),
+                format!("{dist_prefix}/{module}.browser").into(),
             ),
         ));
     }
@@ -720,10 +744,11 @@ pub async fn get_next_client_resolved_map(
             .await?,
             request_to_import_mapping(
                 context_path.clone(),
-                rcstr!(
-                    "next/dist/esm/client/components/segment-cache/navigation-testing-lock.\
+                format!(
+                    "{dist_prefix}/client/components/segment-cache/navigation-testing-lock.\
                      disabled"
-                ),
+                )
+                .into(),
             ),
         ));
     }
@@ -744,7 +769,7 @@ pub async fn get_next_client_resolved_map(
             .await?,
             request_to_import_mapping(
                 context_path.clone(),
-                rcstr!("next/dist/esm/client/components/concurrent-router-queue"),
+                format!("{dist_prefix}/client/components/concurrent-router-queue").into(),
             ),
         ));
         glob_mappings.push((
@@ -757,7 +782,7 @@ pub async fn get_next_client_resolved_map(
             .await?,
             request_to_import_mapping(
                 context_path.clone(),
-                rcstr!("next/dist/esm/client/concurrent-call-server"),
+                format!("{dist_prefix}/client/concurrent-call-server").into(),
             ),
         ));
     }
