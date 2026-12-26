@@ -1171,6 +1171,8 @@ export function createAppPageEntrypoint({
               reactBrowserBailout: Boolean(
                 nextConfig.experimental.reactBrowserBailout
               ),
+              progressiveChunkSize:
+                nextConfig.experimental.progressiveChunkSize,
               serverComponentsHmrCancellation: Boolean(
                 nextConfig.experimental.serverComponentsHmrCancellation
               ),
