@@ -14,9 +14,21 @@ import { RouteKind } from 'next/dist/server/route-kind'
 // Date.now() or a file mtime would look newer than a later revalidation.
 describe('file-system-cache-clock', () => {
   // Returns a new value on every request, so a cached value is recognizable.
+  // A held request gets its value when it arrives, but is only answered once
+  // the test releases it.
   let version = 0
-  const service = createServer((req, res) => {
-    res.end(`${req.url} ${++version}`)
+  let hold:
+    | { url: string; onArrived: () => void; released: Promise<void> }
+    | undefined
+  const service = createServer(async (req, res) => {
+    const value = `${req.url} ${++version}`
+    if (hold && hold.url === req.url) {
+      const { onArrived, released } = hold
+      hold = undefined
+      onArrived()
+      await released
+    }
+    res.end(value)
   })
 
   beforeAll(async () => {
@@ -133,6 +145,35 @@ describe('file-system-cache-clock', () => {
       expect(fresh.data).not.toBe(rendered.data)
       expect(await readPageEntry(pathname)).toContain(fresh.data)
     })
+
+    // The render reads the data before revalidateTag and is cached after it.
+    // Its entries must still count as older than the revalidation.
+    it.each(['/static/in-flight', '/unstable-cache/in-flight'])(
+      'serves fresh data for %s after revalidateTag during its render',
+      async (pathname) => {
+        let release = () => {}
+        const released = new Promise<void>((resolve) => (release = resolve))
+        const arrived = new Promise<void>((onArrived) => {
+          hold = { url: pathname, onArrived, released }
+        })
+
+        const inFlight = request(pathname)
+        await arrived
+        await revalidate()
+        release()
+        const stale = await inFlight
+        expect(stale.data).toStartWith(`${pathname} `)
+
+        const fresh = await request(pathname)
+        expect(fresh.cache).toBe('MISS')
+        expect(fresh.data).toStartWith(`${pathname} `)
+        expect(fresh.data).not.toBe(stale.data)
+        expect(await request(pathname)).toEqual({
+          cache: 'HIT',
+          data: fresh.data,
+        })
+      }
+    )
 
     it('serves fresh data for an ISR route handler right after revalidateTag', async () => {
       const pathname = '/route/runtime'
