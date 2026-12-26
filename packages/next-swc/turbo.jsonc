@@ -20,6 +20,7 @@
         "$TURBO_ROOT$/scripts/native-release.js",
         "$TURBO_ROOT$/scripts/install-native-llvm.sh",
         "$TURBO_ROOT$/scripts/native-llvm-version.txt",
+        "$TURBO_ROOT$/scripts/glibc-sysroot/**",
         "$TURBO_ROOT$/.github/workflows/build_and_deploy.yml",
         "$TURBO_ROOT$/.github/workflows/build_reusable.yml",
       ],

@@ -3,14 +3,17 @@
 # Produces a single image that can cross-compile ALL 4 Linux targets
 # (x86_64/aarch64 × gnu/musl) from either an x86_64 or aarch64 host.
 #
-# Build:
-#   docker build -t next-swc-builder:latest -f scripts/native-builder.Dockerfile .
+# Build (the context needs rust-toolchain.toml plus the scripts/ files COPYed
+# below; CI and scripts/docker-native-build.js assemble it):
+#   docker build -t next-swc-builder:latest -f scripts/native-builder.Dockerfile <context>
 #
 # The image includes:
-#   - Ubuntu 20.04 (glibc 2.31 — broad compatibility baseline; the max glibc
-#     version GNU addons may need is enforced by scripts/check-native-glibc.sh)
+#   - Ubuntu 20.04 as the build host (its glibc does not affect the addons)
 #   - Clang/LLD for all compilation and linking via --target
-#   - GNU cross-sysroots via crossbuild-essential (Ubuntu multiarch)
+#   - glibc 2.28 target sysroots for the GNU targets (AlmaLinux 8 packages,
+#     /opt/glibc-sysroot/<arch>, see scripts/glibc-sysroot/). The max glibc
+#     version GNU addons may need is enforced by scripts/check-native-glibc.sh
+#   - Host GCC toolchains via crossbuild-essential (host build scripts)
 #   - musl sysroots from GHCR-hosted rust-musl-cross images
 #   - Node.js 20 (glibc-linked, used as build tool for all targets)
 #   - Rust nightly toolchain (pinned to match rust-toolchain.toml)
@@ -46,19 +49,20 @@ RUN HOST_ARCH=$(dpkg --print-architecture) && \
       "deb [arch=${FOREIGN_ARCH}] ${FOREIGN_MIRROR} focal-security main universe" \
       > /etc/apt/sources.list
   
-# Core build tools + GNU cross-compilation sysroots.
-# crossbuild-essential installs headers + libs in the multiarch layout
-# that clang finds via --target. Both archs installed so the image
-# works on either host architecture.
+# Core build tools. crossbuild-essential provides the host C toolchain for
+# build scripts; the GNU target addons link against /opt/glibc-sysroot instead
+# (see below). rpm2cpio/cpio unpack the sysroot packages.
 RUN apt-get update && apt-get install -y --no-install-recommends \
     curl ca-certificates \
     clang lld llvm pkg-config wget git xz-utils libssl-dev libtinfo5 libtinfo6 \
+    rpm2cpio cpio \
     crossbuild-essential-amd64 crossbuild-essential-arm64 \
     && rm -rf /var/lib/apt/lists/*
 
 # Primary release targets compile C/C++ dependencies with pinned upstream LLVM.
 # Extract only the compiler, archive tools, and resource headers (~237 MB), not
-# the full 7.5 GB SDK. Target libc and headers still come from the GNU sysroots.
+# the full 7.5 GB SDK. Target libc and headers still come from the glibc
+# sysroots below (GNU) or the musl sysroots.
 # Excluded targets skip the large download and keep using the distro toolchain.
 ARG INSTALL_NATIVE_LLVM=1
 COPY scripts/install-native-llvm.sh scripts/native-llvm-version.txt /tmp/
@@ -129,5 +133,12 @@ RUN ARCH=$(uname -m) && \
     npm i -g @napi-rs/cli@3.7.2 && \
     cargo binstall --no-confirm --targets "${ARCH}-unknown-linux-musl" cargo-rustflags@0.4.0 && \
     node --version && rustc --version && napi -h > /dev/null && cargo rustflags --help > /dev/null
+
+# glibc 2.28 target sysroots for x86_64 and aarch64 GNU builds, from the pinned
+# packages in scripts/glibc-sysroot/manifest.txt (sha256-verified). Decouples
+# the glibc the addons need from the build host's glibc.
+COPY scripts/glibc-sysroot/ /tmp/glibc-sysroot/
+RUN bash /tmp/glibc-sysroot/install.sh /tmp/glibc-sysroot/manifest.txt /opt/glibc-sysroot && \
+    rm -rf /tmp/glibc-sysroot
 
 WORKDIR /build
