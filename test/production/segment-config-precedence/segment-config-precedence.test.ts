@@ -13,8 +13,8 @@ describe('segment-config-precedence', () => {
           ),
         }
       : undefined,
-    // TODO: Include these routes once Turbopack accepts conflicting sibling
-    // deployment configs. Their individual tests are excluded below.
+    // TODO: Include these routes once Turbopack accepts unequal sibling
+    // rendering configs and uses the first configured layout extension.
     buildArgs: process.env.IS_TURBOPACK_TEST
       ? [
           '--debug-build-paths',
@@ -22,15 +22,6 @@ describe('segment-config-precedence', () => {
             'app/**',
             'pages/**',
             ...[
-              'slot-only',
-              'sibling-layout',
-              'default-config',
-              '(config-group)',
-              'complex-catchall',
-              'nested-slots',
-              'intercept',
-              'slot-edge-runtime',
-              'entry-config',
               'sibling-dynamic',
               'sibling-dynamic-layout',
               'sibling-revalidate',
@@ -67,32 +58,27 @@ describe('segment-config-precedence', () => {
   )
 
   it.each([
-    // TODO: Fix Turbopack rejecting conflicting sibling deployment configs.
-    ...(!process.env.IS_TURBOPACK_TEST
-      ? [
-          {
-            pathname: '/slot-only/only',
-            request: '/slot-only/only',
-            appPath: '/slot-only/@slot/only/page',
-            runtime: 'nodejs',
-            config: { regions: ['sfo1'], maxDuration: 0 },
-          },
-          {
-            pathname: '/sibling-layout',
-            request: '/sibling-layout',
-            appPath: '/sibling-layout/page',
-            runtime: 'nodejs',
-            config: { regions: ['sfo1'], maxDuration: 20 },
-          },
-          {
-            pathname: '/default-config',
-            request: '/default-config',
-            appPath: '/default-config/page',
-            runtime: 'nodejs',
-            config: {},
-          },
-        ]
-      : []),
+    {
+      pathname: '/slot-only/only',
+      request: '/slot-only/only',
+      appPath: '/slot-only/@slot/only/page',
+      runtime: 'nodejs',
+      config: { regions: ['sfo1'], maxDuration: 0 },
+    },
+    {
+      pathname: '/sibling-layout',
+      request: '/sibling-layout',
+      appPath: '/sibling-layout/page',
+      runtime: 'nodejs',
+      config: { regions: ['sfo1'], maxDuration: 20 },
+    },
+    {
+      pathname: '/default-config',
+      request: '/default-config',
+      appPath: '/default-config/page',
+      runtime: 'nodejs',
+      config: {},
+    },
     {
       pathname: '/inheritance/nested',
       request: '/inheritance/nested',
@@ -107,32 +93,27 @@ describe('segment-config-precedence', () => {
       runtime: 'nodejs',
       config: { regions: ['sfo1'], maxDuration: 0 },
     },
-    // TODO: Fix Turbopack rejecting conflicting sibling deployment configs.
-    ...(!process.env.IS_TURBOPACK_TEST
-      ? [
-          {
-            pathname: '/grouped/[id]',
-            request: '/grouped/value',
-            appPath: '/(config-group)/grouped/[id]/page',
-            runtime: 'edge',
-            config: { regions: ['sfo1'], maxDuration: 20 },
-          },
-          {
-            pathname: '/complex-catchall/[...slug]',
-            request: '/complex-catchall/one/two',
-            appPath: '/complex-catchall/[...slug]/page',
-            runtime: 'nodejs',
-            config: { regions: ['fra1'], maxDuration: 20 },
-          },
-          {
-            pathname: '/nested-slots',
-            request: '/nested-slots',
-            appPath: '/nested-slots/page',
-            runtime: 'nodejs',
-            config: { regions: ['sfo1'], maxDuration: 20 },
-          },
-        ]
-      : []),
+    {
+      pathname: '/grouped/[id]',
+      request: '/grouped/value',
+      appPath: '/(config-group)/grouped/[id]/page',
+      runtime: 'edge',
+      config: { regions: ['sfo1'], maxDuration: 20 },
+    },
+    {
+      pathname: '/complex-catchall/[...slug]',
+      request: '/complex-catchall/one/two',
+      appPath: '/complex-catchall/[...slug]/page',
+      runtime: 'nodejs',
+      config: { regions: ['fra1'], maxDuration: 20 },
+    },
+    {
+      pathname: '/nested-slots',
+      request: '/nested-slots',
+      appPath: '/nested-slots/page',
+      runtime: 'nodejs',
+      config: { regions: ['sfo1'], maxDuration: 20 },
+    },
   ])(
     'resolves static info through complex loader trees: $pathname',
     async ({ pathname, request, appPath, runtime, config }) => {
@@ -168,8 +149,6 @@ describe('segment-config-precedence', () => {
     }
   )
 
-  // TODO: Fix Turbopack rejecting conflicting intercepted entry configs at build time.
-  // @force-gate !turbopack
   it('keeps intercepted entry config separate from the direct target', async () => {
     const $ = await next.render$('/intercept/target')
     expect($('#runtime').text()).toBe('nodejs')
@@ -323,8 +302,6 @@ describe('segment-config-precedence', () => {
     expect(manifest.functions['/slot-config-only']).toBeUndefined()
   })
 
-  // TODO: Fix Turbopack rejecting conflicting sibling runtime configs at build time.
-  // @force-gate !turbopack
   it('does not select the Edge runtime from a sibling parallel slot', async () => {
     const $ = await next.render$('/slot-edge-runtime')
     expect($('#runtime').text()).toBe('nodejs')
@@ -336,8 +313,6 @@ describe('segment-config-precedence', () => {
     expect(manifest.functions['/slot-edge-runtime/page']).toBeUndefined()
   })
 
-  // TODO: Stop Turbopack inheriting Edge regions from sibling parallel slots.
-  // @gate !turbopack
   it('does not inherit Edge manifest regions from a sibling parallel slot', async () => {
     const $ = await next.render$('/slot-edge-region')
     expect($('#runtime').text()).toBe('edge')
@@ -357,13 +332,12 @@ describe('segment-config-precedence', () => {
     expect(functionsConfig.functions['/slot-edge-region']).toEqual({})
   })
 
-  for (const [route, runtime, region, maxDuration] of [
+  it.each([
     ['/entry-config', 'nodejs', 'sfo1', 20],
     ['/entry-config/inherited', 'edge', 'fra1', 30],
-  ] as const) {
-    // TODO: Fix Turbopack rejecting conflicting entry and parallel slot configs.
-    // @force-gate !turbopack
-    it(`uses the entry page and ancestor layouts for static info: ${route}`, async () => {
+  ])(
+    'uses the entry page and ancestor layouts for static info: %s',
+    async (route, runtime, region, maxDuration) => {
       const $ = await next.render$(route)
       expect($('#runtime').text()).toBe(runtime)
       expect($('#slot').text()).toBe('slot')
@@ -386,8 +360,8 @@ describe('segment-config-precedence', () => {
       } else {
         expect(manifest.functions[`${route}/page`]).toBeUndefined()
       }
-    })
-  }
+    }
+  )
 
   it.each([
     ['export-first', 'nodejs'],
