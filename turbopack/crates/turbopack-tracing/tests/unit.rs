@@ -227,6 +227,7 @@ static ALLOC: turbo_tasks_malloc::TurboMalloc = turbo_tasks_malloc::TurboMalloc;
 #[case::require_empty("require-empty")]
 #[case::require_trailing_slash("require-trailing-slash")]
 // #[case::require_resolve("require-resolve")]
+#[case::require_resolve_dynamic_package("require-resolve-dynamic-package")]
 // #[case::require_symlink("require-symlink")]
 // #[case::require_symlink_subdir("require-symlink-subdir")]
 // #[case::require_var_branch("require-var-branch")]
