@@ -1,7 +1,9 @@
+import { readdir } from 'fs/promises'
+import { join } from 'path'
 import { findPort, retry } from 'next-test-utils'
 import { request, type IncomingHttpHeaders } from 'http'
 import { gunzipSync, inflateSync } from 'zlib'
-import { nextTestSetup } from 'e2e-utils'
+import { nextTestSetup, type NextInstance } from 'e2e-utils'
 import { SWITCHYARD_ENV } from 'next/dist/server/switchyard/bootstrap/env'
 
 /**
@@ -12,7 +14,8 @@ function getFrom(
   port: number,
   target: string,
   headers: Record<string, string | string[]> = {},
-  body?: string | string[]
+  body?: string | string[],
+  method = body === undefined ? 'GET' : 'POST'
 ): Promise<{
   status: number
   headers: IncomingHttpHeaders
@@ -25,7 +28,7 @@ function getFrom(
         port,
         path: target,
         headers,
-        method: body === undefined ? 'GET' : 'POST',
+        method,
         // Resume Node in finally if a request unexpectedly needs it.
         signal: AbortSignal.timeout(5000),
       },
@@ -63,6 +66,41 @@ function getFrom(
   })
 }
 
+async function read(
+  server: number,
+  path: string,
+  method: string,
+  headers: Record<string, string>
+) {
+  const res = await getFrom(server, path, headers, undefined, method)
+  // Compare end-to-end headers, including length and validators.
+  for (const key of ['date', 'connection', 'keep-alive', 'transfer-encoding']) {
+    delete res.headers[key]
+  }
+  return res
+}
+
+async function withPlainStart(
+  next: NextInstance,
+  compare: (port: number) => Promise<void>
+) {
+  const port = await findPort()
+  const stop = new AbortController()
+  const exit = next.runCommand(['start', '-p', String(port)], {
+    env: { NODE_ENV: 'production', [SWITCHYARD_ENV]: '0' },
+    signal: stop.signal,
+  })
+  try {
+    await retry(async () => {
+      await getFrom(port, '/')
+    })
+    await compare(port)
+  } finally {
+    stop.abort()
+    await exit
+  }
+}
+
 /** What the echo route says it received. */
 async function receivedFrom(
   port: number,
@@ -91,6 +129,8 @@ async function receivedFrom(
 describe('switchyard-go direct path', () => {
   const { next, skipped } = nextTestSetup({
     files: __dirname,
+    // Exercise build files without the test harness's deployment query check.
+    disableAutoSkewProtection: true,
     skipDeployment: true,
     env: { [SWITCHYARD_ENV]: '1', DEBUG: 'other,next:switch*' },
   })
@@ -134,6 +174,41 @@ describe('switchyard-go direct path', () => {
         'node route="" reason="query characters" path="/go/echo"'
       )
       expect(trace).not.toMatch(/privateValue|privateCookie/)
+    })
+  })
+
+  it('compares direct answers with plain start on the same build', async () => {
+    const id = (await next.readFile('.next/BUILD_ID')).trim()
+    const manifest = `/_next/static/${id}/_buildManifest.js`
+    const chunks = await readdir(join(next.testDir, '.next/static/chunks'))
+    const script = chunks.find((name) =>
+      /^[a-zA-Z0-9_~-][a-zA-Z0-9._~-]*\.js$/.test(name)
+    )
+    if (!script) throw new Error('Missing build script')
+    const chunk = '/_next/static/chunks/' + script
+    await withPlainStart(next, async (port) => {
+      const { parentPid } = await received('/go/echo')
+      // A comparison of two Node responses would miss a dispatch regression.
+      process.kill(parentPid, 'SIGSTOP')
+      try {
+        for (const path of [manifest + '?dpl=example', chunk]) {
+          for (const method of ['GET', 'HEAD']) {
+            const headers = { 'accept-encoding': 'identity' }
+            const plain = await read(port, path, method, headers)
+            expect(plain.status).toBe(200)
+            expect(
+              await read(Number(next.appPort), path, method, headers)
+            ).toEqual(plain)
+          }
+        }
+      } finally {
+        process.kill(parentPid, 'SIGCONT')
+      }
+      await retry(() => {
+        expect(next.cliOutput).toContain(
+          `switchyard route="" reason="file" path="${manifest}"`
+        )
+      })
     })
   })
 

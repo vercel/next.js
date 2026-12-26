@@ -1,6 +1,28 @@
 {
-  "comment": "Route table + request -> decision. Any host that implements this package's decisions can run these cases. A case with \"route\" goes direct to that route.go route; one with \"node\" goes to Node, and the value is the reason it names.",
+  "comment": "Route table + request -> decision. Any host that implements this package's decisions can run these cases. A case with \"file\" selects that installed file. A case with \"route\" goes direct to that route.go route; one with \"node\" goes to Node, and the value is the reason it names.",
   "tables": {
+    "assets": {
+      "maxHeaderBytes": 16384,
+      "nodePrefixes": ["/_next/"],
+      "files": [
+        {
+          "root": "root",
+          "cacheControl": "public",
+          "entries": {
+            "/_next/static/a.js": {
+              "name": "a.js",
+              "contentType": "application/javascript",
+              "compressible": true
+            },
+            "/_next/static/image.avif": {
+              "name": "image.avif",
+              "contentType": "image/avif",
+              "compressible": false
+            }
+          }
+        }
+      ]
+    },
     "app": {
       "basePath": "",
       "maxHeaderBytes": 16384,
@@ -61,6 +83,72 @@
     }
   },
   "cases": [
+    { "table": "assets", "target": "/_next/static/a.js", "file": "a.js" },
+    {
+      "table": "assets",
+      "target": "/_next/static/a.js?dpl=123",
+      "method": "HEAD",
+      "file": "a.js"
+    },
+    {
+      "table": "assets",
+      "target": "/_next/static/image.avif",
+      "header": { "Accept-Encoding": ["gzip, deflate, br, zstd"] },
+      "file": "image.avif"
+    },
+    {
+      "table": "assets",
+      "target": "/_next/static/a.js",
+      "header": { "Accept-Encoding": ["gzip, deflate, br, zstd"] },
+      "node": "file compression"
+    },
+    {
+      "table": "assets",
+      "target": "/_next/static/a.js",
+      "method": "POST",
+      "node": "file method"
+    },
+    {
+      "table": "assets",
+      "target": "/_next/static/no.js",
+      "node": "node prefix /_next/"
+    },
+    {
+      "table": "assets",
+      "target": "/_next/static/a.js",
+      "header": { "Range": ["x"] },
+      "node": "file header Range"
+    },
+    {
+      "table": "assets",
+      "target": "/_next/static/a.js",
+      "header": { "If-Range": ["x"] },
+      "node": "file header If-Range"
+    },
+    {
+      "table": "assets",
+      "target": "/_next/static/a.js",
+      "header": { "If-Match": ["x"] },
+      "node": "file header If-Match"
+    },
+    {
+      "table": "assets",
+      "target": "/_next/static/a.js",
+      "header": { "If-None-Match": ["x"] },
+      "node": "file header If-None-Match"
+    },
+    {
+      "table": "assets",
+      "target": "/_next/static/a.js",
+      "header": { "If-Modified-Since": ["x"] },
+      "node": "file header If-Modified-Since"
+    },
+    {
+      "table": "assets",
+      "target": "/_next/static/a.js",
+      "header": { "If-Unmodified-Since": ["x"] },
+      "node": "file header If-Unmodified-Since"
+    },
     { "table": "overlap", "target": "/en/x", "route": "/en/[page]/route" },
     { "table": "overlap", "target": "/fr/x", "node": "dynamic Node route" },
     { "table": "overlap", "target": "/", "route": "/[[...slug]]/route" },

@@ -35,7 +35,7 @@ func TestReadControlSkipsBadLinesAndStopsAtEOF(t *testing.T) {
 
 const enabledTable = `{"contract":{"version":"` + contracts.TableVersion + `"},"basePath":"","maxHeaderBytes":16384,"compress":false,
 "nodePrefixes":[],"nodeRequestHeaders":[],"nodeExact":[],"goExact":{"/api/echo":"/api/echo/route"},"dynamic":[],
-"direct":{"stripRequestHeaders":["x-name"],"stripRequestHeaderPrefixes":[]}}`
+"files":[],"direct":{"stripRequestHeaders":["x-name"],"stripRequestHeaderPrefixes":[]}}`
 
 // sendTable gives f a table on a line as Node writes it, and returns the error
 // f reports.

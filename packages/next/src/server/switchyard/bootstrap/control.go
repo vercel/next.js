@@ -11,6 +11,7 @@ import (
 
 	"github.com/vercel/next.js/packages/next/src/server/switchyard/contracts"
 	"github.com/vercel/next.js/packages/next/src/server/switchyard/dispatch"
+	"github.com/vercel/next.js/packages/next/src/server/switchyard/files"
 	"github.com/vercel/next.js/packages/next/src/server/switchyard/router"
 	"github.com/vercel/next.js/packages/next/src/server/switchyard/services"
 	"github.com/vercel/next.js/packages/next/src/server/switchyard/services/goworker"
@@ -60,7 +61,7 @@ type directState struct {
 
 func newSwitchyard(node http.Handler, public *net.TCPAddr, upstreamIdle time.Duration) *switchyard {
 	return &switchyard{
-		dispatch: dispatch.New(node),
+		dispatch: dispatch.New(node, files.Serve),
 		goworker: goworker.New(node, public, upstreamIdle),
 		state:    directState{settings: &goworker.Settings{}, workers: map[string]*goworker.Worker{}},
 	}

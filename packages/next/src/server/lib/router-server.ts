@@ -1148,6 +1148,7 @@ export async function initialize(opts: {
             dir: opts.dir,
             config,
             build,
+            staticAssetIndex,
           }),
         }),
     } satisfies ServerFields,

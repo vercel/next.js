@@ -18,9 +18,10 @@ var mayImport = map[string][]string{
 	"contracts":         {},
 	"router":            {"contracts"},
 	"httpserver":        {},
-	"dispatch":          {"router"},
+	"dispatch":          {"router", "contracts"},
 	"services":          {},
 	"services/node":     {"httpserver", "services"},
+	"files":             {"contracts"},
 	"services/goworker": {"contracts", "httpserver", "services"},
 }
 
