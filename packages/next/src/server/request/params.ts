@@ -318,6 +318,23 @@ export function createPrerenderParamsForClientSegment(
   return Promise.resolve(underlyingParams)
 }
 
+/**
+ * An optional catch-all with no value isn't a property of the params object.
+ * It's never a root param, so it has to be checked for separately.
+ */
+function isMissingParam(
+  underlyingParams: Params,
+  optionalCatchAllParamName: string | null
+): boolean {
+  return (
+    optionalCatchAllParamName !== null &&
+    !Object.prototype.hasOwnProperty.call(
+      underlyingParams,
+      optionalCatchAllParamName
+    )
+  )
+}
+
 function createStaticPrerenderParams(
   underlyingParams: Params,
   optionalCatchAllParamName: string | null,
@@ -361,7 +378,7 @@ function createStaticPrerenderParams(
         // by delaying them to the static stage. However, root params are allowed in shells,
         // so if all the params are root params, they can be included as well.
         if (
-          optionalCatchAllParamName !== null ||
+          isMissingParam(underlyingParams, optionalCatchAllParamName) ||
           !allParamsAreRootParams(underlyingParams, prerenderStore.rootParams)
         ) {
           const staticParamsStage =
@@ -438,7 +455,7 @@ function createRuntimePrerenderParams(
 
   // Root params are allowed in shells, so we allow them to resolve without a delay.
   if (
-    optionalCatchAllParamName === null &&
+    !isMissingParam(underlyingParams, optionalCatchAllParamName) &&
     allParamsAreRootParams(underlyingParams, workUnitStore.rootParams)
   ) {
     return makeUntrackedParams(userspaceParams)
@@ -561,7 +578,7 @@ function createStagedRenderParamsImpl(
   asyncApiPromises: NonNullable<RequestStore['asyncApiPromises']>,
   /** The actual param values, without any instrumentation */
   underlyingParams: Params,
-  /** An optional catch-all param with no value, which is still a param */
+  /** The optional catch-all param, which is still a param when it has no value */
   optionalCatchAllParamName: string | null,
   /** The params object to return to userspace, possibly wrapped in a proxy */
   userspaceParams: Params
@@ -587,7 +604,7 @@ function createStagedRenderParamsImpl(
   // If we're rendering with shells, even static params must be delayed to exclude them from the shell.
   // However, root params are allowed in shells, so if all the params are root params, they can be included as well.
   if (
-    optionalCatchAllParamName !== null ||
+    isMissingParam(underlyingParams, optionalCatchAllParamName) ||
     !allParamsAreRootParams(underlyingParams, workUnitStore.rootParams)
   ) {
     // For a dynamic request we generally want to recover a static shell,
