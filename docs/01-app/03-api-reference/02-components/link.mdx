@@ -643,6 +643,78 @@ export function Links() {
 }
 ```
 
+### Updating the selected link immediately
+
+When links change the [search params](/docs/app/api-reference/file-conventions/page#searchparams-optional) of the current page, such as filters or tabs, the selected link updates when the new content is ready. To update it on click, set a [`useOptimistic`](https://react.dev/reference/react/useOptimistic) value in [`onNavigate`](#onnavigate), inside [`startTransition`](https://react.dev/reference/react/startTransition):
+
+```tsx filename="app/ui/category-links.tsx" switcher
+'use client'
+
+import Link from 'next/link'
+import { startTransition, useOptimistic } from 'react'
+
+export function CategoryLinks({
+  categories,
+  selected,
+}: {
+  categories: string[]
+  selected: string
+}) {
+  const [optimisticSelected, setOptimisticSelected] = useOptimistic(selected)
+
+  return (
+    <nav>
+      {categories.map((category) => (
+        <Link
+          key={category}
+          href={`/products?category=${category}`}
+          aria-current={category === optimisticSelected ? 'page' : undefined}
+          onNavigate={() => {
+            startTransition(() => {
+              setOptimisticSelected(category)
+            })
+          }}
+        >
+          {category}
+        </Link>
+      ))}
+    </nav>
+  )
+}
+```
+
+```jsx filename="app/ui/category-links.js" switcher
+'use client'
+
+import Link from 'next/link'
+import { startTransition, useOptimistic } from 'react'
+
+export function CategoryLinks({ categories, selected }) {
+  const [optimisticSelected, setOptimisticSelected] = useOptimistic(selected)
+
+  return (
+    <nav>
+      {categories.map((category) => (
+        <Link
+          key={category}
+          href={`/products?category=${category}`}
+          aria-current={category === optimisticSelected ? 'page' : undefined}
+          onNavigate={() => {
+            startTransition(() => {
+              setOptimisticSelected(category)
+            })
+          }}
+        >
+          {category}
+        </Link>
+      ))}
+    </nav>
+  )
+}
+```
+
+The page passes the current `category` search param as `selected`. The optimistic value applies until the navigation completes, then `selected` takes over. `<Link>` still performs the navigation, so you don't need to call `preventDefault()` or `router.push()`.
+
 </AppOnly>
 
 <PagesOnly>
