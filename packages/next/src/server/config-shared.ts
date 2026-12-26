@@ -2629,7 +2629,7 @@ export const defaultConfig = Object.freeze({
   deprecated: {} as DeprecatedConfig,
   experimental: {
     agentUpgrade: 'security',
-    agentVerification: false,
+    agentVerification: true,
     coldCacheBadge: false,
     devValidationWorker: true,
     useSkewCookie: false,
