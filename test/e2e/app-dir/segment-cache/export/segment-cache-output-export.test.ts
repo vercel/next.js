@@ -73,6 +73,50 @@ describe('segment cache (output: "export")', () => {
     )
   })
 
+  it.each([
+    ['Link prefetch={true}', '[data-link-accordion="/3"]', 'a[href="/3"]'],
+    ['router.prefetch()', '#prefetch-slide', '#push-slide'],
+  ])(
+    'fully prefetches an exported dynamic route with %s',
+    async (_, trigger, navigate) => {
+      let act: ReturnType<typeof createRouterAct>
+      const fullPrefetchPaths: string[] = []
+      const documentPaths: string[] = []
+      const browser = await next.browser('/2', {
+        baseUrl: port,
+        beforePageLoad(page: Playwright.Page) {
+          act = createRouterAct(page)
+          page.on('request', (request) => {
+            const { pathname } = new URL(request.url())
+            const headers = request.headers()
+            if (headers.rsc && !headers['next-router-segment-prefetch']) {
+              fullPrefetchPaths.push(pathname)
+            }
+            if (request.isNavigationRequest()) {
+              documentPaths.push(pathname)
+            }
+          })
+        },
+      })
+
+      await act(async () => {
+        await browser.elementByCss(trigger).click()
+      })
+
+      // The extensionless route serves HTML on the static host, even with RSC
+      // request headers. The full prefetch must request the exported Flight file.
+      expect(fullPrefetchPaths).toEqual(['/3.txt'])
+
+      await act(async () => {
+        await browser.elementByCss(navigate).click()
+      }, 'no-requests')
+
+      expect(await browser.elementById('slide').text()).toBe('Slide 3')
+      expect(new URL(await browser.url()).pathname).toBe('/3')
+      expect(documentPaths).toEqual(['/2'])
+    }
+  )
+
   it('prefetch a link to a page that is rewritten server side', async () => {
     let act
     const browser = await next.browser('/', {
