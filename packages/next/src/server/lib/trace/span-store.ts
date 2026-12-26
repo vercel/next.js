@@ -40,6 +40,7 @@ export type SpanStoreRecord = {
   requestId?: string
   requestInsightSource?: RequestInsightSource
   requestInsightProxyStatus?: RequestInsightProxyStatus
+  requestInsightRoot?: boolean
   htmlRequestId?: string
   route?: string
   url?: string

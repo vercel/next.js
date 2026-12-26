@@ -3,6 +3,8 @@
 import './enable-compile-cache'
 // Start CPU profile if it wasn't already started.
 import './cpu-profile'
+import type { DevStartupActivity } from './trace/dev-activity'
+import { getTimestamp } from './trace/utils'
 import { getNetworkHost } from '../../lib/get-network-host'
 
 import '../next'
@@ -42,12 +44,12 @@ import {
 } from './app-info-log'
 import type { AgentFilesResult } from './generate-agent-files'
 import { validateTurboNextConfig } from '../../lib/turbopack-warning'
+import type { Span } from '../../trace'
 import {
-  type Span,
-  trace,
   flushAllTraces,
   exportTraceState,
   initializeTraceState,
+  trace,
 } from '../../trace'
 import { isIPv6 } from './is-ipv6'
 import { AsyncCallbackSet } from './async-callback-set'
@@ -230,6 +232,7 @@ export async function getRequestHandlers({
   keepAliveTimeout,
   experimentalHttpsServer,
   serverFastRefresh,
+  devStartup,
   quiet,
 }: {
   dir: string
@@ -243,6 +246,7 @@ export async function getRequestHandlers({
   keepAliveTimeout?: number
   experimentalHttpsServer?: boolean
   serverFastRefresh?: boolean
+  devStartup?: DevStartupActivity
   quiet?: boolean
 }): ReturnType<typeof initialize> {
   return initialize({
@@ -258,6 +262,7 @@ export async function getRequestHandlers({
     experimentalHttpsServer,
     serverFastRefresh,
     startServerSpan,
+    devStartup,
     quiet,
   })
 }
@@ -267,7 +272,8 @@ export type StartServerResult = {
 }
 
 export async function startServer(
-  serverOptions: StartServerOptions
+  serverOptions: StartServerOptions,
+  devStartup?: DevStartupActivity
 ): Promise<StartServerResult> {
   const {
     dir,
@@ -681,6 +687,7 @@ export async function startServer(
 
         // Now load config via getRequestHandlers (single loadConfig call)
         const initResult = await getRequestHandlers({
+          devStartup,
           dir,
           port,
           isDev,
@@ -888,7 +895,7 @@ if (process.env.NEXT_PRIVATE_WORKER && process.send) {
         )
       }
 
-      startServerSpan = trace('start-dev-server', undefined, {
+      const attributes = {
         cpus: String(os.availableParallelism()),
         platform: os.platform(),
         'memory.freeMem': String(os.freemem()),
@@ -896,16 +903,28 @@ if (process.env.NEXT_PRIVATE_WORKER && process.send) {
         'memory.heapSizeLimit': String(v8.getHeapStatistics().heap_size_limit),
         ...enabledFeaturesFromParent,
         ...rageRestartAttrsFromParent,
-      })
-
+      }
+      const devStartup: DevStartupActivity | undefined = msg.nextWorkerOptions
+        .isDev
+        ? { startTime: getTimestamp(), attributes }
+        : undefined
+      startServerSpan = trace('start-dev-server', undefined, attributes)
       initializeTraceState({
         ...exportTraceState(),
         defaultParentSpanId: startServerSpan.getId(),
       })
-
-      const result = await startServerSpan.traceAsyncFn(() =>
-        startServer(msg.nextWorkerOptions)
-      )
+      const result = await startServerSpan
+        .traceAsyncFn(() => startServer(msg.nextWorkerOptions, devStartup))
+        .then(
+          (started) => {
+            devStartup?.activity?.finish()
+            return started
+          },
+          (error) => {
+            devStartup?.activity?.finish('error', undefined, error)
+            throw error
+          }
+        )
       const memoryUsage = process.memoryUsage()
       startServerSpan.setAttribute('memory.rss', String(memoryUsage.rss))
       startServerSpan.setAttribute(
