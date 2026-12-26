@@ -9968,6 +9968,7 @@ dependencies = [
  "anyhow",
  "bincode",
  "libc",
+ "omnipath",
  "regex",
  "same-file",
  "serde",
