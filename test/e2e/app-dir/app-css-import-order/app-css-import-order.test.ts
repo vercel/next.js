@@ -39,4 +39,15 @@ describe('app-css-import-order', () => {
     expectOrder(css, '--order-shared', '--order-layout')
     expectOrder(css, '--order-layout', '--order-template')
   })
+
+  it('should keep the CSS order of a layout and its template after a client navigation', async () => {
+    const browser = await next.browser('/')
+    // Lost if the browser loads a new document instead.
+    await browser.eval('window.isSameDocument = true')
+    await browser.elementByCss('a[href="/template-order"]').click()
+
+    const title = await browser.waitForElementByCss('.title')
+    expect(await title.getComputedCss('color')).toBe('rgb(0, 128, 0)')
+    expect(await browser.eval('window.isSameDocument')).toBe(true)
+  })
 })
