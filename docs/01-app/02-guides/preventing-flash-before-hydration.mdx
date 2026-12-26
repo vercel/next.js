@@ -527,11 +527,11 @@ A search field often shows a value from the URL, such as `/search?query=shoes`. 
 'use client'
 
 import {
-  startTransition,
   Suspense,
   useId,
   useLayoutEffect,
   useRef,
+  useTransition,
   type RefObject,
 } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
@@ -541,6 +541,7 @@ export function SearchField() {
   const router = useRouter()
   const id = useId()
   const inputRef = useRef<HTMLInputElement>(null)
+  const [isPending, startTransition] = useTransition()
 
   return (
     <>
@@ -560,7 +561,7 @@ export function SearchField() {
         }}
       />
       <Suspense>
-        <SyncQuery inputRef={inputRef} />
+        <SyncQuery inputRef={inputRef} isPending={isPending} />
       </Suspense>
       <InlineScript
         html={`{var n=document.getElementById("${id}");if(n)n.value=new URLSearchParams(location.search).get("query")??""}`}
@@ -571,16 +572,24 @@ export function SearchField() {
 
 function SyncQuery({
   inputRef,
+  isPending,
 }: {
   inputRef: RefObject<HTMLInputElement | null>
+  isPending: boolean
 }) {
   const query = useSearchParams().get('query') ?? ''
+  const hasSynced = useRef(false)
 
   useLayoutEffect(() => {
     const input = inputRef.current
-    // Keep what the user is typing
-    if (input && input !== document.activeElement) input.value = query
-  }, [inputRef, query])
+    // Keep what the user is typing while its navigation is pending
+    if (!input || isPending) return
+    // Keep what the user typed before hydration
+    if (hasSynced.current || input !== document.activeElement) {
+      input.value = query
+    }
+    hasSynced.current = true
+  }, [inputRef, isPending, query])
 
   return null
 }
@@ -590,11 +599,11 @@ function SyncQuery({
 'use client'
 
 import {
-  startTransition,
   Suspense,
   useId,
   useLayoutEffect,
   useRef,
+  useTransition,
 } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { InlineScript } from './inline-script'
@@ -603,6 +612,7 @@ export function SearchField() {
   const router = useRouter()
   const id = useId()
   const inputRef = useRef(null)
+  const [isPending, startTransition] = useTransition()
 
   return (
     <>
@@ -622,7 +632,7 @@ export function SearchField() {
         }}
       />
       <Suspense>
-        <SyncQuery inputRef={inputRef} />
+        <SyncQuery inputRef={inputRef} isPending={isPending} />
       </Suspense>
       <InlineScript
         html={`{var n=document.getElementById("${id}");if(n)n.value=new URLSearchParams(location.search).get("query")??""}`}
@@ -631,14 +641,20 @@ export function SearchField() {
   )
 }
 
-function SyncQuery({ inputRef }) {
+function SyncQuery({ inputRef, isPending }) {
   const query = useSearchParams().get('query') ?? ''
+  const hasSynced = useRef(false)
 
   useLayoutEffect(() => {
     const input = inputRef.current
-    // Keep what the user is typing
-    if (input && input !== document.activeElement) input.value = query
-  }, [inputRef, query])
+    // Keep what the user is typing while its navigation is pending
+    if (!input || isPending) return
+    // Keep what the user typed before hydration
+    if (hasSynced.current || input !== document.activeElement) {
+      input.value = query
+    }
+    hasSynced.current = true
+  }, [inputRef, isPending, query])
 
   return null
 }
