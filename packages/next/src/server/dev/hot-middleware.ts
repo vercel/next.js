@@ -259,6 +259,10 @@ export class WebpackHotMiddleware {
           this.config.experimental.requestInsights || isRequestInsightsEnabled()
             ? getRequestInsightsWindowSnapshot()
             : undefined,
+        requestInsightsResync:
+          this.config.experimental.requestInsights || isRequestInsightsEnabled()
+            ? true
+            : undefined,
       })
     }
   }
