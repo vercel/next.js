@@ -409,9 +409,31 @@ impl std::ops::Add for BatchGetCounts {
     }
 }
 
+/// Cancels the background SST opens when the database is dropped, even if the caller skipped
+/// [`TurboPersistence::shutdown`].
+#[derive(Default)]
+struct EagerSstOpenGuard {
+    /// Each task holds a read guard while opening one SST file. Cancelling waits for these opens
+    /// to finish but doesn't wait for queued tasks to start.
+    cancelled: Arc<RwLock<bool>>,
+}
+
+impl EagerSstOpenGuard {
+    fn cancel(&self) {
+        *self.cancelled.write() = true;
+    }
+}
+
+impl Drop for EagerSstOpenGuard {
+    fn drop(&mut self) {
+        self.cancel();
+    }
+}
+
 /// TurboPersistence is a persistent key-value store. It is limited to a single writer at a time
 /// using a single write batch. It allows for concurrent reads.
 pub struct TurboPersistence<S: ParallelScheduler, const FAMILIES: usize> {
+    eager_sst_opens: EagerSstOpenGuard,
     parallel_scheduler: S,
     /// The path to the directory where the database is stored
     path: PathBuf,
@@ -593,6 +615,7 @@ impl<S: ParallelScheduler, const FAMILIES: usize> TurboPersistence<S, FAMILIES> 
         }: OpenOpts<S, FAMILIES>,
     ) -> Self {
         Self {
+            eager_sst_opens: EagerSstOpenGuard::default(),
             parallel_scheduler,
             path,
             read_only,
@@ -652,8 +675,13 @@ impl<S: ParallelScheduler, const FAMILIES: usize> TurboPersistence<S, FAMILIES> 
         let db_path: Arc<Path> = self.path.as_path().into();
         for task in tasks {
             let db_path = db_path.clone();
+            let cancelled = self.eager_sst_opens.cancelled.clone();
             self.parallel_scheduler.spawn_blocking(move || {
                 for open in task {
+                    let cancelled = cancelled.read();
+                    if *cancelled {
+                        return;
+                    }
                     open.run(&db_path);
                 }
             });
@@ -1036,8 +1064,9 @@ impl<S: ParallelScheduler, const FAMILIES: usize> TurboPersistence<S, FAMILIES> 
         })
     }
 
-    /// Clears all caches of the database.
+    /// Cancels background SST opens and clears all caches of the database.
     pub fn clear_cache(&self) {
+        self.eager_sst_opens.cancel();
         self.clear_block_caches();
         for meta in self.inner.write().meta_files_by_family.iter_mut().flatten() {
             meta.clear_cache();
@@ -2874,9 +2903,11 @@ impl<S: ParallelScheduler, const FAMILIES: usize> TurboPersistence<S, FAMILIES> 
             .collect())
     }
 
-    /// Shuts down the database. This will print statistics if the `print_stats` feature is enabled.
+    /// Shuts down the database, cancelling background SST opens. This will print statistics if
+    /// the `print_stats` feature is enabled.
     /// Retries deletion of all previously-deferred files and clears successfully deleted batches.
     pub fn shutdown(&self) {
+        self.eager_sst_opens.cancel();
         #[cfg(feature = "print_stats")]
         println!("{:#?}", self.statistics());
         self.retry_deferred_deletions();
