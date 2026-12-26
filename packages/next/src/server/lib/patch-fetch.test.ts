@@ -6,6 +6,12 @@ import { CachedRouteKind } from '../response-cache'
 import { createPatchedFetcher } from './patch-fetch'
 import { registerLocalSpanRecorder } from './trace/local-span-recorder'
 import {
+  clearRequestInsightsForTest,
+  getRequestInsightsSnapshot,
+  registerRequestInsightsExporter,
+  startRequestInsight,
+} from './trace/request-insights'
+import {
   setSpanRecorderForTest,
   type SpanStoreRecord,
 } from './trace/span-store'
@@ -157,7 +163,7 @@ describe('createPatchedFetcher', () => {
           'http.url': 'https://example.com/api',
           'http.method': 'GET',
           'http.status_code': 201,
-          'next.fetch.idx': 2,
+          'next.fetch.idx': 1,
           'next.fetch.cache_status': 'skip',
           'next.fetch.cache_reason': 'cache: no-store',
         }),
@@ -441,5 +447,84 @@ describe('createPatchedFetcher', () => {
         }
       })
     )
+  })
+
+  it('assigns distinct fetch indices to concurrent fetches and preserves all Request Insights entries', async () => {
+    const originalRequestInsights = process.env.__NEXT_REQUEST_INSIGHTS
+    process.env.__NEXT_REQUEST_INSIGHTS = 'true'
+    registerRequestInsightsExporter()
+
+    try {
+      let releaseFetches: () => void = () => {}
+      const gate = new Promise<void>((resolve) => {
+        releaseFetches = resolve
+      })
+      const mockFetch: jest.MockedFunction<typeof fetch> = jest.fn(async () => {
+        await gate
+        return new Response('ok', { status: 200 })
+      })
+
+      const workAsyncStorage = new AsyncLocalStorage<WorkStore>()
+      const workUnitAsyncStorage = new AsyncLocalStorage<WorkUnitStore>()
+      const patchedFetch = createPatchedFetcher(mockFetch, {
+        workAsyncStorage,
+        workUnitAsyncStorage,
+      })
+
+      const requestId = 'req-concurrent-fetches'
+      startRequestInsight({ requestId })
+
+      const workStore: Partial<WorkStore> = {
+        page: '/concurrent',
+        route: '/concurrent',
+        requestId,
+        htmlRequestId: requestId,
+        shouldTrackFetchMetrics: true,
+      }
+
+      await workAsyncStorage.run(workStore as WorkStore, async () => {
+        const pending = Promise.all([
+          patchedFetch('https://example.com/items', { cache: 'no-store' }),
+          patchedFetch('https://example.com/items', { cache: 'no-store' }),
+          patchedFetch('https://example.com/items', {
+            method: 'POST',
+            cache: 'no-store',
+          }),
+          patchedFetch('https://example.com/items?id=1', { cache: 'no-store' }),
+          patchedFetch('https://example.com/items?id=2', { cache: 'no-store' }),
+        ])
+        releaseFetches()
+        await pending
+      })
+
+      expect(workStore.fetchMetrics?.map((metric) => metric.idx)).toEqual([
+        1, 2, 3, 4, 5,
+      ])
+
+      const insight = getRequestInsightsSnapshot().requests.find(
+        (request) => request.requestId === requestId
+      )
+      expect(insight?.fetches).toHaveLength(5)
+      expect(insight?.fetches.map((entry) => entry.index)).toEqual([
+        1, 2, 3, 4, 5,
+      ])
+      expect(insight?.fetches.map((entry) => entry.method)).toEqual([
+        'GET',
+        'GET',
+        'POST',
+        'GET',
+        'GET',
+      ])
+      expect(new Set(insight?.fetches.map((entry) => entry.spanId)).size).toBe(
+        5
+      )
+    } finally {
+      clearRequestInsightsForTest()
+      if (originalRequestInsights === undefined) {
+        delete process.env.__NEXT_REQUEST_INSIGHTS
+      } else {
+        process.env.__NEXT_REQUEST_INSIGHTS = originalRequestInsights
+      }
+    }
   })
 })
