@@ -131,6 +131,9 @@ export function headers(): Promise<ReadonlyHeaders> {
           return makeUntrackedHeaders(workUnitStore.headers)
         case 'request':
           trackDynamicDataInDynamicRender(workUnitStore)
+          if (workUnitStore.accessedRuntimePrefetchData === false) {
+            workUnitStore.accessedRuntimePrefetchData = true
+          }
 
           if (process.env.NODE_ENV === 'development') {
             // Semantically we only need the dev tracking when running in `next dev`

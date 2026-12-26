@@ -1198,6 +1198,8 @@ pub struct ExperimentalConfig {
     /// Streams React's instruction set as data plus a standalone browser runtime
     /// asset instead of inline `<script>` tags.
     external_browser_runtime: Option<bool>,
+    /// Uses React's in-process Flight tee (`createTee` / `createFromTee`) for SSR.
+    flight_tee: Option<bool>,
     /// @internal Used by the Next.js internals only.
     trust_host_header: Option<bool>,
 
@@ -2628,13 +2630,15 @@ impl NextConfig {
         let gesture_transition = self.experimental.gesture_transition.unwrap_or(false);
         let hydration_change_event = self.experimental.hydration_change_event.unwrap_or(false);
         let external_browser_runtime = self.experimental.external_browser_runtime.unwrap_or(false);
+        let flight_tee = self.experimental.flight_tee.unwrap_or(false);
         Vc::cell(
             blocking_ssr
                 || taint
                 || transition_indicator
                 || gesture_transition
                 || hydration_change_event
-                || external_browser_runtime,
+                || external_browser_runtime
+                || flight_tee,
         )
     }
 

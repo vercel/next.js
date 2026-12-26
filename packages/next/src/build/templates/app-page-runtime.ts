@@ -1191,6 +1191,7 @@ export function createAppPageEntrypoint({
               exposeTestingApi,
               externalBrowserRuntime:
                 nextConfig.experimental.externalBrowserRuntime === true,
+              flightTee: nextConfig.experimental.flightTee === true,
             },
 
             waitUntil: ctx.waitUntil,

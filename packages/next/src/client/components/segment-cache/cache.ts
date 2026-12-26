@@ -3928,32 +3928,51 @@ export async function bufferAndWriteNavigationResponse(
   let isPartial: boolean
   if (response.p != null) {
     const stripped = await stripIsPartialByte(response.p)
-    const buffer = await bufferPrefetchResponseBody(stripped.stream)
-    prefetchResponse = await decodeBufferedResponse<NavigationFlightResponse>(
-      buffer,
-      undefined
-    )
-    isPartial = stripped.isPartial
-    // The stream is fully buffered, so we can read its stale time and stage
-    // byte lengths synchronously. If we can't read the stage byte lengths (an
-    // aborted render errors them, and a cut-off stream leaves them pending),
-    // we treat it as having no shell, and still write the full payload.
-    staleAt = readFulfilledStaleAt(now, prefetchResponse.s)
-    const stageByteLengths =
-      prefetchResponse.a !== undefined
-        ? readFulfilledValue(prefetchResponse.a, undefined)
-        : undefined
-    if (stageByteLengths === undefined) {
-      shellResponse = null
-    } else if (stageByteLengths.length === 0) {
-      // The shell is the full response.
-      shellResponse = prefetchResponse
-    } else {
-      shellResponse = await decodeResponsePrefix<NavigationFlightResponse>(
-        [buffer],
-        stageByteLengths[AppStage.Shell],
+    if (stripped.reuseMainShell) {
+      if (responseChunks === null) {
+        return
+      }
+      const shell = await resolveStageResponse(
+        responseChunks,
+        response,
+        AppStage.Shell,
         undefined
       )
+      if (shell === null) {
+        return
+      }
+      prefetchResponse = shell
+      shellResponse = shell
+      isPartial = true
+      staleAt = await resolveStaleAt(now, response.s)
+    } else {
+      const buffer = await bufferPrefetchResponseBody(stripped.stream)
+      prefetchResponse = await decodeBufferedResponse<NavigationFlightResponse>(
+        buffer,
+        undefined
+      )
+      isPartial = stripped.isPartial
+      // The stream is fully buffered, so we can read its stale time and stage
+      // byte lengths synchronously. If we can't read the stage byte lengths (an
+      // aborted render errors them, and a cut-off stream leaves them pending),
+      // we treat it as having no shell, and still write the full payload.
+      staleAt = readFulfilledStaleAt(now, prefetchResponse.s)
+      const stageByteLengths =
+        prefetchResponse.a !== undefined
+          ? readFulfilledValue(prefetchResponse.a, undefined)
+          : undefined
+      if (stageByteLengths === undefined) {
+        shellResponse = null
+      } else if (stageByteLengths.length === 0) {
+        // The shell is the full response.
+        shellResponse = prefetchResponse
+      } else {
+        shellResponse = await decodeResponsePrefix<NavigationFlightResponse>(
+          [buffer],
+          stageByteLengths[AppStage.Shell],
+          undefined
+        )
+      }
     }
   } else if (process.env.__NEXT_CACHE_COMPONENTS && !isResponsePartial) {
     prefetchResponse = response

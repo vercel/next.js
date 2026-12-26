@@ -4,8 +4,6 @@ import { registerWrappedLinkTests } from '../legacy-link-wrapped-link'
 import { waitForNoRedbox } from 'next-test-utils'
 import { getDeterministicOutput } from '../app-dir/cache-components-errors/utils'
 
-const partialPrefetching = !!process.env.__NEXT_PARTIAL_PREFETCHING
-
 // TODO(deploy-test-completion): Re-enable this suite in deploy mode.
 // It likely asserts local CLI or runtime output that deploy tests do not expose.
 // @force-gate !deploy
@@ -52,22 +50,11 @@ describe('Validations for <Link legacyBehavior>', () => {
            ]
           `)
         } else {
-          if (partialPrefetching) {
-            // In Partial Prefetching, we do a second render to produce the embedded
-            // runtime prefetch stream, which results in a second log.
-            expect(
-              getDeterministicOutput(newConsoleOutput(), { isMinified: true })
-            ).toMatchInlineSnapshot(`
-             "Using a Server Component as a direct child of \`<Link legacyBehavior>\` is not supported. If you need legacyBehavior, wrap your Server Component in a Client Component that renders the Link's \`<a>\` tag.
-             Using a Server Component as a direct child of \`<Link legacyBehavior>\` is not supported. If you need legacyBehavior, wrap your Server Component in a Client Component that renders the Link's \`<a>\` tag."
-            `)
-          } else {
-            expect(
-              getDeterministicOutput(newConsoleOutput(), { isMinified: true })
-            ).toMatchInlineSnapshot(
-              `"Using a Server Component as a direct child of \`<Link legacyBehavior>\` is not supported. If you need legacyBehavior, wrap your Server Component in a Client Component that renders the Link's \`<a>\` tag."`
-            )
-          }
+          expect(
+            getDeterministicOutput(newConsoleOutput(), { isMinified: true })
+          ).toMatchInlineSnapshot(
+            `"Using a Server Component as a direct child of \`<Link legacyBehavior>\` is not supported. If you need legacyBehavior, wrap your Server Component in a Client Component that renders the Link's \`<a>\` tag."`
+          )
         }
       })
 

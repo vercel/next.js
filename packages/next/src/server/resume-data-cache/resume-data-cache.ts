@@ -1,14 +1,16 @@
 import { InvariantError } from '../../shared/lib/invariant-error'
+import { LRUCache } from '../lib/lru-cache'
+import type { CachedFetchValue } from '../response-cache/types'
 import {
   type UseCacheCacheStore,
   type FetchCacheStore,
   type EncryptedBoundArgsCacheStore,
   serializeUseCacheCacheStore,
-  parseUseCacheCacheStore,
   type DecryptedBoundArgsCacheStore,
   type ImageResponseCacheStore,
   type UseCacheCacheStoreSerialized,
 } from './cache-store'
+import type { CollectedCacheResult } from '../use-cache/use-cache-wrapper'
 
 /**
  * An immutable version of the resume data cache used during rendering.
@@ -225,6 +227,81 @@ export function createPrerenderResumeDataCache(
   }
 }
 
+type ParsedUseCacheEntry = {
+  key: string
+  bytes: Buffer
+  tags: ReadonlyArray<string>
+  stale: number
+  timestamp: number
+  expire: number
+  revalidate: number
+  hasExplicitRevalidate: boolean | undefined
+  hasExplicitExpire: boolean | undefined
+  readRootParamNames: ReadonlyArray<string> | undefined
+}
+
+type ParsedPersistedResumeDataCache = {
+  decompressedByteLength: number
+  cacheEntries: ParsedUseCacheEntry[]
+  fetchEntries: Array<[string, CachedFetchValue]>
+  encryptedBoundArgsEntries: Array<[string, string]>
+  size: number
+}
+
+// Bounded cache of inflated and parsed persisted Resume Data Caches keyed by
+// the serialized string (plus compression flag). Avoids repeating base64
+// decoding, zlib.inflateSync, and JSON.parse on every PPR resume for the same
+// prerendered shell.
+const MAX_PARSED_RDC_CACHE_BYTES = 32 * 1024 * 1024
+const MAX_PARSED_RDC_ENTRY_BYTES = 8 * 1024 * 1024
+const parsedResumeDataCache = new LRUCache<ParsedPersistedResumeDataCache>(
+  MAX_PARSED_RDC_CACHE_BYTES,
+  (entry, key) => entry.size + key.length
+)
+
+function instantiateRenderResumeDataCache(
+  parsed: ParsedPersistedResumeDataCache
+): RenderResumeDataCache {
+  const cache = new Map<string, Promise<CollectedCacheResult>>()
+  for (let i = 0; i < parsed.cacheEntries.length; i++) {
+    const item = parsed.cacheEntries[i]
+    const bytes = item.bytes
+    cache.set(
+      item.key,
+      Promise.resolve({
+        entry: {
+          value: new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(bytes)
+              controller.close()
+            },
+          }),
+          tags: item.tags.slice(),
+          stale: item.stale,
+          timestamp: item.timestamp,
+          expire: item.expire,
+          revalidate: item.revalidate,
+        },
+        hasExplicitRevalidate: item.hasExplicitRevalidate,
+        hasExplicitExpire: item.hasExplicitExpire,
+        readRootParamNames: item.readRootParamNames
+          ? new Set(item.readRootParamNames)
+          : undefined,
+        dynamicNestedCacheError: undefined,
+      })
+    )
+  }
+
+  return {
+    mutable: false,
+    cache,
+    fetch: new Map(parsed.fetchEntries),
+    encryptedBoundArgs: new Map(parsed.encryptedBoundArgsEntries),
+    decryptedBoundArgs: new Map(),
+    imageResponses: new Map(),
+  }
+}
+
 /**
  * Creates an immutable render resume data cache from either:
  * 1. An existing prerender cache instance
@@ -277,28 +354,40 @@ export function createRenderResumeDataCache(
       }
     }
 
+    const maxDecompressedSize = maxPostponedStateSizeBytes
+      ? maxPostponedStateSizeBytes * 5
+      : 500 * 1024 * 1024
+    const cacheKey = `${disableResumeDataCacheCompression ? '0' : '1'}:${resumeDataCacheOrPersistedCache}`
+    const cached = parsedResumeDataCache.get(cacheKey)
+    if (cached !== undefined) {
+      if (
+        !disableResumeDataCacheCompression &&
+        cached.decompressedByteLength > maxDecompressedSize
+      ) {
+        throw new Error(
+          `Decompressed resume data cache exceeded ${maxDecompressedSize} byte limit`
+        )
+      }
+      return instantiateRenderResumeDataCache(cached)
+    }
+
     let serializedResumeDataCache = resumeDataCacheOrPersistedCache
+    let decompressedByteLength = 0
     if (!disableResumeDataCacheCompression) {
       // This should be a compressed string. Let's decompress it using zlib.
       // As the data we already want to decompress is in memory, we use the
       // synchronous inflateSync function.
       const { inflateSync } = require('node:zlib') as typeof import('node:zlib')
 
-      // Limit decompressed size to prevent zipbomb attacks. This is 5x the
-      // configured maxPostponedStateSize, allowing reasonable compression
-      // ratios while preventing extreme decompression bombs.
-      // Default is 500MB (5x the default 100MB compressed limit).
-      const maxDecompressedSize = maxPostponedStateSizeBytes
-        ? maxPostponedStateSizeBytes * 5
-        : 500 * 1024 * 1024
-
       try {
-        serializedResumeDataCache = inflateSync(
+        const inflated = inflateSync(
           Buffer.from(serializedResumeDataCache, 'base64'),
           {
             maxOutputLength: maxDecompressedSize,
           }
-        ).toString('utf-8')
+        )
+        decompressedByteLength = inflated.byteLength
+        serializedResumeDataCache = inflated.toString('utf-8')
       } catch (err: unknown) {
         if (
           err instanceof RangeError &&
@@ -314,15 +403,49 @@ export function createRenderResumeDataCache(
 
     const json = JSON.parse(serializedResumeDataCache) as ResumeStoreSerialized
 
-    return {
-      mutable: false,
-      cache: parseUseCacheCacheStore(Object.entries(json.store.cache)),
-      fetch: new Map(Object.entries(json.store.fetch)),
-      encryptedBoundArgs: new Map(
-        Object.entries(json.store.encryptedBoundArgs)
-      ),
-      decryptedBoundArgs: new Map(),
-      imageResponses: new Map(),
+    const cacheEntries: ParsedUseCacheEntry[] = []
+    let decodedBytesSize = 0
+    for (const [key, serialized] of Object.entries(
+      json.store.cache as Record<string, UseCacheCacheStoreSerialized>
+    )) {
+      const bytes = Buffer.from(serialized.entry.value, 'base64')
+      decodedBytesSize += bytes.byteLength + key.length
+      cacheEntries.push({
+        key,
+        bytes,
+        tags: serialized.entry.tags,
+        stale: serialized.entry.stale,
+        timestamp: serialized.entry.timestamp,
+        expire: serialized.entry.expire,
+        revalidate: serialized.entry.revalidate,
+        hasExplicitRevalidate: serialized.hasExplicitRevalidate,
+        hasExplicitExpire: serialized.hasExplicitExpire,
+        readRootParamNames: serialized.readRootParamNames,
+      })
     }
+
+    const fetchEntries = Object.entries(
+      json.store.fetch as Record<string, CachedFetchValue>
+    )
+    const encryptedBoundArgsEntries = Object.entries(
+      json.store.encryptedBoundArgs
+    )
+
+    const estimatedSize =
+      decodedBytesSize +
+      (decompressedByteLength || serializedResumeDataCache.length)
+    const parsed: ParsedPersistedResumeDataCache = {
+      decompressedByteLength,
+      cacheEntries,
+      fetchEntries,
+      encryptedBoundArgsEntries,
+      size: estimatedSize,
+    }
+
+    if (estimatedSize <= MAX_PARSED_RDC_ENTRY_BYTES) {
+      parsedResumeDataCache.set(cacheKey, parsed)
+    }
+
+    return instantiateRenderResumeDataCache(parsed)
   }
 }

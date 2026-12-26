@@ -103,8 +103,14 @@ export function parseUseCacheCacheStore(
           // Create a ReadableStream from the Uint8Array
           value: new ReadableStream<Uint8Array>({
             start(controller) {
-              // Enqueue the Uint8Array to the stream
-              controller.enqueue(stringToUint8Array(atob(entry.value)))
+              // Enqueue the Uint8Array to the stream. Use native Buffer base64
+              // decoding on Node.js to avoid JS char-by-char string copying on
+              // every PPR resume.
+              controller.enqueue(
+                process.env.NEXT_RUNTIME === 'edge'
+                  ? stringToUint8Array(atob(entry.value))
+                  : Buffer.from(entry.value, 'base64')
+              )
 
               // Close the stream
               controller.close()
@@ -174,13 +180,21 @@ export async function serializeUseCacheCacheStore(
             const [left, right] = entry.value.tee()
             entry.value = right
 
-            let binaryString: string = ''
-
             // We want to encode the value as a string, but we aren't sure if the
-            // value is a a stream of UTF-8 bytes or not, so let's just encode it
-            // as a string using base64.
-            for await (const chunk of left) {
-              binaryString += arrayBufferToString(chunk)
+            // value is a stream of UTF-8 bytes or not, so encode it as base64.
+            let encodedValue: string
+            if (process.env.NEXT_RUNTIME === 'edge') {
+              let binaryString: string = ''
+              for await (const chunk of left) {
+                binaryString += arrayBufferToString(chunk)
+              }
+              encodedValue = btoa(binaryString)
+            } else {
+              const chunks: Array<Uint8Array> = []
+              for await (const chunk of left) {
+                chunks.push(chunk)
+              }
+              encodedValue = Buffer.concat(chunks).toString('base64')
             }
 
             return [
@@ -188,7 +202,7 @@ export async function serializeUseCacheCacheStore(
               {
                 entry: {
                   // Encode the value as a base64 string.
-                  value: btoa(binaryString),
+                  value: encodedValue,
                   tags: entry.tags,
                   stale: entry.stale,
                   timestamp: entry.timestamp,
