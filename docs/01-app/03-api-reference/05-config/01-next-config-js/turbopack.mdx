@@ -94,13 +94,15 @@ Turbopack uses the root directory to resolve modules. Files outside of the proje
 
 Files are not resolved outside of the project root is to improve cache validation, reduce filesystem watching overhead, and reduce the number of [resolving steps](https://nodejs.org/api/esm.html#resolution-algorithm) needed.
 
-Next.js automatically detects the root directory of your project. It does so by looking for one of these files:
+Next.js automatically detects the root directory of your project by looking for workspace markers (`pnpm-workspace.yaml`, `lerna.json`, or a `package.json` with a `workspaces` field) and falling back to lockfiles:
 
 - `pnpm-lock.yaml`
 - `package-lock.json`
 - `yarn.lock`
 - `bun.lock`
 - `bun.lockb`
+
+Root detection stops at the enclosing Git repository or worktree boundary and never selects your home directory as the root.
 
 If you have a different project structure, for example if you don't use workspaces, you can manually set the `root` option:
 
@@ -113,7 +115,13 @@ module.exports = {
 }
 ```
 
-The root should be an absolute path, and it must be the project directory or one of its parent directories. The same applies to `outputFileTracingRoot`, which shares this value. Symbolic links are not supported: if the path goes through a symlink, pass the resolved path instead (for example, with `fs.realpathSync`).
+The root should be an absolute path, and it must be the project directory or one of its parent directories. Symbolic links are not supported: if the path goes through a symlink, pass the resolved path instead (for example, with `fs.realpathSync`).
+
+> **Good to know**:
+>
+> - `turbopack.root` and [`outputFileTracingRoot`](/docs/app/api-reference/config/next-config-js/output#caveats) share the same resolved workspace root. Setting either option configures both and silences workspace-root warnings across `next dev`, `next build`, and `next start`.
+> - `next dev` and `next build` name `turbopack.root` in workspace-root warnings when running with Turbopack, while `next start` (and webpack builds) name `outputFileTracingRoot` for the same condition. You only need to set one: use `turbopack.root` when configuring Turbopack options, or `outputFileTracingRoot` when configuring output file tracing or webpack builds.
+> - You do not need to set both options. If both are set, they must have the same value; otherwise Next.js logs a warning and uses `outputFileTracingRoot`.
 
 To resolve files from linked dependencies outside the project root (e.g. [`npm link`]), you must either configure the `turbopack.root` to the parent directory of both the project and the linked dependencies or configure an additional root.
 
