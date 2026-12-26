@@ -256,6 +256,7 @@ export function startPPRNavigation(
   freshness: FreshnessPolicy,
   seedDynamicStaleAt: number,
   isSamePageNavigation: boolean,
+  didSearchParamsChange: boolean,
   accumulation: NavigationRequestAccumulation,
   // The segment cache map this navigation is bound to: a locked navigation's
   // driving-task map, or the shared map. See `segmentCacheMap` in cache.ts.
@@ -280,6 +281,7 @@ export function startPPRNavigation(
     freshness,
     seedDynamicStaleAt,
     isSamePageNavigation,
+    didSearchParamsChange,
     parentNeedsDynamicRequest,
     oldRootRefreshState,
     parentRefreshState,
@@ -300,6 +302,7 @@ export function startPPRNavigation(
     freshness,
     seedDynamicStaleAt,
     isSamePageNavigation,
+    false,
     parentNeedsDynamicRequest,
     oldRootRefreshState,
     parentRefreshState,
@@ -339,6 +342,7 @@ function updateRenderTreeOnNavigation(
   freshness: FreshnessPolicy,
   seedDynamicStaleAt: number,
   isSamePageNavigation: boolean,
+  didSearchParamsChange: boolean,
   parentNeedsDynamicRequest: boolean,
   oldRootRefreshState: RefreshState,
   parentRefreshState: RefreshState | null,
@@ -543,6 +547,22 @@ function updateRenderTreeOnNavigation(
     // the scroll handler has had a chance to fire — e.g. when router.push()
     // and router.refresh() are called in the same startTransition batch.
     newRenderTree.data.scrollRef = oldRenderTree.data.scrollRef
+  } else if (isLeafSegment && didSearchParamsChange) {
+    // Static pages return an empty `renderedSearch`, so compareParams reports
+    // ParamsChange.None even when the URL's search string changed (e.g.
+    // router.push('/static?page=2') without a fresh prefetch entry). Clone the
+    // CacheNode so the page scrolls without mutating the previous node or
+    // triggering a remount or refetch.
+    const oldCacheNode = oldRenderTree.data
+    const cacheNode = createCacheNode(
+      oldCacheNode.rsc,
+      oldCacheNode.prefetchRsc,
+      oldCacheNode.varyParams,
+      oldCacheNode.bfcacheId
+    )
+    newRenderTree = createRenderTree(newRouteTree, cacheNode)
+    needsDynamicRequest = false
+    accumulateScrollRef(freshness, cacheNode, accumulation)
   } else {
     // This segment appears in both the old and new routes. Reuse the existing
     // data without triggering a request.
@@ -650,6 +670,7 @@ function updateRenderTreeOnNavigation(
         freshness,
         seedDynamicStaleAt,
         isSamePageNavigation,
+        didSearchParamsChange,
         parentNeedsDynamicRequest || needsDynamicRequest,
         oldRootRefreshState,
         refreshState,

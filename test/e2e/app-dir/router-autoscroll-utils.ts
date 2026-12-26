@@ -112,6 +112,118 @@ export function registerScrollRegressions(
         expect(await browser.eval(`window.scrollY`)).toBe(0)
       })
     })
+
+    it('should scroll to top on router.push with different search params on an unprefetched static page', async () => {
+      const browser = await next.browser('/static-search-scroll')
+
+      for (const nextPage of [2, 3]) {
+        await scrollLinkIntoView(browser, 'static-search-next')
+        expect(await getTopScroll(browser)).toBeGreaterThan(0)
+
+        await browser.elementByCss('#static-search-next').click()
+        await retry(async () => {
+          expect(await browser.elementById('static-search-title').text()).toBe(
+            `Page ${nextPage}`
+          )
+        })
+        await waitForScrollToComplete(browser, { x: 0, y: 0 })
+      }
+    })
+
+    it('should not scroll on router.push with scroll: false when search params change on an unprefetched static page', async () => {
+      const browser = await next.browser('/static-search-scroll')
+
+      await scrollLinkIntoView(browser, 'static-search-next-no-scroll')
+      const scrollYBeforeClick = await getTopScroll(browser)
+      expect(scrollYBeforeClick).toBeGreaterThan(0)
+
+      await browser.elementByCss('#static-search-next-no-scroll').click()
+      await retry(async () => {
+        expect(await browser.elementById('static-search-title').text()).toBe(
+          'Page 2'
+        )
+      })
+      expect(await getTopScroll(browser)).toBeGreaterThan(
+        scrollYBeforeClick - 100
+      )
+    })
+
+    it('should scroll to hash target when search params change on an unprefetched static page', async () => {
+      const browser = await next.browser('/static-search-scroll')
+      await retry(async () => {
+        expect(await browser.elementById('static-search-title').text()).toBe(
+          'Page 1'
+        )
+      })
+      await scrollTo(browser, { x: 0, y: 200 })
+
+      await browser.eval(
+        `document.getElementById('static-search-next-hash').click()`
+      )
+      await retry(async () => {
+        expect(await browser.elementById('static-search-title').text()).toBe(
+          'Page 2'
+        )
+      })
+      await retry(async () => {
+        const rect = await browser.eval(
+          `(() => { const r = document.getElementById('static-search-bottom').getBoundingClientRect(); return { top: Math.round(r.top), bottom: Math.round(r.bottom), vh: window.innerHeight, scrollY: Math.round(window.scrollY) } })()`
+        )
+        expect(rect.scrollY).toBeGreaterThan(200)
+        expect(rect.top).toBeLessThan(rect.vh)
+        expect(rect.bottom).toBeGreaterThan(0)
+      })
+    })
+
+    it('should scroll to top when clearing search params on an unprefetched static page', async () => {
+      const browser = await next.browser('/static-search-scroll?page=2')
+      await retry(async () => {
+        expect(await browser.elementById('static-search-title').text()).toBe(
+          'Page 2'
+        )
+      })
+      await scrollLinkIntoView(browser, 'static-search-clear')
+      expect(await getTopScroll(browser)).toBeGreaterThan(0)
+
+      await browser.elementByCss('#static-search-clear').click()
+      await retry(async () => {
+        expect(await browser.elementById('static-search-title').text()).toBe(
+          'Page 1'
+        )
+      })
+      await waitForScrollToComplete(browser, { x: 0, y: 0 })
+    })
+
+    it('should preserve scroll on same-URL push on an unprefetched static page', async () => {
+      const browser = await next.browser('/static-search-scroll?page=2')
+      await retry(async () => {
+        expect(await browser.elementById('static-search-title').text()).toBe(
+          'Page 2'
+        )
+      })
+      await scrollLinkIntoView(browser, 'static-search-same')
+      const scrollYBefore = await getTopScroll(browser)
+      expect(scrollYBefore).toBeGreaterThan(0)
+
+      await browser.elementByCss('#static-search-same').click()
+      // Give navigation a moment to settle, then verify scroll stayed put.
+      await new Promise((r) => setTimeout(r, 800))
+      expect(await getTopScroll(browser)).toBeGreaterThan(scrollYBefore - 100)
+    })
+
+    it('should scroll to top when a redirect changes search params on an unprefetched static page', async () => {
+      const browser = await next.browser('/static-search-scroll')
+      await scrollLinkIntoView(browser, 'static-search-redirect')
+      expect(await getTopScroll(browser)).toBeGreaterThan(0)
+
+      await browser.elementByCss('#static-search-redirect').click()
+      await retry(async () => {
+        expect(await browser.elementById('static-search-title').text()).toBe(
+          'Page 2'
+        )
+      })
+      await waitForScrollToComplete(browser, { x: 0, y: 0 })
+    })
   })
 
   it('should scroll to top even if React hoists children', async () => {
