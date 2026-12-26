@@ -29,6 +29,7 @@ import {
   GlobalLayoutRouterContext,
   TemplateContext,
 } from '../../shared/lib/app-router-context.shared-runtime'
+import { useLayoutCacheNode } from './use-layout-cache-node'
 import { unresolvedThenable } from './unresolved-thenable'
 import { ErrorBoundary } from './error-boundary'
 import { disableSmoothScrollDuringRouteTransition } from '../../shared/lib/router/utils/disable-smooth-scroll'
@@ -385,6 +386,8 @@ function InnerLayoutRouter({
     throw new Error('invariant global layout router not mounted')
   }
 
+  const cacheNode = useLayoutCacheNode(renderTree)
+
   // `rsc` represents the renderable node for this segment.
 
   // If this segment has a `prefetchRsc`, it's the statically prefetched data.
@@ -393,14 +396,12 @@ function InnerLayoutRouter({
   //
   // If no prefetch data is available, then we go straight to rendering `rsc`.
   const resolvedPrefetchRsc =
-    renderTree.data.prefetchRsc !== null
-      ? renderTree.data.prefetchRsc
-      : renderTree.data.rsc
+    cacheNode.prefetchRsc !== null ? cacheNode.prefetchRsc : cacheNode.rsc
 
   // We use `useDeferredValue` to handle switching between the prefetched and
   // final values. The second argument is returned on initial render, then it
   // re-renders with the first argument.
-  const rsc: any = useDeferredValue(renderTree.data.rsc, resolvedPrefetchRsc)
+  const rsc: any = useDeferredValue(cacheNode.rsc, resolvedPrefetchRsc)
 
   // `rsc` is either a React node or a promise for a React node, except we
   // special case `null` to represent that this segment's data is missing. If

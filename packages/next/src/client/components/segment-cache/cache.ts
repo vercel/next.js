@@ -206,6 +206,8 @@ export type RSCSegmentData = {
 }
 
 export type RouteTree<TData> = {
+  // True when a navigation reuses the previous render tree's layout data.
+  isSharedLayout?: boolean
   requestKey: SegmentRequestKey
   segment: Segment
   varyPath: VaryPath

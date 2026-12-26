@@ -551,6 +551,7 @@ function updateRenderTreeOnNavigation(
     // object. Reusing the exact previous object gives React more of a chance to
     // bail out of rendering.
     newRenderTree = createRenderTree(newRouteTree, oldRenderTree.data)
+    newRenderTree.isSharedLayout = !isLeafSegment
     needsDynamicRequest = false
   }
 
