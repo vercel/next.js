@@ -650,7 +650,9 @@ In a layout, you can also use [`useSelectedLayoutSegment()`](/docs/app/api-refer
 A navigation that only updates [search params](/docs/app/api-reference/file-conventions/page#searchparams-optional), such as a filter or a tab, can keep the current page visible until the new content is ready. You can use a `<Link>` or a button for it, depending on the interaction:
 
 - Use `<Link>` when each option has its own URL that is worth [prefetching](#prefetch). With `prefetch={true}`, static or cached content that depends on the search params can load before the click. Read the active option with [`useSearchParams()`](/docs/app/api-reference/functions/use-search-params), and use [`useLinkStatus`](/docs/app/api-reference/functions/use-link-status) to show a pending state on the clicked link.
-- Use a button that calls [`router.push()`](/docs/app/api-reference/functions/use-router) when the control needs its own client logic, such as combining several filters. See [pending feedback](/docs/app/guides/interactive-apps#step-3-filter-with-pending-feedback) for an example.
+- Use a button that calls [`router.push()`](/docs/app/api-reference/functions/use-router) when the URL depends on what the user does in the control, such as applying several filters together. See [pending feedback](/docs/app/guides/interactive-apps#step-3-filter-with-pending-feedback) for an example.
+
+For a search field, see [updating `searchParams` while typing](/docs/app/api-reference/functions/use-search-params#updating-searchparams-while-typing).
 
 To mark a link as active before the navigation completes, set a [`useOptimistic`](https://react.dev/reference/react/useOptimistic) value inside `startTransition` in [`onNavigate`](#onnavigate). `<Link>` still handles the navigation, so you don't need to call `preventDefault()` or `router.push()`.
 

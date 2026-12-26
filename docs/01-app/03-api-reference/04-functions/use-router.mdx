@@ -52,6 +52,8 @@ router.push(href: string, {
 
 Perform a client-side navigation to the provided route. Adds a new entry into the [browser's history stack](https://developer.mozilla.org/docs/Web/API/History_API). The optional `transitionTypes` are passed to [`React.addTransitionType`](https://react.dev/reference/react/addTransitionType) inside the navigation Transition.
 
+When only the search params change, the current page can stay visible until the new content is ready. See [pending feedback](/docs/app/guides/interactive-apps#step-3-filter-with-pending-feedback) for an example.
+
 ### `router.replace()`
 
 ```ts
