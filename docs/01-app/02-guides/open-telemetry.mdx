@@ -150,7 +150,7 @@ const sdk = new NodeSDK({
   resource: resourceFromAttributes({
     [ATTR_SERVICE_NAME]: 'next-app',
   }),
-  spanProcessor: new SimpleSpanProcessor(new OTLPTraceExporter()),
+  spanProcessors: [new SimpleSpanProcessor(new OTLPTraceExporter())],
 })
 sdk.start()
 ```
@@ -166,7 +166,7 @@ const sdk = new NodeSDK({
   resource: resourceFromAttributes({
     [ATTR_SERVICE_NAME]: 'next-app',
   }),
-  spanProcessor: new SimpleSpanProcessor(new OTLPTraceExporter()),
+  spanProcessors: [new SimpleSpanProcessor(new OTLPTraceExporter())],
 })
 sdk.start()
 ```
