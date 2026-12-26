@@ -432,6 +432,7 @@ export const metadata = {
 > - `metadataBase` can contain a subdomain e.g. `https://app.acme.com` or base path e.g. `https://acme.com/start/from/here`
 > - If a `metadata` field provides an absolute URL, `metadataBase` will be ignored.
 > - Set `metadataBase` explicitly when using relative URLs. Without it, social images use a fallback origin and can produce a warning; other URL fields can remain relative.
+> - Images from `opengraph-image` and `twitter-image` files can use a different origin from an explicit `metadataBase` in development and on Vercel Preview. See [how Next.js resolves file-based image URLs](/docs/app/api-reference/file-conventions/metadata/opengraph-image#how-nextjs-resolves-image-urls).
 > - Next.js will normalize duplicate slashes between `metadataBase` (e.g. `https://acme.com/`) and a relative field (e.g. `/path`) to a single slash (e.g. `https://acme.com/path`)
 
 #### URL Composition

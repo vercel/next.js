@@ -79,13 +79,7 @@ Create a schema version 6 payload using only useful evidence. Always include `ne
 
 If these instructions begin with a **Dry run** section, encode each review URL but do not open a browser tab. Print the URLs for inspection, keep the feedback candidate queue, and do not mark the reporting pass complete.
 
-For each report draft, run the following command once from the directory whose `package.json` declares `next`. It prints the review URL and attempts to open it in a separate tab in the user's default browser. Replace `<encoded-json>` with the encoded payload.
-
-```bash
-npx --no-install next internal agent-feedback <encoded-json>
-```
-
-In monorepos, use the workspace that depends on `next`. For an app in `apps/web`, you can also run `pnpm --dir apps/web exec next internal agent-feedback <encoded-json>` from the repository root.
+For each report draft, run `next internal agent-feedback <encoded-json>` once using the same package manager and app directory you used to load these instructions. Replace `<encoded-json>` with the encoded payload. The command prints the review URL and attempts to open it in a separate tab in the user's default browser.
 
 The command also accepts the encoded payload through standard input when the positional argument is omitted.
 

@@ -79,6 +79,33 @@ describe('create-next-app', () => {
     }
   )
 
+  it.each([
+    ['--eslint', '^6'],
+    ['--biome', '^7'],
+    ['--no-linter', '^7'],
+  ])('selects TypeScript dependencies for %s', async (linter, version) => {
+    await useTempDir(async (cwd) => {
+      const projectName = 'ts-version'
+      await run(
+        [
+          projectName,
+          '--yes',
+          '--ts',
+          linter,
+          '--skip-install',
+          '--disable-git',
+        ],
+        nextTgzFilename,
+        { cwd }
+      )
+      const packageJson = JSON.parse(
+        await readFile(join(cwd, projectName, 'package.json'), 'utf8')
+      )
+      expect(packageJson.devDependencies.typescript).toBe(version)
+      expect(packageJson.devDependencies['@types/node']).toBe('^22')
+    })
+  })
+
   it('should list both agent feedback flags in help', async () => {
     await useTempDir(async (cwd) => {
       const res = await run(['--help'], nextTgzFilename, {
@@ -353,7 +380,7 @@ describe('create-next-app', () => {
       expect(res.exitCode).toBe(0)
       expect(
         await readFile(join(cwd, projectName, 'next.config.ts'), 'utf8')
-      ).toContain('\n  experimental: {\n    agentFeedback: true,\n  },\n')
+      ).toContain('\n  agentFeedback: true,\n')
       projectFilesShouldNotExist({
         cwd,
         projectName,

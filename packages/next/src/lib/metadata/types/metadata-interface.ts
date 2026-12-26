@@ -92,8 +92,11 @@ interface Metadata extends DeprecatedMetadataFields {
    * The base path and origin for absolute URLs in various metadata fields.
    *
    * @remarks
-   * When relative URLs (for Open Graph images, alternates, etc.) are used, they are composed with this base.
-   * If not provided, Next.js will populate a default value based on environment variables.
+   * Relative URLs set in metadata fields are composed with this base. File-based
+   * Open Graph and Twitter images can use a different origin in development and
+   * on Vercel Preview, even when this field is set.
+   *
+   * @see https://nextjs.org/docs/app/api-reference/file-conventions/metadata/opengraph-image#how-nextjs-resolves-image-urls
    */
   metadataBase?: null | string | URL | undefined
 

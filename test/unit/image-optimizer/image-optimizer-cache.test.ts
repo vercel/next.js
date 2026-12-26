@@ -1,4 +1,5 @@
 /* eslint-env jest */
+import { createHash } from 'crypto'
 import { promises } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
@@ -36,6 +37,23 @@ class MemoryCacheHandler extends CacheHandler {
     this.entries.set(key, { value: data, lastModified: Date.now() })
   }
 }
+
+describe('ImageOptimizerCache.getCacheKey', () => {
+  it('hashes the versioned image parameters as a JSON array', () => {
+    const cacheKey = ImageOptimizerCache.getCacheKey({
+      href: '/images/product-1.png',
+      width: 640,
+      quality: 75,
+      mimeType: 'image/webp',
+    })
+
+    expect(cacheKey).toBe(
+      createHash('sha256')
+        .update('[5,"/images/product-1.png",640,75,"image/webp"]')
+        .digest('base64url')
+    )
+  })
+})
 
 describe('ImageOptimizerCache', () => {
   let distDir: string

@@ -63,7 +63,8 @@ import {
   clearModuleContext,
 } from '../lib/render-server'
 import { denormalizePagePath } from '../../shared/lib/page-path/denormalize-page-path'
-import { trace } from '../../trace'
+import { trace, type Span } from '../../trace'
+import { formatCompileTrigger } from '../../shared/lib/format-compile-trigger'
 import {
   AssetMapper,
   type ChangeSubscriptions,
@@ -444,7 +445,7 @@ export async function createHotReloaderTurbopack(
 
   // Initialize log monitor for file logging
   // Enable logging by default in development mode
-  const mcpServerEnabled = !!nextConfig.experimental.mcpServer
+  const mcpServerEnabled = !!nextConfig.mcpServer
   const fileLogger = getFileLogger()
   fileLogger.initialize(distDir, mcpServerEnabled)
 
@@ -554,7 +555,19 @@ export async function createHotReloaderTurbopack(
     require('../lib/install-code-frame') as typeof import('../lib/install-code-frame')
   installCodeFrameSupport()
 
+  let compileSpan: Span | undefined
+  function stopCompileSpan() {
+    const span = compileSpan
+    compileSpan = undefined
+    span?.stop()
+  }
+
+  const building = new Set<object>()
+  let isShuttingDown = false
   opts.onDevServerCleanup?.(async () => {
+    isShuttingDown = true
+    building.clear()
+    stopCompileSpan()
     setBundlerFindSourceMapImplementation(() => undefined)
     setBundlerFindSourceMapURLImplementation(() => null)
     if (process.env.__NEXT_DEV_WAIT_FOR_TURBOPACK_SHUTDOWN === '1') {
@@ -891,13 +904,19 @@ export async function createHotReloaderTurbopack(
     return true
   }
 
-  const buildingIds = new Set()
-
   const startBuilding: StartBuilding = (id, requestUrl, forceRebuild) => {
-    if (!forceRebuild && readyIds.has(id)) {
+    if (isShuttingDown || (!forceRebuild && readyIds.has(id))) {
       return () => {}
     }
-    if (buildingIds.size === 0) {
+    const isFirst = building.size === 0
+    const build = {}
+    building.add(build)
+    if (isFirst) {
+      if (id && id !== 'initial') {
+        compileSpan = trace('compile-path', undefined, {
+          trigger: formatCompileTrigger(id),
+        })
+      }
       consoleStore.setState(
         {
           loading: true,
@@ -907,14 +926,11 @@ export async function createHotReloaderTurbopack(
         true
       )
     }
-    buildingIds.add(id)
-    return function finishBuilding() {
-      if (buildingIds.size === 0) {
-        return
-      }
-      readyIds.add(id)
-      buildingIds.delete(id)
-      if (buildingIds.size === 0) {
+    return function finishBuilding(succeeded) {
+      if (!building.delete(build)) return
+      if (succeeded) readyIds.add(id)
+      if (building.size === 0) {
+        stopCompileSpan()
         hmrEventHappened = false
         consoleStore.setState(
           {
@@ -1143,6 +1159,7 @@ export async function createHotReloaderTurbopack(
 
     const changedPromise = endpoint.clientChanged()
     changeSubscriptions.set(key, changedPromise)
+    const isCurrent = () => changeSubscriptions.get(key) === changedPromise
     // No browser message or server cache invalidation: connected clients
     // still receive ordinary CSS/JS HMR through their chunk subscriptions.
     const listener: ChangeListener = {
@@ -1157,8 +1174,11 @@ export async function createHotReloaderTurbopack(
       // ends. HTML must not be served while listening is still being set up.
       changed = await changedPromise
     } catch (error) {
-      changeSubscriptions.delete(key)
       deleteChangeListener(key, listener)
+      if (!isCurrent()) {
+        return
+      }
+      changeSubscriptions.delete(key)
       sendHmr(key, {
         type: HMR_MESSAGE_SENT_TO_BROWSER.RELOAD_PAGE,
         data: `error in ${key} client subscription: ${error}`,
@@ -1169,15 +1189,22 @@ export async function createHotReloaderTurbopack(
     void (async () => {
       try {
         for await (const _change of changed) {
+          if (!isCurrent()) {
+            await changed.return?.()
+            continue
+          }
           markClientHmrChange()
         }
       } catch (error) {
+        if (!isCurrent()) {
+          return
+        }
         sendHmr(key, {
           type: HMR_MESSAGE_SENT_TO_BROWSER.RELOAD_PAGE,
           data: `error in ${key} client subscription: ${error}`,
         })
       } finally {
-        if (changeSubscriptions.get(key) === changedPromise) {
+        if (isCurrent()) {
           changeSubscriptions.delete(key)
         }
         deleteChangeListener(key, listener)
@@ -1205,17 +1232,23 @@ export async function createHotReloaderTurbopack(
 
     const changedPromise = endpoint[`${side}Changed`](includeIssues)
     changeSubscriptions.set(key, changedPromise)
+    const isCurrent = () => changeSubscriptions.get(key) === changedPromise
     const listener: ChangeListener = {
       endpoint,
       server: side === 'server',
       onChange: async (change) => {
+        if (!isCurrent()) {
+          return
+        }
         clearServerRuntimeErrors()
         // TODO: Get an actual content hash from Turbopack.
         const message = await createMessage(
           change,
           String(++serverComponentsHmrRefreshVersion)
         )
-        if (message) {
+        // The subscription can have been replaced while the message was
+        // created, and then its replacement reports the entry from then on.
+        if (message && isCurrent()) {
           sendHmr(key, message)
         }
       },
@@ -1226,20 +1259,31 @@ export async function createHotReloaderTurbopack(
       const changed = await changedPromise
 
       for await (const change of changed) {
+        // A change delivered before the subscription was replaced belongs to
+        // a version of the entry that is gone.
+        if (!isCurrent()) {
+          await changed.return?.()
+          continue
+        }
         processIssues(currentEntryIssues, key, change, false, true)
         await listener.onChange(change)
       }
     } catch (e) {
+      if (!isCurrent()) {
+        return
+      }
       changeSubscriptions.delete(key)
       const payload = await onError?.(e as Error)
-      if (payload) {
+      if (payload && !changeSubscriptions.has(key)) {
         sendHmr(key, payload)
       }
       return
     } finally {
       deleteChangeListener(key, listener)
     }
-    changeSubscriptions.delete(key)
+    if (isCurrent()) {
+      changeSubscriptions.delete(key)
+    }
   }
 
   function setChangeListener(key: EntryKey, listener: ChangeListener) {
@@ -1352,12 +1396,18 @@ export async function createHotReloaderTurbopack(
   }
 
   async function unsubscribeFromClientChanges(key: EntryKey) {
-    const subscription = await changeSubscriptions.get(key)
-    if (subscription) {
-      await subscription.return?.()
-      changeSubscriptions.delete(key)
+    const subscriptionPromise = changeSubscriptions.get(key)
+    // Remove the subscription before ending it so that a change it already
+    // delivered is dropped instead of reporting the removed entry's issues
+    // again, and a replacement added while awaiting return() isn't removed.
+    changeSubscriptions.delete(key)
+    const listener = changeListeners.get(key)
+    if (listener) {
+      deleteChangeListener(key, listener)
     }
     currentEntryIssues.delete(key)
+    const subscription = await subscriptionPromise?.catch(() => undefined)
+    await subscription?.return?.()
   }
 
   async function subscribeToClientHmrEvents(client: ws, id: string) {
@@ -1617,7 +1667,7 @@ export async function createHotReloaderTurbopack(
       },
     }),
     getAttachNodejsDebuggerMiddleware(),
-    ...(nextConfig.experimental.mcpServer
+    ...(nextConfig.mcpServer
       ? [
           getMcpMiddleware({
             projectPath,
@@ -2440,7 +2490,8 @@ export async function createHotReloaderTurbopack(
           const pathname = definition?.pathname ?? inputPage
 
           if (page === '/_error') {
-            let finishBuilding = startBuilding(pathname, requestUrl, false)
+            const finishBuilding = startBuilding(pathname, requestUrl, false)
+            let succeeded = false
             try {
               await handlePagesErrorRoute({
                 currentEntryIssues,
@@ -2459,8 +2510,9 @@ export async function createHotReloaderTurbopack(
                   },
                 },
               })
+              succeeded = true
             } finally {
-              finishBuilding()
+              finishBuilding(succeeded)
             }
             return
           }
@@ -2507,10 +2559,12 @@ export async function createHotReloaderTurbopack(
           // coarser reading of `route.type`.
           let shouldPullServerHmr = false
           let serverHmrEntryPaths: string[] = []
+          let succeeded = false
           try {
             await handleRouteType({
               dev,
               page,
+              entryName: isInsideAppDir ? normalizedAppPage : page,
               pathname,
               route,
               currentEntryIssues,
@@ -2552,8 +2606,9 @@ export async function createHotReloaderTurbopack(
             if (shouldPullServerHmr && serverHmrEntryPaths.length > 0) {
               await serverHmr?.apply(serverHmrEntryPaths)
             }
+            succeeded = true
           } finally {
-            finishBuilding()
+            finishBuilding(succeeded)
             // Remove non-deferred entry from building set
             if (hasDeferredEntriesConfig) {
               nonDeferredBuildingEntries.delete(routeDef.page)

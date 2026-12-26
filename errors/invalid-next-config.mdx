@@ -14,9 +14,7 @@ You can use the `NextConfig` type to help ensure your config is correct.
 /**
  * @type {import('next').NextConfig}
  */
-const nextConfig = {
-  /* config options here */
-}
+const nextConfig = {/* config options here */}
 
 module.exports = nextConfig
 ```
@@ -26,9 +24,7 @@ Alternatively, you can use `next.config.ts` for better type safety and auto-comp
 ```ts filename="next.config.ts"
 import type { NextConfig } from 'next'
 
-const nextConfig: NextConfig = {
-  /* config options here */
-}
+const nextConfig: NextConfig = {/* config options here */}
 
 export default nextConfig
 ```

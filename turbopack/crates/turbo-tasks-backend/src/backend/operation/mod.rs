@@ -21,6 +21,7 @@ mod update_cell;
 mod update_collectible;
 use std::{
     fmt::{Debug, Display, Formatter},
+    marker::PhantomData,
     ops::DerefMut,
     sync::{Arc, OnceLock},
 };
@@ -132,6 +133,51 @@ impl TaskLockCounter {
     }
 }
 
+thread_local! {
+    /// Set while this thread runs an interior mutation; see [`InteriorMutationScope`].
+    #[cfg(debug_assertions)]
+    static IN_INTERIOR_MUTATION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Marks the current thread as running an `InteriorMutator::mutate` closure, so that debug builds
+/// can catch the closure calling back into the backend.
+///
+/// The closure usually holds the lock of the interior state (e.g. of a `State`). Encoding a task
+/// takes that lock while holding the task's lock, so taking task locks in the closure could
+/// deadlock.
+///
+/// The flag is thread-local, so the scope is `!Send`: it must be dropped on the thread that
+/// entered it.
+pub(crate) struct InteriorMutationScope(PhantomData<*const ()>);
+
+impl InteriorMutationScope {
+    pub(crate) fn enter() -> Self {
+        #[cfg(debug_assertions)]
+        IN_INTERIOR_MUTATION.with(|flag| {
+            assert!(!flag.get(), "interior mutations must not nest");
+            flag.set(true);
+        });
+        Self(PhantomData)
+    }
+
+    fn debug_assert_not_inside() {
+        #[cfg(debug_assertions)]
+        assert!(
+            !IN_INTERIOR_MUTATION.with(|flag| flag.get()),
+            "turbo-tasks was called from inside an `InteriorMutator::mutate` closure (such as a \
+             `State` update), which must not call back into turbo-tasks: it could deadlock \
+             against a snapshot that encodes the changed value. Do that work before or after."
+        );
+    }
+}
+
+#[cfg(debug_assertions)]
+impl Drop for InteriorMutationScope {
+    fn drop(&mut self) {
+        IN_INTERIOR_MUTATION.with(|flag| flag.set(false));
+    }
+}
+
 /// Execution environment for graph operations.
 ///
 /// Provides task locking, batched restoration from the backing storage, and scheduling. Operations
@@ -153,6 +199,7 @@ pub struct ExecuteContext<'e> {
 
 impl<'e> ExecuteContext<'e> {
     pub(super) fn new(turbo_tasks: &'e TurboTasks<TurboTasksBackend>) -> Self {
+        InteriorMutationScope::debug_assert_not_inside();
         Self {
             turbo_tasks,
             gc_collectible: None,
@@ -1432,6 +1479,7 @@ impl<'e> ExecuteContext<'e> {
 
 /// A factory for an [`ExecuteContext`] used on another thread, created by
 /// [`ExecuteContext::child_context`].
+#[derive(Clone, Copy)]
 pub struct ChildExecuteContext<'e> {
     turbo_tasks: &'e TurboTasks<TurboTasksBackend>,
     /// The priority of the task that created this context, resolved on its thread (see
@@ -1798,8 +1846,10 @@ impl<'a> TaskGuard<'a> {
         // We implement this here instead of in the generated code to optimize how mutations are
         // tracked
         self.check_access(SpecificTaskDataCategory::Data);
-        if matches!(persistence, ValueTypePersistence::Persistable(..)) {
-            // Unconditional track when persistable: an insert always changes the data snapshot
+        if matches!(persistence, ValueTypePersistence::Persistable(..))
+            && !self.typed().skip_cell_serialization()
+        {
+            // Unconditional track when persisted: an insert always changes the data snapshot
             // (a fresh cell, or a replaced value). No no-op to undo.
             let _ = self.track_modification(SpecificTaskDataCategory::Data, "cell_data");
         }
@@ -1823,11 +1873,13 @@ impl<'a> TaskGuard<'a> {
         persistence: &ValueTypePersistence,
     ) -> Option<SharedReference> {
         self.check_access(SpecificTaskDataCategory::Data);
-        // Track only when a persistable entry is actually removed (Skip/HashOnly cells contribute
-        // nothing to the data snapshot). Track BEFORE mutating (snapshot mode clones pre-mutation
-        // state), then undo if the entry turned out not to be present — avoiding a redundant
-        // `cell_data_contains` probe.
-        let outcome = if matches!(persistence, ValueTypePersistence::Persistable(..)) {
+        // Track only when a persisted entry is actually removed (Skip/HashOnly cells and cells of
+        // `skip_cell_serialization` tasks contribute nothing to the data snapshot). Track BEFORE
+        // mutating (snapshot mode clones pre-mutation state), then undo if the entry turned out
+        // not to be present — avoiding a redundant `cell_data_contains` probe.
+        let outcome = if matches!(persistence, ValueTypePersistence::Persistable(..))
+            && !self.typed().skip_cell_serialization()
+        {
             self.track_modification(SpecificTaskDataCategory::Data, "cell_data")
         } else {
             TrackOutcome::NoChange
@@ -1964,17 +2016,6 @@ impl<'a> TaskGuard<'a> {
         self.task_id
     }
 
-    pub fn invalidate_serialization(&mut self) {
-        // TODO this causes race conditions, since we never know when a value is changed. We can't
-        // "snapshot" the value correctly.
-        // Serialization invalidation is about cell data (e.g. a `State` mutated in place), so only
-        // the Data category is marked modified. Tracking Meta here would be wrong: callers only
-        // restore Data, and persisting an unrestored Meta would overwrite the stored Meta with an
-        // empty one. `track_modification` skips transient tasks and checks the access category.
-        // Unconditional track (no mutation to detect a no-op against): always mark dirty.
-        let _ = self.track_modification(SpecificTaskDataCategory::Data, "invalidate_serialization");
-    }
-
     /// Determine which tasks to prefetch for a task.
     /// Only returns Some once per task.
     /// It returns a set of tasks and which info is needed.
@@ -2055,7 +2096,10 @@ pub use self::{
     },
     connect_child::connect_child,
     connect_children::connect_children,
-    invalidate::{invalidate, invalidate_without_scheduling, make_task_dirty_internal},
+    invalidate::{
+        TasksToSchedule, invalidate, invalidate_without_scheduling,
+        make_task_dirty_without_scheduling,
+    },
     leaf_distance_update::{LeafDistanceUpdateQueue, compute_leaf_distance_update},
     prepare_new_children::prepare_new_children,
     update_cell::update_cell,
@@ -2789,6 +2833,7 @@ mod task_by_type_tests {
             "turbo-tasks-backend::task_by_type_tests::test_fn",
             ArgMeta::new::<(i32,)>(),
             &into_task_fn(test_fn),
+            false,
             false,
             false,
         )

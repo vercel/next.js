@@ -10,9 +10,7 @@ describe('agent-feedback CLI with project telemetry opt-out', () => {
     files: __dirname,
     skipStart: true,
     nextConfig: {
-      experimental: {
-        agentFeedback: true,
-      },
+      agentFeedback: true,
     },
   })
   const existingInstructions = `# Team rules\n\n${staleAgentFeedbackBlock()}\n`

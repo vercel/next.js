@@ -1297,6 +1297,12 @@ async function callTool<T>(
               : '')
     )
   )
+  // The endpoint answers loopback hosts only.
+  if (response.status === 403) {
+    return printAndExit(
+      `The dev server at ${devServerUrl.origin} answers next check on localhost only. Run next dev without --hostname for the check.`
+    )
+  }
   // The deadline covers the body too: a response can start and never end.
   const text = await response
     .text()

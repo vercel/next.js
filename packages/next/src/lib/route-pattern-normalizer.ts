@@ -122,23 +122,38 @@ export function stripNormalizedSeparators(pathname: string): string {
 export function stripParameterSeparators(
   params: Record<string, any>
 ): Record<string, any> {
-  const cleaned: Record<string, any> = {}
-
-  for (const [key, value] of Object.entries(params)) {
+  let cleaned: Record<string, any> | undefined
+  for (const key in params) {
+    const value = params[key]
     if (typeof value === 'string') {
-      // Remove the separator if it appears at the start of parameter values
-      cleaned[key] = value.replace(new RegExp(`^${PARAM_SEPARATOR}`), '')
+      if (value.startsWith(PARAM_SEPARATOR)) {
+        if (!cleaned) cleaned = { ...params }
+        cleaned[key] = value.slice(PARAM_SEPARATOR.length)
+      }
     } else if (Array.isArray(value)) {
-      // Handle array parameters (from repeated route segments)
-      cleaned[key] = value.map((item) =>
-        typeof item === 'string'
-          ? item.replace(new RegExp(`^${PARAM_SEPARATOR}`), '')
-          : item
-      )
-    } else {
-      cleaned[key] = value
+      let arrayChanged = false
+      for (let i = 0; i < value.length; i++) {
+        if (
+          typeof value[i] === 'string' &&
+          value[i].startsWith(PARAM_SEPARATOR)
+        ) {
+          arrayChanged = true
+          break
+        }
+      }
+      if (arrayChanged) {
+        if (!cleaned) cleaned = { ...params }
+        cleaned[key] = value.map((item) =>
+          typeof item === 'string' && item.startsWith(PARAM_SEPARATOR)
+            ? item.slice(PARAM_SEPARATOR.length)
+            : item
+        )
+      }
     }
   }
-
-  return cleaned
+  // Use `||` rather than `??`: this file lives in `src/lib`, which is compiled
+  // with the server (Node.js) target, but it is also bundled into the client
+  // via `shared/lib/router/utils/route-match-utils`, so it must stay
+  // compatible with older browsers (see test/production/escheck-output).
+  return cleaned || params
 }

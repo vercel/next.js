@@ -1,7 +1,7 @@
 /* eslint-env jest */
 import os from 'os'
 import path from 'path'
-import { Span } from 'next/dist/trace'
+import { trace } from 'next/dist/trace'
 import loader from 'next/dist/build/babel/loader'
 
 const dir = path.resolve(os.tmpdir())
@@ -47,7 +47,7 @@ const babel = async (code: string, queryOpts = {} as any) => {
       getOptions: function () {
         return options
       },
-      currentTraceSpan: new Span({ name: 'test' }),
+      currentTraceSpan: trace('test'),
     })(code, null)
 
     if (!isAsync) {

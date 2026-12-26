@@ -21,6 +21,20 @@ These rules apply to both static image files and generated images, following [me
 
 For example, if `app/blog/page.tsx` sets `openGraph.images` to `['/custom-og.png']`, the page uses `/custom-og.png` even when `app/blog/opengraph-image.png` exists.
 
+## How Next.js resolves image URLs
+
+After [selecting an image](#precedence-with-metadata-exports), Next.js resolves the URL for `og:image` or `twitter:image`. For both static image files and images generated with code, the environment can determine the base URL even if you set [`metadataBase`](/docs/app/api-reference/functions/generate-metadata#metadatabase).
+
+| Environment                                     | Base URL for an image from a file                                                                         |
+| ----------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| Development (`next dev`)                        | `localhost` with the dev server's port.                                                                   |
+| Vercel Preview, when a preview URL is available | The HTTPS URL from `VERCEL_BRANCH_URL`, or `VERCEL_URL` if the branch URL is unavailable.                 |
+| Otherwise                                       | The configured `metadataBase`, then the HTTPS URL from `VERCEL_PROJECT_PRODUCTION_URL`, then `localhost`. |
+
+Relative URLs you set explicitly in `openGraph.images`, `twitter.images`, `openGraph.url`, or `alternates.canonical` still use your configured `metadataBase`.
+
+For example, set `metadataBase` to `https://example.com` and run `next dev` on the default port. If Next.js selects `app/blog/opengraph-image.png`, its `og:image` URL uses the `http://localhost:3000` origin. If the page sets `openGraph.images` to `['/custom-og.png']` as in the example above, `og:image` resolves to `https://example.com/custom-og.png`.
+
 ## Image files (.jpg, .png, .gif)
 
 Use an image file to set a route segment's shared image by placing an `opengraph-image` or `twitter-image` image file in the segment.
@@ -124,22 +138,20 @@ const interSemiBold = await readFile(
 // Image generation
 export default async function Image() {
   return new ImageResponse(
-    (
-      // ImageResponse JSX element
-      <div
-        style={{
-          fontSize: 128,
-          background: 'white',
-          width: '100%',
-          height: '100%',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-        }}
-      >
-        About Acme
-      </div>
-    ),
+    // ImageResponse JSX element
+    <div
+      style={{
+        fontSize: 128,
+        background: 'white',
+        width: '100%',
+        height: '100%',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+      }}
+    >
+      About Acme
+    </div>,
     // ImageResponse options
     {
       // For convenience, we can re-use the exported opengraph-image
@@ -179,22 +191,20 @@ const interSemiBold = await readFile(
 // Image generation
 export default async function Image() {
   return new ImageResponse(
-    (
-      // ImageResponse JSX element
-      <div
-        style={{
-          fontSize: 128,
-          background: 'white',
-          width: '100%',
-          height: '100%',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-        }}
-      >
-        About Acme
-      </div>
-    ),
+    // ImageResponse JSX element
+    <div
+      style={{
+        fontSize: 128,
+        background: 'white',
+        width: '100%',
+        height: '100%',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+      }}
+    >
+      About Acme
+    </div>,
     // ImageResponse options
     {
       // For convenience, we can re-use the exported opengraph-image
@@ -360,21 +370,19 @@ export default async function Image({
   )
 
   return new ImageResponse(
-    (
-      <div
-        style={{
-          fontSize: 48,
-          background: 'white',
-          width: '100%',
-          height: '100%',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-        }}
-      >
-        {post.title}
-      </div>
-    ),
+    <div
+      style={{
+        fontSize: 48,
+        background: 'white',
+        width: '100%',
+        height: '100%',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+      }}
+    >
+      {post.title}
+    </div>,
     {
       ...size,
     }
@@ -399,21 +407,19 @@ export default async function Image({ params }) {
   )
 
   return new ImageResponse(
-    (
-      <div
-        style={{
-          fontSize: 48,
-          background: 'white',
-          width: '100%',
-          height: '100%',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-        }}
-      >
-        {post.title}
-      </div>
-    ),
+    <div
+      style={{
+        fontSize: 48,
+        background: 'white',
+        width: '100%',
+        height: '100%',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+      }}
+    >
+      {post.title}
+    </div>,
     {
       ...size,
     }
@@ -437,17 +443,15 @@ const logoSrc = `data:image/png;base64,${logoData}`
 
 export default async function Image() {
   return new ImageResponse(
-    (
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-        }}
-      >
-        <img src={logoSrc} height="100" />
-      </div>
-    )
+    <div
+      style={{
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+      }}
+    >
+      <img src={logoSrc} height="100" />
+    </div>
   )
 }
 ```
@@ -462,17 +466,15 @@ const logoSrc = `data:image/png;base64,${logoData}`
 
 export default async function Image() {
   return new ImageResponse(
-    (
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-        }}
-      >
-        <img src={logoSrc} height="100" />
-      </div>
-    )
+    <div
+      style={{
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+      }}
+    >
+      <img src={logoSrc} height="100" />
+    </div>
   )
 }
 ```
@@ -489,18 +491,16 @@ const logoSrc = Uint8Array.from(logoData).buffer
 
 export default async function Image() {
   return new ImageResponse(
-    (
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-        }}
-      >
-        {/* @ts-expect-error Satori accepts ArrayBuffer/typed arrays for <img src> at runtime */}
-        <img src={logoSrc} height="100" />
-      </div>
-    )
+    <div
+      style={{
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+      }}
+    >
+      {/* @ts-expect-error Satori accepts ArrayBuffer/typed arrays for <img src> at runtime */}
+      <img src={logoSrc} height="100" />
+    </div>
   )
 }
 ```
@@ -515,17 +515,15 @@ const logoSrc = Uint8Array.from(logoData).buffer
 
 export default async function Image() {
   return new ImageResponse(
-    (
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-        }}
-      >
-        <img src={logoSrc} height="100" />
-      </div>
-    )
+    <div
+      style={{
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+      }}
+    >
+      <img src={logoSrc} height="100" />
+    </div>
   )
 }
 ```
