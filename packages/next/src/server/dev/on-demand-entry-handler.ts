@@ -156,9 +156,8 @@ function getEntrypointsFromTree(
     return [treePathToEntrypoint(currentPath.slice(1))]
   }
 
-  return Object.keys(parallelRoutes).reduce(
-    (paths: string[], key: string): string[] => {
-      const childTree = parallelRoutes[key]
+  return parallelRoutes.reduce(
+    (paths: string[], [key, childTree]): string[] => {
       const childPages = getEntrypointsFromTree(childTree, false, [
         ...currentPath,
         key,

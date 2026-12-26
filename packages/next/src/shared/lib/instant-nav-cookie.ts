@@ -19,11 +19,11 @@ export function parseInstantNavCookieValue(raw: string): InstantNavCookieData {
       }
       // SPA capture: rawState is { from, to }
       if (typeof rawState === 'object' && rawState !== null) {
-        const fromTree: FlightRouterState = rawState.from ?? ['', {}]
+        const fromTree: FlightRouterState = rawState.from ?? ['', []]
         const toTree: FlightRouterState | null = rawState.to ?? null
         return { state: 'spa', fromTree, toTree }
       }
-      return { state: 'spa', fromTree: ['', {}], toTree: null }
+      return { state: 'spa', fromTree: ['', []], toTree: null }
     }
   } catch {}
   return { state: 'pending' }

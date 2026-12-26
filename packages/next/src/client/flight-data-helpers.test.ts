@@ -9,7 +9,7 @@ describe('prepareFlightRouterStateForRequest', () => {
     it('should preserve complete state for HMR refresh requests', () => {
       const flightRouterState: FlightRouterState = [
         '__PAGE__',
-        {},
+        [],
         ['/some/url', ''],
         'refetch',
         PrefetchHint.IsRootLayoutOrAbove | 1,
@@ -27,7 +27,7 @@ describe('prepareFlightRouterStateForRequest', () => {
     it('should strip the page search (index 5)', () => {
       const flightRouterState: FlightRouterState = [
         '__PAGE__',
-        {},
+        [],
         ['/some/url', ''],
         'refetch',
         PrefetchHint.IsRootLayoutOrAbove | 1,
@@ -46,7 +46,7 @@ describe('prepareFlightRouterStateForRequest', () => {
 
   describe('__PAGE__ segment handling', () => {
     it('should preserve non-page segments', () => {
-      const flightRouterState: FlightRouterState = ['regular-segment', {}]
+      const flightRouterState: FlightRouterState = ['regular-segment', []]
 
       const result = prepareFlightRouterStateForRequest(flightRouterState)
       const decoded = JSON.parse(decodeURIComponent(result))
@@ -61,7 +61,7 @@ describe('prepareFlightRouterStateForRequest', () => {
         'd',
         null,
       ]
-      const flightRouterState: FlightRouterState = [dynamicSegment, {}]
+      const flightRouterState: FlightRouterState = [dynamicSegment, []]
 
       const result = prepareFlightRouterStateForRequest(flightRouterState)
       const decoded = JSON.parse(decodeURIComponent(result))
@@ -74,7 +74,7 @@ describe('prepareFlightRouterStateForRequest', () => {
     it('should always set URL (index 2) to null', () => {
       const flightRouterState: FlightRouterState = [
         'segment',
-        {},
+        [],
         ['/sensitive/url/path', ''],
       ]
 
@@ -89,7 +89,7 @@ describe('prepareFlightRouterStateForRequest', () => {
     it('should preserve "refetch" marker', () => {
       const flightRouterState: FlightRouterState = [
         'segment',
-        {},
+        [],
         ['/url', ''],
         'refetch',
       ]
@@ -103,7 +103,7 @@ describe('prepareFlightRouterStateForRequest', () => {
     it('should preserve "inside-shared-layout" marker', () => {
       const flightRouterState: FlightRouterState = [
         'segment',
-        {},
+        [],
         ['/url', ''],
         'inside-shared-layout',
       ]
@@ -115,7 +115,7 @@ describe('prepareFlightRouterStateForRequest', () => {
     })
 
     it('should strip "refresh" state (client-only)', () => {
-      const flightRouterState: FlightRouterState = ['segment', {}, ['/url', '']]
+      const flightRouterState: FlightRouterState = ['segment', [], ['/url', '']]
 
       const result = prepareFlightRouterStateForRequest(flightRouterState)
       const decoded = JSON.parse(decodeURIComponent(result))
@@ -126,7 +126,7 @@ describe('prepareFlightRouterStateForRequest', () => {
     it('should strip null refresh marker', () => {
       const flightRouterState: FlightRouterState = [
         'segment',
-        {},
+        [],
         ['/url', ''],
         null,
       ]
@@ -142,7 +142,7 @@ describe('prepareFlightRouterStateForRequest', () => {
     it('should preserve prefetchHints with IsRootLayoutOrAbove', () => {
       const flightRouterState: FlightRouterState = [
         'segment',
-        {},
+        [],
         null,
         null,
         PrefetchHint.IsRootLayoutOrAbove,
@@ -157,7 +157,7 @@ describe('prepareFlightRouterStateForRequest', () => {
     it('should preserve prefetchHints with SegmentHasLoadingBoundary', () => {
       const flightRouterState: FlightRouterState = [
         'segment',
-        {},
+        [],
         null,
         null,
         PrefetchHint.SegmentHasLoadingBoundary,
@@ -170,12 +170,12 @@ describe('prepareFlightRouterStateForRequest', () => {
     })
 
     it('should handle minimal FlightRouterState (only segment and parallelRoutes)', () => {
-      const flightRouterState: FlightRouterState = ['segment', {}]
+      const flightRouterState: FlightRouterState = ['segment', []]
 
       const result = prepareFlightRouterStateForRequest(flightRouterState)
       const decoded = JSON.parse(decodeURIComponent(result))
 
-      expect(decoded).toEqual(['segment', {}])
+      expect(decoded).toEqual(['segment', []])
     })
   })
 
@@ -183,10 +183,10 @@ describe('prepareFlightRouterStateForRequest', () => {
     it('should recursively process nested parallel routes', () => {
       const flightRouterState: FlightRouterState = [
         'parent',
-        {
-          children: ['__PAGE__', {}, ['/nested/url', '']],
-          modal: ['modal-segment', {}, ['/modal/url', ''], 'refetch'],
-        },
+        [
+          ['children', ['__PAGE__', [], ['/nested/url', '']]],
+          ['modal', ['modal-segment', [], ['/modal/url', ''], 'refetch']],
+        ],
         ['/parent/url', ''],
         'inside-shared-layout',
       ]
@@ -196,20 +196,26 @@ describe('prepareFlightRouterStateForRequest', () => {
 
       expect(decoded).toEqual([
         'parent',
-        {
-          children: [
-            '__PAGE__',
-            {},
-            // URL stripped
-            // 'refresh' marker stripped
+        [
+          [
+            'children',
+            [
+              '__PAGE__',
+              [],
+              // URL stripped
+              // 'refresh' marker stripped
+            ],
           ],
-          modal: [
-            'modal-segment',
-            {},
-            null, // URL stripped
-            'refetch', // server marker preserved
+          [
+            'modal',
+            [
+              'modal-segment',
+              [],
+              null, // URL stripped
+              'refetch', // server marker preserved
+            ],
           ],
-        },
+        ],
         null, // URL stripped
         'inside-shared-layout', // server marker preserved
       ])
@@ -218,22 +224,47 @@ describe('prepareFlightRouterStateForRequest', () => {
     it('should handle deeply nested parallel routes', () => {
       const flightRouterState: FlightRouterState = [
         'root',
-        {
-          children: [
-            'level1',
-            {
-              children: ['__PAGE__', {}, ['/deep/url', ''], 'refetch'],
-            },
+        [
+          [
+            'children',
+            [
+              'level1',
+              [['children', ['__PAGE__', [], ['/deep/url', ''], 'refetch']]],
+            ],
           ],
-        },
+        ],
       ]
 
       const result = prepareFlightRouterStateForRequest(flightRouterState)
       const decoded = JSON.parse(decodeURIComponent(result))
 
-      expect(decoded[1].children[1].children[0]).toBe('__PAGE__')
-      expect(decoded[1].children[1].children[2]).toBeNull()
-      expect(decoded[1].children[1].children[3]).toBe('refetch')
+      const [[childrenKey, level1]] = decoded[1]
+      expect(childrenKey).toBe('children')
+      const [[pageKey, page]] = level1[1]
+      expect(pageKey).toBe('children')
+      expect(page[0]).toBe('__PAGE__')
+      expect(page[2]).toBeNull()
+      expect(page[3]).toBe('refetch')
+    })
+
+    it('should preserve the order of parallel routes', () => {
+      const flightRouterState: FlightRouterState = [
+        '',
+        [
+          ['children', ['__PAGE__', []]],
+          ['sidebar', ['__DEFAULT__', []]],
+          ['modal', ['__DEFAULT__', []]],
+        ],
+      ]
+
+      const result = prepareFlightRouterStateForRequest(flightRouterState)
+      const decoded = JSON.parse(decodeURIComponent(result))
+
+      expect(decoded[1].map(([key]: [string]) => key)).toEqual([
+        'children',
+        'sidebar',
+        'modal',
+      ])
     })
   })
 
@@ -241,30 +272,34 @@ describe('prepareFlightRouterStateForRequest', () => {
     it('should handle complex FlightRouterState with all features', () => {
       const complexState: FlightRouterState = [
         '__PAGE__',
-        {
-          children: [
-            'dashboard',
-            {
-              modal: [
-                '__PAGE__',
-                {},
-                ['/modal/path', ''],
-                null,
-                PrefetchHint.SegmentHasLoadingBoundary,
+        [
+          [
+            'children',
+            [
+              'dashboard',
+              [
+                [
+                  'modal',
+                  [
+                    '__PAGE__',
+                    [],
+                    ['/modal/path', ''],
+                    null,
+                    PrefetchHint.SegmentHasLoadingBoundary,
+                  ],
+                ],
               ],
-            },
-            ['/dashboard/url', ''],
-            'refetch',
-            PrefetchHint.IsRootLayoutOrAbove |
-              PrefetchHint.SegmentHasLoadingBoundary,
+              ['/dashboard/url', ''],
+              'refetch',
+              PrefetchHint.IsRootLayoutOrAbove |
+                PrefetchHint.SegmentHasLoadingBoundary,
+            ],
           ],
-          sidebar: [
-            ['slug', 'user-123', 'd', null],
-            {},
-            ['/sidebar/url', ''],
-            null,
+          [
+            'sidebar',
+            [['slug', 'user-123', 'd', null], [], ['/sidebar/url', ''], null],
           ],
-        },
+        ],
         ['/main/url', ''],
         'inside-shared-layout',
         PrefetchHint.IsRootLayoutOrAbove |
@@ -284,7 +319,8 @@ describe('prepareFlightRouterStateForRequest', () => {
       ) // prefetchHints preserved
 
       // Children route checks
-      const childrenRoute = decoded[1].children
+      const [childrenKey, childrenRoute] = decoded[1][0]
+      expect(childrenKey).toBe('children')
       expect(childrenRoute[2]).toBeNull() // URL stripped
       expect(childrenRoute[3]).toBe('refetch') // server marker preserved
       expect(childrenRoute[4]).toBe(
@@ -293,14 +329,16 @@ describe('prepareFlightRouterStateForRequest', () => {
       ) // prefetchHints preserved
 
       // Modal route checks
-      const modalRoute = childrenRoute[1].modal
+      const [modalKey, modalRoute] = childrenRoute[1][0]
+      expect(modalKey).toBe('modal')
       expect(modalRoute[0]).toBe('__PAGE__')
       expect(modalRoute[2]).toBeNull() // URL stripped
       expect(modalRoute[3]).toBeNull() // 'refresh' marker stripped
       expect(modalRoute[4]).toBe(PrefetchHint.SegmentHasLoadingBoundary) // prefetchHints preserved
 
       // Sidebar route (dynamic segment) checks
-      const sidebarRoute = decoded[1].sidebar
+      const [sidebarKey, sidebarRoute] = decoded[1][1]
+      expect(sidebarKey).toBe('sidebar')
       expect(sidebarRoute[0]).toEqual(['slug', 'user-123', 'd', null]) // dynamic segment preserved
       expect(sidebarRoute[2]).toBeUndefined() // URL stripped
       expect(sidebarRoute[3]).toBeUndefined() // null marker stripped

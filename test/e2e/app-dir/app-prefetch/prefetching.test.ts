@@ -209,17 +209,23 @@ describe('app dir - prefetching', () => {
     const stateTree = encodeURIComponent(
       JSON.stringify([
         '',
-        {
-          children: [
-            'prefetch-auto',
-            {
-              children: [
-                ['slug', 'justputit', 'd', null],
-                { children: ['__PAGE__', {}] },
+        [
+          [
+            'children',
+            [
+              'prefetch-auto',
+              [
+                [
+                  'children',
+                  [
+                    ['slug', 'justputit', 'd', null],
+                    [['children', ['__PAGE__', []]]],
+                  ],
+                ],
               ],
-            },
+            ],
           ],
-        },
+        ],
         null,
         null,
         16, // PrefetchHint.IsRootLayout
@@ -254,17 +260,23 @@ describe('app dir - prefetching', () => {
     const stateTree = encodeURIComponent(
       JSON.stringify([
         '',
-        {
-          children: [
-            'prefetch-auto',
-            {
-              children: [
-                ['slug', 'vercel', 'd', null],
-                { children: ['__PAGE__', {}] },
+        [
+          [
+            'children',
+            [
+              'prefetch-auto',
+              [
+                [
+                  'children',
+                  [
+                    ['slug', 'vercel', 'd', null],
+                    [['children', ['__PAGE__', []]]],
+                  ],
+                ],
               ],
-            },
+            ],
           ],
-        },
+        ],
         null,
         null,
         16, // PrefetchHint.IsRootLayout

@@ -46,7 +46,7 @@ function createLayoutSegmentPromises(
   const segmentsPromises = new Map<string, InstrumentedPromise<string[]>>()
 
   const parallelRoutes = tree[1]
-  for (const parallelRouteKey of Object.keys(parallelRoutes)) {
+  for (const [parallelRouteKey] of parallelRoutes) {
     const segments = getSelectedLayoutSegmentPath(tree, parallelRouteKey)
 
     // Use the shared logic to compute the segment value
@@ -146,10 +146,9 @@ export function createNestedLayoutNavigationPromises(
   }
 
   const parallelRoutes = tree[1]
-  const parallelRouteKeys = Object.keys(parallelRoutes)
 
   // Only create promises if there are parallel routes at this level
-  if (parallelRouteKeys.length === 0) {
+  if (parallelRoutes.length === 0) {
     return null
   }
 

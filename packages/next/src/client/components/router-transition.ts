@@ -8,6 +8,7 @@ import {
   NOT_FOUND_SEGMENT_KEY,
 } from '../../shared/lib/segment'
 import { segmentToSourcePagePathname } from './router-reducer/compute-changed-path'
+import { getFlightRouterStateChildren } from '../../shared/lib/router/utils/flight-router-state-parallel-routes'
 import type {
   ClientInstrumentationHooks,
   ClientInstrumentationModules,
@@ -110,9 +111,8 @@ function getActiveRoutePaths(tree: FlightRouterState): string[] {
     const nextSegments =
       segment.path === null ? segments : [...segments, segment.path]
     const parallelRoutes = node[1]
-    const keys = Object.keys(parallelRoutes)
 
-    if (keys.length === 0 || segment.isPage) {
+    if (parallelRoutes.length === 0 || segment.isPage) {
       routes.push({
         path: `/${nextSegments.join('/')}`,
         primary,
@@ -120,15 +120,16 @@ function getActiveRoutePaths(tree: FlightRouterState): string[] {
       return
     }
 
-    if (parallelRoutes.children !== undefined) {
-      visit(parallelRoutes.children, nextSegments, primary)
+    const childrenRoute = getFlightRouterStateChildren(parallelRoutes)
+    if (childrenRoute !== undefined) {
+      visit(childrenRoute, nextSegments, primary)
     }
 
-    for (const key of keys.sort()) {
-      if (key === 'children') {
-        continue
-      }
-      visit(parallelRoutes[key], [...nextSegments, `@${key}`], false)
+    const namedRoutes = parallelRoutes
+      .filter(([key]) => key !== 'children')
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    for (const [key, parallelRoute] of namedRoutes) {
+      visit(parallelRoute, [...nextSegments, `@${key}`], false)
     }
   }
 
