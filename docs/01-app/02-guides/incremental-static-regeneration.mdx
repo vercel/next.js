@@ -130,12 +130,10 @@ export const getStaticPaths: GetStaticPaths = async () => {
   return { paths, fallback: 'blocking' }
 }
 
-export const getStaticProps: GetStaticProps<Props> = async ({
+export const getStaticProps: GetStaticProps<Props, { id: string }> = async ({
   params,
-}: {
-  params: { id: string }
 }) => {
-  const post = await fetch(`https://api.vercel.app/blog/${params.id}`).then(
+  const post = await fetch(`https://api.vercel.app/blog/${params!.id}`).then(
     (res) => res.json()
   )
 
@@ -163,7 +161,7 @@ export async function getStaticPaths() {
     res.json()
   )
   const paths = posts.map((post) => ({
-    params: { id: post.id },
+    params: { id: String(post.id) },
   }))
 
   return { paths, fallback: 'blocking' }
@@ -485,15 +483,13 @@ interface Props {
   post: Post
 }
 
-export const getStaticProps: GetStaticProps<Props> = async ({
+export const getStaticProps: GetStaticProps<Props, { id: string }> = async ({
   params,
-}: {
-  params: { id: string }
 }) => {
   // If this request throws an uncaught error, Next.js will
   // not invalidate the currently shown page and
   // retry getStaticProps on the next request.
-  const res = await fetch(`https://api.vercel.app/blog/${params.id}`)
+  const res = await fetch(`https://api.vercel.app/blog/${params!.id}`)
   const post: Post = await res.json()
 
   if (!res.ok) {

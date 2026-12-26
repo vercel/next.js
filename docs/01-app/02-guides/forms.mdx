@@ -139,9 +139,7 @@ Forms can be validated on the client or server.
 import { z } from 'zod'
 
 const schema = z.object({
-  email: z.string({
-    invalid_type_error: 'Invalid Email',
-  }),
+  email: z.email({ error: 'Invalid Email' }),
 })
 
 export default async function createUser(formData: FormData) {
@@ -166,9 +164,7 @@ export default async function createUser(formData: FormData) {
 import { z } from 'zod'
 
 const schema = z.object({
-  email: z.string({
-    invalid_type_error: 'Invalid Email',
-  }),
+  email: z.email({ error: 'Invalid Email' }),
 })
 
 export default async function createUser(formData) {
