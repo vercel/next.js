@@ -1,11 +1,10 @@
 import { nextTestSetup } from 'e2e-utils'
 import { findAllTelemetryEvents, retry } from 'next-test-utils'
 
-// Exercises Turbopack-specific `turbopack.rules` custom CSS extension detection
-// in the capability-gated browser runtime and browser-only CJS bridge telemetry.
+// Uses Turbopack-specific `turbopack.rules` to treat `*.styles` as CSS.
 // @force-gate turbopack
 describe('turbopack-runtime-custom-css', () => {
-  const { next } = nextTestSetup({
+  const { next, isNextStart } = nextTestSetup({
     files: {
       'next.config.js': `
         module.exports = {
@@ -91,15 +90,18 @@ describe('turbopack-runtime-custom-css', () => {
     expect(errors).toEqual([])
   })
 
-  it('attributes browser-only CommonJS next/script usage through the cjs-compat bridge', async () => {
-    const featureUsageEvents = findAllTelemetryEvents(
-      next.cliOutput,
-      'NEXT_BUILD_FEATURE_USAGE'
-    )
+  // `NEXT_TELEMETRY_DEBUG` build-log events are only printed by local `next build`.
+  if (isNextStart) {
+    it('attributes browser-only CommonJS next/script usage through the cjs-compat bridge', async () => {
+      const featureUsageEvents = findAllTelemetryEvents(
+        next.cliOutput,
+        'NEXT_BUILD_FEATURE_USAGE'
+      )
 
-    expect(featureUsageEvents).toContainEqual({
-      featureName: 'next/script',
-      invocationCount: 1,
+      expect(featureUsageEvents).toContainEqual({
+        featureName: 'next/script',
+        invocationCount: 1,
+      })
     })
-  })
+  }
 })
