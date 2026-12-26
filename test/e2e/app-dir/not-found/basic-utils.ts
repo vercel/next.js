@@ -1,5 +1,5 @@
 import type { nextTestSetup } from 'e2e-utils'
-import { check } from 'next-test-utils'
+import { check, retry } from 'next-test-utils'
 
 type Fixture = ReturnType<typeof nextTestSetup>
 
@@ -19,6 +19,29 @@ export function registerRuntimeTests(
     expect(await browser.elementByCss('h1').text()).toContain('Root Not Found')
     // should contain root layout content
     expect(await browser.elementByCss('#layout-nav').text()).toBe('Navbar')
+  })
+
+  it('should navigate client-side from the root not-found page', async () => {
+    const browser = await next.browser('/random-content')
+    expect(await browser.elementByCss('h1').text()).toBe('Root Not Found')
+
+    // A full page load would reset this.
+    await browser.eval('window.__notFoundMarker = true')
+    await browser.elementByCss('#go-home').click()
+
+    // In dev, `/` may only be compiled on demand by this navigation.
+    await retry(async () => {
+      expect(await browser.elementByCss('h1').text()).toBe('My page')
+    }, 30_000)
+    // The root not-found page renders inside the same root layout, so
+    // leaving it is a client-side navigation.
+    expect(await browser.eval('window.__notFoundMarker')).toBe(true)
+
+    await browser.back()
+    await retry(async () => {
+      expect(await browser.elementByCss('h1').text()).toBe('Root Not Found')
+    }, 30_000)
+    expect(await browser.eval('window.__notFoundMarker')).toBe(true)
   })
 
   it('should match dynamic route not-found boundary correctly', async () => {

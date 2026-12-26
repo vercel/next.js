@@ -2475,7 +2475,16 @@ async fn directory_tree_to_entrypoints_internal_untraced(
                 rcstr!("children"),
                 Box::new(AppPageLoaderTree {
                     page: app_page.clone(),
-                    segment: rcstr!("/_not-found"),
+                    // Match webpack's segment keys: `/_not-found` marks the global
+                    // not-found route, which replaces the root layout, so the client
+                    // router does a full page load to or from it. A regular root
+                    // `not-found.js` uses `_not-found`, so the router's normal root
+                    // layout check decides whether navigation can stay client-side.
+                    segment: if use_global_not_found {
+                        rcstr!("/_not-found")
+                    } else {
+                        rcstr!("_not-found")
+                    },
                     parallel_routes: OrderedAutoMap::from_iter([(
                         rcstr!("children"),
                         Box::new(AppPageLoaderTree {
