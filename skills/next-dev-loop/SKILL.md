@@ -95,11 +95,14 @@ Once per session, confirm both views are live.
    `NEXT_MCP_URL=http://localhost:<port>/_next/mcp` before probing:
    - Unreachable → either `next dev` isn't running, or Next.js is
      below 16.3. Check `package.json` to disambiguate, then refuse.
-   - `get_compilation_issues` not in the list → Next.js below 16.3.
-     Refuse and tell the user to upgrade.
-3. `get_compilation_issues` doubles as a Turbopack probe. An error
-   response of `"Turbopack project is not available..."` means the
-   user is on webpack. Refuse — Turbopack is required.
+   - `get_compilation_issues` not in the list → either Next.js is
+     below 16.3, or the dev server is running webpack
+     (`get_compilation_issues` is only registered with Turbopack).
+     Check `package.json` and the `dev` script to disambiguate, then
+     refuse and tell the user to upgrade or switch to Turbopack.
+3. Call `get_compilation_issues` to confirm the Turbopack project is
+   ready. An error response of `"Turbopack project is not available..."`
+   means Turbopack isn't active — refuse, since Turbopack is required.
 4. `get_routes` → your route map for the rest of the session.
 
 ## loop
@@ -176,8 +179,9 @@ manual rather than from memory.
 - `/_next/mcp` replies are SSE — read the JSON off the `data:` line
   with `sed -n 's/^data: //p'` (a plain `sed 's/^data: //'` leaves the
   `event:` line and the parse fails).
-- `get_errors` and `get_page_metadata` need at least one navigation
-  to populate.
+- `get_page_metadata` and dev overlay errors (`sessionErrors`) in
+  `get_errors` need an open browser session (`get_errors` still returns
+  `configErrors`, `buildErrors`, and `serverErrors` without one).
 
 ## reference
 
@@ -186,18 +190,17 @@ is missing any of them, preflight should have refused — re-check.
 
 ```
 # /_next/mcp                 notes
-get_project_metadata         projectPath, devServerUrl, bundler
+get_project_metadata         projectPath, devServerUrl
 get_routes                   fs-scan; no browser session needed
-get_errors                   runtime + build; needs a browser session;
-                             includes browser-side errors caught by the
-                             dev server
+get_errors                   config, build, and server errors work without
+                             a browser; open a browser session to include
+                             dev overlay / browser-side errors
 get_page_metadata            segment trie + routerType; needs a browser
                              session; use as a discovery shortcut for
                              which files power a route
 get_logs                     returns logFilePath
 get_server_action_by_id      hashed id → file + functionName
-get_compilation_issues       Turbopack only; errors on webpack
-                             ("Turbopack project is not available")
+get_compilation_issues       Turbopack only; not registered on webpack
 ```
 
 ## teardown
