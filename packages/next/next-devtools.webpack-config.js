@@ -52,7 +52,12 @@ module.exports = ({ dev, ...rest }) => {
         type: 'commonjs-static',
       },
     },
-    devtool: 'source-map',
+    // Every source in this bundle is ignore-listed (see `shouldIgnorePath`),
+    // so omit `sourcesContent` unless `NEXT_DEBUG_INTERNALS=true`.
+    devtool:
+      process.env.NEXT_DEBUG_INTERNALS === 'true'
+        ? 'source-map'
+        : 'nosources-source-map',
     optimization: {
       moduleIds: 'named',
       minimize: true,
