@@ -34,7 +34,7 @@ class HangingPromiseRejectionError extends Error {
     public readonly expression: string
   ) {
     super(
-      `During prerendering, ${expression} rejects when the prerender is complete. Typically these errors are handled by React but if you move ${expression} to a different context by using \`setTimeout\`, \`after\`, or similar functions you may observe this error and you should handle it in that context. This occurred at route "${route}".`
+      `During prerendering, ${expression} rejects when the prerender is complete. This is expected and is normally handled by Next.js or React. If a \`try/catch\` or \`.catch()\` in your code received this error, call \`unstable_rethrow(error)\` before handling other errors. If you moved ${expression} to a different context by using \`setTimeout\`, \`after\`, or similar functions, handle the error in that context. This occurred at route "${route}". Learn more: https://nextjs.org/docs/app/api-reference/functions/unstable_rethrow`
     )
   }
 }
