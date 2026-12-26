@@ -269,7 +269,8 @@ impl ReferencedAsset {
                     // A merged module with a single `__turbopack_export_value__(expr)` statement
                     // declares the value as its default export binding, like `export default expr`
                     // (see `ExportValueLowering`). Other exports are read from the value through
-                    // the runtime namespace of the module, as it is still registered.
+                    // the runtime namespace of the module, which is registered when they are used
+                    // (see `Mergeability::MergeableWithDefaultBinding`).
                     return Ok(Some(ReferencedAssetIdent::LocalBinding {
                         ident: rcstr!("default"),
                         ctxt,

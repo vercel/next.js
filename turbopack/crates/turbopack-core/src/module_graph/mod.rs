@@ -29,7 +29,9 @@ use turbo_tasks::{
 use turbo_tasks_fs::FileSystemPath;
 
 use crate::{
-    chunk::{AsyncModuleInfo, ChunkingContext, ChunkingType, MergeableModule, TracedMode},
+    chunk::{
+        AsyncModuleInfo, ChunkingContext, ChunkingType, Mergeability, MergeableModule, TracedMode,
+    },
     ident::AssetIdent,
     issue::{ImportTracer, ImportTraces, Issue, IssueExt, IssueSeverity, analyze::AnalyzeIssue},
     module::{Module, ModuleSideEffects},
@@ -288,16 +290,16 @@ pub struct ModuleGraphOptions {
     /// `module.side_effects()` turbo-task launch per module. Required by
     /// `compute_side_effect_free_module_info`: that pass `bail!`s on graphs built without this.
     pub include_side_effects: bool,
-    /// Eagerly resolve and store each module's `MergeableModule::is_mergeable()` `Vc` in its graph
+    /// Eagerly resolve and store each module's `MergeableModule::mergeability()` `Vc` in its graph
     /// node, so module merging (scope hoisting) reads it from the in-memory graph instead of
-    /// fanning out a `module.is_mergeable()` turbo-task launch per module. Required by
+    /// fanning out a `module.mergeability()` turbo-task launch per module. Required by
     /// [`compute_merged_modules`]: that pass `bail!`s on graphs built without this. Should be
     /// enabled wherever the chunking context has module merging enabled
     /// ([`ChunkingContext::is_module_merging_enabled`]).
     ///
-    /// When set, every `Module` node stores `Some`: the module's real `is_mergeable()` for types
-    /// that implement [`MergeableModule`], or a resolved `false` for types that don't (so `None`
-    /// unambiguously means "this graph wasn't built with `include_mergeable`").
+    /// When set, every `Module` node stores `Some`: the module's real `mergeability()` for types
+    /// that implement [`MergeableModule`], or a resolved `NotMergeable` for types that don't (so
+    /// `None` unambiguously means "this graph wasn't built with `include_mergeable`").
     ///
     /// [`compute_merged_modules`]: crate::module_graph::merged_modules::compute_merged_modules
     /// [`MergeableModule`]: crate::chunk::MergeableModule
@@ -348,9 +350,9 @@ pub struct SingleModuleGraph {
     ident_strings: Option<Vec<ResolvedVc<RcStr>>>,
     /// Collected with [`ModuleGraphOptions::include_side_effects`].
     side_effects: Option<Vec<ResolvedVc<ModuleSideEffects>>>,
-    /// Collected with [`ModuleGraphOptions::include_mergeable`]: the module's `is_mergeable()`
-    /// for types that implement [`MergeableModule`], `false` for the others.
-    is_mergeable: Option<Vec<ResolvedVc<bool>>>,
+    /// Collected with [`ModuleGraphOptions::include_mergeable`]: the module's `mergeability()`
+    /// for types that implement [`MergeableModule`], `NotMergeable` for the others.
+    mergeability: Option<Vec<ResolvedVc<Mergeability>>>,
 
     // NodeIndex isn't necessarily stable (because of swap_remove), but we never remove nodes.
     //
@@ -383,7 +385,7 @@ impl Clone for SingleModuleGraph {
             is_self_async: self.is_self_async.clone(),
             ident_strings: self.ident_strings.clone(),
             side_effects: self.side_effects.clone(),
-            is_mergeable: self.is_mergeable.clone(),
+            mergeability: self.mergeability.clone(),
             modules: self.modules.clone(),
             entries: self.entries.clone(),
             force_activated: self.force_activated,
@@ -469,7 +471,7 @@ impl SingleModuleGraph {
         let mut side_effects = options
             .include_side_effects
             .then(|| Vec::with_capacity(module_count));
-        let mut is_mergeable = options
+        let mut mergeability = options
             .include_mergeable
             .then(|| Vec::with_capacity(module_count));
         {
@@ -498,7 +500,7 @@ impl SingleModuleGraph {
                     is_self_async.push(data.is_self_async);
                     push_collected(&mut ident_strings, data.ident_string);
                     push_collected(&mut side_effects, data.side_effects);
-                    push_collected(&mut is_mergeable, data.is_mergeable);
+                    push_collected(&mut mergeability, data.mergeability);
                 }
             }
             for (_, current) in &edges {
@@ -608,7 +610,7 @@ impl SingleModuleGraph {
             [
                 ident_strings.as_ref().map(Vec::len),
                 side_effects.as_ref().map(Vec::len),
-                is_mergeable.as_ref().map(Vec::len),
+                mergeability.as_ref().map(Vec::len),
             ]
             .into_iter()
             .flatten()
@@ -622,7 +624,7 @@ impl SingleModuleGraph {
             is_self_async,
             ident_strings,
             side_effects,
-            is_mergeable,
+            mergeability,
             modules,
             entries: entries.clone(),
             force_activated: options.force_activated,
@@ -1419,12 +1421,15 @@ impl ModuleGraphSnapshot {
         )
     }
 
-    /// The eagerly-resolved `is_mergeable()` of a `Module` node (`false` for modules that don't
-    /// implement [`MergeableModule`]), or `None` for a `VisitedModule` node. `bail!`s unless the
-    /// graph was built with [`ModuleGraphOptions::include_mergeable`].
-    pub fn node_is_mergeable(&self, node: GraphNodeIndex) -> Result<Option<ResolvedVc<bool>>> {
+    /// The eagerly-resolved `mergeability()` of a `Module` node (`NotMergeable` for modules that
+    /// don't implement [`MergeableModule`]), or `None` for a `VisitedModule` node. `bail!`s unless
+    /// the graph was built with [`ModuleGraphOptions::include_mergeable`].
+    pub fn node_mergeability(
+        &self,
+        node: GraphNodeIndex,
+    ) -> Result<Option<ResolvedVc<Mergeability>>> {
         node_column(
-            &self.get_graph(node.graph_idx).is_mergeable,
+            &self.get_graph(node.graph_idx).mergeability,
             node,
             "mergeability requires the module graph to be built with \
              `ModuleGraphOptions::include_mergeable`",
@@ -2313,7 +2318,7 @@ struct ModuleGraphNodeData {
     ident_string: Option<ResolvedVc<RcStr>>,
     is_self_async: ResolvedVc<bool>,
     side_effects: Option<ResolvedVc<ModuleSideEffects>>,
-    is_mergeable: Option<ResolvedVc<bool>>,
+    mergeability: Option<ResolvedVc<Mergeability>>,
 }
 
 /// Resolves a module's graph-node data. Each `to_resolved()` resolves the pointer chain (executing
@@ -2344,12 +2349,12 @@ async fn module_graph_node_data(
     let side_effects = include_side_effects.then(|| module.side_effects());
     // When collecting mergeability, store `Some` for *every* module so that `None` at the node
     // level unambiguously means "graph not built with `include_mergeable`". Types that implement
-    // `MergeableModule` get their real `is_mergeable()`; others get a resolved `false` (the
-    // interned `false` cell, so this is cheap and deduped).
-    let is_mergeable = include_mergeable.then(|| {
+    // `MergeableModule` get their real `mergeability()`; others get a resolved `NotMergeable` (the
+    // cell of the cached `value_default` task, so this is cheap and deduped).
+    let mergeability = include_mergeable.then(|| {
         match ResolvedVc::try_downcast::<Box<dyn MergeableModule>>(module) {
-            Some(mergeable) => mergeable.is_mergeable(),
-            None => Vc::<bool>::default(),
+            Some(mergeable) => mergeable.mergeability(),
+            None => Vc::<Mergeability>::default(),
         }
     });
 
@@ -2368,8 +2373,8 @@ async fn module_graph_node_data(
             Some(side_effects) => Some(side_effects.to_resolved().await?),
             None => None,
         },
-        is_mergeable: match is_mergeable {
-            Some(is_mergeable) => Some(is_mergeable.to_resolved().await?),
+        mergeability: match mergeability {
+            Some(mergeability) => Some(mergeability.to_resolved().await?),
             None => None,
         },
     })
