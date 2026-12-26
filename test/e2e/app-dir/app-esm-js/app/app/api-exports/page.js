@@ -1,6 +1,7 @@
 import * as errorEsm from 'next/error'
 import * as headersEsm from 'next/headers'
 import * as navigationEsm from 'next/navigation'
+import * as navigationExtEsm from 'next/navigation.js'
 import { apiExportChecks, describeEntry } from '../../../lib/api-exports'
 import { ClientApiExportChecks } from './client'
 
@@ -46,10 +47,19 @@ const leakedClientNavigationExports = clientOnlyNavigationExports
   .filter((name) => name in navigationEsm)
   .join(',')
 
+// The same check for the fully specified `next/navigation.js` specifier, which
+// must resolve to the same react-server entry as the bare specifier.
+const leakedClientNavigationExtExports = clientOnlyNavigationExports
+  .filter((name) => name in navigationExtEsm)
+  .join(',')
+
 export default function Page() {
   return (
     <ul>
       <li data-leaked-client-navigation={leakedClientNavigationExports} />
+      <li
+        data-leaked-client-navigation-ext={leakedClientNavigationExtExports}
+      />
       {Object.entries(checks).map(([name, shape]) => (
         <li
           key={name}
