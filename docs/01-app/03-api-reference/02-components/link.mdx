@@ -302,7 +302,7 @@ The following values can be passed to the `prefetch` prop:
 - **`"auto"`, `"shell"`, or `null` (default)**: Prefetch behavior depends on whether the route is static or dynamic. For static routes, the full route will be prefetched (including all its data). For dynamic routes, the partial route down to the nearest segment with a [`loading.js`](/docs/app/api-reference/file-conventions/loading#instant-loading-states) boundary will be prefetched.
 - **`true` or `"prefetch"`**: The full route is prefetched for both static and dynamic routes. With [Partial Prefetching](/docs/app/guides/adopting-partial-prefetching) enabled, the prefetch includes the [App Shell](/docs/app/glossary#app-shell) and cached content that depends on the link's URL data. See [Optimizing prefetching](/docs/app/guides/optimizing-prefetching).
 - **`"navigation"`**: With Partial Prefetching enabled, the prefetch also renders content deferred with [`navigation()`](/docs/app/api-reference/functions/navigation), so that content appears as soon as the user navigates. When that content reads request data, such as cookies, each of these prefetches is a server render for one user and one link. Without Partial Prefetching, it behaves like `true`. See [Prefetching deferred content for a likely navigation](/docs/app/api-reference/functions/navigation#prefetching-deferred-content-for-a-likely-navigation).
-- `false`: Prefetching will never happen both on entering the viewport and on hover.
+- `false`: Prefetching will never happen both on entering the viewport and on hover. With [Partial Prefetching](/docs/app/guides/adopting-partial-prefetching) enabled, this includes the [App Shell](/docs/app/glossary#app-shell). Large lists of links don't need it, because links to the same route share one App Shell.
 
 The `"shell"` and `"prefetch"` values are aliases for the default and `true`. Each name matches the [navigation stage](/docs/app/glossary#navigation-stages) the prefetch loads, like the [`prefetch()`](/docs/app/api-reference/functions/prefetch) and [`navigation()`](/docs/app/api-reference/functions/navigation) functions. Only `"navigation"` adds new behavior.
 
@@ -642,6 +642,19 @@ export function Links() {
   )
 }
 ```
+
+In a layout, you can also use [`useSelectedLayoutSegment()`](/docs/app/api-reference/functions/use-selected-layout-segment) to check which segment below it is active.
+
+### Updating search params
+
+A navigation that only updates [search params](/docs/app/api-reference/file-conventions/page#searchparams-optional), such as a filter or a tab, can keep the current page visible until the new content is ready. You can use a `<Link>` or a button for it, depending on the interaction:
+
+- Use `<Link>` when each option has its own URL that is worth [prefetching](#prefetch). With `prefetch={true}`, static or cached content that depends on the search params can load before the click. Read the active option with [`useSearchParams()`](/docs/app/api-reference/functions/use-search-params), and use [`useLinkStatus`](/docs/app/api-reference/functions/use-link-status) to show a pending state on the clicked link.
+- Use a button that calls [`router.push()`](/docs/app/api-reference/functions/use-router) when the URL depends on what the user does in the control, such as applying several filters together. Use [`useOptimistic`](https://react.dev/reference/react/useOptimistic) to show the selection right away. See [pending feedback](/docs/app/guides/interactive-apps#step-3-filter-with-pending-feedback) for an example.
+
+For a search field, see [updating `searchParams` while typing](/docs/app/api-reference/functions/use-search-params#updating-searchparams-while-typing).
+
+To mark a link as active before the navigation completes, set a `useOptimistic` value inside `startTransition` in [`onNavigate`](#onnavigate). `<Link>` still handles the navigation, so you don't need to call `preventDefault()` or `router.push()`.
 
 </AppOnly>
 
