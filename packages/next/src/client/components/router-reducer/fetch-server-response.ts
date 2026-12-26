@@ -242,7 +242,17 @@ export async function fetchServerResponse(
 
     // If fetch returns something different than flight response handle it like a mpa navigation
     // If the fetch was not 200, we also handle it like a mpa navigation
-    if (!isFlightResponse || !res.ok || !res.body) {
+    // If Cache Components is enabled and the response carried an explicit '~'
+    // partial marker, it cannot satisfy a live navigation; fall back without reading the body.
+    if (
+      !isFlightResponse ||
+      !res.ok ||
+      !res.body ||
+      (process.env.__NEXT_CACHE_COMPONENTS && res.isExplicitlyPartial)
+    ) {
+      if (process.env.__NEXT_CACHE_COMPONENTS && res.isExplicitlyPartial) {
+        flightResponsePromise.catch(() => {})
+      }
       // in case the original URL came with a hash, preserve it before redirecting to the new URL
       if (url.hash) {
         responseUrl.hash = url.hash
@@ -364,6 +374,10 @@ export type RSCResponse = {
   // With Cache Components, whether the server marked the response as partial.
   // Always false without Cache Components.
   isPartial: boolean
+  // With Cache Components, whether the response carried an explicit '~'
+  // partial marker byte (as opposed to an unmarked dynamic response).
+  // Always false without Cache Components.
+  isExplicitlyPartial: boolean
 }
 
 /**
@@ -509,6 +523,17 @@ function decodeNavigationResponse<T>(
           response.body?.cancel().catch(() => {})
           return
         }
+        if (
+          process.env.__NEXT_CACHE_COMPONENTS &&
+          response.isExplicitlyPartial
+        ) {
+          // Live navigations never expect a partial prerender marker ('~').
+          // Release the unread body and close early so fetchServerResponse can
+          // fall back to an MPA navigation without decoding incomplete data.
+          response.body?.cancel().catch(() => {})
+          controller.close()
+          return
+        }
         const body = response.body
         if (body === null) {
           controller.close()
@@ -556,12 +581,17 @@ function decodeNavigationResponse<T>(
  * complete. These bytes cannot appear as the first byte of a valid RSC Flight
  * response (Flight rows start with a hex digit or ':').
  *
- * If the first byte is not a recognized marker, the stream is returned intact
- * and `isPartial` is determined by whether Cache Components is enabled.
+ * If the first byte is not a recognized marker, the stream is returned intact,
+ * `hasMarker` is false, and `isPartial` is determined by whether Cache
+ * Components is enabled.
  */
 export async function stripIsPartialByte(
   stream: ReadableStream<Uint8Array>
-): Promise<{ stream: ReadableStream<Uint8Array>; isPartial: boolean }> {
+): Promise<{
+  stream: ReadableStream<Uint8Array>
+  isPartial: boolean
+  hasMarker: boolean
+}> {
   // When there is no recognized marker byte, the fallback depends on whether
   // Cache Components is enabled. When enabled, dynamic navigation responses
   // don't have a marker but may contain dynamic holes, so they are treated as
@@ -575,6 +605,7 @@ export async function stripIsPartialByte(
     return {
       stream: new ReadableStream({ start: (c) => c.close() }),
       isPartial: defaultIsPartial,
+      hasMarker: false,
     }
   }
 
@@ -588,8 +619,10 @@ export async function stripIsPartialByte(
       : null
     : value
 
+  let canceled = false
   return {
     isPartial,
+    hasMarker,
     stream: new ReadableStream<Uint8Array>({
       start(controller) {
         if (remainder) {
@@ -598,11 +631,18 @@ export async function stripIsPartialByte(
       },
       async pull(controller) {
         const result = await reader.read()
+        if (canceled) {
+          return
+        }
         if (result.done) {
           controller.close()
         } else {
           controller.enqueue(result.value)
         }
+      },
+      cancel(reason) {
+        canceled = true
+        return reader.cancel(reason)
       },
     }),
   }
@@ -727,6 +767,7 @@ export async function createFetch(
   // isn't Flight data, so it's stripped before anyone reads the body.
   let body: ReadableStream<Uint8Array> | null = browserResponse.body
   let isPartial = false
+  let hasMarker = false
   if (process.env.__NEXT_CACHE_COMPONENTS) {
     if (!body) {
       throw new InvariantError(
@@ -736,6 +777,7 @@ export async function createFetch(
     const stripped = await stripIsPartialByte(body)
     body = stripped.stream
     isPartial = stripped.isPartial
+    hasMarker = stripped.hasMarker
   }
 
   const rscResponse: RSCResponse = {
@@ -756,6 +798,7 @@ export async function createFetch(
 
     body,
     isPartial,
+    isExplicitlyPartial: hasMarker && isPartial,
   }
 
   return rscResponse
