@@ -1,7 +1,10 @@
 // Render validation is kept separate from the tracking utilities used by server bootstrap.
 import type { WorkStore } from './work-async-storage.external'
 import { StaticGenBailoutError } from '../../client/components/static-generation-bailout'
-import { isClientHookDynamicError } from '../dynamic-rendering-utils'
+import {
+  getClientHookDynamicErrorMessage,
+  isClientHookDynamicError,
+} from '../dynamic-rendering-utils'
 import {
   METADATA_BOUNDARY_NAME,
   VIEWPORT_BOUNDARY_NAME,
@@ -16,6 +19,7 @@ import {
   createPrefetchBodyErrorInNavigation,
   createDynamicBodyErrorInNavigation,
   createDynamicOrRuntimeBodyError,
+  createClientBailoutOutsideSuspenseError,
   createRuntimeMetadataError,
   createDynamicMetadataError,
   createRuntimeViewportError,
@@ -913,6 +917,61 @@ export function throwIfDisallowedDynamic(
       throw new StaticGenBailoutError()
     }
   }
+}
+
+/**
+ * Record client-only holes that cannot be deferred to the browser. Keep this
+ * separate from static shell validation: it can allow an empty shell or track
+ * holes that aren't in the page body, but neither changes whether React can
+ * defer an unfinished component without a Suspense boundary.
+ */
+export function trackClientBailoutOutsideSuspense(
+  workStore: WorkStore,
+  dynamicReason: unknown,
+  componentStack: string,
+  clientDynamic: DynamicTrackingState,
+  errors: Error[]
+): void {
+  if (
+    hasSuspenseRegex.test(componentStack) ||
+    hasOutletRegex.test(componentStack) ||
+    hasMetadataRegex.test(componentStack) ||
+    hasViewportRegex.test(componentStack)
+  ) {
+    return
+  }
+
+  const syncError = getPendingClientSyncDynamicError(clientDynamic)
+  if (syncError) {
+    errors.push(syncError)
+    return
+  }
+
+  const error = isClientHookDynamicError(dynamicReason)
+    ? new Error(
+        getClientHookDynamicErrorMessage(
+          workStore.route,
+          dynamicReason.expression,
+          false
+        )
+      )
+    : createClientBailoutOutsideSuspenseError(workStore.route)
+  errors.push(addErrorContext(error, componentStack, null))
+}
+
+export function throwIfDynamicHoleCannotRenderInBrowser(
+  workStore: WorkStore,
+  errors: Error[]
+): void {
+  if (errors.length === 0) {
+    return
+  }
+
+  for (const error of errors) {
+    logDisallowedDynamicError(workStore, error)
+  }
+
+  throw new StaticGenBailoutError()
 }
 
 export function throwIfDisallowedDynamicInStaticRoute(

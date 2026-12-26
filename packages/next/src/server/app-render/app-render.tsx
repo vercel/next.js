@@ -211,6 +211,8 @@ import {
   createDynamicValidationState,
   trackAllowedDynamicAccess,
   throwIfDisallowedDynamic,
+  trackClientBailoutOutsideSuspense,
+  throwIfDynamicHoleCannotRenderInBrowser,
   PreludeState,
   logDisallowedDynamicError,
   trackDynamicHoleInStaticShell,
@@ -10092,6 +10094,8 @@ async function prerenderToStream(
       const dynamicHoleKind = DynamicHoleKind.RuntimeOrDynamic
 
       let dynamicValidation = createDynamicValidationState()
+      const clientBailoutErrors: Error[] | null =
+        isBuildTimePrerendering && !resultIsPartial ? [] : null
 
       const finalClientOnHeaders = createOnHeadersCallback(appendHeader)
 
@@ -10133,6 +10137,15 @@ async function prerenderToStream(
                       // eslint-disable-next-line @next/internal/no-as-any
                       (errorInfo as any).componentStack
                     if (typeof componentStack === 'string') {
+                      if (clientBailoutErrors !== null) {
+                        trackClientBailoutOutsideSuspense(
+                          workStore,
+                          err,
+                          componentStack,
+                          clientDynamicTracking,
+                          clientBailoutErrors
+                        )
+                      }
                       if (ensureStaticLevel === EnsureStaticLevel.Navigation) {
                         trackDynamicAccessInStaticRoute(
                           err,
@@ -10319,6 +10332,16 @@ async function prerenderToStream(
           renderResumeDataCache: createRenderResumeDataCache(resumeDataCache),
         }
       } else if (postponed != null) {
+        // If the root shell is still empty, a client hole outside Suspense
+        // cannot be deferred to the browser by aborting the resume below.
+        // Report its original component stack before React loses that context.
+        if (preludeIsEmpty && clientBailoutErrors !== null) {
+          throwIfDynamicHoleCannotRenderInBrowser(
+            workStore,
+            clientBailoutErrors
+          )
+        }
+
         // We postponed but nothing dynamic was used. We resume the render now and immediately abort it
         // so we can set all the postponed boundaries to client render mode before we store the HTML response
         const foreverStream = createPendingStream()
