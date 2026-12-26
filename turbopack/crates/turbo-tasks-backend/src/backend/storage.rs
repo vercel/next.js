@@ -713,6 +713,12 @@ impl Storage {
         )
     }
 
+    /// Whether the shard of `key` is locked (shared or exclusive) right now, a hint for contention.
+    /// Doesn't block.
+    pub fn is_locked(&self, key: TaskId) -> bool {
+        matches!(self.map.try_get_mut(&key), TryResult::Locked)
+    }
+
     /// Locks the resident task `key`, if that is possible without blocking, also while the caller
     /// holds another task's guard. Returns `None` when `key`'s shard is locked (also when it's the
     /// shard of a task the caller holds: shard locks aren't reentrant), or when `key` isn't

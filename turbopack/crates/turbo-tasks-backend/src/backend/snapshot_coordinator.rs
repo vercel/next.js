@@ -290,6 +290,12 @@ impl SnapshotCoordinator {
         SnapshotPhase { coord: self }
     }
 
+    /// Whether a phase is waiting for active operations to finish. Test-only.
+    #[cfg(test)]
+    pub fn is_waiting_for_operations(&self) -> bool {
+        self.flags.load(Ordering::SeqCst) & SNAPSHOT_WAITING_BIT != 0
+    }
+
     /// Like [`begin_snapshot`](Self::begin_snapshot), but never waits: begins the snapshot only
     /// if no operation is active right now, otherwise returns `None`. A refused attempt leaves the
     /// flags as they were; it may briefly set the running bit, which sends operations arriving in
