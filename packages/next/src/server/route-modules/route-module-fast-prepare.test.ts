@@ -16,6 +16,8 @@ import { CloseController } from '../web/web-on-close'
 import { NextRequest } from '../web/spec-extension/request'
 import { revalidateTag } from '../web/spec-extension/revalidate'
 import { workAsyncStorage } from '../app-render/work-async-storage.external'
+import { actionAsyncStorage } from '../app-render/action-async-storage.external'
+import { runWithRequestStores } from '../app-render/async-local-storage'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import vm from 'node:vm'
 import { notFound } from '../../client/components/not-found'
@@ -92,11 +94,10 @@ function createRes(): ServerResponse {
 describe('RouteModule fast preparation & AppRoute lifecycle regressions', () => {
   it('handles literal-percent static routes without throwing DecodeError in fast and full prepare', () => {
     const mod = new TestAppRouteModule('/100%', createMockManifests())
-    const fastResult = mod.prepareAppRouteFast(
-      createReq('/100%25'),
-      createRes(),
-      { srcPage: '/100%/route', multiZoneDraftMode: false }
-    )
+    const fastResult = mod.prepareSync(createReq('/100%25'), createRes(), {
+      srcPage: '/100%/route',
+      multiZoneDraftMode: false,
+    })
     expect(fastResult).toBeDefined()
     expect(fastResult!.resolvedPathname).toBe('/100%')
 
@@ -114,14 +115,10 @@ describe('RouteModule fast preparation & AppRoute lifecycle regressions', () => 
   it('preserves CDN nxtP query parameters when fast dynamic match falls back or pathname already matches', () => {
     const mod = new TestAppRouteModule('/api/[slug]', createMockManifests())
     const nonMatchingReq = createReq('/external?nxtPslug=hello')
-    const nonMatchingResult = mod.prepareAppRouteFast(
-      nonMatchingReq,
-      createRes(),
-      {
-        srcPage: '/api/[slug]/route',
-        multiZoneDraftMode: false,
-      }
-    )
+    const nonMatchingResult = mod.prepareSync(nonMatchingReq, createRes(), {
+      srcPage: '/api/[slug]/route',
+      multiZoneDraftMode: false,
+    })
     expect(nonMatchingResult).toBeDefined()
     expect(nonMatchingResult!.params).toEqual({ slug: 'hello' })
     expect(nonMatchingResult!.resolvedPathname).toBe('/api/hello')
@@ -129,7 +126,7 @@ describe('RouteModule fast preparation & AppRoute lifecycle regressions', () => 
     // Even when the pathname itself matches `/api/[slug]`, CDN `?nxtPslug=...`
     // must take precedence just like full preparation.
     const matchingReq = createReq('/api/path?nxtPslug=target')
-    const matchingResult = mod.prepareAppRouteFast(matchingReq, createRes(), {
+    const matchingResult = mod.prepareSync(matchingReq, createRes(), {
       srcPage: '/api/[slug]/route',
       multiZoneDraftMode: false,
     })
@@ -143,7 +140,7 @@ describe('RouteModule fast preparation & AppRoute lifecycle regressions', () => 
     const req = createReq('/external')
     addRequestMeta(req, 'params', { slug: 'target' })
 
-    const result = mod.prepareAppRouteFast(req, createRes(), {
+    const result = mod.prepareSync(req, createRes(), {
       srcPage: '/api/[slug]/route',
       multiZoneDraftMode: false,
     })
@@ -154,7 +151,7 @@ describe('RouteModule fast preparation & AppRoute lifecycle regressions', () => 
 
   it('normalizes dot-segment URLs by falling back to full URL parsing', () => {
     const mod = new TestAppRouteModule('/api/ping', createMockManifests())
-    const result = mod.prepareAppRouteFast(
+    const result = mod.prepareSync(
       createReq('/other/../api/ping'),
       createRes(),
       { srcPage: '/api/ping/route', multiZoneDraftMode: false }
@@ -168,7 +165,7 @@ describe('RouteModule fast preparation & AppRoute lifecycle regressions', () => 
       '/api/dynamic/[slug]',
       createMockManifests()
     )
-    const pctDotResult = dynMod.prepareAppRouteFast(
+    const pctDotResult = dynMod.prepareSync(
       createReq('/api/dynamic/x/%2e%2e/y'),
       createRes(),
       { srcPage: '/api/dynamic/[slug]/route', multiZoneDraftMode: false }
@@ -177,7 +174,7 @@ describe('RouteModule fast preparation & AppRoute lifecycle regressions', () => 
     expect(pctDotResult!.originalPathname).toBe('/api/dynamic/y')
     expect(pctDotResult!.params).toEqual({ slug: 'y' })
 
-    const encodedCharResult = mod.prepareAppRouteFast(
+    const encodedCharResult = mod.prepareSync(
       createReq('/api/ping?q=a<b>c'),
       createRes(),
       { srcPage: '/api/ping/route', multiZoneDraftMode: false }
@@ -190,7 +187,7 @@ describe('RouteModule fast preparation & AppRoute lifecycle regressions', () => 
     const mod = new TestAppRouteModule('/api/test', createMockManifests())
 
     const flagReq = createReq('/api/test?flag')
-    const flagRes = mod.prepareAppRouteFast(flagReq, createRes(), {
+    const flagRes = mod.prepareSync(flagReq, createRes(), {
       srcPage: '/api/test/route',
       multiZoneDraftMode: false,
     })
@@ -198,7 +195,7 @@ describe('RouteModule fast preparation & AppRoute lifecycle regressions', () => 
     expect(flagReq.url).toBe('/api/test?flag=')
 
     const bareReq = createReq('/api/test?')
-    const bareRes = mod.prepareAppRouteFast(bareReq, createRes(), {
+    const bareRes = mod.prepareSync(bareReq, createRes(), {
       srcPage: '/api/test/route',
       multiZoneDraftMode: false,
     })
@@ -206,7 +203,7 @@ describe('RouteModule fast preparation & AppRoute lifecycle regressions', () => 
     expect(bareReq.url).toBe('/api/test')
 
     const canonicalReq = createReq('/api/test?a=1&b=two')
-    const canonicalRes = mod.prepareAppRouteFast(canonicalReq, createRes(), {
+    const canonicalRes = mod.prepareSync(canonicalReq, createRes(), {
       srcPage: '/api/test/route',
       multiZoneDraftMode: false,
     })
@@ -216,7 +213,7 @@ describe('RouteModule fast preparation & AppRoute lifecycle regressions', () => 
     // Characters encoded by URLSearchParams.toString() (~ ! ' ( )) must also
     // match full preparation serialization.
     const specialReq = createReq("/api/test?q=a~b(!)'")
-    const specialRes = mod.prepareAppRouteFast(specialReq, createRes(), {
+    const specialRes = mod.prepareSync(specialReq, createRes(), {
       srcPage: '/api/test/route',
       multiZoneDraftMode: false,
     })
@@ -230,7 +227,7 @@ describe('RouteModule fast preparation & AppRoute lifecycle regressions', () => 
     const mod = new TestAppRouteModule('/api/test', createMockManifests())
     const savedListeners = process.listeners('unhandledRejection')
     try {
-      mod.prepareAppRouteFast(createReq('/api/test'), createRes(), {
+      mod.prepareSync(createReq('/api/test'), createRes(), {
         srcPage: '/api/test/route',
         multiZoneDraftMode: false,
       })
@@ -239,7 +236,7 @@ describe('RouteModule fast preparation & AppRoute lifecycle regressions', () => 
       process.removeAllListeners('unhandledRejection')
       expect(isUnhandledRejectionListenerRegistered()).toBe(false)
 
-      mod.prepareAppRouteFast(createReq('/api/test'), createRes(), {
+      mod.prepareSync(createReq('/api/test'), createRes(), {
         srcPage: '/api/test/route',
         multiZoneDraftMode: false,
       })
@@ -528,7 +525,7 @@ describe('RouteModule fast preparation & AppRoute lifecycle regressions', () => 
       for (const mode of ['fast', 'sync'] as const) {
         const res =
           mode === 'fast'
-            ? rootOptMod.prepareAppRouteFast(createReq(url), createRes(), {
+            ? rootOptMod.prepareSync(createReq(url), createRes(), {
                 srcPage: '/[[...slug]]/route',
                 multiZoneDraftMode: false,
               })
@@ -554,7 +551,7 @@ describe('RouteModule fast preparation & AppRoute lifecycle regressions', () => 
       for (const mode of ['fast', 'sync'] as const) {
         const res =
           mode === 'fast'
-            ? nestedOptMod.prepareAppRouteFast(createReq(url), createRes(), {
+            ? nestedOptMod.prepareSync(createReq(url), createRes(), {
                 srcPage: '/api/optional/[[...slug]]/route',
                 multiZoneDraftMode: false,
               })
@@ -612,5 +609,81 @@ describe('RouteModule fast preparation & AppRoute lifecycle regressions', () => 
     expect(rejectedMod.isUserlandLoaded()).toBe(false)
     await expect(rejectedMod.ensureUserland()).rejects.toThrow('load failed')
     expect(rejectedMod.isUserlandLoaded()).toBe(false)
+  })
+
+  it('does not thrash cachedServerUtils on trailingSlash env mismatch and normalizes pre-populated optional catch-all meta.params', () => {
+    const prevTrailingSlash = process.env.__NEXT_TRAILING_SLASH
+    delete process.env.__NEXT_TRAILING_SLASH
+    try {
+      const mod = new TestAppRouteModule(
+        '/api/optional/[[...slug]]',
+        createMockManifests()
+      )
+      const req1 = createReq('/api/optional/a/b')
+      mod.prepareSync(req1, createRes(), {
+        srcPage: '/api/optional/[[...slug]]/route',
+        multiZoneDraftMode: false,
+      })
+      const firstCached = (
+        mod as unknown as { cachedServerUtils?: { value: unknown } }
+      ).cachedServerUtils?.value
+
+      const req2 = createReq('/api/optional/a/b')
+      req2.headers.cookie = 'a=1'
+      mod.prepareSync(req2, createRes(), {
+        srcPage: '/api/optional/[[...slug]]/route',
+        multiZoneDraftMode: false,
+      })
+      const secondCached = (
+        mod as unknown as { cachedServerUtils?: { value: unknown } }
+      ).cachedServerUtils?.value
+      expect(secondCached).toBe(firstCached)
+
+      // Pre-populated meta.params = { slug: 'index' } must normalize to /api/optional
+      const reqMeta = createReq('/api/optional')
+      addRequestMeta(reqMeta, 'params', { slug: 'index' })
+      const syncRes = mod.prepareSync(reqMeta, createRes(), {
+        srcPage: '/api/optional/[[...slug]]/route',
+        multiZoneDraftMode: false,
+      })
+
+      expect(syncRes!.resolvedPathname).toBe('/api/optional')
+    } finally {
+      if (prevTrailingSlash !== undefined) {
+        process.env.__NEXT_TRAILING_SLASH = prevTrailingSlash
+      }
+    }
+  })
+
+  it('disabling one slotted request AsyncLocalStorage does not disable sibling storages', () => {
+    const prevAls = (globalThis as { AsyncLocalStorage?: unknown })
+      .AsyncLocalStorage
+    ;(globalThis as { AsyncLocalStorage?: unknown }).AsyncLocalStorage =
+      AsyncLocalStorage
+    try {
+      runWithRequestStores(
+        { isAppRoute: true, isAction: false },
+        { type: 'request' },
+        { route: '/api/test' },
+        () => {
+          actionAsyncStorage.disable()
+          expect(actionAsyncStorage.getStore()).toBeUndefined()
+          expect(workAsyncStorage.getStore()?.route).toBe('/api/test')
+        }
+      )
+      // Re-entering via runWithRequestStores re-enables the disabled slot
+      runWithRequestStores(
+        { isAppRoute: true, isAction: true },
+        { type: 'request' },
+        { route: '/api/test-2' },
+        () => {
+          expect(actionAsyncStorage.getStore()?.isAction).toBe(true)
+          expect(workAsyncStorage.getStore()?.route).toBe('/api/test-2')
+        }
+      )
+    } finally {
+      ;(globalThis as { AsyncLocalStorage?: unknown }).AsyncLocalStorage =
+        prevAls
+    }
   })
 })

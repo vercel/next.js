@@ -29,10 +29,13 @@ ENV_ARGS=(
   --env NEXT_JUNIT_TEST_REPORT
   --env NEXT_TURBOPACK_IO_CONCURRENCY
   --env TEST_CONCURRENCY
+  --env NEXT_TEST_WORKER_CPUS
   --env TURBO_TASKS_AVAILABLE_PARALLELISM
   --env TURBO_TOKEN
   --env TURBO_TEAM
   --env TURBO_API
+  --env KV_REST_API_URL
+  --env KV_REST_API_TOKEN
   --env BASELINE_BROWSER_MAPPING_IGNORE_OLD_DATA
   --env RUST_BACKTRACE
   --env NODE_OPTIONS
@@ -40,6 +43,7 @@ ENV_ARGS=(
   --env __NEXT_NODE_NATIVE_TS_LOADER_ENABLED
   --env __NEXT_EXPERIMENTAL_STRICT_ROUTE_TYPES
   --env VERCEL_CI_NEED_GO
+  --env VERCEL_CI_NEED_BUILD_TOOLS
   --env "VERCEL_CI_NODE_VERSION=$NODE_VER"
 )
 
@@ -75,15 +79,28 @@ exec "$DOCKER_BIN" "${DOCKER_SUBCMD[@]}" \
     git config --global --add safe.directory "$PWD"
     touch "${GITHUB_STEP_SUMMARY:-/tmp/github-step-summary.md}"
 
-    # Overlap independent apt-get (for trust-ci-ca.sh) and optional Go download
-    # with Node + corepack setup.
-    CA_PID=""
+    # Overlap independent apt-get installs (libnss3-tools for trust-ci-ca.sh,
+    # libnss-myhostname for RFC 6761 *.localhost resolution inside Docker, and
+    # optional build-essential for node-gyp native addon fixtures) and optional
+    # Go download with Node + corepack setup.
+    APT_PKGS=()
     if [ -n "${SSL_CERT_FILE:-}" ] && [ -f "${SSL_CERT_FILE}" ] && ! command -v certutil >/dev/null 2>&1; then
+      APT_PKGS+=(libnss3-tools)
+    fi
+    if ! dpkg -s libnss-myhostname >/dev/null 2>&1; then
+      APT_PKGS+=(libnss-myhostname)
+    fi
+    if [ "${VERCEL_CI_NEED_BUILD_TOOLS:-}" = "1" ] && { ! command -v make >/dev/null 2>&1 || ! command -v g++ >/dev/null 2>&1; }; then
+      APT_PKGS+=(build-essential)
+    fi
+
+    APT_PID=""
+    if [ ${#APT_PKGS[@]} -gt 0 ]; then
       (
         apt-get update -qq
-        DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends libnss3-tools >/dev/null
+        DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "${APT_PKGS[@]}" >/dev/null
       ) &
-      CA_PID=$!
+      APT_PID=$!
     fi
 
     GO_PID=""
@@ -122,9 +139,9 @@ exec "$DOCKER_BIN" "${DOCKER_SUBCMD[@]}" \
               process.stdout.write(match.version.slice(1));
             " "$TARGET_VER")"
           else
-            if [ -n "$CA_PID" ]; then
-              wait "$CA_PID"
-              CA_PID=""
+            if [ -n "$APT_PID" ]; then
+              wait "$APT_PID"
+              APT_PID=""
             fi
             if ! command -v jq >/dev/null 2>&1; then
               apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends jq >/dev/null
@@ -140,8 +157,11 @@ exec "$DOCKER_BIN" "${DOCKER_SUBCMD[@]}" \
     npm install -g corepack@0.34.7 >/dev/null 2>&1
     corepack enable
 
-    if [ -n "$CA_PID" ]; then
-      wait "$CA_PID"
+    if [ -n "$APT_PID" ]; then
+      wait "$APT_PID"
+    fi
+    if [ -f /etc/nsswitch.conf ] && ! grep -Eq "^hosts:.*\bmyhostname\b" /etc/nsswitch.conf; then
+      sed -i "s/^hosts:[[:space:]]*files/hosts: files myhostname/" /etc/nsswitch.conf
     fi
     if [ -n "$GO_PID" ]; then
       wait "$GO_PID"

@@ -3,11 +3,19 @@
 import { expectTypeOf } from 'expect-type'
 import { NextURL } from 'next/dist/server/web/next-url'
 import util from 'node:util'
+import { EventEmitter } from 'node:events'
 import type { IncomingMessage } from 'node:http'
+import type { Writable } from 'node:stream'
 import {
   NextRequest,
   createLazyNodeNextRequest,
 } from 'next/dist/server/web/spec-extension/request'
+import {
+  NextRequestAdapter,
+  signalFromNodeResponse,
+} from 'next/dist/server/web/spec-extension/adapters/next-request'
+import { NodeNextRequest } from 'next/dist/server/base-http/node'
+import { addRequestMeta } from 'next/dist/server/request-meta'
 
 it('should have 1 required parameter for constructor', () => {
   expect(NextRequest.length).toBe(1)
@@ -250,4 +258,80 @@ it('preserves lazy Node NextRequest signal identity and abort propagation across
   const s1 = req2.signal
   const s2 = req2.signal
   expect(s2).toBe(s1)
+})
+
+it('matches eager URL resolution, method normalization, header formatting, and closed-response signals on lazy Node NextRequest', () => {
+  const urlCases = [
+    { url: '//evil.com/path', initURL: 'http://localhost:3000/start' },
+    { url: '/api/test', initURL: 'http://localhost:3000?foo=bar' },
+    { url: '/api/test', initURL: 'http://localhost:3000#frag' },
+    { url: '/a/../b', initURL: 'http://localhost:3000/start' },
+    { url: '/api/test', initURL: 'http://LOCALHOST:80/start' },
+  ]
+
+  for (const tc of urlCases) {
+    const rawE = {
+      url: tc.url,
+      method: 'get',
+      headers: { host: 'localhost:3000' },
+    } as unknown as IncomingMessage
+    const rawL = {
+      url: tc.url,
+      method: 'get',
+      headers: { host: 'localhost:3000' },
+    } as unknown as IncomingMessage
+    addRequestMeta(rawE, 'initURL', tc.initURL)
+    addRequestMeta(rawL, 'initURL', tc.initURL)
+    const res = Object.assign(new EventEmitter(), {
+      errored: null,
+      destroyed: false,
+      closed: false,
+      writableFinished: false,
+    }) as unknown as Writable
+
+    const eager = NextRequestAdapter.fromNodeNextRequest(
+      new NodeNextRequest(rawE),
+      signalFromNodeResponse(res)
+    )
+    const lazy = NextRequestAdapter.fromNodeNextRequestLazy(
+      new NodeNextRequest(rawL),
+      res
+    )
+    expect(lazy.url).toBe(eager.url)
+    expect(lazy.nextUrl.pathname).toBe(eager.nextUrl.pathname)
+    expect(lazy.method).toBe('GET')
+  }
+
+  // Array cookie join uses '; ', values trim OWS / coerce strings, forEach passes req.headers as parent
+  const lazyHdrReq = createLazyNodeNextRequest(
+    {
+      method: 'post',
+      headers: {
+        cookie: ['a=1', 'b=2'],
+        'x-pad': '  hello  ',
+        'x-num': 42,
+      },
+    } as unknown as IncomingMessage,
+    null,
+    'http://localhost:3000/api',
+    () => new AbortController().signal
+  )
+  expect(lazyHdrReq.method).toBe('POST')
+  expect(lazyHdrReq.headers.get('cookie')).toBe('a=1; b=2')
+  expect(lazyHdrReq.headers.get('x-pad')).toBe('hello')
+  expect(lazyHdrReq.headers.get('x-num')).toBe('42')
+  let parentArg: Headers | undefined
+  lazyHdrReq.headers.forEach((_v, _k, parent) => {
+    parentArg = parent
+  })
+  expect(parentArg).toBe(lazyHdrReq.headers)
+
+  // Already-closed response (before writableFinished) immediately returns an aborted signal
+  const closedRes = Object.assign(new EventEmitter(), {
+    errored: null,
+    destroyed: false,
+    closed: true,
+    writableFinished: false,
+  }) as unknown as Writable
+  expect(signalFromNodeResponse(closedRes).aborted).toBe(true)
 })
