@@ -120,6 +120,8 @@ List retained requests for a route:
 next experimental-request-insights list --route /reports
 ```
 
+Add `--longer-than=2s` to show only requests whose total duration exceeds two seconds. You can use `ms`, `s`, or `m` units. A matching request may include cold compilation; inspect it with `get` before attributing the delay.
+
 ```txt filename="Terminal"
 Showing 1 of 1 matching requests (newest first).
 /reports 3.65 s ok

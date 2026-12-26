@@ -102,6 +102,12 @@ You should still ensure requests are properly authenticated and authorized. For 
 
 When you fetch data in Server Components, the data is fetched and rendered on the server for each request. If you have any slow data requests, the whole route will be blocked from rendering until all the data is fetched.
 
+<AgentsOnly>
+
+After changing a route's server-side data fetching, load it in `next dev` and check the recorded request with `next experimental-request-insights list --route <path> --longer-than=1s`. If a request appears, inspect it with [`get <requestId>`](/docs/app/guides/request-insights#cli-for-scripts-and-coding-agents) to distinguish slow fetching from cold compilation. This uses the request you already made.
+
+</AgentsOnly>
+
 To improve the initial load time and user experience, you can break the page into smaller _chunks_ and progressively send those chunks from the server to the client. This is called streaming. See the [Streaming guide](/docs/app/guides/streaming) for a deeper look at how streaming works, including the HTTP contract, infrastructure considerations, and performance trade-offs.
 
 <Image
