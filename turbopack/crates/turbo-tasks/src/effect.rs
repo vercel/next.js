@@ -1,4 +1,5 @@
 use std::{
+    any::Any,
     collections::hash_map,
     error::Error as StdError,
     future::Future,
@@ -67,8 +68,11 @@ where
 /// `apply()` is responsible for coordinating with [`EffectStateStorage`] via
 /// [`EffectStateStorage::run_apply`] (which handles the per-key state machine, in-progress
 /// coordination, dedup-hit short-circuit, and panic recovery).
+///
+/// `Any` is a supertrait, so that the implementation of a captured effect can recognize its own
+/// effects among the [captured effects][Effects::captured] by downcasting.
 #[async_trait]
-pub trait CapturedEffect: NonLocalValue + Send + Sync + 'static {
+pub trait CapturedEffect: Any + NonLocalValue + Send + Sync + 'static {
     /// Unique key identifying this effect's target (e.g., absolute path bytes).
     fn key(&self) -> Box<[u8]>;
 
@@ -79,6 +83,23 @@ pub trait CapturedEffect: NonLocalValue + Send + Sync + 'static {
     ///
     /// Implementations typically dispatch into [`EffectStateStorage::run_apply`].
     async fn apply(&self) -> Result<(), ApplyError>;
+
+    /// A validator for the batch of effects this effect is applied with, see
+    /// [`EffectBatchValidator`]. Effects returning the same validator (the same `Arc`) are
+    /// validated together, before any effect of the batch is applied.
+    fn batch_validator(&self) -> Option<Arc<dyn EffectBatchValidator>> {
+        None
+    }
+}
+
+/// Validates a batch of effects (all effects applied by one [`Effects`] application) before any of
+/// them is applied, e.g. to reject effects that are incompatible with each other although their
+/// keys differ.
+pub trait EffectBatchValidator: Send + Sync + 'static {
+    /// Validates `effects`: the effects of the batch whose
+    /// [`batch_validator`][CapturedEffect::batch_validator] is this validator. When this returns an
+    /// error, no effect of the batch is applied.
+    fn validate(&self, effects: &[&dyn CapturedEffect]) -> Result<(), Arc<dyn EffectError>>;
 }
 
 /// Outcome of [`CapturedEffect::apply`]. Distinguishes a side-effect failure (terminal) from a
@@ -115,6 +136,9 @@ enum EffectLastApplied {
     Unapplied,
     InProgress {
         write_event: Event,
+        /// Set by [`EffectStateStorage::invalidate_applied`]: the effect isn't recorded as applied
+        /// when it completes.
+        invalidated: bool,
     },
     Applied {
         value_hash: u128,
@@ -148,6 +172,37 @@ impl EffectStateStorage {
                 result: Ok(()),
             } if *value_hash == target,
         )
+    }
+
+    /// Forgets that the effects whose keys match `predicate` have been applied, so that applying
+    /// them again runs them, even with the same value. Effects being applied right now aren't
+    /// recorded as applied when they complete.
+    ///
+    /// Used when the target of an applied effect was changed by other means, e.g. a file that was
+    /// removed or renamed.
+    pub fn invalidate_applied(&self, mut predicate: impl FnMut(&[u8]) -> bool) {
+        let effect_state = self.effect_state.lock();
+        for (key, entry) in effect_state.iter() {
+            if !predicate(key) {
+                continue;
+            }
+            let mut entry = entry.lock();
+            match &mut *entry {
+                EffectLastApplied::Applied { .. } => *entry = EffectLastApplied::Unapplied,
+                EffectLastApplied::InProgress { invalidated, .. } => *invalidated = true,
+                EffectLastApplied::Unapplied => {}
+            }
+        }
+    }
+
+    /// The keys of the effects matching `predicate` (applied or not).
+    pub fn keys_matching(&self, mut predicate: impl FnMut(&[u8]) -> bool) -> Vec<Box<[u8]>> {
+        self.effect_state
+            .lock()
+            .keys()
+            .filter(|key| predicate(key))
+            .cloned()
+            .collect()
     }
 
     /// Look up or create the per-key state entry.
@@ -188,7 +243,7 @@ impl EffectStateStorage {
         impl Drop for EventGuard<'_> {
             fn drop(&mut self) {
                 let prev_state = replace(&mut *self.entry.lock(), EffectLastApplied::Unapplied);
-                let EffectLastApplied::InProgress { write_event } = prev_state else {
+                let EffectLastApplied::InProgress { write_event, .. } = prev_state else {
                     unreachable!("EventGuard: prev_state must be InProgress");
                 };
                 write_event.notify(usize::MAX);
@@ -198,6 +253,7 @@ impl EffectStateStorage {
         let begin_in_progress = |mut last_applied_guard: MutexGuard<'_, _>| {
             *last_applied_guard = EffectLastApplied::InProgress {
                 write_event: Event::new(|| || "effect application in progress".to_string()),
+                invalidated: false,
             };
             EventGuard { entry: &entry }
         };
@@ -220,7 +276,7 @@ impl EffectStateStorage {
                             break begin_in_progress(last_applied_guard);
                         }
                     }
-                    EffectLastApplied::InProgress { write_event } => {
+                    EffectLastApplied::InProgress { write_event, .. } => {
                         // Event::listen registers the listener immediately, so notifications
                         // fired after we drop last_applied_guard cannot be missed.
                         listener = write_event.listen();
@@ -243,16 +299,32 @@ impl EffectStateStorage {
             .await
             .map_err(|err| Arc::new(err) as Arc<dyn EffectError>);
 
-        let prev_state = replace(
-            &mut *entry.lock(),
-            EffectLastApplied::Applied {
-                value_hash,
-                result: effect_result.clone(),
-            },
-        );
+        let prev_state = {
+            let mut entry = entry.lock();
+            // When invalidated while in progress, the target was changed by other means in the
+            // meantime, so the effect isn't recorded as applied.
+            let invalidated = matches!(
+                &*entry,
+                EffectLastApplied::InProgress {
+                    invalidated: true,
+                    ..
+                }
+            );
+            replace(
+                &mut *entry,
+                if invalidated {
+                    EffectLastApplied::Unapplied
+                } else {
+                    EffectLastApplied::Applied {
+                        value_hash,
+                        result: effect_result.clone(),
+                    }
+                },
+            )
+        };
         forget(event_guard);
 
-        let EffectLastApplied::InProgress { write_event } = prev_state else {
+        let EffectLastApplied::InProgress { write_event, .. } = prev_state else {
             unreachable!("Effect applied: prev_state must be InProgress");
         };
         write_event.notify(usize::MAX);
@@ -518,6 +590,28 @@ pub struct Effects {
     /// `apply()`.
     #[turbo_tasks(debug_ignore)]
     unique_keys: Arc<UniqueKeys>,
+    /// Effects added with [`Effects::with_additional_effect`], applied after (and concurrently to)
+    /// the unique `captured` effects. Their keys are unique. Kept separately, so that adding an
+    /// effect doesn't need to copy `captured` and `unique_keys`.
+    #[turbo_tasks(debug_ignore)]
+    additional: CapturedSlice,
+}
+
+/// The captured effects of [`Effects`], see [`Effects::captured`]. Cheap to clone.
+#[derive(Clone, NonLocalValue)]
+pub struct CapturedEffects {
+    captured: CapturedSlice,
+    additional: CapturedSlice,
+}
+
+impl CapturedEffects {
+    /// Iterates over the captured effects, including duplicates of the same effect.
+    pub fn iter(&self) -> impl Iterator<Item = &dyn CapturedEffect> {
+        self.captured
+            .iter()
+            .chain(self.additional.iter())
+            .map(|effect| &**effect)
+    }
 }
 
 /// `PartialEq`/`Eq` are compat shims so containing structs (which derive `PartialEq`/`Eq` via
@@ -540,6 +634,7 @@ impl Effects {
             captured: Arc::from(Vec::new()),
             invalidator: None,
             unique_keys: Arc::new(Ok(Vec::new())),
+            additional: Arc::from(Vec::new()),
         }
     }
 
@@ -557,6 +652,48 @@ impl Effects {
             captured,
             invalidator: Some(invalidator),
             unique_keys: Arc::new(unique_keys),
+            additional: Arc::from(Vec::new()),
+        }
+    }
+
+    /// The captured effects, e.g. to derive an additional effect from them (see
+    /// [`Effects::with_additional_effect`]).
+    pub fn captured(&self) -> CapturedEffects {
+        CapturedEffects {
+            captured: self.captured.clone(),
+            additional: self.additional.clone(),
+        }
+    }
+
+    /// Returns these effects plus `effect`, which is applied together with (and concurrently to)
+    /// them. A retry invalidates the same producing task as for these effects.
+    ///
+    /// The key of `effect` must differ from the keys of the captured effects. Conflicting effects
+    /// among the captured effects are still reported when applying.
+    ///
+    /// The captured effects are shared, not copied.
+    pub fn with_additional_effect(&self, effect: Box<dyn CapturedEffect>) -> Effects {
+        debug_assert!(
+            {
+                let key = effect.key();
+                self.captured
+                    .iter()
+                    .chain(self.additional.iter())
+                    .all(|captured| captured.key() != key)
+            },
+            "the additional effect must have a unique key"
+        );
+        let additional: CapturedSlice = self
+            .additional
+            .iter()
+            .cloned()
+            .chain([Arc::<dyn CapturedEffect>::from(effect)])
+            .collect();
+        Self {
+            captured: self.captured.clone(),
+            invalidator: self.invalidator,
+            unique_keys: self.unique_keys.clone(),
+            additional,
         }
     }
 
@@ -595,30 +732,39 @@ impl Effects {
             Ok(unique) => unique.as_slice(),
             Err(err) => return Err(EffectsError::Conflict(err.key_len)),
         };
-        if unique.is_empty() {
+        if unique.is_empty() && self.additional.is_empty() {
             return Ok(());
         }
 
-        let span = tracing::info_span!("apply effects", count = unique.len());
+        let span = tracing::info_span!(
+            "apply effects",
+            count = unique.len() + self.additional.len()
+        );
         let captured = &self.captured;
+        let effects = unique
+            .iter()
+            .map(|idx| &captured[*idx])
+            .chain(self.additional.iter());
 
         async {
+            validate_batch(effects.clone()).map_err(EffectsError::Apply)?;
+
             // Collect the keys of any effects that signaled `Retry` across the parallel apply so
             // we invalidate at most once at the end of the batch and can report which outputs
             // forced the retry. `Apply` errors still take precedence — they fail-fast through the
             // `try_for_each_concurrent`.
             let retry_keys = Mutex::new(Vec::<String>::new());
-            let result: Result<(), EffectsError> = futures::stream::iter(unique.iter())
+            let result: Result<(), EffectsError> = futures::stream::iter(effects)
                 .map(Ok::<_, EffectsError>)
-                .try_for_each_concurrent(APPLY_EFFECTS_CONCURRENCY_LIMIT, async |idx| {
+                .try_for_each_concurrent(APPLY_EFFECTS_CONCURRENCY_LIMIT, async |effect| {
                     // Run each apply on its own spawned task so that pending effects execute in
                     // parallel rather than serially on this future (see #94140).
-                    let effect = captured[*idx].clone();
-                    match spawn(async move { effect.apply().await }).await {
+                    let spawned_effect = effect.clone();
+                    match spawn(async move { spawned_effect.apply().await }).await {
                         Ok(()) => Ok(()),
                         Err(ApplyError::Failed(err)) => Err(EffectsError::Apply(err)),
                         Err(ApplyError::Retry) => {
-                            let key = captured[*idx].key();
+                            let key = effect.key();
                             retry_keys
                                 .lock()
                                 .push(String::from_utf8_lossy(&key).into_owned());
@@ -662,6 +808,33 @@ impl Effects {
         }
         Err(EffectsError::Retry { keys })
     }
+}
+
+/// Runs the [batch validators][CapturedEffect::batch_validator] of `effects`, each with the
+/// effects that returned it.
+fn validate_batch<'a>(
+    effects: impl Iterator<Item = &'a Arc<dyn CapturedEffect>>,
+) -> Result<(), Arc<dyn EffectError>> {
+    // There are only a few validators (e.g. one per file system), so a linear search is fine.
+    type Group<'a> = (Arc<dyn EffectBatchValidator>, Vec<&'a dyn CapturedEffect>);
+    let mut groups: Vec<Group<'a>> = Vec::new();
+    for effect in effects {
+        let Some(validator) = effect.batch_validator() else {
+            continue;
+        };
+        let address = Arc::as_ptr(&validator) as *const ();
+        match groups
+            .iter_mut()
+            .find(|(group, _)| Arc::as_ptr(group) as *const () == address)
+        {
+            Some((_, group_effects)) => group_effects.push(&**effect),
+            None => groups.push((validator, vec![&**effect])),
+        }
+    }
+    for (validator, effects) in groups {
+        validator.validate(&effects)?;
+    }
+    Ok(())
 }
 
 /// Strongly-consistent read of `op`, then apply its effects, retrying the whole read+apply on
