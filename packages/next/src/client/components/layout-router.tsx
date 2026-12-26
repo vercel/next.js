@@ -183,6 +183,7 @@ interface ScrollHandlerProps {
  */
 function InnerScrollHandler(props: ScrollHandlerProps) {
   const childrenRef = React.useRef<FragmentInstance>(null)
+  const [, retryScroll] = React.useReducer((count: number) => count + 1, 0)
 
   useLayoutEffect(
     () => {
@@ -322,9 +323,16 @@ function InnerScrollHandler(props: ScrollHandlerProps) {
         }
       )
 
-      if (!didHandleScroll || hashFragment) {
-        // Either nothing scrolled, or a hash is still pending; leave the
-        // hash state for whichever segment handles it.
+      if (!didHandleScroll) {
+        const fragment = instance as FragmentInstance
+        const observer = new ResizeObserver(retryScroll)
+        fragment.observeUsing(observer)
+        return () => fragment.unobserveUsing(observer)
+      }
+
+      if (hashFragment) {
+        // A hash is still pending; leave the hash state for whichever
+        // segment handles it.
         return
       }
 
