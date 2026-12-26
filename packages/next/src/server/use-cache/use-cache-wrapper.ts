@@ -1538,25 +1538,28 @@ async function generateCacheEntryImpl(
           ])
         : timeoutAbortController.signal
 
-      const { prelude } = await prerender(
-        resultPromise,
-        clientReferenceManifest.clientModules,
-        {
-          environmentName: 'Cache',
-          filterStackFrame,
-          signal: abortSignal,
-          temporaryReferences,
-          onError(error) {
-            if (abortSignal.aborted && abortSignal.reason === error) {
-              return undefined
-            }
+      let prelude: Awaited<ReturnType<typeof prerender>>['prelude']
+      try {
+        ;({ prelude } = await prerender(
+          resultPromise,
+          clientReferenceManifest.clientModules,
+          {
+            environmentName: 'Cache',
+            filterStackFrame,
+            signal: abortSignal,
+            temporaryReferences,
+            onError(error) {
+              if (abortSignal.aborted && abortSignal.reason === error) {
+                return undefined
+              }
 
-            return handleError(error)
-          },
-        }
-      )
-
-      clearTimeout(timer)
+              return handleError(error)
+            },
+          }
+        ))
+      } finally {
+        clearTimeout(timer)
+      }
       const didTimeout = timeoutAbortController.signal.aborted
       if (dynamicAccessAbortSignal) {
         // Release React's listener from the composite signal.
