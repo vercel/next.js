@@ -111,6 +111,7 @@ import {
   decodeTransportTreeIntoRouteTree,
   createRouteTreeNode,
   readFulfilledStaleTimeSeconds,
+  type NavigationSeed,
 } from './decode-server-response'
 import { getNavigationBuildId } from '../../navigation-build-id'
 import { NEXT_NAV_DEPLOYMENT_ID_HEADER } from '../../../lib/constants'
@@ -322,6 +323,17 @@ export type RouteCacheEntry =
   | PendingRouteCacheEntry
   | FulfilledRouteCacheEntry
   | RejectedRouteCacheEntry
+
+// A request made against a predicted route entry (see matchKnownRoute): what
+// the write path needs to check the prediction against the response, and to
+// learn the URL's real route from the response when the check fails.
+type RoutePrediction = {
+  // The node in the known route tree the entry was predicted from.
+  from: KnownRoutePart
+  // The URL the entry was predicted for.
+  key: RouteCacheKey
+  route: FulfilledRouteCacheEntry
+}
 
 type SegmentCacheEntryShared = {
   /**
@@ -2629,27 +2641,28 @@ export async function fetchSegmentPrefetchesUsingRuntimeRequest(
   const url = new URL(location.origin + route.canonicalUrl)
   const nextUrl = key.nextUrl
 
-  // When the request tree was derived from a predicted route entry, pass the
-  // node it was predicted from to the write path so the prediction can be
-  // disabled if the server's rendered tree diverges from it. For an entry
-  // the server resolved this is null: a divergence from it says nothing
-  // about route prediction, and its unfulfilled entries take the usual
-  // backoff.
   let dynamicRequestTree: FlightRouterState
-  let predictedFrom: KnownRoutePart | null
   if (
     spawnedEntries.size === 1 &&
     spawnedEntries.has(route.root.head.requestKey)
   ) {
     // Only the head is pending, so ask the server for metadata only: it skips
-    // the segments and renders just the head. The stub is not derived from
-    // the route entry, so divergence from it carries no signal.
+    // the segments and renders just the head.
     dynamicRequestTree = MetadataOnlyRequestTree
-    predictedFrom = null
   } else {
     dynamicRequestTree = requestTree
-    predictedFrom = route.predictedFrom
   }
+
+  // When the route entry was predicted, the write path checks the response
+  // against it, and learns the URL's real route if they differ. This holds
+  // for a metadata-only request too: the request carries only the stub, but
+  // the response still describes the whole route. For an entry the server
+  // resolved this is null: a divergence from it says nothing about route
+  // prediction, and its unfulfilled entries take the usual backoff.
+  const prediction: RoutePrediction | null =
+    route.predictedFrom !== null
+      ? { from: route.predictedFrom, key, route }
+      : null
 
   const headers: RequestHeaders = {
     [RSC_HEADER]: '1',
@@ -2865,8 +2878,9 @@ export async function fetchSegmentPrefetchesUsingRuntimeRequest(
       serverData,
       shellResponse,
       prefetchStageResponse?.u,
-      dynamicRequestTree,
-      predictedFrom,
+      // The route entry's tree, not `dynamicRequestTree`: see `prediction`.
+      requestTree,
+      prediction,
       // Navigation responses always include the param values in the tree, so
       // there's no pathname to parse them from (nor a need to).
       null,
@@ -2952,7 +2966,7 @@ function writeResponsePayloadsIntoCache(
   // The next five are threaded through to every write; see
   // writeServerResponseIntoCache for their meaning.
   baseTree: FlightRouterState | null,
-  predictedFrom: KnownRoutePart | null,
+  prediction: RoutePrediction | null,
   renderedPathname: string | null,
   renderedSearch: string,
   buildId: string | undefined,
@@ -3003,7 +3017,7 @@ function writeResponsePayloadsIntoCache(
         fullPayload,
         prefetchStageNeedsRuntimeRequest,
         baseTree,
-        predictedFrom,
+        prediction,
         renderedPathname,
         renderedSearch,
         buildId,
@@ -3029,7 +3043,7 @@ function writeResponsePayloadsIntoCache(
       fullPayload,
       prefetchStageNeedsRuntimeRequest,
       baseTree,
-      predictedFrom,
+      prediction,
       renderedPathname,
       renderedSearch,
       buildId,
@@ -3052,7 +3066,7 @@ function writeResponsePayloadsIntoCache(
       fullPayload,
       prefetchStageNeedsRuntimeRequest,
       baseTree,
-      predictedFrom,
+      prediction,
       renderedPathname,
       renderedSearch,
       buildId,
@@ -3081,7 +3095,7 @@ function writeResponsePayloadsIntoCache(
       fullPayload,
       prefetchStageNeedsRuntimeRequest,
       baseTree,
-      predictedFrom,
+      prediction,
       renderedPathname,
       renderedSearch,
       buildId,
@@ -3098,7 +3112,7 @@ function writeResponsePayloadsIntoCache(
       shellPayload,
       undefined,
       baseTree,
-      predictedFrom,
+      prediction,
       renderedPathname,
       renderedSearch,
       buildId,
@@ -3196,18 +3210,22 @@ function writeServerResponseIntoCache(
   // The base router state the response overlays. Null when the response's
   // tree is root-anchored (per-segment prefetch payloads).
   baseTree: FlightRouterState | null,
-  // Non-null when `baseTree` was predicted: the node in the known route tree
-  // whose pattern it was predicted from (see matchKnownRoute). The
+  // Non-null when `baseTree` was predicted (see RoutePrediction). The
   // prediction assumes the URL's rewrite (if any) behaves statically; if the
   // server's rendered tree diverges from the base, that prediction failed —
   // the rewrite behaves dynamically, so the params baked into the request
-  // are wrong. The node is marked so the shape is never predicted again, and
-  // the entries that could not be fulfilled are rejected with immediate
-  // expiration so the task retries right away — against the server-resolved
-  // route this time. The response data is still written into the cache: it's
-  // real data keyed by what the server actually rendered, useful regardless
-  // of whether the prediction matched.
-  predictedFrom: KnownRoutePart | null,
+  // are wrong. Then:
+  // - The node it was predicted from is marked, so the shape is never
+  //   predicted again.
+  // - The response overlays `baseTree`, so its tree describes the URL's whole
+  //   route as the server resolved it. That route is learned for the URL, the
+  //   same way a route request would learn it, so the retry doesn't need one.
+  // - The entries that could not be fulfilled are rejected with immediate
+  //   expiration, so the task retries right away against the learned route,
+  //   whose entries this response has just written.
+  // The response data is written into the cache either way: it's real data
+  // keyed by what the server actually rendered.
+  prediction: RoutePrediction | null,
   // The pathname the response was rendered for, used to resolve dynamic
   // segments the server sent without a param value (`k: null`). Null for
   // responses that always carry concrete values (navigation responses).
@@ -3290,9 +3308,12 @@ function writeServerResponseIntoCache(
   )
 
   const treeDivergedFromPrediction =
-    predictedFrom !== null && navigationSeed.treeDivergedFromBase
+    prediction !== null && navigationSeed.treeDivergedFromBase
   if (treeDivergedFromPrediction) {
-    predictedFrom.hasDynamicRewrite = true
+    prediction.from.hasDynamicRewrite = true
+    if (baseTree !== null) {
+      learnRouteFromResponse(now, prediction, navigationSeed)
+    }
   }
 
   // Only static (per-segment) responses can be ISR fallbacks (`f`).
@@ -3406,6 +3427,37 @@ function writeServerResponseIntoCache(
     )
   }
   return writtenEntries.length > 0 ? writtenEntries : null
+}
+
+/**
+ * Stores the route a response was rendered with as the route of the URL the
+ * prediction was made for, after the response contradicted the prediction
+ * (e.g. the URL is rewritten to the same page with a different param value).
+ * This is what a route request (`/_tree`) for the URL would store, so the
+ * retry that follows the failed prediction doesn't need to send one.
+ *
+ * Only for responses that overlay a base tree: their tree describes the whole
+ * route. A per-segment response only describes the path to its segment.
+ */
+function learnRouteFromResponse(
+  now: number,
+  prediction: RoutePrediction,
+  navigationSeed: NavigationSeed
+): void {
+  const { key, route } = prediction
+  discoverKnownRoute(
+    now,
+    key.pathname,
+    key.search,
+    key.nextUrl,
+    null, // pendingEntry - none: the entry is created and inserted
+    navigationSeed.root,
+    route.couldBeIntercepted,
+    route.canonicalUrl,
+    navigationSeed.renderedSearch,
+    route.supportsPerSegmentPrefetching,
+    false // hasDynamicRewrite - the caller already marked the node
+  )
 }
 
 function writeTreeDataIntoCache(
