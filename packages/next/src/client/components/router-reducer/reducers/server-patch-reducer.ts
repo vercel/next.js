@@ -4,7 +4,6 @@ import {
   type ServerPatchAction,
   type ReducerState,
   type ReadonlyReducerState,
-  ScrollBehavior,
 } from '../router-reducer-types'
 import {
   completeHardNavigation,
@@ -12,7 +11,10 @@ import {
 } from '../../app-router-state'
 import { segmentCacheMap } from '../../segment-cache/cache'
 import { refreshReducer } from './refresh-reducer'
-import { getCurrentNavigationLock } from '../../render-tree'
+import {
+  getCurrentNavigationLock,
+  resetNavigationMismatch,
+} from '../../render-tree'
 
 export function serverPatchReducer(
   state: ReadonlyReducerState,
@@ -34,9 +36,17 @@ export function serverPatchReducer(
   const currentUrl = new URL(state.canonicalUrl, location.origin)
   const currentRenderedSearch = state.renderedSearch
   if (action.previousTree !== state.tree) {
-    // There was another, more recent navigation since the once that
+    // There was another, more recent navigation since the one that
     // mismatched. We can abort the retry, but we still need to refresh the
     // page to evict any stale dynamic data.
+    if (
+      createHrefFromUrl(currentUrl) !== createHrefFromUrl(action.requestedUrl)
+    ) {
+      // The mismatch was for a different URL. If the URL is the same, keep
+      // counting it. Otherwise overlapping refreshes that all mismatch (e.g.
+      // because of a redirect) would supersede each other forever.
+      resetNavigationMismatch()
+    }
     return refreshReducer(state, { type: ACTION_REFRESH })
   }
   // There have been no new navigations since the mismatched one. Refresh,
@@ -48,7 +58,7 @@ export function serverPatchReducer(
   // (`HistoryTraversal`), since the data we received is correct.
   const retryCanonicalUrl = createHrefFromUrl(retryUrl)
   const retryNextUrl = action.nextUrl
-  const scrollBehavior = ScrollBehavior.Default
+  const scrollBehavior = action.scrollBehavior
   const navigationLock = getCurrentNavigationLock()
   const now = Date.now()
   return navigateToKnownRoute(
