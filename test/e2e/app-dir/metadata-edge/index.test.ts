@@ -3,7 +3,7 @@ import imageSize from 'image-size'
 import path from 'path'
 
 describe('app dir - Metadata API on the Edge runtime', () => {
-  const { next, isNextStart } = nextTestSetup({
+  const { next, isNextStart, isTurbopack } = nextTestSetup({
     files: __dirname,
   })
 
@@ -13,6 +13,21 @@ describe('app dir - Metadata API on the Edge runtime', () => {
         const middlewareManifest = JSON.parse(
           await next.readFile('.next/server/middleware-manifest.json')
         )
+
+        // Confirm the marker string still exists in the actual Edge OG image route
+        // so an empty list on the page workers proves `ImageResponse` was excluded.
+        const uniqueOgRouteFiles = [
+          ...new Set<string>(
+            middlewareManifest.functions['/another/opengraph-image/route'].files
+          ),
+        ]
+        const ogRouteFilesThatHaveImageResponse = uniqueOgRouteFiles.filter(
+          (file) =>
+            next
+              .readFileSync(path.join('.next', file))
+              .includes('loadAdditionalAsset')
+        )
+        expect(ogRouteFilesThatHaveImageResponse).not.toBeEmpty()
 
         const uniquePageFiles = [
           ...new Set<string>(middlewareManifest.functions['/page'].files),
@@ -25,7 +40,6 @@ describe('app dir - Metadata API on the Edge runtime', () => {
               .includes('loadAdditionalAsset')
           }
         )
-        expect(pageFilesThatHaveImageResponse).not.toBeEmpty()
 
         const uniqueAnotherFiles = [
           ...new Set<string>(
@@ -45,11 +59,19 @@ describe('app dir - Metadata API on the Edge runtime', () => {
           }
         )
 
-        // Grab the list of files that hold `ImageResponse`. Given the chunking should create the same file for both routes it should end up being the same object.
-        // This test was added to ensure that we don't include `ImageResponse` in the individual page bundles: https://github.com/vercel/next.js/pull/51950.
-        expect(pageFilesThatHaveImageResponse).toMatchObject(
-          anotherFilesThatHaveImageResponse
-        )
+        if (isTurbopack) {
+          // With package-level `sideEffects` and ESM client resolution, Turbopack
+          // omits `ImageResponse` from the page workers altogether.
+          expect(pageFilesThatHaveImageResponse).toBeEmpty()
+          expect(anotherFilesThatHaveImageResponse).toBeEmpty()
+        } else {
+          expect(pageFilesThatHaveImageResponse).not.toBeEmpty()
+          // Grab the list of files that hold `ImageResponse`. Given the chunking should create the same file for both routes it should end up being the same object.
+          // This test was added to ensure that we don't include `ImageResponse` in the individual page bundles: https://github.com/vercel/next.js/pull/51950.
+          expect(pageFilesThatHaveImageResponse).toMatchObject(
+            anotherFilesThatHaveImageResponse
+          )
+        }
       })
     }
   })

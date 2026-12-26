@@ -384,6 +384,11 @@ impl ChunkableModule for CachedExternalModule {
 #[turbo_tasks::value_impl]
 impl EcmascriptChunkPlaceable for CachedExternalModule {
     #[turbo_tasks::function]
+    fn runtime_capabilities(&self) -> Vc<crate::runtime_functions::EcmascriptRuntimeCapabilities> {
+        crate::runtime_functions::EcmascriptRuntimeCapabilities::empty().cell()
+    }
+
+    #[turbo_tasks::function]
     fn get_exports(&self) -> Vc<EcmascriptExports> {
         if self.external_type == CachedExternalType::CommonJs {
             EcmascriptExports::CommonJs(None).cell()

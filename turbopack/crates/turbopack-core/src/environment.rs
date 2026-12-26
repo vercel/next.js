@@ -53,6 +53,12 @@ pub struct Environment {
     execution: ExecutionEnvironment,
 }
 
+impl Environment {
+    pub fn execution(&self) -> &ExecutionEnvironment {
+        &self.execution
+    }
+}
+
 #[turbo_tasks::value_impl]
 impl Environment {
     #[turbo_tasks::function]

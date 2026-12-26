@@ -23,9 +23,13 @@ import type { ImageLoaderProps } from '../shared/lib/image-config'
 import { RouterContext } from '../shared/lib/router-context.shared-runtime'
 import { useImageConfig } from './use-image-config'
 
-// This is replaced by webpack alias
-import defaultLoader from 'next/dist/shared/lib/image-loader'
+// This is replaced by a bundler alias. Use a namespace import so a custom
+// loader without a default export can reach the framework's runtime validation
+// instead of failing static ESM export validation first.
+import * as defaultLoaderModule from 'next/dist/shared/lib/image-loader'
 import { useMergedRef } from './use-merged-ref'
+
+const defaultLoader = Reflect.get(defaultLoaderModule, 'default')
 
 if (typeof window === 'undefined') {
   // TODO(as-any): pre-existing cast, not yet reviewed

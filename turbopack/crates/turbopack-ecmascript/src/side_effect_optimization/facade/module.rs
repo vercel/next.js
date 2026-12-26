@@ -229,6 +229,31 @@ impl EcmascriptAnalyzable for EcmascriptModuleFacadeModule {
 #[turbo_tasks::value_impl]
 impl EcmascriptChunkPlaceable for EcmascriptModuleFacadeModule {
     #[turbo_tasks::function]
+    async fn runtime_capabilities(
+        self: Vc<Self>,
+    ) -> Result<Vc<crate::runtime_functions::EcmascriptRuntimeCapabilities>> {
+        let mut caps = crate::runtime_functions::EcmascriptRuntimeCapabilities::empty();
+        if let EcmascriptExports::EsmExports(esm_exports) = *self.get_exports().await?
+            && !esm_exports.await?.star_exports.is_empty()
+            && !esm_exports
+                .expand_exports(
+                    turbopack_core::module_graph::binding_usage_info::ModuleExportUsageInfo::all(),
+                )
+                .await?
+                .dynamic_exports
+                .is_empty()
+        {
+            caps.insert(crate::runtime_functions::EcmascriptRuntimeCapabilities::DYNAMIC_EXPORT);
+        }
+        Ok(caps.cell())
+    }
+
+    #[turbo_tasks::function]
+    fn is_browser_module(&self) -> Vc<Option<bool>> {
+        self.module.is_browser_module()
+    }
+
+    #[turbo_tasks::function]
     async fn get_exports(&self) -> Result<Vc<EcmascriptExports>> {
         let EcmascriptExports::EsmExports(esm_exports) = &*self.module.get_exports().await? else {
             bail!("EcmascriptModuleFacadeModule must only be used on modules with EsmExports");

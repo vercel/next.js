@@ -96,7 +96,7 @@ use turbopack_core::{
         MergeableModule, MergeableModuleExposure, MergeableModules, MergeableModulesExposed,
         ModuleChunkItemIdExt, ModuleId,
     },
-    compile_time_info::CompileTimeInfo,
+    compile_time_info::{CompileTimeDefines, CompileTimeInfo},
     context::AssetContext,
     emitted_output::source_output_assets,
     ident::AssetIdent,
@@ -253,6 +253,13 @@ pub struct EcmascriptOptions {
     // node_modules.
     /// Whether to replace `typeof window` with some constant value.
     pub enable_typeof_window_inlining: Option<TypeofWindow>,
+    /// Additional per-module compile-time defines applied with `or_insert` (preserving
+    /// higher-precedence `CompileTimeInfo.defines`, such as user `compiler.define`).
+    pub extra_defines: Option<ResolvedVc<CompileTimeDefines>>,
+    /// Whether `__turbopack_load_by_url__` (`L`) calls in this module only load JS chunks
+    /// (never CSS), allowing the production runtime to omit the CSS chunk loader unless
+    /// statically discovered styles require it.
+    pub load_by_url_is_js_only: bool,
     /// Whether to allow accessing exports info via `__webpack_exports_info__`.
     pub enable_exports_info_inlining: bool,
 
@@ -974,6 +981,41 @@ impl ChunkableModule for EcmascriptModuleAsset {
     }
 }
 
+pub(crate) async fn analyze_runtime_capabilities(
+    analysis: &AnalyzeEcmascriptModuleResult,
+) -> Result<crate::runtime_functions::EcmascriptRuntimeCapabilities> {
+    let mut caps = analysis.runtime_capabilities;
+    let codegen_mask = crate::runtime_functions::EcmascriptRuntimeCapabilities::MODULE_CONTEXT
+        | crate::runtime_functions::EcmascriptRuntimeCapabilities::ASYNC_LOADER
+        | crate::runtime_functions::EcmascriptRuntimeCapabilities::WORKER_RUNTIME;
+    if caps.contains(codegen_mask) {
+        return Ok(caps);
+    }
+    for code_gen in &analysis.code_generation.await?.code_gens {
+        if caps.contains(codegen_mask) {
+            break;
+        }
+        // Only await async resolution when the variant can contribute a bit not yet present.
+        let potential = match code_gen {
+            crate::code_gen::CodeGen::AmdDefineWithDependenciesCodeGen(_)
+            | crate::code_gen::CodeGen::CollectReferenceCodeGen(_)
+            | crate::code_gen::CodeGen::CjsRequireAssetReferenceCodeGen(_)
+            | crate::code_gen::CodeGen::CjsRequireResolveAssetReferenceCodeGen(_)
+            | crate::code_gen::CodeGen::EsmAsyncAssetReferenceCodeGen(_) => {
+                crate::runtime_functions::EcmascriptRuntimeCapabilities::MODULE_CONTEXT
+                    | crate::runtime_functions::EcmascriptRuntimeCapabilities::ASYNC_LOADER
+            }
+            crate::code_gen::CodeGen::WorkerAssetReferenceCodeGen(_) => codegen_mask,
+            _ => continue,
+        };
+        if caps.contains(potential) {
+            continue;
+        }
+        caps |= code_gen.runtime_capabilities().await?;
+    }
+    Ok(caps)
+}
+
 #[turbo_tasks::value_impl]
 impl EcmascriptChunkPlaceable for EcmascriptModuleAsset {
     #[turbo_tasks::function]
@@ -991,6 +1033,36 @@ impl EcmascriptChunkPlaceable for EcmascriptModuleAsset {
     #[turbo_tasks::function]
     async fn get_async_module(self: Vc<Self>) -> Result<Vc<OptionAsyncModule>> {
         Ok(*self.analyze().await?.async_module)
+    }
+
+    #[turbo_tasks::function]
+    async fn runtime_capabilities(
+        self: Vc<Self>,
+    ) -> Result<Vc<crate::runtime_functions::EcmascriptRuntimeCapabilities>> {
+        let analysis = self.analyze().await?;
+        let mut caps = analyze_runtime_capabilities(&analysis).await?;
+        if let EcmascriptExports::EsmExports(esm_exports) = *self.get_exports().await?
+            && !esm_exports.await?.star_exports.is_empty()
+            && !esm_exports
+                .expand_exports(
+                    turbopack_core::module_graph::binding_usage_info::ModuleExportUsageInfo::all(),
+                )
+                .await?
+                .dynamic_exports
+                .is_empty()
+        {
+            caps.insert(crate::runtime_functions::EcmascriptRuntimeCapabilities::DYNAMIC_EXPORT);
+        }
+        Ok(caps.cell())
+    }
+
+    #[turbo_tasks::function]
+    async fn is_browser_module(&self) -> Result<Vc<Option<bool>>> {
+        let env = self.compile_time_info.await?.environment.await?;
+        Ok(Vc::cell(Some(matches!(
+            env.execution(),
+            turbopack_core::environment::ExecutionEnvironment::Browser(_)
+        ))))
     }
 
     #[turbo_tasks::function]

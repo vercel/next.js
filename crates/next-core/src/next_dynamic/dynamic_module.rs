@@ -91,6 +91,13 @@ impl ChunkableModule for NextDynamicEntryModule {
 #[turbo_tasks::value_impl]
 impl EcmascriptChunkPlaceable for NextDynamicEntryModule {
     #[turbo_tasks::function]
+    fn runtime_capabilities(
+        &self,
+    ) -> Vc<turbopack_ecmascript::runtime_functions::EcmascriptRuntimeCapabilities> {
+        turbopack_ecmascript::runtime_functions::EcmascriptRuntimeCapabilities::empty().cell()
+    }
+
+    #[turbo_tasks::function]
     fn get_exports(&self) -> Vc<EcmascriptExports> {
         let module_reference = self.module_reference();
         EsmExports::reexport_including_default(module_reference)

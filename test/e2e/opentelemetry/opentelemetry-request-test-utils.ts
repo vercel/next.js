@@ -15,7 +15,7 @@ export function runOpenTelemetryRequestTests({
   useDirectEntrypointHandler?: boolean
 }) {
   const {
-    next: { next, skipped, isNextDev },
+    next: { next, skipped, isNextDev, isTurbopack },
     getCollector,
   } = setupOpenTelemetry({
     useDirectEntrypointHandler,
@@ -117,7 +117,11 @@ export function runOpenTelemetryRequestTests({
                   spans: [
                     {
                       attributes: {
-                        'next.clientComponentLoadCount': isNextDev ? 8 : 7,
+                        'next.clientComponentLoadCount': isNextDev
+                          ? 8
+                          : isTurbopack
+                            ? 6
+                            : 7,
                         'next.span_type':
                           'NextNodeServer.clientComponentLoading',
                       },
@@ -817,7 +821,11 @@ export function runOpenTelemetryRequestTests({
                   spans: [
                     {
                       attributes: {
-                        'next.clientComponentLoadCount': isNextDev ? 12 : 10,
+                        'next.clientComponentLoadCount': isNextDev
+                          ? 12
+                          : isTurbopack
+                            ? 8
+                            : 10,
                         'next.span_type':
                           'NextNodeServer.clientComponentLoading',
                       },
@@ -950,7 +958,11 @@ export function runOpenTelemetryRequestTests({
                   spans: [
                     {
                       attributes: {
-                        'next.clientComponentLoadCount': isNextDev ? 9 : 8,
+                        'next.clientComponentLoadCount': isNextDev
+                          ? 9
+                          : isTurbopack
+                            ? 7
+                            : 8,
                         'next.span_type':
                           'NextNodeServer.clientComponentLoading',
                       },

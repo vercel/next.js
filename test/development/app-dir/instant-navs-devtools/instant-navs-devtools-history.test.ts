@@ -20,7 +20,9 @@ import {
 } from './instant-navs-devtools.util'
 
 describe('instant-nav-panel', () => {
-  const { next, openHomeWithTargetPageWarmup } = setupInstantNavPanelTests()
+  const { next, openHomeWithTargetPageWarmup } = setupInstantNavPanelTests({
+    warmTargetPage: true,
+  })
 
   async function expectPostRenderedAt(pathname: string, browser: Playwright) {
     await retry(async () => {

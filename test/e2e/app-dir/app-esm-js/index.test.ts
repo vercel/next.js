@@ -1,7 +1,7 @@
 import { nextTestSetup } from 'e2e-utils'
 
 describe('app-dir - esm js extension', () => {
-  const { next, isTurbopack } = nextTestSetup({
+  const { next, isTurbopack, isNextDev } = nextTestSetup({
     files: __dirname,
   })
 
@@ -112,7 +112,26 @@ describe('app-dir - esm js extension', () => {
   it('should preserve react-server layer API exports for ESM and CommonJS imports', async () => {
     const shapes = await getApiExportShapes('/app/api-exports', 'react-server')
 
-    if (isTurbopack) {
+    if (isTurbopack && !isNextDev) {
+      expect(shapes).toMatchInlineSnapshot(`
+       {
+         "cache": "default namespace-default",
+         "constants": "default namespace-default",
+         "dynamic": "default namespace-default default-callable cjs-callable cjs-is-own-default absent-markers:noSSR",
+         "error": "",
+         "form": "default namespace-default default-callable",
+         "head": "default namespace-default default-callable cjs-callable cjs-is-own-default",
+         "headers": "namespace-default",
+         "image": "default namespace-default default-callable",
+         "legacy/image": "default namespace-default default-callable",
+         "link": "default namespace-default default-callable cjs-callable cjs-is-own-default",
+         "navigation": "",
+         "og": "default namespace-default",
+         "script": "default namespace-default default-callable",
+         "server": "default namespace-default",
+       }
+      `)
+    } else if (isTurbopack) {
       expect(shapes).toMatchInlineSnapshot(`
        {
          "cache": "default namespace-default",

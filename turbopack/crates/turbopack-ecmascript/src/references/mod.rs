@@ -151,8 +151,8 @@ use crate::{
         },
     },
     runtime_functions::{
-        TURBOPACK_EXPORTS, TURBOPACK_GLOBAL, TURBOPACK_REQUIRE_REAL, TURBOPACK_REQUIRE_STUB,
-        TURBOPACK_RUNTIME_FUNCTION_SHORTCUTS,
+        EcmascriptRuntimeCapabilities, TURBOPACK_EXPORTS, TURBOPACK_GLOBAL, TURBOPACK_REQUIRE_REAL,
+        TURBOPACK_REQUIRE_STUB, TURBOPACK_RUNTIME_FUNCTION_SHORTCUTS,
     },
     source_map::parse_source_map_comment,
     utils::{AstPathRange, js_value_to_pattern, module_value_to_well_known_object},
@@ -190,6 +190,8 @@ pub struct AnalyzeEcmascriptModuleResult {
     /// `None` when the module accesses no environment variables, which is most modules. Read
     /// through [`Self::env_var_info`].
     env_var_info: Option<ResolvedVc<EnvVarInfo>>,
+    /// Optional runtime helpers referenced by this module's generated code.
+    pub runtime_capabilities: EcmascriptRuntimeCapabilities,
 }
 
 impl AnalyzeEcmascriptModuleResult {
@@ -291,6 +293,7 @@ struct AnalyzeEcmascriptModuleResultBuilder {
 
     env_var_info_runtime: FxIndexMap<RcStr, EnvVarAccessMode>,
     env_var_info_runtime_all: bool,
+    runtime_capabilities: EcmascriptRuntimeCapabilities,
 
     #[cfg(debug_assertions)]
     ident: RcStr,
@@ -318,9 +321,14 @@ impl AnalyzeEcmascriptModuleResultBuilder {
             has_direct_eval: false,
             env_var_info_runtime: Default::default(),
             env_var_info_runtime_all: false,
+            runtime_capabilities: EcmascriptRuntimeCapabilities::empty(),
             #[cfg(debug_assertions)]
             ident: Default::default(),
         }
+    }
+
+    pub fn add_runtime_capabilities(&mut self, capabilities: EcmascriptRuntimeCapabilities) {
+        self.runtime_capabilities |= capabilities;
     }
 
     /// Takes over an already-populated path trie.
@@ -401,6 +409,10 @@ impl AnalyzeEcmascriptModuleResultBuilder {
         for pending in take(&mut self.pending_url_asset_references) {
             if skipped_url_spans.contains(&pending.span) {
                 continue;
+            }
+            self.add_runtime_capabilities(EcmascriptRuntimeCapabilities::RESOLVE_MODULE_ID_PATH);
+            if matches!(pending.url_rewrite_behavior, UrlRewriteBehavior::Relative) {
+                self.add_runtime_capabilities(EcmascriptRuntimeCapabilities::RELATIVE_URL);
             }
             let request = Request::parse(pending.pat).to_resolved().await?;
             self.add_reference_code_gen(
@@ -640,6 +652,7 @@ impl AnalyzeEcmascriptModuleResultBuilder {
             cjs_static_exports: self.cjs_static_exports,
             has_direct_eval: self.has_direct_eval,
             env_var_info,
+            runtime_capabilities: self.runtime_capabilities,
         })
     }
 }
@@ -691,6 +704,7 @@ struct AnalysisState<'a> {
     // the object allocation.
     first_webpack_exports_info: bool,
     module_fragments_enabled: bool,
+    load_by_url_is_js_only: bool,
     cjs_tree_shaking: bool,
     cross_module_constants: bool,
     lazy_compilation: bool,
@@ -892,6 +906,7 @@ async fn analyze_ecmascript_module_internal(
         *raw_module.compile_time_info,
         is_esm,
         options.enable_typeof_window_inlining,
+        options.extra_defines.map(|d| *d),
     )
     .to_resolved()
     .await?;
@@ -1048,6 +1063,7 @@ async fn analyze_ecmascript_module_internal(
             first_import_meta: true,
             first_webpack_exports_info: true,
             module_fragments_enabled: options.module_fragments_enabled,
+            load_by_url_is_js_only: options.load_by_url_is_js_only,
             cjs_tree_shaking: options.cjs_tree_shaking,
             cross_module_constants: options.cross_module_constants,
             lazy_compilation: options.lazy_compilation,
@@ -1741,6 +1757,8 @@ async fn analyze_ecmascript_module_internal(
                         ));
                     }
 
+                    analysis
+                        .add_runtime_capabilities(EcmascriptRuntimeCapabilities::RESOLVE_FILE_URL);
                     analysis.add_code_gen(ImportMetaRef::new(analysis.intern_path(&ast_path)));
                 }
             }
@@ -1768,6 +1786,7 @@ async fn compile_time_info_for_module_options(
     compile_time_info: Vc<CompileTimeInfo>,
     is_esm: bool,
     enable_typeof_window_inlining: Option<TypeofWindow>,
+    extra_defines: Option<ResolvedVc<CompileTimeDefines>>,
 ) -> Result<Vc<CompileTimeInfo>> {
     let compile_time_info = compile_time_info.await?;
     let free_var_references = compile_time_info.free_var_references;
@@ -1873,6 +1892,15 @@ async fn compile_time_info_for_module_options(
                 DefinableNameSegment::TypeOf,
             ])
             .or_insert(value.into());
+    }
+
+    if let Some(extra_defines) = extra_defines {
+        for (k, v) in &*extra_defines.await? {
+            free_var_references
+                .entry(k.clone())
+                .or_insert_with(|| FreeVarReference::Value(v.clone()));
+            defines.entry(k.clone()).or_insert_with(|| v.clone());
+        }
     }
 
     Ok(CompileTimeInfo {
@@ -2354,6 +2382,12 @@ async fn handle_dynamic_import_with_linked_args(
             None
         };
 
+        analysis.add_runtime_capabilities(
+            EcmascriptRuntimeCapabilities::ASYNC_LOADER | EcmascriptRuntimeCapabilities::LOAD_CHUNK,
+        );
+        if pat.has_dynamic_parts() {
+            analysis.add_runtime_capabilities(EcmascriptRuntimeCapabilities::MODULE_CONTEXT);
+        }
         analysis.add_reference_code_gen(
             EsmAsyncAssetReference::new(
                 origin,
@@ -2654,6 +2688,9 @@ where
                             )
                             .await?;
                         }
+                        analysis.add_runtime_capabilities(
+                            EcmascriptRuntimeCapabilities::WORKER_RUNTIME,
+                        );
                         analysis.add_reference_code_gen(
                             WorkerAssetReference::new_web_worker(
                                 origin,
@@ -2864,6 +2901,12 @@ where
                     None
                 };
 
+                if pat.has_dynamic_parts() {
+                    analysis.add_runtime_capabilities(
+                        EcmascriptRuntimeCapabilities::MODULE_CONTEXT
+                            | EcmascriptRuntimeCapabilities::ASYNC_LOADER,
+                    );
+                }
                 analysis.add_reference_code_gen(
                     CjsRequireAssetReference::new(
                         origin,
@@ -2923,6 +2966,12 @@ where
                     .await?,
                 );
 
+                if pat.has_dynamic_parts() {
+                    analysis.add_runtime_capabilities(
+                        EcmascriptRuntimeCapabilities::MODULE_CONTEXT
+                            | EcmascriptRuntimeCapabilities::ASYNC_LOADER,
+                    );
+                }
                 analysis.add_reference_code_gen(
                     CjsRequireAssetReference::new(
                         origin,
@@ -2995,6 +3044,12 @@ where
                     None
                 };
 
+                if pat.has_dynamic_parts() {
+                    analysis.add_runtime_capabilities(
+                        EcmascriptRuntimeCapabilities::MODULE_CONTEXT
+                            | EcmascriptRuntimeCapabilities::ASYNC_LOADER,
+                    );
+                }
                 analysis.add_reference_code_gen(
                     CjsRequireResolveAssetReference::new(
                         origin,
@@ -3095,6 +3150,10 @@ where
                 return Ok(());
             }
 
+            analysis.add_runtime_capabilities(
+                EcmascriptRuntimeCapabilities::MODULE_CONTEXT
+                    | EcmascriptRuntimeCapabilities::ASYNC_LOADER,
+            );
             analysis.add_reference_code_gen(
                 RequireContextAssetReference::new(
                     origin,
@@ -3928,6 +3987,8 @@ where
                             analysis.record_worker_url_var(var_id.clone(), span);
                         }
                     }
+                    analysis
+                        .add_runtime_capabilities(EcmascriptRuntimeCapabilities::WORKER_RUNTIME);
                     analysis.add_reference_code_gen(
                         ServiceWorkerAssetReference::new(
                             origin,
@@ -4408,6 +4469,11 @@ async fn handle_free_var_reference(
             ));
         }
         FreeVarReference::Member(key, value) => {
+            if key == "__turbopack_context__" && !(value == "L" && state.load_by_url_is_js_only) {
+                analysis.add_runtime_capabilities(EcmascriptRuntimeCapabilities::from_shortcut(
+                    value.as_str(),
+                ));
+            }
             analysis.add_code_gen(MemberReplacement::new(
                 key.clone(),
                 value.clone(),

@@ -300,6 +300,13 @@ impl ChunkableModule for EcmascriptClientReferenceModule {
 #[turbo_tasks::value_impl]
 impl EcmascriptChunkPlaceable for EcmascriptClientReferenceModule {
     #[turbo_tasks::function]
+    fn runtime_capabilities(
+        &self,
+    ) -> Vc<turbopack_ecmascript::runtime_functions::EcmascriptRuntimeCapabilities> {
+        turbopack_ecmascript::runtime_functions::EcmascriptRuntimeCapabilities::empty().cell()
+    }
+
+    #[turbo_tasks::function]
     fn get_exports(self: Vc<Self>) -> Vc<EcmascriptExports> {
         // Borrowed from the proxy module, a separate module identity, so they must not carry a
         // mangling decision — see `EcmascriptExports::borrowed`.

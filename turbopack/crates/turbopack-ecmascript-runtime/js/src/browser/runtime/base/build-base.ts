@@ -95,7 +95,9 @@ function registerChunk(registration: ChunkRegistration | RuntimeParams) {
       /* offset= */ 1
     )
     // Module factories are available as soon as their chunk registers.
-    registerLoadedJsChunk(chunk)
+    if (SUPPORT_WORKER_RUNTIME) {
+      registerLoadedJsChunk(chunk)
+    }
   }
 
   return BACKEND.registerChunk(chunk, runtimeParams)

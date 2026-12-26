@@ -255,6 +255,20 @@ pub enum CodeGen {
 }
 
 impl CodeGen {
+    pub async fn runtime_capabilities(
+        &self,
+    ) -> Result<crate::runtime_functions::EcmascriptRuntimeCapabilities> {
+        match self {
+            Self::AmdDefineWithDependenciesCodeGen(v) => v.runtime_capabilities().await,
+            Self::CollectReferenceCodeGen(v) => v.runtime_capabilities().await,
+            Self::CjsRequireAssetReferenceCodeGen(v) => v.runtime_capabilities().await,
+            Self::CjsRequireResolveAssetReferenceCodeGen(v) => v.runtime_capabilities().await,
+            Self::EsmAsyncAssetReferenceCodeGen(v) => v.runtime_capabilities().await,
+            Self::WorkerAssetReferenceCodeGen(v) => v.runtime_capabilities().await,
+            _ => Ok(crate::runtime_functions::EcmascriptRuntimeCapabilities::empty()),
+        }
+    }
+
     pub async fn code_generation(
         &self,
         trie: &AstPathTrie,

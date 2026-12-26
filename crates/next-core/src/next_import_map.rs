@@ -152,11 +152,16 @@ pub async fn get_next_client_import_map(
     provider_resolve_options: Option<ResolvedVc<ResolveOptions>>,
 ) -> Result<Vc<ImportMap>> {
     let mut import_map = ImportMap::empty();
+    let use_client_esm = !next_mode.await?.is_development();
 
-    import_map.insert_exact_alias(
-        rcstr!("next/image"),
-        request_to_import_mapping(project_path.clone(), rcstr!("next/dist/api/image")),
-    );
+    if use_client_esm {
+        insert_next_client_esm_aliases(&mut import_map, project_path.clone());
+    } else {
+        import_map.insert_exact_alias(
+            rcstr!("next/image"),
+            request_to_import_mapping(project_path.clone(), rcstr!("next/dist/api/image")),
+        );
+    }
 
     insert_next_shared_aliases(
         &mut import_map,
@@ -186,14 +191,15 @@ pub async fn get_next_client_import_map(
 
     match &ty {
         ClientContextType::Pages { .. } => {
-            // Resolve next/error to the ESM entry point so the bundler can
-            // tree-shake the error-boundary dependency chain from Pages
-            // Router bundles that only use the default Error component.
-            insert_exact_alias_or_js(
-                &mut import_map,
-                rcstr!("next/error"),
-                request_to_import_mapping(project_path.clone(), rcstr!("next/dist/api/error")),
-            );
+            // In production builds, `next/error` is already mapped to `next/dist/esm/api/error`
+            // by `insert_next_client_esm_aliases`. In development, keep the direct CJS entry.
+            if !use_client_esm {
+                insert_exact_alias_or_js(
+                    &mut import_map,
+                    rcstr!("next/error"),
+                    request_to_import_mapping(project_path.clone(), rcstr!("next/dist/api/error")),
+                );
+            }
         }
         ClientContextType::App { app_dir } => {
             let react_channel = if *next_config.use_react_experimental().await? {
@@ -272,12 +278,17 @@ pub async fn get_next_client_import_map(
                         .into(),
                 ),
             );
+            let dist_prefix = if use_client_esm {
+                "next/dist/esm"
+            } else {
+                "next/dist"
+            };
             insert_exact_alias_or_js(
                 &mut import_map,
                 rcstr!("next/head"),
                 request_to_import_mapping(
                     project_path.clone(),
-                    rcstr!("next/dist/client/components/noop-head"),
+                    format!("{dist_prefix}/client/components/noop-head").into(),
                 ),
             );
             insert_exact_alias_or_js(
@@ -285,7 +296,7 @@ pub async fn get_next_client_import_map(
                 rcstr!("next/dynamic"),
                 request_to_import_mapping(
                     project_path.clone(),
-                    rcstr!("next/dist/shared/lib/app-dynamic"),
+                    format!("{dist_prefix}/shared/lib/app-dynamic").into(),
                 ),
             );
             insert_exact_alias_or_js(
@@ -293,7 +304,7 @@ pub async fn get_next_client_import_map(
                 rcstr!("next/link"),
                 request_to_import_mapping(
                     project_path.clone(),
-                    rcstr!("next/dist/client/app-dir/link"),
+                    format!("{dist_prefix}/client/app-dir/link").into(),
                 ),
             );
             insert_exact_alias_or_js(
@@ -301,7 +312,7 @@ pub async fn get_next_client_import_map(
                 rcstr!("next/form"),
                 request_to_import_mapping(
                     project_path.clone(),
-                    rcstr!("next/dist/client/app-dir/form"),
+                    format!("{dist_prefix}/client/app-dir/form").into(),
                 ),
             );
         }
@@ -679,10 +690,15 @@ async fn insert_unsupported_node_internal_aliases(import_map: &mut ImportMap) ->
 
 pub async fn get_next_client_resolved_map(
     context_path: FileSystemPath,
-    _mode: NextMode,
+    mode: NextMode,
     expose_testing_api: bool,
     concurrent_router_queue: bool,
 ) -> Result<Vc<ResolvedMap>> {
+    let dist_prefix = if mode.is_development() {
+        "next/dist"
+    } else {
+        "next/dist/esm"
+    };
     // In the browser bundle, swap every module that has a `.browser` sibling (see
     // BROWSER_VARIANT_MODULES, generated from the filesystem) for that sibling. The default
     // module holds the full server logic, and bundling it would drag server-only modules
@@ -692,19 +708,19 @@ pub async fn get_next_client_resolved_map(
     // intercepts the relative import regardless of which module pulls it in. Not anchored to
     // any filesystem, so it matches wherever `next` resolves from (node_modules, pnpm store,
     // monorepo `packages/next`, or an additional root such as a global pnpm virtual store).
-    let mut glob_mappings = Vec::with_capacity(BROWSER_VARIANT_MODULES.len() + 1);
+    let mut glob_mappings = Vec::with_capacity(BROWSER_VARIANT_MODULES.len() + 3);
     for module in BROWSER_VARIANT_MODULES {
         glob_mappings.push((
             None,
             Glob::new(
-                format!("**/next/dist/{module}.js").into(),
+                format!("**/next/dist/{{,esm/}}{module}.js").into(),
                 GlobOptions::default(),
             )
             .to_resolved()
             .await?,
             request_to_import_mapping(
                 context_path.clone(),
-                format!("next/dist/{module}.browser").into(),
+                format!("{dist_prefix}/{module}.browser").into(),
             ),
         ));
     }
@@ -718,16 +734,21 @@ pub async fn get_next_client_resolved_map(
         glob_mappings.push((
             None,
             Glob::new(
-                rcstr!("**/next/dist/client/components/segment-cache/navigation-testing-lock.js"),
+                rcstr!(
+                    "**/next/dist/{,esm/}client/components/segment-cache/navigation-testing-lock.\
+                     js"
+                ),
                 GlobOptions::default(),
             )
             .to_resolved()
             .await?,
             request_to_import_mapping(
                 context_path.clone(),
-                rcstr!(
-                    "next/dist/client/components/segment-cache/navigation-testing-lock.disabled"
-                ),
+                format!(
+                    "{dist_prefix}/client/components/segment-cache/navigation-testing-lock.\
+                     disabled"
+                )
+                .into(),
             ),
         ));
     }
@@ -741,27 +762,27 @@ pub async fn get_next_client_resolved_map(
         glob_mappings.push((
             None,
             Glob::new(
-                rcstr!("**/next/dist/client/components/navigator.js"),
+                rcstr!("**/next/dist/{,esm/}client/components/navigator.js"),
                 GlobOptions::default(),
             )
             .to_resolved()
             .await?,
             request_to_import_mapping(
                 context_path.clone(),
-                rcstr!("next/dist/client/components/concurrent-router-queue"),
+                format!("{dist_prefix}/client/components/concurrent-router-queue").into(),
             ),
         ));
         glob_mappings.push((
             None,
             Glob::new(
-                rcstr!("**/next/dist/client/app-call-server.js"),
+                rcstr!("**/next/dist/{,esm/}client/app-call-server.js"),
                 GlobOptions::default(),
             )
             .to_resolved()
             .await?,
             request_to_import_mapping(
                 context_path.clone(),
-                rcstr!("next/dist/client/concurrent-call-server"),
+                format!("{dist_prefix}/client/concurrent-call-server").into(),
             ),
         ));
     }
@@ -1397,7 +1418,7 @@ async fn insert_next_shared_aliases(
             request_to_import_mapping(project_path.clone(), loader_file.clone()),
         );
 
-        if is_runtime_edge {
+        if is_runtime_edge || matches!(ty, ContextType::Client(_)) {
             import_map.insert_exact_alias(
                 rcstr!("next/dist/esm/shared/lib/image-loader"),
                 request_to_import_mapping(project_path.clone(), loader_file),
@@ -1603,6 +1624,40 @@ fn insert_wildcard_alias_map(
     for (pattern, request) in map {
         import_map.insert_wildcard_alias(
             pattern,
+            request_to_import_mapping(project_path.clone(), request),
+        );
+    }
+}
+
+/// Alias public Next.js client API entrypoints (`next/*`) to `next/dist/esm/api/*`
+/// so Turbopack can tree-shake, scope-hoist, and mangle exports without SWC CJS boilerplate.
+/// Direct `next/dist/{api,client,shared,lib,pages}/*` imports are canonicalized by
+/// `NextClientEsmResolvePlugin` (after checking issuer exclusions and file existence), and
+/// CommonJS `require(...)` callers of default-export entrypoints are bridged back to their
+/// default export by the same plugin.
+fn insert_next_client_esm_aliases(import_map: &mut ImportMap, project_path: FileSystemPath) {
+    for (name, request) in fxindexmap! {
+        rcstr!("app") => rcstr!("next/dist/esm/api/app"),
+        rcstr!("client") => rcstr!("next/dist/esm/api/client"),
+        rcstr!("compat/router") => rcstr!("next/dist/esm/api/compat-router"),
+        rcstr!("constants") => rcstr!("next/dist/esm/api/constants-client"),
+        rcstr!("document") => rcstr!("next/dist/esm/api/document"),
+        rcstr!("dynamic") => rcstr!("next/dist/esm/api/dynamic"),
+        rcstr!("error") => rcstr!("next/dist/esm/api/error"),
+        rcstr!("form") => rcstr!("next/dist/esm/api/form"),
+        rcstr!("head") => rcstr!("next/dist/esm/api/head"),
+        rcstr!("image") => rcstr!("next/dist/esm/api/image"),
+        rcstr!("legacy/image") => rcstr!("next/dist/esm/client/legacy/image"),
+        rcstr!("link") => rcstr!("next/dist/esm/api/link"),
+        rcstr!("navigation") => rcstr!("next/dist/esm/api/navigation-client"),
+        rcstr!("offline") => rcstr!("next/dist/esm/api/offline"),
+        rcstr!("router") => rcstr!("next/dist/esm/api/router"),
+        rcstr!("script") => rcstr!("next/dist/esm/api/script"),
+        rcstr!("web-vitals") => rcstr!("next/dist/esm/api/web-vitals"),
+    } {
+        insert_exact_alias_or_js(
+            import_map,
+            format!("next/{name}").into(),
             request_to_import_mapping(project_path.clone(), request),
         );
     }

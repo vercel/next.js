@@ -348,6 +348,27 @@ pub struct WorkerAssetReferenceCodeGen {
 }
 
 impl WorkerAssetReferenceCodeGen {
+    pub async fn runtime_capabilities(
+        &self,
+    ) -> Result<crate::runtime_functions::EcmascriptRuntimeCapabilities> {
+        let reference = self.reference.await?;
+        let request = match &reference.request {
+            WorkerRequest::Url(request) => **request,
+            WorkerRequest::Pattern { path, .. } => Request::parse(path.owned().await?),
+        };
+        let mut caps = crate::runtime_functions::EcmascriptRuntimeCapabilities::WORKER_RUNTIME;
+        if crate::references::pattern_mapping::pattern_mapping_uses_module_context(
+            request,
+            self.reference.resolve_reference().await?,
+        )
+        .await?
+        {
+            caps |= crate::runtime_functions::EcmascriptRuntimeCapabilities::MODULE_CONTEXT
+                | crate::runtime_functions::EcmascriptRuntimeCapabilities::ASYNC_LOADER;
+        }
+        Ok(caps)
+    }
+
     pub async fn code_generation(
         &self,
         trie: &AstPathTrie,

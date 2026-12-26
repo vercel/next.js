@@ -132,6 +132,34 @@ impl AmdDefineWithDependenciesCodeGen {
         }
     }
 
+    pub async fn runtime_capabilities(
+        &self,
+    ) -> Result<crate::runtime_functions::EcmascriptRuntimeCapabilities> {
+        for element in &self.dependencies_requests {
+            if let AmdDefineDependencyElement::Request { request, .. } = element {
+                let resolve_result = cjs_resolve(
+                    *self.origin,
+                    **request,
+                    CommonJsReferenceSubType::Undefined,
+                    Some(self.issue_source),
+                    self.error_mode,
+                );
+                if crate::references::pattern_mapping::pattern_mapping_uses_module_context(
+                    **request,
+                    resolve_result,
+                )
+                .await?
+                {
+                    return Ok(
+                        crate::runtime_functions::EcmascriptRuntimeCapabilities::MODULE_CONTEXT
+                            | crate::runtime_functions::EcmascriptRuntimeCapabilities::ASYNC_LOADER,
+                    );
+                }
+            }
+        }
+        Ok(crate::runtime_functions::EcmascriptRuntimeCapabilities::empty())
+    }
+
     pub async fn code_generation(
         &self,
         _trie: &AstPathTrie,
