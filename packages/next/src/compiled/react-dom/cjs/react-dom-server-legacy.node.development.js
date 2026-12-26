@@ -4254,9 +4254,6 @@
       null === thenableState && (thenableState = []);
       return trackUsedThenable(thenableState, thenable, index);
     }
-    function unsupportedRefresh() {
-      throw Error("Cache cannot be refreshed during server rendering.");
-    }
     function disabledLog() {}
     function disableLogs() {
       if (0 === disabledDepth) {
@@ -4645,7 +4642,12 @@
       this.onFatalError = void 0 === onFatalError ? noop : onFatalError;
       this.renderLifetimeController = null;
       this.formState = void 0 === formState ? null : formState;
-      this.didWarnForKey = this.requestContext = null;
+      this.dispatcher = DefaultAsyncDispatcher;
+      this.cache = null;
+      resumableState = localContext;
+      this.requestContext =
+        null === resumableState ? null : resumableState.capture(this);
+      this.didWarnForKey = null;
     }
     function createRequest(
       children,
@@ -4709,6 +4711,15 @@
       pushComponentStack(children);
       resumableState.pingedTasks.push(children);
       return resumableState;
+    }
+    function resolveRequest() {
+      if (currentRequest) return currentRequest;
+      var context = localContext;
+      return null !== context &&
+        (context = context.getStore()) &&
+        context.dispatcher === DefaultAsyncDispatcher
+        ? context
+        : null;
     }
     function pingTask(request, task) {
       request.pingedTasks.push(task);
@@ -9745,7 +9756,7 @@
       f: previousDispatcher.f,
       r: previousDispatcher.r,
       D: function (href) {
-        var request = currentRequest ? currentRequest : null;
+        var request = resolveRequest();
         if (request) {
           var resumableState = request.resumableState,
             renderState = request.renderState;
@@ -9778,7 +9789,7 @@
         } else previousDispatcher.D(href);
       },
       C: function (href, crossOrigin) {
-        var request = currentRequest ? currentRequest : null;
+        var request = resolveRequest();
         if (request) {
           var resumableState = request.resumableState,
             renderState = request.renderState;
@@ -9832,7 +9843,7 @@
         } else previousDispatcher.C(href, crossOrigin);
       },
       L: function (href, as, options) {
-        var request = currentRequest ? currentRequest : null;
+        var request = resolveRequest();
         if (request) {
           var resumableState = request.resumableState,
             renderState = request.renderState;
@@ -9954,7 +9965,7 @@
         } else previousDispatcher.L(href, as, options);
       },
       m: function (href, options) {
-        var request = currentRequest ? currentRequest : null;
+        var request = resolveRequest();
         if (request) {
           var resumableState = request.resumableState,
             renderState = request.renderState;
@@ -9994,7 +10005,7 @@
         } else previousDispatcher.m(href, options);
       },
       X: function (src, options) {
-        var request = currentRequest ? currentRequest : null;
+        var request = resolveRequest();
         if (request) {
           var resumableState = request.resumableState,
             renderState = request.renderState;
@@ -10020,7 +10031,7 @@
         } else previousDispatcher.X(src, options);
       },
       S: function (href, precedence, options) {
-        var request = currentRequest ? currentRequest : null;
+        var request = resolveRequest();
         if (request) {
           var resumableState = request.resumableState,
             renderState = request.renderState;
@@ -10064,7 +10075,7 @@
         } else previousDispatcher.S(href, precedence, options);
       },
       M: function (src, options) {
-        var request = currentRequest ? currentRequest : null;
+        var request = resolveRequest();
         if (request) {
           var resumableState = request.resumableState,
             renderState = request.renderState;
@@ -10401,22 +10412,12 @@
             data[i] = REACT_MEMO_CACHE_SENTINEL;
           return data;
         },
-        useCacheRefresh: function () {
-          return unsupportedRefresh;
-        },
         useEffectEvent: function () {
           return throwOnUseEffectEventCall;
         }
       },
       currentResumableState = null,
       DefaultAsyncDispatcher = {
-        getCacheForType: function () {
-          throw Error("Not implemented.");
-        },
-        cacheSignal: function () {
-          throw Error("Not implemented.");
-        },
-        units: null,
         getOwner: function () {
           return null === currentTaskInDEV
             ? null
@@ -10484,6 +10485,7 @@
       POSTPONED = 5,
       CLOSED = 13,
       RENDER_ENDED = "The render ended.",
+      localContext = null,
       currentRequest = null,
       didWarnAboutBadClass = {},
       didWarnAboutContextTypes = {},
@@ -10510,5 +10512,5 @@
         'The server used "renderToString" which does not support Suspense. If you intended for this Suspense boundary to render the fallback content on the server consider throwing an Error somewhere within the Suspense boundary. If you intended to have the server wait for the suspended component please switch to "renderToPipeableStream" which supports Suspense on the server'
       );
     };
-    exports.version = "19.3.0-canary-a1612768-20261130";
+    exports.version = "19.3.0-canary-e1dc39a0-20261216";
   })();

@@ -3846,9 +3846,6 @@ function unwrapThenable(thenable) {
   null === thenableState && (thenableState = []);
   return trackUsedThenable(thenableState, thenable, index);
 }
-function unsupportedRefresh() {
-  throw Error(formatProdErrorMessage(393));
-}
 var HooksDispatcher = {
     readContext: function (context) {
       return context._currentValue;
@@ -3925,23 +3922,12 @@ var HooksDispatcher = {
         data[i] = REACT_MEMO_CACHE_SENTINEL;
       return data;
     },
-    useCacheRefresh: function () {
-      return unsupportedRefresh;
-    },
     useEffectEvent: function () {
       return throwOnUseEffectEventCall;
     }
   },
   currentResumableState = null,
-  DefaultAsyncDispatcher = {
-    getCacheForType: function () {
-      throw Error(formatProdErrorMessage(248));
-    },
-    cacheSignal: function () {
-      throw Error(formatProdErrorMessage(248));
-    },
-    units: null
-  },
+  DefaultAsyncDispatcher = {},
   prefix,
   suffix;
 function describeBuiltInComponentFrame(name) {
@@ -4276,7 +4262,8 @@ function RequestInstance(
   this.onFatalError = void 0 === onFatalError ? noop : onFatalError;
   this.renderLifetimeController = null;
   this.formState = void 0 === formState ? null : formState;
-  this.requestContext = null;
+  this.dispatcher = DefaultAsyncDispatcher;
+  this.requestContext = this.cache = null;
 }
 function createRequest(
   children,
@@ -7699,12 +7686,12 @@ function getPostponedState(request) {
 }
 function ensureCorrectIsomorphicReactVersion() {
   var isomorphicReactPackageVersion = React.version;
-  if ("19.3.0-canary-a1612768-20261130" !== isomorphicReactPackageVersion)
+  if ("19.3.0-canary-e1dc39a0-20261216" !== isomorphicReactPackageVersion)
     throw Error(
       formatProdErrorMessage(
         527,
         isomorphicReactPackageVersion,
-        "19.3.0-canary-a1612768-20261130"
+        "19.3.0-canary-e1dc39a0-20261216"
       )
     );
 }
@@ -7908,4 +7895,4 @@ exports.resumeAndPrerender = function (children, postponedState, options) {
     startWork(request);
   });
 };
-exports.version = "19.3.0-canary-a1612768-20261130";
+exports.version = "19.3.0-canary-e1dc39a0-20261216";

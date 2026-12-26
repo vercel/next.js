@@ -261,12 +261,6 @@ function lazyInitializer(payload) {
   if (1 === payload._status) return payload._result.default;
   throw payload._result;
 }
-function createCacheRoot() {
-  return new WeakMap();
-}
-function createCacheNode() {
-  return { s: 0, v: void 0, o: null, p: null, u: null };
-}
 var Children = {
   map: mapChildren,
   forEach: function (children, forEachFunc, forEachContext) {
@@ -309,46 +303,16 @@ exports.__SERVER_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE =
 exports.cache = function (fn) {
   return function () {
     var dispatcher = ReactSharedInternals.A;
-    if (!dispatcher) return fn.apply(null, arguments);
-    var fnMap = dispatcher.getCacheForType(createCacheRoot);
-    dispatcher = fnMap.get(fn);
-    void 0 === dispatcher &&
-      ((dispatcher = createCacheNode()), fnMap.set(fn, dispatcher));
-    fnMap = 0;
-    for (var l = arguments.length; fnMap < l; fnMap++) {
-      var arg = arguments[fnMap];
-      if (
-        "function" === typeof arg ||
-        ("object" === typeof arg && null !== arg)
-      ) {
-        var objectCache = dispatcher.o;
-        null === objectCache && (dispatcher.o = objectCache = new WeakMap());
-        dispatcher = objectCache.get(arg);
-        void 0 === dispatcher &&
-          ((dispatcher = createCacheNode()), objectCache.set(arg, dispatcher));
-      } else
-        (objectCache = dispatcher.p),
-          null === objectCache && (dispatcher.p = objectCache = new Map()),
-          (dispatcher = objectCache.get(arg)),
-          void 0 === dispatcher &&
-            ((dispatcher = createCacheNode()),
-            objectCache.set(arg, dispatcher));
-    }
-    if (1 === dispatcher.s) return dispatcher.v;
-    if (2 === dispatcher.s) throw dispatcher.v;
-    try {
-      var result = fn.apply(null, arguments);
-      fnMap = dispatcher;
-      fnMap.s = 1;
-      return (fnMap.v = result);
-    } catch (error) {
-      throw ((result = dispatcher), (result.s = 2), (result.v = error), error);
-    }
+    return null === dispatcher || void 0 === dispatcher.cache
+      ? fn.apply(null, arguments)
+      : dispatcher.cache(fn, arguments);
   };
 };
 exports.cacheSignal = function () {
   var dispatcher = ReactSharedInternals.A;
-  return dispatcher ? dispatcher.cacheSignal() : null;
+  return null === dispatcher || void 0 === dispatcher.cacheSignal
+    ? null
+    : dispatcher.cacheSignal();
 };
 exports.captureOwnerStack = function () {
   return null;
@@ -433,4 +397,4 @@ exports.useId = function () {
 exports.useMemo = function (create, deps) {
   return ReactSharedInternals.H.useMemo(create, deps);
 };
-exports.version = "19.3.0-canary-a1612768-20261130";
+exports.version = "19.3.0-canary-e1dc39a0-20261216";
