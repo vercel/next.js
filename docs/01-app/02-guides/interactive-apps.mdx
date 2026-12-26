@@ -289,7 +289,7 @@ The `data-pending` attribute on the `ChipGroup` root element lets ancestor compo
 
 The "Frontend" chip now highlights on the current frame. The board dims while the filtered data loads, then updates with the filtered tasks.
 
-> **Good to know:** If the filter chips are rendered as [`<Link>`](/docs/app/api-reference/components/link) components instead, [`useLinkStatus`](/docs/app/api-reference/functions/use-link-status) is an alternative for showing a pending state on the link itself. To highlight the selected chip on click, [set the optimistic value in `onNavigate`](/docs/app/api-reference/components/link#updating-the-selected-link-immediately).
+> **Good to know:** If the filter chips are rendered as [`<Link>`](/docs/app/api-reference/components/link) components instead, [`useLinkStatus`](/docs/app/api-reference/functions/use-link-status) is an alternative for showing a pending state on the link itself. To highlight the selected chip on click instead, [set the optimistic value in `onNavigate`](/docs/app/api-reference/components/link#showing-feedback-when-search-params-change).
 
 ### Step 4: Add comments with instant feedback
 

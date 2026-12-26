@@ -643,9 +643,16 @@ export function Links() {
 }
 ```
 
-### Updating the selected link immediately
+In a layout, you can also use [`useSelectedLayoutSegment()`](/docs/app/api-reference/functions/use-selected-layout-segment) to check which segment below it is active.
 
-When links change the [search params](/docs/app/api-reference/file-conventions/page#searchparams-optional) of the current page, such as filters or tabs, the selected link updates when the new content is ready. To update it on click, set a [`useOptimistic`](https://react.dev/reference/react/useOptimistic) value in [`onNavigate`](#onnavigate), inside [`startTransition`](https://react.dev/reference/react/startTransition):
+### Showing feedback when search params change
+
+A navigation that only updates [search params](/docs/app/api-reference/file-conventions/page#searchparams-optional), such as a filter or a tab, can keep the current page visible until the new content is ready. The active link changes at the same time. To respond to the click right away, you can either:
+
+- Show a pending state on the clicked link with [`useLinkStatus`](/docs/app/api-reference/functions/use-link-status). The previous link stays active until the new content is ready.
+- Mark the clicked link as active immediately with [`useOptimistic`](https://react.dev/reference/react/useOptimistic).
+
+For the second option, set the optimistic value in [`onNavigate`](#onnavigate), inside a transition:
 
 ```tsx filename="app/ui/category-links.tsx" switcher
 'use client'
@@ -668,7 +675,7 @@ export function CategoryLinks({
         <Link
           key={category}
           href={`/products?category=${category}`}
-          aria-current={category === optimisticSelected ? 'page' : undefined}
+          aria-current={category === optimisticSelected ? 'true' : undefined}
           onNavigate={() => {
             startTransition(() => {
               setOptimisticSelected(category)
@@ -698,7 +705,7 @@ export function CategoryLinks({ categories, selected }) {
         <Link
           key={category}
           href={`/products?category=${category}`}
-          aria-current={category === optimisticSelected ? 'page' : undefined}
+          aria-current={category === optimisticSelected ? 'true' : undefined}
           onNavigate={() => {
             startTransition(() => {
               setOptimisticSelected(category)
@@ -713,7 +720,7 @@ export function CategoryLinks({ categories, selected }) {
 }
 ```
 
-The page passes the current `category` search param as `selected`. The optimistic value applies until the navigation completes, then `selected` takes over. `<Link>` still performs the navigation, so you don't need to call `preventDefault()` or `router.push()`.
+The page passes the current `category` search param as `selected`. The optimistic value applies until the navigation completes. `<Link>` still handles the navigation, so you don't need to call `preventDefault()` or `router.push()`.
 
 </AppOnly>
 
