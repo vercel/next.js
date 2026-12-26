@@ -12,8 +12,11 @@ jest.mock('next/dist/compiled/cross-spawn', () => ({
   default: (...args: unknown[]) => mockSpawn(...args),
 }))
 
-const { getTypeScriptPackageInfo, runTypeScriptCli } =
-  require('./runTypeScriptCli') as typeof import('./runTypeScriptCli')
+const {
+  getTypeScriptConfigurationCli,
+  getTypeScriptPackageInfo,
+  runTypeScriptCli,
+} = require('./runTypeScriptCli') as typeof import('./runTypeScriptCli')
 
 function createTypeScriptFixture({
   packageJson,
@@ -357,4 +360,40 @@ describe('runTypeScriptCli', () => {
     })
     expectListenersRestored()
   })
+
+  it.each([
+    ['7.0.2', []],
+    ['7.1.1-rc', ['--runExternalCode']],
+  ])(
+    'reads the config with --showConfig on TypeScript %s',
+    async (typescriptVersion, extraArgs) => {
+      const resultPromise = getTypeScriptConfigurationCli({
+        baseDir: '/project',
+        tsConfigPath: '/project/tsconfig.json',
+        tscPath: '/project/node_modules/typescript/lib/tsc.js',
+        typescriptVersion,
+      })
+
+      expect(mockSpawn).toHaveBeenCalledWith(
+        process.execPath,
+        [
+          '/project/node_modules/typescript/lib/tsc.js',
+          '--showConfig',
+          '--project',
+          '/project/tsconfig.json',
+          '--pretty',
+          'false',
+          ...extraArgs,
+        ],
+        expect.anything()
+      )
+
+      child.stdout.write('{"compilerOptions":{"strict":true}}')
+      child.emit('close', 0, null)
+
+      await expect(resultPromise).resolves.toEqual({
+        compilerOptions: { strict: true },
+      })
+    }
+  )
 })
