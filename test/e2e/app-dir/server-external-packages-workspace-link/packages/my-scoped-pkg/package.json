@@ -1,0 +1,9 @@
+{
+  "name": "@my-scope/my-scoped-pkg",
+  "version": "1.0.0",
+  "private": true,
+  "exports": {
+    ".": "./index.js",
+    "./sub": "./sub.js"
+  }
+}

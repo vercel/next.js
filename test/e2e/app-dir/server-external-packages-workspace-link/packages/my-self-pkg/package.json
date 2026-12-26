@@ -1,0 +1,12 @@
+{
+  "name": "my-self-pkg",
+  "version": "1.0.0",
+  "private": true,
+  "exports": {
+    ".": "./index.js",
+    "./value": "./value.js"
+  },
+  "dependencies": {
+    "my-self-pkg": "workspace:my-real-pkg@*"
+  }
+}
