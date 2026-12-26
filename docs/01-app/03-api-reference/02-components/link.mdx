@@ -645,84 +645,14 @@ export function Links() {
 
 In a layout, you can also use [`useSelectedLayoutSegment()`](/docs/app/api-reference/functions/use-selected-layout-segment) to check which segment below it is active.
 
-### Showing feedback when search params change
+### Updating search params
 
-A navigation that only updates [search params](/docs/app/api-reference/file-conventions/page#searchparams-optional), such as a filter or a tab, can keep the current page visible until the new content is ready. The active link changes at the same time. To respond to the click right away, you can either:
+A navigation that only updates [search params](/docs/app/api-reference/file-conventions/page#searchparams-optional), such as a filter or a tab, can keep the current page visible until the new content is ready. You can use a `<Link>` or a button for it, depending on the interaction:
 
-- Show a pending state on the clicked link with [`useLinkStatus`](/docs/app/api-reference/functions/use-link-status). The previous link stays active until the new content is ready.
-- Mark the clicked link as active immediately with [`useOptimistic`](https://react.dev/reference/react/useOptimistic).
+- Use `<Link>` when each option has its own URL that is worth [prefetching](#prefetch). With `prefetch={true}`, static or cached content that depends on the search params can load before the click. Read the active option with [`useSearchParams()`](/docs/app/api-reference/functions/use-search-params), and use [`useLinkStatus`](/docs/app/api-reference/functions/use-link-status) to show a pending state on the clicked link.
+- Use a button that calls [`router.push()`](/docs/app/api-reference/functions/use-router) when the control needs its own client logic, such as combining several filters. See [pending feedback](/docs/app/guides/interactive-apps#step-3-filter-with-pending-feedback) for an example.
 
-For the second option, set the optimistic value in [`onNavigate`](#onnavigate), inside a transition:
-
-```tsx filename="app/ui/category-links.tsx" switcher
-'use client'
-
-import Link from 'next/link'
-import { startTransition, useOptimistic } from 'react'
-
-export function CategoryLinks({
-  categories,
-  selected,
-}: {
-  categories: string[]
-  selected: string
-}) {
-  const [optimisticSelected, setOptimisticSelected] = useOptimistic(selected)
-
-  return (
-    <nav>
-      {categories.map((category) => (
-        <Link
-          key={category}
-          href={`/products?category=${category}`}
-          aria-current={category === optimisticSelected ? 'true' : undefined}
-          onNavigate={() => {
-            startTransition(() => {
-              setOptimisticSelected(category)
-            })
-          }}
-        >
-          {category}
-        </Link>
-      ))}
-    </nav>
-  )
-}
-```
-
-```jsx filename="app/ui/category-links.js" switcher
-'use client'
-
-import Link from 'next/link'
-import { startTransition, useOptimistic } from 'react'
-
-export function CategoryLinks({ categories, selected }) {
-  const [optimisticSelected, setOptimisticSelected] = useOptimistic(selected)
-
-  return (
-    <nav>
-      {categories.map((category) => (
-        <Link
-          key={category}
-          href={`/products?category=${category}`}
-          aria-current={category === optimisticSelected ? 'true' : undefined}
-          onNavigate={() => {
-            startTransition(() => {
-              setOptimisticSelected(category)
-            })
-          }}
-        >
-          {category}
-        </Link>
-      ))}
-    </nav>
-  )
-}
-```
-
-The page passes the current `category` search param as `selected`. The optimistic value applies until the navigation completes. `<Link>` still handles the navigation, so you don't need to call `preventDefault()` or `router.push()`.
-
-For buttons that navigate with [`router.push()`](/docs/app/api-reference/functions/use-router), see [pending feedback](/docs/app/guides/interactive-apps#step-3-filter-with-pending-feedback).
+To mark a link as active before the navigation completes, set a [`useOptimistic`](https://react.dev/reference/react/useOptimistic) value inside `startTransition` in [`onNavigate`](#onnavigate). `<Link>` still handles the navigation, so you don't need to call `preventDefault()` or `router.push()`.
 
 </AppOnly>
 
