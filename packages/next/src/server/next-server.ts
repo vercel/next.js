@@ -1,4 +1,5 @@
 import './node-environment'
+import { canDeferServerResponseHeaders } from './node-environment-baseline'
 import type { NativeRouteManager } from './lib/native-route.external'
 import './require-hook'
 import './node-polyfill-crypto'
@@ -126,7 +127,7 @@ import type { ServerOnInstrumentationRequestError } from './app-render/types'
 import type { PrefetchHints } from '../shared/lib/app-router-types'
 import { RouteKind } from './route-kind'
 import { InvariantError } from '../shared/lib/invariant-error'
-import { AwaiterOnce } from './after/awaiter'
+import { createDeferredCloseAwaiter } from './after/awaiter'
 import { AsyncCallbackSet } from './lib/async-callback-set'
 import {
   initializeCacheHandlers,
@@ -588,26 +589,72 @@ export default class NextNodeServer extends BaseServer<
   private readonly routeModules = new Map<string, GenericComponentMod>()
 
   /** @internal Invoke the selected Node entrypoint with this server's request lifecycle. */
-  public async invokeRouteModule(
+  public invokeRouteModule(
     filename: string,
     req: IncomingMessage,
     res: ServerResponse,
     requestMeta: RequestMeta
-  ) {
-    // App Routes invoked here skip renderToResponseWithComponents. Apply the
-    // same Vary and Next-URL policy before user code observes the request.
+  ): Promise<void | null> {
+    const entry = this.routeModules.get(filename)
+    if (!entry) {
+      return this.invokeRouteModuleCold(filename, req, res, requestMeta)
+    }
+    try {
+      // App Routes invoked here skip renderToResponseWithComponents. Compute
+      // the same Vary and Next-URL policy without mutating `res` eagerly so
+      // buffered responses can pass `Vary` directly to `writeHead()`. Keep
+      // eager header mutation for custom servers and whenever native
+      // ServerResponse identity or absence of header-observing instrumentation
+      // (including --require / --import preloads) cannot be established.
+      if (
+        requestMeta.match?.definition.kind === RouteKind.APP_ROUTE &&
+        requestMeta.invokePath
+      ) {
+        if (
+          !this.serverOptions.customServer &&
+          canDeferServerResponseHeaders(res)
+        ) {
+          requestMeta.defaultVaryHeader = this.resolveAppRouteVaryHeader(
+            req,
+            requestMeta.invokePath
+          )
+        } else {
+          this.setVaryHeader(req, res, true, requestMeta.invokePath)
+        }
+      }
+      return entry.handler(req, res, {
+        requestMeta,
+        waitUntil: this.getWaitUntil(),
+      })
+    } catch (err) {
+      const vary = requestMeta.defaultVaryHeader
+      if (vary !== undefined) {
+        requestMeta.defaultVaryHeader = undefined
+        if (!res.headersSent) {
+          res.appendHeader('vary', vary)
+        }
+      }
+      return Promise.reject(err)
+    }
+  }
+
+  private async invokeRouteModuleCold(
+    filename: string,
+    req: IncomingMessage,
+    res: ServerResponse,
+    requestMeta: RequestMeta
+  ): Promise<void | null> {
     if (
       requestMeta.match?.definition.kind === RouteKind.APP_ROUTE &&
       requestMeta.invokePath
     ) {
       this.setVaryHeader(req, res, true, requestMeta.invokePath)
     }
-    let entry = this.routeModules.get(filename)
-    if (!entry) {
-      entry = await new NodeModuleLoader().load<GenericComponentMod>(filename)
-      if (!this.isDev && !this.minimalMode) {
-        this.routeModules.set(filename, entry)
-      }
+    const entry = await new NodeModuleLoader().load<GenericComponentMod>(
+      filename
+    )
+    if (!this.isDev && !this.minimalMode) {
+      this.routeModules.set(filename, entry)
     }
     return entry.handler(req, res, {
       requestMeta,
@@ -2390,11 +2437,13 @@ export default class NextNodeServer extends BaseServer<
       )
     }
 
-    const awaiter = new AwaiterOnce({ onError: console.error })
+    const { waitUntil, awaiting } = createDeferredCloseAwaiter({
+      onError: console.error,
+    })
 
     // TODO(after): warn if the process exits before these are awaited
-    this.onServerClose(() => awaiter.awaiting())
+    this.onServerClose(awaiting)
 
-    return awaiter.waitUntil
+    return waitUntil
   }
 }

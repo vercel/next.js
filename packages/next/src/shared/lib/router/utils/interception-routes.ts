@@ -117,6 +117,11 @@ function isRoutePatternCovered(route: string, ordinaryRoutes: RoutePattern[]) {
 }
 
 export function isInterceptionRouteAppPath(path: string): boolean {
+  // Every marker in INTERCEPTION_ROUTE_MARKERS begins with '(.', so paths
+  // without it cannot contain an interception segment.
+  if (path.indexOf('(.') === -1) {
+    return false
+  }
   // TODO-APP: add more serious validation
   return (
     path

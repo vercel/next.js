@@ -1,4 +1,5 @@
 import { createPromiseWithResolvers } from '../../shared/lib/promise-with-resolvers'
+import { createDeferredCloseAwaiter } from './awaiter'
 import { AsyncLocalStorage } from 'async_hooks'
 
 import type { WorkStore } from '../app-render/work-async-storage.external'
@@ -891,6 +892,133 @@ describe('AfterContext', () => {
       expect(flushed).not.toBe(false)
       await flushed
       expect(write).toHaveBeenCalledTimes(1)
+    })
+
+    it('keeps graceful shutdown waiting on real AwaiterOnce until open responses close and finish late revalidations', async () => {
+      const errors: unknown[] = []
+      const { waitUntil, awaiting } = createDeferredCloseAwaiter({
+        onError: (err) => errors.push(err),
+      })
+
+      // 1. Clean request closes and allows shutdown to settle with zero waitUntil errors.
+      const cleanClose = createOnClose()
+      const cleanAfter = new AfterContext({
+        waitUntil,
+        onClose: cleanClose.onClose,
+        onTaskError: undefined,
+      })
+      const cleanStore = createMockWorkStore(cleanAfter)
+      expect(cleanAfter.executeRevalidations(cleanStore)).toBe(false)
+
+      // 2. Second request remains open when shutdown begins concurrently (custom server pattern),
+      //    then queues a late revalidation before closing.
+      let observedStore: WorkStore | undefined
+      const lateClose = createOnClose()
+      const lateAfter = new AfterContext({
+        waitUntil,
+        onClose: lateClose.onClose,
+        onTaskError: undefined,
+      })
+      const lateWrite = createPromiseWithResolvers<void>()
+      const lateStore = createMockWorkStore(lateAfter, {
+        incrementalCache: {
+          revalidateTag: async () => {
+            observedStore = workAsyncStorage.getStore()
+            await lateWrite.promise
+          },
+        },
+      })
+      workAsyncStorage.run(lateStore, () => {
+        expect(lateAfter.executeRevalidations(lateStore)).toBe(false)
+      })
+
+      let shutdownResolved = false
+      const shutdownPromise = awaiting().then(() => {
+        shutdownResolved = true
+      })
+
+      cleanClose.triggerOnClose()
+      await waitForCallbackQueue()
+      // Still blocked because `lateClose` has not fired yet.
+      expect(shutdownResolved).toBe(false)
+
+      lateStore.pendingRevalidatedTags = [{ tag: 'late-tag', revalidatedAt: 1 }]
+      lateClose.triggerOnClose()
+      await waitForCallbackQueue()
+      // Still blocked because `lateWrite` registered at close has not settled yet.
+      expect(observedStore).toBe(lateStore)
+      expect(shutdownResolved).toBe(false)
+
+      lateWrite.resolve()
+      await shutdownPromise
+      expect(shutdownResolved).toBe(true)
+      expect(errors).toEqual([])
+    })
+
+    it('captures proxy preflight throws inside error handling and registration ALS context on both eager and deferred paths', async () => {
+      // Eager path: revoked WorkStore proxy rejects the waitUntil promise instead of escaping or hanging.
+      const eagerCompletions: Promise<unknown>[] = []
+      const eagerClose = createOnClose()
+      const eagerAfter = new AfterContext({
+        waitUntil: (p) => eagerCompletions.push(p),
+        onClose: eagerClose.onClose,
+        onTaskError: undefined,
+      })
+      const revocableEager = Proxy.revocable(
+        createMockWorkStore(eagerAfter),
+        {}
+      )
+      eagerAfter.scheduleRevalidationsOnClose(revocableEager.proxy)
+      revocableEager.revoke()
+      expect(() => eagerClose.triggerOnClose()).not.toThrow()
+      await expect(eagerCompletions[0]).rejects.toThrow(TypeError)
+
+      // Deferred path: revoked WorkStore proxy reports error via waitUntil and still releases shutdown gate.
+      const deferredErrors: unknown[] = []
+      const { waitUntil, awaiting } = createDeferredCloseAwaiter({
+        onError: (err) => deferredErrors.push(err),
+      })
+      const deferredClose = createOnClose()
+      const deferredAfter = new AfterContext({
+        waitUntil,
+        onClose: deferredClose.onClose,
+        onTaskError: undefined,
+      })
+      const revocableDeferred = Proxy.revocable(
+        createMockWorkStore(deferredAfter),
+        {}
+      )
+      deferredAfter.scheduleRevalidationsOnClose(revocableDeferred.proxy)
+      revocableDeferred.revoke()
+      expect(() => deferredClose.triggerOnClose()).not.toThrow()
+      await awaiting()
+      expect(deferredErrors).toHaveLength(1)
+      expect(deferredErrors[0]).toBeInstanceOf(TypeError)
+
+      // Preflight property reads run inside the captured registration ALS context.
+      let observedInPreflight: WorkStore | undefined
+      const alsClose = createOnClose()
+      const alsCompletions: Promise<unknown>[] = []
+      const alsAfter = new AfterContext({
+        waitUntil: (p) => alsCompletions.push(p),
+        onClose: alsClose.onClose,
+        onTaskError: undefined,
+      })
+      const baseStore = createMockWorkStore(alsAfter)
+      const trappingStore = new Proxy(baseStore, {
+        get(target, prop, receiver) {
+          if (prop === 'pendingRevalidatedTags') {
+            observedInPreflight = workAsyncStorage.getStore()
+          }
+          return Reflect.get(target, prop, receiver)
+        },
+      })
+      workAsyncStorage.run(trappingStore, () => {
+        alsAfter.scheduleRevalidationsOnClose(trappingStore)
+      })
+      alsClose.triggerOnClose()
+      await alsCompletions[0]
+      expect(observedInPreflight).toBe(trappingStore)
     })
   })
 })
