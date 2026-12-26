@@ -200,6 +200,7 @@ impl EcmascriptBrowserEvaluateChunk {
             };
             let capabilities = if matches!(runtime_type, RuntimeType::Production) {
                 *crate::chunking_context::compute_browser_runtime_capabilities(
+                    *this.chunking_context,
                     *this.module_graph,
                     environment,
                 )

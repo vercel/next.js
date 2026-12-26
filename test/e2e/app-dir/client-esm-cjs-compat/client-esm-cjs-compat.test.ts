@@ -21,6 +21,9 @@ describe('client-esm-cjs-compat', () => {
       expect(await browser.elementByCss('#cjs-app-dynamic').text()).toBe(
         'dynamic-ok'
       )
+      expect(await browser.elementByCss('#cjs-app-process-emit').text()).toBe(
+        'true'
+      )
     })
     expect(await browser.elementByCss('#cjs-app-compat').text()).toBe('null')
     expect(await browser.elementByCss('#cjs-app-link-status').text()).toBe(

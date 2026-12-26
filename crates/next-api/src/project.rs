@@ -2242,6 +2242,15 @@ impl Project {
             (rcstr!("next/image"), "/next/image.js"),
             (rcstr!("next/image"), "/next/dist/api/image.js"),
             (rcstr!("next/image"), "/next/dist/esm/api/image.js"),
+            (rcstr!("next/image"), "/next/dist/cjs-compat/api/image.js"),
+            (
+                rcstr!("next/image"),
+                "/next/dist/esm/shared/lib/image-external.js",
+            ),
+            (
+                rcstr!("next/image"),
+                "/next/dist/cjs-compat/shared/lib/image-external.js",
+            ),
             // next/dist/api/image.js re-exports this module. When Turbopack can prove that
             // the re-export has no side effects, it may flatten the re-export
             // chain and leave this as the feature module in the graph.
@@ -2264,18 +2273,44 @@ impl Project {
                 rcstr!("next/legacy/image"),
                 "/next/dist/esm/client/legacy/image.js",
             ),
+            (
+                rcstr!("next/legacy/image"),
+                "/next/dist/cjs-compat/client/legacy/image.js",
+            ),
             (rcstr!("next/script"), "/next/script.js"),
             (rcstr!("next/script"), "/next/dist/esm/api/script.js"),
+            (rcstr!("next/script"), "/next/dist/cjs-compat/api/script.js"),
             (rcstr!("next/script"), "/next/dist/esm/client/script.js"),
+            (
+                rcstr!("next/script"),
+                "/next/dist/cjs-compat/client/script.js",
+            ),
             (rcstr!("next/dynamic"), "/next/dynamic.js"),
             (rcstr!("next/dynamic"), "/next/dist/esm/api/dynamic.js"),
+            (
+                rcstr!("next/dynamic"),
+                "/next/dist/cjs-compat/api/dynamic.js",
+            ),
+            (rcstr!("next/dynamic"), "/next/dist/esm/api/app-dynamic.js"),
+            (
+                rcstr!("next/dynamic"),
+                "/next/dist/cjs-compat/api/app-dynamic.js",
+            ),
             (
                 rcstr!("next/dynamic"),
                 "/next/dist/esm/shared/lib/dynamic.js",
             ),
             (
                 rcstr!("next/dynamic"),
+                "/next/dist/cjs-compat/shared/lib/dynamic.js",
+            ),
+            (
+                rcstr!("next/dynamic"),
                 "/next/dist/esm/shared/lib/app-dynamic.js",
+            ),
+            (
+                rcstr!("next/dynamic"),
+                "/next/dist/cjs-compat/shared/lib/app-dynamic.js",
             ),
             (rcstr!("next/font/google"), "/next/font/google/target.css"),
             (rcstr!("next/font/local"), "/next/font/local/target.css"),

@@ -85,9 +85,11 @@ fn next_client_defines_map(
     let mut client_defines = defines(define_env);
     // In browser bundles `process` is polyfilled via `node:process` (`process/browser.js`),
     // where `typeof process` is always `"object"` and `process.emit` is a no-op.
-    // Defining `typeof process` and `process.emit` at compile time lets Turbopack fold
+    // Defining `typeof process` and `typeof process.emit` at compile time lets Turbopack fold
     // React 19's `"object" === typeof process && "function" === typeof process.emit`
-    // fallback in `reportError` to `false` without pulling `process/browser` into every app.
+    // fallback in `reportError` to `false` without pulling `process/browser` into every app,
+    // while leaving unguarded `process.emit(...)` calls bound to the callable `process/browser`
+    // no-op shim instead of replacing the callee with `undefined`.
     // Explicit user `compiler.define` overrides win via `or_insert`.
     client_defines
         .0
@@ -96,13 +98,6 @@ fn next_client_defines_map(
             DefinableNameSegment::TypeOf,
         ])
         .or_insert(CompileTimeDefineValue::String(rcstr!("object")));
-    client_defines
-        .0
-        .entry(vec![
-            DefinableNameSegment::Name(rcstr!("process")),
-            DefinableNameSegment::Name(rcstr!("emit")),
-        ])
-        .or_insert(CompileTimeDefineValue::Undefined);
     client_defines
         .0
         .entry(vec![

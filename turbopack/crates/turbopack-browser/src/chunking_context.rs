@@ -548,7 +548,7 @@ impl BrowserChunkingContext {
         let capabilities = if this.shared_runtime_chunk || is_dev {
             EcmascriptRuntimeCapabilities::all()
         } else {
-            *compute_browser_runtime_capabilities(module_graph, *this.environment).await?
+            *compute_browser_runtime_capabilities(self, module_graph, *this.environment).await?
         };
         Ok(EcmascriptBrowserRuntimeChunk::new(
             self,
@@ -1533,6 +1533,7 @@ impl Issue for SingleChunkAsyncLoaderIssue {
 /// multi-environment graph cannot pull unused helpers into the browser runtime chunk.
 #[turbo_tasks::function]
 pub(crate) async fn compute_browser_runtime_capabilities(
+    chunking_context: ResolvedVc<BrowserChunkingContext>,
     module_graph: ResolvedVc<ModuleGraph>,
     environment: ResolvedVc<Environment>,
 ) -> Result<Vc<EcmascriptRuntimeCapabilities>> {
@@ -1607,29 +1608,49 @@ pub(crate) async fn compute_browser_runtime_capabilities(
         false,
     )?;
 
+    let mut non_ecmascript_chunkables = Vec::new();
     let per_node = browser_nodes
         .into_iter()
-        .map(async |node| {
+        .filter_map(|node| {
             if let Some(placeable) =
                 ResolvedVc::try_sidecast::<Box<dyn EcmascriptChunkPlaceable>>(node)
             {
-                Ok((*placeable.runtime_capabilities().await?, false))
+                Some(placeable)
             } else {
-                let is_css = node.ident().await?.path.extension() == Some("css");
-                Ok((EcmascriptRuntimeCapabilities::empty(), is_css))
+                if let Some(chunkable) = ResolvedVc::try_sidecast::<Box<dyn ChunkableModule>>(node)
+                {
+                    non_ecmascript_chunkables.push(chunkable);
+                }
+                None
             }
         })
+        .map(async |placeable| Ok(*placeable.runtime_capabilities().await?))
         .try_join()
         .await?;
 
-    let mut has_css = false;
-    for (node_caps, is_css) in per_node {
+    for node_caps in per_node {
         caps |= node_caps;
-        has_css |= is_css;
     }
 
-    if caps.contains(EcmascriptRuntimeCapabilities::LOAD_CHUNK) && has_css {
-        caps.insert(EcmascriptRuntimeCapabilities::CSS_CHUNK_LOADER);
+    if caps.contains(EcmascriptRuntimeCapabilities::LOAD_CHUNK)
+        && !non_ecmascript_chunkables.is_empty()
+    {
+        let chunking_context_vc: Vc<Box<dyn ChunkingContext>> = Vc::upcast(*chunking_context);
+        let style_flags = non_ecmascript_chunkables
+            .into_iter()
+            .map(async |chunkable| {
+                Ok(*chunkable
+                    .as_chunk_item(*module_graph, chunking_context_vc)
+                    .ty()
+                    .await?
+                    .is_style()
+                    .await?)
+            })
+            .try_join()
+            .await?;
+        if style_flags.into_iter().any(|is_style| is_style) {
+            caps.insert(EcmascriptRuntimeCapabilities::CSS_CHUNK_LOADER);
+        }
     }
 
     Ok(caps.cell())

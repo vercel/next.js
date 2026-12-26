@@ -29,6 +29,11 @@ function LinkStatusLabel() {
 
 function AppCjsConsumer() {
   const compatRouter = useCompatRouter()
+  const [processEmitOk, setProcessEmitOk] = React.useState(false)
+  React.useEffect(function () {
+    process.emit('client-esm-cjs-compat-test')
+    setProcessEmitOk(true)
+  }, [])
   return React.createElement(
     'div',
     { id: 'cjs-app-root' },
@@ -61,6 +66,11 @@ function AppCjsConsumer() {
       'span',
       { id: 'cjs-app-compat' },
       compatRouter === null ? 'null' : 'non-null'
+    ),
+    React.createElement(
+      'span',
+      { id: 'cjs-app-process-emit' },
+      String(processEmitOk)
     ),
     React.createElement(
       'span',
