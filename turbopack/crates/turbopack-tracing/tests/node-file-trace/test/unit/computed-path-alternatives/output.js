@@ -1,0 +1,12 @@
+;[
+  'package.json',
+  'test/unit/computed-path-alternatives/assigned-a-dep.js',
+  'test/unit/computed-path-alternatives/assigned-a.js',
+  'test/unit/computed-path-alternatives/assigned-b-dep.js',
+  'test/unit/computed-path-alternatives/assigned-b.js',
+  'test/unit/computed-path-alternatives/input.js',
+  'test/unit/computed-path-alternatives/reassigned-a-dep.js',
+  'test/unit/computed-path-alternatives/reassigned-a.js',
+  'test/unit/computed-path-alternatives/reassigned-b-dep.js',
+  'test/unit/computed-path-alternatives/reassigned-b.js',
+]
