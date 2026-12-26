@@ -2,7 +2,10 @@ import fs from 'fs'
 import http from 'http'
 import path from 'path'
 import type { NextConfigComplete, NextConfigRuntime } from '../../config-shared'
-import type { setupFsCheck } from '../../lib/router-utils/filesystem'
+import {
+  lookupRouteDefinition,
+  type BuildOutput,
+} from '../../lib/router-utils/read-build-output'
 import { INSTRUMENTATION_HOOK_FILENAME } from '../../../lib/constants'
 import { INTERNAL_HEADERS } from '../../lib/server-ipc/utils'
 import { RouteKind } from '../../route-kind'
@@ -250,21 +253,15 @@ export function patternOf(page: string): PatternEntry[] | undefined {
   return pattern
 }
 
-type FsChecker = Awaited<ReturnType<typeof setupFsCheck>>
-
-/** What collectSwitchyardRouteTable reads from the router's file lookup. */
-export type SwitchyardFsChecker = Pick<
-  FsChecker,
-  | 'getMiddlewareMatchers'
-  | 'headers'
-  | 'onMatchHeaders'
-  | 'redirects'
-  | 'rewrites'
+export type SwitchyardBuildOutput = Pick<
+  BuildOutput,
+  | 'proxyMatchers'
+  | 'customRoutes'
   | 'publicFolderItems'
   | 'appFiles'
   | 'pageFiles'
-  | 'getDynamicRoutes'
-  | 'getRouteDefinition'
+  | 'dynamicRoutes'
+  | 'routeDefinitions'
 >
 
 /** What collectSwitchyardRouteTable reads from the app's config. */
@@ -280,18 +277,15 @@ export type SwitchyardConfig = Pick<
   experimental: Pick<NextConfigRuntime['experimental'], 'goRoutes'>
 }
 
-/**
- * Builds Switchyard's route table from what the router loaded at
- * startup, so Switchyard and Node route from the same data.
- */
 export function collectSwitchyardRouteTable(
   opts: Readonly<{
     dir: string
     config: SwitchyardConfig
-    fsChecker: SwitchyardFsChecker
+    build: SwitchyardBuildOutput
   }>
 ): SwitchyardRouteTable {
-  const { config, fsChecker } = opts
+  const { config, build } = opts
+  const { customRoutes } = build
   const serverDir = path.join(opts.dir, config.distDir, 'server')
   return buildSwitchyardRouteTable({
     goRoutes: Boolean(config.experimental.goRoutes),
@@ -300,26 +294,27 @@ export function collectSwitchyardRouteTable(
     trailingSlash: Boolean(config.trailingSlash),
     compress: config.compress !== false,
     useFileSystemPublicRoutes: config.useFileSystemPublicRoutes !== false,
-    // The router's own test for a proxy (proxy.ts, middleware or proxy.go),
-    // as in router-server.ts. Without a proxy the matcher is `() => false`,
-    // a function with no parameters; a real matcher takes some, so `length`
-    // (the function's parameter count) tells the two apart.
-    hasMiddleware: Boolean(fsChecker.getMiddlewareMatchers()?.length),
+    hasMiddleware: build.proxyMatchers !== undefined,
     hasInstrumentation: fs.existsSync(
       path.join(serverDir, `${INSTRUMENTATION_HOOK_FILENAME}.js`)
     ),
     keepsInternalHeaders: Boolean(process.env.NEXT_PRIVATE_TEST_HEADERS),
-    headers: fsChecker.headers,
-    onMatchHeaders: fsChecker.onMatchHeaders,
-    redirects: fsChecker.redirects,
-    beforeFilesRewrites: fsChecker.rewrites.beforeFiles,
-    afterFilesRewrites: fsChecker.rewrites.afterFiles,
-    publicFiles: fsChecker.publicFolderItems,
-    appFiles: fsChecker.appFiles,
-    pageFiles: fsChecker.pageFiles,
-    dynamicRoutes: fsChecker.getDynamicRoutes(),
+    headers: customRoutes.headers,
+    onMatchHeaders: customRoutes.onMatchHeaders,
+    redirects: customRoutes.redirects,
+    beforeFilesRewrites: customRoutes.rewrites.beforeFiles,
+    afterFilesRewrites: customRoutes.rewrites.afterFiles,
+    publicFiles: build.publicFolderItems,
+    appFiles: build.appFiles,
+    pageFiles: build.pageFiles,
+    dynamicRoutes: build.dynamicRoutes,
     appRoute: (pathname) =>
-      fsChecker.getRouteDefinition('appFile', pathname, undefined),
+      lookupRouteDefinition(
+        build.routeDefinitions,
+        'appFile',
+        pathname,
+        undefined
+      ),
     internalHeaders: INTERNAL_HEADERS,
     maxHeaderBytes: http.maxHeaderSize,
   })
