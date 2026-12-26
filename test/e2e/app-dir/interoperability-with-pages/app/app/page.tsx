@@ -7,6 +7,12 @@ export default function Page() {
       <Link id="link-to-pages" href="/pages">
         To Pages
       </Link>
+      <Link id="link-to-root" href="/" prefetch={false}>
+        To Root
+      </Link>
+      <Link id="link-to-pages-index" href="/index" prefetch={false}>
+        To Pages Index
+      </Link>
     </div>
   )
 }
