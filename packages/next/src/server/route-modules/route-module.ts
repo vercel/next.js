@@ -144,6 +144,7 @@ let cachedInstallProcessErrorHandlers:
   | typeof import('../node-environment-extensions/process-error-handlers').installProcessErrorHandlers
   | undefined
 let cachedNodeFs: typeof import('../lib/node-fs-methods').nodeFs | undefined
+let cachedNodePath: typeof import('node:path') | undefined
 
 const NO_ON_DEMAND_REVALIDATE = Object.freeze({
   isOnDemandRevalidate: false,
@@ -339,7 +340,13 @@ export abstract class RouteModule<
   public incrementCache?: IncrementalCache
   public responseCache?: ResponseCache
 
-  private cachedDefaultProjectDir?: { cwd: string; rel: string; value: string }
+  private cachedProjectPaths?: {
+    cwd: string
+    rel: string
+    absoluteDistDir: string | undefined
+    absoluteProjectDir: string
+    resolvedDistDir: string | undefined
+  }
   private cachedCustomCacheHandler?: {
     spec: string | undefined
     handler: any
@@ -799,6 +806,60 @@ export abstract class RouteModule<
     return true
   }
 
+  private resolveProjectDirNode(
+    req: IncomingMessage | BaseNextRequest,
+    updateDistDir: boolean
+  ): string {
+    if (process.env.NEXT_RUNTIME === 'edge') {
+      return ''
+    } else {
+      const meta = (req as NextIncomingMessage)[NEXT_REQUEST_META]
+      const rel = meta?.relativeProjectDir || this.relativeProjectDir
+      const absoluteDistDir = updateDistDir ? meta?.distDir : undefined
+      const cwd = process.cwd()
+      const cached = this.cachedProjectPaths
+      if (
+        cached &&
+        cached.cwd === cwd &&
+        cached.rel === rel &&
+        (!updateDistDir || cached.absoluteDistDir === absoluteDistDir)
+      ) {
+        if (
+          updateDistDir &&
+          cached.resolvedDistDir !== undefined &&
+          this.distDir !== cached.resolvedDistDir
+        ) {
+          this.distDir = cached.resolvedDistDir
+        }
+        return cached.absoluteProjectDir
+      }
+
+      if (!cachedNodePath) {
+        cachedNodePath = require('node:path') as typeof import('node:path')
+      }
+      const absoluteProjectDir = cachedNodePath.join(
+        /* turbopackIgnore: true */ cwd,
+        rel
+      )
+      let resolvedDistDir: string | undefined
+      if (absoluteDistDir) {
+        resolvedDistDir = cachedNodePath.relative(
+          absoluteProjectDir,
+          absoluteDistDir
+        )
+        this.distDir = resolvedDistDir
+      }
+      this.cachedProjectPaths = {
+        cwd,
+        rel,
+        absoluteDistDir,
+        absoluteProjectDir,
+        resolvedDistDir,
+      }
+      return absoluteProjectDir
+    }
+  }
+
   /** @internal */
   public createIncrementalCacheSync(
     req: IncomingMessage | BaseNextRequest,
@@ -817,20 +878,7 @@ export abstract class RouteModule<
         this.cachedCustomCacheHandler?.spec === nextConfig.cacheHandler
           ? this.cachedCustomCacheHandler.handler
           : undefined
-      const relOverride = getRequestMeta(req, 'relativeProjectDir')
-      let projectDir: string
-      const rel = relOverride || this.relativeProjectDir
-      const cwd = process.cwd()
-      if (
-        this.cachedDefaultProjectDir?.cwd === cwd &&
-        this.cachedDefaultProjectDir.rel === rel
-      ) {
-        projectDir = this.cachedDefaultProjectDir.value
-      } else {
-        const { join } = require('node:path') as typeof import('node:path')
-        projectDir = join(/* turbopackIgnore: true */ cwd, rel)
-        this.cachedDefaultProjectDir = { cwd, rel, value: projectDir }
-      }
+      const projectDir = this.resolveProjectDirNode(req, false)
 
       if (!cachedNodeFs) {
         cachedNodeFs = (
@@ -1096,35 +1144,12 @@ export abstract class RouteModule<
   } {
     let absoluteProjectDir: string | undefined
     if (process.env.NEXT_RUNTIME !== 'edge') {
-      const relativeProjectDirOverride = getRequestMeta(
-        req,
-        'relativeProjectDir'
-      )
-      const absoluteDistDir = getRequestMeta(req, 'distDir')
-      if (!absoluteDistDir) {
-        const rel = relativeProjectDirOverride || this.relativeProjectDir
-        const cwd = process.cwd()
-        if (
-          this.cachedDefaultProjectDir?.cwd === cwd &&
-          this.cachedDefaultProjectDir.rel === rel
-        ) {
-          absoluteProjectDir = this.cachedDefaultProjectDir.value
-        } else {
-          const { join } = require('node:path') as typeof import('node:path')
-          absoluteProjectDir = join(/* turbopackIgnore: true */ cwd, rel)
-          this.cachedDefaultProjectDir = { cwd, rel, value: absoluteProjectDir }
-        }
-      } else {
-        const { join, relative } =
-          require('node:path') as typeof import('node:path')
-        absoluteProjectDir = join(
-          /* turbopackIgnore: true */ process.cwd(),
-          relativeProjectDirOverride || this.relativeProjectDir
-        )
-        this.distDir = relative(absoluteProjectDir, absoluteDistDir)
-      }
+      absoluteProjectDir = this.resolveProjectDirNode(req, true)
     }
-    return { absoluteProjectDir, instrumentation: undefined }
+    return {
+      absoluteProjectDir,
+      instrumentation: undefined,
+    }
   }
 
   /** @internal */
@@ -1159,41 +1184,7 @@ export abstract class RouteModule<
       : undefined
 
     if (process.env.NEXT_RUNTIME !== 'edge') {
-      const relativeProjectDirOverride = getRequestMeta(
-        req,
-        'relativeProjectDir'
-      )
-      const absoluteDistDir = getRequestMeta(req, 'distDir')
-
-      if (!absoluteDistDir) {
-        const rel = relativeProjectDirOverride || this.relativeProjectDir
-        const cwd = process.cwd()
-        if (
-          this.cachedDefaultProjectDir?.cwd === cwd &&
-          this.cachedDefaultProjectDir.rel === rel
-        ) {
-          absoluteProjectDir = this.cachedDefaultProjectDir.value
-        } else {
-          const { join } = require('node:path') as typeof import('node:path')
-          absoluteProjectDir = join(
-            /* turbopackIgnore: true */
-            cwd,
-            rel
-          )
-          this.cachedDefaultProjectDir = { cwd, rel, value: absoluteProjectDir }
-        }
-      } else {
-        const { join, relative } =
-          require('node:path') as typeof import('node:path')
-
-        absoluteProjectDir = join(
-          /* turbopackIgnore: true */
-          process.cwd(),
-          relativeProjectDirOverride || this.relativeProjectDir
-        )
-
-        this.distDir = relative(absoluteProjectDir, absoluteDistDir)
-      }
+      absoluteProjectDir = this.resolveProjectDirNode(req, true)
 
       if (!isInstrumentationRegistered) {
         const {

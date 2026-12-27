@@ -678,4 +678,93 @@ describe('loadConfig', () => {
       ).toBe(false)
     })
   })
+
+  describe('agentFeedback', () => {
+    afterEach(() => {
+      jest.restoreAllMocks()
+    })
+
+    it('defaults to false without warning', async () => {
+      const consoleWarn = jest
+        .spyOn(console, 'warn')
+        .mockImplementation(() => {})
+
+      const result = await loadConfig(PHASE_PRODUCTION_BUILD, __dirname, {
+        customConfig: {},
+        silent: false,
+      })
+
+      expect(result.agentFeedback).toBe(false)
+      expect(consoleWarn).not.toHaveBeenCalledWith(
+        expect.stringContaining('agentFeedback')
+      )
+    })
+
+    it.each([true, false])(
+      'accepts top-level agentFeedback=%s without warning',
+      async (agentFeedback) => {
+        const consoleWarn = jest
+          .spyOn(console, 'warn')
+          .mockImplementation(() => {})
+
+        const result = await loadConfig(PHASE_PRODUCTION_BUILD, __dirname, {
+          customConfig: { agentFeedback },
+          silent: false,
+        })
+
+        expect(result.agentFeedback).toBe(agentFeedback)
+        expect(consoleWarn).not.toHaveBeenCalledWith(
+          expect.stringContaining('agentFeedback')
+        )
+      }
+    )
+
+    it.each([true, false])(
+      'warns and copies deprecated experimental.agentFeedback=%s',
+      async (agentFeedback) => {
+        const consoleWarn = jest
+          .spyOn(console, 'warn')
+          .mockImplementation(() => {})
+
+        const result = await loadConfig(PHASE_PRODUCTION_BUILD, __dirname, {
+          customConfig: { experimental: { agentFeedback } },
+          silent: false,
+        })
+
+        expect(result.agentFeedback).toBe(agentFeedback)
+        expect(consoleWarn).toHaveBeenCalledWith(
+          expect.stringContaining(
+            '`experimental.agentFeedback` has been moved to `agentFeedback`'
+          )
+        )
+      }
+    )
+
+    it.each([
+      { topLevel: false, legacy: true },
+      { topLevel: true, legacy: false },
+    ])(
+      'prefers top-level agentFeedback=$topLevel over experimental.agentFeedback=$legacy while still warning',
+      async ({ topLevel, legacy }) => {
+        const consoleWarn = jest
+          .spyOn(console, 'warn')
+          .mockImplementation(() => {})
+
+        const result = await loadConfig(PHASE_PRODUCTION_BUILD, __dirname, {
+          customConfig: {
+            agentFeedback: topLevel,
+            experimental: { agentFeedback: legacy },
+          },
+          silent: false,
+        })
+
+        expect(result.agentFeedback).toBe(topLevel)
+        expect(consoleWarn).toHaveBeenCalledWith(
+          expect.stringContaining(
+            '`experimental.agentFeedback` has been moved to `agentFeedback`'
+          )
+        )
+      }
+    )
+  })
 })
