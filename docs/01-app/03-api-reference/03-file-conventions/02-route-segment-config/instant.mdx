@@ -98,7 +98,7 @@ For example, setting `instant = false` on the dashboard layout skips the static 
 
 On page loads and hot updates in development, Next.js checks which UI a navigation would show from each shared layout. The development overlay identifies components that would block the navigation.
 
-> **Good to know**: Next.js doesn't prefetch links in development. Validation checks what would happen in production, where prefetching is enabled.
+> **Good to know**: Next.js automatically prefetches links in production but not in development. Validation simulates a production navigation. You can [test the prefetched UI with Playwright](/docs/app/guides/instant-navigation#prevent-regressions-with-e2e-tests) in development using `instant()` from `@next/playwright`.
 
 ## How `instant` differs from `ensureStatic`
 
