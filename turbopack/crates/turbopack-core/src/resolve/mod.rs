@@ -154,6 +154,10 @@ pub struct BindingUsage {
     /// [`ExportUsage::Evaluation`] edge. Dropping that edge would let `readState()` observe
     /// uninitialized state.
     pub required: bool,
+    /// The referencing module is a specified ES module, so if the target is CommonJS its default
+    /// import is the whole `module.exports`, even when it sets `__esModule`. Targets that are ES
+    /// modules ignore this.
+    pub module_exports_default: bool,
 }
 
 #[turbo_tasks::value_impl]

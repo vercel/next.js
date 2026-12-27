@@ -68,7 +68,7 @@ type ModuleContextFactory = (
 ) => ModuleContext
 type EsmImport = (
   moduleId: ModuleId,
-  allowExportDefault: boolean
+  moduleExportsDefault?: 1
 ) => EsmNamespaceObject | Promise<EsmNamespaceObject>
 type InvokeAsyncLoader = (moduleId: ModuleId) => Promise<Exports>
 type ModuleFactoryFunction<
@@ -154,6 +154,8 @@ interface Module {
     | EsmNamespaceObject
     | Promise<EsmNamespaceObject>
     | AsyncModulePromise<EsmNamespaceObject>
+  /** `namespaceObject` of a module with `__esModule`, for importers which want `module.exports` as the default. */
+  moduleExportsNamespaceObject?: EsmNamespaceObject
 }
 
 interface ModuleWithDirection extends Module {

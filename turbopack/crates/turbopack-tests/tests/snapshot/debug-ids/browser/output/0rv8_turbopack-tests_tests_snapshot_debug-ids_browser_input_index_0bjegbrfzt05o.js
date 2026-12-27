@@ -1,4 +1,4 @@
-;!function(){try { var e="undefined"!=typeof globalThis?globalThis:"undefined"!=typeof global?global:"undefined"!=typeof window?window:"undefined"!=typeof self?self:{},n=(new e.Error).stack;n&&((e._debugIds|| (e._debugIds={}))[n]="d379c10f-27bd-6527-9e94-a1a0aa338b42")}catch(e){}}();
+;!function(){try { var e="undefined"!=typeof globalThis?globalThis:"undefined"!=typeof global?global:"undefined"!=typeof window?window:"undefined"!=typeof self?self:{},n=(new e.Error).stack;n&&((e._debugIds|| (e._debugIds={}))[n]="3cb674b7-48d4-d4bc-4310-60d9e8817763")}catch(e){}}();
 (globalThis["TURBOPACK"] || (globalThis["TURBOPACK"] = [])).push([
     "output/0rv8_turbopack-tests_tests_snapshot_debug-ids_browser_input_index_0bjegbrfzt05o.js",
     {"otherChunks":["output/0_9x_turbopack-tests_tests_snapshot_debug-ids_browser_input_index_03ibyvsq4xsbk.js"],"runtimeModuleIds":["[project]/turbopack/crates/turbopack-tests/tests/snapshot/debug-ids/browser/input/index.js [test] (ecmascript)"]}
@@ -486,8 +486,21 @@ function createNS(raw) {
         return Object.create(null);
     }
 }
-function esmImport(id) {
+/**
+ * @param moduleExportsDefault set by specified ES modules (`.mjs`, `"type": "module"`), where the
+ *   default import of a CommonJS module is `module.exports` even if it sets `__esModule`, as in
+ *   Node.js.
+ */ function esmImport(id, moduleExportsDefault) {
     const module = getOrInstantiateModuleFromParent(id, this.m);
+    // Other importers honour `__esModule`, so this namespace is cached separately. An ES module is
+    // its own namespace object and is the same for both.
+    if (moduleExportsDefault && module.namespaceObject !== module.exports && module.exports?.__esModule) {
+        const exports = module.exports;
+        if (!module.moduleExportsNamespaceObject) {
+            module.moduleExportsNamespaceObject = interopEsm(exports, createNS(exports));
+        }
+        return module.moduleExportsNamespaceObject;
+    }
     // any ES module has to have `module.namespaceObject` defined.
     if (module.namespaceObject) return module.namespaceObject;
     // only ESM can be an async module, so we don't need to worry about exports being a promise here.
@@ -495,9 +508,9 @@ function esmImport(id) {
     return module.namespaceObject = interopEsm(raw, createNS(raw), raw && raw.__esModule);
 }
 contextPrototype.i = esmImport;
-function asyncLoader(moduleId) {
+function asyncLoader(moduleId, moduleExportsDefault) {
     const loader = getOrInstantiateModuleFromParent(moduleId, this.m).exports;
-    return loader(esmImport.bind(this));
+    return loader(moduleExportsDefault ? (id)=>esmImport.call(this, id, moduleExportsDefault) : esmImport.bind(this));
 }
 contextPrototype.A = asyncLoader;
 // Add a simple runtime require so that environments without one can still pass
@@ -2761,5 +2774,5 @@ chunkListsToRegister.forEach(registerChunkList);
 })();
 
 
-//# debugId=d379c10f-27bd-6527-9e94-a1a0aa338b42
+//# debugId=3cb674b7-48d4-d4bc-4310-60d9e8817763
 //# sourceMappingURL=0_9x_turbopack-tests_tests_snapshot_debug-ids_browser_input_index_0bjegbrfzt05o.js.map

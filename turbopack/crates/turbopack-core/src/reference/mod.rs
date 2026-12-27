@@ -115,6 +115,7 @@ impl ModuleReference for SingleChunkableModuleReference {
             import: ImportUsage::TopLevel,
             export: self.export.clone(),
             required: false,
+            module_exports_default: false,
         }
     }
 }

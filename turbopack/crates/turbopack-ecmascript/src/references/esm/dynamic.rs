@@ -45,6 +45,9 @@ pub struct EsmAsyncAssetReference {
     pub resolve_override: Option<ResolvedVc<Box<dyn Module>>>,
     /// Whether the target is compiled only after its runtime proxy is activated.
     pub lazy_compilation: bool,
+    /// Whether the importing module is a specified ES module, see
+    /// [`BindingUsage::module_exports_default`].
+    pub module_exports_default: bool,
 }
 
 impl EsmAsyncAssetReference {
@@ -58,6 +61,7 @@ impl EsmAsyncAssetReference {
         export_usage: ExportUsage,
         resolve_override: Option<ResolvedVc<Box<dyn Module>>>,
         lazy_compilation: bool,
+        module_exports_default: bool,
     ) -> Result<Self> {
         // Apply any annotation-driven transition eagerly so the stored origin is final and the
         // `annotations` don't need to be retained on the reference.
@@ -78,6 +82,7 @@ impl EsmAsyncAssetReference {
             export_usage,
             resolve_override,
             lazy_compilation,
+            module_exports_default,
         })
     }
 }
@@ -122,6 +127,7 @@ impl ModuleReference for EsmAsyncAssetReference {
             import: Default::default(),
             export: self.export_usage.clone(),
             required: false,
+            module_exports_default: self.module_exports_default,
         }
     }
 
@@ -187,7 +193,7 @@ impl EsmAsyncAssetReferenceCodeGen {
                         spread: None,
                         expr: key_expr,
                     }) => {
-                        *expr = pm.create_import(*key_expr);
+                        *expr = pm.create_import(*key_expr, reference.module_exports_default);
                         return;
                     }
                     // These are SWC bugs: https://github.com/swc-project/swc/issues/5394

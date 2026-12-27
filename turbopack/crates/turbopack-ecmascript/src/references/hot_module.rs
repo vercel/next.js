@@ -28,10 +28,12 @@ use crate::{
     code_gen::{CodeGen, CodeGeneration},
     create_visitor,
     references::{
-        esm::{EsmAssetReference, base::ReferencedAsset},
+        esm::{
+            EsmAssetReference,
+            base::{ReferencedAsset, import_call, wants_module_exports_default},
+        },
         pattern_mapping::{PatternMapping, ResolveType},
     },
-    runtime_functions::TURBOPACK_IMPORT,
     utils::module_id_to_lit,
 };
 
@@ -151,7 +153,7 @@ impl ModuleHotReferenceCodeGen {
 
         // Resolve ESM binding re-import information for each dep.
         // Each entry is (namespace_ident, module_id_expr) if the dep has a matching ESM import.
-        let esm_reimports: Vec<Option<(String, SyntaxContext, Expr)>> = self
+        let esm_reimports: Vec<Option<(String, SyntaxContext, Expr, bool)>> = self
             .esm_references
             .iter()
             .map(async |esm_ref| {
@@ -169,10 +171,16 @@ impl ModuleHotReferenceCodeGen {
                         {
                             let id = asset.chunk_item_id(chunking_context).await?;
                             let module_id_expr = module_id_to_lit(&id);
+                            let module_exports_default = wants_module_exports_default(
+                                esm_ref.await?.module_exports_default,
+                                *asset,
+                            )
+                            .await?;
                             return Ok(Some((
                                 namespace_ident,
                                 ctxt.unwrap_or_default(),
                                 module_id_expr,
+                                module_exports_default,
                             )));
                         }
                         Ok(None)
@@ -187,14 +195,14 @@ impl ModuleHotReferenceCodeGen {
 
         // Build the list of re-import assignment statements for the callback wrapper.
         let mut reimport_stmts: Vec<Stmt> = Vec::new();
-        for (namespace_ident, ctxt, module_id_expr) in esm_reimports.iter().flatten() {
+        for (namespace_ident, ctxt, module_id_expr, module_exports_default) in
+            esm_reimports.iter().flatten()
+        {
             let name = Ident::new(namespace_ident.as_str().into(), DUMMY_SP, *ctxt);
-            let turbopack_import: Expr = TURBOPACK_IMPORT.into();
             reimport_stmts.push(quote!(
-                "$name = $turbopack_import($id);" as Stmt,
+                "$name = $call;" as Stmt,
                 name = name,
-                turbopack_import: Expr = turbopack_import,
-                id: Expr = module_id_expr.clone(),
+                call: Expr = import_call(module_id_expr.clone(), *module_exports_default),
             ));
         }
         let has_reimports = !reimport_stmts.is_empty();

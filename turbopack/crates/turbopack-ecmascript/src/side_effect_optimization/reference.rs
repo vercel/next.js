@@ -150,6 +150,7 @@ impl ModuleReference for EcmascriptModulePartReference {
             },
             export: self.export_usage.clone(),
             required: false,
+            module_exports_default: false,
         }
     }
 }

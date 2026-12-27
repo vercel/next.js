@@ -143,6 +143,7 @@ pub async fn compute_ecmascript_module_exports(
                         .cloned()
                         .unwrap_or_default(),
                     import_externals,
+                    module_exports_default: specified_type == SpecifiedModuleType::EcmaScript,
                     module_fragments_enabled: options.module_fragments_enabled,
                     export_usage_passthrough: namespace_reexports.contains(&i).then_some(false),
                     evaluation_only: matches!(r.imported_symbol, ImportedSymbol::PartEvaluation(_)),

@@ -108,6 +108,9 @@ pub enum ImportSource {
         asset: ResolvedVc<Box<dyn EcmascriptChunkPlaceable>>,
         /// The name of the variable that should hold the imported namespace.
         namespace_ident: String,
+        /// Set when the ident was resolved through a re-export to another module's import, which
+        /// then decides how the default export of a CommonJS module is read.
+        module_exports_default: Option<bool>,
     },
     /// Import an external dependency. The emitting site decides between
     /// `__turbopack_external_import` and `__turbopack_external_require` based on its own
@@ -129,6 +132,7 @@ impl ImportSource {
             asset,
             namespace_ident: ReferencedAsset::get_ident_from_placeable(*asset, chunking_context)
                 .await?,
+            module_exports_default: None,
         })
     }
 
@@ -310,6 +314,11 @@ impl ReferencedAsset {
 
                             // If the target module is still in the same group, we can
                             // refer it locally, otherwise it will be imported
+                            let from_reexport = esm_ref
+                                .into_trait_ref()
+                                .await?
+                                .binding_usage()
+                                .module_exports_default;
                             return Ok(
                                 match Box::pin(referenced_asset.get_ident_inner(
                                     chunking_context,
@@ -325,11 +334,20 @@ impl ReferencedAsset {
                                         // but in the module containing the reexport
                                         ctxt: None,
                                         export,
-                                        import_source,
+                                        mut import_source,
                                     }) => Some(ReferencedAssetIdent::Module {
                                         ctxt: Some(ctxt),
                                         export,
-                                        import_source,
+                                        import_source: {
+                                            if let ImportSource::Module {
+                                                module_exports_default,
+                                                ..
+                                            } = &mut import_source
+                                            {
+                                                module_exports_default.get_or_insert(from_reexport);
+                                            }
+                                            import_source
+                                        },
                                     }),
                                     ident => ident,
                                 },
@@ -429,6 +447,37 @@ impl ReferencedAsset {
         // There are a number of places in `next` that match on this prefix.
         // See `packages/next/src/shared/lib/magic-identifier.ts`
         Ok(format!("imported module {id}"))
+    }
+}
+
+/// Whether importing `asset` has to ask the runtime for `module.exports` as the default export.
+/// Only a module that is not an ES module can read differently, so imports of ES modules are
+/// emitted the same from every importer.
+pub(crate) async fn wants_module_exports_default(
+    module_exports_default: bool,
+    asset: ResolvedVc<Box<dyn EcmascriptChunkPlaceable>>,
+) -> Result<bool> {
+    Ok(module_exports_default
+        && !matches!(
+            *asset.get_exports().await?,
+            EcmascriptExports::EsmExports(_)
+        ))
+}
+
+/// `__turbopack_context__.i(id)`, or `i(id, 1)` to read `module.exports` as the default export.
+pub(crate) fn import_call(id: Expr, module_exports_default: bool) -> Expr {
+    if module_exports_default {
+        quote!(
+            "$turbopack_import($id, 1)" as Expr,
+            turbopack_import: Expr = TURBOPACK_IMPORT.into(),
+            id: Expr = id,
+        )
+    } else {
+        quote!(
+            "$turbopack_import($id)" as Expr,
+            turbopack_import: Expr = TURBOPACK_IMPORT.into(),
+            id: Expr = id,
+        )
     }
 }
 
@@ -570,6 +619,9 @@ pub struct EsmAssetReference {
     pub import_externals: bool,
     pub module_fragments_enabled: bool,
     pub is_pure_import: bool,
+    /// Whether the importing module is a specified ES module, see
+    /// [`BindingUsage::module_exports_default`].
+    pub module_exports_default: bool,
     /// Rarely-present, slightly-large fields (import-annotation overrides and a resolve override),
     /// boxed off the common path so the typical reference stays small. `None` whenever every field
     /// would be empty.
@@ -587,6 +639,7 @@ pub struct EsmAssetReferenceOptions {
     pub import_usage: ImportUsage,
     pub import_externals: bool,
     pub module_fragments_enabled: bool,
+    pub module_exports_default: bool,
     /// Explicit export-usage passthrough mode for syntax-driven forwarding. `Some(false)` forwards
     /// used names without exposing the target namespace's original property names.
     pub export_usage_passthrough: Option<bool>,
@@ -707,6 +760,7 @@ impl EsmAssetReference {
             import_usage,
             import_externals,
             module_fragments_enabled,
+            module_exports_default,
             export_usage_passthrough,
             evaluation_only,
             internal_binding,
@@ -734,6 +788,7 @@ impl EsmAssetReference {
             import_externals,
             module_fragments_enabled,
             is_pure_import,
+            module_exports_default,
             extras: EsmReferenceExtras::new(
                 annotations.as_ref(),
                 export_usage_passthrough,
@@ -794,6 +849,7 @@ impl EsmAssetReference {
             import_externals: self.import_externals,
             module_fragments_enabled: self.module_fragments_enabled,
             is_pure_import: self.is_pure_import,
+            module_exports_default: self.module_exports_default,
             extras: self.extras.clone(),
         }
     }
@@ -993,6 +1049,7 @@ impl ModuleReference for EsmAssetReference {
                 _ => ExportUsage::All,
             },
             required: evaluation_only,
+            module_exports_default: self.module_exports_default,
         }
     }
 
@@ -1135,9 +1192,22 @@ impl EsmAssetReference {
                                     );
                                     let (key, mut call_expr): (HoistedStmtKey, _) =
                                         match import_source {
-                                            ImportSource::Module { asset, .. } => {
+                                            ImportSource::Module {
+                                                asset,
+                                                module_exports_default,
+                                                ..
+                                            } => {
                                                 let id =
                                                     asset.chunk_item_id(chunking_context).await?;
+                                                let call = import_call(
+                                                    module_id_to_lit(&id),
+                                                    wants_module_exports_default(
+                                                        module_exports_default
+                                                            .unwrap_or(this.module_exports_default),
+                                                        asset,
+                                                    )
+                                                    .await?,
+                                                );
                                                 // Include ctxt in the key to prevent incorrect
                                                 // deduplication when multiple merged modules
                                                 // import the same target but have different
@@ -1147,11 +1217,7 @@ impl EsmAssetReference {
                                                     HoistedStmtKey::Deduplicated(
                                                         format!("{} {:?}", id, ctxt).into(),
                                                     ),
-                                                    quote!(
-                                                        "$turbopack_import($id)" as Expr,
-                                                        turbopack_import: Expr = TURBOPACK_IMPORT.into(),
-                                                        id: Expr = module_id_to_lit(&id),
-                                                    ),
+                                                    call,
                                                 )
                                             }
                                             ImportSource::External {

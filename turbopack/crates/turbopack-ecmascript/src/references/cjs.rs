@@ -163,6 +163,7 @@ impl ModuleReference for CjsRequireAssetReference {
             import: ImportUsage::TopLevel,
             export: self.usage.clone(),
             required: false,
+            module_exports_default: false,
         }
     }
 
@@ -445,14 +446,17 @@ impl CjsExportsDropCodeGen {
         module: ResolvedVc<Box<dyn EcmascriptChunkPlaceable>>,
         _exports: ResolvedVc<EcmascriptExports>,
     ) -> Result<CodeGeneration> {
-        let export_usage_info = chunking_context
+        let module_export_usage = chunking_context
             .module_export_usage(*ResolvedVc::upcast(module))
             .await?;
-        let export_usage_info = export_usage_info.export_usage.await?;
+        let export_usage_info = module_export_usage.export_usage.await?;
 
-        // Without `__esModule`, a default import binds the whole `module.exports`,
-        // so a used `default` makes every named export reachable — drop none of these.
-        let drops = if !self.has_es_module && export_usage_info.is_export_used(&rcstr!("default")) {
+        // Without `__esModule`, or when a specified ES module imports it, a default import binds
+        // the whole `module.exports`, so a used `default` makes every named export reachable —
+        // drop none of these.
+        let drops = if (!self.has_es_module || module_export_usage.module_exports_default)
+            && export_usage_info.is_export_used(&rcstr!("default"))
+        {
             &[]
         } else {
             &self.drops[..]
