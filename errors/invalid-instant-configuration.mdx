@@ -8,7 +8,11 @@ You provided an invalid configuration for `export const instant` in a Layout or 
 
 ### Example of Correct Usage
 
+Pages are validated for instant UI by default, so most pages don't need this export. See the [`instant` API reference](/docs/app/api-reference/file-conventions/route-segment-config/instant).
+
 #### Indicating instant UI
+
+This is only needed when [`validationLevel`](/docs/app/api-reference/file-conventions/route-segment-config/instant#opting-in-to-validation) is `'manual-warning'`.
 
 ```tsx filename="app/[slug]/page.tsx"
 export const instant = true

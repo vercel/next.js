@@ -21,7 +21,7 @@ When a segment is configured to expect an instant UI, Next.js surfaces any code 
 > **Good to know**:
 >
 > - The `instant` export only works when [`cacheComponents`](/docs/app/api-reference/config/next-config-js/cacheComponents) is enabled.
-> - Every page is validated by default, so you don't need to add `instant = true`. See [Configuring validation defaults](#configuring-validation-defaults).
+> - Every page is validated by default, so you don't need to add `instant = true`. You only need it when you [turn off validation by default](#opting-in-to-validation).
 > - `instant` only configures validation. It doesn't change how a segment renders or what is prefetched.
 > - `instant` cannot be used in Client Components. It will throw an error.
 > - Next.js does not perform prefetches in development, so navigations may not feel as instant as they will in production. Validation reflects what will happen during `next start`, where prefetching is enabled.
@@ -46,7 +46,7 @@ export default function Page() {
 
 The export accepts:
 
-- **`true`**: Opts the segment into validation at whatever level is configured globally (see [Configuring validation defaults](#configuring-validation-defaults)). With the framework defaults, pages are already validated without it. With `validationLevel: 'manual-warning'`, only segments that export `instant` are.
+- **`true`**: Opts the segment into validation at whatever level is configured globally (see [Configuring validation defaults](#configuring-validation-defaults)). With the framework defaults, pages are already validated without it. With `validationLevel: 'manual-warning'`, only segments that export `instant` are (see [Opting in to validation](#opting-in-to-validation)).
 - **`false`**: Opts the segment out (see [Disabling instant](#disabling-instant)).
 - An **object**: Opts in with additional options. See [`level`](#level).
 
@@ -80,7 +80,7 @@ Navigations from outside into a tab are allowed to block at the layout. Navigati
 
 Setting `instant = false` on a layout does not disable navigation validation for all child pages. Navigations between pages beneath that shared layout are still validated, including pages validated by default. To opt out a child page, export `instant = false` from that page.
 
-You don't need to add `false` to ancestors of an instant page just because they do something blocking. A higher-up `instant = true` doesn't force its descendants to validate, and leaving an ancestor unconfigured is fine. Reach for `false` only when you've configured a deeper page as instant and need to exempt navigations that pass through a blocking ancestor.
+You don't need to add `false` to ancestors of an instant page just because they do something blocking. A higher-up `instant = true` doesn't force its descendants to validate, and leaving an ancestor unconfigured is fine. Reach for `false` only when a deeper page should be instant and you need to exempt navigations that pass through a blocking ancestor.
 
 `instant = false` controls instant-navigation validation. The route still uses prerendering and streaming. See [Status codes](/docs/app/api-reference/file-conventions/loading#status-codes).
 
@@ -147,6 +147,33 @@ The supported levels are:
 
 Setting `instant = false` on a segment opts it out of validation entirely.
 
+### Opting in to validation
+
+To validate only the segments you choose, for example while adopting Cache Components one route at a time, set `validationLevel` to `'manual-warning'`:
+
+```js filename="next.config.js"
+module.exports = {
+  cacheComponents: true,
+  experimental: {
+    instantInsights: {
+      validationLevel: 'manual-warning',
+    },
+  },
+}
+```
+
+Then export `instant = true` from each page that should be instant. If a shared layout above it is allowed to block, set `instant = false` on that layout:
+
+```tsx filename="app/tabs/layout.tsx"
+export const instant = false
+```
+
+```tsx filename="app/tabs/[tab]/page.tsx"
+export const instant = true
+```
+
+Navigations between tabs are validated for instant UI. Pages that don't export `instant` aren't validated.
+
 > **Good to know**:
 >
 > - The framework default may change in future versions to opt users into higher levels of validation. Because this feature is experimental, that change is not considered a breaking change. To pin a specific behavior, set `validationLevel` explicitly.
@@ -193,7 +220,7 @@ type InstantConfig =
       level?: 'warning'
     }
 
-export const instant: InstantConfig = true
+export const instant: InstantConfig = false
 ```
 
 ## Version History

@@ -181,17 +181,15 @@ The `instant` export requires a Server Component module. If the affected page us
 
 #### Keep child-page validation under an opted-out layout
 
-Set `instant = false` on a shared layout when entering it can wait for request-time work. Set `instant = true` on a child page to opt that page into validation explicitly.
+Set `instant = false` on a shared layout when entering it can wait for request-time work. Child pages are still validated by default, so they don't need an export of their own.
 
 ```tsx filename="app/dashboard/layout.tsx"
 export const instant = false
 ```
 
-```tsx filename="app/dashboard/settings/page.tsx"
-export const instant = true
-```
-
 A navigation from outside `/dashboard` into `/dashboard/settings` can wait for the layout. A navigation from `/dashboard/overview` to `/dashboard/settings` reuses the layout, so Next.js validates the destination page.
+
+If your [validation level](/docs/app/api-reference/file-conventions/route-segment-config/instant#opting-in-to-validation) is `'manual-warning'`, also export `instant = true` from the child page.
 
 For more on how layouts and pages opt in and out, see the [`instant` API reference](/docs/app/api-reference/file-conventions/route-segment-config/instant#disabling-instant).
 
