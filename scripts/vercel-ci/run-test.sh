@@ -24,23 +24,21 @@ DEFAULT_TEST_CONCURRENCY=8
 case "$SUITE" in
   cache-components-dev|turbopack-dev)
     # Dev suites run concurrent next dev servers + Playwright browsers with
-    # tight 3-10s cold-compilation assertions; give each worker dedicated,
-    # non-overlapping vCPUs (4 workers on 16-vCPU / 32 GB, 8 on 32-vCPU / 64 GB).
-    if [[ "$NEXT_TEST_WORKER_CPUS" =~ ^[1-9][0-9]*$ ]] && [[ "$HOST_CPUS" =~ ^[1-9][0-9]*$ ]]; then
-      DEFAULT_TEST_CONCURRENCY=$((HOST_CPUS / NEXT_TEST_WORKER_CPUS))
+    # tight 3-10s cold-compilation assertions. Use 4 workers on 16-vCPU runners
+    # and 6 workers on 32-vCPU runners (leaving headroom for shared browser and
+    # compilation bursts while keeping 4 dedicated vCPUs per worker).
+    if [[ "$HOST_CPUS" =~ ^[1-9][0-9]*$ ]] && [ "$HOST_CPUS" -ge 32 ]; then
+      DEFAULT_TEST_CONCURRENCY=6
     else
-      DEFAULT_TEST_CONCURRENCY=4
-    fi
-    if [ "$DEFAULT_TEST_CONCURRENCY" -lt 4 ]; then
       DEFAULT_TEST_CONCURRENCY=4
     fi
     ;;
   cache-components-prod|turbopack-prod)
     # Prod suites tolerate moderate CPU overlap because builds and server checks
-    # have I/O idle time; scale from 8 workers on 16-vCPU to 12 on 32-vCPU while
-    # preserving shared Playwright browser IPC and RAM headroom.
+    # have I/O idle time; scale from 8 workers on 16-vCPU to 10 on 32-vCPU while
+    # preserving shared Playwright browser IPC and timeout headroom.
     if [[ "$HOST_CPUS" =~ ^[1-9][0-9]*$ ]] && [ "$HOST_CPUS" -ge 32 ]; then
-      DEFAULT_TEST_CONCURRENCY=12
+      DEFAULT_TEST_CONCURRENCY=10
     fi
     ;;
 esac
