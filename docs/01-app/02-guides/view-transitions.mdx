@@ -62,11 +62,7 @@ import { ViewTransition } from 'react'
 
 ### Step 1: Morph a thumbnail into a hero image
 
-When you click a thumbnail, it expands into the full-size image on the detail page. To create this **shared element morph**, wrap both images in `<ViewTransition>` with the same `name`.
-
-The full-size image must render in the same commit as the navigation. A previous visit or a completed prefetch can make it available in time. If a Suspense fallback appears first, React can't pair the images. The full-size image can still [animate in](#step-2-animate-loading-states-with-suspense-reveals) when it appears.
-
-> **Good to know**: With [Partial Prefetching](/docs/app/guides/adopting-partial-prefetching), a default link to `/photo/2` can reuse the App Shell from `/photo/1` without fetching photo 2, even if you prerender both pages with [`generateStaticParams`](/docs/app/api-reference/functions/generate-static-params). Set [`prefetch={true}`](/docs/app/api-reference/components/link#prefetch) on each thumbnail link to prefetch cached content for that URL.
+Let's make a thumbnail expand into the full-size photo when you click it. To create this **shared element morph**, wrap both images in `<ViewTransition>` and give them the same `name`. Use the photo ID so React knows which thumbnail to animate.
 
 ```tsx filename="components/photo-grid.tsx"
 import { ViewTransition } from 'react'
@@ -77,8 +73,12 @@ function PhotoGrid({ photos }) {
   return (
     <div className="grid grid-cols-3 gap-3">
       {photos.map((photo) => (
-        <Link key={photo.id} href={`/photo/${photo.id}`} prefetch={true}>
-          <ViewTransition name={`photo-${photo.id}`}>
+        <Link key={photo.id} href={`/photo/${photo.id}`}>
+          <ViewTransition
+            name={`photo-${photo.id}`}
+            share="morph"
+            default="none"
+          >
             <Image
               src={photo.src}
               alt={photo.title}
@@ -102,7 +102,7 @@ async function PhotoContent({ params }) {
   const photo = await getPhoto(id)
 
   return (
-    <ViewTransition name={`photo-${photo.id}`}>
+    <ViewTransition name={`photo-${photo.id}`} share="morph" default="none">
       <Image
         src={photo.src}
         alt={photo.title}
@@ -114,21 +114,27 @@ async function PhotoContent({ params }) {
 }
 ```
 
-Prefetching the page doesn't guarantee the browser has downloaded the full-size image. Both views use the same statically imported image and [`sizes`](/docs/app/api-reference/components/image#sizes) so the browser can reuse the optimized file. This can increase the download size of the thumbnails.
+Now click a photo you haven't opened yet. You might see a loading skeleton instead of the morph. React can only pair the images if the full-size photo renders in the same commit that removes the thumbnail. If the skeleton appears first, the photo can still [animate in](#step-2-animate-loading-states-with-suspense-reveals) when it loads.
 
-Returning to the gallery with a `<Link href="/" prefetch={true}>` reverses the morph.
+The detail page is a [dynamic route](/docs/app/api-reference/file-conventions/dynamic-routes), `/photo/[id]`. `PhotoContent` needs the `id` from `params` to render the right photo. In this demo, we're using [Partial Prefetching](/docs/app/guides/adopting-partial-prefetching), so a link to `/photo/2` can reuse the App Shell from `/photo/1` without fetching photo 2.
+
+Add [`prefetch={true}`](/docs/app/api-reference/components/link#prefetch) to each thumbnail link so Next.js also prefetches the cached content for that ID:
+
+```tsx filename="components/photo-grid.tsx" highlight={1}
+<Link key={photo.id} href={`/photo/${photo.id}`} prefetch={true}>
+  <ViewTransition name={`photo-${photo.id}`} share="morph" default="none">
+    {/* Thumbnail */}
+  </ViewTransition>
+</Link>
+```
+
+Try it in a production build, where Next.js prefetches links. Once the prefetch finishes, click the thumbnail to see it expand into the full-size photo. Use `<Link href="/" prefetch={true}>` to reverse the morph.
+
+> **Good to know**: Prefetching a page doesn't guarantee the browser has downloaded the full-size image. The demo uses the same [`sizes`](/docs/app/api-reference/components/image#sizes) in both views so the browser can reuse the optimized file. This can increase the download size of the thumbnails.
 
 #### Customizing the morph animation
 
-Matching names are enough for the default morph. To customize it, add `share="morph"` and `default="none"` to both `<ViewTransition>` components:
-
-```tsx
-<ViewTransition name={`photo-${photo.id}`} share="morph" default="none">
-  {/* Thumbnail or full-size image */}
-</ViewTransition>
-```
-
-`share="morph"` assigns the `morph` class to the transition. `default="none"` prevents unrelated transitions from animating each image. Keep the explicit `share` prop when you set `default="none"`, or the pair won't morph.
+Matching names are enough for the default morph. In the example above, `share="morph"` gives the transition a CSS class we can style. `default="none"` prevents unrelated transitions from animating each image. If you set `default="none"`, keep the explicit `share` prop or the pair won't morph.
 
 If the thumbnail and full-size image have different aspect ratios, use `object-fit: cover` to fill the moving frame. The browser renders the snapshots in an overlay, so clip the transition group to keep the photo inside the frame.
 
