@@ -1,9 +1,11 @@
 import type { RouteTypesManifest } from './route-types-utils'
 import { isDynamicRoute } from '../../../shared/lib/router/utils/is-dynamic'
 
-// Matches **/__(tests|mocks)__/** and **/*.(spec|test).* (same filter as runTypeCheck.ts)
+// Matches **/__(tests|mocks)__/** and **/*.(spec|test).* (requires a non-empty
+// filename stem before `.test.`/`.spec.` so ordinary routes like `pages/test.tsx`
+// or `pages/api/test.ts` remain validated).
 const IGNORED_TEST_FILE_REGEX =
-  /[\\/]__(?:tests|mocks)__[\\/]|(?<=[\\/.])(?:spec|test)\.[^\\/]+$/
+  /[\\/]__(?:tests|mocks)__[\\/]|[^\\/]+\.(?:spec|test)\.[^\\/]+$/
 
 function generateRouteTypes(routesManifest: RouteTypesManifest): string {
   const appRoutes = Object.keys(routesManifest.appRoutes).sort()
