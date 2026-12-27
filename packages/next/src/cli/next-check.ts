@@ -2006,7 +2006,7 @@ function printResult(
   }
   if (only === 'requests' && !result.requestsRecorded) {
     print(
-      '\nRequests are not recorded. Set experimental.requestInsights in next.config to check them.'
+      '\nRequests are not recorded. Set experimental.agentVerification or experimental.requestInsights in next.config to check them.'
     )
   }
   const others = result.notChecked.length

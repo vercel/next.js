@@ -580,6 +580,8 @@ export interface ExperimentalConfig {
    * Tells AI coding agents to check a change with `next check` on the
    * dev server and to build once at the end. `next dev` writes a managed
    * block to AGENTS.md, and `next build` reminds an agent that runs it.
+   * Turns on `requestInsights` in `next dev`, which `next check` reads,
+   * unless that is set.
    */
   agentVerification?: boolean
   /**
