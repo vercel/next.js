@@ -92,8 +92,7 @@ function PhotoGrid({ photos }) {
 import { ViewTransition } from 'react'
 import Image from 'next/image'
 
-async function PhotoContent({ params }) {
-  const { id } = await params
+async function PhotoContent({ id }) {
   const photo = await getPhoto(id)
 
   return (
@@ -177,9 +176,11 @@ export default function PhotoPage({ params }) {
         </ViewTransition>
       }
     >
-      <ViewTransition enter="slide-up" default="none">
-        <PhotoContent params={params} />
-      </ViewTransition>
+      {params.then(({ id }) => (
+        <ViewTransition enter="slide-up" default="none">
+          <PhotoContent id={id} />
+        </ViewTransition>
+      ))}
     </Suspense>
   )
 }
