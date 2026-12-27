@@ -21,7 +21,7 @@ When a segment is configured to expect an instant UI, Next.js surfaces any code 
 > **Good to know**:
 >
 > - The `instant` export only works when [`cacheComponents`](/docs/app/api-reference/config/next-config-js/cacheComponents) is enabled.
-> - Every page is validated by default, so you don't need to add `instant = true`. You only need it when you [turn off validation by default](#opting-in-to-validation).
+> - Every page is validated by default, so you don't need to add `instant = true`. See [Configuring validation defaults](#configuring-validation-defaults).
 > - `instant` only configures validation. It doesn't change how a segment renders or what is prefetched.
 > - `instant` cannot be used in Client Components. It will throw an error.
 > - Next.js does not perform prefetches in development, so navigations may not feel as instant as they will in production. Validation reflects what will happen during `next start`, where prefetching is enabled.
@@ -46,7 +46,7 @@ export default function Page() {
 
 The export accepts:
 
-- **`true`**: Opts the segment into validation at whatever level is configured globally (see [Configuring validation defaults](#configuring-validation-defaults)). With the framework defaults, pages are already validated without it. With `validationLevel: 'manual-warning'`, only segments that export `instant` are (see [Opting in to validation](#opting-in-to-validation)).
+- **`true`**: Opts the segment into validation at whatever level is configured globally (see [Configuring validation defaults](#configuring-validation-defaults)). By default, pages are already validated without it. Use it on a layout to [require an instant UI from the layout](#requiring-instant-ui-from-a-layout).
 - **`false`**: Opts the segment out (see [Disabling instant](#disabling-instant)).
 - An **object**: Opts in with additional options. See [`level`](#level).
 
@@ -110,6 +110,31 @@ export default function Page() {
 
 The page owns the validation config, and `Dashboard` remains a Client Component. Pass through any page props that `Dashboard` uses.
 
+### Requiring instant UI from a layout
+
+Layouts aren't validated on their own by default. Set `instant = true` on a layout when navigating into it should be instant, even if a page below it is allowed to block:
+
+```tsx filename="app/dashboard/layout.tsx" highlight={3}
+import { Suspense } from 'react'
+
+export const instant = true
+
+export default function Layout({ children }: { children: React.ReactNode }) {
+  return (
+    <section>
+      <h1>Dashboard</h1>
+      <Suspense fallback={<p>Loading...</p>}>{children}</Suspense>
+    </section>
+  )
+}
+```
+
+```tsx filename="app/dashboard/report/page.tsx"
+export const instant = false
+```
+
+Navigations from outside into `/dashboard/report` are validated, so the layout needs the `<Suspense>` boundary around `children`. Navigations to the report from another page under the same layout are allowed to block.
+
 ### Disabling static shell validation
 
 Cache Components also validates that each page in your app produces a non-empty static shell at prerender time. To opt a route out of this validation, ensure the highest `instant` config in the route's tree is `false` — a `false` higher in the tree takes precedence over any deeper `true` for the static-shell check.
@@ -146,33 +171,6 @@ The supported levels are:
 - **`'manual-warning'`**: Only segments with an explicit `instant` are validated, at warning level (dev only).
 
 Setting `instant = false` on a segment opts it out of validation entirely.
-
-### Opting in to validation
-
-To validate only the segments you choose, for example while adopting Cache Components one route at a time, set `validationLevel` to `'manual-warning'`:
-
-```js filename="next.config.js"
-module.exports = {
-  cacheComponents: true,
-  experimental: {
-    instantInsights: {
-      validationLevel: 'manual-warning',
-    },
-  },
-}
-```
-
-Then export `instant = true` from each page that should be instant. If a shared layout above it is allowed to block, set `instant = false` on that layout:
-
-```tsx filename="app/tabs/layout.tsx"
-export const instant = false
-```
-
-```tsx filename="app/tabs/[tab]/page.tsx"
-export const instant = true
-```
-
-Navigations between tabs are validated for instant UI. Pages that don't export `instant` aren't validated.
 
 > **Good to know**:
 >
