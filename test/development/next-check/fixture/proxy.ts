@@ -2,6 +2,11 @@ import { NextResponse, type NextRequest } from 'next/server'
 
 export function proxy(request: NextRequest) {
   if (request.nextUrl.pathname === '/account') {
+    if (request.nextUrl.searchParams.get('team') === 'unknown') {
+      return NextResponse.redirect(
+        new URL('/account?team=default', request.url)
+      )
+    }
     return request.cookies.get('session')?.value === 's3cr3t' &&
       request.cookies.get('team')?.value === 'x'
       ? NextResponse.next()

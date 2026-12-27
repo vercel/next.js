@@ -43,7 +43,7 @@ import { compile } from 'next/dist/compiled/path-to-regexp'
 import { getPathMatch } from '../shared/lib/router/utils/path-match'
 import { matchHas } from '../shared/lib/router/utils/prepare-destination'
 import type { RouteHas } from '../lib/load-custom-routes'
-import { printAndExit } from '../server/lib/utils'
+import { blockOnOutputWrites, printAndExit } from '../server/lib/utils'
 import { bold, green, red, yellow } from '../lib/picocolors'
 
 export type NextCheckOptions = {
@@ -115,8 +115,18 @@ type RouteInfoOutput = {
   }[]
 }
 
+/**
+ * - `passed`: the page rendered, and nothing that was checked failed.
+ * - `failed`: an error was found.
+ * - `not finished`: a check was still running when the result was read.
+ * - `not checked`: no page was seen, such as for a redirect. It says nothing
+ *   about the page that was asked for.
+ */
+type Outcome = 'passed' | 'failed' | 'not finished' | 'not checked'
+
 type RouteResult = {
   route: string
+  outcome?: Outcome
   /** The path requested for a dynamic route. */
   path?: string
   /** `null` when the request itself failed. */
@@ -153,7 +163,7 @@ export type CheckResult = {
   routes: RouteResult[]
   buildErrors: string[]
   configErrors: ConfigErrors
-  /** Server errors that no checked route was rendering. */
+  /** Server errors that belong to no request, such as one thrown by a timer. */
   otherErrors: CheckError[]
   /**
    * `not found`: no browser to load the pages in. `failed`: the browser that
@@ -169,6 +179,11 @@ export type CheckResult = {
   browserFindings?: number
   /** How long the browser pass took, in milliseconds, when it ran. */
   browserMs?: number
+  /**
+   * Errors of requests this check did not make: one of an open browser, of
+   * another check, or one a page made on the server. They do not fail it.
+   */
+  otherRequests: (CheckError & { route: string | null })[]
   /** The app's other pages, which this check did not request. */
   notChecked: string[]
 }
@@ -216,6 +231,9 @@ export async function nextCheck(
       2
     )
   }
+  // The process exits as soon as the result is printed: a long one written to
+  // a pipe would be cut off.
+  blockOnOutputWrites()
   const projectDir = getProjectDir(directory)
   // A signal, such as the one a timeout sends, ends the process without its
   // `exit` listeners, which stop the dev server and the browsers started here.
@@ -238,6 +256,7 @@ export async function nextCheck(
   if (child) process.once('exit', stop)
   let chromium: ReturnType<typeof launchBrowser> | undefined
   let result: CheckResult
+  let devServerUrl: URL
   try {
     const ready = existing
       ? { url: existing, state: 'running' as const }
@@ -250,6 +269,7 @@ export async function nextCheck(
     // still waits for the server's own findings.
     if (executable) chromium = launchBrowser(executable)
     const server = await ready
+    devServerUrl = server.url
     const cookies = cookieHeader(options.cookie)
     if (cookies.cookie) chromium?.useCookies(server.url.origin, cookies.cookie)
     result = await checkRoutes(
@@ -293,6 +313,7 @@ export async function nextCheck(
         .join(' ')
     printResult(
       result,
+      devServerUrl,
       only,
       options.width ?? LAYOUT_WIDTHS,
       command,
@@ -441,8 +462,11 @@ async function checkRoutes(
   const samePage = (location: string | null | undefined, pathname: string) => {
     if (!location) return undefined
     const to = new URL(location, devServerUrl)
+    // With another query it is another page: a search for something else.
+    const asked = new URL(withBasePath(pathname), devServerUrl)
     return to.origin === devServerUrl.origin &&
-      pathnameOf(to.pathname) === pathnameOf(withBasePath(pathname))
+      pathnameOf(to.pathname) === pathnameOf(asked.pathname) &&
+      to.search === asked.search
       ? to
       : undefined
   }
@@ -527,8 +551,8 @@ async function checkRoutes(
           // param, so this is said and not counted as the route's error.
           skipped:
             (discovery.get(pattern) ?? 0) >= 500
-              ? `requesting it to find its ${generates} paths answered ${discovery.get(pattern)}, so there is no path to check. Pass a path: next check /blog/hello`
-              : `no ${generates} paths. Pass a path: next check /blog/hello`,
+              ? `requesting it to find its ${generates} paths answered ${discovery.get(pattern)}, so there is no path to check. Pass the URL of a page that exists.`
+              : `no ${generates} paths to check it with. Pass the URL of a page that exists.`,
           errors: [],
         }
         return
@@ -567,6 +591,9 @@ async function checkRoutes(
       // A redirect answers without rendering the route: say where it went
       // instead of reporting a page nobody looked at as passed.
       if (response?.location) result.redirect = response.location
+      else if (response?.status === 405)
+        result.skipped =
+          'it answers 405 to a GET request, so there is no page to open.'
       else if (response?.document) {
         documents.add(result)
       }
@@ -725,7 +752,13 @@ async function checkRoutes(
         if (browserState.error !== undefined) return
         try {
           found.push(
-            ...(await checkLayout(browser, url, width, app.cacheComponents))
+            ...(await checkLayout(
+              browser,
+              url,
+              width,
+              app.cacheComponents,
+              distDir
+            ))
           )
         } catch (error) {
           if (!browser.failure) throw error
@@ -781,6 +814,7 @@ async function checkRoutes(
     }
   }
   const otherErrors: CheckResult['otherErrors'] = []
+  const otherRequests: CheckResult['otherRequests'] = []
   // The browser's request renders the route a second time, and the overlay
   // shows server errors too: one finding is reported once.
   const add = (list: CheckResult['otherErrors'], entry: (typeof list)[0]) => {
@@ -789,6 +823,10 @@ async function checkRoutes(
     if (entry.stack) existing.stack = entry.stack
     // The browser shows the server's errors too.
     if (!entry.source) delete existing.source
+  }
+  const addOther = (entry: CheckError, route: string | null) => {
+    if (!otherRequests.some((e) => e.message === entry.message))
+      otherRequests.push({ ...entry, route })
   }
   for (const result of results) {
     for (const entry of result.errors.splice(0)) add(result.errors, entry)
@@ -817,6 +855,15 @@ async function checkRoutes(
     // that was being served when it was recorded.
     const direct = byId.get(error.requestId ?? '')
     if (direct) {
+      // A page that only redirects renders nothing to validate, and the
+      // validation reports its redirect as the error that prevented it.
+      if (
+        direct.redirect !== undefined &&
+        error.stack?.includes('NEXT_REDIRECT')
+      ) {
+        delete direct.validation
+        continue
+      }
       add(direct.errors, entry)
       continue
     }
@@ -836,6 +883,21 @@ async function checkRoutes(
             matchesPattern(error.route, asked)))
       )
     })
+    // It names a request that is not one of this check's. Neither its route
+    // nor its time makes it an error of a page that was checked, except for
+    // the pages this check opened in the browser: those requests have ids it
+    // does not know.
+    if (
+      error.requestId !== undefined &&
+      !(
+        browserMs > 0 &&
+        recorded >= browserStarted &&
+        ofRoute.some((r) => pages.includes(r.result))
+      )
+    ) {
+      addOther(entry, error.route)
+      continue
+    }
     const owner =
       (
         ofRoute.find((r) =>
@@ -844,12 +906,18 @@ async function checkRoutes(
         ofRoute.findLast((r) => r.started <= recorded) ??
         ofRoute[0]
       )?.result ??
-      // An error of a route that was not asked for, such as an API route a
-      // page fetched: with one request it is that request's, with several it
-      // is nobody's in particular.
-      (error.route !== null && requests.length === 1
+      // An error of an API route, which the page may have fetched: with one
+      // request it is that request's, with several it is nobody's in particular.
+      (error.route !== null &&
+      requests.length === 1 &&
+      !appRoutes.includes(error.route)
         ? requests[0].result
         : undefined)
+    // A page that was not asked for: another browser or check opened it.
+    if (!owner && error.route !== null && appRoutes.includes(error.route)) {
+      addOther(entry, error.route)
+      continue
+    }
     add(owner ? owner.errors : otherErrors, entry)
   }
 
@@ -922,11 +990,26 @@ async function checkRoutes(
 
   const buildErrors = (errors.buildErrors ?? []).map((e) => e.message)
   const configErrors = errors.configErrors ?? []
+  for (const result of results) {
+    // What failed before the page could run, such as a module that is not
+    // found, is only in the log.
+    if (
+      !result.errors.some((e) => e.source !== 'browser') &&
+      result.status !== null &&
+      result.status >= 500
+    ) {
+      result.errors.push({
+        name: 'Error',
+        message: `The page failed, and the server recorded no error for it. Its log may say why: ${path.relative(process.cwd(), path.join(distDir, 'logs', 'next-development.log'))}`,
+      })
+    }
+    result.outcome = outcomeOf(result)
+  }
   // A path given for a dynamic route covers the route's pattern.
-  // A route that was skipped for having no path was not checked.
+  // A route whose page was not seen was not checked.
   const covered = new Set(
     routes
-      .filter((_, index) => results[index]?.skipped === undefined)
+      .filter((_, index) => results[index]?.outcome !== 'not checked')
       .map((asked) => routeServing(pathnameOf(unlocalized(asked)), appRoutes))
   )
   const notChecked = appRoutes.filter(
@@ -940,15 +1023,10 @@ async function checkRoutes(
       buildErrors.length === 0 &&
       otherErrors.length === 0 &&
       results.every(
-        (r) =>
-          r.skipped !== undefined ||
-          (r.errors.length === 0 &&
-            r.validation !== 'failed' &&
-            r.validation !== 'pending' &&
-            r.instant?.blocking !== 'error' &&
-            r.status !== null &&
-            r.status < 500)
-      ),
+        ({ outcome }) => outcome === 'passed' || outcome === 'not checked'
+      ) &&
+      // A check that saw no page has nothing to pass.
+      results.some(({ outcome }) => outcome === 'passed'),
     devServer,
     routes: results,
     buildErrors,
@@ -974,7 +1052,22 @@ async function checkRoutes(
       pages.length > 0 &&
       runs(only, 'browser') &&
       browserState.error === undefined && { browserFindings, browserMs }),
+    otherRequests,
   }
+}
+
+/** The one place that says what a path's result amounts to. */
+function outcomeOf(result: RouteResult): Outcome {
+  if (
+    result.errors.length > 0 ||
+    result.validation === 'failed' ||
+    result.instant?.blocking === 'error'
+  )
+    return 'failed'
+  if (result.skipped !== undefined || result.redirect !== undefined)
+    return 'not checked'
+  if (result.status === null || result.status >= 500) return 'failed'
+  return result.validation === 'pending' ? 'not finished' : 'passed'
 }
 
 /** `/dashboard/?tab=1` and `/dashboard` are the same page. */
@@ -1470,7 +1563,7 @@ async function callTool<T>(
     return result
   } catch {
     return printAndExit(
-      `The dev server at ${devServerUrl.origin} did not answer ${name}. next check needs the dev server of the same Next.js version.`
+      `The dev server at ${devServerUrl.origin} did not answer ${name}. next check needs the dev server of the same Next.js version, without \`experimental.mcpServer: false\` in its config.`
     )
   }
 }
@@ -1813,8 +1906,26 @@ function errorText(error: CheckError): string {
 // How many of the app's other routes are named.
 const ROUTES_SHOWN = 5
 
+type Status = 'ERROR' | 'WARNING' | 'PENDING' | 'INFO' | 'OK'
+
+const STATUS_COLOR: Record<Status, (text: string) => string> = {
+  ERROR: red,
+  WARNING: yellow,
+  PENDING: yellow,
+  INFO: (text) => text,
+  OK: green,
+}
+
+const VALIDATIONS: Record<DevValidationStatus, string> = {
+  passed: 'Cache Components validation passed.',
+  failed: 'Cache Components validation failed.',
+  skipped: 'Cache Components validation did not run for this page.',
+  pending: 'Cache Components validation is still running.',
+}
+
 function printResult(
   result: CheckResult,
+  devServerUrl: URL,
   only: CheckName | undefined,
   widths: number[],
   /** A command to run next, for one check or for all of them. */
@@ -1826,125 +1937,180 @@ function printResult(
     console.log(
       withoutTerminalControls(text).replace(/^(?=.)/gm, ' '.repeat(indent))
     )
-  print(bold('\nnext check'))
+  const errors: string[] = []
+  const warnings: string[] = []
+  // Every check has one line of the same form, with its own status: what a
+  // line is about never depends on the lines around it.
+  const row = (
+    status: Status,
+    name: string,
+    text: string,
+    where = 'the whole project'
+  ) => {
+    if (status === 'ERROR') errors.push(`${name} on ${where}`)
+    if (status === 'WARNING') warnings.push(`${name} on ${where}`)
+    print(
+      `${STATUS_COLOR[status](status.padEnd(8))} ${name.padEnd(10)} ${text}`,
+      2
+    )
+  }
+  // The finding is printed in full. This is for after it is fixed.
+  const again = (check: CheckName | undefined, paths: string[]) =>
+    print(`After fixing this, run: ${command(check, paths)}`, 4)
+
+  print(
+    result.devServer === 'started'
+      ? 'Dev server: none was running, so one was started for this check. It is stopped again.'
+      : `Dev server: ${devServerUrl.origin}, already running.`
+  )
 
   for (const r of result.routes) {
     if (r.redirect !== undefined && r.errors.length === 0) {
       print(
-        `${yellow('-')} ${r.route}  ${r.status} redirects to ${r.redirect}, not checked`
+        `\n${bold(r.route)}  ${r.status}, redirects to ${r.redirect}. Not checked.`
       )
       if (!withCookies) {
         print(
           `If it needs a signed-in user: ${command(only, [r.route])} --cookie "<name>=<value>"`,
-          4
+          2
         )
       }
       continue
     }
-    if (r.skipped !== undefined) {
-      print(`${yellow('-')} ${r.route}  skipped, ${r.skipped}`)
+    if (r.outcome === 'not checked') {
+      print(
+        `\n${bold(r.route)}  ${r.status === null ? '' : `${r.status}. `}Not checked: ${r.skipped}`
+      )
       continue
     }
-    const failed =
-      r.errors.length > 0 ||
-      r.validation === 'failed' ||
-      r.validation === 'pending' ||
-      r.instant?.blocking === 'error' ||
-      r.status === null ||
-      r.status >= 500
-    // Something to look at that is not an error: it does not fail the check.
-    const noted =
-      (r.layout ?? []).length > 0 ||
-      (r.instant?.changed === false && r.instant.blocking !== 'allowed')
-    print(
-      `${failed ? red('✗') : noted ? yellow('!') : green('✓')} ${label(r)}  ${r.status ?? 'request failed'}`
-    )
-    // A line for each finding, with the command that looks at only that again.
-    // What was looked at and is fine shares one line: a result is read whole
-    // when it is short.
-    const row = (name: string, text: string) =>
-      print(`${name.padEnd(10)} ${text}`, 2)
-    const fine: string[] = []
-    const clean = (name: string, text: string, short = name) => {
-      if (only === undefined) fine.push(short)
-      else row(name, text)
-    }
-    const again = (check: CheckName) =>
-      only === undefined &&
-      print(`Check again: ${command(check, [r.route])}`, 4)
-
+    print(`\n${bold(label(r))}  ${r.status ?? 'request failed'}`)
     const serverErrors = r.errors.filter((e) => e.source !== 'browser')
-    const errorsText = [
-      serverErrors.length === 0 ? 'none' : `${serverErrors.length} found`,
-      r.validation !== undefined &&
-        `Cache Components validation: ${r.validation === 'pending' ? 'still running, so this route is not checked yet. Run the check again' : r.validation}`,
-    ]
-      .filter(Boolean)
-      .join('. ')
-    if (serverErrors.length > 0) row('errors', errorsText)
-    else if (r.validation === undefined) clean('errors', errorsText)
-    else if (r.validation === 'passed' && only === undefined)
-      fine.push('errors', 'Cache Components validation')
-    else row('errors', errorsText)
+    const served = outcomeOf({ ...r, errors: serverErrors, instant: undefined })
+    const opened = r.path ?? r.route
+
+    row(
+      served === 'failed'
+        ? 'ERROR'
+        : served === 'not finished'
+          ? 'PENDING'
+          : 'OK',
+      'errors',
+      [
+        serverErrors.length > 0
+          ? `${count(serverErrors.length, 'error')}.`
+          : 'No server errors.',
+        r.validation !== undefined && VALIDATIONS[r.validation],
+      ]
+        .filter(Boolean)
+        .join(' '),
+      r.route
+    )
     for (const e of serverErrors) print(errorText(e), 4)
-    if (serverErrors.length > 0 || r.validation === 'pending') again('errors')
-    if (r.rendering) row('rendering', RENDERINGS[r.rendering])
+    if (served === 'failed') again('errors', [opened])
+    if (served === 'not finished')
+      print(`To see its result, run: ${command('errors', [opened])}`, 4)
+    if (r.rendering) row('INFO', 'rendering', RENDERINGS[r.rendering])
 
     if (result.browser === 'checked' && r.browser) {
       const browserErrors = r.errors.filter((e) => e.source === 'browser')
-      const warnings = r.warnings ?? []
+      const consoleWarnings = r.warnings ?? []
       const found = [
         browserErrors.length > 0 && count(browserErrors.length, 'error'),
-        warnings.length > 0 && count(warnings.length, 'console warning'),
+        consoleWarnings.length > 0 &&
+          count(consoleWarnings.length, 'console warning'),
       ].filter(Boolean)
-      if (found.length > 0) row('browser', found.join(', '))
-      else clean('browser', 'no hydration errors, client errors or warnings')
+      row(
+        browserErrors.length > 0
+          ? 'ERROR'
+          : consoleWarnings.length > 0
+            ? 'WARNING'
+            : 'OK',
+        'browser',
+        found.length > 0
+          ? `${found.join(', ')}.`
+          : 'No hydration errors, client errors or console warnings.',
+        r.route
+      )
       for (const e of browserErrors) print(errorText(e), 4)
-      for (const w of warnings) print(`Warning: ${w}`, 4)
-      if (browserErrors.length + warnings.length > 0) again('browser')
+      for (const w of consoleWarnings) print(`Warning: ${w}`, 4)
+      if (found.length > 0) again('browser', [opened])
     }
 
     if (r.layout) {
       const moved = describeMoved(r.layout)
-      if (moved.length > 0) {
-        row(
-          'layout',
-          `${moved.length === 1 ? 'something moves' : `${moved.length} things move`} while the page loads`
-        )
-      } else {
-        clean(
-          'layout',
-          `nothing moves while the page loads, at ${widths.join(' and ')} px wide`,
-          `layout at ${widths.join(' and ')} px wide`
-        )
+      row(
+        moved.length > 0 ? 'WARNING' : 'OK',
+        'layout',
+        moved.length > 0
+          ? 'Content that is already on screen moves while the page loads.'
+          : `Nothing moves while the page loads, at ${widths.join(' and ')} px wide.`,
+        r.route
+      )
+      for (const { cause, lines } of moved) {
+        print(cause, 4)
+        for (const line of lines) print(line, 6)
       }
-      for (const line of moved) print(line, 4)
-      if (moved.length > 0) again('layout')
+      if (moved.length > 0) {
+        const fallbacks = r.layout.some(({ causes }) =>
+          causes.some(({ fallback }) => fallback !== undefined)
+        )
+        print(
+          `${fallbacks ? 'Give the fallback the size of its content' : 'Keep the space free from the start'}: https://nextjs.org/docs/app/guides/streaming#cls-cumulative-layout-shift`,
+          4
+        )
+        again('layout', [opened])
+      }
     }
 
     if (r.instant) {
       const { summary, lines } = describeInstant(r.instant)
-      row('instant', summary)
+      const status =
+        r.instant.blocking === 'error'
+          ? 'ERROR'
+          : !r.instant.changed && r.instant.blocking === undefined
+            ? 'WARNING'
+            : 'INFO'
+      row(status, 'instant', summary, r.route)
       for (const line of lines) print(line, 4)
-      if (
-        r.instant.blocking === 'error' ||
-        (!r.instant.changed && r.instant.blocking === undefined)
-      )
-        again('instant')
+      if (status !== 'INFO') again('instant', [opened])
     }
-    if (fine.length > 0) row('ok', fine.join(', '))
   }
-  for (const message of result.buildErrors)
-    print(`${red('✗')} build error\n${message}`)
-  for (const e of result.otherErrors) print(`${red('✗')} ${errorText(e)}`)
+  if (
+    result.buildErrors.length +
+      result.otherErrors.length +
+      result.otherRequests.length +
+      result.configErrors.length >
+    0
+  )
+    print(`\n${bold('Whole project')}`)
+  for (const message of result.buildErrors) {
+    row('ERROR', 'build', 'The code does not compile.')
+    print(message, 4)
+    again(
+      only,
+      result.routes.map((r) => r.route)
+    )
+  }
+  for (const e of result.otherErrors) {
+    row('ERROR', 'errors', 'An error outside of the pages that were checked.')
+    print(errorText(e), 4)
+  }
+  for (const e of result.otherRequests) {
+    row(
+      'WARNING',
+      'errors',
+      `A request${e.route === null ? '' : ` to ${e.route}`} that this check did not make failed while it ran. It came from a page's own server code, an open browser or another check.`,
+      e.route ?? undefined
+    )
+    print(errorText(e), 4)
+  }
   for (const { message } of result.configErrors) {
     // The first paragraph says what to set. The rest is in the link and in
     // the output of `next dev`.
     const [what, ...rest] = message.split(/\n\s*\n/)
     const link = rest.findLast((text) => text.startsWith('Learn more'))
-    print(
-      `${yellow('-')} next.config warning: ${what}${link ? `\n  ${link}` : ''}`
-    )
+    row('WARNING', 'config', what)
+    if (link) print(link, 4)
   }
 
   if (result.browser === 'not found' || result.browser === 'failed') {
@@ -1956,20 +2122,34 @@ function printResult(
       }. Install Chrome or set CHROME_PATH.`
     )
   }
-  const others = result.notChecked.length
-  if (others > 0) {
+  // The ones that were asked for are above, each with its reason.
+  const asked = new Set(result.routes.map((r) => pathnameOf(r.route)))
+  const others = result.notChecked.filter((route) => !asked.has(route))
+  if (others.length > 0) {
     print(
-      `\nNot checked: ${count(others, 'other route')}, ${result.notChecked.slice(0, ROUTES_SHOWN).join(' ')}${others > ROUTES_SHOWN ? ' …' : ''}`
+      `\nNot asked for: ${count(others.length, 'other route')}, ${others.slice(0, ROUTES_SHOWN).join(' ')}${others.length > ROUTES_SHOWN ? ' …' : ''}`
     )
   }
-  if (!result.ok) {
-    print(
-      `\n${red('Errors found.')} After fixing them: ${command(
-        undefined,
-        result.routes.map((r) => r.route)
-      )}`
-    )
-  }
+  // What to act on, in one place: a long result is often read from its end.
+  const named = (outcome: Outcome) =>
+    result.routes.filter((r) => r.outcome === outcome).map((r) => r.route)
+  const unseen = named('not checked')
+  const pending = named('not finished')
+  const total = result.routes.length
+  print(
+    [
+      `\nChecked ${total - unseen.length} of ${count(total, 'page')}.`,
+      unseen.length > 0 && `Not checked: ${unseen.join(', ')}.`,
+      pending.length > 0 && `Not finished: ${pending.join(', ')}.`,
+      errors.length > 0
+        ? `${red(count(errors.length, 'error'))}: ${errors.join(', ')}.`
+        : unseen.length < total && 'No errors.',
+      warnings.length > 0 &&
+        `${count(warnings.length, 'warning')}: ${warnings.join(', ')}.`,
+    ]
+      .filter(Boolean)
+      .join(' ')
+  )
 }
 
 const count = (n: number, noun: string) => `${n} ${noun}${n === 1 ? '' : 's'}`
