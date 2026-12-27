@@ -16,6 +16,9 @@
     "@eslint-community/eslint-utils": "4.9.1",
     "fast-glob": "3.3.1"
   },
+  "peerDependencies": {
+    "eslint": ">=9.0.0"
+  },
   "devDependencies": {
     "@types/eslint": "9.6.1",
     "@types/estree": "1.0.8",

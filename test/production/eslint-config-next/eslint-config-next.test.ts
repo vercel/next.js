@@ -1,5 +1,6 @@
 import { spawnSync } from 'child_process'
-import { join, relative } from 'path'
+import { realpathSync } from 'fs'
+import { join, relative, sep } from 'path'
 import { FileRef, nextTestSetup } from 'e2e-utils'
 
 const files = new FileRef(join(__dirname, 'fixture'))
@@ -107,5 +108,54 @@ describe('eslint-config-next with ESLint 10 installed by npm', () => {
 
   it('should lint a TypeScript project', () => {
     expect(lint(next.testDir, 'typescript')).toEqual(typescriptDiagnostics)
+  })
+})
+
+describe('eslint-plugin-next with pnpm global virtual store', () => {
+  const { next } = nextTestSetup({
+    files: {
+      'pnpm-workspace.yaml':
+        'virtualStoreType: global\naddMissingPeerTypes: true\n',
+      'index.ts': `
+        import next from '@next/eslint-plugin-next'
+        export default next.configs['core-web-vitals']
+      `,
+      'tsconfig.json': JSON.stringify({
+        compilerOptions: {
+          module: 'NodeNext',
+          target: 'ESNext',
+          strict: true,
+          skipLibCheck: false,
+          noEmit: true,
+          types: [],
+        },
+        include: ['index.ts'],
+      }),
+    },
+    skipStart: true,
+    dependencies: {
+      '@next/eslint-plugin-next': 'workspace:*',
+      eslint: '9.37.0',
+      typescript: 'npm:@typescript/typescript6@6.0.2',
+    },
+    packageJson: { type: 'module' },
+  })
+
+  it('should resolve ESLint types from the global virtual store', () => {
+    const pluginDir = realpathSync(
+      join(next.testDir, 'node_modules/@next/eslint-plugin-next')
+    )
+    expect(pluginDir).not.toContain(realpathSync(next.testDir) + sep)
+
+    const { status, stdout, stderr } = spawnSync(
+      process.execPath,
+      [join(next.testDir, 'node_modules/typescript/bin/tsc6'), '--noEmit'],
+      { cwd: next.testDir, encoding: 'utf8' }
+    )
+
+    expect({ status, output: stdout + stderr }).toEqual({
+      status: 0,
+      output: '',
+    })
   })
 })
