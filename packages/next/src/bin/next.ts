@@ -761,12 +761,15 @@ Checks:
   instant    The shell: what a click on a link to the page shows before its data.
              To keep it as a test, use instant() from @next/playwright.
   requests   Requests the server was slow to answer, and the fetches that made them slow.
+  lint       The project's own ESLint, on every file, and the React and Next.js rules
+             that comments turn off. Takes no paths.
 
 Examples:
   next check /dashboard
   next check /dashboard "/search?q=shoes"
   next check layout /dashboard --width 768
-  next check instant /dashboard/settings --from /dashboard`
+  next check instant /dashboard/settings --from /dashboard
+  next check lint`
   )
   // An unknown option is a mistake in the command too.
   .exitOverride((err) => process.exit(err.exitCode === 0 ? 0 : 2))

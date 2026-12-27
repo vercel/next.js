@@ -1,0 +1,92 @@
+import { nextTestSetup } from 'e2e-utils'
+
+const layout = `
+  export default function Layout({ children }) {
+    return <html><body>{children}</body></html>
+  }
+`
+
+describe('next check lint', () => {
+  const { next } = nextTestSetup({
+    files: {
+      'app/layout.js': layout,
+      'app/page.js': `
+        'use client'
+        import { useEffect, useState } from 'react'
+        export default function Page() {
+          const [n, setN] = useState(0)
+          useEffect(() => {
+            setN(n + 0)
+            // eslint-disable-next-line react-hooks/exhaustive-deps
+          }, [])
+          var unused = 1
+          // eslint-disable-next-line no-alert
+          return <p onClick={() => alert(n)}>home</p>
+        }
+      `,
+      'eslint.config.mjs': `
+        import hooks from 'eslint-plugin-react-hooks'
+        export default [{
+          files: ['app/**/*.js'],
+          plugins: { 'react-hooks': hooks },
+          languageOptions: { parserOptions: { ecmaFeatures: { jsx: true } } },
+          rules: {
+            'react-hooks/exhaustive-deps': 'warn',
+            'no-alert': 'warn',
+            'no-var': 'error',
+          },
+        }]
+      `,
+    },
+    dependencies: {
+      eslint: '9.37.0',
+      'eslint-plugin-react-hooks': '7.0.0',
+    },
+    skipStart: true,
+  })
+
+  it('lists what the linter of the project finds and what comments hide', async () => {
+    const { code, cliOutput } = await next.runCommand(['check', 'lint'])
+
+    expect(cliOutput).toContain(
+      'lint  1 error, a React or Next.js rule turned off in 1 place'
+    )
+    expect(cliOutput).toContain('Error: app/page.js:10')
+    expect(cliOutput).toContain('(no-var)')
+    expect(cliOutput).toContain('Turned off in a comment: app/page.js:9')
+    expect(cliOutput).toContain('(react-hooks/exhaustive-deps)')
+    // Whether a project allows an alert is for the project to decide.
+    expect(cliOutput).not.toContain('no-alert')
+    expect(code).toBe(1)
+  })
+
+  it('does not fail on a rule that a comment turned off', async () => {
+    await next.patchFile(
+      'app/page.js',
+      (content) => content.replace('var unused = 1', ''),
+      async () => {
+        const { code, cliOutput } = await next.runCommand(['check', 'lint'])
+
+        expect(cliOutput).toContain('! lint')
+        expect(code).toBe(0)
+      }
+    )
+  })
+})
+
+describe('next check lint without a linter', () => {
+  const { next } = nextTestSetup({
+    files: {
+      'app/layout.js': layout,
+      'app/page.js': 'export default () => <p>home</p>',
+    },
+    skipStart: true,
+  })
+
+  it('says that none is set up', async () => {
+    const { code, cliOutput } = await next.runCommand(['check', 'lint'])
+
+    expect(cliOutput).toContain('lint  not set up in this project')
+    expect(code).toBe(0)
+  })
+})

@@ -28,6 +28,7 @@ import {
   requestIdHeaders,
   type SlowRequest,
 } from './next-check-requests'
+import { checkLint, describeLint, type Lint } from './next-check-lint'
 import { randomBytes } from 'node:crypto'
 import { spawn, spawnSync, type ChildProcess } from 'child_process'
 import type { DevValidationStatus } from '../server/mcp/tools/next-instance-error-state'
@@ -67,6 +68,7 @@ export const CHECKS = {
   layout: 'layout',
   instant: 'instant',
   requests: 'requests',
+  lint: 'lint',
 } as const
 
 export type CheckName = keyof typeof CHECKS
@@ -154,7 +156,8 @@ type RouteResult = {
 
 export type CheckResult = {
   ok: boolean
-  devServer: 'running' | 'started'
+  /** `not used`: only the linter ran, which needs none. */
+  devServer: 'running' | 'started' | 'not used'
   routes: RouteResult[]
   buildErrors: string[]
   configErrors: ConfigErrors
@@ -176,6 +179,8 @@ export type CheckResult = {
   browserMs?: number
   /** Whether the dev server records requests (`experimental.requestInsights`). */
   requestsRecorded?: boolean
+  /** The project's own linter. It reads every file, not only a page's. */
+  lint?: Lint
   /** The app's other pages, which this check did not request. */
   notChecked: string[]
 }
@@ -210,7 +215,7 @@ export async function nextCheck(
   routes: string[],
   directory: string | undefined
 ): Promise<void> {
-  if (routes.length === 0) {
+  if (routes.length === 0 && only !== 'lint') {
     return printAndExit(
       `Pass the paths your change affects: next check ${only ? only + ' ' : ''}/dashboard\nWhat is checked: next check --help`,
       // 2 is a mistake in the command, 1 is errors found in the application.
@@ -224,49 +229,19 @@ export async function nextCheck(
     process.once(signal, () => process.exit(signal === 'SIGINT' ? 130 : 143))
   }
   const config = await projectConfig(projectDir)
-  const existing = options.url
-    ? parseUrl(options.url)
-    : findDevServer(config.lockfile)
-  // Starting next dev already arbitrates ownership with the project lock.
-  // If another dev server wins the race, use it and never stop it.
-  const child = existing
-    ? undefined
-    : startDevServer(projectDir, config.webpack)
-  const stop = () => {
-    if (child && child.exitCode === null && child.signalCode === null)
-      stopDevServer(child)
-  }
-  if (child) process.once('exit', stop)
-  let chromium: ReturnType<typeof launchBrowser> | undefined
-  let result: CheckResult
-  try {
-    const ready = existing
-      ? { url: existing, state: 'running' as const }
-      : waitForDevServer(child!, config.lockfile)
-    const executable =
-      runs(only, 'browser') || runs(only, 'layout') || runs(only, 'instant')
-        ? findBrowser(projectDir)
-        : null
-    // Warm Chromium in parallel with startup and compilation. Navigation
-    // still waits for the server's own findings.
-    if (executable) chromium = launchBrowser(executable)
-    const server = await ready
-    result = await checkRoutes(
-      server.url,
-      routes,
-      only,
-      server.state,
-      path.dirname(config.lockfile),
-      executable === null ? null : chromium,
-      options.width ?? LAYOUT_WIDTHS,
-      options.from ?? '/',
-      config.basePath,
-      config.app
-    )
-  } finally {
-    stop()
-    await Promise.all([chromium?.close(), child && waitForExit(child)])
-    process.off('exit', stop)
+  const distDir = path.dirname(config.lockfile)
+  const [pages, lint] = await Promise.all([
+    only === 'lint'
+      ? undefined
+      : checkPages(options, only, routes, projectDir, config),
+    runs(only, 'lint') ? checkLint(projectDir, distDir) : undefined,
+  ])
+  const result: CheckResult = {
+    ...(pages ?? NO_PAGES),
+    ...(lint && { lint }),
+    ok:
+      (pages?.ok ?? true) &&
+      !(lint?.status === 'checked' && lint.errors.length > 0),
   }
 
   if (options.json) {
@@ -287,6 +262,71 @@ export async function nextCheck(
     )
   }
   process.exit(result.ok ? 0 : 1)
+}
+
+// The result when only the linter ran.
+const NO_PAGES: CheckResult = {
+  ok: true,
+  devServer: 'not used',
+  routes: [],
+  buildErrors: [],
+  configErrors: [],
+  otherErrors: [],
+  browser: 'skipped',
+  notChecked: [],
+}
+
+/** Checks the pages on the project's dev server, or on one started for it. */
+async function checkPages(
+  options: NextCheckOptions,
+  only: CheckName | undefined,
+  routes: string[],
+  projectDir: string,
+  config: Awaited<ReturnType<typeof projectConfig>>
+): Promise<CheckResult> {
+  const existing = options.url
+    ? parseUrl(options.url)
+    : findDevServer(config.lockfile)
+  // Starting next dev already arbitrates ownership with the project lock.
+  // If another dev server wins the race, use it and never stop it.
+  const child = existing
+    ? undefined
+    : startDevServer(projectDir, config.webpack)
+  const stop = () => {
+    if (child && child.exitCode === null && child.signalCode === null)
+      stopDevServer(child)
+  }
+  if (child) process.once('exit', stop)
+  let chromium: ReturnType<typeof launchBrowser> | undefined
+  try {
+    const ready = existing
+      ? { url: existing, state: 'running' as const }
+      : waitForDevServer(child!, config.lockfile)
+    const executable =
+      runs(only, 'browser') || runs(only, 'layout') || runs(only, 'instant')
+        ? findBrowser(projectDir)
+        : null
+    // Warm Chromium in parallel with startup and compilation. Navigation
+    // still waits for the server's own findings.
+    if (executable) chromium = launchBrowser(executable)
+    const server = await ready
+    return await checkRoutes(
+      server.url,
+      routes,
+      only,
+      server.state,
+      path.dirname(config.lockfile),
+      executable === null ? null : chromium,
+      options.width ?? LAYOUT_WIDTHS,
+      options.from ?? '/',
+      config.basePath,
+      config.app
+    )
+  } finally {
+    stop()
+    await Promise.all([chromium?.close(), child && waitForExit(child)])
+    process.off('exit', stop)
+  }
 }
 
 const runs = (only: CheckName | undefined, check: CheckName) =>
@@ -1877,6 +1917,18 @@ function printResult(
     } else if (result.requestsRecorded) {
       row('requests', 'answered in under a second, compiling aside')
     }
+  }
+  if (result.lint) {
+    const { lint } = result
+    const { summary, lines } = describeLint(lint)
+    const found = lines.length > 0 || lint.status === 'failed'
+    const failed = lint.status === 'checked' && lint.errors.length > 0
+    print(
+      `${failed ? red('✗') : found ? yellow('!') : lint.status === 'checked' ? green('✓') : yellow('-')} lint  ${summary}`
+    )
+    for (const line of lines) print(line, 4)
+    if (found && only === undefined)
+      print(`Check again: ${command('lint', [])}`, 4)
   }
   for (const message of result.buildErrors)
     print(`${red('✗')} build error\n${message}`)
