@@ -147,6 +147,7 @@ describe('next check', () => {
       otherErrors: [],
       notChecked: [
         '/',
+        '/account',
         '/blocking',
         '/blocking-allowed',
         '/blog/[slug]',
