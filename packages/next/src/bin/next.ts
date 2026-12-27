@@ -695,6 +695,16 @@ program
       return [...widths, width]
     }
   )
+  .option(
+    '--from <path>',
+    'Page the instant check follows a link from, instead of /.',
+    (value: string) => {
+      if (!value.startsWith('/')) {
+        throw new InvalidArgumentError('Pass a path, such as /dashboard.')
+      }
+      return value
+    }
+  )
   .action(
     async (
       first: string | undefined,
@@ -748,11 +758,14 @@ Checks:
   rendering  Whether the page is static, partially prerendered or dynamic.
   browser    Hydration errors, client errors and console warnings, in a headless browser.
   layout     What moves while a page loads, on a phone and on a laptop.
+  instant    The shell: what a click on a link to the page shows before its data.
+             To keep it as a test, use instant() from @next/playwright.
 
 Examples:
   next check /dashboard
   next check /dashboard "/search?q=shoes"
-  next check layout /dashboard --width 768`
+  next check layout /dashboard --width 768
+  next check instant /dashboard/settings --from /dashboard`
   )
   // An unknown option is a mistake in the command too.
   .exitOverride((err) => process.exit(err.exitCode === 0 ? 0 : 2))

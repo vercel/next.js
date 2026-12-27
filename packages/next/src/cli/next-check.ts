@@ -17,6 +17,11 @@ import {
   LAYOUT_WIDTHS,
   type Moved,
 } from './next-check-layout'
+import {
+  checkInstant,
+  describeInstant,
+  type Instant,
+} from './next-check-instant'
 import { randomBytes } from 'node:crypto'
 import { spawn, spawnSync, type ChildProcess } from 'child_process'
 import { NEXT_REQUEST_ID_HEADER } from '../client/components/app-router-headers'
@@ -45,6 +50,8 @@ export type NextCheckOptions = {
   json?: boolean
   /** The window widths `layout` loads a page at, instead of its own two. */
   width?: number[]
+  /** The page `instant` follows a link from, instead of `/`. */
+  from?: string
 }
 
 /** What can be checked, each on its own with `next check <name> <paths...>`. */
@@ -53,6 +60,7 @@ export const CHECKS = {
   rendering: 'rendering',
   browser: 'browser',
   layout: 'layout',
+  instant: 'instant',
 } as const
 
 export type CheckName = keyof typeof CHECKS
@@ -132,6 +140,8 @@ type RouteResult = {
   warnings?: string[]
   /** What moved while the page loaded. Absent when that was not checked. */
   layout?: Moved[]
+  /** What a navigation to the page shows right away, with Cache Components. */
+  instant?: Instant
 }
 
 export type CheckResult = {
@@ -224,7 +234,7 @@ export async function nextCheck(
       ? { url: existing, state: 'running' as const }
       : waitForDevServer(child!, config.lockfile)
     const executable =
-      runs(only, 'browser') || runs(only, 'layout')
+      runs(only, 'browser') || runs(only, 'layout') || runs(only, 'instant')
         ? findBrowser(projectDir)
         : null
     // Warm Chromium in parallel with startup and compilation. Navigation
@@ -239,6 +249,7 @@ export async function nextCheck(
       path.dirname(config.lockfile),
       executable === null ? null : chromium,
       options.width ?? LAYOUT_WIDTHS,
+      options.from ?? '/',
       config.basePath,
       config.app
     )
@@ -258,6 +269,7 @@ export async function nextCheck(
         ...paths.map(shellArg),
         directory && shellArg(directory),
         ...(options.width ?? []).map((width) => `--width ${width}`),
+        options.from && `--from ${shellArg(options.from)}`,
         options.url && `--url ${shellArg(options.url)}`,
       ]
         .filter(Boolean)
@@ -312,6 +324,7 @@ async function checkRoutes(
   /** `null`: not asked for. `undefined`: none found. */
   browser: ReturnType<typeof launchBrowser> | null | undefined,
   widths: number[],
+  from: string,
   /** The app's `basePath`: routes are named without it. */
   basePath = '',
   app: AppConfig = { rewrites: [], cacheComponents: false }
@@ -671,6 +684,28 @@ async function checkRoutes(
       }
       result.layout = found
     })
+  }
+  // The shell is what Cache Components prerenders: without it there is none.
+  if (browser && runs(only, 'instant') && app.cacheComponents) {
+    await inBatches(
+      pages,
+      async (result) => {
+        if (browserState.error !== undefined) return
+        try {
+          result.instant = await checkInstant(
+            browser,
+            new URL(withBasePath(result.path ?? result.route), devServerUrl),
+            new URL(withBasePath(from), devServerUrl),
+            path.join(distDir, 'next-check')
+          )
+        } catch (error) {
+          if (!browser.failure) throw error
+          browserState.error = browser.failure.message
+        }
+      },
+      // Not two of one path at once, for the same reason.
+      (result) => new URL(result.path ?? result.route, devServerUrl).pathname
+    )
   }
   for (const { result, requestId } of requests) {
     if (
@@ -1738,7 +1773,7 @@ function printResult(
       r.status === null ||
       r.status >= 500
     // Something to look at that is not an error: it does not fail the check.
-    const noted = (r.layout ?? []).length > 0
+    const noted = (r.layout ?? []).length > 0 || r.instant?.changed === false
     print(
       `${failed ? red('✗') : noted ? yellow('!') : green('✓')} ${label(r)}  ${r.status ?? 'request failed'}`
     )
@@ -1793,6 +1828,13 @@ function printResult(
       )
       for (const line of moved) print(line, 4)
       if (moved.length > 0) again('layout')
+    }
+
+    if (r.instant) {
+      const { summary, lines } = describeInstant(r.instant, r.path ?? r.route)
+      row('instant', summary)
+      for (const line of lines) print(line, 4)
+      if (!r.instant.changed) again('instant')
     }
   }
   for (const message of result.buildErrors)

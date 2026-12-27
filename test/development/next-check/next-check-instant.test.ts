@@ -1,0 +1,60 @@
+import { nextTestSetup } from 'e2e-utils'
+import { retry } from 'next-test-utils'
+import path from 'path'
+
+describe('next check instant', () => {
+  const { next } = nextTestSetup({
+    files: path.join(__dirname, 'fixture-pages'),
+  })
+
+  beforeAll(async () => {
+    await next.fetch('/')
+    await retry(async () => {
+      expect(await next.hasFile('.next/dev/lock')).toBe(true)
+    })
+  })
+
+  const check = (...args: string[]) =>
+    next.runCommand(['check', 'instant', ...args], {
+      env: { CHROME_PATH: require('playwright').chromium.executablePath() },
+    })
+
+  it('shows the shell of a navigation and what the rest waits for', async () => {
+    const result = await check('/list?tag=b', '/', '--json')
+    const [list, home] = JSON.parse(result.cliOutput).routes
+
+    expect(result.code).toBe(0)
+    expect(list.instant).toEqual({
+      from: '/',
+      changed: true,
+      shell: 'Home Tag b\nList\nTag a\nLoading list',
+      screenshot: '.next/dev/next-check/list-tag-b.png',
+      waiting: [
+        {
+          fallback: 'Loading list',
+          on: expect.arrayContaining([
+            {
+              name: 'getNotes',
+              ms: expect.any(Number),
+              source: expect.stringMatching(/^app\/data\.ts:\d+$/),
+            },
+          ]),
+        },
+      ],
+    })
+    expect(await next.hasFile(list.instant.screenshot)).toBe(true)
+    // There is no other page to come from: it is loaded.
+    expect(home.instant).toMatchObject({ from: null, waiting: [] })
+  }, 240_000)
+
+  it('says when a click changes nothing until the data is there', async () => {
+    const result = await check('/list?tag=a', '--from', '/list?tag=b')
+
+    expect(result.code).toBe(0)
+    expect(result.cliOutput).toContain(
+      'nothing changes on screen at a click on /list?tag=b until the data is there'
+    )
+    expect(result.cliOutput).toContain('waits for getNotes')
+    expect(result.cliOutput).toContain('give it a key')
+  }, 240_000)
+})

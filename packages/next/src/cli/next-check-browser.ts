@@ -234,6 +234,16 @@ export function launchBrowser(executable: string) {
             )
             if (errorText) throw new Error(errorText)
           },
+          /** What is on screen as a PNG, without the dev tools. */
+          async screenshot(): Promise<Buffer> {
+            await evaluate(
+              `document.querySelectorAll('nextjs-portal').forEach((portal) => { portal.style.display = 'none' })`
+            )
+            const { data } = await command<{ data: string }>(
+              'Page.captureScreenshot'
+            )
+            return Buffer.from(data, 'base64')
+          },
           /**
            * Holds back everything that is not prefetched, on this page and in
            * the client router, until `release`. The protocol of `instant()` in
