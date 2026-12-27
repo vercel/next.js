@@ -219,6 +219,8 @@ export async function nextCheck(
     // still waits for the server's own findings.
     if (executable) chromium = launchBrowser(executable)
     const server = await ready
+    const cookies = cookieHeader(options.cookie)
+    if (cookies.cookie) chromium?.useCookies(server.url.origin, cookies.cookie)
     result = await checkRoutes(
       server.url,
       routes,
@@ -226,7 +228,7 @@ export async function nextCheck(
       server.state,
       path.dirname(config.lockfile),
       executable === null ? null : chromium,
-      cookieHeader(options.cookie),
+      cookies,
       config.basePath,
       config.app
     )

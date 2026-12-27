@@ -1,3 +1,5 @@
+import { Greeting } from './greeting'
+
 export default function Page() {
-  return <p>signed in</p>
+  return <Greeting />
 }

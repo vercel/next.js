@@ -85,7 +85,7 @@ export function launchBrowser(executable: string) {
     }
   })
 
-  function send(method: string, params: Record<string, string> = {}) {
+  function send(method: string, params: Record<string, unknown> = {}) {
     return new Promise<{ browserContextId: string }>((resolve, reject) => {
       if (failure) return reject(failure)
       const id = ++nextId
@@ -107,15 +107,37 @@ export function launchBrowser(executable: string) {
     })
   }
 
+  // The cookies every page is opened with. They belong to the host, not to one
+  // page: each context starts without any.
+  let cookies: { name: string; value: string; url: string }[] = []
+  const signIn = async (browserContextId: string) => {
+    if (cookies.length > 0)
+      await send('Storage.setCookies', { browserContextId, cookies })
+  }
+
   return {
     get failure() {
       return failure
+    },
+    /** Opens every page from now on with these cookies, a `cookie` header. */
+    useCookies(origin: string, header: string) {
+      cookies = header.split(';').flatMap((pair) => {
+        const split = pair.indexOf('=')
+        return split < 1
+          ? []
+          : {
+              name: pair.slice(0, split).trim(),
+              value: pair.slice(split + 1).trim(),
+              url: origin,
+            }
+      })
     },
     async open(url: string) {
       const { browserContextId } = await send('Target.createBrowserContext')
       const dispose = () =>
         send('Target.disposeBrowserContext', { browserContextId })
       try {
+        await signIn(browserContextId)
         await send('Target.createTarget', { browserContextId, url })
       } catch (error) {
         // A context whose page never opened is not left behind.
