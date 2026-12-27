@@ -174,7 +174,7 @@ export type CheckResult = {
   browserFindings?: number
   /** How long the browser pass took, in milliseconds, when it ran. */
   browserMs?: number
-  /** Whether the dev server records requests (`experimental.requestInsights`). */
+  /** Whether the dev server records requests, when that check ran (`experimental.requestInsights`). */
   requestsRecorded?: boolean
   /** The app's other pages, which this check did not request. */
   notChecked: string[]
@@ -893,7 +893,6 @@ async function checkRoutes(
       !results.some((r) => r.servedBy === route)
   )
   return {
-    requestsRecorded,
     ok:
       buildErrors.length === 0 &&
       otherErrors.length === 0 &&
@@ -912,6 +911,7 @@ async function checkRoutes(
     configErrors,
     notChecked,
     otherErrors,
+    ...(runs(only, 'requests') && { requestsRecorded }),
     browser:
       browser === null
         ? 'skipped'
