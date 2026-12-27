@@ -62,6 +62,26 @@ In some cases, you may also need to configure this rule directly by providing a 
 }
 ```
 
+#### `pageExtensions`
+
+By default the rule treats files ending in `.tsx`, `.ts`, `.jsx` or `.js` as pages, matching the `next.config.js` `pageExtensions` default. If you use a custom `pageExtensions` value (for example `.page.tsx` or `.mdx`), pass it so the rule recognizes those files as pages too:
+
+```json filename="eslint.config.json"
+{
+  "rules": {
+    "@next/next/no-html-link-for-pages": [
+      "error",
+      {
+        "pagesDirectory": "packages/my-app/pages/",
+        "pageExtensions": ["page.tsx", "page.ts"]
+      }
+    ]
+  }
+}
+```
+
+`pageExtensions` can also be used alone (without `pagesDirectory`).
+
 ## Useful Links
 
 - [next/link API Reference](/docs/pages/api-reference/components/link)
