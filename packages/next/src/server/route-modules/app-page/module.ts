@@ -49,6 +49,9 @@ import {
   UNDERSCORE_NOT_FOUND_ROUTE,
 } from '../../../shared/lib/entry-constants'
 
+const BASE_VARY_HEADER = `${RSC_HEADER}, ${NEXT_ROUTER_STATE_TREE_HEADER}, ${NEXT_ROUTER_PREFETCH_HEADER}, ${NEXT_ROUTER_SEGMENT_PREFETCH_HEADER}`
+const INTERCEPTION_VARY_HEADER = `${BASE_VARY_HEADER}, ${NEXT_URL}`
+
 let vendoredReactRSC
 let vendoredReactSSR
 
@@ -265,30 +268,31 @@ export class AppPageRouteModule extends RouteModule<
     resolvedPathname: string,
     interceptionRoutePatterns: RegExp[]
   ): boolean {
-    return (
-      isInterceptionRouteAppPath(resolvedPathname) ||
-      interceptionRoutePatterns.some((regexp) => {
-        return regexp.test(resolvedPathname)
-      })
-    )
+    if (isInterceptionRouteAppPath(resolvedPathname)) {
+      return true
+    }
+    for (let i = 0; i < interceptionRoutePatterns.length; i++) {
+      if (interceptionRoutePatterns[i].test(resolvedPathname)) {
+        return true
+      }
+    }
+    return false
   }
 
   public getVaryHeader(
     resolvedPathname: string,
     interceptionRoutePatterns: RegExp[]
   ): string {
-    const baseVaryHeader = `${RSC_HEADER}, ${NEXT_ROUTER_STATE_TREE_HEADER}, ${NEXT_ROUTER_PREFETCH_HEADER}, ${NEXT_ROUTER_SEGMENT_PREFETCH_HEADER}`
-
     if (
       this.pathCouldBeIntercepted(resolvedPathname, interceptionRoutePatterns)
     ) {
       // Interception route responses can vary based on the `Next-URL` header.
       // We use the Vary header to signal this behavior to the client to properly cache the response.
-      return `${baseVaryHeader}, ${NEXT_URL}`
+      return INTERCEPTION_VARY_HEADER
     } else {
       // We don't need to include `Next-URL` in the Vary header for non-interception routes since it won't affect the response.
       // We also set this header for pages to avoid caching issues when navigating between pages and app.
-      return baseVaryHeader
+      return BASE_VARY_HEADER
     }
   }
 }
