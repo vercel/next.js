@@ -749,9 +749,12 @@
       "outputs": ["test-timings.json"],
       "tags": ["ci:cpus:4", "ci:os:ubuntu"]
     },
-    "//#ci:prepare-chromium-toolchains": {
-      "inputs": ["scripts/vercel-ci/prepare-chromium-toolchains.sh"],
-      "outputs": [".vercel-ci-cache/chromium-toolchains/**"],
+    "//#ci:prepare-chromium-toolchains:linux-x64": {
+      "inputs": [
+        "scripts/vercel-ci/chromium-toolchain-versions.sh",
+        "scripts/vercel-ci/prepare-chromium-toolchains.sh"
+      ],
+      "outputs": [".vercel-ci-cache/chromium-toolchains/linux-x64/**"],
       "tags": ["ci:cpus:4", "ci:os:ubuntu"]
     },
     "//#ci:test-cache-components-dev:1": {
@@ -765,7 +768,7 @@
         "@next/third-parties#build",
         "@next/swc#ci:build-native",
         "//#ci:fetch-test-timings",
-        "//#ci:prepare-chromium-toolchains"
+        "//#ci:prepare-chromium-toolchains:linux-x64"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -828,7 +831,7 @@
         "@next/third-parties#build",
         "@next/swc#ci:build-native",
         "//#ci:fetch-test-timings",
-        "//#ci:prepare-chromium-toolchains"
+        "//#ci:prepare-chromium-toolchains:linux-x64"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -891,7 +894,7 @@
         "@next/third-parties#build",
         "@next/swc#ci:build-native",
         "//#ci:fetch-test-timings",
-        "//#ci:prepare-chromium-toolchains"
+        "//#ci:prepare-chromium-toolchains:linux-x64"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -954,7 +957,7 @@
         "@next/third-parties#build",
         "@next/swc#ci:build-native",
         "//#ci:fetch-test-timings",
-        "//#ci:prepare-chromium-toolchains"
+        "//#ci:prepare-chromium-toolchains:linux-x64"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -1017,7 +1020,7 @@
         "@next/third-parties#build",
         "@next/swc#ci:build-native",
         "//#ci:fetch-test-timings",
-        "//#ci:prepare-chromium-toolchains"
+        "//#ci:prepare-chromium-toolchains:linux-x64"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -1080,7 +1083,7 @@
         "@next/third-parties#build",
         "@next/swc#ci:build-native",
         "//#ci:fetch-test-timings",
-        "//#ci:prepare-chromium-toolchains"
+        "//#ci:prepare-chromium-toolchains:linux-x64"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -1143,7 +1146,7 @@
         "@next/third-parties#build",
         "@next/swc#ci:build-native",
         "//#ci:fetch-test-timings",
-        "//#ci:prepare-chromium-toolchains"
+        "//#ci:prepare-chromium-toolchains:linux-x64"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -1209,7 +1212,7 @@
         "@next/third-parties#build",
         "@next/swc#ci:build-native",
         "//#ci:fetch-test-timings",
-        "//#ci:prepare-chromium-toolchains"
+        "//#ci:prepare-chromium-toolchains:linux-x64"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -1275,7 +1278,7 @@
         "@next/third-parties#build",
         "@next/swc#ci:build-native",
         "//#ci:fetch-test-timings",
-        "//#ci:prepare-chromium-toolchains"
+        "//#ci:prepare-chromium-toolchains:linux-x64"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -1341,7 +1344,7 @@
         "@next/third-parties#build",
         "@next/swc#ci:build-native",
         "//#ci:fetch-test-timings",
-        "//#ci:prepare-chromium-toolchains"
+        "//#ci:prepare-chromium-toolchains:linux-x64"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -1407,7 +1410,7 @@
         "@next/third-parties#build",
         "@next/swc#ci:build-native",
         "//#ci:fetch-test-timings",
-        "//#ci:prepare-chromium-toolchains"
+        "//#ci:prepare-chromium-toolchains:linux-x64"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -1473,7 +1476,7 @@
         "@next/third-parties#build",
         "@next/swc#ci:build-native",
         "//#ci:fetch-test-timings",
-        "//#ci:prepare-chromium-toolchains"
+        "//#ci:prepare-chromium-toolchains:linux-x64"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -1539,7 +1542,7 @@
         "@next/third-parties#build",
         "@next/swc#ci:build-native",
         "//#ci:fetch-test-timings",
-        "//#ci:prepare-chromium-toolchains"
+        "//#ci:prepare-chromium-toolchains:linux-x64"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -1605,7 +1608,7 @@
         "@next/third-parties#build",
         "@next/swc#ci:build-native",
         "//#ci:fetch-test-timings",
-        "//#ci:prepare-chromium-toolchains"
+        "//#ci:prepare-chromium-toolchains:linux-x64"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -1668,7 +1671,7 @@
         "@next/third-parties#build",
         "@next/swc#ci:build-native",
         "//#ci:fetch-test-timings",
-        "//#ci:prepare-chromium-toolchains"
+        "//#ci:prepare-chromium-toolchains:linux-x64"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -1731,7 +1734,7 @@
         "@next/third-parties#build",
         "@next/swc#ci:build-native",
         "//#ci:fetch-test-timings",
-        "//#ci:prepare-chromium-toolchains"
+        "//#ci:prepare-chromium-toolchains:linux-x64"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -1794,7 +1797,7 @@
         "@next/third-parties#build",
         "@next/swc#ci:build-native",
         "//#ci:fetch-test-timings",
-        "//#ci:prepare-chromium-toolchains"
+        "//#ci:prepare-chromium-toolchains:linux-x64"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -1857,7 +1860,7 @@
         "@next/third-parties#build",
         "@next/swc#ci:build-native",
         "//#ci:fetch-test-timings",
-        "//#ci:prepare-chromium-toolchains"
+        "//#ci:prepare-chromium-toolchains:linux-x64"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -1920,7 +1923,7 @@
         "@next/third-parties#build",
         "@next/swc#ci:build-native",
         "//#ci:fetch-test-timings",
-        "//#ci:prepare-chromium-toolchains"
+        "//#ci:prepare-chromium-toolchains:linux-x64"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -1983,7 +1986,7 @@
         "@next/third-parties#build",
         "@next/swc#ci:build-native",
         "//#ci:fetch-test-timings",
-        "//#ci:prepare-chromium-toolchains"
+        "//#ci:prepare-chromium-toolchains:linux-x64"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -2046,7 +2049,7 @@
         "@next/third-parties#build",
         "@next/swc#ci:build-native",
         "//#ci:fetch-test-timings",
-        "//#ci:prepare-chromium-toolchains"
+        "//#ci:prepare-chromium-toolchains:linux-x64"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -2109,7 +2112,7 @@
         "@next/third-parties#build",
         "@next/swc#ci:build-native",
         "//#ci:fetch-test-timings",
-        "//#ci:prepare-chromium-toolchains"
+        "//#ci:prepare-chromium-toolchains:linux-x64"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -2172,7 +2175,7 @@
         "@next/third-parties#build",
         "@next/swc#ci:build-native",
         "//#ci:fetch-test-timings",
-        "//#ci:prepare-chromium-toolchains"
+        "//#ci:prepare-chromium-toolchains:linux-x64"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -2235,7 +2238,7 @@
         "@next/third-parties#build",
         "@next/swc#ci:build-native",
         "//#ci:fetch-test-timings",
-        "//#ci:prepare-chromium-toolchains"
+        "//#ci:prepare-chromium-toolchains:linux-x64"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -2298,7 +2301,7 @@
         "@next/third-parties#build",
         "@next/swc#ci:build-native",
         "//#ci:fetch-test-timings",
-        "//#ci:prepare-chromium-toolchains"
+        "//#ci:prepare-chromium-toolchains:linux-x64"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -2361,7 +2364,7 @@
         "@next/third-parties#build",
         "@next/swc#ci:build-native",
         "//#ci:fetch-test-timings",
-        "//#ci:prepare-chromium-toolchains"
+        "//#ci:prepare-chromium-toolchains:linux-x64"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -2427,7 +2430,7 @@
         "@next/third-parties#build",
         "@next/swc#ci:build-native",
         "//#ci:fetch-test-timings",
-        "//#ci:prepare-chromium-toolchains"
+        "//#ci:prepare-chromium-toolchains:linux-x64"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -2493,7 +2496,7 @@
         "@next/third-parties#build",
         "@next/swc#ci:build-native",
         "//#ci:fetch-test-timings",
-        "//#ci:prepare-chromium-toolchains"
+        "//#ci:prepare-chromium-toolchains:linux-x64"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -2559,7 +2562,7 @@
         "@next/third-parties#build",
         "@next/swc#ci:build-native",
         "//#ci:fetch-test-timings",
-        "//#ci:prepare-chromium-toolchains"
+        "//#ci:prepare-chromium-toolchains:linux-x64"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -2625,7 +2628,7 @@
         "@next/third-parties#build",
         "@next/swc#ci:build-native",
         "//#ci:fetch-test-timings",
-        "//#ci:prepare-chromium-toolchains"
+        "//#ci:prepare-chromium-toolchains:linux-x64"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -2691,7 +2694,7 @@
         "@next/third-parties#build",
         "@next/swc#ci:build-native",
         "//#ci:fetch-test-timings",
-        "//#ci:prepare-chromium-toolchains"
+        "//#ci:prepare-chromium-toolchains:linux-x64"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -2757,7 +2760,7 @@
         "@next/third-parties#build",
         "@next/swc#ci:build-native",
         "//#ci:fetch-test-timings",
-        "//#ci:prepare-chromium-toolchains"
+        "//#ci:prepare-chromium-toolchains:linux-x64"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -2823,7 +2826,7 @@
         "@next/third-parties#build",
         "@next/swc#ci:build-native",
         "//#ci:fetch-test-timings",
-        "//#ci:prepare-chromium-toolchains"
+        "//#ci:prepare-chromium-toolchains:linux-x64"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -2889,7 +2892,7 @@
         "@next/third-parties#build",
         "@next/swc#ci:build-native",
         "//#ci:fetch-test-timings",
-        "//#ci:prepare-chromium-toolchains"
+        "//#ci:prepare-chromium-toolchains:linux-x64"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -2955,7 +2958,7 @@
         "@next/third-parties#build",
         "@next/swc#ci:build-native",
         "//#ci:fetch-test-timings",
-        "//#ci:prepare-chromium-toolchains"
+        "//#ci:prepare-chromium-toolchains:linux-x64"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -3021,7 +3024,7 @@
         "@next/third-parties#build",
         "@next/swc#ci:build-native",
         "//#ci:fetch-test-timings",
-        "//#ci:prepare-chromium-toolchains"
+        "//#ci:prepare-chromium-toolchains:linux-x64"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -3087,7 +3090,7 @@
         "@next/third-parties#build",
         "@next/swc#ci:build-native",
         "//#ci:fetch-test-timings",
-        "//#ci:prepare-chromium-toolchains"
+        "//#ci:prepare-chromium-toolchains:linux-x64"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",

@@ -6,9 +6,10 @@ set -euo pipefail
 # image. The `vercel-ci-ubuntu` base image already preinstalls g++, make,
 # python3, git, curl, tar, xz, and util-linux (taskset). When Turbo restores
 # `.vercel-ci-cache/chromium-toolchains/linux-<arch>/` from
-# `//#ci:prepare-chromium-toolchains`, Node, Go, and the Chromium headless shell
-# are reused directly with no network downloads; otherwise each falls back to
-# downloading on demand.
+# `//#ci:prepare-chromium-toolchains:linux-x64`, Node, Go, and the Chromium
+# headless shell + ffmpeg are validated against manifest/revisions and reused
+# directly with no network downloads; otherwise each falls back to downloading
+# on demand.
 
 if [ $# -lt 2 ]; then
   echo "Usage: $0 <node-version> <command...>" >&2
@@ -22,6 +23,9 @@ shift
 REPO_ROOT="$(git rev-parse --show-toplevel)"
 cd "$REPO_ROOT"
 
+# shellcheck source=scripts/vercel-ci/chromium-toolchain-versions.sh
+source "${REPO_ROOT}/scripts/vercel-ci/chromium-toolchain-versions.sh"
+
 # Avoid VM hostname overriding `HOSTNAME: "::"` in test/lib/next-test-utils.ts.
 unset HOSTNAME
 git config --global --add safe.directory "$REPO_ROOT" || true
@@ -30,7 +34,7 @@ git config --global user.email "infra+ci@vercel.com" || true
 touch "${GITHUB_STEP_SUMMARY:-/tmp/github-step-summary.md}"
 
 # Configure Node CA trust before any Node/npm/Playwright network calls (such as
-# bootstrapping corepack@0.34.7 under the pinned Node 20.9.0 runtime).
+# bootstrapping corepack under the pinned Node runtime).
 if [ -z "${NODE_EXTRA_CA_CERTS:-}" ]; then
   if [ -n "${SSL_CERT_FILE:-}" ] && [ -f "${SSL_CERT_FILE}" ]; then
     export NODE_EXTRA_CA_CERTS="$SSL_CERT_FILE"
@@ -44,25 +48,15 @@ if [ "$(id -u)" -ne 0 ] && command -v sudo >/dev/null 2>&1; then
   SUDO="sudo"
 fi
 
-NODE_SHA256_20_9_0_X64="f0919f092fbf74544438907fa083c21e76b2d7a4bc287f0607ada1553ef16f60"
-NODE_SHA256_20_9_0_ARM64="d2a7dbeeb274bfd16b579d2cafb92f673010df36c83a5b55de3916aad6806a6a"
-GO_VERSION="1.24.13"
-GO_SHA256_AMD64="1fc94b57134d51669c72173ad5d49fd62afb0f1db9bf3f798fd98ee423f8d730"
-GO_SHA256_ARM64="74d97be1cc3a474129590c67ebf748a96e72d9f3a2b6fef3ed3275de591d49b3"
-
 ARCH="$(uname -m)"
 case "$ARCH" in
   x86_64)
     NODE_ARCH=x64
-    NODE_SHA256_20_9_0="$NODE_SHA256_20_9_0_X64"
     GO_ARCH=amd64
-    GO_SHA256="$GO_SHA256_AMD64"
     ;;
   aarch64|arm64)
     NODE_ARCH=arm64
-    NODE_SHA256_20_9_0="$NODE_SHA256_20_9_0_ARM64"
     GO_ARCH=arm64
-    GO_SHA256="$GO_SHA256_ARM64"
     ;;
   *)
     echo "Unsupported arch: $ARCH" >&2
@@ -71,6 +65,14 @@ case "$ARCH" in
 esac
 
 TOOLCHAIN_CACHE="${REPO_ROOT}/.vercel-ci-cache/chromium-toolchains/linux-${NODE_ARCH}"
+TOOLCHAIN_MANIFEST="${TOOLCHAIN_CACHE}/manifest.txt"
+HAS_VALID_MANIFEST=0
+if [ -f "$TOOLCHAIN_MANIFEST" ] \
+  && grep -qxF "os=linux" "$TOOLCHAIN_MANIFEST" \
+  && grep -qxF "arch=${NODE_ARCH}" "$TOOLCHAIN_MANIFEST"; then
+  HAS_VALID_MANIFEST=1
+fi
+
 APT_STATUS_FILE="$(mktemp /tmp/vercel-ci-apt-status.XXXXXX)"
 rm -f "$APT_STATUS_FILE"
 
@@ -241,9 +243,9 @@ SHIM
 ) &
 DEPS_PID=$!
 
-# 2. Reuse Turbo-cached Chromium headless shell + ffmpeg when both revisions
-#    match the installed `playwright-core/browsers.json`; otherwise download in
-#    the background (overlapping DEPS_PID).
+# 2. Reuse Turbo-cached Chromium headless shell + ffmpeg when manifest and both
+#    revisions match the installed `playwright-core/browsers.json`; otherwise
+#    download in the background (overlapping DEPS_PID).
 PW_PID=""
 CHROMIUM_SOURCE="download"
 CACHED_PW_DIR="${TOOLCHAIN_CACHE}/ms-playwright"
@@ -254,20 +256,27 @@ EXPECTED_PW_REVS="$(node -e '
   const pwCoreDir = path.dirname(require.resolve("playwright-core/package.json", { paths: [pwDir] }));
   const data = JSON.parse(fs.readFileSync(path.join(pwCoreDir, "browsers.json"), "utf8"));
   const browsers = data.browsers || [];
-  const shell = browsers.find((b) => b.name === "chromium-headless-shell");
-  const ffmpeg = browsers.find((b) => b.name === "ffmpeg");
-  process.stdout.write(`${shell?.revision || ""}|${ffmpeg?.revision || ""}`);
-' "${REPO_ROOT}" 2>/dev/null || true)"
+  const arch = process.argv[2];
+  const revFor = (name) => {
+    const b = browsers.find((entry) => entry.name === name);
+    if (!b) return "";
+    const overrides = b.revisionOverrides || {};
+    return String(overrides[`ubuntu24.04-${arch}`] || overrides[`linux-${arch}`] || b.revision || "");
+  };
+  process.stdout.write(`${revFor("chromium-headless-shell")}|${revFor("ffmpeg")}`);
+' "${REPO_ROOT}" "${NODE_ARCH}" 2>/dev/null || true)"
 IFS='|' read -r EXPECTED_CHROMIUM_REV EXPECTED_FFMPEG_REV <<< "$EXPECTED_PW_REVS"
 
 HAS_CACHED_SHELL=0
-if [ -n "${EXPECTED_CHROMIUM_REV:-}" ] && [ -d "${CACHED_PW_DIR}/chromium_headless_shell-${EXPECTED_CHROMIUM_REV}" ] \
+if [ "$HAS_VALID_MANIFEST" = "1" ] && [ -n "${EXPECTED_CHROMIUM_REV:-}" ] \
+  && [ -d "${CACHED_PW_DIR}/chromium_headless_shell-${EXPECTED_CHROMIUM_REV}" ] \
   && [ -n "$(find "${CACHED_PW_DIR}/chromium_headless_shell-${EXPECTED_CHROMIUM_REV}" -type f \( -name chrome-headless-shell -o -name headless_shell \) -executable -print -quit 2>/dev/null)" ]; then
   HAS_CACHED_SHELL=1
 fi
 
 HAS_CACHED_FFMPEG=0
-if [ -n "${EXPECTED_FFMPEG_REV:-}" ] && [ -d "${CACHED_PW_DIR}/ffmpeg-${EXPECTED_FFMPEG_REV}" ] \
+if [ "$HAS_VALID_MANIFEST" = "1" ] && [ -n "${EXPECTED_FFMPEG_REV:-}" ] \
+  && [ -d "${CACHED_PW_DIR}/ffmpeg-${EXPECTED_FFMPEG_REV}" ] \
   && [ -n "$(find "${CACHED_PW_DIR}/ffmpeg-${EXPECTED_FFMPEG_REV}" -type f \( -name 'ffmpeg-linux*' -o -name ffmpeg \) -executable -print -quit 2>/dev/null)" ]; then
   HAS_CACHED_FFMPEG=1
 fi
@@ -282,8 +291,8 @@ else
   PW_PID=$!
 fi
 
-# 3. Reuse Turbo-cached Go when present; otherwise download and SHA256-verify Go
-#    in the background.
+# 3. Reuse Turbo-cached Go when manifest and version match; otherwise download
+#    and SHA256-verify Go in the background using the shared helper.
 GO_PID=""
 GO_SOURCE="skipped"
 GO_DIR="/tmp/vercel-ci-go"
@@ -291,19 +300,17 @@ CACHED_GO_BIN="${TOOLCHAIN_CACHE}/go/bin/go"
 if [ "${VERCEL_CI_NEED_GO:-}" = "1" ]; then
   if command -v go >/dev/null 2>&1; then
     GO_SOURCE="host"
-  elif [ -x "$CACHED_GO_BIN" ] && "$CACHED_GO_BIN" version >/dev/null 2>&1; then
+  elif [ "$HAS_VALID_MANIFEST" = "1" ] \
+    && grep -qxF "go=${VERCEL_CI_GO_VERSION}" "$TOOLCHAIN_MANIFEST" \
+    && [ -x "$CACHED_GO_BIN" ] \
+    && "$CACHED_GO_BIN" version 2>/dev/null | grep -q "go${VERCEL_CI_GO_VERSION}"; then
     export PATH="${TOOLCHAIN_CACHE}/go/bin:$PATH"
     GO_SOURCE="cache"
   else
     GO_SOURCE="download"
     (
       rm -rf "$GO_DIR"
-      mkdir -p "$GO_DIR"
-      go_archive="$(mktemp /tmp/vercel-ci-go.XXXXXX.tar.gz)"
-      trap 'rm -f "$go_archive"' EXIT
-      curl --retry 3 -fsSL -o "$go_archive" "https://go.dev/dl/go${GO_VERSION}.linux-${GO_ARCH}.tar.gz"
-      printf '%s  %s\n' "$GO_SHA256" "$go_archive" | sha256sum --check --status
-      tar -xzf "$go_archive" -C "$GO_DIR"
+      download_verified_go "$GO_ARCH" "$GO_DIR"
     ) &
     GO_PID=$!
   fi
@@ -348,8 +355,8 @@ if [[ "$HOST_PNPM_STORE" = /* ]] && [ -d "$HOST_PNPM_STORE" ]; then
 fi
 
 # 5. Foreground: switch to pinned Node version (reusing Turbo-cached Node +
-#    Corepack when present, else downloading into /tmp with SHA256 verification
-#    for the pinned 20.9.0 release).
+#    Corepack when manifest and version match, else downloading via the shared
+#    SHA256-verified helper into /tmp).
 TARGET_VER="$NODE_VER"
 if [[ "$TARGET_VER" != *.*.* ]]; then
   TARGET_VER="$(curl --retry 3 -fsSL https://nodejs.org/dist/index.json | node -e '
@@ -365,7 +372,11 @@ CURRENT_NODE="$(node -v 2>/dev/null || true)"
 CACHED_NODE_DIR="${TOOLCHAIN_CACHE}/node-${TARGET_VER}"
 NODE_SOURCE="host"
 if [ "$CURRENT_NODE" != "v${TARGET_VER}" ]; then
-  if [ -x "${CACHED_NODE_DIR}/bin/node" ] && [ -x "${CACHED_NODE_DIR}/bin/pnpm" ] \
+  if [ "$HAS_VALID_MANIFEST" = "1" ] \
+    && grep -qxF "node=${TARGET_VER}" "$TOOLCHAIN_MANIFEST" \
+    && grep -qxF "corepack=${VERCEL_CI_COREPACK_VERSION}" "$TOOLCHAIN_MANIFEST" \
+    && [ -x "${CACHED_NODE_DIR}/bin/node" ] \
+    && [ -x "${CACHED_NODE_DIR}/bin/pnpm" ] \
     && [ "$("${CACHED_NODE_DIR}/bin/node" -v 2>/dev/null || true)" = "v${TARGET_VER}" ]; then
     export PATH="${CACHED_NODE_DIR}/bin:$PATH"
     NODE_SOURCE="cache"
@@ -373,23 +384,14 @@ if [ "$CURRENT_NODE" != "v${TARGET_VER}" ]; then
     NODE_SOURCE="download"
     NODE_DIR="/tmp/vercel-ci-node-${TARGET_VER}"
     if [ ! -x "${NODE_DIR}/bin/node" ] \
+      || [ ! -x "${NODE_DIR}/bin/pnpm" ] \
       || [ "$("${NODE_DIR}/bin/node" -v 2>/dev/null || true)" != "v${TARGET_VER}" ]; then
       rm -rf "$NODE_DIR"
-      mkdir -p "$NODE_DIR"
-      node_archive="$(mktemp /tmp/vercel-ci-node.XXXXXX.tar.gz)"
-      curl --retry 3 -fsSL -o "$node_archive" \
-        "https://nodejs.org/dist/v${TARGET_VER}/node-v${TARGET_VER}-linux-${NODE_ARCH}.tar.gz"
-      if [ "$TARGET_VER" = "20.9.0" ]; then
-        printf '%s  %s\n' "$NODE_SHA256_20_9_0" "$node_archive" | sha256sum --check --status
-      fi
-      tar -xzf "$node_archive" -C "$NODE_DIR" --strip-components=1
-      rm -f "$node_archive"
+      FALLBACK_NPM_CACHE="$(mktemp -d /tmp/vercel-ci-npm-cache.XXXXXX)"
+      download_verified_node "$TARGET_VER" "$NODE_ARCH" "$NODE_DIR" "$FALLBACK_NPM_CACHE"
+      rm -rf "$FALLBACK_NPM_CACHE"
     fi
     export PATH="${NODE_DIR}/bin:$PATH"
-    # Install corepack@0.34.7 into the pinned Node prefix so `pnpm` lives under
-    # /tmp/vercel-ci-node-.../bin (not node_modules/.bin, which base.ts strips).
-    npm install -g corepack@0.34.7 >/dev/null 2>&1
-    corepack enable
   fi
 fi
 
@@ -427,7 +429,7 @@ if [ -n "$PW_PID" ]; then
 fi
 if [ -n "$GO_PID" ]; then
   wait "$GO_PID"
-  export PATH="${GO_DIR}/go/bin:$PATH"
+  export PATH="${GO_DIR}/bin:$PATH"
 fi
 if [ -n "$PNPM_STORE_PID" ]; then
   wait "$PNPM_STORE_PID"
