@@ -11,6 +11,7 @@ import {
   getInstantNavPanelText,
   closePanelViaHeader,
   waitForAppHydration,
+  isInstantNavPanelMounted,
   openInstantNavPanel,
   reopenInstantNavPanelFromMenu,
   expectIdlePanel,
@@ -186,6 +187,26 @@ describe('instant-nav-panel', () => {
       })
 
       // Clean up
+      await clearInstantModeCookie(browser)
+    })
+
+    it('should not open the panel when a test set the cookie', async () => {
+      const browser = await next.browser('/')
+      await clearInstantModeCookie(browser)
+      await waitForAppHydration(browser)
+
+      // The cookie `instant()` from `@next/playwright` sets.
+      await browser.eval(() => {
+        document.cookie = 'next-instant-navigation-testing=[0,"p1"]; path=/'
+      })
+      await browser.refresh()
+      await browser.waitForElementByCss('[data-testid="home-title"]')
+
+      // The indicator is there, so the page has its DevTools, without the panel.
+      await browser.waitForElementByCss('[data-nextjs-dev-tools-button]')
+      await waitForPanelRouterTransition()
+      expect(await isInstantNavPanelMounted(browser)).toBe(false)
+
       await clearInstantModeCookie(browser)
     })
 

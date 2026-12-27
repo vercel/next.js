@@ -31,6 +31,39 @@ export function readInstantNavCookieState():
   return parseInstantNavCookieValue(match[1]).state
 }
 
+const STARTED_BY_PANEL_KEY = '__next_instant_navs_panel_capture'
+
+/**
+ * Remembers that the panel, not a test, started the capture. `instant()` from
+ * `@next/playwright` sets the same cookie, and the panel opening on top of the
+ * page would change what that test measures. Local storage, like the cookie, is
+ * shared between tabs, so a new tab still opens the panel that can end the
+ * capture.
+ */
+export function rememberPanelCapture(started: boolean): void {
+  try {
+    if (started) {
+      localStorage.setItem(STARTED_BY_PANEL_KEY, '1')
+    } else {
+      localStorage.removeItem(STARTED_BY_PANEL_KEY)
+    }
+  } catch {}
+}
+
+export function isPanelCapture(): boolean {
+  if (readInstantNavCookieState() === null) {
+    // The capture ended without the panel, for example with the browser session.
+    rememberPanelCapture(false)
+    return false
+  }
+  try {
+    return localStorage.getItem(STARTED_BY_PANEL_KEY) !== null
+  } catch {
+    // Storage is blocked, so nothing says who started it.
+    return true
+  }
+}
+
 /**
  * Formats a FlightRouterState tree into a route pattern string for display.
  * Dynamic segments are shown with bracket syntax (e.g. [slug], [...params],
