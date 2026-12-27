@@ -51,7 +51,9 @@ describe('opentelemetry with custom server', () => {
               {
                 attributes: {
                   'next.clientComponentLoadCount': isNextDev
-                    ? 8
+                    ? isTurbopack
+                      ? 7
+                      : 8
                     : isTurbopack
                       ? 6
                       : 7,

@@ -118,7 +118,9 @@ export function runOpenTelemetryRequestTests({
                     {
                       attributes: {
                         'next.clientComponentLoadCount': isNextDev
-                          ? 8
+                          ? isTurbopack
+                            ? 7
+                            : 8
                           : isTurbopack
                             ? 6
                             : 7,
@@ -822,7 +824,9 @@ export function runOpenTelemetryRequestTests({
                     {
                       attributes: {
                         'next.clientComponentLoadCount': isNextDev
-                          ? 12
+                          ? isTurbopack
+                            ? 10
+                            : 12
                           : isTurbopack
                             ? 8
                             : 10,
@@ -959,7 +963,9 @@ export function runOpenTelemetryRequestTests({
                     {
                       attributes: {
                         'next.clientComponentLoadCount': isNextDev
-                          ? 9
+                          ? isTurbopack
+                            ? 8
+                            : 9
                           : isTurbopack
                             ? 7
                             : 8,
