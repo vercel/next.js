@@ -969,6 +969,9 @@ async function main() {
         ),
       },
     })
+  }
+
+  if (testTimings) {
     const knownTimings = tests
       .map(getSeconds)
       .filter((time) => time !== undefined && time > 0)
@@ -976,16 +979,19 @@ async function main() {
 
     if (knownTimings.length > 0) {
       defaultTiming = knownTimings[Math.floor(knownTimings.length / 2)]
-      // Queue long suites first so they can run while the shard still has work.
+      // Queue long suites first (LPT) so bin-packing stays balanced and long
+      // files start early instead of stalling the tail of a shard.
       tests.sort(
         (a, b) =>
           (getSeconds(b) || defaultTiming) - (getSeconds(a) || defaultTiming) ||
           a.file.localeCompare(b.file)
       )
-      console.log(
-        `Scheduling with timings for ${knownTimings.length}/${tests.length} test files`
-      )
-    } else {
+      if (typeof argv.timingsData === 'string') {
+        console.log(
+          `Scheduling with timings for ${knownTimings.length}/${tests.length} test files`
+        )
+      }
+    } else if (typeof argv.timingsData === 'string') {
       testTimings = null
     }
   }

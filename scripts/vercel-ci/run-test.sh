@@ -18,17 +18,33 @@ export NEXT_TEST_JOB=1
 export NEXT_TEST_PREFER_OFFLINE=1
 export NEXT_JUNIT_TEST_REPORT=true
 export NEXT_TURBOPACK_IO_CONCURRENCY=64
+export NEXT_TEST_WORKER_CPUS="${NEXT_TEST_WORKER_CPUS:-4}"
+HOST_CPUS="$(nproc 2>/dev/null || echo 16)"
 DEFAULT_TEST_CONCURRENCY=8
 case "$SUITE" in
   cache-components-dev|turbopack-dev)
     # Dev suites run concurrent next dev servers + Playwright browsers with
-    # tight 3-10s cold-compilation assertions; 4 workers x 4 NEXT_TEST_WORKER_CPUS
-    # gives each worker 4 dedicated, non-overlapping vCPUs on 16-vCPU / 32 GB runners.
-    DEFAULT_TEST_CONCURRENCY=4
+    # tight 3-10s cold-compilation assertions; give each worker dedicated,
+    # non-overlapping vCPUs (4 workers on 16-vCPU / 32 GB, 8 on 32-vCPU / 64 GB).
+    if [[ "$NEXT_TEST_WORKER_CPUS" =~ ^[1-9][0-9]*$ ]] && [[ "$HOST_CPUS" =~ ^[1-9][0-9]*$ ]]; then
+      DEFAULT_TEST_CONCURRENCY=$((HOST_CPUS / NEXT_TEST_WORKER_CPUS))
+    else
+      DEFAULT_TEST_CONCURRENCY=4
+    fi
+    if [ "$DEFAULT_TEST_CONCURRENCY" -lt 4 ]; then
+      DEFAULT_TEST_CONCURRENCY=4
+    fi
+    ;;
+  cache-components-prod|turbopack-prod)
+    # Prod suites tolerate moderate CPU overlap because builds and server checks
+    # have I/O idle time; scale from 8 workers on 16-vCPU to 12 on 32-vCPU while
+    # preserving shared Playwright browser IPC and RAM headroom.
+    if [[ "$HOST_CPUS" =~ ^[1-9][0-9]*$ ]] && [ "$HOST_CPUS" -ge 32 ]; then
+      DEFAULT_TEST_CONCURRENCY=12
+    fi
     ;;
 esac
 export TEST_CONCURRENCY="${TEST_CONCURRENCY:-$DEFAULT_TEST_CONCURRENCY}"
-export NEXT_TEST_WORKER_CPUS="${NEXT_TEST_WORKER_CPUS:-4}"
 export BASELINE_BROWSER_MAPPING_IGNORE_OLD_DATA=1
 export RUST_BACKTRACE=0
 export GITHUB_STEP_SUMMARY="${GITHUB_STEP_SUMMARY:-/tmp/github-step-summary.md}"

@@ -818,7 +818,7 @@
         "VERCEL_CI",
         "VERCEL_CI_APT_MIRROR"
       ],
-      "tags": ["ci", "ci:cpus:16", "ci:os:ubuntu"]
+      "tags": ["ci", "ci:cpus:32", "ci:os:ubuntu"]
     },
     "//#ci:test-cache-components-dev:2": {
       "dependsOn": [
@@ -881,7 +881,7 @@
         "VERCEL_CI",
         "VERCEL_CI_APT_MIRROR"
       ],
-      "tags": ["ci", "ci:cpus:16", "ci:os:ubuntu"]
+      "tags": ["ci", "ci:cpus:32", "ci:os:ubuntu"]
     },
     "//#ci:test-cache-components-dev:3": {
       "dependsOn": [
@@ -944,7 +944,7 @@
         "VERCEL_CI",
         "VERCEL_CI_APT_MIRROR"
       ],
-      "tags": ["ci", "ci:cpus:16", "ci:os:ubuntu"]
+      "tags": ["ci", "ci:cpus:32", "ci:os:ubuntu"]
     },
     "//#ci:test-cache-components-dev:4": {
       "dependsOn": [
@@ -1007,7 +1007,7 @@
         "VERCEL_CI",
         "VERCEL_CI_APT_MIRROR"
       ],
-      "tags": ["ci", "ci:cpus:16", "ci:os:ubuntu"]
+      "tags": ["ci", "ci:cpus:32", "ci:os:ubuntu"]
     },
     "//#ci:test-cache-components-dev:5": {
       "dependsOn": [
@@ -1070,7 +1070,7 @@
         "VERCEL_CI",
         "VERCEL_CI_APT_MIRROR"
       ],
-      "tags": ["ci", "ci:cpus:16", "ci:os:ubuntu"]
+      "tags": ["ci", "ci:cpus:32", "ci:os:ubuntu"]
     },
     "//#ci:test-cache-components-dev:6": {
       "dependsOn": [
@@ -1133,7 +1133,7 @@
         "VERCEL_CI",
         "VERCEL_CI_APT_MIRROR"
       ],
-      "tags": ["ci", "ci:cpus:16", "ci:os:ubuntu"]
+      "tags": ["ci", "ci:cpus:32", "ci:os:ubuntu"]
     },
     "//#ci:test-cache-components-prod:1": {
       "dependsOn": [
@@ -1199,7 +1199,7 @@
         "VERCEL_CI",
         "VERCEL_CI_APT_MIRROR"
       ],
-      "tags": ["ci", "ci:cpus:16", "ci:os:ubuntu"]
+      "tags": ["ci", "ci:cpus:32", "ci:os:ubuntu"]
     },
     "//#ci:test-cache-components-prod:2": {
       "dependsOn": [
@@ -1265,7 +1265,7 @@
         "VERCEL_CI",
         "VERCEL_CI_APT_MIRROR"
       ],
-      "tags": ["ci", "ci:cpus:16", "ci:os:ubuntu"]
+      "tags": ["ci", "ci:cpus:32", "ci:os:ubuntu"]
     },
     "//#ci:test-cache-components-prod:3": {
       "dependsOn": [
@@ -1331,7 +1331,7 @@
         "VERCEL_CI",
         "VERCEL_CI_APT_MIRROR"
       ],
-      "tags": ["ci", "ci:cpus:16", "ci:os:ubuntu"]
+      "tags": ["ci", "ci:cpus:32", "ci:os:ubuntu"]
     },
     "//#ci:test-cache-components-prod:4": {
       "dependsOn": [
@@ -1397,7 +1397,7 @@
         "VERCEL_CI",
         "VERCEL_CI_APT_MIRROR"
       ],
-      "tags": ["ci", "ci:cpus:16", "ci:os:ubuntu"]
+      "tags": ["ci", "ci:cpus:32", "ci:os:ubuntu"]
     },
     "//#ci:test-cache-components-prod:5": {
       "dependsOn": [
@@ -1463,7 +1463,7 @@
         "VERCEL_CI",
         "VERCEL_CI_APT_MIRROR"
       ],
-      "tags": ["ci", "ci:cpus:16", "ci:os:ubuntu"]
+      "tags": ["ci", "ci:cpus:32", "ci:os:ubuntu"]
     },
     "//#ci:test-cache-components-prod:6": {
       "dependsOn": [
@@ -1529,7 +1529,7 @@
         "VERCEL_CI",
         "VERCEL_CI_APT_MIRROR"
       ],
-      "tags": ["ci", "ci:cpus:16", "ci:os:ubuntu"]
+      "tags": ["ci", "ci:cpus:32", "ci:os:ubuntu"]
     },
     "//#ci:test-cache-components-prod:7": {
       "dependsOn": [
@@ -1595,7 +1595,7 @@
         "VERCEL_CI",
         "VERCEL_CI_APT_MIRROR"
       ],
-      "tags": ["ci", "ci:cpus:16", "ci:os:ubuntu"]
+      "tags": ["ci", "ci:cpus:32", "ci:os:ubuntu"]
     },
     "//#ci:test-turbopack-dev:1": {
       "dependsOn": [
@@ -1658,7 +1658,7 @@
         "VERCEL_CI",
         "VERCEL_CI_APT_MIRROR"
       ],
-      "tags": ["ci", "ci:cpus:16", "ci:os:ubuntu"]
+      "tags": ["ci", "ci:cpus:32", "ci:os:ubuntu"]
     },
     "//#ci:test-turbopack-dev:2": {
       "dependsOn": [
@@ -1721,7 +1721,7 @@
         "VERCEL_CI",
         "VERCEL_CI_APT_MIRROR"
       ],
-      "tags": ["ci", "ci:cpus:16", "ci:os:ubuntu"]
+      "tags": ["ci", "ci:cpus:32", "ci:os:ubuntu"]
     },
     "//#ci:test-turbopack-dev:3": {
       "dependsOn": [
@@ -1784,7 +1784,7 @@
         "VERCEL_CI",
         "VERCEL_CI_APT_MIRROR"
       ],
-      "tags": ["ci", "ci:cpus:16", "ci:os:ubuntu"]
+      "tags": ["ci", "ci:cpus:32", "ci:os:ubuntu"]
     },
     "//#ci:test-turbopack-dev:4": {
       "dependsOn": [
@@ -1847,7 +1847,7 @@
         "VERCEL_CI",
         "VERCEL_CI_APT_MIRROR"
       ],
-      "tags": ["ci", "ci:cpus:16", "ci:os:ubuntu"]
+      "tags": ["ci", "ci:cpus:32", "ci:os:ubuntu"]
     },
     "//#ci:test-turbopack-dev:5": {
       "dependsOn": [
@@ -1910,7 +1910,7 @@
         "VERCEL_CI",
         "VERCEL_CI_APT_MIRROR"
       ],
-      "tags": ["ci", "ci:cpus:16", "ci:os:ubuntu"]
+      "tags": ["ci", "ci:cpus:32", "ci:os:ubuntu"]
     },
     "//#ci:test-turbopack-dev:6": {
       "dependsOn": [
@@ -1973,7 +1973,7 @@
         "VERCEL_CI",
         "VERCEL_CI_APT_MIRROR"
       ],
-      "tags": ["ci", "ci:cpus:16", "ci:os:ubuntu"]
+      "tags": ["ci", "ci:cpus:32", "ci:os:ubuntu"]
     },
     "//#ci:test-turbopack-dev:7": {
       "dependsOn": [
@@ -2036,7 +2036,7 @@
         "VERCEL_CI",
         "VERCEL_CI_APT_MIRROR"
       ],
-      "tags": ["ci", "ci:cpus:16", "ci:os:ubuntu"]
+      "tags": ["ci", "ci:cpus:32", "ci:os:ubuntu"]
     },
     "//#ci:test-turbopack-dev:8": {
       "dependsOn": [
@@ -2099,7 +2099,7 @@
         "VERCEL_CI",
         "VERCEL_CI_APT_MIRROR"
       ],
-      "tags": ["ci", "ci:cpus:16", "ci:os:ubuntu"]
+      "tags": ["ci", "ci:cpus:32", "ci:os:ubuntu"]
     },
     "//#ci:test-turbopack-dev:9": {
       "dependsOn": [
@@ -2162,7 +2162,7 @@
         "VERCEL_CI",
         "VERCEL_CI_APT_MIRROR"
       ],
-      "tags": ["ci", "ci:cpus:16", "ci:os:ubuntu"]
+      "tags": ["ci", "ci:cpus:32", "ci:os:ubuntu"]
     },
     "//#ci:test-turbopack-dev:10": {
       "dependsOn": [
@@ -2225,7 +2225,7 @@
         "VERCEL_CI",
         "VERCEL_CI_APT_MIRROR"
       ],
-      "tags": ["ci", "ci:cpus:16", "ci:os:ubuntu"]
+      "tags": ["ci", "ci:cpus:32", "ci:os:ubuntu"]
     },
     "//#ci:test-turbopack-dev:11": {
       "dependsOn": [
@@ -2288,7 +2288,7 @@
         "VERCEL_CI",
         "VERCEL_CI_APT_MIRROR"
       ],
-      "tags": ["ci", "ci:cpus:16", "ci:os:ubuntu"]
+      "tags": ["ci", "ci:cpus:32", "ci:os:ubuntu"]
     },
     "//#ci:test-turbopack-dev:12": {
       "dependsOn": [
@@ -2351,7 +2351,7 @@
         "VERCEL_CI",
         "VERCEL_CI_APT_MIRROR"
       ],
-      "tags": ["ci", "ci:cpus:16", "ci:os:ubuntu"]
+      "tags": ["ci", "ci:cpus:32", "ci:os:ubuntu"]
     },
     "//#ci:test-turbopack-prod:1": {
       "dependsOn": [
@@ -2417,7 +2417,7 @@
         "VERCEL_CI",
         "VERCEL_CI_APT_MIRROR"
       ],
-      "tags": ["ci", "ci:cpus:16", "ci:os:ubuntu"]
+      "tags": ["ci", "ci:cpus:32", "ci:os:ubuntu"]
     },
     "//#ci:test-turbopack-prod:2": {
       "dependsOn": [
@@ -2483,7 +2483,7 @@
         "VERCEL_CI",
         "VERCEL_CI_APT_MIRROR"
       ],
-      "tags": ["ci", "ci:cpus:16", "ci:os:ubuntu"]
+      "tags": ["ci", "ci:cpus:32", "ci:os:ubuntu"]
     },
     "//#ci:test-turbopack-prod:3": {
       "dependsOn": [
@@ -2549,7 +2549,7 @@
         "VERCEL_CI",
         "VERCEL_CI_APT_MIRROR"
       ],
-      "tags": ["ci", "ci:cpus:16", "ci:os:ubuntu"]
+      "tags": ["ci", "ci:cpus:32", "ci:os:ubuntu"]
     },
     "//#ci:test-turbopack-prod:4": {
       "dependsOn": [
@@ -2615,7 +2615,7 @@
         "VERCEL_CI",
         "VERCEL_CI_APT_MIRROR"
       ],
-      "tags": ["ci", "ci:cpus:16", "ci:os:ubuntu"]
+      "tags": ["ci", "ci:cpus:32", "ci:os:ubuntu"]
     },
     "//#ci:test-turbopack-prod:5": {
       "dependsOn": [
@@ -2681,7 +2681,7 @@
         "VERCEL_CI",
         "VERCEL_CI_APT_MIRROR"
       ],
-      "tags": ["ci", "ci:cpus:16", "ci:os:ubuntu"]
+      "tags": ["ci", "ci:cpus:32", "ci:os:ubuntu"]
     },
     "//#ci:test-turbopack-prod:6": {
       "dependsOn": [
@@ -2747,7 +2747,7 @@
         "VERCEL_CI",
         "VERCEL_CI_APT_MIRROR"
       ],
-      "tags": ["ci", "ci:cpus:16", "ci:os:ubuntu"]
+      "tags": ["ci", "ci:cpus:32", "ci:os:ubuntu"]
     },
     "//#ci:test-turbopack-prod:7": {
       "dependsOn": [
@@ -2813,7 +2813,7 @@
         "VERCEL_CI",
         "VERCEL_CI_APT_MIRROR"
       ],
-      "tags": ["ci", "ci:cpus:16", "ci:os:ubuntu"]
+      "tags": ["ci", "ci:cpus:32", "ci:os:ubuntu"]
     },
     "//#ci:test-turbopack-prod:8": {
       "dependsOn": [
@@ -2879,7 +2879,7 @@
         "VERCEL_CI",
         "VERCEL_CI_APT_MIRROR"
       ],
-      "tags": ["ci", "ci:cpus:16", "ci:os:ubuntu"]
+      "tags": ["ci", "ci:cpus:32", "ci:os:ubuntu"]
     },
     "//#ci:test-turbopack-prod:9": {
       "dependsOn": [
@@ -2945,7 +2945,7 @@
         "VERCEL_CI",
         "VERCEL_CI_APT_MIRROR"
       ],
-      "tags": ["ci", "ci:cpus:16", "ci:os:ubuntu"]
+      "tags": ["ci", "ci:cpus:32", "ci:os:ubuntu"]
     },
     "//#ci:test-turbopack-prod:10": {
       "dependsOn": [
@@ -3011,7 +3011,7 @@
         "VERCEL_CI",
         "VERCEL_CI_APT_MIRROR"
       ],
-      "tags": ["ci", "ci:cpus:16", "ci:os:ubuntu"]
+      "tags": ["ci", "ci:cpus:32", "ci:os:ubuntu"]
     },
     "//#ci:test-turbopack-prod:11": {
       "dependsOn": [
@@ -3077,7 +3077,7 @@
         "VERCEL_CI",
         "VERCEL_CI_APT_MIRROR"
       ],
-      "tags": ["ci", "ci:cpus:16", "ci:os:ubuntu"]
+      "tags": ["ci", "ci:cpus:32", "ci:os:ubuntu"]
     },
     "//#ci:test-turbopack-prod:12": {
       "dependsOn": [
@@ -3143,7 +3143,7 @@
         "VERCEL_CI",
         "VERCEL_CI_APT_MIRROR"
       ],
-      "tags": ["ci", "ci:cpus:16", "ci:os:ubuntu"]
+      "tags": ["ci", "ci:cpus:32", "ci:os:ubuntu"]
     }
   },
   "ui": "tui"
