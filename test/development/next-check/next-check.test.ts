@@ -148,6 +148,7 @@ describe('next check', () => {
       browser: 'skipped',
       notChecked: [
         '/',
+        '/account',
         '/blocking',
         '/blocking-allowed',
         '/blog/[slug]',

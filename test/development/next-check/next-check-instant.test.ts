@@ -66,7 +66,8 @@ describe('next check instant', () => {
     expect(account.instant).toMatchObject({
       from: '/',
       changed: true,
-      shell: expect.stringContaining('Loading account'),
+      // What only reads the session is part of the App Shell a link prefetches.
+      shell: expect.stringContaining('Signed in as ada'),
     })
   }, 240_000)
 })
