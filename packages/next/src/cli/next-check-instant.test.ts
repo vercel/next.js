@@ -25,7 +25,7 @@ describe('describeInstant', () => {
         Array.from({ length: 8 }, (_, i) => part(`Card ${i}`, i + 1, 'fetch'))
       )
     )
-    expect(summary).toContain('8 parts that come later')
+    expect(summary).toContain('8 parts come later')
     expect(lines.filter((line) => line.startsWith('Comes later'))).toEqual([
       'Comes later: "Card 7"; "Card 6"; "Card 5"; and 5 more. They wait up to 8 ms, for fetch (app/fetch.ts:1).',
     ])
