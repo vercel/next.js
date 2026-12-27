@@ -37,6 +37,7 @@ import {
 } from '../../../components/app-router-instance'
 import { InvariantError } from '../../../../shared/lib/invariant-error'
 import { markErrorAsAlreadyLoggedOnServer } from '../../../../next-devtools/shared/forward-logs-shared'
+import { addressForCheck } from '../check-marker'
 import { getOrCreateDebugChannelReadableWriterPair } from '../../debug-channel'
 // TODO: Explicitly import from client.browser (doesn't work with Webpack).
 // oxlint-disable-next-line import-js/no-extraneous-dependencies
@@ -583,7 +584,10 @@ export function processMessage(
         event: HMR_MESSAGE_SENT_TO_SERVER.MCP_ERROR_STATE_RESPONSE,
         requestId: message.requestId,
         errorState,
-        url: window.location.href,
+        url: addressForCheck(),
+        // Not `complete`: that also waits for images and other subresources,
+        // which may never arrive.
+        loaded: document.readyState !== 'loading',
       }
       sendMessage(JSON.stringify(response))
       return

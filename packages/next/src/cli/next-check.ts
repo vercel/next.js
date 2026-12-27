@@ -1,5 +1,16 @@
 import path from 'path'
-import { readFileSync } from 'fs'
+import os from 'os'
+import {
+  closeSync,
+  existsSync,
+  fstatSync,
+  openSync,
+  readFileSync,
+  readSync,
+  readdirSync,
+  statSync,
+} from 'fs'
+import { launchBrowser } from './next-check-browser'
 import { randomBytes } from 'node:crypto'
 import { spawn, spawnSync, type ChildProcess } from 'child_process'
 import { NEXT_REQUEST_ID_HEADER } from '../client/components/app-router-headers'
@@ -32,6 +43,7 @@ export type NextCheckOptions = {
 export const CHECKS = {
   errors: 'errors',
   rendering: 'rendering',
+  browser: 'browser',
 } as const
 
 export type CheckName = keyof typeof CHECKS
@@ -58,6 +70,8 @@ type ErrorsOutput = {
   browserConnected?: boolean
   validation?: Record<string, DevValidationStatus>
   sessionErrors?: FormattedErrorsOutput['sessionErrors']
+  /** Pages whose document has finished loading. Absent on older dev servers. */
+  loadedPages?: string[]
 }
 
 type CheckError = {
@@ -65,6 +79,8 @@ type CheckError = {
   message: string
   /** Source-mapped stack when the dev server provides it. */
   stack?: string
+  /** `browser` when only the browser reported it. */
+  source?: 'browser'
 }
 
 type RouteRendering = 'static' | 'partial-prerender' | 'dynamic'
@@ -101,6 +117,10 @@ type RouteResult = {
    * Absent when the dev server could not classify the render.
    */
   rendering?: RouteRendering
+  /** Set when the page was loaded in the browser. */
+  browser?: true
+  /** From the browser pass: what the page warned about in the console. */
+  warnings?: string[]
 }
 
 export type CheckResult = {
@@ -111,6 +131,20 @@ export type CheckResult = {
   configErrors: ConfigErrors
   /** Server errors that no checked route was rendering. */
   otherErrors: CheckError[]
+  /**
+   * `not found`: no browser to load the pages in. `failed`: the browser that
+   * was found did not start, which `browserError` explains.
+   */
+  browser: 'checked' | 'skipped' | 'not found' | 'failed' | 'no page'
+  browserError?: string
+  /**
+   * How many errors and warnings the browser pass returned, when it ran.
+   * The overlay shows server errors too, so this is an upper bound on what
+   * only a browser shows; `0` means the browser added nothing.
+   */
+  browserFindings?: number
+  /** How long the browser pass took, in milliseconds, when it ran. */
+  browserMs?: number
   /** The app's other pages, which this check did not request. */
   notChecked: string[]
 }
@@ -119,11 +153,13 @@ const DEV_SERVER_START_TIMEOUT_MS = 60_000
 const ROUTE_TIMEOUT_MS = 60_000
 // Lowercase, as a rewrite's conditions read them.
 const ROUTE_REQUEST_HEADERS = { accept: 'text/html' }
-// A dev server that has stopped answering must not hold the check open.
+// A dev server that has stopped answering must not hold the check, or the
+// server and browser it started, open.
 const TOOL_TIMEOUT_MS = 30_000
 // Nine seconds at most, read often: the wait ends on a signal, not on a fixed time.
 const SETTLE_INTERVAL_MS = 250
 const SETTLE_READS = 36
+const BROWSER_TIMEOUT_MS = 20_000
 // Routes checked at the same time: a route that waits on data
 // then costs the wait once per group, not once per route.
 const MAX_CONCURRENCY = 4
@@ -152,7 +188,7 @@ export async function nextCheck(
   }
   const projectDir = getProjectDir(directory)
   // A signal, such as the one a timeout sends, ends the process without its
-  // `exit` listeners, which stop the dev server started here.
+  // `exit` listeners, which stop the dev server and the browsers started here.
   for (const signal of ['SIGINT', 'SIGTERM'] as const) {
     process.once(signal, () => process.exit(signal === 'SIGINT' ? 130 : 143))
   }
@@ -170,11 +206,16 @@ export async function nextCheck(
       stopDevServer(child)
   }
   if (child) process.once('exit', stop)
+  let chromium: ReturnType<typeof launchBrowser> | undefined
   let result: CheckResult
   try {
     const ready = existing
       ? { url: existing, state: 'running' as const }
       : waitForDevServer(child!, config.lockfile)
+    const executable = runs(only, 'browser') ? findBrowser(projectDir) : null
+    // Warm Chromium in parallel with startup and compilation. Navigation
+    // still waits for the server's own findings.
+    if (executable) chromium = launchBrowser(executable)
     const server = await ready
     result = await checkRoutes(
       server.url,
@@ -182,12 +223,13 @@ export async function nextCheck(
       only,
       server.state,
       path.dirname(config.lockfile),
+      executable === null ? null : chromium,
       config.basePath,
       config.app
     )
   } finally {
     stop()
-    if (child) await waitForExit(child)
+    await Promise.all([chromium?.close(), child && waitForExit(child)])
     process.off('exit', stop)
   }
 
@@ -251,6 +293,8 @@ async function checkRoutes(
   only: CheckName | undefined,
   devServer: CheckResult['devServer'],
   distDir: string,
+  /** `null`: not asked for. `undefined`: none found. */
+  browser: ReturnType<typeof launchBrowser> | null | undefined,
   /** The app's `basePath`: routes are named without it. */
   basePath = '',
   app: AppConfig = { rewrites: [] }
@@ -269,6 +313,8 @@ async function checkRoutes(
   // The 404s for a path that is no route of the app. One that a rewrite sent
   // to a route is that route's own answer, which is only known afterwards.
   const noPage = new Map<RouteResult, CheckError>()
+  // The results that answered with a page, which a browser can load.
+  const documents = new Set<RouteResult>()
   const request = async (
     pathname: string,
     requestId?: string,
@@ -305,7 +351,7 @@ async function checkRoutes(
             ? response.headers.get('location')
             : null
         // A route handler or a metadata file such as /favicon.ico answers
-        // with something else: there is no page to check.
+        // with something else: there is no page to load in a browser.
         const document = (response.headers.get('content-type') ?? '').includes(
           'text/html'
         )
@@ -416,7 +462,13 @@ async function checkRoutes(
       let response = await request(requested, requestId)
       const to = samePage(response?.location, pathname)
       if (to) {
-        requested = (to.pathname.slice(basePath.length) || '/') + to.search
+        // The fragment that was asked for is not part of a redirect: it is
+        // kept for the browser pass.
+        const fragment = pathname.includes('#')
+          ? pathname.slice(pathname.indexOf('#'))
+          : ''
+        requested =
+          (to.pathname.slice(basePath.length) || '/') + to.search + fragment
         // Requested as the server gave it: mapping it back through the
         // base path would ask for the redirecting URL again.
         response = await request(to.pathname + to.search, requestId, true)
@@ -437,6 +489,9 @@ async function checkRoutes(
       // A redirect answers without rendering the route: say where it went
       // instead of reporting a page nobody looked at as passed.
       if (response?.location) result.redirect = response.location
+      else if (response?.document) {
+        documents.add(result)
+      }
       // A 404 for a path no route of the app serves is a mistyped path, not a
       // page that rendered. A route that answers 404 itself is its own result.
       // Only a 404 needs the list: a single path does not wait for it.
@@ -496,7 +551,72 @@ async function checkRoutes(
   const known = routes.length > 1 ? batchNames : new Set(appRoutes)
   requests.sort((a, b) => a.started - b.started)
   const validationRequestIds = requests.map(({ requestId }) => requestId)
+  let browserFindings = 0
+  let browserMs = 0
+  const pages = results.filter((result) => documents.has(result))
+  const browserStarted = Date.now()
   let errors = await settledErrors(devServerUrl, validationRequestIds)
+  // A browser that was found but does not start (not a browser, missing
+  // libraries) says nothing about the app: its pass is not run, like having
+  // no browser at all.
+  const browserState: { error?: string } = {}
+  if (browser && pages.length) {
+    const logFile = path.join(distDir, 'logs', 'next-development.log')
+    for (let i = 0; i < pages.length; i += MAX_CONCURRENCY) {
+      const group = pages.slice(i, i + MAX_CONCURRENCY)
+      const findings = await checkInBrowser(
+        browser,
+        devServerUrl,
+        group.map((result) => withBasePath(result.path ?? result.route)),
+        logFile
+      ).catch((error: Error) => {
+        if (browser.failure) {
+          browserState.error = browser.failure.message
+          return undefined
+        }
+        return group.map(() => ({
+          errors: [
+            {
+              name: 'Error',
+              message: 'The page did not load in the browser. ' + error.message,
+            },
+          ],
+          warnings: [],
+        }))
+      })
+      if (!findings) break
+      for (const [index, result] of group.entries()) {
+        const found = findings[index]
+        browserFindings += found.errors.length + found.warnings.length
+        result.errors.push(
+          ...found.errors.map((error) => ({
+            ...error,
+            source: 'browser' as const,
+          }))
+        )
+        result.warnings = found.warnings
+        result.browser = true
+      }
+    }
+    browserMs = Date.now() - browserStarted
+    // The browser's quiet window already allowed late server errors to
+    // arrive. Take one last snapshot, keeping errors evicted by page loads.
+    const after = await callTool<ErrorsOutput>(devServerUrl, 'get_errors', {
+      scope: 'server',
+      validationRequestIds,
+    })
+    const seen = new Set(errors.serverErrors?.map(errorKey))
+    errors = {
+      ...after,
+      validation: { ...errors.validation, ...after.validation },
+      serverErrors: [
+        ...(errors.serverErrors ?? []),
+        ...(after.serverErrors ?? []).filter(
+          (error) => !seen.has(errorKey(error))
+        ),
+      ],
+    }
+  }
   {
     const seen = new Set(errors.serverErrors?.map(errorKey))
     errors = {
@@ -519,10 +639,14 @@ async function checkRoutes(
     }
   }
   const otherErrors: CheckResult['otherErrors'] = []
+  // The browser's request renders the route a second time, and the overlay
+  // shows server errors too: one finding is reported once.
   const add = (list: CheckResult['otherErrors'], entry: (typeof list)[0]) => {
     const existing = list.find((e) => e.message === entry.message)
     if (!existing) return void list.push(entry)
     if (entry.stack) existing.stack = entry.stack
+    // The browser shows the server's errors too.
+    if (!entry.source) delete existing.source
   }
   for (const result of results) {
     for (const entry of result.errors.splice(0)) add(result.errors, entry)
@@ -688,6 +812,24 @@ async function checkRoutes(
     configErrors,
     notChecked,
     otherErrors,
+    browser:
+      browser === null
+        ? 'skipped'
+        : browserState.error !== undefined
+          ? 'failed'
+          : !browser
+            ? 'not found'
+            : // Every path redirected or answered with something that is
+              // not a page: the browser had nothing to load.
+              pages.length === 0
+              ? 'no page'
+              : 'checked',
+    ...(browserState.error !== undefined && {
+      browserError: browserState.error,
+    }),
+    ...(browser &&
+      pages.length > 0 &&
+      browserState.error === undefined && { browserFindings, browserMs }),
   }
 }
 
@@ -843,6 +985,224 @@ async function settledErrors(
     errors = next
   }
   return errors
+}
+
+// Each context gets a unique fragment shared by its overlay and forwarded
+// console messages. Even two queries on the same page can load together.
+async function checkInBrowser(
+  browser: ReturnType<typeof launchBrowser>,
+  devServerUrl: URL,
+  pathnames: string[],
+  logFile: string
+) {
+  let offset = existsSync(logFile) ? statSync(logFile).size : 0
+  const pages = pathnames.map((pathname) => {
+    const id = randomBytes(4).toString('hex')
+    const marker = '#next-check-' + id
+    const url = new URL(pathname, devServerUrl)
+    // A fragment that was asked for follows the marker, and the page restores
+    // it as it opens: a page can choose its first state from the fragment.
+    url.hash = url.hash.length > 1 ? `${marker}~${url.hash.slice(1)}` : marker
+    return {
+      id,
+      marker,
+      url,
+      connected: false,
+      loaded: false,
+      previous: '',
+      quietSince: 0,
+      errors: [] as CheckError[],
+      warnings: new Set<string>(),
+    }
+  })
+  const byId = new Map(pages.map((page) => [page.id, page]))
+  function collectWarnings() {
+    if (!existsSync(logFile) || statSync(logFile).size === offset) return
+    const text = readFrom(logFile, offset)
+    const complete = text.slice(0, text.lastIndexOf('\n') + 1)
+    offset += Buffer.byteLength(complete)
+    for (const line of complete.split('\n')) {
+      if (!line) continue
+      try {
+        const row = JSON.parse(line)
+        const page = byId.get(row.checkId)
+        // Only this page's own output shows that it connected: the dev
+        // server's `browserConnected` is true for any tab, of any page.
+        if (page && row.source === 'Browser') page.connected = true
+        if (page && row.source === 'Browser' && row.level === 'WARN') {
+          page.warnings.add(String(row.message))
+          page.quietSince = Date.now()
+        }
+      } catch {}
+    }
+  }
+  const deadline = Date.now() + BROWSER_TIMEOUT_MS
+  // A page that fails to open must not leave the ones that did open running.
+  const opened = await Promise.allSettled(
+    pages.map((page) => browser.open(page.url.href))
+  )
+  const closePages = opened.flatMap((page) =>
+    page.status === 'fulfilled' ? [page.value] : []
+  )
+  try {
+    const failed = opened.find((page) => page.status === 'rejected')
+    if (failed) throw failed.reason
+    // The document being ready doesn't mean hydration has finished. Keep
+    // observing each page for 600 ms after its last change. Activity in
+    // unrelated tabs or in the server log must not restart this window.
+    while (Date.now() < deadline) {
+      if (browser.failure) throw browser.failure
+      await new Promise((resolve) => setTimeout(resolve, 150))
+      const state = await callTool<ErrorsOutput>(devServerUrl, 'get_errors')
+      collectWarnings()
+      for (const page of pages) {
+        const loadedBefore = page.loaded
+        page.loaded ||=
+          state.loadedPages?.some((url) => url.endsWith(page.marker)) ?? false
+        const session = (state.sessionErrors ?? []).filter((e) =>
+          e.url.endsWith(page.marker)
+        )
+        page.connected ||= page.loaded || session.length > 0
+        const current = JSON.stringify(session)
+        if (!loadedBefore || current !== page.previous || !page.quietSince) {
+          page.quietSince = Date.now()
+        }
+        if (current === page.previous) continue
+        page.previous = current
+        page.errors = []
+        for (const { buildError, runtimeErrors } of session) {
+          if (buildError)
+            page.errors.push({ name: 'Build error', message: buildError })
+          for (const e of runtimeErrors) {
+            const stack = e.stack
+              ?.map(
+                ({ methodName, file, line, column }) =>
+                  `    at ${methodName} (${file}${line == null ? '' : `:${line}`}${column == null ? '' : `:${column}`})`
+              )
+              .join('\n')
+            page.errors.push({
+              name: e.errorName,
+              message: e.message,
+              ...(stack && { stack }),
+            })
+          }
+        }
+      }
+      if (
+        pages.every(
+          (page) => page.loaded && Date.now() - page.quietSince >= 600
+        )
+      )
+        break
+    }
+  } finally {
+    await Promise.all(closePages.map((close) => close()))
+  }
+  collectWarnings()
+  return pages.map(({ loaded, connected, errors, warnings }) => {
+    if (!loaded && connected) {
+      warnings.add(
+        `The page was still loading in the browser after ${BROWSER_TIMEOUT_MS / 1000} s, so its browser errors may be incomplete.`
+      )
+    } else if (!loaded) {
+      errors.push({
+        name: 'Error',
+        message: `The page did not load in the browser after ${BROWSER_TIMEOUT_MS / 1000} s.`,
+      })
+    }
+    return { errors, warnings: [...warnings] }
+  })
+}
+
+/**
+ * The browser pages are loaded in: `CHROME_PATH`, the Chromium of the
+ * project's Playwright, or an installed Chrome.
+ */
+function findBrowser(projectDir: string): string | undefined {
+  const configured = process.env.CHROME_PATH
+  if (configured && existsSync(configured)) return configured
+  for (const name of ['playwright-core', 'playwright', '@playwright/test']) {
+    try {
+      const executable = require(
+        require.resolve(name, { paths: [projectDir] })
+      ).chromium.executablePath()
+      if (executable && existsSync(executable)) return executable
+    } catch {}
+  }
+  return (
+    playwrightBrowser() ??
+    [
+      '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+      '/usr/bin/google-chrome',
+      '/usr/bin/chromium',
+      '/usr/bin/chromium-browser',
+      'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+    ].find((file) => existsSync(file))
+  )
+}
+
+const BROWSER_EXECUTABLES = new Set(
+  [
+    'chrome',
+    'Chromium',
+    'Google Chrome for Testing',
+    'headless_shell',
+    'chrome-headless-shell',
+  ].flatMap((name) => [name, `${name}.exe`])
+)
+
+/**
+ * The Chromium builds `playwright install` downloaded, newest first, a full
+ * browser before a headless shell. Read from Playwright's browser folder, so
+ * it does not depend on the version of Playwright the project has.
+ */
+function playwrightBrowser(): string | undefined {
+  const home = os.homedir()
+  const folders = [
+    process.env.PLAYWRIGHT_BROWSERS_PATH,
+    path.join(home, '.cache', 'ms-playwright'),
+    path.join(home, 'Library', 'Caches', 'ms-playwright'),
+    process.env.LOCALAPPDATA &&
+      path.join(process.env.LOCALAPPDATA, 'ms-playwright'),
+    '/ms-playwright',
+  ]
+  const executableIn = (dir: string, depth: number): string | undefined => {
+    let entries
+    try {
+      entries = readdirSync(dir, { withFileTypes: true })
+    } catch {
+      return undefined
+    }
+    const file = entries.find(
+      (e) => e.isFile() && BROWSER_EXECUTABLES.has(e.name)
+    )
+    if (file) return path.join(dir, file.name)
+    if (depth === 0) return undefined
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue
+      const found = executableIn(path.join(dir, entry.name), depth - 1)
+      if (found) return found
+    }
+    return undefined
+  }
+  const revision = (name: string) => Number(name.split('-').pop()) || 0
+  for (const folder of folders) {
+    if (!folder) continue
+    let names: string[]
+    try {
+      names = readdirSync(folder)
+    } catch {
+      continue
+    }
+    for (const prefix of ['chromium-', 'chromium_headless_shell-']) {
+      for (const name of names
+        .filter((n) => n.startsWith(prefix))
+        .sort((x, y) => revision(y) - revision(x))) {
+        const executable = executableIn(path.join(folder, name), 5)
+        if (executable) return executable
+      }
+    }
+  }
 }
 
 /**
@@ -1162,6 +1522,19 @@ function findDevServer(lockfile: string): URL | undefined {
   return parseUrl(info.appUrl)
 }
 
+/** The text a file gained after `offset`, without reading what came before. */
+function readFrom(file: string, offset: number): string {
+  const fd = openSync(file, 'r')
+  try {
+    const length = Math.max(0, fstatSync(fd).size - offset)
+    const buffer = Buffer.alloc(length)
+    readSync(fd, buffer, 0, length, offset)
+    return buffer.toString('utf8')
+  } finally {
+    closeSync(fd)
+  }
+}
+
 /**
  * Stops the dev server the check started. `next dev` runs its server in a
  * child of its own: on Windows killing the parent leaves that child running
@@ -1328,20 +1701,38 @@ function printResult(
       only === undefined &&
       print(`Check again: ${command(check, [r.route])}`, 4)
 
+    const serverErrors = r.errors.filter((e) => e.source !== 'browser')
     row(
       'errors',
       [
-        r.errors.length === 0 ? 'none' : `${r.errors.length} found`,
+        serverErrors.length === 0 ? 'none' : `${serverErrors.length} found`,
         r.validation !== undefined &&
           `Cache Components validation: ${r.validation === 'pending' ? 'still running, so this route is not checked yet. Run the check again' : r.validation}`,
       ]
         .filter(Boolean)
         .join('. ')
     )
-    for (const e of r.errors) print(errorText(e), 4)
-    if (r.errors.length > 0 || r.validation === 'pending') again('errors')
+    for (const e of serverErrors) print(errorText(e), 4)
+    if (serverErrors.length > 0 || r.validation === 'pending') again('errors')
 
     if (r.rendering) row('rendering', RENDERINGS[r.rendering])
+
+    if (result.browser === 'checked' && r.browser) {
+      const browserErrors = r.errors.filter((e) => e.source === 'browser')
+      const warnings = r.warnings ?? []
+      row(
+        'browser',
+        [
+          browserErrors.length > 0 && count(browserErrors.length, 'error'),
+          warnings.length > 0 && count(warnings.length, 'console warning'),
+        ]
+          .filter(Boolean)
+          .join(', ') || 'no hydration errors, client errors or warnings'
+      )
+      for (const e of browserErrors) print(errorText(e), 4)
+      for (const w of warnings) print(`Warning: ${w}`, 4)
+      if (browserErrors.length + warnings.length > 0) again('browser')
+    }
   }
   for (const message of result.buildErrors)
     print(`${red('✗')} build error\n${message}`)
@@ -1350,6 +1741,15 @@ function printResult(
     print(`${yellow('-')} next.config warning: ${message}`)
   }
 
+  if (result.browser === 'not found' || result.browser === 'failed') {
+    print(
+      `\nNot checked in a browser: ${
+        result.browser === 'failed'
+          ? `it did not start (${result.browserError})`
+          : 'none was found'
+      }. Install Chrome or set CHROME_PATH.`
+    )
+  }
   const others = result.notChecked.length
   if (others > 0) {
     print(

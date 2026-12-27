@@ -1,0 +1,199 @@
+import { nextTestSetup } from 'e2e-utils'
+import { retry } from 'next-test-utils'
+import path from 'path'
+
+describe('next check browser', () => {
+  const { next } = nextTestSetup({
+    files: path.join(__dirname, 'fixture'),
+    env: { __NEXT_PARTIAL_PREFETCHING: 'false' },
+  })
+
+  beforeAll(async () => {
+    await next.fetch('/')
+    await retry(async () => {
+      expect(await next.hasFile('.next/dev/lock')).toBe(true)
+    })
+  })
+
+  it('reports what only a browser shows', async () => {
+    const result = await next.runCommand(
+      [
+        'check',
+        'browser',
+        '/client-error',
+        '/hydration',
+        '/console-warning',
+        '/streaming',
+        '/throws',
+        '--json',
+      ],
+      {
+        // The test app has no Playwright of its own.
+        env: { CHROME_PATH: require('playwright').chromium.executablePath() },
+      }
+    )
+    const routes: { route: string; errors: any[]; warnings?: string[] }[] =
+      JSON.parse(result.cliOutput).routes
+    const route = (name: string) => routes.find((r) => r.route === name)!
+    // What the browser returned is counted.
+    expect(JSON.parse(result.cliOutput).browserFindings).toBeGreaterThan(0)
+
+    expect(result.code).toBe(1)
+    expect(route('/client-error').errors).toEqual([
+      expect.objectContaining({
+        name: 'Error',
+        message: 'Thrown in the browser',
+        stack: expect.any(String),
+      }),
+    ])
+    expect(route('/hydration').errors).toEqual([
+      expect.objectContaining({
+        message: expect.stringContaining('Hydration failed'),
+      }),
+    ])
+    expect(route('/console-warning')).toMatchObject({
+      errors: [],
+      warnings: [expect.stringContaining('Warned in the browser')],
+    })
+    expect(route('/streaming')).toMatchObject({ errors: [], warnings: [] })
+    // A server error is reported once, not again from the browser.
+    expect(route('/throws').errors).toEqual([
+      expect.objectContaining({
+        name: 'Error',
+        message: 'Thrown while rendering',
+        stack: expect.any(String),
+      }),
+    ])
+  }, 240_000)
+
+  it('checks a page in the browser that replaces its URL when it loads', async () => {
+    const result = await next.runCommand(
+      ['check', 'browser', '/console-warning?replace', '--json'],
+      { env: { CHROME_PATH: require('playwright').chromium.executablePath() } }
+    )
+    const output = JSON.parse(result.cliOutput)
+
+    expect(result.code).toBe(0)
+    // Not "did not load in the browser": the page is still this check's.
+    expect(output.routes[0].errors).toEqual([])
+    expect(output.routes[0].warnings).toEqual([
+      expect.stringContaining('Warned in the browser'),
+    ])
+    // It did not wait for the browser's time limit either.
+    expect(output.browserMs).toBeLessThan(15_000)
+  })
+
+  it('does not count a browser that cannot start as an error in the app', async () => {
+    const result = await next.runCommand(
+      ['check', 'browser', '/streaming', '--json'],
+      // Not a browser: it exits at once on Chromium's arguments.
+      { env: { CHROME_PATH: process.execPath } }
+    )
+    const output = JSON.parse(result.cliOutput)
+
+    expect(result.code).toBe(0)
+    expect(output.ok).toBe(true)
+    expect(output.browser).toBe('failed')
+    expect(output.browserError).toEqual(expect.any(String))
+    expect(output.routes[0].errors).toEqual([])
+  })
+
+  it('fails a path that no route serves when the browser loads it too', async () => {
+    const result = await next.runCommand(
+      ['check', 'browser', '/does-not-exist'],
+      { env: { CHROME_PATH: require('playwright').chromium.executablePath() } }
+    )
+    expect(result.code).toBe(1)
+    expect(result.cliOutput).toContain('The app has no page at this path.')
+  })
+
+  it('keeps warnings separate for two queries on the same page', async () => {
+    const result = await next.runCommand(
+      [
+        'check',
+        'browser',
+        '/console-warning?label=first',
+        '/console-warning?label=second',
+        '--json',
+      ],
+      { env: { CHROME_PATH: require('playwright').chromium.executablePath() } }
+    )
+    expect(result.code).toBe(0)
+    expect(JSON.parse(result.stdout).routes).toMatchObject([
+      { warnings: [expect.stringContaining('first')] },
+      { warnings: [expect.stringContaining('second')] },
+    ])
+  })
+
+  it('loads several routes in the browser at the same time', async () => {
+    const result = await next.runCommand(
+      [
+        'check',
+        'browser',
+        '/client-error',
+        '/hydration',
+        '/streaming',
+        '--json',
+      ],
+      {
+        // The test app has no Playwright of its own.
+        env: { CHROME_PATH: require('playwright').chromium.executablePath() },
+      }
+    )
+    const output = JSON.parse(result.cliOutput)
+    const route = (name: string) =>
+      output.routes.find((r: { route: string }) => r.route === name)
+    // Each finding belongs to the page it came from.
+    expect(route('/client-error').errors).toEqual([
+      expect.objectContaining({ message: 'Thrown in the browser' }),
+    ])
+    expect(route('/hydration').errors).toEqual([
+      expect.objectContaining({
+        message: expect.stringContaining('Hydration failed'),
+      }),
+    ])
+    expect(route('/streaming')).toMatchObject({ errors: [], warnings: [] })
+    expect(output.browserMs).toBeGreaterThan(0)
+  }, 240_000)
+
+  it('does not report a browser check when no path answered with a page', async () => {
+    const result = await next.runCommand([
+      'check',
+      'browser',
+      '/moved',
+      '--json',
+    ])
+
+    expect(result.code).toBe(0)
+    const json = JSON.parse(result.stdout)
+    expect(json.browser).toBe('no page')
+    expect(json.browserMs).toBeUndefined()
+  })
+
+  it('opens a page with the fragment it was given', async () => {
+    const result = await next.runCommand([
+      'check',
+      'browser',
+      '/console-warning?hash#reviews',
+      '--json',
+    ])
+
+    expect(JSON.parse(result.stdout).routes[0].warnings).toEqual([
+      'Opened with #reviews',
+    ])
+  })
+
+  it('opens a page without a fragment when none was given', async () => {
+    const result = await next.runCommand([
+      'check',
+      'browser',
+      '/console-warning?hash',
+      '--json',
+    ])
+
+    // The check's own marker is not something the page reads.
+    expect(JSON.parse(result.stdout).routes[0].warnings).toEqual([
+      'Opened with ',
+    ])
+  })
+})

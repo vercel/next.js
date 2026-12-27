@@ -173,4 +173,17 @@ describe('next check with the Pages Router', () => {
     ])
     expect(json.notChecked).not.toContain('/item/[id]')
   })
+
+  it('keeps the fragment of a path that redirects to its final slash', async () => {
+    const result = await next.runCommand([
+      'check',
+      'browser',
+      '/#reviews',
+      '--json',
+    ])
+
+    expect(JSON.parse(result.stdout).routes[0].warnings).toEqual([
+      'Opened with #reviews',
+    ])
+  })
 })
