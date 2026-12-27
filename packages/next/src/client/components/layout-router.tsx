@@ -325,7 +325,9 @@ function InnerScrollHandler(props: ScrollHandlerProps) {
 
       if (!didHandleScroll) {
         const fragment = instance as FragmentInstance
-        const observer = new ResizeObserver(retryScroll)
+        const observer = new ResizeObserver(() => {
+          if (fragment.getClientRects().length > 0) retryScroll()
+        })
         fragment.observeUsing(observer)
         return () => fragment.unobserveUsing(observer)
       }

@@ -9,8 +9,11 @@ async function Content() {
 
 export default function Page() {
   return (
-    <Suspense fallback={null}>
-      <Content />
-    </Suspense>
+    <>
+      <div hidden />
+      <Suspense fallback={null}>
+        <Content />
+      </Suspense>
+    </>
   )
 }
