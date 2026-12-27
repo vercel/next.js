@@ -354,10 +354,12 @@ function Router({
   }
 
   useEffect(() => {
-    const originalPushState = window.history.pushState.bind(window.history)
-    const originalReplaceState = window.history.replaceState.bind(
-      window.history
-    )
+    // The cleanup can run after the window has moved on to another document.
+    // For example, WebKit can still settle a promise of the previous document.
+    // By then, `window.history` is the history of the new document.
+    const history = window.history
+    const originalPushState = history.pushState.bind(history)
+    const originalReplaceState = history.replaceState.bind(history)
 
     // Ensure the canonical URL in the Next.js Router is updated when the URL is changed so that `usePathname` and `useSearchParams` hold the pushed values.
     const applyUrlFromHistoryPushReplace = (
@@ -375,7 +377,7 @@ function Router({
      * Ensures Next.js internal history state is copied to the new history entry.
      * Ensures usePathname and useSearchParams hold the newly provided url.
      */
-    window.history.pushState = function pushState(
+    history.pushState = function pushState(
       data: any,
       _unused: string,
       url?: string | URL | null
@@ -400,7 +402,7 @@ function Router({
      * Ensures Next.js internal history state is copied to the new history entry.
      * Ensures usePathname and useSearchParams hold the newly provided url.
      */
-    window.history.replaceState = function replaceState(
+    history.replaceState = function replaceState(
       data: any,
       _unused: string,
       url?: string | URL | null
@@ -430,8 +432,8 @@ function Router({
     }
 
     return () => {
-      window.history.pushState = originalPushState
-      window.history.replaceState = originalReplaceState
+      history.pushState = originalPushState
+      history.replaceState = originalReplaceState
       window.removeEventListener('popstate', onPopState)
     }
   }, [])
