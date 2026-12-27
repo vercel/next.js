@@ -271,14 +271,15 @@ With `--json`, the result is a single JSON object:
 
 The following options are available for `next check`:
 
-| Option        | Description                                                                                                                                                       |
-| ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `-h, --help`  | Show all available options.                                                                                                                                       |
-| `[check]`     | The one check to run. By default, every check runs.                                                                                                               |
-| `[paths...]`  | Paths to check, such as `/dashboard` or `"/search?q=shoes"`. A route pattern such as `/blog/[slug]` is checked with the first path of its `generateStaticParams`. |
-| `[directory]` | The directory of the application. If not provided, the current directory will be used.                                                                            |
-| `--json`      | Outputs the result as JSON.                                                                                                                                       |
-| `--url <url>` | The URL of the development server to check. By default, the project's server is discovered.                                                                       |
+| Option                  | Description                                                                                                                                                       |
+| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `-h, --help`            | Show all available options.                                                                                                                                       |
+| `[check]`               | The one check to run, before or after the paths. By default, every check runs.                                                                                    |
+| `[paths...]`            | Paths to check, such as `/dashboard` or `"/search?q=shoes"`. A route pattern such as `/blog/[slug]` is checked with the first path of its `generateStaticParams`. |
+| `[directory]`           | The directory of the application. If not provided, the current directory will be used.                                                                            |
+| `--json`                | Outputs the result as JSON.                                                                                                                                       |
+| `--cookie <name=value>` | A cookie to open the paths with, such as the session of a signed-in user. Repeat it for several. The value is not printed.                                        |
+| `--url <url>`           | The URL of the development server to check. By default, the project's server is discovered.                                                                       |
 
 #### Development or a production build
 
@@ -301,7 +302,7 @@ Most of what you verify while changing a route works on the development server, 
 > **Good to know**:
 >
 > - `next build` reports compile, type and prerender errors for every route. Errors thrown while a dynamic page renders, hydration errors, client errors and console warnings are only reported by `next check`, for the routes you give.
-> - `next check` opens pages without a session. A page that redirects to a login is listed with its destination and is not checked: use your browser, signed in, for those.
+> - `next check` opens pages without a session. A page that redirects to a login is listed with its destination and is not checked. To check it, pass the session cookie your browser has after signing in: `next check /account --cookie "session=<value>"`.
 > - For screenshots and interactions, use the [browser inspection guide](/docs/app/guides/ai-agents#browser-inspection).
 > - The browser is headless Chromium: a browser binary installed by Playwright, a system Chrome installation, or the executable at `CHROME_PATH`.
 > - A path is requested as given, query string included, so pass the URL a visitor opens: `next check "/post/123?tab=reviews"`. When a rewrite or the proxy sends it to another route, the result names that route.
