@@ -1,3 +1,5 @@
+import fs from 'fs/promises'
+import path from 'path'
 import { nextTestSetup } from 'e2e-utils'
 import stripAnsi from 'strip-ansi'
 
@@ -56,7 +58,7 @@ import stripAnsi from 'strip-ansi'
       })
     })
 
-    describe('with app/global-not-found present', () => {
+    describe('with symlinked app/not-found', () => {
       const { next } = nextTestSetup({
         files: {
           'next.config.js': `module.exports = {}`,
@@ -87,41 +89,27 @@ import stripAnsi from 'strip-ansi'
               return <p>hello world</p>
             }
           `,
-          'app/not-found.tsx': `
+          'shared/404.tsx': `
             export default function NotFound() {
-              return <p>custom not found</p>
-            }
-          `,
-          'app/global-not-found.tsx': `
-            export default function GlobalNotFound() {
-              return (
-                <html lang="en" data-global-not-found="true">
-                  <body>
-                    <h1>custom global not found</h1>
-                  </body>
-                </html>
-              )
+              return <p>symlinked not found</p>
             }
           `,
         },
         skipStart: true,
       })
 
-      it('does not warn and activates global-not-found without experimental.globalNotFound', async () => {
+      it('preserves the convention filename and suffix when app/not-found is a symlink', async () => {
+        await fs.symlink(
+          path.join('..', 'shared', '404.tsx'),
+          path.join(next.testDir, 'app', 'not-found.tsx')
+        )
         const { exitCode, cliOutput } = await next.build()
         expect(exitCode).toBe(0)
-        expect(stripAnsi(cliOutput)).not.toContain('without a root layout')
-
-        await next.start()
-        try {
-          const res = await next.fetch('/does/not/exist')
-          expect(res.status).toBe(404)
-          const html = await res.text()
-          expect(html).toContain('data-global-not-found="true"')
-          expect(html).toContain('custom global not found')
-        } finally {
-          await next.stop()
-        }
+        const output = stripAnsi(cliOutput)
+        expect(output).toContain(
+          'Detected app/not-found.tsx without a root layout'
+        )
+        expect(output).toContain('app/global-not-found.tsx')
       })
     })
   }
