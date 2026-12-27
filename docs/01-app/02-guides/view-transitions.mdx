@@ -104,7 +104,6 @@ async function PhotoContent({ params }) {
   return (
     <ViewTransition name={`photo-${photo.id}`}>
       <Image
-        data-photo-detail
         src={photo.src}
         alt={photo.title}
         className="h-auto w-full max-w-5xl"
@@ -131,7 +130,7 @@ Matching names are enough for the default morph. To customize it, add `share="mo
 
 `share="morph"` assigns the `morph` class to the transition. `default="none"` prevents unrelated transitions from animating each image. Keep the explicit `share` prop when you set `default="none"`, or the pair won't morph.
 
-By default, the browser crossfades the two snapshots as they move. If the thumbnail crops a portrait, the overlapping snapshots can look blurry. To keep the photo sharp, show only the full-size snapshot and use `object-fit: cover` to change the crop as the frame resizes.
+If the thumbnail and full-size image have different aspect ratios, use `object-fit: cover` to fill the moving frame. The browser renders the snapshots in an overlay, so clip the transition group to keep the photo inside the frame.
 
 ```css filename="app/globals.css"
 ::view-transition-group(.morph) {
@@ -139,21 +138,12 @@ By default, the browser crossfades the two snapshots as they move. If the thumbn
   overflow: clip;
 }
 
-/* The destination page is in the DOM during the animation. */
-:root:has([data-photo-detail])::view-transition-old(.morph),
-:root:not(:has([data-photo-detail]))::view-transition-new(.morph) {
-  display: none;
-}
-
 ::view-transition-old(.morph),
 ::view-transition-new(.morph) {
-  animation: none;
   height: 100%;
   object-fit: cover;
 }
 ```
-
-The `data-photo-detail` attribute tells the CSS which snapshot to hide: the old thumbnail when opening a photo, or the new thumbnail when returning to the grid. The snapshots render in an overlay, so apply `overflow: clip` to the moving group to keep the photo inside its frame.
 
 ### Step 2: Animate loading states with Suspense reveals
 
