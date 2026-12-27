@@ -60,6 +60,13 @@ describe('next check layout', () => {
     expect(layout('/steady')).toEqual([])
   }, 240_000)
 
+  it('leaves out what moves on another origin', async () => {
+    const result = await check('/leaves', '--width', '390', '--json')
+    const [leaves] = JSON.parse(result.cliOutput).routes
+
+    expect(leaves.layout ?? []).toEqual([])
+  }, 240_000)
+
   it('does not take a scrollbar for movement on a phone', async () => {
     const result = await check('/tall', '--width', '390', '--json')
     const [tall] = JSON.parse(result.cliOutput).routes

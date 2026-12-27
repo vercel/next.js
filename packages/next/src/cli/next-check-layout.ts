@@ -63,8 +63,10 @@ export async function checkLayout(
       await page.release()
       await page.settled()
     }
+    // A page can send its visitor on to another origin. What moves there is not
+    // this application's, and its files are not looked up.
     const shifts = await page.evaluate<Shift[]>(
-      'window.__nextCheckLayout.moved()'
+      `location.origin === ${JSON.stringify(url.origin)} ? window.__nextCheckLayout.moved() : []`
     )
     return await Promise.all(
       group(shifts).map(async ({ causes, elements }) => ({
