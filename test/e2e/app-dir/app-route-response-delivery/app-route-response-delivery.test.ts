@@ -108,6 +108,114 @@ describe('app-route-response-delivery', () => {
     expect(cookies.some((c) => c.startsWith('stream_b=2'))).toBe(true)
   })
 
+  it('frames empty ReadableStream responses with Content-Length: 0 and does not commit 200 OK when a stream is locked or fails before chunk 1', async () => {
+    // Hit twice so both cold and warm untraced App Route paths are exercised.
+    for (let i = 0; i < 2; i++) {
+      const emptyRes = await next.fetch('/api/stream?mode=empty')
+      expect(emptyRes.status).toBe(200)
+      expect(await emptyRes.text()).toBe('')
+
+      const lockedRes = await next.fetch('/api/stream?mode=locked')
+      expect(lockedRes.status).toBe(500)
+
+      if (!isNextDeploy) {
+        await expect(
+          next.fetch('/api/stream?mode=first-chunk-error')
+        ).rejects.toThrow()
+      }
+    }
+
+    // Direct compiled route invocation without compression or preset Node
+    // headers exercises sendResponseSyncOrAsync's fast streaming path
+    // end-to-end through the real generated App Route handler.
+    if (isNextDev || isNextDeploy) {
+      return
+    }
+
+    const script = `
+      const http = require('node:http')
+      require('next/dist/build/adapter/setup-node-env.external')
+      const mod = require('./.next/server/app/api/stream/route.js')
+      async function main() {
+        const server = http.createServer((req, res) => {
+          Promise.resolve(mod.handler(req, res, {})).catch((err) => {
+            if (!res.writableEnded) {
+              res.statusCode = 500
+              res.end(String(err))
+            }
+          })
+        })
+        await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+        const { port } = server.address()
+        const request = (urlPath) =>
+          new Promise((resolve) => {
+            const req = http.request(
+              { host: '127.0.0.1', port, path: urlPath, method: 'GET' },
+              (response) => {
+                const chunks = []
+                response.on('data', (c) => chunks.push(c))
+                response.on('end', () =>
+                  resolve({
+                    ok: true,
+                    status: response.statusCode || 0,
+                    contentLength: response.headers['content-length'] ?? null,
+                    transferEncoding: response.headers['transfer-encoding'] ?? null,
+                    body: Buffer.concat(chunks).toString('utf8'),
+                  })
+                )
+              }
+            )
+            req.on('error', (err) =>
+              resolve({ ok: false, code: err.code || err.message })
+            )
+            req.end()
+          })
+        try {
+          // Warm up the route module first, then exercise the warm fast path.
+          await request('/api/stream?mode=empty')
+          const empty = await request('/api/stream?mode=empty')
+          const locked = await request('/api/stream?mode=locked')
+          const firstChunkError = await request('/api/stream?mode=first-chunk-error')
+          process.stdout.write(JSON.stringify({ empty, locked, firstChunkError }))
+        } finally {
+          await new Promise((resolve) => server.close(resolve))
+        }
+      }
+      main().catch((err) => {
+        console.error(err)
+        process.exit(1)
+      })
+    `
+    const { stdout } = await execFileAsync(process.execPath, ['-e', script], {
+      cwd: next.testDir,
+      env: {
+        ...process.env,
+        NODE_ENV: 'production',
+      },
+    })
+    const direct = JSON.parse(stdout) as {
+      empty: {
+        ok: boolean
+        status: number
+        contentLength: string | null
+        transferEncoding: string | null
+        body: string
+      }
+      locked: { ok: boolean; status: number }
+      firstChunkError: { ok: boolean; status?: number; code?: string }
+    }
+    expect(direct.empty).toEqual({
+      ok: true,
+      status: 200,
+      contentLength: '0',
+      transferEncoding: null,
+      body: '',
+    })
+    expect(direct.locked.ok).toBe(true)
+    expect(direct.locked.status).toBe(500)
+    expect(direct.firstChunkError.ok).toBe(false)
+  })
+
   it('preserves req.url when req.nextUrl and req.headers are mutated on lazy NextRequest', async () => {
     const res = await next.fetch('/api/lazy-next-url?foo=bar')
     expect(res.status).toBe(200)
@@ -117,6 +225,27 @@ describe('app-route-response-delivery', () => {
     expect(data.mutatedPathname).toBe('/mutated-path')
     expect(new URL(data.url).pathname).toBe('/api/lazy-next-url')
     expect(new URL(data.url).search).toBe('?foo=bar')
+  })
+
+  it('supports Headers.prototype calls and preserves forEach parent identity on lazy NextRequest headers', async () => {
+    const res = await next.fetch('/api/lazy-next-url?mode=headers-proto', {
+      headers: {
+        'x-proto-in': 'from-client',
+        'x-proto-drop': 'remove-me',
+      },
+    })
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({
+      protoGet: 'from-client',
+      protoHas: true,
+      mutated: 'first, second',
+      dropped: false,
+      protoForEachValue: 'first, second',
+      protoForEachMatchesParent: true,
+      directForEachMatchesParent: true,
+      entriesHasMut: true,
+      iteratorHasMut: true,
+    })
   })
 
   it('delivers gzip-compressed buffered NextResponse.json with pending revalidation', async () => {
@@ -210,9 +339,15 @@ describe('app-route-response-delivery', () => {
       return (await res.json()) as { value: string }
     }
 
-    const first = await readCached()
-    const second = await readCached()
-    expect(second.value).toBe(first.value)
+    // Remote Data Cache writes run asynchronously via waitUntil in deploy mode,
+    // so wait until the entry is observed as cached before revalidating it.
+    let cachedValue = ''
+    await retry(async () => {
+      const first = await readCached()
+      const second = await readCached()
+      expect(second.value).toBe(first.value)
+      cachedValue = first.value
+    })
 
     // Trigger detached revalidateTag() after the 204 handler returns, before close.
     const reval204Res = await next.fetch(`/api/revalidation-204?key=${key}`)
@@ -221,7 +356,7 @@ describe('app-route-response-delivery', () => {
 
     await retry(async () => {
       const after = await readCached()
-      expect(after.value).not.toBe(first.value)
+      expect(after.value).not.toBe(cachedValue)
     })
   })
 

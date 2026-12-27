@@ -19,6 +19,7 @@ const core = require('@actions/core')
 const { getTestFilter } = require('./test/get-test-filter')
 const { buildTestReport } = require('./scripts/test-report')
 const { passedTestKey, TestProfile } = require('./test/lib/test-result-cache')
+const { resolveWorkerCpuPlan } = require('./test/lib/test-worker-affinity')
 
 const { getDefaultTestDependencies } = require('./test/lib/default-test-deps')
 
@@ -332,8 +333,10 @@ function toTimingsMap(hash) {
 /**
  * Fetches the timings of every variant, plus the legacy shared map as a
  * fallback, in the versioned format consumed by `normalizeTimings`.
- * Returns `null` when no timings are available at all. Also prunes expired
- * variants from the index (see MAINTAIN_VARIANTS_SCRIPT).
+ * Returns `null` when no KV client is configured, an empty version-2 snapshot
+ * when a healthy KV store has no timings yet, and throws when KV reads fail
+ * without returning any timing data. Also prunes expired variants from the
+ * index (see MAINTAIN_VARIANTS_SCRIPT).
  *
  * @param {any} client KV client
  * @param {typeof retryKVOperation} retry
@@ -346,6 +349,7 @@ async function fetchTestTimings(client, retry) {
 
   /** @type {Record<string, Record<string, number>>} */
   let variants = {}
+  let variantFetchFailed = false
   try {
     variants = await retry(async () => {
       /** @type {string[]} */
@@ -363,6 +367,7 @@ async function fetchTestTimings(client, retry) {
       return result
     }, 'fetch variant timings')
   } catch (err) {
+    variantFetchFailed = true
     console.log('Failed to fetch variant timings:', err.message)
   }
 
@@ -381,17 +386,22 @@ async function fetchTestTimings(client, retry) {
 
   /** @type {Record<string, number>} */
   let legacy = {}
+  let legacyFetchFailed = false
   try {
     legacy = toTimingsMap(
       await retry(() => client.get(KV_TIMINGS_KEY), 'fetch legacy timings')
     )
   } catch (err) {
+    legacyFetchFailed = true
     console.log('Failed to fetch legacy timings:', err.message)
   }
 
   if (Object.keys(variants).length === 0 && Object.keys(legacy).length === 0) {
+    if (variantFetchFailed || legacyFetchFailed) {
+      throw new Error('Failed to fetch timing data from KV store')
+    }
     console.log('No timing data found in KV store')
-    return null
+    return { version: 2, variants: {}, legacy: {} }
   }
   return { version: 2, variants, legacy }
 }
@@ -941,6 +951,7 @@ async function main() {
     })
 
   let defaultTiming = 1
+  let hasKnownTimings = false
   /** @param {TestFile} test */
   const getSeconds = (test) =>
     resolveTiming(testTimings, timingsVariant, test.file)?.seconds
@@ -959,23 +970,30 @@ async function main() {
         ),
       },
     })
+  }
+
+  if (testTimings) {
     const knownTimings = tests
       .map(getSeconds)
       .filter((time) => time !== undefined && time > 0)
       .sort((a, b) => a - b)
 
     if (knownTimings.length > 0) {
+      hasKnownTimings = true
       defaultTiming = knownTimings[Math.floor(knownTimings.length / 2)]
-      // Queue long suites first so they can run while the shard still has work.
+      // Queue long suites first (LPT) so bin-packing stays balanced and long
+      // files start early instead of stalling the tail of a shard.
       tests.sort(
         (a, b) =>
           (getSeconds(b) || defaultTiming) - (getSeconds(a) || defaultTiming) ||
           a.file.localeCompare(b.file)
       )
-      console.log(
-        `Scheduling with timings for ${knownTimings.length}/${tests.length} test files`
-      )
-    } else {
+      if (typeof argv.timingsData === 'string') {
+        console.log(
+          `Scheduling with timings for ${knownTimings.length}/${tests.length} test files`
+        )
+      }
+    } else if (typeof argv.timingsData === 'string') {
       testTimings = null
     }
   }
@@ -1022,6 +1040,26 @@ async function main() {
       const curGroupIdx = groupPos - 1
       // Filtering can leave the assignment loop above with no tests to group.
       tests = groups[curGroupIdx] ?? []
+
+      // Spread the heaviest quartile across the first ~75% of the shard rather
+      // than launching all slowest suites simultaneously at t=0 (which spikes
+      // CPU, disk, and shared browser contention), while keeping the shortest
+      // quartile at the end to fill worker tail gaps. Keep explicit Storm
+      // `--timings-data` schedules intact.
+      if (!argv.timingsData && hasKnownTimings && tests.length > 3) {
+        const heavyCount = Math.ceil(tests.length / 4)
+        const heavy = tests.slice(0, heavyCount)
+        const lighter = tests.slice(heavyCount)
+        const interleaved = []
+        let h = 0
+        let l = 0
+        while (h < heavy.length || l < lighter.length) {
+          if (h < heavy.length) interleaved.push(heavy[h++])
+          if (l < lighter.length) interleaved.push(lighter[l++])
+          if (l < lighter.length) interleaved.push(lighter[l++])
+        }
+        tests = interleaved
+      }
 
       // Space out competing Go builds within a shard, keeping explicit Storm
       // schedules intact. Like the Go cache warm-up, identify fixtures by a
@@ -1072,8 +1110,8 @@ async function main() {
       tests = tests.filter((_value, idx) => idx % groupTotal === groupPos - 1)
       console.log('Splitting without timings')
 
-      // Warn in CI that tests are not optimally distributed
-      if (process.env.GITHUB_ACTIONS) {
+      // Warn in CI when timing data was requested but unavailable
+      if (options.timings && process.env.GITHUB_ACTIONS) {
         core.warning(
           `Test timing data unavailable for group ${options.group}. Tests are being distributed round-robin, which may increase CI time. ` +
             `Consider checking KV store connectivity if this persists.`
@@ -1174,6 +1212,16 @@ ${ENDGROUP}`)
   }
 
   const sema = new Sema(options.concurrency, { capacity: testRuns.length })
+  const workerSlots = Array.from({ length: options.concurrency }, (_, i) => i)
+  const workerCpuPlan = resolveWorkerCpuPlan({
+    workerCpusRaw: process.env.NEXT_TEST_WORKER_CPUS,
+    concurrency: options.concurrency,
+  })
+  if (workerCpuPlan) {
+    console.log(
+      `Pinning each test worker to ${workerCpuPlan.workerCpus}/${workerCpuPlan.totalCpus} CPUs via taskset`
+    )
+  }
   const outputSema = new Sema(1, { capacity: testRuns.length })
   const jestPath = path.join(
     __dirname,
@@ -1217,7 +1265,8 @@ ${ENDGROUP}`)
     /** @type {TestRun} */ testRun,
     isFinalRun,
     isRetry,
-    /** @type {string | undefined} */ testDirectory
+    /** @type {string | undefined} */ testDirectory,
+    /** @type {number | undefined} */ workerSlot
   ) =>
     new Promise((resolve, reject) => {
       const start = new Date().getTime()
@@ -1337,7 +1386,16 @@ ${ENDGROUP}`)
       // cancellation handler exits the process.
       if (cancelSignal) return
 
-      const child = spawn(jestPath, args, {
+      const workerCpuList =
+        workerCpuPlan && workerSlot !== undefined
+          ? workerCpuPlan.slotCpuLists[workerSlot]
+          : undefined
+      const spawnCmd = workerCpuList ? 'taskset' : jestPath
+      const spawnArgs = workerCpuList
+        ? ['-c', workerCpuList, jestPath, ...args]
+        : args
+
+      const child = spawn(spawnCmd, spawnArgs, {
         stdio: ['ignore', 'pipe', 'pipe'],
         env: {
           ...process.env,
@@ -1479,7 +1537,10 @@ ${ENDGROUP}`)
     }
   }
 
-  const runTest = async (/** @type {TestRun} */ testRun) => {
+  const runTest = async (
+    /** @type {TestRun} */ testRun,
+    /** @type {number | undefined} */ workerSlot
+  ) => {
     const testDirectory = testRunsDirectory
       ? await fsp.mkdtemp(path.join(testRunsDirectory, 'run-'))
       : undefined
@@ -1503,7 +1564,8 @@ ${ENDGROUP}`)
           testRun,
           i === numRetries,
           i > 0,
-          testDirectory
+          testDirectory,
+          workerSlot
         )
         timings.push({
           file: testRun.file,
@@ -1607,10 +1669,14 @@ ${ENDGROUP}`)
       // TODO: Use explicit resource management instead of this acquire/release
       // pattern once CI runs with Node.js 24+.
       await sema.acquire()
+      const workerSlot = workerSlots.pop()
 
       try {
-        await runTest(testRun)
+        await runTest(testRun, workerSlot)
       } finally {
+        if (workerSlot !== undefined) {
+          workerSlots.push(workerSlot)
+        }
         sema.release()
       }
     })

@@ -57,13 +57,42 @@ function hasNonAsciiHeaders(res: ServerResponse): boolean {
 
 const noop = () => {}
 
-/**
- * Builds a flat `[name, value, ...]` header array suitable for
- * `ServerResponse.writeHead(status, rawHeaders)` when `headersInit` contains
- * only simple ASCII headers with no `set-cookie`, `trailer`, or duplicate
- * case-insensitive names. Returns `undefined` to fall back to the general path.
- */
 const VALID_FAST_HEADER_NAME = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/
+
+let nativeServerResponseBaseline:
+  | import('./native-server-response').NativeServerResponseBaseline
+  | undefined
+let checkUninstrumentedServerResponse:
+  | typeof import('./native-server-response').isUninstrumentedServerResponse
+  | undefined
+if (process.env.NEXT_RUNTIME === 'edge') {
+  nativeServerResponseBaseline = undefined
+  checkUninstrumentedServerResponse = undefined
+} else {
+  const nativeMod =
+    require('./native-server-response') as typeof import('./native-server-response')
+  nativeServerResponseBaseline = nativeMod.getNativeServerResponseBaseline()
+  checkUninstrumentedServerResponse = nativeMod.isUninstrumentedServerResponse
+}
+
+function isUninstrumentedNativeResponse(
+  originalResponse: ServerResponse,
+  expectedInternalCloseListeners: number
+): boolean {
+  if (process.env.NEXT_RUNTIME === 'edge') {
+    return false
+  } else {
+    return (
+      checkUninstrumentedServerResponse !== undefined &&
+      nativeServerResponseBaseline !== undefined &&
+      checkUninstrumentedServerResponse(
+        originalResponse,
+        expectedInternalCloseListeners,
+        nativeServerResponseBaseline
+      )
+    )
+  }
+}
 
 function isValidFastHeaderValue(value: string): boolean {
   const len = value.length
@@ -85,22 +114,119 @@ function isValidFastHeaderValue(value: string): boolean {
   }
   for (let i = 0; i < len; i++) {
     const c = value.charCodeAt(i)
-    if (c === 0 || c === 10 || c === 13 || c > 127) return false
+    if ((c < 32 && c !== 9) || c >= 127) return false
   }
   return true
 }
 
+/**
+ * Builds a flat `[name, value, ...]` header array suitable for
+ * `ServerResponse.writeHead(status, rawHeaders)` when both pre-existing Node
+ * headers (or a deferred `defaultVaryHeader` from `NextNodeServer`) and
+ * `headersInit` contain only simple ASCII headers with no `set-cookie`,
+ * `trailer`, or framing conflicts. Returns `undefined` to fall back to the
+ * general path.
+ */
 function tryBuildFastRawHeaders(
   headersInit: Record<string, string> | undefined,
   defaultContentType: string | undefined,
-  contentLength: number | undefined
+  contentLength: number | undefined,
+  originalResponse?: ServerResponse,
+  defaultVaryHeader?: string,
+  checkNativeWriteHead = true,
+  expectedInternalCloseListeners = 0
 ): string[] | undefined {
-  let rawHeaders: string[]
+  const rawHeaders: string[] = []
+  let existingValueIndex: Map<string, number> | undefined
+  let varyValueIndex = -1
   let hasContentType = false
-  if (headersInit === undefined) {
-    rawHeaders = []
-  } else {
-    rawHeaders = []
+
+  if (originalResponse !== undefined) {
+    const existingNames = originalResponse.getHeaderNames()
+    // Instrumentation wrapping writeHead/end/setHeader/appendHeader, attaching
+    // prefinish/finish/close listeners, or subscribing to http.server
+    // diagnostics channels reads outgoing headers from `getHeader()` /
+    // `getHeaders()`, which Node leaves empty when `writeHead(status,
+    // rawHeaders)` is called directly. Only take the raw-array fast path when
+    // the response is provably uninstrumented (still allowing
+    // non-ServerResponse test mocks when no preset/deferred headers are
+    // involved).
+    if (
+      checkNativeWriteHead &&
+      !isUninstrumentedNativeResponse(
+        originalResponse,
+        expectedInternalCloseListeners
+      ) &&
+      (existingNames.length > 0 ||
+        defaultVaryHeader !== undefined ||
+        (nativeServerResponseBaseline !== undefined &&
+          originalResponse instanceof
+            nativeServerResponseBaseline.ServerResponse))
+    ) {
+      return undefined
+    }
+    if (existingNames.length > 0) {
+      if (
+        defaultVaryHeader !== undefined &&
+        originalResponse.hasHeader('vary')
+      ) {
+        return undefined
+      }
+      for (let i = 0; i < existingNames.length; i++) {
+        const lower = existingNames[i].toLowerCase()
+        if (
+          lower === 'set-cookie' ||
+          lower === 'trailer' ||
+          FORBIDDEN_HEADERS.has(lower)
+        ) {
+          return undefined
+        }
+        const val = originalResponse.getHeader(lower)
+        let combined: string
+        if (typeof val === 'string') {
+          if (!isValidFastHeaderValue(val)) return undefined
+          combined = val
+        } else if (Array.isArray(val)) {
+          if (
+            val.length === 0 ||
+            !HEADERS_WITH_MULTIPLE_VALUES_ALLOWED.has(lower)
+          ) {
+            return undefined
+          }
+          let joined = ''
+          for (let j = 0; j < val.length; j++) {
+            const item = String(val[j])
+            if (item.length === 0 || !isValidFastHeaderValue(item)) {
+              return undefined
+            }
+            joined = j === 0 ? item : `${joined}, ${item}`
+          }
+          combined = joined
+        } else if (typeof val === 'number') {
+          combined = String(val)
+        } else {
+          return undefined
+        }
+        if (headersInit !== undefined) {
+          ;(existingValueIndex ??= new Map<string, number>()).set(
+            lower,
+            rawHeaders.length + 1
+          )
+        }
+        rawHeaders.push(lower, combined)
+        if (lower === 'content-type') {
+          hasContentType = true
+        }
+      }
+    }
+  }
+
+  if (defaultVaryHeader !== undefined) {
+    varyValueIndex = rawHeaders.length + 1
+    rawHeaders.push('vary', defaultVaryHeader)
+  }
+
+  if (headersInit !== undefined) {
     let firstLower: string | undefined
     let seen: Set<string> | undefined
     for (const name in headersInit) {
@@ -130,12 +256,42 @@ function tryBuildFastRawHeaders(
       } else {
         seen.add(lower)
       }
+      if (lower === 'vary' && varyValueIndex !== -1) {
+        const prev = rawHeaders[varyValueIndex]
+        if (prev.length === 0 || value.length === 0) {
+          return undefined
+        }
+        if (prev !== value) {
+          rawHeaders[varyValueIndex] = `${prev}, ${value}`
+        }
+        continue
+      }
+      if (existingValueIndex !== undefined) {
+        const existingIdx = existingValueIndex.get(lower)
+        if (existingIdx !== undefined) {
+          if (!HEADERS_WITH_MULTIPLE_VALUES_ALLOWED.has(lower)) {
+            continue
+          }
+          // Combine multi-value headers (e.g. `vary`) into a single entry so
+          // Node 20's `writeHead(status, rawHeaders)` does not overwrite
+          // earlier values when keys repeat in the flat array.
+          const prev = rawHeaders[existingIdx]
+          if (prev.length === 0 || value.length === 0) {
+            return undefined
+          }
+          if (prev !== value) {
+            rawHeaders[existingIdx] = `${prev}, ${value}`
+          }
+          continue
+        }
+      }
       if (lower === 'content-type') {
         hasContentType = true
       }
       rawHeaders.push(lower, value)
     }
   }
+
   if (!hasContentType && defaultContentType) {
     rawHeaders.push('content-type', defaultContentType)
   }
@@ -143,6 +299,154 @@ function tryBuildFastRawHeaders(
     rawHeaders.push('content-length', String(contentLength))
   }
   return rawHeaders
+}
+
+function applyResponseHeader(
+  req: BaseNextRequest,
+  res: BaseNextResponse,
+  name: string,
+  value: string
+): boolean {
+  const lowerName = name.toLowerCase()
+
+  // `x-middleware-set-cookie` is an internal header not needed for the response
+  if (lowerName === 'x-middleware-set-cookie') return false
+  if (FORBIDDEN_HEADERS.has(lowerName)) return false
+
+  // Node rejects Trailer on responses that cannot use chunked encoding.
+  if (
+    lowerName === 'trailer' &&
+    (req.method === 'HEAD' || res.statusCode === 204 || res.statusCode === 304)
+  ) {
+    return false
+  }
+
+  if (lowerName === 'set-cookie') {
+    for (const cookie of splitCookiesString(value)) {
+      res.appendHeader(name, cookie)
+    }
+  } else if (
+    HEADERS_WITH_MULTIPLE_VALUES_ALLOWED.has(lowerName) ||
+    !res.hasHeader(name)
+  ) {
+    res.appendHeader(name, value)
+  }
+  return lowerName === 'content-type'
+}
+
+const FAST_HANDLED = Symbol('next.sendResponse.handled')
+
+function awaitResponseFinish(
+  originalResponse: ServerResponse,
+  body?: string | Uint8Array | null
+): typeof FAST_HANDLED | Promise<void> {
+  if (body === undefined || body === null) {
+    originalResponse.end()
+  } else {
+    originalResponse.end(body)
+  }
+  if (originalResponse.writableFinished || originalResponse.destroyed) {
+    return FAST_HANDLED
+  }
+  return new Promise<void>((resolve) => {
+    const finish = () => {
+      originalResponse.off('finish', finish)
+      originalResponse.off('close', finish)
+      resolve()
+    }
+    originalResponse.on('finish', finish)
+    originalResponse.on('close', finish)
+  })
+}
+
+/**
+ * Attempts the single-writeHead + end() buffered fast path for unmaterialized
+ * `FastResponse` / `NextResponse` payloads (including when `originalResponse`
+ * carries ASCII preset headers or a deferred `defaultVaryHeader`). Returns
+ * `undefined` when falling back to the general path, `FAST_HANDLED` when
+ * completed synchronously, or a Promise when awaiting response finish.
+ */
+function trySendFastBuffered(
+  req: BaseNextRequest,
+  originalResponse: ServerResponse,
+  fast: FastSendPayload,
+  waitUntil: Promise<unknown> | undefined,
+  hasCompression: boolean,
+  detached: boolean,
+  guardTracingActive: boolean,
+  defaultVaryHeader?: string,
+  expectedInternalCloseListeners = 0
+): typeof FAST_HANDLED | Promise<void> | undefined {
+  if (
+    fast.rawStream !== undefined ||
+    fast.headers ||
+    waitUntil ||
+    hasCompression ||
+    req.method === 'HEAD' ||
+    NON_ASCII.test(fast.statusText)
+  ) {
+    return undefined
+  }
+  const rawBody = fast.rawBody
+  const byteLen =
+    rawBody === undefined || rawBody === null
+      ? 0
+      : typeof rawBody === 'string'
+        ? Buffer.byteLength(rawBody)
+        : rawBody.byteLength
+  const rawHeaders = tryBuildFastRawHeaders(
+    fast.headersInit,
+    fast.defaultContentType,
+    fast.status === 204 || fast.status === 304 || fast.status === 101
+      ? undefined
+      : byteLen,
+    originalResponse,
+    defaultVaryHeader,
+    true,
+    expectedInternalCloseListeners
+  )
+  if (rawHeaders === undefined) {
+    return undefined
+  }
+  if (
+    originalResponse.errored ||
+    originalResponse.destroyed ||
+    originalResponse.writableFinished
+  ) {
+    return FAST_HANDLED
+  }
+  fast.markUsed()
+  if (byteLen > 0) {
+    const tracer = getTracer()
+    if (!guardTracingActive || tracer.isTracingActive()) {
+      tracer.trace(
+        NextNodeServerSpan.startResponse,
+        { spanName: 'start response' },
+        () => undefined
+      )
+    }
+  }
+  try {
+    if (fast.statusText) {
+      originalResponse.writeHead(fast.status, fast.statusText, rawHeaders)
+    } else {
+      originalResponse.writeHead(fast.status, rawHeaders)
+    }
+  } catch (err) {
+    if (defaultVaryHeader !== undefined && !originalResponse.headersSent) {
+      originalResponse.appendHeader('vary', defaultVaryHeader)
+    }
+    throw err
+  }
+  if (detached) {
+    if (rawBody === undefined || rawBody === null) {
+      originalResponse.end()
+    } else {
+      originalResponse.end(rawBody)
+    }
+    return FAST_HANDLED
+  }
+  return awaitResponseFinish(originalResponse, rawBody)
 }
 
 /**
@@ -158,95 +462,39 @@ export function sendResponseSyncOrAsync(
     [NEXT_RESPONSE_FAST_SEND]?: () => FastSendPayload | undefined
   },
   waitUntil?: Promise<unknown>,
-  detached = false
+  detached = false,
+  defaultVaryHeader?: string,
+  expectedInternalCloseListeners = 0
 ): void | Promise<void> {
   if (process.env.NEXT_RUNTIME !== 'edge' && isNodeNextResponse(res)) {
     const { originalResponse } = res
-    const fast = response[NEXT_RESPONSE_FAST_SEND]?.()
+    let fast: FastSendPayload | undefined
+    try {
+      fast = response[NEXT_RESPONSE_FAST_SEND]?.()
+    } catch (err) {
+      if (defaultVaryHeader !== undefined && !originalResponse.headersSent) {
+        res.appendHeader('vary', defaultVaryHeader)
+      }
+      throw err
+    }
     if (fast !== undefined) {
       const hasCompression =
         'flush' in originalResponse &&
         typeof originalResponse.flush === 'function'
 
-      // Ultra-fast buffered path (NextResponse.json / Response.json / string / Uint8Array / null)
-      if (
-        fast.rawStream === undefined &&
-        !fast.headers &&
-        !waitUntil &&
-        !hasCompression &&
-        req.method !== 'HEAD' &&
-        !NON_ASCII.test(fast.statusText) &&
-        originalResponse.getHeaderNames().length === 0
-      ) {
-        const rawBody = fast.rawBody
-        const byteLen =
-          rawBody === undefined || rawBody === null
-            ? 0
-            : typeof rawBody === 'string'
-              ? Buffer.byteLength(rawBody)
-              : rawBody.byteLength
-        const rawHeaders = tryBuildFastRawHeaders(
-          fast.headersInit,
-          fast.defaultContentType,
-          fast.status === 204 || fast.status === 304 || fast.status === 101
-            ? undefined
-            : byteLen
-        )
-        if (rawHeaders !== undefined) {
-          if (
-            originalResponse.errored ||
-            originalResponse.destroyed ||
-            originalResponse.writableFinished
-          ) {
-            return
-          }
-          fast.markUsed()
-          if (byteLen > 0) {
-            const tracer = getTracer()
-            if (tracer.isTracingActive()) {
-              tracer.trace(
-                NextNodeServerSpan.startResponse,
-                { spanName: 'start response' },
-                () => undefined
-              )
-            }
-          }
-          if (fast.statusText) {
-            originalResponse.writeHead(fast.status, fast.statusText, rawHeaders)
-          } else {
-            originalResponse.writeHead(fast.status, rawHeaders)
-          }
-          if (detached) {
-            if (rawBody === undefined || rawBody === null) {
-              originalResponse.end()
-            } else {
-              originalResponse.end(rawBody)
-            }
-            return
-          }
-          return new Promise<void>((resolve) => {
-            let done = false
-            const finish = () => {
-              if (done) return
-              done = true
-              originalResponse.off('close', finish)
-              resolve()
-            }
-            originalResponse.once('close', finish)
-            if (rawBody === undefined || rawBody === null) {
-              originalResponse.end(finish)
-            } else {
-              originalResponse.end(rawBody, finish)
-            }
-            if (
-              originalResponse.writableFinished ||
-              originalResponse.destroyed
-            ) {
-              finish()
-            }
-          })
-        }
-      }
+      const bufferedResult = trySendFastBuffered(
+        req,
+        originalResponse,
+        fast,
+        waitUntil,
+        hasCompression,
+        detached,
+        true,
+        defaultVaryHeader,
+        expectedInternalCloseListeners
+      )
+      if (bufferedResult === FAST_HANDLED) return
+      if (bufferedResult !== undefined) return bufferedResult
 
       // Ultra-fast streaming path (new Response(readableStream, { headers }))
       if (
@@ -261,7 +509,10 @@ export function sendResponseSyncOrAsync(
         const rawHeaders = tryBuildFastRawHeaders(
           fast.headersInit,
           fast.defaultContentType,
-          undefined
+          undefined,
+          undefined,
+          defaultVaryHeader,
+          false
         )
         if (rawHeaders !== undefined) {
           if (
@@ -272,10 +523,27 @@ export function sendResponseSyncOrAsync(
             return
           }
           fast.markUsed()
+          // Set status and headers without calling writeHead() yet so
+          // headersSent stays false if the stream errors before chunk 1 (letting
+          // callers still send a 500) and empty streams get Content-Length: 0.
+          // Node still coalesces headers with the first write() when uncompressed.
+          originalResponse.statusCode = fast.status
           if (fast.statusText) {
-            originalResponse.writeHead(fast.status, fast.statusText, rawHeaders)
-          } else {
-            originalResponse.writeHead(fast.status, rawHeaders)
+            originalResponse.statusMessage = fast.statusText
+          }
+          try {
+            for (let i = 0; i < rawHeaders.length; i += 2) {
+              originalResponse.setHeader(rawHeaders[i], rawHeaders[i + 1])
+            }
+          } catch (err) {
+            if (
+              defaultVaryHeader !== undefined &&
+              !originalResponse.headersSent &&
+              !originalResponse.hasHeader('vary')
+            ) {
+              originalResponse.appendHeader('vary', defaultVaryHeader)
+            }
+            throw err
           }
           return streamToNodeResponse(
             fast.rawStream,
@@ -284,13 +552,21 @@ export function sendResponseSyncOrAsync(
             false,
             req.method,
             detached,
+            true,
             true
           )
         }
       }
     }
   }
-  return sendResponse(req, res, response, waitUntil)
+  return sendResponse(
+    req,
+    res,
+    response,
+    waitUntil,
+    defaultVaryHeader,
+    expectedInternalCloseListeners
+  )
 }
 
 /**
@@ -307,7 +583,9 @@ export async function sendResponse(
     [NEXT_RESPONSE_BUFFERED_BODY]?: Response['body']
     [NEXT_RESPONSE_FAST_SEND]?: () => FastSendPayload | undefined
   },
-  waitUntil?: Promise<unknown>
+  waitUntil?: Promise<unknown>,
+  defaultVaryHeader?: string,
+  expectedInternalCloseListeners = 0
 ): Promise<void> {
   if (
     // The type check here ensures that `req` is correctly typed, and the
@@ -316,7 +594,15 @@ export async function sendResponse(
     isNodeNextResponse(res)
   ) {
     const { originalResponse } = res
-    const fast = response[NEXT_RESPONSE_FAST_SEND]?.()
+    let fast: FastSendPayload | undefined
+    try {
+      fast = response[NEXT_RESPONSE_FAST_SEND]?.()
+    } catch (err) {
+      if (defaultVaryHeader !== undefined && !originalResponse.headersSent) {
+        res.appendHeader('vary', defaultVaryHeader)
+      }
+      throw err
+    }
 
     // Zero-stream fast path for unmaterialized NextResponse / FastResponse:
     // avoids undici ReadableStream pull and Node writev by passing the body
@@ -326,112 +612,41 @@ export async function sendResponse(
         'flush' in originalResponse &&
         typeof originalResponse.flush === 'function'
 
-      // Ultra-fast buffered path: no mutated Headers, no pre-existing Node
-      // headers, non-HEAD, no waitUntil, no compression wrapper, ASCII headers.
-      if (
-        fast.rawStream === undefined &&
-        !fast.headers &&
-        !waitUntil &&
-        !hasCompression &&
-        req.method !== 'HEAD' &&
-        !NON_ASCII.test(fast.statusText) &&
-        originalResponse.getHeaderNames().length === 0
-      ) {
-        const rawBody = fast.rawBody
-        const byteLen =
-          rawBody === undefined || rawBody === null
-            ? 0
-            : typeof rawBody === 'string'
-              ? Buffer.byteLength(rawBody)
-              : rawBody.byteLength
-        const rawHeaders = tryBuildFastRawHeaders(
-          fast.headersInit,
-          fast.defaultContentType,
-          fast.status === 204 || fast.status === 304 || fast.status === 101
-            ? undefined
-            : byteLen
-        )
-        if (rawHeaders !== undefined) {
-          if (
-            originalResponse.errored ||
-            originalResponse.destroyed ||
-            originalResponse.writableFinished
-          ) {
-            return
-          }
-          fast.markUsed()
-          if (byteLen > 0) {
-            getTracer().trace(
-              NextNodeServerSpan.startResponse,
-              { spanName: 'start response' },
-              () => undefined
-            )
-          }
-          if (fast.statusText) {
-            originalResponse.writeHead(fast.status, fast.statusText, rawHeaders)
-          } else {
-            originalResponse.writeHead(fast.status, rawHeaders)
-          }
-          await new Promise<void>((resolve) => {
-            let done = false
-            const finish = () => {
-              if (done) return
-              done = true
-              originalResponse.off('close', finish)
-              resolve()
-            }
-            originalResponse.once('close', finish)
-            if (rawBody === undefined || rawBody === null) {
-              originalResponse.end(finish)
-            } else {
-              originalResponse.end(rawBody, finish)
-            }
-            if (
-              originalResponse.writableFinished ||
-              originalResponse.destroyed
-            ) {
-              finish()
-            }
-          })
-          return
-        }
+      const bufferedResult = trySendFastBuffered(
+        req,
+        originalResponse,
+        fast,
+        waitUntil,
+        hasCompression,
+        false,
+        false,
+        defaultVaryHeader,
+        expectedInternalCloseListeners
+      )
+      if (bufferedResult === FAST_HANDLED) return
+      if (bufferedResult !== undefined) {
+        await bufferedResult
+        return
       }
 
       // General fast path: still avoids undici Response materialization while
       // applying headers, compression, HEAD, non-ASCII safety, and waitUntil.
+      if (defaultVaryHeader !== undefined) {
+        res.appendHeader('vary', defaultVaryHeader)
+      }
       res.statusCode = fast.status
       res.statusMessage = fast.statusText
       let hasContentType = false
-      const applyHeader = (name: string, value: string) => {
-        const lowerName = name.toLowerCase()
-        if (lowerName === 'x-middleware-set-cookie') return
-        if (FORBIDDEN_HEADERS.has(lowerName)) return
-        if (
-          lowerName === 'trailer' &&
-          (req.method === 'HEAD' ||
-            res.statusCode === 204 ||
-            res.statusCode === 304)
-        ) {
-          return
-        }
-        if (lowerName === 'content-type') hasContentType = true
-        if (lowerName === 'set-cookie') {
-          for (const cookie of splitCookiesString(value)) {
-            res.appendHeader(name, cookie)
-          }
-        } else if (
-          HEADERS_WITH_MULTIPLE_VALUES_ALLOWED.has(lowerName) ||
-          !res.hasHeader(name)
-        ) {
-          res.appendHeader(name, value)
-        }
-      }
 
       if (fast.headers) {
-        fast.headers.forEach((value, name) => applyHeader(name, value))
+        fast.headers.forEach((value, name) => {
+          if (applyResponseHeader(req, res, name, value)) hasContentType = true
+        })
       } else if (fast.headersInit) {
         for (const name in fast.headersInit) {
-          applyHeader(name, fast.headersInit[name])
+          if (applyResponseHeader(req, res, name, fast.headersInit[name])) {
+            hasContentType = true
+          }
         }
       }
       // Only apply defaultContentType when headers were not materialized
@@ -465,7 +680,8 @@ export async function sendResponse(
           false,
           req.method,
           false,
-          canCoalesce
+          canCoalesce,
+          true
         )
         return
       }
@@ -534,10 +750,6 @@ export async function sendResponse(
         ) {
           return
         }
-        // Race waitUntil against client disconnect (matching streamToNodeResponse)
-        // so a disconnected response does not hang awaiting background work, and
-        // swallow AbortError/ResponseAborted rejections consistently with
-        // streamToNodeResponse.
         const disconnected = await new Promise<boolean>((resolve, reject) => {
           let settled = false
           const onClose = () => {
@@ -578,22 +790,10 @@ export async function sendResponse(
         ) {
           return
         }
-        await new Promise<void>((resolve) => {
-          let done = false
-          const finish = () => {
-            if (done) return
-            done = true
-            originalResponse.off('finish', finish)
-            originalResponse.off('close', finish)
-            resolve()
-          }
-          originalResponse.once('finish', finish)
-          originalResponse.once('close', finish)
-          originalResponse.end()
-          if (originalResponse.writableFinished || originalResponse.destroyed) {
-            finish()
-          }
-        })
+        const finishResult = awaitResponseFinish(originalResponse)
+        if (finishResult !== FAST_HANDLED) {
+          await finishResult
+        }
         return
       }
 
@@ -609,23 +809,18 @@ export async function sendResponse(
       ) {
         originalResponse.setHeader('content-length', byteLen)
       }
-      await new Promise<void>((resolve) => {
-        let done = false
-        const finish = () => {
-          if (done) return
-          done = true
-          originalResponse.off('finish', finish)
-          originalResponse.off('close', finish)
-          resolve()
-        }
-        originalResponse.once('finish', finish)
-        originalResponse.once('close', finish)
-        originalResponse.end(rawBody)
-        if (originalResponse.writableFinished || originalResponse.destroyed) {
-          finish()
-        }
-      })
+      const finishResult = awaitResponseFinish(originalResponse, rawBody)
+      if (finishResult !== FAST_HANDLED) {
+        await finishResult
+      }
       return
+    }
+
+    // Apply any deferred Vary header before reading userland Response getters
+    // (such as a throwing `status` or `headers` getter) so pre-commit errors
+    // keep the same Vary header on the fallback 500 response.
+    if (defaultVaryHeader !== undefined) {
+      res.appendHeader('vary', defaultVaryHeader)
     }
 
     // Copy over the response status.
@@ -635,43 +830,7 @@ export async function sendResponse(
 
     // Copy over the response headers.
     response.headers?.forEach((value, name) => {
-      const lowerName = name.toLowerCase()
-
-      // `x-middleware-set-cookie` is an internal header not needed for the response
-      if (lowerName === 'x-middleware-set-cookie') {
-        return
-      }
-
-      if (FORBIDDEN_HEADERS.has(lowerName)) {
-        return
-      }
-
-      // Node rejects Trailer on responses that cannot use chunked encoding.
-      if (
-        lowerName === 'trailer' &&
-        (req.method === 'HEAD' ||
-          res.statusCode === 204 ||
-          res.statusCode === 304)
-      ) {
-        return
-      }
-
-      // The append handling is special cased for `set-cookie`.
-      if (lowerName === 'set-cookie') {
-        // TODO: (wyattjoh) replace with native response iteration when we can upgrade undici
-        for (const cookie of splitCookiesString(value)) {
-          res.appendHeader(name, cookie)
-        }
-      } else {
-        // only append the header if it is either not present in the outbound response
-        // or if the header supports multiple values
-        if (
-          HEADERS_WITH_MULTIPLE_VALUES_ALLOWED.has(lowerName) ||
-          !res.hasHeader(name)
-        ) {
-          res.appendHeader(name, value)
-        }
-      }
+      applyResponseHeader(req, res, name, value)
     })
 
     const body = response.body

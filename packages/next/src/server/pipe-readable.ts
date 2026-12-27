@@ -1,5 +1,6 @@
 import type { ServerResponse } from 'node:http'
 import type { Readable } from 'node:stream'
+import { types } from 'node:util'
 
 import {
   ResponseAborted,
@@ -130,7 +131,8 @@ export function streamToNodeResponse(
   buffered = false,
   method?: string,
   detached = false,
-  canCoalesceHeaders = false
+  canCoalesceHeaders = false,
+  requireUint8Array = false
 ): Promise<void> {
   const hasCompression = 'flush' in res && typeof res.flush === 'function'
   const statusCode = res.statusCode
@@ -270,6 +272,11 @@ export function streamToNodeResponse(
           }
         }
 
+        if (requireUint8Array && !types.isUint8Array(result.value)) {
+          fail(new TypeError('ReadableStream chunk is not a Uint8Array'))
+          return
+        }
+
         let ok: boolean
         try {
           ok = res.write(result.value)
@@ -279,7 +286,9 @@ export function streamToNodeResponse(
         }
 
         if (ok) {
-          reader.read().then(onRead, fail)
+          if (!closed && !settled) {
+            reader.read().then(onRead, fail)
+          }
         } else if (!closed) {
           waitingDrain = true
           if (!drainAttached) {
@@ -300,7 +309,8 @@ export function streamToNodeResponse(
     waitUntilForEnd,
     buffered,
     hasCompression,
-    mustFlushHeadersFirst
+    mustFlushHeadersFirst,
+    requireUint8Array
   )
 }
 
@@ -310,7 +320,8 @@ async function streamToNodeResponseFull(
   waitUntilForEnd: Promise<unknown> | undefined,
   buffered: boolean,
   hasCompression: boolean,
-  mustFlushHeadersFirst: boolean
+  mustFlushHeadersFirst: boolean,
+  requireUint8Array: boolean
 ): Promise<void> {
   // Observe rejection immediately, even if the producer is still streaming or
   // the client disconnects. Report it only after writing the body.
@@ -383,6 +394,9 @@ async function streamToNodeResponseFull(
     }
 
     while (!chunk.done && !closed) {
+      if (requireUint8Array && !types.isUint8Array(chunk.value)) {
+        throw new TypeError('ReadableStream chunk is not a Uint8Array')
+      }
       const ok = res.write(chunk.value)
       if (hasCompression) {
         ;(res as ServerResponse & { flush: () => void }).flush()

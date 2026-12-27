@@ -273,7 +273,7 @@ describe('switchyard', () => {
     // Raw non-ASCII bytes in the target aren't covered here: Node 24.22
     // rejects them with 400 and Node 20.9 routes them, so today's behavior
     // depends on the Node version. Switchyard forwards them byte for byte
-    // (packages/next/src/server/switchyard/main_test.go).
+    // (packages/next/src/server/switchyard/tests/node_test.go).
     it('rejects a malformed escape', async () => {
       const res = await rawRequest(
         Number(next.appPort),
