@@ -370,7 +370,6 @@ impl AppProject {
         self: Vc<Self>,
     ) -> Result<Vc<Box<dyn Transition>>> {
         let project = self.project();
-        let use_client_esm = !project.next_mode().await?.is_development();
         let next_package = get_next_package(project.project_path().owned().await?).await?;
         // Flight payloads can be decoded by a consumer that has only loaded the RSC entry chunks:
         // the dev validation worker, or a `use cache` hit in a process that never ran the
@@ -380,7 +379,6 @@ impl AppProject {
             Vc::upcast(self.client_transition()),
             Vc::upcast(self.ssr_transition()),
             true,
-            use_client_esm,
             next_package,
         )))
     }
@@ -390,14 +388,12 @@ impl AppProject {
         self: Vc<Self>,
     ) -> Result<Vc<Box<dyn Transition>>> {
         let project = self.project();
-        let use_client_esm = !project.next_mode().await?.is_development();
         let next_package = get_next_package(project.project_path().owned().await?).await?;
         // The edge runtime can't load chunks, so there is no RSC chunk group for the proxies.
         Ok(Vc::upcast(NextEcmascriptClientReferenceTransition::new(
             Vc::upcast(self.client_transition()),
             Vc::upcast(self.edge_ssr_transition()),
             false,
-            use_client_esm,
             next_package,
         )))
     }
@@ -932,17 +928,14 @@ impl AppProject {
     pub async fn client_main_module(self: Vc<Self>) -> Result<Vc<Box<dyn Module>>> {
         let client_module_context = Vc::upcast(self.client_module_context());
 
-        let client_main_request = if self.project().next_mode().await?.is_development() {
-            rcstr!("next/dist/client/app-next-turbopack.js")
-        } else {
-            rcstr!("next/dist/esm/client/app-next-turbopack.js")
-        };
         let client_main_module = cjs_resolve(
             Vc::upcast(PlainResolveOrigin::new(
                 client_module_context,
                 self.project().project_path().await?.join("_")?,
             )),
-            Request::parse(Pattern::Constant(client_main_request)),
+            Request::parse(Pattern::Constant(rcstr!(
+                "next/dist/esm/client/app-next-turbopack.js"
+            ))),
             CommonJsReferenceSubType::Undefined,
             None,
             ResolveErrorMode::Error,

@@ -260,9 +260,10 @@ impl AfterResolvePlugin for NextSharedRuntimeResolvePlugin {
 
 /// Client-side canonicalization and CommonJS default-export bridge plugin.
 ///
-/// 1. Canonicalizes any browser import landing on `next/dist/{api,client,shared,lib,pages}/**/*.js`
-///    to its `next/dist/esm/...` counterpart so `*.shared-runtime.js` React Contexts and
-///    `singletonRouter` never split across dual CJS/ESM module instances.
+/// 1. Canonicalizes any browser import landing on
+///    `next/dist/{api,client,shared,lib,pages,next-devtools/{userspace,shared}}/**/*.js` to its
+///    `next/dist/esm/...` counterpart so `*.shared-runtime.js` React Contexts, `singletonRouter`,
+///    and dev overlay/devtools modules never split across dual CJS/ESM module instances.
 /// 2. For CommonJS `require(...)` callers targeting public default-export entrypoints (e.g.
 ///    `require('next/link')`, `require('next/router')`), returns a tiny virtual CJS-compat bridge
 ///    that requires the exact same canonical ESM module and attaches named-export descriptors onto
@@ -278,20 +279,21 @@ pub(crate) struct NextClientEsmResolvePlugin {
 impl NextClientEsmResolvePlugin {
     #[turbo_tasks::function]
     pub async fn new(next_package: FileSystemPath) -> Result<Vc<Self>> {
-        // Match all non-ESM `next/dist/{api,client,shared,lib,pages}/**/*.js` so they are
-        // canonicalized to `next/dist/esm/`, plus only the public default-export entrypoints
-        // already under `next/dist/esm/` that may need a virtual CJS-compat bridge when
-        // targeted by `require(...)`. Avoiding a blanket `next/dist/esm/**/*.js` glob keeps
+        // Match all non-ESM
+        // `next/dist/{api,client,shared,lib,pages,next-devtools/{userspace,shared}}/**/*.js` so
+        // they are canonicalized to `next/dist/esm/`, plus only the public default-export
+        // entrypoints already under `next/dist/esm/` that may need a virtual CJS-compat bridge
+        // when targeted by `require(...)`. Avoiding a blanket `next/dist/esm/**/*.js` glob keeps
         // internal ESM-to-ESM imports inside Next.js from invoking this plugin at all.
         let condition = AfterResolvePluginCondition::new_with_glob(
             None,
             Glob::new(
                 rcstr!(
-                    "**/next/dist/{{api,client,shared,lib,pages}/**/*.js,esm/{api/{link,router,\
-                     image,head,script,dynamic,app-dynamic,form,error,app,document},client/{link,\
-                     app-dir/link,router,with-router,legacy/image,components/noop-head,script,\
-                     form,app-dir/form},shared/lib/{image-external,head,dynamic,app-dynamic},\
-                     pages/{_error,_app,_document}}.js}"
+                    "**/next/dist/{{api,client,shared,lib,pages,next-devtools/{userspace,shared}}/\
+                     **/*.js,esm/{api/{link,router,image,head,script,dynamic,app-dynamic,form,\
+                     error,app,document},client/{link,app-dir/link,router,with-router,legacy/\
+                     image,components/noop-head,script,form,app-dir/form},shared/lib/\
+                     {image-external,head,dynamic,app-dynamic},pages/{_error,_app,_document}}.js}"
                 ),
                 GlobOptions::default(),
             ),
@@ -397,7 +399,9 @@ impl AfterResolvePlugin for NextClientEsmResolvePlugin {
             || subpath.starts_with("client/")
             || subpath.starts_with("shared/")
             || subpath.starts_with("lib/")
-            || subpath.starts_with("pages/");
+            || subpath.starts_with("pages/")
+            || subpath.starts_with("next-devtools/userspace/")
+            || subpath.starts_with("next-devtools/shared/");
         if !is_eligible_dir {
             return Ok(Vc::cell(None));
         }

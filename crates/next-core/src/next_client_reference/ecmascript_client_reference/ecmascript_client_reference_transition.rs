@@ -18,10 +18,6 @@ pub struct NextEcmascriptClientReferenceTransition {
     ssr_transition: ResolvedVc<Box<dyn Transition>>,
     /// See [`EcmascriptClientReferenceModule::new`].
     rsc_chunk_group: bool,
-    /// Use `next/dist/esm/` for Next.js client references (production builds only; dev keeps
-    /// CommonJS to avoid ESM export/re-export canonicalization overhead across framework
-    /// internals).
-    use_client_esm: bool,
     /// Verified root directory of the `next` package, so third-party packages with a similar
     /// suffix (e.g. `my-next/dist/...`) are never rewritten.
     next_package: FileSystemPath,
@@ -34,14 +30,12 @@ impl NextEcmascriptClientReferenceTransition {
         client_transition: ResolvedVc<Box<dyn Transition>>,
         ssr_transition: ResolvedVc<Box<dyn Transition>>,
         rsc_chunk_group: bool,
-        use_client_esm: bool,
         next_package: FileSystemPath,
     ) -> Vc<Self> {
         NextEcmascriptClientReferenceTransition {
             client_transition,
             ssr_transition,
             rsc_chunk_group,
-            use_client_esm,
             next_package,
         }
         .cell()
@@ -66,43 +60,31 @@ impl Transition for NextEcmascriptClientReferenceTransition {
 
         let ident = source.ident();
         let ident_ref = ident.await?;
-        let client_source =
-            if let Some(rel_in_next) = this.next_package.get_path_to(&ident_ref.path) {
-                if this.use_client_esm {
-                    if let Some(rest) = rel_in_next.strip_prefix("dist/")
-                        && !rest.starts_with("esm/")
-                        && (rest.starts_with("api/")
-                            || rest.starts_with("client/")
-                            || rest.starts_with("shared/")
-                            || rest.starts_with("lib/")
-                            || rest.starts_with("pages/"))
-                    {
-                        let path = this.next_package.join(&format!("dist/esm/{rest}"))?;
-                        if matches!(*path.get_type().await?, FileSystemEntryType::File) {
-                            Vc::upcast(FileSource::new_with_query_and_fragment(
-                                path,
-                                ident_ref.query.clone(),
-                                ident_ref.fragment.clone(),
-                            ))
-                        } else {
-                            source
-                        }
-                    } else {
-                        source
-                    }
-                } else if let Some(rest) = rel_in_next.strip_prefix("dist/esm/") {
-                    let path = this.next_package.join(&format!("dist/{rest}"))?;
-                    Vc::upcast(FileSource::new_with_query_and_fragment(
-                        path,
-                        ident_ref.query.clone(),
-                        ident_ref.fragment.clone(),
-                    ))
-                } else {
-                    source
-                }
+        let client_source = if let Some(rel_in_next) =
+            this.next_package.get_path_to(&ident_ref.path)
+            && let Some(rest) = rel_in_next.strip_prefix("dist/")
+            && !rest.starts_with("esm/")
+            && (rest.starts_with("api/")
+                || rest.starts_with("client/")
+                || rest.starts_with("shared/")
+                || rest.starts_with("lib/")
+                || rest.starts_with("pages/")
+                || rest.starts_with("next-devtools/userspace/")
+                || rest.starts_with("next-devtools/shared/"))
+        {
+            let path = this.next_package.join(&format!("dist/esm/{rest}"))?;
+            if matches!(*path.get_type().await?, FileSystemEntryType::File) {
+                Vc::upcast(FileSource::new_with_query_and_fragment(
+                    path,
+                    ident_ref.query.clone(),
+                    ident_ref.fragment.clone(),
+                ))
             } else {
                 source
-            };
+            }
+        } else {
+            source
+        };
         let client_module = this.client_transition.process(
             client_source,
             module_asset_context,
