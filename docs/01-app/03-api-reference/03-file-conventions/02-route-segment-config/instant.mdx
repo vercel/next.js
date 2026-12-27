@@ -112,7 +112,7 @@ The page owns the validation config, and `Dashboard` remains a Client Component.
 
 ### Requiring instant UI from a layout
 
-Layouts aren't validated on their own by default. Set `instant = true` on a layout when navigating into it should be instant, even if a page below it is allowed to block:
+Layouts are validated together with the pages below them. When a page exports `instant = false`, navigations into its layout are no longer validated for that page either. Set `instant = true` on the layout to keep validating them:
 
 ```tsx filename="app/dashboard/layout.tsx" highlight={3}
 import { Suspense } from 'react'
