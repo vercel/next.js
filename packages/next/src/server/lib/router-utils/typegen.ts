@@ -450,10 +450,10 @@ const API_ROUTE_CONFIG_TYPE_DEFINITION = `type ApiRouteConfig = {
     }
     runtime?: 'edge' | 'experimental-edge' | 'nodejs' | string // necessary unless config is exported as const
     maxDuration?: number
-    regions?: string | string[]
+    regions?: string | readonly string[]
     supportsResponseStreaming?: boolean
-    env?: string[]
-    unstable_allowDynamic?: string[]
+    env?: readonly string[]
+    unstable_allowDynamic?: string | readonly string[]
   }
 }
 

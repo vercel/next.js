@@ -118,13 +118,33 @@ describe('typed-routes-validator', () => {
     export const config = {
       regions: ['iad1'],
       env: ['MY_ENV'],
+      unstable_allowDynamic: ['**/node_modules/lib/**'],
+    } as const
+            `
+      )
+      await next.patchFile(
+        'pages/api/single-glob-api.ts',
+        `
+    import type { NextApiRequest, NextApiResponse } from 'next'
+
+    export default function handler(
+      req: NextApiRequest,
+      res: NextApiResponse
+    ) {
+      res.status(200).json({ message: 'OK' })
     }
+
+    export const config = {
+      runtime: 'nodejs',
+      unstable_allowDynamic: '**/node_modules/lib/**',
+    } as const
             `
       )
 
       const { exitCode } = await next.build()
       await next.deleteFile('pages/api/streaming-api.ts')
       await next.deleteFile('pages/api/regions-api.ts')
+      await next.deleteFile('pages/api/single-glob-api.ts')
       expect(exitCode).toBe(0)
     })
 
