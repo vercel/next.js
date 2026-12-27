@@ -31,7 +31,9 @@ The `instant` export requires Cache Components. Use it in a Server Component pag
 
 ### `level`
 
-The object form, `{ level: 'warning' }`, reports issues for this segment in the development overlay without affecting the build. If you omit `level`, Next.js uses the level configured in `next.config.js`.
+The optional `level` property overrides the validation level for this segment. With `{ level: 'warning' }`, Next.js reports instant navigation issues in the development overlay only. This is already the default for pages.
+
+To validate only selected pages, set [`validationLevel`](#configuring-validation-defaults) to `'manual-warning'` in `next.config.js`. You can't use `'manual-warning'` as a segment's `level`.
 
 ### Disabling instant
 
@@ -96,9 +98,9 @@ For example, setting `instant = false` on the dashboard layout skips the static 
 
 ## How validation works
 
-On page loads and hot updates in development, Next.js checks which UI a navigation would show from each shared layout. The development overlay identifies components that would block the navigation.
+On page loads and hot updates in development, Next.js checks which UI a navigation would show from each shared layout. The development overlay identifies components that would block the navigation. If `next dev` [bypasses server caches](/docs/messages/cache-bypass-in-dev), it skips this check for that request.
 
-> **Good to know**: Next.js automatically prefetches links in production but not in development. Validation simulates a production navigation. You can [test the prefetched UI with Playwright](/docs/app/guides/instant-navigation#prevent-regressions-with-e2e-tests) in development using `instant()` from `@next/playwright`.
+> **Good to know**: By default, `<Link>` prefetches its destination when it enters the viewport in production, but not in development. Validation simulates a production navigation. In development, you can use `instant()` from `@next/playwright` to [test the prefetched UI](/docs/app/guides/instant-navigation#prevent-regressions-with-e2e-tests).
 
 ## How `instant` differs from `ensureStatic`
 
@@ -131,7 +133,7 @@ With `'manual-warning'`, add this export to each page you want Next.js to valida
 export const instant = true
 ```
 
-To stop validating the settings page, remove the export. With `'manual-warning'`, you don't need to set `instant` to `false` on pages you want to skip.
+To stop validating the settings page under `'manual-warning'`, remove the export. Setting `instant = false` instead can also disable the separate [static shell check](#disabling-static-shell-validation).
 
 > **Good to know**:
 >
