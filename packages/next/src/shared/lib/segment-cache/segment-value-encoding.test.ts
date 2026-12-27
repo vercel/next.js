@@ -12,6 +12,15 @@ describe('segment-value-encoding', () => {
 
   it('base64url-encodes unsafe ASCII segments without changing output', () => {
     expect(createSegmentRequestKeyPart('hello world')).toBe('!aGVsbG8gd29ybGQ')
+    expect(createSegmentRequestKeyPart('(marketing)')).toBe('!KG1hcmtldGluZyk')
+    expect(createSegmentRequestKeyPart('')).toBe('!')
+  })
+
+  it('does not collide between Latin-1 characters and UTF-8 multi-byte sequences', () => {
+    const latin1Mojibake = createSegmentRequestKeyPart('\u00e6\u0097\u00a5')
+    const kanji = createSegmentRequestKeyPart('日')
+    expect(latin1Mojibake).not.toBe(kanji)
+    expect(kanji).toBe('!' + Buffer.from('日', 'utf8').toString('base64url'))
   })
 
   it('UTF-8 encodes non-Latin-1 segments before base64url encoding', () => {

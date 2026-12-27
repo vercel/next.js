@@ -54,26 +54,51 @@ export function appendSegmentRequestKeyPart(
   return (parentRequestKey + '/' + slotKey) as SegmentRequestKey
 }
 
-// Define a regex pattern to match the most common characters found in a route
-// param. It excludes anything that might not be cross-platform filesystem
-// compatible, like |. It does not need to be precise because the fallback is to
-// just base64url-encode the whole parameter, which is fine; we just don't do it
-// by default for compactness, and for easier debugging.
-const simpleParamValueRegex = /^[a-zA-Z0-9\-_@]+$/
-
-const utf8Encoder = new TextEncoder()
+// Matches the most common characters found in a route param (`[a-zA-Z0-9\-_@]+`).
+// It excludes anything that might not be cross-platform filesystem compatible,
+// like `|`. It does not need to be precise because the fallback is to
+// base64url-encode the whole parameter, which is fine; we just don't do it by
+// default for compactness, and for easier debugging.
+let utf8Encoder: TextEncoder | undefined
 
 function encodeToFilesystemAndURLSafeString(value: string) {
-  if (simpleParamValueRegex.test(value)) {
+  let isSimple = value.length > 0
+  let isAscii = true
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i)
+    if (code > 0x7f) {
+      isSimple = false
+      isAscii = false
+      break
+    }
+    if (
+      isSimple &&
+      !(
+        (code >= 0x30 && code <= 0x39) || // 0-9
+        (code >= 0x40 && code <= 0x5a) || // @, A-Z
+        (code >= 0x61 && code <= 0x7a) || // a-z
+        code === 0x2d || // -
+        code === 0x5f // _
+      )
+    ) {
+      isSimple = false
+    }
+  }
+  if (isSimple) {
     return value
   }
-  // If there are any unsafe characters, UTF-8 encode then base64url-encode
-  // the entire value (`btoa` throws on characters outside Latin-1).
+  // If there are any unsafe characters, base64url-encode the entire value.
+  // ASCII strings can go straight to `btoa` without `TextEncoder` overhead;
+  // non-ASCII strings are UTF-8 encoded first because `btoa` throws outside
+  // Latin-1 (and UTF-8 avoids collisions between Latin-1 and multi-byte chars).
   // We also add a ! prefix so it doesn't collide with the simple case.
-  const bytes = utf8Encoder.encode(value)
-  let binary = ''
-  for (let i = 0; i < bytes.length; i++) {
-    binary += String.fromCharCode(bytes[i])
+  let binary = value
+  if (!isAscii) {
+    const bytes = (utf8Encoder ??= new TextEncoder()).encode(value)
+    binary = ''
+    for (let i = 0; i < bytes.length; i++) {
+      binary += String.fromCharCode(bytes[i])
+    }
   }
   const base64url = btoa(binary)
     .replace(/\+/g, '-') // Replace '+' with '-'
