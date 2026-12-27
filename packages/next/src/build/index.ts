@@ -5388,7 +5388,7 @@ export default async function build(
         (await getAgentName()) !== null
       ) {
         console.log(
-          'Building again without an edit gives this same build. Still changing code? next check <path> checks a page on next dev, and your browser tests run there too. Build once more after your last edit.\n'
+          'Still changing code? next check <path> checks a page on next dev, and your browser tests run there too. Build again only after an edit, and once your edits are done.\n'
         )
       }
 
