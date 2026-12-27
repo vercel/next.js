@@ -155,11 +155,13 @@ export async function nextCheck(
   }
   if (child) process.once('exit', stop)
   let result: CheckResult
+  let devServerUrl: URL
   try {
     const ready = existing
       ? { url: existing, state: 'running' as const }
       : waitForDevServer(child!, config.lockfile)
     const server = await ready
+    devServerUrl = server.url
     result = await checkRoutes(
       server.url,
       routes,
@@ -193,7 +195,13 @@ export async function nextCheck(
       ]
         .filter(Boolean)
         .join(' ')
-    printResult(result, only, command, options.cookie !== undefined)
+    printResult(
+      result,
+      devServerUrl,
+      only,
+      command,
+      options.cookie !== undefined
+    )
   }
   process.exit(result.ok ? 0 : 1)
 }
@@ -1238,8 +1246,18 @@ export function withoutTerminalControls(text: string): string {
   )
 }
 
+type Status = 'ERROR' | 'WARNING' | 'INFO' | 'OK'
+
+const STATUS_COLOR: Record<Status, (text: string) => string> = {
+  ERROR: red,
+  WARNING: yellow,
+  INFO: (text) => text,
+  OK: green,
+}
+
 function printResult(
   result: CheckResult,
+  devServerUrl: URL,
   only: CheckName | undefined,
   /** A command to run next, for one check or for all of them. */
   command: (check: CheckName | undefined, paths: string[]) => string,
@@ -1250,66 +1268,101 @@ function printResult(
     console.log(
       withoutTerminalControls(text).replace(/^(?=.)/gm, ' '.repeat(indent))
     )
-  print(bold('\nnext check'))
+  const errors: string[] = []
+  const warnings: string[] = []
+  // Every check has one line of the same form, with its own status: what a
+  // line is about never depends on the lines around it.
+  const row = (
+    status: Status,
+    name: string,
+    text: string,
+    where = 'the whole project'
+  ) => {
+    if (status === 'ERROR') errors.push(`${name} on ${where}`)
+    if (status === 'WARNING') warnings.push(`${name} on ${where}`)
+    print(
+      `${STATUS_COLOR[status](status.padEnd(8))} ${name.padEnd(10)} ${text}`,
+      2
+    )
+  }
+  // The finding is printed in full. This is for after it is fixed.
+  const again = (check: CheckName, paths: string[]) =>
+    only === undefined &&
+    print(`After a fix, run only this check: ${command(check, paths)}`, 4)
+
+  print(
+    result.devServer === 'started'
+      ? 'Dev server: none was running, so one was started for this check. It is stopped again.'
+      : `Dev server: ${devServerUrl.origin}, already running.`
+  )
 
   for (const r of result.routes) {
     if (r.redirect !== undefined && r.errors.length === 0) {
       print(
-        `${yellow('-')} ${r.route}  ${r.status} redirects to ${r.redirect}, not checked`
+        `\n${bold(r.route)}  ${r.status}, redirects to ${r.redirect}. Not checked.`
       )
       if (!withCookies) {
         print(
           `If it needs a signed-in user: ${command(only, [r.route])} --cookie "<name>=<value>"`,
-          4
+          2
         )
       }
       continue
     }
     if (r.skipped !== undefined) {
-      print(`${yellow('-')} ${r.route}  skipped, ${r.skipped}`)
+      print(`\n${bold(r.route)}  Not checked: ${r.skipped}`)
       continue
     }
-    const failed =
-      r.errors.length > 0 ||
-      r.validation === 'failed' ||
-      r.validation === 'pending' ||
-      r.status === null ||
-      r.status >= 500
-    print(
-      `${failed ? red('✗') : green('✓')} ${label(r)}  ${r.status ?? 'request failed'}`
-    )
-    // One line for each check that ran, so that a clean result says what was
-    // looked at, and one command for each finding, to look at only that again.
-    const row = (name: string, text: string) =>
-      print(`${name.padEnd(10)} ${text}`, 2)
-    const again = (check: CheckName) =>
-      only === undefined &&
-      print(`Check again: ${command(check, [r.route])}`, 4)
+    print(`\n${bold(label(r))}  ${r.status ?? 'request failed'}`)
 
     row(
+      r.errors.length > 0 ||
+        r.validation === 'failed' ||
+        r.validation === 'pending' ||
+        r.status === null ||
+        r.status >= 500
+        ? 'ERROR'
+        : 'OK',
       'errors',
       [
-        r.errors.length === 0 ? 'none' : `${r.errors.length} found`,
-        r.validation !== undefined &&
-          `Cache Components validation: ${r.validation === 'pending' ? 'still running, so this route is not checked yet. Run the check again' : r.validation}`,
+        r.errors.length === 0
+          ? 'No server errors.'
+          : `${count(r.errors.length, 'error')}.`,
+        r.validation === 'pending'
+          ? 'Cache Components validation is still running, so this page is not checked yet. Run the check again.'
+          : r.validation !== undefined &&
+            `Cache Components validation ${r.validation}.`,
       ]
         .filter(Boolean)
-        .join('. ')
+        .join(' '),
+      r.route
     )
     for (const e of r.errors) print(errorText(e), 4)
-    if (r.errors.length > 0 || r.validation === 'pending') again('errors')
+    if (r.errors.length > 0 || r.validation === 'pending')
+      again('errors', [r.route])
   }
-  for (const message of result.buildErrors)
-    print(`${red('✗')} build error\n${message}`)
-  for (const e of result.otherErrors) print(`${red('✗')} ${errorText(e)}`)
+  if (
+    result.buildErrors.length +
+      result.otherErrors.length +
+      result.configErrors.length >
+    0
+  )
+    print(`\n${bold('Whole project')}`)
+  for (const message of result.buildErrors) {
+    row('ERROR', 'build', 'The code does not compile.')
+    print(message, 4)
+  }
+  for (const e of result.otherErrors) {
+    row('ERROR', 'errors', 'An error outside of the pages that were checked.')
+    print(errorText(e), 4)
+  }
   for (const { message } of result.configErrors) {
     // The first paragraph says what to set. The rest is in the link and in
     // the output of `next dev`.
     const [what, ...rest] = message.split(/\n\s*\n/)
     const link = rest.findLast((text) => text.startsWith('Learn more'))
-    print(
-      `${yellow('-')} next.config warning: ${what}${link ? `\n  ${link}` : ''}`
-    )
+    row('WARNING', 'config', what)
+    if (link) print(link, 4)
   }
 
   const others = result.notChecked.length
@@ -1318,9 +1371,21 @@ function printResult(
       `\nNot checked: ${count(others, 'other route')}, ${result.notChecked.slice(0, ROUTES_SHOWN).join(' ')}${others > ROUTES_SHOWN ? ' …' : ''}`
     )
   }
+  // What to act on, in one place: a long result is often read from its end.
+  print(
+    [
+      errors.length > 0
+        ? `\n${red(count(errors.length, 'error'))}: ${errors.join(', ')}.`
+        : '\nNo errors.',
+      warnings.length > 0 &&
+        `${count(warnings.length, 'warning')}: ${warnings.join(', ')}.`,
+    ]
+      .filter(Boolean)
+      .join(' ')
+  )
   if (!result.ok) {
     print(
-      `\n${red('Errors found.')} After fixing them: ${command(
+      `After fixing, check everything again: ${command(
         undefined,
         result.routes.map((r) => r.route)
       )}`
