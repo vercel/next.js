@@ -2629,7 +2629,7 @@ export const defaultConfig = Object.freeze({
   deprecated: {} as DeprecatedConfig,
   experimental: {
     agentUpgrade: 'security',
-    agentVerification: false,
+    agentVerification: true,
     coldCacheBadge: false,
     devValidationWorker: true,
     useSkewCookie: false,
@@ -2684,7 +2684,7 @@ export const defaultConfig = Object.freeze({
     fullySpecified: false,
     swcTraceProfiling: false,
     forceSwcTransforms: false,
-    requestInsights: false,
+    requestInsights: true,
     swcPlugins: undefined,
     largePageDataBytes: 128 * 1000, // 128KB by default
     disablePostcssPresetEnv: undefined,
