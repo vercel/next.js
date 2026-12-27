@@ -101,6 +101,14 @@ describe('next check instant', () => {
     expect(result.cliOutput).toContain('as its instant = false allows')
   }, 240_000)
 
+  it('does not say that something comes later when the fallback already shows it', async () => {
+    const result = await check('/same')
+
+    expect(result.code).toBe(0)
+    expect(result.cliOutput).toContain('is the whole page')
+    expect(result.cliOutput).not.toContain('Comes later')
+  }, 240_000)
+
   it('says when the browser fills in the rest of the page', async () => {
     const result = await check('/client')
 

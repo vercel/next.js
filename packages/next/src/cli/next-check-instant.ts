@@ -59,6 +59,8 @@ export type Instant = {
 }
 
 type Recorded = Omit<Waiting, 'on'> & {
+  /** Whether the fallback already had the text that came in its place. */
+  same: boolean
   on: (Omit<Waiting['on'][0], 'source' | 'caller'> & { stack: Frame[] })[]
 }
 
@@ -157,6 +159,9 @@ export async function checkInstant(
     const blank =
       text === '' &&
       !(await page.evaluate<boolean>('window.__nextCheckInstant.painted()'))
+    const usable = () =>
+      page.evaluate<number>('window.__nextCheckInstant.usable()')
+    const usableAtOnce = await usable()
     const file = path.join(
       screenshotDir,
       `${(url.pathname + url.search).replace(/[^\w-]+/g, '-').replace(/^-|-$/g, '') || 'index'}.png`
@@ -165,11 +170,16 @@ export async function checkInstant(
     await writeFile(file, await page.screenshot())
     await page.release()
     await page.settled()
-    const recorded = await page.evaluate<Recorded[]>(
+    let recorded = await page.evaluate<Recorded[]>(
       `window.__nextCheckInstant.waited(${!changed})`
     )
-    const unnamed = recorded.find(({ content }) => !content)
     const end = await shell()
+    // A fallback can already show what comes in its place. Nothing comes later
+    // then, unless the fallback was there with its controls disabled.
+    if (usableAtOnce === (await usable())) {
+      recorded = end === text ? [] : recorded.filter(({ same }) => !same)
+    }
+    const unnamed = recorded.find(({ content }) => !content)
     let later =
       end !== null && (recorded.length === 0 || unnamed)
         ? cameLater(text, end)
@@ -196,7 +206,7 @@ export async function checkInstant(
     return {
       from: navigates && from ? from.pathname + from.search : null,
       link: navigates && link,
-      changed,
+      changed: changed || end === text,
       shell: text,
       screenshot: path.relative(process.cwd(), file),
       ...(blocks && {
@@ -502,8 +512,7 @@ function trackWaiting() {
             pending.push({
               fiber: each,
               owner: boundary,
-              fallback:
-                fallback.length > 40 ? `${fallback.slice(0, 39)}…` : fallback,
+              fallback,
             })
           }
           // What is inside waits for the same thing or is not there yet.
@@ -570,7 +579,7 @@ function trackWaiting() {
           found.get(each) ??
           (each.alternate ? found.get(each.alternate) : undefined)
         if (own && !each.memoizedState)
-          contents.set(own, clean(textOf(each.child)).slice(0, 80))
+          contents.set(own, clean(textOf(each.child)))
         const here = own ?? inside
         for (const info of here ? infoOf(each) : []) {
           const { awaited, stack } = info
@@ -609,9 +618,11 @@ function trackWaiting() {
         if (ms >= (longest.get(name)?.ms ?? least))
           longest.set(name, { name, ms, stack })
       })
+      const content = contents.get(awaited) ?? ''
       return {
-        content: contents.get(awaited) ?? '',
-        fallback,
+        content: content.slice(0, 80),
+        fallback: fallback.length > 40 ? `${fallback.slice(0, 39)}…` : fallback,
+        same: content !== '' && content === fallback,
         ms: awaited.length > 0 ? Math.round(end - awaited[0].start) : 0,
         on: [...longest.values()]
           .sort((a, b) => b.ms - a.ms)
@@ -640,6 +651,13 @@ function trackWaiting() {
         parseFloat(style.borderTopWidth) > 0
       )
     })
+  }
+
+  /** How many controls and links a person can use. */
+  function usable() {
+    return document.body.querySelectorAll(
+      'a[href], :is(button, input, select, textarea):enabled'
+    ).length
   }
 
   /** Whether a segment of the page exports `instant = false`. */
@@ -696,6 +714,7 @@ function trackWaiting() {
       shell,
       waited,
       painted,
+      usable,
       mayBlock,
       links,
       linked,
