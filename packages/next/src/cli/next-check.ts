@@ -31,6 +31,7 @@ export type NextCheckOptions = {
 /** What can be checked, each on its own with `next check <name> <paths...>`. */
 export const CHECKS = {
   errors: 'errors',
+  rendering: 'rendering',
 } as const
 
 export type CheckName = keyof typeof CHECKS
@@ -66,6 +67,18 @@ type CheckError = {
   stack?: string
 }
 
+type RouteRendering = 'static' | 'partial-prerender' | 'dynamic'
+
+type RouteInfoOutput = {
+  routes?: {
+    pathname: string
+    route: string | null
+    rendering: RouteRendering
+    /** When the dev server recorded it, as an ISO date. */
+    timestamp: string
+  }[]
+}
+
 type RouteResult = {
   route: string
   /** The path requested for a dynamic route. */
@@ -83,6 +96,11 @@ type RouteResult = {
   servedBy?: string
   errors: CheckError[]
   validation?: DevValidationStatus
+  /**
+   * How the page rendered, in the terms of the `next build` route table.
+   * Absent when the dev server could not classify the render.
+   */
+  rendering?: RouteRendering
 }
 
 export type CheckResult = {
@@ -161,6 +179,7 @@ export async function nextCheck(
     result = await checkRoutes(
       server.url,
       routes,
+      only,
       server.state,
       path.dirname(config.lockfile),
       config.basePath,
@@ -189,6 +208,9 @@ export async function nextCheck(
   }
   process.exit(result.ok ? 0 : 1)
 }
+
+const runs = (only: CheckName | undefined, check: CheckName) =>
+  only === undefined || only === check
 
 // A path as it can be pasted into a shell: `?`, `[` and `&` are quoted.
 function shellArg(value: string): string {
@@ -226,6 +248,7 @@ async function inBatches<T>(
 async function checkRoutes(
   devServerUrl: URL,
   routes: string[],
+  only: CheckName | undefined,
   devServer: CheckResult['devServer'],
   distDir: string,
   /** The app's `basePath`: routes are named without it. */
@@ -243,6 +266,9 @@ async function checkRoutes(
     basePath && /^\/($|[?#])/.test(pathname)
       ? basePath + pathname.slice(1)
       : basePath + pathname
+  // The 404s for a path that is no route of the app. One that a rewrite sent
+  // to a route is that route's own answer, which is only known afterwards.
+  const noPage = new Map<RouteResult, CheckError>()
   const request = async (
     pathname: string,
     requestId?: string,
@@ -438,10 +464,12 @@ async function checkRoutes(
           )
         })
       ) {
-        result.errors.push({
+        const absent: CheckError = {
           name: 'Error',
           message: 'The app has no page at this path.',
-        })
+        }
+        result.errors.push(absent)
+        noPage.set(result, absent)
       }
       results[index] = result
       requests.push({ result, started, requestId })
@@ -557,6 +585,49 @@ async function checkRoutes(
         ? requests[0].result
         : undefined)
     add(owner ? owner.errors : otherErrors, entry)
+  }
+
+  // How each page rendered. It is recorded when validation starts, before the
+  // errors above settle, and only a render of this check counts: an entry from
+  // before the request says nothing about the code as it is now.
+  const { routes: renderings = [] } = await callTool<RouteInfoOutput>(
+    devServerUrl,
+    'get_route_info'
+  )
+  for (const { result, started } of requests) {
+    // A response that failed is not a rendering of the page, and a route that
+    // failed validation does not build, so it has none to name.
+    if (
+      result.redirect !== undefined ||
+      result.status === null ||
+      result.status >= 500 ||
+      result.validation === 'failed'
+    )
+      continue
+    // Without the final slash a `trailingSlash` redirect adds: the dev server
+    // records the pathname without it.
+    const pathname = pathnameOf(result.path ?? result.route)
+    const entry = renderings.find(
+      (r) =>
+        (r.pathname === pathname || r.pathname === basePath + pathname) &&
+        Date.parse(r.timestamp) >= started
+    )
+    if (entry) {
+      if (runs(only, 'rendering')) result.rendering = entry.rendering
+      if (
+        entry.route &&
+        // The not-found page is no route of the app.
+        known.has(entry.route) &&
+        entry.route !== pathname &&
+        !matchesPattern(entry.route, pathname)
+      ) {
+        result.servedBy = entry.route
+        const absent = noPage.get(result)
+        if (absent) {
+          result.errors = result.errors.filter((error) => error !== absent)
+        }
+      }
+    }
   }
 
   // A path that is no route of its own and that a rewrite sends to a route was
@@ -1202,6 +1273,13 @@ const label = (r: RouteResult) =>
   (r.path === undefined ? r.route : `${r.route} (${r.path})`) +
   (r.servedBy === undefined ? '' : ` (rewritten to ${r.servedBy})`)
 
+// The symbols and names of the `next build` route table.
+const RENDERINGS: Record<RouteRendering, string> = {
+  static: '○ Static',
+  'partial-prerender': '◐ Partial Prerender',
+  dynamic: 'ƒ Dynamic',
+}
+
 function errorText(error: CheckError): string {
   const message = `${error.name}: ${error.message}`
   if (!error.stack) return message
@@ -1262,6 +1340,8 @@ function printResult(
     )
     for (const e of r.errors) print(errorText(e), 4)
     if (r.errors.length > 0 || r.validation === 'pending') again('errors')
+
+    if (r.rendering) row('rendering', RENDERINGS[r.rendering])
   }
   for (const message of result.buildErrors)
     print(`${red('✗')} build error\n${message}`)

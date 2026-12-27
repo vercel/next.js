@@ -78,6 +78,7 @@ describe('MCP Telemetry Events', () => {
       'mcp/get_page_metadata',
       'mcp/get_project_metadata',
       'mcp/get_routes',
+      'mcp/get_route_info',
       'mcp/get_request_insights',
       'mcp/get_server_action_by_id',
       'mcp/get_compilation_issues',
@@ -91,7 +92,7 @@ describe('MCP Telemetry Events', () => {
 
     const events = eventMcpToolUsage(usages)
 
-    expect(events).toHaveLength(9)
+    expect(events).toHaveLength(10)
 
     events.forEach((event, index) => {
       expect(event.eventName).toBe(EVENT_MCP_TOOL_USAGE)

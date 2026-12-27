@@ -1,0 +1,46 @@
+import { nextTestSetup } from 'e2e-utils'
+import { retry } from 'next-test-utils'
+import path from 'path'
+
+describe('next check rendering', () => {
+  const { next } = nextTestSetup({
+    files: path.join(__dirname, 'fixture'),
+    env: { __NEXT_PARTIAL_PREFETCHING: 'false' },
+  })
+
+  beforeAll(async () => {
+    await next.fetch('/')
+    await retry(async () => {
+      expect(await next.hasFile('.next/dev/lock')).toBe(true)
+    })
+  })
+
+  it('says how each page rendered, as the route table of next build would', async () => {
+    const result = await next.runCommand([
+      'check',
+      'rendering',
+      '/',
+      '/streaming',
+      '/throws',
+      '/blocking-allowed',
+      '--json',
+    ])
+
+    expect(JSON.parse(result.stdout).routes).toMatchObject([
+      // The whole page is in the static shell.
+      { route: '/', rendering: 'static' },
+      // A static shell, and content behind Suspense that streams in.
+      { route: '/streaming', rendering: 'partial-prerender' },
+      // A page that threw did not render: nothing is said about it.
+      { route: '/throws', status: 500 },
+      // No static shell at all, which the page allows with `instant = false`.
+      { route: '/blocking-allowed', rendering: 'dynamic' },
+    ])
+    expect(JSON.parse(result.stdout).routes[2].rendering).toBeUndefined()
+  })
+
+  it('prints the names of the route table', async () => {
+    const result = await next.runCommand(['check', 'rendering', '/streaming'])
+    expect(result.cliOutput).toMatch(/rendering +◐ Partial Prerender/)
+  })
+})

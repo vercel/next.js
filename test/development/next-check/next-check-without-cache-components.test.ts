@@ -98,6 +98,60 @@ describe('next check without Cache Components', () => {
     })
   })
 
+  it('says whether each page rendered as static or dynamic', async () => {
+    const result = await next.runCommand([
+      'check',
+      'rendering',
+      '/',
+      '/dynamic',
+      '/search',
+      '/no-store',
+      '/forced',
+      '/revalidate-zero',
+      '/uncached-by-default',
+      '/blog/hello',
+      '/product/1',
+      '--json',
+    ])
+
+    expect(result.code).toBe(0)
+    expect(JSON.parse(result.stdout).routes).toMatchObject([
+      { route: '/', rendering: 'static' },
+      { route: '/dynamic', rendering: 'dynamic' },
+      // Reading a search param, an uncached fetch, `force-dynamic` and a
+      // dynamic segment without `generateStaticParams` are all dynamic in a
+      // build.
+      { route: '/search', rendering: 'dynamic' },
+      { route: '/no-store', rendering: 'dynamic' },
+      { route: '/forced', rendering: 'dynamic' },
+      { route: '/revalidate-zero', rendering: 'dynamic' },
+      // A fetch with no cache option is not cached, and does not make the
+      // page dynamic.
+      { route: '/uncached-by-default', rendering: 'static' },
+      { route: '/blog/hello', rendering: 'dynamic' },
+      { route: '/product/1', rendering: 'static' },
+    ])
+  })
+
+  it('does not keep the rendering of a page that now fails', async () => {
+    const before = await next.runCommand([
+      'check',
+      'rendering',
+      '/sometimes-throws',
+      '--json',
+    ])
+    expect(JSON.parse(before.stdout).routes[0].rendering).toBe('dynamic')
+
+    const after = await next.runCommand([
+      'check',
+      'rendering',
+      '/sometimes-throws?fail=1',
+      '--json',
+    ])
+    expect(JSON.parse(after.stdout).routes[0]).toMatchObject({ status: 500 })
+    expect(JSON.parse(after.stdout).routes[0].rendering).toBeUndefined()
+  })
+
   it('does not call a rewritten path absent when the route it renders answers 404', async () => {
     const check = async (pathname: string) => {
       const result = await next.runCommand([

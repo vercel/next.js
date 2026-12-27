@@ -734,11 +734,12 @@ program
     `
 Checks:
   errors     Server errors, and Cache Components validation. Part of every check.
+  rendering  Whether the page is static, partially prerendered or dynamic.
 
 Examples:
   next check /dashboard
   next check /dashboard "/search?q=shoes"
-  next check errors /dashboard`
+  next check rendering /dashboard`
   )
   // An unknown option is a mistake in the command too.
   .exitOverride((err) => process.exit(err.exitCode === 0 ? 0 : 2))
