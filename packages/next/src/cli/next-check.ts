@@ -1758,25 +1758,33 @@ function printResult(
     print(
       `${failed ? red('✗') : noted ? yellow('!') : green('✓')} ${label(r)}  ${r.status ?? 'request failed'}`
     )
-    // One line for each check that ran, so that a clean result says what was
-    // looked at, and one command for each finding, to look at only that again.
+    // A line for each finding, with the command that looks at only that again.
+    // What was looked at and is fine shares one line: a result is read whole
+    // when it is short.
     const row = (name: string, text: string) =>
       print(`${name.padEnd(10)} ${text}`, 2)
+    const fine: string[] = []
+    const clean = (name: string, text: string, short = name) => {
+      if (only === undefined) fine.push(short)
+      else row(name, text)
+    }
     const again = (check: CheckName) =>
       only === undefined &&
       print(`Check again: ${command(check, [r.route])}`, 4)
 
     const serverErrors = r.errors.filter((e) => e.source !== 'browser')
-    row(
-      'errors',
-      [
-        serverErrors.length === 0 ? 'none' : `${serverErrors.length} found`,
-        r.validation !== undefined &&
-          `Cache Components validation: ${r.validation === 'pending' ? 'still running, so this route is not checked yet. Run the check again' : r.validation}`,
-      ]
-        .filter(Boolean)
-        .join('. ')
-    )
+    const errorsText = [
+      serverErrors.length === 0 ? 'none' : `${serverErrors.length} found`,
+      r.validation !== undefined &&
+        `Cache Components validation: ${r.validation === 'pending' ? 'still running, so this route is not checked yet. Run the check again' : r.validation}`,
+    ]
+      .filter(Boolean)
+      .join('. ')
+    if (serverErrors.length > 0) row('errors', errorsText)
+    else if (r.validation === undefined) clean('errors', errorsText)
+    else if (r.validation === 'passed' && only === undefined)
+      fine.push('errors', 'Cache Components validation')
+    else row('errors', errorsText)
     for (const e of serverErrors) print(errorText(e), 4)
     if (serverErrors.length > 0 || r.validation === 'pending') again('errors')
 
@@ -1790,24 +1798,23 @@ function printResult(
         4
       )
     }
+
     if (r.rendering) row('rendering', RENDERINGS[r.rendering])
 
     if (result.browser === 'checked' && r.browser) {
       const browserErrors = r.errors.filter((e) => e.source === 'browser')
       const warnings = r.warnings ?? []
-      row(
-        'browser',
-        [
-          browserErrors.length > 0 && count(browserErrors.length, 'error'),
-          warnings.length > 0 && count(warnings.length, 'console warning'),
-        ]
-          .filter(Boolean)
-          .join(', ') || 'no hydration errors, client errors or warnings'
-      )
+      const found = [
+        browserErrors.length > 0 && count(browserErrors.length, 'error'),
+        warnings.length > 0 && count(warnings.length, 'console warning'),
+      ].filter(Boolean)
+      if (found.length > 0) row('browser', found.join(', '))
+      else clean('browser', 'no hydration errors, client errors or warnings')
       for (const e of browserErrors) print(errorText(e), 4)
       for (const w of warnings) print(`Warning: ${w}`, 4)
       if (browserErrors.length + warnings.length > 0) again('browser')
     }
+    if (fine.length > 0) row('ok', fine.join(', '))
   }
   for (const message of result.buildErrors)
     print(`${red('✗')} build error\n${message}`)
