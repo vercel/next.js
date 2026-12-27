@@ -128,7 +128,22 @@ function warnUnsupportedProxyImports(
         (pkg) => source === pkg || source.startsWith(`${pkg}/`)
       )
     ) {
-      flaggedImports.push(source)
+      const specifiers = importPath.node.specifiers ?? []
+      const hasRuntimeSpecifier =
+        specifiers.length === 0 ||
+        specifiers.some((spec: unknown) => {
+          if (!j.ImportSpecifier.check(spec)) {
+            return true
+          }
+          const specImportKind =
+            'importKind' in spec
+              ? (spec as { importKind?: string }).importKind
+              : undefined
+          return specImportKind !== 'type'
+        })
+      if (hasRuntimeSpecifier) {
+        flaggedImports.push(source)
+      }
       return
     }
 

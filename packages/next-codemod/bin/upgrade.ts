@@ -609,6 +609,50 @@ function getInstalledReactVersion(): string {
   }
 }
 
+function hasCustomTsConfigInNextConfig(projectDir: string): boolean {
+  for (const configName of [
+    'next.config.ts',
+    'next.config.mts',
+    'next.config.js',
+    'next.config.mjs',
+    'next.config.cjs',
+  ]) {
+    const configPath = path.resolve(projectDir, configName)
+    if (!fs.existsSync(configPath)) {
+      continue
+    }
+    if (configName.endsWith('.ts') || configName.endsWith('.mts')) {
+      return true
+    }
+    try {
+      const content = fs.readFileSync(configPath, 'utf8')
+      if (/\btsconfigPath\s*:/.test(content)) {
+        return true
+      }
+    } catch {
+      // Ignore unreadable next.config.* files.
+    }
+  }
+  return false
+}
+
+function hasTsConfigFile(projectDir: string): boolean {
+  if (fs.existsSync(path.resolve(projectDir, 'tsconfig.json'))) {
+    return true
+  }
+  try {
+    return fs
+      .readdirSync(projectDir)
+      .some(
+        (entry) =>
+          (entry.startsWith('tsconfig.') && entry.endsWith('.json')) ||
+          entry.endsWith('.tsconfig.json')
+      )
+  } catch {
+    return false
+  }
+}
+
 export function hasTypeScriptProject(
   projectDir: string,
   packageJson?: {
@@ -616,13 +660,31 @@ export function hasTypeScriptProject(
     devDependencies?: Record<string, string>
   }
 ): boolean {
-  return (
-    fs.existsSync(path.resolve(projectDir, 'tsconfig.json')) ||
-    Boolean(
-      packageJson?.dependencies?.typescript ||
-      packageJson?.devDependencies?.typescript
-    )
+  if (
+    packageJson?.dependencies?.typescript ||
+    packageJson?.devDependencies?.typescript ||
+    hasTsConfigFile(projectDir) ||
+    hasCustomTsConfigInNextConfig(projectDir)
+  ) {
+    return true
+  }
+
+  const hasReactTypesDep = Boolean(
+    packageJson?.dependencies?.['@types/react'] ||
+    packageJson?.devDependencies?.['@types/react'] ||
+    packageJson?.dependencies?.['@types/react-dom'] ||
+    packageJson?.devDependencies?.['@types/react-dom']
   )
+  if (hasReactTypesDep) {
+    try {
+      require.resolve('typescript/package.json', { paths: [projectDir] })
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  return false
 }
 
 export function buildReactTypesCodemodCommand(execCommand: string): string {
