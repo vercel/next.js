@@ -9,7 +9,9 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import {
   addRequestMeta,
   getRequestMeta,
+  NEXT_REQUEST_META,
   setRequestMeta,
+  type NextIncomingMessage,
   type RequestMeta,
 } from '../../server/request-meta'
 import {
@@ -131,6 +133,25 @@ type AppRouteHandlerCtx = {
   requestMeta?: RequestMeta
 }
 
+function consumeDefaultVaryHeader(req: IncomingMessage): string | undefined {
+  const meta = (req as NextIncomingMessage)[NEXT_REQUEST_META]
+  const vary = meta?.defaultVaryHeader
+  if (vary !== undefined) {
+    meta!.defaultVaryHeader = undefined
+  }
+  return vary
+}
+
+function flushDefaultVaryHeader(
+  req: IncomingMessage,
+  res: ServerResponse
+): void {
+  const vary = consumeDefaultVaryHeader(req)
+  if (vary !== undefined && !res.headersSent) {
+    res.appendHeader('vary', vary)
+  }
+}
+
 class AppRouteRenderOpts {
   public readonly [LAZY_INCREMENTAL_CACHE_SYMBOL] = true
   public experimental: AppRouteRouteHandlerContext['renderOpts']['experimental']
@@ -148,8 +169,9 @@ class AppRouteRenderOpts {
   public collectedRevalidate: number | undefined
   public collectedExpire: number | undefined
   public collectedStale: number | undefined
+  public internalCloseListeners: number = 0
+  public readonly onClose: (callback: () => void) => void
 
-  private _res: ServerResponse
   private _req: IncomingMessage
   private _nextConfig: AppRoutePrepareResult['nextConfig']
   private _previewProps: AppRoutePrepareResult['previewProps']
@@ -183,21 +205,19 @@ class AppRouteRenderOpts {
     this.cacheLifeProfiles = nextConfig.cacheLife
     this.staticPageGenerationTimeout = nextConfig.staticPageGenerationTimeout
     this.waitUntil = waitUntil
-    this._res = res
     this._req = req
     this._nextConfig = nextConfig
     this._previewProps = previewProps
     this._prerenderManifest = prerenderManifest
     this._isMinimalMode = isMinimalMode
     this._incrementalCache = eagerIncrementalCache
-    this.onClose = this.onClose.bind(this)
-  }
-
-  public onClose(callback: () => void): void {
-    if (this._res.closed) {
-      callback()
-    } else {
-      this._res.once('close', callback)
+    this.onClose = (callback: () => void): void => {
+      if (res.closed) {
+        callback()
+      } else {
+        this.internalCloseListeners++
+        res.once('close', callback)
+      }
     }
   }
 
@@ -283,7 +303,11 @@ function buildHandlerContext(
     typeof routeModule.createIncrementalCacheSync
   > | null,
   isMinimalMode: boolean
-): AppRouteRouteHandlerContext {
+): AppRouteRouteHandlerContext & {
+  renderOpts: AppRouteRouteHandlerContext['renderOpts'] & {
+    internalCloseListeners: number
+  }
+} {
   const {
     buildId,
     deploymentId,
@@ -308,7 +332,9 @@ function buildHandlerContext(
     previewProps,
     prerenderManifest,
     isMinimalMode
-  ) as unknown as AppRouteRouteHandlerContext['renderOpts']
+  ) as unknown as AppRouteRouteHandlerContext['renderOpts'] & {
+    internalCloseListeners: number
+  }
 
   return {
     params,
@@ -377,28 +403,53 @@ export function handler(
   res: ServerResponse,
   ctx: AppRouteHandlerCtx
 ): Promise<void | null> {
-  if (ctx.requestMeta) {
-    setRequestMeta(req, ctx.requestMeta)
-  }
-  if (routeModule.isDev) {
-    addRequestMeta(req, 'devRequestTimingInternalsEnd', process.hrtime.bigint())
-  }
-  const srcPage = normalizedTemplateSrcPage
-  const multiZoneDraftMode = MULTI_ZONE_DRAFT_MODE
+  try {
+    if (ctx.requestMeta) {
+      setRequestMeta(req, ctx.requestMeta)
+    }
+    if (routeModule.isDev) {
+      addRequestMeta(
+        req,
+        'devRequestTimingInternalsEnd',
+        process.hrtime.bigint()
+      )
+    }
+    const srcPage = normalizedTemplateSrcPage
+    const multiZoneDraftMode = MULTI_ZONE_DRAFT_MODE
 
-  const tracer = getTracer()
-  if (routeModule.isInstrumentationReady() && !tracer.isTracingActive()) {
-    const result = handleRequestSyncOrAsync(
+    const tracer = getTracer()
+    if (routeModule.isInstrumentationReady() && !tracer.isTracingActive()) {
+      const result = handleRequestSyncOrAsync(
+        req,
+        res,
+        ctx,
+        srcPage,
+        multiZoneDraftMode
+      )
+      return result === undefined ? RESOLVED_VOID : result
+    }
+
+    return handlerWithTracing(
       req,
       res,
       ctx,
       srcPage,
-      multiZoneDraftMode
+      multiZoneDraftMode,
+      tracer
     )
-    return result === undefined ? RESOLVED_VOID : result
+  } catch (err) {
+    // Flush any deferred Vary header before propagating pre-commit exceptions
+    // (e.g. synchronous throws from prepareSync) to the outer 500 handler.
+    flushDefaultVaryHeader(req, res)
+    if (ctx.requestMeta?.defaultVaryHeader !== undefined) {
+      const vary = ctx.requestMeta.defaultVaryHeader
+      ctx.requestMeta.defaultVaryHeader = undefined
+      if (!res.headersSent) {
+        res.appendHeader('vary', vary)
+      }
+    }
+    return Promise.reject(err)
   }
-
-  return handlerWithTracing(req, res, ctx, srcPage, multiZoneDraftMode, tracer)
 }
 
 async function handlerWithTracing(
@@ -409,6 +460,7 @@ async function handlerWithTracing(
   multiZoneDraftMode: boolean,
   tracer: ReturnType<typeof getTracer>
 ) {
+  flushDefaultVaryHeader(req, res)
   // Registering `instrumentation.ts` usually installs the tracer provider, so
   // do it before starting the request span. The span is started before
   // `prepare`, so route module preparation is part of the request's trace.
@@ -461,7 +513,13 @@ function executeNonIsrSyncOrAsync(
   )
   const nodeNextReq = new NodeNextRequest(req)
   const nodeNextRes = new NodeNextResponse(res)
-  const nextReq = NextRequestAdapter.fromNodeNextRequestLazy(nodeNextReq, res)
+  const nextReq = NextRequestAdapter.fromNodeNextRequestLazy(
+    nodeNextReq,
+    res,
+    () => {
+      context.renderOpts.internalCloseListeners++
+    }
+  )
 
   const finishResponse = (response: Response): void | Promise<void> => {
     ;(
@@ -479,11 +537,14 @@ function executeNonIsrSyncOrAsync(
       nodeNextRes,
       response,
       pendingWaitUntil,
-      false
+      false,
+      consumeDefaultVaryHeader(req),
+      context.renderOpts.internalCloseListeners
     )
   }
 
   const handleError = async (err: unknown) => {
+    flushDefaultVaryHeader(req, res)
     if (!(err instanceof NoFallbackError)) {
       await routeModule.onRequestError(
         req,
@@ -541,6 +602,7 @@ function handleRequestSyncOrAsync(
   })
 
   if (!prepareResult) {
+    flushDefaultVaryHeader(req, res)
     res.statusCode = 400
     res.end('Bad Request')
     ctx.waitUntil?.(RESOLVED_VOID)
@@ -617,6 +679,7 @@ function handleRequestSyncOrAsync(
 
   const method = req.method
   if (method === 'TRACE' || method === 'TRACK' || method === 'CONNECT') {
+    flushDefaultVaryHeader(req, res)
     res.statusCode = 405
     res.end()
     return
@@ -643,6 +706,7 @@ async function handleRequestAsync(
   tracingActive: boolean,
   existingPrepareResult?: AppRoutePrepareResult
 ) {
+  flushDefaultVaryHeader(req, res)
   const prepareResult =
     existingPrepareResult ??
     (!tracingActive && routeModule.isInstrumentationReady()
@@ -798,7 +862,13 @@ async function handleRequestAsync(
   )
   const nodeNextReq = new NodeNextRequest(req)
   const nodeNextRes = new NodeNextResponse(res)
-  const nextReq = NextRequestAdapter.fromNodeNextRequestLazy(nodeNextReq, res)
+  const nextReq = NextRequestAdapter.fromNodeNextRequestLazy(
+    nodeNextReq,
+    res,
+    () => {
+      context.renderOpts.internalCloseListeners++
+    }
+  )
 
   const responseGenerator: ResponseGenerator = async ({
     previousCacheEntry,
@@ -891,7 +961,14 @@ async function handleRequestAsync(
         return cacheEntry
       } else {
         // send response without caching if not ISR
-        await sendResponse(nodeNextReq, nodeNextRes, response, pendingWaitUntil)
+        await sendResponse(
+          nodeNextReq,
+          nodeNextRes,
+          response,
+          pendingWaitUntil,
+          undefined,
+          context.renderOpts.internalCloseListeners
+        )
         return null
       }
     } catch (err) {

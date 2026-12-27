@@ -1189,6 +1189,18 @@ function assignDefaultsAndValidate(
     silent,
     configLog.warn
   )
+  warnOptionHasBeenMovedOutOfExperimental(
+    result,
+    'agentFeedback',
+    'agentFeedback',
+    configFileName,
+    silent,
+    configLog.warn
+  )
+  // An explicit top-level value takes precedence over the deprecated key.
+  if (config.agentFeedback !== undefined) {
+    result.agentFeedback = config.agentFeedback
+  }
 
   // TODO(as-any): pre-existing cast, not yet reviewed
   // eslint-disable-next-line @next/internal/no-as-any
