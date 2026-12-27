@@ -1,4 +1,5 @@
 import * as os from 'os'
+import globby from 'globby'
 import prompts from 'prompts'
 import fs from 'fs'
 import {
@@ -898,10 +899,129 @@ async function suggestReactTypesCodemods(
   return runReactTypesCodemod
 }
 
-function writeOverridesField(
+function matchesWorkspacePatterns(
+  workspaceRootDir: string,
+  targetDirs: string[],
+  patterns: unknown[]
+): boolean {
+  const normalizedTargets = targetDirs
+    .map((dir) =>
+      path
+        .relative(workspaceRootDir, dir)
+        .replace(/\\/g, '/')
+        .replace(/\/+$/, '')
+    )
+    .filter((rel) => Boolean(rel) && !rel.startsWith('..'))
+  if (normalizedTargets.length === 0) {
+    return false
+  }
+
+  const normalizedPatterns: string[] = []
+  for (const rawPattern of patterns) {
+    if (typeof rawPattern !== 'string') {
+      continue
+    }
+    const trimmed = rawPattern.trim()
+    if (!trimmed) {
+      continue
+    }
+    const isNegated = trimmed.startsWith('!')
+    const body = (isNegated ? trimmed.slice(1) : trimmed)
+      .replace(/\\/g, '/')
+      .replace(/^\.\//, '')
+      .replace(/\/+$/, '')
+    if (!body) {
+      continue
+    }
+    normalizedPatterns.push(isNegated ? `!${body}` : body)
+  }
+
+  if (!normalizedPatterns.some((p) => !p.startsWith('!'))) {
+    return false
+  }
+
+  const maxDepth = Math.max(
+    ...normalizedTargets.map((rel) => rel.split('/').length)
+  )
+  const matchedDirs = new Set(
+    globby.sync(normalizedPatterns, {
+      cwd: workspaceRootDir,
+      onlyDirectories: true,
+      expandDirectories: false,
+      deep: maxDepth,
+      followSymbolicLinks: false,
+      ignore: ['**/node_modules/**', '**/.git/**', '**/.next/**'],
+    })
+  )
+
+  return normalizedTargets.some((rel) => matchedDirs.has(rel))
+}
+
+export function findYarnWorkspaceRoot(startDir: string): string | null {
+  const resolvedStartDir = path.resolve(startDir)
+
+  // A directory with its own yarn.lock is an independent Yarn project root,
+  // never a child workspace of an enclosing repository.
+  if (fs.existsSync(path.join(resolvedStartDir, 'yarn.lock'))) {
+    return null
+  }
+
+  let currentDir = path.dirname(resolvedStartDir)
+  let ownedDir = resolvedStartDir
+  let matchedRootPkgPath: string | null = null
+
+  while (true) {
+    const candidatePath = path.join(currentDir, 'package.json')
+    const hasLockfile = fs.existsSync(path.join(currentDir, 'yarn.lock'))
+    let matchedHere = false
+
+    if (fs.existsSync(candidatePath)) {
+      try {
+        const candidatePkg = JSON.parse(fs.readFileSync(candidatePath, 'utf8'))
+        const workspaces = candidatePkg?.workspaces
+        const patterns = Array.isArray(workspaces)
+          ? workspaces
+          : workspaces &&
+              typeof workspaces === 'object' &&
+              Array.isArray(workspaces.packages)
+            ? workspaces.packages
+            : null
+        if (patterns) {
+          const targets =
+            ownedDir === resolvedStartDir
+              ? [resolvedStartDir]
+              : [ownedDir, resolvedStartDir]
+          if (matchesWorkspacePatterns(currentDir, targets, patterns)) {
+            matchedHere = true
+            matchedRootPkgPath = candidatePath
+            ownedDir = currentDir
+          }
+        }
+      } catch {
+        // Ignore unreadable/malformed ancestor package.json files and keep walking up.
+      }
+    }
+
+    // Stop at the nearest enclosing Yarn project boundary (yarn.lock):
+    // Yarn only applies `resolutions` at the top-level project root (not at
+    // intermediate nested workspace manifests).
+    if (hasLockfile) {
+      return matchedHere ? candidatePath : null
+    }
+
+    const parentDir = path.dirname(currentDir)
+    if (parentDir === currentDir) {
+      return matchedRootPkgPath
+    }
+    currentDir = parentDir
+  }
+}
+
+export function writeOverridesField(
   packageJson: any,
   packageManager: PackageManager,
-  overrides: Record<string, string>
+  overrides: Record<string, string>,
+  projectDir: string = cwd
 ) {
   const entries = Object.entries(overrides)
   // Avoids writing an empty overrides field into package.json
@@ -946,6 +1066,26 @@ function writeOverridesField(
       }
     }
   } else if (packageManager === 'yarn') {
+    const workspaceRootPkgPath = findYarnWorkspaceRoot(projectDir)
+    if (workspaceRootPkgPath) {
+      // Yarn ignores `resolutions` in child workspaces (YN0057); write them to
+      // the workspace root package.json instead.
+      const rootPackageJson = JSON.parse(
+        fs.readFileSync(workspaceRootPkgPath, 'utf8')
+      )
+      if (!rootPackageJson.resolutions) {
+        rootPackageJson.resolutions = {}
+      }
+      for (const [key, value] of entries) {
+        rootPackageJson.resolutions[key] = value
+      }
+      fs.writeFileSync(
+        workspaceRootPkgPath,
+        JSON.stringify(rootPackageJson, null, 2) + '\n'
+      )
+      return
+    }
+
     if (!packageJson.resolutions) {
       packageJson.resolutions = {}
     }
