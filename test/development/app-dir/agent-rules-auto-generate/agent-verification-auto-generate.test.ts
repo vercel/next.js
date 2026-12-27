@@ -32,7 +32,7 @@ describe('agent-verification auto-generate on next dev (enabled)', () => {
     // When to build, and nothing about `next start`: naming a command makes
     // it more likely to be run.
     expect(content).toContain(
-      'Do not run `next build` to see if a change works. Build once, after your last edit.'
+      'Do not run `next build` while you are still editing, whether to see if a change works or to run your own browser tests. Run those on the dev server. Prefetching needs no build either: `next check` shows what a click on a link gives before its data. Build once, after your last edit.'
     )
     expect(content).not.toContain('next start')
     expect(next.cliOutput).toContain(

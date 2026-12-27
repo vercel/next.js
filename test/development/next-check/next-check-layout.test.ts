@@ -61,4 +61,14 @@ describe('next check layout', () => {
     expect(wrong.code).toBe(2)
     expect(wrong.cliOutput).toContain('Pass a width from 200 to 4000.')
   }, 240_000)
+
+  it('loads a page behind a sign-in with the cookies it is given', async () => {
+    const result = await check('/account', '--cookie', 'session=ada', '--json')
+    const [account] = JSON.parse(result.cliOutput).routes
+
+    expect(account).toMatchObject({ route: '/account', status: 200 })
+    expect(account.layout).toEqual(
+      [390, 1280].map((width) => expect.objectContaining({ width, down: 40 }))
+    )
+  }, 240_000)
 })
