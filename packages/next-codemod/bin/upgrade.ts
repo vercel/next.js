@@ -579,6 +579,22 @@ function getInstalledNextVersion(): string {
   }
 }
 
+function getNpmAliasPackageName(specifier: string): string | null {
+  if (!specifier.startsWith('npm:')) {
+    return null
+  }
+  const target = specifier.slice('npm:'.length)
+  if (!target) {
+    return null
+  }
+  const versionSeparatorIndex = target.startsWith('@')
+    ? target.indexOf('@', 1)
+    : target.indexOf('@')
+  return versionSeparatorIndex === -1
+    ? target
+    : target.slice(0, versionSeparatorIndex)
+}
+
 export function getInstalledReactVersion(
   projectDir: string = cwd,
   packageJson?: {
@@ -588,7 +604,11 @@ export function getInstalledReactVersion(
 ): string {
   const declaredReact =
     packageJson?.dependencies?.react ?? packageJson?.devDependencies?.react
-  if (typeof declaredReact === 'string' && declaredReact.startsWith('npm:')) {
+  if (
+    typeof declaredReact === 'string' &&
+    declaredReact.startsWith('npm:') &&
+    getNpmAliasPackageName(declaredReact) !== 'react'
+  ) {
     throw new BadInput(
       `Detected npm alias "${declaredReact}" for "react" in "${projectDir}".\n` +
         `Next.js requires React 19 (official React packages rather than a compatibility alias such as @preact/compat). ` +
