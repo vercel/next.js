@@ -5,6 +5,7 @@ import { rm } from 'fs/promises'
 import os from 'os'
 import path from 'path'
 import { NEXT_INSTANT_TEST_COOKIE } from '../client/components/app-router-headers'
+import { withoutTerminalControls } from './next-check-terminal'
 
 type Params = Record<string, unknown>
 
@@ -244,8 +245,11 @@ export function launchBrowser(executable: string) {
             awaitPromise: true,
           })
           if (exceptionDetails) {
+            // The page can choose what it throws, and it ends in the terminal.
             throw new Error(
-              exceptionDetails.exception?.description ?? 'Evaluation failed'
+              withoutTerminalControls(
+                exceptionDetails.exception?.description ?? 'Evaluation failed'
+              )
             )
           }
           return result.value
