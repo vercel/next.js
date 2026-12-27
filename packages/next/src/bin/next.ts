@@ -697,7 +697,7 @@ program
   )
   .option(
     '--from <path>',
-    'Page the instant check follows a link from, instead of /.',
+    'Page the instant check follows a link from. By default, it looks for one.',
     (value: string) => {
       if (!value.startsWith('/')) {
         throw new InvalidArgumentError('Pass a path, such as /dashboard.')
@@ -783,7 +783,7 @@ Checks:
   rendering  Whether the page is static, partially prerendered or dynamic.
   browser    Hydration errors, client errors and console warnings, in a headless browser.
   layout     What moves while a page loads, on a phone and on a laptop.
-  instant    The shell: what a click on a link to the page shows before its data.
+  instant    What is missing right after a click on a link to the page, and why.
              Needs no build: what is not prefetched is held back on the dev server.
              To keep it as a test, use instant() from @next/playwright.
   requests   What the page fetches on the server, which of it waits for another fetch,
