@@ -1,5 +1,9 @@
 import { nextTestSetup } from 'e2e-utils'
-import { retry, toggleDevToolsIndicatorPopover } from 'next-test-utils'
+import {
+  findAllTelemetryEvents,
+  retry,
+  toggleDevToolsIndicatorPopover,
+} from 'next-test-utils'
 import type { RequestInsight } from './request-insights.types'
 
 describe('request insights', () => {
@@ -1146,5 +1150,29 @@ describe('request insights', () => {
 
     const switchedState = await expectAnchoredTrace()
     expect(switchedState.activeDescendant).toBe(switchedState.firstRowId)
+  })
+})
+
+describe('request insights DevTools telemetry', () => {
+  const { next } = nextTestSetup({
+    files: __dirname,
+    env: {
+      CI: '1',
+      NEXT_TELEMETRY_DISABLED: '',
+      NEXT_TELEMETRY_DEBUG: '1',
+      NEXT_TELEMETRY_SKILL: 'next-performance',
+    },
+  })
+
+  it('records opening Request Insights in DevTools', async () => {
+    const browser = await next.browser('/')
+    await toggleDevToolsIndicatorPopover(browser)
+    await browser.elementByCss('[data-request-insights]').click()
+
+    await retry(async () => {
+      expect(
+        findAllTelemetryEvents(next.cliOutput, 'NEXT_REQUEST_INSIGHTS_USED')
+      ).toContainEqual({ source: 'web-ui' })
+    })
   })
 })

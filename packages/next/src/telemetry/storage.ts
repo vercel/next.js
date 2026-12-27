@@ -316,13 +316,11 @@ export class Telemetry {
     const child_process =
       require('child_process') as typeof import('child_process')
 
-    // we use spawnSync when debugging to ensure logs are piped
-    // correctly to stdout/stderr
-    const spawn = this.NEXT_TELEMETRY_DEBUG
-      ? child_process.spawnSync
-      : child_process.spawn
-
-    spawn(
+    // Keep a single spawn call: separate calls make Turbopack conservatively
+    // trace the telemetry directory into standalone output.
+    const debug = this.NEXT_TELEMETRY_DEBUG
+    const spawn = debug ? child_process.spawnSync : child_process.spawn
+    const child = spawn(
       process.execPath,
       [
         require.resolve('./detached-flush'),
@@ -333,16 +331,15 @@ export class Telemetry {
         this.distDir,
       ],
       {
-        detached: !this.NEXT_TELEMETRY_DEBUG,
+        detached: !debug,
         windowsHide: true,
         shell: false,
-        ...(this.NEXT_TELEMETRY_DEBUG
-          ? {
-              stdio: 'inherit',
-            }
-          : {}),
+        stdio: debug ? 'inherit' : 'ignore',
       }
     )
+    if ('unref' in child) {
+      child.unref()
+    }
   }
 
   private submitRecord = async (
