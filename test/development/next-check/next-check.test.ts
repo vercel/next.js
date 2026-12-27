@@ -31,11 +31,12 @@ describe('next check', () => {
           route,
           '--json',
         ])
-        expect(result.code).toBe(0)
         expect(JSON.parse(result.stdout)).toMatchObject({
+          ok: true,
           devServer: 'started',
           routes: [{ route, status: 200, errors: [], validation: 'passed' }],
         })
+        expect(result.code).toBe(0)
       }
     } finally {
       await next.start()
@@ -55,27 +56,39 @@ describe('next check', () => {
     ])
 
     expect(result.code).toBe(1)
-    expect(result.cliOutput).toMatch(/✓ \/ {2}200/)
-    expect(result.cliOutput).toMatch(/✓ \/streaming {2}200/)
+    expect(result.cliOutput).toMatch(
+      /^\/ {2}200\n {2}OK +errors +No server errors\./m
+    )
+    expect(result.cliOutput).toMatch(/^\/streaming {2}200\n {2}OK +errors/m)
     // A blocking route answers 200: only dev validation reports it.
-    expect(result.cliOutput).toMatch(/✗ \/blocking {2}200/)
+    expect(result.cliOutput).toMatch(/^\/blocking {2}200\n {2}ERROR +errors/m)
     expect(result.cliOutput).toContain(
       'Next.js encountered uncached data during prerendering'
     )
     expect(result.cliOutput).toMatch(/app[\\/]blocking[\\/]page\.tsx:\d+:\d+/)
-    expect(result.cliOutput).toContain('Cache Components validation: failed')
-    expect(result.cliOutput).toMatch(/✗ \/throws {2}500/)
+    expect(result.cliOutput).toContain('Cache Components validation failed.')
+    expect(result.cliOutput).toMatch(/^\/throws {2}500\n {2}ERROR +errors/m)
     // A Route Handler is not a page: it is not requested.
     expect(result.cliOutput).not.toContain('/feed')
     expect(result.cliOutput).toContain('Thrown while rendering')
     // A dynamic route is requested with a path from generateStaticParams.
     expect(result.cliOutput).toMatch(
-      /✓ \/blog\/\[slug\] \(\/blog\/hello\) {2}200/
+      /^\/blog\/\[slug\] \(\/blog\/hello\) {2}200\n {2}OK +errors/m
     )
-    expect(result.cliOutput).toMatch(/- \/users\/\[id\] {2}skipped/)
-    expect(result.cliOutput).toContain(
-      "After fixing them: next check / /streaming /blocking /throws '/blog/[slug]' '/users/[id]'"
+    expect(result.cliOutput).toMatch(/^\/users\/\[id\] {2}Not checked: /m)
+    expect(result.cliOutput).toMatch(
+      /^Dev server: http:\/\/localhost:\d+, already running\./m
     )
+    // The result ends with every error in one place.
+    expect(result.cliOutput.trim()).toMatch(
+      /^Checked 5 of 6 pages\. Not checked: \/users\/\[id\]\. 2 errors: errors on \/blocking, errors on \/throws\./m
+    )
+    // Each finding names the one command to run after it is fixed, and
+    // nothing asks for the whole check again.
+    expect(result.cliOutput.match(/next check .*/g)).toEqual([
+      'next check errors /blocking',
+      'next check errors /throws',
+    ])
   })
 
   it('checks the routes it is given', async () => {
@@ -92,12 +105,14 @@ describe('next check', () => {
     expect(JSON.parse(result.cliOutput).routes).toEqual([
       {
         route: '/streaming',
+        outcome: 'passed',
         status: 200,
         errors: [],
         validation: 'passed',
       },
       {
         route: '/throws',
+        outcome: 'failed',
         status: 500,
         errors: [
           {
@@ -111,6 +126,7 @@ describe('next check', () => {
       },
       {
         route: '/blog/hello',
+        outcome: 'passed',
         status: 200,
         errors: [],
         validation: 'passed',
@@ -133,6 +149,7 @@ describe('next check', () => {
       routes: [
         {
           route: '/streaming',
+          outcome: 'passed',
           status: 200,
           errors: [],
           validation: 'passed',
@@ -146,6 +163,7 @@ describe('next check', () => {
       ],
       otherErrors: [],
       browser: 'skipped',
+      otherRequests: [],
       notChecked: [
         '/',
         '/account',
@@ -155,6 +173,7 @@ describe('next check', () => {
         '/client-error',
         '/console-warning',
         '/hydration',
+        '/sends-on',
         '/throws',
         '/users/[id]',
       ],
@@ -165,7 +184,7 @@ describe('next check', () => {
     const result = await next.runCommand(['check', 'errors', '/streaming'])
 
     expect(result.code).toBe(0)
-    expect(result.cliOutput).toContain('next.config warning:')
+    expect(result.cliOutput).toContain('WARNING  config')
     expect(result.cliOutput).toContain(partialPrefetchingWarning)
   })
 
@@ -181,6 +200,7 @@ describe('next check', () => {
     expect(JSON.parse(result.cliOutput).routes).toEqual([
       {
         route: '/users/1',
+        outcome: 'passed',
         status: 200,
         errors: [],
         validation: 'passed',
@@ -205,7 +225,12 @@ describe('next check', () => {
 
     expect(result.code).toBe(1)
     expect(JSON.parse(result.cliOutput).routes).toEqual([
-      { route: '//example.com/', status: null, errors: [] },
+      {
+        route: '//example.com/',
+        outcome: 'failed',
+        status: null,
+        errors: [],
+      },
     ])
   })
 
@@ -238,12 +263,14 @@ describe('next check', () => {
     expect(output.routes).toEqual([
       {
         route: '/streaming',
+        outcome: 'passed',
         status: 200,
         errors: [],
         validation: 'passed',
       },
       {
         route: '/rewritten',
+        outcome: 'failed',
         servedBy: '/throws',
         status: 500,
         errors: [
@@ -309,7 +336,9 @@ describe('next check', () => {
       '/streaming?filter[tag]=a',
     ])
     expect(result.code).toBe(0)
-    expect(result.cliOutput).toMatch(/✓ \/streaming\?filter\[tag\]=a {2}200/)
+    expect(result.cliOutput).toMatch(
+      /^\/streaming\?filter\[tag\]=a {2}200\n {2}OK +errors/m
+    )
 
     // A pattern given with a final slash or a query is still that route.
     const pattern = await next.runCommand([
@@ -319,7 +348,7 @@ describe('next check', () => {
     ])
     expect(pattern.code).toBe(0)
     expect(pattern.cliOutput).toMatch(
-      /✓ \/blog\/\[slug\]\/\?ref=home \(\/blog\/hello\?ref=home\) {2}200/
+      /^\/blog\/\[slug\]\/\?ref=home \(\/blog\/hello\?ref=home\) {2}200\n {2}OK +errors/m
     )
 
     // The source of a route is not the directory of an application.
@@ -337,7 +366,7 @@ describe('next check', () => {
     // The name of a check can follow the paths.
     const after = await next.runCommand(['check', '/streaming', 'errors'])
     expect(after.code).toBe(0)
-    expect(after.cliOutput).toMatch(/✓ \/streaming {2}200/)
+    expect(after.cliOutput).toMatch(/^\/streaming {2}200\n {2}OK +errors/m)
 
     const typo = await next.runCommand(['check', 'streaming'])
     expect(typo.code).toBe(2)
@@ -391,17 +420,116 @@ describe('next check', () => {
   it('says where a route redirects to instead of passing it', async () => {
     const result = await next.runCommand(['check', 'errors', '/moved'])
 
+    // No page was seen, so there is nothing to pass.
+    expect(result.code).toBe(1)
+    expect(result.cliOutput).toMatch(
+      /^Checked 0 of 1 page\. Not checked: \/moved\./m
+    )
+    expect(result.cliOutput).toMatch(
+      /^\/moved {2}307, redirects to \/streaming\. Not checked\./m
+    )
+    expect(result.cliOutput).not.toMatch(/OK +errors/)
+  })
+
+  it('does not take the redirect of a page for an error', async () => {
+    const result = await next.runCommand([
+      'check',
+      'errors',
+      '/sends-on',
+      '/streaming',
+      '--json',
+    ])
+
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      ok: true,
+      routes: [
+        { outcome: 'not checked', redirect: '/streaming', errors: [] },
+        { outcome: 'passed' },
+      ],
+    })
+  })
+
+  it('counts only the pages it saw', async () => {
+    const result = await next.runCommand([
+      'check',
+      'errors',
+      '/streaming',
+      '/moved',
+      '/feed',
+    ])
+
     expect(result.code).toBe(0)
     expect(result.cliOutput).toMatch(
-      /- \/moved {2}307 redirects to \/streaming, not checked/
+      /^\/feed {2}405\. Not checked: it answers 405 to a GET request/m
     )
-    expect(result.cliOutput).not.toMatch(/✓ \/moved/)
-    // A redirect is not a page to open in a browser.
+    expect(result.cliOutput).toMatch(
+      /^Checked 1 of 3 pages\. Not checked: \/moved, \/feed\. No errors\./m
+    )
+  })
+
+  it('does not follow a redirect to the same page with another query', async () => {
+    const result = await next.runCommand([
+      'check',
+      'errors',
+      '/account?team=unknown',
+      '--cookie',
+      'session=a',
+      '--json',
+    ])
+
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      ok: false,
+      routes: [
+        {
+          route: '/account?team=unknown',
+          outcome: 'not checked',
+          redirect: '/account?team=default',
+        },
+      ],
+    })
+  })
+
+  it('does not blame a page for a request it did not make', async () => {
+    const [healthy, broken] = await Promise.all([
+      next.runCommand(['check', 'errors', '/streaming', '--json']),
+      next.runCommand(['check', 'errors', '/throws', '--json']),
+      // An open browser that loads another page.
+      ...Array.from({ length: 20 }, async (_, i) => {
+        await new Promise((resolve) => setTimeout(resolve, i * 150))
+        await next.fetch('/throws')
+      }),
+    ])
+
+    expect(JSON.parse(healthy.stdout)).toMatchObject({
+      ok: true,
+      routes: [{ route: '/streaming', outcome: 'passed', errors: [] }],
+      otherErrors: [],
+      otherRequests: [{ route: '/throws', message: 'Thrown while rendering' }],
+    })
+    expect(JSON.parse(broken.stdout)).toMatchObject({
+      ok: false,
+      routes: [{ route: '/throws', outcome: 'failed' }],
+    })
+  })
+
+  it('writes a long result to a pipe in full', async () => {
+    const paths = Array.from(
+      { length: 100 },
+      (_, i) => `/moved?i=${i}&${'x'.repeat(900)}`
+    )
+    const result = await next.runCommand([
+      'check',
+      'errors',
+      ...paths,
+      '--json',
+    ])
+
+    expect(JSON.parse(result.stdout).routes.at(-1).route).toBe(paths.at(-1))
   })
 
   it('opens a page with the cookies it is given, and never prints their values', async () => {
     const signedOut = await next.runCommand(['check', 'errors', '/account'])
-    expect(signedOut.cliOutput).toMatch(/- \/account {2}307 redirects to/)
+    expect(signedOut.cliOutput).toMatch(/^\/account {2}307, redirects to/m)
     expect(signedOut.cliOutput).toContain(
       'If it needs a signed-in user: next check errors /account --cookie "<name>=<value>"'
     )
@@ -416,7 +544,7 @@ describe('next check', () => {
       '--cookie',
       'team=x',
     ])
-    expect(signedIn.cliOutput).toMatch(/✓ \/account {2}200/)
+    expect(signedIn.cliOutput).toMatch(/^\/account {2}200\n {2}OK +errors/m)
     // The command for a finding names the cookies without their values.
     expect(signedIn.cliOutput).toContain('--cookie "session=<value>"')
     expect(signedIn.cliOutput).not.toContain('s3cr3t')
@@ -447,9 +575,9 @@ describe('next check', () => {
 
     expect(result.code).toBe(0)
     expect(result.cliOutput).toMatch(
-      /errors +none\. Cache Components validation: passed/
+      /errors +No server errors\. Cache Components validation passed/
     )
-    expect(result.cliOutput).toMatch(/Not checked: \d+ other routes, \//)
+    expect(result.cliOutput).toMatch(/Not asked for: \d+ other routes, \//)
     // A clean result is not a cue to build.
     expect(result.cliOutput).not.toContain('next build')
   })
@@ -459,7 +587,7 @@ describe('next check', () => {
 
     expect(result.code).toBe(1)
     expect(result.cliOutput).toContain(
-      "Check again: next check errors '/throws?tab=a&b=c'"
+      "After fixing this, run: next check errors '/throws?tab=a&b=c'"
     )
   })
 })

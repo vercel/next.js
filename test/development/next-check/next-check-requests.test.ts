@@ -60,7 +60,9 @@ describe('next check requests', () => {
     ])
 
     expect(code).toBe(0)
-    expect(cliOutput).toContain('requests   no fetch while it rendered')
+    expect(cliOutput).toContain(
+      'No `fetch` call was recorded while the page rendered.'
+    )
   })
 
   it('says what a page fetches, in which order, and what a second visit fetches again', async () => {
@@ -72,7 +74,7 @@ describe('next check requests', () => {
 
     expect(code).toBe(0)
     expect(cliOutput).toMatch(
-      /requests {3}3 fetches while it rendered, \d+\S* m?s\. A second visit makes 2 of them again/
+      /requests +3 fetches while it rendered, \d+\S* m?s\. A second visit makes 2 of them again\./
     )
     expect(cliOutput).toMatch(
       new RegExp(`GET ${apiUrl}/session, on every visit\n`)

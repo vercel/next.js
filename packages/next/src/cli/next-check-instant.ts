@@ -1,14 +1,8 @@
+import { ownFrames, type Frame } from './next-check-source'
 import path from 'node:path'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { formatDuration } from '../shared/lib/format-duration'
 import type { Browser } from './next-check-browser'
-
-type Frame = {
-  methodName: string
-  file: string
-  line1: number
-  column1: number
-}
 
 type Waiting = {
   /** The start of the text that came in its place. */
@@ -53,9 +47,9 @@ export type Instant = {
   later?: string[]
   /**
    * Set when nothing of the page is on screen until its data is there. That is
-   * an error, unless the page or a layout around it exports `instant = false`.
+   * an error, unless a layout or page that is opened exports `instant = false`.
    */
-  blocking?: 'error' | 'allowed'
+  blocking?: 'error' | 'opted out'
 }
 
 type Recorded = Omit<Waiting, 'on'> & {
@@ -187,9 +181,9 @@ export async function checkInstant(
     // Other search params on the page that is open keep it on screen.
     const blocks =
       end !== text && (blank || (!changed && from?.pathname !== url.pathname))
-    const allowed =
+    const optedOut =
       blocks &&
-      (await page.evaluate<boolean>('window.__nextCheckInstant.mayBlock()'))
+      (await page.evaluate<boolean>('window.__nextCheckInstant.optsOut()'))
     if (unnamed) {
       // What came is on screen, and the part it came in could not be told.
       unnamed.content = later.join(' ').slice(0, 80)
@@ -210,7 +204,7 @@ export async function checkInstant(
       shell: text,
       screenshot: path.relative(process.cwd(), file),
       ...(blocks && {
-        blocking: allowed ? ('allowed' as const) : ('error' as const),
+        blocking: optedOut ? ('opted out' as const) : ('error' as const),
       }),
       ...(later.length > 0 && { later }),
       ...(urlData.length > 0 && { notPrefetched: urlData }),
@@ -248,50 +242,17 @@ async function sourceOf(
   frames: Frame[],
   devServerUrl: URL
 ): Promise<{ source?: string; caller?: string }> {
-  if (frames.length === 0) return {}
-  try {
-    const response = await fetch(
-      new URL('/__nextjs_original-stack-frames', devServerUrl),
-      {
-        method: 'POST',
-        body: JSON.stringify({
-          frames: frames.map((frame) => ({ ...frame, arguments: [] })),
-          isServer: true,
-          isEdgeServer: false,
-          isAppDirectory: true,
-        }),
-        signal: AbortSignal.timeout(5000),
-      }
-    )
-    if (!response.ok) return {}
-    const mapped: {
-      value?: {
-        originalStackFrame?: {
-          file: string | null
-          line1: number | null
-          ignored: boolean
-        } | null
-      }
-    }[] = await response.json()
-    const own = mapped.flatMap(({ value }) => {
-      const frame = value?.originalStackFrame
-      return frame?.file && !frame.ignored
-        ? { file: frame.file.replace(/^\.\//, ''), line: frame.line1 }
-        : []
-    })
-    const [first] = own
-    const last = own[own.length - 1]
-    return {
-      ...(first && { source: `${first.file}:${first.line}` }),
-      ...(last &&
-        last.file !== first.file && { caller: `${last.file}:${last.line}` }),
-    }
-  } catch {
-    // The names say enough without it.
-    return {}
+  const own = await ownFrames(frames, devServerUrl, true)
+  const [first] = own
+  const last = own[own.length - 1]
+  return {
+    ...(first && { source: `${first.file}:${first.line}` }),
+    ...(last &&
+      last.file !== first.file && { caller: `${last.file}:${last.line}` }),
   }
 }
 
+const GUIDES = 'https://nextjs.org/docs/app/guides'
 const SHELL_LINES = 12
 /** How many parts, and how many things they wait for, are printed. */
 const LATER_PARTS = 3
@@ -322,20 +283,20 @@ export function describeInstant({
   notPrefetched: urlData = [],
   blocking,
 }: Instant): { summary: string; lines: string[] } {
-  const when =
+  const action =
     from === null
-      ? 'as it loads'
+      ? 'When the page is loaded'
       : link
-        ? `at a click on ${from}`
-        : `at a navigation from ${from}, which has no link to it,`
-  const reason = ({ ms, on }: Waiting) => {
+        ? `After a click on ${from}`
+        : `After a navigation from ${from}, which has no link to this page`
+  const reason = ({ ms, on }: Waiting, subject = 'It waits') => {
     const [longest] = on
     if (!longest) return ''
     const at = ({ name, source, caller }: Waiting['on'][0]) =>
       name + (source ? ` (${source}${caller ? `, from ${caller}` : ''})` : '')
     // It takes no time, and is still why the rest cannot be prefetched.
     const inUrl = on.find(({ name }) => URL_DATA.has(name))
-    return ` It waits ${formatDuration(ms)}, ${ms > longest.ms * 1.2 ? 'mostly ' : ''}for ${at(longest)}${inUrl && inUrl !== longest ? `, after ${at(inUrl)}` : ''}.`
+    return `${subject} ${formatDuration(ms)}${ms > longest.ms * 1.2 ? ', mostly' : ''} for ${at(longest)}${inUrl && inUrl !== longest ? `, after ${at(inUrl)}` : ''}.`
   }
   // A large page can have many parts that wait for the same thing, so that is
   // said once. What takes longest is first, and `--json` has all of them.
@@ -351,32 +312,28 @@ export function describeInstant({
       return fallback ? `${text}, in place of "${shorten(fallback)}"` : text
     })
     const rest = parts.length - texts.length
-    return `Comes later: ${texts.join('; ')}${rest > 0 ? `; and ${rest} more` : ''}.${reason(parts[0]).replace(' It waits', parts.length > 1 ? ' They wait up to' : ' It waits')}`
+    return `Comes later: ${texts.join('; ')}${rest > 0 ? `; and ${rest} more` : ''}. ${reason(parts[0], parts.length > 1 ? 'They wait up to' : undefined)}`.trimEnd()
   }
   const restGroups = [...groups.values()].slice(LATER_PARTS).flat().length
   const names = new Set(waiting.flatMap(({ on }) => on.map(({ name }) => name)))
   const reasons = waiting
-    .flatMap((each) => reason(each).trim() || [])
+    .flatMap((each) => reason(each, 'The page waits') || [])
     .slice(0, LATER_PARTS)
-  if (blocking === 'allowed') {
+  if (blocking !== undefined) {
     return {
-      summary: `the page waits for its data ${when}, as its instant = false allows`,
-      lines: reasons,
-    }
-  }
-  if (blocking === 'error') {
-    return {
-      summary: `nothing of the page is on screen ${when} until its data is there`,
+      summary: `${action}, nothing of the page is on screen until its data is there.`,
       lines: [
         ...reasons,
-        'Put what waits in <Suspense> with a fallback, or cache it with "use cache". If the page is meant to wait, export const instant = false from it.',
+        blocking === 'opted out'
+          ? 'A layout or page that is opened exports `instant = false`, so this may be intended.'
+          : `Put the part that waits in <Suspense> with a fallback, or cache it if it can be reused: ${GUIDES}/instant-navigation#fixing-a-navigation-that-blocks`,
       ],
     }
   }
   if (!changed && waiting.length + later.length > 0) {
     // React keeps what a boundary shows when only its props change.
     return {
-      summary: `the screen stays as it was ${when} until the data is there`,
+      summary: `${action}, the screen does not change until the data is there.`,
       lines: [
         ...reasons,
         'The <Suspense> boundary keeps its old content. To show that it is loading, give it a key that changes with the search params, or show the pending state with useLinkStatus.',
@@ -384,16 +341,19 @@ export function describeInstant({
     }
   }
   if (waiting.length === 0 && later.length === 0) {
-    return { summary: `the instant UI ${when} is the whole page`, lines: [] }
+    return {
+      summary: `${action}, the whole page is on screen at once.`,
+      lines: [],
+    }
   }
   const lines = shell.split('\n')
   const parts = waiting.length + (later.length > 0 ? 1 : 0)
   return {
-    summary: `the instant UI ${when}, and ${parts} ${parts === 1 ? 'part that comes' : 'parts that come'} later`,
+    summary: `${action}, a part of the page is on screen at once. ${parts} ${parts === 1 ? 'part comes' : 'parts come'} later.`,
     lines: [
       from === null
-        ? 'What a person sees first:'
-        : 'What a person sees at once, with what the link prefetched:',
+        ? 'On screen first:'
+        : 'On screen at once, from what the link prefetched:',
       ...(shell ? lines.slice(0, SHELL_LINES) : ['(no text)']).map(
         (line) => `| ${line}`
       ),
@@ -417,19 +377,20 @@ export function describeInstant({
               )}${later.length > 3 ? ' …' : ''}, from code that runs in the browser.`,
           ]
         : []),
-      // Said as what to do only where it is known to help: a click can show
-      // what a link prefetched, and what the URL decides is not part of that.
+      // Said only where it is known to help: a click can show what a link
+      // prefetched, and what the URL decides is not part of that.
       ...(urlData.length > 0
         ? [
-            `To have more of it at once: a link prefetches nothing that comes after ${urlData.join(' or ')}, not even cached data. Await ${urlData.length > 1 ? 'them' : 'it'} only around what depends on ${urlData.length > 1 ? 'them' : 'it'}${urlData.includes('searchParams') ? ', or read the search params with useSearchParams in a Client Component inside its own <Suspense>' : ''}. <Link prefetch={true}> also prefetches what is cached for its own URL.`,
+            `The prefetch leaves out everything that comes after \`await ${urlData.join('` or `await ')}\`, cached data too. To show more at once, await ${urlData.length > 1 ? 'them' : 'it'} only in the component that needs ${urlData.length > 1 ? 'them' : 'it'}, inside <Suspense>: ${GUIDES}/optimizing-the-static-shell#push-data-access-down`,
+            `If the route uses Partial Prefetching, <Link prefetch={true}> also prefetches what is cached for its own URL: ${GUIDES}/optimizing-prefetching#resolve-url-data-at-prefetch-time`,
           ]
         : []),
       ...(from !== null && [...names].some((name) => !REQUEST_DATA.has(name))
         ? [
-            `${urlData.length > 0 ? 'What' : 'To have more of it at once: what'} is read on the server is prefetched only when it is cached, with "use cache".`,
+            `The prefetch leaves out data that is read without "use cache". If it can be reused between requests, cache it: ${GUIDES}/optimizing-the-static-shell#cache-reusable-work`,
           ]
         : []),
-      'To keep the instant UI as a test, assert it inside instant() from @next/playwright.',
+      `To keep this as a test, assert what is on screen inside instant() from @next/playwright: ${GUIDES}/instant-navigation#prevent-regressions-with-e2e-tests`,
     ],
   }
 }
@@ -439,6 +400,13 @@ const shorten = (text: string) =>
 
 /** Runs in the page, before its own scripts. */
 function trackWaiting() {
+  type Segments = [
+    segment: unknown,
+    slots: Record<string, Segments>,
+    url?: unknown,
+    refetch?: unknown,
+    hints?: number,
+  ]
   // What React keeps on a fiber in development.
   type Info = {
     awaited?: {
@@ -660,11 +628,30 @@ function trackWaiting() {
     ).length
   }
 
-  /** Whether a segment of the page exports `instant = false`. */
-  function mayBlock() {
-    // `PrefetchHint.SubtreeHasInstantFalse`, which the root has for all of them.
-    const hints = history.state?.__PRIVATE_NEXTJS_INTERNALS_TREE?.tree?.[4]
-    return ((hints ?? 0) & 0b10000000000000) !== 0
+  /** The segments on screen, as the router keeps them in the history. */
+  const segments = (): Segments | undefined =>
+    history.state?.__PRIVATE_NEXTJS_INTERNALS_TREE?.tree
+
+  /** The segments at the click. A page that is loaded has none. */
+  let left: Segments | undefined
+
+  /**
+   * Whether a layout or page that the navigation opens exports
+   * `instant = false`. A layout that is already on screen does not count: its
+   * export is about opening the layout, not about moving between its pages.
+   */
+  function optsOut() {
+    const opens = (to: Segments, from: Segments | undefined): boolean => {
+      if (!from || JSON.stringify(from[0]) !== JSON.stringify(to[0])) {
+        // `PrefetchHint.SubtreeHasInstantFalse`: this segment or one below it.
+        return ((to[4] ?? 0) & 0b10000000000000) !== 0
+      }
+      return Object.keys(to[1]).some((slot) =>
+        opens(to[1][slot], from[1][slot])
+      )
+    }
+    const now = segments()
+    return now !== undefined && opens(now, left)
   }
 
   const linkTo = (target: string) =>
@@ -699,6 +686,7 @@ function trackWaiting() {
 
   /** Clicks a link to `target` when there is one, as it may prefetch. */
   function go(target: string) {
+    left = segments()
     const link = linkTo(target)
     if (link) link.click()
     else {
@@ -715,7 +703,7 @@ function trackWaiting() {
       waited,
       painted,
       usable,
-      mayBlock,
+      optsOut,
       links,
       linked,
       go,
