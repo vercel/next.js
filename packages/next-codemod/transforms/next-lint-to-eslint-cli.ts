@@ -617,6 +617,7 @@ function updateExistingFlatConfig(
   )
   const hasNextTs = configContent.includes('eslint-config-next/typescript')
   const hasNextConfigs = hasNextVitals || hasNextTs
+  const hasRequiredNextConfigs = hasNextVitals && (!isTypeScript || hasNextTs)
 
   // Parse the file using jscodeshift
   const j = createParserFromPath(configPath)
@@ -680,7 +681,7 @@ function updateExistingFlatConfig(
               callExpression.value.arguments[0].type === 'ArrayExpression'
             ) {
               exportedArray = callExpression.get('arguments', 0)
-            } else if (!hasNextConfigs) {
+            } else if (!hasRequiredNextConfigs) {
               console.warn(
                 prefixes.warn,
                 '   Wrapper function does not have an array parameter. Manual migration required.'
@@ -694,7 +695,7 @@ function updateExistingFlatConfig(
   }
 
   if (!exportedArray) {
-    if (hasNextConfigs) {
+    if (hasRequiredNextConfigs) {
       console.log('   Next.js ESLint configs already present in flat config')
       return true
     }
@@ -1182,13 +1183,13 @@ export default function transformer(
     console.log(`   Found existing ESLint Flat config: ${eslintConfigFilename}`)
 
     // First try to replace FlatCompat usage if present
-    const replacedFlatCompat = replaceFlatCompatInConfig(eslintConfigPath)
+    replaceFlatCompatInConfig(eslintConfigPath)
 
     // Always try to update flat config with Next.js configurations
     // regardless of whether FlatCompat was found
     const updated = updateExistingFlatConfig(eslintConfigPath, isTypeScript)
 
-    if (!updated && !replacedFlatCompat) {
+    if (!updated) {
       console.log('   Could not automatically update the existing flat config.')
       console.log(
         '   Please manually ensure your ESLint config includes the Next.js configurations'
