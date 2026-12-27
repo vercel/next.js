@@ -32,7 +32,7 @@ describe('agent-verification auto-generate on next dev (enabled)', () => {
     // When to build, and nothing about `next start`: naming a command makes
     // it more likely to be run.
     expect(content).toContain(
-      'It checks them on the dev server, so run `next build` once before you finish, not after each change.'
+      'Do not run `next build` to see if a change works. Build once, after your last edit.'
     )
     expect(content).not.toContain('next start')
     expect(next.cliOutput).toContain(
