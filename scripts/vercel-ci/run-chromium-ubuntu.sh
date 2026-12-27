@@ -431,6 +431,28 @@ EOF
   fi
 fi
 
+# 6. Background: overlap suite pre-warming (Go stdlib build cache on prod,
+#    bundled docs on dev) with apt-get install (DEPS_PID) using otherwise idle
+#    CPUs. Failures are non-fatal here; the suite script still checks and runs
+#    its fallback path after setup if needed.
+WARM_GO_PID=""
+WARM_GOCACHE_DIR="${RUNNER_TEMP:-/tmp}/go-build-native-routes"
+if [ "${VERCEL_CI_WARM_GO_CACHE:-}" = "1" ] && [ -z "$GO_PID" ] && command -v go >/dev/null 2>&1; then
+  mkdir -p "$WARM_GOCACHE_DIR"
+  (
+    GITHUB_WORKSPACE="$REPO_ROOT" bash .github/actions/warm-go-build-cache/warm.sh "$WARM_GOCACHE_DIR"
+  ) &
+  WARM_GO_PID=$!
+fi
+
+DOCS_PID=""
+if [ "${VERCEL_CI_NEED_DOCS:-}" = "1" ] && [ ! -d packages/next/dist/docs ]; then
+  (
+    pnpm turbo run next#build:docs
+  ) &
+  DOCS_PID=$!
+fi
+
 wait "$DEPS_PID"
 if [ -n "$PW_PID" ]; then
   wait "$PW_PID"
@@ -444,6 +466,18 @@ if [ -n "$PNPM_STORE_PID" ]; then
   if [ -f "$PNPM_STORE_ENV_FILE" ]; then
     # shellcheck disable=SC1090
     source "$PNPM_STORE_ENV_FILE"
+  fi
+fi
+if [ -n "$WARM_GO_PID" ]; then
+  if wait "$WARM_GO_PID"; then
+    export GOCACHE="$WARM_GOCACHE_DIR"
+  else
+    rm -rf "$WARM_GOCACHE_DIR"
+  fi
+fi
+if [ -n "$DOCS_PID" ]; then
+  if ! wait "$DOCS_PID"; then
+    rm -rf packages/next/dist/docs
   fi
 fi
 

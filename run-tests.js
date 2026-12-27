@@ -1110,8 +1110,8 @@ async function main() {
       tests = tests.filter((_value, idx) => idx % groupTotal === groupPos - 1)
       console.log('Splitting without timings')
 
-      // Warn in CI that tests are not optimally distributed
-      if (process.env.GITHUB_ACTIONS) {
+      // Warn in CI when timing data was requested but unavailable
+      if (options.timings && process.env.GITHUB_ACTIONS) {
         core.warning(
           `Test timing data unavailable for group ${options.group}. Tests are being distributed round-robin, which may increase CI time. ` +
             `Consider checking KV store connectivity if this persists.`

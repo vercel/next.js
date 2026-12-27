@@ -149,6 +149,7 @@ case "$SUITE" in
       exit 1
     fi
     export VERCEL_CI_NEED_GO=1
+    export VERCEL_CI_NEED_DOCS=1
     exec bash scripts/vercel-ci/run-chromium-ubuntu.sh "$NODE_VER" bash scripts/vercel-ci/run-cache-components.sh dev "$1"
     ;;
   cache-components-prod)
@@ -157,6 +158,7 @@ case "$SUITE" in
       exit 1
     fi
     export VERCEL_CI_NEED_GO=1
+    export VERCEL_CI_WARM_GO_CACHE=1
     exec bash scripts/vercel-ci/run-chromium-ubuntu.sh "$NODE_VER" bash scripts/vercel-ci/run-cache-components.sh prod "$1"
     ;;
   turbopack-dev)
@@ -165,6 +167,7 @@ case "$SUITE" in
       exit 1
     fi
     export VERCEL_CI_NEED_GO=1
+    export VERCEL_CI_NEED_DOCS=1
     exec bash scripts/vercel-ci/run-chromium-ubuntu.sh "$NODE_VER" bash scripts/vercel-ci/run-turbopack.sh dev "$1"
     ;;
   turbopack-prod)
@@ -173,6 +176,7 @@ case "$SUITE" in
       exit 1
     fi
     export VERCEL_CI_NEED_GO=1
+    export VERCEL_CI_WARM_GO_CACHE=1
     exec bash scripts/vercel-ci/run-chromium-ubuntu.sh "$NODE_VER" bash scripts/vercel-ci/run-turbopack.sh prod "$1"
     ;;
   *)
