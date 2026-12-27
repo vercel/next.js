@@ -32,6 +32,7 @@ describe('next check instant', () => {
       waiting: [
         {
           fallback: 'Loading list',
+          ms: expect.any(Number),
           on: expect.arrayContaining([
             {
               name: 'getNotes',
@@ -54,8 +55,25 @@ describe('next check instant', () => {
     expect(result.cliOutput).toContain(
       'nothing changes on screen at a click on /list?tag=b until the data is there'
     )
-    expect(result.cliOutput).toContain('waits for getNotes')
+    expect(result.cliOutput).toMatch(/waits [\d.]+ m?s, (mostly )?for getNotes/)
     expect(result.cliOutput).toContain('give it a key')
+  }, 240_000)
+
+  it('says when the browser fills in the rest of the page', async () => {
+    const result = await check('/client')
+
+    expect(result.cliOutput).toContain('| Loading orders')
+    expect(result.cliOutput).toContain(
+      'Comes later, from code that runs in the browser: "Three orders"'
+    )
+    expect(result.cliOutput).not.toContain('the whole page is there')
+  }, 240_000)
+
+  it('loads the page when the one to come from redirects to it', async () => {
+    const result = await check('/steady', '--from', '/moved', '--json')
+    const [steady] = JSON.parse(result.cliOutput).routes
+
+    expect(steady.instant).toMatchObject({ from: null, changed: true })
   }, 240_000)
 
   it('shows a page behind a sign-in with the cookies it is given', async () => {

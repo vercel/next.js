@@ -1,5 +1,6 @@
 import path from 'node:path'
 import { mkdir, writeFile } from 'node:fs/promises'
+import { formatDuration } from '../shared/lib/format-duration'
 import type { Browser } from './next-check-browser'
 
 type Frame = {
@@ -12,6 +13,8 @@ type Frame = {
 type Waiting = {
   /** What stands in for the content until then: the text of the fallback. */
   fallback: string
+  /** How long, from the first thing it waited for to the last. */
+  ms: number
   /** What it waited for, longest first. Empty when React recorded nothing. */
   on: {
     /** The function or API that was awaited, such as `getNotes` or `cookies`. */
@@ -32,6 +35,11 @@ export type Instant = {
   /** A picture of the shell, relative to the working directory. */
   screenshot: string
   waiting: Waiting[]
+  /**
+   * Text that came later although nothing waited on the server: what the
+   * browser fetched, or put there in an effect. Absent when there was none.
+   */
+  later?: string[]
 }
 
 type Recorded = Omit<Waiting, 'on'> & {
@@ -54,12 +62,21 @@ export async function checkInstant(
     page.evaluate<string | null>('window.__nextCheckInstant.shell()')
   try {
     await page.addScript(`(${trackWaiting})()`)
-    const navigates = from.href !== url.href
-    if (!navigates) await page.hold(url.hostname)
-    await page.navigate(from)
-    await page.settled()
-    let before: string | null | undefined
+    let navigates = from.href !== url.href
     if (navigates) {
+      await page.navigate(from)
+      await page.settled()
+      // Where it ended up: a page can send its visitor on, such as `/` to a
+      // sign-in, and there is nothing to click when that is the target.
+      from = new URL(await page.evaluate<string>('location.href'))
+      navigates = placeOf(from) !== placeOf(url)
+    }
+    let before: string | null | undefined
+    if (!navigates) {
+      await page.hold(url.hostname)
+      await page.navigate(url)
+      await page.settled()
+    } else {
       before = await shell()
       if (before === null) return undefined
       await page.hold(url.hostname)
@@ -82,14 +99,18 @@ export async function checkInstant(
     const recorded = await page.evaluate<Recorded[]>(
       `window.__nextCheckInstant.waited(${!changed})`
     )
+    const end = recorded.length === 0 ? await shell() : null
+    const later = end === null ? [] : cameLater(text, end)
     return {
       from: navigates ? from.pathname + from.search : null,
       changed,
       shell: text,
       screenshot: path.relative(process.cwd(), file),
+      ...(later.length > 0 && { later }),
       waiting: await Promise.all(
-        recorded.map(async ({ fallback, on }) => ({
+        recorded.map(async ({ fallback, ms, on }) => ({
           fallback,
+          ms,
           on: await Promise.all(
             on.map(async ({ stack, ...awaited }) => {
               const source = await sourceOf(stack, url)
@@ -102,6 +123,17 @@ export async function checkInstant(
   } finally {
     await page.dispose()
   }
+}
+
+/** A page without what a redirect may add or drop: the final slash. */
+const placeOf = ({ pathname, search }: URL) =>
+  pathname.replace(/(.)\/$/, '$1') + search
+
+/** The lines of `end` that `shell` has not, a clock or a counter aside. */
+function cameLater(shell: string, end: string): string[] {
+  const withoutNumbers = (line: string) => line.replace(/\d+/g, '0')
+  const there = new Set(shell.split('\n').map(withoutNumbers))
+  return end.split('\n').filter((line) => !there.has(withoutNumbers(line)))
 }
 
 /** The first frame in the application's own code, as the dev server maps it. */
@@ -149,13 +181,13 @@ async function sourceOf(
 const SHELL_LINES = 12
 
 export function describeInstant(
-  { from, changed, shell, screenshot, waiting }: Instant,
+  { from, changed, shell, screenshot, waiting, later = [] }: Instant,
   target: string
 ): { summary: string; lines: string[] } {
   const when = from === null ? 'as it loads' : `at a click on ${from}`
-  const waits = waiting.flatMap(({ fallback, on: [longest] }) =>
+  const waits = waiting.flatMap(({ fallback, ms, on: [longest] }) =>
     longest
-      ? `${fallback ? `"${fallback}"` : changed ? 'A part with no text' : 'It'} waits for ${longest.name}, ${longest.ms} ms${longest.source ? ` (${longest.source})` : ''}`
+      ? `${fallback ? `"${fallback}"` : changed ? 'A part with no text' : 'It'} waits ${formatDuration(ms)}, ${ms > longest.ms * 1.2 ? 'mostly ' : ''}for ${longest.name}${longest.source ? ` (${longest.source})` : ''}`
       : []
   )
   if (!changed) {
@@ -171,7 +203,7 @@ export function describeInstant(
       ],
     }
   }
-  if (waiting.length === 0) {
+  if (waiting.length === 0 && later.length === 0) {
     return { summary: `the whole page is there ${when}`, lines: [] }
   }
   const lines = shell.split('\n')
@@ -186,9 +218,20 @@ export function describeInstant(
         : []),
       `Screenshot: ${screenshot}`,
       ...waits,
+      ...(later.length > 0
+        ? [
+            `Comes later, from code that runs in the browser: ${later
+              .slice(0, 3)
+              .map((line) => `"${shorten(line)}"`)
+              .join(', ')}${later.length > 3 ? ' …' : ''}`,
+          ]
+        : []),
     ],
   }
 }
+
+const shorten = (text: string) =>
+  text.length > 40 ? `${text.slice(0, 39)}…` : text
 
 /** Runs in the page, before its own scripts. */
 function trackWaiting() {
@@ -213,6 +256,7 @@ function trackWaiting() {
     _debugOwner?: any
     _debugInfo?: Info[] | null
   }
+  type Awaited = { name: string; start: number; end: number; stack: Frame[] }
   const SUSPENSE = 13
   const HOST_TEXT = 6
   // Boundaries of Next.js itself, around the metadata.
@@ -281,9 +325,9 @@ function trackWaiting() {
   /** `anywhere`: also what was waited for outside of a boundary. */
   function waited(anywhere: boolean) {
     const found = new Map(
-      pending.map((entry) => [entry.fiber, new Map<string, any>()] as const)
+      pending.map((entry) => [entry.fiber, [] as Awaited[]] as const)
     )
-    const visit = (fiber: Fiber | null, inside: Map<string, any> | null) => {
+    const visit = (fiber: Fiber | null, inside: Awaited[] | null) => {
       for (let each = fiber; each; each = each.sibling) {
         const here =
           found.get(each) ??
@@ -291,34 +335,47 @@ function trackWaiting() {
           inside
         for (const { awaited, stack } of here ? (each._debugInfo ?? []) : []) {
           if (!awaited || /^rsc stream$/i.test(awaited.name)) continue
-          const ms = Math.round(awaited.end - awaited.start)
-          if (ms < (here!.get(awaited.name)?.ms ?? 1)) continue
-          here!.set(awaited.name, {
+          here!.push({
             name: awaited.name || 'a promise',
-            ms,
+            start: awaited.start,
+            end: awaited.end,
             stack: (stack ?? awaited.stack ?? [])
               .slice(0, 5)
-              .map(([methodName, file, line1, column1]) => ({
-                methodName,
-                file,
-                line1,
-                column1,
-              })),
+              .map(
+                ([methodName, file, line1, column1]) =>
+                  ({ methodName, file, line1, column1 }) as Frame
+              ),
           })
         }
         visit(each.child, here)
       }
     }
-    const outside = new Map<string, any>()
+    const outside: Awaited[] = []
     visit(root(), anywhere ? outside : null)
-    const longest = (on: Map<string, any>) =>
-      [...on.values()].sort((a, b) => b.ms - a.ms).slice(0, 3)
-    return [
-      ...pending.map(({ fiber, fallback }) => ({
+    const describe = (fallback: string, awaited: Awaited[]) => {
+      awaited.sort((a, b) => a.start - b.start)
+      const end = Math.max(...awaited.map((each) => each.end))
+      const longest = new Map<string, any>()
+      awaited.forEach(({ name, stack, ...each }, index) => {
+        // React ends a `fetch` when the render it started in moves on, which
+        // can be long before it answers. The next thing that was awaited
+        // started when it had.
+        const until = Math.max(each.end, awaited[index + 1]?.start ?? end)
+        const ms = Math.round(until - each.start)
+        if (ms >= (longest.get(name)?.ms ?? 1))
+          longest.set(name, { name, ms, stack })
+      })
+      return {
         fallback,
-        on: longest(found.get(fiber)!),
-      })),
-      ...(outside.size > 0 ? [{ fallback: '', on: longest(outside) }] : []),
+        ms: awaited.length > 0 ? Math.round(end - awaited[0].start) : 0,
+        on: [...longest.values()].sort((a, b) => b.ms - a.ms).slice(0, 3),
+      }
+    }
+    return [
+      ...pending.map(({ fiber, fallback }) =>
+        describe(fallback, found.get(fiber)!)
+      ),
+      ...(outside.length > 0 ? [describe('', outside)] : []),
     ]
   }
 

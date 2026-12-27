@@ -4,22 +4,32 @@ import {
 } from '../client/components/app-router-headers'
 import { REQUEST_INSIGHTS_DEV_ENDPOINT } from '../shared/lib/constants'
 import { formatDuration } from '../shared/lib/format-duration'
-import {
-  SLOW_REQUEST_MS,
-  SLOW_WORK_MS,
-  getCompileAttribution,
-  getUniqueDisplayIds,
-  isRequestInsightsSnapshot,
-} from './next-request-insights'
+import type { RequestInsight } from '../shared/lib/request-insights'
+import { isRequestInsightsSnapshot } from './next-request-insights'
 
-export type SlowRequest = {
+type PageFetch = {
+  method: string
+  /** As Request Insights records it, with the values of the query redacted. */
+  url: string
+  /** From the start of the request for the page. */
+  startMs: number
+  durationMs: number
+  /** Absent when it got no response. */
+  status?: number
+  /**
+   * Whether a second request for the page made it again, or was answered from
+   * the cache. Absent when there was no second request to compare with.
+   */
+  again?: boolean
+  /** The fetch that had to answer before this one started. */
+  after?: string
+}
+
+export type PageRequests = {
   /** For `next experimental-request-insights get`. */
   requestId: string
-  durationMs: number
-  /** The part of it that was compiling, which a second request does not have. */
-  compileMs?: number
-  /** The slowest fetches made while it rendered, slowest first. */
-  fetches: { method?: string; url: string; durationMs: number }[]
+  /** What the page fetched while it rendered on the server, in order. */
+  fetches: PageFetch[]
 }
 
 /** Sent with a request so that Request Insights records it under this ID. */
@@ -29,13 +39,12 @@ export const requestIdHeaders = (requestId: string) => ({
 })
 
 /**
- * Finds the slow ones among the requests with these IDs. `undefined` when the
- * dev server does not record requests (`experimental.requestInsights`).
+ * What the dev server recorded, by the ID that was sent with each request.
+ * `undefined` when it does not record requests (`experimental.requestInsights`).
  */
-export async function findSlowRequests(
-  devServerUrl: URL,
-  requestIds: string[]
-): Promise<Map<string, SlowRequest> | undefined> {
+export async function readRequests(
+  devServerUrl: URL
+): Promise<Map<string, RequestInsight> | undefined> {
   let data: unknown
   try {
     const response = await fetch(
@@ -48,56 +57,105 @@ export async function findSlowRequests(
     return undefined
   }
   if (!isRequestInsightsSnapshot(data)) return undefined
-
-  const slow = new Map<string, SlowRequest>()
-  const displayIds = getUniqueDisplayIds(data.requests)
-  for (const id of requestIds) {
-    // The latest one: a redirect to the path with or without a trailing slash
-    // has the same ID as the response that follows it.
-    const request = data.requests.findLast(
-      ({ kind, htmlRequestId, durationMs }) =>
-        kind === 'request' && htmlRequestId === id && durationMs !== undefined
-    )
-    const durationMs = request?.durationMs ?? 0
-    if (!request || durationMs <= SLOW_REQUEST_MS) continue
-    const compile = getCompileAttribution(request)
-    if (
-      compile &&
-      compile.slowestWorkMs <= SLOW_WORK_MS &&
-      durationMs - compile.compileMs <= SLOW_REQUEST_MS
-    ) {
-      continue
-    }
-    slow.set(id, {
-      requestId: displayIds.get(request) ?? request.requestId,
-      durationMs: Math.round(durationMs),
-      ...(compile && { compileMs: Math.round(compile.compileMs) }),
-      fetches: request.fetches
-        .map(({ method, url = '', durationMs: took = 0 }) => ({
-          method,
-          url,
-          durationMs: Math.round(took),
-        }))
-        .filter((each) => each.durationMs > SLOW_WORK_MS)
-        .sort((a, b) => b.durationMs - a.durationMs)
-        .slice(0, 3),
-    })
-  }
-  return slow
+  // The latest one of an ID: a redirect to the path with or without a trailing
+  // slash has the same ID as the response that follows it.
+  return new Map(
+    data.requests
+      .filter(({ kind }) => kind === 'request')
+      .map((request) => [request.htmlRequestId, request])
+  )
 }
 
-export function describeSlowRequest({
-  durationMs,
-  compileMs,
-  fetches,
-}: SlowRequest): { summary: string; lines: string[] } {
+const CACHED = 'hit'
+const keyOf = ({ method = 'GET', url = '' }: RequestInsight['fetches'][0]) =>
+  `${method} ${url}`
+
+export function describePageRequests(
+  first: RequestInsight,
+  second: RequestInsight | undefined
+): PageRequests {
+  const repeated = (second?.fetches ?? [])
+    .filter(({ cacheStatus }) => cacheStatus !== CACHED)
+    .map(keyOf)
+  const made = [...first.fetches].sort(
+    (a, b) => (a.startTime ?? 0) - (b.startTime ?? 0)
+  )
+  return {
+    requestId: first.requestId,
+    fetches: made.map((each, index) => {
+      const start = each.startTime ?? first.startTime
+      // The last one to answer before this one started.
+      const before = made
+        .slice(0, index)
+        .filter(({ startTime = 0, durationMs = 0 }) => {
+          return startTime + durationMs <= start
+        })
+        .sort(
+          (a, b) =>
+            (b.startTime ?? 0) +
+            (b.durationMs ?? 0) -
+            (a.startTime ?? 0) -
+            (a.durationMs ?? 0)
+        )[0]
+      const at = repeated.indexOf(keyOf(each))
+      if (at !== -1) repeated.splice(at, 1)
+      return {
+        method: each.method ?? 'GET',
+        url: each.url ?? '',
+        startMs: Math.round(start - first.startTime),
+        durationMs: Math.round(each.durationMs ?? 0),
+        ...(each.statusCode && { status: each.statusCode }),
+        ...(second && { again: at !== -1 }),
+        ...(before && { after: keyOf(before) }),
+      }
+    }),
+  }
+}
+
+const FETCH_LINES = 8
+
+export function printableRequests({ fetches }: PageRequests): {
+  summary: string
+  lines: string[]
+} {
+  if (fetches.length === 0) {
+    return {
+      summary:
+        'no fetch while it rendered: what it shows is cached, or read without fetch',
+      lines: [],
+    }
+  }
+  const again = fetches.filter((each) => each.again).length
+  const took =
+    Math.max(...fetches.map((each) => each.startMs + each.durationMs)) -
+    Math.min(...fetches.map((each) => each.startMs))
   return {
     summary:
-      `the server took ${formatDuration(durationMs)}` +
-      (compileMs ? `, ${formatDuration(compileMs)} of it compiling` : ''),
-    lines: fetches.map(
-      ({ method = 'GET', url, durationMs: took }) =>
-        `${formatDuration(took)}  ${method} ${url}`
-    ),
+      `${fetches.length} ${fetches.length === 1 ? 'fetch' : 'fetches'} while it rendered, ${formatDuration(took)}` +
+      (fetches.some((each) => each.again !== undefined)
+        ? `. A second visit ${again === 0 ? 'makes none of them again' : again === fetches.length ? `makes ${again === 1 ? 'it' : 'them all'} again` : `makes ${again} of them again`}`
+        : ''),
+    lines: [
+      ...fetches
+        .slice(0, FETCH_LINES)
+        .map(
+          ({ method, url, durationMs, status, again: repeats, after }, index) =>
+            [
+              `${formatDuration(durationMs)}  ${method} ${url}`,
+              status !== undefined && status >= 400 && `answered ${status}`,
+              // Only when they differ: the summary has said it otherwise.
+              again > 0 &&
+                again < fetches.length &&
+                (repeats ? 'on every visit' : 'cached after the first'),
+              after !== undefined &&
+                `once ${index > 0 && after === `${fetches[index - 1].method} ${fetches[index - 1].url}` ? 'the one above' : after} had answered`,
+            ]
+              .filter(Boolean)
+              .join(', ')
+        ),
+      ...(fetches.length > FETCH_LINES
+        ? [`… ${fetches.length - FETCH_LINES} more`]
+        : []),
+    ],
   }
 }
