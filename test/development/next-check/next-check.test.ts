@@ -329,6 +329,11 @@ describe('next check', () => {
       'app/blocking is not a check, a path or the directory of the application.'
     )
 
+    // The name of a check can follow the paths.
+    const after = await next.runCommand(['check', '/streaming', 'errors'])
+    expect(after.code).toBe(0)
+    expect(after.cliOutput).toMatch(/✓ \/streaming {2}200/)
+
     const typo = await next.runCommand(['check', 'streaming'])
     expect(typo.code).toBe(2)
     expect(typo.cliOutput).toContain(
@@ -387,6 +392,41 @@ describe('next check', () => {
     )
     expect(result.cliOutput).not.toMatch(/✓ \/moved/)
     // A redirect is not a page to open in a browser.
+  })
+
+  it('opens a page with the cookies it is given, and never prints their values', async () => {
+    const signedOut = await next.runCommand(['check', 'errors', '/account'])
+    expect(signedOut.cliOutput).toMatch(/- \/account {2}307 redirects to/)
+    expect(signedOut.cliOutput).toContain(
+      'If it needs a signed-in user: next check errors /account --cookie "<name>=<value>"'
+    )
+
+    const signedIn = await next.runCommand([
+      'check',
+      'errors',
+      '/account',
+      '/throws',
+      '--cookie',
+      'session=s3cr3t',
+      '--cookie',
+      'team=x',
+    ])
+    expect(signedIn.cliOutput).toMatch(/✓ \/account {2}200/)
+    // The command for a finding names the cookies without their values.
+    expect(signedIn.cliOutput).toContain('--cookie "session=<value>"')
+    expect(signedIn.cliOutput).not.toContain('s3cr3t')
+
+    const invalid = await next.runCommand([
+      'check',
+      '/account',
+      '--cookie',
+      'secret-value',
+    ])
+    expect(invalid.code).toBe(2)
+    expect(invalid.cliOutput).toContain(
+      'Pass a cookie as --cookie "name=value".'
+    )
+    expect(invalid.cliOutput).not.toContain('secret-value')
   })
 
   it('says how to use the command when no path is given', async () => {
