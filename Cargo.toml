@@ -91,20 +91,55 @@ debug = true
 
 # Size-optimized crates: determined via `cargo bloat --release --crates -p next-napi-bindings`.
 # Wasmtime/cranelift crates are used by the SWC plugin transform system.
+[profile.release.package.browserslist-data]
+opt-level = "s"
+
 [profile.release.package.browserslist-rs]
+opt-level = "s"
+
+[profile.release.package.chrono]
+opt-level = "s"
+
+[profile.release.package.cranelift-bforest]
 opt-level = "s"
 
 [profile.release.package.cranelift-codegen]
 opt-level = "s"
 
+[profile.release.package.cranelift-entity]
+opt-level = "s"
+
+[profile.release.package.cranelift-frontend]
+opt-level = "s"
+
+[profile.release.package.cssparser]
+opt-level = "s"
+
+[profile.release.package.gif]
+opt-level = "s"
+
 [profile.release.package.handlebars]
+opt-level = "s"
+
+[profile.release.package.hyper]
+opt-level = "s"
+
+[profile.release.package.hyper-rustls]
+opt-level = "s"
+
+[profile.release.package.hyper-util]
+opt-level = "s"
+
+[profile.release.package.image]
+opt-level = "s"
+
+[profile.release.package.image-webp]
 opt-level = "s"
 
 [profile.release.package.lightningcss]
 opt-level = "s"
 
-# The vendored napi glue for lightningcss; size-optimized like `lightningcss` itself.
-[profile.release.package.turbopack-lightningcss-napi]
+[profile.release.package.lzma-rust2]
 opt-level = "s"
 
 [profile.release.package.markdown]
@@ -113,16 +148,58 @@ opt-level = "s"
 [profile.release.package.mdxjs]
 opt-level = "s"
 
+[profile.release.package.modularize_imports]
+opt-level = "s"
+
+[profile.release.package.moxcms]
+opt-level = "s"
+
+[profile.release.package.parcel_selectors]
+opt-level = "s"
+
+[profile.release.package.pest]
+opt-level = "s"
+
+[profile.release.package.png]
+opt-level = "s"
+
+[profile.release.package.pxfm]
+opt-level = "s"
+
 [profile.release.package.regalloc2]
 opt-level = "s"
 
 [profile.release.package.regex-syntax]
 opt-level = "s"
 
+[profile.release.package.regress]
+opt-level = "s"
+
 [profile.release.package.reqwest]
 opt-level = "s"
 
+[profile.release.package.rustls]
+opt-level = "s"
+
+[profile.release.package.rustls-webpki]
+opt-level = "s"
+
+[profile.release.package.styled_components]
+opt-level = "s"
+
 [profile.release.package.styled_jsx]
+opt-level = "s"
+
+[profile.release.package.swc_css_codegen]
+opt-level = "s"
+
+[profile.release.package.swc_css_compat]
+opt-level = "s"
+
+[profile.release.package.swc_css_minifier]
+opt-level = "s"
+
+[profile.release.package.swc_css_parser]
 opt-level = "s"
 
 [profile.release.package.swc_css_prefixer]
@@ -134,10 +211,34 @@ opt-level = "s"
 [profile.release.package.swc_ecma_compat_es2015]
 opt-level = "s"
 
+[profile.release.package.swc_ecma_compat_es2016]
+opt-level = "s"
+
+[profile.release.package.swc_ecma_compat_es2017]
+opt-level = "s"
+
+[profile.release.package.swc_ecma_compat_es2018]
+opt-level = "s"
+
+[profile.release.package.swc_ecma_compat_es2019]
+opt-level = "s"
+
+[profile.release.package.swc_ecma_compat_es2020]
+opt-level = "s"
+
+[profile.release.package.swc_ecma_compat_es2021]
+opt-level = "s"
+
 [profile.release.package.swc_ecma_compat_es2022]
 opt-level = "s"
 
+[profile.release.package.swc_ecma_compat_regexp]
+opt-level = "s"
+
 [profile.release.package.swc_ecma_preset_env]
+opt-level = "s"
+
+[profile.release.package.swc_ecma_react_compiler]
 opt-level = "s"
 
 [profile.release.package.swc_ecma_transforms_module]
@@ -146,16 +247,98 @@ opt-level = "s"
 [profile.release.package.swc_ecma_transforms_proposal]
 opt-level = "s"
 
+[profile.release.package.swc_emotion]
+opt-level = "s"
+
+[profile.release.package.swc_fork_react_compiler]
+opt-level = "s"
+
+[profile.release.package.swc_fork_react_compiler_ast]
+opt-level = "s"
+
+[profile.release.package.swc_fork_react_compiler_diagnostics]
+opt-level = "s"
+
+[profile.release.package.swc_fork_react_compiler_hir]
+opt-level = "s"
+
+[profile.release.package.swc_fork_react_compiler_inference]
+opt-level = "s"
+
+[profile.release.package.swc_fork_react_compiler_lowering]
+opt-level = "s"
+
+[profile.release.package.swc_fork_react_compiler_optimization]
+opt-level = "s"
+
+[profile.release.package.swc_fork_react_compiler_reactive_scopes]
+opt-level = "s"
+
+[profile.release.package.swc_fork_react_compiler_ssa]
+opt-level = "s"
+
+[profile.release.package.swc_fork_react_compiler_typeinference]
+opt-level = "s"
+
+[profile.release.package.swc_fork_react_compiler_utils]
+opt-level = "s"
+
+[profile.release.package.swc_fork_react_compiler_validation]
+opt-level = "s"
+
 [profile.release.package.swc_plugin_backend_wasmtime]
 opt-level = "s"
 
 [profile.release.package.swc_plugin_runner]
 opt-level = "s"
 
+[profile.release.package.swc_relay]
+opt-level = "s"
+
+[profile.release.package.tokio-rustls]
+opt-level = "s"
+
+[profile.release.package.turbopack-analyze]
+opt-level = "s"
+
+[profile.release.package.turbopack-go]
+opt-level = "s"
+
+[profile.release.package.turbopack-image]
+opt-level = "s"
+
+# The vendored napi glue for lightningcss; size-optimized like `lightningcss` itself.
+[profile.release.package.turbopack-lightningcss-napi]
+opt-level = "s"
+
+[profile.release.package.turbopack-trace-server]
+opt-level = "s"
+
+[profile.release.package.wasi-common]
+opt-level = "s"
+
+[profile.release.package.wasm-encoder]
+opt-level = "s"
+
+[profile.release.package.wasmparser]
+opt-level = "s"
+
 [profile.release.package.wasmtime]
 opt-level = "s"
 
+[profile.release.package.wasmtime-environ]
+opt-level = "s"
+
 [profile.release.package.wasmtime-internal-cranelift]
+opt-level = "s"
+
+[profile.release.package.wast]
+opt-level = "s"
+
+[profile.release.package.wat]
+opt-level = "s"
+
+[profile.release.package.zune-jpeg]
 opt-level = "s"
 
 [workspace.dependencies]
@@ -294,11 +477,15 @@ indexmap = "2.14.0"
 indoc = "2.0.0"
 itertools = "0.10.5"
 libc = "0.2.186"
-lightningcss = { version = "1.0.0-alpha.72", features = [
+# Disable default features (`bundler`, `nodejs`, `sourcemap`) and omit `browserslist`:
+# `turbopack-css` resolves browserslist queries via the workspace `browserslist-rs` crate
+# instead of pulling in a duplicate older `browserslist-rs`/`browserslist-data` (~2 MiB),
+# and nothing in the workspace uses `lightningcss`'s standalone CSS bundler.
+lightningcss = { version = "1.0.0-alpha.72", default-features = false, features = [
   "serde",
   "visitor",
   "into_owned",
-  "browserslist",
+  "sourcemap",
 ] }
 lz4_flex = { version = "0.14.0", default-features = false, features = [
   "std",
