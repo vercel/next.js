@@ -20,7 +20,11 @@ describe('next upgrade CLI config loading', () => {
   })
 
   beforeEach(async () => {
-    rootDir = await mkdtemp(join(tmpdir(), 'next-upgrade-config-cli-'))
+    // Canonicalize the temp directory upfront so Windows 8.3 short paths
+    // (e.g. RUNNER~1) and macOS /var symlinks match process.cwd() consistently.
+    rootDir = await realpath(
+      await mkdtemp(join(tmpdir(), 'next-upgrade-config-cli-'))
+    )
     callerDir = join(rootDir, 'caller')
     appDir = join(rootDir, 'app')
     await mkdir(callerDir, { recursive: true })
@@ -49,14 +53,14 @@ describe('next upgrade CLI config loading', () => {
   })
 
   function buildUserEnv(): NodeJS.ProcessEnv {
-    const env: NodeJS.ProcessEnv = {
+    const env: Record<string, string | undefined> = {
       ...process.env,
       NEXT_TELEMETRY_DISABLED: '1',
       __NEXT_UPGRADE_EXPECTED_CLI_VERSION: nextVersion,
     }
     delete env.NODE_ENV
     delete env.NEXT_RUNTIME
-    return env
+    return env as NodeJS.ProcessEnv
   }
 
   it('keeps cwd and NODE_ENV across async next.config awaits and preserves unset NODE_ENV in @next/env initialEnv', async () => {
@@ -129,12 +133,18 @@ process.on('exit', () => {
     const realCallerDir = await realpath(callerDir)
 
     const configProbe = JSON.parse(await readFile(configProbePath, 'utf8'))
-    expect(configProbe.before).toEqual({
+    expect({
+      ...configProbe.before,
+      cwd: await realpath(configProbe.before.cwd),
+    }).toEqual({
       cwd: realAppDir,
       nodeEnv: 'production',
       marker: 'ok',
     })
-    expect(configProbe.after).toEqual({
+    expect({
+      ...configProbe.after,
+      cwd: await realpath(configProbe.after.cwd),
+    }).toEqual({
       cwd: realAppDir,
       nodeEnv: 'production',
       marker: 'ok',
@@ -147,7 +157,10 @@ process.on('exit', () => {
     )
 
     const exitProbe = JSON.parse(await readFile(exitProbePath, 'utf8'))
-    expect(exitProbe).toEqual({
+    expect({
+      ...exitProbe,
+      cwd: await realpath(exitProbe.cwd),
+    }).toEqual({
       cwd: realCallerDir,
       beforeReset: undefined,
       dotenvBeforeReset: 'kept',
@@ -209,7 +222,10 @@ process.on('exit', () => {
     )
 
     const exitProbe = JSON.parse(await readFile(exitProbePath, 'utf8'))
-    expect(exitProbe).toEqual({
+    expect({
+      ...exitProbe,
+      cwd: await realpath(exitProbe.cwd),
+    }).toEqual({
       cwd: await realpath(callerDir),
       afterReset: undefined,
     })
