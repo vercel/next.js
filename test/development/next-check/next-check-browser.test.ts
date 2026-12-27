@@ -188,7 +188,8 @@ describe('next check browser', () => {
       '--json',
     ])
 
-    expect(result.code).toBe(0)
+    // No page was seen, so nothing passed.
+    expect(result.code).toBe(1)
     const json = JSON.parse(result.stdout)
     expect(json.browser).toBe('no page')
     expect(json.browserMs).toBeUndefined()
