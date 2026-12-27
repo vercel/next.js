@@ -1,4 +1,4 @@
-import type { AsyncLocalStorage } from 'async_hooks'
+import type { AsyncLocalStorage, AsyncResource } from 'async_hooks'
 
 const sharedAsyncLocalStorageNotAvailableError = new Error(
   'Invariant: AsyncLocalStorage accessed in runtime where it is not available'
@@ -222,12 +222,72 @@ export function getOrCreateGlobalAsyncLocalStorage<Store extends {}>(
   return (globalStore[key] = createAsyncLocalStorage<Store>())
 }
 
+const NODE_ASYNC_HOOKS_SYMBOL = Symbol.for('@next/node-async-hooks')
+
+type NodeAsyncHooksEntry = {
+  AsyncLocalStorage: typeof AsyncLocalStorage
+  AsyncResource: typeof AsyncResource
+}
+
+// Reuse Node's AsyncResource directly when node-environment-baseline registered
+// it for the active AsyncLocalStorage, avoiding AsyncResource.bind()'s
+// per-call Object.defineProperties overhead and Node 20–24 accessor retention.
+function getFastAsyncResource(
+  GlobalAsyncLocalStorage: typeof AsyncLocalStorage
+): typeof AsyncResource | undefined {
+  const entry = (
+    globalThis as typeof globalThis & {
+      [NODE_ASYNC_HOOKS_SYMBOL]?: NodeAsyncHooksEntry
+    }
+  )[NODE_ASYNC_HOOKS_SYMBOL]
+  return entry && entry.AsyncLocalStorage === GlobalAsyncLocalStorage
+    ? entry.AsyncResource
+    : undefined
+}
+
+export type CapturedAsyncContext =
+  | AsyncResource
+  | (<R, TArgs extends any[]>(fn: (...args: TArgs) => R, ...args: TArgs) => R)
+
+export function captureAsyncContext(): CapturedAsyncContext {
+  const GlobalAsyncLocalStorage = getGlobalAsyncLocalStorage()
+  if (GlobalAsyncLocalStorage) {
+    const FastAsyncResource = getFastAsyncResource(GlobalAsyncLocalStorage)
+    if (FastAsyncResource) {
+      return new FastAsyncResource('bound-anonymous-fn')
+    }
+    return GlobalAsyncLocalStorage.snapshot()
+  }
+  return function (fn: any, ...args: any[]) {
+    return fn(...args)
+  }
+}
+
+export function runInCapturedAsyncContext<R>(
+  captured: CapturedAsyncContext,
+  fn: () => R
+): R {
+  if (typeof captured === 'function') {
+    return captured(fn)
+  }
+  return captured.runInAsyncScope(fn)
+}
+
 export function bindSnapshot<T extends (...args: any[]) => any>(
   // WARNING: Don't pass a named function to this argument! See: https://github.com/facebook/react/pull/34911
   fn: T
 ): T {
   const GlobalAsyncLocalStorage = getGlobalAsyncLocalStorage()
   if (GlobalAsyncLocalStorage) {
+    if (typeof fn === 'function') {
+      const FastAsyncResource = getFastAsyncResource(GlobalAsyncLocalStorage)
+      if (FastAsyncResource) {
+        const resource = new FastAsyncResource(fn.name || 'bound-anonymous-fn')
+        return function (this: unknown, ...args: unknown[]) {
+          return resource.runInAsyncScope(fn, this, ...args)
+        } as T
+      }
+    }
     return GlobalAsyncLocalStorage.bind(fn)
   }
   return FakeAsyncLocalStorage.bind(fn)
@@ -239,6 +299,16 @@ export function createSnapshot(): <R, TArgs extends any[]>(
 ) => R {
   const GlobalAsyncLocalStorage = getGlobalAsyncLocalStorage()
   if (GlobalAsyncLocalStorage) {
+    const FastAsyncResource = getFastAsyncResource(GlobalAsyncLocalStorage)
+    if (FastAsyncResource) {
+      const resource = new FastAsyncResource('bound-anonymous-fn')
+      return function <R, TArgs extends any[]>(
+        fn: (...args: TArgs) => R,
+        ...args: TArgs
+      ): R {
+        return resource.runInAsyncScope(fn, undefined, ...args)
+      }
+    }
     return GlobalAsyncLocalStorage.snapshot()
   }
   return function (fn: any, ...args: any[]) {
