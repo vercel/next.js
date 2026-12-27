@@ -24,6 +24,10 @@ describe('not-found-without-root-layout with compound pageExtensions', () => {
         }
       `,
       'app/[lang]/page.page.js': `
+        export function generateStaticParams() {
+          return [{ lang: 'en' }]
+        }
+
         export default function Page() {
           return <div>Hello</div>
         }
