@@ -76,6 +76,13 @@ describe('next check instant', () => {
     expect(steady.instant).toMatchObject({ from: null, changed: true })
   }, 240_000)
 
+  it('loads the page when the one to come from leaves for another origin', async () => {
+    const result = await check('/steady', '--from', '/away', '--json')
+    const [steady] = JSON.parse(result.cliOutput).routes
+
+    expect(steady.instant).toMatchObject({ from: null, changed: true })
+  }, 240_000)
+
   it('shows a page behind a sign-in with the cookies it is given', async () => {
     const result = await check('/account', '--cookie', 'session=ada', '--json')
     const [account] = JSON.parse(result.cliOutput).routes

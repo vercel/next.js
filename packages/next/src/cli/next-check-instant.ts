@@ -67,9 +67,10 @@ export async function checkInstant(
       await page.navigate(from)
       await page.settled()
       // Where it ended up: a page can send its visitor on, such as `/` to a
-      // sign-in, and there is nothing to click when that is the target.
+      // sign-in, and there is nothing to click when that is the target. Another
+      // origin has no link to it and is not told about it.
       from = new URL(await page.evaluate<string>('location.href'))
-      navigates = placeOf(from) !== placeOf(url)
+      navigates = from.origin === url.origin && placeOf(from) !== placeOf(url)
     }
     let before: string | null | undefined
     if (!navigates) {
@@ -80,9 +81,15 @@ export async function checkInstant(
       before = await shell()
       if (before === null) return undefined
       await page.hold(url.hostname)
-      await page.evaluate(
-        `window.__nextCheckInstant.go(${JSON.stringify(url.pathname + url.search)})`
+      // The page can have left for another origin since.
+      const went = await page.evaluate<boolean>(
+        `location.origin === ${JSON.stringify(url.origin)} && (window.__nextCheckInstant.go(${JSON.stringify(url.pathname + url.search)}), true)`
       )
+      if (!went) {
+        navigates = false
+        before = undefined
+        await page.navigate(url)
+      }
       await page.settled()
     }
     const text = await shell()
