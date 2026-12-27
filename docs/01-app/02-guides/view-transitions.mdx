@@ -62,11 +62,11 @@ import { ViewTransition } from 'react'
 
 ### Step 1: Morph a thumbnail into a hero image
 
-The gallery displays photos in a grid. Clicking a photo opens a detail page with a larger version of the same image. Without transitions, the thumbnail disappears and the hero appears. Nothing connects them visually. The user has to scan the detail page to confirm they clicked the right photo.
+When you click a thumbnail, it expands into the full-size image on the detail page. To create this **shared element morph**, wrap both images in `<ViewTransition>` with the same `name`.
 
-In motion design, when an object persists across a cut, it communicates continuity. The viewer understands they are looking at the same thing, not a replacement. This is the most important transition pattern: **shared element morphing**.
+The full-size image must render in the same commit as the navigation. A previous visit or a completed prefetch can make it available in time. If a Suspense fallback appears first, React can't pair the images. The full-size image can still [animate in](#step-2-animate-loading-states-with-suspense-reveals) when it appears.
 
-Wrap both the grid thumbnail and the detail hero in `<ViewTransition>` with the same `name`:
+> **Good to know**: With [Partial Prefetching](/docs/app/guides/adopting-partial-prefetching), a default link to `/photo/2` can reuse the App Shell from `/photo/1` without fetching photo 2, even if you prerender both pages with [`generateStaticParams`](/docs/app/api-reference/functions/generate-static-params). Set [`prefetch={true}`](/docs/app/api-reference/components/link#prefetch) on each thumbnail link to prefetch cached content for that URL.
 
 ```tsx filename="components/photo-grid.tsx"
 import { ViewTransition } from 'react'
@@ -79,7 +79,12 @@ function PhotoGrid({ photos }) {
       {photos.map((photo) => (
         <Link key={photo.id} href={`/photo/${photo.id}`} prefetch={true}>
           <ViewTransition name={`photo-${photo.id}`}>
-            <Image src={photo.src} alt={photo.title} />
+            <Image
+              src={photo.src}
+              alt={photo.title}
+              className="aspect-[4/3] h-auto w-full object-cover"
+              sizes="(max-width: 1024px) 100vw, 1024px"
+            />
           </ViewTransition>
         </Link>
       ))}
@@ -98,49 +103,57 @@ async function PhotoContent({ params }) {
 
   return (
     <ViewTransition name={`photo-${photo.id}`}>
-      <div style={{ position: 'relative', aspectRatio: '3 / 2' }}>
-        <Image src={photo.src} alt={photo.title} fill />
-      </div>
+      <Image
+        data-photo-detail
+        src={photo.src}
+        alt={photo.title}
+        className="h-auto w-full max-w-5xl"
+        sizes="(max-width: 1024px) 100vw, 1024px"
+      />
     </ViewTransition>
   )
 }
 ```
 
-The `name` prop creates identity. React finds elements with the same name on the old and new pages, then animates between their size and position automatically. No additional props are needed for the morph to work.
+Prefetching the page doesn't guarantee the browser has downloaded the full-size image. Both views use the same statically imported image and [`sizes`](/docs/app/api-reference/components/image#sizes) so the browser can reuse the optimized file. This can increase the download size of the thumbnails.
 
-Clicking a thumbnail scales and moves it from its grid cell to the hero slot. Returning to the gallery with a `<Link href="/" prefetch={true}>` reverses the morph.
-
-The full-size image must render in the same commit as the navigation. If a Suspense fallback appears first, React can't pair the images. The image can still [animate in](#step-2-animate-loading-states-with-suspense-reveals) when it appears.
-
-> **Good to know**: With [Partial Prefetching](/docs/app/guides/adopting-partial-prefetching), a default link to `/photo/2` can reuse the App Shell from `/photo/1` without fetching photo 2, even if [`generateStaticParams`](/docs/app/api-reference/functions/generate-static-params) prerenders both pages. Set [`prefetch={true}`](/docs/app/api-reference/components/link#prefetch) on each thumbnail link to prefetch cached content for that URL. The prefetch needs to finish before navigation for the morph to play.
+Returning to the gallery with a `<Link href="/" prefetch={true}>` reverses the morph.
 
 #### Customizing the morph animation
 
-The morph works without any CSS. To customize it, add `share="morph"` together with `default="none"`. The `share` prop assigns the `morph` class to the view transition, which you can target with CSS pseudo-elements. For example, to soften the morph mid-flight with a [`blur`](https://developer.mozilla.org/en-US/docs/Web/CSS/filter-function/blur) keyframe:
+Matching names are enough for the default morph. To customize it, add `share="morph"` and `default="none"` to both `<ViewTransition>` components:
 
 ```tsx
 <ViewTransition name={`photo-${photo.id}`} share="morph" default="none">
-  <Image src={photo.src} alt={photo.title} />
+  {/* Thumbnail or full-size image */}
 </ViewTransition>
 ```
 
-Add the same props to both Step 1 snippets (`photo-grid.tsx` and `photo-content.tsx`). `default="none"` keeps each named image from running its own crossfade on every unrelated transition. Without it, every named `<ViewTransition>` animates whenever any transition runs on the page. When you add `default="none"` to a named pair, keep the explicit `share`. With `default="none"` and no `share` prop, the pair silently stops morphing.
+`share="morph"` assigns the `morph` class to the transition. `default="none"` prevents unrelated transitions from animating each image. Keep the explicit `share` prop when you set `default="none"`, or the pair won't morph.
+
+By default, the browser crossfades the two snapshots as they move. If the thumbnail crops a portrait, the overlapping snapshots can look blurry. To keep the photo sharp, show only the full-size snapshot and use `object-fit: cover` to change the crop as the frame resizes.
 
 ```css filename="app/globals.css"
 ::view-transition-group(.morph) {
   animation-duration: 400ms;
+  overflow: clip;
 }
-::view-transition-image-pair(.morph) {
-  animation-name: via-blur;
+
+/* The destination page is in the DOM during the animation. */
+:root:has([data-photo-detail])::view-transition-old(.morph),
+:root:not(:has([data-photo-detail]))::view-transition-new(.morph) {
+  display: none;
 }
-@keyframes via-blur {
-  30% {
-    filter: blur(3px);
-  }
+
+::view-transition-old(.morph),
+::view-transition-new(.morph) {
+  animation: none;
+  height: 100%;
+  object-fit: cover;
 }
 ```
 
-The blur hides pixel-level interpolation artifacts during the transition. At 400ms, the morph is slow enough to register but fast enough to feel direct.
+The `data-photo-detail` attribute tells the CSS which snapshot to hide: the old thumbnail when opening a photo, or the new thumbnail when returning to the grid. The snapshots render in an overlay, so apply `overflow: clip` to the moving group to keep the photo inside its frame.
 
 ### Step 2: Animate loading states with Suspense reveals
 
