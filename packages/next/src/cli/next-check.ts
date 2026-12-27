@@ -226,6 +226,7 @@ export async function nextCheck(
   if (child) process.once('exit', stop)
   let chromium: ReturnType<typeof launchBrowser> | undefined
   let result: CheckResult
+  let devServerUrl: URL
   try {
     const ready = existing
       ? { url: existing, state: 'running' as const }
@@ -238,6 +239,7 @@ export async function nextCheck(
     // still waits for the server's own findings.
     if (executable) chromium = launchBrowser(executable)
     const server = await ready
+    devServerUrl = server.url
     const cookies = cookieHeader(options.cookie)
     if (cookies.cookie) chromium?.useCookies(server.url.origin, cookies.cookie)
     result = await checkRoutes(
@@ -279,6 +281,7 @@ export async function nextCheck(
         .join(' ')
     printResult(
       result,
+      devServerUrl,
       only,
       options.width ?? LAYOUT_WIDTHS,
       command,
@@ -1764,8 +1767,18 @@ function errorText(error: CheckError): string {
 // How many of the app's other routes are named.
 const ROUTES_SHOWN = 5
 
+type Status = 'ERROR' | 'WARNING' | 'INFO' | 'OK'
+
+const STATUS_COLOR: Record<Status, (text: string) => string> = {
+  ERROR: red,
+  WARNING: yellow,
+  INFO: (text) => text,
+  OK: green,
+}
+
 function printResult(
   result: CheckResult,
+  devServerUrl: URL,
   only: CheckName | undefined,
   widths: number[],
   /** A command to run next, for one check or for all of them. */
@@ -1777,114 +1790,154 @@ function printResult(
     console.log(
       withoutTerminalControls(text).replace(/^(?=.)/gm, ' '.repeat(indent))
     )
-  print(bold('\nnext check'))
+  const errors: string[] = []
+  const warnings: string[] = []
+  // Every check has one line of the same form, with its own status: what a
+  // line is about never depends on the lines around it.
+  const row = (
+    status: Status,
+    name: string,
+    text: string,
+    where = 'the whole project'
+  ) => {
+    if (status === 'ERROR') errors.push(`${name} on ${where}`)
+    if (status === 'WARNING') warnings.push(`${name} on ${where}`)
+    print(
+      `${STATUS_COLOR[status](status.padEnd(8))} ${name.padEnd(10)} ${text}`,
+      2
+    )
+  }
+  // The finding is printed in full. This is for after it is fixed.
+  const again = (check: CheckName, paths: string[]) =>
+    only === undefined &&
+    print(`After a fix, run only this check: ${command(check, paths)}`, 4)
+
+  print(
+    result.devServer === 'started'
+      ? 'Dev server: none was running, so one was started for this check. It is stopped again.'
+      : `Dev server: ${devServerUrl.origin}, already running.`
+  )
 
   for (const r of result.routes) {
     if (r.redirect !== undefined && r.errors.length === 0) {
       print(
-        `${yellow('-')} ${r.route}  ${r.status} redirects to ${r.redirect}, not checked`
+        `\n${bold(r.route)}  ${r.status}, redirects to ${r.redirect}. Not checked.`
       )
       if (!withCookies) {
         print(
           `If it needs a signed-in user: ${command(only, [r.route])} --cookie "<name>=<value>"`,
-          4
+          2
         )
       }
       continue
     }
     if (r.skipped !== undefined) {
-      print(`${yellow('-')} ${r.route}  skipped, ${r.skipped}`)
+      print(`\n${bold(r.route)}  Not checked: ${r.skipped}`)
       continue
     }
-    const failed =
-      r.errors.length > 0 ||
-      r.validation === 'failed' ||
-      r.validation === 'pending' ||
-      r.status === null ||
-      r.status >= 500
-    // Something to look at that is not an error: it does not fail the check.
-    const noted = (r.layout ?? []).length > 0
-    print(
-      `${failed ? red('✗') : noted ? yellow('!') : green('✓')} ${label(r)}  ${r.status ?? 'request failed'}`
-    )
-    // A line for each finding, with the command that looks at only that again.
-    // What was looked at and is fine shares one line: a result is read whole
-    // when it is short.
-    const row = (name: string, text: string) =>
-      print(`${name.padEnd(10)} ${text}`, 2)
-    const fine: string[] = []
-    const clean = (name: string, text: string, short = name) => {
-      if (only === undefined) fine.push(short)
-      else row(name, text)
-    }
-    const again = (check: CheckName) =>
-      only === undefined &&
-      print(`Check again: ${command(check, [r.route])}`, 4)
-
+    print(`\n${bold(label(r))}  ${r.status ?? 'request failed'}`)
     const serverErrors = r.errors.filter((e) => e.source !== 'browser')
-    const errorsText = [
-      serverErrors.length === 0 ? 'none' : `${serverErrors.length} found`,
-      r.validation !== undefined &&
-        `Cache Components validation: ${r.validation === 'pending' ? 'still running, so this route is not checked yet. Run the check again' : r.validation}`,
-    ]
-      .filter(Boolean)
-      .join('. ')
-    if (serverErrors.length > 0) row('errors', errorsText)
-    else if (r.validation === undefined) clean('errors', errorsText)
-    else if (r.validation === 'passed' && only === undefined)
-      fine.push('errors', 'Cache Components validation')
-    else row('errors', errorsText)
+
+    row(
+      serverErrors.length > 0 ||
+        r.validation === 'failed' ||
+        r.validation === 'pending' ||
+        r.status === null ||
+        r.status >= 500
+        ? 'ERROR'
+        : 'OK',
+      'errors',
+      [
+        serverErrors.length === 0
+          ? 'No server errors.'
+          : `${count(serverErrors.length, 'error')}.`,
+        r.validation === 'pending'
+          ? 'Cache Components validation is still running, so this page is not checked yet. Run the check again.'
+          : r.validation !== undefined &&
+            `Cache Components validation ${r.validation}.`,
+      ]
+        .filter(Boolean)
+        .join(' '),
+      r.route
+    )
     for (const e of serverErrors) print(errorText(e), 4)
-    if (serverErrors.length > 0 || r.validation === 'pending') again('errors')
-    if (r.rendering) row('rendering', RENDERINGS[r.rendering])
+    if (serverErrors.length > 0 || r.validation === 'pending')
+      again('errors', [r.route])
+    if (r.rendering) row('INFO', 'rendering', RENDERINGS[r.rendering])
 
     if (result.browser === 'checked' && r.browser) {
       const browserErrors = r.errors.filter((e) => e.source === 'browser')
-      const warnings = r.warnings ?? []
+      const consoleWarnings = r.warnings ?? []
       const found = [
         browserErrors.length > 0 && count(browserErrors.length, 'error'),
-        warnings.length > 0 && count(warnings.length, 'console warning'),
+        consoleWarnings.length > 0 &&
+          count(consoleWarnings.length, 'console warning'),
       ].filter(Boolean)
-      if (found.length > 0) row('browser', found.join(', '))
-      else clean('browser', 'no hydration errors, client errors or warnings')
+      row(
+        browserErrors.length > 0
+          ? 'ERROR'
+          : consoleWarnings.length > 0
+            ? 'WARNING'
+            : 'OK',
+        'browser',
+        found.length > 0
+          ? `${found.join(', ')}.`
+          : 'No hydration errors, client errors or console warnings.',
+        r.route
+      )
       for (const e of browserErrors) print(errorText(e), 4)
-      for (const w of warnings) print(`Warning: ${w}`, 4)
-      if (browserErrors.length + warnings.length > 0) again('browser')
+      for (const w of consoleWarnings) print(`Warning: ${w}`, 4)
+      if (found.length > 0) again('browser', [r.route])
     }
 
     if (r.layout) {
       const moved = describeMoved(r.layout)
-      if (moved.length > 0) {
-        row(
-          'layout',
-          `${moved.length === 1 ? 'something moves' : `${moved.length} things move`} while the page loads`
-        )
-      } else {
-        clean(
-          'layout',
-          `nothing moves while the page loads, at ${widths.join(' and ')} px wide`,
-          `layout at ${widths.join(' and ')} px wide`
-        )
-      }
+      row(
+        moved.length > 0 ? 'WARNING' : 'OK',
+        'layout',
+        moved.length > 0
+          ? 'Content that is already on screen moves while the page loads.'
+          : `Nothing moves while the page loads, in a window ${widths.join(' and ')} px wide.`,
+        r.route
+      )
       for (const { cause, lines } of moved) {
         print(cause, 4)
         for (const line of lines) print(line, 6)
       }
-      if (moved.length > 0) again('layout')
+      if (moved.length > 0) {
+        const fallbacks = r.layout.some(({ causes }) =>
+          causes.some(({ fallback }) => fallback !== undefined)
+        )
+        print(
+          `${fallbacks ? 'Give the fallback the size of its content' : 'Keep the space free from the start'}: https://nextjs.org/docs/app/guides/streaming#cls-cumulative-layout-shift`,
+          4
+        )
+        again('layout', [r.route])
+      }
     }
-    if (fine.length > 0) row('ok', fine.join(', '))
   }
-  for (const message of result.buildErrors)
-    print(`${red('✗')} build error\n${message}`)
-  for (const e of result.otherErrors) print(`${red('✗')} ${errorText(e)}`)
+  if (
+    result.buildErrors.length +
+      result.otherErrors.length +
+      result.configErrors.length >
+    0
+  )
+    print(`\n${bold('Whole project')}`)
+  for (const message of result.buildErrors) {
+    row('ERROR', 'build', 'The code does not compile.')
+    print(message, 4)
+  }
+  for (const e of result.otherErrors) {
+    row('ERROR', 'errors', 'An error outside of the pages that were checked.')
+    print(errorText(e), 4)
+  }
   for (const { message } of result.configErrors) {
     // The first paragraph says what to set. The rest is in the link and in
     // the output of `next dev`.
     const [what, ...rest] = message.split(/\n\s*\n/)
     const link = rest.findLast((text) => text.startsWith('Learn more'))
-    print(
-      `${yellow('-')} next.config warning: ${what}${link ? `\n  ${link}` : ''}`
-    )
+    row('WARNING', 'config', what)
+    if (link) print(link, 4)
   }
 
   if (result.browser === 'not found' || result.browser === 'failed') {
@@ -1902,9 +1955,21 @@ function printResult(
       `\nNot checked: ${count(others, 'other route')}, ${result.notChecked.slice(0, ROUTES_SHOWN).join(' ')}${others > ROUTES_SHOWN ? ' …' : ''}`
     )
   }
+  // What to act on, in one place: a long result is often read from its end.
+  print(
+    [
+      errors.length > 0
+        ? `\n${red(count(errors.length, 'error'))}: ${errors.join(', ')}.`
+        : '\nNo errors.',
+      warnings.length > 0 &&
+        `${count(warnings.length, 'warning')}: ${warnings.join(', ')}.`,
+    ]
+      .filter(Boolean)
+      .join(' ')
+  )
   if (!result.ok) {
     print(
-      `\n${red('Errors found.')} After fixing them: ${command(
+      `After fixing, check everything again: ${command(
         undefined,
         result.routes.map((r) => r.route)
       )}`

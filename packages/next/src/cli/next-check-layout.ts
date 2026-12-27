@@ -130,7 +130,7 @@ function describeChange({ fallback, content, side, from, to }: Change): string {
   if (content === undefined) {
     return from === null
       ? `was not there at first, then took ${inPixels(to, side)}`
-      : `went from ${from} to ${inPixels(to, side)}`
+      : `it went from ${from} to ${inPixels(to, side)}`
   }
   const arrived =
     to === 0
@@ -170,7 +170,7 @@ export function describeMoved(
             : describeChange(change)
         )
         .join('; '),
-      `moves ${shown.join(', ')}${rest > 0 ? ` and ${rest} more` : ''}`,
+      `${changes.length > 0 ? 'moves' : 'these move:'} ${shown.join(', ')}${rest > 0 ? ` and ${rest} more` : ''}`,
     ]
       .filter(Boolean)
       .join('. This ')
@@ -181,7 +181,8 @@ export function describeMoved(
   return [...causes].map(([cause, lines]) => ({
     cause: cause || 'What pushed these was not found',
     lines: [...lines].map(
-      ([line, widths]) => `${widths.join(' and ')} px wide: ${line}.`
+      ([line, widths]) =>
+        `In a window ${widths.join(' and ')} px wide, ${line}.`
     ),
   }))
 }

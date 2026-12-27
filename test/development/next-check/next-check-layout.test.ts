@@ -32,19 +32,30 @@ describe('next check layout', () => {
     expect(layout('/moves')).toEqual(
       [390, 1280].map((width) => ({
         width,
-        elements: ['<button#save> "Save" in Page', '<p> "Below" in Page'],
-        down: 40,
-        right: 0,
-        cause: {
-          element: expect.stringMatching(/^<ul#notes> .* in Notes$/),
-          from: 20,
-          to: 60,
-        },
+        // The boundary, with what it showed first and what came in its place.
+        causes: [
+          {
+            element: '<Suspense> in Page',
+            source: expect.stringMatching(/^app[\\/]moves[\\/]page\.tsx:21$/),
+            fallback: '<p> "Loading notes"',
+            content: expect.stringMatching(/^<ul#notes> /),
+            side: 'height',
+            from: 20,
+            to: 60,
+          },
+        ],
+        elements: [
+          { element: '<button#save> "Save" in Page', down: 40, right: 0 },
+          { element: '<p> "Below" in Page', down: 40, right: 0 },
+        ],
       }))
     )
     // The space that is kept is right for a wide window only.
     expect(layout('/phone')).toEqual([
-      expect.objectContaining({ width: 390, down: 40 }),
+      expect.objectContaining({
+        width: 390,
+        elements: [expect.objectContaining({ down: 40 })],
+      }),
     ])
     expect(layout('/steady')).toEqual([])
   }, 240_000)
@@ -56,13 +67,30 @@ describe('next check layout', () => {
     expect(tall.layout).toEqual([])
   }, 240_000)
 
+  it('finds what moves content sideways, and what the browser changes itself', async () => {
+    const result = await check('/sideways', '/grows', '--width', '390')
+
+    expect(result.code).toBe(0)
+    expect(result.cliOutput).toContain(
+      'is 30 px wide, the content <span#badge> "3 notes" is 90 px wide. This moves <button#menu> "Menu" in Page 60 px right.'
+    )
+    // No boundary to name: the element that grew, where it is written.
+    expect(result.cliOutput).toMatch(
+      /<div#banner> "Back online" in Banner \(app[\\/]grows[\\/]page\.tsx:\d+\)\n +In a window 390 px wide, it went from 10 to 50 px high\. This moves <h1> "Status" in Page 40 px down\./
+    )
+    expect(result.cliOutput).toContain(
+      '2 warnings: layout on /sideways, layout on /grows.'
+    )
+  }, 240_000)
+
   it('loads the page at the widths it is given', async () => {
     const result = await check('/phone', '--width', '700', '--width', '1000')
     expect(result.code).toBe(0)
-    expect(result.cliOutput).toContain(
-      'At 700 px wide, <button#save> "Save" in Page moved 20 px down'
+    expect(result.cliOutput).toMatch(
+      /WARNING +layout .*\n +<Suspense> in Page \(app[\\/]phone[\\/]page\.tsx:\d+\)\n +In a window 700 px wide, the fallback <div> "Loading notes" is \d+ px high, the content <div#notes> .* is \d+ px high\. This moves <button#save> "Save" in Page 20 px down/
     )
-    expect(result.cliOutput).not.toContain('1000 px wide,')
+    expect(result.cliOutput).toContain('Give the fallback the size')
+    expect(result.cliOutput).not.toContain('1000 px wide')
 
     const wrong = await check('/phone', '--width', 'wide')
     expect(wrong.code).toBe(2)
@@ -75,7 +103,14 @@ describe('next check layout', () => {
 
     expect(account).toMatchObject({ route: '/account', status: 200 })
     expect(account.layout).toEqual(
-      [390, 1280].map((width) => expect.objectContaining({ width, down: 40 }))
+      [390, 1280].map((width) =>
+        expect.objectContaining({
+          width,
+          elements: expect.arrayContaining([
+            expect.objectContaining({ down: 40 }),
+          ]),
+        })
+      )
     )
   }, 240_000)
 })
