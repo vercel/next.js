@@ -2421,6 +2421,42 @@ async fn directory_tree_to_entrypoints_internal_untraced(
 
         let mut modules = directory_tree.modules.clone();
 
+        // Determine if we enable the global not-found feature.
+        let is_global_not_found_enabled = *is_global_not_found_enabled.await?;
+        let use_global_not_found =
+            is_global_not_found_enabled || modules.global_not_found.is_some();
+
+        if modules.layout.is_none()
+            && !use_global_not_found
+            && let Some(not_found_file) = &modules.not_found
+        {
+            let not_found_ext = not_found_file
+                .file_name()
+                .strip_prefix("not-found")
+                .unwrap_or_default();
+            let global_not_found = app_dir.join(&format!("global-not-found{not_found_ext}"))?;
+            DirectoryTreeIssue {
+                severity: IssueSeverity::Warning,
+                app_dir: not_found_file.clone(),
+                message: StyledString::Line(vec![
+                    StyledString::Text(rcstr!("Detected ")),
+                    StyledString::Code(not_found_file.path.clone()),
+                    StyledString::Text(rcstr!(" without a root layout in ")),
+                    StyledString::Code(app_dir.path.clone()),
+                    StyledString::Text(rcstr!(
+                        ". Next.js wraps unmatched 404 responses in a minimal built-in "
+                    )),
+                    StyledString::Code(rcstr!("<html><body>")),
+                    StyledString::Text(rcstr!(" layout without lang/dir attributes. Use ")),
+                    StyledString::Code(global_not_found.path),
+                    StyledString::Text(rcstr!(" instead to customize the root 404 document.")),
+                ])
+                .resolved_cell(),
+            }
+            .resolved_cell()
+            .emit();
+        }
+
         // fill in the default modules for the not-found entrypoint
         if modules.layout.is_none() {
             modules.layout = Some(
@@ -2461,11 +2497,6 @@ async fn directory_tree_to_entrypoints_internal_untraced(
 
         // Next.js has this logic in "collect-app-paths", where the root not-found page
         // is considered as its own entry point.
-
-        // Determine if we enable the global not-found feature.
-        let is_global_not_found_enabled = *is_global_not_found_enabled.await?;
-        let use_global_not_found =
-            is_global_not_found_enabled || modules.global_not_found.is_some();
 
         let not_found_root_modules = modules.without_leaves();
         let not_found_tree = AppPageLoaderTree {

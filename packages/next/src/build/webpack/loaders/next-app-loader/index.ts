@@ -195,7 +195,7 @@ async function createTreeCodeFromPath(
   treeCode: string
   rootLayout: string | undefined
   globalError: string
-  globalNotFound: string | undefined
+  globalNotFound: string
 }> {
   const splittedPath = pagePath.split(/[\\/]/, 1)
   const isNotFoundRoute = page === UNDERSCORE_NOT_FOUND_ROUTE_ENTRY
@@ -206,9 +206,7 @@ async function createTreeCodeFromPath(
 
   let rootLayout: string | undefined
   let globalError: string = defaultGlobalErrorPath
-  let globalNotFound: string | undefined = isGlobalNotFoundEnabled
-    ? defaultGlobalNotFoundPath
-    : undefined
+  let globalNotFound: string = defaultNotFoundPath
 
   const pageOrDefaultFileNames = new Set(
     pageExtensions.flatMap((extension) => [
@@ -481,9 +479,7 @@ async function createTreeCodeFromPath(
       )
 
       // Resolve global-* convention files at the root layer
-      if (!isRootLayer) {
-        filePaths.delete(GLOBAL_NOT_FOUND_FILE_TYPE)
-      } else {
+      if (isRootLayer) {
         const resolvedGlobalErrorPath = await resolver(
           `${appDirPrefix}/${GLOBAL_ERROR_FILE_TYPE}`
         )
@@ -491,16 +487,18 @@ async function createTreeCodeFromPath(
           globalError = resolvedGlobalErrorPath
         }
 
-        const resolvedGlobalNotFoundPath = await resolver(
-          `${appDirPrefix}/${GLOBAL_NOT_FOUND_FILE_TYPE}`
-        )
-        if (resolvedGlobalNotFoundPath) {
-          globalNotFound = resolvedGlobalNotFoundPath
-          filePaths.set(GLOBAL_NOT_FOUND_FILE_TYPE, globalNotFound)
-        } else if (isGlobalNotFoundEnabled) {
+        // TODO(global-not-found): remove this flag assertion condition
+        //  once global-not-found is stable
+        if (isGlobalNotFoundEnabled) {
+          const resolvedGlobalNotFoundPath = await resolver(
+            `${appDirPrefix}/${GLOBAL_NOT_FOUND_FILE_TYPE}`
+          )
+          if (resolvedGlobalNotFoundPath) {
+            globalNotFound = resolvedGlobalNotFoundPath
+          }
           // Add global-not-found to root layer's filePaths, so that it's always available,
           // by default it's the built-in global-not-found.js
-          filePaths.set(GLOBAL_NOT_FOUND_FILE_TYPE, defaultGlobalNotFoundPath)
+          filePaths.set(GLOBAL_NOT_FOUND_FILE_TYPE, globalNotFound)
         }
       }
 
@@ -546,21 +544,17 @@ async function createTreeCodeFromPath(
         }
       }
 
-      const hasGlobalNotFoundFile = definedFilePaths.some(
-        ([type]) => type === GLOBAL_NOT_FOUND_FILE_TYPE
-      )
-      const useGlobalNotFound = isGlobalNotFoundEnabled || hasGlobalNotFoundFile
-
       if (!rootLayout) {
         const layoutPath = definedFilePaths.find(
           ([type]) => type === 'layout'
         )?.[1]
         rootLayout = layoutPath
 
-        // When `global-not-found` is not used, we insert a default layout if
-        // no root layout is present.
+        // When `global-not-found` is disabled, we insert a default layout if
+        // root layout is presented. This logic and the default layout will be removed
+        // once `global-not-found` is stabilized.
         if (
-          !useGlobalNotFound &&
+          !isGlobalNotFoundEnabled &&
           isDefaultNotFound &&
           !layoutPath &&
           !rootLayout
@@ -588,7 +582,7 @@ async function createTreeCodeFromPath(
       // If it's root not found page, set not-found boundary as children page
       if (isNotFoundRoute) {
         if (normalizedParallelKey === 'children') {
-          const matchedGlobalNotFound = useGlobalNotFound
+          const matchedGlobalNotFound = isGlobalNotFoundEnabled
             ? (definedFilePaths.find(
                 ([type]) => type === GLOBAL_NOT_FOUND_FILE_TYPE
               )?.[1] ?? defaultGlobalNotFoundPath)
@@ -653,9 +647,10 @@ async function createTreeCodeFromPath(
       }
 
       // For 404 route
-      // if global-not-found is active, remove root layout for /_not-found,
+      // if global-not-found is in definedFilePaths, remove root layout for /_not-found,
       // and change it to global-not-found route.
-      if (isNotFoundRoute && useGlobalNotFound) {
+      // TODO: remove this once global-not-found is stable.
+      if (isNotFoundRoute && isGlobalNotFoundEnabled) {
         definedFilePaths = definedFilePaths.filter(
           ([type]) => type !== 'layout'
         )
@@ -914,6 +909,12 @@ const nextAppLoader: AppLoader = async function nextAppLoader() {
     !!loaderOptions.explicitParallelRouteChildren
   const strictRouteMatching = !!loaderOptions.strictRouteMatching
   const isFinalRouteMatcher = !!loaderOptions.isFinalRouteMatcher
+
+  // Update FILE_TYPES on the very top-level of the loader
+  if (!isGlobalNotFoundEnabled) {
+    // @ts-expect-error this delete is only necessary while experimental
+    delete FILE_TYPES['global-not-found']
+  }
 
   // TODO(as-any): pre-existing cast, not yet reviewed
   // eslint-disable-next-line @next/internal/no-as-any
@@ -1249,7 +1250,9 @@ const nextAppLoader: AppLoader = async function nextAppLoader() {
   })
 
   const isGlobalNotFoundPath =
-    page === UNDERSCORE_NOT_FOUND_ROUTE_ENTRY && !!treeCodeResult.globalNotFound
+    page === UNDERSCORE_NOT_FOUND_ROUTE_ENTRY &&
+    !!treeCodeResult.globalNotFound &&
+    isGlobalNotFoundEnabled
 
   const isAppErrorRoute = page === UNDERSCORE_GLOBAL_ERROR_ROUTE_ENTRY
 
