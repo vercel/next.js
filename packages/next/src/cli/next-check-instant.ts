@@ -283,6 +283,8 @@ async function sourceOf(
 }
 
 const SHELL_LINES = 12
+/** How many parts, and how many things they wait for, are printed. */
+const LATER_PARTS = 3
 /** How many of the pages a page links to are looked at for a link back. */
 const LINKED_PAGES = 3
 /** A page that never comes to rest is not waited for at each look for a link. */
@@ -315,7 +317,7 @@ export function describeInstant({
       ? 'as it loads'
       : link
         ? `at a click on ${from}`
-        : `at a navigation from ${from}, which has no link to it`
+        : `at a navigation from ${from}, which has no link to it,`
   const reason = ({ ms, on }: Waiting) => {
     const [longest] = on
     if (!longest) return ''
@@ -325,12 +327,27 @@ export function describeInstant({
     const inUrl = on.find(({ name }) => URL_DATA.has(name))
     return ` It waits ${formatDuration(ms)}, ${ms > longest.ms * 1.2 ? 'mostly ' : ''}for ${at(longest)}${inUrl && inUrl !== longest ? `, after ${at(inUrl)}` : ''}.`
   }
-  const part = (each: Waiting) => {
-    const { content, fallback } = each
-    return `Comes later: ${content ? `"${shorten(content)}"` : 'a part with no text'}${fallback ? `, in place of "${shorten(fallback)}"` : ''}.${reason(each)}`
+  // A large page can have many parts that wait for the same thing, so that is
+  // said once. What takes longest is first, and `--json` has all of them.
+  const groups = new Map<string, Waiting[]>()
+  for (const each of [...waiting].sort((x, y) => y.ms - x.ms)) {
+    const [longest] = each.on
+    const key = longest ? `${longest.name} ${longest.source}` : ''
+    groups.set(key, [...(groups.get(key) ?? []), each])
   }
+  const group = (parts: Waiting[]) => {
+    const texts = parts.slice(0, LATER_PARTS).map(({ content, fallback }) => {
+      const text = content ? `"${shorten(content)}"` : 'a part with no text'
+      return fallback ? `${text}, in place of "${shorten(fallback)}"` : text
+    })
+    const rest = parts.length - texts.length
+    return `Comes later: ${texts.join('; ')}${rest > 0 ? `; and ${rest} more` : ''}.${reason(parts[0]).replace(' It waits', parts.length > 1 ? ' They wait up to' : ' It waits')}`
+  }
+  const restGroups = [...groups.values()].slice(LATER_PARTS).flat().length
   const names = new Set(waiting.flatMap(({ on }) => on.map(({ name }) => name)))
-  const reasons = waiting.flatMap((each) => reason(each).trim() || [])
+  const reasons = waiting
+    .flatMap((each) => reason(each).trim() || [])
+    .slice(0, LATER_PARTS)
   if (blocking === 'allowed') {
     return {
       summary: `the page waits for its data ${when}, as its instant = false allows`,
@@ -374,7 +391,12 @@ export function describeInstant({
         ? [`| … ${lines.length - SHELL_LINES} more lines`]
         : []),
       `Screenshot: ${screenshot}`,
-      ...waiting.map(part),
+      ...[...groups.values()].slice(0, LATER_PARTS).map(group),
+      ...(restGroups > 0
+        ? [
+            `${restGroups} more ${restGroups === 1 ? 'part comes' : 'parts come'} later. --json lists all.`,
+          ]
+        : []),
       ...(later.length > 0
         ? [
             `Comes later: ${later
