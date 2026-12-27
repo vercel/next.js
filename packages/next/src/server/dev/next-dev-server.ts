@@ -1,3 +1,5 @@
+import { NEXT_REQUEST_ID_HEADER } from '../../client/components/app-router-headers'
+import { getValidatedDevRequestId } from '../lib/dev-request-id'
 import type { FindComponentsResult, NodeRequestHandler } from '../next-server'
 import type { LoadComponentsReturnType } from '../load-components'
 import type { Options as ServerOptions } from '../next-server'
@@ -798,14 +800,6 @@ export default class DevServer extends Server {
                 `Page "${page}" is missing exported function "generateStaticParams()", which is required with "output: export" config. See more info here: https://nextjs.org/docs/messages/generate-static-params`
               )
             }
-
-            if (
-              !prerenderedRoutes.some((item) => item.pathname === urlPathname)
-            ) {
-              throw new Error(
-                `Page "${page}" is missing param "${pathname}" in "generateStaticParams()", which is required with "output: export" config.`
-              )
-            }
           }
         }
 
@@ -825,6 +819,15 @@ export default class DevServer extends Server {
           ...res.value,
           staticPaths: prerenderedRoutes?.map((route) => route.pathname),
         }
+
+        // A path this route generated before and no longer does is not one
+        // of its paths: `next check` reads the first one from the manifest.
+        const stalePaths =
+          paramMatching === undefined
+            ? (this.staticPathsCache.get(pathname)?.staticPaths ?? []).filter(
+                (stale) => !value.staticPaths?.includes(stale)
+              )
+            : []
 
         if (
           paramMatching === undefined &&
@@ -846,6 +849,9 @@ export default class DevServer extends Server {
           )
           const existingManifest: PrerenderManifest =
             JSON.parse(rawExistingManifest)
+          for (const stale of stalePaths) {
+            delete existingManifest.routes[stale]
+          }
           for (const staticPath of value.staticPaths || []) {
             // TODO(as-any): pre-existing cast, not yet reviewed
             // eslint-disable-next-line @next/internal/no-as-any
@@ -885,7 +891,35 @@ export default class DevServer extends Server {
           if (updatedManifest !== rawExistingManifest) {
             fs.writeFileSync(prerenderManifestPath, updatedManifest)
           }
+        } else if (stalePaths.length > 0) {
+          // The route generates no paths now: the ones it wrote before go.
+          const prerenderManifestPath = pathJoin(
+            this.distDir,
+            PRERENDER_MANIFEST
+          )
+          const existingManifest: PrerenderManifest = JSON.parse(
+            fs.readFileSync(prerenderManifestPath, 'utf8')
+          )
+          for (const stale of stalePaths) {
+            delete existingManifest.routes[stale]
+          }
+          fs.writeFileSync(
+            prerenderManifestPath,
+            JSON.stringify(existingManifest, null, 2)
+          )
         }
+        // After the paths are written: a request for the pattern itself is
+        // how `next check` finds the paths the route does generate.
+        if (
+          isAppPath &&
+          this.nextConfig.output === 'export' &&
+          !prerenderedRoutes?.some((item) => item.pathname === urlPathname)
+        ) {
+          throw new Error(
+            `Page "${page}" is missing param "${pathname}" in "generateStaticParams()", which is required with "output: export" config.`
+          )
+        }
+
         this.staticPathsCache.set(pathname, value)
 
         // Since generateStaticParams runs in the background, the
@@ -918,6 +952,14 @@ export default class DevServer extends Server {
       })
 
     if (result) {
+      // A request for the pattern itself (e.g. /blog/[slug]) is how
+      // next check discovers static paths. Finish updating the manifest
+      // before it reads it. Real paths keep stale-while-revalidate.
+      if (
+        urlPathname === pathname &&
+        getValidatedDevRequestId(requestHeaders[NEXT_REQUEST_ID_HEADER])
+      )
+        return (await nextInvoke) ?? result
       return result
     }
     return nextInvoke as NonNullable<typeof result>

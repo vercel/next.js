@@ -1,0 +1,420 @@
+import { nextTestSetup } from 'e2e-utils'
+import { retry } from 'next-test-utils'
+import path from 'path'
+
+const partialPrefetchingWarning =
+  'Set `partialPrefetching` to either `true` or `false`.'
+
+describe('next check', () => {
+  const { next } = nextTestSetup({
+    files: path.join(__dirname, 'fixture'),
+    // The fixture omits partialPrefetching to exercise its config warning.
+    env: { __NEXT_PARTIAL_PREFETCHING: 'false' },
+  })
+
+  beforeAll(async () => {
+    // The dev server writes its lockfile, which next check finds it by, once
+    // it has handled a request.
+    await next.fetch('/')
+    await retry(async () => {
+      expect(await next.hasFile('.next/dev/lock')).toBe(true)
+    })
+  })
+
+  it('starts a temporary server and releases it before the next check', async () => {
+    await next.stop()
+    try {
+      for (const route of ['/streaming', '/blog/hello']) {
+        const result = await next.runCommand([
+          'check',
+          'errors',
+          route,
+          '--json',
+        ])
+        expect(result.code).toBe(0)
+        expect(JSON.parse(result.stdout)).toMatchObject({
+          devServer: 'started',
+          routes: [{ route, status: 200, errors: [], validation: 'passed' }],
+        })
+      }
+    } finally {
+      await next.start()
+    }
+  })
+
+  it('reports the errors of each path given and exits with an error', async () => {
+    const result = await next.runCommand([
+      'check',
+      'errors',
+      '/',
+      '/streaming',
+      '/blocking',
+      '/throws',
+      '/blog/[slug]',
+      '/users/[id]',
+    ])
+
+    expect(result.code).toBe(1)
+    expect(result.cliOutput).toMatch(/✓ \/ {2}200/)
+    expect(result.cliOutput).toMatch(/✓ \/streaming {2}200/)
+    // A blocking route answers 200: only dev validation reports it.
+    expect(result.cliOutput).toMatch(/✗ \/blocking {2}200/)
+    expect(result.cliOutput).toContain(
+      'Next.js encountered uncached data during prerendering'
+    )
+    expect(result.cliOutput).toMatch(/app[\\/]blocking[\\/]page\.tsx:\d+:\d+/)
+    expect(result.cliOutput).toContain('Cache Components validation: failed')
+    expect(result.cliOutput).toMatch(/✗ \/throws {2}500/)
+    // A Route Handler is not a page: it is not requested.
+    expect(result.cliOutput).not.toContain('/feed')
+    expect(result.cliOutput).toContain('Thrown while rendering')
+    // A dynamic route is requested with a path from generateStaticParams.
+    expect(result.cliOutput).toMatch(
+      /✓ \/blog\/\[slug\] \(\/blog\/hello\) {2}200/
+    )
+    expect(result.cliOutput).toMatch(/- \/users\/\[id\] {2}skipped/)
+    expect(result.cliOutput).toContain(
+      "After fixing them: next check / /streaming /blocking /throws '/blog/[slug]' '/users/[id]'"
+    )
+  })
+
+  it('checks the routes it is given', async () => {
+    const result = await next.runCommand([
+      'check',
+      'errors',
+      '/streaming',
+      '/throws',
+      '/blog/hello',
+      '--json',
+    ])
+
+    expect(result.code).toBe(1)
+    expect(JSON.parse(result.cliOutput).routes).toEqual([
+      {
+        route: '/streaming',
+        status: 200,
+        errors: [],
+        validation: 'passed',
+      },
+      {
+        route: '/throws',
+        status: 500,
+        errors: [
+          {
+            name: 'Error',
+            message: 'Thrown while rendering',
+            stack: expect.stringMatching(
+              /app[\\/]throws[\\/]page\.tsx:\d+:\d+/
+            ),
+          },
+        ],
+      },
+      {
+        route: '/blog/hello',
+        status: 200,
+        errors: [],
+        validation: 'passed',
+      },
+    ])
+  })
+
+  it('checks one route and reports it as JSON', async () => {
+    const result = await next.runCommand([
+      'check',
+      'errors',
+      '/streaming',
+      '--json',
+    ])
+
+    expect(result.code).toBe(0)
+    expect(JSON.parse(result.cliOutput)).toEqual({
+      ok: true,
+      devServer: 'running',
+      routes: [
+        {
+          route: '/streaming',
+          status: 200,
+          errors: [],
+          validation: 'passed',
+        },
+      ],
+      buildErrors: [],
+      configErrors: [
+        expect.objectContaining({
+          message: expect.stringContaining(partialPrefetchingWarning),
+        }),
+      ],
+      otherErrors: [],
+      notChecked: [
+        '/',
+        '/blocking',
+        '/blocking-allowed',
+        '/blog/[slug]',
+        '/throws',
+        '/users/[id]',
+      ],
+    })
+  })
+
+  it('prints config warnings without failing a healthy route', async () => {
+    const result = await next.runCommand(['check', 'errors', '/streaming'])
+
+    expect(result.code).toBe(0)
+    expect(result.cliOutput).toContain('next.config warning:')
+    expect(result.cliOutput).toContain(partialPrefetchingWarning)
+  })
+
+  it('checks a dynamic route without generateStaticParams when given a path', async () => {
+    const result = await next.runCommand([
+      'check',
+      'errors',
+      '/users/1',
+      '--json',
+    ])
+
+    expect(result.code).toBe(0)
+    expect(JSON.parse(result.cliOutput).routes).toEqual([
+      {
+        route: '/users/1',
+        status: 200,
+        errors: [],
+        validation: 'passed',
+      },
+    ])
+  })
+
+  it('fails a path that no route of the app serves', async () => {
+    const result = await next.runCommand(['check', 'errors', '/does-not-exist'])
+    expect(result.code).toBe(1)
+    expect(result.cliOutput).toContain('/does-not-exist  404')
+    expect(result.cliOutput).toContain('The app has no page at this path.')
+  })
+
+  it('does not request a path that resolves to another host', async () => {
+    const result = await next.runCommand([
+      'check',
+      'errors',
+      '//example.com/',
+      '--json',
+    ])
+
+    expect(result.code).toBe(1)
+    expect(JSON.parse(result.cliOutput).routes).toEqual([
+      { route: '//example.com/', status: null, errors: [] },
+    ])
+  })
+
+  it('does not report an error again that an earlier check reported', async () => {
+    await next.runCommand(['check', 'errors', '/throws'])
+    const result = await next.runCommand([
+      'check',
+      'errors',
+      '/streaming',
+      '--json',
+    ])
+
+    expect(JSON.parse(result.cliOutput).otherErrors).toEqual([])
+  })
+
+  it('reports the errors of a rewritten path under the path that was asked for', async () => {
+    const result = await next.runCommand([
+      'check',
+      'errors',
+      '/streaming',
+      '/rewritten',
+      '--json',
+    ])
+
+    expect(result.code).toBe(1)
+    const output = JSON.parse(
+      result.cliOutput.slice(result.cliOutput.indexOf('{'))
+    )
+    expect(output.otherErrors).toEqual([])
+    expect(output.routes).toEqual([
+      {
+        route: '/streaming',
+        status: 200,
+        errors: [],
+        validation: 'passed',
+      },
+      {
+        route: '/rewritten',
+        servedBy: '/throws',
+        status: 500,
+        errors: [
+          expect.objectContaining({
+            message: 'Thrown while rendering',
+            stack: expect.stringMatching(
+              /app[\\/]throws[\\/]page\.tsx:\d+:\d+/
+            ),
+          }),
+        ],
+      },
+    ])
+  })
+
+  it('checks the route a rewritten path renders, under the path that was asked for', async () => {
+    const result = await next.runCommand([
+      'check',
+      'errors',
+      '/post/hello?ref=home',
+    ])
+
+    expect(result.code).toBe(0)
+    expect(result.cliOutput).toContain(
+      '/post/hello?ref=home (rewritten to /blog/[slug])  200'
+    )
+    // The route the path rendered is not listed as left out.
+    expect(result.cliOutput).not.toContain('/blog/[slug],')
+  })
+
+  it('checks a pattern with the path it generates now, not one it generated before', async () => {
+    const page = 'app/blog/[slug]/page.tsx'
+    const before = await next.runCommand(['check', 'errors', '/blog/[slug]'])
+    expect(before.cliOutput).toContain('(/blog/hello)')
+    await next.patchFile(
+      page,
+      (content) => content.replace("slug: 'hello'", "slug: 'renamed'"),
+      async () => {
+        await retry(async () => {
+          const after = await next.runCommand([
+            'check',
+            'errors',
+            '/blog/[slug]',
+          ])
+          expect(after.cliOutput).toContain('(/blog/renamed)')
+        }, 30_000)
+      }
+    )
+    // The file is back as it was: wait until the dev server has seen it.
+    await retry(async () => {
+      const restored = await next.runCommand([
+        'check',
+        'errors',
+        '/blog/[slug]',
+      ])
+      expect(restored.cliOutput).toContain('(/blog/hello)')
+    }, 30_000)
+  })
+
+  it('checks a path whose query has brackets, and refuses an argument that is not a path', async () => {
+    const result = await next.runCommand([
+      'check',
+      'errors',
+      '/streaming?filter[tag]=a',
+    ])
+    expect(result.code).toBe(0)
+    expect(result.cliOutput).toMatch(/✓ \/streaming\?filter\[tag\]=a {2}200/)
+
+    // A pattern given with a final slash or a query is still that route.
+    const pattern = await next.runCommand([
+      'check',
+      'errors',
+      '/blog/[slug]/?ref=home',
+    ])
+    expect(pattern.code).toBe(0)
+    expect(pattern.cliOutput).toMatch(
+      /✓ \/blog\/\[slug\]\/\?ref=home \(\/blog\/hello\?ref=home\) {2}200/
+    )
+
+    // The source of a route is not the directory of an application.
+    const source = await next.runCommand([
+      'check',
+      '/streaming',
+      'app/blocking',
+    ])
+    // A mistake in the command exits 2; errors in the application exit 1.
+    expect(source.code).toBe(2)
+    expect(source.cliOutput).toContain(
+      'app/blocking is not a check, a path or the directory of the application.'
+    )
+
+    const typo = await next.runCommand(['check', 'streaming'])
+    expect(typo.code).toBe(2)
+    expect(typo.cliOutput).toContain(
+      'A path starts with a slash: next check /streaming'
+    )
+
+    const option = await next.runCommand(['check', '/streaming', '--bogus'])
+    expect(option.code).toBe(2)
+
+    const help = await next.runCommand(['check', '--help'])
+    expect(help.code).toBe(0)
+    expect(help.cliOutput).toContain('next check /dashboard')
+  })
+
+  it('reports validation separately for requests to the same path', async () => {
+    const result = await next.runCommand([
+      'check',
+      'errors',
+      '/streaming',
+      '/streaming?bypass=1',
+      '/blocking',
+      '--json',
+    ])
+
+    expect(result.code).toBe(1)
+    expect(JSON.parse(result.stdout).routes).toMatchObject([
+      { route: '/streaming', status: 200, errors: [], validation: 'passed' },
+      {
+        route: '/streaming?bypass=1',
+        status: 200,
+        errors: [],
+        validation: 'skipped',
+      },
+      {
+        route: '/blocking',
+        status: 200,
+        validation: 'failed',
+        errors: [
+          expect.objectContaining({
+            message: expect.stringContaining('encountered uncached data'),
+            stack: expect.stringMatching(
+              /app[\\/]blocking[\\/]page\.tsx:\d+:\d+/
+            ),
+          }),
+        ],
+      },
+    ])
+  })
+
+  it('says where a route redirects to instead of passing it', async () => {
+    const result = await next.runCommand(['check', 'errors', '/moved'])
+
+    expect(result.code).toBe(0)
+    expect(result.cliOutput).toMatch(
+      /- \/moved {2}307 redirects to \/streaming, not checked/
+    )
+    expect(result.cliOutput).not.toMatch(/✓ \/moved/)
+    // A redirect is not a page to open in a browser.
+  })
+
+  it('says how to use the command when no path is given', async () => {
+    const result = await next.runCommand(['check'])
+
+    expect(result.code).toBe(2)
+    expect(result.cliOutput).toContain('next check /dashboard')
+    expect(result.cliOutput).toContain('next check --help')
+  })
+
+  it('says what was checked, and names the other routes', async () => {
+    const result = await next.runCommand(['check', 'errors', '/streaming'])
+
+    expect(result.code).toBe(0)
+    expect(result.cliOutput).toMatch(
+      /errors +none\. Cache Components validation: passed/
+    )
+    expect(result.cliOutput).toMatch(/Not checked: \d+ other routes, \//)
+    // A clean result is not a cue to build.
+    expect(result.cliOutput).not.toContain('next build')
+  })
+
+  it('names the command that checks one finding again, as a shell takes it', async () => {
+    const result = await next.runCommand(['check', '/throws?tab=a&b=c'])
+
+    expect(result.code).toBe(1)
+    expect(result.cliOutput).toContain(
+      "Check again: next check errors '/throws?tab=a&b=c'"
+    )
+  })
+})

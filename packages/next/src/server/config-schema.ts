@@ -297,6 +297,7 @@ export const experimentalSchema = {
     ])
     .optional(),
   agentFeedback: z.boolean().optional(),
+  agentVerification: z.boolean().optional(),
   turbopackAdditionalRoots: z
     .record(
       z.string(),

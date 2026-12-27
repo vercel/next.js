@@ -5,6 +5,8 @@ import { writeAgentFiles } from 'next/dist/server/lib/generate-agent-files'
 
 export const AGENT_RULES_MARKER = '<!-- BEGIN:nextjs-agent-rules -->'
 export const AGENT_FEEDBACK_MARKER = '<!-- BEGIN:nextjs-agent-feedback -->'
+export const AGENT_VERIFICATION_MARKER =
+  '<!-- BEGIN:nextjs-agent-verification -->'
 export const AGENT_UPGRADE_MARKER = '<!-- BEGIN:nextjs-agent-upgrade -->'
 
 /** Clears every variable `@vercel/detect-agent` inspects so no agent is detected. */

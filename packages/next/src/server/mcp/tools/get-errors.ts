@@ -19,6 +19,7 @@
  *   combined with global errors → formatted output.
  */
 import { inspect } from 'util'
+import z from 'next/dist/compiled/zod'
 import isError from '../../../lib/is-error'
 import type { McpServer } from 'next/dist/compiled/@modelcontextprotocol/sdk/server/mcp'
 import type { OverlayState } from '../../../next-devtools/dev-overlay/shared'
@@ -36,6 +37,8 @@ import {
 import {
   NextInstanceErrorState,
   getServerRuntimeErrors,
+  getDevValidationStatus,
+  type DevValidationStatus,
 } from './next-instance-error-state'
 import { mcpTelemetryTracker } from '../mcp-telemetry-tracker'
 
@@ -52,6 +55,7 @@ interface FormattedServerError {
   stack: string | null
   timestamp: string
   route: string | null
+  requestId?: string
 }
 
 interface GetErrorsOutput extends FormattedErrorsOutput {
@@ -61,6 +65,7 @@ interface GetErrorsOutput extends FormattedErrorsOutput {
   error?: string
   buildErrors: FormattedBuildError[]
   serverErrors: FormattedServerError[]
+  validation?: Record<string, DevValidationStatus>
 }
 
 async function getBuildErrors(
@@ -94,7 +99,7 @@ function formatValue(value: unknown): string {
 
 function getServerErrors(): FormattedServerError[] {
   return getServerRuntimeErrors().map(
-    ({ error, timestamp, route, formattedStack }) => {
+    ({ error, timestamp, route, formattedStack, requestId }) => {
       // `isError` also matches errors created in another realm (e.g. the edge
       // runtime sandbox), which fail an `instanceof Error` check.
       if (isError(error)) {
@@ -114,6 +119,7 @@ function getServerErrors(): FormattedServerError[] {
           stack,
           timestamp: new Date(timestamp).toISOString(),
           route,
+          requestId,
         }
       }
       return {
@@ -122,6 +128,7 @@ function getServerErrors(): FormattedServerError[] {
         stack: null,
         timestamp: new Date(timestamp).toISOString(),
         route,
+        requestId,
       }
     }
   )
@@ -138,13 +145,35 @@ export function registerGetErrorsTool(
     {
       description:
         'Get build errors of compiled routes, up to 20 server errors since the last code change (including Cache Components validation errors) with the route they came from, and warnings from loading next.config. Includes dev overlay errors for pages open in a browser.',
-      inputSchema: {},
+      inputSchema: {
+        scope: z.enum(['server', 'validation']).optional(),
+        validationRequestIds: z
+          .array(z.string().regex(/^[0-9a-f]{1,8}$/))
+          .optional(),
+      },
     },
-    async (_request) => {
+    async ({ validationRequestIds, scope }) => {
       // Track telemetry
       mcpTelemetryTracker.recordToolCall('mcp/get_errors')
 
       try {
+        const readValidation = () =>
+          Object.fromEntries(
+            (validationRequestIds ?? []).flatMap((id) => {
+              const status = getDevValidationStatus(id)
+              return status === undefined ? [] : [[id, status] as const]
+            })
+          )
+        if (scope === 'validation') {
+          return {
+            content: [
+              {
+                type: 'text',
+                text: JSON.stringify({ validation: readValidation() }),
+              },
+            ],
+          }
+        }
         const browserConnected = getActiveConnectionCount() > 0
         const notes: string[] = []
         const [buildErrors, routesErrorState] = await Promise.all([
@@ -157,7 +186,7 @@ export function registerGetErrorsTool(
             )
             return []
           }),
-          browserConnected
+          browserConnected && scope !== 'server'
             ? getRoutesErrorState(
                 sendHmrMessage,
                 getActiveConnectionCount,
@@ -182,11 +211,14 @@ export function registerGetErrorsTool(
         const output: GetErrorsOutput = {
           browserConnected,
           ...(notes.length > 0 ? { note: notes.join(' ') } : {}),
-          ...(browserConnected ? {} : { error: NO_BROWSER_CONNECTED_ERROR }),
+          ...(browserConnected || scope
+            ? {}
+            : { error: NO_BROWSER_CONNECTED_ERROR }),
           configErrors,
           buildErrors,
           serverErrors: getServerErrors(),
           sessionErrors,
+          ...(validationRequestIds && { validation: readValidation() }),
         }
 
         return {
