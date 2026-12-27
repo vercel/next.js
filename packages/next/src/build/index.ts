@@ -1900,9 +1900,13 @@ export default async function build(
             dir,
             path.join(appDir, rootNotFoundFile)
           )
+          const notFoundBaseName = path.basename(rootNotFoundFile)
+          const notFoundExt = notFoundBaseName.startsWith('not-found.')
+            ? notFoundBaseName.slice('not-found'.length)
+            : path.extname(notFoundBaseName)
           const globalNotFoundRel = path.join(
             appDirRel,
-            `global-not-found${path.extname(rootNotFoundFile)}`
+            `global-not-found${notFoundExt}`
           )
           Log.warn(
             `Detected "${notFoundRel}" without a root layout in "${appDirRel}". ` +
