@@ -4,24 +4,24 @@ title: Invalid Instant Configuration
 
 ## Why This Message Occurred
 
-The `instant` export in a page or layout must be a boolean or a configuration object.
+You provided an invalid configuration for `export const instant` in a Layout or Page file.
 
-## Possible Ways to Fix It
+### Example of Correct Usage
 
-With [Cache Components](/docs/app/api-reference/config/next-config-js/cacheComponents) enabled, Next.js validates pages in development by default. If you want this behavior, remove the invalid export.
+With Cache Components, Next.js validates pages in development by default. Most pages don't need this export. If you set [`validationLevel`](/docs/app/api-reference/file-conventions/route-segment-config/instant#configuring-validation-defaults) to `'manual-warning'` in `next.config.js`, use `true` to opt a page in.
 
-To allow navigation to a page to block, use the boolean `false`. This doesn't disable prefetching.
-
-```tsx filename="app/[slug]/page.tsx"
-export const instant = false
-```
-
-If you set [`validationLevel`](/docs/app/api-reference/file-conventions/route-segment-config/instant#configuring-validation-defaults) to `'manual-warning'` in `next.config.js`, use `true` to opt a page into validation.
-
-To set the validation level for a single segment, use an object with a [`level`](/docs/app/api-reference/file-conventions/route-segment-config/instant#level) property:
+#### Customizing the validation level
 
 ```tsx filename="app/[slug]/page.tsx"
 export const instant = {
   level: 'warning',
 }
+```
+
+#### Allowing a navigation to block
+
+This does not disable prefetching.
+
+```tsx filename="app/[slug]/page.tsx"
+export const instant = false
 ```

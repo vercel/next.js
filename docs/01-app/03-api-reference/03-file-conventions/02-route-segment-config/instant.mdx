@@ -12,51 +12,52 @@ related:
     - app/api-reference/directives/use-cache
 ---
 
-The `instant` route segment config controls whether Next.js checks that a navigation can show UI immediately.
+The `instant` route segment config controls how Next.js validates whether a navigation into this segment would produce an instant UI.
 
-**Most pages don't need an `instant` export.** With [Cache Components](/docs/app/api-reference/config/next-config-js/cacheComponents) enabled, the default [validation level](#configuring-validation-defaults) (`'warning'`) checks pages and [`default.js` files](/docs/app/api-reference/file-conventions/default) in development.
+**Most pages don't need an `instant` export.** With [Cache Components](/docs/app/api-reference/config/next-config-js/cacheComponents) enabled, Next.js [validates pages by default](#configuring-validation-defaults) in development. Adding the export doesn't speed up a navigation or change what Next.js prefetches.
 
-If a navigation blocks, adding `instant` won't make it faster or change what Next.js prefetches. To show UI immediately, cache the blocking data or wrap the component that waits for it in `<Suspense>`. See [Ensuring instant navigations](/docs/app/guides/instant-navigation).
+When a segment is configured to expect an instant UI, Next.js surfaces any code in your application that would block the navigation from updating the UI immediately. See the [Instant Navigation guide](/docs/app/guides/instant-navigation) for an end-to-end walkthrough.
 
 ## Reference
 
-The `instant` export requires Cache Components. Use it in a Server Component page or layout. Exporting it from a [Client Component](#client-component-pages) throws an error.
+Use `instant` in a Server Component page or layout. Exporting it from a [Client Component](#client-component-pages) throws an error.
 
 | Value     | Effect on navigation validation                                                                                                                                                 |
 | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | No export | Pages follow the [validation default](#configuring-validation-defaults). Layouts follow the segments below them.                                                                |
 | `false`   | Allows navigation into this segment to [block](#disabling-instant).                                                                                                             |
 | `true`    | Opts in at the configured level. Use with [`'manual-warning'`](#configuring-validation-defaults) or to [require instant UI from a layout](#requiring-instant-ui-from-a-layout). |
-| An object | Opts in with a specific [validation level](#level).                                                                                                                             |
+| An object | Opts in with an optional [validation level](#level).                                                                                                                            |
 
 ### `level`
 
-The optional `level` property overrides the validation level for this segment. With `{ level: 'warning' }`, Next.js reports instant navigation issues in the development overlay only. This is already the default for pages.
+The optional `level` property overrides the validation level for this segment.
 
-To validate only selected pages, set [`validationLevel`](#configuring-validation-defaults) to `'manual-warning'` in `next.config.js`. You can't use `'manual-warning'` as a segment's `level`.
+- **`'warning'`**: Validates in development only. Errors appear in the dev overlay; the build is unaffected.
+- **`'experimental-error'`**: Also validates during `next build`. A blocking navigation can fail the build.
+
+If you omit `level`, Next.js uses the [app default](#configuring-validation-defaults) (`'warning'` unless configured otherwise). You can only set `'manual-warning'` in `next.config.js`.
 
 ### Disabling instant
 
-If a navigation can wait for data, export `instant = false` from the page or layout that can block. **Child pages don't inherit this setting.**
+Set `false` on a layout or page to indicate that this segment is allowed to block when navigating to it.
 
-For example, if the dashboard layout needs to wait for a session check, you can allow navigation into the dashboard to block:
+For example, if a shared layout can wait for data, set `instant = false` on the layout. Child pages don't inherit this setting.
 
-```tsx filename="app/dashboard/layout.tsx" highlight={1} switcher
-export const instant = false
-```
-
-```jsx filename="app/dashboard/layout.js" highlight={1} switcher
+```tsx filename="app/tabs/layout.tsx"
 export const instant = false
 ```
 
 With the default validation level:
 
-- From `/` to `/dashboard/settings`, the navigation can wait for the dashboard layout.
-- From `/dashboard/overview` to `/dashboard/settings`, the navigation reuses the layout. Next.js still checks that the settings page can show UI immediately, without any export from the page.
+- From `/` to `/tabs/settings`, the navigation is allowed to block at the layout.
+- From `/tabs/overview` to `/tabs/settings`, the navigation reuses the layout. Next.js still validates the page without an `instant` export.
 
-To allow the second navigation to block too, export `instant = false` from `app/dashboard/settings/page.tsx`.
+To allow the second navigation to block too, export `instant = false` from `app/tabs/[tab]/page.tsx`.
 
-The route still uses prerendering and streaming. See [Status codes](/docs/app/api-reference/file-conventions/loading#status-codes).
+`instant = false` controls instant-navigation validation. The route still uses prerendering and streaming. See [Status codes](/docs/app/api-reference/file-conventions/loading#status-codes).
+
+Setting `instant = false` on a page or layout also suppresses the [full prefetch warning](/docs/messages/instant-link-prefetch-partial) for links to that route.
 
 #### Client Component pages
 
@@ -86,19 +87,21 @@ The page owns the validation config, and `Dashboard` remains a Client Component.
 
 ### Requiring instant UI from a layout
 
-By default, Next.js checks navigation into a layout when a page below it requires instant UI. If a page opts out, you can still require the layout to show UI immediately by setting `instant` to `true` on the layout.
+By default, a layout follows the segments below it. If the page opts out, you can still require instant UI when entering the layout by setting `instant` to `true` on the layout.
 
-For example, suppose `/dashboard/report` opts out of validation. With `instant` set to `true` on the dashboard layout, Next.js checks that navigating from `/` to `/dashboard/report` shows UI immediately. The layout can wrap `children` in `<Suspense>` to show a fallback while the report loads. Navigating from `/dashboard/overview` to the report reuses the layout, so the report can still block.
+For example, the tabs layout can wrap `children` in `<Suspense>` to show a fallback when entering from `/`. Switching between tabs reuses the layout, so the page can still block.
 
 ### Disabling static shell validation
 
-With Cache Components, Next.js separately checks that each page produces a non-empty static shell at prerender time. For this check, the first explicit `instant` setting from the root layout down to the page takes precedence.
+Cache Components also validates that each page in your app produces a non-empty static shell at prerender time. To opt a route out of this validation, ensure the highest `instant` config in the route's tree is `false` — a `false` higher in the tree takes precedence over any deeper `true` for the static-shell check.
 
-For example, setting `instant = false` on the dashboard layout skips the static shell check for all dashboard pages if no parent layout exports `instant`. It doesn't disable navigation validation between those pages. Place the opt-out as close to the affected page as possible.
+Setting `false` on the root layout disables static shell validation for the entire app. Place the `false` as low as possible — only as high as needed to cover the routes you want to opt out — so the rest of the app keeps validating.
 
 ## How validation works
 
-On page loads and hot updates in development, Next.js checks which UI a navigation would show from each shared layout. The development overlay identifies components that would block the navigation. If `next dev` [bypasses server caches](/docs/messages/cache-bypass-in-dev), it skips this check for that request.
+Next.js checks navigation from each shared layout boundary. Validation runs during development (on page loads and HMR updates) and surfaces errors in the dev error overlay. Next.js skips this check when it [bypasses server caches](/docs/messages/cache-bypass-in-dev).
+
+Each error identifies the component that would block navigation. The fix is usually to cache the data with `use cache` or wrap it in a `<Suspense>` boundary.
 
 > **Good to know**: By default, `<Link>` prefetches its destination when it enters the viewport in production, but not in development. Validation simulates a production navigation. In development, you can use `instant()` from `@next/playwright` to [test the prefetched UI](/docs/app/guides/instant-navigation#prevent-regressions-with-e2e-tests).
 
@@ -113,6 +116,8 @@ On page loads and hot updates in development, Next.js checks which UI a navigati
 - **`'warning'` (default)**: Next.js validates pages and `default.js` files in development unless they opt out.
 - **`'manual-warning'`**: Only segments that export `true` or a configuration object opt into navigation validation in development.
 
+The experimental levels also validate during `next build`. Use `'experimental-error'` for the same coverage as `'warning'`, or `'experimental-manual-error'` for the same coverage as `'manual-warning'`.
+
 For example, to validate only selected pages in development, set `validationLevel` to `'manual-warning'`:
 
 ```js filename="next.config.js" highlight={5}
@@ -126,14 +131,14 @@ module.exports = {
 }
 ```
 
-With `'manual-warning'`, add this export to each page you want Next.js to validate:
+With `'manual-warning'`, add this export to a page you want to validate:
 
-```tsx filename="app/dashboard/settings/page.tsx" highlight={2}
+```tsx filename="app/tabs/[tab]/page.tsx" highlight={2}
 // Opt in when validationLevel is 'manual-warning'.
 export const instant = true
 ```
 
-To stop validating the settings page under `'manual-warning'`, remove the export. Setting `instant = false` instead can also disable the separate [static shell check](#disabling-static-shell-validation).
+To opt the page back out, remove the export. Setting `instant = false` can also [disable static shell validation](#disabling-static-shell-validation).
 
 > **Good to know**:
 >
@@ -178,7 +183,7 @@ type InstantConfig =
   | true
   | false
   | {
-      level?: 'warning'
+      level?: 'warning' | 'experimental-error'
     }
 ```
 

@@ -115,10 +115,10 @@ In [`next dev`](/docs/app/api-reference/cli/next#next-dev-options), the error ov
 
 ## Don't want this validation?
 
-Instant-navigation validation runs by default in [Cache Components](/docs/app/api-reference/config/next-config-js/cacheComponents) apps and surfaces this insight.
+With [Cache Components](/docs/app/api-reference/config/next-config-js/cacheComponents), Next.js validates pages for instant navigation in development by default.
 
-- **One segment**: add [`export const instant = false`](/docs/app/api-reference/file-conventions/route-segment-config/instant) to the page or layout file. This opts out the segment itself. Child segments are still validated during client navigations.
-- **Entire app**: set [`experimental.instantInsights.validationLevel`](/docs/app/api-reference/file-conventions/route-segment-config/instant#configuring-validation-defaults) to `'manual-warning'` in `next.config`. This limits validation to segments that explicitly export `instant`.
+- **One segment**: [set `instant` to `false`](/docs/app/api-reference/file-conventions/route-segment-config/instant#disabling-instant) on the page or layout that can block. Child pages don't inherit this setting.
+- **Entire app**: set [`experimental.instantInsights.validationLevel`](/docs/app/api-reference/file-conventions/route-segment-config/instant#configuring-validation-defaults) to `'manual-warning'` in `next.config`. Only segments that opt in with `true` or a configuration object are validated.
 
 See [Ensuring instant navigations](/docs/app/guides/instant-navigation) for the full model.
 

@@ -169,12 +169,12 @@ Don't use this to dismiss the insight. Choose [Wrap in or move into Suspense](#w
 
 ### Trade-off
 
-Navigations to this route are not instant. The browser waits for the full server render before receiving HTML. Use this only when the route requires that delay.
+If this segment blocks, users may have to wait for the server before they see new UI. Opting out doesn't change what Next.js prefetches.
 
 ### Gotchas
 
 - Setting [`instant`](/docs/app/api-reference/file-conventions/route-segment-config/instant) to `false` opts out only the segment that exports it. Descendant segments remain validated by their own config or the global default.
-- This export does not disable [prerendering](/docs/app/glossary#prerendering). The route still prerenders if it can. It only disables instant-navigation validation for the route.
+- This export does not disable [prerendering](/docs/app/glossary#prerendering), but it can [allow an empty static shell](/docs/app/api-reference/file-conventions/route-segment-config/instant#disabling-static-shell-validation).
 
 ## Verifying the fix
 
@@ -184,10 +184,10 @@ In [`next dev`](/docs/app/api-reference/cli/next#next-dev-options), the error ov
 
 ## Don't want this validation?
 
-Instant-navigation validation runs by default in [Cache Components](/docs/app/api-reference/config/next-config-js/cacheComponents) apps and surfaces this insight.
+With [Cache Components](/docs/app/api-reference/config/next-config-js/cacheComponents), Next.js validates pages for instant navigation in development by default.
 
-- **One segment**: add [`export const instant = false`](/docs/app/api-reference/file-conventions/route-segment-config/instant) to the page or layout file. This opts out the segment itself. Child segments are still validated during client navigations.
-- **Entire app**: set [`experimental.instantInsights.validationLevel`](/docs/app/api-reference/file-conventions/route-segment-config/instant#configuring-validation-defaults) to `'manual-warning'` in `next.config`. This limits validation to segments that explicitly export `instant`.
+- **One segment**: [set `instant` to `false`](/docs/app/api-reference/file-conventions/route-segment-config/instant#disabling-instant) on the page or layout that can block. Child pages don't inherit this setting.
+- **Entire app**: set [`experimental.instantInsights.validationLevel`](/docs/app/api-reference/file-conventions/route-segment-config/instant#configuring-validation-defaults) to `'manual-warning'` in `next.config`. Only segments that opt in with `true` or a configuration object are validated.
 
 See [Ensuring instant navigations](/docs/app/guides/instant-navigation) for the full model.
 

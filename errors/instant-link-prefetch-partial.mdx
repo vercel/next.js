@@ -24,7 +24,7 @@ kind: insight
 
 During a [client-side navigation](/docs/app/glossary#client-side-navigation), a [`<Link prefetch={true}>`](/docs/app/api-reference/components/link) navigated to a route that has not enabled [Partial Prefetching](/docs/app/glossary#partial-prefetching). With [Cache Components](/docs/app/api-reference/config/next-config-js/cacheComponents) enabled, `prefetch={true}` is a legacy "full" prefetch that pulls down the route's dynamic data along with its [App Shell](/docs/app/glossary#app-shell). This will lead to slower, more expensive prefetches.
 
-Routes that opt into Partial Prefetching skip the dynamic data at prefetch time, leaving you free to choose when it loads: at navigation via [streaming](/docs/app/glossary#streaming), ahead of time via [per-link prefetching](/docs/app/guides/optimizing-prefetching), or not at all. The check fires at navigation time, not prefetch time, so existing apps that have recently enabled Cache Components are not flooded with warnings for every `<Link prefetch={true}>` on the page.
+Next.js checks the link when you navigate in development, even though automatic prefetching only runs in production. With Partial Prefetching, links can prefetch cached URL-specific content and leave uncached dynamic data for navigation.
 
 ## Ways to fix this
 
@@ -123,7 +123,7 @@ Learn more: [Adopting Partial Prefetching](/docs/app/guides/adopting-partial-pre
 
 ### Trade-off
 
-The route's dynamic data isn't included in the prefetch. The user sees the App Shell as soon as the link enters the viewport, and the dynamic content streams in after navigation. The dynamic content arrives later than it would with a full prefetch. How much later depends on how long the dynamic data takes to fetch.
+The user can see the prefetched UI when they follow the link. Uncached dynamic content streams in after navigation, so it may arrive later than with a full prefetch.
 
 ### Gotchas
 
@@ -132,7 +132,7 @@ The route's dynamic data isn't included in the prefetch. The user sees the App S
 
 ## Use the default prefetch
 
-Choose this fix when you set `prefetch={true}` to warm up a frequently-visited route and you can accept fetching the dynamic data on navigation. Remove the prop and the link uses the default prefetch strategy, which under Cache Components prefetches the App Shell (the route's static and cached content) and skips the dynamic data.
+Choose this fix when you set `prefetch={true}` to warm up a frequently-visited route and you can accept fetching the dynamic data on navigation. Without Partial Prefetching, removing the prop tells Next.js to prefetch the cached page render and skip uncached dynamic data.
 
 ### Patterns
 
@@ -148,7 +148,7 @@ export default function Nav() {
 
 ### Trade-off
 
-The link no longer forces a full prefetch. The user gets the App Shell (static and cached content) when the link enters the viewport, and the dynamic data is fetched at navigation time. This is the default behavior under Cache Components.
+The link no longer forces a full prefetch. In production, Next.js can prefetch cached content when the link enters the viewport and fetch uncached data on navigation.
 
 ### Gotchas
 
@@ -179,20 +179,15 @@ The link continues to do a full prefetch, including dynamic data, and the warnin
 
 ### Gotchas
 
-- `instant = false` disables all instant-navigation checks for the route, not only this one. That includes [Blocking-route](/docs/messages/blocking-prerender-runtime) and [unrendered-segment](/docs/messages/instant-unrendered-segment) warnings, and other Insights for the route.
+- Setting `instant = false` on the destination page or a parent layout suppresses this warning. Child pages still follow their own [navigation validation settings](/docs/app/api-reference/file-conventions/route-segment-config/instant#disabling-instant).
 
 ## Verifying the fix
 
 After applying a fix, navigate to the route and confirm the insight no longer appears in the dev overlay and the page immediately paints meaningful UI, with any `<Suspense>` fallbacks covering only the regions that stream in. A [`<Suspense>`](https://react.dev/reference/react/Suspense) boundary around the whole page body can pass validation with an empty shell, which defeats the point of an instant navigation.
 
-Depending on your [validation level](/docs/app/api-reference/file-conventions/route-segment-config/instant#configuring-validation-defaults), this may only surface in development.
-
 ## Don't want this validation?
 
-Instant-navigation validation runs by default in [Cache Components](/docs/app/api-reference/config/next-config-js/cacheComponents) apps and surfaces this error.
-
-- **One segment**: add [`export const instant = false`](/docs/app/api-reference/file-conventions/route-segment-config/instant) to the page or layout file. This opts out the segment itself. Child segments are still validated during client navigations.
-- **Entire app**: set [`experimental.instantInsights.validationLevel`](/docs/app/api-reference/file-conventions/route-segment-config/instant#configuring-validation-defaults) to `'manual-warning'` in `next.config`. This limits validation to segments that explicitly export `instant`.
+The client router checks the link separately from [instant navigation validation](/docs/app/api-reference/file-conventions/route-segment-config/instant#configuring-validation-defaults). Setting `validationLevel` to `'manual-warning'` doesn't suppress this warning. To keep the full prefetch without the warning, [opt out the destination page](#disable-validation-on-this-route).
 
 See [Ensuring instant navigations](/docs/app/guides/instant-navigation) for the full model.
 

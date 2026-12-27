@@ -4,6 +4,8 @@ title: Instant Navigation validation errors
 
 Instant Navigation validation checks whether a route can produce the UI required at each [navigation stage](/docs/app/glossary#navigation-stages). This page collects the errors and non-blocking insights it can report.
 
+With Cache Components, Next.js checks pages for instant navigation in development by default. See the [`instant` reference](/docs/app/api-reference/file-conventions/route-segment-config/instant) for validation settings and how they differ from the static shell check.
+
 ## Debug validation errors
 
 Start with [`next dev`](/docs/app/guides/building#find-blocking-work) and open the affected route. The development overlay and terminal show source-mapped stack frames and rerun validation as you edit.

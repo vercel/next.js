@@ -40,12 +40,14 @@ export default function Layout({
 If a client component does not render during SSR, any segments it would have rendered as children cannot be validated for instant UI.
 
 ```tsx
+'use client'
+
 import dynamic from 'next/dynamic'
 
 // This component and its children will not render during SSR.
 const ClientOnly = dynamic(() => import('./my-component'), { ssr: false })
 
-export default async function Layout({ children }) {
+export default function Layout({ children }: { children: React.ReactNode }) {
   // The children of this layout won't appear in the SSR HTML
   // but can render fine on client navigation
   return <ClientOnly>{children}</ClientOnly>
@@ -56,7 +58,7 @@ export default async function Layout({ children }) {
 
 ### If the missing segment is intentional
 
-If you expect this segment to sometimes not render (for example, a modal slot that only appears on certain routes), you can opt it out of instant UI validation:
+If you expect this segment to sometimes not render (for example, a modal slot that only appears on certain routes), you can opt it out of [instant navigation validation](/docs/app/api-reference/file-conventions/route-segment-config/instant#disabling-instant):
 
 ```tsx
 // app/dashboard/@modal/page.tsx

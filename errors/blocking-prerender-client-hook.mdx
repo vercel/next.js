@@ -206,13 +206,13 @@ The user sees the fallback on the first paint of the suspended region. When the 
 
 ## Allow blocking route
 
-Choose this fix when the route renders per-request and there's no useful static shell. Setting [`instant`](/docs/app/api-reference/file-conventions/route-segment-config/instant) to `false` exempts the segment from instant-navigation validation. The page renders on every request and the navigation blocks until that render completes.
+Choose this fix when the route renders per-request and there's no useful static shell. Setting [`instant`](/docs/app/api-reference/file-conventions/route-segment-config/instant) to `false` exempts the segment from instant-navigation validation.
 
 ### Patterns
 
 #### Opt the page out
 
-Add the export to the page that triggered the error. Only that route blocks.
+Add the export to the page that triggered the error.
 
 ```jsx filename="app/dashboard/page.js"
 export const instant = false
@@ -247,12 +247,12 @@ For a client-hook error this is rarely the right answer. The hook reads a small 
 
 ### Trade-off
 
-Navigations to this route are not instant. The user waits for the full server render before any HTML arrives. Use this only when that latency is necessary for the route to function.
+If this segment blocks, users may have to wait for the server before they see new UI. Opting out doesn't change what Next.js prefetches.
 
 ### Gotchas
 
-- Setting [`instant`](/docs/app/api-reference/file-conventions/route-segment-config/instant) to `false` opts only the segment that exports it out. Descendant segments are still validated by the global default.
-- This export does not disable [prerendering](/docs/app/glossary#prerendering). The route still prerenders if it can. It only disables instant-navigation validation for the route.
+- Setting [`instant`](/docs/app/api-reference/file-conventions/route-segment-config/instant) to `false` opts only the segment that exports it out. Child pages follow their own settings or the app default.
+- This export does not disable [prerendering](/docs/app/glossary#prerendering), but it can [allow an empty static shell](/docs/app/api-reference/file-conventions/route-segment-config/instant#disabling-static-shell-validation).
 
 ## Verifying the fix
 
@@ -262,10 +262,10 @@ In [`next dev`](/docs/app/api-reference/cli/next#next-dev-options), the error ov
 
 ## Don't want this validation?
 
-Instant-navigation validation runs by default in [Cache Components](/docs/app/api-reference/config/next-config-js/cacheComponents) apps and is what surfaces this error.
+With [Cache Components](/docs/app/api-reference/config/next-config-js/cacheComponents), Next.js validates pages for instant navigation in development by default. Switching to manual validation doesn't disable prerendering checks.
 
-- **One segment**: add [`export const instant = false`](/docs/app/api-reference/file-conventions/route-segment-config/instant) to the page or layout file. This opts out the segment itself. Child segments are still validated during client navigations.
-- **Entire app**: set [`experimental.instantInsights.validationLevel`](/docs/app/api-reference/file-conventions/route-segment-config/instant#configuring-validation-defaults) to `'manual-warning'` in `next.config`. This limits validation to segments that explicitly export `instant`.
+- **One segment**: [set `instant` to `false`](/docs/app/api-reference/file-conventions/route-segment-config/instant#disabling-instant) on the page or layout that can block. Child pages don't inherit this setting.
+- **Entire app**: set [`experimental.instantInsights.validationLevel`](/docs/app/api-reference/file-conventions/route-segment-config/instant#configuring-validation-defaults) to `'manual-warning'` in `next.config`. Only segments that opt in with `true` or a configuration object are validated.
 
 See [Ensuring instant navigations](/docs/app/guides/instant-navigation) for the full model.
 
