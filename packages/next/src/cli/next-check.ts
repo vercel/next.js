@@ -45,6 +45,8 @@ export type NextCheckOptions = {
   json?: boolean
   /** The window widths `layout` loads a page at, instead of its own two. */
   width?: number[]
+  /** The cookies the paths are opened with, each `name=value`. */
+  cookie?: string[]
 }
 
 /** What can be checked, each on its own with `next check <name> <paths...>`. */
@@ -231,6 +233,8 @@ export async function nextCheck(
     // still waits for the server's own findings.
     if (executable) chromium = launchBrowser(executable)
     const server = await ready
+    const cookies = cookieHeader(options.cookie)
+    if (cookies.cookie) chromium?.useCookies(server.url.origin, cookies.cookie)
     result = await checkRoutes(
       server.url,
       routes,
@@ -239,6 +243,7 @@ export async function nextCheck(
       path.dirname(config.lockfile),
       executable === null ? null : chromium,
       options.width ?? LAYOUT_WIDTHS,
+      cookies,
       config.basePath,
       config.app
     )
@@ -251,17 +256,28 @@ export async function nextCheck(
   if (options.json) {
     console.log(JSON.stringify(result, null, 2))
   } else {
-    printResult(result, only, options.width ?? LAYOUT_WIDTHS, (check, paths) =>
+    const command = (check: CheckName | undefined, paths: string[]) =>
       [
         'next check',
         check,
         ...paths.map(shellArg),
         directory && shellArg(directory),
         ...(options.width ?? []).map((width) => `--width ${width}`),
+        // Named without their values: the output of a check is kept in logs.
+        ...(options.cookie ?? []).map(
+          (cookie) =>
+            `--cookie "${cookie.slice(0, cookie.indexOf('='))}=<value>"`
+        ),
         options.url && `--url ${shellArg(options.url)}`,
       ]
         .filter(Boolean)
         .join(' ')
+    printResult(
+      result,
+      only,
+      options.width ?? LAYOUT_WIDTHS,
+      command,
+      options.cookie !== undefined
     )
   }
   process.exit(result.ok ? 0 : 1)
@@ -269,6 +285,9 @@ export async function nextCheck(
 
 const runs = (only: CheckName | undefined, check: CheckName) =>
   only === undefined || only === check
+
+const cookieHeader = (cookies: string[] = []): { cookie?: string } =>
+  cookies.length > 0 ? { cookie: cookies.join('; ') } : {}
 
 // A path as it can be pasted into a shell: `?`, `[` and `&` are quoted.
 function shellArg(value: string): string {
@@ -312,6 +331,8 @@ async function checkRoutes(
   /** `null`: not asked for. `undefined`: none found. */
   browser: ReturnType<typeof launchBrowser> | null | undefined,
   widths: number[],
+  /** The `cookie` header of every request for a page. */
+  cookies: { cookie?: string },
   /** The app's `basePath`: routes are named without it. */
   basePath = '',
   app: AppConfig = { rewrites: [], cacheComponents: false }
@@ -348,6 +369,7 @@ async function checkRoutes(
     return fetch(url, {
       headers: {
         ...ROUTE_REQUEST_HEADERS,
+        ...cookies,
         ...(requestId && { [NEXT_REQUEST_ID_HEADER]: requestId }),
       },
       redirect: 'manual',
@@ -528,7 +550,8 @@ async function checkRoutes(
           const sentTo = rewrittenTo(
             rewrite,
             unlocalized(pathname),
-            devServerUrl.host
+            devServerUrl.host,
+            cookies
           )
           return (
             sentTo !== undefined &&
@@ -811,7 +834,7 @@ async function checkRoutes(
     const asked = unlocalized(result.path ?? result.route)
     if (routeServing(pathnameOf(asked), appRoutes) !== undefined) continue
     for (const rewrite of app.rewrites) {
-      const sentTo = rewrittenTo(rewrite, asked, devServerUrl.host)
+      const sentTo = rewrittenTo(rewrite, asked, devServerUrl.host, cookies)
       const route =
         sentTo === undefined ? undefined : routeServing(sentTo, appRoutes)
       if (route !== undefined) {
@@ -889,7 +912,8 @@ function rewrittenTo(
   rewrite: AppConfig['rewrites'][number],
   /** The path as it was asked for, with its query. */
   asked: string,
-  host: string
+  host: string,
+  cookies: { cookie?: string }
 ): string | undefined {
   try {
     const params = getPathMatch(rewrite.source)(pathnameOf(asked))
@@ -897,8 +921,8 @@ function rewrittenTo(
       return undefined
     }
     if (rewrite.has || rewrite.missing) {
-      // A check sends no cookies and no headers of the app's own.
-      const headers = { ...ROUTE_REQUEST_HEADERS, host }
+      // A check sends no headers of the app's own, only the cookies it is given.
+      const headers = { ...ROUTE_REQUEST_HEADERS, ...cookies, host }
       const query = Object.fromEntries(
         new URL(asked, 'http://n').searchParams.entries()
       )
@@ -1709,15 +1733,29 @@ function errorText(error: CheckError): string {
 // How many of the app's other routes are named.
 const ROUTES_SHOWN = 5
 
+// What a page says is printed too: its errors, labels and text. Colors and line
+// breaks stay, any other control character could drive the terminal.
+export function withoutTerminalControls(text: string): string {
+  return text.replace(
+    // eslint-disable-next-line no-control-regex
+    /(\x1b\[[\d;]*m)|[\x00-\x08\x0b-\x1f\x7f-\x9f]/g,
+    (_, color: string | undefined) => color ?? ''
+  )
+}
+
 function printResult(
   result: CheckResult,
   only: CheckName | undefined,
   widths: number[],
   /** A command to run next, for one check or for all of them. */
-  command: (check: CheckName | undefined, paths: string[]) => string
+  command: (check: CheckName | undefined, paths: string[]) => string,
+  /** Whether the paths were opened with cookies. */
+  withCookies: boolean
 ) {
   const print = (text: string, indent = 0) =>
-    console.log(text.replace(/^(?=.)/gm, ' '.repeat(indent)))
+    console.log(
+      withoutTerminalControls(text).replace(/^(?=.)/gm, ' '.repeat(indent))
+    )
   print(bold('\nnext check'))
 
   for (const r of result.routes) {
@@ -1725,6 +1763,12 @@ function printResult(
       print(
         `${yellow('-')} ${r.route}  ${r.status} redirects to ${r.redirect}, not checked`
       )
+      if (!withCookies) {
+        print(
+          `If it needs a signed-in user: ${command(only, [r.route])} --cookie "<name>=<value>"`,
+          4
+        )
+      }
       continue
     }
     if (r.skipped !== undefined) {

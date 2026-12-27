@@ -66,6 +66,30 @@ describe('next check browser', () => {
     ])
   }, 240_000)
 
+  it('opens a page behind a sign-in with the cookies it is given', async () => {
+    const result = await next.runCommand(
+      [
+        'check',
+        'browser',
+        '/account',
+        '--cookie',
+        'session=s3cr3t; team=x',
+        '--json',
+      ],
+      {
+        env: { CHROME_PATH: require('playwright').chromium.executablePath() },
+      }
+    )
+    expect(JSON.parse(result.cliOutput).routes).toEqual([
+      expect.objectContaining({
+        route: '/account',
+        errors: [],
+        warnings: [expect.stringContaining('Signed in, in the browser')],
+      }),
+    ])
+    expect(result.cliOutput).not.toContain('s3cr3t')
+  }, 240_000)
+
   it('checks a page in the browser that replaces its URL when it loads', async () => {
     const result = await next.runCommand(
       ['check', 'browser', '/console-warning?replace', '--json'],

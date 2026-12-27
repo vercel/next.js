@@ -45,7 +45,7 @@ When `experimental.agentVerification` is enabled, `next dev` creates or updates 
 
 After a change, run `next check` with the paths it affects, such as `next check /dashboard /settings`. It reports what Next.js knows about those pages on the dev server. When it finds something, it prints the command that checks only that again. `next check --help` lists what it can check.
 
-Do not run `next build` to see if a change works. Build once, after your last edit.
+Do not run `next build` while you are still editing, whether to see if a change works or to run your own browser tests. Run those on the dev server. Build once, after your last edit.
 
 <!-- END:nextjs-agent-verification -->
 ```

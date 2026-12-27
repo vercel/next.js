@@ -695,6 +695,24 @@ program
       return [...widths, width]
     }
   )
+  .option(
+    '--cookie <name=value>',
+    'Cookie to open the paths with, such as the session of a signed-in user. Repeat it for several.',
+    (value: string, cookies: string[] = []) => {
+      // Also as a Cookie header has them: "a=1; b=2".
+      const pairs = value.split(/;\s*/).filter(Boolean)
+      // Not an InvalidArgumentError, which repeats the value: it can be a
+      // session.
+      if (
+        pairs.length === 0 ||
+        !pairs.every((pair) => /^[^\s=]+=/.test(pair))
+      ) {
+        console.error('Pass a cookie as --cookie "name=value".')
+        process.exit(2)
+      }
+      return [...cookies, ...pairs]
+    }
+  )
   .action(
     async (
       first: string | undefined,
@@ -703,11 +721,18 @@ program
     ) => {
       const { nextCheck, isCheckName, CHECKS } =
         await import('../cli/next-check.js')
-      const only = first !== undefined && isCheckName(first) ? first : undefined
-      const args = [
-        ...(first === undefined || only !== undefined ? [] : [first]),
-        ...rest,
-      ]
+      // `next check /dashboard errors` means the same as `next check errors
+      // /dashboard`: the name of a check never starts with a slash.
+      const given = first === undefined ? rest : [first, ...rest]
+      const named = [...new Set(given.filter(isCheckName))]
+      if (named.length > 1) {
+        console.error(
+          `Name one check, or none to run them all: ${named.join(', ')}.`
+        )
+        process.exit(2)
+      }
+      const only = named[0]
+      const args = given.filter((arg) => !isCheckName(arg))
       // `next check /a /b ./app-dir`: an argument that is not a path of the
       // app is the directory of the application. An absolute directory starts
       // with a slash too: it is the one that holds a project. Not the one the
@@ -752,7 +777,8 @@ Checks:
 Examples:
   next check /dashboard
   next check /dashboard "/search?q=shoes"
-  next check layout /dashboard --width 768`
+  next check layout /dashboard --width 768
+  next check /account --cookie "session=<value>"`
   )
   // An unknown option is a mistake in the command too.
   .exitOverride((err) => process.exit(err.exitCode === 0 ? 0 : 2))
