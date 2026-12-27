@@ -57,4 +57,16 @@ describe('next check instant', () => {
     expect(result.cliOutput).toContain('waits for getNotes')
     expect(result.cliOutput).toContain('give it a key')
   }, 240_000)
+
+  it('shows a page behind a sign-in with the cookies it is given', async () => {
+    const result = await check('/account', '--cookie', 'session=ada', '--json')
+    const [account] = JSON.parse(result.cliOutput).routes
+
+    expect(account).toMatchObject({ route: '/account', status: 200 })
+    expect(account.instant).toMatchObject({
+      from: '/',
+      changed: true,
+      shell: expect.stringContaining('Loading account'),
+    })
+  }, 240_000)
 })

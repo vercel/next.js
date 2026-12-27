@@ -1,6 +1,12 @@
 import { NextResponse, type NextRequest } from 'next/server'
 
 export function proxy(request: NextRequest) {
+  if (request.nextUrl.pathname === '/account') {
+    return request.cookies.get('session')?.value === 's3cr3t' &&
+      request.cookies.get('team')?.value === 'x'
+      ? NextResponse.next()
+      : NextResponse.redirect(new URL('/streaming', request.url))
+  }
   if (!request.nextUrl.searchParams.has('bypass')) return NextResponse.next()
 
   const headers = new Headers(request.headers)
@@ -8,4 +14,4 @@ export function proxy(request: NextRequest) {
   return NextResponse.next({ request: { headers } })
 }
 
-export const config = { matcher: '/streaming' }
+export const config = { matcher: ['/streaming', '/account'] }
