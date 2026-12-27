@@ -15,6 +15,7 @@ if [ $# -lt 2 ]; then
   exit 1
 fi
 
+SETUP_START_S="$(date +%s)"
 NODE_VER="$1"
 shift
 
@@ -43,15 +44,25 @@ if [ "$(id -u)" -ne 0 ] && command -v sudo >/dev/null 2>&1; then
   SUDO="sudo"
 fi
 
+NODE_SHA256_20_9_0_X64="f0919f092fbf74544438907fa083c21e76b2d7a4bc287f0607ada1553ef16f60"
+NODE_SHA256_20_9_0_ARM64="d2a7dbeeb274bfd16b579d2cafb92f673010df36c83a5b55de3916aad6806a6a"
+GO_VERSION="1.24.13"
+GO_SHA256_AMD64="1fc94b57134d51669c72173ad5d49fd62afb0f1db9bf3f798fd98ee423f8d730"
+GO_SHA256_ARM64="74d97be1cc3a474129590c67ebf748a96e72d9f3a2b6fef3ed3275de591d49b3"
+
 ARCH="$(uname -m)"
 case "$ARCH" in
   x86_64)
     NODE_ARCH=x64
+    NODE_SHA256_20_9_0="$NODE_SHA256_20_9_0_X64"
     GO_ARCH=amd64
+    GO_SHA256="$GO_SHA256_AMD64"
     ;;
   aarch64|arm64)
     NODE_ARCH=arm64
+    NODE_SHA256_20_9_0="$NODE_SHA256_20_9_0_ARM64"
     GO_ARCH=arm64
+    GO_SHA256="$GO_SHA256_ARM64"
     ;;
   *)
     echo "Unsupported arch: $ARCH" >&2
@@ -60,6 +71,8 @@ case "$ARCH" in
 esac
 
 TOOLCHAIN_CACHE="${REPO_ROOT}/.vercel-ci-cache/chromium-toolchains/linux-${NODE_ARCH}"
+APT_STATUS_FILE="$(mktemp /tmp/vercel-ci-apt-status.XXXXXX)"
+rm -f "$APT_STATUS_FILE"
 
 # Capture host pnpm store path before switching PATH to the target Node version.
 HOST_PNPM_STORE=""
@@ -71,8 +84,9 @@ fi
 #    reaping, libnss3-tools for trust-ci-ca.sh, libnss-myhostname for
 #    *.localhost DNS, and Ubuntu 24.04 Chromium headless-shell runtime libs
 #    without xvfb/CJK font bloat). On Vercel CI, prefer the regional AWS EC2
-#    Ubuntu mirror (much faster than default archive.ubuntu.com) with automatic
-#    fallback to the default sources on error.
+#    Ubuntu mirror (much faster than default archive.ubuntu.com), always
+#    restoring ubuntu.sources on exit and falling back to default sources on
+#    failure.
 DEPS_PID=""
 (
   CANDIDATE_PKGS=()
@@ -128,19 +142,23 @@ DEPS_PID=""
     fi
   done
 
+  # Propagate every command failure explicitly: callers invoke this under `if !`,
+  # which disables Bash `errexit` inside the function body.
   run_apt_install() {
-    $SUDO apt-get update -qq -o Acquire::Retries=2 -o Acquire::Languages=none
+    $SUDO apt-get update -qq --error-on=any -o Acquire::Retries=2 -o Acquire::Languages=none || return 1
     if [ ${#APT_PKGS[@]} -gt 0 ]; then
       DEBIAN_FRONTEND=noninteractive $SUDO apt-get install -y -qq --no-install-recommends \
         -o Acquire::Retries=2 \
         -o Dpkg::Options::=--force-unsafe-io \
-        "${APT_PKGS[@]}" >/dev/null
+        "${APT_PKGS[@]}" >/dev/null || return 1
     fi
     if [ "$USE_PLAYWRIGHT_INSTALL_DEPS" = "1" ]; then
-      DEBIAN_FRONTEND=noninteractive $SUDO env "PATH=$PATH" ./node_modules/.bin/playwright install-deps chromium >/dev/null
+      DEBIAN_FRONTEND=noninteractive $SUDO env "PATH=$PATH" ./node_modules/.bin/playwright install-deps chromium >/dev/null || return 1
     fi
+    return 0
   }
 
+  APT_MODE="skipped"
   if [ ${#APT_PKGS[@]} -gt 0 ] || [ "$USE_PLAYWRIGHT_INSTALL_DEPS" = "1" ]; then
     UBUNTU_SOURCES="/etc/apt/sources.list.d/ubuntu.sources"
     APT_MIRROR="${VERCEL_CI_APT_MIRROR:-}"
@@ -148,20 +166,53 @@ DEPS_PID=""
       APT_MIRROR="http://us-east-1.ec2.archive.ubuntu.com/ubuntu/"
     fi
 
+    # Accept only credential-free http(s) URLs with safe path characters before
+    # rewriting system apt sources.
+    if [ -n "$APT_MIRROR" ] && ! [[ "$APT_MIRROR" =~ ^https?://[A-Za-z0-9._-]+(:[0-9]+)?/[A-Za-z0-9._/-]*$ ]]; then
+      echo "Warning: ignoring invalid VERCEL_CI_APT_MIRROR override; using default Ubuntu mirrors" >&2
+      APT_MIRROR=""
+    fi
+
     if [ -n "$APT_MIRROR" ] && [ -f "$UBUNTU_SOURCES" ] && grep -Eq 'http://(archive|security)\.ubuntu\.com/ubuntu/?' "$UBUNTU_SOURCES"; then
+      [[ "$APT_MIRROR" == */ ]] || APT_MIRROR="${APT_MIRROR}/"
       SOURCES_BACKUP="$(mktemp /tmp/vercel-ci-ubuntu-sources.XXXXXX)"
       cp "$UBUNTU_SOURCES" "$SOURCES_BACKUP"
-      $SUDO sed -i -E "s#http://(archive|security)\.ubuntu\.com/ubuntu/?#${APT_MIRROR}#g" "$UBUNTU_SOURCES"
-      if ! run_apt_install; then
-        echo "Warning: apt install via ${APT_MIRROR} failed; retrying with default Ubuntu mirrors" >&2
+      restore_ubuntu_sources() {
+        if [ -f "$SOURCES_BACKUP" ]; then
+          $SUDO cp "$SOURCES_BACKUP" "$UBUNTU_SOURCES" 2>/dev/null || true
+          rm -f "$SOURCES_BACKUP"
+        fi
+      }
+      trap restore_ubuntu_sources EXIT
+
+      SOURCES_REWRITTEN="$(mktemp /tmp/vercel-ci-ubuntu-sources-rewritten.XXXXXX)"
+      node -e '
+        const fs = require("node:fs");
+        const src = fs.readFileSync(process.argv[1], "utf8");
+        const mirror = process.argv[2];
+        const out = src.replace(/http:\/\/(?:archive|security)\.ubuntu\.com\/ubuntu\/?/g, () => mirror);
+        fs.writeFileSync(process.argv[3], out);
+      ' "$SOURCES_BACKUP" "$APT_MIRROR" "$SOURCES_REWRITTEN"
+      $SUDO cp "$SOURCES_REWRITTEN" "$UBUNTU_SOURCES"
+      rm -f "$SOURCES_REWRITTEN"
+
+      if run_apt_install; then
+        APT_MODE="mirror"
+      else
+        echo "Warning: apt install via configured EC2 mirror failed; retrying with default Ubuntu mirrors" >&2
         $SUDO cp "$SOURCES_BACKUP" "$UBUNTU_SOURCES"
         run_apt_install
+        APT_MODE="fallback"
       fi
-      rm -f "$SOURCES_BACKUP"
+      restore_ubuntu_sources
+      trap - EXIT
     else
       run_apt_install
+      APT_MODE="default"
     fi
   fi
+
+  printf '%s' "$APT_MODE" > "$APT_STATUS_FILE"
 
   if [ -f /etc/nsswitch.conf ] && ! grep -Eq '^hosts:.*\bmyhostname\b' /etc/nsswitch.conf; then
     $SUDO sed -i 's/^hosts:[[:space:]]*files/hosts: files myhostname/' /etc/nsswitch.conf
@@ -190,24 +241,40 @@ SHIM
 ) &
 DEPS_PID=$!
 
-# 2. Reuse Turbo-cached Chromium headless shell when its revision matches
-#    the installed `playwright-core` browsers.json; otherwise download it in the
-#    background (overlapping DEPS_PID).
+# 2. Reuse Turbo-cached Chromium headless shell + ffmpeg when both revisions
+#    match the installed `playwright-core/browsers.json`; otherwise download in
+#    the background (overlapping DEPS_PID).
 PW_PID=""
+CHROMIUM_SOURCE="download"
 CACHED_PW_DIR="${TOOLCHAIN_CACHE}/ms-playwright"
-EXPECTED_CHROMIUM_REV="$(node -e '
+EXPECTED_PW_REVS="$(node -e '
   const fs = require("node:fs");
   const path = require("node:path");
   const pwDir = path.dirname(require.resolve("playwright/package.json", { paths: [process.argv[1]] }));
   const pwCoreDir = path.dirname(require.resolve("playwright-core/package.json", { paths: [pwDir] }));
   const data = JSON.parse(fs.readFileSync(path.join(pwCoreDir, "browsers.json"), "utf8"));
-  const entry = (data.browsers || []).find((b) => b.name === "chromium-headless-shell");
-  if (entry && entry.revision) process.stdout.write(String(entry.revision));
+  const browsers = data.browsers || [];
+  const shell = browsers.find((b) => b.name === "chromium-headless-shell");
+  const ffmpeg = browsers.find((b) => b.name === "ffmpeg");
+  process.stdout.write(`${shell?.revision || ""}|${ffmpeg?.revision || ""}`);
 ' "${REPO_ROOT}" 2>/dev/null || true)"
+IFS='|' read -r EXPECTED_CHROMIUM_REV EXPECTED_FFMPEG_REV <<< "$EXPECTED_PW_REVS"
 
-if [ -n "$EXPECTED_CHROMIUM_REV" ] && [ -d "${CACHED_PW_DIR}/chromium_headless_shell-${EXPECTED_CHROMIUM_REV}" ] \
-  && find "${CACHED_PW_DIR}/chromium_headless_shell-${EXPECTED_CHROMIUM_REV}" -type f \( -name chrome-headless-shell -o -name headless_shell \) -executable 2>/dev/null | grep -q .; then
+HAS_CACHED_SHELL=0
+if [ -n "${EXPECTED_CHROMIUM_REV:-}" ] && [ -d "${CACHED_PW_DIR}/chromium_headless_shell-${EXPECTED_CHROMIUM_REV}" ] \
+  && [ -n "$(find "${CACHED_PW_DIR}/chromium_headless_shell-${EXPECTED_CHROMIUM_REV}" -type f \( -name chrome-headless-shell -o -name headless_shell \) -executable -print -quit 2>/dev/null)" ]; then
+  HAS_CACHED_SHELL=1
+fi
+
+HAS_CACHED_FFMPEG=0
+if [ -n "${EXPECTED_FFMPEG_REV:-}" ] && [ -d "${CACHED_PW_DIR}/ffmpeg-${EXPECTED_FFMPEG_REV}" ] \
+  && [ -n "$(find "${CACHED_PW_DIR}/ffmpeg-${EXPECTED_FFMPEG_REV}" -type f \( -name 'ffmpeg-linux*' -o -name ffmpeg \) -executable -print -quit 2>/dev/null)" ]; then
+  HAS_CACHED_FFMPEG=1
+fi
+
+if [ "$HAS_CACHED_SHELL" = "1" ] && [ "$HAS_CACHED_FFMPEG" = "1" ]; then
   export PLAYWRIGHT_BROWSERS_PATH="$CACHED_PW_DIR"
+  CHROMIUM_SOURCE="cache"
 else
   (
     ./node_modules/.bin/playwright install --only-shell chromium >/dev/null
@@ -215,19 +282,28 @@ else
   PW_PID=$!
 fi
 
-# 3. Reuse Turbo-cached Go when present; otherwise download Go in background.
+# 3. Reuse Turbo-cached Go when present; otherwise download and SHA256-verify Go
+#    in the background.
 GO_PID=""
+GO_SOURCE="skipped"
 GO_DIR="/tmp/vercel-ci-go"
 CACHED_GO_BIN="${TOOLCHAIN_CACHE}/go/bin/go"
-if [ "${VERCEL_CI_NEED_GO:-}" = "1" ] && ! command -v go >/dev/null 2>&1; then
-  if [ -x "$CACHED_GO_BIN" ] && "$CACHED_GO_BIN" version >/dev/null 2>&1; then
+if [ "${VERCEL_CI_NEED_GO:-}" = "1" ]; then
+  if command -v go >/dev/null 2>&1; then
+    GO_SOURCE="host"
+  elif [ -x "$CACHED_GO_BIN" ] && "$CACHED_GO_BIN" version >/dev/null 2>&1; then
     export PATH="${TOOLCHAIN_CACHE}/go/bin:$PATH"
+    GO_SOURCE="cache"
   else
+    GO_SOURCE="download"
     (
       rm -rf "$GO_DIR"
       mkdir -p "$GO_DIR"
-      curl --retry 3 -fsSL "https://go.dev/dl/go1.24.13.linux-${GO_ARCH}.tar.gz" \
-        | tar -xz -C "$GO_DIR"
+      go_archive="$(mktemp /tmp/vercel-ci-go.XXXXXX.tar.gz)"
+      trap 'rm -f "$go_archive"' EXIT
+      curl --retry 3 -fsSL -o "$go_archive" "https://go.dev/dl/go${GO_VERSION}.linux-${GO_ARCH}.tar.gz"
+      printf '%s  %s\n' "$GO_SHA256" "$go_archive" | sha256sum --check --status
+      tar -xzf "$go_archive" -C "$GO_DIR"
     ) &
     GO_PID=$!
   fi
@@ -272,7 +348,8 @@ if [[ "$HOST_PNPM_STORE" = /* ]] && [ -d "$HOST_PNPM_STORE" ]; then
 fi
 
 # 5. Foreground: switch to pinned Node version (reusing Turbo-cached Node +
-#    Corepack when present, else downloading into /tmp).
+#    Corepack when present, else downloading into /tmp with SHA256 verification
+#    for the pinned 20.9.0 release).
 TARGET_VER="$NODE_VER"
 if [[ "$TARGET_VER" != *.*.* ]]; then
   TARGET_VER="$(curl --retry 3 -fsSL https://nodejs.org/dist/index.json | node -e '
@@ -286,17 +363,27 @@ fi
 
 CURRENT_NODE="$(node -v 2>/dev/null || true)"
 CACHED_NODE_DIR="${TOOLCHAIN_CACHE}/node-${TARGET_VER}"
+NODE_SOURCE="host"
 if [ "$CURRENT_NODE" != "v${TARGET_VER}" ]; then
   if [ -x "${CACHED_NODE_DIR}/bin/node" ] && [ -x "${CACHED_NODE_DIR}/bin/pnpm" ] \
     && [ "$("${CACHED_NODE_DIR}/bin/node" -v 2>/dev/null || true)" = "v${TARGET_VER}" ]; then
     export PATH="${CACHED_NODE_DIR}/bin:$PATH"
+    NODE_SOURCE="cache"
   else
+    NODE_SOURCE="download"
     NODE_DIR="/tmp/vercel-ci-node-${TARGET_VER}"
-    if [ ! -x "${NODE_DIR}/bin/node" ]; then
+    if [ ! -x "${NODE_DIR}/bin/node" ] \
+      || [ "$("${NODE_DIR}/bin/node" -v 2>/dev/null || true)" != "v${TARGET_VER}" ]; then
       rm -rf "$NODE_DIR"
       mkdir -p "$NODE_DIR"
-      curl --retry 3 -fsSL "https://nodejs.org/dist/v${TARGET_VER}/node-v${TARGET_VER}-linux-${NODE_ARCH}.tar.xz" \
-        | tar -xJ -C "$NODE_DIR" --strip-components=1
+      node_archive="$(mktemp /tmp/vercel-ci-node.XXXXXX.tar.gz)"
+      curl --retry 3 -fsSL -o "$node_archive" \
+        "https://nodejs.org/dist/v${TARGET_VER}/node-v${TARGET_VER}-linux-${NODE_ARCH}.tar.gz"
+      if [ "$TARGET_VER" = "20.9.0" ]; then
+        printf '%s  %s\n' "$NODE_SHA256_20_9_0" "$node_archive" | sha256sum --check --status
+      fi
+      tar -xzf "$node_archive" -C "$NODE_DIR" --strip-components=1
+      rm -f "$node_archive"
     fi
     export PATH="${NODE_DIR}/bin:$PATH"
     # Install corepack@0.34.7 into the pinned Node prefix so `pnpm` lives under
@@ -349,6 +436,14 @@ if [ -n "$PNPM_STORE_PID" ]; then
     source "$PNPM_STORE_ENV_FILE"
   fi
 fi
+
+APT_SOURCE="unknown"
+if [ -f "$APT_STATUS_FILE" ]; then
+  APT_SOURCE="$(cat "$APT_STATUS_FILE")"
+  rm -f "$APT_STATUS_FILE"
+fi
+SETUP_ELAPSED_S="$(( $(date +%s) - SETUP_START_S ))"
+echo "Chromium Ubuntu setup (${SETUP_ELAPSED_S}s): node=${NODE_SOURCE} go=${GO_SOURCE} chromium=${CHROMIUM_SOURCE} apt=${APT_SOURCE}"
 
 # Keep mkcert (`next dev --experimental-https`) out of read-only bind-mounted
 # system CA files by targeting Chromium's NSS trust store.

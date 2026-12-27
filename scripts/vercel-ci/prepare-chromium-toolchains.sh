@@ -3,14 +3,14 @@ set -euo pipefail
 
 # Downloads and caches the Linux toolchains required by `run-chromium-ubuntu.sh`
 # (pinned Node 20.9.0 + Corepack 0.34.7, Go 1.24.13, and Playwright's Chromium
-# headless shell) into `.vercel-ci-cache/chromium-toolchains/linux-<arch>/` so
-# Turborepo Remote Cache restores them across all test shards instead of
+# headless shell + ffmpeg) into `.vercel-ci-cache/chromium-toolchains/linux-<arch>/`
+# so Turborepo Remote Cache restores them across all test shards instead of
 # downloading them on every shard.
 #
 # Bump `PLAYWRIGHT_EXPECTED_VERSION` when upgrading `playwright` in package.json
-# to refresh the cached Chromium headless shell revision. If a PR bumps
-# `playwright` without updating this file, `run-chromium-ubuntu.sh` detects the
-# missing revision and falls back to downloading it directly.
+# to refresh the cached browser revisions. If a PR bumps `playwright` without
+# updating this file, `run-chromium-ubuntu.sh` detects the missing revision and
+# falls back to downloading it directly.
 
 REPO_ROOT="$(git rev-parse --show-toplevel)"
 cd "$REPO_ROOT"
@@ -64,10 +64,23 @@ case "$ARCH" in
     ;;
 esac
 
-OUT_DIR="$REPO_ROOT/.vercel-ci-cache/chromium-toolchains/linux-${NODE_ARCH}"
+CACHE_ROOT="$REPO_ROOT/.vercel-ci-cache/chromium-toolchains"
+OUT_DIR="${CACHE_ROOT}/linux-${NODE_ARCH}"
 mkdir -p "$REPO_ROOT/.vercel-ci-cache"
 STAGING_DIR="$(mktemp -d "${REPO_ROOT}/.vercel-ci-cache/.staging.XXXXXX")"
+NPM_CACHE_DIR="${STAGING_DIR}/.npm-cache"
+NODE_PID=""
+GO_PID=""
+PW_PID=""
+
 cleanup() {
+  local pid
+  for pid in "$NODE_PID" "$GO_PID" "$PW_PID"; do
+    if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+      kill "$pid" 2>/dev/null || true
+      wait "$pid" 2>/dev/null || true
+    fi
+  done
   rm -rf "$STAGING_DIR"
 }
 trap cleanup EXIT
@@ -75,9 +88,11 @@ trap cleanup EXIT
 NODE_DIR="${STAGING_DIR}/node-${NODE_VERSION}"
 GO_DIR="${STAGING_DIR}/go"
 PW_DIR="${STAGING_DIR}/ms-playwright"
-mkdir -p "$NODE_DIR" "$GO_DIR" "$PW_DIR"
+mkdir -p "$NODE_DIR" "$GO_DIR" "$PW_DIR" "$NPM_CACHE_DIR"
 
-# 1. Background: download and verify Node 20.9.0 + install Corepack 0.34.7.
+# 1. Background: download and verify Node 20.9.0 + install Corepack 0.34.7
+#    using an isolated npm cache inside staging so we never mutate the caller's
+#    global npm cache.
 (
   archive="${STAGING_DIR}/node.tar.gz"
   curl --retry 3 -fsSL -o "$archive" \
@@ -87,11 +102,10 @@ mkdir -p "$NODE_DIR" "$GO_DIR" "$PW_DIR"
   rm -f "$archive"
 
   PATH="${NODE_DIR}/bin:${PATH}" \
-    npm install -g --prefix "$NODE_DIR" --no-fund --no-audit "corepack@${COREPACK_VERSION}" >/dev/null 2>&1
+    npm_config_cache="$NPM_CACHE_DIR" \
+    npm install -g --prefix "$NODE_DIR" --no-fund --no-audit "corepack@${COREPACK_VERSION}" >/dev/null
   PATH="${NODE_DIR}/bin:${PATH}" \
     "${NODE_DIR}/bin/corepack" enable --install-directory "${NODE_DIR}/bin"
-  PATH="${NODE_DIR}/bin:${PATH}" \
-    npm cache clean --force >/dev/null 2>&1 || true
 
   test "$("${NODE_DIR}/bin/node" -v)" = "v${NODE_VERSION}"
   test -x "${NODE_DIR}/bin/pnpm"
@@ -111,24 +125,45 @@ NODE_PID=$!
 ) &
 GO_PID=$!
 
-# 3. Background: download Playwright Chromium headless shell.
+# 3. Background: download Playwright Chromium headless shell (and its paired
+#    ffmpeg binary).
 (
   PLAYWRIGHT_BROWSERS_PATH="$PW_DIR" \
     ./node_modules/.bin/playwright install --only-shell chromium >/dev/null
   # Playwright writes absolute back-links under `.links/` for uninstall GC;
   # remove them so the cached artifact stays path-independent.
   rm -rf "${PW_DIR}/.links"
-  shell_bin="$(find "$PW_DIR" -type f \( -name chrome-headless-shell -o -name headless_shell \) | head -n 1)"
+  shell_bin="$(find "$PW_DIR" -type f \( -name chrome-headless-shell -o -name headless_shell \) -print -quit)"
   if [ -z "$shell_bin" ] || [ ! -x "$shell_bin" ]; then
     echo "Chromium headless shell binary not found under $PW_DIR" >&2
+    exit 1
+  fi
+  ffmpeg_bin="$(find "$PW_DIR" -type f \( -name 'ffmpeg-linux*' -o -name ffmpeg \) -print -quit)"
+  if [ -z "$ffmpeg_bin" ] || [ ! -x "$ffmpeg_bin" ]; then
+    echo "Playwright ffmpeg binary not found under $PW_DIR" >&2
     exit 1
   fi
 ) &
 PW_PID=$!
 
-wait "$NODE_PID"
-wait "$GO_PID"
-wait "$PW_PID"
+# Reap all background workers before inspecting failures so cleanup never races
+# an active writer.
+NODE_RC=0
+GO_RC=0
+PW_RC=0
+wait "$NODE_PID" || NODE_RC=$?
+NODE_PID=""
+wait "$GO_PID" || GO_RC=$?
+GO_PID=""
+wait "$PW_PID" || PW_RC=$?
+PW_PID=""
+
+if [ "$NODE_RC" -ne 0 ] || [ "$GO_RC" -ne 0 ] || [ "$PW_RC" -ne 0 ]; then
+  echo "Toolchain preparation failed (node=$NODE_RC, go=$GO_RC, playwright=$PW_RC)" >&2
+  exit 1
+fi
+
+rm -rf "$NPM_CACHE_DIR"
 
 INSTALLED_PW_VER="$(node -p 'require("./node_modules/playwright/package.json").version')"
 cat > "${STAGING_DIR}/manifest.txt" <<EOF
@@ -141,8 +176,10 @@ playwright=${INSTALLED_PW_VER}
 playwright_expected=${PLAYWRIGHT_EXPECTED_VERSION}
 EOF
 
-rm -rf "$OUT_DIR"
-mkdir -p "$(dirname "$OUT_DIR")"
+# Remove any sibling architecture directories so the Turbo output glob only
+# archives the current platform's toolchains.
+rm -rf "$CACHE_ROOT"
+mkdir -p "$CACHE_ROOT"
 mv "$STAGING_DIR" "$OUT_DIR"
 trap - EXIT
 
