@@ -189,8 +189,6 @@ export const instant = false
 
 A navigation from outside `/dashboard` into `/dashboard/settings` can wait for the layout. A navigation from `/dashboard/overview` to `/dashboard/settings` reuses the layout, so Next.js validates the destination page.
 
-If your [validation level](/docs/app/api-reference/file-conventions/route-segment-config/instant#opting-in-to-validation) is `'manual-warning'`, also export `instant = true` from the child page.
-
 For more on how layouts and pages opt in and out, see the [`instant` API reference](/docs/app/api-reference/file-conventions/route-segment-config/instant#disabling-instant).
 
 ### Trade-off
