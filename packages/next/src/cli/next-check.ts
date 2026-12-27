@@ -759,6 +759,7 @@ async function checkRoutes(
               (source) => new URL(withBasePath(source), devServerUrl)
             ),
             from !== undefined,
+            app.partialPrefetching === true,
             path.join(distDir, 'next-check')
           )
         } catch (error) {
@@ -1486,6 +1487,8 @@ type ProjectConfig = {
 /** What a check needs to know about how the app routes a path. */
 type AppConfig = {
   cacheComponents: boolean
+  /** Links prefetch what does not depend on their own URL. */
+  partialPrefetching?: boolean
   /** Pages Router locales: generated paths carry one as their first segment. */
   i18n?: { locales: readonly string[]; defaultLocale: string }
   /** The app's rewrites: a path one sends to a route is a path of the app. */
@@ -1564,6 +1567,7 @@ async function projectConfig(projectDir: string): Promise<ProjectConfig> {
     webpack,
     app: {
       cacheComponents: loaded.cacheComponents === true,
+      partialPrefetching: loaded.partialPrefetching === true,
       i18n: loaded.i18n
         ? {
             locales: loaded.i18n.locales,

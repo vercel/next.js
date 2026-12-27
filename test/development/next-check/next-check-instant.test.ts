@@ -30,6 +30,7 @@ describe('next check instant', () => {
       changed: true,
       shell: 'Home Tag b\nList\nTag a\nLoading list',
       screenshot: '.next/dev/next-check/list-tag-b.png',
+      notPrefetched: ['searchParams'],
       waiting: [
         {
           content: 'b one b two b three',
@@ -40,6 +41,7 @@ describe('next check instant', () => {
               name: 'getNotes',
               ms: expect.any(Number),
               source: expect.stringMatching(/^app\/data\.ts:\d+$/),
+              caller: expect.stringMatching(/^app\/list\/page\.tsx:\d+$/),
             },
           ]),
         },

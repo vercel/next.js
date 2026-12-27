@@ -24,6 +24,8 @@ type Waiting = {
     ms: number
     /** Where it was awaited, as `file:line`. */
     source?: string
+    /** The component that led there, when that is in another file. */
+    caller?: string
   }[]
 }
 
@@ -40,6 +42,11 @@ export type Instant = {
   screenshot: string
   waiting: Waiting[]
   /**
+   * The URL data that keeps what comes after it out of what a link prefetches.
+   * Absent when that is not why something is missing.
+   */
+  notPrefetched?: string[]
+  /**
    * Text that came later although nothing waited on the server: what the
    * browser fetched, or put there in an effect. Absent when there was none.
    */
@@ -47,7 +54,7 @@ export type Instant = {
 }
 
 type Recorded = Omit<Waiting, 'on'> & {
-  on: (Omit<Waiting['on'][0], 'source'> & { stack: Frame[] })[]
+  on: (Omit<Waiting['on'][0], 'source' | 'caller'> & { stack: Frame[] })[]
 }
 
 /**
@@ -65,6 +72,8 @@ export async function checkInstant(
   sources: URL[],
   /** `sources` is the page that was asked for: no other is looked at. */
   named: boolean,
+  /** Whether a link prefetches only what does not depend on its URL. */
+  partialPrefetching: boolean,
   screenshotDir: string
 ): Promise<Instant | undefined> {
   const page = await browser.openPage({ width: 1280, height: 800 })
@@ -151,8 +160,22 @@ export async function checkInstant(
     const recorded = await page.evaluate<Recorded[]>(
       `window.__nextCheckInstant.waited(${!changed})`
     )
-    const end = recorded.length === 0 ? await shell() : null
-    const later = end === null ? [] : cameLater(text, end)
+    const unnamed = recorded.find(({ content }) => !content)
+    const end = recorded.length === 0 || unnamed ? await shell() : null
+    let later = end === null ? [] : cameLater(text, end)
+    if (unnamed) {
+      // What came is on screen, and the part it came in could not be told.
+      unnamed.content = later.join(' ').slice(0, 80)
+      later = []
+    }
+    const urlData = navigates
+      ? (partialPrefetching
+          ? ['searchParams', 'params']
+          : ['searchParams']
+        ).filter((name) =>
+          recorded.some(({ on }) => on.some((each) => each.name === name))
+        )
+      : []
     return {
       from: navigates && from ? from.pathname + from.search : null,
       link: navigates && link,
@@ -160,6 +183,7 @@ export async function checkInstant(
       shell: text,
       screenshot: path.relative(process.cwd(), file),
       ...(later.length > 0 && { later }),
+      ...(urlData.length > 0 && { notPrefetched: urlData }),
       waiting: await Promise.all(
         recorded.map(async ({ content, fallback, ms, on }) => ({
           content,
@@ -167,8 +191,7 @@ export async function checkInstant(
           ms,
           on: await Promise.all(
             on.map(async ({ stack, ...awaited }) => {
-              const source = await sourceOf(stack, url)
-              return { ...awaited, ...(source && { source }) }
+              return { ...awaited, ...(await sourceOf(stack, url)) }
             })
           ),
         }))
@@ -190,12 +213,12 @@ function cameLater(shell: string, end: string): string[] {
   return end.split('\n').filter((line) => !there.has(withoutNumbers(line)))
 }
 
-/** The first frame in the application's own code, as the dev server maps it. */
+/** The first and last frame in the application's own code, as mapped. */
 async function sourceOf(
   frames: Frame[],
   devServerUrl: URL
-): Promise<string | undefined> {
-  if (frames.length === 0) return undefined
+): Promise<{ source?: string; caller?: string }> {
+  if (frames.length === 0) return {}
   try {
     const response = await fetch(
       new URL('/__nextjs_original-stack-frames', devServerUrl),
@@ -210,7 +233,7 @@ async function sourceOf(
         signal: AbortSignal.timeout(5000),
       }
     )
-    if (!response.ok) return undefined
+    if (!response.ok) return {}
     const mapped: {
       value?: {
         originalStackFrame?: {
@@ -220,16 +243,23 @@ async function sourceOf(
         } | null
       }
     }[] = await response.json()
-    for (const { value } of mapped) {
+    const own = mapped.flatMap(({ value }) => {
       const frame = value?.originalStackFrame
-      if (frame?.file && !frame.ignored) {
-        return `${frame.file.replace(/^\.\//, '')}:${frame.line1}`
-      }
+      return frame?.file && !frame.ignored
+        ? { file: frame.file.replace(/^\.\//, ''), line: frame.line1 }
+        : []
+    })
+    const [first] = own
+    const last = own[own.length - 1]
+    return {
+      ...(first && { source: `${first.file}:${first.line}` }),
+      ...(last &&
+        last.file !== first.file && { caller: `${last.file}:${last.line}` }),
     }
   } catch {
     // The names say enough without it.
+    return {}
   }
-  return undefined
 }
 
 const SHELL_LINES = 12
@@ -240,9 +270,26 @@ const LOOK_TIMEOUT_MS = 3000
 
 /** What is only known once the page is asked for, so never in a prefetch. */
 const URL_DATA = new Set(['searchParams', 'params'])
+/** What reads the request, which a cached function cannot. */
+const REQUEST_DATA = new Set([
+  ...URL_DATA,
+  'cookies',
+  'headers',
+  'draftMode',
+  'connection',
+])
 
 export function describeInstant(
-  { from, link, changed, shell, screenshot, waiting, later = [] }: Instant,
+  {
+    from,
+    link,
+    changed,
+    shell,
+    screenshot,
+    waiting,
+    later = [],
+    notPrefetched: urlData = [],
+  }: Instant,
   target: string
 ): { summary: string; lines: string[] } {
   const when =
@@ -254,18 +301,17 @@ export function describeInstant(
   const reason = ({ ms, on }: Waiting) => {
     const [longest] = on
     if (!longest) return ''
-    const at = ({ name, source }: Waiting['on'][0]) =>
-      name + (source ? ` (${source})` : '')
+    const at = ({ name, source, caller }: Waiting['on'][0]) =>
+      name + (source ? ` (${source}${caller ? `, from ${caller}` : ''})` : '')
     // It takes no time, and is still why the rest cannot be prefetched.
-    const urlData = on.find(({ name }) => URL_DATA.has(name))
-    return ` It waits ${formatDuration(ms)}, ${ms > longest.ms * 1.2 ? 'mostly ' : ''}for ${at(longest)}${urlData && urlData !== longest ? `, after ${at(urlData)}` : ''}.`
+    const inUrl = on.find(({ name }) => URL_DATA.has(name))
+    return ` It waits ${formatDuration(ms)}, ${ms > longest.ms * 1.2 ? 'mostly ' : ''}for ${at(longest)}${inUrl && inUrl !== longest ? `, after ${at(inUrl)}` : ''}.`
   }
   const part = (each: Waiting) => {
     const { content, fallback } = each
     return `${content ? `"${shorten(content)}"` : 'A part with no text'} is not there${fallback ? `, "${shorten(fallback)}" is` : ''}.${reason(each)}`
   }
   const names = new Set(waiting.flatMap(({ on }) => on.map(({ name }) => name)))
-  const urlData = [...URL_DATA].filter((name) => names.has(name))
   if (!changed) {
     // React keeps what a boundary shows when only its props change.
     const samePage = from?.split('?')[0] === target.split('?')[0]
@@ -300,12 +346,17 @@ export function describeInstant(
         : []),
       // Said as what to do only where it is known to help: a click can show
       // what a link prefetched, and what the URL decides is not part of that.
-      ...(from !== null && urlData.length > 0
+      ...(urlData.length > 0
         ? [
             `A link prefetches nothing that comes after ${urlData.join(' or ')}, not even cached data. To have it at the click, await ${urlData.length > 1 ? 'them' : 'it'} only around what depends on ${urlData.length > 1 ? 'them' : 'it'}${urlData.includes('searchParams') ? ', or read the search params with useSearchParams in a Client Component inside its own <Suspense>' : ''}. <Link prefetch={true}> also prefetches what is cached for its own URL.`,
           ]
         : []),
-      `What is there ${when}:`,
+      ...(from !== null && [...names].some((name) => !REQUEST_DATA.has(name))
+        ? [
+            'What is read on the server is prefetched only when it is cached, with "use cache".',
+          ]
+        : []),
+      'What is there:',
       ...(shell ? lines.slice(0, SHELL_LINES) : ['(no text)']).map(
         (line) => `| ${line}`
       ),
@@ -365,6 +416,8 @@ function trackWaiting() {
     const owner = fiber._debugOwner
     return owner?.name ?? owner?.type?.displayName ?? owner?.type?.name ?? null
   }
+  const isUrlData = (name: string) =>
+    name === 'searchParams' || name === 'params'
   const clean = (text: string) => text.replace(/\s+/g, ' ').trim()
 
   function textOf(fiber: Fiber | null): string {
@@ -379,7 +432,7 @@ function trackWaiting() {
     return text
   }
 
-  let pending: { fiber: Fiber; fallback: string }[] = []
+  let pending: { fiber: Fiber; owner: string | null; fallback: string }[] = []
 
   function shell() {
     if (!root()) return null
@@ -392,6 +445,7 @@ function trackWaiting() {
             const fallback = clean(textOf(each.child?.sibling?.child ?? null))
             pending.push({
               fiber: each,
+              owner: boundary,
               fallback:
                 fallback.length > 40 ? `${fallback.slice(0, 39)}…` : fallback,
             })
@@ -429,6 +483,29 @@ function trackWaiting() {
     const found = new Map(
       pending.map((entry) => [entry.fiber, [] as Awaited[]] as const)
     )
+    // A boundary can be replaced when the response arrives. The one that takes
+    // its place is of the same component.
+    const boundaries: Fiber[] = []
+    const collect = (fiber: Fiber | null) => {
+      for (let each = fiber; each; each = each.sibling) {
+        if (each.tag === SUSPENSE) boundaries.push(each)
+        collect(each.child)
+      }
+    }
+    collect(root())
+    const isOf = (each: Fiber, fiber: Fiber) =>
+      each === fiber || each.alternate === fiber
+    const waitingFibers = pending.map(({ fiber }) => fiber)
+    for (const { fiber, owner } of pending) {
+      if (boundaries.some((each) => isOf(each, fiber))) continue
+      const other = boundaries.find(
+        (each) =>
+          ownerOf(each) === owner &&
+          !found.has(each) &&
+          !waitingFibers.some((entry) => isOf(each, entry))
+      )
+      if (other) found.set(other, found.get(fiber)!)
+    }
     const contents = new Map<Awaited[], string>()
     const seen = new Set<Info>()
     const visit = (fiber: Fiber | null, inside: Awaited[] | null) => {
@@ -471,14 +548,18 @@ function trackWaiting() {
         // started when it had.
         const until = Math.max(each.end, awaited[index + 1]?.start ?? end)
         const ms = Math.round(until - each.start)
-        if (ms >= (longest.get(name)?.ms ?? 1))
+        // What the URL holds takes no time, and says why a prefetch has less.
+        const least = isUrlData(name) ? 0 : 1
+        if (ms >= (longest.get(name)?.ms ?? least))
           longest.set(name, { name, ms, stack })
       })
       return {
         content: contents.get(awaited) ?? '',
         fallback,
         ms: awaited.length > 0 ? Math.round(end - awaited[0].start) : 0,
-        on: [...longest.values()].sort((a, b) => b.ms - a.ms).slice(0, 3),
+        on: [...longest.values()]
+          .sort((a, b) => b.ms - a.ms)
+          .filter(({ name }, index) => index < 3 || isUrlData(name)),
       }
     }
     return [
