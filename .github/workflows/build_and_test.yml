@@ -464,7 +464,7 @@ jobs:
     secrets: inherit
 
   test-unit-windows:
-    name: test unit windows
+    name: test unit windows (${{ matrix.node }}, ${{ matrix.group }})
     needs: ['changes', 'build-native-windows', 'build-next']
     if: ${{ needs.changes.outputs.standard-tests == 'true' }}
 
@@ -472,6 +472,7 @@ jobs:
       fail-fast: false
       matrix:
         node: [20, 22, 24] # TODO: use env var like [env.NODE_MAINTENANCE_VERSION, env.NODE_LTS_VERSION]
+        group: ['1/3', '2/3', '3/3']
 
     permissions:
       contents: read
@@ -480,8 +481,8 @@ jobs:
     with:
       needsPlaywright: 'no'
       nodeVersion: ${{ matrix.node }}
-      afterBuild: exec node run-tests.js --type unit
-      stepName: 'test-unit-windows-${{ matrix.node }}'
+      afterBuild: exec node run-tests.js --type unit -g ${{ matrix.group }}
+      stepName: 'test-unit-windows-${{ matrix.node }}-${{ matrix.group }}'
       runs_on_labels: '["windows-latest-8-core-oss"]'
 
     secrets: inherit
