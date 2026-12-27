@@ -788,7 +788,7 @@ Checks:
              To keep it as a test, use instant() from @next/playwright.
   requests   What the page fetches on the server, which of it waits for another fetch,
              and which is fetched again on a second visit instead of cached.
-             Needs experimental.requestInsights in next.config.
+             Needs experimental.agentVerification or requestInsights in next.config.
   lint       The project's own ESLint, on every file, and the React and Next.js rules
              that comments turn off. Takes no paths.
 

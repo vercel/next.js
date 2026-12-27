@@ -1968,6 +1968,14 @@ function assignDefaultsAndValidate(
   if (phase === PHASE_DEVELOPMENT_SERVER) {
     result.distDir = join(result.distDir, 'dev')
     result.experimental.durableUseCacheEntries = false
+
+    // `next check` reads what a page fetches from Request Insights.
+    if (
+      result.experimental.agentVerification === true &&
+      userConfig.experimental?.requestInsights === undefined
+    ) {
+      result.experimental.requestInsights = true
+    }
   }
 
   // Derive the `'use cache'` fill timeout from `staticPageGenerationTimeout`

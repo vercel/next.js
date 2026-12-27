@@ -52,6 +52,10 @@ Do not run `next build` while you are still editing, whether to see if a change 
 
 Next.js updates only the content between the markers and preserves the rest of the file. Setting the option to `false`, or removing it, removes the block the next time `next dev` starts.
 
+## Request Insights
+
+When the option is enabled, `next dev` also records requests with [Request Insights](/docs/app/guides/request-insights), which `next check` reads to say what a page fetches. Set `experimental.requestInsights` to `false` to leave it off.
+
 ## Build reminder
 
 When the option is enabled and a coding agent runs `next build`, the build ends with one line that names `next check` for changes still in progress. The line is not printed for a person or in CI.

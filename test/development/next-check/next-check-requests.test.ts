@@ -40,7 +40,7 @@ describe('next check requests', () => {
         }
       `,
     },
-    nextConfig: { experimental: { requestInsights: true } },
+    nextConfig: { experimental: { agentVerification: true } },
   })
 
   beforeAll(async () => {
