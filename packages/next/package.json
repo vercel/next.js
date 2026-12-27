@@ -9,6 +9,8 @@
   "homepage": "https://nextjs.org",
   "sideEffects": [
     "**/*.css",
+    "./error.js",
+    "./root-params.js",
     "dist/compiled/**",
     "dist/server/**",
     "dist/esm/server/**",
