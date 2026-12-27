@@ -1906,8 +1906,7 @@ export default async function build(
           )
           Log.warn(
             `Detected "${notFoundRel}" without a root layout in "${appDirRel}". ` +
-              `Next.js wraps unmatched 404 responses in a minimal built-in <html><body> layout without lang/dir attributes ` +
-              `(and will produce nested <html> tags if "${notFoundRel}" renders its own <html>). ` +
+              `Next.js wraps unmatched 404 responses in a minimal built-in <html><body> layout without lang/dir attributes. ` +
               `Use "${globalNotFoundRel}" instead to customize the root 404 document.`
           )
         }
