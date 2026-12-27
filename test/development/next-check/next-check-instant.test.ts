@@ -61,27 +61,44 @@ describe('next check instant', () => {
 
     expect(result.code).toBe(0)
     expect(result.cliOutput).toContain(
-      'nothing changes on screen at a click on /list?tag=b until the data is there'
+      'the screen stays as it was at a click on /list?tag=b until the data is there'
     )
     expect(result.cliOutput).toMatch(/waits [\d.]+ m?s, (mostly )?for getNotes/)
     expect(result.cliOutput).toContain('give it a key')
   }, 240_000)
 
-  it('clicks a link back to a page, and says why cached data is not there', async () => {
+  it('clicks a link back to a page, and says why cached data comes later', async () => {
     // Nothing on `/` links to it, so the click is on a page it links to.
     const result = await check('/shelf')
 
     expect(result.code).toBe(0)
     expect(result.cliOutput).toContain(
-      '1 part is not there yet at a click on /shelf/first'
+      'the instant UI at a click on /shelf/first, and 1 part that comes later'
     )
-    expect(result.cliOutput).toContain('"First book Second book" is not there')
     expect(result.cliOutput).toMatch(
-      /"Loading books" is\. It waits [\d.]+ m?s, (mostly )?for searchParams \(app\/shelf\/page\.tsx:\d+\)/
+      /Comes later: "First book Second book", in place of "Loading books"\. It waits [\d.]+ m?s, (mostly )?for searchParams \(app\/shelf\/page\.tsx:\d+\)/
     )
     expect(result.cliOutput).toContain(
-      'A link prefetches nothing that comes after searchParams'
+      'a link prefetches nothing that comes after searchParams'
     )
+    expect(result.cliOutput).toContain('instant() from @next/playwright')
+  }, 240_000)
+
+  it('fails when nothing of the page is on screen until its data is there', async () => {
+    const result = await check('/blocks', '/waits', '--json')
+    const [blocks, waits] = JSON.parse(result.cliOutput).routes
+
+    expect(result.code).toBe(1)
+    expect(blocks.instant.blocking).toBe('error')
+    // It exports `instant = false`.
+    expect(waits.instant.blocking).toBe('allowed')
+  }, 240_000)
+
+  it('passes a page that is meant to wait for its data', async () => {
+    const result = await check('/waits')
+
+    expect(result.code).toBe(0)
+    expect(result.cliOutput).toContain('as its instant = false allows')
   }, 240_000)
 
   it('says when the browser fills in the rest of the page', async () => {
@@ -89,9 +106,9 @@ describe('next check instant', () => {
 
     expect(result.cliOutput).toContain('| Loading orders')
     expect(result.cliOutput).toContain(
-      '"Three orders" comes later, from code that runs in the browser'
+      'Comes later: "Three orders", from code that runs in the browser'
     )
-    expect(result.cliOutput).not.toContain('the whole page is there')
+    expect(result.cliOutput).not.toContain('is the whole page')
   }, 240_000)
 
   it('loads the page when the one to come from redirects to it', async () => {

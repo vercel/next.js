@@ -52,7 +52,7 @@ function buildAgentVerificationBlock(): string {
 
 After a change, run \`next check\` with the paths it affects, such as \`next check /dashboard /settings\`. It reports what Next.js knows about those pages on the dev server. When it finds something, it prints the command that checks only that again. \`next check --help\` lists what it can check.
 
-Do not run \`next build\` while you are still editing, whether to see if a change works or to run your own browser tests. Run those on the dev server. Prefetching needs no build either: \`next check\` shows what a click on a link gives before its data. Build once, after your last edit.
+Do not run \`next build\` while you are still editing, whether to see if a change works or to run your own browser tests. Run those on the dev server. Prefetching needs no build either: \`next check\` shows the instant UI, what a person sees at a click on a link with what it prefetched. Make sure that it is what you mean to show. Build once, after your last edit.
 
 ${AGENT_VERIFICATION_END_MARKER}`
 }

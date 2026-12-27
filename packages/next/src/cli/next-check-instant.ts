@@ -43,7 +43,7 @@ export type Instant = {
   waiting: Waiting[]
   /**
    * The URL data that keeps what comes after it out of what a link prefetches.
-   * Absent when that is not why something is missing.
+   * Absent when that is not why something comes later.
    */
   notPrefetched?: string[]
   /**
@@ -51,6 +51,11 @@ export type Instant = {
    * browser fetched, or put there in an effect. Absent when there was none.
    */
   later?: string[]
+  /**
+   * Set when nothing of the page is on screen until its data is there. That is
+   * an error, unless the page or a layout around it exports `instant = false`.
+   */
+  blocking?: 'error' | 'allowed'
 }
 
 type Recorded = Omit<Waiting, 'on'> & {
@@ -149,6 +154,9 @@ export async function checkInstant(
     const text = await shell()
     if (text === null) return undefined
     const changed = text !== before
+    const blank =
+      text === '' &&
+      !(await page.evaluate<boolean>('window.__nextCheckInstant.painted()'))
     const file = path.join(
       screenshotDir,
       `${(url.pathname + url.search).replace(/[^\w-]+/g, '-').replace(/^-|-$/g, '') || 'index'}.png`
@@ -161,8 +169,17 @@ export async function checkInstant(
       `window.__nextCheckInstant.waited(${!changed})`
     )
     const unnamed = recorded.find(({ content }) => !content)
-    const end = recorded.length === 0 || unnamed ? await shell() : null
-    let later = end === null ? [] : cameLater(text, end)
+    const end = await shell()
+    let later =
+      end !== null && (recorded.length === 0 || unnamed)
+        ? cameLater(text, end)
+        : []
+    // Other search params on the page that is open keep it on screen.
+    const blocks =
+      end !== text && (blank || (!changed && from?.pathname !== url.pathname))
+    const allowed =
+      blocks &&
+      (await page.evaluate<boolean>('window.__nextCheckInstant.mayBlock()'))
     if (unnamed) {
       // What came is on screen, and the part it came in could not be told.
       unnamed.content = later.join(' ').slice(0, 80)
@@ -182,6 +199,9 @@ export async function checkInstant(
       changed,
       shell: text,
       screenshot: path.relative(process.cwd(), file),
+      ...(blocks && {
+        blocking: allowed ? ('allowed' as const) : ('error' as const),
+      }),
       ...(later.length > 0 && { later }),
       ...(urlData.length > 0 && { notPrefetched: urlData }),
       waiting: await Promise.all(
@@ -279,19 +299,17 @@ const REQUEST_DATA = new Set([
   'connection',
 ])
 
-export function describeInstant(
-  {
-    from,
-    link,
-    changed,
-    shell,
-    screenshot,
-    waiting,
-    later = [],
-    notPrefetched: urlData = [],
-  }: Instant,
-  target: string
-): { summary: string; lines: string[] } {
+export function describeInstant({
+  from,
+  link,
+  changed,
+  shell,
+  screenshot,
+  waiting,
+  later = [],
+  notPrefetched: urlData = [],
+  blocking,
+}: Instant): { summary: string; lines: string[] } {
   const when =
     from === null
       ? 'as it loads'
@@ -309,54 +327,46 @@ export function describeInstant(
   }
   const part = (each: Waiting) => {
     const { content, fallback } = each
-    return `${content ? `"${shorten(content)}"` : 'A part with no text'} is not there${fallback ? `, "${shorten(fallback)}" is` : ''}.${reason(each)}`
+    return `Comes later: ${content ? `"${shorten(content)}"` : 'a part with no text'}${fallback ? `, in place of "${shorten(fallback)}"` : ''}.${reason(each)}`
   }
   const names = new Set(waiting.flatMap(({ on }) => on.map(({ name }) => name)))
-  if (!changed) {
-    // React keeps what a boundary shows when only its props change.
-    const samePage = from?.split('?')[0] === target.split('?')[0]
+  const reasons = waiting.flatMap((each) => reason(each).trim() || [])
+  if (blocking === 'allowed') {
     return {
-      summary: `nothing changes on screen ${when} until the data is there`,
+      summary: `the page waits for its data ${when}, as its instant = false allows`,
+      lines: reasons,
+    }
+  }
+  if (blocking === 'error') {
+    return {
+      summary: `nothing of the page is on screen ${when} until its data is there`,
       lines: [
-        ...waiting.flatMap((each) => reason(each).trim() || []),
-        samePage
-          ? 'The <Suspense> boundary keeps its old content: give it a key that changes with the search params, or show the pending state with useLinkStatus.'
-          : 'Put what waits in <Suspense> with a fallback, or cache it with "use cache".',
+        ...reasons,
+        'Put what waits in <Suspense> with a fallback, or cache it with "use cache". If the page is meant to wait, export const instant = false from it.',
+      ],
+    }
+  }
+  if (!changed && waiting.length + later.length > 0) {
+    // React keeps what a boundary shows when only its props change.
+    return {
+      summary: `the screen stays as it was ${when} until the data is there`,
+      lines: [
+        ...reasons,
+        'The <Suspense> boundary keeps its old content. To show that it is loading, give it a key that changes with the search params, or show the pending state with useLinkStatus.',
       ],
     }
   }
   if (waiting.length === 0 && later.length === 0) {
-    return { summary: `the whole page is there ${when}`, lines: [] }
+    return { summary: `the instant UI ${when} is the whole page`, lines: [] }
   }
   const lines = shell.split('\n')
-  const missing = waiting.length + (later.length > 0 ? 1 : 0)
+  const parts = waiting.length + (later.length > 0 ? 1 : 0)
   return {
-    summary: `${missing} ${missing === 1 ? 'part is' : 'parts are'} not there yet ${when}`,
+    summary: `the instant UI ${when}, and ${parts} ${parts === 1 ? 'part that comes' : 'parts that come'} later`,
     lines: [
-      ...waiting.map(part),
-      ...(later.length > 0
-        ? [
-            `${later
-              .slice(0, 3)
-              .map((line) => `"${shorten(line)}"`)
-              .join(
-                ', '
-              )}${later.length > 3 ? ' …' : ''} comes later, from code that runs in the browser.`,
-          ]
-        : []),
-      // Said as what to do only where it is known to help: a click can show
-      // what a link prefetched, and what the URL decides is not part of that.
-      ...(urlData.length > 0
-        ? [
-            `A link prefetches nothing that comes after ${urlData.join(' or ')}, not even cached data. To have it at the click, await ${urlData.length > 1 ? 'them' : 'it'} only around what depends on ${urlData.length > 1 ? 'them' : 'it'}${urlData.includes('searchParams') ? ', or read the search params with useSearchParams in a Client Component inside its own <Suspense>' : ''}. <Link prefetch={true}> also prefetches what is cached for its own URL.`,
-          ]
-        : []),
-      ...(from !== null && [...names].some((name) => !REQUEST_DATA.has(name))
-        ? [
-            'What is read on the server is prefetched only when it is cached, with "use cache".',
-          ]
-        : []),
-      'What is there:',
+      from === null
+        ? 'What a person sees first:'
+        : 'What a person sees at once, with what the link prefetched:',
       ...(shell ? lines.slice(0, SHELL_LINES) : ['(no text)']).map(
         (line) => `| ${line}`
       ),
@@ -364,6 +374,30 @@ export function describeInstant(
         ? [`| … ${lines.length - SHELL_LINES} more lines`]
         : []),
       `Screenshot: ${screenshot}`,
+      ...waiting.map(part),
+      ...(later.length > 0
+        ? [
+            `Comes later: ${later
+              .slice(0, 3)
+              .map((line) => `"${shorten(line)}"`)
+              .join(
+                ', '
+              )}${later.length > 3 ? ' …' : ''}, from code that runs in the browser.`,
+          ]
+        : []),
+      // Said as what to do only where it is known to help: a click can show
+      // what a link prefetched, and what the URL decides is not part of that.
+      ...(urlData.length > 0
+        ? [
+            `To have more of it at once: a link prefetches nothing that comes after ${urlData.join(' or ')}, not even cached data. Await ${urlData.length > 1 ? 'them' : 'it'} only around what depends on ${urlData.length > 1 ? 'them' : 'it'}${urlData.includes('searchParams') ? ', or read the search params with useSearchParams in a Client Component inside its own <Suspense>' : ''}. <Link prefetch={true}> also prefetches what is cached for its own URL.`,
+          ]
+        : []),
+      ...(from !== null && [...names].some((name) => !REQUEST_DATA.has(name))
+        ? [
+            `${urlData.length > 0 ? 'What' : 'To have more of it at once: what'} is read on the server is prefetched only when it is cached, with "use cache".`,
+          ]
+        : []),
+      'To keep the instant UI as a test, assert it inside instant() from @next/playwright.',
     ],
   }
 }
@@ -570,6 +604,29 @@ function trackWaiting() {
     ]
   }
 
+  /** Whether something without text is on screen, such as a skeleton. */
+  function painted() {
+    return [...document.body.querySelectorAll('*')].some((each) => {
+      const { width, height } = each.getBoundingClientRect()
+      if (width === 0 || height === 0) return false
+      if (/^(img|svg|canvas|video|input|progress)$/i.test(each.tagName))
+        return true
+      const style = getComputedStyle(each)
+      return (
+        style.backgroundImage !== 'none' ||
+        !/^(transparent|rgba\(.*, 0\))$/.test(style.backgroundColor) ||
+        parseFloat(style.borderTopWidth) > 0
+      )
+    })
+  }
+
+  /** Whether a segment of the page exports `instant = false`. */
+  function mayBlock() {
+    // `PrefetchHint.SubtreeHasInstantFalse`, which the root has for all of them.
+    const hints = history.state?.__PRIVATE_NEXTJS_INTERNALS_TREE?.tree?.[4]
+    return ((hints ?? 0) & 0b10000000000000) !== 0
+  }
+
   const linkTo = (target: string) =>
     [...document.querySelectorAll('a')].find(
       ({ href }) => href === new URL(target, location.href).href
@@ -613,6 +670,14 @@ function trackWaiting() {
   }
 
   Object.assign(window, {
-    __nextCheckInstant: { shell, waited, links, linked, go },
+    __nextCheckInstant: {
+      shell,
+      waited,
+      painted,
+      mayBlock,
+      links,
+      linked,
+      go,
+    },
   })
 }
