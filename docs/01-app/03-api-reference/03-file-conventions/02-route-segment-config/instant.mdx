@@ -14,7 +14,9 @@ related:
 
 The `instant` route segment config controls how Next.js validates whether a navigation into this segment would produce an instant UI.
 
-Next.js uses prefetching to preload navigations for all in-app links on the current page. However, client-side data fetching or partially prerendered results from the server can lead to navigations that don't update the UI immediately. To help you build fast-feeling navigations, `instant` lets you tell Next.js what to expect from navigations through the configured segment. For instance, you can indicate that navigations into this segment should produce a UI that renders instantly without waiting on any externally loaded data. You can also indicate that navigations aren't expected to be instant.
+Next.js uses prefetching to preload navigations for all in-app links on the current page. However, client-side data fetching or partially prerendered results from the server can lead to navigations that don't update the UI immediately. To help you build fast-feeling navigations, `instant` lets you tell Next.js what to expect from navigations through the configured segment. For instance, you can indicate that navigations into a segment aren't expected to be instant.
+
+Cache Components apps validate every Page and Default segment in development by default, so a page doesn't need `instant = true`. The export only configures validation. It doesn't change how a segment renders or what is prefetched, and it doesn't make a navigation instant. To do that, cache the data with [`use cache`](/docs/app/api-reference/directives/use-cache) or wrap it in a [`<Suspense>`](https://react.dev/reference/react/Suspense) boundary.
 
 When a segment is configured to expect an instant UI, Next.js surfaces any code in your application that would block the navigation from updating the UI immediately. See the [Instant Navigation guide](/docs/app/guides/instant-navigation) for an end-to-end walkthrough.
 
@@ -25,7 +27,7 @@ When a segment is configured to expect an instant UI, Next.js surfaces any code 
 > - Next.js does not perform prefetches in development, so navigations may not feel as instant as they will in production. Validation reflects what will happen during `next start`, where prefetching is enabled.
 
 ```tsx filename="layout.tsx | page.tsx" switcher
-export const instant = true
+export const instant = false
 
 export default function Page() {
   return <div>...</div>
@@ -33,7 +35,7 @@ export default function Page() {
 ```
 
 ```jsx filename="layout.js | page.js" switcher
-export const instant = true
+export const instant = false
 
 export default function Page() {
   return <div>...</div>
@@ -44,7 +46,7 @@ export default function Page() {
 
 The export accepts:
 
-- **`true`**: Opts the segment into validation at whatever level is configured globally (see [Configuring validation defaults](#configuring-validation-defaults)). With the framework defaults, validation runs in development only and surfaces errors in the dev overlay.
+- **`true`**: Opts the segment into validation at whatever level is configured globally (see [Configuring validation defaults](#configuring-validation-defaults)). With the framework defaults, pages are already validated without it. With `validationLevel: 'manual-warning'`, only segments that export `instant` are.
 - **`false`**: Opts the segment out (see [Disabling instant](#disabling-instant)).
 - An **object**: Opts in with additional options. See [`level`](#level).
 
@@ -68,14 +70,10 @@ When `level` is omitted (or `instant = true` is used), the segment is validated 
 
 Set `false` on a layout or page to indicate that this segment is allowed to block when navigating to it.
 
-This is useful when a deeper page should be instant but an ancestor can't be. For instance, if a shared layout cannot load instantly but you still want to assert that pages beneath this layout can be navigated to instantly, you can ensure that the pages have `instant = true` while the shared layout has `instant = false`.
+This is useful when a deeper page should be instant but an ancestor can't be. For instance, if a shared layout cannot load instantly, set `instant = false` on that layout. The pages beneath it are still validated.
 
 ```tsx filename="app/tabs/layout.tsx"
 export const instant = false
-```
-
-```tsx filename="app/tabs/[tab]/page.tsx"
-export const instant = true
 ```
 
 Navigations from outside into a tab are allowed to block at the layout. Navigations between tabs are validated for instant UI.
