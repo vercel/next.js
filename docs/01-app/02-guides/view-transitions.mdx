@@ -109,7 +109,11 @@ The `name` prop creates identity. React finds elements with the same name on the
 
 If we click a thumbnail now, the image scales and repositions from its grid cell to the hero slot. Returning to the gallery with a `<Link href="/">` reverses the morph. The user sees one object moving, not two objects swapping.
 
-The morph plays when the destination content renders in the same commit as the navigation, which is the case with prefetched (cached) pages. If the destination suspends into a fallback first, no pair forms, and the content animates with its enter animation instead when it arrives.
+The morph only plays if the full-size image renders in the same commit as the navigation. If a Suspense fallback appears first, React has nothing to pair with the thumbnail. The image can still use an [enter animation](#step-2-animate-loading-states-with-suspense-reveals) when it appears.
+
+With [Partial Prefetching](/docs/app/guides/adopting-partial-prefetching), `<Link>` prefetches the App Shell by default. If the photo ID from `params` isn't known at build time, the shell may include the fallback instead of the image.
+
+Set [`prefetch={true}`](/docs/app/api-reference/components/link#prefetch) on the thumbnail link to also prefetch cached content for that photo ID. If the prefetch finishes before navigation, React can render the image right away. For known IDs, you can instead use [`generateStaticParams`](/docs/app/api-reference/functions/generate-static-params) to prerender the detail pages with their images and keep the default link.
 
 #### Customizing the morph animation
 
