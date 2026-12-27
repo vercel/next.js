@@ -30,6 +30,23 @@ describe('use-router-with-rewrites', () => {
     expect(url.pathname + url.search).toBe('/?param=1')
   })
 
+  it('keeps hash links relative to the public URL before and after hydration', async () => {
+    const $ = await next.render$('/?param=1')
+    expect($('#hash-link').attr('href')).toBe('#about')
+    expect($('#object-hash-link').attr('href')).toBe('#about')
+    expect($('#masked-hash-link').attr('href')).toBe('/public#about')
+
+    const browser = await next.browser('/?param=1')
+    const link = await browser.elementById('hash-link')
+    expect(await link.getAttribute('href')).toBe('#about')
+    await link.click()
+
+    await retry(async () => {
+      const { pathname, search, hash } = new URL(await browser.url())
+      expect(pathname + search + hash).toBe('/?param=1#about')
+    })
+  })
+
   describe('rewrite to another segment', () => {
     it('should preserve current pathname when using useRouter.push with rewrites on dynamic route', async () => {
       const browser = await next.browser('/rewrite-to-another-segment/0')
