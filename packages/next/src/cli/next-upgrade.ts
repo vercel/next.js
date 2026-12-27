@@ -12,6 +12,7 @@ import {
 } from 'fs/promises'
 import { tmpdir } from 'os'
 import { dirname, isAbsolute, join, resolve as resolvePath } from 'path'
+import { initialEnv, resetEnv, updateInitialEnv } from '@next/env'
 import { major, prerelease, valid } from 'next/dist/compiled/semver'
 import * as Log from '../build/output/log'
 import createSpinner from '../build/spinner'
@@ -149,17 +150,24 @@ async function prepareUpgradeSkill(
 async function loadAgentUpgradeConfig(directory: string) {
   const previousCwd = process.cwd()
   const shouldChdir = directory !== previousCwd && existsSync(directory)
-  const hadNodeEnv = Object.prototype.hasOwnProperty.call(
-    process.env,
-    'NODE_ENV'
-  )
-  const previousNodeEnv = process.env.NODE_ENV
+  const env = process.env as Record<string, string | undefined>
+  const hadNodeEnv = Object.prototype.hasOwnProperty.call(env, 'NODE_ENV')
+  const previousNodeEnv = env.NODE_ENV
+  const changedNodeEnv = !previousNodeEnv
+  const hadInitialEnv = initialEnv !== undefined
+  const hadInitialNodeEnv =
+    initialEnv !== undefined &&
+    Object.prototype.hasOwnProperty.call(initialEnv, 'NODE_ENV')
+  const previousInitialNodeEnv = initialEnv?.NODE_ENV
 
   if (shouldChdir) {
     process.chdir(directory)
   }
-  if (!previousNodeEnv) {
-    ;(process.env as Record<string, string | undefined>).NODE_ENV = 'production'
+  if (changedNodeEnv) {
+    env.NODE_ENV = 'production'
+    if (hadInitialEnv) {
+      updateInitialEnv({ NODE_ENV: 'production' })
+    }
   }
 
   try {
@@ -168,17 +176,36 @@ async function loadAgentUpgradeConfig(directory: string) {
     const rawConfig = await loadConfig(PHASE_PRODUCTION_BUILD, directory, {
       rawConfig: true,
     })
-    return normalizeConfig(PHASE_PRODUCTION_BUILD, interopDefault(rawConfig))
+    return await normalizeConfig(
+      PHASE_PRODUCTION_BUILD,
+      interopDefault(rawConfig)
+    )
   } finally {
     if (shouldChdir) {
       process.chdir(previousCwd)
     }
-    if (!previousNodeEnv) {
+    if (changedNodeEnv) {
+      // Keep @next/env's initialEnv in sync so a subsequent loadEnvConfig or
+      // resetEnv (such as prepareUpgrade's loadConfig().finally(resetEnv))
+      // does not restore our temporary NODE_ENV='production'.
+      updateInitialEnv({
+        NODE_ENV: hadInitialEnv
+          ? hadInitialNodeEnv
+            ? previousInitialNodeEnv
+            : undefined
+          : hadNodeEnv
+            ? previousNodeEnv
+            : undefined,
+      })
+    }
+    if (!hadInitialEnv) {
+      resetEnv()
+    }
+    if (changedNodeEnv) {
       if (hadNodeEnv) {
-        ;(process.env as Record<string, string | undefined>).NODE_ENV =
-          previousNodeEnv
+        env.NODE_ENV = previousNodeEnv
       } else {
-        delete (process.env as Record<string, string | undefined>).NODE_ENV
+        delete env.NODE_ENV
       }
     }
   }
