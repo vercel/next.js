@@ -1341,7 +1341,13 @@ function printResult(
     print(`${red('✗')} build error\n${message}`)
   for (const e of result.otherErrors) print(`${red('✗')} ${errorText(e)}`)
   for (const { message } of result.configErrors) {
-    print(`${yellow('-')} next.config warning: ${message}`)
+    // The first paragraph says what to set. The rest is in the link and in
+    // the output of `next dev`.
+    const [what, ...rest] = message.split(/\n\s*\n/)
+    const link = rest.findLast((text) => text.startsWith('Learn more'))
+    print(
+      `${yellow('-')} next.config warning: ${what}${link ? `\n  ${link}` : ''}`
+    )
   }
 
   const others = result.notChecked.length
