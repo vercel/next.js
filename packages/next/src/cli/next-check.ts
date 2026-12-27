@@ -191,6 +191,8 @@ const BROWSER_TIMEOUT_MS = 20_000
 // Routes checked at the same time: a route that waits on data
 // then costs the wait once per group, not once per route.
 const MAX_CONCURRENCY = 4
+/** How many pages `instant` looks at for a link, before it does without. */
+const MAX_SOURCES = 4
 
 /**
  * `next check [check] <paths...>`: requests the given paths from the dev server
@@ -258,7 +260,7 @@ export async function nextCheck(
       path.dirname(config.lockfile),
       executable === null ? null : chromium,
       options.width ?? LAYOUT_WIDTHS,
-      options.from ?? '/',
+      options.from,
       cookies,
       config.basePath,
       config.app
@@ -348,7 +350,8 @@ async function checkRoutes(
   /** `null`: not asked for. `undefined`: none found. */
   browser: ReturnType<typeof launchBrowser> | null | undefined,
   widths: number[],
-  from: string,
+  /** The page `instant` follows a link from. Otherwise it looks for one. */
+  from: string | undefined,
   /** The `cookie` header of every request for a page. */
   cookies: { cookie?: string },
   /** The app's `basePath`: routes are named without it. */
@@ -733,6 +736,15 @@ async function checkRoutes(
       result.layout = found
     })
   }
+  // The pages to look for a link on: the one that was named, or the home page
+  // and the others that are checked.
+  const sources =
+    from !== undefined
+      ? [from]
+      : ['/', ...pages.map(({ path: at, route }) => at ?? route)].slice(
+          0,
+          MAX_SOURCES
+        )
   // The shell is what Cache Components prerenders: without it there is none.
   if (browser && runs(only, 'instant') && app.cacheComponents) {
     await inBatches(
@@ -743,7 +755,10 @@ async function checkRoutes(
           result.instant = await checkInstant(
             browser,
             new URL(withBasePath(result.path ?? result.route), devServerUrl),
-            new URL(withBasePath(from), devServerUrl),
+            sources.map(
+              (source) => new URL(withBasePath(source), devServerUrl)
+            ),
+            from !== undefined,
             path.join(distDir, 'next-check')
           )
         } catch (error) {

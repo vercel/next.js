@@ -270,11 +270,14 @@ export function launchBrowser(executable: string) {
           addScript: (source: string) =>
             command('Page.addScriptToEvaluateOnNewDocument', { source }),
           async navigate(url: URL) {
+            const before = [...open]
             const { errorText } = await command<{ errorText?: string }>(
               'Page.navigate',
               { url: url.href }
             )
             if (errorText) throw new Error(errorText)
+            // What the last page still waited for, whose end is not told.
+            for (const requestId of before) open.delete(requestId)
           },
           /** What is on screen as a PNG, without the dev tools. */
           async screenshot(): Promise<Buffer> {
@@ -326,13 +329,13 @@ export function launchBrowser(executable: string) {
           },
           /**
            * Waits until the page has stopped changing. `false` when it had not
-           * after ten seconds, such as a page that polls or shows a clock.
+           * after `timeout`, such as a page that polls or shows a clock.
            */
-          async settled(): Promise<boolean> {
+          async settled(timeout = SETTLE_TIMEOUT_MS): Promise<boolean> {
             // Quiet from now on: what was just done, such as a release, has
             // not reached the network yet.
             lastRequest = Date.now()
-            const deadline = Date.now() + SETTLE_TIMEOUT_MS
+            const deadline = Date.now() + timeout
             while (Date.now() < deadline) {
               if (failure) throw failure
               await sleep(100)
