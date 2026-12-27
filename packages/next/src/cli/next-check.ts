@@ -96,6 +96,11 @@ type RouteResult = {
    * a rewrite or the proxy sent the request there.
    */
   servedBy?: string
+  /**
+   * The page called `notFound()` after the response had started: it answers
+   * 200, and what was already sent is on screen first.
+   */
+  notFound?: true
   errors: CheckError[]
   validation?: DevValidationStatus
   /**
@@ -119,6 +124,10 @@ export type CheckResult = {
 
 const DEV_SERVER_START_TIMEOUT_MS = 60_000
 const ROUTE_TIMEOUT_MS = 60_000
+// How React marks a boundary that rendered `notFound()`: in the shell, or in
+// the script that replaces a fallback once streaming has started.
+const NOT_FOUND_IN_HTML =
+  /(?:data-dgst=|\$RX\("B:[^"]*",)"NEXT_HTTP_ERROR_FALLBACK;404"/
 // Lowercase, as a rewrite's conditions read them.
 const ROUTE_REQUEST_HEADERS = { accept: 'text/html' }
 // A dev server that has stopped answering must not hold the check open.
@@ -308,11 +317,20 @@ async function checkRoutes(
         // Read the whole stream: errors after the shell are part of the route.
         // Its bytes are not kept: a download or a long stream is not held in
         // memory.
+        let notFound = false
         const complete = await (async () => {
           const reader = response.body?.getReader()
           if (!reader) return true
-          while (!(await reader.read()).done);
-          return true
+          const decoder = new TextDecoder('latin1')
+          let tail = ''
+          while (true) {
+            const { done, value } = await reader.read()
+            if (done) return true
+            if (notFound) continue
+            const text = tail + decoder.decode(value, { stream: true })
+            notFound = NOT_FOUND_IN_HTML.test(text)
+            tail = text.slice(-100)
+          }
         })().catch(() => false)
         const location =
           response.status >= 300 && response.status < 400
@@ -323,7 +341,13 @@ async function checkRoutes(
         const document = (response.headers.get('content-type') ?? '').includes(
           'text/html'
         )
-        return { status: response.status, location, complete, document }
+        return {
+          status: response.status,
+          location,
+          complete,
+          document,
+          notFound: notFound && document && response.ok,
+        }
       },
       () => null
     )
@@ -441,6 +465,7 @@ async function checkRoutes(
         errors: [],
       }
       if (requested !== route) result.path = requested
+      if (response?.notFound) result.notFound = true
       // A route that never finished sending is not a page that rendered.
       if (response && !response.complete) {
         result.errors.push({
@@ -1353,8 +1378,10 @@ function printResult(
       r.validation === 'pending' ||
       r.status === null ||
       r.status >= 500
+    // Something to look at that is not an error: it does not fail the check.
+    const noted = r.notFound === true
     print(
-      `${failed ? red('✗') : green('✓')} ${label(r)}  ${r.status ?? 'request failed'}`
+      `${failed ? red('✗') : noted ? yellow('!') : green('✓')} ${label(r)}  ${r.status ?? 'request failed'}`
     )
     // One line for each check that ran, so that a clean result says what was
     // looked at, and one command for each finding, to look at only that again.
@@ -1377,13 +1404,29 @@ function printResult(
     for (const e of r.errors) print(errorText(e), 4)
     if (r.errors.length > 0 || r.validation === 'pending') again('errors')
 
+    if (r.notFound) {
+      row(
+        'not found',
+        'notFound() ran after the response had started: the status is 200, and a visitor sees the loading state first'
+      )
+      print(
+        'How to answer 404 at once: "Status codes" in the docs of loading.js.',
+        4
+      )
+    }
     if (r.rendering) row('rendering', RENDERINGS[r.rendering])
   }
   for (const message of result.buildErrors)
     print(`${red('✗')} build error\n${message}`)
   for (const e of result.otherErrors) print(`${red('✗')} ${errorText(e)}`)
   for (const { message } of result.configErrors) {
-    print(`${yellow('-')} next.config warning: ${message}`)
+    // The first paragraph says what to set. The rest is in the link and in
+    // the output of `next dev`.
+    const [what, ...rest] = message.split(/\n\s*\n/)
+    const link = rest.findLast((text) => text.startsWith('Learn more'))
+    print(
+      `${yellow('-')} next.config warning: ${what}${link ? `\n  ${link}` : ''}`
+    )
   }
 
   const others = result.notChecked.length

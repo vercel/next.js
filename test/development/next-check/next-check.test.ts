@@ -151,6 +151,7 @@ describe('next check', () => {
         '/blocking',
         '/blocking-allowed',
         '/blog/[slug]',
+        '/gone',
         '/throws',
         '/users/[id]',
       ],
@@ -448,6 +449,22 @@ describe('next check', () => {
     expect(result.cliOutput).toMatch(/Not checked: \d+ other routes, \//)
     // A clean result is not a cue to build.
     expect(result.cliOutput).not.toContain('next build')
+  })
+
+  it('says that a page is not found only after its loading state', async () => {
+    const [text, json] = await Promise.all([
+      next.runCommand(['check', '/gone', '/streaming']),
+      next.runCommand(['check', '/gone', '/streaming', '--json']),
+    ])
+
+    expect(text.code).toBe(0)
+    expect(text.cliOutput).toMatch(/! \/gone {2}200/)
+    expect(text.cliOutput).toMatch(
+      /not found +notFound\(\) ran after the response had started/
+    )
+    const { routes } = JSON.parse(json.stdout)
+    expect(routes[0]).toMatchObject({ status: 200, notFound: true })
+    expect(routes[1]).not.toHaveProperty('notFound')
   })
 
   it('names the command that checks one finding again, as a shell takes it', async () => {
