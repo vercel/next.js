@@ -77,7 +77,7 @@ function PhotoGrid({ photos }) {
   return (
     <div className="grid grid-cols-3 gap-3">
       {photos.map((photo) => (
-        <Link key={photo.id} href={`/photo/${photo.id}`}>
+        <Link key={photo.id} href={`/photo/${photo.id}`} prefetch={true}>
           <ViewTransition name={`photo-${photo.id}`}>
             <Image src={photo.src} alt={photo.title} />
           </ViewTransition>
@@ -92,7 +92,8 @@ function PhotoGrid({ photos }) {
 import { ViewTransition } from 'react'
 import Image from 'next/image'
 
-async function PhotoContent({ id }) {
+async function PhotoContent({ params }) {
+  const { id } = await params
   const photo = await getPhoto(id)
 
   return (
@@ -107,13 +108,11 @@ async function PhotoContent({ id }) {
 
 The `name` prop creates identity. React finds elements with the same name on the old and new pages, then animates between their size and position automatically. No additional props are needed for the morph to work.
 
-If we click a thumbnail now, the image scales and repositions from its grid cell to the hero slot. Returning to the gallery with a `<Link href="/">` reverses the morph. The user sees one object moving, not two objects swapping.
+Clicking a thumbnail scales and moves it from its grid cell to the hero slot. Returning to the gallery with a `<Link href="/" prefetch={true}>` reverses the morph.
 
-The morph only plays if the full-size image renders in the same commit as the navigation. If a Suspense fallback appears first, React has nothing to pair with the thumbnail. The image can still use an [enter animation](#step-2-animate-loading-states-with-suspense-reveals) when it appears.
+The full-size image must render in the same commit as the navigation. If a Suspense fallback appears first, React can't pair the images. The image can still [animate in](#step-2-animate-loading-states-with-suspense-reveals) when it appears.
 
-With [Partial Prefetching](/docs/app/guides/adopting-partial-prefetching), `<Link>` prefetches the App Shell by default. If the photo ID from `params` isn't known at build time, the shell may include the fallback instead of the image.
-
-Set [`prefetch={true}`](/docs/app/api-reference/components/link#prefetch) on the thumbnail link to also prefetch cached content for that photo ID. If the prefetch finishes before navigation, React can render the image right away. For known IDs, you can instead use [`generateStaticParams`](/docs/app/api-reference/functions/generate-static-params) to prerender the detail pages with their images and keep the default link.
+> **Good to know**: With [Partial Prefetching](/docs/app/guides/adopting-partial-prefetching), a default link to `/photo/2` can reuse the App Shell from `/photo/1` without fetching photo 2, even if [`generateStaticParams`](/docs/app/api-reference/functions/generate-static-params) prerenders both pages. Set [`prefetch={true}`](/docs/app/api-reference/components/link#prefetch) on each thumbnail link to prefetch cached content for that URL. The prefetch needs to finish before navigation for the morph to play.
 
 #### Customizing the morph animation
 
@@ -156,9 +155,7 @@ Wrap the Suspense fallback in a `ViewTransition` with an exit animation, and the
 ```tsx filename="app/photo/[id]/page.tsx"
 import { Suspense, ViewTransition } from 'react'
 
-export default async function PhotoPage({ params }) {
-  const { id } = await params
-
+export default function PhotoPage({ params }) {
   return (
     <Suspense
       fallback={
@@ -168,7 +165,7 @@ export default async function PhotoPage({ params }) {
       }
     >
       <ViewTransition enter="slide-up" default="none">
-        <PhotoContent id={id} />
+        <PhotoContent params={params} />
       </ViewTransition>
     </Suspense>
   )
@@ -230,7 +227,11 @@ In film and animation, horizontal direction encodes spatial position. Moving lef
 Use the `transitionTypes` prop on `<Link>` to tag forward navigations:
 
 ```tsx filename="components/photo-grid.tsx"
-<Link href={`/photo/${photo.id}`} transitionTypes={['nav-forward']}>
+<Link
+  href={`/photo/${photo.id}`}
+  prefetch={true}
+  transitionTypes={['nav-forward']}
+>
   {/* photo thumbnail */}
 </Link>
 ```
@@ -240,7 +241,7 @@ The same pattern works for other links within the app. For example, previous/nex
 For links that return the user to a previous page, use `nav-back`:
 
 ```tsx filename="app/photo/[id]/page.tsx"
-<Link href="/" transitionTypes={['nav-back']}>
+<Link href="/" prefetch={true} transitionTypes={['nav-back']}>
   ← Gallery
 </Link>
 ```
