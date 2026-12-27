@@ -1212,6 +1212,16 @@ function errorText(error: CheckError): string {
 // How many of the app's other routes are named.
 const ROUTES_SHOWN = 5
 
+// What a page says is printed too: its errors, labels and text. Colors and line
+// breaks stay, any other control character could drive the terminal.
+export function withoutTerminalControls(text: string): string {
+  return text.replace(
+    // eslint-disable-next-line no-control-regex
+    /(\x1b\[[\d;]*m)|[\x00-\x08\x0b-\x1f\x7f-\x9f]/g,
+    (_, color: string | undefined) => color ?? ''
+  )
+}
+
 function printResult(
   result: CheckResult,
   only: CheckName | undefined,
@@ -1219,7 +1229,9 @@ function printResult(
   command: (check: CheckName | undefined, paths: string[]) => string
 ) {
   const print = (text: string, indent = 0) =>
-    console.log(text.replace(/^(?=.)/gm, ' '.repeat(indent)))
+    console.log(
+      withoutTerminalControls(text).replace(/^(?=.)/gm, ' '.repeat(indent))
+    )
   print(bold('\nnext check'))
 
   for (const r of result.routes) {
