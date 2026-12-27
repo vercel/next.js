@@ -63,12 +63,12 @@ let utf8Encoder: TextEncoder | undefined
 
 function encodeToFilesystemAndURLSafeString(value: string) {
   let isSimple = value.length > 0
-  let isAscii = true
+  let isLatin1 = true
   for (let i = 0; i < value.length; i++) {
     const code = value.charCodeAt(i)
-    if (code > 0x7f) {
+    if (code > 0xff) {
       isSimple = false
-      isAscii = false
+      isLatin1 = false
       break
     }
     if (
@@ -88,12 +88,14 @@ function encodeToFilesystemAndURLSafeString(value: string) {
     return value
   }
   // If there are any unsafe characters, base64url-encode the entire value.
-  // ASCII strings can go straight to `btoa` without `TextEncoder` overhead;
-  // non-ASCII strings are UTF-8 encoded first because `btoa` throws outside
-  // Latin-1 (and UTF-8 avoids collisions between Latin-1 and multi-byte chars).
-  // We also add a ! prefix so it doesn't collide with the simple case.
+  // Latin-1 strings (code points <= 0xFF) go straight to `btoa` with a single
+  // `!` prefix, preserving exact base output and byte length (avoiding UTF-8
+  // expansion hitting filesystem name limits on long Latin-1 segments).
+  // Strings containing non-Latin-1 characters (> 0xFF) are UTF-8 encoded first
+  // because `btoa` throws outside Latin-1, and use a `!!` prefix so they can
+  // never collide with any Latin-1 base64url output.
   let binary = value
-  if (!isAscii) {
+  if (!isLatin1) {
     const bytes = (utf8Encoder ??= new TextEncoder()).encode(value)
     binary = ''
     for (let i = 0; i < bytes.length; i++) {
@@ -104,7 +106,7 @@ function encodeToFilesystemAndURLSafeString(value: string) {
     .replace(/\+/g, '-') // Replace '+' with '-'
     .replace(/\//g, '_') // Replace '/' with '_'
     .replace(/=+$/, '') // Remove trailing '='
-  return '!' + base64url
+  return (isLatin1 ? '!' : '!!') + base64url
 }
 
 export function convertSegmentPathToStaticExportFilename(

@@ -1,18 +1,22 @@
 import { nextTestSetup } from 'e2e-utils'
 
-// Verifies local static generation output under `.next/server/app/` directly.
-// @force-gate !deploy
-// @force-gate start
 describe('app-non-latin-static-segment', () => {
-  const { next } = nextTestSetup({
+  const { next, isNextStart } = nextTestSetup({
     files: __dirname,
-    skipStart: true,
   })
 
-  it('builds a static App Router page with non-Latin-1 path segments without btoa crash', async () => {
-    const { exitCode } = await next.build()
-    expect(exitCode).toBe(0)
-    const html = await next.readFile('.next/server/app/日本語.html')
-    expect(html).toContain('こんにちは')
+  it('builds and serves an App Router app containing non-Latin-1 static and route-group segments', async () => {
+    const homeRes = await next.fetch('/')
+    expect(homeRes.status).toBe(200)
+    expect(await homeRes.text()).toContain('hello world')
+
+    const groupedRes = await next.fetch('/grouped')
+    expect(groupedRes.status).toBe(200)
+    expect(await groupedRes.text()).toContain('グループ')
+
+    if (isNextStart) {
+      const html = await next.readFile('.next/server/app/日本語.html')
+      expect(html).toContain('こんにちは')
+    }
   })
 })
