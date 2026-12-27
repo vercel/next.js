@@ -809,26 +809,119 @@ async function suggestReactTypesCodemods(
   return runReactTypesCodemod
 }
 
+function workspacePatternToRegExp(pattern: string): RegExp {
+  const normalized = pattern
+    .replace(/\\/g, '/')
+    .replace(/^\.\//, '')
+    .replace(/\/+$/, '')
+
+  let regexStr = '^'
+  for (let i = 0; i < normalized.length; i++) {
+    const ch = normalized[i]
+    if (ch === '*') {
+      if (normalized[i + 1] === '*') {
+        if (normalized[i + 2] === '/') {
+          regexStr += '(?:.*/)?'
+          i += 2
+        } else {
+          regexStr += '.*'
+          i += 1
+        }
+      } else {
+        regexStr += '[^/]*'
+      }
+    } else if (ch === '?') {
+      regexStr += '[^/]'
+    } else if (ch === '{') {
+      const closeIdx = normalized.indexOf('}', i + 1)
+      if (closeIdx !== -1) {
+        const alternatives = normalized
+          .slice(i + 1, closeIdx)
+          .split(',')
+          .map((alt) => alt.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+        regexStr += `(?:${alternatives.join('|')})`
+        i = closeIdx
+      } else {
+        regexStr += '\\{'
+      }
+    } else if (/[.+^$()|[\]\\]/.test(ch)) {
+      regexStr += `\\${ch}`
+    } else {
+      regexStr += ch
+    }
+  }
+  regexStr += '$'
+  return new RegExp(regexStr)
+}
+
+function matchesWorkspacePatterns(
+  relativeDir: string,
+  patterns: unknown[]
+): boolean {
+  const normalizedDir = relativeDir.replace(/\\/g, '/').replace(/\/+$/, '')
+  if (!normalizedDir || normalizedDir.startsWith('..')) {
+    return false
+  }
+
+  let matched = false
+  for (const rawPattern of patterns) {
+    if (typeof rawPattern !== 'string' || !rawPattern.trim()) {
+      continue
+    }
+    const isNegated = rawPattern.startsWith('!')
+    const patternBody = isNegated ? rawPattern.slice(1) : rawPattern
+    if (!patternBody) {
+      continue
+    }
+    if (workspacePatternToRegExp(patternBody).test(normalizedDir)) {
+      matched = !isNegated
+    }
+  }
+  return matched
+}
+
 export function findYarnWorkspaceRoot(startDir: string): string | null {
-  let currentDir = path.dirname(path.resolve(startDir))
+  const resolvedStartDir = path.resolve(startDir)
+
+  // A directory with its own yarn.lock is an independent Yarn project root,
+  // never a child workspace of an enclosing repository.
+  if (fs.existsSync(path.join(resolvedStartDir, 'yarn.lock'))) {
+    return null
+  }
+
+  let currentDir = path.dirname(resolvedStartDir)
 
   while (true) {
     const candidatePath = path.join(currentDir, 'package.json')
+    const hasLockfile = fs.existsSync(path.join(currentDir, 'yarn.lock'))
+
     if (fs.existsSync(candidatePath)) {
       try {
         const candidatePkg = JSON.parse(fs.readFileSync(candidatePath, 'utf8'))
         const workspaces = candidatePkg?.workspaces
-        if (
-          Array.isArray(workspaces) ||
-          (workspaces &&
-            typeof workspaces === 'object' &&
-            Array.isArray(workspaces.packages))
-        ) {
-          return candidatePath
+        const patterns = Array.isArray(workspaces)
+          ? workspaces
+          : workspaces &&
+              typeof workspaces === 'object' &&
+              Array.isArray(workspaces.packages)
+            ? workspaces.packages
+            : null
+        if (patterns) {
+          const relativeDir = path.relative(currentDir, resolvedStartDir)
+          if (matchesWorkspacePatterns(relativeDir, patterns)) {
+            return candidatePath
+          }
         }
       } catch {
         // Ignore unreadable/malformed ancestor package.json files and keep walking up.
       }
+    }
+
+    // Stop at the nearest enclosing Yarn project boundary (yarn.lock): if this
+    // project does not declare startDir as a workspace, higher ancestors cannot
+    // own it either.
+    if (hasLockfile) {
+      return null
     }
 
     const parentDir = path.dirname(currentDir)
