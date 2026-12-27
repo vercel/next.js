@@ -2,7 +2,7 @@
 set -euo pipefail
 
 if [ $# -lt 2 ]; then
-  echo "Usage: $0 <unit|next-config-ts-native-ts|firefox-safari|switchyard-prod|cache-components-dev|cache-components-prod|turbopack-dev|turbopack-prod> <node-version> [args...]" >&2
+  echo "Usage: $0 <unit|next-config-ts-native-ts|firefox-safari|switchyard-go|switchyard-prod|cache-components-dev|cache-components-prod|turbopack-dev|turbopack-prod> <node-version> [args...]" >&2
   exit 1
 fi
 
@@ -128,17 +128,20 @@ case "$SUITE" in
     esac
     ;;
   firefox-safari)
-    exec bash scripts/vercel-ci/run-playwright.sh "$NODE_VER" bash scripts/vercel-ci/run-firefox-safari.sh
+    exec bash scripts/vercel-ci/run-playwright.sh "$NODE_VER" bash scripts/vercel-ci/run-firefox-safari.sh "${1:-all}"
+    ;;
+  switchyard-go)
+    exec bash scripts/vercel-ci/run-switchyard-go.sh
     ;;
   switchyard-prod)
     if [ $# -lt 1 ]; then
-      echo "Usage: $0 switchyard-prod <node-version> <1/2|2/2>" >&2
+      echo "Usage: $0 switchyard-prod <node-version> <1/4|2/4|3/4|4/4>" >&2
       exit 1
     fi
     export VERCEL_CI_NEED_GO=1
     # Go's race detector needs a C compiler to build.
     export VERCEL_CI_NEED_BUILD_TOOLS=1
-    exec bash scripts/vercel-ci/run-playwright.sh "$NODE_VER" bash scripts/vercel-ci/run-switchyard-prod.sh "$1"
+    exec bash scripts/vercel-ci/run-chromium-ubuntu.sh "$NODE_VER" bash scripts/vercel-ci/run-switchyard-prod.sh "$1"
     ;;
   cache-components-dev)
     if [ $# -lt 1 ]; then
