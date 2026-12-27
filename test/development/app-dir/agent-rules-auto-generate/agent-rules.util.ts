@@ -36,6 +36,7 @@ export const NON_CI_ENV = {
   NOW_BUILDER: '',
   STACK: '',
   NEXT_TELEMETRY_DISABLED: '',
+  DO_NOT_TRACK: '',
 }
 
 /**

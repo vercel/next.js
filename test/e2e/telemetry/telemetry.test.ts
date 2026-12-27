@@ -20,6 +20,7 @@ describe('Telemetry CLI', () => {
       // Keep preferences in this fixture's cache instead of sharing the user's
       // global store with concurrent copies of this suite in the flake checks.
       CI: '1',
+      DO_NOT_TRACK: '',
     },
   })
 
@@ -96,6 +97,25 @@ describe('Telemetry CLI', () => {
       },
     })
     expect(stdout).toMatch(/Status: Disabled/)
+  })
+
+  it('can disable telemetry with env DO_NOT_TRACK', async () => {
+    await next.runCommand(['telemetry', 'enable'])
+    const disabled = await next.runCommand(['telemetry', 'status'], {
+      env: {
+        NEXT_TELEMETRY_DISABLED: '',
+        DO_NOT_TRACK: '1',
+      },
+    })
+    expect(disabled.stdout).toMatch(/Status: Disabled/)
+
+    const enabled = await next.runCommand(['telemetry', 'status'], {
+      env: {
+        NEXT_TELEMETRY_DISABLED: '',
+        DO_NOT_TRACK: '0',
+      },
+    })
+    expect(enabled.stdout).toMatch(/Status: Enabled/)
   })
   ;(isNextStart ? describe : describe.skip)('production mode', () => {
     // Allow time for a full `next build` in each test. Webpack disables SWC

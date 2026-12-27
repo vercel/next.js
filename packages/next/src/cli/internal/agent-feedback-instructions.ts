@@ -11,6 +11,7 @@ import path from 'path'
 import { processEnv, type LoadedEnvFiles } from '@next/env'
 import { isAgentFeedbackEnabled } from './agent-feedback-status'
 import { isCI } from '../../server/ci-info'
+import { isTelemetryDisabledByEnv } from '../../telemetry/env'
 import { Telemetry } from '../../telemetry/storage'
 
 const AGENT_FEEDBACK_PROTOCOL_PATH = path.join(
@@ -89,7 +90,7 @@ function isAgentFeedbackLocallyEnabled(): boolean {
       },
       true
     )
-    return !parseFailed && !env.NEXT_TELEMETRY_DISABLED
+    return !parseFailed && !isTelemetryDisabledByEnv(env)
   } finally {
     for (const key of Object.keys(process.env)) {
       if (!Object.prototype.hasOwnProperty.call(originalEnv, key)) {

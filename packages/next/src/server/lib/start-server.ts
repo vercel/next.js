@@ -54,6 +54,7 @@ import { AsyncCallbackSet } from './async-callback-set'
 import type { NextServer } from '../next'
 import { durationToString } from '../../build/duration-to-string'
 import { isCI } from '../ci-info'
+import { isTelemetryDisabledByEnv } from '../../telemetry/env'
 import {
   restoreSwitchyardConnection,
   SWITCHYARD_HEADER_OVERHEAD,
@@ -744,7 +745,7 @@ export async function startServer(
           // project still enables feedback. Explicit disablement must clean up.
           if (
             !isCI &&
-            (!agentFeedbackConfigured || !process.env.NEXT_TELEMETRY_DISABLED)
+            (!agentFeedbackConfigured || !isTelemetryDisabledByEnv())
           ) {
             const { traceGlobals } =
               require('../../trace/shared') as typeof import('../../trace/shared')
@@ -920,7 +921,7 @@ if (process.env.NEXT_PRIVATE_WORKER && process.send) {
         nextServerReady: true,
         port: process.env.PORT,
         distDir: result.distDir,
-        telemetryDisabled: process.env.NEXT_TELEMETRY_DISABLED,
+        telemetryDisabled: isTelemetryDisabledByEnv() ? '1' : undefined,
       })
     }
   })

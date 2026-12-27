@@ -8,6 +8,10 @@ describe.each([
     name: 'temporary telemetry opt-out',
     env: { ...NON_CI_ENV, NEXT_TELEMETRY_DISABLED: '1' },
   },
+  {
+    name: 'DO_NOT_TRACK opt-out',
+    env: { ...NON_CI_ENV, DO_NOT_TRACK: '1' },
+  },
   { name: 'CI', env: { ...NON_CI_ENV, CI: '1' } },
 ])('agent-feedback preservation on next dev ($name)', ({ env }) => {
   const { next } = nextTestSetup({

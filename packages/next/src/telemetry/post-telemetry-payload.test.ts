@@ -200,6 +200,7 @@ describe('Telemetry delivery', () => {
     process.env = { ...originalEnv }
     delete process.env.NEXT_TELEMETRY_DISABLED
     delete process.env.NEXT_TELEMETRY_DEBUG
+    delete process.env.DO_NOT_TRACK
   })
 
   afterEach(() => {

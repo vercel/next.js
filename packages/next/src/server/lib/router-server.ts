@@ -83,6 +83,7 @@ import type { ServerInitResult } from './render-server'
 import { filterInternalHeaders } from './server-ipc/utils'
 import { blockCrossSiteDEV } from './router-utils/block-cross-site-dev'
 import { traceGlobals } from '../../trace/shared'
+import { isTelemetryDisabledByEnv } from '../../telemetry/env'
 import { NoFallbackError } from '../../shared/lib/no-fallback-error.external'
 import {
   RouterServerContextSymbol,
@@ -344,7 +345,7 @@ export async function initialize(opts: {
           if (process.connected) {
             process.send!({
               nextUpgradeContext: upgradeContext,
-              telemetryDisabled: process.env.NEXT_TELEMETRY_DISABLED,
+              telemetryDisabled: isTelemetryDisabledByEnv() ? '1' : undefined,
               ...(promptAssessment.status === 'fulfilled'
                 ? { nextUpgradeAssessment: promptAssessment.value }
                 : {}),

@@ -9,6 +9,7 @@ describe('mcp-server telemetry tracking', () => {
       CI: '1',
       NEXT_TELEMETRY_DISABLED: '',
       NEXT_TELEMETRY_DEBUG: '1',
+      DO_NOT_TRACK: '',
     },
   })
 

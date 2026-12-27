@@ -26,6 +26,7 @@ describe('agent upgrade terminal', () => {
           // Only .env opts out, and a preload logs what would be sent.
           await startBuild([], {
             NEXT_TELEMETRY_DISABLED: undefined,
+            DO_NOT_TRACK: undefined,
             NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} --require ${path.join(next.testDir, 'telemetry-hook.cjs')}`,
             UPGRADE_TERMINAL_TELEMETRY_LOG: log,
           })

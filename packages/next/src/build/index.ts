@@ -121,6 +121,7 @@ import {
   eventBuildFailed,
 } from '../telemetry/events'
 import type { EventBuildFeatureUsage } from '../telemetry/events'
+import { isTelemetryDisabledByEnv } from '../telemetry/env'
 import { Telemetry } from '../telemetry/storage'
 import { discoverRoutes, createPagesMapping } from './route-discovery'
 import { sortByPageExts } from './sort-by-page-exts'
@@ -1571,7 +1572,7 @@ export default async function build(
           process.send!({
             nextUpgradeContext: upgradeContext,
             dir,
-            telemetryDisabled: process.env.NEXT_TELEMETRY_DISABLED,
+            telemetryDisabled: isTelemetryDisabledByEnv() ? '1' : undefined,
           })
         } else {
           // No menu (e.g. an agent): nudge in the background.

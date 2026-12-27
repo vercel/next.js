@@ -6,6 +6,7 @@ import isDockerFunction from 'next/dist/compiled/is-docker'
 import path from 'path'
 
 import { getAnonymousMeta } from './anonymous-meta'
+import { isTelemetryDisabledByEnv } from './env'
 import * as ciEnvironment from '../server/ci-info'
 import { postNextTelemetryPayload } from './post-telemetry-payload'
 import { getRawProjectId } from './project-id'
@@ -63,7 +64,7 @@ export class Telemetry {
   private preferencesConf: Conf<any> | null
   private distDir: string
   private loadProjectId: undefined | string | Promise<string>
-  private NEXT_TELEMETRY_DISABLED: any
+  private isDisabledByEnv: boolean
   private NEXT_TELEMETRY_DEBUG: any
 
   private queue: Set<Promise<RecordObject>>
@@ -76,9 +77,8 @@ export class Telemetry {
     skipNotify?: boolean
   }) {
     // Read in the constructor so that .env can be loaded before reading
-    const { NEXT_TELEMETRY_DISABLED, NEXT_TELEMETRY_DEBUG } = process.env
-    this.NEXT_TELEMETRY_DISABLED = NEXT_TELEMETRY_DISABLED
-    this.NEXT_TELEMETRY_DEBUG = NEXT_TELEMETRY_DEBUG
+    this.isDisabledByEnv = isTelemetryDisabledByEnv()
+    this.NEXT_TELEMETRY_DEBUG = process.env.NEXT_TELEMETRY_DEBUG
     this.distDir = distDir
     const storageDirectory = getStorageDirectory(distDir)
 
@@ -154,7 +154,7 @@ export class Telemetry {
   }
 
   private get isDisabled(): boolean {
-    if (!!this.NEXT_TELEMETRY_DISABLED || !this.conf || !this.preferencesConf) {
+    if (this.isDisabledByEnv || !this.conf || !this.preferencesConf) {
       return true
     }
     return (
