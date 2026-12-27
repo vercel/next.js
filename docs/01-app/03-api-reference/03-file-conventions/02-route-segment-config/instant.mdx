@@ -16,13 +16,13 @@ The `instant` route segment config controls how Next.js validates whether a navi
 
 Next.js uses prefetching to preload navigations for all in-app links on the current page. However, client-side data fetching or partially prerendered results from the server can lead to navigations that don't update the UI immediately. To help you build fast-feeling navigations, `instant` lets you tell Next.js what to expect from navigations through the configured segment. For instance, you can indicate that navigations into a segment aren't expected to be instant.
 
-Cache Components apps validate every Page and Default segment in development by default, so a page doesn't need `instant = true`. The export only configures validation. It doesn't change how a segment renders or what is prefetched, and it doesn't make a navigation instant. To do that, cache the data with [`use cache`](/docs/app/api-reference/directives/use-cache) or wrap it in a [`<Suspense>`](https://react.dev/reference/react/Suspense) boundary.
-
 When a segment is configured to expect an instant UI, Next.js surfaces any code in your application that would block the navigation from updating the UI immediately. See the [Instant Navigation guide](/docs/app/guides/instant-navigation) for an end-to-end walkthrough.
 
 > **Good to know**:
 >
 > - The `instant` export only works when [`cacheComponents`](/docs/app/api-reference/config/next-config-js/cacheComponents) is enabled.
+> - Every page is validated by default, so you don't need to add `instant = true`. See [Configuring validation defaults](#configuring-validation-defaults).
+> - `instant` only configures validation. It doesn't change how a segment renders or what is prefetched.
 > - `instant` cannot be used in Client Components. It will throw an error.
 > - Next.js does not perform prefetches in development, so navigations may not feel as instant as they will in production. Validation reflects what will happen during `next start`, where prefetching is enabled.
 
