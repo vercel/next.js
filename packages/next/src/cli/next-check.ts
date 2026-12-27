@@ -709,7 +709,13 @@ async function checkRoutes(
         if (browserState.error !== undefined) return
         try {
           found.push(
-            ...(await checkLayout(browser, url, width, app.cacheComponents))
+            ...(await checkLayout(
+              browser,
+              url,
+              width,
+              app.cacheComponents,
+              distDir
+            ))
           )
         } catch (error) {
           if (!browser.failure) throw error
@@ -1860,7 +1866,10 @@ function printResult(
           `layout at ${widths.join(' and ')} px wide`
         )
       }
-      for (const line of moved) print(line, 4)
+      for (const { cause, lines } of moved) {
+        print(cause, 4)
+        for (const line of lines) print(line, 6)
+      }
       if (moved.length > 0) again('layout')
     }
     if (fine.length > 0) row('ok', fine.join(', '))

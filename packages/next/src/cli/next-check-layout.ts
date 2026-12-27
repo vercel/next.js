@@ -1,29 +1,39 @@
+import path from 'node:path'
+import { pathToFileURL } from 'node:url'
 import type { Browser } from './next-check-browser'
+import { ownFrames, type Frame } from './next-check-source'
+
+type Change = {
+  /** What changed: a `<Suspense>` boundary by its component, or an element. */
+  element: string
+  /** Where the boundary is in the code, as `file:line`. */
+  source?: string
+  /** What a boundary showed first, and what came in its place. */
+  fallback?: string
+  content?: string
+  side: 'height' | 'width'
+  /** Its size when the page was first shown. `null`: it was not there. */
+  from: number | null
+  to: number
+}
 
 export type Moved = {
   /** The width of the window it moved in. */
   width: number
-  /** The first few elements that moved, topmost first. */
-  elements: string[]
-  /** How far, in pixels. Negative is up or left. */
-  down: number
-  right: number
-  /** What pushed them, when one element accounts for it. */
-  cause?: {
-    element: string
-    /** `null`: it was not there before. */
-    from: number | null
-    to: number
-  }
+  /** What changed size. Empty when nothing was found that accounts for it. */
+  causes: Change[]
+  /** What moved, topmost first. Negative is up or left. */
+  elements: { element: string; down: number; right: number }[]
 }
 
-type Shift = Omit<Moved, 'elements' | 'width'> & {
-  element: string
-  top: number
-}
+type RecordedChange = Omit<Change, 'source'> & { stack?: Frame[] }
+type Shift = Moved['elements'][0] & { top: number; causes: RecordedChange[] }
 
 /** A phone and a laptop: what lines up in one often does not in the other. */
 export const LAYOUT_WIDTHS = [390, 1280]
+
+/** How many of the elements that one change moved are named. */
+const ELEMENTS_SHOWN = 3
 
 /**
  * Loads a page and reports what moved after it was first shown.
@@ -36,7 +46,8 @@ export async function checkLayout(
   browser: Browser,
   url: URL,
   width: number,
-  hold: boolean
+  hold: boolean,
+  distDir: string
 ): Promise<Moved[]> {
   const page = await browser.openPage({
     width,
@@ -48,67 +59,131 @@ export async function checkLayout(
     await page.navigate(url)
     await page.settled()
     if (hold) {
-      await page.evaluate('window.__nextCheckLayout.remember()')
+      await page.evaluate('window.__nextCheckLayout.hold()')
       await page.release()
       await page.settled()
     }
-    return group(
-      await page.evaluate<Shift[]>('window.__nextCheckLayout.shifts'),
-      width
+    const shifts = await page.evaluate<Shift[]>(
+      'window.__nextCheckLayout.moved()'
+    )
+    return await Promise.all(
+      group(shifts).map(async ({ causes, elements }) => ({
+        width,
+        causes: await Promise.all(
+          causes.map(async ({ stack, ...cause }) => {
+            const source = await sourceOf(stack ?? [], url, distDir)
+            return { ...cause, ...(source && { source }) }
+          })
+        ),
+        elements,
+      }))
     )
   } finally {
     await page.dispose()
   }
 }
 
-/** One entry for everything that one change moved. */
-function group(shifts: Shift[], width: number): Moved[] {
+/** One entry for everything that the same change moved. */
+function group(shifts: Shift[]) {
   const groups = new Map<string, Shift[]>()
   for (const shift of shifts) {
-    const key = shift.cause?.element ?? `${shift.down},${shift.right}`
+    const key = JSON.stringify(shift.causes)
     groups.set(key, [...(groups.get(key) ?? []), shift])
   }
-  return [...groups.values()].map((moved) => {
-    moved.sort((a, b) => a.top - b.top)
-    const { down, right, cause } = moved.reduce((most, shift) =>
-      Math.abs(shift.down) + Math.abs(shift.right) >
-      Math.abs(most.down) + Math.abs(most.right)
-        ? shift
-        : most
-    )
-    return {
-      width,
-      elements: [...new Set(moved.map((shift) => shift.element))].slice(0, 3),
-      down,
-      right,
-      ...(cause && { cause }),
-    }
-  })
+  return [...groups.values()].map((moved) => ({
+    causes: moved[0].causes,
+    elements: moved
+      .sort((a, b) => a.top - b.top)
+      .map(({ element, down, right }) => ({ element, down, right })),
+  }))
 }
 
-const px = (value: number, positive: string, negative: string) =>
+/** The line a boundary was written on. */
+async function sourceOf(
+  stack: Frame[],
+  devServerUrl: URL,
+  distDir: string
+): Promise<string | undefined> {
+  for (const frame of stack) {
+    const isServer = frame.file.startsWith('about://React/Server/')
+    // The server maps a browser chunk by its file in the build output, not by
+    // its address. A base path can come before `/_next`.
+    const chunk = /^https?:\/\/.*?\/_next(\/static\/[^?]+)/.exec(frame.file)
+    const file = chunk
+      ? pathToFileURL(path.join(distDir, decodeURI(chunk[1]))).href
+      : frame.file
+    const [own] = await ownFrames([{ ...frame, file }], devServerUrl, isServer)
+    if (own) return `${own.file}:${own.line}`
+  }
+  return undefined
+}
+
+const distance = (value: number, positive: string, negative: string) =>
   value === 0
     ? undefined
     : `${Math.abs(value)} px ${value > 0 ? positive : negative}`
 
-/** A line for each change, with the widths it was seen at. */
-export function describeMoved(moved: Moved[]): string[] {
-  const lines = new Map<string, number[]>()
-  for (const { width, elements, down, right, cause } of moved) {
-    const distance = [px(down, 'down', 'up'), px(right, 'right', 'left')]
-      .filter(Boolean)
-      .join(' and ')
-    const why = !cause
-      ? ''
-      : cause.from === null
-        ? `: ${cause.element} came in at ${cause.to} px with no space kept for it`
-        : `: ${cause.element} took ${cause.to} px where ${cause.from} px was kept for it`
-    const line = `${elements.join(', ')} moved ${distance}${why}`
-    lines.set(line, [...(lines.get(line) ?? []), width])
+const inPixels = (value: number, side: Change['side']) =>
+  `${value} px ${side === 'height' ? 'high' : 'wide'}`
+
+function describeChange({ fallback, content, side, from, to }: Change): string {
+  if (content === undefined) {
+    return from === null
+      ? `was not there at first, then took ${inPixels(to, side)}`
+      : `went from ${from} to ${inPixels(to, side)}`
   }
-  return [...lines].map(
-    ([line, widths]) => `At ${widths.join(' and ')} px wide, ${line}`
-  )
+  const arrived =
+    to === 0
+      ? 'the content is empty'
+      : `the content ${content} is ${inPixels(to, side)}`
+  if (fallback === undefined || from === null)
+    return `the fallback takes no space, ${arrived}`
+  return from === to
+    ? `the fallback ${fallback} and the content ${content} are both ${inPixels(to, side)}, so the margins around them differ`
+    : `the fallback ${fallback} is ${inPixels(from, side)}, ${arrived}`
+}
+
+/**
+ * What changed size, and at each width of the window by how much and what that
+ * moved.
+ */
+export function describeMoved(
+  moved: Moved[]
+): { cause: string; lines: string[] }[] {
+  const causes = new Map<string, Map<string, number[]>>()
+  for (const { width, causes: changes, elements } of moved) {
+    const cause = changes
+      .map(({ element, source }) => element + (source ? ` (${source})` : ''))
+      .join(' and ')
+    const shown = elements
+      .slice(0, ELEMENTS_SHOWN)
+      .map(
+        ({ element, down, right }) =>
+          `${element} ${[distance(down, 'down', 'up'), distance(right, 'right', 'left')].filter(Boolean).join(' and ')}`
+      )
+    const rest = elements.length - shown.length
+    const line = [
+      changes
+        .map((change) =>
+          changes.length > 1
+            ? `${change.element}: ${describeChange(change)}`
+            : describeChange(change)
+        )
+        .join('; '),
+      `moves ${shown.join(', ')}${rest > 0 ? ` and ${rest} more` : ''}`,
+    ]
+      .filter(Boolean)
+      .join('. This ')
+    const lines = causes.get(cause) ?? new Map<string, number[]>()
+    lines.set(line, [...(lines.get(line) ?? []), width])
+    causes.set(cause, lines)
+  }
+  return [...causes].map(([cause, lines]) => ({
+    cause: cause || 'What pushed these was not found',
+    lines: [...lines].map(
+      ([line, widths]) => `${widths.join(' and ')} px wide: ${line}.`
+    ),
+  }))
 }
 
 /** Runs in the page, before its own scripts. */
@@ -120,8 +195,45 @@ function trackMovement() {
       currentRect: DOMRectReadOnly
     }[]
   }
-  const shifts: unknown[] = []
-  let sizes = new WeakMap<Element, { width: number; height: number }>()
+  type Side = 'height' | 'width'
+  type Size = Record<Side, number>
+  // What React keeps on a fiber in development.
+  type Fiber = {
+    tag: number
+    child: Fiber | null
+    sibling: Fiber | null
+    return: Fiber | null
+    alternate: Fiber | null
+    memoizedState: { dehydrated?: unknown } | null
+    memoizedProps: any
+    stateNode: any
+    _debugOwner?: any
+    _debugStack?: { stack?: string } | null
+  }
+  type Boundary = {
+    fiber: Fiber
+    element: string
+    stack: Frame[]
+    parent: Element
+    /** Which of the boundaries directly in `parent` it is. */
+    index: number
+    fallback: { name?: string; size: Size }
+  }
+  type Found = {
+    element: string
+    top: number
+    down: number
+    right: number
+    causes: RecordedChange[]
+  }
+  const SUSPENSE = 13
+  const HOST = 5
+  const HOST_TEXT = 6
+
+  const moved = new Map<Element, Found>()
+  let sizes = new WeakMap<Element, Size>()
+  // What had not arrived when the page was held. `undefined`: it was not.
+  let boundaries: Boundary[] | undefined
 
   // The sizes everything has now, to tell afterwards what changed.
   function remember() {
@@ -132,7 +244,16 @@ function trackMovement() {
     }
   }
 
-  function name(element: Element) {
+  const fiberOf = (element: Element) =>
+    (element as unknown as Record<string, Fiber | undefined>)[
+      Object.keys(element).find((key) => key.startsWith('__reactFiber$')) ?? ''
+    ]
+  const ownerOf = (fiber: Fiber | undefined): string | undefined => {
+    const owner = fiber?._debugOwner
+    return owner?.name ?? owner?.type?.displayName ?? owner?.type?.name
+  }
+
+  function name(element: Element, withOwner = true) {
     const text = (
       element.getAttribute('aria-label') ??
       (element as HTMLElement).innerText ??
@@ -141,12 +262,7 @@ function trackMovement() {
       .replace(/\s+/g, ' ')
       .trim()
     // The component that rendered it, which React keeps in development.
-    const fiber = (element as unknown as Record<string, any>)[
-      Object.keys(element).find((key) => key.startsWith('__reactFiber$')) ?? ''
-    ]
-    const owner = fiber?._debugOwner
-    const component =
-      owner?.name ?? owner?.type?.displayName ?? owner?.type?.name
+    const component = withOwner && ownerOf(fiberOf(element))
     return (
       `<${element.localName}${element.id && `#${element.id}`}>` +
       (text && ` "${text.length > 30 ? text.slice(0, 29) + '…' : text}"`) +
@@ -154,38 +270,245 @@ function trackMovement() {
     )
   }
 
-  // What is new or has another size among the elements laid out before
-  // `moved`, going outwards. Then, inside that, the part that accounts for it.
-  function causeOf(moved: Element, distance: number, side: 'width' | 'height') {
-    const change = (element: Element) => {
-      const now = element.getBoundingClientRect()[side]
-      return { now, by: now - (sizes.get(element)?.[side] ?? 0) }
+  /** The outermost elements and texts that `fiber` and its siblings render. */
+  function nodesOf(fiber: Fiber | null): Node[] {
+    const nodes: Node[] = []
+    for (let each = fiber; each; each = each.sibling) {
+      if (each.tag === HOST || each.tag === HOST_TEXT)
+        nodes.push(each.stateNode)
+      else nodes.push(...nodesOf(each.child))
     }
+    return nodes
+  }
+
+  /** The space that nodes take together, without what takes none. */
+  function sizeOf(nodes: Node[]): Size {
+    const rects = nodes.flatMap((node): DOMRect[] => {
+      if (node instanceof Element) {
+        const { position, display } = getComputedStyle(node)
+        if (position === 'absolute' || position === 'fixed') return []
+        if (display === 'contents')
+          return [...node.children].map((each) => each.getBoundingClientRect())
+        return [node.getBoundingClientRect()]
+      }
+      const range = document.createRange()
+      range.selectNodeContents(node)
+      return [range.getBoundingClientRect()]
+    })
+    const shown = rects.filter(({ width, height }) => width > 0 || height > 0)
+    if (shown.length === 0) return { width: 0, height: 0 }
+    return {
+      width:
+        Math.max(...shown.map(({ right }) => right)) -
+        Math.min(...shown.map(({ left }) => left)),
+      height:
+        Math.max(...shown.map(({ bottom }) => bottom)) -
+        Math.min(...shown.map(({ top }) => top)),
+    }
+  }
+
+  const describe = (nodes: Node[]) => {
+    const element = nodes.find((node) => node instanceof Element)
+    if (element) return name(element, false)
+    const text = nodes
+      .map((node) => node.textContent)
+      .join('')
+      .trim()
+    return text ? `"${text.slice(0, 30)}"` : undefined
+  }
+
+  /** The lines of a stack that can be where the boundary was written. */
+  function framesOf(stack: string | undefined): Frame[] {
+    return (stack ?? '').split('\n').flatMap((line) => {
+      const match = /^\s*at (?:(.+?) \()?(.+?):(\d+):(\d+)\)?$/.exec(line)
+      if (
+        !match ||
+        /react[-_]stack|fakeJSXCallSite|jsxDEV|node_modules/.test(line)
+      )
+        return []
+      return {
+        methodName: match[1] ?? '<anonymous>',
+        file: match[2],
+        line1: Number(match[3]),
+        column1: Number(match[4]),
+      }
+    })
+  }
+
+  function rootFiber(): Fiber | null {
+    const key = Object.keys(document).find((each) =>
+      each.startsWith('__reactContainer$')
+    )
+    return key
+      ? (document as unknown as Record<string, { stateNode: any }>)[key]
+          .stateNode.current
+      : null
+  }
+
+  /** Called when only what is prerendered is there. */
+  function hold() {
+    remember()
+    const pending: Boundary[] = []
+    const visit = (fiber: Fiber | null) => {
+      for (let each = fiber; each; each = each.sibling) {
+        if (each.tag === SUSPENSE && each.memoizedState) {
+          let host = each.return
+          while (host && host.tag !== HOST) host = host.return
+          const nodes = nodesOf(each.child?.sibling?.child ?? null)
+          const owner = ownerOf(each)
+          const label = each.memoizedProps?.name
+          // Not hydrated yet: React does not know what is on screen for it.
+          if (host && !each.memoizedState.dehydrated) {
+            pending.push({
+              fiber: each,
+              // A `loading` file is a boundary that Next.js renders.
+              element:
+                owner === 'LoadingBoundary'
+                  ? 'The loading file of a route segment'
+                  : `<Suspense${typeof label === 'string' ? ` name="${label}"` : ''}>${owner ? ` in ${owner}` : ''}`,
+              stack:
+                owner === 'LoadingBoundary'
+                  ? []
+                  : framesOf(each._debugStack?.stack).slice(0, 3),
+              parent: host.stateNode,
+              index: boundariesIn(host.stateNode).indexOf(each),
+              fallback: { name: describe(nodes), size: sizeOf(nodes) },
+            })
+          }
+          // What is inside is not there yet.
+          continue
+        }
+        visit(each.child)
+      }
+    }
+    visit(rootFiber())
+    boundaries = pending
+  }
+
+  /** The boundaries directly in an element, in the tree that is on screen. */
+  function boundariesIn(parent: Element): Fiber[] {
+    const find = (from: Fiber | null): Fiber | undefined => {
+      for (let each = from; each; each = each.sibling) {
+        if (each.stateNode === parent) return each
+        const inside = find(each.child)
+        if (inside) return inside
+      }
+      return undefined
+    }
+    const found: Fiber[] = []
+    const collect = (from: Fiber | null) => {
+      for (let each = from; each; each = each.sibling) {
+        if (each.tag === SUSPENSE) found.push(each)
+        else if (each.tag !== HOST) collect(each.child)
+      }
+    }
+    collect(find(rootFiber())?.child ?? null)
+    return found
+  }
+
+  /** What came in the place of a fallback, now. */
+  function contentOf({ fiber, index, parent }: Boundary): Node[] {
+    const now = boundariesIn(parent)
+    // The response can replace a boundary with one in the same place.
+    const boundary =
+      now.find((each) => each === fiber || each === fiber.alternate) ??
+      now[index]
+    return boundary && !boundary.memoizedState ? nodesOf(boundary.child) : []
+  }
+
+  const isIn = (element: Element, nodes: Node[]) =>
+    nodes.some((node) => node === element || node.contains(element))
+
+  // What is new or has another size next to `element`, going outwards: first
+  // what is laid out before it, then what shares a row or is centered with it.
+  function causesOf(element: Element, by: number, side: Side) {
+    const change = (each: Element) => {
+      const now = each.getBoundingClientRect()[side]
+      return { now, by: now - (sizes.get(each)?.[side] ?? 0) }
+    }
+    const arrived = (boundaries ?? []).map((boundary) => {
+      const nodes = contentOf(boundary)
+      return { boundary, nodes, size: sizeOf(nodes) }
+    })
+    const recorded = ({ boundary, nodes, size }: (typeof arrived)[0]) => {
+      const { fallback, element: named, stack } = boundary
+      const from = Math.round(fallback.size[side])
+      return {
+        element: named,
+        stack,
+        fallback: from > 0 ? fallback.name : undefined,
+        content: describe(nodes) ?? 'nothing',
+        side,
+        from: from > 0 ? from : null,
+        to: Math.round(size[side]),
+      }
+    }
+    const differs = ({ boundary, size }: (typeof arrived)[0]) =>
+      Math.abs(size[side] - boundary.fallback.size[side]) >= 1
     for (
-      let element: Element | null = moved;
-      element && element !== document.body;
-      element = element.parentElement
+      let each: Element | null = element;
+      each && each !== document.body;
+      each = each.parentElement
     ) {
-      for (
-        let before = element.previousElementSibling;
-        before;
-        before = before.previousElementSibling
-      ) {
-        if (Math.abs(change(before).by) < 1) continue
-        let cause = before
+      const parent: Element | null = each.parentElement
+      const before: Element[] = []
+      const after: Element[] = []
+      for (const sibling of Array.from(parent?.children ?? [])) {
+        if (sibling === each) continue
+        const list =
+          sibling.compareDocumentPosition(each) &
+          Node.DOCUMENT_POSITION_FOLLOWING
+            ? before
+            : after
+        list.push(sibling)
+      }
+      const changed = before.filter(
+        (sibling) => Math.abs(change(sibling).by) >= 1
+      )
+      // In a sibling, or rendering it.
+      const among = (siblings: Element[]) =>
+        arrived.filter(
+          ({ boundary, nodes }) =>
+            !isIn(element, nodes) &&
+            siblings.some(
+              (sibling) =>
+                sibling.contains(boundary.parent) || isIn(sibling, nodes)
+            )
+        )
+      const earlier = among(changed)
+      const accounts = earlier.filter(differs)
+      if (accounts.length > 0) return accounts.map(recorded)
+      // A boundary that has no element of its own now, or only another margin.
+      const direct = arrived.filter(
+        ({ boundary, nodes }) =>
+          boundary.parent === parent && !isIn(element, nodes)
+      )
+      if (direct.some(differs)) return direct.filter(differs).map(recorded)
+      if (earlier.length > 0) return earlier.map(recorded)
+      if (changed.length > 0) {
+        let cause = changed[changed.length - 1]
         while (sizes.has(cause)) {
           const inner = [...cause.children].find(
-            (child) => Math.abs(change(child).by) >= Math.abs(distance)
+            (child) => Math.abs(change(child).by) >= Math.abs(by)
           )
           if (!inner) break
           cause = inner
         }
-        const to = Math.round(change(cause).now)
-        const from = Math.round(sizes.get(cause)?.[side] ?? to - distance)
-        return { element: name(cause), from: from > 0 ? from : null, to }
+        const from = Math.round(sizes.get(cause)?.[side] ?? 0)
+        return [
+          {
+            element: name(cause),
+            stack: framesOf(fiberOf(cause)?._debugStack?.stack).slice(0, 3),
+            side,
+            from: from > 0 ? from : null,
+            to: Math.round(change(cause).now),
+          },
+        ]
       }
+      const beside = among(after).filter(differs)
+      if (beside.length > 0) return beside.map(recorded)
     }
-    return undefined
+    return []
   }
 
   new PerformanceObserver((list) => {
@@ -198,24 +521,43 @@ function trackMovement() {
         const down = Math.round(currentRect.y - previousRect.y)
         const right = Math.round(currentRect.x - previousRect.x)
         if (down === 0 && right === 0) continue
-        shifts.push({
+        const found = moved.get(element)
+        moved.set(element, {
           element: name(element),
           top: currentRect.y,
-          down,
-          right,
-          cause: causeOf(
-            element,
-            down || right,
-            down === 0 ? 'width' : 'height'
-          ),
+          down: (found?.down ?? 0) + down,
+          right: (found?.right ?? 0) + right,
+          // What was held back comes in more than one step. What accounts for
+          // the movement is known when all of it is there.
+          causes: boundaries
+            ? (found?.causes ?? [])
+            : causesOf(element, down || right, down === 0 ? 'width' : 'height'),
         })
       }
     }
-    remember()
+    if (!boundaries) remember()
   }).observe({ type: 'layout-shift', buffered: true })
-  new PerformanceObserver(remember).observe({ type: 'paint', buffered: true })
-  ;(window as unknown as Record<string, unknown>).__nextCheckLayout = {
-    shifts,
-    remember,
-  }
+  new PerformanceObserver(() => {
+    if (!boundaries) remember()
+  }).observe({ type: 'paint', buffered: true })
+  Object.assign(window, {
+    __nextCheckLayout: {
+      hold,
+      moved: () =>
+        [...moved]
+          // It can be back where it was.
+          .filter(([, { down, right }]) => down !== 0 || right !== 0)
+          .map(([element, found]) => ({
+            ...found,
+            causes:
+              found.causes.length === 0 && element.isConnected
+                ? causesOf(
+                    element,
+                    found.down || found.right,
+                    found.down === 0 ? 'width' : 'height'
+                  )
+                : found.causes,
+          })),
+    },
+  })
 }
