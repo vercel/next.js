@@ -1,5 +1,7 @@
 import { nextTestSetup } from 'e2e-utils'
 import { retry } from 'next-test-utils'
+import { createServer } from 'http'
+import type { AddressInfo } from 'net'
 import path from 'path'
 
 describe('next check instant', () => {
@@ -150,6 +152,30 @@ describe('next check instant', () => {
     const [steady] = JSON.parse(result.cliOutput).routes
 
     expect(steady.instant).toMatchObject({ from: null, changed: true })
+  }, 240_000)
+
+  it('only opens pages of the dev server', async () => {
+    let requests = 0
+    const other = createServer((_, response) => {
+      requests++
+      response.end()
+    })
+    await new Promise<void>((resolve) =>
+      other.listen(0, '127.0.0.1', () => resolve())
+    )
+    try {
+      const to = `http://127.0.0.1:${(other.address() as AddressInfo).port}/`
+      const result = await check(
+        `/leaves?to=${encodeURIComponent(to)}`,
+        '--json'
+      )
+      const [leaves] = JSON.parse(result.cliOutput).routes
+
+      expect(leaves.status).toBe(200)
+      expect(requests).toBe(0)
+    } finally {
+      other.close()
+    }
   }, 240_000)
 
   it('shows a page behind a sign-in with the cookies it is given', async () => {
