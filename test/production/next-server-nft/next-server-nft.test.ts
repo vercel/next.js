@@ -397,6 +397,22 @@ async function readNormalizedNFT(next, name) {
          ]
         `)
       })
+
+      it('should exclude declaration files (.d.ts, .d.cts, .d.mts) from next-server.js.nft.json', async () => {
+        const rawTrace = await next.readJSON('.next/next-server.js.nft.json')
+        const files = rawTrace.files as string[]
+
+        expect(
+          files.some((file) =>
+            file.replace(/\\/g, '/').includes('/node_modules/sharp/')
+          )
+        ).toBe(true)
+
+        const declarationFiles = files.filter((file) =>
+          /\.d\.[cm]?ts$/.test(file)
+        )
+        expect(declarationFiles).toEqual([])
+      })
     })
 
     describe('default mode', () => {
@@ -694,6 +710,7 @@ async function readNormalizedNFT(next, name) {
            "/node_modules/next/dist/server/lib/trace/otel-api.js",
            "/node_modules/next/dist/server/lib/trace/tracer.js",
            "/node_modules/next/dist/server/load-manifest.external.js",
+           "/node_modules/next/dist/server/native-server-response.js",
            "/node_modules/next/dist/server/node-environment-baseline.js",
            "/node_modules/next/dist/server/node-environment-extensions/console-dim.external.js",
            "/node_modules/next/dist/server/node-environment-extensions/console-exit.js",
