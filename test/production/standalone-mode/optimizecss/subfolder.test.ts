@@ -42,7 +42,7 @@ describe.each(['web', 'apps/site'])(
       },
       skipStart: true,
       skipDeployment: true,
-      // TODO optimizeCss is broken when ?dpl is added to CSS URLs
+      // optimizeCss breaks when ?dpl is added to CSS URLs
       disableAutoSkewProtection: true,
     })
     if (skipped) return
