@@ -54,9 +54,9 @@ Set `agentRules` to `false` to stop `next dev` from creating or updating the man
 
 To prevent [`create-next-app`](/docs/app/api-reference/cli/create-next-app) from creating agent files in a new project, pass the `--no-agents-md` option. Also set `agentRules: false` in the generated project's Next.js config to prevent `next dev` from adding the managed rules block later.
 
-`agentRules` and [`experimental.agentFeedback`](/docs/app/api-reference/config/next-config-js/agentFeedback) work independently. Changing one option does not affect the other.
+`agentRules` and [`agentFeedback`](/docs/app/api-reference/config/next-config-js/agentFeedback) work independently. Changing one option does not affect the other.
 
-Upgrade instructions are also independent and enabled by default. To prevent `next dev` from creating any managed blocks, also set [`experimental.agentUpgrade: false`](/docs/app/api-reference/config/next-config-js/agentUpgrade) and leave `experimental.agentFeedback` disabled.
+Upgrade instructions are also independent and enabled by default. To prevent `next dev` from creating any managed blocks, also set [`experimental.agentUpgrade: false`](/docs/app/api-reference/config/next-config-js/agentUpgrade) and leave `agentFeedback` disabled.
 
 ## Version History
 

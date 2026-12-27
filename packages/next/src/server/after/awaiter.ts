@@ -1,4 +1,72 @@
 import { InvariantError } from '../../shared/lib/invariant-error'
+import type { WaitUntil } from './builtin-request-context'
+
+export const DEFERRED_CLOSE_WAIT_UNTIL = Symbol.for(
+  'next.deferredCloseWaitUntil'
+)
+
+export type DeferredCloseTracker = {
+  enter(): boolean
+  leave(): void
+}
+
+/**
+ * Wraps an {@link AwaiterOnce} with a lightweight open-response gate so
+ * close-time revalidations can skip eager Promise allocation while keeping
+ * graceful shutdown waiting until all tracked responses close and register any
+ * late revalidations (including on custom servers calling `close()` concurrently
+ * with HTTP draining).
+ */
+export function createDeferredCloseAwaiter(options?: {
+  onError?: (error: unknown) => void
+}): {
+  waitUntil: WaitUntil
+  awaiting: () => Promise<void>
+} {
+  const awaiter = new AwaiterOnce(options)
+  let pendingCloses = 0
+  let drainedResolve: (() => void) | undefined
+  let drainedPromise: Promise<void> | undefined
+  let closed = false
+
+  const tracker: DeferredCloseTracker = {
+    enter(): boolean {
+      if (closed) {
+        return false
+      }
+      pendingCloses++
+      return true
+    },
+    leave(): void {
+      pendingCloses--
+      if (pendingCloses === 0 && drainedResolve !== undefined) {
+        const resolve = drainedResolve
+        drainedResolve = undefined
+        drainedPromise = undefined
+        resolve()
+      }
+    },
+  }
+
+  ;(awaiter.waitUntil as unknown as Record<symbol, unknown>)[
+    DEFERRED_CLOSE_WAIT_UNTIL
+  ] = tracker
+
+  const waitForPendingCloses = (): Promise<void> =>
+    (drainedPromise ??= new Promise<void>((resolve) => {
+      drainedResolve = resolve
+    }))
+
+  const awaiting = async (): Promise<void> => {
+    while (pendingCloses > 0) {
+      await waitForPendingCloses()
+    }
+    closed = true
+    await awaiter.awaiting()
+  }
+
+  return { waitUntil: awaiter.waitUntil, awaiting }
+}
 
 /**
  * Provides a `waitUntil` implementation which gathers promises to be awaited later (via {@link AwaiterMulti.awaiting}).
