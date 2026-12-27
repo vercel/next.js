@@ -250,6 +250,69 @@ describe('writeOverridesField (Yarn workspaces)', () => {
     expect(findYarnWorkspaceRoot(excludedDir)).toBeNull()
   })
 
+  it('supports character-class and wildcard-brace workspace globs', () => {
+    const rootPkgPath = path.join(tmpDir, 'package.json')
+    const appDir = path.join(tmpDir, 'apps', 'app')
+    fs.mkdirSync(appDir, { recursive: true })
+    fs.writeFileSync(
+      rootPkgPath,
+      JSON.stringify({
+        name: 'monorepo-root',
+        private: true,
+        workspaces: ['apps/[ab]*'],
+      })
+    )
+    expect(findYarnWorkspaceRoot(appDir)).toBe(rootPkgPath)
+
+    fs.writeFileSync(
+      rootPkgPath,
+      JSON.stringify({
+        name: 'monorepo-root',
+        private: true,
+        workspaces: ['{apps/*,packages/*}'],
+      })
+    )
+    expect(findYarnWorkspaceRoot(appDir)).toBe(rootPkgPath)
+  })
+
+  it('resolves nested workspaces to the top-level Yarn project root instead of an intermediate manifest', () => {
+    const rootPkgPath = path.join(tmpDir, 'package.json')
+    const groupDir = path.join(tmpDir, 'packages', 'group')
+    const groupPkgPath = path.join(groupDir, 'package.json')
+    const webDir = path.join(groupDir, 'apps', 'web')
+    fs.mkdirSync(webDir, { recursive: true })
+
+    fs.writeFileSync(path.join(tmpDir, 'yarn.lock'), '')
+    fs.writeFileSync(
+      rootPkgPath,
+      JSON.stringify({
+        name: 'monorepo-root',
+        private: true,
+        workspaces: ['packages/*'],
+        resolutions: { '@types/react': '18.2.0' },
+      })
+    )
+    fs.writeFileSync(
+      groupPkgPath,
+      JSON.stringify({
+        name: '@monorepo/group',
+        private: true,
+        workspaces: ['apps/*'],
+      })
+    )
+
+    expect(findYarnWorkspaceRoot(webDir)).toBe(rootPkgPath)
+
+    const webPkg = { name: '@monorepo/web' }
+    writeOverridesField(webPkg, 'yarn', { '@types/react': '19.1.0' }, webDir)
+
+    const updatedRoot = JSON.parse(fs.readFileSync(rootPkgPath, 'utf8'))
+    const updatedGroup = JSON.parse(fs.readFileSync(groupPkgPath, 'utf8'))
+    expect(updatedRoot.resolutions).toEqual({ '@types/react': '19.1.0' })
+    expect(updatedGroup.resolutions).toBeUndefined()
+    expect(webPkg.resolutions).toBeUndefined()
+  })
+
   it('writes resolutions to the app package.json when not inside a Yarn workspace', () => {
     const appDir = path.join(tmpDir, 'standalone-app')
     fs.mkdirSync(appDir, { recursive: true })
