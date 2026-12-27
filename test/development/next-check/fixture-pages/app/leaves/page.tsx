@@ -7,11 +7,15 @@ function leave() {
     location.hostname = '127.0.0.1'
     return
   }
-  const { __nextCheckLayout: layout } = window as any
+  const { __nextCheckLayout: layout, __nextCheckInstant: instant } =
+    window as any
   if (layout) {
     layout.moved = () => [
       { causes: [], element: '<p>', top: 0, down: 40, right: 0 },
     ]
+  }
+  if (instant) {
+    instant.linked = () => [new URLSearchParams(location.search).get('to')]
   }
 }
 

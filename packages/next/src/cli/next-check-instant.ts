@@ -119,7 +119,16 @@ export async function checkInstant(
       const linked = await page.evaluate<string[]>(
         `window.__nextCheckInstant.linked(${LINKED_PAGES})`
       )
-      await findLink(linked.map((href) => new URL(href)))
+      // The page is the one that answers, and may be another origin's by now.
+      await findLink(
+        linked
+          .filter((href) => URL.canParse(href))
+          .map((href) => new URL(href))
+          .filter(
+            ({ protocol, origin }) =>
+              protocol === url.protocol && origin === url.origin
+          )
+      )
     }
     // The page to leave from is not the last one that was looked at.
     if (from && !link && opened && placeOf(opened) !== placeOf(from))
@@ -165,7 +174,7 @@ export async function checkInstant(
     await page.release()
     await page.settled()
     let recorded = await page.evaluate<Recorded[]>(
-      `window.__nextCheckInstant.waited(${!changed})`
+      `location.origin === ${JSON.stringify(url.origin)} ? window.__nextCheckInstant.waited(${!changed}) : []`
     )
     const end = await shell()
     // A fallback can already show what comes in its place. Nothing comes later
