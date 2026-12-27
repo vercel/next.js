@@ -52,13 +52,16 @@ case "$MODE" in
     export NEXT_TEST_MODE=start
     export TURBOPACK_BUILD=1
     # Pre-compile Go stdlib packages once before concurrent native Go route
-    # tests run, matching goBuildCacheTestMode: start on GHA.
-    GOCACHE_DIR="${RUNNER_TEMP:-/tmp}/go-build-native-routes"
-    mkdir -p "$GOCACHE_DIR"
-    if GITHUB_WORKSPACE="$REPO_ROOT" bash .github/actions/warm-go-build-cache/warm.sh "$GOCACHE_DIR"; then
-      export GOCACHE="$GOCACHE_DIR"
-    else
-      echo "Warning: Go build cache warm-up failed; continuing without pre-warmed GOCACHE" >&2
+    # tests run, matching goBuildCacheTestMode: start on GHA (skip if already
+    # pre-warmed in parallel during run-chromium-ubuntu.sh).
+    if [ -z "${GOCACHE:-}" ] || [ ! -d "${GOCACHE}" ]; then
+      GOCACHE_DIR="${RUNNER_TEMP:-/tmp}/go-build-native-routes"
+      mkdir -p "$GOCACHE_DIR"
+      if GITHUB_WORKSPACE="$REPO_ROOT" bash .github/actions/warm-go-build-cache/warm.sh "$GOCACHE_DIR"; then
+        export GOCACHE="$GOCACHE_DIR"
+      else
+        echo "Warning: Go build cache warm-up failed; continuing without pre-warmed GOCACHE" >&2
+      fi
     fi
     exec node run-tests.js \
       --timings \

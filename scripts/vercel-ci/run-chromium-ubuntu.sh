@@ -98,6 +98,9 @@ DEPS_PID=""
   if [ -n "${SSL_CERT_FILE:-}" ] && [ -f "${SSL_CERT_FILE}" ] && ! command -v certutil >/dev/null 2>&1; then
     CANDIDATE_PKGS+=(libnss3-tools)
   fi
+  if [ "${VERCEL_CI_NEED_BUILD_TOOLS:-}" = "1" ] && { ! command -v gcc >/dev/null 2>&1 || ! command -v make >/dev/null 2>&1; }; then
+    CANDIDATE_PKGS+=(build-essential)
+  fi
   CANDIDATE_PKGS+=(libnss-myhostname)
 
   USE_PLAYWRIGHT_INSTALL_DEPS=0
@@ -354,44 +357,49 @@ if [[ "$HOST_PNPM_STORE" = /* ]] && [ -d "$HOST_PNPM_STORE" ]; then
   PNPM_STORE_PID=$!
 fi
 
-# 5. Foreground: switch to pinned Node version (reusing Turbo-cached Node +
-#    Corepack when manifest and version match, else downloading via the shared
+# 5. Foreground: switch to pinned Node version (reusing host Node when a
+#    major-only version already matches, reusing Turbo-cached Node + Corepack
+#    when manifest and exact version match, else downloading via the shared
 #    SHA256-verified helper into /tmp).
-TARGET_VER="$NODE_VER"
-if [[ "$TARGET_VER" != *.*.* ]]; then
-  TARGET_VER="$(curl --retry 3 -fsSL https://nodejs.org/dist/index.json | node -e '
-    const major = process.argv[1];
-    const releases = JSON.parse(require("fs").readFileSync(0, "utf8"));
-    const match = releases.find((r) => r.version.startsWith("v" + major + "."));
-    if (!match) process.exit(1);
-    process.stdout.write(match.version.slice(1));
-  ' "$TARGET_VER")"
-fi
-
 CURRENT_NODE="$(node -v 2>/dev/null || true)"
-CACHED_NODE_DIR="${TOOLCHAIN_CACHE}/node-${TARGET_VER}"
 NODE_SOURCE="host"
-if [ "$CURRENT_NODE" != "v${TARGET_VER}" ]; then
-  if [ "$HAS_VALID_MANIFEST" = "1" ] \
-    && grep -qxF "node=${TARGET_VER}" "$TOOLCHAIN_MANIFEST" \
-    && grep -qxF "corepack=${VERCEL_CI_COREPACK_VERSION}" "$TOOLCHAIN_MANIFEST" \
-    && [ -x "${CACHED_NODE_DIR}/bin/node" ] \
-    && [ -x "${CACHED_NODE_DIR}/bin/pnpm" ] \
-    && [ "$("${CACHED_NODE_DIR}/bin/node" -v 2>/dev/null || true)" = "v${TARGET_VER}" ]; then
-    export PATH="${CACHED_NODE_DIR}/bin:$PATH"
-    NODE_SOURCE="cache"
-  else
-    NODE_SOURCE="download"
-    NODE_DIR="/tmp/vercel-ci-node-${TARGET_VER}"
-    if [ ! -x "${NODE_DIR}/bin/node" ] \
-      || [ ! -x "${NODE_DIR}/bin/pnpm" ] \
-      || [ "$("${NODE_DIR}/bin/node" -v 2>/dev/null || true)" != "v${TARGET_VER}" ]; then
-      rm -rf "$NODE_DIR"
-      FALLBACK_NPM_CACHE="$(mktemp -d /tmp/vercel-ci-npm-cache.XXXXXX)"
-      download_verified_node "$TARGET_VER" "$NODE_ARCH" "$NODE_DIR" "$FALLBACK_NPM_CACHE"
-      rm -rf "$FALLBACK_NPM_CACHE"
+if [[ "$NODE_VER" != *.*.* ]] && [[ "$CURRENT_NODE" == "v${NODE_VER}."* ]]; then
+  : # Host already satisfies the requested major Node version.
+else
+  TARGET_VER="$NODE_VER"
+  if [[ "$TARGET_VER" != *.*.* ]]; then
+    TARGET_VER="$(curl --retry 3 -fsSL https://nodejs.org/dist/index.json | node -e '
+      const major = process.argv[1];
+      const releases = JSON.parse(require("fs").readFileSync(0, "utf8"));
+      const match = releases.find((r) => r.version.startsWith("v" + major + "."));
+      if (!match) process.exit(1);
+      process.stdout.write(match.version.slice(1));
+    ' "$TARGET_VER")"
+  fi
+
+  CACHED_NODE_DIR="${TOOLCHAIN_CACHE}/node-${TARGET_VER}"
+  if [ "$CURRENT_NODE" != "v${TARGET_VER}" ]; then
+    if [ "$HAS_VALID_MANIFEST" = "1" ] \
+      && grep -qxF "node=${TARGET_VER}" "$TOOLCHAIN_MANIFEST" \
+      && grep -qxF "corepack=${VERCEL_CI_COREPACK_VERSION}" "$TOOLCHAIN_MANIFEST" \
+      && [ -x "${CACHED_NODE_DIR}/bin/node" ] \
+      && [ -x "${CACHED_NODE_DIR}/bin/pnpm" ] \
+      && [ "$("${CACHED_NODE_DIR}/bin/node" -v 2>/dev/null || true)" = "v${TARGET_VER}" ]; then
+      export PATH="${CACHED_NODE_DIR}/bin:$PATH"
+      NODE_SOURCE="cache"
+    else
+      NODE_SOURCE="download"
+      NODE_DIR="/tmp/vercel-ci-node-${TARGET_VER}"
+      if [ ! -x "${NODE_DIR}/bin/node" ] \
+        || [ ! -x "${NODE_DIR}/bin/pnpm" ] \
+        || [ "$("${NODE_DIR}/bin/node" -v 2>/dev/null || true)" != "v${TARGET_VER}" ]; then
+        rm -rf "$NODE_DIR"
+        FALLBACK_NPM_CACHE="$(mktemp -d /tmp/vercel-ci-npm-cache.XXXXXX)"
+        download_verified_node "$TARGET_VER" "$NODE_ARCH" "$NODE_DIR" "$FALLBACK_NPM_CACHE"
+        rm -rf "$FALLBACK_NPM_CACHE"
+      fi
+      export PATH="${NODE_DIR}/bin:$PATH"
     fi
-    export PATH="${NODE_DIR}/bin:$PATH"
   fi
 fi
 
@@ -423,6 +431,28 @@ EOF
   fi
 fi
 
+# 6. Background: overlap suite pre-warming (Go stdlib build cache on prod,
+#    bundled docs on dev) with apt-get install (DEPS_PID) using otherwise idle
+#    CPUs. Failures are non-fatal here; the suite script still checks and runs
+#    its fallback path after setup if needed.
+WARM_GO_PID=""
+WARM_GOCACHE_DIR="${RUNNER_TEMP:-/tmp}/go-build-native-routes"
+if [ "${VERCEL_CI_WARM_GO_CACHE:-}" = "1" ] && [ -z "$GO_PID" ] && command -v go >/dev/null 2>&1; then
+  mkdir -p "$WARM_GOCACHE_DIR"
+  (
+    GITHUB_WORKSPACE="$REPO_ROOT" bash .github/actions/warm-go-build-cache/warm.sh "$WARM_GOCACHE_DIR"
+  ) &
+  WARM_GO_PID=$!
+fi
+
+DOCS_PID=""
+if [ "${VERCEL_CI_NEED_DOCS:-}" = "1" ] && [ ! -d packages/next/dist/docs ]; then
+  (
+    pnpm turbo run next#build:docs
+  ) &
+  DOCS_PID=$!
+fi
+
 wait "$DEPS_PID"
 if [ -n "$PW_PID" ]; then
   wait "$PW_PID"
@@ -436,6 +466,18 @@ if [ -n "$PNPM_STORE_PID" ]; then
   if [ -f "$PNPM_STORE_ENV_FILE" ]; then
     # shellcheck disable=SC1090
     source "$PNPM_STORE_ENV_FILE"
+  fi
+fi
+if [ -n "$WARM_GO_PID" ]; then
+  if wait "$WARM_GO_PID"; then
+    export GOCACHE="$WARM_GOCACHE_DIR"
+  else
+    rm -rf "$WARM_GOCACHE_DIR"
+  fi
+fi
+if [ -n "$DOCS_PID" ]; then
+  if ! wait "$DOCS_PID"; then
+    rm -rf packages/next/dist/docs
   fi
 fi
 
