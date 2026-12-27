@@ -49,6 +49,13 @@ describe('next check layout', () => {
     expect(layout('/steady')).toEqual([])
   }, 240_000)
 
+  it('does not take a scrollbar for movement on a phone', async () => {
+    const result = await check('/tall', '--width', '390', '--json')
+    const [tall] = JSON.parse(result.cliOutput).routes
+
+    expect(tall.layout).toEqual([])
+  }, 240_000)
+
   it('loads the page at the widths it is given', async () => {
     const result = await check('/phone', '--width', '700', '--width', '1000')
     expect(result.code).toBe(0)

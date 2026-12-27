@@ -786,7 +786,9 @@ Checks:
   instant    The shell: what a click on a link to the page shows before its data.
              Needs no build: what is not prefetched is held back on the dev server.
              To keep it as a test, use instant() from @next/playwright.
-  requests   Requests the server was slow to answer, and the fetches that made them slow.
+  requests   What the page fetches on the server, which of it waits for another fetch,
+             and which is fetched again on a second visit instead of cached.
+             Needs experimental.requestInsights in next.config.
   lint       The project's own ESLint, on every file, and the React and Next.js rules
              that comments turn off. Takes no paths.
 

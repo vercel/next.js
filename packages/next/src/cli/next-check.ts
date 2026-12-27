@@ -23,10 +23,11 @@ import {
   type Instant,
 } from './next-check-instant'
 import {
-  describeSlowRequest,
-  findSlowRequests,
+  describePageRequests,
+  printableRequests,
+  readRequests,
   requestIdHeaders,
-  type SlowRequest,
+  type PageRequests,
 } from './next-check-requests'
 import { checkLint, describeLint, type Lint } from './next-check-lint'
 import { randomBytes } from 'node:crypto'
@@ -137,6 +138,11 @@ type RouteResult = {
    * a rewrite or the proxy sent the request there.
    */
   servedBy?: string
+  /**
+   * The page called `notFound()` after the response had started: it answers
+   * 200, and what was already sent is on screen first.
+   */
+  notFound?: true
   errors: CheckError[]
   validation?: DevValidationStatus
   /**
@@ -152,8 +158,8 @@ type RouteResult = {
   layout?: Moved[]
   /** What a navigation to the page shows right away, with Cache Components. */
   instant?: Instant
-  /** Set when the server took long to answer, compiling aside. */
-  slowRequest?: SlowRequest
+  /** What the page fetched on the server. Absent when that is not recorded. */
+  requests?: PageRequests
 }
 
 export type CheckResult = {
@@ -189,6 +195,10 @@ export type CheckResult = {
 
 const DEV_SERVER_START_TIMEOUT_MS = 60_000
 const ROUTE_TIMEOUT_MS = 60_000
+// How React marks a boundary that rendered `notFound()`: in the shell, or in
+// the script that replaces a fallback once streaming has started.
+const NOT_FOUND_IN_HTML =
+  /(?:data-dgst=|\$RX\("B:[^"]*",)"NEXT_HTTP_ERROR_FALLBACK;404"/
 // Lowercase, as a rewrite's conditions read them.
 const ROUTE_REQUEST_HEADERS = { accept: 'text/html' }
 // A dev server that has stopped answering must not hold the check, or the
@@ -442,11 +452,20 @@ async function checkRoutes(
         // Read the whole stream: errors after the shell are part of the route.
         // Its bytes are not kept: a download or a long stream is not held in
         // memory.
+        let notFound = false
         const complete = await (async () => {
           const reader = response.body?.getReader()
           if (!reader) return true
-          while (!(await reader.read()).done);
-          return true
+          const decoder = new TextDecoder('latin1')
+          let tail = ''
+          while (true) {
+            const { done, value } = await reader.read()
+            if (done) return true
+            if (notFound) continue
+            const text = tail + decoder.decode(value, { stream: true })
+            notFound = NOT_FOUND_IN_HTML.test(text)
+            tail = text.slice(-100)
+          }
         })().catch(() => false)
         const location =
           response.status >= 300 && response.status < 400
@@ -457,7 +476,13 @@ async function checkRoutes(
         const document = (response.headers.get('content-type') ?? '').includes(
           'text/html'
         )
-        return { status: response.status, location, complete, document }
+        return {
+          status: response.status,
+          location,
+          complete,
+          document,
+          notFound: notFound && document && response.ok,
+        }
       },
       () => null
     )
@@ -582,6 +607,7 @@ async function checkRoutes(
         errors: [],
       }
       if (requested !== route) result.path = requested
+      if (response?.notFound) result.notFound = true
       // A route that never finished sending is not a page that rendered.
       if (response && !response.complete) {
         result.errors.push({
@@ -737,6 +763,8 @@ async function checkRoutes(
   // and loading it again here would only repeat them.
   if (browser && runs(only, 'layout')) {
     await inBatches(pages, async (result) => {
+      // The not-found page takes the place of the whole page.
+      if (result.notFound) return
       const url = new URL(
         withBasePath(result.path ?? result.route),
         devServerUrl
@@ -871,13 +899,32 @@ async function checkRoutes(
     'get_route_info'
   )
   if (runs(only, 'requests')) {
-    const slow = await findSlowRequests(
-      devServerUrl,
-      requests.map(({ requestId }) => requestId)
+    const recorded = await readRequests(devServerUrl)
+    requestsRecorded = recorded !== undefined
+    // A second request for the pages that fetched something says what of it is
+    // cached. Not for one that failed: it would report its errors twice.
+    const second = new Map<RouteResult, string>()
+    await Promise.all(
+      requests.map(async ({ result, requestId }) => {
+        if (
+          !documents.has(result) ||
+          result.errors.length > 0 ||
+          !recorded?.get(requestId)?.fetches.length
+        )
+          return
+        const id = randomBytes(4).toString('hex')
+        const response = await request(result.path ?? result.route, id)
+        if (response?.status === result.status) second.set(result, id)
+      })
     )
-    requestsRecorded = slow !== undefined
+    const again = second.size > 0 ? await readRequests(devServerUrl) : undefined
     for (const { result, requestId } of requests) {
-      if (documents.has(result)) result.slowRequest = slow?.get(requestId)
+      const first = recorded?.get(requestId)
+      if (!first || !documents.has(result)) continue
+      result.requests = describePageRequests(
+        first,
+        again?.get(second.get(result) ?? '')
+      )
     }
   }
   for (const { result, started } of requests) {
@@ -1880,48 +1927,64 @@ function printResult(
       r.status >= 500
     // Something to look at that is not an error: it does not fail the check.
     const noted =
+      r.notFound === true ||
       (r.layout ?? []).length > 0 ||
-      r.instant?.changed === false ||
-      r.slowRequest !== undefined
+      r.instant?.changed === false
     print(
       `${failed ? red('✗') : noted ? yellow('!') : green('✓')} ${label(r)}  ${r.status ?? 'request failed'}`
     )
-    // One line for each check that ran, so that a clean result says what was
-    // looked at, and one command for each finding, to look at only that again.
+    // A line for each finding, with the command that looks at only that again.
+    // What was looked at and is fine shares one line: a result is read whole
+    // when it is short.
     const row = (name: string, text: string) =>
       print(`${name.padEnd(10)} ${text}`, 2)
+    const fine: string[] = []
+    const clean = (name: string, text: string, short = name) => {
+      if (only === undefined) fine.push(short)
+      else row(name, text)
+    }
     const again = (check: CheckName) =>
       only === undefined &&
       print(`Check again: ${command(check, [r.route])}`, 4)
 
     const serverErrors = r.errors.filter((e) => e.source !== 'browser')
-    row(
-      'errors',
-      [
-        serverErrors.length === 0 ? 'none' : `${serverErrors.length} found`,
-        r.validation !== undefined &&
-          `Cache Components validation: ${r.validation === 'pending' ? 'still running, so this route is not checked yet. Run the check again' : r.validation}`,
-      ]
-        .filter(Boolean)
-        .join('. ')
-    )
+    const errorsText = [
+      serverErrors.length === 0 ? 'none' : `${serverErrors.length} found`,
+      r.validation !== undefined &&
+        `Cache Components validation: ${r.validation === 'pending' ? 'still running, so this route is not checked yet. Run the check again' : r.validation}`,
+    ]
+      .filter(Boolean)
+      .join('. ')
+    if (serverErrors.length > 0) row('errors', errorsText)
+    else if (r.validation === undefined) clean('errors', errorsText)
+    else if (r.validation === 'passed' && only === undefined)
+      fine.push('errors', 'Cache Components validation')
+    else row('errors', errorsText)
     for (const e of serverErrors) print(errorText(e), 4)
     if (serverErrors.length > 0 || r.validation === 'pending') again('errors')
+
+    if (r.notFound) {
+      row(
+        'not found',
+        'notFound() ran after the response had started: the status is 200, and a visitor sees the loading state first'
+      )
+      print(
+        'How to answer 404 at once: "Status codes" in the docs of loading.js.',
+        4
+      )
+    }
 
     if (r.rendering) row('rendering', RENDERINGS[r.rendering])
 
     if (result.browser === 'checked' && r.browser) {
       const browserErrors = r.errors.filter((e) => e.source === 'browser')
       const warnings = r.warnings ?? []
-      row(
-        'browser',
-        [
-          browserErrors.length > 0 && count(browserErrors.length, 'error'),
-          warnings.length > 0 && count(warnings.length, 'console warning'),
-        ]
-          .filter(Boolean)
-          .join(', ') || 'no hydration errors, client errors or warnings'
-      )
+      const found = [
+        browserErrors.length > 0 && count(browserErrors.length, 'error'),
+        warnings.length > 0 && count(warnings.length, 'console warning'),
+      ].filter(Boolean)
+      if (found.length > 0) row('browser', found.join(', '))
+      else clean('browser', 'no hydration errors, client errors or warnings')
       for (const e of browserErrors) print(errorText(e), 4)
       for (const w of warnings) print(`Warning: ${w}`, 4)
       if (browserErrors.length + warnings.length > 0) again('browser')
@@ -1929,12 +1992,18 @@ function printResult(
 
     if (r.layout) {
       const moved = describeMoved(r.layout)
-      row(
-        'layout',
-        moved.length > 0
-          ? `${moved.length === 1 ? 'something moves' : `${moved.length} things move`} while the page loads`
-          : `nothing moves while the page loads, at ${widths.join(' and ')} px wide`
-      )
+      if (moved.length > 0) {
+        row(
+          'layout',
+          `${moved.length === 1 ? 'something moves' : `${moved.length} things move`} while the page loads`
+        )
+      } else {
+        clean(
+          'layout',
+          `nothing moves while the page loads, at ${widths.join(' and ')} px wide`,
+          `layout at ${widths.join(' and ')} px wide`
+        )
+      }
       for (const line of moved) print(line, 4)
       if (moved.length > 0) again('layout')
     }
@@ -1946,21 +2015,12 @@ function printResult(
       if (!r.instant.changed) again('instant')
     }
 
-    if (r.slowRequest) {
-      const { summary, lines } = describeSlowRequest(r.slowRequest)
+    if (r.requests) {
+      const { summary, lines } = printableRequests(r.requests)
       row('requests', summary)
       for (const line of lines) print(line, 4)
-      // The record is gone with a dev server that ran for this check only.
-      print(
-        result.devServer === 'running'
-          ? `Where the time went: next experimental-request-insights get ${r.slowRequest.requestId}`
-          : 'Where the time went: start next dev, check again, and run next experimental-request-insights',
-        4
-      )
-      again('requests')
-    } else if (result.requestsRecorded) {
-      row('requests', 'answered in under a second, compiling aside')
     }
+    if (fine.length > 0) row('ok', fine.join(', '))
   }
   if (result.lint) {
     const { lint } = result
@@ -1978,7 +2038,13 @@ function printResult(
     print(`${red('✗')} build error\n${message}`)
   for (const e of result.otherErrors) print(`${red('✗')} ${errorText(e)}`)
   for (const { message } of result.configErrors) {
-    print(`${yellow('-')} next.config warning: ${message}`)
+    // The first paragraph says what to set. The rest is in the link and in
+    // the output of `next dev`.
+    const [what, ...rest] = message.split(/\n\s*\n/)
+    const link = rest.findLast((text) => text.startsWith('Learn more'))
+    print(
+      `${yellow('-')} next.config warning: ${what}${link ? `\n  ${link}` : ''}`
+    )
   }
 
   if (result.browser === 'not found' || result.browser === 'failed') {

@@ -5,7 +5,7 @@ import { retry } from 'next-test-utils'
 
 describe('next check requests', () => {
   const api = createServer((req, res) => {
-    setTimeout(() => res.end('{}'), req.url === '/slow' ? 1200 : 0)
+    setTimeout(() => res.end('{}'), 50)
   })
   let apiUrl = ''
 
@@ -16,6 +16,7 @@ describe('next check requests', () => {
   afterAll(() => new Promise((resolve) => api.close(resolve)))
 
   const { next } = nextTestSetup({
+    skipStart: true,
     files: {
       'app/layout.tsx': `
         export default function Layout({ children }) {
@@ -23,10 +24,19 @@ describe('next check requests', () => {
         }
       `,
       'app/page.tsx': `
-        export default async function Page({ searchParams }) {
-          const { api } = await searchParams
-          if (api) await fetch(api, { cache: 'no-store' })
+        export default function Page() {
           return <p>home</p>
+        }
+      `,
+      'app/orders/page.tsx': `
+        const api = process.env.TEST_API
+        export default async function Page() {
+          await fetch(api + '/session', { cache: 'no-store' })
+          await Promise.all([
+            fetch(api + '/orders', { cache: 'no-store' }),
+            fetch(api + '/rooms', { cache: 'force-cache' }),
+          ])
+          return <p>orders</p>
         }
       `,
     },
@@ -34,56 +44,68 @@ describe('next check requests', () => {
   })
 
   beforeAll(async () => {
+    next.env = { ...next.env, TEST_API: apiUrl }
+    await next.start()
     await next.fetch('/')
     await retry(async () => {
       expect(await next.hasFile('.next/dev/lock')).toBe(true)
     })
   })
 
-  const check = (path: string, ...args: string[]) =>
-    next.runCommand([
+  it('says when a page fetches nothing', async () => {
+    const { code, cliOutput } = await next.runCommand([
       'check',
       'requests',
-      `/?api=${encodeURIComponent(apiUrl + path)}`,
-      ...args,
+      '/',
     ])
 
-  it('says so when the server answers in time', async () => {
-    const { code, cliOutput } = await check('/fast')
-
     expect(code).toBe(0)
-    expect(cliOutput).toContain('requests   answered in under a second')
+    expect(cliOutput).toContain('requests   no fetch while it rendered')
   })
 
-  it('names the fetch a slow request waited for, without failing', async () => {
-    const { code, cliOutput } = await check('/slow')
+  it('says what a page fetches, in which order, and what a second visit fetches again', async () => {
+    const { code, cliOutput } = await next.runCommand([
+      'check',
+      'requests',
+      '/orders',
+    ])
 
     expect(code).toBe(0)
-    expect(cliOutput).toMatch(/requests {3}the server took 1\.\d+ s/)
-    expect(cliOutput).toContain(`GET ${apiUrl}/slow`)
+    expect(cliOutput).toMatch(
+      /requests {3}3 fetches while it rendered, \d+\S* m?s\. A second visit makes 2 of them again/
+    )
+    expect(cliOutput).toMatch(
+      new RegExp(`GET ${apiUrl}/session, on every visit\n`)
+    )
+    expect(cliOutput).toMatch(
+      new RegExp(`GET ${apiUrl}/orders, on every visit, once .* had answered`)
+    )
+    expect(cliOutput).toMatch(
+      new RegExp(`GET ${apiUrl}/rooms, cached after the first, once`)
+    )
 
-    const id = /experimental-request-insights get (\S+)/.exec(cliOutput)![1]
+    const json = await next.runCommand([
+      'check',
+      'requests',
+      '/orders',
+      '--json',
+    ])
+    const result = JSON.parse(json.stdout)
+    expect(result).toMatchObject({ ok: true, requestsRecorded: true })
+    const { fetches, requestId } = result.routes[0].requests
+    expect(fetches[0]).toMatchObject({
+      method: 'GET',
+      url: `${apiUrl}/session`,
+      status: 200,
+      again: true,
+    })
+
     const details = await next.runCommand([
       'experimental-request-insights',
       'get',
-      id,
+      requestId,
     ])
     expect(details.code).toBe(0)
-    expect(details.stdout).toContain(`${apiUrl}/slow`)
-
-    const json = await check('/slow', '--json')
-    expect(JSON.parse(json.stdout)).toMatchObject({
-      ok: true,
-      requestsRecorded: true,
-      routes: [
-        {
-          slowRequest: {
-            requestId: expect.any(String),
-            durationMs: expect.any(Number),
-            fetches: [{ method: 'GET', url: `${apiUrl}/slow` }],
-          },
-        },
-      ],
-    })
+    expect(details.stdout).toContain(`${apiUrl}/orders`)
   })
 })

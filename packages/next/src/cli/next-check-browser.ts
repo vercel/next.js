@@ -217,6 +217,11 @@ export function launchBrowser(executable: string) {
             deviceScaleFactor: 1,
             mobile: false,
           }),
+          // A phone draws them over the page. Here one would take its width
+          // from the page when it appears, and move what is centered.
+          command('Emulation.setScrollbarsHidden', {
+            hidden: viewport.width < 768,
+          }),
           command('Page.addScriptToEvaluateOnNewDocument', {
             source: `(${trackChanges})()`,
           }),
