@@ -22,7 +22,9 @@ describe('getInstalledReactVersion', () => {
           'react-dom': 'npm:@preact/compat@^17.1.1',
         },
       })
-    ).toThrow(/Detected npm alias "npm:@preact\/compat@\^17\.1\.1" for "react"/)
+    ).toThrow(
+      /Detected npm alias "npm:@preact\/compat@\^17\.1\.1" for "react"[\s\S]*Next\.js requires React 19/
+    )
   })
 
   it('throws a clear diagnostic when node_modules/react resolves to a non-react package', () => {
@@ -34,7 +36,7 @@ describe('getInstalledReactVersion', () => {
     )
 
     expect(() => getInstalledReactVersion(tmpDir, {})).toThrow(
-      /Resolved "react" to "@preact\/compat@17\.1\.1"/
+      /Resolved "react" to "@preact\/compat@17\.1\.1"[\s\S]*Next\.js requires React 19/
     )
   })
 

@@ -591,8 +591,8 @@ export function getInstalledReactVersion(
   if (typeof declaredReact === 'string' && declaredReact.startsWith('npm:')) {
     throw new BadInput(
       `Detected npm alias "${declaredReact}" for "react" in "${projectDir}".\n` +
-        `Next.js requires React >=18.2.0 (and App Router requires official React rather than a compatibility alias such as @preact/compat). ` +
-        `Replace the "react" / "react-dom" aliases with official React packages before running \`@next/codemod upgrade\`.`
+        `Next.js requires React 19 (official React packages rather than a compatibility alias such as @preact/compat). ` +
+        `Replace the "react" / "react-dom" aliases with official React 19 packages before running \`@next/codemod upgrade\`.`
     )
   }
 
@@ -615,8 +615,8 @@ export function getInstalledReactVersion(
   if (reactPackageJson.name && reactPackageJson.name !== 'react') {
     throw new BadInput(
       `Resolved "react" to "${reactPackageJson.name}@${reactPackageJson.version ?? 'unknown'}" in "${projectDir}".\n` +
-        `Next.js requires React >=18.2.0 (and App Router requires official React rather than a compatibility alias such as @preact/compat). ` +
-        `Replace the "react" / "react-dom" aliases with official React packages before running \`@next/codemod upgrade\`.`
+        `Next.js requires React 19 (official React packages rather than a compatibility alias such as @preact/compat). ` +
+        `Replace the "react" / "react-dom" aliases with official React 19 packages before running \`@next/codemod upgrade\`.`
     )
   }
 
