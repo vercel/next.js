@@ -858,6 +858,7 @@ function matchesWorkspacePatterns(
     globby.sync(normalizedPatterns, {
       cwd: workspaceRootDir,
       onlyDirectories: true,
+      expandDirectories: false,
       deep: maxDepth,
       followSymbolicLinks: false,
       ignore: ['**/node_modules/**', '**/.git/**', '**/.next/**'],

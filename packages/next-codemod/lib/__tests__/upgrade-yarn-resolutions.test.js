@@ -250,6 +250,46 @@ describe('writeOverridesField (Yarn workspaces)', () => {
     expect(findYarnWorkspaceRoot(excludedDir)).toBeNull()
   })
 
+  it('supports literal workspace declarations without directory expansion', () => {
+    const rootPkgPath = path.join(tmpDir, 'package.json')
+    const appDir = path.join(tmpDir, 'apps', 'web')
+    fs.mkdirSync(path.join(appDir, 'src'), { recursive: true })
+    fs.writeFileSync(path.join(tmpDir, 'yarn.lock'), '')
+    fs.writeFileSync(
+      rootPkgPath,
+      JSON.stringify({
+        name: 'monorepo-root',
+        private: true,
+        workspaces: ['apps/web'],
+        resolutions: { '@types/react': '18.2.0' },
+      })
+    )
+
+    expect(findYarnWorkspaceRoot(appDir)).toBe(rootPkgPath)
+
+    const childPackageJson = { name: '@monorepo/web' }
+    writeOverridesField(
+      childPackageJson,
+      'yarn',
+      { '@types/react': '19.1.0' },
+      appDir
+    )
+
+    expect(childPackageJson.resolutions).toBeUndefined()
+    const updatedRoot = JSON.parse(fs.readFileSync(rootPkgPath, 'utf8'))
+    expect(updatedRoot.resolutions).toEqual({ '@types/react': '19.1.0' })
+
+    fs.writeFileSync(
+      rootPkgPath,
+      JSON.stringify({
+        name: 'monorepo-root',
+        private: true,
+        workspaces: ['./apps/web/'],
+      })
+    )
+    expect(findYarnWorkspaceRoot(appDir)).toBe(rootPkgPath)
+  })
+
   it('supports character-class and wildcard-brace workspace globs', () => {
     const rootPkgPath = path.join(tmpDir, 'package.json')
     const appDir = path.join(tmpDir, 'apps', 'app')
@@ -346,6 +386,69 @@ describe('writeOverridesField (Yarn workspaces)', () => {
             private: true,
             workspaces: ['apps/*'],
             resolutions: { existing: '1.0.0' },
+          },
+          null,
+          2
+        ) + '\n'
+      )
+      fs.writeFileSync(path.join(repoDir, 'yarn.lock'), '')
+
+      const appPkgPath = path.join(appDir, 'package.json')
+      fs.writeFileSync(
+        appPkgPath,
+        JSON.stringify(
+          {
+            name: '@monorepo/web',
+            dependencies: {
+              next: '15.5.1',
+              react: '19.0.0',
+              'react-dom': '19.0.0',
+            },
+            devDependencies: {
+              '@types/react': '19.0.0',
+              '@types/react-dom': '19.0.0',
+            },
+          },
+          null,
+          2
+        ) + '\n'
+      )
+      writeInstalledPackages(path.join(repoDir, 'node_modules'))
+
+      const result = runUpgradeCli(appDir, fakeBinDir, yarnLogPath)
+
+      expect(result.status).toBe(0)
+      const updatedRoot = JSON.parse(fs.readFileSync(rootPkgPath, 'utf8'))
+      const updatedApp = JSON.parse(fs.readFileSync(appPkgPath, 'utf8'))
+      expect(updatedRoot.resolutions).toEqual({
+        existing: '1.0.0',
+        '@types/react': '19.1.2',
+        '@types/react-dom': '19.1.2',
+      })
+      expect(updatedApp.resolutions).toBeUndefined()
+      expect(updatedApp.dependencies.next).toBe('15.5.2')
+      expect(fs.readFileSync(yarnLogPath, 'utf8')).toContain('"install"')
+    })
+
+    it('updates root resolutions when upgrading a child workspace declared with a literal path', () => {
+      const fakeBinDir = createFakeBinaries(tmpDir)
+      const yarnLogPath = path.join(tmpDir, 'yarn.log')
+      const repoDir = path.join(tmpDir, 'repo')
+      const appDir = path.join(repoDir, 'apps', 'web')
+      fs.mkdirSync(path.join(appDir, 'src'), { recursive: true })
+
+      const rootPkgPath = path.join(repoDir, 'package.json')
+      fs.writeFileSync(
+        rootPkgPath,
+        JSON.stringify(
+          {
+            name: 'monorepo-root',
+            private: true,
+            workspaces: ['apps/web'],
+            resolutions: {
+              existing: '1.0.0',
+              '@types/react': '18.2.0',
+            },
           },
           null,
           2
