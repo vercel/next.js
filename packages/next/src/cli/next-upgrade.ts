@@ -12,7 +12,7 @@ import {
 } from 'fs/promises'
 import { tmpdir } from 'os'
 import { dirname, isAbsolute, join, resolve as resolvePath } from 'path'
-import { initialEnv, resetEnv, updateInitialEnv } from '@next/env'
+import { initialEnv, updateInitialEnv } from '@next/env'
 import { major, prerelease, valid } from 'next/dist/compiled/semver'
 import * as Log from '../build/output/log'
 import createSpinner from '../build/spinner'
@@ -187,7 +187,8 @@ async function loadAgentUpgradeConfig(directory: string) {
     if (changedNodeEnv) {
       // Keep @next/env's initialEnv in sync so a subsequent loadEnvConfig or
       // resetEnv (such as prepareUpgrade's loadConfig().finally(resetEnv))
-      // does not restore our temporary NODE_ENV='production'.
+      // does not restore our temporary NODE_ENV='production', while leaving
+      // loaded .env settings intact for telemetry and upgrade consumers.
       updateInitialEnv({
         NODE_ENV: hadInitialEnv
           ? hadInitialNodeEnv
@@ -197,11 +198,6 @@ async function loadAgentUpgradeConfig(directory: string) {
             ? previousNodeEnv
             : undefined,
       })
-    }
-    if (!hadInitialEnv) {
-      resetEnv()
-    }
-    if (changedNodeEnv) {
       if (hadNodeEnv) {
         env.NODE_ENV = previousNodeEnv
       } else {

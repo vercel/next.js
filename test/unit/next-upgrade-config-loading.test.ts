@@ -65,6 +65,7 @@ describe('next upgrade CLI config loading', () => {
     const preloadPath = join(rootDir, 'exit-probe.cjs')
 
     await writeFile(join(appDir, 'marker.txt'), 'ok')
+    await writeFile(join(appDir, '.env.production'), 'FROM_DOTENV_PROD=kept\n')
     await writeFile(
       join(appDir, 'next.config.js'),
       `
@@ -98,12 +99,14 @@ const fs = require('fs')
 const nextEnv = require(${JSON.stringify(nextEnvPath)})
 process.on('exit', () => {
   const beforeReset = process.env.NODE_ENV
+  const dotenvBeforeReset = process.env.FROM_DOTENV_PROD
   nextEnv.resetEnv()
   fs.writeFileSync(
     ${JSON.stringify(exitProbePath)},
     JSON.stringify({
       cwd: process.cwd(),
       beforeReset,
+      dotenvBeforeReset,
       afterReset: process.env.NODE_ENV,
       initialEnvNodeEnv: nextEnv.initialEnv?.NODE_ENV,
     })
@@ -147,6 +150,7 @@ process.on('exit', () => {
     expect(exitProbe).toEqual({
       cwd: realCallerDir,
       beforeReset: undefined,
+      dotenvBeforeReset: 'kept',
       afterReset: undefined,
       initialEnvNodeEnv: undefined,
     })
