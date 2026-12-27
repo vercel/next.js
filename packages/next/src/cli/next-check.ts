@@ -11,6 +11,7 @@ import {
   statSync,
 } from 'fs'
 import { launchBrowser } from './next-check-browser'
+import { withoutTerminalControls } from './next-check-terminal'
 import {
   checkLayout,
   describeMoved,
@@ -129,11 +130,6 @@ type RouteResult = {
    * a rewrite or the proxy sent the request there.
    */
   servedBy?: string
-  /**
-   * The page called `notFound()` after the response had started: it answers
-   * 200, and what was already sent is on screen first.
-   */
-  notFound?: true
   errors: CheckError[]
   validation?: DevValidationStatus
   /**
@@ -490,6 +486,8 @@ async function checkRoutes(
   )
 
   const results: RouteResult[] = []
+  // Pages that called `notFound()` after their shell had been sent.
+  const notFoundPages = new Set<RouteResult>()
   const requests: {
     result: RouteResult
     started: number
@@ -555,7 +553,7 @@ async function checkRoutes(
         errors: [],
       }
       if (requested !== route) result.path = requested
-      if (response?.notFound) result.notFound = true
+      if (response?.notFound) notFoundPages.add(result)
       // A route that never finished sending is not a page that rendered.
       if (response && !response.complete) {
         result.errors.push({
@@ -712,7 +710,7 @@ async function checkRoutes(
   if (browser && runs(only, 'layout')) {
     await inBatches(pages, async (result) => {
       // The not-found page takes the place of the whole page.
-      if (result.notFound) return
+      if (notFoundPages.has(result)) return
       const url = new URL(
         withBasePath(result.path ?? result.route),
         devServerUrl
@@ -1795,16 +1793,6 @@ function errorText(error: CheckError): string {
 // How many of the app's other routes are named.
 const ROUTES_SHOWN = 5
 
-// What a page says is printed too: its errors, labels and text. Colors and line
-// breaks stay, any other control character could drive the terminal.
-export function withoutTerminalControls(text: string): string {
-  return text.replace(
-    // eslint-disable-next-line no-control-regex
-    /(\x1b\[[\d;]*m)|[\x00-\x08\x0b-\x1f\x7f-\x9f]/g,
-    (_, color: string | undefined) => color ?? ''
-  )
-}
-
 function printResult(
   result: CheckResult,
   only: CheckName | undefined,
@@ -1844,10 +1832,7 @@ function printResult(
       r.status === null ||
       r.status >= 500
     // Something to look at that is not an error: it does not fail the check.
-    const noted =
-      r.notFound === true ||
-      (r.layout ?? []).length > 0 ||
-      r.instant?.changed === false
+    const noted = (r.layout ?? []).length > 0 || r.instant?.changed === false
     print(
       `${failed ? red('✗') : noted ? yellow('!') : green('✓')} ${label(r)}  ${r.status ?? 'request failed'}`
     )
@@ -1880,18 +1865,6 @@ function printResult(
     else row('errors', errorsText)
     for (const e of serverErrors) print(errorText(e), 4)
     if (serverErrors.length > 0 || r.validation === 'pending') again('errors')
-
-    if (r.notFound) {
-      row(
-        'not found',
-        'notFound() ran after the response had started: the status is 200, and a visitor sees the loading state first'
-      )
-      print(
-        'How to answer 404 at once: "Status codes" in the docs of loading.js.',
-        4
-      )
-    }
-
     if (r.rendering) row('rendering', RENDERINGS[r.rendering])
 
     if (result.browser === 'checked' && r.browser) {

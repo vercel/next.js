@@ -5,6 +5,7 @@ import { rm } from 'fs/promises'
 import os from 'os'
 import path from 'path'
 import { NEXT_INSTANT_TEST_COOKIE } from '../client/components/app-router-headers'
+import { withoutTerminalControls } from './next-check-terminal'
 
 type Params = Record<string, unknown>
 
@@ -136,7 +137,13 @@ export function launchBrowser(executable: string) {
 
   // The cookies every page is opened with. They belong to the host, not to one
   // page: each context starts without any.
-  let signInCookies: { name: string; value: string; url: string }[] = []
+  // Most are sessions, so no script on a page can read them.
+  let signInCookies: {
+    name: string
+    value: string
+    url: string
+    httpOnly: true
+  }[] = []
   const signIn = async (browserContextId: string) => {
     if (signInCookies.length > 0)
       await send('Storage.setCookies', {
@@ -159,6 +166,7 @@ export function launchBrowser(executable: string) {
               name: pair.slice(0, split).trim(),
               value: pair.slice(split + 1).trim(),
               url: origin,
+              httpOnly: true as const,
             }
       })
     },
@@ -237,8 +245,11 @@ export function launchBrowser(executable: string) {
             awaitPromise: true,
           })
           if (exceptionDetails) {
+            // The page can choose what it throws, and it ends in the terminal.
             throw new Error(
-              exceptionDetails.exception?.description ?? 'Evaluation failed'
+              withoutTerminalControls(
+                exceptionDetails.exception?.description ?? 'Evaluation failed'
+              )
             )
           }
           return result.value
