@@ -97,13 +97,14 @@ rm -f .next/standalone/.env .next/standalone/.env.production
 
 ## Caveats
 
-- Next.js uses the detected workspace root for file tracing. If it can't infer a root, it uses the Next.js project directory. If a dependency is outside the detected root, set `outputFileTracingRoot` to a directory that contains both the app and the dependency:
+- In a monorepo, Next.js uses the detected workspace root for file tracing, falling back to the project directory. If a dependency is outside that root, set `outputFileTracingRoot` to a directory that contains both the app and the dependency:
 
-```js filename="packages/web-app/next.config.js" highlight={4}
+```js filename="packages/web-app/next.config.js"
 const path = require('path')
 
 module.exports = {
-  outputFileTracingRoot: path.join(__dirname, '../..'),
+  // this includes files from the monorepo base two directories up
+  outputFileTracingRoot: path.join(__dirname, '../../'),
 }
 ```
 
@@ -175,10 +176,14 @@ module.exports = {
 }
 ```
 
-If tracing misses files in a shared package, add them to `outputFileTracingIncludes`. The patterns are relative to the app directory, even when the tracing root is the monorepo root. In this example, the app is in `packages/web-app` and the assets are in `packages/shared/assets`:
+If you need to expand the tracing root and include specific files, you can combine `outputFileTracingRoot` with includes. The patterns are still relative to the app directory:
 
-```js filename="packages/web-app/next.config.js"
+```js filename="next.config.js"
+const path = require('path')
+
 module.exports = {
+  // Trace from the monorepo root
+  outputFileTracingRoot: path.join(__dirname, '../../'),
   outputFileTracingIncludes: {
     '/route1': ['../shared/assets/**/*'],
   },

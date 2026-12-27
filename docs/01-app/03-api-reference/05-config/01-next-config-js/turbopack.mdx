@@ -90,31 +90,38 @@ If you have a loader that is critically dependent upon one of these features ple
 
 ### Root directory
 
-Turbopack uses the root directory to resolve modules and limit which files it watches. Next.js uses the same directory for [output file tracing](/docs/app/api-reference/config/next-config-js/output#caveats).
+Turbopack uses the root directory to resolve modules. By default, Turbopack does not resolve files outside this directory.
 
-Next.js searches the project directory and its parents for a workspace marker: `pnpm-workspace.yaml`, `lerna.json`, or a `package.json` with a `workspaces` field. If it finds none, it looks for a lockfile: `pnpm-lock.yaml`, `package-lock.json`, `yarn.lock`, `bun.lock`, or `bun.lockb`.
+This restriction improves cache validation, reduces filesystem watching overhead, and reduces the number of [resolving steps](https://nodejs.org/api/esm.html#resolution-algorithm) needed.
 
-Next.js uses the outermost matching directory within the enclosing Git repository or worktree. It excludes your home directory and its parents from the search. If no directory qualifies, Next.js uses the project directory, even if that's your home directory.
+Next.js searches the project directory and its parents for `pnpm-workspace.yaml`, `lerna.json`, or a `package.json` with a `workspaces` field. If it finds none, it looks for one of these lockfiles:
 
-If Next.js infers the wrong root or warns about multiple lockfiles, set the root explicitly. The warning names `turbopack.root` for Turbopack and `outputFileTracingRoot` for webpack or `next start`.
+- `pnpm-lock.yaml`
+- `package-lock.json`
+- `yarn.lock`
+- `bun.lock`
+- `bun.lockb`
 
-**Set only one option.** Either one sets the root for `next dev`, `next build`, and `next start`. If you set both to different paths, Next.js warns and uses `outputFileTracingRoot`.
+Next.js uses the outermost match within the enclosing Git repository or worktree. It ignores your home directory and its parents unless the app itself is there. If no match qualifies, Next.js uses the project directory.
 
-For example, to use the repository root for an app in `packages/web-app`:
+If Next.js infers the wrong root, you can set it explicitly:
 
-```js filename="packages/web-app/next.config.js" highlight={5}
+```js filename="next.config.js"
 const path = require('path')
-
 module.exports = {
   turbopack: {
-    root: path.join(__dirname, '../..'),
+    root: path.join(__dirname, '..'),
   },
 }
 ```
 
-Use an absolute path to the project directory or one of its parents. If the path contains a symbolic link, pass the resolved path using `fs.realpathSync()`.
+The root should be an absolute path, and it must be the project directory or one of its parent directories. The same applies to [`outputFileTracingRoot`](/docs/app/api-reference/config/next-config-js/output#caveats). Symbolic links are not supported: if the path goes through a symlink, pass the resolved path instead (for example, with `fs.realpathSync`).
 
-For linked dependencies outside the root (for example, with [`npm link`]), choose the closest common parent of the app and its dependencies or configure [additional roots](#additional-roots-experimental). A broader root can increase filesystem watching overhead.
+> **Good to know**: Workspace root warnings name `turbopack.root` for Turbopack and `outputFileTracingRoot` for webpack or `next start`. Setting either option sets the root for `next dev`, `next build`, and `next start`. If the values differ, Next.js warns and uses `outputFileTracingRoot`.
+
+To resolve files from linked dependencies outside the project root (e.g. [`npm link`]), you must either configure the `turbopack.root` to the parent directory of both the project and the linked dependencies or configure an additional root.
+
+Use this option to configure the root when working in a monorepo. Do not extend the root directory too broadly (e.g. to your home directory). Turbopack may watch all files inside of roots, and configuring too broad of a root directory can cause significant performance problems.
 
 [`npm link`]: https://docs.npmjs.com/cli/commands/npm-link
 
