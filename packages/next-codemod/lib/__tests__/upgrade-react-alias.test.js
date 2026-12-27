@@ -170,6 +170,16 @@ describe('getInstalledReactVersion', () => {
         dependencies: { react: 'npm:react@^19.1.0' },
       })
     ).toBe('19.1.0')
+    expect(
+      getInstalledReactVersion(tmpDir, {
+        dependencies: { react: 'npm:^19.1.0' },
+      })
+    ).toBe('19.1.0')
+    expect(
+      getInstalledReactVersion(tmpDir, {
+        dependencies: { react: 'npm:latest' },
+      })
+    ).toBe('19.1.0')
   })
 
   it('returns the installed React version for an official react package', () => {
@@ -241,6 +251,29 @@ describe('getInstalledReactVersion', () => {
         fs.readFileSync(path.join(tmpDir, 'package.json'), 'utf8')
       )
       expect(updatedPkg.dependencies.react).toBe('npm:react@^19.1.0')
+    })
+
+    it('completes a patch upgrade when react uses Yarn version-only npm:^19.1.0 protocol with --skip-react-upgrade', () => {
+      const fakeBinDir = setupProjectFixture(tmpDir, {
+        dependencies: {
+          react: 'npm:^19.1.0',
+          'react-dom': 'npm:^19.1.0',
+        },
+        installedReactPkg: { name: 'react', version: '19.1.0' },
+      })
+
+      const result = runUpgradeCli(tmpDir, fakeBinDir, [
+        '--skip-react-upgrade',
+        '--skip-eslint-upgrade',
+        '--skip-adoption',
+      ])
+
+      expect(result.status).toBe(0)
+      expect(result.stdout).toContain('- React: v19.1.0')
+      const updatedPkg = JSON.parse(
+        fs.readFileSync(path.join(tmpDir, 'package.json'), 'utf8')
+      )
+      expect(updatedPkg.dependencies.react).toBe('npm:^19.1.0')
     })
   })
 })

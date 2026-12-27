@@ -6,6 +6,7 @@ import {
   compare as compareVersions,
   major,
   minor,
+  validRange,
 } from 'semver'
 import { execSync } from 'child_process'
 import path from 'path'
@@ -579,20 +580,44 @@ function getInstalledNextVersion(): string {
   }
 }
 
-function getNpmAliasPackageName(specifier: string): string | null {
-  if (!specifier.startsWith('npm:')) {
-    return null
-  }
-  const target = specifier.slice('npm:'.length)
+function classifyReactNpmSpecifier(
+  specifier: string
+): 'official-react' | 'non-react-alias' | 'ambiguous-tag-or-alias' {
+  const target = specifier.slice('npm:'.length).trim()
   if (!target) {
-    return null
+    return 'non-react-alias'
   }
+  // Yarn's version-only `npm:` protocol (e.g. `npm:^19.1.0`, `npm:19.1.0`)
+  // installs the declared package (`react`) itself rather than aliasing
+  // another package.
+  if (validRange(target) !== null) {
+    return 'official-react'
+  }
+
   const versionSeparatorIndex = target.startsWith('@')
     ? target.indexOf('@', 1)
     : target.indexOf('@')
-  return versionSeparatorIndex === -1
-    ? target
-    : target.slice(0, versionSeparatorIndex)
+  const packageName =
+    versionSeparatorIndex === -1
+      ? target
+      : target.slice(0, versionSeparatorIndex)
+
+  if (packageName === 'react') {
+    return 'official-react'
+  }
+
+  // Scoped targets (`npm:@preact/compat`, `npm:@preact/compat@^17.1.1`) or
+  // explicit `pkg@version` targets (`npm:preact-compat@3.19.0`) unambiguously
+  // alias `react` to another package.
+  if (target.startsWith('@') || versionSeparatorIndex !== -1) {
+    return 'non-react-alias'
+  }
+
+  // Bare unscoped targets without `@` can be either a Yarn dist-tag for
+  // `react` itself (e.g. `npm:latest`) or an unversioned alias (e.g.
+  // `npm:preact-compat`). Let module resolution check `react/package.json`
+  // first and surface the alias diagnostic if resolution fails.
+  return 'ambiguous-tag-or-alias'
 }
 
 export function getInstalledReactVersion(
@@ -604,11 +629,12 @@ export function getInstalledReactVersion(
 ): string {
   const declaredReact =
     packageJson?.dependencies?.react ?? packageJson?.devDependencies?.react
-  if (
-    typeof declaredReact === 'string' &&
-    declaredReact.startsWith('npm:') &&
-    getNpmAliasPackageName(declaredReact) !== 'react'
-  ) {
+  const npmSpecifierKind =
+    typeof declaredReact === 'string' && declaredReact.startsWith('npm:')
+      ? classifyReactNpmSpecifier(declaredReact)
+      : null
+
+  if (npmSpecifierKind === 'non-react-alias') {
     throw new BadInput(
       `Detected npm alias "${declaredReact}" for "react" in "${projectDir}".\n` +
         `Next.js requires React 19 (official React packages rather than a compatibility alias such as @preact/compat). ` +
@@ -624,6 +650,16 @@ export function getInstalledReactVersion(
       })
     )
   } catch (error) {
+    if (npmSpecifierKind === 'ambiguous-tag-or-alias') {
+      throw new BadInput(
+        `Detected npm alias "${declaredReact}" for "react" in "${projectDir}".\n` +
+          `Next.js requires React 19 (official React packages rather than a compatibility alias such as @preact/compat). ` +
+          `Replace the "react" / "react-dom" aliases with official React 19 packages before running \`@next/codemod upgrade\`.`,
+        {
+          cause: error,
+        }
+      )
+    }
     throw new BadInput(
       `Failed to detect the installed React version in "${projectDir}".\nIf you're working in a monorepo, please run this command from the Next.js app directory.`,
       {
