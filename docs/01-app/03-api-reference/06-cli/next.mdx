@@ -229,17 +229,19 @@ next check /dashboard /settings
 
 Pass the paths a change can affect, as a visitor opens them. There is no way to check every route at once: `next build` is what covers every route.
 
-Every check runs by default. A finding is printed with the command that runs only its check again, which is faster while you fix it:
+Every check runs by default. A finding is printed with the command to run after you fix it. It runs only the check that found it, on that page:
 
 ```bash filename="Terminal"
 next check errors /dashboard
 ```
 
-| Check    | Reports                                                                                                                                                                                                                                                    |
-| -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `errors` | The response status and the errors recorded while the page rendered on the server, with source-mapped stacks. With Cache Components, also whether [instant navigation validation](/docs/app/guides/instant-navigation#validate-instant-navigation) passed. |
+| Check    | Reports                                                                                                                                                                                                                                                             |
+| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `errors` | The response status and the errors recorded while the page rendered on the server, with source-mapped stacks. With Cache Components, also the result of the [validation that runs in development](/docs/app/guides/instant-navigation#validate-instant-navigation). |
 
-`next check` exits with `1` when it finds an error in the application, and with `2` when the command itself is wrong, such as an unknown option. Warnings do not fail the check.
+A page that redirects, that answers `405`, or that has no path to open it with is not checked, and the last lines say how many of the pages were. To check a page behind a sign-in, pass its session with `--cookie`.
+
+`next check` exits with `1` when it finds an error in the application or when none of the pages could be checked, and with `2` when the command itself is wrong, such as an unknown option. Warnings do not fail the check.
 
 #### JSON output
 
@@ -247,19 +249,21 @@ With `--json`, the result is a single JSON object:
 
 | Field                 | Description                                                                                                     |
 | --------------------- | --------------------------------------------------------------------------------------------------------------- |
-| `ok`                  | `false` when an error was found.                                                                                |
+| `ok`                  | `false` when an error was found, a check did not finish, or no page was checked.                                |
 | `devServer`           | `running` when the project's development server was used, `started` when the command started one for the check. |
 | `routes[].route`      | The path or route pattern that was given.                                                                       |
+| `routes[].outcome`    | `passed`, `failed`, `not finished` or `not checked`.                                                            |
 | `routes[].path`       | The path that was requested for a route pattern.                                                                |
 | `routes[].status`     | The response status, or `null` when the request failed.                                                         |
 | `routes[].redirect`   | Where the path redirected to. The destination is not checked.                                                   |
-| `routes[].skipped`    | Why a route pattern was not requested, such as no path to request it with.                                      |
+| `routes[].skipped`    | Why the page was not checked, such as no path to open a route pattern with.                                     |
 | `routes[].servedBy`   | The route that rendered the path, when a rewrite or the proxy sent it to another route.                         |
 | `routes[].errors[]`   | The errors of the route, each with `name`, `message` and, when available, `stack`.                              |
 | `routes[].validation` | `passed`, `failed`, `skipped` or `pending`.                                                                     |
 | `buildErrors[]`       | Compilation errors of the routes compiled so far.                                                               |
 | `configErrors[]`      | Warnings about `next.config`.                                                                                   |
-| `otherErrors[]`       | Server errors that no checked route was rendering.                                                              |
+| `otherErrors[]`       | Server errors that belong to no request.                                                                        |
+| `otherRequests[]`     | Errors of requests the check did not make, each with its `route`. They do not affect `ok`.                      |
 | `notChecked`          | The application's routes that were not checked.                                                                 |
 
 The following options are available for `next check`:
