@@ -22,9 +22,14 @@ import {
   describeInstant,
   type Instant,
 } from './next-check-instant'
+import {
+  describeSlowRequest,
+  findSlowRequests,
+  requestIdHeaders,
+  type SlowRequest,
+} from './next-check-requests'
 import { randomBytes } from 'node:crypto'
 import { spawn, spawnSync, type ChildProcess } from 'child_process'
-import { NEXT_REQUEST_ID_HEADER } from '../client/components/app-router-headers'
 import type { DevValidationStatus } from '../server/mcp/tools/next-instance-error-state'
 import { readLockfileContent, parseDevServerInfo } from '../build/lockfile'
 import { getProjectDir } from '../lib/get-project-dir'
@@ -61,6 +66,7 @@ export const CHECKS = {
   browser: 'browser',
   layout: 'layout',
   instant: 'instant',
+  requests: 'requests',
 } as const
 
 export type CheckName = keyof typeof CHECKS
@@ -142,6 +148,8 @@ type RouteResult = {
   layout?: Moved[]
   /** What a navigation to the page shows right away, with Cache Components. */
   instant?: Instant
+  /** Set when the server took long to answer, compiling aside. */
+  slowRequest?: SlowRequest
 }
 
 export type CheckResult = {
@@ -166,6 +174,8 @@ export type CheckResult = {
   browserFindings?: number
   /** How long the browser pass took, in milliseconds, when it ran. */
   browserMs?: number
+  /** Whether the dev server records requests (`experimental.requestInsights`). */
+  requestsRecorded?: boolean
   /** The app's other pages, which this check did not request. */
   notChecked: string[]
 }
@@ -361,7 +371,7 @@ async function checkRoutes(
     return fetch(url, {
       headers: {
         ...ROUTE_REQUEST_HEADERS,
-        ...(requestId && { [NEXT_REQUEST_ID_HEADER]: requestId }),
+        ...(requestId && requestIdHeaders(requestId)),
       },
       redirect: 'manual',
       signal: AbortSignal.timeout(ROUTE_TIMEOUT_MS),
@@ -444,6 +454,7 @@ async function checkRoutes(
   )
 
   const results: RouteResult[] = []
+  let requestsRecorded = false
   const requests: {
     result: RouteResult
     started: number
@@ -796,6 +807,16 @@ async function checkRoutes(
     devServerUrl,
     'get_route_info'
   )
+  if (runs(only, 'requests')) {
+    const slow = await findSlowRequests(
+      devServerUrl,
+      requests.map(({ requestId }) => requestId)
+    )
+    requestsRecorded = slow !== undefined
+    for (const { result, requestId } of requests) {
+      if (documents.has(result)) result.slowRequest = slow?.get(requestId)
+    }
+  }
   for (const { result, started } of requests) {
     // A response that failed is not a rendering of the page, and a route that
     // failed validation does not build, so it has none to name.
@@ -872,6 +893,7 @@ async function checkRoutes(
       !results.some((r) => r.servedBy === route)
   )
   return {
+    requestsRecorded,
     ok:
       buildErrors.length === 0 &&
       otherErrors.length === 0 &&
@@ -1773,7 +1795,10 @@ function printResult(
       r.status === null ||
       r.status >= 500
     // Something to look at that is not an error: it does not fail the check.
-    const noted = (r.layout ?? []).length > 0 || r.instant?.changed === false
+    const noted =
+      (r.layout ?? []).length > 0 ||
+      r.instant?.changed === false ||
+      r.slowRequest !== undefined
     print(
       `${failed ? red('✗') : noted ? yellow('!') : green('✓')} ${label(r)}  ${r.status ?? 'request failed'}`
     )
@@ -1836,6 +1861,22 @@ function printResult(
       for (const line of lines) print(line, 4)
       if (!r.instant.changed) again('instant')
     }
+
+    if (r.slowRequest) {
+      const { summary, lines } = describeSlowRequest(r.slowRequest)
+      row('requests', summary)
+      for (const line of lines) print(line, 4)
+      // The record is gone with a dev server that ran for this check only.
+      print(
+        result.devServer === 'running'
+          ? `Where the time went: next experimental-request-insights get ${r.slowRequest.requestId}`
+          : 'Where the time went: start next dev, check again, and run next experimental-request-insights',
+        4
+      )
+      again('requests')
+    } else if (result.requestsRecorded) {
+      row('requests', 'answered in under a second, compiling aside')
+    }
   }
   for (const message of result.buildErrors)
     print(`${red('✗')} build error\n${message}`)
@@ -1851,6 +1892,11 @@ function printResult(
           ? `it did not start (${result.browserError})`
           : 'none was found'
       }. Install Chrome or set CHROME_PATH.`
+    )
+  }
+  if (only === 'requests' && !result.requestsRecorded) {
+    print(
+      '\nRequests are not recorded. Set experimental.requestInsights in next.config to check them.'
     )
   }
   const others = result.notChecked.length

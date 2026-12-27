@@ -760,6 +760,7 @@ Checks:
   layout     What moves while a page loads, on a phone and on a laptop.
   instant    The shell: what a click on a link to the page shows before its data.
              To keep it as a test, use instant() from @next/playwright.
+  requests   Requests the server was slow to answer, and the fetches that made them slow.
 
 Examples:
   next check /dashboard
@@ -880,6 +881,21 @@ const requestInsights = program
   .description(
     'Diagnose slow or intermittent requests in a running Next.js dev server.'
   )
+
+function parseRequestInsightsDuration(value: string): number {
+  const match = /^(\d+(?:\.\d+)?)(ms|s|m)$/.exec(value)
+  const duration = match
+    ? Number(match[1]) *
+      (match[2] === 'm' ? 60_000 : match[2] === 's' ? 1000 : 1)
+    : NaN
+  if (!Number.isFinite(duration) || duration <= 0) {
+    throw new InvalidArgumentError(
+      'Expected a positive duration such as 500ms, 2s, or 1m.'
+    )
+  }
+  return duration
+}
+
 requestInsights
   .command('legacy', { isDefault: true, hidden: true })
   .argument('[directory]')
@@ -915,6 +931,12 @@ requestInsights
   .option('--url <url>', 'Override automatic dev server discovery.')
   .option('--json', 'Output request summaries as JSON.')
   .option('--route <route>', 'Match a route template or request URL pathname.')
+  .addOption(
+    new Option(
+      '--longer-than <duration>',
+      'Only show requests exceeding this duration (e.g. 2s).'
+    ).argParser(parseRequestInsightsDuration)
+  )
   .addOption(
     new Option('--sort <order>', 'Sort requests by newest or start time.')
       .choices(['newest', 'start'])
