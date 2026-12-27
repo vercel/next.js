@@ -48,8 +48,8 @@ describe('next check lint', () => {
   it('lists what the linter of the project finds and what comments hide', async () => {
     const { code, cliOutput } = await next.runCommand(['check', 'lint'])
 
-    expect(cliOutput).toContain(
-      'lint  1 error, a React or Next.js rule turned off in 1 place'
+    expect(cliOutput).toMatch(
+      /lint +1 error, a React or Next\.js rule turned off in 1 place\./
     )
     expect(cliOutput).toContain('Error: app/page.js:10')
     expect(cliOutput).toContain('(no-var)')
@@ -86,7 +86,9 @@ describe('next check lint without a linter', () => {
   it('says that none is set up', async () => {
     const { code, cliOutput } = await next.runCommand(['check', 'lint'])
 
-    expect(cliOutput).toContain('lint  not set up in this project')
+    expect(cliOutput).toContain(
+      'Not checked: no linter is set up in this project.'
+    )
     expect(code).toBe(0)
   })
 })

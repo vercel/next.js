@@ -121,7 +121,7 @@ export function printableRequests({ fetches }: PageRequests): {
   if (fetches.length === 0) {
     return {
       summary:
-        'no fetch while it rendered: what it shows is cached, or read without fetch',
+        'No `fetch` call was recorded while the page rendered. Reads that do not use `fetch`, such as those of a database client, are not recorded.',
       lines: [],
     }
   }
@@ -134,7 +134,8 @@ export function printableRequests({ fetches }: PageRequests): {
       `${fetches.length} ${fetches.length === 1 ? 'fetch' : 'fetches'} while it rendered, ${formatDuration(took)}` +
       (fetches.some((each) => each.again !== undefined)
         ? `. A second visit ${again === 0 ? 'makes none of them again' : again === fetches.length ? `makes ${again === 1 ? 'it' : 'them all'} again` : `makes ${again} of them again`}`
-        : ''),
+        : '') +
+      '.',
     lines: [
       ...fetches
         .slice(0, FETCH_LINES)

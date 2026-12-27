@@ -84,10 +84,10 @@ export function describeLint(lint: Lint): { summary: string; lines: string[] } {
     return {
       summary:
         lint.status === 'failed'
-          ? `ESLint failed: ${lint.message.trim().split('\n')[0]}`
+          ? `ESLint did not run: ${lint.message.trim().split('\n')[0]}`
           : lint.status === 'other'
-            ? "not ESLint: run the project's lint script"
-            : 'not set up in this project',
+            ? "Not checked: the project does not use ESLint. Run the project's lint script."
+            : 'Not checked: no linter is set up in this project.',
       lines: [],
     }
   }
@@ -95,15 +95,16 @@ export function describeLint(lint: Lint): { summary: string; lines: string[] } {
   const some = (n: number, noun: string) =>
     n > 0 && `${n} ${noun}${n === 1 ? '' : 's'}`
   return {
-    summary:
-      [
-        some(errors.length, 'error'),
-        some(warnings.length, 'warning'),
-        turnedOff.length > 0 &&
-          `a React or Next.js rule turned off in ${some(turnedOff.length, 'place')}`,
-      ]
-        .filter(Boolean)
-        .join(', ') || 'no errors or warnings',
+    summary: [
+      some(errors.length, 'error'),
+      some(warnings.length, 'warning'),
+      turnedOff.length > 0 &&
+        `a React or Next.js rule turned off in ${some(turnedOff.length, 'place')}`,
+    ]
+      .filter(Boolean)
+      .join(', ')
+      .concat('.')
+      .replace(/^\.$/, 'No errors or warnings.'),
     lines: [
       ...list(errors, 'Error'),
       ...list(warnings, 'Warning'),
