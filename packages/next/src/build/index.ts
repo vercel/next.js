@@ -119,6 +119,7 @@ import {
   eventPackageUsedInGetServerSideProps,
   eventBuildCompleted,
   eventBuildFailed,
+  eventAnalyzeCompleted,
 } from '../telemetry/events'
 import type { EventBuildFeatureUsage } from '../telemetry/events'
 import { Telemetry } from '../telemetry/storage'
@@ -1550,7 +1551,7 @@ export default async function build(
 
       // Initialize telemetry before installBindings so that SWC load failure
       // events are captured if native bindings fail to load.
-      const telemetry = new Telemetry({ distDir })
+      const telemetry = new Telemetry({ projectDir: dir, distDir })
       setGlobal('telemetry', telemetry)
 
       // Reuse the loaded config; ordinary builds do not load upgrade tooling.
@@ -5406,6 +5407,14 @@ export default async function build(
           appDirOnly,
           noMangling: NextBuildContext.noMangling ?? false,
         })
+
+        telemetry.record(
+          eventAnalyzeCompleted('build', {
+            success: true,
+            durationInSeconds: Math.floor((Date.now() - buildStartTime) / 1000),
+            totalPageCount: routes.length,
+          })
+        )
       }
 
       await pendingUpgradeNudge

@@ -240,7 +240,11 @@ describe('Telemetry delivery', () => {
         originalFetch('http://127.0.0.1:' + address.port, init)
       )
       global.fetch = mockFetch
-      const telemetry = new Telemetry({ distDir: '.next', skipNotify: true })
+      const telemetry = new Telemetry({
+        projectDir: process.cwd(),
+        distDir: '.next',
+        skipNotify: true,
+      })
       const event = { eventName: 'test-event', payload: { foo: 'bar' } }
 
       telemetry.record(event)

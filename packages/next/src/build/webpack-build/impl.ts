@@ -413,6 +413,7 @@ export async function workerMain(workerData: {
 > {
   // Clone the telemetry for worker
   const telemetry = new Telemetry({
+    projectDir: workerData.buildContext.dir!,
     distDir: workerData.buildContext.distDir!,
   })
   setGlobal('telemetry', telemetry)

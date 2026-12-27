@@ -1,4 +1,5 @@
 import type { BinaryLike } from 'crypto'
+import isError from '../lib/is-error'
 import { bold, cyan, magenta } from '../lib/picocolors'
 import Conf from 'next/dist/compiled/conf'
 import { createHash, randomBytes } from 'crypto'
@@ -41,7 +42,7 @@ function getStorageDirectory(distDir: string): string | undefined {
   const isLikelyEphemeral = ciEnvironment.isCI || isDockerFunction()
 
   if (isLikelyEphemeral) {
-    return path.join(distDir, 'cache')
+    return path.resolve(distDir, 'cache')
   }
 
   return undefined
@@ -56,12 +57,28 @@ function createConf(cwd?: string): Conf<any> | null {
   }
 }
 
+function hasTelemetryOptOut(directory: string): boolean {
+  try {
+    // Conf can create directories on initialization. Read its config directly
+    // so checking for an opt-out never writes to the source directory.
+    const config: { telemetry?: { enabled?: boolean } } | null = JSON.parse(
+      fs.readFileSync(path.join(directory, 'config.json'), 'utf8')
+    )
+    return config?.telemetry?.enabled === false
+  } catch (error) {
+    // A missing preference is not an opt-out, but unreadable settings are.
+    return !isError(error) || error.code !== 'ENOENT'
+  }
+}
+
 export class Telemetry {
   readonly sessionId: string
 
   private conf: Conf<any> | null
-  private preferencesConf: Conf<any> | null
+  private preferencesDirectory: string | undefined
+  private consentDirectories = new Set<string>()
   private distDir: string
+  private projectDir: string
   private loadProjectId: undefined | string | Promise<string>
   private NEXT_TELEMETRY_DISABLED: any
   private NEXT_TELEMETRY_DEBUG: any
@@ -70,9 +87,11 @@ export class Telemetry {
 
   constructor({
     distDir,
+    projectDir,
     skipNotify = false,
   }: {
     distDir: string
+    projectDir: string
     skipNotify?: boolean
   }) {
     // Read in the constructor so that .env can be loaded before reading
@@ -80,20 +99,23 @@ export class Telemetry {
     this.NEXT_TELEMETRY_DISABLED = NEXT_TELEMETRY_DISABLED
     this.NEXT_TELEMETRY_DEBUG = NEXT_TELEMETRY_DEBUG
     this.distDir = distDir
+    this.projectDir = path.resolve(projectDir)
     const storageDirectory = getStorageDirectory(distDir)
 
     this.conf = createConf(storageDirectory)
-    // The CLI, dev server, and build can use different cache directories.
-    // Read the preference from the CLI's working-directory cache while keeping
-    // ephemeral identifiers in their existing caches.
-    const preferencesDirectory =
-      storageDirectory === undefined
-        ? undefined
-        : path.join(process.cwd(), 'cache')
-    this.preferencesConf =
-      storageDirectory === preferencesDirectory
-        ? this.conf
-        : createConf(preferencesDirectory)
+    // Keep ephemeral identifiers in the output cache, but honor opt-outs
+    // saved by `next telemetry disable` in the invoking or target directory.
+    if (storageDirectory !== undefined) {
+      const projectCache = path.join(this.projectDir, 'cache')
+      const invokingCache = path.join(process.cwd(), 'cache')
+      if (projectCache !== storageDirectory) {
+        this.preferencesDirectory = projectCache
+        this.consentDirectories.add(projectCache)
+      }
+      if (invokingCache !== storageDirectory) {
+        this.consentDirectories.add(invokingCache)
+      }
+    }
     this.sessionId = randomBytes(32).toString('hex')
     this.queue = new Set()
 
@@ -154,23 +176,24 @@ export class Telemetry {
   }
 
   private get isDisabled(): boolean {
-    if (!!this.NEXT_TELEMETRY_DISABLED || !this.conf || !this.preferencesConf) {
-      return true
-    }
     return (
-      this.preferencesConf.get(TELEMETRY_KEY_ENABLED, true) === false ||
-      (this.preferencesConf !== this.conf &&
-        this.conf.get(TELEMETRY_KEY_ENABLED, true) === false)
+      Boolean(this.NEXT_TELEMETRY_DISABLED) ||
+      !this.conf ||
+      this.conf.get(TELEMETRY_KEY_ENABLED, true) === false ||
+      [...this.consentDirectories].some(hasTelemetryOptOut)
     )
   }
 
   setEnabled = (_enabled: boolean) => {
     const enabled = !!_enabled
-    this.preferencesConf?.set(TELEMETRY_KEY_ENABLED, enabled)
-    if (this.conf !== this.preferencesConf) {
+    const preferencesConf = this.preferencesDirectory
+      ? createConf(this.preferencesDirectory)
+      : this.conf
+    preferencesConf?.set(TELEMETRY_KEY_ENABLED, enabled)
+    if (this.conf !== preferencesConf) {
       this.conf?.set(TELEMETRY_KEY_ENABLED, enabled)
     }
-    return this.preferencesConf?.path ?? this.conf?.path ?? null
+    return preferencesConf?.path ?? this.conf?.path ?? null
   }
 
   get isEnabled(): boolean {
@@ -191,7 +214,7 @@ export class Telemetry {
   }
 
   private async getProjectId(): Promise<string> {
-    this.loadProjectId = this.loadProjectId || getRawProjectId()
+    this.loadProjectId = this.loadProjectId || getRawProjectId(this.projectDir)
     return this.oneWayHash(await this.loadProjectId)
   }
 
@@ -250,11 +273,9 @@ export class Telemetry {
   // the main process from exiting
   flushDetached = ({
     mode,
-    dir,
     events,
   }: {
     mode: 'dev'
-    dir: string
     events: TelemetryEvent[] | null
   }) => {
     if (!this.isEnabled) {
@@ -306,7 +327,7 @@ export class Telemetry {
       [
         require.resolve('./detached-flush'),
         mode,
-        dir,
+        this.projectDir,
         eventsFile,
         // Use the same directory as the batch file, without reloading user config.
         this.distDir,

@@ -18,12 +18,14 @@ Analyze the whole app by default, covering all routes and shared client dependen
 
 Run from the app directory with its package manager. Read `next analyze --help` for capture options and `next analyze export --help` for replay options in the installed CLI. Reuse a selected saved snapshot, or capture with a distinctive name first; then export it through gzip at its default compression level. Keep before/after `.jsonl.gz` files separate.
 
+Always prefix every `next analyze` capture and `next build --analyze` command run for this skill with `NEXT_TELEMETRY_SKILL=next-bundle-optimizer`.
+
 Run the pipeline in Bash:
 
 ```bash
 set -o pipefail
 # Capture only when a new baseline is needed
-pnpm exec next analyze --output --snapshot 'audit-before-unique-1'
+NEXT_TELEMETRY_SKILL=next-bundle-optimizer pnpm exec next analyze --output --snapshot 'audit-before-unique-1'
 pnpm exec next analyze export --snapshot 'audit-before-unique-1' | gzip > /tmp/analyze-app-before.jsonl.gz
 ```
 
