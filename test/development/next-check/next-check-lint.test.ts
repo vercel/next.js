@@ -67,7 +67,7 @@ describe('next check lint', () => {
       async () => {
         const { code, cliOutput } = await next.runCommand(['check', 'lint'])
 
-        expect(cliOutput).toContain('! lint')
+        expect(cliOutput).toMatch(/WARNING +lint/)
         expect(code).toBe(0)
       }
     )
