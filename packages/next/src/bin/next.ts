@@ -785,7 +785,8 @@ Checks:
   layout     What moves while a page loads, on a phone and on a laptop.
   instant    The instant UI: what a person sees at a click on a link to the page, with
              what the link prefetched, then what comes later and what that waits for.
-             An error only when nothing is on screen, unless the page has instant = false.
+             An error only when nothing is on screen, unless a layout or page
+             that is opened has instant = false.
              Needs no build: what is not prefetched is held back on the dev server.
              To keep it as a test, use instant() from @next/playwright.
   requests   What the page fetches on the server, which of it waits for another fetch,
