@@ -1,4 +1,4 @@
-import { withoutTerminalControls } from './next-check'
+import { withoutTerminalControls } from './next-check-terminal'
 
 describe('withoutTerminalControls', () => {
   it('drops control characters a page could put in its text', () => {

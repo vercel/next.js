@@ -11,6 +11,8 @@ type Frame = {
 }
 
 type Waiting = {
+  /** The start of the text that came in its place. */
+  content: string
   /** What stands in for the content until then: the text of the fallback. */
   fallback: string
   /** How long, from the first thing it waited for to the last. */
@@ -28,6 +30,8 @@ type Waiting = {
 export type Instant = {
   /** The page the navigation started on. `null`: the path was loaded. */
   from: string | null
+  /** Whether that page links to it. Otherwise the router was sent there. */
+  link: boolean
   /** Whether the click changed anything on screen before the data was there. */
   changed: boolean
   /** The text of the shell: what is on screen before anything that waits. */
@@ -50,11 +54,17 @@ type Recorded = Omit<Waiting, 'on'> & {
  * Follows a link to a page the way a visitor does and stops at the shell, what
  * is there right after the click. Then lets the rest in, to see what it waited
  * for. `undefined` when the page is not rendered by the App Router.
+ *
+ * The click is made on the first page of `sources` that links to it. When none
+ * does, a page that this one links to can link back, as a navigation bar does.
+ * Otherwise the router is sent there from the first one that can be left for it.
  */
 export async function checkInstant(
   browser: Browser,
   url: URL,
-  from: URL,
+  sources: URL[],
+  /** `sources` is the page that was asked for: no other is looked at. */
+  named: boolean,
   screenshotDir: string
 ): Promise<Instant | undefined> {
   const page = await browser.openPage({ width: 1280, height: 800 })
@@ -62,15 +72,51 @@ export async function checkInstant(
     page.evaluate<string | null>('window.__nextCheckInstant.shell()')
   try {
     await page.addScript(`(${trackWaiting})()`)
-    let navigates = from.href !== url.href
-    if (navigates) {
-      await page.navigate(from)
-      await page.settled()
-      // Where it ended up: a page can send its visitor on, such as `/` to a
-      // sign-in, and there is nothing to click when that is the target.
-      from = new URL(await page.evaluate<string>('location.href'))
-      navigates = placeOf(from) !== placeOf(url)
+    const target = JSON.stringify(url.pathname + url.search)
+    let from: URL | undefined
+    let link = false
+    let quiet = true
+    // Where a page ends up counts: it can send its visitor on, such as `/` to a
+    // sign-in, and there is nothing to click when that is the target. Another
+    // origin has no link to it and is not told about it.
+    const open = async (source: URL) => {
+      await page.navigate(source)
+      quiet = await page.settled(LOOK_TIMEOUT_MS)
+      const at = new URL(await page.evaluate<string>('location.href'))
+      return at.origin === url.origin && placeOf(at) !== placeOf(url)
+        ? at
+        : undefined
     }
+    let opened: URL | undefined
+    const findLink = async (candidates: URL[]) => {
+      for (const candidate of candidates) {
+        if (link || placeOf(candidate) === placeOf(url)) continue
+        const at = await open(candidate)
+        opened = candidate
+        if (!at) continue
+        from ??= at
+        link = await page.evaluate<boolean>(
+          `window.__nextCheckInstant.links(${target})`
+        )
+        if (link) from = at
+      }
+    }
+    await findLink(sources)
+    if (!link && !named) {
+      await page.navigate(url)
+      await page.settled(LOOK_TIMEOUT_MS)
+      opened = url
+      const linked = await page.evaluate<string[]>(
+        `window.__nextCheckInstant.linked(${LINKED_PAGES})`
+      )
+      await findLink(linked.map((href) => new URL(href)))
+    }
+    // The page to leave from is not the last one that was looked at.
+    if (from && !link && opened && placeOf(opened) !== placeOf(from))
+      from = await open(from)
+    let navigates = from !== undefined
+    // What the link prefetches has to be there before the click.
+    if (navigates && !quiet) await page.settled()
     let before: string | null | undefined
     if (!navigates) {
       await page.hold(url.hostname)
@@ -80,9 +126,15 @@ export async function checkInstant(
       before = await shell()
       if (before === null) return undefined
       await page.hold(url.hostname)
-      await page.evaluate(
-        `window.__nextCheckInstant.go(${JSON.stringify(url.pathname + url.search)})`
+      // The page can have left for another origin since.
+      const went = await page.evaluate<boolean>(
+        `location.origin === ${JSON.stringify(url.origin)} && (window.__nextCheckInstant.go(${target}), true)`
       )
+      if (!went) {
+        navigates = false
+        before = undefined
+        await page.navigate(url)
+      }
       await page.settled()
     }
     const text = await shell()
@@ -102,13 +154,15 @@ export async function checkInstant(
     const end = recorded.length === 0 ? await shell() : null
     const later = end === null ? [] : cameLater(text, end)
     return {
-      from: navigates ? from.pathname + from.search : null,
+      from: navigates && from ? from.pathname + from.search : null,
+      link: navigates && link,
       changed,
       shell: text,
       screenshot: path.relative(process.cwd(), file),
       ...(later.length > 0 && { later }),
       waiting: await Promise.all(
-        recorded.map(async ({ fallback, ms, on }) => ({
+        recorded.map(async ({ content, fallback, ms, on }) => ({
+          content,
           fallback,
           ms,
           on: await Promise.all(
@@ -179,24 +233,46 @@ async function sourceOf(
 }
 
 const SHELL_LINES = 12
+/** How many of the pages a page links to are looked at for a link back. */
+const LINKED_PAGES = 3
+/** A page that never comes to rest is not waited for at each look for a link. */
+const LOOK_TIMEOUT_MS = 3000
+
+/** What is only known once the page is asked for, so never in a prefetch. */
+const URL_DATA = new Set(['searchParams', 'params'])
 
 export function describeInstant(
-  { from, changed, shell, screenshot, waiting, later = [] }: Instant,
+  { from, link, changed, shell, screenshot, waiting, later = [] }: Instant,
   target: string
 ): { summary: string; lines: string[] } {
-  const when = from === null ? 'as it loads' : `at a click on ${from}`
-  const waits = waiting.flatMap(({ fallback, ms, on: [longest] }) =>
-    longest
-      ? `${fallback ? `"${fallback}"` : changed ? 'A part with no text' : 'It'} waits ${formatDuration(ms)}, ${ms > longest.ms * 1.2 ? 'mostly ' : ''}for ${longest.name}${longest.source ? ` (${longest.source})` : ''}`
-      : []
-  )
+  const when =
+    from === null
+      ? 'as it loads'
+      : link
+        ? `at a click on ${from}`
+        : `at a navigation from ${from}, which has no link to it`
+  const reason = ({ ms, on }: Waiting) => {
+    const [longest] = on
+    if (!longest) return ''
+    const at = ({ name, source }: Waiting['on'][0]) =>
+      name + (source ? ` (${source})` : '')
+    // It takes no time, and is still why the rest cannot be prefetched.
+    const urlData = on.find(({ name }) => URL_DATA.has(name))
+    return ` It waits ${formatDuration(ms)}, ${ms > longest.ms * 1.2 ? 'mostly ' : ''}for ${at(longest)}${urlData && urlData !== longest ? `, after ${at(urlData)}` : ''}.`
+  }
+  const part = (each: Waiting) => {
+    const { content, fallback } = each
+    return `${content ? `"${shorten(content)}"` : 'A part with no text'} is not there${fallback ? `, "${shorten(fallback)}" is` : ''}.${reason(each)}`
+  }
+  const names = new Set(waiting.flatMap(({ on }) => on.map(({ name }) => name)))
+  const urlData = [...URL_DATA].filter((name) => names.has(name))
   if (!changed) {
     // React keeps what a boundary shows when only its props change.
     const samePage = from?.split('?')[0] === target.split('?')[0]
     return {
       summary: `nothing changes on screen ${when} until the data is there`,
       lines: [
-        ...waits,
+        ...waiting.flatMap((each) => reason(each).trim() || []),
         samePage
           ? 'The <Suspense> boundary keeps its old content: give it a key that changes with the search params, or show the pending state with useLinkStatus.'
           : 'Put what waits in <Suspense> with a fallback, or cache it with "use cache".',
@@ -207,9 +283,29 @@ export function describeInstant(
     return { summary: `the whole page is there ${when}`, lines: [] }
   }
   const lines = shell.split('\n')
+  const missing = waiting.length + (later.length > 0 ? 1 : 0)
   return {
-    summary: `the shell, what is there ${when}:`,
+    summary: `${missing} ${missing === 1 ? 'part is' : 'parts are'} not there yet ${when}`,
     lines: [
+      ...waiting.map(part),
+      ...(later.length > 0
+        ? [
+            `${later
+              .slice(0, 3)
+              .map((line) => `"${shorten(line)}"`)
+              .join(
+                ', '
+              )}${later.length > 3 ? ' …' : ''} comes later, from code that runs in the browser.`,
+          ]
+        : []),
+      // Said as what to do only where it is known to help: a click can show
+      // what a link prefetched, and what the URL decides is not part of that.
+      ...(from !== null && urlData.length > 0
+        ? [
+            `A link prefetches nothing that comes after ${urlData.join(' or ')}, not even cached data. To have it at the click, await ${urlData.length > 1 ? 'them' : 'it'} only around what depends on ${urlData.length > 1 ? 'them' : 'it'}${urlData.includes('searchParams') ? ', or read the search params with useSearchParams in a Client Component inside its own <Suspense>' : ''}. <Link prefetch={true}> also prefetches what is cached for its own URL.`,
+          ]
+        : []),
+      `What is there ${when}:`,
       ...(shell ? lines.slice(0, SHELL_LINES) : ['(no text)']).map(
         (line) => `| ${line}`
       ),
@@ -217,15 +313,6 @@ export function describeInstant(
         ? [`| … ${lines.length - SHELL_LINES} more lines`]
         : []),
       `Screenshot: ${screenshot}`,
-      ...waits,
-      ...(later.length > 0
-        ? [
-            `Comes later, from code that runs in the browser: ${later
-              .slice(0, 3)
-              .map((line) => `"${shorten(line)}"`)
-              .join(', ')}${later.length > 3 ? ' …' : ''}`,
-          ]
-        : []),
     ],
   }
 }
@@ -252,6 +339,7 @@ function trackWaiting() {
     sibling: Fiber | null
     alternate: Fiber | null
     memoizedState: unknown
+    memoizedProps: any
     stateNode: any
     _debugOwner?: any
     _debugInfo?: Info[] | null
@@ -322,18 +410,39 @@ function trackWaiting() {
       .join('\n')
   }
 
+  /**
+   * React keeps what a component waited for on what it rendered, and drops it
+   * when that is a fragment. The parent's props still have it.
+   */
+  function infoOf({ _debugInfo, memoizedProps }: Fiber): Set<Info> {
+    const info = new Set<Info>(_debugInfo ?? [])
+    const children = memoizedProps?.children
+    for (const child of Array.isArray(children) ? children : [children]) {
+      for (const node of [child, child?._payload?.value])
+        for (const each of node?._debugInfo ?? []) info.add(each)
+    }
+    return info
+  }
+
   /** `anywhere`: also what was waited for outside of a boundary. */
   function waited(anywhere: boolean) {
     const found = new Map(
       pending.map((entry) => [entry.fiber, [] as Awaited[]] as const)
     )
+    const contents = new Map<Awaited[], string>()
+    const seen = new Set<Info>()
     const visit = (fiber: Fiber | null, inside: Awaited[] | null) => {
       for (let each = fiber; each; each = each.sibling) {
-        const here =
+        const own =
           found.get(each) ??
-          (each.alternate ? found.get(each.alternate) : undefined) ??
-          inside
-        for (const { awaited, stack } of here ? (each._debugInfo ?? []) : []) {
+          (each.alternate ? found.get(each.alternate) : undefined)
+        if (own && !each.memoizedState)
+          contents.set(own, clean(textOf(each.child)).slice(0, 80))
+        const here = own ?? inside
+        for (const info of here ? infoOf(each) : []) {
+          const { awaited, stack } = info
+          if (seen.has(info)) continue
+          seen.add(info)
           if (!awaited || /^rsc stream$/i.test(awaited.name)) continue
           here!.push({
             name: awaited.name || 'a promise',
@@ -366,6 +475,7 @@ function trackWaiting() {
           longest.set(name, { name, ms, stack })
       })
       return {
+        content: contents.get(awaited) ?? '',
         fallback,
         ms: awaited.length > 0 ? Math.round(end - awaited[0].start) : 0,
         on: [...longest.values()].sort((a, b) => b.ms - a.ms).slice(0, 3),
@@ -379,11 +489,39 @@ function trackWaiting() {
     ]
   }
 
-  /** Clicks a link to `target` when there is one, as it may prefetch. */
-  function go(target: string) {
-    const link = [...document.querySelectorAll('a')].find(
+  const linkTo = (target: string) =>
+    [...document.querySelectorAll('a')].find(
       ({ href }) => href === new URL(target, location.href).href
     )
+  const links = (target: string) => linkTo(target) !== undefined
+
+  /**
+   * The first pages this one links to with `<Link>`, which are safe to open: a
+   * plain link can be a sign-out. One of each path.
+   */
+  function linked(limit: number): string[] {
+    const found = new Map<string, string>()
+    for (const each of document.querySelectorAll('a')) {
+      const key = Object.keys(each).find((name) =>
+        name.startsWith('__reactProps$')
+      )
+      const props = key && (each as unknown as Record<string, any>)[key]
+      const { origin, pathname, href } = new URL(each.href, location.href)
+      if (
+        props?.onMouseEnter &&
+        props.onTouchStart &&
+        origin === location.origin &&
+        pathname !== location.pathname &&
+        !found.has(pathname)
+      )
+        found.set(pathname, href)
+    }
+    return [...found.values()].slice(0, limit)
+  }
+
+  /** Clicks a link to `target` when there is one, as it may prefetch. */
+  function go(target: string) {
+    const link = linkTo(target)
     if (link) link.click()
     else {
       const { next } = window as unknown as {
@@ -393,5 +531,7 @@ function trackWaiting() {
     }
   }
 
-  Object.assign(window, { __nextCheckInstant: { shell, waited, go } })
+  Object.assign(window, {
+    __nextCheckInstant: { shell, waited, links, linked, go },
+  })
 }
