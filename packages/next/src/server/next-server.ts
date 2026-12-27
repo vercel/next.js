@@ -605,7 +605,8 @@ export default class NextNodeServer extends BaseServer<
       // buffered responses can pass `Vary` directly to `writeHead()`. Keep
       // eager header mutation for custom servers and whenever native
       // ServerResponse identity or absence of header-observing instrumentation
-      // (including --require / --import preloads) cannot be established.
+      // (including --require / --import preloads and diagnostics_channel
+      // subscribers) cannot be established.
       if (
         requestMeta.match?.definition.kind === RouteKind.APP_ROUTE &&
         requestMeta.invokePath
