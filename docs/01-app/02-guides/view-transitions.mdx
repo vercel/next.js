@@ -62,7 +62,11 @@ import { ViewTransition } from 'react'
 
 ### Step 1: Morph a thumbnail into a hero image
 
-Let's make a thumbnail expand into the full-size photo when you click it. To create this **shared element morph**, wrap both images in `<ViewTransition>` and give them the same `name`. Use the photo ID so React knows which thumbnail to animate.
+The gallery displays photos in a grid. Clicking a photo opens a detail page with a larger version of the same image. Without transitions, the thumbnail disappears and the hero appears. Nothing connects them visually. The user has to scan the detail page to confirm they clicked the right photo.
+
+In motion design, when an object persists across a cut, it communicates continuity. The viewer understands they are looking at the same thing, not a replacement. This is the most important transition pattern: **shared element morphing**.
+
+Wrap both the grid thumbnail and the detail hero in `<ViewTransition>` with the same `name`:
 
 ```tsx filename="components/photo-grid.tsx"
 import { ViewTransition } from 'react'
@@ -74,17 +78,8 @@ function PhotoGrid({ photos }) {
     <div className="grid grid-cols-3 gap-3">
       {photos.map((photo) => (
         <Link key={photo.id} href={`/photo/${photo.id}`}>
-          <ViewTransition
-            name={`photo-${photo.id}`}
-            share="morph"
-            default="none"
-          >
-            <Image
-              src={photo.src}
-              alt={photo.title}
-              className="aspect-[4/3] h-auto w-full object-cover"
-              sizes="(max-width: 1024px) 100vw, 1024px"
-            />
+          <ViewTransition name={`photo-${photo.id}`}>
+            <Image src={photo.src} alt={photo.title} />
           </ViewTransition>
         </Link>
       ))}
@@ -102,19 +97,22 @@ async function PhotoContent({ params }) {
   const photo = await getPhoto(id)
 
   return (
-    <ViewTransition name={`photo-${photo.id}`} share="morph" default="none">
-      <Image
-        src={photo.src}
-        alt={photo.title}
-        className="h-auto w-full max-w-5xl"
-        sizes="(max-width: 1024px) 100vw, 1024px"
-      />
+    <ViewTransition name={`photo-${photo.id}`}>
+      <div style={{ position: 'relative', aspectRatio: '3 / 2' }}>
+        <Image src={photo.src} alt={photo.title} fill />
+      </div>
     </ViewTransition>
   )
 }
 ```
 
-Now click a photo you haven't opened yet. You might see a loading skeleton instead of the morph. React can only pair the images if the full-size photo renders in the same commit that removes the thumbnail. If the skeleton appears first, the photo can still [animate in](#step-2-animate-loading-states-with-suspense-reveals) when it loads.
+The `name` prop creates identity. React finds elements with the same name on the old and new pages, then animates between their size and position automatically. No additional props are needed for the morph to work.
+
+If we click a thumbnail now, the image should scale and reposition from its grid cell to the hero slot. Returning to the gallery with a `<Link href="/">` reverses the morph. The user sees one object moving, not two objects swapping.
+
+But if we click a photo we haven't opened yet, we might see a loading skeleton instead.
+
+The morph plays when the destination content renders in the same commit as the navigation. If the destination suspends into a fallback first, no pair forms, and the content can [animate in](#step-2-animate-loading-states-with-suspense-reveals) when it arrives.
 
 The detail page is a [dynamic route](/docs/app/api-reference/file-conventions/dynamic-routes), `/photo/[id]`. `PhotoContent` needs the `id` from `params` to render the right photo. In this demo, we're using [Partial Prefetching](/docs/app/guides/adopting-partial-prefetching), so a link to `/photo/2` can reuse the App Shell from `/photo/1` without fetching photo 2.
 
@@ -122,19 +120,27 @@ Add [`prefetch={true}`](/docs/app/api-reference/components/link#prefetch) to eac
 
 ```tsx filename="components/photo-grid.tsx" highlight={1}
 <Link key={photo.id} href={`/photo/${photo.id}`} prefetch={true}>
-  <ViewTransition name={`photo-${photo.id}`} share="morph" default="none">
-    {/* Thumbnail */}
+  <ViewTransition name={`photo-${photo.id}`}>
+    <Image src={photo.src} alt={photo.title} />
   </ViewTransition>
 </Link>
 ```
 
-Try it in a production build, where Next.js prefetches links. Once the prefetch finishes, click the thumbnail to see it expand into the full-size photo. Use `<Link href="/" prefetch={true}>` to reverse the morph.
+Try again in a production build, where Next.js prefetches links. Once the prefetch finishes, clicking the thumbnail plays the morph.
 
 > **Good to know**: Prefetching a page doesn't guarantee the browser has downloaded the full-size image. The demo uses the same [`sizes`](/docs/app/api-reference/components/image#sizes) in both views so the browser can reuse the optimized file. This can increase the download size of the thumbnails.
 
 #### Customizing the morph animation
 
-Matching names are enough for the default morph. In the example above, `share="morph"` gives the transition a CSS class we can style. `default="none"` prevents unrelated transitions from animating each image. If you set `default="none"`, keep the explicit `share` prop or the pair won't morph.
+The morph works without any CSS. To customize it, add `share="morph"` together with `default="none"`. The `share` prop assigns the `morph` class to the view transition, which you can target with CSS pseudo-elements:
+
+```tsx
+<ViewTransition name={`photo-${photo.id}`} share="morph" default="none">
+  <Image src={photo.src} alt={photo.title} />
+</ViewTransition>
+```
+
+Add the same props to both Step 1 snippets (`photo-grid.tsx` and `photo-content.tsx`). `default="none"` keeps each named image from running its own crossfade on every unrelated transition. Without it, every named `<ViewTransition>` animates whenever any transition runs on the page. When you add `default="none"` to a named pair, keep the explicit `share`. With `default="none"` and no `share` prop, the pair silently stops morphing.
 
 If the thumbnail and full-size image have different aspect ratios, use `object-fit: cover` to fill the moving frame. The browser renders the snapshots in an overlay, so clip the transition group to keep the photo inside the frame.
 
@@ -150,6 +156,8 @@ If the thumbnail and full-size image have different aspect ratios, use `object-f
   object-fit: cover;
 }
 ```
+
+At 400ms, the morph is slow enough to register but fast enough to feel direct.
 
 ### Step 2: Animate loading states with Suspense reveals
 
