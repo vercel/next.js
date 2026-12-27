@@ -986,6 +986,7 @@ async function checkRoutes(
           (r.errors.length === 0 &&
             r.validation !== 'failed' &&
             r.validation !== 'pending' &&
+            r.instant?.blocking !== 'error' &&
             r.status !== null &&
             r.status < 500)
       ),
@@ -1890,10 +1891,13 @@ function printResult(
       r.errors.length > 0 ||
       r.validation === 'failed' ||
       r.validation === 'pending' ||
+      r.instant?.blocking === 'error' ||
       r.status === null ||
       r.status >= 500
     // Something to look at that is not an error: it does not fail the check.
-    const noted = (r.layout ?? []).length > 0 || r.instant?.changed === false
+    const noted =
+      (r.layout ?? []).length > 0 ||
+      (r.instant?.changed === false && r.instant.blocking !== 'allowed')
     print(
       `${failed ? red('✗') : noted ? yellow('!') : green('✓')} ${label(r)}  ${r.status ?? 'request failed'}`
     )
@@ -1961,10 +1965,14 @@ function printResult(
     }
 
     if (r.instant) {
-      const { summary, lines } = describeInstant(r.instant, r.path ?? r.route)
+      const { summary, lines } = describeInstant(r.instant)
       row('instant', summary)
       for (const line of lines) print(line, 4)
-      if (!r.instant.changed) again('instant')
+      if (
+        r.instant.blocking === 'error' ||
+        (!r.instant.changed && r.instant.blocking === undefined)
+      )
+        again('instant')
     }
 
     if (r.requests) {
