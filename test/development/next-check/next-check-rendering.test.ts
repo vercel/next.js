@@ -41,6 +41,6 @@ describe('next check rendering', () => {
 
   it('prints the names of the route table', async () => {
     const result = await next.runCommand(['check', 'rendering', '/streaming'])
-    expect(result.cliOutput).toMatch(/rendering +◐ Partial Prerender/)
+    expect(result.cliOutput).toMatch(/INFO +rendering +◐ Partial Prerender/)
   })
 })

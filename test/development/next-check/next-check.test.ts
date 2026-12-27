@@ -55,26 +55,35 @@ describe('next check', () => {
     ])
 
     expect(result.code).toBe(1)
-    expect(result.cliOutput).toMatch(/✓ \/ {2}200/)
-    expect(result.cliOutput).toMatch(/✓ \/streaming {2}200/)
+    expect(result.cliOutput).toMatch(
+      /^\/ {2}200\n {2}OK +errors +No server errors\./m
+    )
+    expect(result.cliOutput).toMatch(/^\/streaming {2}200\n {2}OK +errors/m)
     // A blocking route answers 200: only dev validation reports it.
-    expect(result.cliOutput).toMatch(/✗ \/blocking {2}200/)
+    expect(result.cliOutput).toMatch(/^\/blocking {2}200\n {2}ERROR +errors/m)
     expect(result.cliOutput).toContain(
       'Next.js encountered uncached data during prerendering'
     )
     expect(result.cliOutput).toMatch(/app[\\/]blocking[\\/]page\.tsx:\d+:\d+/)
-    expect(result.cliOutput).toContain('Cache Components validation: failed')
-    expect(result.cliOutput).toMatch(/✗ \/throws {2}500/)
+    expect(result.cliOutput).toContain('Cache Components validation failed.')
+    expect(result.cliOutput).toMatch(/^\/throws {2}500\n {2}ERROR +errors/m)
     // A Route Handler is not a page: it is not requested.
     expect(result.cliOutput).not.toContain('/feed')
     expect(result.cliOutput).toContain('Thrown while rendering')
     // A dynamic route is requested with a path from generateStaticParams.
     expect(result.cliOutput).toMatch(
-      /✓ \/blog\/\[slug\] \(\/blog\/hello\) {2}200/
+      /^\/blog\/\[slug\] \(\/blog\/hello\) {2}200\n {2}OK +errors/m
     )
-    expect(result.cliOutput).toMatch(/- \/users\/\[id\] {2}skipped/)
+    expect(result.cliOutput).toMatch(/^\/users\/\[id\] {2}Not checked: /m)
+    expect(result.cliOutput).toMatch(
+      /^Dev server: http:\/\/localhost:\d+, already running\./m
+    )
+    // The result ends with every error in one place.
+    expect(result.cliOutput).toMatch(
+      /^2 errors: errors on \/blocking, errors on \/throws\./m
+    )
     expect(result.cliOutput).toContain(
-      "After fixing them: next check / /streaming /blocking /throws '/blog/[slug]' '/users/[id]'"
+      "After fixing, check everything again: next check / /streaming /blocking /throws '/blog/[slug]' '/users/[id]'"
     )
   })
 
@@ -161,7 +170,7 @@ describe('next check', () => {
     const result = await next.runCommand(['check', 'errors', '/streaming'])
 
     expect(result.code).toBe(0)
-    expect(result.cliOutput).toContain('next.config warning:')
+    expect(result.cliOutput).toContain('WARNING  config')
     expect(result.cliOutput).toContain(partialPrefetchingWarning)
   })
 
@@ -305,7 +314,9 @@ describe('next check', () => {
       '/streaming?filter[tag]=a',
     ])
     expect(result.code).toBe(0)
-    expect(result.cliOutput).toMatch(/✓ \/streaming\?filter\[tag\]=a {2}200/)
+    expect(result.cliOutput).toMatch(
+      /^\/streaming\?filter\[tag\]=a {2}200\n {2}OK +errors/m
+    )
 
     // A pattern given with a final slash or a query is still that route.
     const pattern = await next.runCommand([
@@ -315,7 +326,7 @@ describe('next check', () => {
     ])
     expect(pattern.code).toBe(0)
     expect(pattern.cliOutput).toMatch(
-      /✓ \/blog\/\[slug\]\/\?ref=home \(\/blog\/hello\?ref=home\) {2}200/
+      /^\/blog\/\[slug\]\/\?ref=home \(\/blog\/hello\?ref=home\) {2}200\n {2}OK +errors/m
     )
 
     // The source of a route is not the directory of an application.
@@ -333,7 +344,7 @@ describe('next check', () => {
     // The name of a check can follow the paths.
     const after = await next.runCommand(['check', '/streaming', 'errors'])
     expect(after.code).toBe(0)
-    expect(after.cliOutput).toMatch(/✓ \/streaming {2}200/)
+    expect(after.cliOutput).toMatch(/^\/streaming {2}200\n {2}OK +errors/m)
 
     const typo = await next.runCommand(['check', 'streaming'])
     expect(typo.code).toBe(2)
@@ -389,15 +400,15 @@ describe('next check', () => {
 
     expect(result.code).toBe(0)
     expect(result.cliOutput).toMatch(
-      /- \/moved {2}307 redirects to \/streaming, not checked/
+      /^\/moved {2}307, redirects to \/streaming\. Not checked\./m
     )
-    expect(result.cliOutput).not.toMatch(/✓ \/moved/)
+    expect(result.cliOutput).not.toMatch(/OK +errors/)
     // A redirect is not a page to open in a browser.
   })
 
   it('opens a page with the cookies it is given, and never prints their values', async () => {
     const signedOut = await next.runCommand(['check', 'errors', '/account'])
-    expect(signedOut.cliOutput).toMatch(/- \/account {2}307 redirects to/)
+    expect(signedOut.cliOutput).toMatch(/^\/account {2}307, redirects to/m)
     expect(signedOut.cliOutput).toContain(
       'If it needs a signed-in user: next check errors /account --cookie "<name>=<value>"'
     )
@@ -412,7 +423,7 @@ describe('next check', () => {
       '--cookie',
       'team=x',
     ])
-    expect(signedIn.cliOutput).toMatch(/✓ \/account {2}200/)
+    expect(signedIn.cliOutput).toMatch(/^\/account {2}200\n {2}OK +errors/m)
     // The command for a finding names the cookies without their values.
     expect(signedIn.cliOutput).toContain('--cookie "session=<value>"')
     expect(signedIn.cliOutput).not.toContain('s3cr3t')
@@ -443,7 +454,7 @@ describe('next check', () => {
 
     expect(result.code).toBe(0)
     expect(result.cliOutput).toMatch(
-      /errors +none\. Cache Components validation: passed/
+      /errors +No server errors\. Cache Components validation passed/
     )
     expect(result.cliOutput).toMatch(/Not checked: \d+ other routes, \//)
     // A clean result is not a cue to build.
@@ -455,7 +466,7 @@ describe('next check', () => {
 
     expect(result.code).toBe(1)
     expect(result.cliOutput).toContain(
-      "Check again: next check errors '/throws?tab=a&b=c'"
+      "After a fix, run only this check: next check errors '/throws?tab=a&b=c'"
     )
   })
 })
