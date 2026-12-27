@@ -11,6 +11,12 @@ import {
   statSync,
 } from 'fs'
 import { launchBrowser } from './next-check-browser'
+import {
+  checkLayout,
+  describeMoved,
+  LAYOUT_WIDTHS,
+  type Moved,
+} from './next-check-layout'
 import { randomBytes } from 'node:crypto'
 import { spawn, spawnSync, type ChildProcess } from 'child_process'
 import { NEXT_REQUEST_ID_HEADER } from '../client/components/app-router-headers'
@@ -37,6 +43,8 @@ import { bold, green, red, yellow } from '../lib/picocolors'
 export type NextCheckOptions = {
   url?: string
   json?: boolean
+  /** The window widths `layout` loads a page at, instead of its own two. */
+  width?: number[]
 }
 
 /** What can be checked, each on its own with `next check <name> <paths...>`. */
@@ -44,6 +52,7 @@ export const CHECKS = {
   errors: 'errors',
   rendering: 'rendering',
   browser: 'browser',
+  layout: 'layout',
 } as const
 
 export type CheckName = keyof typeof CHECKS
@@ -121,6 +130,8 @@ type RouteResult = {
   browser?: true
   /** From the browser pass: what the page warned about in the console. */
   warnings?: string[]
+  /** What moved while the page loaded. Absent when that was not checked. */
+  layout?: Moved[]
 }
 
 export type CheckResult = {
@@ -212,7 +223,10 @@ export async function nextCheck(
     const ready = existing
       ? { url: existing, state: 'running' as const }
       : waitForDevServer(child!, config.lockfile)
-    const executable = runs(only, 'browser') ? findBrowser(projectDir) : null
+    const executable =
+      runs(only, 'browser') || runs(only, 'layout')
+        ? findBrowser(projectDir)
+        : null
     // Warm Chromium in parallel with startup and compilation. Navigation
     // still waits for the server's own findings.
     if (executable) chromium = launchBrowser(executable)
@@ -224,6 +238,7 @@ export async function nextCheck(
       server.state,
       path.dirname(config.lockfile),
       executable === null ? null : chromium,
+      options.width ?? LAYOUT_WIDTHS,
       config.basePath,
       config.app
     )
@@ -236,12 +251,13 @@ export async function nextCheck(
   if (options.json) {
     console.log(JSON.stringify(result, null, 2))
   } else {
-    printResult(result, only, (check, paths) =>
+    printResult(result, only, options.width ?? LAYOUT_WIDTHS, (check, paths) =>
       [
         'next check',
         check,
         ...paths.map(shellArg),
         directory && shellArg(directory),
+        ...(options.width ?? []).map((width) => `--width ${width}`),
         options.url && `--url ${shellArg(options.url)}`,
       ]
         .filter(Boolean)
@@ -295,9 +311,10 @@ async function checkRoutes(
   distDir: string,
   /** `null`: not asked for. `undefined`: none found. */
   browser: ReturnType<typeof launchBrowser> | null | undefined,
+  widths: number[],
   /** The app's `basePath`: routes are named without it. */
   basePath = '',
-  app: AppConfig = { rewrites: [] }
+  app: AppConfig = { rewrites: [], cacheComponents: false }
 ): Promise<CheckResult> {
   // A single path can start compiling before get_routes finishes scanning
   // the project. Multiple paths need that list up front for safe batching.
@@ -560,7 +577,7 @@ async function checkRoutes(
   // libraries) says nothing about the app: its pass is not run, like having
   // no browser at all.
   const browserState: { error?: string } = {}
-  if (browser && pages.length) {
+  if (browser && pages.length && runs(only, 'browser')) {
     const logFile = path.join(distDir, 'logs', 'next-development.log')
     for (let i = 0; i < pages.length; i += MAX_CONCURRENCY) {
       const group = pages.slice(i, i + MAX_CONCURRENCY)
@@ -628,6 +645,32 @@ async function checkRoutes(
         ...(errors.serverErrors ?? []),
       ],
     }
+  }
+  // On its own after the errors are read: a page that fails has them already,
+  // and loading it again here would only repeat them.
+  if (browser && runs(only, 'layout')) {
+    await inBatches(pages, async (result) => {
+      const url = new URL(
+        withBasePath(result.path ?? result.route),
+        devServerUrl
+      )
+      const found: Moved[] = []
+      // One width after another: the dev server delivers what was held back
+      // to one of the pages that wait for the same path.
+      for (const width of widths) {
+        if (browserState.error !== undefined) return
+        try {
+          found.push(
+            ...(await checkLayout(browser, url, width, app.cacheComponents))
+          )
+        } catch (error) {
+          if (!browser.failure) throw error
+          browserState.error = browser.failure.message
+          return
+        }
+      }
+      result.layout = found
+    })
   }
   for (const { result, requestId } of requests) {
     if (
@@ -829,6 +872,7 @@ async function checkRoutes(
     }),
     ...(browser &&
       pages.length > 0 &&
+      runs(only, 'browser') &&
       browserState.error === undefined && { browserFindings, browserMs }),
   }
 }
@@ -1342,6 +1386,7 @@ type ProjectConfig = {
 
 /** What a check needs to know about how the app routes a path. */
 type AppConfig = {
+  cacheComponents: boolean
   /** Pages Router locales: generated paths carry one as their first segment. */
   i18n?: { locales: readonly string[]; defaultLocale: string }
   /** The app's rewrites: a path one sends to a route is a path of the app. */
@@ -1419,6 +1464,7 @@ async function projectConfig(projectDir: string): Promise<ProjectConfig> {
     basePath: paths.basePath,
     webpack,
     app: {
+      cacheComponents: loaded.cacheComponents === true,
       i18n: loaded.i18n
         ? {
             locales: loaded.i18n.locales,
@@ -1666,6 +1712,7 @@ const ROUTES_SHOWN = 5
 function printResult(
   result: CheckResult,
   only: CheckName | undefined,
+  widths: number[],
   /** A command to run next, for one check or for all of them. */
   command: (check: CheckName | undefined, paths: string[]) => string
 ) {
@@ -1690,8 +1737,10 @@ function printResult(
       r.validation === 'pending' ||
       r.status === null ||
       r.status >= 500
+    // Something to look at that is not an error: it does not fail the check.
+    const noted = (r.layout ?? []).length > 0
     print(
-      `${failed ? red('✗') : green('✓')} ${label(r)}  ${r.status ?? 'request failed'}`
+      `${failed ? red('✗') : noted ? yellow('!') : green('✓')} ${label(r)}  ${r.status ?? 'request failed'}`
     )
     // One line for each check that ran, so that a clean result says what was
     // looked at, and one command for each finding, to look at only that again.
@@ -1732,6 +1781,18 @@ function printResult(
       for (const e of browserErrors) print(errorText(e), 4)
       for (const w of warnings) print(`Warning: ${w}`, 4)
       if (browserErrors.length + warnings.length > 0) again('browser')
+    }
+
+    if (r.layout) {
+      const moved = describeMoved(r.layout)
+      row(
+        'layout',
+        moved.length > 0
+          ? `${moved.length === 1 ? 'something moves' : `${moved.length} things move`} while the page loads`
+          : `nothing moves while the page loads, at ${widths.join(' and ')} px wide`
+      )
+      for (const line of moved) print(line, 4)
+      if (moved.length > 0) again('layout')
     }
   }
   for (const message of result.buildErrors)

@@ -684,6 +684,17 @@ program
   )
   .option('--url <url>', 'Override automatic dev server discovery.')
   .option('--json', 'Output the result as JSON.')
+  .option(
+    '--width <pixels>',
+    'Window width for the layout check, instead of 390 and 1280. Repeat it for several.',
+    (value: string, widths: number[] = []) => {
+      const width = Number(value)
+      if (!Number.isInteger(width) || width < 200 || width > 4000) {
+        throw new InvalidArgumentError('Pass a width from 200 to 4000.')
+      }
+      return [...widths, width]
+    }
+  )
   .action(
     async (
       first: string | undefined,
@@ -736,11 +747,12 @@ Checks:
   errors     Server errors, and Cache Components validation. Part of every check.
   rendering  Whether the page is static, partially prerendered or dynamic.
   browser    Hydration errors, client errors and console warnings, in a headless browser.
+  layout     What moves while a page loads, on a phone and on a laptop.
 
 Examples:
   next check /dashboard
   next check /dashboard "/search?q=shoes"
-  next check browser /dashboard`
+  next check layout /dashboard --width 768`
   )
   // An unknown option is a mistake in the command too.
   .exitOverride((err) => process.exit(err.exitCode === 0 ? 0 : 2))

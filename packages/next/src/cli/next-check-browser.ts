@@ -4,6 +4,21 @@ import { mkdtempSync, rmSync } from 'fs'
 import { rm } from 'fs/promises'
 import os from 'os'
 import path from 'path'
+import { NEXT_INSTANT_TEST_COOKIE } from '../client/components/app-router-headers'
+
+type Params = Record<string, unknown>
+
+type NetworkEvent = { requestId: string }
+
+export type Browser = ReturnType<typeof launchBrowser>
+export type BrowserPage = Awaited<ReturnType<Browser['openPage']>>
+
+// How long a page has to be quiet, with no request open and no change to the
+// document, before what it shows is taken as final.
+const QUIET_MS = 500
+const SETTLE_TIMEOUT_MS = 10_000
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
 // Chromium's debugging pipe works with an installed Chrome as well as
 // Playwright's headless shell. No listening port or Playwright dependency.
@@ -16,6 +31,8 @@ export function launchBrowser(executable: string) {
       '--no-first-run',
       '--no-default-browser-check',
       '--disable-gpu',
+      // Several pages load at once, and each has to paint as if it was the one
+      // in front: a page in the background shows nothing and moves nothing.
       '--use-mock-keychain',
       '--password-store=basic',
       '--user-data-dir=' + profile,
@@ -48,9 +65,13 @@ export function launchBrowser(executable: string) {
   const pending = new Map<
     number,
     {
-      resolve: (result: { browserContextId: string }) => void
+      resolve: (result: any) => void
       reject: (error: Error) => void
     }
+  >()
+  const listeners = new Map<
+    string,
+    (method: string, params: NetworkEvent) => void
   >()
   function fail(error: Error) {
     failure ??= error
@@ -73,7 +94,9 @@ export function launchBrowser(executable: string) {
     buffer = messages.pop()!
     for (const message of messages) {
       try {
-        const { id, result, error } = JSON.parse(message)
+        const { id, result, error, method, params, sessionId } =
+          JSON.parse(message)
+        if (method) listeners.get(sessionId)?.(method, params)
         const request = pending.get(id)
         if (!request) continue
         pending.delete(id)
@@ -85,8 +108,12 @@ export function launchBrowser(executable: string) {
     }
   })
 
-  function send(method: string, params: Record<string, string> = {}) {
-    return new Promise<{ browserContextId: string }>((resolve, reject) => {
+  function send<T = { browserContextId: string }>(
+    method: string,
+    params: Params = {},
+    sessionId?: string
+  ) {
+    return new Promise<T>((resolve, reject) => {
       if (failure) return reject(failure)
       const id = ++nextId
       const timeout = setTimeout(() => {
@@ -103,7 +130,7 @@ export function launchBrowser(executable: string) {
           reject(error)
         },
       })
-      input.write(JSON.stringify({ id, method, params }) + '\0')
+      input.write(JSON.stringify({ id, method, params, sessionId }) + '\0')
     })
   }
 
@@ -124,6 +151,158 @@ export function launchBrowser(executable: string) {
       }
       return dispose
     },
+    /**
+     * A blank page of its own that is driven from here, unlike `open`, whose
+     * page only reports through the dev server.
+     */
+    async openPage(viewport: { width: number; height: number }) {
+      const { browserContextId } = await send('Target.createBrowserContext')
+      const dispose = () =>
+        send('Target.disposeBrowserContext', { browserContextId })
+      try {
+        const { targetId } = await send<{ targetId: string }>(
+          'Target.createTarget',
+          { browserContextId, url: 'about:blank' }
+        )
+        const { sessionId } = await send<{ sessionId: string }>(
+          'Target.attachToTarget',
+          { targetId, flatten: true }
+        )
+        const command = <T>(method: string, params?: Params) =>
+          send<T>(method, params, sessionId)
+
+        const open = new Set<string>()
+        let lastRequest = Date.now()
+        listeners.set(sessionId, (method, params) => {
+          if (method === 'Network.requestWillBeSent') open.add(params.requestId)
+          else if (
+            method === 'Network.loadingFinished' ||
+            method === 'Network.loadingFailed'
+          )
+            open.delete(params.requestId)
+          else return
+          lastRequest = Date.now()
+        })
+        await Promise.all([
+          command('Page.enable'),
+          command('Network.enable'),
+          command('Emulation.setDeviceMetricsOverride', {
+            ...viewport,
+            deviceScaleFactor: 1,
+            mobile: false,
+          }),
+          command('Page.addScriptToEvaluateOnNewDocument', {
+            source: `(${trackChanges})()`,
+          }),
+        ])
+
+        async function evaluate<T>(expression: string): Promise<T> {
+          const { result, exceptionDetails } = await command<{
+            result: { value: T }
+            exceptionDetails?: { exception?: { description?: string } }
+          }>('Runtime.evaluate', {
+            expression,
+            returnByValue: true,
+            awaitPromise: true,
+          })
+          if (exceptionDetails) {
+            throw new Error(
+              exceptionDetails.exception?.description ?? 'Evaluation failed'
+            )
+          }
+          return result.value
+        }
+
+        type Cookie = {
+          name: string
+          value: string
+          domain: string
+          path: string
+        }
+        const setCookies = (cookies: (Cookie & { expires?: number })[]) =>
+          send('Storage.setCookies', { browserContextId, cookies })
+
+        return {
+          evaluate,
+          /** Runs `source` at the start of every document the page loads. */
+          addScript: (source: string) =>
+            command('Page.addScriptToEvaluateOnNewDocument', { source }),
+          async navigate(url: URL) {
+            const { errorText } = await command<{ errorText?: string }>(
+              'Page.navigate',
+              { url: url.href }
+            )
+            if (errorText) throw new Error(errorText)
+          },
+          /**
+           * Holds back everything that is not prefetched, on this page and in
+           * the client router, until `release`. The protocol of `instant()` in
+           * `@next/playwright`. Needs Cache Components.
+           */
+          hold: (hostname: string) =>
+            setCookies([
+              {
+                name: NEXT_INSTANT_TEST_COOKIE,
+                value: JSON.stringify([0, `p${Math.random()}`]),
+                domain: hostname,
+                path: '/',
+              },
+            ]),
+          async release() {
+            // The page writes the cookie again as it loads, which can land
+            // after it was removed here.
+            for (let attempt = 0; attempt < 5; attempt++) {
+              const { cookies } = await send<{ cookies: Cookie[] }>(
+                'Storage.getCookies',
+                { browserContextId }
+              )
+              const held = cookies.filter(
+                (cookie) => cookie.name === NEXT_INSTANT_TEST_COOKIE
+              )
+              if (held.length === 0) return
+              await setCookies(
+                held.map(({ name, value, domain, path: cookiePath }) => ({
+                  name,
+                  value,
+                  domain,
+                  path: cookiePath,
+                  expires: 1,
+                }))
+              )
+              await sleep(50)
+            }
+          },
+          /**
+           * Waits until the page has stopped changing. `false` when it had not
+           * after ten seconds, such as a page that polls or shows a clock.
+           */
+          async settled(): Promise<boolean> {
+            // Quiet from now on: what was just done, such as a release, has
+            // not reached the network yet.
+            lastRequest = Date.now()
+            const deadline = Date.now() + SETTLE_TIMEOUT_MS
+            while (Date.now() < deadline) {
+              if (failure) throw failure
+              await sleep(100)
+              if (open.size > 0 || Date.now() - lastRequest < QUIET_MS) continue
+              // A document that is being replaced has no context to run in.
+              const quiet = await evaluate<number>(
+                `document.readyState === 'complete' ? performance.now() - (window.__nextCheckChanged ?? 0) : 0`
+              ).catch(() => 0)
+              if (quiet >= QUIET_MS) return true
+            }
+            return false
+          },
+          async dispose() {
+            listeners.delete(sessionId)
+            await dispose()
+          },
+        }
+      } catch (error) {
+        await dispose().catch(() => {})
+        throw error
+      }
+    },
     async close() {
       child.kill()
       const force = setTimeout(() => child.kill('SIGKILL'), 2000)
@@ -139,4 +318,18 @@ export function launchBrowser(executable: string) {
       process.off('exit', stop)
     },
   }
+}
+
+/** Runs in the page. */
+function trackChanges() {
+  const target = window as unknown as { __nextCheckChanged: number }
+  target.__nextCheckChanged = performance.now()
+  new MutationObserver(() => {
+    target.__nextCheckChanged = performance.now()
+  }).observe(document, {
+    childList: true,
+    subtree: true,
+    characterData: true,
+    attributes: true,
+  })
 }
