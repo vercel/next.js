@@ -76,8 +76,9 @@ describe('fallback-shell-revalidation', () => {
     'does not show the build-time value of /param-value/%s after its tag was revalidated',
     async (slug) => {
       const pathname = `/param-value/${slug}`
-      const before = (await next.render$(pathname))('#value').text()
-      expect(before).not.toBe('')
+      const before = (await next.render$(pathname))('#value')
+      expect(before.attr('data-phase')).toBe('build')
+      expect(before.text()).not.toBe('')
 
       const revalidation = await next.fetch(
         `/param-value/revalidate?slug=${slug}`,
@@ -85,10 +86,18 @@ describe('fallback-shell-revalidation', () => {
       )
       expect(revalidation.status).toBe(200)
 
-      const $ = await next.render$(pathname)
-      const after = $('#value').text()
+      // The CDN can still serve the build HTML while invalidation propagates.
+      // Check the value on the first runtime render, even if it's stale.
+      const after = await retry(
+        async () => {
+          const value = (await next.render$(pathname))('#value')
+          expect(value.attr('data-phase')).toBe('runtime')
+          return value.text()
+        },
+        isNextDeploy ? 30_000 : 0
+      )
       expect(after).not.toBe('')
-      expect(after).not.toBe(before)
+      expect(after).not.toBe(before.text())
     }
   )
 })

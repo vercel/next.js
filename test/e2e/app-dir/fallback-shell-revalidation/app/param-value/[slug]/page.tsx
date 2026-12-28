@@ -1,4 +1,5 @@
 import { cacheLife, cacheTag } from 'next/cache'
+import { PHASE_PRODUCTION_BUILD } from 'next/constants'
 import { Suspense } from 'react'
 
 export function generateStaticParams() {
@@ -12,9 +13,14 @@ async function getValue(slug: string) {
   return crypto.randomUUID()
 }
 
-async function Value({ params }: { params: Promise<{ slug: string }> }) {
-  const { slug } = await params
-  return <p id="value">{await getValue(slug)}</p>
+async function Value({ slug }: { slug: string }) {
+  const phase =
+    process.env.NEXT_PHASE === PHASE_PRODUCTION_BUILD ? 'build' : 'runtime'
+  return (
+    <p id="value" data-phase={phase}>
+      {await getValue(slug)}
+    </p>
+  )
 }
 
 export default function Page({
@@ -24,7 +30,9 @@ export default function Page({
 }) {
   return (
     <Suspense fallback={<p>Loading value...</p>}>
-      <Value params={params} />
+      {params.then(({ slug }) => (
+        <Value slug={slug} />
+      ))}
     </Suspense>
   )
 }
