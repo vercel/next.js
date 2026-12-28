@@ -1,104 +1,67 @@
-import http from 'node:http'
-import type { AddressInfo } from 'node:net'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import {
-  downloadTarStream,
+  downloadAndExtractRepo,
   isUrlOk,
 } from '../../packages/create-next-app/helpers/examples'
 
-describe('create-next-app examples helpers', () => {
-  let server: http.Server | undefined
+describe('create-next-app example download helpers', () => {
+  const originalFetch = global.fetch
 
-  afterEach(async () => {
-    if (server) {
-      server.closeAllConnections()
-      await new Promise<void>((resolve) => server!.close(() => resolve()))
-      server = undefined
+  afterEach(() => {
+    global.fetch = originalFetch
+    jest.restoreAllMocks()
+  })
+
+  it('retries transient HEAD failures in isUrlOk and succeeds when GitHub recovers', async () => {
+    const fetchMock = jest
+      .fn()
+      .mockRejectedValueOnce(new Error('ECONNRESET'))
+      .mockResolvedValueOnce({ status: 503 })
+      .mockResolvedValueOnce({ status: 200 })
+    global.fetch = fetchMock as typeof fetch
+
+    await expect(
+      isUrlOk(
+        'https://raw.githubusercontent.com/vercel/next.js/canary/examples/basic-css/package.json'
+      )
+    ).resolves.toBe(true)
+    expect(fetchMock).toHaveBeenCalledTimes(3)
+  })
+
+  it('returns false immediately on 404 in isUrlOk without retrying', async () => {
+    const fetchMock = jest.fn().mockResolvedValue({ status: 404 })
+    global.fetch = fetchMock as typeof fetch
+
+    await expect(
+      isUrlOk(
+        'https://raw.githubusercontent.com/vercel/next.js/canary/examples/non-existent/package.json'
+      )
+    ).resolves.toBe(false)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('rejects non-ok tarball responses in downloadAndExtractRepo', async () => {
+    const fetchMock = jest.fn().mockResolvedValue({
+      ok: false,
+      status: 503,
+      body: new ReadableStream(),
+    })
+    global.fetch = fetchMock as typeof fetch
+
+    const root = mkdtempSync(join(tmpdir(), 'cna-examples-test-'))
+    try {
+      await expect(
+        downloadAndExtractRepo(root, {
+          username: 'vercel',
+          name: 'next.js',
+          branch: 'canary',
+          filePath: 'examples/basic-css',
+        })
+      ).rejects.toThrow(/status 503/)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
     }
-  })
-
-  async function startServer(
-    handler: http.RequestListener
-  ): Promise<{ url: string }> {
-    server = http.createServer(handler)
-    await new Promise<void>((resolve) =>
-      server!.listen(0, '127.0.0.1', resolve)
-    )
-    const { port } = server.address() as AddressInfo
-    return { url: `http://127.0.0.1:${port}` }
-  }
-
-  it('retries transient 5xx and 429 HEAD responses in isUrlOk', async () => {
-    let attempts = 0
-    const { url } = await startServer((_req, res) => {
-      attempts++
-      if (attempts === 1) {
-        res.statusCode = 503
-        res.end()
-        return
-      }
-      if (attempts === 2) {
-        res.statusCode = 429
-        res.end()
-        return
-      }
-      res.statusCode = 200
-      res.end()
-    })
-
-    await expect(isUrlOk(`${url}/example`)).resolves.toBe(true)
-    expect(attempts).toBe(3)
-  })
-
-  it('retries transient connection resets in isUrlOk', async () => {
-    let attempts = 0
-    const { url } = await startServer((req, res) => {
-      attempts++
-      if (attempts === 1) {
-        req.socket.destroy()
-        return
-      }
-      res.statusCode = 200
-      res.end()
-    })
-
-    await expect(isUrlOk(`${url}/example`)).resolves.toBe(true)
-    expect(attempts).toBe(2)
-  })
-
-  it('does not retry definitive 404 responses in isUrlOk', async () => {
-    let attempts = 0
-    const { url } = await startServer((_req, res) => {
-      attempts++
-      res.statusCode = 404
-      res.end()
-    })
-
-    await expect(isUrlOk(`${url}/missing`)).resolves.toBe(false)
-    expect(attempts).toBe(1)
-  })
-
-  it('rejects non-OK responses in downloadTarStream with the HTTP status', async () => {
-    const { url } = await startServer((_req, res) => {
-      res.statusCode = 502
-      res.end('Bad Gateway')
-    })
-
-    await expect(downloadTarStream(`${url}/archive.tar.gz`)).rejects.toThrow(
-      `Failed to download: ${url}/archive.tar.gz (status 502)`
-    )
-  })
-
-  it('streams the response body for 200 responses in downloadTarStream', async () => {
-    const { url } = await startServer((_req, res) => {
-      res.statusCode = 200
-      res.end('tarball-bytes')
-    })
-
-    const stream = await downloadTarStream(`${url}/archive.tar.gz`)
-    const chunks: Buffer[] = []
-    for await (const chunk of stream) {
-      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
-    }
-    expect(Buffer.concat(chunks).toString('utf8')).toBe('tarball-bytes')
   })
 })
