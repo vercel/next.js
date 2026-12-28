@@ -9,7 +9,7 @@ use next_core::{
     next_client_reference::{CssClientReferenceModule, EcmascriptClientReferenceModule},
     next_manifests::{
         ActionLayer, ActionManifestEntryDurability, ActionManifestModuleId,
-        ActionManifestWorkerEntry, ServerReferenceManifest,
+        ActionManifestWorkerEntry, ServerReferenceManifest, manifest_to_string,
     },
     root_param_getters_path,
     util::NextRuntime,
@@ -410,7 +410,11 @@ impl Asset for ServerActionManifestAsset {
         }
 
         Ok(AssetContent::file(
-            FileContent::Content(File::from(serde_json::to_string_pretty(&manifest)?)).cell(),
+            FileContent::Content(File::from(manifest_to_string(
+                &manifest,
+                *self.project.next_mode().await?,
+            )?))
+            .cell(),
         ))
     }
 }

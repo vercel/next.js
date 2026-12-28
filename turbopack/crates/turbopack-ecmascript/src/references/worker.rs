@@ -123,7 +123,7 @@ impl WorkerAssetReference {
 
 #[turbo_tasks::value_impl]
 impl ModuleReference for WorkerAssetReference {
-    #[turbo_tasks::function]
+    #[turbo_tasks::plain_function]
     async fn resolve_reference(&self) -> Result<Vc<ModuleResolveResult>> {
         let origin = self.origin.into_trait_ref().await?;
         let asset_context = origin.asset_context();
@@ -366,7 +366,7 @@ impl WorkerAssetReferenceCodeGen {
             request,
             *reference.origin,
             chunking_context,
-            self.reference.resolve_reference(),
+            self.reference.resolve_reference().await?,
             ResolveType::WorkerLoader(reference.worker_type),
             None,
         )

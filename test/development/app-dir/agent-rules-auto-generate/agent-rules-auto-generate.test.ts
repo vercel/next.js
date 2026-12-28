@@ -170,9 +170,7 @@ describe('agent-rules auto-generate on next dev (disabled with existing blocks)'
     env: { ...NO_AGENT_ENV, ...NON_CI_ENV },
     nextConfig: {
       agentRules: false,
-      experimental: {
-        agentFeedback: true,
-      },
+      agentFeedback: true,
     },
     skipStart: true,
   })
@@ -207,9 +205,9 @@ describe.each([
     files: __dirname,
     env: { ...NON_CI_ENV, ...agentEnv },
     nextConfig: {
+      agentFeedback: true,
       experimental: {
         agentUpgrade: false,
-        agentFeedback: true,
       },
     },
     skipStart: true,

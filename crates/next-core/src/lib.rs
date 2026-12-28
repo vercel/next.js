@@ -46,7 +46,7 @@ pub use next_edge::context::{
     get_edge_chunking_context, get_edge_chunking_context_with_client_assets,
     get_edge_compile_time_info, get_edge_resolve_options_context,
 };
-pub use next_import_map::get_next_package;
+pub use next_import_map::{FEDERATION_SSR_STUB_MODIFIER, get_next_package};
 pub use next_root_params::root_param_getters_path;
 pub use next_shared::webpack_rules::{
     client_emitted_files_location, server_emitted_files_location,

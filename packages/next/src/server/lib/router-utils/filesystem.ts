@@ -61,6 +61,10 @@ import { isMetadataRouteFile } from '../../../lib/metadata/is-metadata-route'
 import { PagesNormalizers } from '../../normalizers/built/pages'
 import { AppNormalizers } from '../../normalizers/built/app'
 import { RouteKind } from '../../route-kind'
+import {
+  buildProductionStaticAssetIndex,
+  type StaticAssetMeta,
+} from '../../serve-static'
 import { isAppPageRouteDefinition } from '../../route-definitions/app-page-route-definition'
 import { selectAppPageEntry } from '../../../shared/lib/router/utils/app-paths'
 import { normalizeCatchAllRoutes } from './normalize-catchall-routes'
@@ -255,6 +259,9 @@ export async function setupFsCheck(opts: {
   const distDir = path.join(opts.dir, opts.config.distDir)
   const publicFolderPath = path.join(opts.dir, 'public')
   const nextStaticFolderPath = path.join(distDir, 'static')
+  let staticAssetIndex: Map<string, StaticAssetMeta> | undefined
+  let hasLegacyStaticDir = false
+  const edgeFunctions = new Set<string>()
   const legacyStaticFolderPath = path.join(opts.dir, 'static')
   let customRoutes: UnwrapPromise<ReturnType<typeof loadCustomRoutes>> = {
     redirects: [],
@@ -315,8 +322,11 @@ export async function setupFsCheck(opts: {
       )
     }
 
+    let publicFiles: string[] = []
+    let nextStaticFiles: string[] = []
     try {
-      for (const file of await recursiveReadDir(publicFolderPath)) {
+      publicFiles = await recursiveReadDir(publicFolderPath)
+      for (const file of publicFiles) {
         // Ensure filename is encoded and normalized.
         publicFolderItems.add(encodeURIPath(normalizePathSep(file)))
       }
@@ -331,6 +341,7 @@ export async function setupFsCheck(opts: {
         // Ensure filename is encoded and normalized.
         legacyStaticFolderItems.add(encodeURIPath(normalizePathSep(file)))
       }
+      hasLegacyStaticDir = true
       Log.warn(
         `The static directory has been deprecated in favor of the public directory. https://nextjs.org/docs/messages/static-dir-deprecated`
       )
@@ -341,7 +352,8 @@ export async function setupFsCheck(opts: {
     }
 
     try {
-      for (const file of await recursiveReadDir(nextStaticFolderPath)) {
+      nextStaticFiles = await recursiveReadDir(nextStaticFolderPath)
+      for (const file of nextStaticFiles) {
         // Ensure filename is encoded and normalized.
         nextStaticFolderItems.add(
           path.posix.join(
@@ -352,6 +364,17 @@ export async function setupFsCheck(opts: {
       }
     } catch (err) {
       if (opts.config.output !== 'standalone') throw err
+    }
+
+    if (!opts.minimalMode) {
+      staticAssetIndex = buildProductionStaticAssetIndex({
+        publicDir: publicFolderPath,
+        publicFiles,
+        nextStaticDir: nextStaticFolderPath,
+        nextStaticFiles,
+        generateEtags: opts.config.generateEtags !== false,
+        basePath: opts.config.basePath || '',
+      })
     }
 
     const routesManifestPath = path.join(distDir, ROUTES_MANIFEST)
@@ -389,6 +412,12 @@ export async function setupFsCheck(opts: {
     const middlewareManifest = JSON.parse(
       await fs.readFile(middlewareManifestPath, 'utf8').catch(() => '{}')
     ) as MiddlewareManifest
+
+    if (middlewareManifest.functions) {
+      for (const page in middlewareManifest.functions) {
+        edgeFunctions.add(page)
+      }
+    }
 
     const functionsConfigManifest = JSON.parse(
       await fs.readFile(functionsConfigManifestPath, 'utf8').catch(() => '{}')
@@ -687,6 +716,9 @@ export async function setupFsCheck(opts: {
     appFiles,
     pageFiles,
     publicFolderItems,
+    staticAssetIndex,
+    hasLegacyStaticDir,
+    edgeFunctions,
     staticMetadataFiles,
     dynamicRoutes,
     nextDataRoutes,

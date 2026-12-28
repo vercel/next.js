@@ -1,64 +1,75 @@
 import type {
   AttributeValue,
+  Context,
+  SpanStatus,
   Span,
   SpanContext,
   SpanOptions,
 } from 'next/dist/compiled/@opentelemetry/api'
-import { SpanStatusCode, trace } from 'next/dist/compiled/@opentelemetry/api'
 import {
   isLocalSpanRecordingEnabled,
   isLocalSpanSinkActive,
-  captureLocalSpanRecorder,
   type SpanStoreAttributes,
   type SpanStoreEvent,
   type SpanStoreLink,
   type SpanStoreRecord,
   type LocalSpanParent,
 } from './span-store'
+import {
+  captureOpenTelemetrySpanRecorder,
+  captureRequestSpanRecorder,
+} from './request-insights-span-recorder'
 import { setRegisteredLocalSpanRecorder } from './local-span-recorder-registry'
-import type { OpenTelemetryReadableSpan } from './request-insights-otel'
+import {
+  SPAN_STATUS_ERROR,
+  cleanSpanStoreAttributes,
+  getSpanStoreLinks,
+  normalizeSpanStoreAttributes,
+} from './span-attributes'
+import { api, getTracerInstance } from './otel-api'
+import {
+  runSpanAsync,
+  Span as RecordingSpan,
+} from '../../../shared/lib/trace-span'
 import { getOrCreateGlobalAsyncLocalStorage } from '../../app-render/async-local-storage'
+import { getTimestamp } from './utils'
 import { AppRenderSpan } from './constants'
+import { recordSpanError } from './tracer'
 import type { RequestInsightSpanCategory } from '../../../shared/lib/request-insights'
-
 export { isLocalSpanRecordingEnabled } from './span-store'
+
+function epochNanoseconds(time?: Parameters<Span['end']>[0]): bigint {
+  if (Array.isArray(time))
+    return BigInt(time[0]) * BigInt(1_000_000_000) + BigInt(time[1])
+  const ms = getTimestamp(time)
+  return (
+    BigInt(Math.trunc(ms)) * BigInt(1_000_000) +
+    BigInt(Math.trunc((ms - Math.trunc(ms)) * 1_000_000))
+  )
+}
 
 const TRACE_ID_HEX_LENGTH = 32
 const SPAN_ID_HEX_LENGTH = 16
 
-type LocalSpanAttributes = Partial<Record<string, AttributeValue | undefined>>
-
 type LocalSpanOptions = {
   name: string
-  attributes?: LocalSpanAttributes
+  attributes?: Partial<Record<string, AttributeValue | undefined>>
+  parent?: Span | null
   links?: SpanOptions['links']
+  /** Public OTel timestamp (epoch/relative milliseconds, Date or HrTime). */
   startTime?: SpanOptions['startTime']
   traceId?: string
   spanId?: string
   parentSpanId?: string
   delegateSpan?: Span
+  /** Starts the delegate; `name` defaults to the local name, `context` to the active one. */
+  openTelemetry?: { name?: string; options: SpanOptions; context?: Context }
   publicParentSpan?: Span
   isolateOpenTelemetry?: boolean
 }
 
-type TraceLocalSpanOptions = Omit<
-  LocalSpanOptions,
-  | 'traceId'
-  | 'spanId'
-  | 'parentSpanId'
-  | 'delegateSpan'
-  | 'publicParentSpan'
-  | 'isolateOpenTelemetry'
-> & {
-  parentSpan?: Span | null
-}
-
 let lastLocalTraceId = 0
 let lastLocalSpanId = 0
-
-function getLocalTraceId(): string {
-  return (++lastLocalTraceId).toString(16).padStart(TRACE_ID_HEX_LENGTH, '0')
-}
 
 export function createLocalSpanId(excludedId?: string): string {
   let spanId: string
@@ -68,30 +79,16 @@ export function createLocalSpanId(excludedId?: string): string {
   return spanId
 }
 
-export function createLocalSpan({
-  name,
-  attributes,
-  links,
-  startTime,
-  traceId,
-  spanId,
-  parentSpanId,
-  delegateSpan,
-  publicParentSpan,
-  isolateOpenTelemetry,
-}: LocalSpanOptions): Span {
-  return new LocalRecordingSpan({
-    name,
-    attributes,
-    links,
-    startTime,
-    delegateSpan,
-    publicParentSpan,
-    traceId: traceId ?? getLocalTraceId(),
-    spanId: spanId ?? createLocalSpanId(),
-    parentSpanId,
-    isolateOpenTelemetry: isolateOpenTelemetry ?? false,
-  })
+export function createLocalSpan(options: LocalSpanOptions): LocalRecordingSpan {
+  let delegateSpan = options.delegateSpan
+  if (!delegateSpan && options.openTelemetry) {
+    delegateSpan = getTracerInstance().startSpan(
+      options.openTelemetry.name ?? options.name,
+      options.openTelemetry.options,
+      options.openTelemetry.context
+    )
+  }
+  return new LocalRecordingSpan({ ...options, delegateSpan })
 }
 
 export function getActiveLocalSpan(): Span | undefined {
@@ -174,92 +171,52 @@ export function withLocalSpan<T>(
 }
 
 /**
- * Records an async operation without replacing or exporting through the active
- * OpenTelemetry context. Nested Next.js spans remain in the local trace.
+ * Runs `fn` with `span` as the active local span. A non-isolated span also
+ * makes its OpenTelemetry span active (or clears it), so nested Next.js spans
+ * export under it.
  */
+export function runInLocalSpan<T>(span: Span, fn: () => T): T {
+  const { context, trace } = api
+  let publicContext = context.active()
+  if (!isOpenTelemetryIsolatedSpan(span)) {
+    const publicSpan = getOpenTelemetrySpan(span)
+    publicContext = publicSpan
+      ? trace.setSpan(publicContext, publicSpan)
+      : trace.deleteSpan(publicContext)
+  }
+  return context.with(publicContext, () =>
+    withLocalSpan(span, fn, trace.getSpanContext(publicContext))
+  )
+}
+
+type TraceLocalSpanOptions = Pick<
+  LocalSpanOptions,
+  'name' | 'attributes' | 'links' | 'startTime' | 'openTelemetry'
+> & { parentSpan?: Span | null }
+
+// Validation stays local unless it exports a delegate or inherits a public scope.
 export async function traceLocalSpan<T>(
   { parentSpan, ...options }: TraceLocalSpanOptions,
-  fn: () => Promise<T>
+  fn: (span: Span) => T | Promise<T>
 ): Promise<T> {
-  const resolvedParentSpan =
-    parentSpan === undefined ? getActiveLocalSpan() : parentSpan
-  const parentSpanContext = resolvedParentSpan?.spanContext()
+  const parent = parentSpan === undefined ? getActiveLocalSpan() : parentSpan
+  const isolateOpenTelemetry =
+    !options.openTelemetry && (!parent || isOpenTelemetryIsolatedSpan(parent))
   const span = createLocalSpan({
     ...options,
-    traceId: parentSpanContext?.traceId,
-    parentSpanId: parentSpanContext?.spanId,
-    isolateOpenTelemetry: true,
+    parent,
+    isolateOpenTelemetry,
+    publicParentSpan: isolateOpenTelemetry
+      ? undefined
+      : api.trace.getSpan(api.context.active()),
   })
-
-  return withLocalSpan(span, async () => {
-    try {
-      return await fn()
-    } catch (err) {
-      span.recordException(err as Error)
-      span.setStatus({ code: SpanStatusCode.ERROR })
-      throw err
-    } finally {
-      span.end()
-    }
-  })
-}
-
-type RequestSpanFields = Omit<
-  SpanStoreRecord,
-  'timestamp' | keyof RequestIdentity
-> & { url?: string }
-
-function captureRequestSpanRecorder(
-  identity = getCurrentRequestIdentity()
-): (span: RequestSpanFields) => void {
-  const recordSpans = captureLocalSpanRecorder()
-  return ({ url, ...span }) =>
-    recordSpans([
-      {
-        timestamp: getTimestamp(),
-        ...identity,
-        ...span,
-        url: url ?? identity.url,
-      },
-    ])
-}
-
-export function captureOpenTelemetrySpanRecorder():
-  | ((span: OpenTelemetryReadableSpan) => void)
-  | undefined {
-  const identity = getCurrentRequestIdentity()
-  if (!identity.requestId) {
-    return undefined
-  }
-
-  const recordSpan = captureRequestSpanRecorder(identity)
-  return (span) => {
-    const { traceId, spanId } = span.spanContext()
-    const isError = span.status.code === SpanStatusCode.ERROR
-    recordSpan({
-      name: span.name,
-      category: 'opentelemetry',
-      startTime: hrTimeToMilliseconds(span.startTime),
-      durationMs: hrTimeToMilliseconds(span.duration),
-      status: isError ? 'error' : 'ok',
-      traceId,
-      spanId,
-      parentSpanId: span.parentSpanContext?.spanId ?? span.parentSpanId,
-      attributes: cleanSpanStoreAttributes(span.attributes),
-      events: span.events.length
-        ? span.events.map((event) => ({
-            name: event.name,
-            timestamp: hrTimeToMilliseconds(event.time),
-            attributes: cleanSpanStoreAttributes(event.attributes),
-          }))
-        : undefined,
-      links: getSpanStoreLinks(span.links),
-      error:
-        isError && span.status.message
-          ? { message: span.status.message }
-          : undefined,
-    })
-  }
+  return runInLocalSpan(span, () =>
+    runSpanAsync(
+      () => fn(span),
+      (error) => span.recordError(error),
+      () => span.end()
+    )
+  )
 }
 
 export type LocalSpanRecorder = {
@@ -273,16 +230,15 @@ export type LocalSpanRecorder = {
   isOpenTelemetryIsolatedSpan: typeof isOpenTelemetryIsolatedSpan
   isLocalSpanRecordingEnabled: typeof isLocalSpanRecordingEnabled
   isLocalSpanSinkActive: typeof isLocalSpanSinkActive
+  runInLocalSpan: typeof runInLocalSpan
   traceLocalSpan: typeof traceLocalSpan
   withLocalSpan: typeof withLocalSpan
 }
 
-function getLocalSpanRecorderApi({
-  sinkOnly,
-}: {
-  sinkOnly: boolean
-}): LocalSpanRecorder {
-  return {
+export function registerLocalSpanRecorder({
+  sinkOnly = false,
+}: { sinkOnly?: boolean } = {}): void {
+  setRegisteredLocalSpanRecorder({
     captureOpenTelemetrySpanRecorder,
     createLocalSpan,
     getActiveLocalSpan,
@@ -295,17 +251,10 @@ function getLocalSpanRecorderApi({
       ? isLocalSpanSinkActive
       : isLocalSpanRecordingEnabled,
     isLocalSpanSinkActive,
+    runInLocalSpan,
     traceLocalSpan,
     withLocalSpan,
-  }
-}
-
-export function registerLocalSpanRecorder({
-  sinkOnly = false,
-}: {
-  sinkOnly?: boolean
-} = {}): void {
-  setRegisteredLocalSpanRecorder(getLocalSpanRecorderApi({ sinkOnly }))
+  })
 }
 
 function getLocalSpanAsyncStorage() {
@@ -317,42 +266,30 @@ function getLocalSpanAsyncStorage() {
   }>('local-span-storage')
 }
 
-type RequestIdentity = Pick<
-  SpanStoreRecord,
-  | 'requestId'
-  | 'requestInsightSource'
-  | 'requestInsightProxyStatus'
-  | 'htmlRequestId'
-  | 'url'
->
-
 class LocalRecordingSpan implements Span {
-  public name: string
-
-  private attributes: SpanStoreAttributes
+  private name: string
   private events: SpanStoreEvent[]
-  private readonly spanContextValue: ReturnType<Span['spanContext']>
+  private spanContextValue?: SpanContext
+  private readonly identity: {
+    traceId: string | number
+    spanId: string | number
+  }
   private readonly openTelemetryIsolated: boolean
   private delegateSpan?: Span
   private openTelemetrySpan: Span | undefined
   private readonly openTelemetrySpanContext: SpanContext | undefined
   private links?: SpanStoreLink[]
-  private readonly parentSpanId?: string
-  private recordSpan: ReturnType<typeof captureRequestSpanRecorder> | undefined
+  private readonly parentSpanId?: string | number
+  private deliver: ReturnType<typeof captureRequestSpanRecorder> | undefined
   private readonly startTime: number
-  private statusCode: number | undefined
-  private statusMessage: string | undefined
-  private exception:
-    | {
-        type?: string
-        message?: string
-      }
-    | undefined
-  private ended: boolean
+  private status: SpanStatus | undefined
+  private recording: RecordingSpan<AttributeValue | undefined> | undefined
+  private recordedError: SpanStoreRecord['error']
 
   constructor({
     name,
     attributes,
+    parent,
     links,
     startTime,
     delegateSpan,
@@ -360,43 +297,49 @@ class LocalRecordingSpan implements Span {
     traceId,
     spanId,
     parentSpanId,
-    isolateOpenTelemetry,
-  }: {
-    name: string
-    attributes?: LocalSpanAttributes
-    links?: SpanOptions['links']
-    startTime?: SpanOptions['startTime']
-    delegateSpan?: Span
-    publicParentSpan?: Span
-    traceId: string
-    spanId: string
-    parentSpanId?: string
-    isolateOpenTelemetry: boolean
-  }) {
+    isolateOpenTelemetry = false,
+  }: LocalSpanOptions) {
+    const parentIdentity =
+      parent instanceof LocalRecordingSpan
+        ? parent.identity
+        : parent?.spanContext()
+    const delegateContext = delegateSpan?.spanContext()
+    this.identity = {
+      traceId:
+        delegateContext?.traceId ??
+        traceId ??
+        parentIdentity?.traceId ??
+        ++lastLocalTraceId,
+      spanId: delegateContext?.spanId ?? spanId ?? ++lastLocalSpanId,
+    }
     this.name = name
-    this.attributes = cleanSpanStoreAttributes(attributes)
+    this.recording = new RecordingSpan({ name, attrs: attributes })
     this.events = []
     this.delegateSpan = delegateSpan
     this.openTelemetrySpan = delegateSpan ?? publicParentSpan
     this.openTelemetrySpanContext = this.openTelemetrySpan?.spanContext()
     this.openTelemetryIsolated = isolateOpenTelemetry
-    this.spanContextValue = delegateSpan?.spanContext() ?? {
-      traceId,
-      spanId,
-      traceFlags: 0,
-    }
+    this.spanContextValue = delegateContext
     this.links = getSpanStoreLinks(links)
-    this.parentSpanId = parentSpanId
-    this.recordSpan = captureRequestSpanRecorder()
+    this.parentSpanId = parentSpanId ?? parentIdentity?.spanId
+    this.deliver = captureRequestSpanRecorder()
     this.startTime = getTimestamp(startTime)
-    this.statusCode = undefined
-    this.statusMessage = undefined
-    this.exception = undefined
-    this.ended = false
   }
 
   spanContext(): ReturnType<Span['spanContext']> {
-    return this.spanContextValue
+    return (this.spanContextValue ??= {
+      traceId:
+        typeof this.identity.traceId === 'number'
+          ? this.identity.traceId
+              .toString(16)
+              .padStart(TRACE_ID_HEX_LENGTH, '0')
+          : this.identity.traceId,
+      spanId:
+        typeof this.identity.spanId === 'number'
+          ? this.identity.spanId.toString(16).padStart(SPAN_ID_HEX_LENGTH, '0')
+          : this.identity.spanId,
+      traceFlags: 0,
+    })
   }
 
   isOpenTelemetryIsolated(): boolean {
@@ -407,33 +350,25 @@ class LocalRecordingSpan implements Span {
     return (
       this.openTelemetrySpan ??
       (this.openTelemetrySpanContext
-        ? trace.wrapSpanContext(this.openTelemetrySpanContext)
+        ? api.trace.wrapSpanContext(this.openTelemetrySpanContext)
         : undefined)
     )
   }
 
   setAttribute(key: string, value: AttributeValue): this {
-    if (this.ended) {
-      return this
-    }
-
-    this.attributes[key] = value
+    const recording = this.recording
+    if (!recording?.isRecording()) return this
+    recording.setAttribute(key, value)
     this.delegateSpan?.setAttribute(key, value)
     return this
   }
 
   setAttributes(attributes: Parameters<Span['setAttributes']>[0]): this {
-    if (this.ended) {
-      return this
-    }
-
-    // OpenTelemetry attributes may be undefined. Ignore them instead of
-    // overwriting an existing value as Object.assign would.
+    const recording = this.recording
+    if (!recording?.isRecording()) return this
     for (const key of Object.keys(attributes)) {
       const value = attributes[key]
-      if (value !== undefined) {
-        this.attributes[key] = value
-      }
+      if (value !== undefined) recording.setAttribute(key, value)
     }
     this.delegateSpan?.setAttributes(attributes)
     return this
@@ -444,7 +379,7 @@ class LocalRecordingSpan implements Span {
     attributesOrStartTime?: Parameters<Span['addEvent']>[1],
     startTime?: Parameters<Span['addEvent']>[2]
   ): this {
-    if (this.ended) {
+    if (!this.isRecording()) {
       return this
     }
 
@@ -464,18 +399,17 @@ class LocalRecordingSpan implements Span {
   }
 
   setStatus(status: Parameters<Span['setStatus']>[0]): this {
-    if (this.ended) {
+    if (!this.isRecording()) {
       return this
     }
 
-    this.statusCode = status.code
-    this.statusMessage = status.message
+    this.status = { code: status.code, message: status.message }
     this.delegateSpan?.setStatus(status)
     return this
   }
 
   updateName(name: string): this {
-    if (this.ended) {
+    if (!this.isRecording()) {
       return this
     }
 
@@ -485,155 +419,112 @@ class LocalRecordingSpan implements Span {
   }
 
   end(endTime?: Parameters<Span['end']>[0]): void {
-    if (this.ended) {
-      return
-    }
-
-    this.ended = true
+    const recording = this.recording
+    if (!recording?.isRecording()) return
+    recording.stop()
     try {
-      this.delegateSpan?.end(endTime)
-    } finally {
+      const end = epochNanoseconds(endTime)
       try {
-        this.record(endTime)
+        this.delegateSpan?.end(endTime)
       } finally {
-        this.releaseReferences()
+        this.deliver?.(this.toSpanStoreRecord(end, recording.getAttributes()))
       }
+    } finally {
+      this.releaseReferences()
+    }
+  }
+
+  recordError(error: unknown): void {
+    try {
+      recordSpanError(this, error as Error)
+    } catch {
+      // Keep error status even if the details cannot be read.
+      this.setStatus({ code: SPAN_STATUS_ERROR })
     }
   }
 
   isRecording(): boolean {
-    return !this.ended
+    return this.recording?.isRecording() ?? false
   }
 
   recordException(
     exception: Parameters<Span['recordException']>[0],
     time?: Parameters<Span['recordException']>[1]
   ): void {
-    if (this.ended) {
+    if (!this.isRecording()) {
       return
     }
 
-    this.exception = getSpanStoreException(exception)
+    const recordedError = getSpanStoreException(exception)
+    // Reading exception details can run getters that end this span.
+    if (this.isRecording()) this.recordedError = recordedError
+    const attributes = cleanSpanStoreAttributes({
+      'exception.type': recordedError?.type,
+      'exception.message': recordedError?.message,
+    })
     this.events.push({
       name: 'exception',
       timestamp: getTimestamp(time),
-      attributes: getSpanStoreExceptionAttributes(this.exception),
+      attributes: Object.keys(attributes).length ? attributes : undefined,
     })
     this.delegateSpan?.recordException(exception, time)
   }
 
-  private record(endTime: Parameters<Span['end']>[0]): void {
-    const recordAttributes =
-      Object.keys(this.attributes).length > 0 ? this.attributes : undefined
-
-    this.recordSpan?.({
+  private toSpanStoreRecord(
+    end: bigint,
+    spanAttributes: Readonly<Record<string, AttributeValue | undefined>>
+  ): SpanStoreRecord {
+    const startTime = this.startTime
+    const start = epochNanoseconds(startTime)
+    const attributes = normalizeSpanStoreAttributes(spanAttributes)
+    const recordAttributes = Object.keys(attributes).length
+      ? attributes
+      : undefined
+    const context = this.spanContext()
+    return {
+      timestamp: getTimestamp(),
       name: this.name,
       category: getLocalSpanCategory(recordAttributes),
-      startTime: this.startTime,
-      durationMs: Math.max(0, getTimestamp(endTime) - this.startTime),
-      status: this.statusCode === SpanStatusCode.ERROR ? 'error' : 'ok',
-      traceId: this.spanContextValue.traceId,
-      spanId: this.spanContextValue.spanId,
-      parentSpanId: this.parentSpanId,
+      startTime,
+      durationMs: Math.max(0, Number(end - start) / 1_000_000),
+      status: this.status?.code === SPAN_STATUS_ERROR ? 'error' : 'ok',
+      traceId: context.traceId,
+      spanId: context.spanId,
+      parentSpanId:
+        typeof this.parentSpanId === 'number'
+          ? this.parentSpanId.toString(16).padStart(SPAN_ID_HEX_LENGTH, '0')
+          : this.parentSpanId,
       route:
         getStringAttribute(recordAttributes, 'next.route') ??
         getStringAttribute(recordAttributes, 'http.route'),
       url: getStringAttribute(recordAttributes, 'http.url'),
       attributes: recordAttributes,
       links: this.links,
-      events: this.events.length > 0 ? this.events : undefined,
+      events: this.events.length ? this.events : undefined,
       error: this.getRecordError(),
-    })
+    }
   }
 
   private releaseReferences(): void {
-    // AsyncLocalStorage can keep an ended span reachable when work spawned
-    // inside the span outlives it. Keep only the immutable span context and
-    // primitive timing/identity fields needed by the Span API after end.
     this.name = ''
-    this.attributes = {}
-    this.events = []
+    this.recording = undefined
+    this.recordedError = undefined
     this.delegateSpan = undefined
+    this.events = []
     this.openTelemetrySpan = undefined
     this.links = undefined
-    this.recordSpan = undefined
-    this.statusMessage = undefined
-    this.exception = undefined
+    this.deliver = undefined
+    this.status = undefined
   }
 
-  private getRecordError():
-    | {
-        type?: string
-        message?: string
-      }
-    | undefined {
-    if (this.exception) {
-      return this.exception
-    }
-
-    if (this.statusCode === SpanStatusCode.ERROR && this.statusMessage) {
-      return {
-        message: this.statusMessage,
-      }
-    }
-
-    return undefined
+  private getRecordError(): SpanStoreRecord['error'] {
+    return (
+      this.recordedError ??
+      (this.status?.code === SPAN_STATUS_ERROR && this.status.message
+        ? { message: this.status.message }
+        : undefined)
+    )
   }
-}
-
-function getSpanStoreLinks(
-  links: SpanOptions['links'] | OpenTelemetryReadableSpan['links'] | undefined
-): SpanStoreLink[] | undefined {
-  const spanStoreLinks = links?.map((link) => ({
-    traceId: link.context.traceId,
-    spanId: link.context.spanId,
-    attributes: cleanSpanStoreAttributes(link.attributes),
-  }))
-
-  return spanStoreLinks?.length ? spanStoreLinks : undefined
-}
-
-function cleanSpanStoreAttributes(
-  attributes:
-    | Record<string, AttributeValue | undefined>
-    | SpanStoreAttributes
-    | undefined
-): SpanStoreAttributes {
-  const cleanedAttributes: SpanStoreAttributes = {}
-  if (attributes) {
-    for (const key of Object.keys(attributes)) {
-      const value = attributes[key]
-      if (value !== undefined) {
-        cleanedAttributes[key] = value
-      }
-    }
-  }
-  return cleanedAttributes
-}
-
-function getTimestamp(time?: SpanOptions['startTime']): number {
-  if (time instanceof Date) {
-    return time.getTime()
-  }
-
-  if (Array.isArray(time)) {
-    return hrTimeToMilliseconds(time)
-  }
-
-  if (typeof time === 'number') {
-    return time < performance.timeOrigin / 2
-      ? performance.timeOrigin + time
-      : time
-  }
-
-  return performance.timeOrigin + performance.now()
-}
-
-function hrTimeToMilliseconds([seconds, nanoseconds]: readonly [
-  number,
-  number,
-]): number {
-  return seconds * 1000 + nanoseconds / 1_000_000
 }
 
 function getLocalSpanCategory(
@@ -681,12 +572,7 @@ function isTimestampInput(
 
 function getSpanStoreException(
   exception: Parameters<Span['recordException']>[0]
-):
-  | {
-      type?: string
-      message?: string
-    }
-  | undefined {
+): SpanStoreRecord['error'] {
   if (exception instanceof Error) {
     return {
       type: exception.name,
@@ -708,53 +594,4 @@ function getSpanStoreException(
   }
 
   return undefined
-}
-
-function getSpanStoreExceptionAttributes(
-  exception:
-    | {
-        type?: string
-        message?: string
-      }
-    | undefined
-): SpanStoreAttributes | undefined {
-  if (!exception) {
-    return undefined
-  }
-
-  const attributes: SpanStoreAttributes = {}
-  if (exception.type !== undefined) {
-    attributes['exception.type'] = exception.type
-  }
-  if (exception.message !== undefined) {
-    attributes['exception.message'] = exception.message
-  }
-  return Object.keys(attributes).length > 0 ? attributes : undefined
-}
-
-function getCurrentRequestIdentity(): RequestIdentity {
-  try {
-    const { getRequestInsightsIdentity } =
-      require('./request-insights-identity') as typeof import('./request-insights-identity')
-    const { workAsyncStorage } =
-      require('../../app-render/work-async-storage.external') as typeof import('../../app-render/work-async-storage.external')
-    const { workUnitAsyncStorage } =
-      require('../../app-render/work-unit-async-storage.external') as typeof import('../../app-render/work-unit-async-storage.external')
-    const workStore = workAsyncStorage.getStore()
-    const workUnitStore = workUnitAsyncStorage.getStore()
-    const requestInsightsIdentity = getRequestInsightsIdentity()
-    const url =
-      workUnitStore && 'url' in workUnitStore ? workUnitStore.url : undefined
-
-    return {
-      requestId: requestInsightsIdentity?.requestId ?? workStore?.requestId,
-      requestInsightSource: requestInsightsIdentity?.source,
-      requestInsightProxyStatus: requestInsightsIdentity?.proxyStatus,
-      htmlRequestId:
-        requestInsightsIdentity?.htmlRequestId ?? workStore?.htmlRequestId,
-      url: url ? `${url.pathname}${url.search}` : requestInsightsIdentity?.url,
-    }
-  } catch {
-    return {}
-  }
 }

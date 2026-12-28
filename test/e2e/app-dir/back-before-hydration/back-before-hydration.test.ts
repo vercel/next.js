@@ -184,6 +184,9 @@ describe('back navigation before hydration after reload', () => {
           `window.history.pushState({ thirdParty: true }, '', '${postPath}?tp=1')`
         )
         releaseScripts()
+        await page.waitForFunction('window.__NEXT_HYDRATED === true', null, {
+          timeout: 10_000,
+        })
 
         await retry(async () => {
           expect(await browser.eval('window.__stayed')).toBe(true)
@@ -205,6 +208,9 @@ describe('back navigation before hydration after reload', () => {
         await page.click('#hash-link')
         expect(new URL(page.url()).hash).toBe('#section')
         releaseScripts()
+        await page.waitForFunction('window.__NEXT_HYDRATED === true', null, {
+          timeout: 10_000,
+        })
 
         await retry(async () => {
           expect(await browser.eval('window.__stayed')).toBe(true)
@@ -235,6 +241,9 @@ describe('back navigation before hydration after reload', () => {
         await page.click('#hash-link')
         expect(new URL(page.url()).hash).toBe('#section')
         releaseScripts()
+        await page.waitForFunction('window.__NEXT_HYDRATED === true', null, {
+          timeout: 10_000,
+        })
 
         await retry(async () => {
           expect(await browser.eval('window.__stayed')).toBe(true)
@@ -244,6 +253,9 @@ describe('back navigation before hydration after reload', () => {
 
         // Traversing over the hash entry and the pushState entry still works.
         await browser.back() // -> post
+        await retry(async () => {
+          expect(new URL(await browser.url()).hash).toBe('')
+        })
         await browser.back() // -> home
         await waitForPage(browser, '#home')
         expect(new URL(await browser.url()).pathname).toBe(homePath)
@@ -263,6 +275,9 @@ describe('back navigation before hydration after reload', () => {
           expect(new URL(page.url()).search).toBe('')
         })
         releaseScripts()
+        await page.waitForFunction('window.__NEXT_HYDRATED === true', null, {
+          timeout: 10_000,
+        })
 
         await retry(async () => {
           expect(await browser.eval('window.__stayed')).toBe(true)
@@ -328,6 +343,9 @@ describe('back navigation before hydration after reload', () => {
           expect(new URL(page.url()).search).toBe('?tp=1')
         })
         releaseScripts()
+        await page.waitForFunction('window.__NEXT_HYDRATED === true', null, {
+          timeout: 10_000,
+        })
 
         await retry(async () => {
           expect(await browser.eval('window.__stayed')).toBe(true)

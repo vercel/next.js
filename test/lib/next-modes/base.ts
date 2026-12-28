@@ -22,7 +22,7 @@ import {
   getCommitFromPreviewBuildUrl,
   previewTarballUrl,
 } from '../../../scripts/wait-for-preview-tarball.mjs'
-import { Span } from 'next/dist/trace'
+import type { Span } from 'next/dist/trace'
 import { normalizePagePath } from 'next/dist/shared/lib/page-path/normalize-page-path'
 import {
   getRouteCacheKey,
@@ -859,7 +859,7 @@ export class NextInstance {
         }
       })
 
-      child.on('exit', (code, exitSignal) => {
+      child.on('close', (code, exitSignal) => {
         if (signal) signal.removeEventListener('abort', onAbort)
         const result = {
           exitCode: exitSignal ?? code,

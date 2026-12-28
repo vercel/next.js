@@ -3,14 +3,14 @@ import { getPrerenderOutput } from './utils'
 import type { CacheComponentsErrorsContext } from './shared.util'
 
 export function registerSyncDynamicTests(ctx: CacheComponentsErrorsContext) {
-  const { next, isTurbopack, isRspack, isDebugPrerender, prerender } = ctx
-
-  let cliOutputLength: number
-  beforeEach(() => {
-    cliOutputLength = next.cliOutput.length
-  })
+  const { next, isTurbopack, isDebugPrerender, prerender } = ctx
 
   describe('Sync Dynamic Platform', () => {
+    let cliOutputLength: number
+    beforeEach(() => {
+      cliOutputLength = next.cliOutput.length
+    })
+
     describe('With Fallback - Math.random()', () => {
       const pathname = '/sync-random-with-fallback'
 
@@ -301,7 +301,18 @@ export function registerSyncDynamicTests(ctx: CacheComponentsErrorsContext) {
     })
   })
 
-  describe('Sync Dynamic Request', () => {
+  // Keep searchParams with the platform tests to balance Webpack dev shards.
+  const split = isNextDev && !isTurbopack && !ctx.isRspack
+  registerSyncDynamicRequestTests(ctx, split ? 'searchParams' : 'all')
+}
+
+export function registerSyncDynamicRequestTests(
+  ctx: CacheComponentsErrorsContext,
+  group: 'all' | 'searchParams' | 'remaining' = 'remaining'
+) {
+  const { next, isTurbopack, isRspack, isDebugPrerender, prerender } = ctx
+
+  function registerSearchParamsTests() {
     describe('client searchParams', () => {
       const pathname = '/sync-client-search'
 
@@ -366,6 +377,20 @@ export function registerSyncDynamicTests(ctx: CacheComponentsErrorsContext) {
             `)
         })
       }
+    })
+  }
+
+  describe('Sync Dynamic Request', () => {
+    if (group !== 'remaining') {
+      registerSearchParamsTests()
+    }
+    if (group === 'searchParams') {
+      return
+    }
+
+    let cliOutputLength: number
+    beforeEach(() => {
+      cliOutputLength = next.cliOutput.length
     })
 
     describe('cookies', () => {

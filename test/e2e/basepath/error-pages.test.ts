@@ -138,10 +138,9 @@ describe('basePath', () => {
 
       await retry(async () => {
         expect(await browser.eval('window.beforeNav')).not.toEqual('hi')
+        const html = await browser.eval('document.documentElement.innerHTML')
+        expect(html).toContain('This page could not be found')
       })
-
-      const html = await browser.eval('document.documentElement.innerHTML')
-      expect(html).toContain('This page could not be found')
     })
 
     it('should 404 when manually adding basePath with router.replace', async () => {
@@ -151,10 +150,9 @@ describe('basePath', () => {
 
       await retry(async () => {
         expect(await browser.eval('window.beforeNav')).not.toEqual('hi')
+        const html = await browser.eval('document.documentElement.innerHTML')
+        expect(html).toContain('This page could not be found')
       })
-
-      const html = await browser.eval('document.documentElement.innerHTML')
-      expect(html).toContain('This page could not be found')
     })
   })
 

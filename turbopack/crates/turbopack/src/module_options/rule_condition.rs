@@ -32,6 +32,7 @@ pub enum RuleCondition {
     ResourcePathInDirectory(String),
     ResourcePathInExactDirectory(FileSystemPath),
     ContentTypeStartsWith(String),
+    ContentTypeEquals(String),
     ContentTypeEmpty,
     ResourcePathEsRegex(ReadRef<EsRegex>),
     ResourceContentEsRegex(ReadRef<EsRegex>),
@@ -255,6 +256,12 @@ impl RuleCondition {
                         return Ok(content_type
                             .as_ref()
                             .is_some_and(|ct| ct.starts_with(start.as_str())));
+                    }
+                    RuleCondition::ContentTypeEquals(expected) => {
+                        let content_type = &source.ident().await?.content_type;
+                        return Ok(content_type
+                            .as_ref()
+                            .is_some_and(|ct| ct.as_str() == expected.as_str()));
                     }
                     RuleCondition::ContentTypeEmpty => {
                         return Ok(source.ident().await?.content_type.is_none());

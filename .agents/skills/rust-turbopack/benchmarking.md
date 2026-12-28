@@ -16,9 +16,11 @@ in Turbopack crates. For render-pipeline throughput, see
   `TURBO_ENGINE_IGNORE_DIRTY=1` for every arm
   (`turbo-tasks-backend/src/database/db_versioning.rs`). Use the same env for
   base and candidate.
-- Build release bindings (`pnpm build-native-release` in `packages/next-swc`)
-  for both arms from the exact base and head SHAs. Record the SHA from the build
-  log.
+- Build release bindings for both arms from the exact base and head SHAs.
+  Follow the [native release build instructions](../../../packages/next-swc/README.md#native-release-builds)
+  for the Linux GNU Docker builder or the pinned LLVM setup on macOS arm64.
+  For an older revision without these requirements, use its usual release build
+  command. Record the SHA from each build log.
 - Build the baseline in **its own worktree**
   (`git worktree add <dir> <base-sha>`), never in the checkout you're editing:
   cargo compiles whatever is on disk at that moment. Don't share

@@ -94,6 +94,7 @@ class NextRootCommand extends Command {
       const commandName = event.name()
       const defaultEnv =
         commandName === 'dev' ||
+        commandName === 'experimental-request-insights' ||
         (commandName === 'internal' &&
           actionCommand.name() === 'browser-warnings')
           ? 'development'

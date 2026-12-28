@@ -5,6 +5,9 @@ import {
   useTempDir,
 } from './utils'
 
+// Cold `npm install` on a fresh CI runner can exceed Jest's default 60s timeout.
+jest.setTimeout(180_000)
+
 describe('create-next-app --example', () => {
   let nextTgzFilename: string
 

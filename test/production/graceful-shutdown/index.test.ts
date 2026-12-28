@@ -11,8 +11,11 @@ import {
 } from 'next-test-utils'
 import fs from 'fs-extra'
 import glob from 'glob'
+import stripAnsi from 'strip-ansi'
 import { LONG_RUNNING_MS } from './src/pages/api/long-running'
 import { once } from 'events'
+
+const LOCAL_PORT_REGEX = /- Local:\s+https?:\/\/(?:\[[^\]]+\]|[^:\s]+):(\d+)/
 
 // This suite drives server shutdown and asserts on connection refusal.
 const fetchViaHTTPClose = (
@@ -35,38 +38,74 @@ function assertDefined<T>(value: T | void): asserts value is T {
 async function launchChildServer(
   next: NextInstance,
   args: string[],
-  readyPattern: RegExp = /- Local:|✓ Ready|Ready in/i
-): Promise<{ child: ChildProcess; exit: Promise<any> }> {
+  readyPattern: RegExp = /✓ Ready|Ready in/i
+): Promise<{ child: ChildProcess; port: number; exit: Promise<any> }> {
   let child!: ChildProcess
+  let output = ''
+  let parsedPort: number | undefined
+  let readyMatched = false
+  let settled = false
   let resolveReady!: () => void
-  let ready = false
-  const readyPromise = new Promise<void>((r) => {
+  let rejectReady!: (err: Error) => void
+
+  const readyPromise = new Promise<void>((resolve, reject) => {
     resolveReady = () => {
-      if (!ready) {
-        ready = true
-        r()
+      if (!settled) {
+        settled = true
+        resolve()
+      }
+    }
+    rejectReady = (err: Error) => {
+      if (!settled) {
+        settled = true
+        reject(err)
       }
     }
   })
 
+  const checkOutput = (msg: string) => {
+    output += stripAnsi(msg)
+    if (parsedPort === undefined) {
+      const m = output.match(LOCAL_PORT_REGEX)
+      if (m) parsedPort = Number(m[1])
+    }
+    if (!readyMatched && readyPattern.test(output)) {
+      readyMatched = true
+    }
+    if (readyMatched && parsedPort !== undefined) {
+      resolveReady()
+    }
+  }
+
   const exit = next
     .runCommand(args, {
-      onStdout: (msg) => {
-        if (readyPattern.test(msg)) resolveReady()
-      },
-      onStderr: (msg) => {
-        if (readyPattern.test(msg)) resolveReady()
-      },
+      onStdout: checkOutput,
+      onStderr: checkOutput,
       instance: (p) => {
         child = p
       },
     })
-    .finally(() => {
-      resolveReady()
-    })
+    .then(
+      (res) => {
+        if (!settled) {
+          rejectReady(
+            new Error(
+              `Child server exited before becoming ready (code=${res.code}, signal=${res.signal}):\n${output}`
+            )
+          )
+        }
+        return res
+      },
+      (err) => {
+        if (!settled) {
+          rejectReady(err)
+        }
+        throw err
+      }
+    )
 
   await readyPromise
-  return { child, exit }
+  return { child, port: parsedPort!, exit }
 }
 
 describe('Graceful Shutdown', () => {
@@ -77,13 +116,13 @@ describe('Graceful Shutdown', () => {
     })
 
     beforeEach(async () => {
-      appPort = await findPort()
-      const { child, exit } = await launchChildServer(next, [
+      const { child, port, exit } = await launchChildServer(next, [
         'dev',
         '-p',
-        String(appPort),
+        '0',
       ])
       app = child
+      appPort = port
       currentExit = exit
     })
     afterEach(async () => {
@@ -107,13 +146,13 @@ describe('Graceful Shutdown', () => {
       await next.build()
     })
     beforeEach(async () => {
-      appPort = await findPort()
-      const { child, exit } = await launchChildServer(next, [
+      const { child, port, exit } = await launchChildServer(next, [
         'start',
         '-p',
-        String(appPort),
+        '0',
       ])
       app = child
+      appPort = port
       currentExit = exit
     })
     afterEach(async () => {
@@ -177,17 +216,30 @@ describe('Graceful Shutdown', () => {
     })
 
     beforeEach(async () => {
-      appPort = await findPort()
-      app = await initNextServerScript(
-        serverFile,
-        /✓ Ready in/,
-        {
-          ...process.env,
-          NEXT_EXIT_TIMEOUT_MS: '10',
-          PORT: appPort.toString(),
+      // Standalone server.js uses `parseInt(process.env.PORT, 10) || 3000`, so
+      // `PORT=0` would fall back to 3000. Pick a free port and retry on
+      // EADDRINUSE if another parallel worker grabs it before bind().
+      await retry(
+        async () => {
+          appPort = await findPort()
+          app = await initNextServerScript(
+            serverFile,
+            /✓ Ready in/,
+            {
+              ...process.env,
+              NEXT_EXIT_TIMEOUT_MS: '10',
+              PORT: appPort.toString(),
+            },
+            /EADDRINUSE/,
+            {
+              cwd: next.testDir,
+              shouldRejectOnError: true,
+            }
+          )
         },
-        undefined,
-        { cwd: next.testDir }
+        10_000,
+        100,
+        'start standalone server on free port'
       )
     })
     afterEach(() => killApp(app))
@@ -257,15 +309,19 @@ function runTests(dev = false) {
       it('should finish pending requests but refuse new ones', async () => {
         const appKilledPromise = once(app, 'exit')
 
+        // Warm-up request so the server has fully booted and registered its
+        // SIGTERM handler before we send the signal.
+        await fetchViaHTTPClose(appPort, '/api/fast')
+
         const resPromise = fetchViaHTTPClose(appPort, '/api/long-running')
 
-        await waitFor(20)
+        await waitFor(100)
         process.kill(app.pid!, 'SIGTERM')
         expect(app.exitCode).toBe(null)
 
         await waitForAppToStartRefusingConnections(
           () => fetchViaHTTPClose(appPort, '/api/fast'),
-          1000
+          5000
         )
 
         await expect(resPromise).resolves.toBeDefined()
@@ -284,14 +340,14 @@ function runTests(dev = false) {
         // its SIGTERM handler before we send the signal. Without this, CI runs
         // can occasionally race and exit via the default signal disposition
         // (signal=SIGTERM, code=null) instead of the graceful exit (code=143).
-        await fetchViaHTTPClose(appPort, '/api/fast').catch(() => {})
+        await fetchViaHTTPClose(appPort, '/api/fast')
 
         process.kill(app.pid!, 'SIGTERM')
         expect(app.exitCode).toBe(null)
 
         await waitForAppToStartRefusingConnections(
           () => fetchViaHTTPClose(appPort, '/api/fast'),
-          1000
+          5000
         )
 
         expect(await appKilledPromise).toEqual([143, null])

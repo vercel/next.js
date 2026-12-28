@@ -139,7 +139,8 @@ pub async fn cjs_resolve_source(
         .to_resolved()
         .await?;
     let origin_path = origin_ref.origin_path();
-    let result = resolve(origin_path.parent(), ty.clone(), request, options);
+    // Not `?`: a failed resolve is reported by `handle_resolve_source_error` below.
+    let result = resolve(origin_path.parent(), ty.clone(), request, options).await;
 
     handle_resolve_source_error(
         result,

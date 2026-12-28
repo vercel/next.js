@@ -204,11 +204,6 @@ describe('Prefetching Links in viewport', () => {
     try {
       browser = await next.browser('/', { baseUrl: proxyPort })
       await browser.elementByCss('button').click()
-      await waitFor(2 * 1000)
-
-      const links = await browser.elementsByCss('link[rel=prefetch]')
-      let foundFirst = false
-      let foundAnother = false
 
       let chunkFirst = getClientBuildManifestLoaderChunkUrlPath(
         next.testDir,
@@ -219,13 +214,19 @@ describe('Prefetching Links in viewport', () => {
         '/another'
       )
 
-      for (const link of links) {
-        const href = await link.getAttribute('href')
-        if (href.includes(chunkAnother)) foundAnother = true
-        if (href.includes(chunkFirst)) foundFirst = true
-      }
-      expect(foundFirst).toBe(true)
-      expect(foundAnother).toBe(true)
+      await retry(async () => {
+        const links = await browser.elementsByCss('link[rel=prefetch]')
+        let foundFirst = false
+        let foundAnother = false
+
+        for (const link of links) {
+          const href = await link.getAttribute('href')
+          if (href.includes(chunkAnother)) foundAnother = true
+          if (href.includes(chunkFirst)) foundFirst = true
+        }
+        expect(foundFirst).toBe(true)
+        expect(foundAnother).toBe(true)
+      })
     } finally {
       if (browser) await browser.close()
     }
@@ -335,8 +336,9 @@ describe('Prefetching Links in viewport', () => {
 
       expect(await hasAnotherScript()).toBe(false)
       await browser.elementByCss('#link-another').moveTo()
-      await waitFor(2 * 1000)
-      expect(await hasAnotherScript()).toBe(true)
+      await retry(async () => {
+        expect(await hasAnotherScript()).toBe(true)
+      })
     } finally {
       if (browser) await browser.close()
     }
@@ -371,12 +373,13 @@ describe('Prefetching Links in viewport', () => {
       const hrefs = await browser.eval(`Object.keys(window.next.router.sdc)`)
       expect(hrefs.map((href) => new URL(href).pathname)).toEqual([])
       await browser.elementByCss('#link-ssg').moveTo()
-      await waitFor(2 * 1000)
-      expect(await hasSsgScript()).toBe(true)
-      const hrefs2 = await browser.eval(`Object.keys(window.next.router.sdc)`)
-      expect(hrefs2.map((href) => new URL(href).pathname)).toEqual([
-        `/_next/data/${buildId}/ssg/basic.json`,
-      ])
+      await retry(async () => {
+        expect(await hasSsgScript()).toBe(true)
+        const hrefs2 = await browser.eval(`Object.keys(window.next.router.sdc)`)
+        expect(hrefs2.map((href) => new URL(href).pathname)).toEqual([
+          `/_next/data/${buildId}/ssg/basic.json`,
+        ])
+      })
     } finally {
       if (browser) await browser.close()
     }
@@ -534,9 +537,10 @@ describe('Prefetching Links in viewport', () => {
       }
       window.next.router.push('/not-de-duped')
     })()`)
-    await waitFor(2 * 1000)
-    const calledPrefetch = await browser.eval(`window.calledPrefetch`)
-    expect(calledPrefetch).toBe(true)
+    await retry(async () => {
+      const calledPrefetch = await browser.eval(`window.calledPrefetch`)
+      expect(calledPrefetch).toBe(true)
+    })
   })
 
   it('should correctly omit pre-generated dynamic pages from SSG manifest', async () => {
@@ -561,42 +565,44 @@ describe('Prefetching Links in viewport', () => {
 
   it('should prefetch data files', async () => {
     const browser = await next.browser('/ssg/fixture', { baseUrl: proxyPort })
-    await waitFor(2 * 1000)
 
-    const hrefs = await browser.eval(`Object.keys(window.next.router.sdc)`)
-    hrefs.sort()
+    await retry(async () => {
+      const hrefs = await browser.eval(`Object.keys(window.next.router.sdc)`)
+      hrefs.sort()
 
-    expect(hrefs.map((href) => new URL(href).pathname)).toEqual([
-      `/_next/data/${buildId}/ssg/basic.json`,
-      `/_next/data/${buildId}/ssg/catch-all/foo.json`,
-      `/_next/data/${buildId}/ssg/catch-all/foo/bar.json`,
-      `/_next/data/${buildId}/ssg/catch-all/one.json`,
-      `/_next/data/${buildId}/ssg/catch-all/one/two.json`,
-      `/_next/data/${buildId}/ssg/dynamic-nested/foo/bar.json`,
-      `/_next/data/${buildId}/ssg/dynamic-nested/one/two.json`,
-      `/_next/data/${buildId}/ssg/dynamic/one.json`,
-      `/_next/data/${buildId}/ssg/dynamic/two.json`,
-    ])
+      expect(hrefs.map((href) => new URL(href).pathname)).toEqual([
+        `/_next/data/${buildId}/ssg/basic.json`,
+        `/_next/data/${buildId}/ssg/catch-all/foo.json`,
+        `/_next/data/${buildId}/ssg/catch-all/foo/bar.json`,
+        `/_next/data/${buildId}/ssg/catch-all/one.json`,
+        `/_next/data/${buildId}/ssg/catch-all/one/two.json`,
+        `/_next/data/${buildId}/ssg/dynamic-nested/foo/bar.json`,
+        `/_next/data/${buildId}/ssg/dynamic-nested/one/two.json`,
+        `/_next/data/${buildId}/ssg/dynamic/one.json`,
+        `/_next/data/${buildId}/ssg/dynamic/two.json`,
+      ])
+    })
   })
 
   it('should prefetch data files when mismatched', async () => {
     const browser = await next.browser('/ssg/fixture/mismatch', {
       baseUrl: proxyPort,
     })
-    await waitFor(2 * 1000)
 
-    const hrefs = await browser.eval(`Object.keys(window.next.router.sdc)`)
-    hrefs.sort()
+    await retry(async () => {
+      const hrefs = await browser.eval(`Object.keys(window.next.router.sdc)`)
+      hrefs.sort()
 
-    expect(hrefs.map((href) => new URL(href).pathname)).toEqual([
-      `/_next/data/${buildId}/ssg/catch-all/foo.json`,
-      `/_next/data/${buildId}/ssg/catch-all/foo/bar.json`,
-      `/_next/data/${buildId}/ssg/catch-all/one.json`,
-      `/_next/data/${buildId}/ssg/catch-all/one/two.json`,
-      `/_next/data/${buildId}/ssg/dynamic-nested/foo/bar.json`,
-      `/_next/data/${buildId}/ssg/dynamic-nested/one/two.json`,
-      `/_next/data/${buildId}/ssg/dynamic/one.json`,
-      `/_next/data/${buildId}/ssg/dynamic/two.json`,
-    ])
+      expect(hrefs.map((href) => new URL(href).pathname)).toEqual([
+        `/_next/data/${buildId}/ssg/catch-all/foo.json`,
+        `/_next/data/${buildId}/ssg/catch-all/foo/bar.json`,
+        `/_next/data/${buildId}/ssg/catch-all/one.json`,
+        `/_next/data/${buildId}/ssg/catch-all/one/two.json`,
+        `/_next/data/${buildId}/ssg/dynamic-nested/foo/bar.json`,
+        `/_next/data/${buildId}/ssg/dynamic-nested/one/two.json`,
+        `/_next/data/${buildId}/ssg/dynamic/one.json`,
+        `/_next/data/${buildId}/ssg/dynamic/two.json`,
+      ])
+    })
   })
 })

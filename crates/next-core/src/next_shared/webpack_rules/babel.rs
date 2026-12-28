@@ -288,7 +288,8 @@ pub async fn detect_react_compiler_target(
         ReferenceType::CommonJs(CommonJsReferenceSubType::Undefined),
         Request::parse(Pattern::Constant(rcstr!("react/package.json"))),
         node_cjs_resolve_options(),
-    );
+    )
+    .await?;
 
     let Some(source) = react_pkg_result.await?.first_source() else {
         return Ok(None);
@@ -366,7 +367,8 @@ pub async fn resolve_babel_plugin_react_compiler(
             BABEL_PLUGIN_REACT_COMPILER_PACKAGE_JSON.clone(),
         )),
         node_cjs_resolve_options(),
-    );
+    )
+    .await?;
     let Some(source) = babel_plugin_result.await?.first_source() else {
         BabelPluginReactCompilerResolutionIssue {
             failed_resolution: BABEL_PLUGIN_REACT_COMPILER.clone(),

@@ -378,6 +378,16 @@ export class IncrementalCache implements IncrementalCacheType {
     tags: string | string[],
     durations?: { expire?: number }
   ): Promise<void> {
+    // Notify router-server's in-process static-route index across bundle
+    // boundaries via globalThis (compiled route modules and router-server do
+    // not share module-level singletons) so tagged routes stop serving stale
+    // build-time HTML/body fast paths immediately.
+    ;(
+      globalThis as Record<
+        symbol,
+        { onRevalidateTag?: (t: string | string[]) => void }
+      >
+    )[Symbol.for('next.staticRouteInvalidator')]?.onRevalidateTag?.(tags)
     return this.cacheHandler?.revalidateTag(tags, durations)
   }
 
@@ -812,6 +822,14 @@ export class IncrementalCache implements IncrementalCacheType {
   ): Promise<void> {
     if ('kind' in ctx && ctx.kind === IncrementalCacheKind.IMAGE) {
       throw new InvariantError('Images must use the image optimizer cache')
+    }
+    if (data?.kind !== CachedRouteKind.FETCH) {
+      // Evict this pathname from router-server's static-route fast index via
+      // globalThis (bridging separate compiled route-module and router-server
+      // module graphs) so regenerated pages/routes serve the updated cache.
+      ;(globalThis as Record<symbol, { onSet?: (p: string) => void }>)[
+        Symbol.for('next.staticRouteInvalidator')
+      ]?.onSet?.(pathname)
     }
     // Even if we otherwise disable caching for testMode or if no fetchCache is
     // configured we still always stash results in the resume data cache if one

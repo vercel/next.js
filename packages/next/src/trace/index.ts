@@ -5,7 +5,7 @@ import {
   getTraceEvents,
   initializeTraceState,
   recordTraceEvents,
-  Span,
+  type Span,
   SpanStatus,
   hrtimeToEpochNanoseconds,
 } from './trace'
@@ -20,7 +20,7 @@ export {
   hrtimeToEpochNanoseconds,
   initializeTraceState,
   recordTraceEvents,
-  Span,
+  type Span,
   setGlobal,
   SpanStatus,
 }

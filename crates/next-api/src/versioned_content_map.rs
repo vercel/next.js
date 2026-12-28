@@ -5,7 +5,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use turbo_frozenmap::FrozenSet;
 use turbo_rcstr::RcStr;
 use turbo_tasks::{
-    FxIndexSet, GcRoot, NonLocalValue, OperationValue, OperationVc, ResolvedVc, State,
+    FxIndexSet, GcRoot, NonLocalValue, OperationValue, OperationVc, ResolvedVc, TransientState,
     TryFlatJoinIterExt, TryJoinIterExt, Vc, debug::ValueDebugFormat, turbo_tasks, turbobail,
 };
 use turbo_tasks_fs::{FileContent, FileSystemPath};
@@ -71,17 +71,18 @@ pub struct VersionedContentMap {
     // TODO: turn into a bi-directional multimap, ExpandedOutputAssets ->
     // FxIndexSet<FileSystemPath>
 
-    // Because the cell is not serialized, these `State`s -- and the sets of invalidators
-    // registered on them by `State::get` -- start out empty in every new session. A task that
-    // restores clean would therefore serve stale entries forever, since it never re-runs and so
-    // never re-registers its invalidator. Every `#[turbo_tasks::function]` that touches these
+    // Because the cell is not serialized, these `TransientState`s -- and the sets of invalidators
+    // registered on them by `TransientState::get` -- start out empty in every new session. A task
+    // that restores clean would therefore serve stale entries forever, since it never re-runs and
+    // so never re-registers its invalidator. Every `#[turbo_tasks::function]` that touches these
     // must be `session_dependent` so it re-executes once per session and rebuilds that wiring.
+    // `TransientState::get` panics otherwise.
     //
-    // Keep those accesses inside this file. A plain `async fn` helper reading a `State` runs in
-    // its *caller's* task frame, which silently pushes the `session_dependent` obligation onto
-    // every transitive caller.
-    map_path_to_op: State<PathToOutputOperation>,
-    map_op_to_compute_entry: State<OutputOperationToComputeEntry>,
+    // Keep those accesses inside this file. A plain `async fn` helper reading a `TransientState`
+    // runs in its *caller's* task frame, which silently pushes the `session_dependent` obligation
+    // onto every transitive caller.
+    map_path_to_op: TransientState<PathToOutputOperation>,
+    map_op_to_compute_entry: TransientState<OutputOperationToComputeEntry>,
 }
 
 impl VersionedContentMap {
@@ -89,8 +90,8 @@ impl VersionedContentMap {
     // should be a singleton for each project.
     pub fn new() -> ResolvedVc<Self> {
         VersionedContentMap {
-            map_path_to_op: State::new(PathToOutputOperation(FxHashMap::default())),
-            map_op_to_compute_entry: State::new(FxHashMap::default()),
+            map_path_to_op: TransientState::new(PathToOutputOperation(FxHashMap::default())),
+            map_op_to_compute_entry: TransientState::new(FxHashMap::default()),
         }
         .resolved_cell()
     }
@@ -119,7 +120,7 @@ impl VersionedContentMap {
         entry_paths: FrozenSet<RcStr>,
     ) -> Result<Vc<ServerHmrChunkLists>> {
         let this = self.await?;
-        // `State::get` returns a lock guard, which can't be held across the
+        // `TransientState::get` returns a lock guard, which can't be held across the
         // awaits below, so snapshot the keys and release it.
         let paths: Vec<FileSystemPath> = {
             let map = &this.map_path_to_op.get().0;

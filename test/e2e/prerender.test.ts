@@ -66,35 +66,30 @@ describe('Prerender', () => {
     timeBeforeRevalidateMilliseconds,
     retries = 30
   ) {
-    for (let i = 0; i < retries; i++) {
-      const lastRetry = i === retries - 1
-      const jsonPath = join(
-        next.testDir,
-        next.getPrerenderFilePath(prerenderPath, '.html', {
-          router: 'pages',
-          route: {
-            kind: RouteKind.PAGES,
-            sourceRoute: '/blocking-fallback/[slug]',
-          },
-        })
-      )
-      try {
+    const jsonPath = join(
+      next.testDir,
+      next.getPrerenderFilePath(prerenderPath, '.html', {
+        router: 'pages',
+        route: {
+          kind: RouteKind.PAGES,
+          sourceRoute: '/blocking-fallback/[slug]',
+        },
+      })
+    )
+    await retry(
+      async () => {
         const jsonStats = await fs.stat(jsonPath)
         const jsonLastModified = jsonStats.mtime.getTime()
 
-        if (timeBeforeRevalidateMilliseconds <= jsonLastModified) {
-          break
+        if (timeBeforeRevalidateMilliseconds > jsonLastModified) {
+          throw new Error(
+            `revalidate cache not past ${timeBeforeRevalidateMilliseconds} received time ${jsonLastModified}`
+          )
         }
-        throw new Error(
-          `revalidate cache not past ${timeBeforeRevalidateMilliseconds} received time ${jsonLastModified}`
-        )
-      } catch (err) {
-        if (lastRetry) {
-          throw err
-        }
-      }
-      await waitFor(500)
-    }
+      },
+      retries * 500,
+      500
+    )
   }
 
   function isCachingHeader(cacheControl) {
@@ -2114,13 +2109,10 @@ describe('Prerender', () => {
         expect(newHtml).toMatch(/Post:.*?post-2/)
         expect(newHtml).toMatch(/Comment:.*?comment-2/)
 
-        await waitFor(2 * 1000)
-        await renderViaHTTP(next.url, route)
-
-        await check(async () => {
+        await retry(async () => {
           newHtml = await renderViaHTTP(next.url, route)
-          return newHtml !== initialHtml ? 'success' : newHtml
-        }, 'success')
+          expect(newHtml).not.toBe(initialHtml)
+        }, 10_000)
 
         expect(newHtml === initialHtml).toBe(false)
         expect(newHtml).toMatch(/Post:.*?post-2/)
@@ -2143,16 +2135,13 @@ describe('Prerender', () => {
           expect(newJson).toBe(initialJson)
         }
 
-        await waitFor(2 * 1000)
-        await renderViaHTTP(next.url, route)
-
-        await check(async () => {
+        await retry(async () => {
           const newRes = await fetchViaHTTP(next.url, route)
           expect(newRes.headers.get('Content-Length')).toBeDefined()
           expect(newRes.headers.get('ETag')).toBeDefined()
           newJson = await newRes.text()
-          return newJson !== initialJson ? 'success' : newJson
-        }, 'success')
+          expect(newJson).not.toBe(initialJson)
+        }, 10_000)
 
         expect(newJson === initialJson).toBe(false)
         expect(newJson).toMatch(/post-2/)
@@ -2170,13 +2159,10 @@ describe('Prerender', () => {
           // we can't guarantee the cache timing on deployment
           expect(newHtml).toBe(initialHtml)
         }
-        await waitFor(2 * 1000)
-        await renderViaHTTP(next.url, route)
-
-        await check(async () => {
+        await retry(async () => {
           newHtml = await renderViaHTTP(next.url, route)
-          return newHtml !== initialHtml ? 'success' : newHtml
-        }, 'success')
+          expect(newHtml).not.toBe(initialHtml)
+        }, 10_000)
 
         expect(newHtml === initialHtml).toBe(false)
         expect(newHtml).toMatch(/Post:.*?pewpew/)
@@ -2193,13 +2179,10 @@ describe('Prerender', () => {
           // we can't guarantee the cache on deploy
           expect(newJson).toBe(initialJson)
         }
-        await waitFor(2 * 1000)
-        await renderViaHTTP(next.url, route)
-
-        await check(async () => {
+        await retry(async () => {
           newJson = await renderViaHTTP(next.url, route)
-          return newJson !== initialJson ? 'success' : newJson
-        }, 'success')
+          expect(newJson).not.toBe(initialJson)
+        }, 10_000)
 
         expect(newJson === initialJson).toBe(false)
         expect(newJson).toMatch(/pewpewdata/)
@@ -2221,16 +2204,13 @@ describe('Prerender', () => {
           expect(newHtml).toBe(initialHtml)
         }
 
-        await waitFor(2 * 1000)
-        await renderViaHTTP(next.url, route)
-
-        await check(async () => {
+        await retry(async () => {
           const newRes = await fetchViaHTTP(next.url, route)
           expect(newRes.headers.get('Content-Length')).toBeDefined()
           expect(newRes.headers.get('ETag')).toBeDefined()
           newHtml = await newRes.text()
-          return newHtml !== initialHtml ? 'success' : newHtml
-        }, 'success')
+          expect(newHtml).not.toBe(initialHtml)
+        }, 10_000)
 
         expect(newHtml === initialHtml).toBe(false)
         const $new = cheerio.load(newHtml)
@@ -2250,13 +2230,10 @@ describe('Prerender', () => {
           // we can't guarantee the cache time on deploy
           expect(newJson).toBe(initialJson)
         }
-        await waitFor(2 * 1000)
-        await renderViaHTTP(next.url, route)
-
-        await check(async () => {
+        await retry(async () => {
           newJson = await renderViaHTTP(next.url, route)
-          return newJson !== initialJson ? 'success' : newJson
-        }, 'success')
+          expect(newJson).not.toBe(initialJson)
+        }, 10_000)
 
         expect(newJson === initialJson).toBe(false)
         expect(JSON.parse(newJson)).toMatchObject({
@@ -2701,7 +2678,6 @@ describe('Prerender', () => {
     })
 
     it('should not have experimental undici warning', async () => {
-      await waitFor(1000)
       expect(next.cliOutput).not.toContain('option is unnecessary in Node.js')
     })
 

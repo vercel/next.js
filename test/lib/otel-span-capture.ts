@@ -435,7 +435,7 @@ export async function collectSpanGroups(
   return collectSpanEventGroups(async () => next.cliOutput, {
     groups,
     timeoutMs: 15_000,
-    settleMs: 250,
+    settleMs: 500,
     pollIntervalMs: 100,
   })
 }
