@@ -430,6 +430,8 @@ To trust a private certificate authority for outgoing requests from the server, 
 
 The certificate files are read once when the server starts. Restart the server after renewing a certificate.
 
+These options apply only to `next start`. The generated `server.js` entrypoint for `output: 'standalone'` does not accept them. The built-in HTTPS listener uses HTTP/1.1 and does not support Switchyard.
+
 ### Configuring a timeout for downstream proxies
 
 When deploying Next.js behind a downstream proxy (e.g. a load-balancer like AWS ELB/ALB), it's important to configure Next's underlying HTTP server with [keep-alive timeouts](https://nodejs.org/api/http.html#http_server_keepalivetimeout) that are _larger_ than the downstream proxy's timeouts. Otherwise, once a keep-alive timeout is reached for a given TCP connection, Node.js will immediately terminate that connection without notifying the downstream proxy. This results in a proxy error whenever it attempts to reuse a connection that Node.js has already terminated.
