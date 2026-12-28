@@ -191,7 +191,9 @@ export default nextConfig
 
 #### For ESM Projects
 
-When `"type"` is set to `"module"` in `package.json`, your project uses ESM. Learn more about this setting [in the Node.js docs](https://nodejs.org/api/packages.html#type). In this case, you can write `next.config.ts` directly with ESM syntax.
+Setting `"type": "module"` in `package.json` tells [Node.js](https://nodejs.org/api/packages.html#type) to treat `next.config.ts` as an ES module. You still need `--experimental-next-config-strip-types` for Next.js to load it with the native TypeScript resolver.
+
+`next typegen` does not accept this flag. If your config uses top-level `await`, use `next.config.mts` with native TypeScript support enabled in Node.js.
 
 > **Good to know**: When using `"type": "module"` in your `package.json`, all `.js` and `.ts` files in your project are treated as ESM modules by default. You may need to rename files with CommonJS syntax to `.cjs` or `.cts` extensions if needed.
 
