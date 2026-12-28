@@ -54,6 +54,7 @@
     // Build artifacts and generated files
     ".next/",
     ".turbo/",
+    ".vercel-ci-cache/",
     "_next/",
     "__tmp__/",
     "dist/",

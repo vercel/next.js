@@ -69,7 +69,7 @@ Upgrade reminders emitted by this project's installed Next.js CLI during `next d
 <!-- END:nextjs-agent-upgrade -->
 ```
 
-Setting `experimental.agentUpgrade: false` removes this block on the next `next dev` run. Documentation rules (`agentRules`) and feedback instructions (`experimental.agentFeedback`) remain independent. `create-next-app` includes the upgrade block for new apps using the default `security` policy.
+Setting `experimental.agentUpgrade: false` removes this block on the next `next dev` run. Documentation rules (`agentRules`) and feedback instructions (`agentFeedback`) work independently. `create-next-app` includes the upgrade block for new apps using the default `security` policy.
 
 Reminders require the installed Next.js version to support `experimental.agentUpgrade`. Running the current canary upgrade CLI does not add reminders to an older installation.
 

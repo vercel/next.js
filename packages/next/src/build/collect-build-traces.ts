@@ -1,7 +1,7 @@
 import type { FunctionsConfigManifest } from './index'
 // Import cpu-profile to start profiling early if enabled
 import '../server/lib/cpu-profile'
-import { Span } from '../trace'
+import { trace, type Span } from '../trace'
 import type { NextConfigComplete } from '../server/config-shared'
 
 import {
@@ -28,6 +28,11 @@ import type { RoutesUsingEdgeRuntime } from './utils'
 import { getPrerenderManifestRoutePath } from '../shared/lib/page-path/prerender-manifest-route-path'
 
 const debug = debugOriginal('next:build:build-traces')
+
+// End-anchored check so `makeIgnoreFn`'s substring matching (`contains: true`)
+// does not accidentally exclude runtime files like `cache.d.mts.js`.
+export const isDeclarationFile = (pathname: string) =>
+  /\.d\.[cm]?ts$/.test(pathname)
 
 export const makeIgnoreFn = (root: string, ignores: string[]) => {
   // pre compile the ignore globs
@@ -100,7 +105,7 @@ export async function collectBuildTraces({
   distDir,
   edgeRuntimeRoutes,
   staticPages,
-  nextBuildSpan = new Span({ name: 'build' }),
+  nextBuildSpan = trace('build'),
   buildTraceContext,
   outputFileTracingRoot,
 }: {
@@ -294,7 +299,6 @@ export async function collectBuildTraces({
       const serverIgnores = [
         ...sharedIgnores,
         '**/node_modules/react{,-dom,-dom-server-turbopack}/**/*.development.js',
-        '**/*.d.ts',
         '**/*.map',
         '**/next/dist/pages/**/*',
         ...(ciEnvironment.hasNextSupport
@@ -313,7 +317,9 @@ export async function collectBuildTraces({
               '**/node_modules/@next/safe-image-optimization*/**/*',
             ]),
       ].filter(nonNullable)
-      const serverIgnoreFn = makeIgnoreFn(root, serverIgnores)
+      const serverGlobIgnoreFn = makeIgnoreFn(root, serverIgnores)
+      const serverIgnoreFn = (pathname: string) =>
+        isDeclarationFile(pathname) || serverGlobIgnoreFn(pathname)
 
       const minimalServerIgnores = [
         ...serverIgnores,
@@ -321,7 +327,9 @@ export async function collectBuildTraces({
         '**/next/dist/server/web/sandbox/**/*',
         '**/next/dist/server/post-process.js',
       ]
-      const minimalServerIgnoreFn = makeIgnoreFn(root, minimalServerIgnores)
+      const minimalServerGlobIgnoreFn = makeIgnoreFn(root, minimalServerIgnores)
+      const minimalServerIgnoreFn = (pathname: string) =>
+        isDeclarationFile(pathname) || minimalServerGlobIgnoreFn(pathname)
 
       const routesIgnores = [
         ...sharedIgnores,

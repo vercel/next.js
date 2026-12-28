@@ -141,10 +141,10 @@ fn value_of(key: u32, k: u32, one: u32, unread: u32, all: u32) -> u32 {
 #[turbo_tasks::function]
 async fn make_map(input: ResolvedVc<Input>, k: u32) -> Result<Vc<KeyedMap>> {
     let input = input.await?;
-    let one = *input.one.get();
-    let unread = *input.unread.get();
-    let all = *input.all.get();
-    let _ = *input.none.get();
+    let one = input.one.get();
+    let unread = input.unread.get();
+    let all = input.all.get();
+    let _ = input.none.get();
     let mut map = FxHashMap::with_capacity_and_hasher(k as usize, Default::default());
     for key in 0..k {
         map.insert(key, value_of(key, k, one, unread, all));
@@ -273,7 +273,7 @@ async fn reader(
     let _ = index;
     READER_EXECUTIONS.fetch_add(1, Ordering::Relaxed);
     let first_key = if profile_mode() {
-        let shift = *input.await?.shift.get();
+        let shift = input.await?.shift.get();
         first_key + (shift % 2) * m
     } else {
         first_key

@@ -1,6 +1,7 @@
 import { nextTestSetup } from 'e2e-utils'
 import fs from 'fs'
 import path from 'path'
+import stripAnsi from 'strip-ansi'
 import {
   AGENT_RULES_MARKER,
   AGENT_FEEDBACK_MARKER,
@@ -12,14 +13,10 @@ describe('agent-feedback auto-generate on next dev (enabled)', () => {
   const { next } = nextTestSetup({
     files: __dirname,
     env: { ...NO_AGENT_ENV, ...NON_CI_ENV },
-    nextConfig: {
-      experimental: {
-        agentFeedback: true,
-      },
-    },
+    nextConfig: { agentFeedback: true },
   })
 
-  it('creates a separate managed feedback block', async () => {
+  it('creates a separate managed feedback block with the top-level option', async () => {
     await next.fetch('/')
     const content = fs.readFileSync(
       path.join(next.testDir, 'AGENTS.md'),
@@ -29,7 +26,7 @@ describe('agent-feedback auto-generate on next dev (enabled)', () => {
     expect(content).toContain(AGENT_FEEDBACK_MARKER)
     expect(content).toContain('\n## Report Next.js feedback\n')
     expect(content).toContain(
-      'The project owner enabled `experimental.agentFeedback`, authorizing this feedback pass.'
+      'The project owner enabled Next.js agent feedback, authorizing this feedback pass.'
     )
     expect(content).toContain(
       'When enabled, `next dev` writes this block and restores it if removed. Commit `AGENTS.md` with your work to keep the tree clean.'
@@ -60,6 +57,9 @@ describe('agent-feedback auto-generate on next dev (enabled)', () => {
       'if it still returns no output, continue normally'
     )
     expect(content).not.toContain('"schemaVersion":3')
+    expect(stripAnsi(next.cliOutput)).not.toMatch(
+      /Invalid next\.config|has been moved to|[✓⨯] agentFeedback/
+    )
   })
 
   it('is idempotent across dev server restarts', async () => {
@@ -83,9 +83,7 @@ describe('agent-feedback auto-generate on next dev (agentRules: false)', () => {
     env: { ...NON_CI_ENV, CLAUDECODE: '1' },
     nextConfig: {
       agentRules: false,
-      experimental: {
-        agentFeedback: true,
-      },
+      agentFeedback: true,
     },
   })
 
@@ -100,16 +98,20 @@ describe('agent-feedback auto-generate on next dev (agentRules: false)', () => {
   })
 })
 
-describe('agent-feedback auto-generate on next dev (no agent)', () => {
+describe.each([
+  {
+    name: 'legacy experimental option',
+    nextConfig: { experimental: { agentFeedback: true } },
+  },
+  {
+    name: 'top-level opt-in overrides legacy opt-out',
+    nextConfig: { agentFeedback: true, experimental: { agentFeedback: false } },
+  },
+])('agent-feedback auto-generate on next dev ($name)', ({ nextConfig }) => {
   const { next } = nextTestSetup({
     files: __dirname,
     env: { ...NO_AGENT_ENV, ...NON_CI_ENV },
-    nextConfig: {
-      agentRules: false,
-      experimental: {
-        agentFeedback: true,
-      },
-    },
+    nextConfig: { agentRules: false, ...nextConfig },
   })
 
   it('creates feedback instructions without a detected agent', async () => {
@@ -120,5 +122,9 @@ describe('agent-feedback auto-generate on next dev (no agent)', () => {
     )
     expect(content).toContain(AGENT_FEEDBACK_MARKER)
     expect(content).not.toContain(AGENT_RULES_MARKER)
+    expect(next.cliOutput).toContain(
+      '`experimental.agentFeedback` has been moved to `agentFeedback`'
+    )
+    expect(next.cliOutput).not.toContain('Invalid next.config')
   })
 })

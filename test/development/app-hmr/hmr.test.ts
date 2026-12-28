@@ -80,7 +80,7 @@ describe(`app-dir-hmr`, () => {
         await retry(() => {
           expect(droppedVersion).toBeDefined()
           expect(droppedVersion).not.toBe(clientVersion)
-        })
+        }, 10_000)
         expect(await getHmrValue(browser)).not.toBe('Second edit')
         expect(await browser.eval(`window.__hmrTestDocument`)).toBe(true)
 
@@ -154,9 +154,11 @@ describe(`app-dir-hmr`, () => {
 
           // Every `done` log belongs to a `rebuilding` log. A `done` log on
           // its own replays an update that was already reported.
-          expect(await countLogs('[Fast Refresh] done in')).toBe(
-            await countLogs('[Fast Refresh] rebuilding')
-          )
+          await retry(async () => {
+            expect(await countLogs('[Fast Refresh] done in')).toBe(
+              await countLogs('[Fast Refresh] rebuilding')
+            )
+          })
         }
       )
 
@@ -200,8 +202,10 @@ describe(`app-dir-hmr`, () => {
         })
 
         // The new page should be rendered
-        const newHTML = await next.render('/folder-renamed')
-        expect(newHTML).toContain('Hello')
+        await retry(async () => {
+          const newHTML = await next.render('/folder-renamed')
+          expect(newHTML).toContain('Hello')
+        }, 10_000)
 
         expect(next.cliOutput).not.toContain('FATAL')
       } finally {

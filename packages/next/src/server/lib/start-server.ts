@@ -707,7 +707,11 @@ export async function startServer(
         // Log config-dependent startup information.
         if (isDev) {
           if (initResult.mcpServer) {
-            Log.bootstrap(`- MCP:           ${appUrl}/_next/mcp`)
+            const { isLoopbackHostHeader } =
+              require('../mcp/loopback') as typeof import('../mcp/loopback')
+            if (isLoopbackHostHeader(formattedHostname)) {
+              Log.bootstrap(`- MCP:           ${appUrl}/_next/mcp`)
+            }
           }
 
           logExperimentalInfo({
@@ -755,11 +759,11 @@ export async function startServer(
                 agentFeedbackConfigured && telemetryEnabled
               ),
               (files) =>
-                `Generated agent feedback instructions in ${files}. Set \`experimental.agentFeedback: false\` in next.config to disable.`,
+                `Generated agent feedback instructions in ${files}. Set \`agentFeedback: false\` in next.config to disable.`,
               (files) =>
                 agentFeedbackConfigured
                   ? `Removed agent feedback instructions from ${files} because Next.js Telemetry is disabled.`
-                  : `Removed agent feedback instructions from ${files} because \`experimental.agentFeedback\` is disabled.`
+                  : `Removed agent feedback instructions from ${files} because \`agentFeedback\` is disabled.`
             )
           }
         }

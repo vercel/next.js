@@ -80,9 +80,10 @@ export class ForkServerWorkerProcess extends EventEmitter {
   readonly stderr = this._createOutput('stderr')
   pid: number | undefined
   /**
-   * The fork server killed this worker itself (its message pipe failed, or
-   * the fork server was lost), so a SIGKILL exit wasn't caused by anything
-   * outside the pool, like the OOM killer.
+   * The fork server killed this worker itself (its message pipe failed), or
+   * was lost and reported it as killed, so a SIGKILL exit is not attributed to
+   * anything outside the pool, like the OOM killer. Not set by a pipe failure
+   * if the signal couldn't be sent, e.g. because the worker was already gone.
    */
   killedByForkServer = false
 
@@ -171,8 +172,8 @@ export class ForkServerWorkerProcess extends EventEmitter {
   /** @internal */
   _killFromForkServer(): void {
     if (this._settled) return
-    this.killedByForkServer = true
-    this.kill('SIGKILL')
+    // Never clear the mark: an earlier kill may have succeeded.
+    if (this.kill('SIGKILL')) this.killedByForkServer = true
   }
 
   /** Whether the fork server reported this worker as started */
@@ -493,6 +494,9 @@ export class ForkServer {
     for (const worker of workers) {
       if (worker._isSpawned) {
         worker._killFromForkServer()
+        // The SIGKILL exit below is made up, so it's never an external kill,
+        // even if sending the signal failed.
+        worker.killedByForkServer = true
         worker._exit(null, 'SIGKILL')
       } else {
         worker._fallBackToFork()

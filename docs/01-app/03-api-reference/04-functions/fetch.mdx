@@ -50,7 +50,7 @@ fetch(`https://...`, { cache: 'force-cache' | 'no-store' })
 ```
 
 - **`auto no cache`** (default): Next.js fetches the resource from the remote server on every request in development, but will fetch once during `next build` because the route will be statically prerendered. If [Request-time APIs](/docs/app/glossary#request-time-apis) are detected on the route, Next.js will fetch the resource on every request.
-- **`no-store`**: Next.js fetches the resource from the remote server on every request, even if Request-time APIs are not detected on the route.
+- **`no-store`**: Next.js fetches the resource from the remote server on every request, even if Request-time APIs are not detected on the route. With [Cache Components](/docs/app/api-reference/config/next-config-js/cacheComponents), this is already the default for a `fetch` outside a [`use cache`](/docs/app/api-reference/directives/use-cache) scope, so you don't need to set it.
 - **`force-cache`**: Next.js looks for a matching request in its server-side cache. A request matches on its URL, method, headers, and body, so requests that differ in any of these are cached separately.
   - If there is a match and it is fresh, it will be returned from the cache.
   - If there is no match or a stale match, Next.js fetches the resource from the remote server and updates the cache with the downloaded resource. Only responses with a `200` HTTP status code are stored.

@@ -1,6 +1,11 @@
 import { NextResponse } from 'next/server'
 
 const PUBLIC_FILE = /\.(.*)$/
+const EXTERNAL_API_ORIGIN =
+  process.env.TEST_EXTERNAL_ORIGIN ||
+  'https://next-data-api-endpoint.vercel.app'
+const EXTERNAL_HTML_ORIGIN =
+  process.env.TEST_EXTERNAL_ORIGIN || 'https://example.vercel.sh'
 
 /**
  * @param {import('next/server').NextRequest} request
@@ -32,14 +37,11 @@ export async function middleware(request) {
 
     tmpHeaders.set('x-hello-from-middleware1', 'hello')
 
-    return NextResponse.rewrite(
-      'https://next-data-api-endpoint.vercel.app/api/echo-body',
-      {
-        request: {
-          headers: tmpHeaders,
-        },
-      }
-    )
+    return NextResponse.rewrite(`${EXTERNAL_API_ORIGIN}/api/echo-body`, {
+      request: {
+        headers: tmpHeaders,
+      },
+    })
   }
 
   if (
@@ -51,20 +53,15 @@ export async function middleware(request) {
 
     tmpHeaders.set('x-hello-from-middleware1', 'hello')
 
-    return NextResponse.rewrite(
-      'https://next-data-api-endpoint.vercel.app/api/echo-headers',
-      {
-        request: {
-          headers: tmpHeaders,
-        },
-      }
-    )
+    return NextResponse.rewrite(`${EXTERNAL_API_ORIGIN}/api/echo-headers`, {
+      request: {
+        headers: tmpHeaders,
+      },
+    })
   }
 
   if (url.pathname.includes('/middleware-external-rewrite-body')) {
-    return NextResponse.rewrite(
-      'https://next-data-api-endpoint.vercel.app/api/echo-body'
-    )
+    return NextResponse.rewrite(`${EXTERNAL_API_ORIGIN}/api/echo-body`)
   }
 
   if (url.pathname === '/foo/bar') {
@@ -88,9 +85,7 @@ export async function middleware(request) {
   if (url.pathname.startsWith('/about') && url.searchParams.has('override')) {
     const isExternal = url.searchParams.get('override') === 'external'
     return NextResponse.rewrite(
-      isExternal
-        ? 'https://example.vercel.sh'
-        : new URL('/ab-test/a', request.url)
+      isExternal ? EXTERNAL_HTML_ORIGIN : new URL('/ab-test/a', request.url)
     )
   }
 
@@ -142,7 +137,7 @@ export async function middleware(request) {
   }
 
   if (url.pathname === '/rewrite-me-to-vercel') {
-    return NextResponse.rewrite('https://example.vercel.sh')
+    return NextResponse.rewrite(EXTERNAL_HTML_ORIGIN)
   }
 
   if (url.pathname === '/clear-query-params') {

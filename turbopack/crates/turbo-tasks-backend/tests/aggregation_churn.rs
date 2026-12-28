@@ -104,7 +104,7 @@ struct Count(u32);
 /// Returns the number of children connected by the parents of `root`.
 #[turbo_tasks::function(operation, root)]
 async fn root_operation(generation: ResolvedVc<Generation>, root: u32) -> Result<Vc<Count>> {
-    let current = *generation.await?.state.get();
+    let current = generation.await?.state.get();
     let counts = (0..PARENTS)
         .filter(|&parent_index| connected(current, 0, root, parent_index))
         .map(|parent_index| parent(*generation, parent_index))
@@ -117,7 +117,7 @@ async fn root_operation(generation: ResolvedVc<Generation>, root: u32) -> Result
 /// Connects a subset of the children, depending on the generation. Returns their number.
 #[turbo_tasks::function]
 async fn parent(generation: Vc<Generation>, index: u32) -> Result<Vc<Count>> {
-    let current = *generation.await?.state.get();
+    let current = generation.await?.state.get();
     let children = (0..CHILDREN)
         .filter(|&child_index| connected(current, 1, index, child_index))
         .map(|child_index| child(child_index, CHAIN))

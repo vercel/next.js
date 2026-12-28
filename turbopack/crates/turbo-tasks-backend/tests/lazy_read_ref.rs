@@ -46,7 +46,7 @@ struct Value {
 
 #[turbo_tasks::function(operation, root)]
 async fn create_value(step: ResolvedVc<Step>) -> Result<Vc<Value>> {
-    let step = *step.await?.get();
+    let step = step.await?.get();
     Ok(Value { step }.cell())
 }
 
@@ -58,7 +58,7 @@ struct Map(FxHashMap<String, u32>);
 
 #[turbo_tasks::function(operation, root)]
 async fn create_map(step: ResolvedVc<Step>) -> Result<Vc<Map>> {
-    let step = *step.await?.get();
+    let step = step.await?.get();
     Ok(Vc::cell(match step {
         1 => FxHashMap::from_iter([("a".to_string(), 1), ("b".to_string(), 2)]),
         2 => FxHashMap::from_iter([("a".to_string(), 1), ("b".to_string(), 22)]),
@@ -352,7 +352,7 @@ async fn read_lazy_if_flag(
     value: OperationVc<Value>,
     flag: ResolvedVc<Flag>,
 ) -> Result<Vc<ReadResult>> {
-    let access = *flag.await?.get();
+    let access = flag.await?.get();
     let lazy = value.connect().lazy_reader().await?;
     let value = access.then(|| lazy.get().step);
     Ok(ReadResult {
@@ -420,7 +420,7 @@ async fn read_lazy_while_changing(
     let lazy = value.lazy_reader().await?;
     // INVALIDATION: This is just a test
     let executions = executions.untracked().await?;
-    let count = *executions.get_untracked() + 1;
+    let count = executions.get_untracked() + 1;
     executions.set(count);
     if count == 1 {
         // Change the value while the `LazyReadRef` is still alive. Its dependency is still in
@@ -586,8 +586,7 @@ async fn leak_lazy(
     // INVALIDATION: Counting executions must not add a dependency that invalidates this task
     // when the counter is updated.
     let executions = executions.untracked().await?;
-    // Don't hold the guard of `get_untracked` while setting the state.
-    let count = *executions.get_untracked() + 1;
+    let count = executions.get_untracked() + 1;
     executions.set(count);
     let value = value.connect();
     if leak == Leak::FutureMovedOut {
@@ -661,7 +660,7 @@ async fn check_no_leak(leak: Leak) -> Result<()> {
         );
     };
     check_error(1, result.err().expect("expected an error"));
-    let count1 = *executions.get_untracked();
+    let count1 = executions.get_untracked();
 
     state.set(2);
     check_error(
@@ -671,7 +670,7 @@ async fn check_no_leak(leak: Leak) -> Result<()> {
             .err()
             .expect("expected an error"),
     );
-    let count2 = *executions.get_untracked();
+    let count2 = executions.get_untracked();
     assert_eq!(count2, count1, "{leak:?}: expected no re-execution");
     anyhow::Ok(())
 }

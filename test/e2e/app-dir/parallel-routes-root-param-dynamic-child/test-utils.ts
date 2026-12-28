@@ -1,7 +1,6 @@
 import { join } from 'node:path'
 import { FileRef, nextTestSetup } from 'e2e-utils'
 import { createRouterAct } from 'router-act'
-import { setTimeout } from 'node:timers/promises'
 import { retry } from 'next-test-utils'
 
 export function setupDynamicChildTests() {
@@ -42,17 +41,11 @@ export function setupDynamicChildTests() {
         async () => {
           await browser.elementByCss('#reveal').click()
 
-          // Ensure the navigation is visible
-          await browser.elementByCss('#nav')
-
-          // Wait for 500ms to ensure all links are visible
-          await setTimeout(500)
+          // Ensure the navigation links are rendered before scrolling
+          await browser.waitForElementByCss('#nav a')
 
           // Scroll to bottom to ensure all links enter viewport and trigger prefetches
           await browser.eval('window.scrollTo(0, document.body.scrollHeight)')
-
-          // Wait for 500ms to ensure all links are visible
-          await setTimeout(500)
         },
         // If we're in development, we don't have any prefetching to wait for.
         isNextDev ? 'no-requests' : undefined
@@ -61,10 +54,8 @@ export function setupDynamicChildTests() {
       // Most assertions only need the nav revealed, and should not block on
       // background prefetch request completion.
       await browser.elementByCss('#reveal').click()
-      await browser.elementByCss('#nav')
-      await setTimeout(500)
+      await browser.waitForElementByCss('#nav a')
       await browser.eval('window.scrollTo(0, document.body.scrollHeight)')
-      await setTimeout(500)
     }
 
     return { act, browser }
@@ -82,13 +73,11 @@ export function registerWithoutGenerateStaticParams({
     it.each(['en', 'fr', 'es'])(
       'should render a 200 for /%s/no-gsp/stories/dynamic-123',
       async (locale) => {
-        const { browser, act } = await createBrowserActor('/en')
+        const { browser } = await createBrowserActor('/en')
 
-        await act(async () => {
-          await browser
-            .elementByCss(`[href="/${locale}/no-gsp/stories/dynamic-123"]`)
-            .click()
-        })
+        await browser
+          .elementByCss(`[href="/${locale}/no-gsp/stories/dynamic-123"]`)
+          .click()
 
         await retry(async () => {
           expect(await browser.elementByCss('#story-locale').text()).toBe(
@@ -127,13 +116,11 @@ export function registerWithGenerateStaticParams({
       it.each(['en', 'fr'])(
         'should render a 200 for /%s/gsp/stories/static-123',
         async (locale) => {
-          const { browser, act } = await createBrowserActor(`/${locale}`)
+          const { browser } = await createBrowserActor(`/${locale}`)
 
-          await act(async () => {
-            await browser
-              .elementByCss(`[href="/${locale}/gsp/stories/static-123"]`)
-              .click()
-          })
+          await browser
+            .elementByCss(`[href="/${locale}/gsp/stories/static-123"]`)
+            .click()
 
           await retry(async () => {
             expect(await browser.elementByCss('#story-locale').text()).toBe(

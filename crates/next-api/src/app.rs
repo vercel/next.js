@@ -98,7 +98,10 @@ use crate::{
     font::FontManifest,
     go_config::go_entry_config,
     loadable_manifest::create_react_loadable_manifest,
-    module_graph::{ClientReferencesGraphs, NextDynamicGraphs, ServerActionsGraphs},
+    module_graph::{
+        ClientReferencesGraphs, NextDynamicGraphs, ServerActionsGraphs,
+        validate_federation_ssr_imports,
+    },
     nft::{EndpointTraceResult, trace_endpoint},
     nft_json::{NftJsonAsset, app_prerender_manifest_path},
     paths::{
@@ -3364,6 +3367,17 @@ impl AppEndpoint {
             (AvailabilityInfo::root(), vec![], None, None)
         };
 
+        if is_app_page
+            && !project
+                .next_config()
+                .turbopack_module_federation(project.project_path().owned().await?)
+                .await?
+                .remotes
+                .is_empty()
+        {
+            validate_federation_ssr_imports(*module_graphs.full).await?;
+        }
+
         let client_references_chunks = get_app_client_references_chunks(
             *client_references,
             *module_graphs.full,
@@ -3561,12 +3575,11 @@ impl AppEndpoint {
                 m.insert(app_entry.original_name.clone(), page_hmr_chunks);
                 m
             };
-            let chunk_loading_global = (*project
+            let chunk_loading_global = project
                 .next_config()
                 .turbopack_chunk_loading_global()
-                .await?)
-                .clone()
-                .unwrap_or_else(|| rcstr!("TURBOPACK"));
+                .owned()
+                .await?;
             let build_manifest = BuildManifest {
                 output_path: node_root.join(&format!(
                     "server/app{manifest_path_prefix}/build-manifest.json",

@@ -1159,6 +1159,14 @@ function assignDefaultsAndValidate(
   )
   warnOptionHasBeenMovedOutOfExperimental(
     result,
+    'mcpServer',
+    'mcpServer',
+    configFileName,
+    silent,
+    configLog.warn
+  )
+  warnOptionHasBeenMovedOutOfExperimental(
+    result,
     'cacheLife',
     'cacheLife',
     configFileName,
@@ -1181,6 +1189,18 @@ function assignDefaultsAndValidate(
     silent,
     configLog.warn
   )
+  warnOptionHasBeenMovedOutOfExperimental(
+    result,
+    'agentFeedback',
+    'agentFeedback',
+    configFileName,
+    silent,
+    configLog.warn
+  )
+  // An explicit top-level value takes precedence over the deprecated key.
+  if (config.agentFeedback !== undefined) {
+    result.agentFeedback = config.agentFeedback
+  }
 
   // TODO(as-any): pre-existing cast, not yet reviewed
   // eslint-disable-next-line @next/internal/no-as-any
@@ -1845,11 +1865,16 @@ function assignDefaultsAndValidate(
   }
 
   if (
-    typeof result.experimental.mcpServer === 'undefined' &&
+    userConfig.mcpServer === undefined &&
+    userConfig.experimental?.mcpServer === undefined &&
     process.env.__NEXT_EXPERIMENTAL_MCP_SERVER === 'true'
   ) {
-    result.experimental.mcpServer = true
+    result.mcpServer = true
   }
+
+  // Kept for backwards compatibility: the flag was previously read from
+  // `experimental.mcpServer`.
+  result.experimental.mcpServer = result.mcpServer
 
   if (result.cacheComponents) {
     // TODO: Kept for backwards compatibility with legacy builders.

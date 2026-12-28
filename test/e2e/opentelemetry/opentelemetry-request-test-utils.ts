@@ -171,13 +171,13 @@ export function runOpenTelemetryRequestTests({
                           ],
                         },
                         {
-                          name: 'fetch GET https://example.vercel.sh/',
+                          name: `fetch GET http://localhost:${getCollector().port}/test-target`,
                           attributes: {
                             'http.method': 'GET',
-                            'http.url': 'https://example.vercel.sh/',
-                            'net.peer.name': 'example.vercel.sh',
-                            'next.span_name':
-                              'fetch GET https://example.vercel.sh/',
+                            'http.url': `http://localhost:${getCollector().port}/test-target`,
+                            'net.peer.name': 'localhost',
+                            'net.peer.port': String(getCollector().port),
+                            'next.span_name': `fetch GET http://localhost:${getCollector().port}/test-target`,
                             'next.span_type': 'AppRender.fetch',
                           },
                           kind: 2,
@@ -323,15 +323,15 @@ export function runOpenTelemetryRequestTests({
                             ],
                           },
                           {
-                            name: 'fetch GET https://example.vercel.sh/',
+                            name: `fetch GET http://localhost:${getCollector().port}/test-target`,
                             kind: 2,
                             attributes: {
-                              'next.span_name':
-                                'fetch GET https://example.vercel.sh/',
+                              'next.span_name': `fetch GET http://localhost:${getCollector().port}/test-target`,
                               'next.span_type': 'AppRender.fetch',
-                              'http.url': 'https://example.vercel.sh/',
+                              'http.url': `http://localhost:${getCollector().port}/test-target`,
                               'http.method': 'GET',
-                              'net.peer.name': 'example.vercel.sh',
+                              'net.peer.name': 'localhost',
+                              'net.peer.port': String(getCollector().port),
                             },
                             status: { code: 0 },
                           },
