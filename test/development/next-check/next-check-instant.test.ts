@@ -117,7 +117,7 @@ describe('next check instant', () => {
     })
 
     expect(result.cliOutput).not.toMatch(/^ {2}\w+ +instant/m)
-    expect(result.cliOutput).toContain('run: next check instant /waits')
+    expect(result.cliOutput).toContain('Run: next check instant /waits')
 
     const from = await next.runCommand(['check', '/waits', '--from', '/'])
     expect(from.code).toBe(2)
