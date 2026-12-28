@@ -190,8 +190,42 @@ export function createRouterAct(
       try {
         await page.evaluate(
           () =>
-            new Promise<void>((res) =>
-              requestIdleCallback(() => res(), {
+            new Promise<void>((res) => {
+              let settled = false
+              const finish = () => {
+                if (settled) return
+                settled = true
+                res()
+              }
+
+              // Playwright's fake clock overrides `requestIdleCallback` with a
+              // JS timer that never fires while `page.clock.pauseAt()` is
+              // active. When `requestIdleCallback` is not native, also wait for
+              // a real browser rendering turn via `IntersectionObserver` (which
+              // runs in registration order after any `<Link>` observers)
+              // followed by a `MessageChannel` macrotask so `act()` settles
+              // without depending on Playwright's private clock internals.
+              const isNativeIdleCallback =
+                typeof requestIdleCallback === 'function' &&
+                Function.prototype.toString
+                  .call(requestIdleCallback)
+                  .includes('[native code]')
+
+              if (
+                !isNativeIdleCallback &&
+                typeof IntersectionObserver === 'function' &&
+                document.documentElement
+              ) {
+                const observer = new IntersectionObserver(() => {
+                  observer.disconnect()
+                  const channel = new MessageChannel()
+                  channel.port1.onmessage = () => finish()
+                  channel.port2.postMessage(undefined)
+                })
+                observer.observe(document.documentElement)
+              }
+
+              requestIdleCallback(() => finish(), {
                 // Add a timeout option to prevents the callback from being
                 // backgrounded indefinitely. Not sure why this happens but
                 // without it, the callback will never fire.
@@ -211,7 +245,7 @@ export function createRouterAct(
                 // script into each test app that needs it.
                 timeout: 100,
               })
-            )
+            })
         )
         return
       } catch (err) {

@@ -48,7 +48,7 @@ import type {
   ServerResponse as HTTPServerResponse,
 } from 'http'
 import type { ProxyMatcher } from '../build/analysis/get-page-static-info'
-import type { TLSSocket } from 'tls'
+import { setForwardedHeaders } from './lib/router-utils/request-origin'
 import type { PathnameNormalizer } from './normalizers/request/pathname-normalizer'
 import type { InstrumentationModule } from './instrumentation/types'
 
@@ -187,6 +187,9 @@ import {
   computeCacheBustingSearchParam,
   computeLegacyCacheBustingSearchParam,
 } from '../shared/lib/router/utils/cache-busting-search-param'
+
+const BASE_VARY_HEADER = `${RSC_HEADER}, ${NEXT_ROUTER_STATE_TREE_HEADER}, ${NEXT_ROUTER_PREFETCH_HEADER}, ${NEXT_ROUTER_SEGMENT_PREFETCH_HEADER}`
+const INTERCEPTION_VARY_HEADER = `${BASE_VARY_HEADER}, ${NEXT_URL}`
 
 export type FindComponentsResult<
   NextModule extends GenericComponentMod = GenericComponentMod,
@@ -1118,19 +1121,12 @@ export default abstract class Server<
 
       // Update the `x-forwarded-*` headers.
       const { originalRequest = null } = isNodeNextRequest(req) ? req : {}
-      const xForwardedProto = originalRequest?.headers['x-forwarded-proto']
-      const isHttps = xForwardedProto
-        ? xForwardedProto === 'https'
-        : !!(originalRequest?.socket as TLSSocket)?.encrypted
-
-      req.headers['x-forwarded-host'] ??= req.headers['host'] ?? this.hostname
-      req.headers['x-forwarded-port'] ??= this.port
-        ? this.port.toString()
-        : isHttps
-          ? '443'
-          : '80'
-      req.headers['x-forwarded-proto'] ??= isHttps ? 'https' : 'http'
-      req.headers['x-forwarded-for'] ??= originalRequest?.socket?.remoteAddress
+      setForwardedHeaders(
+        req.headers,
+        originalRequest,
+        this.hostname,
+        this.port
+      )
 
       // This should be done before any normalization of the pathname happens as
       // it captures the initial URL.
@@ -2447,21 +2443,37 @@ export default abstract class Server<
   }
 
   protected pathCouldBeIntercepted(resolvedPathname: string): boolean {
-    return (
-      isInterceptionRouteAppPath(resolvedPathname) ||
-      this.interceptionRoutePatterns.some((regexp) => {
-        return regexp.test(resolvedPathname)
-      })
-    )
+    if (isInterceptionRouteAppPath(resolvedPathname)) {
+      return true
+    }
+    const patterns = this.interceptionRoutePatterns
+    for (let i = 0; i < patterns.length; i++) {
+      if (patterns[i].test(resolvedPathname)) {
+        return true
+      }
+    }
+    return false
+  }
+
+  protected resolveAppRouteVaryHeader(
+    req: ServerRequest | IncomingMessage,
+    resolvedPathname: string
+  ): string {
+    if (this.pathCouldBeIntercepted(resolvedPathname)) {
+      return INTERCEPTION_VARY_HEADER
+    }
+    if (NEXT_URL in req.headers) {
+      delete req.headers[NEXT_URL]
+    }
+    return BASE_VARY_HEADER
   }
 
   protected setVaryHeader(
-    req: ServerRequest,
-    res: ServerResponse,
+    req: ServerRequest | IncomingMessage,
+    res: ServerResponse | HTTPServerResponse,
     isAppPath: boolean,
     resolvedPathname: string
   ): void {
-    const baseVaryHeader = `${RSC_HEADER}, ${NEXT_ROUTER_STATE_TREE_HEADER}, ${NEXT_ROUTER_PREFETCH_HEADER}, ${NEXT_ROUTER_SEGMENT_PREFETCH_HEADER}`
     const isRSCRequest = getRequestMeta(req, 'isRSCRequest') ?? false
 
     let addedNextUrlToVary = false
@@ -2469,15 +2481,15 @@ export default abstract class Server<
     if (isAppPath && this.pathCouldBeIntercepted(resolvedPathname)) {
       // Interception route responses can vary based on the `Next-URL` header.
       // We use the Vary header to signal this behavior to the client to properly cache the response.
-      res.appendHeader('vary', `${baseVaryHeader}, ${NEXT_URL}`)
+      res.appendHeader('vary', INTERCEPTION_VARY_HEADER)
       addedNextUrlToVary = true
     } else if (isAppPath || isRSCRequest) {
       // We don't need to include `Next-URL` in the Vary header for non-interception routes since it won't affect the response.
       // We also set this header for pages to avoid caching issues when navigating between pages and app.
-      res.appendHeader('vary', baseVaryHeader)
+      res.appendHeader('vary', BASE_VARY_HEADER)
     }
 
-    if (!addedNextUrlToVary) {
+    if (!addedNextUrlToVary && NEXT_URL in req.headers) {
       // Remove `Next-URL` from the request headers we determined it wasn't necessary to include in the Vary header.
       // This is to avoid any dependency on the `Next-URL` header being present when preparing the response.
       delete req.headers[NEXT_URL]

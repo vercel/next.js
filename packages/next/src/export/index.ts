@@ -917,6 +917,7 @@ async function exportAppImpl(
         progress,
         pendingShutdown: options.pendingShutdown,
         workerKillBudget: options.workerKillBudget,
+        forkServer: options.forkServer,
       })
     }
 

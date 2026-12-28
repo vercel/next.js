@@ -29,6 +29,7 @@ declare var CHUNK_LOAD_RETRY_MAX_ATTEMPTS: number
 declare var CHUNK_LOAD_RETRY_BASE_DELAY_MS: number
 declare var CHUNK_LOAD_RETRY_MAX_JITTER_MS: number
 declare const SUPPORT_COMPONENT_CHUNKS: boolean
+declare const SUPPORT_MODULE_FEDERATION: boolean
 
 interface TurbopackBrowserBaseContext<M> extends TurbopackBaseContext<M> {
   R: ResolvePathFromModule
@@ -84,7 +85,11 @@ interface RuntimeBackend {
    * Returns the same Promise for the same chunk URL while it is loading or
    * loaded. A failed load is not cached, so a later call retries it.
    */
-  loadChunkCached: (sourceType: SourceType, chunkUrl: ChunkUrl) => Promise<void>
+  loadChunkCached: (
+    sourceType: SourceType,
+    chunkUrl: ChunkUrl,
+    resolveOnLoad?: boolean
+  ) => Promise<void>
 }
 
 interface DevRuntimeBackend {

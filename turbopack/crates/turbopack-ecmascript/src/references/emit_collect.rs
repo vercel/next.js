@@ -80,7 +80,7 @@ impl EmitReference {
 
 #[turbo_tasks::value_impl]
 impl ModuleReference for EmitReference {
-    #[turbo_tasks::function]
+    #[turbo_tasks::plain_function]
     async fn resolve_reference(&self) -> Result<Vc<ModuleResolveResult>> {
         let origin = if let Some(transition) = self.annotations.transition() {
             self.origin
@@ -198,7 +198,7 @@ async fn with_data_uri(options: Vc<ResolveOptions>) -> Result<Vc<ResolveOptions>
 
 #[turbo_tasks::value_impl]
 impl ModuleReference for CollectReference {
-    #[turbo_tasks::function]
+    #[turbo_tasks::plain_function]
     async fn resolve_reference(&self) -> Result<Vc<ModuleResolveResult>> {
         let origin = self.origin.into_trait_ref().await?;
 
@@ -256,7 +256,7 @@ impl CollectReferenceCodeGen {
             collect_request(),
             *reference.origin,
             chunking_context,
-            self.reference.resolve_reference(),
+            self.reference.resolve_reference().await?,
             ResolveType::ChunkItem,
             Some(Vc::upcast(*self.reference)),
         )
@@ -268,7 +268,9 @@ impl CollectReferenceCodeGen {
         // same module, so they always agree; when that module keeps its original names this is
         // just `getList` again.
         let export =
-            match ReferencedAsset::from_resolve_result(self.reference.resolve_reference()).await? {
+            match ReferencedAsset::from_resolve_result(self.reference.resolve_reference().await?)
+                .await?
+            {
                 ReferencedAsset::Some(module) => {
                     generated_export_key(module, chunking_context, &COLLECT_LIST_EXPORT).await?
                 }

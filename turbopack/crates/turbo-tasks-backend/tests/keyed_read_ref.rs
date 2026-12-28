@@ -35,7 +35,7 @@ async fn create_map(step: ResolvedVc<Step>) -> Result<Vc<Map>> {
     let step = step.await?;
     let step_value = step.get();
 
-    Ok(Vc::cell(match *step_value {
+    Ok(Vc::cell(match step_value {
         1 => FxHashMap::from_iter([("a".to_string(), 1), ("b".to_string(), 2)]),
         2 => FxHashMap::from_iter([("a".to_string(), 1), ("b".to_string(), 22)]),
         3 => FxHashMap::from_iter([("c".to_string(), 3), ("b".to_string(), 22)]),
@@ -474,8 +474,7 @@ async fn leak_keyed(
     let leak = LEAKS[leak as usize];
     // INVALIDATION: This is just a test
     let executions = executions.untracked().await?;
-    // Don't hold the guard of `get_untracked` while setting the state.
-    let count = *executions.get_untracked() + 1;
+    let count = executions.get_untracked() + 1;
     executions.set(count);
     let map = map.connect();
     if leak == Leak::FutureMovedOut {
@@ -550,7 +549,7 @@ async fn check_no_leak(leak: Leak) -> Result<()> {
         );
     };
     check_error(1, result.err().expect("expected an error"));
-    let count1 = *executions.get_untracked();
+    let count1 = executions.get_untracked();
 
     // Only `b` changes, which isn't accessed.
     state.set(2);
@@ -561,7 +560,7 @@ async fn check_no_leak(leak: Leak) -> Result<()> {
             .err()
             .expect("expected an error"),
     );
-    let count2 = *executions.get_untracked();
+    let count2 = executions.get_untracked();
     assert_eq!(count2, count1, "{leak:?}: expected no re-execution");
     anyhow::Ok(())
 }
@@ -682,7 +681,7 @@ async fn read_while_changing(
     // INVALIDATION: Counting executions must not add a dependency that invalidates this task
     // when the counter is updated.
     let executions = executions.untracked().await?;
-    let count = *executions.get_untracked() + 1;
+    let count = executions.get_untracked() + 1;
     executions.set(count);
     if count == 1 {
         // Change the unaccessed key `b` while the `KeyedReadRef` is still alive. The full

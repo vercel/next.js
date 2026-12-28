@@ -281,6 +281,8 @@ A trailing `// eslint-disable-line` takes the reason after `--` instead. `@next/
 
 ## GitHub Pull Requests
 
+**This is a public repository.** Do not include Vercel-internal or private details in source code, tests, fixtures, docs, commit messages, or GitHub PR titles, descriptions, and comments. This includes private repository names, app paths, internal URLs, and nonpublic implementation or verification details—even for publicly known products. Before publishing, check both the diff and the GitHub text. Use a generic description such as “verified against a local Next.js app.” If you’re unsure whether a detail is public, omit it and ask privately.
+
 Check and see if you are creating a fork PR or a branch PR.
 Branch PRs are PRs where the branch is part of the `vercel/next.js` repository. These PRs are created by Vercel employees.
 Fork PRs are external contributions created by pushing commits to any fork repository that is not owned by `vercel` on GitHub.
@@ -450,7 +452,7 @@ Use skills for conditional, deep workflows. Keep baseline iteration/build/test p
 - `$pr-status-triage` - use whenever asked about CI failures, PR reviews, or PR status (incl. reading canary CI)
 - `$create-pr` - branch, commit, push, and draft PR creation workflow
 - `$rebase-pr` - rebase a PR onto canary or restack dependent PRs safely
-- `$deploy-release-test` - validate a commit preview package and trigger the full `test_e2e_deploy_release.yml` suite
+- `$deploy-release-test` - validate a commit preview package and trigger `test_e2e_deploy_release.yml` (Turbopack adapter suite by default; Webpack and non-adapter opt-in)
 - `$backport-pr` - cherry-pick merged PRs from `canary` to `releases/lts/active` or `releases/lts/maintenance`
 - `$flags` - feature-flag wiring across config/schema/define-env/runtime env
 - `$dce-edge` - DCE-safe `require()` patterns and edge/runtime constraints

@@ -54,24 +54,59 @@ export function appendSegmentRequestKeyPart(
   return (parentRequestKey + '/' + slotKey) as SegmentRequestKey
 }
 
-// Define a regex pattern to match the most common characters found in a route
-// param. It excludes anything that might not be cross-platform filesystem
-// compatible, like |. It does not need to be precise because the fallback is to
-// just base64url-encode the whole parameter, which is fine; we just don't do it
-// by default for compactness, and for easier debugging.
-const simpleParamValueRegex = /^[a-zA-Z0-9\-_@]+$/
+// Matches the most common characters found in a route param (`[a-zA-Z0-9\-_@]+`).
+// It excludes anything that might not be cross-platform filesystem compatible,
+// like `|`. It does not need to be precise because the fallback is to
+// base64url-encode the whole parameter, which is fine; we just don't do it by
+// default for compactness, and for easier debugging.
+let utf8Encoder: TextEncoder | undefined
 
 function encodeToFilesystemAndURLSafeString(value: string) {
-  if (simpleParamValueRegex.test(value)) {
+  let isSimple = value.length > 0
+  let isLatin1 = true
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i)
+    if (code > 0xff) {
+      isSimple = false
+      isLatin1 = false
+      break
+    }
+    if (
+      isSimple &&
+      !(
+        (code >= 0x30 && code <= 0x39) || // 0-9
+        (code >= 0x40 && code <= 0x5a) || // @, A-Z
+        (code >= 0x61 && code <= 0x7a) || // a-z
+        code === 0x2d || // -
+        code === 0x5f // _
+      )
+    ) {
+      isSimple = false
+    }
+  }
+  if (isSimple) {
     return value
   }
   // If there are any unsafe characters, base64url-encode the entire value.
-  // We also add a ! prefix so it doesn't collide with the simple case.
-  const base64url = btoa(value)
+  // Latin-1 strings (code points <= 0xFF) go straight to `btoa` with a single
+  // `!` prefix, preserving exact base output and byte length (avoiding UTF-8
+  // expansion hitting filesystem name limits on long Latin-1 segments).
+  // Strings containing non-Latin-1 characters (> 0xFF) are UTF-8 encoded first
+  // because `btoa` throws outside Latin-1, and use a `!!` prefix so they can
+  // never collide with any Latin-1 base64url output.
+  let binary = value
+  if (!isLatin1) {
+    const bytes = (utf8Encoder ??= new TextEncoder()).encode(value)
+    binary = ''
+    for (let i = 0; i < bytes.length; i++) {
+      binary += String.fromCharCode(bytes[i])
+    }
+  }
+  const base64url = btoa(binary)
     .replace(/\+/g, '-') // Replace '+' with '-'
     .replace(/\//g, '_') // Replace '/' with '_'
     .replace(/=+$/, '') // Remove trailing '='
-  return '!' + base64url
+  return (isLatin1 ? '!' : '!!') + base64url
 }
 
 export function convertSegmentPathToStaticExportFilename(

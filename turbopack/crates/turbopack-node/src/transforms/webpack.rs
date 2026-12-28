@@ -556,7 +556,9 @@ async fn resolve_matches_expected(
     options: Vc<ResolveOptions>,
     expected_path: &FileSystemPath,
 ) -> Result<bool> {
-    let result = resolve(lookup_path, ReferenceType::Undefined, request, options).await?;
+    let result = resolve(lookup_path, ReferenceType::Undefined, request, options)
+        .await?
+        .await?;
     for source in result.primary_sources() {
         if source.ident().await?.path == *expected_path {
             return Ok(true);
@@ -879,13 +881,19 @@ async fn build_dependency_requests_changed(
             } else {
                 node_cjs_resolve_options()
             };
-            let resolved = resolve(
-                cwd.clone(),
-                ReferenceType::Undefined,
-                parsed_request,
-                options,
-            );
-            let (resolved_source, error) = match resolved.await {
+            // Both resolving and reading the result can fail; either is reported to the loader.
+            let resolved = async {
+                resolve(
+                    cwd.clone(),
+                    ReferenceType::Undefined,
+                    parsed_request,
+                    options,
+                )
+                .await?
+                .await
+            }
+            .await;
+            let (resolved_source, error) = match resolved {
                 Ok(result) => (result.first_source(), None),
                 Err(error) => (None, Some(format!("{error:#}").into())),
             };
@@ -1546,7 +1554,8 @@ impl EvaluateContext for WebpackLoaderContext {
                     ReferenceType::Undefined,
                     request,
                     options,
-                );
+                )
+                .await?;
 
                 if let Some(source) = resolved.await?.first_source() {
                     // Always return absolute paths from the resolve function.

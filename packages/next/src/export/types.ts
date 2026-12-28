@@ -16,7 +16,7 @@ import type { FetchMetrics } from '../server/base-http'
 import type { RouteMetadata } from './routes/types'
 import type { RenderResumeDataCache } from '../server/resume-data-cache/resume-data-cache'
 import type { StaticWorker } from '../build'
-import type { WorkerKillBudget } from '../lib/worker'
+import type { ForkServer, WorkerKillBudget } from '../lib/worker'
 import type { Bundler } from '../lib/bundler'
 
 export type ExportPathEntry = ExportPathMap[keyof ExportPathMap] & {
@@ -102,6 +102,8 @@ export interface ExportAppOptions {
    */
   pendingShutdown?: Promise<unknown>
   workerKillBudget?: WorkerKillBudget
+  /** Spawn the workers this creates (without `staticWorker`) through this fork server. */
+  forkServer?: ForkServer
   outdir: string
   enabledDirectories: NextEnabledDirectories
   silent?: boolean

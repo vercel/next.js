@@ -7,5 +7,5 @@ process.env.__NEXT_PARTIAL_PREFETCHING = 'true'
 // It likely asserts local CLI or runtime output that deploy tests do not expose.
 // @force-gate !deploy
 describe('use-cache', () => {
-  runUseCacheTests('metadata-and-deduplication')
+  runUseCacheTests('metadata-partial')
 })

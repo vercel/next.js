@@ -13,6 +13,7 @@ use turbopack_core::{
     module_graph::{
         ModuleGraph,
         chunk_group_info::{ChunkGroupInfo, ChunkGroupKey, ChunkGroupKind},
+        module_batch::ChunkableModuleOrBatch,
     },
     output::{OutputAsset, OutputAssets, OutputAssetsWithReferenced},
 };
@@ -508,10 +509,15 @@ pub async fn get_app_client_references_chunks(
 
 /// Computes the RSC chunks of the client reference proxy modules of a route.
 ///
-/// The proxies of all ecmascript client references are chunked together as a single chunk group
-/// (using the graph-derived isolated merged chunk groups tagged `RSC_MERGE_TAG`), seeded with the
-/// availability info of the RSC entry chunk group. So only proxies that are not already in the RSC
-/// entry chunks (e.g. those behind a dynamic `import()`) end up in these chunks.
+/// The proxies of the ecmascript client references that are not already available in the RSC entry
+/// chunk group (per `rsc_entry_availability_info`, e.g. those behind a dynamic `import()` or
+/// `next/dynamic`) are chunked together as a single chunk group (using the graph-derived isolated
+/// merged chunk groups tagged `RSC_MERGE_TAG`), seeded with the availability info of the RSC entry
+/// chunk group.
+///
+/// Available proxies are skipped before deriving the groups, not only during chunking: a proxy
+/// that is shared by many pages (e.g. a framework client component) has an RSC merged group per
+/// page, and deriving its groups would chunk the groups of every page for each page.
 ///
 /// A consumer that decodes a Flight payload in a server context (with `rscModuleMapping` as the
 /// server consumer manifest), without having rendered the server components that loaded the
@@ -523,7 +529,7 @@ pub async fn get_app_client_references_chunks(
 pub async fn get_app_client_references_rsc_chunks(
     ident: Vc<AssetIdent>,
     app_client_references: Vc<ClientReferenceGraphResult>,
-    module_graph: Vc<ModuleGraph>,
+    module_graph: ResolvedVc<ModuleGraph>,
     rsc_chunking_context: Vc<Box<dyn ChunkingContext>>,
     rsc_entry_availability_info: AvailabilityInfo,
 ) -> Result<Vc<OutputAssetsWithReferenced>> {
@@ -532,17 +538,30 @@ pub async fn get_app_client_references_rsc_chunks(
         let proxy_modules = app_client_references
             .client_references
             .iter()
-            .filter_map(|client_reference| match client_reference.ty {
-                ClientReferenceType::EcmascriptClientReference(ecmascript_client_reference) => {
-                    Some(ClientReferenceWithContext {
-                        entry_module: ResolvedVc::upcast(ecmascript_client_reference),
-                        source_module: client_reference.parent_module,
-                        server_component: client_reference.server_component.map(ResolvedVc::upcast),
-                    })
-                }
-                ClientReferenceType::CssClientReference(_) => None,
+            .map(async |client_reference| {
+                Ok(match client_reference.ty {
+                    ClientReferenceType::EcmascriptClientReference(ecmascript_client_reference) => {
+                        let is_available = rsc_entry_availability_info
+                            .is_available(
+                                module_graph,
+                                ChunkableModuleOrBatch::Module(ResolvedVc::upcast(
+                                    ecmascript_client_reference,
+                                )),
+                            )
+                            .await?;
+                        (!is_available).then(|| ClientReferenceWithContext {
+                            entry_module: ResolvedVc::upcast(ecmascript_client_reference),
+                            source_module: client_reference.parent_module,
+                            server_component: client_reference
+                                .server_component
+                                .map(ResolvedVc::upcast),
+                        })
+                    }
+                    ClientReferenceType::CssClientReference(_) => None,
+                })
             })
-            .collect::<Vec<_>>();
+            .try_flat_join()
+            .await?;
         if proxy_modules.is_empty() {
             return Ok(OutputAssetsWithReferenced::from_assets(
                 OutputAssets::empty(),
@@ -566,7 +585,7 @@ pub async fn get_app_client_references_rsc_chunks(
                 .with_modifier(rcstr!("client reference proxies"))
                 .into_vc(),
             groups,
-            module_graph,
+            *module_graph,
             rsc_entry_availability_info,
         );
         Ok(chunk_group.output_assets_with_referenced())

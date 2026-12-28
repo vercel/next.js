@@ -112,6 +112,13 @@ export const conditions: Record<string, Condition> = {
       getGateTestContext().mode === 'deploy' &&
       process.env.NEXT_TEST_DEPLOY_TARGET_VERCEL === '1'
   ),
+  onMiss: staticCondition(
+    'the platform honors per-output onMiss scheduling ' +
+      '(`NEXT_TEST_VERCEL_ON_MISS_ENABLED=1`); combine with vercel and adapter',
+    () =>
+      getGateTestContext().mode === 'deploy' &&
+      process.env.NEXT_TEST_VERCEL_ON_MISS_ENABLED === '1'
+  ),
 
   // Semantic aliases for `!dev`. A gate is a claim about *why* a suite cannot
   // run, so prefer the name that states the reason over the bare mode check.

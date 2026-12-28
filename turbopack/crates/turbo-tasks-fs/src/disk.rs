@@ -2302,7 +2302,7 @@ mod tests {
 
         #[turbo_tasks::function]
         async fn item(switch: ResolvedVc<Switch>, text: RcStr) -> Result<Vc<Rope>> {
-            if *switch.await?.fail.get() {
+            if switch.await?.fail.get() {
                 bail!("item {text} failed");
             }
             Ok(Rope::from(text.to_string()).cell())
@@ -2493,7 +2493,7 @@ mod tests {
             fs: ResolvedVc<DiskFileSystem>,
             executable: ResolvedVc<Executable>,
         ) -> Result<()> {
-            let meta = meta(*executable.await?.executable.get());
+            let meta = meta(executable.await?.executable.get());
             let path = |name: &str| FileSystemPath {
                 fs: ResolvedVc::upcast(fs),
                 path: name.into(),

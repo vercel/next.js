@@ -77,7 +77,7 @@ impl FileSourceReference {
 
 #[turbo_tasks::value_impl]
 impl ModuleReference for FileSourceReference {
-    #[turbo_tasks::function]
+    #[turbo_tasks::plain_function]
     async fn resolve_reference(&self) -> Result<Vc<ModuleResolveResult>> {
         let span = tracing::info_span!(
             "trace file",
@@ -275,7 +275,7 @@ async fn resolve_reference_from_dir(
 
 #[turbo_tasks::value_impl]
 impl ModuleReference for DirAssetReference {
-    #[turbo_tasks::function]
+    #[turbo_tasks::plain_function]
     async fn resolve_reference(&self) -> Result<Vc<ModuleResolveResult>> {
         let span = tracing::info_span!(
             "trace directory",

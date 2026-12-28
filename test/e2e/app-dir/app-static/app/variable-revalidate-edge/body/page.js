@@ -2,10 +2,10 @@ export const runtime = 'edge'
 
 export default async function Page() {
   const data = await fetch(
-    'https://next-data-api-endpoint.vercel.app/api/echo-body',
+    'https://next-data-api-endpoint.vercel.app/api/echo-body?app-static-edge-body',
     {
       next: {
-        revalidate: 3,
+        revalidate: 30,
       },
       method: 'POST',
       duplex: 'half',

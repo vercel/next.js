@@ -70,14 +70,10 @@ const sharedExternals = [
   'styled-jsx',
   'styled-jsx/style',
   '@opentelemetry/api',
-  'next/dist/compiled/@ampproject/toolbox-optimizer',
   'next/dist/compiled/edge-runtime',
-  'next/dist/compiled/@edge-runtime/ponyfill',
-  'next/dist/compiled/undici',
   'next/dist/compiled/raw-body',
   'next/dist/server/capsize-font-metrics.json',
   'critters',
-  'next/dist/compiled/node-html-parser',
   'next/dist/compiled/compression',
   'next/dist/compiled/fast-jwt',
   'next/dist/compiled/@opentelemetry/api',
@@ -341,7 +337,7 @@ module.exports = ({ dev, bundleType, experimental, ...rest }) => {
     ;(async () => {
       if (
         request.match(
-          /next[/\\]dist[/\\]compiled[/\\](babel|webpack|source-map|semver|stacktrace-parser|@ampproject\/toolbox-optimizer)/
+          /next[/\\]dist[/\\]compiled[/\\](babel|webpack|source-map|semver|stacktrace-parser)/
         )
       ) {
         callback(null, 'commonjs ' + request)

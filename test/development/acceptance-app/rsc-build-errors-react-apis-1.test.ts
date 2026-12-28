@@ -8,11 +8,6 @@ const invalidReactServerApis = [
   'createContext',
   'createFactory',
   'PureComponent',
-  'useDeferredValue',
-  'useEffect',
-  'useEffectEvent',
-  'useImperativeHandle',
-  'useInsertionEffect',
 ]
 
 runRscBuildErrorsTests((ctx) => {

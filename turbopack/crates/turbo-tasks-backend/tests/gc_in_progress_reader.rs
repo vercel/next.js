@@ -37,7 +37,7 @@ struct Map(FxHashMap<u32, u32>);
 /// immutable task record no dependency, and so would never be refined.
 #[turbo_tasks::function]
 async fn owner(constant: ResolvedVc<Constant>) -> Result<Vc<Map>> {
-    let base = *constant.await?.get();
+    let base = constant.await?.get();
     Ok(Vc::cell(FxHashMap::from_iter([(1, base + 1)])))
 }
 
@@ -47,7 +47,7 @@ async fn select_owner(
     selector: ResolvedVc<Selector>,
     constant: ResolvedVc<Constant>,
 ) -> Result<Vc<Map>> {
-    Ok(if *selector.await?.get() {
+    Ok(if selector.await?.get() {
         Vc::cell(FxHashMap::default())
     } else {
         owner(*constant)

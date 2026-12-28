@@ -99,7 +99,7 @@ async fn get_inherit_async_referenced_asset(
         return Ok(None);
     };
     let referenced_asset: ReferencedAsset =
-        ReferencedAsset::from_resolve_result(r.resolve_reference()).await?;
+        ReferencedAsset::from_resolve_result(r.resolve_reference().await?).await?;
     Ok(Some(referenced_asset))
 }
 

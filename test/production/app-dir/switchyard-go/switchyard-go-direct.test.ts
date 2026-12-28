@@ -3,6 +3,85 @@ import { gunzipSync, inflateSync } from 'zlib'
 import { nextTestSetup } from 'e2e-utils'
 import { SWITCHYARD_ENV } from 'next/dist/server/lib/switchyard-env'
 
+/**
+ * Sends a GET, or a POST when there is a body, and returns the status, headers
+ * and decompressed body. A body in parts is sent chunked.
+ */
+function getFrom(
+  port: number,
+  target: string,
+  headers: Record<string, string | string[]> = {},
+  body?: string | string[]
+): Promise<{
+  status: number
+  headers: IncomingHttpHeaders
+  body: Buffer
+}> {
+  return new Promise((resolve, reject) => {
+    const req = request(
+      {
+        host: '127.0.0.1',
+        port,
+        path: target,
+        headers,
+        method: body === undefined ? 'GET' : 'POST',
+        // Resume Node in finally if a request unexpectedly needs it.
+        signal: AbortSignal.timeout(5000),
+      },
+      (res) => {
+        const chunks: Buffer[] = []
+        res.on('data', (chunk: Buffer) => chunks.push(chunk))
+        res.on('error', reject)
+        res.on('end', () => {
+          try {
+            const raw = Buffer.concat(chunks)
+            const encoding = res.headers['content-encoding']
+            resolve({
+              status: res.statusCode ?? 0,
+              headers: res.headers,
+              body:
+                encoding === 'gzip'
+                  ? gunzipSync(raw)
+                  : encoding === 'deflate'
+                    ? inflateSync(raw)
+                    : raw,
+            })
+          } catch (error) {
+            reject(error)
+          }
+        })
+      }
+    )
+    req.on('error', reject)
+    if (Array.isArray(body)) {
+      for (const part of body) req.write(part)
+      req.end()
+    } else {
+      req.end(body)
+    }
+  })
+}
+
+/** What the echo route says it received. */
+async function receivedFrom(
+  port: number,
+  target: string,
+  headers: Record<string, string | string[]> = {},
+  body?: string | string[]
+): Promise<{
+  parentPid: number
+  method: string
+  requestURI: string
+  contentLength: number
+  body: string
+  params: Record<string, string>
+  header: Record<string, string[]>
+}> {
+  const res = await getFrom(port, target, headers, body)
+  expect(res.status).toBe(200)
+  return JSON.parse(res.body.toString())
+}
+
 // Only self-hosted next start uses Switchyard. Pausing its Node process
 // after warming the workers proves direct requests do not need Node to run.
 // route.go requires Turbopack, and this suite also needs a switchyard build.
@@ -16,68 +95,13 @@ describe('switchyard-go direct path', () => {
   })
   if (skipped) return
 
-  /** Sends a GET and returns the status, headers and decompressed body. */
-  function get(
+  const get = (target: string, headers?: Record<string, string | string[]>) =>
+    getFrom(Number(next.appPort), target, headers)
+  const received = (
     target: string,
-    headers: Record<string, string | string[]> = {}
-  ): Promise<{
-    status: number
-    headers: IncomingHttpHeaders
-    body: Buffer
-  }> {
-    return new Promise((resolve, reject) => {
-      const req = request(
-        {
-          host: '127.0.0.1',
-          port: Number(next.appPort),
-          path: target,
-          headers,
-          // Resume Node in finally if a request unexpectedly needs it.
-          signal: AbortSignal.timeout(5000),
-        },
-        (res) => {
-          const chunks: Buffer[] = []
-          res.on('data', (chunk: Buffer) => chunks.push(chunk))
-          res.on('error', reject)
-          res.on('end', () => {
-            try {
-              const raw = Buffer.concat(chunks)
-              const encoding = res.headers['content-encoding']
-              resolve({
-                status: res.statusCode ?? 0,
-                headers: res.headers,
-                body:
-                  encoding === 'gzip'
-                    ? gunzipSync(raw)
-                    : encoding === 'deflate'
-                      ? inflateSync(raw)
-                      : raw,
-              })
-            } catch (error) {
-              reject(error)
-            }
-          })
-        }
-      )
-      req.on('error', reject)
-      req.end()
-    })
-  }
-
-  /** What the echo route says it received. */
-  async function received(
-    target: string,
-    headers: Record<string, string | string[]> = {}
-  ): Promise<{
-    parentPid: number
-    requestURI: string
-    params: Record<string, string>
-    header: Record<string, string[]>
-  }> {
-    const res = await get(target, headers)
-    expect(res.status).toBe(200)
-    return JSON.parse(res.body.toString())
-  }
+    headers?: Record<string, string | string[]>,
+    body?: string | string[]
+  ) => receivedFrom(Number(next.appPort), target, headers, body)
 
   it('starts the worker on the first request', async () => {
     expect(await received('/go/users/first')).toMatchObject({
@@ -104,12 +128,22 @@ describe('switchyard-go direct path', () => {
       ]) {
         expect((await received(target)).requestURI).toBe(target)
       }
+      expect(await received('/go/echo', {}, 'hello')).toMatchObject({
+        method: 'POST',
+        body: 'hello',
+        contentLength: 5,
+      })
+      // Of unknown length, and larger than any buffer on the way.
+      const parts = Array.from({ length: 64 }, () => 'x'.repeat(16 * 1024))
+      const chunked = await received('/go/echo', {}, parts)
+      expect(chunked.contentLength).toBe(-1)
+      expect(chunked.body.length).toBe(1024 * 1024)
       // As a browser or fetch sends it.
       const browser = { 'Accept-Encoding': 'gzip, deflate, br, zstd' }
       expect((await received('/go/echo', browser)).requestURI).toBe('/go/echo')
       const cases: Array<[string, string | undefined]> = [
         ['gzip, deflate, br, zstd', 'gzip'],
-        // gzhttp only sends gzip (switchyard/compress.go).
+        // gzhttp only sends gzip (switchyard/httpserver/compress.go).
         ['deflate', undefined],
         ['br', undefined],
       ]
@@ -138,5 +172,76 @@ describe('switchyard-go direct path', () => {
     })
     expect(compressed.status).toBe(200)
     expect(compressed.headers.get('content-encoding')).toBe('gzip')
+  })
+})
+
+// The same app with a basePath: Node's route table carries it, and a direct
+// request reaches the worker with the basePath in its URL, as through Node.
+// @force-gate turbopack
+// @force-gate switchyardBinary
+describe('switchyard-go direct path with a basePath', () => {
+  const { next, skipped } = nextTestSetup({
+    files: __dirname,
+    overrideFiles: {
+      'next.config.ts': `
+        import type { NextConfig } from 'next'
+        const nextConfig: NextConfig = {
+          basePath: '/docs',
+          experimental: { goRoutes: true },
+        }
+        export default nextConfig
+      `,
+    },
+    skipDeployment: true,
+    env: { [SWITCHYARD_ENV]: '1' },
+  })
+  if (skipped) return
+
+  const get = (target: string) => getFrom(Number(next.appPort), target)
+  const received = (target: string) =>
+    receivedFrom(Number(next.appPort), target)
+
+  it('sends requests under the basePath directly while Node is paused', async () => {
+    // Node answers each route's first request, so these show the URL Node
+    // gives the worker.
+    for (const target of ['/docs/go/users/warm-up', '/docs/go/echo']) {
+      expect((await received(target)).requestURI).toBe(target)
+    }
+    const { parentPid } = await received('/docs/go/echo')
+    process.kill(parentPid, 'SIGSTOP')
+    try {
+      expect(await received('/docs/go/users/42?sort=asc')).toMatchObject({
+        requestURI: '/docs/go/users/42?sort=asc',
+        params: { id: '42' },
+      })
+      expect((await received('/docs/go/echo')).requestURI).toBe('/docs/go/echo')
+    } finally {
+      process.kill(parentPid, 'SIGCONT')
+    }
+  })
+
+  // Node starts a route's worker on its first request; the tests below need
+  // both running, so that a wrong direct send would reach a worker.
+  const startWorkers = async () => {
+    await received('/docs/go/echo')
+    await received('/docs/go/users/warm-up')
+  }
+
+  it('leaves paths outside the basePath to Node', async () => {
+    await startWorkers()
+    // The echo worker would answer a path without the basePath with a
+    // plain-text 404; Node answers with its HTML 404 page.
+    const res = await get('/go/echo')
+    expect(res.status).toBe(404)
+    expect(res.headers['content-type']).toMatch(/^text\/html/)
+  })
+
+  it('serves a public file that shadows the dynamic route', async () => {
+    await startWorkers()
+    // Node's exact paths are kept without the basePath; Switchyard removes
+    // it before matching, so the file still wins over /go/users/[id].
+    const res = await get('/docs/go/users/from-public.txt')
+    expect(res.status).toBe(200)
+    expect(res.body.toString()).toBe('from public\n')
   })
 })

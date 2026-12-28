@@ -14,11 +14,12 @@ const Watchpack = requireFromNext('watchpack')
 describe('Switchyard watch build', () => {
   it('rebuilds Switchyard after its Go source changes', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'switchyard-watch-'))
-    const source = join(directory, 'src/server/switchyard/main.go')
+    const sourceDirectory = join(directory, 'src/server/switchyard/bootstrap')
+    const source = join(sourceDirectory, 'main.go')
     const watcher = new Watchpack({ aggregateTimeout: 5, poll: 10 })
     const rebuilt = jest.fn()
     try {
-      await mkdir(join(directory, 'src/server/switchyard'), { recursive: true })
+      await mkdir(sourceDirectory, { recursive: true })
       await writeFile(source, 'original source')
       watcher.on('aggregated', () => {
         rebuilt(readFileSync(source, 'utf8'))

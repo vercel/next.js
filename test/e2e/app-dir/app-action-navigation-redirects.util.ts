@@ -1,5 +1,5 @@
 import type { NextInstance } from 'e2e-utils'
-import { retry, waitFor } from 'next-test-utils'
+import { retry } from 'next-test-utils'
 
 export function registerAppActionNavigationRedirects(
   next: NextInstance,
@@ -179,7 +179,22 @@ export function registerAppActionNavigationRedirects(
     // TODO: Investigate flaky behavior when deployed
     if (!isNextDeploy) {
       it('should not trigger a refresh for a server action that gets discarded due to a navigation (without revalidation)', async () => {
-        let browser = await next.browser('/action-discarding')
+        let resolveActionResponse!: () => void
+        const actionResponsePromise = new Promise<void>((resolve) => {
+          resolveActionResponse = resolve
+        })
+        let browser = await next.browser('/action-discarding', {
+          beforePageLoad(page) {
+            page.on('response', (res) => {
+              if (
+                res.request().method() === 'POST' &&
+                new URL(res.url()).pathname === '/action-discarding'
+              ) {
+                resolveActionResponse()
+              }
+            })
+          },
+        })
         await browser.waitForIdleNetwork()
         const initialRandomNumber = await browser
           .elementByCss('#cached-random')
@@ -190,8 +205,9 @@ export function registerAppActionNavigationRedirects(
         // navigate to destination
         await browser.elementByCss('#navigate-destination').click()
 
-        // wait for the 2s action to finish
-        await waitFor(2000)
+        // wait for the 2s action response to finish and network to settle
+        await actionResponsePromise
+        await browser.waitForIdleNetwork()
 
         await retry(async () => {
           const newRandomNumber = await browser
@@ -215,16 +231,13 @@ export function registerAppActionNavigationRedirects(
       // navigate to destination
       await browser.elementByCss('#navigate-destination').click()
 
-      // wait for the 2s action to finish
-      await waitFor(2000)
-
       await retry(async () => {
         const newRandomNumber = await browser
           .elementByCss('#cached-random')
           .text()
 
         expect(newRandomNumber).not.toBe(initialRandomNumber)
-      })
+      }, 10_000)
     })
   })
 }

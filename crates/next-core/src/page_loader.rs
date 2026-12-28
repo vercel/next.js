@@ -11,6 +11,7 @@ use turbopack_core::{
     chunk::{ChunkData, ChunkingContext, ChunksData},
     context::AssetContext,
     ident::AssetIdent,
+    json::RcJsonRawValue,
     module::Module,
     output::{OutputAsset, OutputAssets, OutputAssetsReference, OutputAssetsWithReferenced},
     proxied_asset::ProxiedAsset,
@@ -73,6 +74,12 @@ pub struct PageLoaderAsset {
     pub page_chunks: ResolvedVc<OutputAssets>,
     pub chunking_context: ResolvedVc<Box<dyn ChunkingContext>>,
     pub use_fixed_path: bool,
+    /// The page's chunk group bootstrap params, present when the chunk group has no evaluate
+    /// chunk of its own (shared runtime). The page loader then bootstraps the page itself, so
+    /// that these params don't have to be shipped to the client for every page up front.
+    pub chunk_group_bootstrap_params: Option<RcJsonRawValue>,
+    /// The `globalThis[...]` chunk-loading global the runtime drains.
+    pub chunk_loading_global: RcStr,
 }
 
 #[turbo_tasks::value_impl]
@@ -85,6 +92,8 @@ impl PageLoaderAsset {
         page_chunks: ResolvedVc<OutputAssets>,
         chunking_context: ResolvedVc<Box<dyn ChunkingContext>>,
         use_fixed_path: bool,
+        chunk_group_bootstrap_params: Option<RcJsonRawValue>,
+        chunk_loading_global: RcStr,
     ) -> Vc<Self> {
         Self {
             server_root,
@@ -93,6 +102,8 @@ impl PageLoaderAsset {
             page_chunks,
             chunking_context,
             use_fixed_path,
+            chunk_group_bootstrap_params,
+            chunk_loading_global,
         }
         .cell()
     }
@@ -194,11 +205,23 @@ impl Asset for PageLoaderAsset {
             .map(|chunk_data| EcmascriptChunkData::new(chunk_data))
             .collect();
 
-        let content = format!(
-            "__turbopack_load_page_chunks__({}, {:#})\n",
+        let mut content = format!(
+            "__turbopack_load_page_chunks__({}, {:#});\n",
             StringifyJs(&this.pathname),
             StringifyJs(&chunks_data)
         );
+
+        // Without an evaluate chunk, the page's entry is instantiated by pushing its bootstrap
+        // params onto the runtime's queue. This has to come after the chunks above started
+        // loading: the runtime only waits for the chunks listed in the params (including the
+        // CSS), it doesn't load them.
+        if let Some(params) = &this.chunk_group_bootstrap_params {
+            let global = StringifyJs(&this.chunk_loading_global);
+            content.push_str(&format!(
+                "(globalThis[{global}] || (globalThis[{global}] = [])).push({});\n",
+                params.get()
+            ));
+        }
 
         Ok(AssetContent::file(
             FileContent::Content(File::from(content)).cell(),

@@ -274,7 +274,7 @@ A boolean that indicates if the image should be preloaded.
 <Image preload={false} />
 ```
 
-- `true`: [Preloads](https://web.dev/preload-responsive-images/) the image by inserting a `<link>` in the `<head>`.
+- `true`: [Preloads](https://web.dev/preload-responsive-images/) the image by inserting a `<link>` in the `<head>`. Next.js also skips its default `loading="lazy"` behavior, so you can omit the `loading` prop.
 - `false`: Does not preload the image.
 
 **When to use it:**

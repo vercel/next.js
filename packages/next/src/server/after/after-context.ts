@@ -11,13 +11,42 @@ import {
   cloneRevalidationState,
   diffRevalidationState,
   executeRevalidates,
+  hasPendingRevalidations,
   withExecuteRevalidates,
   type RevalidationState,
 } from '../revalidation-utils'
-import { bindSnapshot } from '../app-render/async-local-storage'
+import {
+  bindSnapshot,
+  captureAsyncContext,
+  runInCapturedAsyncContext,
+  type CapturedAsyncContext,
+} from '../app-render/async-local-storage'
 import type { WorkUnitStore } from '../app-render/work-unit-async-storage.external'
 import { afterTaskAsyncStorage } from '../app-render/after-task-async-storage.external'
 import { scheduleImmediate } from '../../lib/scheduler'
+import { DEFERRED_CLOSE_WAIT_UNTIL, type DeferredCloseTracker } from './awaiter'
+
+export { DEFERRED_CLOSE_WAIT_UNTIL, type DeferredCloseTracker }
+
+function getDeferredCloseTracker(
+  waitUntil: RequestLifecycleOpts['waitUntil'] | undefined
+): DeferredCloseTracker | undefined {
+  if (!waitUntil) {
+    return undefined
+  }
+  const tracker = (waitUntil as unknown as Record<symbol, unknown>)[
+    DEFERRED_CLOSE_WAIT_UNTIL
+  ]
+  if (
+    typeof tracker === 'object' &&
+    tracker !== null &&
+    typeof (tracker as DeferredCloseTracker).enter === 'function' &&
+    typeof (tracker as DeferredCloseTracker).leave === 'function'
+  ) {
+    return tracker as DeferredCloseTracker
+  }
+  return undefined
+}
 
 export type AfterContextOpts = {
   waitUntil: RequestLifecycleOpts['waitUntil'] | undefined
@@ -34,18 +63,19 @@ export class AfterContext {
   private initialOnCloseError: null | { error: unknown } = null
 
   private runCallbacksOnClosePromise: Promise<void> | undefined
-  private callbackQueue: PromiseQueue
-  private workUnitStores = new Set<WorkUnitStore>()
+  private callbackQueue: PromiseQueue | undefined = undefined
+  private workUnitStores: Set<WorkUnitStore> | undefined = undefined
   private executedRevalidations: RevalidationState | undefined = undefined
   private revalidateOnClose: (() => void) | undefined = undefined
+  private deferredRevalidateWorkStore: WorkStore | undefined = undefined
+  private deferredRevalidateSnapshot: CapturedAsyncContext | undefined =
+    undefined
+  private deferredCloseTracker: DeferredCloseTracker | undefined = undefined
 
   constructor({ waitUntil, onClose, onTaskError }: AfterContextOpts) {
     this.waitUntil = waitUntil
     this.onClose = onClose
     this.onTaskError = onTaskError
-
-    this.callbackQueue = new PromiseQueue()
-    this.callbackQueue.pause()
 
     try {
       onClose(() => {
@@ -53,17 +83,75 @@ export class AfterContext {
 
         // TODO(after): it's not ideal that we'll only switch the `phase` of a WorkUnitStore
         // if `after()` was called inside it. We should probably track this whenever a store is created
-        for (const workUnitStore of this.workUnitStores) {
-          workUnitStore.phase = 'after'
+        if (this.workUnitStores) {
+          for (const workUnitStore of this.workUnitStores) {
+            workUnitStore.phase = 'after'
+          }
         }
 
         const revalidate = this.revalidateOnClose
-        this.revalidateOnClose = undefined
-        revalidate?.()
+        if (revalidate) {
+          this.revalidateOnClose = undefined
+          revalidate()
+        } else if (this.deferredRevalidateWorkStore) {
+          this.flushDeferredRevalidationsOnClose()
+        }
       })
     } catch (err) {
       // If onClose is broken, report errors lazily, when after() is called.
       this.initialOnCloseError = { error: err }
+    }
+  }
+
+  private flushDeferredRevalidationsOnClose(): void {
+    const workStore = this.deferredRevalidateWorkStore
+    const snapshot = this.deferredRevalidateSnapshot
+    const tracker = this.deferredCloseTracker
+    this.deferredRevalidateWorkStore = undefined
+    this.deferredRevalidateSnapshot = undefined
+    this.deferredCloseTracker = undefined
+    try {
+      if (!workStore || !snapshot) {
+        return
+      }
+      const previous = this.executedRevalidations
+      this.executedRevalidations = undefined
+      const waitUntil = this.waitUntil
+      if (!waitUntil) {
+        return
+      }
+      let result: false | Promise<void>
+      try {
+        result = runInCapturedAsyncContext(snapshot, () => {
+          if (!hasPendingRevalidations(workStore)) {
+            return false
+          }
+          // Capture synchronously at close, before after() callbacks start.
+          // Their existing completion flush handles callback revalidations.
+          const current = cloneRevalidationState(workStore)
+          return executeRevalidates(
+            workStore,
+            previous ? diffRevalidationState(previous, current) : current
+          )
+        })
+      } catch (error) {
+        const rejected = Promise.reject(error)
+        try {
+          waitUntil(rejected)
+        } catch {
+          rejected.catch(console.error)
+        }
+        return
+      }
+      if (result !== false) {
+        try {
+          waitUntil(result)
+        } catch {
+          result.catch(console.error)
+        }
+      }
+    } finally {
+      tracker?.leave()
     }
   }
 
@@ -72,8 +160,19 @@ export class AfterContext {
       !this.waitUntil ||
       this.initialOnCloseError ||
       this.isRequestClosed ||
-      this.revalidateOnClose
+      this.revalidateOnClose ||
+      this.deferredRevalidateWorkStore
     ) {
+      return
+    }
+
+    const snapshot = captureAsyncContext()
+    const tracker = getDeferredCloseTracker(this.waitUntil)
+
+    if (tracker && tracker.enter()) {
+      this.deferredCloseTracker = tracker
+      this.deferredRevalidateWorkStore = workStore
+      this.deferredRevalidateSnapshot = snapshot
       return
     }
 
@@ -81,23 +180,27 @@ export class AfterContext {
     // its waitUntil promises at that point.
     this.waitUntil(
       new Promise<void>((resolve, reject) => {
-        this.revalidateOnClose = bindSnapshot(() => {
+        this.revalidateOnClose = () => {
           try {
-            // Capture synchronously at close, before after() callbacks start.
-            // Their existing completion flush handles callback revalidations.
-            const current = cloneRevalidationState(workStore)
             const previous = this.executedRevalidations
             this.executedRevalidations = undefined
-            resolve(
-              executeRevalidates(
+            const result = runInCapturedAsyncContext(snapshot, () => {
+              if (!hasPendingRevalidations(workStore)) {
+                return false
+              }
+              // Capture synchronously at close, before after() callbacks start.
+              // Their existing completion flush handles callback revalidations.
+              const current = cloneRevalidationState(workStore)
+              return executeRevalidates(
                 workStore,
                 previous ? diffRevalidationState(previous, current) : current
-              ) || undefined
-            )
+              )
+            })
+            resolve(result || undefined)
           } catch (error) {
             reject(error)
           }
-        })
+        }
       })
     )
   }
@@ -106,8 +209,10 @@ export class AfterContext {
     const result = executeRevalidates(workStore)
 
     this.scheduleRevalidationsOnClose(workStore)
-    if (this.revalidateOnClose) {
-      this.executedRevalidations = cloneRevalidationState(workStore)
+    if (this.revalidateOnClose || this.deferredRevalidateWorkStore) {
+      this.executedRevalidations = hasPendingRevalidations(workStore)
+        ? cloneRevalidationState(workStore)
+        : undefined
     }
 
     return result
@@ -122,6 +227,9 @@ export class AfterContext {
     }
 
     // Save the workUnitStore so we can switch its phase later.
+    if (!this.workUnitStores) {
+      this.workUnitStores = new Set()
+    }
     this.workUnitStores.add(workUnitStore)
 
     if (isThenable(task)) {
@@ -196,6 +304,10 @@ export class AfterContext {
       }
     )
 
+    if (!this.callbackQueue) {
+      this.callbackQueue = new PromiseQueue()
+      this.callbackQueue.pause()
+    }
     this.callbackQueue.add(wrappedCallback)
   }
 
@@ -212,16 +324,17 @@ export class AfterContext {
   }
 
   private async runCallbacks(): Promise<void> {
-    if (this.callbackQueue.size === 0) return
+    if (!this.callbackQueue || this.callbackQueue.size === 0) return
 
     const workStore = workAsyncStorage.getStore()
     if (!workStore) {
       throw new InvariantError('Missing workStore in AfterContext.runCallbacks')
     }
 
+    const callbackQueue = this.callbackQueue
     return withExecuteRevalidates(workStore, () => {
-      this.callbackQueue.start()
-      return this.callbackQueue.onIdle()
+      callbackQueue.start()
+      return callbackQueue.onIdle()
     })
   }
 

@@ -1,0 +1,21 @@
+warning - [resolve] /turbopack/crates/turbopack-tests/tests/execution/turbopack/resolving/subpath-imports-dynamic-require-resolve/input/index.js:5:12  Module not found: Can't resolve <dynamic>
+  
+       1 | // A `require.resolve` of a subpath import that isn't a constant string can't be resolved at build
+       2 | // time. Inside a `try` it is only reported as a warning, and the module still builds.
+       3 | function load(name) {
+       4 |   try {
+         +            v--------------------------------------v
+       5 +     return require(require.resolve(`#foo/${name}`))
+         +            ^--------------------------------------^
+       6 |   } catch {
+       7 |     return null
+       8 |   }
+       9 | }
+  
+  
+  
+  | It was not possible to find the requested file.
+  | Parsed request as written in source code: dynamic
+  | Path where resolving has started: [project]/turbopack/crates/turbopack-tests/tests/execution/turbopack/resolving/subpath-imports-dynamic-require-resolve/input/index.js
+  | Type of request: commonjs request
+  |

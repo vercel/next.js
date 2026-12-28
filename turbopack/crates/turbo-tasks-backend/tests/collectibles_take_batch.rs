@@ -114,7 +114,7 @@ async fn emit_shared_again() -> Result<()> {
 
 #[turbo_tasks::function(operation, root)]
 async fn child_operation(input: ResolvedVc<ChangingInput>) -> Result<Vc<u32>> {
-    let count = *input.await?.state.get();
+    let count = input.await?.state.get();
     emit_many(count).await?;
     emit_shared_again().await?;
     Ok(Vc::cell(count))
