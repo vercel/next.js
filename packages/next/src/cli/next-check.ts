@@ -227,15 +227,16 @@ const MAX_SOURCES = 4
 
 /**
  * `next check [check] <paths...>`: requests the given paths from the dev server
- * and reports what Next.js knows about each. Every check runs unless one is
- * named, which is for iterating on a finding: the result names that command.
+ * and reports what Next.js knows about each. Without a name, every check runs
+ * except `instant`, which describes a page more than it judges it: the result
+ * says when to run it. A name is for iterating on a finding.
  * Uses the running dev server of the project, or starts one for the duration
  * of the check. Requesting every route from a dev server compiles them one by
  * one, so a path is always given.
  */
 export async function nextCheck(
   options: NextCheckOptions,
-  /** The one check to run. Without it, all of them. */
+  /** The one check to run. Without it, all of them except `instant`. */
   only: CheckName | undefined,
   routes: string[],
   directory: string | undefined
@@ -244,6 +245,12 @@ export async function nextCheck(
     return printAndExit(
       `Pass the paths your change affects: next check ${only ? only + ' ' : ''}/dashboard\nWhat is checked: next check --help`,
       // 2 is a mistake in the command, 1 is errors found in the application.
+      2
+    )
+  }
+  if (options.from !== undefined && only !== 'instant') {
+    return printAndExit(
+      `--from is the page the instant check follows a link from: next check instant ${routes.map(shellArg).join(' ')} --from ${shellArg(options.from)}`,
       2
     )
   }
@@ -298,7 +305,8 @@ export async function nextCheck(
       only,
       options.width ?? LAYOUT_WIDTHS,
       command,
-      options.cookie !== undefined
+      options.cookie !== undefined,
+      config.app.cacheComponents
     )
   }
   process.exit(result.ok ? 0 : 1)
@@ -375,7 +383,7 @@ async function checkPages(
 }
 
 const runs = (only: CheckName | undefined, check: CheckName) =>
-  only === undefined || only === check
+  only === undefined ? check !== 'instant' : only === check
 
 const cookieHeader = (cookies: string[] = []): { cookie?: string } =>
   cookies.length > 0 ? { cookie: cookies.join('; ') } : {}
@@ -1140,11 +1148,7 @@ async function checkRoutes(
 
 /** The one place that says what a path's result amounts to. */
 function outcomeOf(result: RouteResult): Outcome {
-  if (
-    result.errors.length > 0 ||
-    result.validation === 'failed' ||
-    result.instant?.blocking === 'error'
-  )
+  if (result.errors.length > 0 || result.validation === 'failed')
     return 'failed'
   if (result.skipped !== undefined || result.redirect !== undefined)
     return 'not checked'
@@ -2014,7 +2018,9 @@ function printResult(
   /** A command to run next, for one check or for all of them. */
   command: (check: CheckName | undefined, paths: string[]) => string,
   /** Whether the paths were opened with cookies. */
-  withCookies: boolean
+  withCookies: boolean,
+  /** Without Cache Components, there is nothing for `instant` to show. */
+  cacheComponents: boolean
 ) {
   const print = (text: string, indent = 0) =>
     console.log(
@@ -2069,7 +2075,7 @@ function printResult(
     }
     print(`\n${bold(label(r))}  ${r.status ?? 'request failed'}`)
     const serverErrors = r.errors.filter((e) => e.source !== 'browser')
-    const served = outcomeOf({ ...r, errors: serverErrors, instant: undefined })
+    const served = outcomeOf({ ...r, errors: serverErrors })
     const opened = r.path ?? r.route
 
     row(
@@ -2149,11 +2155,10 @@ function printResult(
     if (r.instant) {
       const { summary, lines } = describeInstant(r.instant)
       const status =
-        r.instant.blocking === 'error'
-          ? 'ERROR'
-          : !r.instant.changed && r.instant.blocking === undefined
-            ? 'WARNING'
-            : 'INFO'
+        r.instant.blocking === 'blocks' ||
+        (!r.instant.changed && r.instant.blocking === undefined)
+          ? 'WARNING'
+          : 'INFO'
       row(status, 'instant', summary, r.route)
       for (const line of lines) print(line, 4)
       if (status !== 'INFO') again('instant', [opened])
@@ -2239,6 +2244,19 @@ function printResult(
   if (others.length > 0) {
     print(
       `\nNot asked for: ${count(others.length, 'other route')}, ${others.slice(0, ROUTES_SHOWN).join(' ')}${others.length > ROUTES_SHOWN ? ' …' : ''}`
+    )
+  }
+  // Not a finding, so it is said once, for the pages where something is left to
+  // come after a click.
+  const clickable = result.routes.filter(
+    (r) => r.outcome !== 'not checked' && r.rendering !== 'static'
+  )
+  if (only === undefined && cacheComponents && clickable.length > 0) {
+    print(
+      `\nNot looked at: what is on screen right after a click on a link to a page, before its data is there. To see it, and what the rest waits for, run: ${command(
+        'instant',
+        clickable.slice(0, ROUTES_SHOWN).map((r) => r.path ?? r.route)
+      )}`
     )
   }
   // What to act on, in one place: a long result is often read from its end.

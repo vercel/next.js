@@ -676,7 +676,7 @@ program
   )
   .argument(
     '[check]',
-    'Run one check only, to iterate on a finding. Without it, every check runs.'
+    'Run one check only, to iterate on a finding. Without it, every check runs except instant.'
   )
   .argument(
     '[paths...]',
@@ -737,7 +737,7 @@ program
       const named = [...new Set(given.filter(isCheckName))]
       if (named.length > 1) {
         console.error(
-          `Name one check, or none to run them all: ${named.join(', ')}.`
+          `Name one check, or none to run all except instant: ${named.join(', ')}.`
         )
         process.exit(2)
       }
@@ -783,10 +783,9 @@ Checks:
   rendering  Whether the page is static, partially prerendered or dynamic.
   browser    Hydration errors, client errors and console warnings, in a headless browser.
   layout     What moves while a page loads, on a phone and on a laptop.
-  instant    The instant UI: what a person sees at a click on a link to the page, with
-             what the link prefetched, then what comes later and what that waits for.
-             An error only when nothing is on screen, unless a layout or page
-             that is opened has instant = false.
+  instant    Only when named. The instant UI: what a person sees at a click on a link
+             to the page, with what the link prefetched, then what comes later and
+             what that waits for. It describes the page, and is never an error.
              Needs no build: what is not prefetched is held back on the dev server.
              To keep it as a test, use instant() from @next/playwright.
   requests   What the page fetches on the server, which of it waits for another fetch,
