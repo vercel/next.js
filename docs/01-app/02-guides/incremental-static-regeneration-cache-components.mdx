@@ -212,12 +212,15 @@ Links to these pages need `prefetch={true}`. A default `<Link>` prefetches only 
 
 For an unlisted parameter, [`ensureStatic = 'navigation'`](/docs/app/api-reference/file-conventions/route-segment-config/ensureStatic#navigation) makes the first request wait for the complete static page. Without this requirement, Next.js can return a prerendered fallback while it generates the page in the background. Next.js stores the completed page for later requests.
 
+Because the response waits for the static prerender before sending headers, calling [`notFound()`](/docs/app/api-reference/functions/not-found) during that render returns a `404` status on the first request. Use this only on routes where the entire server render can be static; `'navigation'` does not allow uncached or runtime data on the route.
+
 ### What the upgrade produces
 
 After the first visit, Next.js renders the page in the background with the known params and tries to push the static boundary as far down the component tree as possible:
 
 - If every data access is cached and all params are resolved, the upgrade produces a **fully static page**.
 - If all params are resolved but the render still reaches uncached data or Request-time APIs (`cookies()`, `headers()`) wrapped in `<Suspense>` boundaries, the upgrade produces a **cached page with those fallbacks**. The uncached or request-specific parts stream in at request time.
+- If [`notFound()`](/docs/app/api-reference/functions/not-found) runs during the static phase of the upgrade, Next.js stores the `404` response in the ISR cache. The first visit to that unlisted URL still returned `200` with the streamed not-found UI and a `noindex` tag, while subsequent visits to the same URL receive the cached `404` status. See [Status codes](/docs/app/api-reference/file-conventions/loading#status-codes).
 
 ## Choosing what to prerender
 

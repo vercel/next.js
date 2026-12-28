@@ -707,7 +707,7 @@ export default async function PostPage({ params }) {
 
 > **Good to know:** With [Cache Components](/docs/app/getting-started/caching), Next.js sends the prerendered shell and headers that preload CSS, fonts, and images while the request-time check runs. This starts a `200` response even when the shell has no visible UI or the route sets `instant = false`. A later `notFound()` still renders the not-found UI and adds `noindex`.
 >
-> To return a request-time `404`, use [Proxy](/docs/app/api-reference/file-conventions/proxy) before the page renders. Proxy can also redirect, rewrite, or return a response before rendering starts. Redirects configured in [`next.config.js`](/docs/app/api-reference/config/next-config-js/redirects) also run before the page renders.
+> To return a request-time `404`, use [Proxy](/docs/app/api-reference/file-conventions/proxy) before the page renders. Proxy can also redirect, rewrite, or return a response before rendering starts. Redirects configured in [`next.config.js`](/docs/app/api-reference/config/next-config-js/redirects) also run before the page renders. For fully static routes with dynamic parameters, see [Status codes](/docs/app/api-reference/file-conventions/loading#status-codes) and [ISR with Cache Components](/docs/app/guides/incremental-static-regeneration-cache-components#wait-for-complete-static-output) for how Partial Prefetching upgrades and [`ensureStatic = 'navigation'`](/docs/app/api-reference/file-conventions/route-segment-config/ensureStatic#navigation) affect `404` responses.
 
 ### Bots and crawlers
 
