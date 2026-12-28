@@ -206,6 +206,56 @@ describe('runTypeScriptCli', () => {
     expectListenersRestored()
   })
 
+  it.each([
+    {
+      name: 'runs the native executable directly when TypeScript provides one',
+      getExePath: `exports.default = ({ path }) => path.join(__dirname, 'tsc')`,
+      native: true,
+    },
+    {
+      name: 'runs the wrapper when the located executable does not exist',
+      getExePath: `exports.default = ({ path }) => path.join(__dirname, 'missing')`,
+      native: false,
+    },
+    {
+      name: 'runs the wrapper when the lookup has a different API',
+      getExePath: `exports.getExePath = () => __filename`,
+      native: false,
+    },
+    {
+      name: 'runs the wrapper when the native executable cannot be located',
+      getExePath: `exports.default = () => { throw new Error('unsupported platform') }`,
+      native: false,
+    },
+  ])('$name', async ({ getExePath, native }) => {
+    const { baseDir, packageDir } = createTypeScriptFixture({
+      packageJson: { version: '7.1.0' },
+      files: ['lib/tsc.js', 'lib/tsc'],
+    })
+    const tscPath = path.join(packageDir, 'lib', 'tsc.js')
+    writeFileSync(path.join(packageDir, 'lib', 'getExePath.js'), getExePath)
+
+    try {
+      const resultPromise = runTypeScriptCli({
+        cwd: baseDir,
+        tscPath,
+        args: ['--noEmit'],
+      })
+
+      expect(mockSpawn).toHaveBeenCalledWith(
+        native ? path.join(packageDir, 'lib', 'tsc') : process.execPath,
+        native ? ['--noEmit'] : [tscPath, '--noEmit'],
+        expect.anything()
+      )
+
+      child.emit('close', 0, null)
+      await resultPromise
+    } finally {
+      removeTypeScriptFixture(baseDir)
+    }
+    expectListenersRestored()
+  })
+
   it('forwards output as it arrives, preserving stdout/stderr interleaving, and stops the spinner on the first byte', async () => {
     const stdoutWrite = jest
       .spyOn(process.stdout, 'write')
