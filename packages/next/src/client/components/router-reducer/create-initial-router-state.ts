@@ -15,6 +15,7 @@ import { createNavigationSeed } from '../segment-cache/decode-server-response'
 import { UnknownDynamicStaleTime } from '../segment-cache/bfcache'
 import { discoverKnownRoute } from '../segment-cache/optimistic-routes'
 import type { NormalizedSearch } from '../segment-cache/cache-key'
+import { matchKeyOrderOfURL } from '../../route-params'
 
 export interface InitialRouterStateParameters {
   navigatedAt: number
@@ -34,7 +35,7 @@ export function createInitialRouterState({
   const {
     c: initialCanonicalUrlParts,
     t: initialTransportData,
-    q: initialRenderedSearch,
+    q: renderedSearchFromServer,
     i: initialCouldBeIntercepted,
     S: initialSupportsPerSegmentPrefetching,
     s: initialStaleTime,
@@ -49,6 +50,11 @@ export function createInitialRouterState({
   // This is to ensure that when the RSC payload streamed to the client, crawlers don't interpret it
   // as a URL that should be crawled.
   const initialCanonicalUrl = initialCanonicalUrlParts.join('/')
+
+  const initialRenderedSearch =
+    location !== null
+      ? matchKeyOrderOfURL(renderedSearchFromServer, location.search)
+      : renderedSearchFromServer
 
   // The initial router state tree, derived from the transport tree.
   const initialTree = transportNodeToFlightRouterState(
