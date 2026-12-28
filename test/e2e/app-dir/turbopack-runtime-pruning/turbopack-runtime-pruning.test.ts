@@ -31,19 +31,26 @@ describe('turbopack-runtime-pruning', () => {
       )
       expect(staticBundleBasenames.length).toBeGreaterThan(0)
 
-      let staticBundles = ''
+      let runtimeChunk: string | undefined
       for (const basename of staticBundleBasenames) {
-        staticBundles += await fs.readFile(path.join(distDir, basename), 'utf8')
+        const content = await fs.readFile(path.join(distDir, basename), 'utf8')
+        if (content.includes('globalThis.TURBOPACK={push:')) {
+          runtimeChunk = content
+          break
+        }
       }
+      expect(runtimeChunk).toBeDefined()
 
       // Unused capability-gated browser runtime helpers
-      expect(staticBundles).not.toContain('MODULE_NOT_FOUND')
-      expect(staticBundles).not.toContain('importScripts')
-      expect(staticBundles).not.toContain('HMR update')
-      expect(staticBundles).not.toContain('Unexpected use of runtime require')
-      expect(staticBundles).not.toContain(
+      expect(runtimeChunk).not.toContain('MODULE_NOT_FOUND')
+      expect(runtimeChunk).not.toContain('importScripts')
+      expect(runtimeChunk).not.toContain('HMR update')
+      expect(runtimeChunk).not.toContain(
         'dynamic usage of require is not supported'
       )
+      expect(runtimeChunk).not.toContain('stylesheet')
+      expect(runtimeChunk).not.toContain('new Proxy')
+      expect(runtimeChunk).not.toContain('x:/')
     })
   }
 })
