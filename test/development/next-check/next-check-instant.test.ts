@@ -86,6 +86,25 @@ describe('next check instant', () => {
     expect(result.cliOutput).toContain('instant() from @next/playwright')
   }, 240_000)
 
+  it('clicks the link back too, which can show less than the way there', async () => {
+    const result = await check('/shelf/first', '--from', '/shelf')
+
+    expect(result.code).toBe(0)
+    expect(result.cliOutput).toContain(
+      'After a click on /shelf, the whole page is on screen at once.'
+    )
+    expect(result.cliOutput).toMatch(
+      /After a click back to \/shelf, a part of the page is on screen at once\. 1 part comes later\.[\s\S]*Comes later: "First book Second book"/
+    )
+
+    // Both ways are asked for here, so neither is shown twice.
+    const both = await check('/shelf/first', '/shelf', '--json')
+    const [first, shelf] = JSON.parse(both.cliOutput).routes
+    expect(first.instant).toMatchObject({ from: '/shelf', link: true })
+    expect(first.instant.back).toBeUndefined()
+    expect(shelf.instant).toMatchObject({ from: '/shelf/first', link: true })
+  }, 240_000)
+
   it('says when nothing of the page is on screen until its data is there', async () => {
     const result = await check('/blocks', '/waits', '--json')
     const [blocks, waits] = JSON.parse(result.cliOutput).routes
