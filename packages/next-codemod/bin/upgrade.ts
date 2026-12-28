@@ -301,8 +301,10 @@ export async function runUpgrade(
     compareVersions(installedReactVersion, '19.0.0-0') < 0
   ) {
     shouldRunReactCodemods = await suggestReactCodemods(nonInteractive)
-    shouldRunReactTypesCodemods =
-      await suggestReactTypesCodemods(nonInteractive)
+    if (hasTypeScriptProject(cwd, appPackageJson)) {
+      shouldRunReactTypesCodemods =
+        await suggestReactTypesCodemods(nonInteractive)
+    }
 
     execCommand = getNpxCommand(packageManager)
   }
@@ -540,9 +542,20 @@ export async function runUpgrade(
     // https://react.dev/blog/2024/04/25/react-19-upgrade-guide#typescript-changes
     // `--yes` skips prompts and applies all codemods automatically
     // https://github.com/eps1lon/types-react-codemod/blob/8463103233d6b70aad3cd6bee1814001eae51b28/README.md?plain=1#L52
-    execSync(`${execCommand} types-react-codemod@latest --yes preset-19 .`, {
-      stdio: 'inherit',
-    })
+    // Exclude JavaScript files so TypeScript-only transforms (such as
+    // `react-prop-types-typescript`) never inject TS syntax into `.js`/`.jsx`.
+    try {
+      execSync(buildReactTypesCodemodCommand(execCommand), {
+        stdio: 'inherit',
+      })
+    } catch (error) {
+      console.warn(
+        new Error(
+          `${pc.yellow('⚠')} The React 19 Types codemod could not run. Continue the upgrade and review the React 19 TypeScript changes manually.`,
+          { cause: error }
+        )
+      )
+    }
   }
   console.log() // new line
   if (selectedCodemods.length > 0) {
@@ -684,6 +697,88 @@ export function getInstalledReactVersion(
   }
 
   return reactPackageJson.version
+}
+
+function hasCustomTsConfigInNextConfig(projectDir: string): boolean {
+  for (const configName of [
+    'next.config.ts',
+    'next.config.mts',
+    'next.config.js',
+    'next.config.mjs',
+    'next.config.cjs',
+  ]) {
+    const configPath = path.resolve(projectDir, configName)
+    if (!fs.existsSync(configPath)) {
+      continue
+    }
+    if (configName.endsWith('.ts') || configName.endsWith('.mts')) {
+      return true
+    }
+    try {
+      const content = fs.readFileSync(configPath, 'utf8')
+      if (/\btsconfigPath\s*:/.test(content)) {
+        return true
+      }
+    } catch {
+      // Ignore unreadable next.config.* files.
+    }
+  }
+  return false
+}
+
+function hasTsConfigFile(projectDir: string): boolean {
+  if (fs.existsSync(path.resolve(projectDir, 'tsconfig.json'))) {
+    return true
+  }
+  try {
+    return fs
+      .readdirSync(projectDir)
+      .some(
+        (entry) =>
+          (entry.startsWith('tsconfig.') && entry.endsWith('.json')) ||
+          entry.endsWith('.tsconfig.json')
+      )
+  } catch {
+    return false
+  }
+}
+
+export function hasTypeScriptProject(
+  projectDir: string,
+  packageJson?: {
+    dependencies?: Record<string, string>
+    devDependencies?: Record<string, string>
+  }
+): boolean {
+  if (
+    packageJson?.dependencies?.typescript ||
+    packageJson?.devDependencies?.typescript ||
+    hasTsConfigFile(projectDir) ||
+    hasCustomTsConfigInNextConfig(projectDir)
+  ) {
+    return true
+  }
+
+  const hasReactTypesDep = Boolean(
+    packageJson?.dependencies?.['@types/react'] ||
+    packageJson?.devDependencies?.['@types/react'] ||
+    packageJson?.dependencies?.['@types/react-dom'] ||
+    packageJson?.devDependencies?.['@types/react-dom']
+  )
+  if (hasReactTypesDep) {
+    try {
+      require.resolve('typescript/package.json', { paths: [projectDir] })
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  return false
+}
+
+export function buildReactTypesCodemodCommand(execCommand: string): string {
+  return `${execCommand} types-react-codemod@latest --yes --ignore-pattern "**/{node_modules/**,*.js,*.jsx,*.mjs,*.cjs}" preset-19 .`
 }
 
 function isUsingPagesDir(projectPath: string): boolean {
