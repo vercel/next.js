@@ -59,7 +59,7 @@ describe('agent-rules auto-generate on next dev (no agent)', () => {
       'utf-8'
     )
     expect(content).toContain(currentAgentRulesBlock())
-    expect(content).toContain(AGENT_UPGRADE_MARKER)
+    expect(content).not.toContain(AGENT_UPGRADE_MARKER)
     expect(content).not.toContain(AGENT_FEEDBACK_MARKER)
   })
 })
@@ -73,14 +73,21 @@ describe('agent-rules auto-generate on next dev (agentRules: false)', () => {
     },
   })
 
-  it('creates upgrade instructions independently from disabled agent rules', async () => {
+  it('does not create AGENTS.md when agentRules is disabled', async () => {
     await next.fetch('/')
-    const content = fs.readFileSync(
-      path.join(next.testDir, 'AGENTS.md'),
-      'utf-8'
+    expect(fs.existsSync(path.join(next.testDir, 'AGENTS.md'))).toBe(false)
+  })
+
+  it('removes an AGENTS.md file that contains only a stale upgrade block', async () => {
+    const agentsMdPath = path.join(next.testDir, 'AGENTS.md')
+    await next.stop()
+    fs.writeFileSync(
+      agentsMdPath,
+      `${AGENT_UPGRADE_MARKER}\nstale upgrade instructions\n<!-- END:nextjs-agent-upgrade -->\n`
     )
-    expect(content).toContain(AGENT_UPGRADE_MARKER)
-    expect(content).not.toContain(AGENT_RULES_MARKER)
+    await next.start()
+    await next.fetch('/')
+    expect(fs.existsSync(agentsMdPath)).toBe(false)
   })
 })
 
@@ -109,7 +116,7 @@ Stale body from an older Next.js.
     await next.start()
   })
 
-  it('refreshes the block in place and preserves surrounding content', async () => {
+  it('refreshes the rules block in place, removes stale upgrade instructions, and preserves surrounding content', async () => {
     await next.fetch('/')
     const content = fs.readFileSync(
       path.join(next.testDir, 'AGENTS.md'),
@@ -119,7 +126,7 @@ Stale body from an older Next.js.
     expect(content).not.toContain('Stale body from an older Next.js.')
     expect(content).toContain(currentAgentRulesBlock())
     expect(content).not.toContain('Stale upgrade instructions.')
-    expect(content.split(AGENT_UPGRADE_MARKER).length - 1).toBe(1)
+    expect(content).not.toContain(AGENT_UPGRADE_MARKER)
     // Exactly one managed block — upgraded, not duplicated.
     expect(content.split(AGENT_RULES_MARKER).length - 1).toBe(1)
   })
@@ -160,7 +167,7 @@ describe('agent-rules auto-generate on next dev (AGENTS.md exists without marker
     )
     expect(content).toContain('Use tabs, not spaces.')
     expect(content).toContain(AGENT_RULES_MARKER)
-    expect(content).toContain(AGENT_UPGRADE_MARKER)
+    expect(content).not.toContain(AGENT_UPGRADE_MARKER)
   })
 })
 
@@ -196,40 +203,47 @@ describe('agent-rules auto-generate on next dev (disabled with existing blocks)'
   })
 })
 
-// Disabling upgrade reminders must remove only their block, including without an agent.
+// Stale upgrade instructions from earlier versions are removed regardless of
+// agent detection or the agentUpgrade policy.
 describe.each([
-  ['agent detected', { ...NO_AGENT_ENV, CLAUDECODE: '1' }],
-  ['no agent', NO_AGENT_ENV],
-])('agent-upgrade disabled on next dev (%s)', (_name, agentEnv) => {
-  const { next } = nextTestSetup({
-    files: __dirname,
-    env: { ...NON_CI_ENV, ...agentEnv },
-    nextConfig: {
-      agentFeedback: true,
-      experimental: {
-        agentUpgrade: false,
+  ['agent detected, default policy', { ...NO_AGENT_ENV, CLAUDECODE: '1' }, {}],
+  [
+    'no agent, reminders disabled',
+    NO_AGENT_ENV,
+    { experimental: { agentUpgrade: false as const } },
+  ],
+])(
+  'stale agent-upgrade cleanup on next dev (%s)',
+  (_name, agentEnv, upgradeConfig) => {
+    const { next } = nextTestSetup({
+      files: __dirname,
+      env: { ...NON_CI_ENV, ...agentEnv },
+      nextConfig: {
+        agentFeedback: true,
+        ...upgradeConfig,
       },
-    },
-    skipStart: true,
-  })
+      skipStart: true,
+    })
 
-  beforeAll(async () => {
-    await next.patchFile(
-      'AGENTS.md',
-      `# Team rules\n\n${currentAgentRulesBlock()}\n\n${staleAgentFeedbackBlock()}\n\n${AGENT_UPGRADE_MARKER}\nstale upgrade instructions\n<!-- END:nextjs-agent-upgrade -->\n`
-    )
-    await next.start()
-  })
+    beforeAll(async () => {
+      await next.patchFile(
+        'AGENTS.md',
+        `# Team rules\n\n${currentAgentRulesBlock()}\n\n${staleAgentFeedbackBlock()}\n\n${AGENT_UPGRADE_MARKER}\nstale upgrade instructions\n<!-- END:nextjs-agent-upgrade -->\n`
+      )
+      await next.start()
+    })
 
-  it('removes upgrade instructions and preserves user, documentation and feedback rules', async () => {
-    await next.fetch('/')
-    const content = fs.readFileSync(
-      path.join(next.testDir, 'AGENTS.md'),
-      'utf-8'
-    )
-    expect(content).toContain('# Team rules')
-    expect(content).toContain(AGENT_RULES_MARKER)
-    expect(content).toContain(AGENT_FEEDBACK_MARKER)
-    expect(content).not.toContain(AGENT_UPGRADE_MARKER)
-  })
-})
+    it('removes stale upgrade instructions and preserves user, documentation and feedback rules', async () => {
+      await next.fetch('/')
+      const content = fs.readFileSync(
+        path.join(next.testDir, 'AGENTS.md'),
+        'utf-8'
+      )
+      expect(content).toContain('# Team rules')
+      expect(content).toContain(AGENT_RULES_MARKER)
+      expect(content).toContain(AGENT_FEEDBACK_MARKER)
+      expect(content).not.toContain(AGENT_UPGRADE_MARKER)
+      expect(content).not.toContain('stale upgrade instructions')
+    })
+  }
+)

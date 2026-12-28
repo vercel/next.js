@@ -16,9 +16,6 @@ describe.each([
     nextConfig: {
       agentRules: false,
       agentFeedback: true,
-      experimental: {
-        agentUpgrade: false,
-      },
     },
     skipStart: true,
   })

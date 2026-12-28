@@ -30,8 +30,6 @@ export type ServerInitResult = {
   agentRules?: boolean
   // Whether managed agent-feedback instructions are enabled (default false)
   agentFeedback?: boolean
-  // Whether managed upgrade instructions are enabled by the reminder policy
-  agentUpgrade: boolean | undefined
   // Whether the development server memory threshold restart is enabled
   devMemoryThresholdRestart: boolean
   // The route table for Switchyard (switchyard.ts),
@@ -197,7 +195,6 @@ async function initializeImpl(opts: {
     experimentalFeatures: opts.experimentalFeatures,
     cacheComponents: opts.cacheComponents,
     partialPrefetching: opts.partialPrefetching,
-    agentUpgrade: undefined,
     devMemoryThresholdRestart: opts.devMemoryThresholdRestart,
   }
 }

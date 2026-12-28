@@ -569,7 +569,6 @@ export interface ExperimentalConfig {
   goRoutes?: boolean
   /**
    * Nudge coding agents about security upgrades, stable releases, or Future Defaults.
-   * `next dev` manages upgrade instructions in AGENTS.md using this policy.
    */
   agentUpgrade?: 'security' | 'latest' | 'experimental-future' | false
   /**

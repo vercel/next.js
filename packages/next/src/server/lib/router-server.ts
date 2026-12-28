@@ -1558,9 +1558,6 @@ export async function initialize(opts: {
     mcpServer: development?.config.mcpServer,
     agentRules: config.agentRules,
     agentFeedback: config.agentFeedback,
-    agentUpgrade: development
-      ? development.config.experimental.agentUpgrade !== false
-      : undefined,
     devMemoryThresholdRestart,
     getSwitchyardRouteTable: () => {
       const { collectSwitchyardRouteTable } =

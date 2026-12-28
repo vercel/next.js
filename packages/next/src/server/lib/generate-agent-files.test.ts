@@ -151,7 +151,7 @@ describe('agent feedback block wording', () => {
   })
 })
 
-// Turning off upgrade reminders must preserve documentation, feedback and user rules.
+// Removing stale upgrade instructions must preserve documentation, feedback and user rules.
 describe('stale upgrade instructions', () => {
   let dir: string
 

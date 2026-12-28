@@ -260,7 +260,6 @@ export async function setupFixture(
       binding,
     ])
     // No upgrade block in AGENTS.md: the nudge output alone must work.
-    await run('git', ['add', 'AGENTS.md'])
     await run('mkdir', ['-p', '/tmp/next-upgrade-baseline'])
     await run('cp', [
       'package-lock.json',
