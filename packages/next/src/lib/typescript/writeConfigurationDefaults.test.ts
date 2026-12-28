@@ -239,6 +239,54 @@ describe('writeConfigurationDefaults()', () => {
       expect(consoleLogSpy).not.toHaveBeenCalled()
     })
 
+    it('does not inject strictNullChecks when strict is explicitly false with both pages and app', async () => {
+      await writeFile(
+        tsConfigPath,
+        JSON.stringify({ compilerOptions: { strict: false } }),
+        { encoding: 'utf8' }
+      )
+
+      await writeConfigurationDefaults(
+        ts.version,
+        tsConfigPath,
+        isFirstTimeSetup,
+        true,
+        distDir,
+        true,
+        experimentalStrictRouteTypes
+      )
+
+      const tsConfig = JSON.parse(
+        await readFile(tsConfigPath, { encoding: 'utf8' })
+      )
+
+      expect(tsConfig.compilerOptions.strict).toBe(false)
+      expect(tsConfig.compilerOptions.strictNullChecks).toBeUndefined()
+    })
+
+    it('still sets strictNullChecks when strict is omitted with both pages and app', async () => {
+      await writeFile(tsConfigPath, JSON.stringify({ compilerOptions: {} }), {
+        encoding: 'utf8',
+      })
+
+      await writeConfigurationDefaults(
+        ts.version,
+        tsConfigPath,
+        isFirstTimeSetup,
+        true,
+        distDir,
+        true,
+        experimentalStrictRouteTypes
+      )
+
+      const tsConfig = JSON.parse(
+        await readFile(tsConfigPath, { encoding: 'utf8' })
+      )
+
+      expect(tsConfig.compilerOptions.strict).toBe(false)
+      expect(tsConfig.compilerOptions.strictNullChecks).toBe(true)
+    })
+
     describe('with tsconfig extends', () => {
       let tsConfigBasePath: string
       let nextAppTypes: string
