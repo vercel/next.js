@@ -50,6 +50,12 @@ export type Instant = {
    * an error, unless a layout or page that is opened exports `instant = false`.
    */
   blocking?: 'blocks' | 'opted out'
+  /**
+   * The same for the way back: a click on the link that the page has to the one
+   * the navigation started on. Absent when there is no such link, and when that
+   * navigation is shown for another page of this run.
+   */
+  back?: Instant
 }
 
 type Recorded = Omit<Waiting, 'on'> & {
@@ -75,7 +81,9 @@ export async function checkInstant(
   named: boolean,
   /** Whether a link prefetches only what does not depend on its URL. */
   partialPrefetching: boolean,
-  screenshotDir: string
+  screenshotDir: string,
+  /** Only by a link: `undefined` when none of `sources` has one. */
+  back = false
 ): Promise<Instant | undefined> {
   const page = await browser.openPage({ width: 1280, height: 800 })
   const shell = () =>
@@ -112,6 +120,7 @@ export async function checkInstant(
       }
     }
     await findLink(sources)
+    if (back && !link) return undefined
     if (!link && !named) {
       await page.navigate(url)
       await page.settled(LOOK_TIMEOUT_MS)
@@ -167,7 +176,7 @@ export async function checkInstant(
     const usableAtOnce = await usable()
     const file = path.join(
       screenshotDir,
-      `${(url.pathname + url.search).replace(/[^\w-]+/g, '-').replace(/^-|-$/g, '') || 'index'}.png`
+      `${(url.pathname + url.search).replace(/[^\w-]+/g, '-').replace(/^-|-$/g, '') || 'index'}${back ? '-back' : ''}.png`
     )
     await mkdir(screenshotDir, { recursive: true })
     await writeFile(file, await page.screenshot())
@@ -281,23 +290,29 @@ const REQUEST_DATA = new Set([
   'connection',
 ])
 
-export function describeInstant({
-  from,
-  link,
-  changed,
-  shell,
-  screenshot,
-  waiting,
-  later = [],
-  notPrefetched: urlData = [],
-  blocking,
-}: Instant): { summary: string; lines: string[] } {
+export function describeInstant(
+  {
+    from,
+    link,
+    changed,
+    shell,
+    screenshot,
+    waiting,
+    later = [],
+    notPrefetched: urlData = [],
+    blocking,
+  }: Instant,
+  /** The page the click goes back to, for `Instant.back`. */
+  backTo?: string
+): { summary: string; lines: string[] } {
   const action =
-    from === null
-      ? 'When the page is loaded'
-      : link
-        ? `After a click on ${from}`
-        : `After a navigation from ${from}, which has no link to this page`
+    backTo !== undefined
+      ? `After a click back to ${backTo}`
+      : from === null
+        ? 'When the page is loaded'
+        : link
+          ? `After a click on ${from}`
+          : `After a navigation from ${from}, which has no link to this page`
   const reason = ({ ms, on }: Waiting, subject = 'It waits') => {
     const [longest] = on
     if (!longest) return ''
