@@ -500,6 +500,18 @@ describe('CLI Usage', () => {
         }
       )
 
+      test('next start rejects --experimental-https-ca', async () => {
+        const { exitCode, stderr } = await next.runCommand([
+          'start',
+          '--experimental-https-ca',
+          'ca.pem',
+        ])
+        expect(exitCode).toBe(1)
+        expect(stderr).toContain(
+          "error: unknown option '--experimental-https-ca'"
+        )
+      })
+
       test('should not start on a port out of range', async () => {
         const invalidPort = '300001'
         const { stderr } = await next.runCommand([
