@@ -12,6 +12,7 @@ import {
 } from 'fs/promises'
 import { tmpdir } from 'os'
 import { dirname, isAbsolute, join, resolve as resolvePath } from 'path'
+import { initialEnv, updateInitialEnv } from '@next/env'
 import { major, prerelease, valid } from 'next/dist/compiled/semver'
 import * as Log from '../build/output/log'
 import createSpinner from '../build/spinner'
@@ -147,12 +148,63 @@ async function prepareUpgradeSkill(
 }
 
 async function loadAgentUpgradeConfig(directory: string) {
-  // Read and normalize the app's config without validating legacy options
-  // against the current Next.js schema.
-  const rawConfig = await loadConfig(PHASE_PRODUCTION_BUILD, directory, {
-    rawConfig: true,
-  })
-  return normalizeConfig(PHASE_PRODUCTION_BUILD, interopDefault(rawConfig))
+  const previousCwd = process.cwd()
+  const shouldChdir = directory !== previousCwd && existsSync(directory)
+  const env = process.env as Record<string, string | undefined>
+  const hadNodeEnv = Object.prototype.hasOwnProperty.call(env, 'NODE_ENV')
+  const previousNodeEnv = env.NODE_ENV
+  const changedNodeEnv = !previousNodeEnv
+  const hadInitialEnv = initialEnv !== undefined
+  const hadInitialNodeEnv =
+    initialEnv !== undefined &&
+    Object.prototype.hasOwnProperty.call(initialEnv, 'NODE_ENV')
+  const previousInitialNodeEnv = initialEnv?.NODE_ENV
+
+  if (shouldChdir) {
+    process.chdir(directory)
+  }
+  if (changedNodeEnv) {
+    env.NODE_ENV = 'production'
+    if (hadInitialEnv) {
+      updateInitialEnv({ NODE_ENV: 'production' })
+    }
+  }
+
+  try {
+    // Read and normalize the app's config without validating legacy options
+    // against the current Next.js schema.
+    const rawConfig = await loadConfig(PHASE_PRODUCTION_BUILD, directory, {
+      rawConfig: true,
+    })
+    return await normalizeConfig(
+      PHASE_PRODUCTION_BUILD,
+      interopDefault(rawConfig)
+    )
+  } finally {
+    if (shouldChdir) {
+      process.chdir(previousCwd)
+    }
+    if (changedNodeEnv) {
+      // Keep @next/env's initialEnv in sync so a subsequent loadEnvConfig or
+      // resetEnv (such as prepareUpgrade's loadConfig().finally(resetEnv))
+      // does not restore our temporary NODE_ENV='production', while leaving
+      // loaded .env settings intact for telemetry and upgrade consumers.
+      updateInitialEnv({
+        NODE_ENV: hadInitialEnv
+          ? hadInitialNodeEnv
+            ? previousInitialNodeEnv
+            : undefined
+          : hadNodeEnv
+            ? previousNodeEnv
+            : undefined,
+      })
+      if (hadNodeEnv) {
+        env.NODE_ENV = previousNodeEnv
+      } else {
+        delete env.NODE_ENV
+      }
+    }
+  }
 }
 
 export async function spawnNextUpgrade(
@@ -198,9 +250,16 @@ export async function spawnNextUpgrade(
       // Scheduled runs never load the app config, which can run app code. The
       // workflow passes the policy and the telemetry opt-out instead.
       if (scheduledHandoff === undefined) {
-        const config = await loadAgentUpgradeConfig(baseDir)
-        distDir = config.distDir || '.next'
-        configuredPolicy = config.experimental?.agentUpgrade
+        try {
+          const config = await loadAgentUpgradeConfig(baseDir)
+          distDir = config.distDir || '.next'
+          configuredPolicy = config.experimental?.agentUpgrade
+        } catch (error) {
+          Log.warn(
+            'Could not load Next.js config during upgrade preparation; continuing with default settings:',
+            error instanceof Error ? error.message : error
+          )
+        }
       }
 
       // Capture the app and runtime before delegation or an agent changes dependencies.
@@ -820,9 +879,18 @@ export async function reportAgentUpgradeAgentResult(
   }
 
   // Reuse normal telemetry consent and delivery without starting another upgrade.
-  const config = await loadAgentUpgradeConfig(process.cwd())
+  let distDir = '.next'
+  try {
+    const config = await loadAgentUpgradeConfig(process.cwd())
+    distDir = config.distDir || '.next'
+  } catch (error) {
+    Log.warn(
+      'Could not load Next.js config for upgrade telemetry:',
+      error instanceof Error ? error.message : error
+    )
+  }
   const telemetry = new Telemetry({
-    distDir: join(process.cwd(), config.distDir || '.next'),
+    distDir: join(process.cwd(), distDir),
     skipNotify: true,
   })
 
