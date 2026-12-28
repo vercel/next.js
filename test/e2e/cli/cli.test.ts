@@ -408,6 +408,7 @@ describe('CLI Usage', () => {
             String(port),
           ],
           {
+            env: { __NEXT_EXPERIMENTAL_SWITCHYARD: '0' },
             onStdout(msg) {
               output += stripAnsi(msg)
             },
@@ -469,6 +470,7 @@ describe('CLI Usage', () => {
                 String(port),
               ],
               {
+                env: { __NEXT_EXPERIMENTAL_SWITCHYARD: '0' },
                 instance(process) {
                   child = process
                 },

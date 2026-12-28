@@ -6,7 +6,10 @@ import { fetchViaRawHttp, renderViaRawHTTP } from 'next-test-utils'
 describe('next start --experimental-https (provided certificate)', () => {
   const { next } = nextTestSetup({
     files: __dirname,
-    env: { NODE_EXTRA_CA_CERTS: './certificates/cluster.pem' },
+    env: {
+      NODE_EXTRA_CA_CERTS: './certificates/cluster.pem',
+      __NEXT_EXPERIMENTAL_SWITCHYARD: '0',
+    },
     startCommand: `pnpm next start --experimental-https --experimental-https-key ./certificates/localhost-key.pem --experimental-https-cert ./certificates/cluster.pem`,
   })
 
