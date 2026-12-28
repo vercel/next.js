@@ -2,6 +2,12 @@
 /**
  * @jest-environment node
  */
+import { execFile } from 'node:child_process'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { promisify } from 'node:util'
+import vm from 'node:vm'
 import type { AddressInfo } from 'node:net'
 import http from 'node:http'
 import zlib from 'node:zlib'
@@ -13,6 +19,10 @@ import { releaseCompressionStream } from './lib/release-compression-stream'
 import { NextNodeServerSpan } from './lib/trace/constants'
 import { getTracer } from './lib/trace/tracer'
 import { sendResponse, sendResponseSyncOrAsync } from './send-response'
+import {
+  isUnmodifiedNativeServerResponseMethod,
+  NATIVE_SERVER_RESPONSE_METHOD_TOKENS,
+} from './native-server-response'
 import { NextResponse } from './web/spec-extension/response'
 import { NEXT_RESPONSE_FAST_SEND } from './web/utils'
 
@@ -989,5 +999,622 @@ describe('sendResponse', () => {
     expect(writeHeadArrayCalls).toBe(0)
     expect(wrappedRes.headers.get('vary')).toBe('rsc')
     expect(await wrappedRes.json()).toEqual({ wrapped: true })
+  })
+
+  it('passes defaultVaryHeader directly to native writeHead without mutating res headers and merges user Vary safely', async () => {
+    const defaultVary = 'rsc, next-router-state-tree'
+    let nativeHadPresetHeaders: boolean | undefined
+    let wrappedSawVaryInGetHeader: string | number | string[] | undefined
+
+    server = http.createServer(async (req, res) => {
+      const nodeReq = new NodeNextRequest(req)
+      const nodeRes = new NodeNextResponse(res)
+
+      if (req.url === '/fast-buffered') {
+        nativeHadPresetHeaders = res.getHeaderNames().length > 0
+        await sendResponseSyncOrAsync(
+          nodeReq,
+          nodeRes,
+          NextResponse.json({ ok: true }, { headers: { Vary: 'Origin' } }),
+          undefined,
+          false,
+          defaultVary
+        )
+        return
+      }
+
+      if (req.url === '/fast-dedup') {
+        await sendResponseSyncOrAsync(
+          nodeReq,
+          nodeRes,
+          NextResponse.json({ ok: true }, { headers: { vary: defaultVary } }),
+          undefined,
+          false,
+          defaultVary
+        )
+        return
+      }
+
+      if (req.url === '/fast-stream') {
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode('streamed-vary'))
+            controller.close()
+          },
+        })
+        await sendResponseSyncOrAsync(
+          nodeReq,
+          nodeRes,
+          new Response(stream, {
+            headers: { 'content-type': 'text/plain', Vary: 'Accept-Language' },
+          }),
+          undefined,
+          false,
+          defaultVary
+        )
+        return
+      }
+
+      if (req.url === '/wrapped-writehead') {
+        const origWriteHead = res.writeHead
+        res.writeHead = function (
+          this: http.ServerResponse,
+          ...args: unknown[]
+        ) {
+          wrappedSawVaryInGetHeader = this.getHeader('vary')
+          return (
+            origWriteHead as (
+              this: http.ServerResponse,
+              ...a: unknown[]
+            ) => http.ServerResponse
+          ).apply(this, args)
+        } as typeof res.writeHead
+        await sendResponseSyncOrAsync(
+          nodeReq,
+          nodeRes,
+          NextResponse.json({ wrapped: true }),
+          undefined,
+          false,
+          defaultVary
+        )
+        return
+      }
+
+      if (req.url === '/head-method') {
+        await sendResponseSyncOrAsync(
+          nodeReq,
+          nodeRes,
+          NextResponse.json({ ok: true }),
+          undefined,
+          false,
+          defaultVary
+        )
+        return
+      }
+    })
+
+    const baseUrl = await listen(server)
+
+    const fastBuf = await fetch(`${baseUrl}/fast-buffered`)
+    expect(nativeHadPresetHeaders).toBe(false)
+    expect(fastBuf.status).toBe(200)
+    expect(fastBuf.headers.get('vary')).toBe(
+      'rsc, next-router-state-tree, Origin'
+    )
+    expect(await fastBuf.json()).toEqual({ ok: true })
+
+    const dedup = await fetch(`${baseUrl}/fast-dedup`)
+    expect(dedup.headers.get('vary')).toBe(defaultVary)
+
+    const fastStream = await fetch(`${baseUrl}/fast-stream`)
+    expect(fastStream.status).toBe(200)
+    expect(fastStream.headers.get('vary')).toBe(
+      'rsc, next-router-state-tree, Accept-Language'
+    )
+    expect(await fastStream.text()).toBe('streamed-vary')
+
+    const wrapped = await fetch(`${baseUrl}/wrapped-writehead`)
+    expect(wrappedSawVaryInGetHeader).toBe(defaultVary)
+    expect(wrapped.headers.get('vary')).toBe(defaultVary)
+
+    const headRes = await fetch(`${baseUrl}/head-method`, { method: 'HEAD' })
+    expect(headRes.status).toBe(200)
+    expect(headRes.headers.get('vary')).toBe(defaultVary)
+    expect(await headRes.text()).toBe('')
+  })
+
+  it('detects prototype-level ServerResponse.prototype.writeHead wrappers and retains defaultVaryHeader on pre-commit Response getter throws', async () => {
+    const defaultVary = 'rsc, next-router-state-tree'
+    const origProtoWriteHead = http.ServerResponse.prototype.writeHead
+    let protoWrapperSawVary: string | number | string[] | undefined
+
+    server = http.createServer(async (req, res) => {
+      const nodeReq = new NodeNextRequest(req)
+      const nodeRes = new NodeNextResponse(res)
+
+      if (req.url === '/proto-wrapped') {
+        await sendResponseSyncOrAsync(
+          nodeReq,
+          nodeRes,
+          NextResponse.json({ proto: true }),
+          undefined,
+          false,
+          defaultVary
+        )
+        return
+      }
+
+      if (req.url === '/throwing-status') {
+        const badResponse = Object.defineProperty(
+          new Response('ok'),
+          'status',
+          {
+            get() {
+              throw new Error('status unavailable')
+            },
+          }
+        )
+        try {
+          await sendResponseSyncOrAsync(
+            nodeReq,
+            nodeRes,
+            badResponse,
+            undefined,
+            false,
+            defaultVary
+          )
+        } catch {
+          if (!res.headersSent) {
+            await sendResponse(
+              nodeReq,
+              nodeRes,
+              new Response(null, { status: 500 })
+            )
+          }
+        }
+        return
+      }
+    })
+
+    const baseUrl = await listen(server)
+
+    http.ServerResponse.prototype.writeHead = function (
+      this: http.ServerResponse,
+      ...args: unknown[]
+    ) {
+      protoWrapperSawVary = this.getHeader('vary')
+      return (
+        origProtoWriteHead as (
+          this: http.ServerResponse,
+          ...a: unknown[]
+        ) => http.ServerResponse
+      ).apply(this, args)
+    } as typeof http.ServerResponse.prototype.writeHead
+
+    try {
+      const protoRes = await fetch(`${baseUrl}/proto-wrapped`)
+      expect(protoRes.status).toBe(200)
+      expect(protoWrapperSawVary).toBe(defaultVary)
+      expect(protoRes.headers.get('vary')).toBe(defaultVary)
+      expect(await protoRes.json()).toEqual({ proto: true })
+    } finally {
+      http.ServerResponse.prototype.writeHead = origProtoWriteHead
+    }
+
+    const errRes = await fetch(`${baseUrl}/throwing-status`)
+    expect(errRes.status).toBe(500)
+    expect(errRes.headers.get('vary')).toBe(defaultVary)
+  })
+
+  it('completes sendResponseSyncOrAsync synchronously when res.end finishes synchronously without detached mode', async () => {
+    let writableFinished = false
+    let headStatus = 0
+    let endedBody: unknown
+    const mockRes = {
+      statusCode: 200,
+      statusMessage: '',
+      errored: null,
+      destroyed: false,
+      get writableFinished() {
+        return writableFinished
+      },
+      getHeaderNames: () => [],
+      hasHeader: () => false,
+      getHeader: () => undefined,
+      setHeader: () => {},
+      writeHead(status: number) {
+        headStatus = status
+        return this
+      },
+      end(body?: unknown) {
+        endedBody = body
+        writableFinished = true
+        return this
+      },
+      on: jest.fn(),
+      once: jest.fn(),
+      off: jest.fn(),
+    } as unknown as http.ServerResponse
+
+    const ret = sendResponseSyncOrAsync(
+      new NodeNextRequest({
+        method: 'GET',
+        url: '/sync',
+        headers: {},
+      } as unknown as http.IncomingMessage),
+      new NodeNextResponse(mockRes),
+      NextResponse.json({ sync: true }),
+      undefined,
+      false
+    )
+
+    expect(ret).toBeUndefined()
+    expect(headStatus).toBe(200)
+    expect(endedBody).toBe('{"sync":true}')
+    expect(mockRes.on).not.toHaveBeenCalled()
+    expect(mockRes.once).not.toHaveBeenCalled()
+  })
+
+  it('retains eager header visibility when instrumentation is preloaded via --require before baseline initialization', async () => {
+    const execFileAsync = promisify(execFile)
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'next-preload-hdr-'))
+    const baselinePath = require.resolve('./node-environment-baseline')
+    const sendResponsePath = require.resolve('./send-response')
+    const nodeHttpBasePath = require.resolve('./base-http/node')
+    const nextResponsePath = require.resolve('./web/spec-extension/response')
+    const tsxCjsPath = require.resolve('tsx/cjs')
+
+    const runScenario = async (preloadCode: string | null) => {
+      const args: string[] = []
+      if (preloadCode !== null) {
+        const preloadFile = path.join(
+          tmpDir,
+          `preload-${Math.random().toString(36).slice(2)}.cjs`
+        )
+        fs.writeFileSync(preloadFile, preloadCode)
+        args.push('--require', preloadFile)
+      }
+      args.push(
+        '--require',
+        tsxCjsPath,
+        '--eval',
+        `
+        const http = require('node:http')
+        const { canDeferServerResponseHeaders } = require(${JSON.stringify(baselinePath)})
+        const { sendResponseSyncOrAsync } = require(${JSON.stringify(sendResponsePath)})
+        const { NodeNextRequest, NodeNextResponse } = require(${JSON.stringify(nodeHttpBasePath)})
+        const { NextResponse } = require(${JSON.stringify(nextResponsePath)})
+
+        const defaultVary = 'rsc, next-router-state-tree, next-router-prefetch, next-router-segment-prefetch'
+        let canDefer = null
+        let finishHeaders = null
+        let headerNamesAfterSend = null
+
+        const server = http.createServer(async (req, res) => {
+          canDefer = canDeferServerResponseHeaders(res)
+          if (globalThis.__attachFinishInServer) {
+            res.on('finish', () => {
+              finishHeaders = res.getHeaders()
+            })
+          }
+          const nodeReq = new NodeNextRequest(req)
+          const nodeRes = new NodeNextResponse(res)
+          // Simulate NextNodeServer.invokeRouteModule eager vs deferred Vary decision
+          let deferredVary
+          if (canDefer) {
+            deferredVary = defaultVary
+          } else {
+            res.appendHeader('vary', defaultVary)
+          }
+          await sendResponseSyncOrAsync(
+            nodeReq,
+            nodeRes,
+            NextResponse.json({ ok: true }, { headers: { 'x-app': '1' } }),
+            undefined,
+            false,
+            deferredVary
+          )
+          headerNamesAfterSend = res.getHeaderNames()
+        })
+
+        server.listen(0, '127.0.0.1', async () => {
+          try {
+            const { port } = server.address()
+            const wireRes = await fetch('http://127.0.0.1:' + port + '/api/test')
+            const wireBody = await wireRes.json()
+            const wireHeaders = {
+              vary: wireRes.headers.get('vary'),
+              contentType: wireRes.headers.get('content-type'),
+              xApp: wireRes.headers.get('x-app'),
+            }
+            console.log(JSON.stringify({
+              canDefer,
+              wrapperSawVary: globalThis.__wrapperSawVary ?? null,
+              finishHeaders: globalThis.__finishHeaders ?? finishHeaders,
+              dcHeaders: globalThis.__dcHeaders ?? null,
+              headerNamesAfterSend,
+              wireHeaders,
+              wireBody,
+            }))
+          } finally {
+            server.close()
+          }
+        })
+        `
+      )
+      const { stdout } = await execFileAsync(process.execPath, args, {
+        cwd: path.resolve(__dirname, '../..'),
+        timeout: 15_000,
+        killSignal: 'SIGKILL',
+      })
+      return JSON.parse(stdout.trim())
+    }
+
+    try {
+      // 1. Preloaded --require patching ServerResponse.prototype.writeHead + finish listener
+      const writeHeadPreload = await runScenario(`
+        const http = require('node:http')
+        const origWriteHead = http.ServerResponse.prototype.writeHead
+        http.ServerResponse.prototype.writeHead = function (...args) {
+          globalThis.__wrapperSawVary = this.getHeader('vary') ?? null
+          this.on('finish', () => {
+            globalThis.__finishHeaders = this.getHeaders()
+          })
+          return origWriteHead.apply(this, args)
+        }
+      `)
+      expect(writeHeadPreload.canDefer).toBe(false)
+      expect(writeHeadPreload.wrapperSawVary).toBe(
+        'rsc, next-router-state-tree, next-router-prefetch, next-router-segment-prefetch'
+      )
+      expect(writeHeadPreload.finishHeaders).toMatchObject({
+        vary: 'rsc, next-router-state-tree, next-router-prefetch, next-router-segment-prefetch',
+        'content-type': 'application/json',
+        'x-app': '1',
+      })
+      expect(writeHeadPreload.wireHeaders.vary).toBe(
+        'rsc, next-router-state-tree, next-router-prefetch, next-router-segment-prefetch'
+      )
+      expect(writeHeadPreload.wireBody).toEqual({ ok: true })
+
+      // 2. Preloaded --require attaching finish listener via http.Server.prototype.emit (without touching writeHead)
+      const emitPreload = await runScenario(`
+        const http = require('node:http')
+        const origEmit = http.Server.prototype.emit
+        http.Server.prototype.emit = function (event, req, res, ...rest) {
+          if (event === 'request' && res) {
+            res.on('finish', () => {
+              globalThis.__finishHeaders = res.getHeaders()
+            })
+          }
+          return origEmit.call(this, event, req, res, ...rest)
+        }
+      `)
+      expect(emitPreload.canDefer).toBe(false)
+      expect(emitPreload.finishHeaders).toMatchObject({
+        vary: 'rsc, next-router-state-tree, next-router-prefetch, next-router-segment-prefetch',
+        'content-type': 'application/json',
+        'x-app': '1',
+      })
+
+      // 3. Preloaded --require subscribing to http.server.response.finish diagnostics_channel
+      const dcFinishPreload = await runScenario(`
+        const dc = require('node:diagnostics_channel')
+        dc.subscribe('http.server.response.finish', ({ response }) => {
+          globalThis.__dcHeaders = response.getHeaders()
+        })
+      `)
+      expect(dcFinishPreload.canDefer).toBe(false)
+      expect(dcFinishPreload.dcHeaders).toMatchObject({
+        vary: 'rsc, next-router-state-tree, next-router-prefetch, next-router-segment-prefetch',
+        'content-type': 'application/json',
+        'x-app': '1',
+      })
+
+      // 4. Preloaded --require subscribing to http.server.response.created and inspecting headers on prefinish
+      const dcCreatedPreload = await runScenario(`
+        const dc = require('node:diagnostics_channel')
+        dc.subscribe('http.server.response.created', ({ response }) => {
+          response.on('prefinish', () => {
+            globalThis.__dcHeaders = response.getHeaders()
+          })
+        })
+      `)
+      expect(dcCreatedPreload.canDefer).toBe(false)
+      // On Node 22.12+ (where http.server.response.created fires), assert prefinish observed full headers.
+      if (dcCreatedPreload.dcHeaders !== null) {
+        expect(dcCreatedPreload.dcHeaders).toMatchObject({
+          vary: 'rsc, next-router-state-tree, next-router-prefetch, next-router-segment-prefetch',
+          'content-type': 'application/json',
+          'x-app': '1',
+        })
+      }
+
+      // 5. Control: uninstrumented process keeps fast deferred path enabled
+      const uninstrumented = await runScenario(null)
+      expect(uninstrumented.canDefer).toBe(true)
+      expect(uninstrumented.headerNamesAfterSend).toEqual([])
+      expect(uninstrumented.wireHeaders.vary).toBe(
+        'rsc, next-router-state-tree, next-router-prefetch, next-router-segment-prefetch'
+      )
+      expect(uninstrumented.wireBody).toEqual({ ok: true })
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true })
+    }
+  })
+
+  it('populates response headers when late close or prefinish listeners are attached after initial eligibility check', async () => {
+    const defaultVary = 'rsc, next-router-state-tree'
+    let lateCloseHeaders: http.OutgoingHttpHeaders | undefined
+    let latePrefinishHeaders: http.OutgoingHttpHeaders | undefined
+    let internalOnlyHeaderNames: string[] | undefined
+
+    server = http.createServer(async (req, res) => {
+      const nodeReq = new NodeNextRequest(req)
+      const nodeRes = new NodeNextResponse(res)
+
+      if (req.url === '/internal-close-only') {
+        // Simulates Next.js registering its own AfterContext onClose listener
+        res.once('close', () => {})
+        await sendResponseSyncOrAsync(
+          nodeReq,
+          nodeRes,
+          NextResponse.json({ ok: true }, { headers: { 'x-tag': 'fast' } }),
+          undefined,
+          false,
+          defaultVary,
+          1
+        )
+        internalOnlyHeaderNames = res.getHeaderNames()
+        return
+      }
+
+      if (req.url === '/late-close-listener') {
+        // 1 internal Next.js close listener + 1 external late close listener
+        res.once('close', () => {})
+        res.on('close', () => {
+          lateCloseHeaders = res.getHeaders()
+        })
+        await sendResponseSyncOrAsync(
+          nodeReq,
+          nodeRes,
+          NextResponse.json(
+            { ok: true },
+            { headers: { 'x-tag': 'late-close' } }
+          ),
+          undefined,
+          false,
+          defaultVary,
+          1
+        )
+        return
+      }
+
+      if (req.url === '/late-prefinish-listener') {
+        res.once('close', () => {})
+        res.on('prefinish', () => {
+          latePrefinishHeaders = res.getHeaders()
+        })
+        await sendResponseSyncOrAsync(
+          nodeReq,
+          nodeRes,
+          NextResponse.json(
+            { ok: true },
+            { headers: { 'x-tag': 'late-prefinish' } }
+          ),
+          undefined,
+          false,
+          defaultVary,
+          1
+        )
+        return
+      }
+    })
+
+    const baseUrl = await listen(server)
+
+    const fastRes = await fetch(`${baseUrl}/internal-close-only`)
+    expect(fastRes.status).toBe(200)
+    expect(fastRes.headers.get('vary')).toBe(defaultVary)
+    expect(internalOnlyHeaderNames).toEqual([])
+
+    const lateCloseRes = await fetch(`${baseUrl}/late-close-listener`)
+    expect(lateCloseRes.status).toBe(200)
+    await lateCloseRes.json()
+    // Wait a tick for close event after finish
+    await new Promise((r) => setTimeout(r, 20))
+    expect(lateCloseHeaders).toMatchObject({
+      vary: defaultVary,
+      'content-type': 'application/json',
+      'x-tag': 'late-close',
+    })
+
+    const latePrefinishRes = await fetch(`${baseUrl}/late-prefinish-listener`)
+    expect(latePrefinishRes.status).toBe(200)
+    await latePrefinishRes.json()
+    expect(latePrefinishHeaders).toMatchObject({
+      vary: defaultVary,
+      'content-type': 'application/json',
+      'x-tag': 'late-prefinish',
+    })
+  })
+
+  it('verifies native ServerResponse methods across Node 20–26 shapes and rejects wrappers', () => {
+    // Node 20 style OutgoingMessage.prototype.end (uses this.socket, not this[kSocket])
+    const node20End = vm.runInNewContext(
+      "'use strict'; (function end(chunk, encoding, callback) { if (this.finished) { new ERR_STREAM_WRITE_AFTER_END(); } if (!this._header) { this._implicitHeader(); } return this; })"
+    )
+    // Node 22–26 style OutgoingMessage.prototype.end (uses this[kSocket])
+    const node24End = vm.runInNewContext(
+      "'use strict'; (function end(chunk, encoding, callback) { if (this.finished) { new ERR_STREAM_WRITE_AFTER_END(); } if (this[kSocket]) { this[kSocket].cork(); } if (!this._header) { this._implicitHeader(); } return this; })"
+    )
+    const userWrapper = function end(...args: unknown[]) {
+      return args
+    }
+    const shimmerWrapped = Object.assign(
+      vm.runInNewContext(
+        "'use strict'; (function end(chunk, encoding, callback) { ERR_STREAM_WRITE_AFTER_END; this._implicitHeader(); })"
+      ),
+      { __wrapped: true }
+    )
+    const proxiedEnd = new Proxy(http.ServerResponse.prototype.end, {})
+    const boundEnd = http.ServerResponse.prototype.end.bind(null)
+
+    expect(
+      isUnmodifiedNativeServerResponseMethod(
+        node20End,
+        'end',
+        NATIVE_SERVER_RESPONSE_METHOD_TOKENS.end
+      )
+    ).toBe(true)
+    expect(
+      isUnmodifiedNativeServerResponseMethod(
+        node24End,
+        'end',
+        NATIVE_SERVER_RESPONSE_METHOD_TOKENS.end
+      )
+    ).toBe(true)
+    for (const method of [
+      'writeHead',
+      'end',
+      'setHeader',
+      'appendHeader',
+    ] as const) {
+      expect(
+        isUnmodifiedNativeServerResponseMethod(
+          http.ServerResponse.prototype[method],
+          method,
+          NATIVE_SERVER_RESPONSE_METHOD_TOKENS[method]
+        )
+      ).toBe(true)
+    }
+    expect(
+      isUnmodifiedNativeServerResponseMethod(
+        userWrapper,
+        'end',
+        NATIVE_SERVER_RESPONSE_METHOD_TOKENS.end
+      )
+    ).toBe(false)
+    expect(
+      isUnmodifiedNativeServerResponseMethod(
+        shimmerWrapped,
+        'end',
+        NATIVE_SERVER_RESPONSE_METHOD_TOKENS.end
+      )
+    ).toBe(false)
+    expect(
+      isUnmodifiedNativeServerResponseMethod(
+        proxiedEnd,
+        'end',
+        NATIVE_SERVER_RESPONSE_METHOD_TOKENS.end
+      )
+    ).toBe(false)
+    expect(
+      isUnmodifiedNativeServerResponseMethod(
+        boundEnd,
+        'end',
+        NATIVE_SERVER_RESPONSE_METHOD_TOKENS.end
+      )
+    ).toBe(false)
   })
 })

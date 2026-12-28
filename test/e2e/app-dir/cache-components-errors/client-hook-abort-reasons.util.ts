@@ -262,10 +262,9 @@ export function registerClientHookAbortReasonsTests(
           })
         } else {
           // TODO(veil): Webpack's source map loader drops `ignoreList`, so the
-          // debug-prerender snapshots include Next.js internals and select the
-          // internal `React.use()` frame for the codeframe instead of the user
-          // hook callsite. Filter those framework frames before selecting the
-          // codeframe.
+          // debug-prerender snapshots still include the internal Next.js hook
+          // stack frame (though the codeframe selects the user hook callsite
+          // because `next/dist` source maps omit `sourcesContent`).
           it('should capture useSearchParams after the data slot', async () => {
             const output = await getFocusedPrerenderOutput(
               '/client-hook-abort-reasons/normal/use-search-params/[id]'
@@ -304,13 +303,13 @@ export function registerClientHookAbortReasonsTests(
                      at useSearchParams (<next-dist-dir>)
                      at UseSearchParams (webpack:///app/client-hook-abort-reasons/client.tsx:27:18)
                      at Page (webpack:///app/client-hook-abort-reasons/normal/use-search-params/[id]/page.tsx:8:7)
-                   54 | // Client components API
-                   55 | export function useSearchParams(): ReadonlyURLSearchParams {
-                 > 56 |   useDynamicSearchParams?.('useSearchParams()')
-                      |                         ^
-                   57 |
-                   58 |   const searchParams = useContext(SearchParamsContext)
-                   59 | {
+                   25 |
+                   26 | export function UseSearchParams() {
+                 > 27 |   useSearchParams()
+                      |                  ^
+                   28 |   return <p>hook slot: useSearchParams</p>
+                   29 | }
+                   30 | {
                    digest: 'CLIENT_HOOK_DYNAMIC'
                  }
                  To debug the issue, start the app in development mode by running \`next dev\`, then open "/client-hook-abort-reasons/normal/use-search-params/[id]" in your browser to investigate the error.
@@ -593,13 +592,13 @@ export function registerClientHookAbortReasonsTests(
                      at usePathname (<next-dist-dir>)
                      at UsePathname (webpack:///app/client-hook-abort-reasons/client.tsx:22:14)
                      at Page (webpack:///app/client-hook-abort-reasons/normal/use-pathname/[id]/page.tsx:7:7)
-                   111 | // Client components API
-                   112 | export function usePathname(): string {
-                 > 113 |   useDynamicRouteParams?.('usePathname()')
-                       |                        ^
-                   114 |
-                   115 |   // In the case where this is \`null\`, the compat types added in \`next-env.d.ts\`
-                   116 |   // will add a new overload that changes the return type to include \`null\`. {
+                   20 |
+                   21 | export function UsePathname() {
+                 > 22 |   usePathname()
+                      |              ^
+                   23 |   return <p>hook slot: usePathname</p>
+                   24 | }
+                   25 | {
                    digest: 'CLIENT_HOOK_DYNAMIC'
                  }
                  To debug the issue, start the app in development mode by running \`next dev\`, then open "/client-hook-abort-reasons/normal/use-pathname/[id]" in your browser to investigate the error.
@@ -882,13 +881,13 @@ export function registerClientHookAbortReasonsTests(
                      at useParams (<next-dist-dir>)
                      at UseParams (webpack:///app/client-hook-abort-reasons/client.tsx:17:12)
                      at Page (webpack:///app/client-hook-abort-reasons/normal/use-params/[id]/page.tsx:8:7)
-                   215 | // Client components API
-                   216 | export function useParams<T extends Params = Params>(): T {
-                 > 217 |   useDynamicRouteParams?.('useParams()')
-                       |                        ^
-                   218 |
-                   219 |   const params = useContext(PathParamsContext) as T
-                   220 | {
+                   15 |
+                   16 | export function UseParams() {
+                 > 17 |   useParams()
+                      |            ^
+                   18 |   return <p>hook slot: useParams</p>
+                   19 | }
+                   20 | {
                    digest: 'CLIENT_HOOK_DYNAMIC'
                  }
                  To debug the issue, start the app in development mode by running \`next dev\`, then open "/client-hook-abort-reasons/normal/use-params/[id]" in your browser to investigate the error.
@@ -1171,13 +1170,13 @@ export function registerClientHookAbortReasonsTests(
                      at useSelectedLayoutSegments (<next-dist-dir>)
                      at UseSelectedLayoutSegments (webpack:///app/client-hook-abort-reasons/client.tsx:37:28)
                      at Page (webpack:///app/client-hook-abort-reasons/normal/use-selected-layout-segments/[id]/page.tsx:7:7)
-                   269 |   parallelRouteKey: string = 'children'
-                   270 | ): string[] {
-                 > 271 |   useDynamicRouteParams?.('useSelectedLayoutSegments()')
-                       |                        ^
-                   272 |
-                   273 |   const context = useContext(LayoutRouterContext)
-                   274 |   // @ts-expect-error This only happens in \`pages\`. Type is overwritten in navigation.d.ts {
+                   35 |
+                   36 | export function UseSelectedLayoutSegments() {
+                 > 37 |   useSelectedLayoutSegments()
+                      |                            ^
+                   38 |   return <p>hook slot: useSelectedLayoutSegments</p>
+                   39 | }
+                   40 | {
                    digest: 'CLIENT_HOOK_DYNAMIC'
                  }
                  To debug the issue, start the app in development mode by running \`next dev\`, then open "/client-hook-abort-reasons/normal/use-selected-layout-segments/[id]" in your browser to investigate the error.
@@ -1460,13 +1459,13 @@ export function registerClientHookAbortReasonsTests(
                      at useSelectedLayoutSegment (<next-dist-dir>)
                      at UseSelectedLayoutSegment (webpack:///app/client-hook-abort-reasons/client.tsx:32:27)
                      at Page (webpack:///app/client-hook-abort-reasons/normal/use-selected-layout-segment/[id]/page.tsx:8:7)
-                   324 |   parallelRouteKey: string = 'children'
-                   325 | ): string | null {
-                 > 326 |   useDynamicRouteParams?.('useSelectedLayoutSegment()')
-                       |                        ^
-                   327 |   const navigationPromises = useContext(NavigationPromisesContext)
-                   328 |   const selectedLayoutSegments = useSelectedLayoutSegments(parallelRouteKey)
-                   329 | {
+                   30 |
+                   31 | export function UseSelectedLayoutSegment() {
+                 > 32 |   useSelectedLayoutSegment()
+                      |                           ^
+                   33 |   return <p>hook slot: useSelectedLayoutSegment</p>
+                   34 | }
+                   35 | {
                    digest: 'CLIENT_HOOK_DYNAMIC'
                  }
                  To debug the issue, start the app in development mode by running \`next dev\`, then open "/client-hook-abort-reasons/normal/use-selected-layout-segment/[id]" in your browser to investigate the error.
@@ -1891,9 +1890,10 @@ export function registerClientHookAbortReasonsTests(
           })
         } else {
           // TODO(veil): Webpack's source map loader drops `ignoreList`, so
-          // specialized hook errors in debug-prerender include Next.js
-          // internals and select the internal `React.use()` frame for the
-          // codeframe instead of the user hook callsite.
+          // specialized hook errors in debug-prerender still include the
+          // internal Next.js hook stack frame (though the codeframe selects
+          // the user hook callsite because `next/dist` source maps omit
+          // `sourcesContent`).
           it('should capture sync IO before useSearchParams and data', async () => {
             const output = await getFocusedPrerenderOutput(
               '/client-hook-abort-reasons/sync-io/use-search-params/[id]'
@@ -2170,13 +2170,13 @@ export function registerClientHookAbortReasonsTests(
                      at useParams (<next-dist-dir>)
                      at UseParams (webpack:///app/client-hook-abort-reasons/client.tsx:17:12)
                      at Page (webpack:///app/client-hook-abort-reasons/sync-io/use-params/[id]/page.tsx:7:7)
-                   215 | // Client components API
-                   216 | export function useParams<T extends Params = Params>(): T {
-                 > 217 |   useDynamicRouteParams?.('useParams()')
-                       |                        ^
-                   218 |
-                   219 |   const params = useContext(PathParamsContext) as T
-                   220 | {
+                   15 |
+                   16 | export function UseParams() {
+                 > 17 |   useParams()
+                      |            ^
+                   18 |   return <p>hook slot: useParams</p>
+                   19 | }
+                   20 | {
                    digest: 'CLIENT_HOOK_DYNAMIC'
                  }
                  To debug the issue, start the app in development mode by running \`next dev\`, then open "/client-hook-abort-reasons/sync-io/use-params/[id]" in your browser to investigate the error.
@@ -2668,13 +2668,13 @@ export function registerClientHookAbortReasonsTests(
                      at useSelectedLayoutSegment (<next-dist-dir>)
                      at UseSelectedLayoutSegment (webpack:///app/client-hook-abort-reasons/client.tsx:32:27)
                      at Page (webpack:///app/client-hook-abort-reasons/sync-io/use-selected-layout-segment/[id]/page.tsx:8:7)
-                   324 |   parallelRouteKey: string = 'children'
-                   325 | ): string | null {
-                 > 326 |   useDynamicRouteParams?.('useSelectedLayoutSegment()')
-                       |                        ^
-                   327 |   const navigationPromises = useContext(NavigationPromisesContext)
-                   328 |   const selectedLayoutSegments = useSelectedLayoutSegments(parallelRouteKey)
-                   329 | {
+                   30 |
+                   31 | export function UseSelectedLayoutSegment() {
+                 > 32 |   useSelectedLayoutSegment()
+                      |                           ^
+                   33 |   return <p>hook slot: useSelectedLayoutSegment</p>
+                   34 | }
+                   35 | {
                    digest: 'CLIENT_HOOK_DYNAMIC'
                  }
                  To debug the issue, start the app in development mode by running \`next dev\`, then open "/client-hook-abort-reasons/sync-io/use-selected-layout-segment/[id]" in your browser to investigate the error.
