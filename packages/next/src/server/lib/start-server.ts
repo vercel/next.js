@@ -36,11 +36,13 @@ import {
   getEnvInfo,
   logExperimentalInfo,
   logStartInfo,
-  syncAgentUpgradeForDev,
   syncAgentFeedbackForDev,
   syncAgentRulesForDev,
 } from './app-info-log'
-import type { AgentFilesResult } from './generate-agent-files'
+import {
+  removeAgentUpgradeFiles,
+  type AgentFilesResult,
+} from './generate-agent-files'
 import { validateTurboNextConfig } from '../../lib/turbopack-warning'
 import {
   type Span,
@@ -728,15 +730,13 @@ export async function startServer(
               `Removed agent rules from ${files} because \`agentRules\` is disabled.`
           )
 
+          // Earlier versions wrote upgrade instructions to AGENTS.md. Reminders
+          // in dev and build output no longer need them, so clean them up.
           logAgentFileSync(
-            await syncAgentUpgradeForDev(
-              dir,
-              initResult.agentUpgrade !== false
-            ),
+            removeAgentUpgradeFiles(dir),
+            () => '',
             (files) =>
-              `Generated upgrade instructions in ${files}. Set \`experimental.agentUpgrade: false\` in next.config to disable.`,
-            (files) =>
-              `Removed upgrade instructions from ${files} because \`experimental.agentUpgrade\` is disabled.`
+              `Removed Next.js upgrade instructions from ${files}. Upgrade reminders no longer need them.`
           )
 
           const agentFeedbackConfigured = initResult.agentFeedback === true
