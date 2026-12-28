@@ -7,6 +7,14 @@ import { encodeURIPath } from '../shared/lib/encode-uri-path'
 
 declare const __webpack_require__: any
 
+if (process.env.NODE_ENV === 'development' && __webpack_require__.hu) {
+  // Hot updates use a separate filename getter. Encode literal escapes in
+  // chunk IDs (e.g. %5F in an app route) just like regular chunk filenames.
+  const getChunkUpdateScriptFilename = __webpack_require__.hu
+  __webpack_require__.hu = (chunkId: string | number) =>
+    encodeURIPath(getChunkUpdateScriptFilename(chunkId))
+}
+
 // If we have a deployment ID, we need to append it to the webpack chunk names
 // I am keeping the process check explicit so this can be statically optimized
 if (getAssetToken()) {

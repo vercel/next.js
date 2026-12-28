@@ -107,6 +107,21 @@ describe('hmr-client-navigation', () => {
     expect(await getTimeOrigin(browser)).toEqual(timeOrigin)
   })
 
+  it('should preserve the document when editing a route with an escaped underscore', async () => {
+    const { browser, act } = await openBrowser('/')
+    const timeOrigin = await getTimeOrigin(browser)
+
+    await navigate(browser, act, '/_example')
+    await expectEditApplied({
+      browser,
+      selector: '#example',
+      filePath: join('app', '%5Fexample', 'page.tsx'),
+      text: 'escaped underscore',
+    })
+
+    expect(await getTimeOrigin(browser)).toEqual(timeOrigin)
+  })
+
   it('should apply edits to a client page that was loaded directly', async () => {
     const { browser } = await openBrowser('/client-page')
     const timeOrigin = await getTimeOrigin(browser)
