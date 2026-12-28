@@ -137,6 +137,11 @@ impl Module for SideEffectsModule {
 #[turbo_tasks::value_impl]
 impl EcmascriptChunkPlaceable for SideEffectsModule {
     #[turbo_tasks::function]
+    fn runtime_capabilities(&self) -> Vc<crate::runtime_functions::EcmascriptRuntimeCapabilities> {
+        crate::runtime_functions::EcmascriptRuntimeCapabilities::empty().cell()
+    }
+
+    #[turbo_tasks::function]
     fn get_exports(&self) -> Vc<EcmascriptExports> {
         // Borrowed from another module identity, so it must not carry a mangling decision.
         self.resolved_as.get_exports().borrowed()

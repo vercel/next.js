@@ -245,6 +245,24 @@ pub struct CollectReferenceCodeGen {
 }
 
 impl CollectReferenceCodeGen {
+    pub async fn runtime_capabilities(
+        &self,
+    ) -> Result<crate::runtime_functions::EcmascriptRuntimeCapabilities> {
+        if crate::references::pattern_mapping::pattern_mapping_uses_module_context(
+            collect_request(),
+            self.reference.resolve_reference().await?,
+        )
+        .await?
+        {
+            Ok(
+                crate::runtime_functions::EcmascriptRuntimeCapabilities::MODULE_CONTEXT
+                    | crate::runtime_functions::EcmascriptRuntimeCapabilities::ASYNC_LOADER,
+            )
+        } else {
+            Ok(crate::runtime_functions::EcmascriptRuntimeCapabilities::empty())
+        }
+    }
+
     pub async fn code_generation(
         &self,
         trie: &AstPathTrie,

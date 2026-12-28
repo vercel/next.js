@@ -273,6 +273,13 @@ impl ChunkableModule for EcmascriptCssModule {
 #[turbo_tasks::value_impl]
 impl EcmascriptChunkPlaceable for EcmascriptCssModule {
     #[turbo_tasks::function]
+    fn runtime_capabilities(
+        &self,
+    ) -> Vc<turbopack_ecmascript::runtime_functions::EcmascriptRuntimeCapabilities> {
+        turbopack_ecmascript::runtime_functions::EcmascriptRuntimeCapabilities::empty().cell()
+    }
+
+    #[turbo_tasks::function]
     fn get_exports(&self) -> Vc<EcmascriptExports> {
         EcmascriptExports::Value.cell()
     }

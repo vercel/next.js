@@ -1,4 +1,4 @@
-;!function(){try { var e="undefined"!=typeof globalThis?globalThis:"undefined"!=typeof global?global:"undefined"!=typeof window?window:"undefined"!=typeof self?self:{},n=(new e.Error).stack;n&&((e._debugIds|| (e._debugIds={}))[n]="cc15269c-256d-4fbb-1569-2b357c71e12a")}catch(e){}}();
+;!function(){try { var e="undefined"!=typeof globalThis?globalThis:"undefined"!=typeof global?global:"undefined"!=typeof window?window:"undefined"!=typeof self?self:{},n=(new e.Error).stack;n&&((e._debugIds|| (e._debugIds={}))[n]="d8d48f19-4fb2-191d-d669-bb5472ece63a")}catch(e){}}();
 (globalThis["TURBOPACK"] || (globalThis["TURBOPACK"] = [])).push([
     "output/0rv8_turbopack-tests_tests_snapshot_debug-ids_browser_input_index_0bjegbrfzt05o.js",
     {"otherChunks":["output/0_9x_turbopack-tests_tests_snapshot_debug-ids_browser_input_index_03ibyvsq4xsbk.js"],"runtimeModuleIds":["[project]/turbopack/crates/turbopack-tests/tests/snapshot/debug-ids/browser/input/index.js [test] (ecmascript)"]}
@@ -16,6 +16,18 @@ var RELATIVE_ROOT_PATH = "../../../../../../..";
 var RUNTIME_PUBLIC_PATH = "";
 const SUPPORT_COMPONENT_CHUNKS = false;
 const SUPPORT_MODULE_FEDERATION = false;
+const SUPPORT_HMR = true;
+const SUPPORT_MODULE_WITH_DIRECTION = true;
+const SUPPORT_ASYNC_LOADER = true;
+const SUPPORT_RUNTIME_REQUIRE = true;
+const SUPPORT_REQUIRE_STUB = true;
+const SUPPORT_LOAD_CHUNK = true;
+const SUPPORT_RESOLVE_MODULE_ID_PATH = true;
+const SUPPORT_RESOLVE_ABSOLUTE_PATH = true;
+const SUPPORT_RESOLVE_FILE_URL = true;
+const SUPPORT_EXPORT_URL = true;
+const SUPPORT_CSS_CHUNK_LOADER = true;
+const SUPPORT_WORKER_RUNTIME = true;
 globalThis["TURBOPACK_CHUNK_UPDATE_LISTENERS"] ||= [];
 var CHUNK_UPDATE_LISTENERS = {
     push: (registration) => globalThis["TURBOPACK_CHUNK_UPDATE_LISTENERS"].push(registration),
@@ -32,6 +44,7 @@ var CHUNK_LOAD_RETRY_MAX_JITTER_MS = 400;
  * It will be prepended to the runtime code of each runtime.
  */ /* eslint-disable @typescript-eslint/no-unused-vars */ /// <reference path="./runtime-types.d.ts" />
 /// <reference path="./async-module.ts" />
+// Injected by rust runtime codegen
 /**
  * Describes why a module was instantiated.
  * Shared between browser and Node.js runtimes.
@@ -61,7 +74,6 @@ var CHUNK_LOAD_RETRY_MAX_JITTER_MS = 400;
 /**
  * Maps module IDs to the factory functions that instantiate them.
  */ const moduleFactories = new Map();
-const REEXPORTED_OBJECTS = new WeakMap();
 /**
  * Constructs the `__turbopack_context__` object for a module.
  */ function Context(module, exports) {
@@ -95,7 +107,7 @@ function defineProp(obj, name, options) {
 function getOverwrittenModule(moduleCache, id) {
     let module = moduleCache.get(id);
     if (module === undefined) {
-        if (createModuleWithDirectionFlag) {
+        if (SUPPORT_MODULE_WITH_DIRECTION && createModuleWithDirectionFlag) {
             // set in development modes for hmr support
             module = createModuleWithDirection(id);
         } else {
@@ -304,116 +316,6 @@ function appendReexportBinding(bindings, exportedName, namespace, importedName) 
     // Dynamic/proxy/inherited CommonJS edge cases may not expose a usable own descriptor.
     bindings.push(exportedName, ()=>namespace[importedName]);
 }
-function ensureDynamicExports(module, exports) {
-    let reexportedObjects = REEXPORTED_OBJECTS.get(module);
-    if (!reexportedObjects) {
-        REEXPORTED_OBJECTS.set(module, reexportedObjects = []);
-        // Returns the re-exported object that provides `prop` as an own property,
-        // or `undefined` if none does. The traps share this logic so they always
-        // agree on which keys are synthesized from `reexportedObjects`. `default`
-        // is never re-exported by `export *`, so it is never synthesized.
-        const reexportOwning = (prop)=>{
-            if (prop !== 'default') {
-                for (const obj of reexportedObjects){
-                    if (hasOwnProperty.call(obj, prop)) return obj;
-                }
-            }
-            return undefined;
-        };
-        // Modules with dynamic re-exports are not sealed by `esm()`, so the
-        // target beneath the namespace stays extensible. That is what lets the
-        // `ownKeys` and `getOwnPropertyDescriptor` traps legally report keys that
-        // exist on `reexportedObjects` but not on the target itself.
-        module.exports = module.namespaceObject = new Proxy(exports, {
-            get (target, prop) {
-                if (hasOwnProperty.call(target, prop) || prop === 'default' || prop === '__esModule') {
-                    return Reflect.get(target, prop);
-                }
-                const obj = reexportOwning(prop);
-                return obj && Reflect.get(obj, prop);
-            },
-            // The namespace is read-only, like a real esm namespace object. The
-            // re-exported modules can still mutate their own exports (exposed live
-            // via `get`), but mutating the namespace itself is rejected. Refusing
-            // here, rather than forwarding to the extensible target, also prevents an
-            // assignment/definition from shadowing a dynamic re-export. It also
-            // prevents delete from removing a static export.
-            set () {
-                return false;
-            },
-            defineProperty () {
-                return false;
-            },
-            deleteProperty () {
-                return false;
-            },
-            // The `has` trap ensures that `'exportName' in starImports` will reflect
-            // the truth of whether a key is exported.
-            has (target, prop) {
-                if (Reflect.has(target, prop)) return true;
-                if (prop === 'default' || prop === '__esModule') return false;
-                return reexportOwning(prop) !== undefined;
-            },
-            // ownKeys and getOwnPropertyDescriptor together make the keys enumerable.
-            // If a value is returned from `ownKeys` but its property descriptor is
-            // not enumerable, it will not be visible to iterator methods.
-            // Collectively, they allow code like the following:
-            //
-            // ```
-            // // module.js re-exports dynamic CJS exports
-            // export * from './legacyModule.cjs'
-            //
-            // // from another JS file, reference the re-exported dynamic values
-            // import * as Namespace from './module.js'
-            // Object.keys(Namespace)
-            // ```
-            ownKeys (target) {
-                const keys = Reflect.ownKeys(target);
-                for (const obj of reexportedObjects){
-                    for (const key of Reflect.ownKeys(obj)){
-                        if (key !== 'default' && !keys.includes(key)) keys.push(key);
-                    }
-                }
-                return keys;
-            },
-            getOwnPropertyDescriptor (target, prop) {
-                const own = Reflect.getOwnPropertyDescriptor(target, prop);
-                if (own || prop === 'default' || prop === '__esModule') return own;
-                const obj = reexportOwning(prop);
-                if (obj) {
-                    // Synthetic keys don't exist on the target, so they MUST be
-                    // reported as configurable. However the set/delete traps above will
-                    // prevent them from actually being changed
-                    return {
-                        enumerable: true,
-                        configurable: true,
-                        get: ()=>Reflect.get(obj, prop)
-                    };
-                }
-                return undefined;
-            }
-        });
-    }
-    return reexportedObjects;
-}
-/**
- * Dynamically exports properties from an object
- */ function dynamicExport(object, id) {
-    let module;
-    let exports;
-    if (id != null) {
-        module = getOverwrittenModule(this.c, id);
-        exports = module.exports;
-    } else {
-        module = this.m;
-        exports = this.e;
-    }
-    const reexportedObjects = ensureDynamicExports(module, exports);
-    if (typeof object === 'object' && object !== null) {
-        reexportedObjects.push(object);
-    }
-}
-contextPrototype.j = dynamicExport;
 function exportValue(value, id) {
     let module;
     if (id != null) {
@@ -504,22 +406,240 @@ function asyncLoader(moduleId) {
     const loader = getOrInstantiateModuleFromParent(moduleId, this.m).exports;
     return loader(esmImport.bind(this));
 }
-contextPrototype.A = asyncLoader;
+if (SUPPORT_ASYNC_LOADER) {
+    contextPrototype.A = asyncLoader;
+}
 // Add a simple runtime require so that environments without one can still pass
 // `typeof require` CommonJS checks so that exports are correctly registered.
-const runtimeRequire = // @ts-ignore
-typeof require === 'function' ? require : function require() {
-    throw new Error('Unexpected use of runtime require');
-};
-contextPrototype.t = runtimeRequire;
+if (SUPPORT_RUNTIME_REQUIRE) {
+    const runtimeRequire = // @ts-ignore
+    typeof require === 'function' ? require : function require() {
+        throw new Error('Unexpected use of runtime require');
+    };
+    contextPrototype.t = runtimeRequire;
+}
 function commonJsRequire(id) {
     return getOrInstantiateModuleFromParent(id, this.m).exports;
 }
 contextPrototype.r = commonJsRequire;
 /**
+ * Returns the path of a chunk defined by its data.
+ */ function getChunkPath(chunkData) {
+    return typeof chunkData === 'string' ? chunkData : chunkData.path;
+}
+// Load the CompressedModuleFactories of a chunk into the `moduleFactories` Map.
+// The flat format alternates one or more module IDs with their factory function.
+// Strict factories can be prepended as a nested array.
+function installCompressedModuleFactories(chunkModules, offset, newModuleId) {
+    let i = offset;
+    const strictFactories = chunkModules[i];
+    if (Array.isArray(strictFactories)) {
+        installCompressedModuleFactories(strictFactories, 0, newModuleId);
+        i++;
+    }
+    while(i < chunkModules.length){
+        let end = i + 1;
+        // Find our factory function
+        while(end < chunkModules.length && typeof chunkModules[end] !== 'function'){
+            end++;
+        }
+        if (end === chunkModules.length) {
+            throw new Error('malformed chunk format, expected a factory function');
+        }
+        // Install the factory for each module ID that doesn't already have one.
+        // When some IDs in this group already have a factory, reuse that existing
+        // group factory for the missing IDs to keep all IDs in the group consistent.
+        // Otherwise, install the factory from this chunk.
+        const moduleFactoryFn = chunkModules[end];
+        let existingGroupFactory = undefined;
+        for(let j = i; j < end; j++){
+            const id = chunkModules[j];
+            const existingFactory = moduleFactories.get(id);
+            if (existingFactory) {
+                existingGroupFactory = existingFactory;
+                break;
+            }
+        }
+        const factoryToInstall = existingGroupFactory ?? moduleFactoryFn;
+        let didInstallFactory = false;
+        for(let j = i; j < end; j++){
+            const id = chunkModules[j];
+            if (!moduleFactories.has(id)) {
+                if (!didInstallFactory) {
+                    if (factoryToInstall === moduleFactoryFn) {
+                        applyModuleFactoryName(moduleFactoryFn);
+                    }
+                    didInstallFactory = true;
+                }
+                moduleFactories.set(id, factoryToInstall);
+                newModuleId?.(id);
+            }
+        }
+        i = end + 1;
+    }
+}
+/**
+ * Utility function to ensure all variants of an enum are handled.
+ */ function invariant(never, computeMessage) {
+    throw new Error(`Invariant: ${computeMessage(never)}`);
+}
+/**
+ * Constructs an error message for when a module factory is not available.
+ */ function factoryNotAvailableMessage(moduleId, sourceType, sourceData) {
+    let instantiationReason;
+    if (sourceType === 0) {
+        instantiationReason = `as a runtime entry of chunk ${sourceData}`;
+    } else if (sourceType === 1) {
+        instantiationReason = `because it was required from module ${sourceData}`;
+    } else if (SUPPORT_HMR && sourceType === 2) {
+        instantiationReason = 'because of an HMR update';
+    } else {
+        invariant(sourceType, (sourceType)=>`Unknown source type: ${sourceType}`);
+    }
+    return `Module ${moduleId} was instantiated ${instantiationReason}, but the module factory is not available.`;
+}
+/**
+ * Returns a `file://` URL under a synthetic directory named after `root`
+ * (`ROOT` for the project root), for when the real filesystem path is unknown.
+ * The root name and path segments are percent-encoded so the result is always
+ * a valid file URI.
+ */ function placeholderFileUrl(modulePath, root) {
+    return `file:///${encodeURIComponent(root ?? 'ROOT')}/${modulePath.split('/').map(encodeURIComponent).join('/')}`;
+}
+/**
+ * A stub function to make `require` available but non-functional in ESM.
+ */ function requireStub(_moduleId) {
+    throw new Error('dynamic usage of require is not supported');
+}
+if (SUPPORT_REQUIRE_STUB) {
+    contextPrototype.z = requireStub;
+}
+// Make `globalThis` available to the module in a way that cannot be shadowed by a local variable.
+contextPrototype.g = globalThis;
+function applyModuleFactoryName(factory) {
+    // Give the module factory a nice name to improve stack traces.
+    Object.defineProperty(factory, 'name', {
+        value: 'module evaluation'
+    });
+}
+/**
+ * Optional dynamic re-export (`export *` from CommonJS) runtime helper.
+ * Included only when bundled modules call `__turbopack_context__.j`.
+ */ /// <reference path="./runtime-utils.ts" />
+const REEXPORTED_OBJECTS = new WeakMap();
+function ensureDynamicExports(module, exports) {
+    let reexportedObjects = REEXPORTED_OBJECTS.get(module);
+    if (!reexportedObjects) {
+        REEXPORTED_OBJECTS.set(module, reexportedObjects = []);
+        // Returns the re-exported object that provides `prop` as an own property,
+        // or `undefined` if none does. The traps share this logic so they always
+        // agree on which keys are synthesized from `reexportedObjects`. `default`
+        // is never re-exported by `export *`, so it is never synthesized.
+        const reexportOwning = (prop)=>{
+            if (prop !== 'default') {
+                for (const obj of reexportedObjects){
+                    if (hasOwnProperty.call(obj, prop)) return obj;
+                }
+            }
+            return undefined;
+        };
+        // Modules with dynamic re-exports are not sealed by `esm()`, so the
+        // target beneath the namespace stays extensible. That is what lets the
+        // `ownKeys` and `getOwnPropertyDescriptor` traps legally report keys that
+        // exist on `reexportedObjects` but not on the target itself.
+        module.exports = module.namespaceObject = new Proxy(exports, {
+            get (target, prop) {
+                if (hasOwnProperty.call(target, prop) || prop === 'default' || prop === '__esModule') {
+                    return Reflect.get(target, prop);
+                }
+                const obj = reexportOwning(prop);
+                return obj && Reflect.get(obj, prop);
+            },
+            // The namespace is read-only, like a real esm namespace object. The
+            // re-exported modules can still mutate their own exports (exposed live
+            // via `get`), but mutating the namespace itself is rejected. Refusing
+            // here, rather than forwarding to the extensible target, also prevents an
+            // assignment/definition from shadowing a dynamic re-export. It also
+            // prevents delete from removing a static export.
+            set () {
+                return false;
+            },
+            defineProperty () {
+                return false;
+            },
+            deleteProperty () {
+                return false;
+            },
+            // The `has` trap ensures that `'exportName' in starImports` will reflect
+            // the truth of whether a key is exported.
+            has (target, prop) {
+                if (Reflect.has(target, prop)) return true;
+                if (prop === 'default' || prop === '__esModule') return false;
+                return reexportOwning(prop) !== undefined;
+            },
+            // ownKeys and getOwnPropertyDescriptor together make the keys enumerable.
+            // If a value is returned from `ownKeys` but its property descriptor is
+            // not enumerable, it will not be visible to iterator methods.
+            ownKeys (target) {
+                const keys = Reflect.ownKeys(target);
+                for (const obj of reexportedObjects){
+                    for (const key of Reflect.ownKeys(obj)){
+                        if (key !== 'default' && !keys.includes(key)) keys.push(key);
+                    }
+                }
+                return keys;
+            },
+            getOwnPropertyDescriptor (target, prop) {
+                const own = Reflect.getOwnPropertyDescriptor(target, prop);
+                if (own || prop === 'default' || prop === '__esModule') return own;
+                const obj = reexportOwning(prop);
+                if (obj) {
+                    // Synthetic keys don't exist on the target, so they MUST be
+                    // reported as configurable. However the set/delete traps above will
+                    // prevent them from actually being changed
+                    return {
+                        enumerable: true,
+                        configurable: true,
+                        get: ()=>Reflect.get(obj, prop)
+                    };
+                }
+                return undefined;
+            }
+        });
+    }
+    return reexportedObjects;
+}
+/**
+ * Dynamically exports properties from an object
+ */ function dynamicExport(object, id) {
+    let module;
+    let exports;
+    if (id != null) {
+        module = getOverwrittenModule(this.c, id);
+        exports = module.exports;
+    } else {
+        module = this.m;
+        exports = this.e;
+    }
+    const reexportedObjects = ensureDynamicExports(module, exports);
+    if (typeof object === 'object' && object !== null) {
+        reexportedObjects.push(object);
+    }
+}
+contextPrototype.j = dynamicExport;
+/**
+ * Optional `require.context` and dynamic require/import expression runtime helper.
+ * Included only when bundled modules call `__turbopack_context__.f`.
+ */ /// <reference path="./runtime-utils.ts" />
+/**
+ * How the modules of a context given by their ids are loaded.
+ *
+ * Must be kept in sync with the `CONTEXT_MODE_*` constants in
+ * `turbopack/crates/turbopack-ecmascript/src/references/pattern_mapping.rs`.
+ */ /**
  * Remove fragments and query parameters since they are never part of the context map keys
  *
- * This matches how we parse patterns at resolving time.  Arguably we should only do this for
+ * This matches how we parse patterns at resolving time. Arguably we should only do this for
  * strings passed to `import` but the resolve does it for `import` and `require` and so we do
  * here as well.
  */ function parseRequest(request) {
@@ -598,61 +718,9 @@ contextPrototype.r = commonJsRequire;
 }
 contextPrototype.f = moduleContextFactory;
 /**
- * Returns the path of a chunk defined by its data.
- */ function getChunkPath(chunkData) {
-    return typeof chunkData === 'string' ? chunkData : chunkData.path;
-}
-// Load the CompressedModuleFactories of a chunk into the `moduleFactories` Map.
-// The flat format alternates one or more module IDs with their factory function.
-// Strict factories can be prepended as a nested array.
-function installCompressedModuleFactories(chunkModules, offset, newModuleId) {
-    let i = offset;
-    const strictFactories = chunkModules[i];
-    if (Array.isArray(strictFactories)) {
-        installCompressedModuleFactories(strictFactories, 0, newModuleId);
-        i++;
-    }
-    while(i < chunkModules.length){
-        let end = i + 1;
-        // Find our factory function
-        while(end < chunkModules.length && typeof chunkModules[end] !== 'function'){
-            end++;
-        }
-        if (end === chunkModules.length) {
-            throw new Error('malformed chunk format, expected a factory function');
-        }
-        // Install the factory for each module ID that doesn't already have one.
-        // When some IDs in this group already have a factory, reuse that existing
-        // group factory for the missing IDs to keep all IDs in the group consistent.
-        // Otherwise, install the factory from this chunk.
-        const moduleFactoryFn = chunkModules[end];
-        let existingGroupFactory = undefined;
-        for(let j = i; j < end; j++){
-            const id = chunkModules[j];
-            const existingFactory = moduleFactories.get(id);
-            if (existingFactory) {
-                existingGroupFactory = existingFactory;
-                break;
-            }
-        }
-        const factoryToInstall = existingGroupFactory ?? moduleFactoryFn;
-        let didInstallFactory = false;
-        for(let j = i; j < end; j++){
-            const id = chunkModules[j];
-            if (!moduleFactories.has(id)) {
-                if (!didInstallFactory) {
-                    if (factoryToInstall === moduleFactoryFn) {
-                        applyModuleFactoryName(moduleFactoryFn);
-                    }
-                    didInstallFactory = true;
-                }
-                moduleFactories.set(id, factoryToInstall);
-                newModuleId?.(id);
-            }
-        }
-        i = end + 1;
-    }
-}
+ * Optional relative URL constructor helper (`new URL('./foo', import.meta.url)`).
+ * Included only when bundled modules call `__turbopack_context__.U`.
+ */ /// <reference path="./runtime-utils.ts" />
 /**
  * A pseudo "fake" URL object to resolve to its relative path.
  *
@@ -678,52 +746,6 @@ function installCompressedModuleFactories(chunkModules, offset, newModuleId) {
 };
 relativeURL.prototype = URL.prototype;
 contextPrototype.U = relativeURL;
-/**
- * Utility function to ensure all variants of an enum are handled.
- */ function invariant(never, computeMessage) {
-    throw new Error(`Invariant: ${computeMessage(never)}`);
-}
-/**
- * Constructs an error message for when a module factory is not available.
- */ function factoryNotAvailableMessage(moduleId, sourceType, sourceData) {
-    let instantiationReason;
-    switch(sourceType){
-        case 0:
-            instantiationReason = `as a runtime entry of chunk ${sourceData}`;
-            break;
-        case 1:
-            instantiationReason = `because it was required from module ${sourceData}`;
-            break;
-        case 2:
-            instantiationReason = 'because of an HMR update';
-            break;
-        default:
-            invariant(sourceType, (sourceType)=>`Unknown source type: ${sourceType}`);
-    }
-    return `Module ${moduleId} was instantiated ${instantiationReason}, but the module factory is not available.`;
-}
-/**
- * Returns a `file://` URL under a synthetic directory named after `root`
- * (`ROOT` for the project root), for when the real filesystem path is unknown.
- * The root name and path segments are percent-encoded so the result is always
- * a valid file URI.
- */ function placeholderFileUrl(modulePath, root) {
-    return `file:///${encodeURIComponent(root ?? 'ROOT')}/${modulePath.split('/').map(encodeURIComponent).join('/')}`;
-}
-/**
- * A stub function to make `require` available but non-functional in ESM.
- */ function requireStub(_moduleId) {
-    throw new Error('dynamic usage of require is not supported');
-}
-contextPrototype.z = requireStub;
-// Make `globalThis` available to the module in a way that cannot be shadowed by a local variable.
-contextPrototype.g = globalThis;
-function applyModuleFactoryName(factory) {
-    // Give the module factory a nice name to improve stack traces.
-    Object.defineProperty(factory, 'name', {
-        value: 'module evaluation'
-    });
-}
 /// <reference path="./runtime-types.d.ts" />
 /// <reference path="./runtime-utils.ts" />
 /**
@@ -866,12 +888,12 @@ contextPrototype.a = asyncModule;
 /// <reference path="../../../shared/runtime/runtime-utils.ts" />
 // Used in WebWorkers to tell the runtime about the chunk suffix
 const browserContextPrototype = Context.prototype;
-const RUNTIME_CHUNK_BASE_PATH = typeof TURBOPACK_CHUNK_BASE_PATH === 'string' ? TURBOPACK_CHUNK_BASE_PATH : CHUNK_BASE_PATH;
+const RUNTIME_CHUNK_BASE_PATH = SUPPORT_WORKER_RUNTIME && typeof TURBOPACK_CHUNK_BASE_PATH === 'string' ? TURBOPACK_CHUNK_BASE_PATH : CHUNK_BASE_PATH;
 // The load caches below dedupe in-flight and successful loads. A failed load must not stay
 // cached, or every later load of the same chunk would reuse the rejection without requesting
 // the chunk again, so entries are added with `cacheLoadPromise`.
 const availableModules = new Map();
-const availableModuleChunks = new Map();
+const availableModuleChunks = SUPPORT_COMPONENT_CHUNKS ? new Map() : undefined;
 // Paths of the JS chunks whose module factories are installed in this runtime,
 // in registration order. Chunks that only evaluate (runtime params) are not
 // recorded. Created on the first registration.
@@ -885,10 +907,10 @@ function getLoadedJsChunkPaths() {
     return loadedJsChunkPaths ? Array.from(loadedJsChunkPaths) : [];
 }
 // Registry mapping a merged chunk's path to its constituent component chunk paths.
-const chunkComponents = new Map();
+const chunkComponents = SUPPORT_COMPONENT_CHUNKS ? new Map() : undefined;
 // Registry mapping a component chunk's path to its size in bytes, used by the
 // split-vs-whole cost heuristic.
-const componentChunkSizes = new Map();
+const componentChunkSizes = SUPPORT_COMPONENT_CHUNKS ? new Map() : undefined;
 function registerComponentChunkSizes(componentChunks, sizes) {
     for(let i = 0; i < componentChunks.length; i++){
         const size = sizes[i];
@@ -912,11 +934,13 @@ function registerComponentChunkSizes(componentChunks, sizes) {
     });
 }
 // Memoizes the composite promise returned for a merged chunk loaded by URL, keyed by URL.
-const splitChunkPromises = new Map();
+const splitChunkPromises = SUPPORT_COMPONENT_CHUNKS ? new Map() : undefined;
 function loadChunk(chunkData) {
     return loadChunkInternal(SourceType.Parent, this.m.id, chunkData);
 }
-browserContextPrototype.l = loadChunk;
+if (SUPPORT_LOAD_CHUNK) {
+    browserContextPrototype.l = loadChunk;
+}
 // `chunkPath` is the source chunk; it is `undefined` for entry-only registrations,
 // which have no self chunk.
 function loadInitialChunk(chunkPath, chunkData) {
@@ -1097,18 +1121,14 @@ function loadChunkByUrlWhole(sourceType, sourceData, chunkUrl) {
         const resolve = instrumentedBackendLoadChunks.set.bind(instrumentedBackendLoadChunks, thenable, loadedChunk);
         entry = thenable.then(resolve).catch((cause)=>{
             let loadReason;
-            switch(sourceType){
-                case SourceType.Runtime:
-                    loadReason = `as a runtime dependency of chunk ${sourceData}`;
-                    break;
-                case SourceType.Parent:
-                    loadReason = `from module ${sourceData}`;
-                    break;
-                case SourceType.Update:
-                    loadReason = 'from an HMR update';
-                    break;
-                default:
-                    invariant(sourceType, (sourceType)=>`Unknown source type: ${sourceType}`);
+            if (sourceType === SourceType.Runtime) {
+                loadReason = `as a runtime dependency of chunk ${sourceData}`;
+            } else if (sourceType === SourceType.Parent) {
+                loadReason = `from module ${sourceData}`;
+            } else if (SUPPORT_HMR && sourceType === SourceType.Update) {
+                loadReason = 'from an HMR update';
+            } else {
+                invariant(sourceType, (sourceType)=>`Unknown source type: ${sourceType}`);
             }
             let error = new Error(`Failed to load chunk ${chunkUrl} ${loadReason}${cause ? `: ${cause}` : ''}`, cause ? {
                 cause
@@ -1131,25 +1151,33 @@ function loadChunkPath(sourceType, sourceData, chunkPath) {
     const exported = getOrInstantiateModuleFromParent(moduleId, this.m).exports;
     return exported?.default ?? exported;
 }
-browserContextPrototype.R = resolvePathFromModule;
+if (SUPPORT_RESOLVE_MODULE_ID_PATH) {
+    browserContextPrototype.R = resolvePathFromModule;
+}
 /**
  * no-op for browser
  * @param modulePath
  */ function resolveAbsolutePath(modulePath) {
     return `/ROOT/${modulePath ?? ''}`;
 }
-browserContextPrototype.P = resolveAbsolutePath;
+if (SUPPORT_RESOLVE_ABSOLUTE_PATH) {
+    browserContextPrototype.P = resolveAbsolutePath;
+}
 /**
  * Returns a placeholder `file://` URL for the given module path, which is
  * relative to the project root or the named `root`. The browser runtime
  * intentionally does not expose the real filesystem path.
- */ browserContextPrototype.F = placeholderFileUrl;
+ */ if (SUPPORT_RESOLVE_FILE_URL) {
+    browserContextPrototype.F = placeholderFileUrl;
+}
 /**
  * Exports a URL with the static suffix appended.
  */ function exportUrl(url, id) {
     exportValue.call(this, `${url}${ASSET_SUFFIX}`, id);
 }
-browserContextPrototype.q = exportUrl;
+if (SUPPORT_EXPORT_URL) {
+    browserContextPrototype.q = exportUrl;
+}
 /**
  * Instantiates a runtime module.
  */ function instantiateRuntimeModule(moduleId, chunkPath) {
@@ -1168,13 +1196,15 @@ browserContextPrototype.q = exportUrl;
 }
 // Shared runtime primitives consumed by the bundled `createWorker` helper,
 // exposed as `__turbopack_chunk_base_path__` and `__turbopack_chunk_asset_suffix__`.
-browserContextPrototype.b = RUNTIME_CHUNK_BASE_PATH;
-browserContextPrototype.X = ASSET_SUFFIX;
+if (SUPPORT_WORKER_RUNTIME) {
+    browserContextPrototype.b = RUNTIME_CHUNK_BASE_PATH;
+    browserContextPrototype.X = ASSET_SUFFIX;
+    // Shared runtime primitive: paths of the JS chunks loaded in this runtime.
+    browserContextPrototype.G = getLoadedJsChunkPaths;
+}
 // Shared runtime primitive: build a chunk's URL. Used by the bundled worker
 // helper and the WASM helper, exposed as `__turbopack_chunk_relative_url__`.
 browserContextPrototype.h = getChunkRelativeUrl;
-// Shared runtime primitive: paths of the JS chunks loaded in this runtime.
-browserContextPrototype.G = getLoadedJsChunkPaths;
 function getPathFromScript(chunkScript) {
     if (typeof chunkScript === 'string') {
         return chunkScript;
@@ -1200,7 +1230,7 @@ function getPathFromScript(chunkScript) {
     if (typeof chunk === 'string') {
         return chunk;
     } else if (!chunk) {
-        if (typeof TURBOPACK_NEXT_CHUNK_URLS !== 'undefined') {
+        if (SUPPORT_WORKER_RUNTIME && typeof TURBOPACK_NEXT_CHUNK_URLS !== 'undefined') {
             return {
                 src: TURBOPACK_NEXT_CHUNK_URLS.pop()
             };
@@ -2349,7 +2379,7 @@ function registerChunk(registration) {
 /// <reference path="../../../shared/runtime/runtime-types.d.ts" />
 function getAssetSuffixFromScriptSrc() {
     // TURBOPACK_ASSET_SUFFIX is set in web workers
-    if (self.TURBOPACK_ASSET_SUFFIX != null) return self.TURBOPACK_ASSET_SUFFIX;
+    if (SUPPORT_WORKER_RUNTIME && self.TURBOPACK_ASSET_SUFFIX != null) return self.TURBOPACK_ASSET_SUFFIX;
     const src = typeof document === 'undefined' ? '' : document.currentScript?.getAttribute?.('src') ?? '';
     const qi = src.indexOf('?');
     return qi >= 0 ? src.slice(qi) : '';
@@ -2387,28 +2417,6 @@ function getAssetSuffixFromScriptSrc() {
         }
     }
     return result;
-}
-/**
- * Returns all `<link>` elements in `<head>` whose `href` refers to `url`.
- * With `stylesheetsOnly`, only links whose `rel` is exactly `stylesheet`
- * (ASCII case-insensitive) are returned.
- */ function findChunkLinks(url, stylesheetsOnly = false) {
-    const decodedUrl = decodeURI(url);
-    const links = document.head.getElementsByTagName('link');
-    const result = [];
-    for(let i = 0; i < links.length; i++){
-        const link = links[i];
-        if ((!stylesheetsOnly || link.getAttribute('rel')?.toLowerCase() === 'stylesheet') && matchesChunkUrl(link.getAttribute('href'), url, decodedUrl)) {
-            result.push(link);
-        }
-    }
-    return result;
-}
-/**
- * Returns all `<link rel=stylesheet>` elements in `<head>` whose `href`
- * refers to `url`.
- */ function findChunkStylesheets(url) {
-    return findChunkLinks(url, true);
 }
 function importChunkInWorker(chunkUrl) {
     const urls = self.TURBOPACK_NEXT_CHUNK_URLS;
@@ -2567,7 +2575,7 @@ let BACKEND;
             startExternalScriptLoad(chunkUrl, resolver, (error)=>rejectChunkResolver(chunkUrl, resolver, error));
             return;
         }
-        if (typeof importScripts === 'function') {
+        if (SUPPORT_WORKER_RUNTIME && typeof importScripts === 'function') {
             // We're in a classic web worker.
             if (isJs(chunkUrl)) {
                 try {
@@ -2582,35 +2590,8 @@ let BACKEND;
                 throw new Error(`can't infer type of chunk from URL ${chunkUrl} in worker`);
             }
         } else if (typeof document !== 'undefined') {
-            if (isCss(chunkUrl)) {
-                const previousLinks = findChunkStylesheets(chunkUrl);
-                if (previousLinks.length > 0) {
-                    // CSS chunks do not register themselves, and as such must be marked as
-                    // loaded instantly.
-                    markChunkRegistered(resolver);
-                } else {
-                    const createLink = ()=>{
-                        const link = document.createElement('link');
-                        link.rel = 'stylesheet';
-                        link.crossOrigin = CROSS_ORIGIN;
-                        link.href = chunkUrl;
-                        link.onerror = ()=>{
-                            // Re-insert a fresh tag at the same position on retry to preserve
-                            // cascade order.
-                            const anchor = document.createComment('');
-                            link.replaceWith(anchor);
-                            onChunkLoadError(sourceType, chunkUrl, resolver, undefined, ()=>anchor.replaceWith(createLink()));
-                        };
-                        link.onload = ()=>{
-                            // CSS chunks do not register themselves, and as such must be marked as
-                            // loaded instantly.
-                            markChunkRegistered(resolver);
-                        };
-                        return link;
-                    };
-                    // Append to the `head` for webpack compatibility.
-                    document.head.appendChild(createLink());
-                }
+            if (SUPPORT_CSS_CHUNK_LOADER && isCss(chunkUrl)) {
+                startCssChunkLoad(sourceType, chunkUrl, resolver, markChunkRegistered, onChunkLoadError);
             } else if (isJs(chunkUrl)) {
                 const previousScripts = findChunkScripts(chunkUrl);
                 if (previousScripts.length > 0) {
@@ -2760,6 +2741,62 @@ function _eval({ code, url, map }) {
     // eslint-disable-next-line no-eval
     return eval(code);
 }
+/// <reference path="./runtime-backend-dom.ts" />
+// This source is only emitted for browser runtimes that load dynamic CSS chunks
+// (or in development mode where HMR reloads/unloads stylesheets).
+/**
+ * Returns all `<link>` elements in `<head>` whose `href` refers to `url`.
+ * With `stylesheetsOnly`, only links whose `rel` is exactly `stylesheet`
+ * (ASCII case-insensitive) are returned.
+ */ function findChunkLinks(url, stylesheetsOnly = false) {
+    const decodedUrl = decodeURI(url);
+    const links = document.head.getElementsByTagName('link');
+    const result = [];
+    for(let i = 0; i < links.length; i++){
+        const link = links[i];
+        if ((!stylesheetsOnly || link.getAttribute('rel')?.toLowerCase() === 'stylesheet') && matchesChunkUrl(link.getAttribute('href'), url, decodedUrl)) {
+            result.push(link);
+        }
+    }
+    return result;
+}
+/**
+ * Returns all `<link rel=stylesheet>` elements in `<head>` whose `href`
+ * refers to `url`.
+ */ function findChunkStylesheets(url) {
+    return findChunkLinks(url, true);
+}
+// eslint-disable-next-line no-unused-vars -- Called by the concatenated DOM runtime.
+function startCssChunkLoad(sourceType, chunkUrl, resolver, markRegistered, onError) {
+    const previousLinks = findChunkStylesheets(chunkUrl);
+    if (previousLinks.length > 0) {
+        // CSS chunks do not register themselves, and as such must be marked as
+        // loaded instantly.
+        markRegistered(resolver);
+    } else {
+        const createLink = ()=>{
+            const link = document.createElement('link');
+            link.rel = 'stylesheet';
+            link.crossOrigin = CROSS_ORIGIN;
+            link.href = chunkUrl;
+            link.onerror = ()=>{
+                // Re-insert a fresh tag at the same position on retry to preserve
+                // cascade order.
+                const anchor = document.createComment('');
+                link.replaceWith(anchor);
+                onError(sourceType, chunkUrl, resolver, undefined, ()=>anchor.replaceWith(createLink()));
+            };
+            link.onload = ()=>{
+                // CSS chunks do not register themselves, and as such must be marked as
+                // loaded instantly.
+                markRegistered(resolver);
+            };
+            return link;
+        };
+        // Append to the `head` for webpack compatibility.
+        document.head.appendChild(createLink());
+    }
+}
 globalThis["TURBOPACK"] = { push: registerChunk };
 chunksToRegister.forEach(registerChunk);
 var chunkListsToRegister = globalThis["TURBOPACK_CHUNK_LISTS"] || [];
@@ -2768,5 +2805,5 @@ chunkListsToRegister.forEach(registerChunkList);
 })();
 
 
-//# debugId=cc15269c-256d-4fbb-1569-2b357c71e12a
+//# debugId=d8d48f19-4fb2-191d-d669-bb5472ece63a
 //# sourceMappingURL=0_9x_turbopack-tests_tests_snapshot_debug-ids_browser_input_index_0bjegbrfzt05o.js.map

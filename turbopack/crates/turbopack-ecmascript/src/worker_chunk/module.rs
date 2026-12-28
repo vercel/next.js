@@ -331,6 +331,11 @@ impl ChunkableModule for WorkerLoaderModule {
 #[turbo_tasks::value_impl]
 impl EcmascriptChunkPlaceable for WorkerLoaderModule {
     #[turbo_tasks::function]
+    fn runtime_capabilities(&self) -> Vc<crate::runtime_functions::EcmascriptRuntimeCapabilities> {
+        crate::runtime_functions::EcmascriptRuntimeCapabilities::WORKER_RUNTIME.cell()
+    }
+
+    #[turbo_tasks::function]
     fn get_exports(&self) -> Vc<EcmascriptExports> {
         EcmascriptExports::Value.cell()
     }

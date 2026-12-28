@@ -30,7 +30,19 @@ pub async fn get_nodejs_runtime_code(
         embed_static_code(asset_context, rcstr!("nodejs/runtime/runtime-base.ts"));
 
     let mut code = CodeBuilder::new(false, source_map_generation_options);
+    code += "const SUPPORT_HMR = true;\nconst SUPPORT_MODULE_WITH_DIRECTION = true;\nconst \
+             SUPPORT_ASYNC_LOADER = true;\nconst SUPPORT_RUNTIME_REQUIRE = true;\nconst \
+             SUPPORT_REQUIRE_STUB = true;\n";
     code.push_code(&*shared_runtime_utils_code.await?)?;
+    code.push_code(
+        &*embed_static_code(asset_context, rcstr!("shared/runtime/dynamic-export.ts")).await?,
+    )?;
+    code.push_code(
+        &*embed_static_code(asset_context, rcstr!("shared/runtime/module-context.ts")).await?,
+    )?;
+    code.push_code(
+        &*embed_static_code(asset_context, rcstr!("shared/runtime/relative-url.ts")).await?,
+    )?;
     code.push_code(
         &*embed_static_code(asset_context, rcstr!("shared/runtime/module-federation.ts")).await?,
     )?;

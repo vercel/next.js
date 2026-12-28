@@ -109,6 +109,13 @@ impl Asset for HmrEntryModule {
 #[turbo_tasks::value_impl]
 impl EcmascriptChunkPlaceable for HmrEntryModule {
     #[turbo_tasks::function]
+    fn runtime_capabilities(
+        &self,
+    ) -> Vc<turbopack_ecmascript::runtime_functions::EcmascriptRuntimeCapabilities> {
+        turbopack_ecmascript::runtime_functions::EcmascriptRuntimeCapabilities::empty().cell()
+    }
+
+    #[turbo_tasks::function]
     fn get_exports(self: Vc<Self>) -> Vc<EcmascriptExports> {
         EcmascriptExports::None.cell()
     }

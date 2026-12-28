@@ -256,6 +256,9 @@ pub struct EcmascriptOptionsContext {
     // (currently) wouldn't be possible to have different replacement values in user code vs
     // node_modules.
     pub enable_typeof_window_inlining: Option<TypeofWindow>,
+    /// Whether `__turbopack_load_by_url__` (`L`) calls in matching modules only load JS chunks
+    /// (never CSS).
+    pub load_by_url_is_js_only: bool,
     pub enable_jsx: Option<ResolvedVc<JsxTransformOptions>>,
     pub enable_rust_react_compiler: Option<ReactCompilerTransformOptions>,
     pub rust_react_compiler_target: ReactCompilerTarget,

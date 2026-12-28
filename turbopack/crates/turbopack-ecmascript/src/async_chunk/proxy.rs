@@ -270,6 +270,11 @@ impl ChunkableModule for LazyCompilationProxyModule {
 #[turbo_tasks::value_impl]
 impl EcmascriptChunkPlaceable for LazyCompilationProxyModule {
     #[turbo_tasks::function]
+    fn runtime_capabilities(&self) -> Vc<crate::runtime_functions::EcmascriptRuntimeCapabilities> {
+        crate::runtime_functions::EcmascriptRuntimeCapabilities::ASYNC_LOADER.cell()
+    }
+
+    #[turbo_tasks::function]
     fn get_exports(&self) -> Vc<EcmascriptExports> {
         EcmascriptExports::DynamicNamespace.cell()
     }
