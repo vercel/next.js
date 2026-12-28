@@ -267,6 +267,10 @@ describe('CLI Usage', () => {
       test('--help', async () => {
         const help = await next.runCommand(['start', '--help'])
         expect(help.stdout).toMatch(/Starts Next.js in production mode/)
+        expect(help.stdout).toContain('--experimental-https-key <path>')
+        expect(help.stdout).toContain('--experimental-https-cert <path>')
+        expect(help.stdout).not.toContain('--experimental-https-key,')
+        expect(help.stdout).not.toContain('--experimental-https-cert,')
       })
 
       test('-h', async () => {
@@ -514,6 +518,26 @@ describe('CLI Usage', () => {
         )
       })
 
+      test.each([
+        ['--experimental-https-key', 'certificates/localhost-key.pem'],
+        ['--experimental-https-cert', 'certificates/localhost.pem'],
+      ])(
+        'next start requires both files when only %s is supplied',
+        async (option, file) => {
+          const { exitCode, stderr } = await next.runCommand([
+            'start',
+            next.testDir,
+            '--experimental-https',
+            option,
+            path.resolve(__dirname, file),
+          ])
+          expect(exitCode).toBe(1)
+          expect(stderr).toContain(
+            '`--experimental-https` in `next start` requires `--experimental-https-key` and `--experimental-https-cert`.'
+          )
+        }
+      )
+
       test('next start rejects HTTPS with the experimental new server', async () => {
         const { exitCode, stderr } = await next.runCommand(
           [
@@ -523,6 +547,17 @@ describe('CLI Usage', () => {
             '--experimental-new-server',
           ],
           { env: { __NEXT_EXPERIMENTAL_SWITCHYARD: '0' } }
+        )
+        expect(exitCode).toBe(1)
+        expect(stderr).toContain(
+          '`--experimental-https` in `next start` is not supported with Switchyard.'
+        )
+      })
+
+      test('next start rejects HTTPS when Switchyard is enabled by environment', async () => {
+        const { exitCode, stderr } = await next.runCommand(
+          ['start', next.testDir, '--experimental-https'],
+          { env: { __NEXT_EXPERIMENTAL_SWITCHYARD: '1' } }
         )
         expect(exitCode).toBe(1)
         expect(stderr).toContain(
@@ -546,6 +581,40 @@ describe('CLI Usage', () => {
         expect(stderr).toContain(`HTTPS file not found: ${keyFile}`)
       })
 
+      test('next start --experimental-https with a missing cert file fails', async () => {
+        const keyFile = path.resolve(
+          __dirname,
+          'certificates/localhost-key.pem'
+        )
+        const certFile = path.resolve(__dirname, 'certificates/missing.pem')
+        const { exitCode, stderr } = await next.runCommand([
+          'start',
+          next.testDir,
+          '--experimental-https',
+          '--experimental-https-key',
+          keyFile,
+          '--experimental-https-cert',
+          certFile,
+        ])
+        expect(exitCode).toBe(1)
+        expect(stderr).toContain(`HTTPS file not found: ${certFile}`)
+      })
+
+      test('next start reports an unreadable HTTPS key path', async () => {
+        const certFile = path.resolve(__dirname, 'certificates/localhost.pem')
+        const { exitCode, stderr } = await next.runCommand([
+          'start',
+          next.testDir,
+          '--experimental-https',
+          '--experimental-https-key',
+          next.testDir,
+          '--experimental-https-cert',
+          certFile,
+        ])
+        expect(exitCode).toBe(1)
+        expect(stderr).toContain(`Unable to read HTTPS file ${next.testDir}`)
+      })
+
       test('next start --experimental-https with an invalid key fails', async () => {
         const certFile = path.resolve(__dirname, 'certificates/localhost.pem')
         const { exitCode, stderr } = await next.runCommand([
@@ -554,6 +623,28 @@ describe('CLI Usage', () => {
           '--experimental-https',
           '--experimental-https-key',
           certFile,
+          '--experimental-https-cert',
+          certFile,
+        ])
+        expect(exitCode).toBe(1)
+        expect(stderr).toContain('Invalid HTTPS key or certificate')
+      })
+
+      test('next start --experimental-https with a mismatched key and cert fails', async () => {
+        const keyFile = path.resolve(
+          __dirname,
+          'certificates/localhost-key.pem'
+        )
+        const certFile = path.resolve(
+          __dirname,
+          '../custom-server/ssh/localhost.pem'
+        )
+        const { exitCode, stderr } = await next.runCommand([
+          'start',
+          next.testDir,
+          '--experimental-https',
+          '--experimental-https-key',
+          keyFile,
           '--experimental-https-cert',
           certFile,
         ])
