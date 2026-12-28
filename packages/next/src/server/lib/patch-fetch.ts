@@ -1408,9 +1408,17 @@ export function patchFetch(options: PatchableModule) {
   // If we've already patched fetch, we should not patch it again.
   if (isFetchPatched()) return
 
-  // Grab the original fetch function. We'll attach this so we can use it in
-  // the patched fetch function.
-  const original = createDedupeFetch(globalThis.fetch)
+  // Keep private HTTPS transport inside the original fetch path so tracing,
+  // cache handling, and React's GET deduplication still apply.
+  let nativeFetch: Fetcher
+  if (process.env.NEXT_RUNTIME === 'edge') {
+    nativeFetch = globalThis.fetch
+  } else {
+    const { withPrivateOriginHttps } =
+      require('./fetch-internal-https.node') as typeof import('./fetch-internal-https.node')
+    nativeFetch = withPrivateOriginHttps(globalThis.fetch)
+  }
+  const original = createDedupeFetch(nativeFetch)
 
   // Set the global fetch to the patched fetch.
   globalThis.fetch = createPatchedFetcher(original, options)

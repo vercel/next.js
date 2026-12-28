@@ -9,6 +9,53 @@ describe('next start --experimental-https (provided certificate)', () => {
     startCommand: `pnpm next start --experimental-https --experimental-https-key ./certificates/localhost-key.pem --experimental-https-cert ./certificates/cluster.pem`,
   })
 
+  async function invokeRedirectAction(pathname: string) {
+    const html = await renderViaRawHTTP(next.url, '/action', {
+      rejectUnauthorized: false,
+    })
+    const actionId = html.match(/\bname="\$ACTION_ID_([a-f0-9]+)"/)?.[1]
+    if (!actionId) {
+      throw new Error('Missing Server Action ID in rendered form')
+    }
+
+    return new Promise<{
+      status: number | undefined
+      contentType: string | undefined
+      actionRedirect: string | undefined
+      body: string
+    }>((resolve, reject) => {
+      const request = https.request(
+        new URL(pathname, next.url),
+        {
+          method: 'POST',
+          rejectUnauthorized: false,
+          headers: {
+            origin: new URL(next.url).origin,
+            'next-action': actionId,
+            'content-type': 'text/plain;charset=UTF-8',
+          },
+        },
+        (incoming) => {
+          const chunks: Buffer[] = []
+          incoming.on('data', (chunk) => chunks.push(chunk))
+          incoming.on('end', () => {
+            const actionRedirect = incoming.headers['x-action-redirect']
+            resolve({
+              status: incoming.statusCode,
+              contentType: incoming.headers['content-type'],
+              actionRedirect: Array.isArray(actionRedirect)
+                ? actionRedirect.join(',')
+                : actionRedirect,
+              body: Buffer.concat(chunks).toString(),
+            })
+          })
+        }
+      )
+      request.on('error', reject)
+      request.end('[]')
+    })
+  }
+
   it('should successfully load the app in app dir', async () => {
     expect(next.url).toInclude('https://')
     const html = await renderViaRawHTTP(next.url, '/1', {
@@ -26,48 +73,18 @@ describe('next start --experimental-https (provided certificate)', () => {
   })
 
   it('streams a Server Action redirect with a non-localhost certificate', async () => {
-    const html = await renderViaRawHTTP(next.url, '/action', {
-      rejectUnauthorized: false,
-    })
-    const actionId = html.match(/\bname="\$ACTION_ID_([a-f0-9]+)"/)?.[1]
-    if (!actionId) {
-      throw new Error('Missing Server Action ID in rendered form')
-    }
-
-    const response = await new Promise<{
-      status: number | undefined
-      contentType: string | undefined
-      body: string
-    }>((resolve, reject) => {
-      const request = https.request(
-        new URL('/action', next.url),
-        {
-          method: 'POST',
-          rejectUnauthorized: false,
-          headers: {
-            origin: new URL(next.url).origin,
-            'next-action': actionId,
-            'content-type': 'text/plain;charset=UTF-8',
-          },
-        },
-        (incoming) => {
-          const chunks: Buffer[] = []
-          incoming.on('data', (chunk) => chunks.push(chunk))
-          incoming.on('end', () => {
-            resolve({
-              status: incoming.statusCode,
-              contentType: incoming.headers['content-type'],
-              body: Buffer.concat(chunks).toString(),
-            })
-          })
-        }
-      )
-      request.on('error', reject)
-      request.end('[]')
-    })
+    const response = await invokeRedirectAction('/action')
 
     expect(response.status).toBe(200)
     expect(response.contentType).toContain('text/x-component')
     expect(response.body).toContain('Hello from action target')
+  })
+
+  it('forwards a Server Action with a non-localhost certificate', async () => {
+    const response = await invokeRedirectAction('/1')
+
+    expect(response.status).toBe(200)
+    expect(response.contentType).toContain('text/x-component')
+    expect(response.actionRedirect).toContain('/action-target')
   })
 })

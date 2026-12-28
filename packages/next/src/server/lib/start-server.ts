@@ -18,6 +18,7 @@ import path from 'path'
 import http from 'http'
 import https from 'https'
 import os from 'os'
+import { X509Certificate } from 'crypto'
 import { exec } from 'child_process'
 import * as Log from '../../build/output/log'
 import setupDebug from 'next/dist/compiled/debug'
@@ -531,6 +532,16 @@ export async function startServer(
       process.env.PORT = port + ''
 
       process.env.__NEXT_PRIVATE_ORIGIN = publicServer ? privateAppUrl : appUrl
+      if (tlsOptions && !isDev) {
+        // Self-fetches connect to the private origin, which may use a hostname
+        // that is absent from the public certificate. Pin the loaded leaf so
+        // only this server's certificate can satisfy those requests.
+        process.env.__NEXT_PRIVATE_ORIGIN_CERT_SHA256 = new X509Certificate(
+          tlsOptions.cert
+        ).fingerprint256
+      } else {
+        delete process.env.__NEXT_PRIVATE_ORIGIN_CERT_SHA256
+      }
 
       // Set experimental HTTPS flag for metadata resolution
       if (selfSignedCertificate) {

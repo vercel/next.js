@@ -39,6 +39,10 @@ export async function startSwitchyard(
   options: StartServerOptions,
   standaloneDir?: string
 ): Promise<StartServerResult> {
+  if (options.selfSignedCertificate) {
+    return printAndExit('> HTTPS is not supported with Switchyard.', 1)
+  }
+
   const binary = findSwitchyardBinary({
     env: process.env,
     platform: process.platform,
