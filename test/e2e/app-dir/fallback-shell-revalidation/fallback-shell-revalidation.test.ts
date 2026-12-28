@@ -69,4 +69,26 @@ describe('fallback-shell-revalidation', () => {
       await browser.close()
     }
   })
+
+  // The fallback shell is seeded with the cache of the first prerendered page,
+  // so 'first' is the page whose value could be carried over.
+  it.each(['first', 'second'])(
+    'does not show the build-time value of /param-value/%s after its tag was revalidated',
+    async (slug) => {
+      const pathname = `/param-value/${slug}`
+      const before = (await next.render$(pathname))('#value').text()
+      expect(before).not.toBe('')
+
+      const revalidation = await next.fetch(
+        `/param-value/revalidate?slug=${slug}`,
+        { method: 'POST' }
+      )
+      expect(revalidation.status).toBe(200)
+
+      const $ = await next.render$(pathname)
+      const after = $('#value').text()
+      expect(after).not.toBe('')
+      expect(after).not.toBe(before)
+    }
+  )
 })

@@ -294,6 +294,7 @@ import { createComponentStylesAndScripts } from './create-component-styles-and-s
 import { parseLoaderTree } from '../../shared/lib/router/utils/parse-loader-tree'
 import {
   createPrerenderResumeDataCache,
+  createFallbackShellResumeDataCache,
   createRenderResumeDataCache,
   type PrerenderResumeDataCache,
   type RenderResumeDataCache,
@@ -9462,6 +9463,14 @@ async function prerenderToStream(
           }
         }
         resumeDataCache = { ...resumeDataCache, cache }
+      }
+
+      if (
+        renderOpts.renderResumeDataCache &&
+        fallbackRouteParams &&
+        fallbackRouteParams.size > 0
+      ) {
+        resumeDataCache = createFallbackShellResumeDataCache(resumeDataCache)
       }
       reactServerPrerenderResultIsDynamic = null
       reactServerResumeDataCache = resumeDataCache
