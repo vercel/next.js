@@ -1993,6 +1993,7 @@ function printResult(
       2
     )
   }
+  const advised = new Set<string>()
   // The finding is printed in full. This is for after it is fixed.
   const again = (check: CheckName | undefined, paths: string[]) =>
     print(`After fixing this, run: ${command(check, paths)}`, 4)
@@ -2114,7 +2115,14 @@ function printResult(
             ? 'WARNING'
             : 'INFO'
         row(status, 'instant', summary, r.route)
-        for (const line of lines) print(line, 4)
+        for (const line of lines) {
+          // What to do about it is the same for every page: once is enough.
+          if (status === 'INFO' && line.includes('https://')) {
+            if (advised.has(line)) continue
+            advised.add(line)
+          }
+          print(line, 4)
+        }
         if (status !== 'INFO') again('instant', [opened])
       }
     }

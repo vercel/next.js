@@ -103,6 +103,13 @@ describe('next check instant', () => {
     expect(first.instant).toMatchObject({ from: '/shelf', link: true })
     expect(first.instant.back).toBeUndefined()
     expect(shelf.instant).toMatchObject({ from: '/shelf/first', link: true })
+
+    // What to do about it is said once for the whole run.
+    const { cliOutput } = await check('/shelf', '/list?tag=b')
+    expect(cliOutput.match(/part comes later/g)).toHaveLength(2)
+    expect(cliOutput.match(/instant\(\) from @next\/playwright/g)).toHaveLength(
+      1
+    )
   }, 240_000)
 
   it('says when nothing of the page is on screen until its data is there', async () => {
