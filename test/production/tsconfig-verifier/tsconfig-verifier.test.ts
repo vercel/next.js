@@ -315,4 +315,37 @@ describe('tsconfig.json verifier', () => {
         `)
     }
   })
+
+  it('Does not inject strictNullChecks when strict is explicitly false', async () => {
+    expect(await next.hasFile('tsconfig.json')).toBe(false)
+
+    await next.patchFile(
+      'tsconfig.json',
+      JSON.stringify(
+        {
+          compilerOptions: {
+            strict: false,
+          },
+        },
+        null,
+        2
+      )
+    )
+    // Would fail TypeScript checking if Next.js injected `strictNullChecks: true`.
+    await next.patchFile(
+      'lib/non-strict.ts',
+      `export const nonStrictValue: string = null\n`
+    )
+
+    try {
+      const { exitCode } = await next.build()
+      expect(exitCode).toBe(0)
+
+      const tsConfig = JSON.parse(await next.readFile('tsconfig.json'))
+      expect(tsConfig.compilerOptions.strict).toBe(false)
+      expect(tsConfig.compilerOptions.strictNullChecks).toBeUndefined()
+    } finally {
+      await next.deleteFile('lib/non-strict.ts').catch(() => {})
+    }
+  })
 })
