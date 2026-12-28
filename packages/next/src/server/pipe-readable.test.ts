@@ -4,6 +4,7 @@
  */
 import type { AddressInfo } from 'node:net'
 
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { EventEmitter } from 'node:events'
 import http from 'node:http'
 import zlib from 'node:zlib'
@@ -565,6 +566,45 @@ describe('client component loading measurement at first write', () => {
       )
     }
   )
+
+  it('preserves producer AsyncLocalStorage context for startResponse when tracing is active', async () => {
+    const als = new AsyncLocalStorage<string>()
+    let observedStore: string | undefined
+
+    const readable = als.run(
+      'render-span-ctx',
+      () =>
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            setImmediate(() => {
+              controller.enqueue(new TextEncoder().encode('chunk'))
+              controller.close()
+            })
+          },
+        })
+    )
+
+    const res = Object.assign(new EventEmitter(), {
+      errored: null,
+      destroyed: false,
+      writableFinished: false,
+      flushHeaders() {
+        observedStore = als.getStore()
+      },
+      write: jest.fn(() => true),
+      end() {
+        ;(res as unknown as { writableFinished: boolean }).writableFinished =
+          true
+        res.emit('finish')
+      },
+      destroy: jest.fn(),
+    }) as unknown as http.ServerResponse
+
+    await als.run('outer-request-ctx', () =>
+      pipe.pipeToNodeResponse(readable, res)
+    )
+    expect(observedStore).toBe('render-span-ctx')
+  })
 })
 
 describe('pipeToNodeResponse lifecycle', () => {

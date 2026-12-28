@@ -355,21 +355,25 @@ describe('Node inline Flight data', () => {
         const denseSource = new PassThrough()
         denseSource.end(Buffer.from(dense, 'utf8'))
         const denseChunks: Buffer[] = []
-        for await (const c of createNodeInlinedDataStream(
+        const denseStream = createNodeInlinedDataStream(
           denseSource,
           undefined,
           null,
           externalBrowserRuntime
-        ) as Readable) {
-          denseChunks.push(c)
-        }
+        ) as Readable
+        await new Promise<void>((resolve, reject) => {
+          denseStream.on('data', (c: Buffer) => denseChunks.push(c))
+          denseStream.on('end', resolve)
+          denseStream.on('error', reject)
+        })
         const denseHtml = Buffer.concat(denseChunks)
         expect(denseHtml.toString('utf8')).toContain(referenceEscape(dense))
-        // Verify shrink-copy trimmed large unused backing tail on the expanded chunk.
-        const payloadChunk = denseChunks[1]
-        expect(
-          payloadChunk.buffer.byteLength - payloadChunk.byteLength
-        ).toBeLessThanOrEqual(65536)
+        // Verify shrink-copy trimmed oversized backing buffer on the expanded payload chunk.
+        const payloadChunk = denseChunks.find((c) => c.byteLength > 100000)
+        expect(payloadChunk).toBeDefined()
+        expect(payloadChunk!.buffer.byteLength - payloadChunk!.byteLength).toBe(
+          0
+        )
 
         // Non-zero byteOffset subarray padded with XSS payload outside bounds must not leak.
         const outer = Buffer.from(
