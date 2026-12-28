@@ -1,5 +1,6 @@
 use anyhow::{Result, bail};
 use turbo_tasks::{ResolvedVc, Vc};
+use turbo_tasks_fs::{FileSystemEntryType, FileSystemPath};
 use turbopack::{ModuleAssetContext, transition::Transition};
 use turbopack_core::{
     context::ProcessResult,
@@ -17,6 +18,9 @@ pub struct NextEcmascriptClientReferenceTransition {
     ssr_transition: ResolvedVc<Box<dyn Transition>>,
     /// See [`EcmascriptClientReferenceModule::new`].
     rsc_chunk_group: bool,
+    /// Verified root directory of the `next` package, so third-party packages with a similar
+    /// suffix (e.g. `my-next/dist/...`) are never rewritten.
+    next_package: FileSystemPath,
 }
 
 #[turbo_tasks::value_impl]
@@ -26,11 +30,13 @@ impl NextEcmascriptClientReferenceTransition {
         client_transition: ResolvedVc<Box<dyn Transition>>,
         ssr_transition: ResolvedVc<Box<dyn Transition>>,
         rsc_chunk_group: bool,
+        next_package: FileSystemPath,
     ) -> Vc<Self> {
         NextEcmascriptClientReferenceTransition {
             client_transition,
             ssr_transition,
             rsc_chunk_group,
+            next_package,
         }
         .cell()
     }
@@ -54,17 +60,28 @@ impl Transition for NextEcmascriptClientReferenceTransition {
 
         let ident = source.ident();
         let ident_ref = ident.await?;
-        let client_source = if ident_ref.path.path.contains("next/dist/esm/") {
-            let path = ident_ref
-                .path
-                .root()
-                .await?
-                .join(&ident_ref.path.path.replace("next/dist/esm/", "next/dist/"))?;
-            Vc::upcast(FileSource::new_with_query_and_fragment(
-                path,
-                ident_ref.query.clone(),
-                ident_ref.fragment.clone(),
-            ))
+        let client_source = if let Some(rel_in_next) =
+            this.next_package.get_path_to(&ident_ref.path)
+            && let Some(rest) = rel_in_next.strip_prefix("dist/")
+            && !rest.starts_with("esm/")
+            && (rest.starts_with("api/")
+                || rest.starts_with("client/")
+                || rest.starts_with("shared/")
+                || rest.starts_with("lib/")
+                || rest.starts_with("pages/")
+                || rest.starts_with("next-devtools/userspace/")
+                || rest.starts_with("next-devtools/shared/"))
+        {
+            let path = this.next_package.join(&format!("dist/esm/{rest}"))?;
+            if matches!(*path.get_type().await?, FileSystemEntryType::File) {
+                Vc::upcast(FileSource::new_with_query_and_fragment(
+                    path,
+                    ident_ref.query.clone(),
+                    ident_ref.fragment.clone(),
+                ))
+            } else {
+                source
+            }
         } else {
             source
         };

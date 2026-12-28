@@ -1,3 +1,5 @@
+'use turbopack: no side effects'
+
 // This file must be bundled in the app's client layer, it shouldn't be directly
 // imported by the server.
 
