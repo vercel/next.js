@@ -1439,10 +1439,12 @@ function printResult(
     status: Status,
     name: string,
     text: string,
-    where = 'the whole project'
+    /** The page it is about. Without it, it is about the project. */
+    page?: string
   ) => {
-    if (status === 'ERROR') errors.push(`${name} on ${where}`)
-    if (status === 'WARNING') warnings.push(`${name} on ${where}`)
+    const subject = page === undefined ? name : `${name} on ${page}`
+    if (status === 'ERROR') errors.push(subject)
+    if (status === 'WARNING') warnings.push(subject)
     print(
       `${STATUS_COLOR[status](status.padEnd(8))} ${name.padEnd(10)} ${text}`,
       2
@@ -1510,7 +1512,7 @@ function printResult(
       result.configErrors.length >
     0
   )
-    print(`\n${bold('Whole project')}`)
+    print('')
   for (const message of result.buildErrors) {
     row('ERROR', 'build', 'The code does not compile.')
     print(message, 4)
@@ -1561,10 +1563,11 @@ function printResult(
       unseen.length > 0 && `Not checked: ${unseen.join(', ')}.`,
       pending.length > 0 && `Not finished: ${pending.join(', ')}.`,
       errors.length > 0
-        ? `${red(count(errors.length, 'error'))}: ${errors.join(', ')}.`
-        : unseen.length < total && 'No errors.',
-      warnings.length > 0 &&
-        `${count(warnings.length, 'warning')}: ${warnings.join(', ')}.`,
+        ? `${red('Errors')}: ${errors.join(', ')}.`
+        : warnings.length === 0 &&
+          unseen.length < total &&
+          'No errors or warnings.',
+      warnings.length > 0 && `Warnings: ${warnings.join(', ')}.`,
     ]
       .filter(Boolean)
       .join(' ')
