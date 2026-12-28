@@ -60,6 +60,17 @@ describe('next check lint', () => {
     expect(code).toBe(1)
   })
 
+  it('leaves options about pages out of the command to run again', async () => {
+    const { cliOutput } = await next.runCommand([
+      'check',
+      'lint',
+      '--cookie',
+      'session=1',
+    ])
+
+    expect(cliOutput).toMatch(/After fixing this, run: next check lint\n/)
+  })
+
   it('does not fail on a rule that a comment turned off', async () => {
     await next.patchFile(
       'app/page.js',
