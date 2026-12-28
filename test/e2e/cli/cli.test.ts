@@ -484,39 +484,21 @@ describe('CLI Usage', () => {
         expect(stderr).toContain('Invalid HTTPS key, certificate or CA')
       })
 
-      test('next start ignores --experimental-https-key/cert without --experimental-https', async () => {
-        await next.build()
-        const keyFile = path.resolve(__dirname, 'certificates/missing.pem')
-        const port = await findPort()
-
-        let output = ''
-        const { child, exit } = await launchDevServer(
-          [
+      test.each(['--experimental-https-key', '--experimental-https-cert'])(
+        'next start rejects %s without --experimental-https',
+        async (option) => {
+          const { exitCode, stderr } = await next.runCommand([
             'start',
             next.testDir,
-            '--experimental-https-key',
-            keyFile,
-            '--experimental-https-cert',
-            keyFile,
-            '--port',
-            String(port),
-          ],
-          {
-            onStdout(msg) {
-              output += stripAnsi(msg)
-            },
-          }
-        )
-
-        try {
-          await retry(() => {
-            expect(output).toMatch(/http:\/\/localhost:(\d+)/)
-          })
-        } finally {
-          await killApp(child)
-          await exit.catch(() => {})
+            option,
+            'missing.pem',
+          ])
+          expect(exitCode).toBe(1)
+          expect(stderr).toContain(
+            '`--experimental-https-key` and `--experimental-https-cert` require `--experimental-https` in `next start`.'
+          )
         }
-      })
+      )
 
       test('should not start on a port out of range', async () => {
         const invalidPort = '300001'
