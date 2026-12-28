@@ -84,6 +84,8 @@ module.exports = {
 
 The limit applies to the raw HTTP request body, including the bytes that `multipart/form-data` adds for boundaries, part headers, and field metadata. If you expect uploads close to the configured value, leave some room for this overhead. For typical multipart uploads, an additional 10–20 KB is a reasonable rule of thumb.
 
+When [Proxy](/docs/app/api-reference/file-conventions/proxy) runs for a Server Action request, [`experimental.proxyClientMaxBodySize`](/docs/app/api-reference/config/next-config-js/proxyClientMaxBodySize#behavior) sets a separate limit on the body buffered in memory (10 MB by default). Raising `bodySizeLimit` does not change the Proxy limit. For uploads through Proxy, make sure both limits can accommodate the full request body, including multipart overhead.
+
 ## Enabling Server Actions (v13)
 
 Server Actions became a stable feature in Next.js 14, and are enabled by default. However, if you are using an earlier version of Next.js, you can enable them by setting `experimental.serverActions` to `true`.

@@ -72,13 +72,20 @@ When a request body exceeds the configured limit:
 
 1. Next.js will buffer only the first N bytes (up to the limit)
 2. A warning will be logged to the console indicating the route that exceeded the limit
-3. The request will continue processing normally, but only the partial body will be available
-4. The request will **not** fail or return an error to the client
+3. Next.js continues processing the request with the partial body
+
+Parsing the partial body can still fail. For example, a truncated multipart body may be missing its closing boundary.
 
 If your application needs to process the full request body, you should either:
 
 - Increase the `proxyClientMaxBodySize` limit
 - Handle the partial body gracefully in your application logic
+
+<AppOnly>
+
+For Server Action uploads, see [how the Proxy and Server Action body size limits apply](/docs/app/api-reference/config/next-config-js/serverActions#bodysizelimit).
+
+</AppOnly>
 
 ## Example
 
