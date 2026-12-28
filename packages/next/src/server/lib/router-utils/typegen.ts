@@ -1,6 +1,12 @@
 import type { RouteTypesManifest } from './route-types-utils'
 import { isDynamicRoute } from '../../../shared/lib/router/utils/is-dynamic'
 
+// Matches **/__(tests|mocks)__/** and **/*.(spec|test).* (requires a non-empty
+// filename stem before `.test.`/`.spec.` so ordinary routes like `pages/test.tsx`
+// or `pages/api/test.ts` remain validated).
+const IGNORED_TEST_FILE_REGEX =
+  /[\\/]__(?:tests|mocks)__[\\/]|[^\\/]+\.(?:spec|test)\.[^\\/]+$/
+
 function generateRouteTypes(routesManifest: RouteTypesManifest): string {
   const appRoutes = Object.keys(routesManifest.appRoutes).sort()
   const pageRoutes = Object.keys(routesManifest.pageRoutes).sort()
@@ -503,6 +509,9 @@ export function generateValidatorFile(
           // Match custom page extensions too, such as route.api.ts.
           return /(?:^|\/)route\.[^/]+$/.test(filePath)
         }
+        if (type === 'PagesPageConfig' || type === 'ApiRouteConfig') {
+          return !IGNORED_TEST_FILE_REGEX.test(filePath)
+        }
         return true
       })
       .map((filePath) => {
@@ -746,6 +755,9 @@ export function generateValidatorFileStrict(
         if (type === 'RouteHandlerConfig') {
           // Match custom page extensions too, such as route.api.ts.
           return /(?:^|\/)route\.[^/]+$/.test(filePath)
+        }
+        if (type === 'PagesPageConfig' || type === 'ApiRouteConfig') {
+          return !IGNORED_TEST_FILE_REGEX.test(filePath)
         }
         return true
       })
