@@ -96,6 +96,17 @@ const nextStart = async (options: NextStartOptions, directory?: string) => {
   const useSwitchyard = options.experimentalNewServer || isSwitchyardEnabled()
   let certificate: SelfSignedCertificate | undefined
 
+  if (
+    !options.experimentalHttps &&
+    (options.experimentalHttpsKey || options.experimentalHttpsCert)
+  ) {
+    printAndExit(
+      '> `--experimental-https-key` and `--experimental-https-cert` require `--experimental-https` in `next start`.',
+      1
+    )
+    return
+  }
+
   if (!!options.experimentalHttps) {
     const key = options.experimentalHttpsKey
     const cert = options.experimentalHttpsCert
