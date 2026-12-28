@@ -4,6 +4,7 @@ import path, { join } from 'path'
 // @ts-expect-error
 import pkg from 'next/package'
 import http from 'http'
+import { X509Certificate } from 'crypto'
 import { promises as fs } from 'fs'
 import net from 'net'
 import stripAnsi from 'strip-ansi'
@@ -423,6 +424,13 @@ describe('CLI Usage', () => {
           await killApp(child)
           await exit.catch(() => {})
         }
+      })
+
+      test('bundled HTTPS certificate is current for localhost', async () => {
+        const certFile = path.resolve(__dirname, 'certificates/localhost.pem')
+        const certificate = new X509Certificate(await fs.readFile(certFile))
+        expect(certificate.checkHost('localhost')).toBe('localhost')
+        expect(Date.parse(certificate.validTo)).toBeGreaterThan(Date.now())
       })
 
       ;(process.platform === 'win32' ? describe.skip : describe)(
