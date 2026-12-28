@@ -38,7 +38,6 @@ export type NextStartOptions = {
   experimentalHttps?: boolean
   experimentalHttpsKey?: string
   experimentalHttpsCert?: string
-  experimentalHttpsCa?: string
   experimentalNextConfigStripTypes?: boolean
   experimentalCpuProf?: boolean
   experimentalNewServer?: boolean
@@ -110,7 +109,6 @@ const nextStart = async (options: NextStartOptions, directory?: string) => {
   if (!!options.experimentalHttps) {
     const key = options.experimentalHttpsKey
     const cert = options.experimentalHttpsCert
-    const rootCA = options.experimentalHttpsCa
 
     if (useSwitchyard) {
       printAndExit(
@@ -131,14 +129,9 @@ const nextStart = async (options: NextStartOptions, directory?: string) => {
     certificate = {
       key: path.resolve(key),
       cert: path.resolve(cert),
-      rootCA: rootCA ? path.resolve(rootCA) : undefined,
     }
 
-    for (const file of [
-      certificate.key,
-      certificate.cert,
-      certificate.rootCA,
-    ]) {
+    for (const file of [certificate.key, certificate.cert]) {
       if (file && !fs.existsSync(file)) {
         printAndExit(`> HTTPS file not found: ${file}`, 1)
         return
@@ -149,13 +142,10 @@ const nextStart = async (options: NextStartOptions, directory?: string) => {
       createSecureContext({
         key: fs.readFileSync(certificate.key),
         cert: fs.readFileSync(certificate.cert),
-        ca: certificate.rootCA
-          ? fs.readFileSync(certificate.rootCA)
-          : undefined,
       })
     } catch (err) {
       printAndExit(
-        `> Invalid HTTPS key, certificate or CA: ${(err as Error).message}`,
+        `> Invalid HTTPS key or certificate: ${(err as Error).message}`,
         1
       )
       return

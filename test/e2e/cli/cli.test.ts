@@ -481,7 +481,7 @@ describe('CLI Usage', () => {
           certFile,
         ])
         expect(exitCode).toBe(1)
-        expect(stderr).toContain('Invalid HTTPS key, certificate or CA')
+        expect(stderr).toContain('Invalid HTTPS key or certificate')
       })
 
       test.each(['--experimental-https-key', '--experimental-https-cert'])(
