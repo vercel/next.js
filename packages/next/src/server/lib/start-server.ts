@@ -147,7 +147,9 @@ export interface StartServerOptions {
   minimalMode?: boolean
   keepAliveTimeout?: number
   // HTTPS certificate: generated or user-provided in dev, user-provided in start
-  selfSignedCertificate?: SelfSignedCertificate
+  selfSignedCertificate?:
+    | SelfSignedCertificate
+    | { key: Buffer; cert: Buffer; rootCA?: never }
   serverFastRefresh?: boolean
   /**
    * Set when another process owns the public port and forwards to this
@@ -360,17 +362,21 @@ export async function startServer(
     }
   }
 
-  const server = selfSignedCertificate
-    ? https.createServer(
-        {
-          key: fs.readFileSync(selfSignedCertificate.key),
-          cert: fs.readFileSync(selfSignedCertificate.cert),
-          ca: selfSignedCertificate.rootCA
-            ? fs.readFileSync(selfSignedCertificate.rootCA)
-            : undefined,
-        },
-        requestListener
-      )
+  const tlsOptions = selfSignedCertificate
+    ? {
+        key:
+          typeof selfSignedCertificate.key === 'string'
+            ? fs.readFileSync(selfSignedCertificate.key)
+            : selfSignedCertificate.key,
+        cert:
+          typeof selfSignedCertificate.cert === 'string'
+            ? fs.readFileSync(selfSignedCertificate.cert)
+            : selfSignedCertificate.cert,
+      }
+    : undefined
+
+  const server = tlsOptions
+    ? https.createServer(tlsOptions, requestListener)
     : http.createServer(
         {
           maxHeaderSize: switchyardToken
