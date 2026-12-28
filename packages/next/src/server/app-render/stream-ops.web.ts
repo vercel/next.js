@@ -214,9 +214,15 @@ export function createWebInlinedDataStream(
   )
 }
 
+export type InlineRuntimePrefetchResult = Array<Uint8Array> | 'shell' | null
+
 export type InlineRuntimePrefetch =
   | ReadableStream<Uint8Array>
-  | Promise<Array<Uint8Array> | 'shell' | null>
+  | Promise<InlineRuntimePrefetchResult>
+  | {
+      promise: Promise<InlineRuntimePrefetchResult>
+      cancel: () => void
+    }
 
 export function createNodeInlinedDataStream(
   _source: AnyStream,

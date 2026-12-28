@@ -4095,35 +4095,45 @@ async function renderToStream(
               Array<Uint8Array> | 'shell' | null
             >()
             let runtimePrefetchCancelled = false
-            inlineRuntimePrefetch = runtimePrefetchDeferred.promise
-            cancelInlineRuntimePrefetch = () => {
+            const cancelRuntimePrefetch = () => {
               runtimePrefetchCancelled = true
               runtimePrefetchDeferred.resolve(null)
             }
+            inlineRuntimePrefetch = {
+              promise: runtimePrefetchDeferred.promise,
+              cancel: cancelRuntimePrefetch,
+            }
+            cancelInlineRuntimePrefetch = cancelRuntimePrefetch
 
             startRuntimePrefetchRender = async () => {
-              await cacheSignal.cacheReady()
-              if (runtimePrefetchCancelled) {
-                return
+              try {
+                await cacheSignal.cacheReady()
+                if (runtimePrefetchCancelled) {
+                  return
+                }
+                if (
+                  canReuseStaticShellForRuntimePrefetch &&
+                  requestStore.accessedRuntimePrefetchData === false &&
+                  stageController.syncInterruptReason === null &&
+                  (requestStore.stale ?? 0) >= MIN_SHELL_STALE &&
+                  prerenderResumeDataCache.cache.size === initialRdcCacheSize &&
+                  prerenderResumeDataCache.fetch.size === initialRdcFetchSize
+                ) {
+                  runtimePrefetchDeferred.resolve('shell')
+                  return
+                }
+                const chunks = await spawnRuntimePrefetchChunksWithFilledCaches(
+                  ctx,
+                  prerenderResumeDataCache,
+                  requestStore,
+                  serverComponentsErrorHandler
+                )
+                runtimePrefetchDeferred.resolve(chunks)
+              } catch {
+                runtimePrefetchDeferred.resolve(null)
+              } finally {
+                runtimePrefetchDeferred.resolve(null)
               }
-              if (
-                canReuseStaticShellForRuntimePrefetch &&
-                requestStore.accessedRuntimePrefetchData === false &&
-                stageController.syncInterruptReason === null &&
-                (requestStore.stale ?? 0) >= MIN_SHELL_STALE &&
-                prerenderResumeDataCache.cache.size === initialRdcCacheSize &&
-                prerenderResumeDataCache.fetch.size === initialRdcFetchSize
-              ) {
-                runtimePrefetchDeferred.resolve('shell')
-                return
-              }
-              const chunks = await spawnRuntimePrefetchChunksWithFilledCaches(
-                ctx,
-                prerenderResumeDataCache,
-                requestStore,
-                serverComponentsErrorHandler
-              )
-              runtimePrefetchDeferred.resolve(chunks)
             }
           } else {
             const runtimePrefetchTransform = new TransformStream<Uint8Array>()

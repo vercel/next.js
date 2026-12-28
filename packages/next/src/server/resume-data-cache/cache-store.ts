@@ -82,50 +82,89 @@ type UseCacheCacheStoreValue =
  */
 export type UseCacheCacheStore = CacheStore<UseCacheCacheStoreValue>
 
+export type ParsedUseCacheEntry = {
+  key: string
+  bytes: Uint8Array
+  tags: ReadonlyArray<string>
+  stale: number
+  timestamp: number
+  expire: number
+  revalidate: number
+  hasExplicitRevalidate: boolean | undefined
+  hasExplicitExpire: boolean | undefined
+  readRootParamNames: ReadonlyArray<string> | undefined
+}
+
 /**
- * Parses serialized cache entries into a UseCacheCacheStore
- * @param entries - The serialized entries to parse
- * @returns A new UseCacheCacheStore containing the parsed entries
+ * Decodes serialized cache entries into reusable parsed entries backed by
+ * immutable byte buffers.
  */
-export function parseUseCacheCacheStore(
+export function parseUseCacheCacheStoreEntries(
   entries: Iterable<[string, UseCacheCacheStoreSerialized]>
-): UseCacheCacheStore {
-  const store = new Map<string, Promise<CollectedCacheResult>>()
+): { parsedEntries: ParsedUseCacheEntry[]; decodedBytesSize: number } {
+  const parsedEntries: ParsedUseCacheEntry[] = []
+  let decodedBytesSize = 0
 
   for (const [
     key,
     { entry, hasExplicitRevalidate, hasExplicitExpire, readRootParamNames },
   ] of entries) {
-    store.set(
+    // Use native Buffer base64 decoding on Node.js to avoid JS char-by-char
+    // string copying on every PPR resume.
+    const bytes: Uint8Array =
+      process.env.NEXT_RUNTIME === 'edge'
+        ? stringToUint8Array(atob(entry.value))
+        : Buffer.from(entry.value, 'base64')
+    decodedBytesSize += bytes.byteLength + key.length
+    parsedEntries.push({
       key,
+      bytes,
+      tags: entry.tags,
+      stale: entry.stale,
+      timestamp: entry.timestamp,
+      expire: entry.expire,
+      revalidate: entry.revalidate,
+      hasExplicitRevalidate,
+      hasExplicitExpire,
+      readRootParamNames,
+    })
+  }
+
+  return { parsedEntries, decodedBytesSize }
+}
+
+/**
+ * Instantiates a fresh UseCacheCacheStore with independent ReadableStreams and
+ * mutable metadata copies over parsed entries.
+ */
+export function instantiateUseCacheCacheStore(
+  parsedEntries: ReadonlyArray<ParsedUseCacheEntry>
+): UseCacheCacheStore {
+  const store = new Map<string, Promise<CollectedCacheResult>>()
+
+  for (let i = 0; i < parsedEntries.length; i++) {
+    const item = parsedEntries[i]
+    const bytes = item.bytes
+    store.set(
+      item.key,
       Promise.resolve({
         entry: {
-          // Create a ReadableStream from the Uint8Array
           value: new ReadableStream<Uint8Array>({
             start(controller) {
-              // Enqueue the Uint8Array to the stream. Use native Buffer base64
-              // decoding on Node.js to avoid JS char-by-char string copying on
-              // every PPR resume.
-              controller.enqueue(
-                process.env.NEXT_RUNTIME === 'edge'
-                  ? stringToUint8Array(atob(entry.value))
-                  : Buffer.from(entry.value, 'base64')
-              )
-
-              // Close the stream
+              controller.enqueue(bytes)
               controller.close()
             },
           }),
-          tags: entry.tags,
-          stale: entry.stale,
-          timestamp: entry.timestamp,
-          expire: entry.expire,
-          revalidate: entry.revalidate,
+          tags: item.tags.slice(),
+          stale: item.stale,
+          timestamp: item.timestamp,
+          expire: item.expire,
+          revalidate: item.revalidate,
         },
-        hasExplicitRevalidate,
-        hasExplicitExpire,
-        readRootParamNames: readRootParamNames
-          ? new Set(readRootParamNames)
+        hasExplicitRevalidate: item.hasExplicitRevalidate,
+        hasExplicitExpire: item.hasExplicitExpire,
+        readRootParamNames: item.readRootParamNames
+          ? new Set(item.readRootParamNames)
           : undefined,
         // Serialized RDC entries are non-dynamic by construction (the
         // serializer drops dynamic entries), so this is never produced from the
@@ -137,6 +176,19 @@ export function parseUseCacheCacheStore(
   }
 
   return store
+}
+
+/**
+ * Parses serialized cache entries into a UseCacheCacheStore
+ * @param entries - The serialized entries to parse
+ * @returns A new UseCacheCacheStore containing the parsed entries
+ */
+export function parseUseCacheCacheStore(
+  entries: Iterable<[string, UseCacheCacheStoreSerialized]>
+): UseCacheCacheStore {
+  return instantiateUseCacheCacheStore(
+    parseUseCacheCacheStoreEntries(entries).parsedEntries
+  )
 }
 
 /**

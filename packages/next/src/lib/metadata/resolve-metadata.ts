@@ -515,6 +515,7 @@ export async function accumulateMetadata(
     }
 
     let pendingMetadata = resolversAndResults[resultIndex++]
+    const hasParentResolver = typeof pendingMetadata === 'function'
     if (typeof pendingMetadata === 'function') {
       // This metadata item had a `generateMetadata` and
       // we need to provide the currently resolved metadata
@@ -543,6 +544,7 @@ export async function accumulateMetadata(
       titleTemplates,
       buildState,
       leafSegmentStaticIcons,
+      cloneResolvedMetadata: hasParentResolver,
     })
 
     // If the layout is the same layer with page, skip the leaf layout and leaf page
@@ -599,6 +601,7 @@ export async function accumulateViewport(
 
   while (i < resolversAndResults.length) {
     let pendingViewport = resolversAndResults[i++]
+    const hasParentResolver = typeof pendingViewport === 'function'
     if (typeof pendingViewport === 'function') {
       // this viewport item had a `generateViewport` and
       // we need to provide the currently resolved viewport
@@ -619,7 +622,11 @@ export async function accumulateViewport(
       viewport = pendingViewport
     }
 
-    resolvedViewport = mergeViewport({ resolvedViewport, viewport })
+    resolvedViewport = mergeViewport({
+      resolvedViewport,
+      viewport,
+      cloneResolvedViewport: hasParentResolver,
+    })
   }
 
   return resolvedViewport

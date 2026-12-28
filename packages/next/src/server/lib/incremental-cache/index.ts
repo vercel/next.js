@@ -35,6 +35,7 @@ import { SharedCacheControls } from './shared-cache-controls.external'
 import {
   getResumeDataCache,
   workUnitAsyncStorage,
+  type WorkUnitStore,
 } from '../../app-render/work-unit-async-storage.external'
 import { InvariantError } from '../../../shared/lib/invariant-error'
 import type { CacheControl, Revalidate } from '../cache-control'
@@ -167,6 +168,28 @@ async function hashString(cacheString: string): Promise<string> {
 // this should be bumped anytime a fix is made to cache entries
 // that should bust the cache
 const MAIN_KEY_PREFIX = 'v4'
+
+function markAccessedRuntimePrefetchData(workUnitStore: WorkUnitStore): void {
+  switch (workUnitStore.type) {
+    case 'request':
+      if (workUnitStore.accessedRuntimePrefetchData === false) {
+        workUnitStore.accessedRuntimePrefetchData = true
+      }
+      break
+    case 'cache':
+    case 'private-cache':
+    case 'unstable-cache':
+    case 'prerender':
+    case 'prerender-runtime':
+    case 'prerender-legacy':
+    case 'prerender-client':
+    case 'validation-client':
+    case 'build-time-generator':
+      break
+    default:
+      workUnitStore satisfies never
+  }
+}
 
 export class IncrementalCache implements IncrementalCacheType {
   readonly dev?: boolean
@@ -668,6 +691,7 @@ export class IncrementalCache implements IncrementalCacheType {
           }
 
           resumeDataCache.fetch.set(cacheKey, cacheData.value)
+          markAccessedRuntimePrefetchData(workUnitStore)
         }
       }
 
@@ -847,6 +871,9 @@ export class IncrementalCache implements IncrementalCacheType {
         }
 
         resumeDataCache.fetch.set(pathname, data)
+        if (workUnitStore) {
+          markAccessedRuntimePrefetchData(workUnitStore)
+        }
       }
     }
 

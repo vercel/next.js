@@ -2977,7 +2977,11 @@ function writeResponsePayloadsIntoCache(
   responseByteLength: number | null,
   // The map the work that spawned this response's request is bound to. See
   // writeServerResponseIntoCache.
-  map: CacheMap<SegmentCacheEntry>
+  map: CacheMap<SegmentCacheEntry>,
+  // Fallback vary params used when the server verified the payload depends on
+  // a known set of params (e.g., empty set for static-path shell reuse) even
+  // though the wire response itself did not carry per-segment vary tracking.
+  defaultVaryParams: VaryParams | null = null
 ): Array<FulfilledSegmentCacheEntry> | null {
   // The stage the full payload reached. A static prerender (the payload has
   // `u`) renders through the navigation stage. A live render reaches the
@@ -3011,7 +3015,8 @@ function writeResponsePayloadsIntoCache(
         isFullResponsePartial,
         metadataVaryPath,
         null,
-        map
+        map,
+        defaultVaryParams
       )
       if (spawnedEntries !== null) {
         rejectSegmentEntriesIfStillPending(
@@ -3037,7 +3042,8 @@ function writeResponsePayloadsIntoCache(
       isFullResponsePartial,
       metadataVaryPath,
       spawnedEntries,
-      map
+      map,
+      defaultVaryParams
     )
   } else if (shellPayload === fullPayload) {
     // The shell is the whole response, so the page has nothing past its
@@ -3060,7 +3066,8 @@ function writeResponsePayloadsIntoCache(
       isFullResponsePartial,
       metadataVaryPath,
       spawnedEntries,
-      map
+      map,
+      defaultVaryParams
     )
   } else {
     // The shell is a strict prefix of the response. Write both payloads.
@@ -3232,7 +3239,8 @@ function writeServerResponseIntoCache(
   // navigation's map for navigation-side writes. Binding the write to the
   // requesting work means a response that lands after a testing-lock scope
   // boundary still writes into the map its entries live in.
-  map: CacheMap<SegmentCacheEntry>
+  map: CacheMap<SegmentCacheEntry>,
+  defaultVaryParams: VaryParams | null = null
 ): Array<FulfilledSegmentCacheEntry> | null {
   // Which layer owns the buildId check differs by flow. The route and
   // segment fetch layers check it themselves (see fetchRouteOnCacheMiss and
@@ -3357,7 +3365,8 @@ function writeServerResponseIntoCache(
     staleAt,
     spawnedEntries,
     isUpgradeableISRFallback,
-    writtenEntries
+    writtenEntries,
+    defaultVaryParams
   )
 
   const metadataTree = navigationSeed.root.head
@@ -3381,10 +3390,11 @@ function writeServerResponseIntoCache(
       // createNavigationSeed.
       headData.isPartial,
       headStaleAt,
-      headData.varyParams,
+      headData.varyParams ?? defaultVaryParams,
       metadataTree,
       spawnedEntries,
-      isUpgradeableISRFallback
+      isUpgradeableISRFallback,
+      defaultVaryParams !== null
     )
     if (writtenHeadEntry !== null) {
       writtenEntries.push(writtenHeadEntry)
@@ -3420,7 +3430,8 @@ function writeTreeDataIntoCache(
   isUpgradeableISRFallback: boolean,
   // Accumulates the entries the walk wrote content into (fulfilled spawned
   // entries and installed detached upserts), for LRU size accounting.
-  writtenEntries: Array<FulfilledSegmentCacheEntry>
+  writtenEntries: Array<FulfilledSegmentCacheEntry>,
+  defaultVaryParams: VaryParams | null = null
 ) {
   // Writes the render output embedded in the route tree into the
   // prefetch cache.
@@ -3441,10 +3452,11 @@ function writeTreeDataIntoCache(
       data.rsc,
       data.isPartial,
       entryStaleAt,
-      data.varyParams,
+      data.varyParams ?? defaultVaryParams,
       tree,
       spawnedEntries,
-      isUpgradeableISRFallback
+      isUpgradeableISRFallback,
+      defaultVaryParams !== null
     )
     if (writtenEntry !== null) {
       writtenEntries.push(writtenEntry)
@@ -3472,7 +3484,8 @@ function writeTreeDataIntoCache(
         staleAt,
         spawnedEntries,
         isUpgradeableISRFallback,
-        writtenEntries
+        writtenEntries,
+        defaultVaryParams
       )
     }
   }
@@ -3510,7 +3523,10 @@ function writeSegmentDataIntoCache(
   spawnedEntries: Map<SegmentRequestKey, PendingSegmentCacheEntry> | null,
   // Whether the response is an upgradeable fallback shell. Always false for
   // live-render responses — they are never ISR fallbacks.
-  isUpgradeableISRFallback: boolean
+  isUpgradeableISRFallback: boolean,
+  // True when the payload is known to not depend on search params even without
+  // `__NEXT_VARY_PARAMS` or a static prerender `u` field (static shell reuse).
+  ignoreSearchParamsWhenVaryUnknown: boolean = false
 ): FulfilledSegmentCacheEntry | null {
   // A segment with no holes is fully complete: a navigation doesn't need to
   // request anything else for it, and there are no later stages to fetch,
@@ -3598,7 +3614,10 @@ function writeSegmentDataIntoCache(
   let canonicalVaryPath: VaryPath
   if (fulfilledVaryPath !== null) {
     canonicalVaryPath = fulfilledVaryPath
-  } else if (needsRuntimeRequest !== undefined) {
+  } else if (
+    needsRuntimeRequest !== undefined ||
+    ignoreSearchParamsWhenVaryUnknown
+  ) {
     canonicalVaryPath = getStaticSegmentVaryPathForRequest(stage, tree)
   } else {
     canonicalVaryPath = getSegmentVaryPathForRequest(stage, tree)
@@ -3926,6 +3945,7 @@ export async function bufferAndWriteNavigationResponse(
     undefined
   let staleAt: number
   let isPartial: boolean
+  let defaultVaryParams: VaryParams | null = null
   if (response.p != null) {
     const stripped = await stripIsPartialByte(response.p)
     if (stripped.reuseMainShell) {
@@ -3945,6 +3965,10 @@ export async function bufferAndWriteNavigationResponse(
       shellResponse = shell
       isPartial = true
       staleAt = await resolveStaleAt(now, response.s)
+      // The server only emits `[4, 2]` on static-path routes that did not
+      // access `searchParams` or dynamic params, so this shell does not vary
+      // on any params (matching a runtime prerender's empty vary-params set).
+      defaultVaryParams = createVaryParams(new Set())
     } else {
       const buffer = await bufferPrefetchResponseBody(stripped.stream)
       prefetchResponse = await decodeBufferedResponse<NavigationFlightResponse>(
@@ -4027,7 +4051,8 @@ export async function bufferAndWriteNavigationResponse(
     null,
     // Detached writes aren't sized; see writeResponsePayloadsIntoCache.
     null,
-    map
+    map,
+    defaultVaryParams
   )
 }
 

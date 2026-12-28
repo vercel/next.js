@@ -366,4 +366,81 @@ describe('handleRewrites', () => {
     expect(second.rewriteParams).toEqual({ slug: 'beta' })
     expect(second.rewrittenParsedUrl.pathname).toBe('/dest/beta')
   })
+
+  it('preserves null-prototype queries and own __proto__ keys during handleRewrites', () => {
+    const { handleRewrites } = getServerUtils({
+      page: '/dest/[slug]',
+      basePath: '',
+      rewrites: {
+        beforeFiles: [
+          {
+            source: '/src/:slug',
+            destination: '/dest/:slug',
+          },
+        ],
+        afterFiles: [],
+        fallback: [],
+      },
+      i18n: undefined,
+      pageIsDynamic: true,
+      caseSensitive: false,
+    })
+
+    const nullProtoQuery = Object.create(null)
+    nullProtoQuery.__proto__ = 'polluted'
+    nullProtoQuery.tags = ['a', 'b']
+
+    const parsedUrl = {
+      auth: null,
+      hash: null,
+      host: null,
+      hostname: null,
+      href: '/src/alpha?__proto__=polluted&tags=a&tags=b',
+      path: '/src/alpha?__proto__=polluted&tags=a&tags=b',
+      pathname: '/src/alpha',
+      port: null,
+      protocol: null,
+      query: nullProtoQuery,
+      search: '?__proto__=polluted&tags=a&tags=b',
+      slashes: null,
+    }
+
+    const unmatched = handleRewrites(
+      { headers: {} } as Parameters<typeof handleRewrites>[0],
+      {
+        ...parsedUrl,
+        pathname: '/other',
+        href: '/other?__proto__=polluted&tags=a&tags=b',
+        path: '/other?__proto__=polluted&tags=a&tags=b',
+      }
+    )
+
+    expect(Object.getPrototypeOf(unmatched.rewrittenParsedUrl.query)).toBeNull()
+    expect(
+      Object.prototype.hasOwnProperty.call(
+        unmatched.rewrittenParsedUrl.query,
+        '__proto__'
+      )
+    ).toBe(true)
+    expect(unmatched.rewrittenParsedUrl.query.__proto__).toBe('polluted')
+    expect(unmatched.rewrittenParsedUrl.query.tags).toEqual(['a', 'b'])
+    expect(unmatched.rewrittenParsedUrl.query.tags).not.toBe(
+      nullProtoQuery.tags
+    )
+
+    const { rewrittenParsedUrl } = handleRewrites(
+      { headers: {} } as Parameters<typeof handleRewrites>[0],
+      parsedUrl
+    )
+
+    expect(
+      Object.prototype.hasOwnProperty.call(
+        rewrittenParsedUrl.query,
+        '__proto__'
+      )
+    ).toBe(true)
+    expect(rewrittenParsedUrl.query.__proto__).toBe('polluted')
+    expect(rewrittenParsedUrl.query.tags).toEqual(['a', 'b'])
+    expect(rewrittenParsedUrl.query.tags).not.toBe(nullProtoQuery.tags)
+  })
 })

@@ -258,13 +258,21 @@ export async function mergeMetadata(
     cloneResolvedMetadata?: boolean
   }
 ): Promise<ResolvedMetadata> {
-  if (metadata === null && staticFilesMetadata === null) {
+  if (
+    !cloneResolvedMetadata &&
+    metadata == null &&
+    staticFilesMetadata === null
+  ) {
     return resolvedMetadata
   }
 
   const newResolvedMetadata = cloneResolvedMetadata
     ? structuredClone(resolvedMetadata)
     : resolvedMetadata
+
+  if (metadata == null && staticFilesMetadata === null) {
+    return newResolvedMetadata
+  }
 
   const metadataBase = normalizeMetadataBase(
     metadata?.metadataBase !== undefined
@@ -481,6 +489,15 @@ export async function mergeMetadata(
 /**
  * Merges the given viewport with the resolved viewport. Returns a new object.
  */
+function cloneViewport(resolvedViewport: ResolvedViewport): ResolvedViewport {
+  return {
+    ...resolvedViewport,
+    themeColor: resolvedViewport.themeColor
+      ? resolvedViewport.themeColor.map((item) => ({ ...item }))
+      : null,
+  }
+}
+
 export function mergeViewport({
   resolvedViewport,
   viewport,
@@ -491,16 +508,13 @@ export function mergeViewport({
   cloneResolvedViewport?: boolean
 }): ResolvedViewport {
   if (!viewport) {
-    return resolvedViewport
+    return cloneResolvedViewport
+      ? cloneViewport(resolvedViewport)
+      : resolvedViewport
   }
 
   const newResolvedViewport: ResolvedViewport = cloneResolvedViewport
-    ? {
-        ...resolvedViewport,
-        themeColor: resolvedViewport.themeColor
-          ? resolvedViewport.themeColor.map((item) => ({ ...item }))
-          : null,
-      }
+    ? cloneViewport(resolvedViewport)
     : resolvedViewport
 
   for (const key_ in viewport) {

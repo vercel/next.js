@@ -289,6 +289,71 @@ describe('Node inline Flight data', () => {
         ) as Array<[number, ...any[]]>
         expect(payloads2).toEqual([[0], [4], [1, 'main-2'], [4, 2]])
       })
+
+      it('isolates binary chunks when coalescing mixed UTF-8 and binary Promise<Uint8Array[]> runtime prefetch chunks', async () => {
+        const source = new PassThrough({ objectMode: true })
+        source.write('main-mixed')
+        source.end()
+
+        const binary = new Uint8Array([0xff, 0x00, 0xfe, 0x80])
+        const html = await collect(
+          createNodeInlinedDataStream(
+            source,
+            undefined,
+            null,
+            externalBrowserRuntime,
+            Promise.resolve([
+              Buffer.from('~0:["prefix",'),
+              Buffer.from('"utf8-run"]\n'),
+              binary,
+              Buffer.from('1:["suffix"]\n'),
+            ])
+          ) as Readable
+        )
+
+        const payloads = decodePayloads(html, externalBrowserRuntime) as Array<
+          [number, ...any[]]
+        >
+        expect(payloads).toEqual([
+          [0],
+          [4],
+          [1, 'main-mixed'],
+          [4, 1, '~0:["prefix","utf8-run"]\n'],
+          [4, 3, Buffer.from(binary).toString('base64')],
+          [4, 1, '1:["suffix"]\n'],
+          [4, 0],
+        ])
+      })
+
+      it('cancels deferred runtime prefetch if the output stream is destroyed early', async () => {
+        const source = new PassThrough({ objectMode: true })
+        let cancelled = false
+        let resolvePrefetch!: (value: null) => void
+        const prefetchPromise = new Promise<null>((resolve) => {
+          resolvePrefetch = resolve
+        })
+
+        const out = createNodeInlinedDataStream(
+          source,
+          undefined,
+          null,
+          externalBrowserRuntime,
+          {
+            promise: prefetchPromise,
+            cancel: () => {
+              cancelled = true
+              resolvePrefetch(null)
+            },
+          }
+        ) as Readable
+
+        source.write('partial')
+        out.destroy()
+        source.end()
+
+        await new Promise((resolve) => setImmediate(resolve))
+        expect(cancelled).toBe(true)
+      })
     }
   )
 

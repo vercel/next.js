@@ -201,4 +201,106 @@ describe('cached navigations - global partialPrefetching', () => {
     // The cached navigation should have the same cache value.
     expect(await browser.elementById(htmlId).text()).toBe(cachedValueFromHTML)
   })
+
+  it('runtime-caches searchParams on initial HTML load of a static-path PPR route', async () => {
+    let page: Playwright.Page
+    const browser = await next.browser('/search-params-only?q=hello', {
+      beforePageLoad(p: Playwright.Page) {
+        page = p
+      },
+    })
+    const act = createRouterAct(page)
+
+    expect(await browser.elementById('cached-content').text()).toBe(
+      'Cached content'
+    )
+    expect(await browser.elementById('search-params-boundary').text()).toBe(
+      'Search params: hello'
+    )
+    expect(await browser.elementById('connection-boundary').text()).toBe(
+      'Dynamic content'
+    )
+
+    // Navigate away to the index page.
+    await act(() => browser.elementByCss('a[href="/"]').click())
+    expect(await browser.elementByCss('h1').text()).toBe('Home')
+
+    // Navigate back to /search-params-only?q=hello with the dynamic request
+    // blocked. The searchParams boundary must be cached from the initial load's
+    // runtime prefetch instead of falling back to the static shell.
+    await act(async () => {
+      await act(
+        async () => {
+          await browser
+            .elementByCss('a[href="/search-params-only?q=hello"]')
+            .click()
+        },
+        {
+          includes: 'Dynamic content',
+          block: true,
+        }
+      )
+
+      expect(await browser.elementById('cached-content').text()).toBe(
+        'Cached content'
+      )
+      expect(await browser.elementById('search-params-boundary').text()).toBe(
+        'Search params: hello'
+      )
+      expect(await browser.elementById('connection-boundary').text()).toBe(
+        'Loading connection...'
+      )
+    })
+
+    expect(await browser.elementById('connection-boundary').text()).toBe(
+      'Dynamic content'
+    )
+  })
+
+  it('reuses the static shell across query params on initial HTML load when searchParams are not read', async () => {
+    let page: Playwright.Page
+    const browser = await next.browser('/shell-reuse?utm_source=test', {
+      beforePageLoad(p: Playwright.Page) {
+        page = p
+      },
+    })
+    const act = createRouterAct(page)
+
+    expect(await browser.elementById('cached-content').text()).toBe(
+      'Cached content'
+    )
+    expect(await browser.elementById('connection-boundary').text()).toBe(
+      'Dynamic content'
+    )
+
+    // Navigate away to the index page.
+    await act(() => browser.elementByCss('a[href="/"]').click())
+    expect(await browser.elementByCss('h1').text()).toBe('Home')
+
+    // Navigate to /shell-reuse without the landing query string. Because the
+    // page did not read searchParams, the shell-reused cache entry must match
+    // and render the static shell immediately while the dynamic hole streams.
+    await act(async () => {
+      await act(
+        async () => {
+          await browser.elementByCss('a[href="/shell-reuse"]').click()
+        },
+        {
+          includes: 'Dynamic content',
+          block: true,
+        }
+      )
+
+      expect(await browser.elementById('cached-content').text()).toBe(
+        'Cached content'
+      )
+      expect(await browser.elementById('connection-boundary').text()).toBe(
+        'Loading connection...'
+      )
+    })
+
+    expect(await browser.elementById('connection-boundary').text()).toBe(
+      'Dynamic content'
+    )
+  })
 })

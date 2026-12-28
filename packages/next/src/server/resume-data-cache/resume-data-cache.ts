@@ -5,12 +5,14 @@ import {
   type UseCacheCacheStore,
   type FetchCacheStore,
   type EncryptedBoundArgsCacheStore,
+  type ParsedUseCacheEntry,
   serializeUseCacheCacheStore,
+  parseUseCacheCacheStoreEntries,
+  instantiateUseCacheCacheStore,
   type DecryptedBoundArgsCacheStore,
   type ImageResponseCacheStore,
   type UseCacheCacheStoreSerialized,
 } from './cache-store'
-import type { CollectedCacheResult } from '../use-cache/use-cache-wrapper'
 
 /**
  * An immutable version of the resume data cache used during rendering.
@@ -227,19 +229,6 @@ export function createPrerenderResumeDataCache(
   }
 }
 
-type ParsedUseCacheEntry = {
-  key: string
-  bytes: Buffer
-  tags: ReadonlyArray<string>
-  stale: number
-  timestamp: number
-  expire: number
-  revalidate: number
-  hasExplicitRevalidate: boolean | undefined
-  hasExplicitExpire: boolean | undefined
-  readRootParamNames: ReadonlyArray<string> | undefined
-}
-
 type ParsedPersistedResumeDataCache = {
   decompressedByteLength: number
   cacheEntries: ParsedUseCacheEntry[]
@@ -249,9 +238,9 @@ type ParsedPersistedResumeDataCache = {
 }
 
 // Bounded cache of inflated and parsed persisted Resume Data Caches keyed by
-// the serialized string (plus compression flag). Avoids repeating base64
-// decoding, zlib.inflateSync, and JSON.parse on every PPR resume for the same
-// prerendered shell.
+// a SHA-256 digest of the compression flag + serialized string. Using a fixed
+// 44-byte digest avoids concatenating/flattening multi-MB lookup keys on every
+// PPR resume and avoids pinning sliced postponed-state strings in the LRU.
 const MAX_PARSED_RDC_CACHE_BYTES = 32 * 1024 * 1024
 const MAX_PARSED_RDC_ENTRY_BYTES = 8 * 1024 * 1024
 const parsedResumeDataCache = new LRUCache<ParsedPersistedResumeDataCache>(
@@ -262,39 +251,9 @@ const parsedResumeDataCache = new LRUCache<ParsedPersistedResumeDataCache>(
 function instantiateRenderResumeDataCache(
   parsed: ParsedPersistedResumeDataCache
 ): RenderResumeDataCache {
-  const cache = new Map<string, Promise<CollectedCacheResult>>()
-  for (let i = 0; i < parsed.cacheEntries.length; i++) {
-    const item = parsed.cacheEntries[i]
-    const bytes = item.bytes
-    cache.set(
-      item.key,
-      Promise.resolve({
-        entry: {
-          value: new ReadableStream<Uint8Array>({
-            start(controller) {
-              controller.enqueue(bytes)
-              controller.close()
-            },
-          }),
-          tags: item.tags.slice(),
-          stale: item.stale,
-          timestamp: item.timestamp,
-          expire: item.expire,
-          revalidate: item.revalidate,
-        },
-        hasExplicitRevalidate: item.hasExplicitRevalidate,
-        hasExplicitExpire: item.hasExplicitExpire,
-        readRootParamNames: item.readRootParamNames
-          ? new Set(item.readRootParamNames)
-          : undefined,
-        dynamicNestedCacheError: undefined,
-      })
-    )
-  }
-
   return {
     mutable: false,
-    cache,
+    cache: instantiateUseCacheCacheStore(parsed.cacheEntries),
     fetch: new Map(parsed.fetchEntries),
     encryptedBoundArgs: new Map(parsed.encryptedBoundArgsEntries),
     decryptedBoundArgs: new Map(),
@@ -357,7 +316,12 @@ export function createRenderResumeDataCache(
     const maxDecompressedSize = maxPostponedStateSizeBytes
       ? maxPostponedStateSizeBytes * 5
       : 500 * 1024 * 1024
-    const cacheKey = `${disableResumeDataCacheCompression ? '0' : '1'}:${resumeDataCacheOrPersistedCache}`
+    const { createHash } =
+      require('node:crypto') as typeof import('node:crypto')
+    const cacheKey = createHash('sha256')
+      .update(disableResumeDataCacheCompression ? '0:' : '1:')
+      .update(resumeDataCacheOrPersistedCache)
+      .digest('base64')
     const cached = parsedResumeDataCache.get(cacheKey)
     if (cached !== undefined) {
       if (
@@ -403,26 +367,12 @@ export function createRenderResumeDataCache(
 
     const json = JSON.parse(serializedResumeDataCache) as ResumeStoreSerialized
 
-    const cacheEntries: ParsedUseCacheEntry[] = []
-    let decodedBytesSize = 0
-    for (const [key, serialized] of Object.entries(
-      json.store.cache as Record<string, UseCacheCacheStoreSerialized>
-    )) {
-      const bytes = Buffer.from(serialized.entry.value, 'base64')
-      decodedBytesSize += bytes.byteLength + key.length
-      cacheEntries.push({
-        key,
-        bytes,
-        tags: serialized.entry.tags,
-        stale: serialized.entry.stale,
-        timestamp: serialized.entry.timestamp,
-        expire: serialized.entry.expire,
-        revalidate: serialized.entry.revalidate,
-        hasExplicitRevalidate: serialized.hasExplicitRevalidate,
-        hasExplicitExpire: serialized.hasExplicitExpire,
-        readRootParamNames: serialized.readRootParamNames,
-      })
-    }
+    const { parsedEntries: cacheEntries, decodedBytesSize } =
+      parseUseCacheCacheStoreEntries(
+        Object.entries(
+          json.store.cache as Record<string, UseCacheCacheStoreSerialized>
+        )
+      )
 
     const fetchEntries = Object.entries(
       json.store.fetch as Record<string, CachedFetchValue>

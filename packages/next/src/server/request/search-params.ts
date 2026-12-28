@@ -30,6 +30,7 @@ import {
   makeDevtoolsIOAwarePromise,
   makeURLDataHangingPromise,
   makePromiseFromTrigger,
+  trackPromiseUsed,
   trackURLDataAccessed,
   RENDER_STAGES_BY_DATA_KIND,
 } from '../dynamic-rendering-utils'
@@ -349,18 +350,9 @@ function createStagedRenderSearchParams(
   } else {
     const promise = makePromiseFromTrigger(trigger, userspaceSearchParams)
     if (requestStore.accessedRuntimePrefetchData === false) {
-      const originalThen = promise.then
-      promise.then = function <TResult1 = SearchParams, TResult2 = never>(
-        onFulfilled?:
-          | ((value: SearchParams) => TResult1 | PromiseLike<TResult1>)
-          | null,
-        onRejected?: ((reason: any) => TResult2 | PromiseLike<TResult2>) | null
-      ): Promise<TResult1 | TResult2> {
+      return trackPromiseUsed(promise, () => {
         requestStore.accessedRuntimePrefetchData = true
-        return originalThen.call(this, onFulfilled, onRejected) as Promise<
-          TResult1 | TResult2
-        >
-      }
+      })
     }
     return promise
   }

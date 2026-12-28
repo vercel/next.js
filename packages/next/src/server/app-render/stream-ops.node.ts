@@ -960,9 +960,15 @@ export function createWebInlinedDataStream(
   return webToReadable(webResult)
 }
 
+export type InlineRuntimePrefetchResult = Array<Uint8Array> | 'shell' | null
+
 export type InlineRuntimePrefetch =
   | ReadableStream<Uint8Array>
-  | Promise<Array<Uint8Array> | 'shell' | null>
+  | Promise<InlineRuntimePrefetchResult>
+  | {
+      promise: Promise<InlineRuntimePrefetchResult>
+      cancel: () => void
+    }
 
 export function createNodeInlinedDataStream(
   source: AnyStream,
@@ -1097,6 +1103,23 @@ async function pullFlightData(
     })
   }
 
+  const cancelDeferredRuntimePrefetch =
+    runtimePrefetch !== undefined &&
+    !(runtimePrefetch instanceof ReadableStream) &&
+    !(runtimePrefetch instanceof Promise)
+      ? runtimePrefetch.cancel
+      : undefined
+  const onOutputClose = cancelDeferredRuntimePrefetch
+    ? () => {
+        if (!output.writableEnded) {
+          cancelDeferredRuntimePrefetch()
+        }
+      }
+    : undefined
+  if (onOutputClose) {
+    output.once('close', onOutputClose)
+  }
+
   try {
     while (true) {
       const chunk = readInlineFlightData(dataStream)
@@ -1157,8 +1180,14 @@ async function pullFlightData(
   } catch (err) {
     if (runtimePrefetch instanceof ReadableStream) {
       void runtimePrefetch.cancel().catch(() => {})
+    } else if (cancelDeferredRuntimePrefetch) {
+      cancelDeferredRuntimePrefetch()
     }
     output.destroy(err as Error)
+  } finally {
+    if (onOutputClose) {
+      output.removeListener('close', onOutputClose)
+    }
   }
 }
 
@@ -1205,12 +1234,16 @@ async function pullRuntimePrefetchData(
   const closeSuffix = externalBrowserRuntime ? ']"></template>' : '])</script>'
 
   if (!(runtimePrefetch instanceof ReadableStream)) {
+    const runtimePrefetchPromise =
+      runtimePrefetch instanceof Promise
+        ? runtimePrefetch
+        : runtimePrefetch.promise
     if (output.destroyed) {
       return
     }
-    let result: Array<Uint8Array> | 'shell' | null = null
+    let result: InlineRuntimePrefetchResult = null
     try {
-      result = await runtimePrefetch
+      result = await runtimePrefetchPromise
     } catch {
       // Runtime prefetch failures are non-fatal for initial HTML hydration.
     }
@@ -1226,23 +1259,79 @@ async function pullRuntimePrefetchData(
       return
     }
     if (result !== null && result.length > 0) {
-      const bytes =
-        result.length === 1
-          ? Buffer.from(
-              result[0].buffer,
-              result[0].byteOffset,
-              result[0].byteLength
+      const starts: { text?: Buffer; binary?: Buffer } = {}
+      if (result.length === 1) {
+        pushInlineRuntimePrefetchBytes(
+          Buffer.from(
+            result[0].buffer,
+            result[0].byteOffset,
+            result[0].byteLength
+          ),
+          output,
+          start,
+          quote,
+          end,
+          externalBrowserRuntime,
+          starts
+        )
+      } else {
+        const combined = Buffer.concat(result)
+        if (isUtf8(combined)) {
+          pushInlineRuntimePrefetchBytes(
+            combined,
+            output,
+            start,
+            quote,
+            end,
+            externalBrowserRuntime,
+            starts
+          )
+        } else {
+          // Mixed UTF-8 and binary chunks: coalesce adjacent UTF-8 runs while
+          // keeping binary chunks isolated so a small binary row doesn't force
+          // base64 encoding across the entire payload.
+          let utf8Run: Array<Buffer> = []
+          const flushUtf8Run = () => {
+            if (utf8Run.length === 0) return
+            const merged =
+              utf8Run.length === 1 ? utf8Run[0] : Buffer.concat(utf8Run)
+            utf8Run = []
+            pushInlineRuntimePrefetchBytes(
+              merged,
+              output,
+              start,
+              quote,
+              end,
+              externalBrowserRuntime,
+              starts
             )
-          : Buffer.concat(result)
-      pushInlineRuntimePrefetchBytes(
-        bytes,
-        output,
-        start,
-        quote,
-        end,
-        externalBrowserRuntime,
-        {}
-      )
+          }
+          for (let i = 0; i < result.length; i++) {
+            const chunk = result[i]
+            if (chunk.byteLength === 0) continue
+            const buf = Buffer.from(
+              chunk.buffer,
+              chunk.byteOffset,
+              chunk.byteLength
+            )
+            if (isUtf8(buf)) {
+              utf8Run.push(buf)
+            } else {
+              flushUtf8Run()
+              pushInlineRuntimePrefetchBytes(
+                buf,
+                output,
+                start,
+                quote,
+                end,
+                externalBrowserRuntime,
+                starts
+              )
+            }
+          }
+          flushUtf8Run()
+        }
+      }
     }
     output.push(
       Buffer.from(

@@ -296,4 +296,63 @@ describe('parseResumeDataCache', () => {
       expect(cache.cache.get('session-hole')).toBe(SESSION_DATA)
     }
   )
+
+  it('returns fresh streams and isolated metadata on LRU cache hits and enforces maxPostponedStateSizeBytes', async () => {
+    const cache = createPrerenderResumeDataCache()
+    cache.cache.set(
+      'entry-1',
+      Promise.resolve({
+        entry: {
+          value: streamFromString('cached-payload-bytes'),
+          tags: ['tag-a'],
+          stale: 300,
+          timestamp: 0,
+          expire: 600,
+          revalidate: 60,
+        },
+        hasExplicitRevalidate: true,
+        hasExplicitExpire: true,
+        readRootParamNames: new Set(['lang']),
+        dynamicNestedCacheError: undefined,
+      })
+    )
+
+    const serialized = await stringifyResumeDataCache(
+      cache,
+      isCacheComponentsEnabled
+    )
+    const persisted = deflateResumeDataCache(serialized)
+
+    // First parse populates the parsed RDC LRU cache; second hits it.
+    const first = createRenderResumeDataCache(persisted, undefined, false)
+    const second = createRenderResumeDataCache(persisted, undefined, false)
+
+    const firstEntry = await (first.cache.get('entry-1') as Promise<any>)
+    const secondEntry = await (second.cache.get('entry-1') as Promise<any>)
+
+    // Mutating tags / readRootParamNames on the first render must not leak to the second.
+    firstEntry.entry.tags.push('mutated')
+    firstEntry.readRootParamNames.add('mutated')
+    expect(secondEntry.entry.tags).toEqual(['tag-a'])
+    expect(Array.from(secondEntry.readRootParamNames)).toEqual(['lang'])
+
+    // Both streams must be independently readable to completion.
+    const readText = async (stream: ReadableStream<Uint8Array>) => {
+      const reader = stream.getReader()
+      const chunks: Uint8Array[] = []
+      while (true) {
+        const { done, value } = await reader.read()
+        if (done) break
+        chunks.push(value)
+      }
+      return Buffer.concat(chunks).toString('utf-8')
+    }
+    expect(await readText(firstEntry.entry.value)).toBe('cached-payload-bytes')
+    expect(await readText(secondEntry.entry.value)).toBe('cached-payload-bytes')
+
+    // A tighter maxPostponedStateSizeBytes must still throw on a cache hit.
+    expect(() => createRenderResumeDataCache(persisted, 10, false)).toThrow(
+      'Decompressed resume data cache exceeded 50 byte limit'
+    )
+  })
 })

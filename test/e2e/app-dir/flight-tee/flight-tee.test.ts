@@ -7,8 +7,11 @@ const EXPECTED_LONG_TEXT =
   )
 
 describe('experimental.flightTee', () => {
-  const { next } = nextTestSetup({
+  const { next, isTurbopack, isNextDeploy } = nextTestSetup({
     files: __dirname,
+    env: {
+      TEST_FLIGHT_TEE_PROBE: '1',
+    },
   })
 
   it('renders complex Flight payloads, streaming Suspense, and preload hints during SSR', async () => {
@@ -92,4 +95,25 @@ describe('experimental.flightTee', () => {
     expect(body).toContain('Flight Tee Home')
     expect(body).toContain('streamed-via-tee')
   })
+
+  if (!isNextDeploy) {
+    it('executes createTee and createFromTee on Turbopack and falls back on Webpack', async () => {
+      const htmlRes = await next.fetch('/')
+      expect(htmlRes.status).toBe(200)
+
+      const probeRes = await next.fetch('/api/probe')
+      expect(probeRes.status).toBe(200)
+      const probe = await probeRes.json()
+      expect(probe).not.toBeNull()
+
+      if (isTurbopack) {
+        expect(probe.createTeeCalls).toBeGreaterThan(0)
+        expect(probe.createFromTeeCalls).toBeGreaterThan(0)
+        expect(probe.maxRowsByValue).toBeGreaterThan(0)
+      } else {
+        expect(probe.createTeeCalls).toBe(0)
+        expect(probe.createFromTeeCalls).toBe(0)
+      }
+    })
+  }
 })

@@ -60,6 +60,58 @@ describe('accumulateMetadata', () => {
         description: 'child',
       })
     })
+
+    it('should not throw in development when generateMetadata returns null with parent openGraph and favicon', async () => {
+      const prevNodeEnv = process.env.NODE_ENV
+      process.env.NODE_ENV = 'development'
+      try {
+        const generateMetadata = async (
+          _parent: Promise<unknown>
+        ): Promise<Metadata> => {
+          await _parent
+          // Userland `generateMetadata` can return null/undefined at runtime.
+          return null as unknown as Metadata
+        }
+        const metadataItems: MetadataItems = [
+          [
+            {
+              title: 'Root Title',
+              description: 'Root Description',
+              openGraph: {
+                title: 'OG Title',
+                description: 'OG Description',
+                images: 'https://example.com/og.png',
+              },
+            },
+            {
+              icon: [{ url: '/favicon.ico', type: 'image/x-icon' }],
+              apple: undefined,
+              openGraph: undefined,
+              twitter: undefined,
+              manifest: undefined,
+            },
+          ],
+          [
+            Object.assign(generateMetadata, { $$original: generateMetadata }),
+            null,
+          ],
+        ]
+
+        const metadata = await accumulateMetadata(metadataItems)
+        expect(metadata).toMatchObject({
+          title: { absolute: 'Root Title', template: null },
+          twitter: {
+            title: { absolute: 'OG Title', template: null },
+            description: 'OG Description',
+          },
+          icons: {
+            icon: [{ url: '/favicon.ico', type: 'image/x-icon' }],
+          },
+        })
+      } finally {
+        process.env.NODE_ENV = prevNodeEnv
+      }
+    })
   })
 
   describe('title', () => {
@@ -813,6 +865,29 @@ describe('accumulateViewport', () => {
         width: 'device-width',
         initialScale: undefined,
       })
+    })
+
+    it('should return an unfrozen viewport in development when generateViewport returns null', async () => {
+      const prevNodeEnv = process.env.NODE_ENV
+      process.env.NODE_ENV = 'development'
+      try {
+        const generateViewport = async (
+          parent: Promise<unknown>
+        ): Promise<Viewport> => {
+          await parent
+          return null as unknown as Viewport
+        }
+        const viewport = await originAccumulateViewport([
+          { themeColor: '#000' },
+          Object.assign(generateViewport, { $$original: generateViewport }),
+        ])
+        expect(viewport).toMatchObject({
+          themeColor: [{ color: '#000' }],
+        })
+        expect(Object.isFrozen(viewport)).toBe(false)
+      } finally {
+        process.env.NODE_ENV = prevNodeEnv
+      }
     })
   })
 
