@@ -7,7 +7,7 @@ import http from 'http'
 import { promises as fs } from 'fs'
 import net from 'net'
 import stripAnsi from 'strip-ansi'
-import type { ChildProcess } from 'child_process'
+import { execFileSync, spawn, type ChildProcess } from 'child_process'
 
 const itCI = process.env.NEXT_TEST_CI ? it : it.skip
 
@@ -381,7 +381,7 @@ describe('CLI Usage', () => {
       })
 
       test('next start --experimental-https with provided key/cert', async () => {
-        await next.build()
+        expect((await next.build()).exitCode).toBe(0)
         const keyFile = path.resolve(
           __dirname,
           'certificates/localhost-key.pem'
@@ -424,6 +424,75 @@ describe('CLI Usage', () => {
           await exit.catch(() => {})
         }
       })
+
+      ;(process.platform === 'win32' ? describe.skip : describe)(
+        'HTTPS key FIFO',
+        () => {
+          test('next start reads an HTTPS key FIFO once before serving', async () => {
+            expect((await next.build()).exitCode).toBe(0)
+            const keyPipe = path.join(next.testDir, 'https-key.fifo')
+            const keyFile = path.resolve(
+              __dirname,
+              'certificates/localhost-key.pem'
+            )
+            const certFile = path.resolve(
+              __dirname,
+              'certificates/localhost.pem'
+            )
+            const port = await findPort()
+            execFileSync('mkfifo', [keyPipe])
+
+            let output = ''
+            let child: ChildProcess | undefined
+            const exit = next.runCommand(
+              [
+                'start',
+                next.testDir,
+                '--experimental-https',
+                '--experimental-https-key',
+                keyPipe,
+                '--experimental-https-cert',
+                certFile,
+                '--port',
+                String(port),
+              ],
+              {
+                instance(process) {
+                  child = process
+                },
+                onStdout(msg) {
+                  output += stripAnsi(msg)
+                },
+                onStderr(msg) {
+                  output += stripAnsi(msg)
+                },
+              }
+            )
+            const writer = spawn(
+              process.execPath,
+              [
+                '-e',
+                'const fs = require("fs"); fs.writeFileSync(process.argv[1], fs.readFileSync(process.argv[2]))',
+                keyPipe,
+                keyFile,
+              ],
+              { stdio: 'ignore' }
+            )
+
+            try {
+              await retry(() => {
+                expect(writer.exitCode).toBe(0)
+                expect(output).toMatch(/Ready in/)
+              }, 10_000)
+            } finally {
+              if (child) await killApp(child).catch(() => {})
+              writer.kill()
+              await exit.catch(() => {})
+              await fs.rm(keyPipe, { force: true })
+            }
+          })
+        }
+      )
 
       test('next start --experimental-https without key/cert fails', async () => {
         const { exitCode, stderr } = await next.runCommand([
