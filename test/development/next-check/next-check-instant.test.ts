@@ -138,9 +138,7 @@ describe('next check instant', () => {
   }, 240_000)
 
   it('runs only when it is named, and the check of everything says how', async () => {
-    const result = await next.runCommand(['check', '/waits'], {
-      timeout: 240_000,
-    })
+    const result = await next.runCommand(['check', '/waits'])
 
     expect(result.cliOutput).not.toMatch(/^ {2}\w+ +instant/m)
     expect(result.cliOutput).toContain('Run: next check instant /waits')
