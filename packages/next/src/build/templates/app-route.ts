@@ -34,7 +34,7 @@ import {
   fromNodeOutgoingHttpHeaders,
   toNodeOutgoingHttpHeaders,
 } from '../../server/web/utils'
-import { getCacheControlHeader } from '../../server/lib/cache-control'
+import { getResponseCacheControlHeader } from '../../server/lib/cache-control'
 import {
   INFINITE_CACHE,
   NEXT_CACHE_REVALIDATED_TAGS_HEADER,
@@ -1071,7 +1071,7 @@ async function handleRequestAsync(
       ) {
         headers.set(
           'Cache-Control',
-          getCacheControlHeader(cacheEntry.cacheControl)
+          getResponseCacheControlHeader(res, cacheEntry.cacheControl)
         )
       }
 
