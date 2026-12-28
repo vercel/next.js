@@ -49,7 +49,7 @@ export type Instant = {
    * Set when nothing of the page is on screen until its data is there. That is
    * an error, unless a layout or page that is opened exports `instant = false`.
    */
-  blocking?: 'error' | 'opted out'
+  blocking?: 'blocks' | 'opted out'
 }
 
 type Recorded = Omit<Waiting, 'on'> & {
@@ -213,7 +213,7 @@ export async function checkInstant(
       shell: text,
       screenshot: path.relative(process.cwd(), file),
       ...(blocks && {
-        blocking: optedOut ? ('opted out' as const) : ('error' as const),
+        blocking: optedOut ? ('opted out' as const) : ('blocks' as const),
       }),
       ...(later.length > 0 && { later }),
       ...(urlData.length > 0 && { notPrefetched: urlData }),

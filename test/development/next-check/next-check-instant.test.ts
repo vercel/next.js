@@ -86,12 +86,12 @@ describe('next check instant', () => {
     expect(result.cliOutput).toContain('instant() from @next/playwright')
   }, 240_000)
 
-  it('fails when nothing of the page is on screen until its data is there', async () => {
+  it('says when nothing of the page is on screen until its data is there', async () => {
     const result = await check('/blocks', '/waits', '--json')
     const [blocks, waits] = JSON.parse(result.cliOutput).routes
 
     expect(result.code).toBe(1)
-    expect(blocks.instant.blocking).toBe('error')
+    expect(blocks.instant.blocking).toBe('blocks')
     // It exports `instant = false`.
     expect(waits.instant.blocking).toBe('opted out')
   }, 240_000)
@@ -105,10 +105,23 @@ describe('next check instant', () => {
     expect(instantOf(between)).toMatchObject({
       from: '/tabs/a',
       link: true,
-      blocking: 'error',
+      blocking: 'blocks',
     })
     expect(between.code).toBe(1)
     expect(instantOf(into)).toMatchObject({ from: '/', blocking: 'opted out' })
+  }, 240_000)
+
+  it('runs only when it is named, and the check of everything says how', async () => {
+    const result = await next.runCommand(['check', '/waits'], {
+      timeout: 240_000,
+    })
+
+    expect(result.cliOutput).not.toMatch(/^ {2}\w+ +instant/m)
+    expect(result.cliOutput).toContain('run: next check instant /waits')
+
+    const from = await next.runCommand(['check', '/waits', '--from', '/'])
+    expect(from.code).toBe(2)
+    expect(from.cliOutput).toContain('next check instant /waits --from /')
   }, 240_000)
 
   it('passes a page that is meant to wait for its data', async () => {
