@@ -582,6 +582,16 @@ describe('next check', () => {
     expect(result.cliOutput).not.toContain('next build')
   })
 
+  it('says that using the app is left to a browser, also when nothing is wrong', async () => {
+    const all = await next.runCommand(['check', '/'])
+    expect(all.cliOutput).toContain('Not checked by this command:')
+    expect(all.cliOutput).toContain('How the app behaves in use')
+
+    // One check, to iterate on a finding, does not repeat it.
+    const one = await next.runCommand(['check', 'layout', '/'])
+    expect(one.cliOutput).not.toContain('Not checked by this command:')
+  })
+
   it('names the command that checks one finding again, as a shell takes it', async () => {
     const result = await next.runCommand(['check', '/throws?tab=a&b=c'])
 

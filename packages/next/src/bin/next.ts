@@ -792,6 +792,9 @@ Checks:
              and which is fetched again on a second visit instead of cached.
              Needs experimental.agentVerification or requestInsights in next.config.
 
+It opens pages and does not use them. Clicks, forms and flows across pages still need
+a browser or the app's end-to-end tests.
+
 Examples:
   next check /dashboard
   next check /dashboard "/search?q=shoes"

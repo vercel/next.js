@@ -2188,18 +2188,27 @@ function printResult(
       `\nNot asked for: ${count(others.length, 'other route')}, ${others.slice(0, ROUTES_SHOWN).join(' ')}${others.length > ROUTES_SHOWN ? ' …' : ''}`
     )
   }
-  // Not a finding, so it is said once, for the pages where something is left to
-  // come after a click.
-  const clickable = result.routes.filter(
-    (r) => r.outcome !== 'not checked' && r.rendering !== 'static'
-  )
+  // `No errors.` is about what this command looked at. What it leaves to the
+  // reader is named beside it, so that it does not stand in for trying the app.
+  const opened = result.routes.filter((r) => r.outcome !== 'not checked')
+  const clickable = opened.filter((r) => r.rendering !== 'static')
+  const left: string[] = []
+  if ((only === undefined || only === 'browser') && opened.length > 0) {
+    left.push(
+      'How the app behaves in use: clicks, forms, going back, flows across pages. This command only opens pages. Try what you changed in a browser, or run its end-to-end tests.'
+    )
+  }
   if (only === undefined && cacheComponents && clickable.length > 0) {
-    print(
-      `\nNot looked at: what is on screen right after a click on a link to a page, before its data is there. To see it, and what the rest waits for, run: ${command(
+    left.push(
+      `Instant navigations: what is on screen right after a click on a link, before the data is there. Run: ${command(
         'instant',
         clickable.slice(0, ROUTES_SHOWN).map((r) => r.path ?? r.route)
       )}`
     )
+  }
+  if (left.length > 0) {
+    print(`\nNot checked by this command:`)
+    for (const text of left) print(`- ${text}`, 2)
   }
   // What to act on, in one place: a long result is often read from its end.
   const named = (outcome: Outcome) =>
