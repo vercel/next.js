@@ -12,7 +12,7 @@ use swc_next_ecma_ast::{
     ArrowFunctionBodyData, AssignmentExpression, Ast, AstCtx, ExprData, GetSpan, Severity,
     SourceType, Span, StmtData,
 };
-use swc_next_ecma_codegen::{Options as GeneratorOptions, generate};
+use swc_next_ecma_codegen::{Comments, Options as GeneratorOptions, generate};
 use swc_next_ecma_minifier::{
     CompressOptions as SwcCompressOptions, MangleOptions as SwcMangleOptions, Minifier,
     MinifierOptions,
@@ -224,7 +224,7 @@ fn minify_source<'a>(
         &ast,
         GeneratorOptions {
             minify: true,
-            comments: false,
+            comments: Comments::none(),
             // The path only names the single source of the map, which is replaced by the
             // sources of the input's map when the maps are composed.
             source_map_path: source_maps.then(|| "input.js".into()),

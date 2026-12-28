@@ -6,7 +6,7 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use swc_next_allocator::Allocator;
 use swc_next_ecma_ast::SourceType;
-use swc_next_ecma_codegen::{Options as GeneratorOptions, generate};
+use swc_next_ecma_codegen::{Comments, Options as GeneratorOptions, generate};
 use swc_next_ecma_minifier::{
     CompressOptions as SwcCompressOptions, DefineValue, MangleOptions as SwcMangleOptions,
     Minifier, MinifierOptions,
@@ -228,7 +228,7 @@ pub fn minify(code: &str, options: &MinifyOptions) -> Result<MinifyOutput> {
         &ast,
         GeneratorOptions {
             minify: true,
-            comments: false,
+            comments: Comments::none(),
             source_map_path: source_map.then(|| INPUT_NAME.into()),
             ..Default::default()
         },
