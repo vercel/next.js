@@ -2103,24 +2103,20 @@ export default class Router implements BaseRouter {
         compareRouterStates(upcomingRouterState, this.state)
 
       if (!canSkipUpdating) {
+        let error = routeInfo.error
         try {
           await this.set(upcomingRouterState, routeInfo, upcomingScrollState)
         } catch (e: any) {
-          if (e.cancelled) routeInfo.error = routeInfo.error || e
+          if (e.cancelled) error = error || e
           else throw e
         }
 
-        if (routeInfo.error) {
+        if (error) {
           if (!isQueryUpdating) {
-            Router.events.emit(
-              'routeChangeError',
-              routeInfo.error,
-              cleanedAs,
-              routeProps
-            )
+            Router.events.emit('routeChangeError', error, cleanedAs, routeProps)
           }
 
-          throw routeInfo.error
+          throw error
         }
 
         if (process.env.__NEXT_I18N_SUPPORT) {

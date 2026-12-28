@@ -25,4 +25,29 @@ describe('route-load-cancel', () => {
       expect(await browser.eval('window.routeCancelled')).toBe('yes')
     })
   })
+
+  it('should not cancel later navigations after an overlapping one was cancelled', async () => {
+    const browser = await next.browser('/page2')
+    const result = await browser.eval(`(async function() {
+      const router = window.next.router
+      await router.push('/')
+
+      const overlapping = await Promise.all([
+        router.replace('/?a=1', undefined, { shallow: true }),
+        router.replace('/?a=2', undefined, { shallow: true }),
+      ])
+
+      const errors = []
+      router.events.on('routeChangeError', (_err, url) => errors.push(url))
+
+      const later = [await router.push('/page2'), await router.push('/')]
+      return { overlapping, later, errors }
+    })()`)
+
+    expect(result).toEqual({
+      overlapping: [false, true],
+      later: [true, true],
+      errors: [],
+    })
+  })
 })
