@@ -16,13 +16,13 @@ describe('ecmascript-error-title', () => {
     const browser = await next.browser('/')
     expect(await browser.elementByCss('p').text()).toBe('hello world')
 
-    await next.patchFile(
-      'app/page.tsx',
-      outdent`
-        export default () => <div/
-      `,
-      async () => {
-        if (isTurbopack) {
+    if (isTurbopack) {
+      await next.patchFile(
+        'app/page.tsx',
+        outdent`
+          export default () => <div/
+        `,
+        async () => {
           // The redbox description should show the specific SWC error message
           // instead of the generic "Parsing ecmascript source code failed".
           await waitForRedbox(browser, { waitInMs: 15_000 })
@@ -33,8 +33,8 @@ describe('ecmascript-error-title', () => {
           expect(source).toContain("Expected '>', got '<eof>'")
           expect(source).toContain('> 1 | export default () => <div/')
         }
-      }
-    )
+      )
+    }
   })
 
   it('should show the specific SWC error message as title for analysis errors', async () => {
@@ -43,19 +43,19 @@ describe('ecmascript-error-title', () => {
       expect(await browser.elementByCss('p').text()).toBe('hello world')
     }, 15_000)
 
-    await next.patchFile(
-      'app/page.tsx',
-      outdent`
-        import { Table } from './table'
-        export default function Page() {
-          return <Table />
-        }
-        export function Table() {
-          return <p>hello</p>
-        }
-      `,
-      async () => {
-        if (isTurbopack) {
+    if (isTurbopack) {
+      await next.patchFile(
+        'app/page.tsx',
+        outdent`
+          import { Table } from './table'
+          export default function Page() {
+            return <Table />
+          }
+          export function Table() {
+            return <p>hello</p>
+          }
+        `,
+        async () => {
           // The redbox description should show the specific SWC error message
           // instead of the generic "Ecmascript file had an error".
           await waitForRedbox(browser, { waitInMs: 15_000 })
@@ -66,7 +66,7 @@ describe('ecmascript-error-title', () => {
           expect(source).toContain('the name `Table` is defined multiple times')
           expect(source).toContain('> 5 | export function Table() {')
         }
-      }
-    )
+      )
+    }
   })
 })

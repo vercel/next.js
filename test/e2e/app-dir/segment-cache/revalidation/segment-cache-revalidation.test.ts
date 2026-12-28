@@ -53,13 +53,24 @@ describe('segment cache (revalidation)', () => {
     server?.close()
   })
 
-  async function pauseClock(page: Playwright.Page) {
-    // `page.clock.install()` leaves fake timers running in real time; pause at
-    // the installed timestamp so the 300ms cooldown cannot expire between `act`
-    // scopes.
+  async function withPausedClock(
+    page: Playwright.Page,
+    fn: () => Promise<void>
+  ) {
+    // Freeze `Date.now()` with `setFixedTime` before `pauseAt` so real-time
+    // ticks between the two IPC calls cannot advance the clock past `now`
+    // ("Cannot fast-forward to the past"), then restore advancing time while
+    // keeping timers paused. Always resume in `finally` because `page.clock`
+    // is scoped to the shared BrowserContext across tests in this file.
     const now = Date.now()
-    await page.clock.install({ time: now })
+    await page.clock.setFixedTime(now)
     await page.clock.pauseAt(now)
+    await page.clock.setSystemTime(now)
+    try {
+      await fn()
+    } finally {
+      await page.clock.resume()
+    }
   }
 
   it('evict client cache when Server Action calls revalidatePath', async () => {
@@ -87,36 +98,36 @@ describe('segment cache (revalidation)', () => {
     )
 
     // Install and pause fake timers — freezes the 300ms cooldown setTimeout
-    await pauseClock(page)
+    await withPausedClock(page, async () => {
+      // Perform an action that calls revalidatePath. This should cause the
+      // corresponding entry to be evicted from the client cache, and a new
+      // prefetch to be requested.
+      await act(async () => {
+        const revalidateByPath = await browser.elementById('revalidate-by-path')
+        await revalidateByPath.click()
+      })
 
-    // Perform an action that calls revalidatePath. This should cause the
-    // corresponding entry to be evicted from the client cache, and a new
-    // prefetch to be requested.
-    await act(async () => {
-      const revalidateByPath = await browser.elementById('revalidate-by-path')
-      await revalidateByPath.click()
+      // Advance past cooldown inside act() to intercept the re-prefetch
+      await act(
+        async () => {
+          await page.clock.fastForward(300)
+        },
+        {
+          includes: 'random-greeting [1]',
+        }
+      )
+      TestLog.assert(['REQUEST: random-greeting'])
+
+      // Navigate to the target page.
+      await act(async () => {
+        const link = await browser.elementByCss('a[href="/greeting"]')
+        await link.click()
+        // Navigation should finish immedately because the page is
+        // fully prefetched.
+        const greeting = await browser.elementById('greeting')
+        expect(await greeting.innerHTML()).toBe('random-greeting [1]')
+      }, 'no-requests')
     })
-
-    // Advance past cooldown inside act() to intercept the re-prefetch
-    await act(
-      async () => {
-        await page.clock.fastForward(300)
-      },
-      {
-        includes: 'random-greeting [1]',
-      }
-    )
-    TestLog.assert(['REQUEST: random-greeting'])
-
-    // Navigate to the target page.
-    await act(async () => {
-      const link = await browser.elementByCss('a[href="/greeting"]')
-      await link.click()
-      // Navigation should finish immedately because the page is
-      // fully prefetched.
-      const greeting = await browser.elementById('greeting')
-      expect(await greeting.innerHTML()).toBe('random-greeting [1]')
-    }, 'no-requests')
   })
 
   it('refetch visible Form components after cache is revalidated', async () => {
@@ -148,38 +159,38 @@ describe('segment cache (revalidation)', () => {
     )
 
     // Install and pause fake timers — freezes the 300ms cooldown setTimeout
-    await pauseClock(page)
+    await withPausedClock(page, async () => {
+      // Perform an action that calls revalidatePath. This should cause the
+      // corresponding entry to be evicted from the client cache, and a new
+      // prefetch to be requested.
+      await act(async () => {
+        const revalidateByPath = await browser.elementById('revalidate-by-path')
+        await revalidateByPath.click()
+      })
 
-    // Perform an action that calls revalidatePath. This should cause the
-    // corresponding entry to be evicted from the client cache, and a new
-    // prefetch to be requested.
-    await act(async () => {
-      const revalidateByPath = await browser.elementById('revalidate-by-path')
-      await revalidateByPath.click()
-    })
-
-    // Advance past cooldown inside act() to intercept the re-prefetch
-    await act(
-      async () => {
-        await page.clock.fastForward(300)
-      },
-      {
-        includes: 'random-greeting [1]',
-      }
-    )
-    TestLog.assert(['REQUEST: random-greeting'])
-
-    // Navigate to the target page.
-    await act(async () => {
-      const button = await browser.elementByCss(
-        'form[action="/greeting"] button'
+      // Advance past cooldown inside act() to intercept the re-prefetch
+      await act(
+        async () => {
+          await page.clock.fastForward(300)
+        },
+        {
+          includes: 'random-greeting [1]',
+        }
       )
-      await button.click()
-      // Navigation should finish immedately because the page is
-      // fully prefetched.
-      const greeting = await browser.elementById('greeting')
-      expect(await greeting.innerHTML()).toBe('random-greeting [1]')
-    }, 'no-requests')
+      TestLog.assert(['REQUEST: random-greeting'])
+
+      // Navigate to the target page.
+      await act(async () => {
+        const button = await browser.elementByCss(
+          'form[action="/greeting"] button'
+        )
+        await button.click()
+        // Navigation should finish immedately because the page is
+        // fully prefetched.
+        const greeting = await browser.elementById('greeting')
+        expect(await greeting.innerHTML()).toBe('random-greeting [1]')
+      }, 'no-requests')
+    })
   })
 
   it('call router.prefetch(..., {onInvalidate}) after cache is revalidated', async () => {
@@ -211,36 +222,36 @@ describe('segment cache (revalidation)', () => {
     )
 
     // Install and pause fake timers — freezes the 300ms cooldown setTimeout
-    await pauseClock(page)
+    await withPausedClock(page, async () => {
+      // Perform an action that calls revalidatePath. This should cause the
+      // corresponding entry to be evicted from the client cache, and a new
+      // prefetch to be requested.
+      await act(async () => {
+        const revalidateByPath = await browser.elementById('revalidate-by-path')
+        await revalidateByPath.click()
+      })
 
-    // Perform an action that calls revalidatePath. This should cause the
-    // corresponding entry to be evicted from the client cache, and a new
-    // prefetch to be requested.
-    await act(async () => {
-      const revalidateByPath = await browser.elementById('revalidate-by-path')
-      await revalidateByPath.click()
+      // Advance past cooldown inside act() to intercept the re-prefetch
+      await act(
+        async () => {
+          await page.clock.fastForward(300)
+        },
+        {
+          includes: 'random-greeting [1]',
+        }
+      )
+      TestLog.assert(['REQUEST: random-greeting'])
+
+      // Navigate to the target page.
+      await act(async () => {
+        const link = await browser.elementByCss('a[href="/greeting"]')
+        await link.click()
+        // Navigation should finish immedately because the page is
+        // fully prefetched.
+        const greeting = await browser.elementById('greeting')
+        expect(await greeting.innerHTML()).toBe('random-greeting [1]')
+      }, 'no-requests')
     })
-
-    // Advance past cooldown inside act() to intercept the re-prefetch
-    await act(
-      async () => {
-        await page.clock.fastForward(300)
-      },
-      {
-        includes: 'random-greeting [1]',
-      }
-    )
-    TestLog.assert(['REQUEST: random-greeting'])
-
-    // Navigate to the target page.
-    await act(async () => {
-      const link = await browser.elementByCss('a[href="/greeting"]')
-      await link.click()
-      // Navigation should finish immedately because the page is
-      // fully prefetched.
-      const greeting = await browser.elementById('greeting')
-      expect(await greeting.innerHTML()).toBe('random-greeting [1]')
-    }, 'no-requests')
   })
 
   it('evict client cache when Server Action calls revalidateTag', async () => {
@@ -267,33 +278,33 @@ describe('segment cache (revalidation)', () => {
       }
     )
 
-    // The action invalidates the cache and starts a cooldown. Listen for
-    // the re-prefetch before submitting the action: clock.install() does
-    // not pause timers, so the cooldown can expire between act scopes.
-    await act(
-      async () => {
-        await Promise.all([
-          page.waitForRequest(
-            (req) => new URL(req.url()).pathname === '/greeting'
-          ),
-          act(async () => {
-            await browser.elementById('revalidate-by-tag').click()
-          }),
-        ])
-      },
-      { includes: 'random-greeting [1]' }
-    )
-    TestLog.assert(['REQUEST: random-greeting'])
+    // Install and pause fake timers — freezes the 300ms cooldown setTimeout
+    await withPausedClock(page, async () => {
+      await act(async () => {
+        await browser.elementById('revalidate-by-tag').click()
+      })
 
-    // Navigate to the target page.
-    await act(async () => {
-      const link = await browser.elementByCss('a[href="/greeting"]')
-      await link.click()
-      // Navigation should finish immedately because the page is
-      // fully prefetched.
-      const greeting = await browser.elementById('greeting')
-      expect(await greeting.innerHTML()).toBe('random-greeting [1]')
-    }, 'no-requests')
+      // Advance past cooldown inside act() to intercept the re-prefetch
+      await act(
+        async () => {
+          await page.clock.fastForward(300)
+        },
+        {
+          includes: 'random-greeting [1]',
+        }
+      )
+      TestLog.assert(['REQUEST: random-greeting'])
+
+      // Navigate to the target page.
+      await act(async () => {
+        const link = await browser.elementByCss('a[href="/greeting"]')
+        await link.click()
+        // Navigation should finish immedately because the page is
+        // fully prefetched.
+        const greeting = await browser.elementById('greeting')
+        expect(await greeting.innerHTML()).toBe('random-greeting [1]')
+      }, 'no-requests')
+    })
   })
 
   it('re-fetch visible links after a navigation, if needed', async () => {
@@ -398,44 +409,44 @@ describe('segment cache (revalidation)', () => {
 
     // Install and pause fake timers so the 300ms cooldown setTimeout in the
     // browser is frozen until we explicitly advance the clock.
-    await pauseClock(page)
+    await withPausedClock(page, async () => {
+      // Perform an action that calls revalidatePath. This triggers a 300ms
+      // cooldown before any new prefetch requests can be made.
+      await act(async () => {
+        const revalidateByPath = await browser.elementById('revalidate-by-path')
+        await revalidateByPath.click()
+      })
 
-    // Perform an action that calls revalidatePath. This triggers a 300ms
-    // cooldown before any new prefetch requests can be made.
-    await act(async () => {
-      const revalidateByPath = await browser.elementById('revalidate-by-path')
-      await revalidateByPath.click()
+      // The cooldown timer is frozen, so no prefetch should have occurred.
+      TestLog.assert([])
+
+      // Advance partway through the cooldown — still no prefetch.
+      await page.clock.fastForward(150)
+      TestLog.assert([])
+
+      // Advance past the cooldown (300ms total). This fires the cooldown
+      // callback, which triggers a re-prefetch. Use act() to intercept
+      // the prefetch request and ensure the response is fully delivered
+      // to the browser.
+      await act(
+        async () => {
+          await page.clock.fastForward(150)
+        },
+        {
+          includes: 'random-greeting [1]',
+        }
+      )
+      TestLog.assert(['REQUEST: random-greeting'])
+
+      // Navigate to the target page.
+      await act(async () => {
+        const link = await browser.elementByCss('a[href="/greeting"]')
+        await link.click()
+        // Navigation should finish immediately because the page is
+        // fully prefetched.
+        const greeting = await browser.elementById('greeting')
+        expect(await greeting.innerHTML()).toBe('random-greeting [1]')
+      }, 'no-requests')
     })
-
-    // The cooldown timer is frozen, so no prefetch should have occurred.
-    TestLog.assert([])
-
-    // Advance partway through the cooldown — still no prefetch.
-    await page.clock.fastForward(150)
-    TestLog.assert([])
-
-    // Advance past the cooldown (300ms total). This fires the cooldown
-    // callback, which triggers a re-prefetch. Use act() to intercept
-    // the prefetch request and ensure the response is fully delivered
-    // to the browser.
-    await act(
-      async () => {
-        await page.clock.fastForward(150)
-      },
-      {
-        includes: 'random-greeting [1]',
-      }
-    )
-    TestLog.assert(['REQUEST: random-greeting'])
-
-    // Navigate to the target page.
-    await act(async () => {
-      const link = await browser.elementByCss('a[href="/greeting"]')
-      await link.click()
-      // Navigation should finish immediately because the page is
-      // fully prefetched.
-      const greeting = await browser.elementById('greeting')
-      expect(await greeting.innerHTML()).toBe('random-greeting [1]')
-    }, 'no-requests')
   })
 })

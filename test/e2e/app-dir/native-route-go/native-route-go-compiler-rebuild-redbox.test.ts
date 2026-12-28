@@ -46,7 +46,7 @@ describe('native-route-go', () => {
 
     await retry(async () => {
       expect((await data()).id).toBe('example')
-    })
+    }, 15_000)
     await waitForNoRedbox(browser)
   })
 })

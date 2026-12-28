@@ -19,8 +19,10 @@ export async function isUrlOk(url: string): Promise<boolean> {
         signal: AbortSignal.timeout(15_000),
       })
       if (res.status === 200) {
+        await res.body?.cancel().catch(() => {})
         return true
       }
+      await res.body?.cancel().catch(() => {})
       // Only retry transient server / rate-limit errors; 4xx (such as 404)
       // is a definitive miss.
       if (res.status < 500 && res.status !== 429) {
@@ -54,9 +56,11 @@ export async function getRepoInfo(
   ) {
     try {
       const infoResponse = await fetch(
-        `https://api.github.com/repos/${username}/${name}`
+        `https://api.github.com/repos/${username}/${name}`,
+        { signal: AbortSignal.timeout(15_000) }
       )
       if (infoResponse.status !== 200) {
+        await infoResponse.body?.cancel().catch(() => {})
         return
       }
 
@@ -105,10 +109,23 @@ export function existsInRepo(nameOrUrl: string): Promise<boolean> {
   }
 }
 
-async function downloadTarStream(url: string) {
-  const res = await fetch(url)
+export async function downloadTarStream(url: string) {
+  // Bound connection/response-header wait without cutting off slow streaming
+  // of large repository tarballs once headers arrive.
+  const controller = new AbortController()
+  const timeout = setTimeout(() => {
+    controller.abort(new Error(`Timed out downloading: ${url}`))
+  }, 30_000)
+
+  let res: Response
+  try {
+    res = await fetch(url, { signal: controller.signal })
+  } finally {
+    clearTimeout(timeout)
+  }
 
   if (!res.ok || !res.body) {
+    await res.body?.cancel().catch(() => {})
     throw new Error(`Failed to download: ${url} (status ${res.status})`)
   }
 

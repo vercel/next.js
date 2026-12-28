@@ -672,9 +672,13 @@ describe('production static file delivery', () => {
     try {
       fs.symlinkSync(targetPath, assetPath)
       createdSymlink = true
-    } catch (err: any) {
+    } catch (err: unknown) {
       // Creating file symlinks requires elevated privileges or Developer Mode on Windows.
-      if (process.platform !== 'win32' || err?.code !== 'EPERM') {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? err.code
+          : undefined
+      if (process.platform !== 'win32' || code !== 'EPERM') {
         throw err
       }
     }

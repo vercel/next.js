@@ -57,7 +57,8 @@ export const run = async (
     // close stdin for non-interactive runs so unexpected fallback prompts
     // fail fast instead of hanging until the Jest timeout.
     stdio:
-      options.reject === false || 'input' in options
+      options.reject === false ||
+      ('input' in options && options.input !== undefined)
         ? 'pipe'
         : ['ignore', 'inherit', 'inherit'],
     ...options,

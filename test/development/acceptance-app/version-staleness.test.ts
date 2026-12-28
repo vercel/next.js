@@ -52,10 +52,11 @@ describe('Error Overlay version staleness', () => {
     )
 
     await retry(async () => {
-      if (!(await browser.locateRedbox().isVisible())) {
+      if (await browser.locateRedbox().isVisible()) {
+        await session.waitForRedbox()
+      } else {
         await session.openRedbox()
       }
-      await session.waitForRedbox()
     }, 30_000)
 
     await expectOutdatedStaleness(browser)
