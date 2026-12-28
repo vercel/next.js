@@ -1,6 +1,7 @@
 import https from 'https'
+import cheerio from 'cheerio'
 import { nextTestSetup } from 'e2e-utils'
-import { renderViaRawHTTP } from 'next-test-utils'
+import { fetchViaRawHttp, renderViaRawHTTP } from 'next-test-utils'
 
 describe('next start --experimental-https (provided certificate)', () => {
   const { next } = nextTestSetup({
@@ -70,6 +71,34 @@ describe('next start --experimental-https (provided certificate)', () => {
       rejectUnauthorized: false,
     })
     expect(html).toContain('Hello from Pages')
+  })
+
+  it('sets the forwarded protocol to https on the HTTPS listener', async () => {
+    const response = await fetchViaRawHttp(next.url, '/protocol', {
+      rejectUnauthorized: false,
+    })
+
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({
+      forwardedProto: 'https',
+      protocol: 'https:',
+    })
+  })
+
+  it('serves an optimized next/image over HTTPS', async () => {
+    const html = await renderViaRawHTTP(next.url, '/image', {
+      rejectUnauthorized: false,
+    })
+    const $ = cheerio.load(html)
+    const source = $('img[alt="HTTPS image"]').attr('src')
+    expect(source).toMatch(/^\/_next\/image\?/)
+
+    const response = await fetchViaRawHttp(next.url, source!, {
+      rejectUnauthorized: false,
+    })
+    expect(response.status).toBe(200)
+    expect(response.headers.get('content-type')).toMatch(/^image\//)
+    expect((await response.arrayBuffer()).byteLength).toBeGreaterThan(0)
   })
 
   it('streams a Server Action redirect with a non-localhost certificate', async () => {
