@@ -187,18 +187,21 @@ impl GraphOptimizer<'_> {
             }
         }
 
-        // Step 3: Merge nodes into their starting points
+        // Step 3: Merge nodes into their starting points.
+        // Defer removals until every group is merged. petgraph::Graph::remove_node
+        // swap-removes, so removing a node can invalidate a later starting-node index
+        // and make node_weight_mut(start) panic.
+        let mut nodes_to_remove = Vec::new();
+        let mut removed = FxHashSet::default();
         for (start, nodes_to_merge) in merge_groups {
             if nodes_to_merge.is_empty() {
                 continue;
             }
 
-            let mut nodes_to_remove = Vec::new();
-
             for node in nodes_to_merge {
-                // Skip if a node no longer exists in the graph. This may happen if `nodes_to_merge`
+                // Skip if a node was already merged. This may happen if `nodes_to_merge`
                 // contains a duplicate.
-                if g.node_weight(node).is_none() {
+                if removed.contains(&node) || g.node_weight(node).is_none() {
                     continue;
                 }
 
@@ -233,14 +236,16 @@ impl GraphOptimizer<'_> {
                 g.node_weight_mut(start).unwrap().extend(items);
 
                 nodes_to_remove.push(node);
+                removed.insert(node);
             }
+        }
 
-            // Remove merged nodes (in reverse order to preserve indices)
-            nodes_to_remove.sort();
-            for node in nodes_to_remove.into_iter().rev() {
-                g.remove_node(node).expect("Node should exist");
-                did_work = true;
-            }
+        // Remove merged nodes (in reverse order to preserve indices)
+        nodes_to_remove.sort();
+        nodes_to_remove.dedup();
+        for node in nodes_to_remove.into_iter().rev() {
+            g.remove_node(node).expect("Node should exist");
+            did_work = true;
         }
 
         did_work
