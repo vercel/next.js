@@ -5,7 +5,6 @@ import { types } from 'node:util'
 import {
   ResponseAborted,
   ResponseAbortedName,
-  createAbortController,
 } from './web/spec-extension/adapters/next-request'
 import { createPromiseWithResolvers } from '../shared/lib/promise-with-resolvers'
 import { getTracer } from './lib/trace/tracer'
@@ -18,111 +17,6 @@ export function isAbortError(e: any): e is Error & { name: 'AbortError' } {
 
 const HAS_CLIENT_COMPONENT_METRICS_ENABLED =
   'performance' in globalThis && process.env.NEXT_OTEL_PERFORMANCE_PREFIX
-
-function createWriterFromResponse(
-  res: ServerResponse,
-  waitUntilForEnd?: Promise<unknown>,
-  clientComponentLoadTracker?: ClientComponentLoadTracker
-): WritableStream<Uint8Array> {
-  let started = false
-
-  // Create a promise that will resolve once the response has drained. See
-  // https://nodejs.org/api/stream.html#stream_event_drain
-  let drained = createPromiseWithResolvers<void>()
-  function onDrain() {
-    drained.resolve()
-  }
-  res.on('drain', onDrain)
-
-  // If the finish event fires, it means we shouldn't block and wait for the
-  // drain event.
-  res.once('close', () => {
-    res.off('drain', onDrain)
-    drained.resolve()
-  })
-
-  // Create a promise that will resolve once the response has finished. See
-  // https://nodejs.org/api/http.html#event-finish_1
-  const finished = createPromiseWithResolvers<void>()
-  res.once('finish', () => {
-    finished.resolve()
-  })
-
-  // Create a writable stream that will write to the response.
-  return new WritableStream<Uint8Array>({
-    write: async (chunk) => {
-      // You'd think we'd want to use `start` instead of placing this in `write`
-      // but this ensures that we don't actually flush the headers until we've
-      // started writing chunks.
-      if (!started) {
-        started = true
-
-        if (HAS_CLIENT_COMPONENT_METRICS_ENABLED) {
-          const metrics = clientComponentLoadTracker?.snapshot()
-          if (metrics) {
-            performance.measure(
-              `${process.env.NEXT_OTEL_PERFORMANCE_PREFIX}:next-client-component-loading`,
-              {
-                start: metrics.clientComponentLoadStart,
-                end:
-                  metrics.clientComponentLoadStart +
-                  metrics.clientComponentLoadTimes,
-              }
-            )
-          }
-        }
-
-        res.flushHeaders()
-        getTracer().trace(
-          NextNodeServerSpan.startResponse,
-          {
-            spanName: 'start response',
-          },
-          () => undefined
-        )
-      }
-
-      try {
-        const ok = res.write(chunk)
-
-        // Added by the `compression` middleware, this is a function that will
-        // flush the partially-compressed response to the client.
-        if ('flush' in res && typeof res.flush === 'function') {
-          res.flush()
-        }
-
-        // If the write returns false, it means there's some backpressure, so
-        // wait until it's streamed before continuing.
-        if (!ok) {
-          await drained.promise
-
-          // Reset the drained promise so that we can wait for the next drain event.
-          drained = createPromiseWithResolvers<void>()
-        }
-      } catch (err) {
-        res.end()
-        throw new Error('failed to write chunk to response', { cause: err })
-      }
-    },
-    abort: (err) => {
-      if (res.writableFinished) return
-
-      res.destroy(err)
-    },
-    close: async () => {
-      // if a waitUntil promise was passed, wait for it to resolve before
-      // ending the response.
-      if (waitUntilForEnd) {
-        await waitUntilForEnd
-      }
-
-      if (res.writableFinished) return
-
-      res.end()
-      return finished.promise
-    },
-  })
-}
 
 export function streamToNodeResponse(
   readable: ReadableStream<Uint8Array>,
@@ -472,27 +366,215 @@ export async function pipeToNodeResponse(
   waitUntilForEnd?: Promise<unknown>,
   clientComponentLoadTracker?: ClientComponentLoadTracker
 ) {
+  let reader: ReadableStreamDefaultReader<Uint8Array> | null = null
+  let aborted = false
+  let drainResolve: (() => void) | null = null
+  let drainedSync = false
+  let finishResolve: (() => void) | null = null
+  let cancelPromise: Promise<void> | null = null
+  let hasCancelError = false
+  let cancelError: unknown = null
+  let listenersAttached = false
+
+  function onDrain() {
+    if (drainResolve) {
+      const resolve = drainResolve
+      drainResolve = null
+      resolve()
+    } else {
+      drainedSync = true
+    }
+  }
+
+  function waitForDrain(): Promise<void> {
+    return new Promise<void>((resolve) => {
+      drainResolve = resolve
+    })
+  }
+
+  function onFinish() {
+    if (finishResolve) {
+      const resolve = finishResolve
+      finishResolve = null
+      resolve()
+    }
+  }
+
+  function onClose() {
+    res.off('drain', onDrain)
+    if (drainResolve) {
+      const resolve = drainResolve
+      drainResolve = null
+      resolve()
+    }
+    if (!res.writableFinished) {
+      aborted = true
+      if (finishResolve) {
+        const resolve = finishResolve
+        finishResolve = null
+        resolve()
+      }
+      const abortErr = new ResponseAborted()
+      if (reader && !cancelPromise) {
+        cancelPromise = reader.cancel(abortErr).catch((err) => {
+          hasCancelError = true
+          cancelError = err
+        })
+      }
+      if (!res.destroyed) {
+        res.destroy(abortErr)
+      }
+    }
+  }
+
   try {
-    // If the response has already errored, then just return now.
+    // If the response has already errored or been destroyed, return before
+    // locking the readable stream or attaching listeners.
     const { errored, destroyed } = res
     if (errored || destroyed) return
 
-    // Create a new AbortController so that we can abort the readable if the
-    // client disconnects.
-    const controller = createAbortController(res)
+    reader = readable.getReader()
+    // Register one `drain` listener for the whole response so backpressured
+    // writes under `compression` middleware never leak per-write listeners.
+    res.on('drain', onDrain)
+    res.once('close', onClose)
+    listenersAttached = true
 
-    const writer = createWriterFromResponse(
-      res,
-      waitUntilForEnd,
-      clientComponentLoadTracker
-    )
+    let started = false
+    for (;;) {
+      let step: ReadableStreamReadResult<Uint8Array>
+      try {
+        step = await reader.read()
+      } catch (err) {
+        if (!aborted && !res.writableFinished) {
+          res.destroy(err as Error)
+        }
+        throw err
+      }
 
-    await readable.pipeTo(writer, { signal: controller.signal })
-  } catch (err: any) {
+      if (aborted) {
+        if (cancelPromise) await cancelPromise
+        if (hasCancelError) throw cancelError
+        return
+      }
+
+      if (step.done) break
+
+      const chunk = step.value
+
+      // Delay flushing headers until the first chunk is ready to write.
+      if (!started) {
+        started = true
+        try {
+          if (HAS_CLIENT_COMPONENT_METRICS_ENABLED) {
+            const metrics = clientComponentLoadTracker?.snapshot()
+            if (metrics) {
+              performance.measure(
+                `${process.env.NEXT_OTEL_PERFORMANCE_PREFIX}:next-client-component-loading`,
+                {
+                  start: metrics.clientComponentLoadStart,
+                  end:
+                    metrics.clientComponentLoadStart +
+                    metrics.clientComponentLoadTimes,
+                }
+              )
+            }
+          }
+
+          res.flushHeaders()
+          getTracer().trace(
+            NextNodeServerSpan.startResponse,
+            {
+              spanName: 'start response',
+            },
+            () => undefined
+          )
+        } catch (err) {
+          await reader.cancel(err).catch(() => {})
+          throw err
+        }
+      }
+
+      let ok: boolean
+      try {
+        drainedSync = false
+        ok = res.write(chunk)
+
+        // Added by the `compression` middleware, this is a function that will
+        // flush the partially-compressed response to the client.
+        if ('flush' in res && typeof res.flush === 'function') {
+          res.flush()
+        }
+      } catch (err) {
+        res.off('close', onClose)
+        let writeErr: unknown
+        try {
+          res.end()
+          writeErr = new Error('failed to write chunk to response', {
+            cause: err,
+          })
+        } catch (endErr) {
+          writeErr = endErr
+        }
+        await reader.cancel(writeErr).catch(() => {})
+        throw writeErr
+      }
+
+      // If write() signaled backpressure and didn't emit a synchronous drain
+      // event inside write(), wait for drain (or premature close) before
+      // pulling the next chunk.
+      if (!ok && !drainedSync && !aborted) {
+        await waitForDrain()
+        if (aborted) {
+          if (cancelPromise) await cancelPromise
+          if (hasCancelError) throw cancelError
+          return
+        }
+      }
+    }
+
+    // If a waitUntil promise was passed, wait for it to resolve before ending
+    // the response.
+    if (waitUntilForEnd) {
+      await waitUntilForEnd
+    }
+
+    if (aborted) {
+      if (cancelPromise) await cancelPromise
+      if (hasCancelError) throw cancelError
+      return
+    }
+
+    if (!res.writableFinished) {
+      const finishPromise = new Promise<void>((resolve) => {
+        finishResolve = resolve
+      })
+      res.once('finish', onFinish)
+      res.end()
+      if (!res.writableFinished && !aborted) {
+        await finishPromise
+      }
+      if (aborted) {
+        if (cancelPromise) await cancelPromise
+        if (hasCancelError) throw cancelError
+      }
+    }
+  } catch (err: unknown) {
     // If this isn't related to an abort error, re-throw it.
     if (isAbortError(err)) return
 
     throw new Error('failed to pipe response', { cause: err })
+  } finally {
+    if (listenersAttached) {
+      res.off('drain', onDrain)
+      res.off('close', onClose)
+      res.off('finish', onFinish)
+    }
+    if (reader) {
+      try {
+        reader.releaseLock()
+      } catch {}
+    }
   }
 }
 
@@ -511,7 +593,7 @@ export async function pipeNodeReadableToNodeResponse(
     const finished = createPromiseWithResolvers<void>()
 
     // One `drain` listener for the whole response, as in
-    // `createWriterFromResponse` above. It must not be `res.once('drain')` per
+    // `pipeToNodeResponse` above. It must not be `res.once('drain')` per
     // backpressured write: the `compression` middleware forwards `res.on` to
     // its zlib stream but leaves `removeListener` pointing at the response, so
     // a `once` listener is never removed from the stream it was added to. Each
