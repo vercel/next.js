@@ -811,39 +811,6 @@ async function checkRoutes(
       // Not two of one path at once, for the same reason.
       (result) => new URL(result.path ?? result.route, devServerUrl).pathname
     )
-    // A visitor goes back too, and what is on screen then is about the other
-    // page: a list that is instant to leave can be slow to return to.
-    const shown = new Set(
-      pages.map(
-        ({ instant, path: at, route }) => `${instant?.from} ${at ?? route}`
-      )
-    )
-    const returns = pages.filter(({ instant, path: at, route }) => {
-      if (!instant?.link || instant.from === null) return false
-      const way = `${at ?? route} ${instant.from}`
-      if (shown.has(way) || shown.has(instant.from)) return false
-      // Once for each page that is returned to.
-      shown.add(instant.from)
-      return true
-    })
-    await inBatches(returns, async ({ instant, path: at, route }) => {
-      if (browserState.error !== undefined) return
-      try {
-        const back = await checkInstant(
-          browser,
-          new URL(instant!.from!, devServerUrl),
-          [new URL(withBasePath(at ?? route), devServerUrl)],
-          true,
-          app.partialPrefetching === true,
-          path.join(distDir, 'next-check'),
-          true
-        )
-        if (back) instant!.back = back
-      } catch (error) {
-        if (!browser.failure) throw error
-        browserState.error = browser.failure.message
-      }
-    })
   }
   for (const { result, requestId } of requests) {
     if (
@@ -2103,28 +2070,22 @@ function printResult(
     }
 
     if (r.instant) {
-      const { from, back } = r.instant
-      for (const instant of back ? [r.instant, back] : [r.instant]) {
-        const { summary, lines } = describeInstant(
-          instant,
-          instant === back ? from! : undefined
-        )
-        const status =
-          instant.blocking === 'blocks' ||
-          (!instant.changed && instant.blocking === undefined)
-            ? 'WARNING'
-            : 'INFO'
-        row(status, 'instant', summary, r.route)
-        for (const line of lines) {
-          // What to do about it is the same for every page: once is enough.
-          if (status === 'INFO' && line.includes('https://')) {
-            if (advised.has(line)) continue
-            advised.add(line)
-          }
-          print(line, 4)
+      const { summary, lines } = describeInstant(r.instant)
+      const status =
+        r.instant.blocking === 'blocks' ||
+        (!r.instant.changed && r.instant.blocking === undefined)
+          ? 'WARNING'
+          : 'INFO'
+      row(status, 'instant', summary, r.route)
+      for (const line of lines) {
+        // What to do about it is the same for every page: once is enough.
+        if (status === 'INFO' && line.includes('https://')) {
+          if (advised.has(line)) continue
+          advised.add(line)
         }
-        if (status !== 'INFO') again('instant', [opened])
+        print(line, 4)
       }
+      if (status !== 'INFO') again('instant', [opened])
     }
   }
   if (
