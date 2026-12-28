@@ -6,7 +6,7 @@ const Page = () => {
       <h1>Google Maps Embed</h1>
       <GoogleMapsEmbed
         apiKey="XYZ"
-        height={200}
+        height="200"
         width="100%"
         mode="place"
         id="maps-embed"

@@ -37,6 +37,9 @@ describe('@next/third-parties basic usage', () => {
     const youtubeContainer = $('lite-youtube')
     expect(baseContainer.length).toBe(1)
     expect(youtubeContainer.length).toBe(1)
+    // numbers are treated as pixels
+    expect(baseContainer.css('height')).toBe('400px')
+    expect(baseContainer.css('width')).toBe('auto')
   })
 
   it('renders GoogleMapsEmbed', async () => {
@@ -49,6 +52,9 @@ describe('@next/third-parties basic usage', () => {
     )
     expect(baseContainer.length).toBe(1)
     expect(mapContainer.length).toBe(1)
+    // numeric strings are treated as pixels, values with a unit are preserved
+    expect(baseContainer.css('height')).toBe('200px')
+    expect(baseContainer.css('width')).toBe('100%')
   })
 
   it('renders GTM', async () => {

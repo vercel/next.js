@@ -10,6 +10,13 @@ export type ScriptEmbed = {
   dataNtpc?: string
 }
 
+// Unitless values (`200` or `"200"`) are treated as pixels. Values that already
+// include a unit (`"100%"`, `"50vh"`) are passed through unchanged.
+function toCssSize(value: string | number | null): string {
+  if (value == null) return 'auto'
+  return Number.isNaN(Number(value)) ? String(value) : `${value}px`
+}
+
 export default function ThirdPartyScriptEmbed({
   html,
   height = null,
@@ -38,8 +45,8 @@ export default function ThirdPartyScriptEmbed({
       {html ? (
         <div
           style={{
-            height: height != null ? `${height}px` : 'auto',
-            width: width != null ? `${width}px` : 'auto',
+            height: toCssSize(height),
+            width: toCssSize(width),
           }}
           data-ntpc={dataNtpc}
           dangerouslySetInnerHTML={{ __html: html }}
