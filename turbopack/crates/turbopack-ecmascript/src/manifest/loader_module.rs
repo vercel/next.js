@@ -18,6 +18,7 @@ use turbopack_core::{
 
 use super::chunk_asset::ManifestAsyncModule;
 use crate::{
+    async_chunk::proxy::LazyCompilationProxyModule,
     chunk::{
         EcmascriptChunkItemContent, EcmascriptChunkPlaceable, EcmascriptExports,
         data::EcmascriptChunkData, ecmascript_chunk_item,
@@ -149,6 +150,13 @@ impl EcmascriptChunkPlaceable for ManifestLoaderModule {
             ResolvedVc::try_downcast::<Box<dyn EcmascriptChunkPlaceable>>(manifest.inner)
                 .ok_or_else(|| anyhow!("asset is not placeable in ecmascript chunk"))?;
         let dynamic_id = placeable.chunk_item_id(*manifest.chunking_context).await?;
+        let is_lazy_proxy =
+            ResolvedVc::try_downcast_type::<LazyCompilationProxyModule>(manifest.inner).is_some();
+        let load_target = if is_lazy_proxy {
+            format!("{TURBOPACK_REQUIRE}({})()", StringifyModuleId(&dynamic_id))
+        } else {
+            format!("parentImport({})", StringifyModuleId(&dynamic_id))
+        };
 
         if chunks_server_data.is_empty() {
             // No chunks need to be loaded and thus the module is already available,
@@ -157,10 +165,9 @@ impl EcmascriptChunkPlaceable for ManifestLoaderModule {
                 code,
                 r#"
                     {TURBOPACK_EXPORT_VALUE}((parentImport) => {{
-                        return Promise.resolve().then(() => parentImport({dynamic_id}));
+                        return Promise.resolve().then(() => {load_target});
                     }});
                 "#,
-                dynamic_id = StringifyModuleId(&dynamic_id),
             )?;
 
             return Ok(EcmascriptChunkItemContent {
@@ -192,7 +199,7 @@ impl EcmascriptChunkPlaceable for ManifestLoaderModule {
                     }}).then((chunks) => {{
                         return Promise.all(chunks.map((chunk) => {TURBOPACK_LOAD}(chunk)));
                     }}).then(() => {{
-                        return parentImport({dynamic_id});
+                        return {load_target};
                     }});
                 }});
             "#,
@@ -203,7 +210,6 @@ impl EcmascriptChunkPlaceable for ManifestLoaderModule {
                     .collect::<Vec<_>>()
             ),
             item_id = StringifyModuleId(&item_id),
-            dynamic_id = StringifyModuleId(&dynamic_id),
         )?;
 
         Ok(EcmascriptChunkItemContent {

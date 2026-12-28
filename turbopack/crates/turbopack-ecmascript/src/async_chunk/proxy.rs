@@ -19,7 +19,7 @@ use crate::{
         ecmascript_chunk_item,
     },
     module_canonicalization::{EcmascriptModuleCanonicalization, canonicalize_ecmascript_module},
-    runtime_functions::{TURBOPACK_ASYNC_LOADER, TURBOPACK_EXPORT_NAMESPACE},
+    runtime_functions::{TURBOPACK_ASYNC_LOADER, TURBOPACK_EXPORT_VALUE},
     utils::{StringifyJs, StringifyModuleId},
 };
 
@@ -271,7 +271,7 @@ impl ChunkableModule for LazyCompilationProxyModule {
 impl EcmascriptChunkPlaceable for LazyCompilationProxyModule {
     #[turbo_tasks::function]
     fn get_exports(&self) -> Vc<EcmascriptExports> {
-        EcmascriptExports::DynamicNamespace.cell()
+        EcmascriptExports::Value.cell()
     }
 
     #[turbo_tasks::function]
@@ -297,7 +297,9 @@ impl EcmascriptChunkPlaceable for LazyCompilationProxyModule {
                 .await?;
             formatdoc! {
                 r#"
-                    {TURBOPACK_EXPORT_NAMESPACE}({TURBOPACK_ASYNC_LOADER}({loader_id}));
+                    {TURBOPACK_EXPORT_VALUE}(function() {{
+                        return {TURBOPACK_ASYNC_LOADER}({loader_id});
+                    }});
                 "#,
                 loader_id = StringifyModuleId(&loader_id),
             }
@@ -306,7 +308,9 @@ impl EcmascriptChunkPlaceable for LazyCompilationProxyModule {
             // so this is only reachable through a stale cache.
             formatdoc! {
                 r#"
-                    {TURBOPACK_EXPORT_NAMESPACE}(Promise.reject(new Error({message})));
+                    {TURBOPACK_EXPORT_VALUE}(function() {{
+                        return Promise.reject(new Error({message}));
+                    }});
                 "#,
                 message = StringifyJs(&format!(
                     "Lazily compiled dynamic import of {} was not activated",

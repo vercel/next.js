@@ -42,8 +42,21 @@ export default function DepAcceptPage() {
     }
   }, [])
 
+  const first = useRef<typeof import('./self-accepted') | null>(null)
+  const [values, setValues] = useState('')
+
+  async function reimport() {
+    const current = await import('./self-accepted')
+    first.current ??= current
+    setValues([first.current.read(), current.read(), current.value].join(' '))
+  }
+
   return (
     <div>
+      <button id="reimport" onClick={reimport}>
+        Import again
+      </button>
+      <output>{values}</output>
       <p id="dep-value">{depValue}</p>
       {evalTime !== null && (
         <p id="parent-eval-time">Parent Evaluated At: {evalTime}</p>

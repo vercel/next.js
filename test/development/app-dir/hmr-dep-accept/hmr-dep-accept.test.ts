@@ -6,6 +6,26 @@ describe('hmr-dep-accept', () => {
     files: __dirname,
   })
 
+  it('reimports updated local exports from a self-accepted module with a re-export', async () => {
+    const browser = await next.browser('/dep-accept')
+    const forwarded = await browser.elementByCss('#dep-value').text()
+
+    async function expectImports(local: string) {
+      await retry(async () => {
+        await browser.elementByCss('#reimport').click()
+        expect(await browser.elementByCss('output').text()).toBe(
+          `local-v1 ${local} ${forwarded}`
+        )
+      })
+    }
+
+    await expectImports('local-v1')
+    await next.patchFile('app/dep-accept/self-accepted.ts', (content) =>
+      content.replace('local-v1', 'local-v2')
+    )
+    await expectImports('local-v2')
+  })
+
   describe('dependency accept', () => {
     it('parent accepts child dependency update without re-evaluating', async () => {
       const browser = await next.browser('/dep-accept')

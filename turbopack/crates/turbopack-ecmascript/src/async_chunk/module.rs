@@ -18,12 +18,13 @@ use turbopack_core::{
     reference::ModuleReferences,
 };
 
+use super::proxy::LazyCompilationProxyModule;
 use crate::{
     chunk::{
         EcmascriptChunkItemContent, EcmascriptChunkItemOptions, EcmascriptChunkPlaceable,
         EcmascriptExports, data::EcmascriptChunkData, ecmascript_chunk_item,
     },
-    runtime_functions::{TURBOPACK_EXPORT_VALUE, TURBOPACK_LOAD},
+    runtime_functions::{TURBOPACK_EXPORT_VALUE, TURBOPACK_LOAD, TURBOPACK_REQUIRE},
     utils::{StringifyJs, StringifyModuleId},
 };
 
@@ -222,30 +223,41 @@ impl EcmascriptChunkPlaceable for AsyncLoaderModule {
             .map(|chunk_data| EcmascriptChunkData::new(chunk_data))
             .collect();
 
+        let is_lazy_proxy =
+            ResolvedVc::try_downcast_type::<LazyCompilationProxyModule>(this.inner).is_some();
+
         let code = match (id, chunks_data.is_empty()) {
             (Some(id), true) => {
+                let load_target = if is_lazy_proxy {
+                    format!("{TURBOPACK_REQUIRE}({})()", StringifyModuleId(id))
+                } else {
+                    format!("parentImport({})", StringifyModuleId(id))
+                };
                 formatdoc! {
                     r#"
                         {TURBOPACK_EXPORT_VALUE}((parentImport) => {{
                             return Promise.resolve().then(() => {{
-                                return parentImport({id});
+                                return {load_target};
                             }});
                         }});
                     "#,
-                    id = StringifyModuleId(id),
                 }
             }
             (Some(id), false) => {
+                let load_target = if is_lazy_proxy {
+                    format!("{TURBOPACK_REQUIRE}({})()", StringifyModuleId(id))
+                } else {
+                    format!("parentImport({})", StringifyModuleId(id))
+                };
                 formatdoc! {
                     r#"
                         {TURBOPACK_EXPORT_VALUE}((parentImport) => {{
                             return Promise.all({chunks:#}.map((chunk) => {TURBOPACK_LOAD}(chunk))).then(() => {{
-                                return parentImport({id});
+                                return {load_target};
                             }});
                         }});
                     "#,
                     chunks = StringifyJs(&chunks_data),
-                    id = StringifyModuleId(id),
                 }
             }
             (None, true) => {
