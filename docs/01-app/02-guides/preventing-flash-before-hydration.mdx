@@ -519,19 +519,23 @@ export function Accordion() {
 
 The inline script and the lazy `useState` initializer both read from `localStorage`. They always agree, so React's initial state matches the DOM.
 
-## Re-applying attributes in development
+<span id="re-applying-attributes-in-development" />
 
-The inline script sets the attribute during parsing, which is all a production build needs. In development, though, [React's Strict Mode](https://react.dev/reference/react/StrictMode) remounts components once to surface bugs, and on that remount it resets `<html>`, `<head>`, and `<body>` to only the attributes it manages from JSX, clearing the one the script set. The page then renders without the attribute, ignoring the value's source of truth.
+## Restoring the theme after hydration recovery
 
-One way to fix this is to do what you would do without the inline script at all. Read the stored value on the client and apply it, in the component that owns the theme, in a [`useLayoutEffect`](https://react.dev/reference/react/useLayoutEffect) that runs [before paint](#why-not-useeffect):
+In development, [React Strict Mode](https://react.dev/reference/react/StrictMode) runs an extra setup and cleanup cycle for Effects. This check does not reset the `data-theme` attribute set by the [theme script](#themes), so the example does not need an effect to restore the theme after successful hydration.
 
-```tsx filename="app/components/theme-toggle.tsx"
+If a [hydration error](/docs/messages/react-hydration-error) causes React to render the entire document on the client, React can reset `data-theme` to the value in the root layout without rerunning the inline script. `suppressHydrationWarning` on `<html>` only applies to that element. It does not suppress hydration errors elsewhere in the document.
+
+Fix the hydration error first. If you also want to restore the saved theme when React renders the document on the client, apply it in a [`useLayoutEffect`](https://react.dev/reference/react/useLayoutEffect) in the component that owns the theme. The effect runs before the browser paints the client render. The inline script still handles the [initial paint before React loads](#why-not-useeffect).
+
+```jsx filename="app/components/theme-toggle.js"
 'use client'
 
 import { useLayoutEffect } from 'react'
 
 export function ThemeToggle() {
-  // Re-apply after React clears it on the dev remount. This is a no-op in production.
+  // Reapply the saved theme on mount, including after hydration recovery.
   useLayoutEffect(() => {
     const theme = localStorage.getItem('theme')
     if (theme) document.documentElement.setAttribute('data-theme', theme)
