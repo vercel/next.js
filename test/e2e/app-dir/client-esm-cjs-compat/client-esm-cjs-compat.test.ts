@@ -1,8 +1,10 @@
+import fs from 'fs-extra'
+import path from 'path'
 import { nextTestSetup } from 'e2e-utils'
-import { retry } from 'next-test-utils'
+import { listClientChunks, retry } from 'next-test-utils'
 
 describe('client-esm-cjs-compat', () => {
-  const { next, isTurbopack } = nextTestSetup({
+  const { next, isTurbopack, isNextDev } = nextTestSetup({
     files: __dirname,
     dependencies: {
       'legacy-cjs-consumer': 'file:./legacy-cjs-consumer',
@@ -55,6 +57,37 @@ describe('client-esm-cjs-compat', () => {
       errorDefaultSame: true,
       errorCatchErrorIsFn: true,
     })
+
+    await browser.elementByCss('#server-action-btn').click()
+    await retry(async () => {
+      expect(await browser.elementByCss('#server-action-result').text()).toBe(
+        'pong:esm'
+      )
+    })
+
+    if (isNextDev && isTurbopack) {
+      const distDir = path.join(next.testDir, next.distDir)
+      const staticBundleBasenames = (await listClientChunks(distDir)).filter(
+        (p) => p.endsWith('.js')
+      )
+      let staticBundles = ''
+      for (const basename of staticBundleBasenames) {
+        staticBundles += await fs.readFile(path.join(distDir, basename), 'utf8')
+      }
+      expect(staticBundles).toContain(
+        'next/dist/esm/client/sequential-call-server.js'
+      )
+      expect(staticBundles).toContain(
+        'next/dist/esm/client/app-find-source-map-url.js'
+      )
+      expect(staticBundles).not.toContain(
+        'next/dist/build/webpack/loaders/next-flight-loader/action-client-wrapper.js'
+      )
+      expect(staticBundles).not.toContain('next/dist/client/app-call-server.js')
+      expect(staticBundles).not.toContain(
+        'next/dist/client/app-find-source-map-url.js'
+      )
+    }
 
     await browser.eval('window.__spaNavSentinel = "app-alive"')
     await browser.elementByCss('#cjs-app-link').click()

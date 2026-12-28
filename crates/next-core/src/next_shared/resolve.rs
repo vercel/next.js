@@ -288,13 +288,15 @@ impl NextClientEsmResolvePlugin {
         let condition = AfterResolvePluginCondition::new_with_glob(
             None,
             Glob::new(
-                rcstr!(
-                    "**/next/dist/{{api,client,shared,lib,pages,next-devtools/{userspace,shared}}/\
-                     **/*.js,esm/{api/{link,router,image,head,script,dynamic,app-dynamic,form,\
-                     error,app,document},client/{link,app-dir/link,router,with-router,legacy/\
-                     image,components/noop-head,script,form,app-dir/form},shared/lib/\
-                     {image-external,head,dynamic,app-dynamic},pages/{_error,_app,_document}}.js}"
-                ),
+                RcStr::from(concat!(
+                    "**/next/dist/{{api,client,shared,lib,pages,",
+                    "next-devtools/{userspace,shared}}/**/*.js,",
+                    "esm/{api/{link,router,image,head,script,dynamic,app-dynamic,form,error,app},",
+                    "client/{link,app-dir/link,router,with-router,legacy/image,",
+                    "components/noop-head,script,form,app-dir/form},",
+                    "shared/lib/{image-external,head,dynamic,app-dynamic},",
+                    "pages/{_error,_app}}.js}",
+                )),
                 GlobOptions::default(),
             ),
         )
@@ -336,8 +338,6 @@ fn is_cjs_default_interop_subpath(subpath: &str) -> bool {
             | "pages/_error.js"
             | "api/app.js"
             | "pages/_app.js"
-            | "api/document.js"
-            | "pages/_document.js"
     )
 }
 
@@ -352,6 +352,11 @@ fn is_excluded_server_issuer(lookup_path: &FileSystemPath, next_package: &FileSy
         return false;
     };
     let rest = rest.strip_prefix("esm/").unwrap_or(rest);
+    // `next-flight-loader/action-client-wrapper.js` runs in the browser client layer for Server
+    // Actions and re-exports `next/dist/client/{app-call-server,app-find-source-map-url}`.
+    if rest == "build/webpack/loaders/next-flight-loader" {
+        return false;
+    }
     const EXCLUDED_DIRS: &[&str] = &[
         "server",
         "build",

@@ -1347,7 +1347,13 @@ async fn insert_next_shared_aliases(
         rcstr!("private-next-rsc-action-client-wrapper"),
         request_to_import_mapping(
             project_path.clone(),
-            rcstr!("next/dist/build/webpack/loaders/next-flight-loader/action-client-wrapper"),
+            if is_runtime_edge || matches!(ty, ContextType::Client(_)) {
+                rcstr!(
+                    "next/dist/esm/build/webpack/loaders/next-flight-loader/action-client-wrapper"
+                )
+            } else {
+                rcstr!("next/dist/build/webpack/loaders/next-flight-loader/action-client-wrapper")
+            },
         ),
     );
     import_map.insert_exact_alias(

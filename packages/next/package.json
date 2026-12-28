@@ -46,14 +46,14 @@
     "**/require-instrumentation-client.js",
     "**/shared/lib/deployment-id.js",
     "**/shared/lib/loadable.shared-runtime.js",
+    "**/lib/import-next-warning.js",
     "**/lib/setup-exception-listeners.js",
     "**/client/image-component.js",
     "**/client/legacy/image.js",
     "**/client/components/offline.js",
     "**/client/components/app-router-instance.js",
     "**/client/components/app-router.js",
-    "**/client/components/router-reducer/fetch-server-response.js",
-    "**/client/dev/hot-reloader/pages/hot-reloader-pages.js"
+    "**/client/components/router-reducer/fetch-server-response.js"
   ],
   "types": "index.d.ts",
   "files": [
