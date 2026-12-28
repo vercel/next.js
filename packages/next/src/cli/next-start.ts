@@ -27,7 +27,21 @@ import {
   isPortIsReserved,
 } from '../lib/helpers/get-reserved-port'
 import * as Log from '../build/output/log'
-import type { SelfSignedCertificate } from '../lib/mkcert'
+
+function readHttpsFile(filename: string): Buffer {
+  try {
+    return fs.readFileSync(filename)
+  } catch (error) {
+    const fileError = error as NodeJS.ErrnoException
+    if (fileError.code === 'ENOENT') {
+      return printAndExit(`> HTTPS file not found: ${filename}`, 1)
+    }
+    return printAndExit(
+      `> Unable to read HTTPS file ${filename}: ${fileError.message}`,
+      1
+    )
+  }
+}
 
 export type NextStartOptions = {
   port: number
@@ -93,7 +107,7 @@ const nextStart = async (options: NextStartOptions, directory?: string) => {
   }
 
   const useSwitchyard = options.experimentalNewServer || isSwitchyardEnabled()
-  let certificate: SelfSignedCertificate | undefined
+  let certificate: { key: Buffer; cert: Buffer } | undefined
 
   if (
     !options.experimentalHttps &&
@@ -126,22 +140,13 @@ const nextStart = async (options: NextStartOptions, directory?: string) => {
       return
     }
 
-    certificate = {
-      key: path.resolve(key),
-      cert: path.resolve(cert),
-    }
-
-    for (const file of [certificate.key, certificate.cert]) {
-      if (file && !fs.existsSync(file)) {
-        printAndExit(`> HTTPS file not found: ${file}`, 1)
-        return
-      }
-    }
+    const keyBuffer = readHttpsFile(path.resolve(key))
+    const certBuffer = readHttpsFile(path.resolve(cert))
 
     try {
       createSecureContext({
-        key: fs.readFileSync(certificate.key),
-        cert: fs.readFileSync(certificate.cert),
+        key: keyBuffer,
+        cert: certBuffer,
       })
     } catch (err) {
       printAndExit(
@@ -150,6 +155,8 @@ const nextStart = async (options: NextStartOptions, directory?: string) => {
       )
       return
     }
+
+    certificate = { key: keyBuffer, cert: certBuffer }
 
     Log.warn(
       'HTTPS in `next start` is an experimental feature, use with caution.'
