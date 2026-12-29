@@ -835,14 +835,10 @@ describe('request insights', () => {
     })
     const spanId = spanMenu.label.slice('Actions for span '.length)
 
-    await browser.eval(() => {
-      const root = document.querySelector('nextjs-portal')?.shadowRoot
-      const copySpanId = Array.from(
-        root?.querySelectorAll<HTMLElement>('.request-insights-context-item') ??
-          []
-      ).find((item) => item.textContent === 'Copy span ID')
-      copySpanId?.click()
-    })
+    await browser
+      .locator('nextjs-portal .request-insights-context-item')
+      .filter({ hasText: 'Copy span ID' })
+      .press('Enter')
 
     await retry(async () => {
       const state = await browser.eval(() => {
@@ -855,10 +851,14 @@ describe('request insights', () => {
           popupCount:
             root?.querySelectorAll('.request-insights-context-menu').length ??
             0,
+          inspectorOpen: Boolean(
+            root?.querySelector('.request-insights-trace-inspector')
+          ),
         }
       })
       expect(state.copied).toBe(spanId)
       expect(state.popupCount).toBe(0)
+      expect(state.inspectorOpen).toBe(false)
     })
 
     await firstSpan.click({ button: 'right' })
@@ -960,6 +960,173 @@ describe('request insights', () => {
     await retry(async () => {
       expect(await tooltip.isVisible()).toBe(true)
     })
+  })
+
+  it('closes span details without closing Request Insights', async () => {
+    const browser = await next.browser('/products/blue?tab=details')
+    await openRequestInsightsPanel(browser)
+    await retry(async () => {
+      const selected = await browser.eval(() => {
+        const root = document.querySelector('nextjs-portal')?.shadowRoot
+        const row = Array.from(
+          root?.querySelectorAll<HTMLButtonElement>('.request-insights-row') ??
+            []
+        ).find((candidate) =>
+          candidate.textContent?.includes('/products/blue?query=redacted')
+        )
+        row?.click()
+        return row !== undefined
+      })
+      expect(selected).toBe(true)
+    })
+
+    const traceRows = browser.locator(
+      'nextjs-portal .request-insights-trace-rows'
+    )
+    await traceRows.focus()
+    await traceRows.press('Enter')
+    await retry(async () => {
+      const text = await browser.eval(
+        () =>
+          document
+            .querySelector('nextjs-portal')
+            ?.shadowRoot?.querySelector('.request-insights-trace-inspector')
+            ?.textContent ?? ''
+      )
+      expect(text).toContain('Span ID')
+    })
+
+    await traceRows.press('Escape')
+    await retry(async () => {
+      expect(
+        await browser.hasElementByCss(
+          'nextjs-portal .request-insights-trace-inspector'
+        )
+      ).toBe(false)
+      expect(
+        await browser.hasElementByCss('nextjs-portal .request-insights-panel')
+      ).toBe(true)
+    })
+
+    await traceRows.press('Enter')
+    await browser.waitForElementByCss('.request-insights-trace-inspector')
+    const closeButton = browser.locator(
+      'nextjs-portal .request-insights-trace-inspector-close'
+    )
+    await closeButton.click()
+    expect(
+      await browser.hasElementByCss(
+        'nextjs-portal .request-insights-trace-inspector'
+      )
+    ).toBe(false)
+    expect(
+      await browser.eval(
+        () =>
+          document.querySelector('nextjs-portal')?.shadowRoot?.activeElement
+            ?.className
+      )
+    ).toContain('request-insights-trace-rows')
+  })
+
+  it('keeps fetch inspector focus when the matching span arrives', async () => {
+    let sendUpdate: ((insight: object) => void) | undefined
+    const browser = await next.browser('/', {
+      beforePageLoad: async (page) => {
+        await page.routeWebSocket(/\/_next\/hmr/, (client) => {
+          client.connectToServer()
+          sendUpdate = (insight) => {
+            client.send(
+              JSON.stringify({ type: 'requestInsightsUpdate', insight })
+            )
+          }
+        })
+      },
+    })
+    await openRequestInsightsPanel(browser)
+
+    const request = {
+      requestId: 'fetch-inspector-request',
+      htmlRequestId: 'fetch-inspector-document',
+      kind: 'request',
+      source: 'page',
+      status: 'ok',
+      url: '/fetch-inspector',
+      route: '/fetch-inspector',
+      startTime: 100,
+      durationMs: 30,
+    }
+    expect(sendUpdate).toBeDefined()
+    // A fetch metric is recorded before the corresponding span ends.
+    sendUpdate!({
+      ...request,
+      spanOffset: 0,
+      fetchOffset: 0,
+      spans: [],
+      fetches: [
+        {
+          index: 1,
+          url: 'https://example.com/data',
+          startTime: 110,
+          durationMs: 10,
+        },
+      ],
+    })
+    await browser
+      .locator('nextjs-portal .request-insights-row')
+      .filter({ hasText: '/fetch-inspector' })
+      .click()
+    await browser
+      .locator('nextjs-portal .request-insights-span-row[data-kind="fetch"]')
+      .click()
+    const closeButton = browser.locator(
+      'nextjs-portal .request-insights-trace-inspector-close'
+    )
+    await closeButton.focus()
+
+    sendUpdate!({
+      ...request,
+      spanOffset: 0,
+      fetchOffset: 1,
+      spans: [
+        {
+          name: 'fetch',
+          spanId: 'fetch-span',
+          category: 'nextjs',
+          startTime: 110,
+          durationMs: 10,
+          attributes: {
+            'next.span_type': 'AppRender.fetch',
+            'next.fetch.idx': 1,
+          },
+        },
+      ],
+      fetches: [],
+    })
+    await retry(async () => {
+      const state = await browser.eval(() => {
+        const root = document.querySelector('nextjs-portal')?.shadowRoot
+        const focused = root?.activeElement
+        return {
+          details: root?.querySelector('.request-insights-trace-inspector')
+            ?.textContent,
+          closeButtonFocused: focused?.matches(
+            '.request-insights-trace-inspector-close'
+          ),
+        }
+      })
+      expect(state.details).toContain('fetch-span')
+      expect(state.closeButtonFocused).toBe(true)
+    })
+    // Send Escape without focusing a locator first.
+    await browser.keydown('Escape').keyup('Escape')
+    expect(
+      await browser.hasElementByCss(
+        'nextjs-portal .request-insights-trace-inspector'
+      )
+    ).toBe(false)
+    expect(
+      await browser.hasElementByCss('nextjs-portal .request-insights-panel')
+    ).toBe(true)
   })
 
   it('keeps trace inspection anchored while the panel is resized', async () => {
