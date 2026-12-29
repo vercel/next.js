@@ -63,10 +63,10 @@ describe('next check instant', () => {
 
     expect(result.code).toBe(0)
     expect(result.cliOutput).toContain(
-      'After a click on /list?tag=b, the screen does not change until the data is there.'
+      '/list?tag=b → /list?tag=a: the screen does not change until the data is there.'
     )
-    expect(result.cliOutput).toMatch(/waits [\d.]+ m?s(, mostly)? for getNotes/)
-    expect(result.cliOutput).toContain('give it a key')
+    expect(result.cliOutput).toMatch(/Waits [\d.]+ m?s(, mostly)? for getNotes/)
+    expect(result.cliOutput).toContain('give the <Suspense> boundary a key')
   }, 240_000)
 
   it('clicks a link back to a page, and says why cached data comes later', async () => {
@@ -75,23 +75,45 @@ describe('next check instant', () => {
 
     expect(result.code).toBe(0)
     expect(result.cliOutput).toContain(
-      'After a click on /shelf/first, a part of the page is on screen at once. 1 part comes later.'
+      '/shelf/first → /shelf: part of the page is on screen at the click, 1 part later.'
     )
     expect(result.cliOutput).toMatch(
-      /Comes later: "First book Second book", in place of "Loading books"\. It waits [\d.]+ m?s(, mostly)? for searchParams \(app\/shelf\/page\.tsx:\d+\)/
+      /Later: "First book Second book" replaces "Loading books"\. Waits [\d.]+ m?s(, mostly)? for searchParams \(app\/shelf\/page\.tsx:\d+\)/
     )
     expect(result.cliOutput).toContain(
-      'The prefetch leaves out everything that comes after `await searchParams`, cached data too.'
+      'To show what depends on searchParams at the click, set prefetch={true} on the link: '
     )
-    expect(result.cliOutput).toContain('instant() from @next/playwright')
+    expect(result.cliOutput).toContain('/docs/app/guides/instant-navigation')
+
+    // And that is what it does.
+    const ahead = await check('/shelf', '--from', '/ahead')
+    expect(ahead.cliOutput).toContain(
+      '/ahead → /shelf: the whole page is on screen at the click.'
+    )
+  }, 240_000)
+
+  it('does not judge a page that the click did not lead to', async () => {
+    const { cliOutput } = await check('/steady', '--from', '/stays')
+    expect(cliOutput).toContain(
+      '/stays → /steady: not checked, the browser ended on /stays.'
+    )
+  }, 240_000)
+
+  it('takes another number for new content, and a clock for a clock', async () => {
+    const result = await check('/total', '/clock', '--json')
+    const [total, clock] = JSON.parse(result.cliOutput).routes
+
+    expect(total.instant.later).toEqual([
+      expect.stringMatching(/Total: 25 euros/),
+    ])
+    expect(clock.instant.later).toBeUndefined()
+    expect(clock.instant.settled).toBe(false)
   }, 240_000)
 
   it('says what to do about it once for the whole run', async () => {
     const { cliOutput } = await check('/shelf', '/list?tag=b')
-    expect(cliOutput.match(/part comes later/g)).toHaveLength(2)
-    expect(cliOutput.match(/instant\(\) from @next\/playwright/g)).toHaveLength(
-      1
-    )
+    expect(cliOutput.match(/1 part later/g)).toHaveLength(2)
+    expect(cliOutput.match(/Guide, with how/g)).toHaveLength(1)
   }, 240_000)
 
   it('says when nothing of the page is on screen until its data is there', async () => {
@@ -143,8 +165,8 @@ describe('next check instant', () => {
     const result = await check('/same')
 
     expect(result.code).toBe(0)
-    expect(result.cliOutput).toContain('the whole page is on screen at once')
-    expect(result.cliOutput).not.toContain('Comes later')
+    expect(result.cliOutput).toContain('the whole page is on screen at')
+    expect(result.cliOutput).not.toContain('Later:')
   }, 240_000)
 
   it('says when the browser fills in the rest of the page', async () => {
@@ -152,11 +174,9 @@ describe('next check instant', () => {
 
     expect(result.cliOutput).toContain('| Loading orders')
     expect(result.cliOutput).toContain(
-      'Comes later: "Three orders", from code that runs in the browser'
+      'Later: "Three orders", from code that runs in the browser'
     )
-    expect(result.cliOutput).not.toContain(
-      'the whole page is on screen at once'
-    )
+    expect(result.cliOutput).not.toContain('the whole page is on screen')
   }, 240_000)
 
   it('loads the page when the one to come from redirects to it', async () => {

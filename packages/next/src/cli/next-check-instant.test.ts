@@ -23,11 +23,14 @@ describe('describeInstant', () => {
     const { summary, lines } = describeInstant(
       instant(
         Array.from({ length: 8 }, (_, i) => part(`Card ${i}`, i + 1, 'fetch'))
-      )
+      ),
+      '/shop'
     )
-    expect(summary).toContain('8 parts come later')
-    expect(lines.filter((line) => line.startsWith('Comes later'))).toEqual([
-      'Comes later: "Card 7"; "Card 6"; "Card 5"; and 5 more. They wait up to 8 ms for fetch (app/fetch.ts:1).',
+    expect(summary).toContain(
+      '/ → /shop: part of the page is on screen at the click, 8 parts later.'
+    )
+    expect(lines.filter((line) => line.startsWith('Later'))).toEqual([
+      'Later: "Card 7"; "Card 6"; "Card 5"; and 5 more. Waits 8 ms for fetch (app/fetch.ts:1).',
     ])
   })
 
@@ -37,11 +40,12 @@ describe('describeInstant', () => {
         Array.from({ length: 5 }, (_, i) =>
           part(`Card ${i}`, i + 1, `source${i}`)
         )
-      )
+      ),
+      '/shop'
     )
-    const later = lines.filter((line) => line.startsWith('Comes later'))
+    const later = lines.filter((line) => line.startsWith('Later: "'))
     expect(later).toHaveLength(3)
     expect(later[0]).toContain('"Card 4"')
-    expect(lines).toContain('2 more parts come later. --json lists all.')
+    expect(lines).toContain('Later: 2 more, in --json.')
   })
 })

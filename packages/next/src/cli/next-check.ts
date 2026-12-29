@@ -164,6 +164,8 @@ type RouteResult = {
   instant?: Instant
   /** What the page fetched on the server. Absent when that is not recorded. */
   requests?: PageRequests
+  /** The window widths at which the page never stopped changing. */
+  layoutUnsettled?: number[]
 }
 
 export type CheckResult = {
@@ -766,20 +768,21 @@ async function checkRoutes(
         devServerUrl
       )
       const found: Moved[] = []
+      const unsettled: number[] = []
       // One width after another: the dev server delivers what was held back
       // to one of the pages that wait for the same path.
       for (const width of widths) {
         if (browserState.error !== undefined) return
         try {
-          found.push(
-            ...(await checkLayout(
-              browser,
-              url,
-              width,
-              app.cacheComponents,
-              distDir
-            ))
+          const { moved, settled } = await checkLayout(
+            browser,
+            url,
+            width,
+            app.cacheComponents,
+            distDir
           )
+          found.push(...moved)
+          if (!settled) unsettled.push(width)
         } catch (error) {
           if (!browser.failure) throw error
           browserState.error = browser.failure.message
@@ -787,6 +790,7 @@ async function checkRoutes(
         }
       }
       result.layout = found
+      if (unsettled.length > 0) result.layoutUnsettled = unsettled
     })
   }
   // The pages to look for a link on: the one that was named, or the home page
@@ -1993,10 +1997,12 @@ function printResult(
     status: Status,
     name: string,
     text: string,
-    where = 'the whole project'
+    /** The page it is about. Without it, it is about the project. */
+    page?: string
   ) => {
-    if (status === 'ERROR') errors.push(`${name} on ${where}`)
-    if (status === 'WARNING') warnings.push(`${name} on ${where}`)
+    const subject = page === undefined ? name : `${name} on ${page}`
+    if (status === 'ERROR') errors.push(subject)
+    if (status === 'WARNING') warnings.push(subject)
     print(
       `${STATUS_COLOR[status](status.padEnd(8))} ${name.padEnd(10)} ${text}`,
       2
@@ -2088,11 +2094,13 @@ function printResult(
     if (r.layout) {
       const moved = describeMoved(r.layout)
       row(
-        moved.length > 0 ? 'WARNING' : 'OK',
+        moved.length > 0 ? 'WARNING' : r.layoutUnsettled ? 'INFO' : 'OK',
         'layout',
         moved.length > 0
-          ? 'Content that is already on screen moves while the page loads.'
-          : `Nothing moves while the page loads, at ${widths.join(' and ')} px wide.`,
+          ? 'Content moves while the page loads.'
+          : r.layoutUnsettled
+            ? `Nothing moved while this check looked. At ${r.layoutUnsettled.join(' and ')} px wide the page never stopped changing, so what moves later is not known.`
+            : `Nothing moves while the page loads, at ${widths.join(' and ')} px wide.`,
         r.route
       )
       for (const { cause, lines } of moved) {
@@ -2112,16 +2120,18 @@ function printResult(
     }
 
     if (r.instant) {
-      const { summary, lines } = describeInstant(r.instant)
+      const { summary, lines } = describeInstant(r.instant, opened)
       const status =
         r.instant.blocking === 'blocks' ||
-        (!r.instant.changed && r.instant.blocking === undefined)
+        (!r.instant.changed &&
+          r.instant.blocking === undefined &&
+          r.instant.ended === undefined)
           ? 'WARNING'
           : 'INFO'
       row(status, 'instant', summary, r.route)
       for (const line of lines) {
         // What to do about it is the same for every page: once is enough.
-        if (status === 'INFO' && line.includes('https://')) {
+        if (status === 'INFO' && /^(To show|Guide)/.test(line)) {
           if (advised.has(line)) continue
           advised.add(line)
         }
@@ -2143,7 +2153,7 @@ function printResult(
       result.configErrors.length >
     0
   )
-    print(`\n${bold('Whole project')}`)
+    print('')
   for (const message of result.buildErrors) {
     row('ERROR', 'build', 'The code does not compile.')
     print(message, 4)
@@ -2203,12 +2213,12 @@ function printResult(
   const left: string[] = []
   if ((only === undefined || only === 'browser') && opened.length > 0) {
     left.push(
-      'How the app behaves in use: clicks, forms, going back, flows across pages. This command only opens pages. Try what you changed in a browser, or run its end-to-end tests.'
+      'In-browser behavior: clicks, forms and flows across pages. Try your change in a browser, or run its end-to-end tests.'
     )
   }
   if (only === undefined && cacheComponents && clickable.length > 0) {
     left.push(
-      `Instant navigations: what is on screen right after a click on a link, before the data is there. Run: ${command(
+      `Instant navigations: what a click on a link to the page shows before its data is there. Add --from <page> to choose where it starts. Run: ${command(
         'instant',
         clickable.slice(0, ROUTES_SHOWN).map((r) => r.path ?? r.route)
       )}`
@@ -2230,10 +2240,11 @@ function printResult(
       unseen.length > 0 && `Not checked: ${unseen.join(', ')}.`,
       pending.length > 0 && `Not finished: ${pending.join(', ')}.`,
       errors.length > 0
-        ? `${red(count(errors.length, 'error'))}: ${errors.join(', ')}.`
-        : unseen.length < total && 'No errors.',
-      warnings.length > 0 &&
-        `${count(warnings.length, 'warning')}: ${warnings.join(', ')}.`,
+        ? `${red('Errors')}: ${errors.join(', ')}.`
+        : warnings.length === 0 &&
+          unseen.length < total &&
+          'No errors or warnings.',
+      warnings.length > 0 && `Warnings: ${warnings.join(', ')}.`,
     ]
       .filter(Boolean)
       .join(' ')
