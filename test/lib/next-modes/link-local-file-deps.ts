@@ -2,13 +2,16 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 
 /**
- * Symlinks local `file:` directory dependencies declared in a test fixture's
+ * Copies local `file:` directory dependencies declared in a test fixture's
  * `dependencies` into `<testDir>/node_modules/<name>` when running with
  * `NEXT_SKIP_ISOLATE=1` (where `pnpm install` is skipped).
  *
- * Non-directory `file:` targets (such as `.tgz` tarballs), missing paths,
- * targets escaping `testDir`, and already-present entries under `node_modules`
- * are skipped without throwing.
+ * Copying (rather than symlinking) matches `pnpm`'s `file:` install semantics
+ * so Node and bundlers resolve the package's realpath inside `node_modules`
+ * (preserving third-party attribution and foreign-code detection). Non-directory
+ * `file:` targets (such as `.tgz` tarballs), missing paths, targets escaping
+ * `testDir`, and already-present entries under `node_modules` are skipped
+ * without throwing.
  */
 export async function linkLocalFileDependencies(
   testDir: string,
@@ -26,10 +29,10 @@ export async function linkLocalFileDependencies(
       continue
     }
 
-    const linkPath = path.resolve(nodeModulesDir, depName)
+    const destPath = path.resolve(nodeModulesDir, depName)
     if (
-      linkPath === nodeModulesDir ||
-      !linkPath.startsWith(nodeModulesDir + path.sep)
+      destPath === nodeModulesDir ||
+      !destPath.startsWith(nodeModulesDir + path.sep)
     ) {
       continue
     }
@@ -53,7 +56,7 @@ export async function linkLocalFileDependencies(
     }
 
     try {
-      await fs.lstat(linkPath)
+      await fs.lstat(destPath)
       continue
     } catch (err: unknown) {
       if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') {
@@ -61,12 +64,7 @@ export async function linkLocalFileDependencies(
       }
     }
 
-    await fs.mkdir(path.dirname(linkPath), { recursive: true })
-    const relativeTarget = path.relative(path.dirname(linkPath), targetPath)
-    await fs.symlink(
-      process.platform === 'win32' ? targetPath : relativeTarget,
-      linkPath,
-      process.platform === 'win32' ? 'junction' : 'dir'
-    )
+    await fs.mkdir(path.dirname(destPath), { recursive: true })
+    await fs.cp(targetPath, destPath, { recursive: true })
   }
 }

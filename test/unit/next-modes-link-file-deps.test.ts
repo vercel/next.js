@@ -14,7 +14,7 @@ describe('linkLocalFileDependencies', () => {
     await fs.rm(tempDir, { recursive: true, force: true })
   })
 
-  it('links unscoped and scoped local file: directory dependencies', async () => {
+  it('copies unscoped and scoped local file: directory dependencies into node_modules', async () => {
     await fs.mkdir(path.join(tempDir, 'legacy-cjs-consumer'), {
       recursive: true,
     })
@@ -36,30 +36,36 @@ describe('linkLocalFileDependencies', () => {
       react: '19.0.0',
     })
 
-    const unscopedPkg = JSON.parse(
-      await fs.readFile(
-        path.join(
-          tempDir,
-          'node_modules',
-          'legacy-cjs-consumer',
-          'package.json'
-        ),
-        'utf8'
+    const unscopedDest = path.join(
+      tempDir,
+      'node_modules',
+      'legacy-cjs-consumer'
+    )
+    expect((await fs.lstat(unscopedDest)).isSymbolicLink()).toBe(false)
+    expect(await fs.realpath(unscopedDest)).toBe(
+      path.join(
+        await fs.realpath(tempDir),
+        'node_modules',
+        'legacy-cjs-consumer'
       )
+    )
+    const unscopedPkg = JSON.parse(
+      await fs.readFile(path.join(unscopedDest, 'package.json'), 'utf8')
     )
     expect(unscopedPkg.name).toBe('legacy-cjs-consumer')
 
-    const scopedPkg = JSON.parse(
-      await fs.readFile(
-        path.join(
-          tempDir,
-          'node_modules',
-          '@acme',
-          'scoped-pkg',
-          'package.json'
-        ),
-        'utf8'
+    const scopedDest = path.join(tempDir, 'node_modules', '@acme', 'scoped-pkg')
+    expect((await fs.lstat(scopedDest)).isSymbolicLink()).toBe(false)
+    expect(await fs.realpath(scopedDest)).toBe(
+      path.join(
+        await fs.realpath(tempDir),
+        'node_modules',
+        '@acme',
+        'scoped-pkg'
       )
+    )
+    const scopedPkg = JSON.parse(
+      await fs.readFile(path.join(scopedDest, 'package.json'), 'utf8')
     )
     expect(scopedPkg.name).toBe('@acme/scoped-pkg')
   })
