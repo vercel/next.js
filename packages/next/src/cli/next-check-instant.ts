@@ -50,6 +50,14 @@ export type Instant = {
    * an error, unless a layout or page that is opened exports `instant = false`.
    */
   blocking?: 'blocks' | 'opted out'
+  /**
+   * Where the browser was in the end, when that is not this page: a click that
+   * was prevented, or a page that sends its visitor on. The rest is then not
+   * about this page.
+   */
+  ended?: string
+  /** `false` when the page never stopped changing: more can come later. */
+  settled?: false
 }
 
 type Recorded = Omit<Waiting, 'on'> & {
@@ -172,7 +180,28 @@ export async function checkInstant(
     await mkdir(screenshotDir, { recursive: true })
     await writeFile(file, await page.screenshot())
     await page.release()
-    await page.settled()
+    const settled = await page.settled()
+    const at = new URL(await page.evaluate<string>('location.href'))
+    // A page can add to its own search params. When only those were to change,
+    // it has to have left the ones it came from.
+    const reached =
+      at.origin === url.origin &&
+      placeOf({ pathname: at.pathname, search: '' }) ===
+        placeOf({ pathname: url.pathname, search: '' }) &&
+      (from?.pathname !== url.pathname ||
+        !navigates ||
+        placeOf(at) !== placeOf(from))
+    if (!reached) {
+      return {
+        from: navigates && from ? from.pathname + from.search : null,
+        link: navigates && link,
+        changed,
+        shell: text,
+        screenshot: path.relative(process.cwd(), file),
+        waiting: [],
+        ended: at.origin === url.origin ? at.pathname + at.search : at.origin,
+      }
+    }
     let recorded = await page.evaluate<Recorded[]>(
       `location.origin === ${JSON.stringify(url.origin)} ? window.__nextCheckInstant.waited(${!changed}) : []`
     )
@@ -183,10 +212,21 @@ export async function checkInstant(
       recorded = end === text ? [] : recorded.filter(({ same }) => !same)
     }
     const unnamed = recorded.find(({ content }) => !content)
-    let later =
-      end !== null && (recorded.length === 0 || unnamed)
-        ? cameLater(text, end)
-        : []
+    let later: string[] = []
+    if (end !== null && (recorded.length === 0 || unnamed)) {
+      const { added, counted } = cameLater(text, end)
+      later = added
+      // Another number is new content, such as a price, unless it goes on
+      // changing by itself, as a clock does.
+      if (counted.length > 0) {
+        await new Promise((resolve) => setTimeout(resolve, CLOCK_MS))
+        const still = new Set((await shell())?.split('\n'))
+        const steady = new Set(counted.filter((line) => still.has(line)))
+        later = end
+          .split('\n')
+          .filter((line) => added.includes(line) || steady.has(line))
+      }
+    }
     // Other search params on the page that is open keep it on screen.
     const blocks =
       end !== text && (blank || (!changed && from?.pathname !== url.pathname))
@@ -216,6 +256,7 @@ export async function checkInstant(
         blocking: optedOut ? ('opted out' as const) : ('blocks' as const),
       }),
       ...(later.length > 0 && { later }),
+      ...(!settled && { settled }),
       ...(urlData.length > 0 && { notPrefetched: urlData }),
       waiting: await Promise.all(
         recorded.map(async ({ content, fallback, ms, on }) => ({
@@ -236,14 +277,23 @@ export async function checkInstant(
 }
 
 /** A page without what a redirect may add or drop: the final slash. */
-const placeOf = ({ pathname, search }: URL) =>
+const placeOf = ({ pathname, search }: Pick<URL, 'pathname' | 'search'>) =>
   pathname.replace(/(.)\/$/, '$1') + search
 
-/** The lines of `end` that `shell` has not, a clock or a counter aside. */
-function cameLater(shell: string, end: string): string[] {
+/** Longer than a clock that shows seconds takes to change. */
+const CLOCK_MS = 1100
+
+/** The lines of `end` that `shell` has not, and those with another number. */
+function cameLater(shell: string, end: string) {
   const withoutNumbers = (line: string) => line.replace(/\d+/g, '0')
-  const there = new Set(shell.split('\n').map(withoutNumbers))
-  return end.split('\n').filter((line) => !there.has(withoutNumbers(line)))
+  const lines = shell.split('\n')
+  const there = new Set(lines)
+  const similar = new Set(lines.map(withoutNumbers))
+  const came = end.split('\n').filter((line) => !there.has(line))
+  return {
+    added: came.filter((line) => !similar.has(withoutNumbers(line))),
+    counted: came.filter((line) => similar.has(withoutNumbers(line))),
+  }
 }
 
 /** The first and last frame in the application's own code, as mapped. */
@@ -281,31 +331,42 @@ const REQUEST_DATA = new Set([
   'connection',
 ])
 
-export function describeInstant({
-  from,
-  link,
-  changed,
-  shell,
-  screenshot,
-  waiting,
-  later = [],
-  notPrefetched: urlData = [],
-  blocking,
-}: Instant): { summary: string; lines: string[] } {
-  const action =
+/** A navigation, what of the page it shows at the click, and what comes later. */
+export function describeInstant(
+  {
+    from,
+    link,
+    changed,
+    shell,
+    screenshot,
+    waiting,
+    later = [],
+    notPrefetched: urlData = [],
+    blocking,
+    ended,
+    settled,
+  }: Instant,
+  to: string
+): { summary: string; lines: string[] } {
+  const navigation =
     from === null
-      ? 'When the page is loaded'
-      : link
-        ? `After a click on ${from}`
-        : `After a navigation from ${from}, which has no link to this page`
-  const reason = ({ ms, on }: Waiting, subject = 'It waits') => {
+      ? `${to}, loaded directly`
+      : `${from} → ${to}${link ? '' : ' (no link found)'}`
+  const moment = from === null ? 'at first' : 'at the click'
+  if (ended !== undefined) {
+    return {
+      summary: `${navigation}: not checked, the browser ended on ${ended}.`,
+      lines: [],
+    }
+  }
+  const reason = ({ ms, on }: Waiting) => {
     const [longest] = on
     if (!longest) return ''
     const at = ({ name, source, caller }: Waiting['on'][0]) =>
       name + (source ? ` (${source}${caller ? `, from ${caller}` : ''})` : '')
     // It takes no time, and is still why the rest cannot be prefetched.
     const inUrl = on.find(({ name }) => URL_DATA.has(name))
-    return `${subject} ${formatDuration(ms)}${ms > longest.ms * 1.2 ? ', mostly' : ''} for ${at(longest)}${inUrl && inUrl !== longest ? `, after ${at(inUrl)}` : ''}.`
+    return `Waits ${formatDuration(ms)}${ms > longest.ms * 1.2 ? ', mostly' : ''} for ${at(longest)}${inUrl && inUrl !== longest ? `, after ${at(inUrl)}` : ''}.`
   }
   // A large page can have many parts that wait for the same thing, so that is
   // said once. What takes longest is first, and `--json` has all of them.
@@ -318,51 +379,57 @@ export function describeInstant({
   const group = (parts: Waiting[]) => {
     const texts = parts.slice(0, LATER_PARTS).map(({ content, fallback }) => {
       const text = content ? `"${shorten(content)}"` : 'a part with no text'
-      return fallback ? `${text}, in place of "${shorten(fallback)}"` : text
+      return fallback ? `${text} replaces "${shorten(fallback)}"` : text
     })
     const rest = parts.length - texts.length
-    return `Comes later: ${texts.join('; ')}${rest > 0 ? `; and ${rest} more` : ''}. ${reason(parts[0], parts.length > 1 ? 'They wait up to' : undefined)}`.trimEnd()
+    return `Later: ${texts.join('; ')}${rest > 0 ? `; and ${rest} more` : ''}. ${reason(parts[0])}`.trimEnd()
   }
   const restGroups = [...groups.values()].slice(LATER_PARTS).flat().length
-  const names = new Set(waiting.flatMap(({ on }) => on.map(({ name }) => name)))
   const reasons = waiting
-    .flatMap((each) => reason(each, 'The page waits') || [])
+    .flatMap((each) => reason(each) || [])
     .slice(0, LATER_PARTS)
   if (blocking !== undefined) {
     return {
-      summary: `${action}, nothing of the page is on screen until its data is there.`,
+      summary: `${navigation}: nothing of the page is on screen until its data is there.`,
       lines: [
         ...reasons,
         blocking === 'opted out'
           ? 'A layout or page that is opened exports `instant = false`, so this may be intended.'
-          : `Put the part that waits in <Suspense> with a fallback, or cache it if it can be reused: ${GUIDES}/instant-navigation#fixing-a-navigation-that-blocks`,
+          : `Put what waits in <Suspense>, or cache it if it can be reused: ${GUIDES}/instant-navigation`,
       ],
     }
   }
   if (!changed && waiting.length + later.length > 0) {
     // React keeps what a boundary shows when only its props change.
     return {
-      summary: `${action}, the screen does not change until the data is there.`,
+      summary: `${navigation}: the screen does not change until the data is there.`,
       lines: [
         ...reasons,
-        'The <Suspense> boundary keeps its old content. To show that it is loading, give it a key that changes with the search params, or show the pending state with useLinkStatus.',
+        'To show that it is loading, give the <Suspense> boundary a key that changes with the search params, or use useLinkStatus.',
       ],
     }
   }
+  const unsettled =
+    settled === false
+      ? ['The page never stopped changing, so more can come later.']
+      : []
   if (waiting.length === 0 && later.length === 0) {
     return {
-      summary: `${action}, the whole page is on screen at once.`,
-      lines: [],
+      summary: `${navigation}: the whole page is on screen ${moment}.`,
+      lines: unsettled,
     }
   }
   const lines = shell.split('\n')
   const parts = waiting.length + (later.length > 0 ? 1 : 0)
+  // What the URL decides is left out of a prefetch, cached or not, unless the
+  // link asks for it.
+  const kinds = waiting.map(({ on }) => ({
+    url: on.some(({ name }) => urlData.includes(name)),
+    data: on.some(({ name }) => !REQUEST_DATA.has(name)),
+  }))
   return {
-    summary: `${action}, a part of the page is on screen at once. ${parts} ${parts === 1 ? 'part comes' : 'parts come'} later.`,
+    summary: `${navigation}: part of the page is on screen ${moment}, ${parts} ${parts === 1 ? 'part' : 'parts'} later.`,
     lines: [
-      from === null
-        ? 'On screen first:'
-        : 'On screen at once, from what the link prefetched:',
       ...(shell ? lines.slice(0, SHELL_LINES) : ['(no text)']).map(
         (line) => `| ${line}`
       ),
@@ -371,14 +438,10 @@ export function describeInstant({
         : []),
       `Screenshot: ${screenshot}`,
       ...[...groups.values()].slice(0, LATER_PARTS).map(group),
-      ...(restGroups > 0
-        ? [
-            `${restGroups} more ${restGroups === 1 ? 'part comes' : 'parts come'} later. --json lists all.`,
-          ]
-        : []),
+      ...(restGroups > 0 ? [`Later: ${restGroups} more, in --json.`] : []),
       ...(later.length > 0
         ? [
-            `Comes later: ${later
+            `Later: ${later
               .slice(0, 3)
               .map((line) => `"${shorten(line)}"`)
               .join(
@@ -386,20 +449,18 @@ export function describeInstant({
               )}${later.length > 3 ? ' …' : ''}, from code that runs in the browser.`,
           ]
         : []),
-      // Said only where it is known to help: a click can show what a link
-      // prefetched, and what the URL decides is not part of that.
+      ...unsettled,
+      ...(from !== null && kinds.some(({ url, data }) => data && !url)
+        ? [
+            'To show data at the click, cache it with "use cache" if it can be reused.',
+          ]
+        : []),
       ...(urlData.length > 0
         ? [
-            `The prefetch leaves out everything that comes after \`await ${urlData.join('` or `await ')}\`, cached data too. To show more at once, await ${urlData.length > 1 ? 'them' : 'it'} only in the component that needs ${urlData.length > 1 ? 'them' : 'it'}, inside <Suspense>: ${GUIDES}/optimizing-the-static-shell#push-data-access-down`,
-            `If the route uses Partial Prefetching, <Link prefetch={true}> also prefetches what is cached for its own URL: ${GUIDES}/optimizing-prefetching#resolve-url-data-at-prefetch-time`,
+            `To show what depends on ${urlData.join(' or ')} at the click, ${kinds.some(({ url, data }) => url && data) ? 'cache it if it can be reused and ' : ''}set prefetch={true} on the link: ${GUIDES}/optimizing-prefetching`,
           ]
         : []),
-      ...(from !== null && [...names].some((name) => !REQUEST_DATA.has(name))
-        ? [
-            `The prefetch leaves out data that is read without "use cache". If it can be reused between requests, cache it: ${GUIDES}/optimizing-the-static-shell#cache-reusable-work`,
-          ]
-        : []),
-      `To keep this as a test, assert what is on screen inside instant() from @next/playwright: ${GUIDES}/instant-navigation#prevent-regressions-with-e2e-tests`,
+      `Guide, with how to test this using instant(): ${GUIDES}/instant-navigation`,
     ],
   }
 }

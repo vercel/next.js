@@ -2078,16 +2078,18 @@ function printResult(
     }
 
     if (r.instant) {
-      const { summary, lines } = describeInstant(r.instant)
+      const { summary, lines } = describeInstant(r.instant, opened)
       const status =
         r.instant.blocking === 'blocks' ||
-        (!r.instant.changed && r.instant.blocking === undefined)
+        (!r.instant.changed &&
+          r.instant.blocking === undefined &&
+          r.instant.ended === undefined)
           ? 'WARNING'
           : 'INFO'
       row(status, 'instant', summary, r.route)
       for (const line of lines) {
         // What to do about it is the same for every page: once is enough.
-        if (status === 'INFO' && line.includes('https://')) {
+        if (status === 'INFO' && /^(To show|Guide)/.test(line)) {
           if (advised.has(line)) continue
           advised.add(line)
         }
@@ -2158,12 +2160,12 @@ function printResult(
   const left: string[] = []
   if ((only === undefined || only === 'browser') && opened.length > 0) {
     left.push(
-      'How the app behaves in use: clicks, forms, going back, flows across pages. This command only opens pages. Try what you changed in a browser, or run its end-to-end tests.'
+      'In-browser behavior: clicks, forms and flows across pages. Try your change in a browser, or run its end-to-end tests.'
     )
   }
   if (only === undefined && cacheComponents && clickable.length > 0) {
     left.push(
-      `Instant navigations: what is on screen right after a click on a link, before the data is there. Run: ${command(
+      `Instant navigations: what a click on a link to the page shows before its data is there. Add --from <page> to choose where it starts. Run: ${command(
         'instant',
         clickable.slice(0, ROUTES_SHOWN).map((r) => r.path ?? r.route)
       )}`
