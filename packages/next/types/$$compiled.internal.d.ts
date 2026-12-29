@@ -118,6 +118,7 @@ declare module 'react-server-dom-webpack/client.browser' {
     startTime?: number
     endTime?: number
     unstable_allowPartialStream?: boolean
+    unstable_requestId?: string
   }
 
   export function createFromFetch<T>(

@@ -14,13 +14,13 @@ import {
 import {
   getRequestInsightForDebugRequest,
   isRequestInsightsEnabled,
+  recordRequestInsightReactTimingWarning,
 } from './request-insights'
 import { createReactTimingSpanRecords } from './react-render-timing'
 import { createLocalSpanId } from './local-span-ids'
 import { recordSpans, type SpanStoreRecord } from './span-store'
 
 const MAX_REQUEST_RECORDS = 8192
-const MAX_REQUEST_BYTES = 8 * 1024 * 1024
 const MAX_REQUEST_DECODERS = 128
 
 type Decoder = {
@@ -32,6 +32,7 @@ export type BrowserReactTimingState = {
   decoders: Map<string, Decoder>
   recordCount: number
   byteLength: number
+  reserve(bytes: number): boolean
   exhausted: boolean
   partialReported: boolean
 }
@@ -125,37 +126,26 @@ export function createBrowserReactTimingReceiver(
           decoder.renderId
         )) {
           const bytes = Buffer.byteLength(JSON.stringify(span), 'utf8')
-          if (state.byteLength + bytes > MAX_REQUEST_BYTES) {
+          if (!state.reserve(bytes)) {
             state.exhausted = true
             break
           }
-          state.byteLength += bytes
           state.recordCount++
           spans.push(span)
         }
       }
+      if (spans.length > 0) recordSpans(spans)
       if ((message.partial || state.exhausted) && !state.partialReported) {
         state.partialReported = true
-        spans.push({
-          ...context,
-          name: 'ReactServerComponents.incomplete',
-          category: 'application',
+        recordRequestInsightReactTimingWarning(identity, {
+          reason: state.exhausted ? 'budget' : 'transport',
+          renderId: decoder?.renderId ?? createLocalSpanId(),
+          startTime: performance.timeOrigin + performance.now(),
+          traceId: parent.traceId,
           spanId: createLocalSpanId(parent.spanId),
-          timestamp: performance.timeOrigin + performance.now(),
-          attributes: {
-            'next.span_type': 'ReactServerComponents.incomplete',
-            'next.span_name': 'Some decoded React observations were dropped',
-            'next.span_category': 'application',
-            'next.rsc.render_id': decoder?.renderId ?? createLocalSpanId(),
-            'next.rsc.observation': 'decoded',
-            'next.rsc.observation_partial': true,
-            'next.rsc.incomplete_reason': state.exhausted
-              ? 'budget'
-              : 'transport',
-          },
+          parentSpanId: parent.spanId,
         })
       }
-      if (spans.length > 0) recordSpans(spans)
     },
     dispose() {
       disposed = true

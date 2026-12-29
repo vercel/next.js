@@ -28,24 +28,12 @@ export function isBrowserReactTimingRecord(
       record.outcome === 'completed' ||
       record.outcome === 'errored' ||
       record.outcome === 'aborted') &&
-    (record.ownerName === undefined || isText(record.ownerName, 256)) &&
-    (record.componentPath === undefined ||
-      isText(record.componentPath, 2048)) &&
     Number.isFinite(record.startTime) &&
     record.startTime >= 0 &&
     record.startTime <= Number.MAX_SAFE_INTEGER &&
     Number.isFinite(record.durationMs) &&
     record.durationMs >= 0 &&
-    record.durationMs <= 24 * 60 * 60 * 1000 &&
-    (record.source === undefined ||
-      (record.source !== null &&
-        typeof record.source === 'object' &&
-        isText(record.source.file, 2048) &&
-        isText(record.source.methodName, 256) &&
-        Number.isSafeInteger(record.source.line) &&
-        record.source.line >= 0 &&
-        Number.isSafeInteger(record.source.column) &&
-        record.source.column >= 0))
+    record.durationMs <= 24 * 60 * 60 * 1000
   )
 }
 
@@ -58,15 +46,7 @@ export function copyBrowserReactTimingRecord(
     name: record.name,
     environment: record.environment,
     outcome: record.outcome,
-    ownerName: record.ownerName,
-    componentPath: record.componentPath,
     startTime: record.startTime,
     durationMs: record.durationMs,
-    source: record.source && {
-      file: record.source.file,
-      methodName: record.source.methodName,
-      line: record.source.line,
-      column: record.source.column,
-    },
   }
 }

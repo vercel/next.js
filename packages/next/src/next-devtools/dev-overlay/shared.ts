@@ -13,9 +13,9 @@ import { parseStack } from '../../server/lib/parse-stack'
 import { isConsoleError } from '../shared/console-error'
 import type { CacheIndicatorState } from './cache-indicator'
 import type {
-  RequestInsight,
-  RequestInsightsSnapshot,
-} from '../shared/request-insights'
+  LiveRequestInsight,
+  LiveRequestInsightsSnapshot,
+} from '../../shared/lib/request-insights-live'
 import { readInstantNavCookieState } from './components/instant-navs/instant-nav-cookie'
 import { isBlockingRouteInNavError } from './container/errors'
 import { isDynamicRoute } from '../../shared/lib/router/utils/is-dynamic'
@@ -88,7 +88,7 @@ export interface OverlayState {
   readonly tree: FlightRouterState | null
   readonly theme: 'light' | 'dark' | 'system'
   readonly instantNavs: boolean
-  readonly requestInsights: readonly RequestInsight[]
+  readonly requestInsights: readonly LiveRequestInsight[]
   readonly requestInsightsConfig: Readonly<{
     showInternal: boolean
     verbose: boolean
@@ -268,7 +268,7 @@ interface InstantErrorsClearAction {
 
 interface RequestInsightsSnapshotAction {
   type: typeof ACTION_REQUEST_INSIGHTS_SNAPSHOT
-  snapshot: RequestInsightsSnapshot
+  snapshot: LiveRequestInsightsSnapshot
 }
 
 interface VulnerabilityInsightAction {

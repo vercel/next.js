@@ -889,17 +889,6 @@
   font-size: var(--size-12);
 }
 
-.request-insights-span-name[data-react-source-link] {
-  cursor: pointer;
-}
-
-.request-insights-span-name[data-react-source-link]:hover
-  .request-insights-span-title {
-  color: var(--color-gray-1000);
-  text-decoration: underline;
-  text-underline-offset: 3px;
-}
-
 .request-insights-span-label {
   display: flex;
   align-items: center;

@@ -1,23 +1,28 @@
 import {
   MAX_LIVE_COMPLETED_REQUEST_INSIGHTS,
   MAX_REQUEST_INSIGHT_SPANS,
+  isReactIncompleteSpan,
+  type ReactTimingWarning,
+  type RequestInsightLiveMetadata,
+  type RequestInsightSpan,
   type RequestInsight,
   type RequestInsightDelta,
   type RequestInsightWindowDelta,
 } from './request-insights'
 import { getLatestPageRequestIds } from './request-insights-summary'
 
-export type LiveRequestInsight = RequestInsight & { spanWindowStart?: number }
+export type LiveRequestInsight = RequestInsight &
+  RequestInsightLiveMetadata & { spanWindowStart?: number }
 export type LiveRequestInsightsSnapshot = { requests: LiveRequestInsight[] }
 
 type Cursor = { spanOffset: number; fetchOffset: number }
 const MAX_DELTA_RECORDS = 128
 
 export function createRequestInsightDelta(
-  request: RequestInsight,
+  request: RequestInsight & RequestInsightLiveMetadata,
   spanOffset: number,
   fetchOffset: number
-): RequestInsightDelta {
+): RequestInsightDelta & RequestInsightLiveMetadata {
   const spans = request.spans.slice(spanOffset, spanOffset + MAX_DELTA_RECORDS)
   return {
     ...request,
@@ -33,7 +38,7 @@ export function createRequestInsightDelta(
 
 // The cursor identifies the next absolute span and append-only fetch positions.
 export function* createRequestInsightWindowDeltas(
-  request: RequestInsight,
+  request: RequestInsight & RequestInsightLiveMetadata,
   spanWindowStart: number,
   cursor: Cursor
 ): Generator<RequestInsightWindowDelta> {
@@ -92,6 +97,37 @@ function isPosition(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
 }
 
+function isValidWarning(value: ReactTimingWarning | undefined): boolean {
+  return (
+    value === undefined ||
+    (value !== null &&
+      typeof value === 'object' &&
+      (value.reason === 'transport' || value.reason === 'budget') &&
+      Number.isFinite(value.startTime) &&
+      typeof value.renderId === 'string' &&
+      typeof value.spanId === 'string' &&
+      typeof value.traceId === 'string' &&
+      typeof value.parentSpanId === 'string')
+  )
+}
+
+// Older servers sometimes appended an Incomplete span beyond the completed
+// cap. Keep its old position for replay; new servers carry it as metadata.
+function fitsWireSpanWindow(
+  count: number,
+  completedAt: RequestInsight['completedAt'],
+  last: RequestInsightSpan | undefined,
+  warning: ReactTimingWarning | undefined
+) {
+  return (
+    count <= MAX_REQUEST_INSIGHT_SPANS ||
+    (count === MAX_REQUEST_INSIGHT_SPANS + 1 &&
+      warning === undefined &&
+      Number.isFinite(completedAt) &&
+      isReactIncompleteSpan(last))
+  )
+}
+
 export function isValidRequestInsightsSnapshot(
   snapshot: LiveRequestInsightsSnapshot,
   requireWindow = false
@@ -104,7 +140,8 @@ export function isValidRequestInsightsSnapshot(
         !request ||
         typeof request.requestId !== 'string' ||
         !Array.isArray(request.fetches) ||
-        !Array.isArray(request.spans)
+        !Array.isArray(request.spans) ||
+        !isValidWarning(request.reactTimingWarning)
       )
         return false
       if (!('spanWindowStart' in request)) return !requireWindow
@@ -112,14 +149,19 @@ export function isValidRequestInsightsSnapshot(
       return (
         isPosition(start) &&
         isPosition(start + request.spans.length) &&
-        request.spans.length <= MAX_REQUEST_INSIGHT_SPANS
+        fitsWireSpanWindow(
+          request.spans.length,
+          request.completedAt,
+          request.spans.at(-1),
+          request.reactTimingWarning
+        )
       )
     })
   )
 }
 
 type Update = {
-  request: RequestInsight
+  request: RequestInsight & RequestInsightLiveMetadata
   mode: 'legacy' | 'window'
   start: number
   spanOffset: number
@@ -156,7 +198,8 @@ function normalizeUpdate(
     return
   if (
     window &&
-    (spanOffset + delta.spans.length - start > MAX_REQUEST_INSIGHT_SPANS ||
+    (spanOffset + delta.spans.length - start > MAX_REQUEST_INSIGHT_SPANS + 1 ||
+      !isValidWarning(window.reactTimingWarning) ||
       ('reset' in window &&
         (reset !== true || spanOffset !== start || fetchOffset !== 0)))
   )
@@ -172,6 +215,7 @@ function normalizeUpdate(
       reset: reset === true,
     }
   }
+  if ('reactTimingWarning' in payload) return
   return {
     request: payload,
     mode,
@@ -240,16 +284,24 @@ export function applyRequestInsightsUpdate(
       ? spans.slice(start - previousStart)
       : spans
   const addedSpans = request.spans.slice(end - spanOffset)
+  const warning = request.reactTimingWarning ?? previous?.reactTimingWarning
+  const completedAt = previous?.completedAt ?? request.completedAt
   if (
     mode === 'window' &&
-    keptSpans.length + addedSpans.length > MAX_REQUEST_INSIGHT_SPANS
+    !fitsWireSpanWindow(
+      keptSpans.length + addedSpans.length,
+      completedAt,
+      addedSpans.at(-1) ?? keptSpans.at(-1),
+      warning
+    )
   ) {
     return { kind: 'gap' }
   }
   const insight: LiveRequestInsight = {
     ...request,
     ...(mode === 'window' ? { spanWindowStart: start } : {}),
-    completedAt: previous?.completedAt ?? request.completedAt,
+    completedAt,
+    ...(warning ? { reactTimingWarning: warning } : {}),
     status: previous?.status === 'error' ? 'error' : request.status,
     spans: addedSpans.length ? [...keptSpans, ...addedSpans] : keptSpans,
     fetches:

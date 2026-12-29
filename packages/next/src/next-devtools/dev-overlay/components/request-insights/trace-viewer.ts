@@ -1,9 +1,10 @@
-import type {
-  RequestInsight,
-  RequestInsightFetch,
-  RequestInsightSpan,
+import {
+  REACT_INCOMPLETE_SPAN_TYPE,
+  type ReactTimingWarning,
+  type RequestInsight,
+  type RequestInsightFetch,
+  type RequestInsightSpan,
 } from '../../../shared/request-insights'
-import type { StackFrame } from '../../../shared/stack-frame'
 import { getFetchUrlPresentation } from './fetch-label'
 
 export type TraceItem = {
@@ -17,8 +18,6 @@ export type TraceItem = {
     incompleteReason?: string
     renderId?: string
     environment: string
-    source?: StackFrame
-    componentPath?: string
   }
   category: RequestInsightSpan['category']
   label: string
@@ -47,14 +46,30 @@ export type ReactTimingGroup = {
   awaits: TraceItem[]
 }
 
-export function getReactTimingGroups(items: TraceItem[]): ReactTimingGroup[] {
+export function getReactTimingGroups(
+  items: TraceItem[],
+  warning?: ReactTimingWarning
+): ReactTimingGroup[] {
   const groups = new Map<string, ReactTimingGroup>()
-  const incomplete: TraceItem[] = []
+  const incomplete: Array<{
+    id: string
+    startTime: number
+    renderId?: string
+    incompleteReason?: string
+  }> = []
   for (const item of items) {
     if (!item.reactTiming) continue
-    const { renderId, environment, kind } = item.reactTiming
+    const { renderId, environment, kind, incompleteReason } = item.reactTiming
     if (kind === 'incomplete') {
-      incomplete.push(item)
+      // Older HMR snapshots/frames still represent the warning as a span.
+      if (!warning || warning.renderId !== renderId) {
+        incomplete.push({
+          id: item.id,
+          startTime: item.startTime,
+          renderId,
+          incompleteReason,
+        })
+      }
       continue
     }
     // Older session records have no render ID. Keep those intervals separate
@@ -85,8 +100,15 @@ export function getReactTimingGroups(items: TraceItem[]): ReactTimingGroup[] {
     if (kind === 'component') group.components.push(interval)
     else group.awaits.push(interval)
   }
-  for (const item of incomplete) {
-    const { renderId, incompleteReason } = item.reactTiming!
+  if (warning) {
+    incomplete.push({
+      id: warning.spanId,
+      startTime: warning.startTime,
+      renderId: warning.renderId,
+      incompleteReason: warning.reason,
+    })
+  }
+  for (const { id, startTime, renderId, incompleteReason } of incomplete) {
     let found = false
     for (const group of groups.values()) {
       if (renderId !== undefined && group.renderId === renderId) {
@@ -95,12 +117,12 @@ export function getReactTimingGroups(items: TraceItem[]): ReactTimingGroup[] {
       }
     }
     if (!found) {
-      groups.set(item.id, {
-        id: item.id,
+      groups.set(id, {
+        id,
         renderId,
         incompleteReason,
         environment: '',
-        range: { startTime: item.startTime, durationMs: 0 },
+        range: { startTime, durationMs: 0 },
         components: [],
         awaits: [],
       })
@@ -142,7 +164,6 @@ type UnnestedTraceItem = Omit<TraceItem, 'depth'>
 const FETCH_SPAN_TYPE = 'AppRender.fetch'
 const REACT_COMPONENT_SPAN_TYPE = 'ReactServerComponents.component'
 const REACT_AWAIT_SPAN_TYPE = 'ReactServerComponents.await'
-const REACT_INCOMPLETE_SPAN_TYPE = 'ReactServerComponents.incomplete'
 const LOAD_COMPONENTS_SPAN_TYPE = 'LoadComponents.loadComponents'
 const MIDDLEWARE_SPAN_TYPE = 'Middleware.execute'
 const ATTRIBUTE_LABEL_KEYS = [
@@ -294,12 +315,7 @@ function getSpanTraceItem(
   index: number
 ): UnnestedTraceItem {
   const type = span.attributes?.['next.span_type']
-  const owner = span.attributes?.['next.rsc.owner']
-  const label =
-    getSpanLabel(span) +
-    (type === REACT_AWAIT_SPAN_TYPE && typeof owner === 'string' && owner
-      ? ` · ${owner}`
-      : '')
+  const label = getSpanLabel(span)
   let reactTiming: string | undefined
   let reactTimingKind: NonNullable<TraceItem['reactTiming']>['kind'] | undefined
   if (type === REACT_COMPONENT_SPAN_TYPE) {
@@ -314,41 +330,13 @@ function getSpanTraceItem(
   }
   const environment = span.attributes?.['next.rsc.environment']
   const renderId = span.attributes?.['next.rsc.render_id']
-  const componentPath = span.attributes?.['next.rsc.component_path']
   const outcome = span.attributes?.['next.rsc.outcome']
   const incompleteReason = span.attributes?.['next.rsc.incomplete_reason']
-  const file = span.attributes?.['next.rsc.source.file']
-  const line1 = span.attributes?.['next.rsc.source.line']
-  const column1 = span.attributes?.['next.rsc.source.column']
-  const methodName = span.attributes?.['next.rsc.source.name']
-  let source: StackFrame | undefined
-  if (
-    typeof file === 'string' &&
-    file.length > 0 &&
-    file.length <= 2048 &&
-    typeof line1 === 'number' &&
-    Number.isSafeInteger(line1) &&
-    line1 > 0 &&
-    typeof column1 === 'number' &&
-    Number.isSafeInteger(column1) &&
-    column1 > 0
-  ) {
-    source = {
-      file,
-      line1,
-      column1,
-      methodName: typeof methodName === 'string' ? methodName : '',
-      arguments: [],
-    }
-  }
 
   let reactTimingDetails: TraceItem['reactTiming']
   let fullLabel: string | undefined
   if (reactTiming && reactTimingKind) {
     reactTimingDetails = {
-      source,
-      componentPath:
-        typeof componentPath === 'string' ? componentPath : undefined,
       kind: reactTimingKind,
       incompleteReason:
         typeof incompleteReason === 'string' ? incompleteReason : undefined,
