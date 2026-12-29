@@ -9,7 +9,6 @@ use turbo_tasks_fs::{
 use turbopack_core::{
     asset::AssetContent,
     file_source::FileSource,
-    ident::AssetIdent,
     issue::{Issue, IssueSeverity, IssueStage, StyledString},
     reference_type::ReferenceType,
     resolve::{
@@ -372,6 +371,43 @@ fn is_excluded_server_issuer(lookup_path: &FileSystemPath, next_package: &FileSy
         .any(|dir| rest == *dir || rest.starts_with(&format!("{dir}/")))
 }
 
+/// Builds the virtual CommonJS default-export bridge for `dist/cjs-compat/{subpath}` in a task
+/// keyed only on `(next_package, subpath)`.
+///
+/// `NextClientEsmResolvePlugin::after_resolve` is keyed on `(self, fs_path, lookup_path,
+/// reference_type, request)`. Allocating `FileContent::Content(...).cell()` directly inside
+/// `after_resolve` would produce distinct `FileContent`, `AssetContent`, and `VirtualSource` cells
+/// for different importers of the same bridge (different `lookup_path` or `dist/` vs `dist/esm/`
+/// `fs_path`), resulting in duplicate modules with colliding `AssetIdent`s in `SingleModuleGraph`.
+#[turbo_tasks::function]
+async fn cjs_compat_bridge_source(
+    next_package: FileSystemPath,
+    subpath: RcStr,
+) -> Result<Vc<VirtualSource>> {
+    let compat_path = next_package.join(&format!("dist/cjs-compat/{subpath}"))?;
+    let depth = subpath.matches('/').count() + 1;
+    let rel_prefix = "../".repeat(depth);
+    let esm_request = format!("{rel_prefix}esm/{subpath}");
+    let bridge_code = format!(
+        "var mod = require({esm_request:?});\nvar def = mod.default;\nvar canReuse = (typeof def \
+         === 'function' || (typeof def === 'object' && def !== null)) && (typeof def.__esModule \
+         === 'undefined' || (def.__esModule === true && def.default === def));\nif (canReuse && \
+         Object.isExtensible(def)) {{\nif (typeof def.__esModule === 'undefined') \
+         {{\nObject.defineProperty(def, '__esModule', {{ value: true }});\n}}\nvar keys = \
+         Object.keys(mod);\nfor (var i = 0; i < keys.length; i++) {{\nvar key = keys[i];\nif \
+         (!Object.prototype.hasOwnProperty.call(def, key)) {{\nvar desc = \
+         Object.getOwnPropertyDescriptor(mod, key);\nif (desc) {{\nObject.defineProperty(def, \
+         key, 'get' in desc ? {{ enumerable: true, configurable: true, get: desc.get }} : {{ \
+         enumerable: true, configurable: true, writable: true, value: desc.value \
+         }});\n}}\n}}\n}}\nmodule.exports = def;\n}} else if (canReuse && def.__esModule === \
+         true) {{\nmodule.exports = def;\n}} else {{\nmodule.exports = mod;\n}}\n"
+    );
+    Ok(VirtualSource::new(
+        compat_path,
+        AssetContent::file(FileContent::Content(bridge_code.into()).cell()),
+    ))
+}
+
 #[turbo_tasks::value_impl]
 impl AfterResolvePlugin for NextClientEsmResolvePlugin {
     #[turbo_tasks::plain_function]
@@ -445,35 +481,9 @@ impl AfterResolvePlugin for NextClientEsmResolvePlugin {
             && !is_from_cjs_compat
             && is_cjs_default_interop_subpath(subpath)
         {
-            let compat_path = this
-                .next_package
-                .join(&format!("dist/cjs-compat/{subpath}"))?;
-            let depth = subpath.matches('/').count() + 1;
-            let rel_prefix = "../".repeat(depth);
-            let esm_request = format!("{rel_prefix}esm/{subpath}");
-            let bridge_code = format!(
-                "var mod = require({esm_request:?});\nvar def = mod.default;\nvar canReuse = \
-                 (typeof def === 'function' || (typeof def === 'object' && def !== null)) && \
-                 (typeof def.__esModule === 'undefined' || (def.__esModule === true && \
-                 def.default === def));\nif (canReuse && Object.isExtensible(def)) {{\nif (typeof \
-                 def.__esModule === 'undefined') {{\nObject.defineProperty(def, '__esModule', {{ \
-                 value: true }});\n}}\nvar keys = Object.keys(mod);\nfor (var i = 0; i < \
-                 keys.length; i++) {{\nvar key = keys[i];\nif \
-                 (!Object.prototype.hasOwnProperty.call(def, key)) {{\nvar desc = \
-                 Object.getOwnPropertyDescriptor(mod, key);\nif (desc) \
-                 {{\nObject.defineProperty(def, key, 'get' in desc ? {{ enumerable: true, \
-                 configurable: true, get: desc.get }} : {{ enumerable: true, configurable: true, \
-                 writable: true, value: desc.value }});\n}}\n}}\n}}\nmodule.exports = def;\n}} \
-                 else if (canReuse && def.__esModule === true) {{\nmodule.exports = def;\n}} else \
-                 {{\nmodule.exports = mod;\n}}\n"
-            );
-            let ident = AssetIdent::from_path(compat_path).into_vc();
-            let source = VirtualSource::new_with_ident(
-                ident,
-                AssetContent::file(FileContent::Content(bridge_code.into()).cell()),
-            )
-            .to_resolved()
-            .await?;
+            let source = cjs_compat_bridge_source(this.next_package.clone(), RcStr::from(subpath))
+                .to_resolved()
+                .await?;
             return Ok(Vc::cell(Some(
                 ResolveResult::source(ResolvedVc::upcast(source)).resolved_cell(),
             )));
@@ -489,5 +499,136 @@ impl AfterResolvePlugin for NextClientEsmResolvePlugin {
         }
 
         Ok(Vc::cell(None))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use anyhow::Result;
+    use turbo_rcstr::{RcStr, rcstr};
+    use turbo_tasks::{ResolvedVc, Vc};
+    use turbo_tasks_backend::{BackendOptions, TurboTasksBackend, noop_backing_storage};
+    use turbo_tasks_fs::{DiskFileSystem, FileSystem};
+    use turbopack_core::{
+        reference_type::{
+            CommonJsReferenceSubType, EcmaScriptModulesReferenceSubType, ReferenceType,
+        },
+        resolve::{
+            ResolveResultItem, parse::Request, pattern::Pattern, plugin::AfterResolvePlugin,
+        },
+        source::Source,
+    };
+
+    use super::NextClientEsmResolvePlugin;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_client_esm_resolve_plugin_deduplicates_cjs_compat_bridge_sources() {
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path().canonicalize().unwrap();
+        std::fs::create_dir_all(root.join("node_modules/next/dist/api")).unwrap();
+        std::fs::create_dir_all(root.join("node_modules/next/dist/esm/api")).unwrap();
+        std::fs::write(
+            root.join("node_modules/next/dist/api/script.js"),
+            "module.exports = {};",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("node_modules/next/dist/esm/api/script.js"),
+            "export default function Script() {}",
+        )
+        .unwrap();
+        let root: RcStr = root.to_str().unwrap().into();
+
+        let tt = turbo_tasks::TurboTasks::new(TurboTasksBackend::new(
+            BackendOptions::default(),
+            noop_backing_storage(),
+        ));
+        tt.run_once(async move {
+            #[turbo_tasks::function(operation, root)]
+            async fn verify_dedup(root: RcStr) -> Result<()> {
+                let fs = DiskFileSystem::new(rcstr!("test"), Vc::cell(root));
+                let fs_root = fs.root().owned().await?;
+                let next_package = fs_root.join("node_modules/next")?;
+                let plugin = NextClientEsmResolvePlugin::new(next_package.clone());
+
+                let esm_script = next_package.join("dist/esm/api/script.js")?;
+                let cjs_script = next_package.join("dist/api/script.js")?;
+                let request = Request::parse(Pattern::Constant(rcstr!("next/script")));
+                let cjs_ref = ReferenceType::CommonJs(CommonJsReferenceSubType::Undefined);
+
+                async fn extract_source(
+                    res: Vc<turbopack_core::resolve::ResolveResultOption>,
+                ) -> Result<ResolvedVc<Box<dyn Source>>> {
+                    let result = res.await?.expect("expected bridge resolve result").await?;
+                    match result.primary.first() {
+                        Some((_, ResolveResultItem::Source(source))) => Ok(*source),
+                        other => anyhow::bail!("expected primary Source, got {other:?}"),
+                    }
+                }
+
+                // Two distinct issuers requiring the same `next/script` entrypoint must share the
+                // exact same `VirtualSource` cell identity so `SingleModuleGraph` never sees
+                // duplicate module idents.
+                let from_app = extract_source(plugin.after_resolve(
+                    esm_script.clone(),
+                    fs_root.join("app")?,
+                    cjs_ref.clone(),
+                    request,
+                ))
+                .await?;
+                let from_pkg = extract_source(plugin.after_resolve(
+                    esm_script.clone(),
+                    fs_root.join("node_modules/legacy-cjs-consumer")?,
+                    cjs_ref.clone(),
+                    request,
+                ))
+                .await?;
+                // A direct CJS `next/dist/api/script.js` require must also share the same bridge
+                // cell as an aliased `next/dist/esm/api/script.js` require.
+                let from_cjs_path = extract_source(plugin.after_resolve(
+                    cjs_script.clone(),
+                    fs_root.join("pages")?,
+                    cjs_ref.clone(),
+                    request,
+                ))
+                .await?;
+
+                assert_eq!(from_app, from_pkg);
+                assert_eq!(from_app, from_cjs_path);
+                assert_eq!(
+                    from_app.ident().await?.path,
+                    next_package.join("dist/cjs-compat/api/script.js")?
+                );
+
+                // The bridge's own `require("../esm/api/script.js")` must bypass bridge creation.
+                let from_bridge = plugin
+                    .after_resolve(
+                        esm_script.clone(),
+                        next_package.join("dist/cjs-compat/api")?,
+                        cjs_ref,
+                        request,
+                    )
+                    .await?;
+                assert!(from_bridge.is_none());
+
+                // ESM imports canonicalize `dist/api/script.js` directly to
+                // `dist/esm/api/script.js` without creating a bridge.
+                let esm_canonical = extract_source(plugin.after_resolve(
+                    cjs_script,
+                    fs_root.join("app")?,
+                    ReferenceType::EcmaScriptModules(EcmaScriptModulesReferenceSubType::Undefined),
+                    request,
+                ))
+                .await?;
+                assert_eq!(esm_canonical.ident().await?.path, esm_script);
+
+                Ok(())
+            }
+
+            verify_dedup(root).read_strongly_consistent().await?;
+            Ok(())
+        })
+        .await
+        .unwrap();
     }
 }
