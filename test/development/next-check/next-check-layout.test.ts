@@ -128,7 +128,7 @@ describe('next check layout', () => {
     const result = await check('/clock', '--width', '390')
 
     expect(result.cliOutput).toMatch(
-      /INFO +layout +Nothing moved while this check looked\. At 390 px wide the page never stopped changing/
+      /INFO +layout +Nothing moved while this check looked\. At 390 px wide the page had not finished loading/
     )
   }, 240_000)
 

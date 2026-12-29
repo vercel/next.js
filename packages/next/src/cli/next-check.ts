@@ -25,6 +25,7 @@ import {
 } from './next-check-instant'
 import { randomBytes } from 'node:crypto'
 import { spawn, spawnSync, type ChildProcess } from 'child_process'
+import { stripVTControlCharacters } from 'util'
 import { NEXT_REQUEST_ID_HEADER } from '../client/components/app-router-headers'
 import type { DevValidationStatus } from '../server/mcp/tools/next-instance-error-state'
 import { readLockfileContent, parseDevServerInfo } from '../build/lockfile'
@@ -155,7 +156,7 @@ type RouteResult = {
   layout?: Moved[]
   /** What a navigation to the page shows right away, with Cache Components. */
   instant?: Instant
-  /** The window widths at which the page never stopped changing. */
+  /** The window widths at which the page had not finished loading. */
   layoutUnsettled?: number[]
 }
 
@@ -522,6 +523,8 @@ async function checkRoutes(
     ).map(errorKey)
   )
 
+  const serverLog = path.join(distDir, 'logs', 'next-development.log')
+  const logged = existsSync(serverLog) ? statSync(serverLog).size : 0
   const results: RouteResult[] = []
   // Pages that called `notFound()` after their shell had been sent.
   const notFoundPages = new Set<RouteResult>()
@@ -676,15 +679,30 @@ async function checkRoutes(
   // libraries) says nothing about the app: its pass is not run, like having
   // no browser at all.
   const browserState: { error?: string } = {}
-  if (browser && pages.length && runs(only, 'browser')) {
-    const logFile = path.join(distDir, 'logs', 'next-development.log')
-    for (let i = 0; i < pages.length; i += MAX_CONCURRENCY) {
-      const group = pages.slice(i, i + MAX_CONCURRENCY)
+  // The server already says why these fail. A browser would only repeat it,
+  // and the answer would come later.
+  const failing = new Set(
+    errors.serverErrors?.map(({ requestId }) => requestId)
+  )
+  const explained = new Set(
+    requests
+      .filter(
+        ({ result, requestId }) =>
+          (result.status ?? 0) >= 500 &&
+          (failing.has(requestId) || (errors.buildErrors ?? []).length > 0)
+      )
+      .map(({ result }) => result)
+  )
+  const toOpen = pages.filter((result) => !explained.has(result))
+  const openInBrowser = async () => {
+    if (!browser || !toOpen.length || !runs(only, 'browser')) return
+    for (let i = 0; i < toOpen.length; i += MAX_CONCURRENCY) {
+      const group = toOpen.slice(i, i + MAX_CONCURRENCY)
       const findings = await checkInBrowser(
         browser,
         devServerUrl,
         group.map((result) => withBasePath(result.path ?? result.route)),
-        logFile
+        serverLog
       ).catch((error: Error) => {
         if (browser.failure) {
           browserState.error = browser.failure.message
@@ -733,6 +751,59 @@ async function checkRoutes(
       ],
     }
   }
+  const watchLayout = async () => {
+    if (!browser || !runs(only, 'layout')) return
+    // Requests for one path at the same time share a response in development,
+    // and only one of the pages then gets what was held back.
+    const turns = new Map<string, Promise<unknown>>()
+    const inTurn = (url: URL, open: () => Promise<boolean>) => {
+      const turn = (turns.get(url.pathname) ?? Promise.resolve()).then(open)
+      turns.set(
+        url.pathname,
+        turn.catch(() => {})
+      )
+      return turn
+    }
+    const visits = toOpen
+      // The not-found page takes the place of the whole page.
+      .filter((result) => !notFoundPages.has(result))
+      .flatMap((result) => {
+        result.layout = []
+        return widths.map((width) => ({ result, width }))
+      })
+    const seen = new Map<(typeof visits)[0], Moved[]>()
+    await inBatches(visits, async (visit) => {
+      const { result, width } = visit
+      if (browserState.error !== undefined) return
+      const url = new URL(
+        withBasePath(result.path ?? result.route),
+        devServerUrl
+      )
+      try {
+        const { moved, settled } = await checkLayout(
+          browser,
+          url,
+          width,
+          app.cacheComponents,
+          distDir,
+          (open) => inTurn(url, open)
+        )
+        seen.set(visit, moved)
+        if (!settled) (result.layoutUnsettled ??= []).push(width)
+      } catch (error) {
+        if (!browser.failure) throw error
+        browserState.error = browser.failure.message
+      }
+    })
+    for (const visit of visits) {
+      if (seen.has(visit)) visit.result.layout?.push(...seen.get(visit)!)
+      else delete visit.result.layout
+    }
+    for (const { layoutUnsettled } of toOpen)
+      layoutUnsettled?.sort((a, b) => widths.indexOf(a) - widths.indexOf(b))
+  }
+  // Both open the pages, and neither changes what the other sees.
+  await Promise.all([openInBrowser(), watchLayout()])
   {
     const seen = new Set(errors.serverErrors?.map(errorKey))
     errors = {
@@ -744,42 +815,6 @@ async function checkRoutes(
         ...(errors.serverErrors ?? []),
       ],
     }
-  }
-  // On its own after the errors are read: a page that fails has them already,
-  // and loading it again here would only repeat them.
-  if (browser && runs(only, 'layout')) {
-    await inBatches(pages, async (result) => {
-      // The not-found page takes the place of the whole page.
-      if (notFoundPages.has(result)) return
-      const url = new URL(
-        withBasePath(result.path ?? result.route),
-        devServerUrl
-      )
-      const found: Moved[] = []
-      const unsettled: number[] = []
-      // One width after another: the dev server delivers what was held back
-      // to one of the pages that wait for the same path.
-      for (const width of widths) {
-        if (browserState.error !== undefined) return
-        try {
-          const { moved, settled } = await checkLayout(
-            browser,
-            url,
-            width,
-            app.cacheComponents,
-            distDir
-          )
-          found.push(...moved)
-          if (!settled) unsettled.push(width)
-        } catch (error) {
-          if (!browser.failure) throw error
-          browserState.error = browser.failure.message
-          return
-        }
-      }
-      result.layout = found
-      if (unsettled.length > 0) result.layoutUnsettled = unsettled
-    })
   }
   // The pages to look for a link on: the one that was named, or the home page
   // and the others that are checked.
@@ -1000,11 +1035,18 @@ async function checkRoutes(
     }
   }
 
-  const buildErrors = (errors.buildErrors ?? []).map((e) => e.message)
+  const buildErrors = (errors.buildErrors ?? []).map((e) =>
+    // The compiler colors its code frame, whoever reads it.
+    stripVTControlCharacters(e.message)
+      .replace(/\n\s*\n(\s*\n)+/g, '\n\n')
+      .trim()
+  )
   const configErrors = errors.configErrors ?? []
+  const logPath = path.relative(process.cwd(), serverLog)
+  const loggedError = firstErrorIn(serverLog, logged)
   for (const result of results) {
     // What failed before the page could run, such as a module that is not
-    // found, is only in the log.
+    // found, is only in the log. It does not say which page that was.
     if (
       !result.errors.some((e) => e.source !== 'browser') &&
       result.status !== null &&
@@ -1012,7 +1054,12 @@ async function checkRoutes(
     ) {
       result.errors.push({
         name: 'Error',
-        message: `The page failed, and the server recorded no error for it. Its log may say why: ${path.relative(process.cwd(), path.join(distDir, 'logs', 'next-development.log'))}`,
+        message:
+          buildErrors.length > 0
+            ? 'The page failed: the code does not compile.'
+            : loggedError === undefined
+              ? `The page failed, and the server recorded no error for it. Its log may say why: ${logPath}`
+              : `The page failed before it ran. The server's log has this from the same time: ${loggedError} (${logPath})`,
       })
     }
     result.outcome = outcomeOf(result)
@@ -1786,6 +1833,21 @@ function readFrom(file: string, offset: number): string {
   }
 }
 
+/** The first line of the first error that a server log gained after `offset`. */
+function firstErrorIn(logFile: string, offset: number): string | undefined {
+  if (!existsSync(logFile)) return undefined
+  for (const line of readFrom(logFile, offset).split('\n')) {
+    try {
+      const { source, level, message } = JSON.parse(line)
+      if (source !== 'Server' || level !== 'ERROR') continue
+      return stripVTControlCharacters(String(message))
+        .replace(/^\s*⨯\s*/, '')
+        .split('\n')[0]
+    } catch {}
+  }
+  return undefined
+}
+
 /**
  * Stops the dev server the check started. `next dev` runs its server in a
  * child of its own: on Windows killing the parent leaves that child running
@@ -2024,6 +2086,13 @@ function printResult(
       print(`To see its result, run: ${command('errors', [opened])}`, 4)
     if (r.rendering) row('INFO', 'rendering', RENDERINGS[r.rendering])
 
+    if (result.browser === 'checked' && !r.browser && (r.status ?? 0) >= 500)
+      row(
+        'INFO',
+        'browser',
+        'Not opened in the browser: the page fails on the server.',
+        r.route
+      )
     if (result.browser === 'checked' && r.browser) {
       const browserErrors = r.errors.filter((e) => e.source === 'browser')
       const consoleWarnings = r.warnings ?? []
@@ -2057,7 +2126,7 @@ function printResult(
         moved.length > 0
           ? 'Content moves while the page loads.'
           : r.layoutUnsettled
-            ? `Nothing moved while this check looked. At ${r.layoutUnsettled.join(' and ')} px wide the page never stopped changing, so what moves later is not known.`
+            ? `Nothing moved while this check looked. At ${r.layoutUnsettled.join(' and ')} px wide the page had not finished loading when this check stopped, so what moves later is not known.`
             : `Nothing moves while the page loads, at ${widths.join(' and ')} px wide.`,
         r.route
       )
