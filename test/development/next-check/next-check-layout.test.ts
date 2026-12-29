@@ -79,14 +79,56 @@ describe('next check layout', () => {
 
     expect(result.code).toBe(0)
     expect(result.cliOutput).toContain(
-      'is 30 px wide, the content <span#badge> "3 notes" is 90 px wide. This moves <button#menu> "Menu" in Page 60 px right.'
+      'is 30 px wide, the content <span#badge> "3 notes" is 90 px wide. Moves <button#menu> "Menu" in Page 60 px right.'
     )
     // No boundary to name: the element that grew, where it is written.
     expect(result.cliOutput).toMatch(
-      /<div#banner> "Back online" in Banner \(app[\\/]grows[\\/]page\.tsx:\d+\)\n +In a window 390 px wide, it went from 10 to 50 px high\. This moves <h1> "Status" in Page 40 px down\./
+      /<div#banner> "Back online" in Banner \(app[\\/]grows[\\/]page\.tsx:\d+\)\n +At 390 px wide: it went from 10 to 50 px high\. Moves <h1> "Status" in Page 40 px down\./
     )
     expect(result.cliOutput).toContain(
-      '2 warnings: layout on /sideways, layout on /grows.'
+      'Warnings: layout on /sideways, layout on /grows.'
+    )
+  }, 240_000)
+
+  it('names what moved everything, not what arrived with it', async () => {
+    const result = await check('/together', '--width', '390', '--json')
+    const [together] = JSON.parse(result.cliOutput).routes
+
+    // The list beside the heading grew at the same time, and moved itself.
+    expect(together.layout).toEqual([
+      expect.objectContaining({
+        causes: [
+          expect.objectContaining({
+            element: expect.stringContaining('<div#banner>'),
+          }),
+        ],
+        elements: expect.arrayContaining([
+          expect.objectContaining({
+            element: expect.stringContaining('<h1>'),
+            down: 40,
+          }),
+          expect.objectContaining({
+            element: expect.stringContaining('<section#list>'),
+            down: 40,
+          }),
+        ]),
+      }),
+    ])
+  }, 240_000)
+
+  it('reports what moves and comes back', async () => {
+    const result = await check('/returns', '--width', '390')
+
+    expect(result.cliOutput).toMatch(
+      /<h1> "Status" in Page 40 px down and back/
+    )
+  }, 240_000)
+
+  it('does not say that nothing moves on a page that never stops changing', async () => {
+    const result = await check('/clock', '--width', '390')
+
+    expect(result.cliOutput).toMatch(
+      /INFO +layout +Nothing moved while this check looked\. At 390 px wide the page never stopped changing/
     )
   }, 240_000)
 
@@ -94,10 +136,10 @@ describe('next check layout', () => {
     const result = await check('/phone', '--width', '700', '--width', '1000')
     expect(result.code).toBe(0)
     expect(result.cliOutput).toMatch(
-      /WARNING +layout .*\n +<Suspense> in Page \(app[\\/]phone[\\/]page\.tsx:\d+\)\n +In a window 700 px wide, the fallback <div> "Loading notes" is \d+ px high, the content <div#notes> .* is \d+ px high\. This moves <button#save> "Save" in Page 20 px down/
+      /WARNING +layout .*\n +<Suspense> in Page \(app[\\/]phone[\\/]page\.tsx:\d+\)\n +At 700 px wide: the fallback <div> "Loading notes" is \d+ px high, the content <div#notes> .* is \d+ px high\. Moves <button#save> "Save" in Page 20 px down/
     )
     expect(result.cliOutput).toContain('Give the fallback the size')
-    expect(result.cliOutput).not.toContain('1000 px wide')
+    expect(result.cliOutput).not.toContain('1000 px')
 
     const wrong = await check('/phone', '--width', 'wide')
     expect(wrong.code).toBe(2)

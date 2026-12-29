@@ -788,8 +788,8 @@ Checks:
              what that waits for. It describes the page, and is never an error.
              Needs no build: what is not prefetched is held back on the dev server.
              To keep it as a test, use instant() from @next/playwright.
-  requests   What the page fetches on the server, which of it waits for another fetch,
-             and which is fetched again on a second visit instead of cached.
+  requests   What the page fetches on the server, how long it takes and what starts
+             after what. When named, also what a second visit fetches again.
              Needs experimental.agentVerification or requestInsights in next.config.
   lint       The project's own ESLint, on every file, and the React and Next.js rules
              that comments turn off. Takes no paths.

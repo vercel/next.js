@@ -81,7 +81,7 @@ describe('next check', () => {
     )
     // The result ends with every error in one place.
     expect(result.cliOutput.trim()).toMatch(
-      /^Checked 5 of 6 pages\. Not checked: \/users\/\[id\]\. 2 errors: errors on \/blocking, errors on \/throws\./m
+      /^Checked 5 of 6 pages\. Not checked: \/users\/\[id\]\. Errors: errors on \/blocking, errors on \/throws\./m
     )
     // Each finding names the one command to run after it is fixed, and
     // nothing asks for the whole check again.
@@ -463,7 +463,7 @@ describe('next check', () => {
       /^\/feed {2}405\. Not checked: it answers 405 to a GET request/m
     )
     expect(result.cliOutput).toMatch(
-      /^Checked 1 of 3 pages\. Not checked: \/moved, \/feed\. No errors\./m
+      /^Checked 1 of 3 pages\. Not checked: \/moved, \/feed\. No errors or warnings\./m
     )
   })
 
