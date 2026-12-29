@@ -1,0 +1,20 @@
+diff --git a/dist/index.edge.js b/dist/index.edge.js
+index 84b609edd34f59b431379f3dfdc7698d7f62dd18..db15063fa01c4e3701493b72f34740311b3f1b19 100644
+--- a/dist/index.edge.js
++++ b/dist/index.edge.js
+@@ -19759,14 +19759,7 @@ var Zr;
+ async function kS() {
+   if (Zr !== void 0)
+     return Zr;
+-  if (typeof window < "u")
+-    return Zr = null, null;
+-  try {
+-    let t = await new Function("s", "return import(s)")("node:dns/promises");
+-    return Zr = (n, r) => t.lookup(n, r), Zr;
+-  } catch {
+-    return Zr = null, null;
+-  }
++  return Zr = null, null;
+ }
+ async function MS(e, t) {
+   vS(e);

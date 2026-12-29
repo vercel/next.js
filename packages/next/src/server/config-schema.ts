@@ -313,6 +313,22 @@ export const experimentalSchema = {
   appNavFailHandling: z.boolean().optional(),
   parallelRouteMetadata: z.boolean().optional(),
   coldCacheBadge: z.boolean().optional(),
+  imageResponseLegacyCompatibility: z
+    .union([
+      z.literal(false),
+      z.strictObject({
+        display: z.enum(['flex', 'browser']).optional(),
+        boxSizing: z.enum(['border-box', 'content-box']).optional(),
+        position: z.enum(['relative', 'static']).optional(),
+        borderStyle: z.enum(['solid', 'none']).optional(),
+        flexShrink: z.union([z.literal(0), z.literal(1)]).optional(),
+        minSize: z.union([z.literal(0), z.literal('auto')]).optional(),
+        alignContent: z.enum(['flex-start', 'normal']).optional(),
+        svgSize: z.enum(['viewBox', 'browser']).optional(),
+        svgAspectRatio: z.enum(['stretch', 'preserve']).optional(),
+      }),
+    ])
+    .optional(),
   preloadEntriesOnStart: z.boolean().optional(),
   allowedRevalidateHeaderKeys: z.array(z.string()).optional(),
   staleTimes: z

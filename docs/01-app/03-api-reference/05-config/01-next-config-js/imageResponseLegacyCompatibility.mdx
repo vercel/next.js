@@ -1,0 +1,142 @@
+---
+title: imageResponseLegacyCompatibility
+description: Configure legacy Satori layout compatibility defaults for ImageResponse.
+version: experimental
+related:
+  title: Related
+  description: Learn more about generating images with ImageResponse.
+  links:
+    - app/api-reference/functions/image-response
+---
+
+{/* The content of this doc is shared between the app and pages router. You can use the `<PagesOnly>Content</PagesOnly>` component to add content that is specific to the Pages Router. Any shared content should not be wrapped in a component. */}
+
+`experimental.imageResponseLegacyCompatibility` controls which legacy Satori layout behaviors [`ImageResponse`](/docs/app/api-reference/functions/image-response) enables by default. See the [Satori Legacy Compatibility documentation](https://github.com/vercel/satori#legacy-compatibility) for background on these layout changes.
+
+By default, Next.js enables all legacy Satori compatibility options so existing images keep their layout. The default behavior will change to Satori's browser-like defaults in Next.js 17. Set `imageResponseLegacyCompatibility` to `false` to opt into all of Satori's browser-like layout defaults now, or pass an object to override individual options.
+
+```ts filename="next.config.ts" highlight={5} switcher
+import type { NextConfig } from 'next'
+
+const nextConfig: NextConfig = {
+  experimental: {
+    imageResponseLegacyCompatibility: false,
+  },
+}
+
+export default nextConfig
+```
+
+```js filename="next.config.js" highlight={4} switcher
+/** @type {import('next').NextConfig} */
+const nextConfig = {
+  experimental: {
+    imageResponseLegacyCompatibility: false,
+  },
+}
+
+module.exports = nextConfig
+```
+
+## Reference
+
+`experimental.imageResponseLegacyCompatibility` accepts either `false` (disables all legacy compatibility options) or an object with any subset of Satori's [`legacyCompatibility`](https://github.com/vercel/satori#legacy-compatibility) options. Any omitted option keeps its Next.js legacy default.
+
+<div style={{ overflowX: 'auto', width: '100%' }}>
+
+| Option           | Default (legacy) | Browser-like value | Description                                                                                                                |
+| ---------------- | ---------------- | ------------------ | -------------------------------------------------------------------------------------------------------------------------- |
+| `display`        | `'flex'`         | `'browser'`        | Defaults elements to `display: flex` (and treats `block` as `flex`), or uses browser defaults (`block` for `<div>`, etc.). |
+| `boxSizing`      | `'border-box'`   | `'content-box'`    | Initial value of `boxSizing` (also applies to image sizes).                                                                |
+| `position`       | `'relative'`     | `'static'`         | Initial value of `position`. With `'relative'`, every element is positioned and painted in document order.                 |
+| `borderStyle`    | `'solid'`        | `'none'`           | Initial value of `borderStyle`. With `'solid'`, borders with a width or color render without an explicit style.            |
+| `flexShrink`     | `0`              | `1`                | Initial value of `flexShrink`. With `0`, flex items keep their size when overflowing their container.                      |
+| `minSize`        | `0`              | `'auto'`           | Behavior of `minWidth: auto` and `minHeight: auto` on flex items (`0` allows shrinking below min-content size).            |
+| `alignContent`   | `'flex-start'`   | `'normal'`         | Initial value of `alignContent` for wrapping flex containers.                                                              |
+| `svgSize`        | `'viewBox'`      | `'browser'`        | Sizing of inline `<svg>` elements without explicit dimensions (`viewBox` size vs container width with `viewBox` ratio).    |
+| `svgAspectRatio` | `'stretch'`      | `'preserve'`       | Fits inline `<svg>` `viewBox` by stretching to the box or respecting `preserveAspectRatio`.                                |
+
+</div>
+
+> **Good to know**:
+>
+> - The default behavior will change in Next.js 17 to use Satori's browser-like defaults (`imageResponseLegacyCompatibility: false`).
+> - An `experimental.imageResponse` option passed directly to `new ImageResponse(element, options)` takes precedence over `experimental.imageResponseLegacyCompatibility`.
+> - These options correspond to Satori's `legacyCompatibility` flags, which exist to ease upgrades and may change or be removed in future versions.
+
+## Examples
+
+### Opting into individual options
+
+Pass an object to adopt specific browser-like defaults incrementally while keeping legacy behavior for all other options.
+
+```ts filename="next.config.ts" highlight={5-8} switcher
+import type { NextConfig } from 'next'
+
+const nextConfig: NextConfig = {
+  experimental: {
+    imageResponseLegacyCompatibility: {
+      display: 'browser',
+      boxSizing: 'content-box',
+    },
+  },
+}
+
+export default nextConfig
+```
+
+```js filename="next.config.js" highlight={4-7} switcher
+/** @type {import('next').NextConfig} */
+const nextConfig = {
+  experimental: {
+    imageResponseLegacyCompatibility: {
+      display: 'browser',
+      boxSizing: 'content-box',
+    },
+  },
+}
+
+module.exports = nextConfig
+```
+
+### Overriding per `ImageResponse`
+
+Pass `experimental.imageResponse` in `ImageResponse` options to override the `next.config.js` setting for a single route (pass an object to override individual options, or `false` to opt into all browser-like defaults).
+
+```tsx filename="app/opengraph-image.tsx" highlight={11-13} switcher
+import { ImageResponse } from 'next/og'
+
+export default function Image() {
+  return new ImageResponse(
+    <div style={{ width: '100%', height: '100%', background: 'white' }}>
+      Hello
+    </div>,
+    {
+      width: 1200,
+      height: 630,
+      experimental: {
+        imageResponse: { display: 'browser' },
+      },
+    }
+  )
+}
+```
+
+```jsx filename="app/opengraph-image.js" highlight={11-13} switcher
+import { ImageResponse } from 'next/og'
+
+export default function Image() {
+  return new ImageResponse(
+    <div style={{ width: '100%', height: '100%', background: 'white' }}>
+      Hello
+    </div>,
+    {
+      width: 1200,
+      height: 630,
+      experimental: {
+        imageResponse: { display: 'browser' },
+      },
+    }
+  )
+}
+```

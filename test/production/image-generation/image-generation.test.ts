@@ -4,12 +4,6 @@ describe('image-generation', () => {
   describe('production mode', () => {
     const { next, isNextStart } = nextTestSetup({
       files: __dirname,
-      dependencies: {
-        // Pin instead of floating to `latest`: a fresh `@vercel/og` release
-        // pulls a `satori` version that is still inside the `minimumReleaseAge`
-        // window and fails the fixture install.
-        '@vercel/og': '1.0.1',
-      },
     })
 
     if (!isNextStart) {

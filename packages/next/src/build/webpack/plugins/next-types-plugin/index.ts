@@ -359,7 +359,7 @@ function createServerDefinitions() {
     export { userAgent } from 'next/dist/server/web/spec-extension/user-agent'
     export { URLPattern } from 'next/dist/compiled/@edge-runtime/primitives/url'
     export { ImageResponse } from 'next/dist/server/web/spec-extension/image-response'
-    export type { ImageResponseOptions } from 'next/dist/compiled/@vercel/og/types'
+    export type { ImageResponseOptions } from 'next/dist/server/og/image-response'
     export { after } from 'next/dist/server/after'
     export { connection } from 'next/dist/server/request/connection'
   }

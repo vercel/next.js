@@ -28,6 +28,9 @@ new ImageResponse(
     }[]
     debug?: boolean = false
     renderer?: 'resvg' | 'sharp' = 'resvg'
+    experimental?: {
+      imageResponse?: LegacyCompatibilityOptions | false
+    }
 
     // Options that will be passed to the HTTP response
     status?: number = 200
@@ -38,6 +41,8 @@ new ImageResponse(
 ```
 
 The default renderer is `resvg`. The `sharp` renderer is only available in the Node.js runtime, requires the `sharp` package to be installed, and falls back to `resvg` when it is not. The Edge runtime always uses `resvg`. Do not use `sharp` when image sources are user-controlled, since it rasterizes untrusted SVG through native libraries. Switching to `sharp` is otherwise valid when you need to match its output, which can differ slightly from `resvg`.
+
+By default, `ImageResponse` enables all of Satori's [`legacyCompatibility`](https://github.com/vercel/satori#legacy-compatibility) layout options to preserve existing layouts. This default behavior will change to Satori's browser-like defaults in Next.js 17. Use `experimental.imageResponse` to override individual options (or pass `false` for all browser-like defaults) per image, or configure app-wide defaults with [`experimental.imageResponseLegacyCompatibility`](/docs/app/api-reference/config/next-config-js/imageResponseLegacyCompatibility).
 
 > Examples are available in the [Vercel OG Playground](https://og-playground.vercel.app/).
 
