@@ -16,6 +16,8 @@ function resolveSWCOptions(
   compilerOptions: RelevantCompilerOptions
 ): SWCOptions {
   return {
+    // We pass a filename, which would make SWC load the project's `.swcrc`.
+    swcrc: false,
     jsc: {
       parser: {
         syntax: 'typescript',
@@ -130,7 +132,11 @@ async function handleCJS({
     // resulting loading Development React on Production
     const { loadBindings } = require('../swc') as typeof import('../swc')
     const bindings = await loadBindings()
-    const { code } = await bindings.transform(nextConfigString, swcOptions)
+    const { code } = await bindings.transform(nextConfigString, {
+      ...swcOptions,
+      // SWC writes imports that match `paths` relative to this file.
+      filename: nextConfigPath,
+    })
 
     // register require hook only if require exists
     if (code.includes('require(')) {
