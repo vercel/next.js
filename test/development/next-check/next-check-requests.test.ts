@@ -77,13 +77,21 @@ describe('next check requests', () => {
       /requests +3 fetches while it rendered, \d+\S* m?s\. A second visit makes 2 of them again\./
     )
     expect(cliOutput).toMatch(
-      new RegExp(`GET ${apiUrl}/session, on every visit\n`)
+      new RegExp(`GET ${apiUrl}/session, made again on the second visit\n`)
     )
     expect(cliOutput).toMatch(
-      new RegExp(`GET ${apiUrl}/orders, on every visit, once .* had answered`)
+      new RegExp(
+        `GET ${apiUrl}/orders, made again on the second visit, started after .* answered`
+      )
     )
     expect(cliOutput).toMatch(
-      new RegExp(`GET ${apiUrl}/rooms, cached after the first, once`)
+      new RegExp(`GET ${apiUrl}/rooms, read from the cache, started after`)
+    )
+
+    // It is one more render of the page, so not in the check of everything.
+    const all = await next.runCommand(['check', '/orders'])
+    expect(all.cliOutput).toMatch(
+      /requests +3 fetches while it rendered, \d+\S* m?s\.\n/
     )
 
     const json = await next.runCommand([

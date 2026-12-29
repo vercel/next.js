@@ -17,11 +17,13 @@ type PageFetch = {
   /** Absent when it got no response. */
   status?: number
   /**
-   * Whether a second request for the page made it again, or was answered from
-   * the cache. Absent when there was no second request to compare with.
+   * Whether a second request for the page made it again. `false` can be caching
+   * or a page that did not ask for it. Absent when there was no second request.
    */
   again?: boolean
-  /** The fetch that had to answer before this one started. */
+  /** Set when Next.js recorded that one of the requests read it from the cache. */
+  cached?: true
+  /** The last fetch that had answered when this one started. */
   after?: string
 }
 
@@ -77,6 +79,11 @@ export function describePageRequests(
   const repeated = (second?.fetches ?? [])
     .filter(({ cacheStatus }) => cacheStatus !== CACHED)
     .map(keyOf)
+  const hits = new Set(
+    [...first.fetches, ...(second?.fetches ?? [])]
+      .filter(({ cacheStatus }) => cacheStatus === CACHED)
+      .map(keyOf)
+  )
   const made = [...first.fetches].sort(
     (a, b) => (a.startTime ?? 0) - (b.startTime ?? 0)
   )
@@ -106,6 +113,7 @@ export function describePageRequests(
         durationMs: Math.round(each.durationMs ?? 0),
         ...(each.statusCode && { status: each.statusCode }),
         ...(second && { again: at !== -1 }),
+        ...(hits.has(keyOf(each)) && { cached: true as const }),
         ...(before && { after: keyOf(before) }),
       }
     }),
@@ -140,16 +148,22 @@ export function printableRequests({ fetches }: PageRequests): {
       ...fetches
         .slice(0, FETCH_LINES)
         .map(
-          ({ method, url, durationMs, status, again: repeats, after }, index) =>
+          (
+            { method, url, durationMs, status, again: repeats, cached, after },
+            index
+          ) =>
             [
               `${formatDuration(durationMs)}  ${method} ${url}`,
               status !== undefined && status >= 400 && `answered ${status}`,
               // Only when they differ: the summary has said it otherwise.
               again > 0 &&
                 again < fetches.length &&
-                (repeats ? 'on every visit' : 'cached after the first'),
+                (repeats
+                  ? 'made again on the second visit'
+                  : !cached && 'not made on the second visit'),
+              cached && 'read from the cache',
               after !== undefined &&
-                `once ${index > 0 && after === `${fetches[index - 1].method} ${fetches[index - 1].url}` ? 'the one above' : after} had answered`,
+                `started after ${index > 0 && after === `${fetches[index - 1].method} ${fetches[index - 1].url}` ? 'the one above' : after} answered`,
             ]
               .filter(Boolean)
               .join(', ')

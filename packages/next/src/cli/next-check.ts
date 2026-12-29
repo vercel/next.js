@@ -956,11 +956,13 @@ async function checkRoutes(
     const recorded = await readRequests(devServerUrl)
     requestsRecorded = recorded !== undefined
     // A second request for the pages that fetched something says what of it is
-    // cached. Not for one that failed: it would report its errors twice.
+    // made again. It renders the page once more, so only when that was asked
+    // for. Not for one that failed: it would report its errors twice.
     const second = new Map<RouteResult, string>()
     await Promise.all(
       requests.map(async ({ result, requestId }) => {
         if (
+          only !== 'requests' ||
           !documents.has(result) ||
           result.errors.length > 0 ||
           !recorded?.get(requestId)?.fetches.length
