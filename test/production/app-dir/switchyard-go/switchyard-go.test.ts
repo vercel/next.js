@@ -237,7 +237,7 @@ describe('switchyard-go', () => {
 
   // With Switchyard on, a request whose route.go worker is running goes to
   // it directly, and the response is compressed by gzhttp, whose choices
-  // differ from Node's middleware in places (listed in switchyard/compress.go).
+  // differ from Node's middleware in places (listed in switchyard/httpserver/compress.go).
   const direct = process.env[SWITCHYARD_ENV] === '1'
   /** Every Vary line, joined as one value. */
   function vary(res: RawResponse): string | undefined {

@@ -2468,17 +2468,44 @@ impl TurboTasksBackend {
                 // We copy to outdated which allows us to detect when we drop a dependency, but we
                 // keep existing dependencies in place to avoid redoing the
                 // dependency registration work if we re-read them
-                let cell_dependencies = task.iter_cell_dependencies().collect();
-                task.set_outdated_cell_dependencies(cell_dependencies);
-                let cell_dependencies_keyed = task.iter_cell_dependencies_keyed().collect();
-                task.set_outdated_cell_dependencies_keyed(cell_dependencies_keyed);
-
-                let outdated_output_dependencies = task.iter_output_dependencies().collect();
-                task.set_outdated_output_dependencies(outdated_output_dependencies);
-
-                let outdated_collectibles_dependencies =
-                    task.iter_collectibles_dependencies().collect();
-                task.set_outdated_collectibles_dependencies(outdated_collectibles_dependencies);
+                //
+                // An empty copy is left out rather than stored: storing it adds a lazy field, and
+                // so reallocates the task's lazy fields, on every execution. Most tasks have no
+                // keyed or collectibles dependencies, and many have no output dependencies. A
+                // missing outdated set reads as empty. A stale one, left by an execution that
+                // didn't complete, is removed.
+                macro_rules! make_outdated {
+                    ($iter:ident, $set:ident, $take:ident) => {{
+                        let mut dependencies = task.$iter().peekable();
+                        if dependencies.peek().is_some() {
+                            let dependencies = dependencies.collect();
+                            task.$set(dependencies);
+                        } else {
+                            drop(dependencies);
+                            task.$take();
+                        }
+                    }};
+                }
+                make_outdated!(
+                    iter_cell_dependencies,
+                    set_outdated_cell_dependencies,
+                    take_outdated_cell_dependencies
+                );
+                make_outdated!(
+                    iter_cell_dependencies_keyed,
+                    set_outdated_cell_dependencies_keyed,
+                    take_outdated_cell_dependencies_keyed
+                );
+                make_outdated!(
+                    iter_output_dependencies,
+                    set_outdated_output_dependencies,
+                    take_outdated_output_dependencies
+                );
+                make_outdated!(
+                    iter_collectibles_dependencies,
+                    set_outdated_collectibles_dependencies,
+                    take_outdated_collectibles_dependencies
+                );
             }
 
             // `connect_child` looks up every child the execution connects in the previous

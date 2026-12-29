@@ -21,12 +21,16 @@ export class ResponseAborted extends Error {
  * If the `close` event is fired before the `finish` event, then we'll send the
  * `abort` signal.
  */
-export function createAbortController(response: Writable): AbortController {
+export function createAbortController(
+  response: Writable,
+  onCloseListenerRegistered?: () => void
+): AbortController {
   const controller = new AbortController()
 
   // If `finish` fires first, then `res.end()` has been called and the close is
   // just us finishing the stream on our side. If `close` fires first, then we
   // know the client disconnected before we finished.
+  onCloseListenerRegistered?.()
   response.once('close', () => {
     if (response.writableFinished) return
 
@@ -44,13 +48,16 @@ export function createAbortController(response: Writable): AbortController {
  * the `abort` event will not fire if to data has been fully read (because that
  * will "close" the readable stream and nothing fires after that).
  */
-export function signalFromNodeResponse(response: Writable): AbortSignal {
+export function signalFromNodeResponse(
+  response: Writable,
+  onCloseListenerRegistered?: () => void
+): AbortSignal {
   const { errored, destroyed, closed, writableFinished } = response
   if (errored || destroyed || (closed && !writableFinished)) {
     return AbortSignal.abort(errored ?? new ResponseAborted())
   }
 
-  const { signal } = createAbortController(response)
+  const { signal } = createAbortController(response, onCloseListenerRegistered)
   return signal
 }
 
@@ -139,7 +146,8 @@ export class NextRequestAdapter {
 
   public static fromNodeNextRequestLazy(
     request: NodeNextRequest,
-    response: Writable
+    response: Writable,
+    onCloseListenerRegistered?: () => void
   ): NextRequest {
     const reqUrl = request.url
     let url: string
@@ -170,7 +178,7 @@ export class NextRequestAdapter {
       request.originalRequest,
       body,
       url,
-      () => signalFromNodeResponse(response),
+      () => signalFromNodeResponse(response, onCloseListenerRegistered),
       method
     )
   }

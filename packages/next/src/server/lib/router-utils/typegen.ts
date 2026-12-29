@@ -1,6 +1,12 @@
 import type { RouteTypesManifest } from './route-types-utils'
 import { isDynamicRoute } from '../../../shared/lib/router/utils/is-dynamic'
 
+// Matches **/__(tests|mocks)__/** and **/*.(spec|test).* (requires a non-empty
+// filename stem before `.test.`/`.spec.` so ordinary routes like `pages/test.tsx`
+// or `pages/api/test.ts` remain validated).
+const IGNORED_TEST_FILE_REGEX =
+  /[\\/]__(?:tests|mocks)__[\\/]|[^\\/]+\.(?:spec|test)\.[^\\/]+$/
+
 function generateRouteTypes(routesManifest: RouteTypesManifest): string {
   const appRoutes = Object.keys(routesManifest.appRoutes).sort()
   const pageRoutes = Object.keys(routesManifest.pageRoutes).sort()
@@ -440,6 +446,25 @@ type ParamMatchingExports<Route extends keyof ParamMap> =
 
 `
 
+const API_ROUTE_CONFIG_TYPE_DEFINITION = `type ApiRouteConfig = {
+  default: (req: any, res: any) => ReturnType<NextApiHandler>
+  config?: {
+    api?: {
+      bodyParser?: boolean | { sizeLimit?: number | string }
+      responseLimit?: string | number | boolean
+      externalResolver?: boolean
+    }
+    runtime?: 'edge' | 'experimental-edge' | 'nodejs' | string // necessary unless config is exported as const
+    maxDuration?: number
+    regions?: string | readonly string[]
+    supportsResponseStreaming?: boolean
+    env?: readonly string[]
+    unstable_allowDynamic?: string | readonly string[]
+  }
+}
+
+`
+
 function getPrerenderMatcherKeyValidation(
   route: string | undefined,
   type: string
@@ -483,6 +508,9 @@ export function generateValidatorFile(
         if (type === 'RouteHandlerConfig') {
           // Match custom page extensions too, such as route.api.ts.
           return /(?:^|\/)route\.[^/]+$/.test(filePath)
+        }
+        if (type === 'PagesPageConfig' || type === 'ApiRouteConfig') {
+          return !IGNORED_TEST_FILE_REGEX.test(filePath)
         }
         return true
       })
@@ -634,20 +662,7 @@ export function generateValidatorFile(
   }
 
   if (pagesApiRouteValidations) {
-    typeDefinitions += `type ApiRouteConfig = {
-  default: (req: any, res: any) => ReturnType<NextApiHandler>
-  config?: {
-    api?: {
-      bodyParser?: boolean | { sizeLimit?: number | string }
-      responseLimit?: string | number | boolean
-      externalResolver?: boolean
-    }
-    runtime?: 'edge' | 'experimental-edge' | 'nodejs' | string // necessary unless config is exported as const
-    maxDuration?: number
-  }
-}
-
-`
+    typeDefinitions += API_ROUTE_CONFIG_TYPE_DEFINITION
   }
 
   // Build import statement based on what's actually needed
@@ -740,6 +755,9 @@ export function generateValidatorFileStrict(
         if (type === 'RouteHandlerConfig') {
           // Match custom page extensions too, such as route.api.ts.
           return /(?:^|\/)route\.[^/]+$/.test(filePath)
+        }
+        if (type === 'PagesPageConfig' || type === 'ApiRouteConfig') {
+          return !IGNORED_TEST_FILE_REGEX.test(filePath)
         }
         return true
       })
@@ -884,20 +902,7 @@ export function generateValidatorFileStrict(
   }
 
   if (pagesApiRouteValidations) {
-    typeDefinitions += `type ApiRouteConfig = {
-  default: (req: any, res: any) => ReturnType<NextApiHandler>
-  config?: {
-    api?: {
-      bodyParser?: boolean | { sizeLimit?: number | string }
-      responseLimit?: string | number | boolean
-      externalResolver?: boolean
-    }
-    runtime?: 'edge' | 'experimental-edge' | 'nodejs' | string // necessary unless config is exported as const
-    maxDuration?: number
-  }
-}
-
-`
+    typeDefinitions += API_ROUTE_CONFIG_TYPE_DEFINITION
   }
 
   // Build import statement based on what's actually needed
