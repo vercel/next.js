@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import type { WorkUnitStore } from '../app-render/work-unit-async-storage.external'
 import type { WorkStore } from '../app-render/work-async-storage.external'
-import type { IncrementalCache } from './incremental-cache'
+import { CacheHandler, IncrementalCache } from './incremental-cache'
 import { CachedRouteKind } from '../response-cache'
 import { createPatchedFetcher } from './patch-fetch'
 import { registerLocalSpanRecorder } from './trace/local-span-recorder'
@@ -28,6 +28,53 @@ describe('createPatchedFetcher', () => {
     setSpanRecorderForTest(undefined)
     spanRecords.length = 0
   })
+
+  it('can retry the same fetch after a cache read rejects', async () => {
+    const error = new Error('Cache unavailable')
+    const incrementalCache = new IncrementalCache({
+      dev: false,
+      requestHeaders: {},
+      previewProps: {
+        previewModeId: 'id',
+        previewModeSigningKey: 'key',
+        previewModeEncryptionKey: 'key',
+      },
+      prerenderManifest: {
+        version: 4,
+        routes: {},
+        dynamicRoutes: {},
+        notFoundRoutes: [],
+      },
+      CurCacheHandler: class extends CacheHandler {
+        get = jest.fn().mockRejectedValueOnce(error).mockResolvedValue(null)
+      },
+    })
+
+    const workAsyncStorage = new AsyncLocalStorage<WorkStore>()
+    const response = new Response(null, {
+      status: 204,
+    })
+    const originFetch: jest.MockedFunction<typeof fetch> = jest.fn()
+    originFetch.mockResolvedValue(response)
+    const patchedFetch = createPatchedFetcher(originFetch, {
+      workAsyncStorage,
+      workUnitAsyncStorage: new AsyncLocalStorage<WorkUnitStore>(),
+    })
+    const workStore: Partial<WorkStore> = {
+      page: '/',
+      route: '/',
+      incrementalCache,
+    }
+
+    await workAsyncStorage.run(workStore as WorkStore, async () => {
+      const fetchData = () =>
+        patchedFetch('https://example.com/api', {
+          cache: 'force-cache',
+        })
+      await expect(fetchData()).rejects.toBe(error)
+      await expect(fetchData()).resolves.toBe(response)
+    })
+  }, 1000)
 
   it('should not buffer a streamed response', async () => {
     const mockFetch: jest.MockedFunction<typeof fetch> = jest.fn()
