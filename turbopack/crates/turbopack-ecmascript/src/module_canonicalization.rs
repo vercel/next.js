@@ -49,10 +49,12 @@ async fn canonicalize_following_reexports(
         .options()
         .await?
         .mangle_via_materialized_namespace_object;
-    if !*module
-        .get_exports()
-        .split_locals_and_reexports(mangle_via_materialized_namespace_object)
-        .await?
+    let has_hmr_self_accept = module.analyze().await?.has_hmr_self_accept;
+    if has_hmr_self_accept
+        || !*module
+            .get_exports()
+            .split_locals_and_reexports(mangle_via_materialized_namespace_object)
+            .await?
     {
         return Ok(Vc::upcast(*module));
     }

@@ -295,11 +295,17 @@ impl EcmascriptChunkPlaceable for LazyCompilationProxyModule {
                 .await?
                 .get_id_from_ident(loader_ident)
                 .await?;
+            let raw_module_id = chunking_context
+                .chunk_item_id_strategy()
+                .await?
+                .get_id_from_module(Vc::upcast(*target))
+                .await?;
             formatdoc! {
                 r#"
-                    {TURBOPACK_EXPORT_NAMESPACE}({TURBOPACK_ASYNC_LOADER}({loader_id}));
+                    {TURBOPACK_EXPORT_NAMESPACE}({TURBOPACK_ASYNC_LOADER}({loader_id}, {raw_module_id}));
                 "#,
                 loader_id = StringifyModuleId(&loader_id),
+                raw_module_id = StringifyModuleId(&raw_module_id),
             }
         } else {
             // The manifest chunk that lists this chunk is only served once the proxy is active,
