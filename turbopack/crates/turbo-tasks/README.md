@@ -18,6 +18,7 @@ It defines some derived elements from that:
 
 There are a few design patterns that are commonly used with Turbo Tasks:
 
+<!-- oxfmt-ignore -->
 - **[Singleton Pattern][crate::_singleton_pattern]:** Use a private constructor function to ensure a 1:1 mapping between values and value cells.
 
 [blog-post]: https://nextjs.org/blog/turbopack-incremental-computation

@@ -624,15 +624,27 @@ test('workflow keeps expensive work gated, forks isolated and action pinned to t
     expect(block).not.toBeNull()
     expect(block[0]).toContain("needs: ['optimize-ci']")
   }
-  const lint = build.match(
-    /^  lint:\n([\s\S]*?)(?=^  validate-docs-links:)/m
-  )?.[1]
-  expect(lint).toBeDefined()
+  const rootPkg = JSON.parse(
+    fs.readFileSync(path.join(root, 'package.json'), 'utf8')
+  )
+  const turbo = JSON.parse(
+    fs.readFileSync(path.join(root, 'turbo.json'), 'utf8')
+  )
+  for (const task of [
+    '//#format-check',
+    '//#lint-oxlint',
+    '//#lint-mdx',
+    '//#lint-language',
+    '//#check-examples',
+    '//#validate-externals-doc',
+    '//#check-browser-variant-aliases',
+    '//#check-pr-stack-ci-gate',
+  ]) {
+    expect(turbo.tasks[task]?.tags).toContain('ci')
+  }
+  const gateScript = rootPkg.scripts['check-pr-stack-ci-gate']
+  expect(gateScript).toBeDefined()
   const commands = [
-    'pnpm lint-no-typescript',
-    'pnpm check-examples',
-    'pnpm validate-externals-doc',
-    'pnpm generate-browser-variant-aliases',
     'pnpm --dir .github/actions/pr-stack-ci-gate install',
     'pnpm --dir .github/actions/pr-stack-ci-gate types',
     'pnpm --dir .github/actions/pr-stack-ci-gate build',
@@ -641,7 +653,7 @@ test('workflow keeps expensive work gated, forks isolated and action pinned to t
   ]
   let previous = -1
   for (const command of commands) {
-    const position = lint.indexOf(`        ${command}`)
+    const position = gateScript.indexOf(command)
     expect(position).toBeGreaterThan(previous)
     previous = position
   }

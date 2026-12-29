@@ -71,13 +71,10 @@ module.exports = {
         ) {
           const importType = typeAnnotation.exprName
 
-          // Check if the import source matches the require source
-          if (
-            importType.argument &&
-            importType.argument.type === 'TSLiteralType' &&
-            importType.argument.literal.type === 'Literal'
-          ) {
-            const importSource = importType.argument.literal.value
+          // Oxlint exposes the literal directly; typescript-eslint wraps it in a TSLiteralType.
+          const source = importType.source ?? importType.argument?.literal
+          if (source?.type === 'Literal') {
+            const importSource = source.value
 
             if (requireSource !== importSource) {
               context.report({

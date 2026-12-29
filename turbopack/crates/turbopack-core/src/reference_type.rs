@@ -2,8 +2,9 @@ use std::fmt::Display;
 
 use anyhow::Result;
 use bincode::{Decode, Encode};
+use turbo_frozenmap::FrozenMap;
 use turbo_rcstr::RcStr;
-use turbo_tasks::{FxIndexMap, ResolvedVc, Vc};
+use turbo_tasks::{ResolvedVc, Vc};
 
 use crate::{loader::ResolvedWebpackLoaderItem, module::Module, resolve::ModulePart};
 
@@ -11,16 +12,16 @@ use crate::{loader::ResolvedWebpackLoaderItem, module::Module, resolve::ModulePa
 /// per-module aliases of some requests to already created module assets.
 ///
 /// Name is usually in UPPER_CASE to make it clear that this is an inner asset.
+///
+/// Sorted by name, so the order a module folds them into its ident in only depends on the names.
 #[turbo_tasks::value(transparent)]
-pub struct InnerAssets(
-    #[bincode(with = "turbo_bincode::indexmap")] FxIndexMap<RcStr, ResolvedVc<Box<dyn Module>>>,
-);
+pub struct InnerAssets(FrozenMap<RcStr, ResolvedVc<Box<dyn Module>>>);
 
 #[turbo_tasks::value_impl]
 impl InnerAssets {
     #[turbo_tasks::function]
     pub fn empty() -> Vc<Self> {
-        Vc::cell(FxIndexMap::default())
+        Vc::cell(Default::default())
     }
 }
 
@@ -45,6 +46,19 @@ pub enum ImportWithType {
     Bytes,
 }
 
+/// The `turbopackLoader`, `turbopackAs` and `turbopackModuleType` attributes of an import.
+///
+/// The inline loader (if any) runs first, then the source is renamed according to `rename_as`,
+/// then `module_type` (if any) is applied directly, overriding the module rules that would
+/// otherwise match the source.
+#[turbo_tasks::task_input]
+#[derive(PartialEq, Eq, Debug, Clone, Hash, Encode, Decode)]
+pub struct TurbopackUseAttributes {
+    pub loader: Option<ResolvedWebpackLoaderItem>,
+    pub rename_as: Option<RcStr>,
+    pub module_type: Option<RcStr>,
+}
+
 #[turbo_tasks::task_input]
 #[derive(PartialEq, Eq, Debug, Default, Clone, Hash, Encode, Decode)]
 pub enum EcmaScriptModulesReferenceSubType {
@@ -54,12 +68,12 @@ pub enum EcmaScriptModulesReferenceSubType {
     /// transitive dependencies are compiled and executed in a loader context.
     ImportModule,
     ImportWithType(RcStr),
-    /// Import with `turbopackLoader` attribute specifying an inline loader.
-    ImportWithTurbopackUse {
-        loader: ResolvedWebpackLoaderItem,
-        rename_as: Option<RcStr>,
-        module_type: Option<RcStr>,
-    },
+    /// Import with `turbopackLoader`, `turbopackAs` and/or `turbopackModuleType` attributes, see
+    /// [`TurbopackUseAttributes`].
+    ///
+    /// Boxed because the attributes are large and this variant is rare: inline, they would make
+    /// every `ReferenceType` (an argument of the resolve and process tasks) 104 bytes.
+    ImportWithTurbopackUse(Box<TurbopackUseAttributes>),
     DynamicImport,
     LazyDynamicImport,
     Emit,
@@ -227,25 +241,29 @@ pub enum WorkerReferenceSubType {
     Undefined,
 }
 
-// TODO(sokra) this was next.js specific values. We want to solve this in a
-// different way.
+/// Properties of a reference to an entry module.
 #[turbo_tasks::task_input]
-#[derive(PartialEq, Eq, Debug, Clone, Copy, Hash, Encode, Decode)]
-pub enum EntryReferenceSubType {
-    Web,
-    Page,
-    // A development only type that is used in pages router to differentiate between server prop
-    // changes and template changes.
-    PageData,
-    PagesApi,
-    AppPage,
-    AppRoute,
-    AppClientComponent,
-    Middleware,
-    Instrumentation,
-    Runtime,
-    Custom(u8),
-    Undefined,
+#[derive(PartialEq, Eq, Debug, Default, Clone, Hash, Encode, Decode)]
+pub struct EntryReferenceSubType {
+    /// The entry module isn't also reached through ordinary imports, so it is kept whole: it isn't
+    /// split into a facade or into module fragments, and its reexports aren't followed. That way
+    /// its identity doesn't depend on whether it has reexports.
+    ///
+    /// Don't set this for a module that may also be imported: the import would get a split
+    /// module, and the module would be evaluated twice.
+    pub standalone: bool,
+    /// A label for this kind of entry, defined by the embedder. Turbopack doesn't interpret it,
+    /// but module rules can match it with [`ReferenceTypeCondition::Entry`].
+    pub tag: Option<RcStr>,
+}
+
+impl EntryReferenceSubType {
+    pub fn tagged(tag: RcStr) -> Self {
+        Self {
+            tag: Some(tag),
+            ..Default::default()
+        }
+    }
 }
 
 #[turbo_tasks::task_input]
@@ -273,7 +291,7 @@ impl Display for ReferenceType {
             ReferenceType::CommonJs(_) => "commonjs",
             ReferenceType::EcmaScriptModules(sub) => match sub {
                 EcmaScriptModulesReferenceSubType::ImportPart(_) => "EcmaScript Modules (part)",
-                EcmaScriptModulesReferenceSubType::ImportWithTurbopackUse { .. } => {
+                EcmaScriptModulesReferenceSubType::ImportWithTurbopackUse(_) => {
                     "EcmaScript Modules (turbopackUse)"
                 }
                 _ => "EcmaScript Modules",
@@ -321,7 +339,8 @@ pub enum ReferenceTypeCondition {
     Url(Option<UrlReferenceSubType>),
     TypeScript(Option<TypeScriptReferenceSubType>),
     Worker(Option<WorkerReferenceSubType>),
-    Entry(Option<EntryReferenceSubType>),
+    /// Matches entries with the given [`EntryReferenceSubType::tag`], or any entry if `None`.
+    Entry(Option<RcStr>),
     Runtime,
     Internal,
     Loader,
@@ -364,6 +383,13 @@ impl ReferenceTypeCondition {
                 $(,)?
             ) => {
                 match $self {
+                    // Only the tag is matched, so an entry's other properties don't affect which
+                    // rules apply to it.
+                    ReferenceTypeCondition::Entry(tag) => {
+                        if let ReferenceType::Entry(entry) = $other {
+                            return tag.is_none() || *tag == entry.tag;
+                        }
+                    }
                     $(
                         ReferenceTypeCondition::$opt(sub_type) => {
                             if let ReferenceType::$opt(other_sub_type) = $other {
@@ -388,7 +414,7 @@ impl ReferenceTypeCondition {
         }
         match_condition_includes!(
             self, other,
-            optional: [CommonJs, EcmaScriptModules, Css, Url, TypeScript, Worker, Entry],
+            optional: [CommonJs, EcmaScriptModules, Css, Url, TypeScript, Worker],
             unit: [Runtime, Loader, Internal],
             value: [Custom],
         );
@@ -411,5 +437,11 @@ mod tests {
                 EcmaScriptModulesReferenceSubType::LazyDynamicImport
             ))
         );
+    }
+
+    #[test]
+    fn reference_type_stays_small() {
+        // An argument of the resolve and process tasks, which are among the most numerous tasks.
+        assert!(size_of::<ReferenceType>() <= 24);
     }
 }

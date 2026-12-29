@@ -25,6 +25,7 @@ const fs = require('fs')
 const { spawnSync } = require('child_process')
 const { packPackage } = require('./evals/lib/pack')
 const { linkEnvironment } = require('./evals/lib/environment')
+const { evaluateEffortGate } = require('./evals/lib/effort-gate')
 
 const ROOT = __dirname
 
@@ -36,19 +37,23 @@ const EXPERIMENTS_DIR = path.join(EVALS_DIR, 'experiments')
 const TARBALL_DIR = path.join(EVALS_DIR, '.tarballs')
 const TARBALL = path.join(TARBALL_DIR, 'next.tgz')
 
-/** @typedef {{ skills?: string[], timeout?: number, agentFeedback?: boolean, publish?: boolean }} EvalConfig */
+/** @typedef {{ skills?: string[], timeout?: number, agentFeedback?: boolean, publish?: boolean, browserJs?: boolean, metrics?: string }} EvalConfig */
 /** @type {Record<string, EvalConfig>} */
 const EVAL_CONFIG = JSON.parse(fs.readFileSync(EVAL_CONFIG_PATH, 'utf-8'))
 
 // The two variants we always compare. Order matters for output readability:
 // baseline first so a contributor sees "does the agent fail without docs?"
 // before "does it pass with docs?".
-const BASE_VARIANTS = [
-  {
-    suffix: 'baseline',
+function baselineVariant(suffix, tarball) {
+  return {
+    suffix,
     imports: `import { installNextJs, installPlaywright, prepareFixture } from '../lib/setup.js'`,
-    setup: `await installNextJs(sandbox)\n    await installPlaywright(sandbox)\n    await prepareFixture(sandbox)`,
-  },
+    setup: `await installNextJs(sandbox${tarball ? `, ${JSON.stringify(tarball)}` : ''})\n    await installPlaywright(sandbox)\n    await prepareFixture(sandbox)`,
+  }
+}
+
+const BASE_VARIANTS = [
+  baselineVariant('baseline'),
   {
     suffix: 'agents-md',
     imports: `import { installNextJs, installPlaywright, prepareFixture, writeAgentsMd } from '../lib/setup.js'`,
@@ -61,7 +66,13 @@ function pack() {
 }
 
 /** @param {string[] | null} selectedEvals  null means all evals */
-function writeExperiments(selectedEvals, variants, timeout, runs) {
+function writeExperiments(
+  selectedEvals,
+  variants,
+  timeout,
+  runs,
+  options = {}
+) {
   fs.rmSync(EXPERIMENTS_DIR, { recursive: true, force: true })
   fs.mkdirSync(EXPERIMENTS_DIR, { recursive: true })
 
@@ -70,14 +81,37 @@ function writeExperiments(selectedEvals, variants, timeout, runs) {
     const evalsField = variantEvals
       ? `\n  evals: ${JSON.stringify(variantEvals.length === 1 ? variantEvals[0] : variantEvals)},`
       : ''
+    const browserJsFixtures = Object.fromEntries(
+      (variantEvals ?? listEvals())
+        .filter((name) => readFixtureConfig(name).browserJs)
+        .map((name) => {
+          const pkg = JSON.parse(
+            fs.readFileSync(
+              path.join(FIXTURES_DIR, name, 'package.json'),
+              'utf8'
+            )
+          )
+          return [name, pkg.name]
+        })
+    )
+    const measuresBrowserJs = Object.keys(browserJsFixtures).length > 0
+    let onRunComplete = v.onRunComplete
+    if (measuresBrowserJs) {
+      const runData = onRunComplete
+        ? `${onRunComplete}(context)`
+        : 'context.runData'
+      onRunComplete = `(context) => browserJs.onRunComplete({ ...context, runData: ${runData} })`
+    }
     const body = `import type { ExperimentConfig } from '@vercel/agent-eval'
 ${v.imports}
+${options.metrics ? `import { recordAgentTime } from '../lib/metrics.js'` : ''}
+${measuresBrowserJs ? `import { createBrowserJsHooks } from '../lib/bundle-optimizer/hooks.js'\n\nconst browserJs = createBrowserJsHooks(${JSON.stringify(browserJsFixtures)}, ${JSON.stringify(v.skills ?? [])})\n` : ''}
 
 const config: ExperimentConfig = {
   // Via the Vercel AI Gateway, so the OIDC token from \`vc env pull\` is the only
   // credential needed (it auths the sandbox, the codegen model, and the judge).
-  agent: 'vercel-ai-gateway/claude-code',
-  model: 'claude-opus-4-8',${evalsField}
+  agent: ${JSON.stringify(options.agent ?? 'vercel-ai-gateway/claude-code')},
+  model: ${JSON.stringify(options.model ?? 'claude-opus-4-8')},${evalsField}
   // Cheap fixed grader for the agentic judge clauses in EVAL.ts files — every
   // run is graded by the same model regardless of the model under test.
   judge: { model: 'claude-haiku-4-5' },
@@ -86,9 +120,12 @@ const config: ExperimentConfig = {
   earlyExit: ${runs === 1},
   timeout: ${timeout},
   sandbox: 'auto',
-  ${v.onRunComplete ? `onRunComplete: ${v.onRunComplete},` : ''}
+  ${options.metrics ? `copyFiles: 'all',` : ''}
+  ${onRunComplete ? `onRunComplete: ${onRunComplete},` : ''}
   setup: async (sandbox) => {
     ${v.setup}
+    ${options.metrics ? 'recordAgentTime(sandbox)' : ''}
+    ${measuresBrowserJs ? 'return browserJs.setup(sandbox)' : ''}
   },
 }
 
@@ -176,10 +213,16 @@ function readFixtureConfig(evalName) {
       `${EVAL_CONFIG_PATH}: ${evalName}.agentFeedback must be a boolean`
     )
   }
+  if (config.browserJs !== undefined && typeof config.browserJs !== 'boolean') {
+    throw new Error(
+      `${EVAL_CONFIG_PATH}: ${evalName}.browserJs must be a boolean`
+    )
+  }
   return {
     skills: skillNames,
     timeout: config.timeout ?? 720,
     agentFeedback: config.agentFeedback ?? false,
+    browserJs: config.browserJs ?? false,
   }
 }
 
@@ -208,6 +251,7 @@ function getExperimentSettings(selectedEvals) {
     suffix: multipleSkillGroups ? `skills-${skills.join('-')}` : 'skills',
     imports: `import { installLocalSkills, installNextJs, installPlaywright, prepareFixture } from '../lib/setup.js'`,
     setup: `await installNextJs(sandbox)\n    await installPlaywright(sandbox)\n    await prepareFixture(sandbox)\n    await installLocalSkills(sandbox, ${JSON.stringify(skills)})`,
+    skills,
     evals,
   }))
 
@@ -245,6 +289,146 @@ function getExperimentSettings(selectedEvals) {
   }
 }
 
+function snapshotResults(variants) {
+  return new Map(
+    variants.map(({ suffix }) => {
+      const directory = path.join(EVALS_DIR, 'results', suffix)
+      return [
+        suffix,
+        new Set(fs.existsSync(directory) ? fs.readdirSync(directory) : []),
+      ]
+    })
+  )
+}
+
+function newRuns(variant, previousResults, evalName) {
+  const directory = path.join(EVALS_DIR, 'results', variant.suffix)
+  if (!fs.existsSync(directory)) return []
+  return fs
+    .readdirSync(directory)
+    .filter((timestamp) => !previousResults.get(variant.suffix).has(timestamp))
+    .flatMap((timestamp) => {
+      const evalDirectory = path.join(directory, timestamp, evalName)
+      if (!fs.existsSync(evalDirectory)) return []
+      return fs
+        .readdirSync(evalDirectory)
+        .filter((name) => /^run-\d+$/.test(name))
+        .map((name) => path.join(evalDirectory, name))
+    })
+}
+
+function collectRun(run, collector, pricing) {
+  return spawnSync(
+    process.execPath,
+    [
+      '--import=tsx',
+      path.join(EVALS_DIR, 'metrics/report.mjs'),
+      'collect',
+      run,
+      collector,
+      ...(pricing ? [path.resolve(pricing)] : []),
+    ],
+    { cwd: ROOT, stdio: 'inherit', env: process.env }
+  )
+}
+
+// Counts samples whose collector reported a true flag or a non-empty list.
+function collectorCounts(samples) {
+  const keys = new Set(
+    samples.flatMap((sample) => Object.keys(sample.collector ?? {}))
+  )
+  return [...keys].flatMap((key) => {
+    const values = samples.map((sample) => sample.collector?.[key])
+    if (
+      !values.every(
+        (value) =>
+          value === undefined ||
+          typeof value === 'boolean' ||
+          Array.isArray(value)
+      )
+    )
+      return []
+    const count = values.filter((value) =>
+      Array.isArray(value) ? value.length > 0 : value === true
+    ).length
+    return [`${key} ${count}/${samples.length}`]
+  })
+}
+
+/** @returns {number} exit code */
+function runEffortGate({
+  runAgentEval,
+  variants,
+  evalName,
+  collector,
+  pricing,
+  sampleCount,
+}) {
+  const samples = Object.fromEntries(variants.map(({ suffix }) => [suffix, []]))
+  for (let iteration = 1; iteration <= sampleCount; iteration++) {
+    console.log(`> Effort sample ${iteration}/${sampleCount}`)
+    const previousResults = snapshotResults(variants)
+    // Failed grades exit non-zero but are still samples; the gate scores them.
+    runAgentEval()
+    for (const variant of variants) {
+      const runs = newRuns(variant, previousResults, evalName)
+      if (runs.length !== 1) {
+        throw new Error(
+          `Expected one new ${variant.suffix} run, found ${runs.length}`
+        )
+      }
+      const measured = collectRun(runs[0], collector, pricing)
+      const metricsPath = path.join(runs[0], 'metrics.json')
+      // report.mjs still writes tokens and status when only the collector fails.
+      if (measured.error || !fs.existsSync(metricsPath)) {
+        console.error(
+          `Effort collection failed for ${variant.suffix}: ${measured.error?.message ?? `exit ${measured.status}`}`
+        )
+        return 1
+      }
+      const sample = JSON.parse(fs.readFileSync(metricsPath, 'utf8'))
+      if (measured.status !== 0) {
+        console.error(
+          `Collector failed for ${variant.suffix}; keeping its token count. See ${path.join(runs[0], 'metrics-error.json')}.`
+        )
+        sample.collectorFailed = true
+      }
+      samples[variant.suffix].push(sample)
+    }
+  }
+
+  const gate = evaluateEffortGate(samples)
+  const percent = (value) =>
+    value === null ? 'n/a' : `${(value * 100).toFixed(1)}%`
+  for (const [suffix, summary] of Object.entries(gate.variants)) {
+    console.log(
+      `${suffix}: median input tokens ${summary.medianInputTokens ?? 'n/a'} (${percent(summary.reduction)} below baseline), passed ${summary.passes}/${gate.sampleCount}`
+    )
+    console.log(
+      `  samples: ${samples[suffix]
+        .map(({ status, inputTokens }) => `${inputTokens} (${status})`)
+        .join(', ')}`
+    )
+    for (const line of collectorCounts(samples[suffix]))
+      console.log(`  ${line}`)
+  }
+  console.log(
+    `Effort gate ${gate.passed ? 'passed' : 'failed'}: skills must match the baseline pass rate and cut median input tokens by ${percent(gate.minimumReduction)}`
+  )
+  const reportDirectory = path.join(EVALS_DIR, 'results', 'effort-gate')
+  fs.mkdirSync(reportDirectory, { recursive: true })
+  const reportPath = path.join(
+    reportDirectory,
+    `${new Date().toISOString().replaceAll(':', '-').replaceAll('.', '-')}-${evalName}.json`
+  )
+  fs.writeFileSync(
+    reportPath,
+    JSON.stringify({ eval: evalName, ...gate, samples }, null, 2) + '\n'
+  )
+  console.log(`Effort report: ${reportPath}`)
+  return gate.passed ? 0 : 1
+}
+
 function main() {
   const evalSuites = readEvalSuites()
   const argv = require('yargs/yargs')(process.argv.slice(2))
@@ -264,15 +448,53 @@ function main() {
     .describe('suite', 'Run every eval in a named suite')
     .boolean('dry')
     .describe('dry', 'Preview without executing')
+    .boolean('metrics')
+    .describe(
+      'metrics',
+      'Save the app and collect configured page and effort metrics'
+    )
+    .boolean('effort-gate')
+    .describe(
+      'effort-gate',
+      'Compare five sequential baseline, agents-md, and skill effort samples'
+    )
+    .number('effort-samples')
+    .describe(
+      'effort-samples',
+      'Samples per variant for --effort-gate (default: 5)'
+    )
+    .string('effort-pre-stack-tarball')
+    .describe(
+      'effort-pre-stack-tarball',
+      'Pre-stack Next.js tarball to prepend to the effort comparison'
+    )
+    .string('agent')
+    .describe('agent', 'Override the coding agent for every selected variant')
+    .string('model')
+    .describe('model', 'Override the coding model for every selected variant')
+    .string('pricing')
+    .describe('pricing', 'Gateway model pricing JSON for estimated model cost')
     .number('runs')
-    .default('runs', 1)
-    .describe('runs', 'Run each selected eval this many times')
+    .describe('runs', 'Run each selected eval this many times (default: 1)')
     .array('variant')
     .string('variant')
     .describe('variant', 'Run only the named generated variant (repeatable)')
     .conflicts('all', 'eval-name')
     .conflicts('suite', ['all', 'eval-name'])
+    .conflicts('effort-gate', [
+      'all',
+      'suite',
+      'dry',
+      'metrics',
+      'variant',
+      'runs',
+    ])
+    .implies('effort-samples', 'effort-gate')
+    .implies('effort-pre-stack-tarball', 'effort-gate')
     .check((argv) => {
+      if (argv.pricing && !argv.metrics && !argv.effortGate) {
+        throw new Error('--pricing requires --metrics or --effort-gate')
+      }
       if (!argv.all && !argv.evalName && !argv.suite) {
         throw new Error(
           `Missing <eval-name>.\n\nAvailable evals:\n${listEvals()
@@ -288,8 +510,19 @@ function main() {
           `Unknown eval: ${argv.evalName}\n(looked in ${FIXTURES_DIR})`
         )
       }
-      if (!Number.isInteger(argv.runs) || argv.runs < 1) {
-        throw new Error('--runs must be a positive integer')
+      for (const [flag, value] of [
+        ['runs', argv.runs],
+        ['effort-samples', argv.effortSamples],
+      ]) {
+        if (value !== undefined && (!Number.isInteger(value) || value < 1)) {
+          throw new Error(`--${flag} must be a positive integer`)
+        }
+      }
+      if (
+        argv.effortPreStackTarball &&
+        !fs.existsSync(path.resolve(argv.effortPreStackTarball))
+      ) {
+        throw new Error('--effort-pre-stack-tarball must point to a file')
       }
       return true
     })
@@ -304,8 +537,30 @@ function main() {
     : argv.all
       ? null
       : [/** @type {string} */ (evalName)]
+  const collectsMetrics = argv.metrics || argv.effortGate
+  const collector =
+    selectedEvals?.length === 1
+      ? EVAL_CONFIG[selectedEvals[0]]?.metrics
+      : undefined
+  if (
+    collectsMetrics &&
+    (!/^[a-z0-9-]+$/.test(collector ?? '') ||
+      !fs.existsSync(path.join(EVALS_DIR, 'metrics', `${collector}.mjs`)))
+  ) {
+    throw new Error(
+      `--${argv.effortGate ? 'effort-gate' : 'metrics'} requires one eval with a configured metrics collector`
+    )
+  }
   const { variants: availableVariants, timeout } =
     getExperimentSettings(selectedEvals)
+  if (argv.pricing) {
+    const pricing = JSON.parse(fs.readFileSync(argv.pricing, 'utf8'))
+    if (!pricing.pricing || typeof pricing.pricing !== 'object') {
+      throw new Error(
+        "--pricing must contain the model's Gateway pricing object"
+      )
+    }
+  }
   const requestedVariants = argv.variant ?? []
   const unknownVariants = requestedVariants.filter(
     (name) => !availableVariants.some((variant) => variant.suffix === name)
@@ -317,39 +572,78 @@ function main() {
         .join(', ')}`
     )
   }
-  const variants =
+  let variants =
     requestedVariants.length > 0
       ? availableVariants.filter((variant) =>
           requestedVariants.includes(variant.suffix)
         )
       : availableVariants
+  // Fixtures that install their own pinned app (such as Pokédex) do not use
+  // the local package. Match installNextJs's root-package check before packing.
+  const needsLocalNext = (selectedEvals ?? listEvals()).some((name) => {
+    const pkg = JSON.parse(
+      fs.readFileSync(path.join(FIXTURES_DIR, name, 'package.json'), 'utf8')
+    )
+    return Boolean(pkg.dependencies?.next ?? pkg.devDependencies?.next)
+  })
+  if (argv.effortGate) {
+    // writeAgentsMd skips non-Next fixtures, so agents-md would rerun baseline.
+    const gateVariants = needsLocalNext
+      ? ['baseline', 'agents-md', 'skills']
+      : ['baseline', 'skills']
+    variants = variants.filter(({ suffix }) => gateVariants.includes(suffix))
+    if (variants.length !== gateVariants.length) {
+      throw new Error(
+        `--effort-gate requires ${gateVariants.join(', ')} variants`
+      )
+    }
+    if (argv.effortPreStackTarball) {
+      variants.unshift(
+        baselineVariant('pre-stack', path.resolve(argv.effortPreStackTarball))
+      )
+    }
+  }
   // agent-eval 1.3 dropped run-all/--dry: `run` takes explicit experiment names,
   // and `status` is the read-only preview.
   const agentEvalArgs = argv.dry
     ? ['status']
     : ['run', ...variants.map((v) => v.suffix), '--force']
 
-  if (!fs.existsSync(path.join(ROOT, 'packages/next/dist'))) {
-    console.error(
-      'packages/next/dist not found. Run `pnpm --filter=next build` first.'
+  // installNextJs skips non-Next fixtures, so pre-stack would silently rerun baseline.
+  if (argv.effortPreStackTarball && !needsLocalNext) {
+    throw new Error(
+      '--effort-pre-stack-tarball requires a fixture that depends on Next.js'
     )
-    process.exit(1)
   }
+  if (needsLocalNext) {
+    if (!fs.existsSync(path.join(ROOT, 'packages/next/dist'))) {
+      console.error(
+        'packages/next/dist not found. Run `pnpm build --filter=next` first.'
+      )
+      process.exit(1)
+    }
 
-  if (process.env.NEXT_SKIP_PACK && fs.existsSync(TARBALL)) {
-    console.log('> Reusing existing tarball (NEXT_SKIP_PACK=1)')
-  } else {
-    console.log('> Packing next...')
-    pack()
-    const mb = (fs.statSync(TARBALL).size / 1024 / 1024).toFixed(1)
-    console.log(`  ${TARBALL} (${mb} MB)`)
+    if (process.env.NEXT_SKIP_PACK && fs.existsSync(TARBALL)) {
+      console.log('> Reusing existing tarball (NEXT_SKIP_PACK=1)')
+    } else {
+      console.log('> Packing next...')
+      pack()
+      const mb = (fs.statSync(TARBALL).size / 1024 / 1024).toFixed(1)
+      console.log(`  ${TARBALL} (${mb} MB)`)
+    }
   }
 
   // agent-eval loads .env / .env.local from its own cwd (evals/). `vc env pull`
   // writes to the repo root, so symlink them into evals/ for agent-eval to find.
   linkEnvironment(ROOT, EVALS_DIR)
 
-  writeExperiments(selectedEvals, variants, timeout, argv.runs)
+  writeExperiments(
+    selectedEvals,
+    variants,
+    timeout,
+    argv.effortGate ? 1 : (argv.runs ?? 1),
+    { ...argv, metrics: collectsMetrics }
+  )
   console.log(
     evalName
       ? `> Running ${evalName} (${variants.map((v) => v.suffix).join(' + ')})`
@@ -360,21 +654,55 @@ function main() {
   // the bin directly rather than via `pnpm exec` because pnpm resets cwd to
   // the workspace root, but agent-eval resolves experiments/ from process.cwd().
   const bin = path.join(ROOT, 'node_modules/.bin/agent-eval')
-  const result = spawnSync(bin, agentEvalArgs, {
-    cwd: EVALS_DIR,
-    stdio: 'inherit',
-    env: { ...process.env, NEXT_EVAL_TARBALL: TARBALL },
-  })
-  if (result.error) {
-    // ENOENT (missing bin), EACCES, etc. — spawnSync returns status: null
-    // without printing anything, so surface it.
-    console.error(`Failed to run ${bin}: ${result.error.message}`)
-    if (/** @type {NodeJS.ErrnoException} */ (result.error).code === 'ENOENT') {
-      console.error('Did you run `pnpm install`?')
+  const runAgentEval = () => {
+    const result = spawnSync(bin, agentEvalArgs, {
+      cwd: EVALS_DIR,
+      stdio: 'inherit',
+      env: { ...process.env, NEXT_EVAL_TARBALL: TARBALL },
+    })
+    if (result.error) {
+      // ENOENT (missing bin), EACCES, etc. — spawnSync returns status: null
+      // without printing anything, so surface it.
+      console.error(`Failed to run ${bin}: ${result.error.message}`)
+      if (
+        /** @type {NodeJS.ErrnoException} */ (result.error).code === 'ENOENT'
+      ) {
+        console.error('Did you run `pnpm install`?')
+      }
+      process.exit(1)
     }
-    process.exit(1)
+    return result
   }
-  process.exit(result.status ?? 1)
+
+  if (argv.effortGate) {
+    process.exit(
+      runEffortGate({
+        runAgentEval,
+        variants,
+        evalName: selectedEvals[0],
+        collector,
+        pricing: argv.pricing,
+        sampleCount: argv.effortSamples ?? 5,
+      })
+    )
+  }
+
+  const previousResults = snapshotResults(variants)
+  const result = runAgentEval()
+  let metricsFailed = false
+  if (argv.metrics && !argv.dry) {
+    for (const variant of variants) {
+      for (const run of newRuns(variant, previousResults, selectedEvals[0])) {
+        const measured = collectRun(run, collector, argv.pricing)
+        if (measured.error || measured.status !== 0) metricsFailed = true
+      }
+    }
+  }
+  if (metricsFailed)
+    console.error(
+      'Page measurement failed. Eval scores are unchanged; retry the collector on the saved run.'
+    )
+  process.exit((result.status ?? 1) || (metricsFailed ? 1 : 0))
 }
 
 main()

@@ -58,21 +58,15 @@ async function writeTypes() {
   vendoredTypes =
     vendoredTypes + generatedTypesMarker + generatedNotice + generatedTypes
 
-  const prettifyCommand = ['prettier', '--stdin-filepath', vendoredTypesPath]
-  logCommand('Prettify generated types', prettifyCommand)
-  const prettierResult = await execa(
-    prettifyCommand[0],
-    prettifyCommand.slice(1),
-    {
-      cwd: NEXT_DIR,
-      input: vendoredTypes,
-      preferLocal: true,
-    }
-  )
-  vendoredTypes = prettierResult.stdout
-  if (!vendoredTypes.endsWith('\n')) {
-    vendoredTypes += '\n'
-  }
+  const formatCommand = ['oxfmt', '--stdin-filepath', vendoredTypesPath]
+  logCommand('Format generated types', formatCommand)
+  const { stdout } = await execa(formatCommand[0], formatCommand.slice(1), {
+    cwd: NEXT_DIR,
+    input: vendoredTypes,
+    preferLocal: true,
+    stripFinalNewline: false,
+  })
+  vendoredTypes = stdout
 
   if (vendoredTypes === existingContent) {
     return

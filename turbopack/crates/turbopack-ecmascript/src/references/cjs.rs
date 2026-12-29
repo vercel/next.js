@@ -68,7 +68,7 @@ impl CjsAssetReference {
 
 #[turbo_tasks::value_impl]
 impl ModuleReference for CjsAssetReference {
-    #[turbo_tasks::function]
+    #[turbo_tasks::plain_function]
     fn resolve_reference(&self) -> Vc<ModuleResolveResult> {
         cjs_resolve(
             *self.origin,
@@ -131,7 +131,7 @@ impl CjsRequireAssetReference {
 
 #[turbo_tasks::value_impl]
 impl ModuleReference for CjsRequireAssetReference {
-    #[turbo_tasks::function]
+    #[turbo_tasks::plain_function]
     fn resolve_reference(&self) -> Vc<ModuleResolveResult> {
         if let Some(resolved) = &self.resolve_override {
             return *ModuleResolveResult::module(*resolved);
@@ -162,6 +162,7 @@ impl ModuleReference for CjsRequireAssetReference {
         BindingUsage {
             import: ImportUsage::TopLevel,
             export: self.usage.clone(),
+            required: false,
         }
     }
 
@@ -209,7 +210,7 @@ impl CjsRequireAssetReferenceCodeGen {
             *reference.request,
             *reference.origin,
             chunking_context,
-            self.reference.resolve_reference(),
+            self.reference.resolve_reference().await?,
             ResolveType::ChunkItem,
             Some(Vc::upcast(*self.reference)),
         )
@@ -285,7 +286,7 @@ impl CjsRequireResolveAssetReference {
 
 #[turbo_tasks::value_impl]
 impl ModuleReference for CjsRequireResolveAssetReference {
-    #[turbo_tasks::function]
+    #[turbo_tasks::plain_function]
     fn resolve_reference(&self) -> Vc<ModuleResolveResult> {
         if let Some(resolved) = &self.resolve_override {
             return *ModuleResolveResult::module(*resolved);
@@ -355,7 +356,7 @@ impl CjsRequireResolveAssetReferenceCodeGen {
             *reference.request,
             *reference.origin,
             chunking_context,
-            self.reference.resolve_reference(),
+            self.reference.resolve_reference().await?,
             ResolveType::ChunkItem,
             Some(Vc::upcast(*self.reference)),
         )
@@ -575,6 +576,6 @@ fn drop_object_literal_exports(obj: &mut ObjectLit, names: &[RcStr]) {
 
 impl From<CjsExportsDropCodeGen> for CodeGen {
     fn from(val: CjsExportsDropCodeGen) -> Self {
-        CodeGen::CjsExportsDropCodeGen(val)
+        CodeGen::CjsExportsDropCodeGen(Box::new(val))
     }
 }

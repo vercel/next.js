@@ -1,5 +1,3 @@
-/* eslint no-extend-native: 0 */
-
 // This file runs before React and Next.js core
 // This file is loaded for all browsers
 // Next.js includes a number of polyfills only for older browsers like IE11

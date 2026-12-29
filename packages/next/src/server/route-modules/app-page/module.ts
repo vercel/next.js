@@ -4,7 +4,7 @@ import type { PrerenderResult } from '../../render-result'
 import type { RenderOpts } from '../../app-render/types'
 import { addRequestMeta, type NextParsedUrlQuery } from '../../request-meta'
 import type { LoaderTree } from '../../lib/app-dir-module'
-import type { PrerenderManifest } from '../../../build'
+import type { PrerenderManifestRuntime } from '../../../build'
 
 import {
   prerenderToHTMLOrFlight,
@@ -44,6 +44,13 @@ import {
   applyAppPageRscRequestMetaFromHeaders,
   normalizeAppPageRequestUrl,
 } from './normalize-request-url'
+import {
+  UNDERSCORE_GLOBAL_ERROR_ROUTE,
+  UNDERSCORE_NOT_FOUND_ROUTE,
+} from '../../../shared/lib/entry-constants'
+
+const BASE_VARY_HEADER = `${RSC_HEADER}, ${NEXT_ROUTER_STATE_TREE_HEADER}, ${NEXT_ROUTER_PREFETCH_HEADER}, ${NEXT_ROUTER_SEGMENT_PREFETCH_HEADER}`
+const INTERCEPTION_VARY_HEADER = `${BASE_VARY_HEADER}, ${NEXT_URL}`
 
 let vendoredReactRSC
 let vendoredReactSSR
@@ -120,12 +127,12 @@ export class AppPageRouteModule extends RouteModule<
   AppPageUserlandModule
 > {
   private matchers = new WeakMap<
-    DeepReadonly<PrerenderManifest>,
+    DeepReadonly<PrerenderManifestRuntime>,
     PrerenderManifestMatcher
   >()
   public match(
     pathname: string,
-    prerenderManifest: DeepReadonly<PrerenderManifest>
+    prerenderManifest: DeepReadonly<PrerenderManifestRuntime>
   ) {
     // Lazily create the matcher based on the provided prerender manifest.
     let matcher = this.matchers.get(prerenderManifest)
@@ -214,11 +221,19 @@ export class AppPageRouteModule extends RouteModule<
   }
 
   public prerender(
-    res: BaseNextResponse,
     context: AppPageRouteHandlerContext
   ): Promise<PrerenderResult> {
+    // Error-page routes establish their own status. A background prerender must
+    // not inherit the status of the served cache entry.
+    const initialStatusCode =
+      context.page === UNDERSCORE_NOT_FOUND_ROUTE
+        ? 404
+        : context.page === UNDERSCORE_GLOBAL_ERROR_ROUTE ||
+            context.page === '/500'
+          ? 500
+          : 200
     return prerenderToHTMLOrFlight(
-      res,
+      initialStatusCode,
       context.requestUrl,
       context.page,
       context.query,
@@ -253,30 +268,31 @@ export class AppPageRouteModule extends RouteModule<
     resolvedPathname: string,
     interceptionRoutePatterns: RegExp[]
   ): boolean {
-    return (
-      isInterceptionRouteAppPath(resolvedPathname) ||
-      interceptionRoutePatterns.some((regexp) => {
-        return regexp.test(resolvedPathname)
-      })
-    )
+    if (isInterceptionRouteAppPath(resolvedPathname)) {
+      return true
+    }
+    for (let i = 0; i < interceptionRoutePatterns.length; i++) {
+      if (interceptionRoutePatterns[i].test(resolvedPathname)) {
+        return true
+      }
+    }
+    return false
   }
 
   public getVaryHeader(
     resolvedPathname: string,
     interceptionRoutePatterns: RegExp[]
   ): string {
-    const baseVaryHeader = `${RSC_HEADER}, ${NEXT_ROUTER_STATE_TREE_HEADER}, ${NEXT_ROUTER_PREFETCH_HEADER}, ${NEXT_ROUTER_SEGMENT_PREFETCH_HEADER}`
-
     if (
       this.pathCouldBeIntercepted(resolvedPathname, interceptionRoutePatterns)
     ) {
       // Interception route responses can vary based on the `Next-URL` header.
       // We use the Vary header to signal this behavior to the client to properly cache the response.
-      return `${baseVaryHeader}, ${NEXT_URL}`
+      return INTERCEPTION_VARY_HEADER
     } else {
       // We don't need to include `Next-URL` in the Vary header for non-interception routes since it won't affect the response.
       // We also set this header for pages to avoid caching issues when navigating between pages and app.
-      return baseVaryHeader
+      return BASE_VARY_HEADER
     }
   }
 }

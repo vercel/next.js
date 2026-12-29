@@ -98,7 +98,7 @@ export function interpolateParallelRouteParams(
     }
 
     // Add all parallel routes to the stack for processing
-    for (const parallelRoute of Object.values(parallelRoutes)) {
+    for (const [, parallelRoute] of parallelRoutes) {
       stack.push({ tree: parallelRoute, depth: nextDepth })
     }
   }

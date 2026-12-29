@@ -1,0 +1,4 @@
+/* Imported after shared-z.css, so this rule wins the cascade. */
+.shared {
+  color: blue;
+}

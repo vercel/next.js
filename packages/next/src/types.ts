@@ -29,7 +29,12 @@ export type ServerRuntime = 'nodejs' | 'experimental-edge' | 'edge' | undefined
 // @ts-ignore This path is generated at build time and conflicts otherwise
 export { NextConfig } from './server/config'
 
-export type { NextAdapter, AdapterOutput } from './build/adapter/build-complete'
+export type {
+  NextAdapter,
+  NextAdapterCapabilities,
+  PrerenderBypassCondition,
+  AdapterOutput,
+} from './build/adapter/build-complete'
 
 export type {
   Metadata,
@@ -79,7 +84,6 @@ export type Route<RouteInferType = any> = string & {}
 // Extend the React types with missing properties
 declare module 'react' {
   // <img fetchPriority=""> support
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars -- It's actually required for module augmentation to work.
   interface ImgHTMLAttributes<T> {
     fetchPriority?: 'high' | 'low' | 'auto' | undefined
   }

@@ -52,7 +52,7 @@ import type { DebugChannelPair } from '../debug-channel-server'
 import type { FlightComponentMod } from '../stream-ops'
 import { encodeTextChunk } from '../../stream-utils/node-web-streams-helper'
 
-// eslint-disable-next-line import/no-extraneous-dependencies
+// oxlint-disable-next-line import-js/no-extraneous-dependencies
 import { createFromNodeStream } from 'react-server-dom-webpack/client'
 import {
   isGroupSegment,
@@ -984,8 +984,8 @@ export function discoverValidationDepths(loaderTree: LoaderTree): number[] {
       recordGroupDepth(urlDepth, nextGroupDepth)
     }
 
-    for (const key in parallelRoutes) {
-      walk(parallelRoutes[key], nextUrlDepth, nextGroupDepth)
+    for (const [, parallelRoute] of parallelRoutes) {
+      walk(parallelRoute, nextUrlDepth, nextGroupDepth)
     }
   }
 
@@ -1168,9 +1168,9 @@ export async function createCombinedPayloadAtDepth(
       const slotModFilePaths: string[] = []
       let firstModFilePath: string | null = null
 
-      for (const parallelRouteKey in parallelRoutes) {
+      for (const [parallelRouteKey, parallelRoute] of parallelRoutes) {
         const result = await buildNewTransportTree(
-          parallelRoutes[parallelRouteKey],
+          parallelRoute,
           getOriginalChildNode(originalNode, parallelRouteKey),
           path,
           parallelRouteKey,
@@ -1229,9 +1229,9 @@ export async function createCombinedPayloadAtDepth(
     let createInstantStack: (() => Error) | null = null
     let bestConfigDepth = -1
     let firstModFilePath: string | null = null
-    for (const parallelRouteKey in parallelRoutes) {
+    for (const [parallelRouteKey, parallelRoute] of parallelRoutes) {
       const result = await buildSharedTransportTree(
-        parallelRoutes[parallelRouteKey],
+        parallelRoute,
         getOriginalChildNode(originalNode, parallelRouteKey),
         path,
         parallelRouteKey,
@@ -1360,12 +1360,12 @@ export async function createCombinedPayloadAtDepth(
     let childCreateInstantStack: (() => Error) | null = null
     let bestChildConfigDepth = -1
     let childFirstModFilePath: string | null = null
-    for (const parallelRouteKey in parallelRoutes) {
+    for (const [parallelRouteKey, parallelRoute] of parallelRoutes) {
       const childSegmentDepth = segmentConsumesURLDepth(segment)
         ? segmentDepth + 1
         : segmentDepth
       const result = await buildNewTransportTree(
-        parallelRoutes[parallelRouteKey],
+        parallelRoute,
         getOriginalChildNode(originalNode, parallelRouteKey),
         path,
         parallelRouteKey,

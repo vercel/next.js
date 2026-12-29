@@ -63,7 +63,7 @@ export default function Page() {
 }
 ```
 
-The fallback should be synchronous and deterministic. Place the boundary close to the component that uses the hook so the rest of the route can remain in the prerendered shell.
+Place the boundary close to the component that uses the hook so the rest of the route can prerender. If the `fallback` or [`loading.js`](/docs/app/api-reference/file-conventions/loading) also calls the hook, use a static placeholder or [add a `<Suspense>` boundary inside the fallback](/docs/app/guides/instant-navigation#when-a-fallback-suspends).
 
 ### Prerender Known Dynamic Params
 

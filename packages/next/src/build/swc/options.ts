@@ -18,9 +18,8 @@ const nextDistPath = new RegExp(
 
 const nodeModulesPath = /[\\/]node_modules[\\/]/
 
-const regeneratorRuntimePath = require.resolve(
-  'next/dist/compiled/regenerator-runtime'
-)
+const regeneratorRuntimePath =
+  require.resolve('next/dist/compiled/regenerator-runtime')
 
 function isTypeScriptFile(filename: string) {
   return filename.endsWith('.ts') || filename.endsWith('.tsx')
@@ -371,6 +370,8 @@ export function getJestSWCOptions({
         ...baseOptions.jsc.transform.optimizer.globals?.envs,
         __NEXT_IMAGE_OPTS: JSON.stringify(imageConfig),
       },
+      // TODO(as-any): pre-existing cast, not yet reviewed
+      // eslint-disable-next-line @next/internal/no-as-any
     } as any
   }
 

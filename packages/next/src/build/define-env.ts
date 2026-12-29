@@ -153,7 +153,8 @@ export function getDefineEnv({
       : process.env.NEXT_RSPACK
         ? 'Rspack'
         : 'Webpack',
-    // TODO: enforce `NODE_ENV` on `process.env`, and add a test:
+    // Unless development builds are explicitly allowed, `next build` fails
+    // early when the runtime `process.env.NODE_ENV` is 'development'.
     'process.env.NODE_ENV':
       dev || config.experimental.allowDevelopmentBuild
         ? 'development'
@@ -173,16 +174,12 @@ export function getDefineEnv({
     'process.env.__NEXT_PARALLEL_ROUTE_METADATA': Boolean(
       config.experimental.parallelRouteMetadata
     ),
-    'process.env.__NEXT_TURBOPACK_SHARED_RUNTIME': Boolean(
-      config.experimental.turbopackSharedRuntime
-    ),
     'process.env.__NEXT_TURBOPACK_CHUNK_UPDATE_LISTENERS_GLOBAL': `${
       config.turbopack?.chunkLoadingGlobal ?? 'TURBOPACK'
     }_CHUNK_UPDATE_LISTENERS`,
     'process.env.__NEXT_CACHE_COMPONENTS': isCacheComponentsEnabled,
-    'process.env.__NEXT_EXPERIMENTAL_CACHED_NAVIGATIONS': Boolean(
-      config.experimental.cachedNavigations
-    ),
+    'process.env.__NEXT_EXTERNAL_BROWSER_RUNTIME':
+      config.experimental.externalBrowserRuntime === true,
     'process.env.__NEXT_INSTANT_NAV_TOGGLE': isCacheComponentsEnabled,
     'process.env.__NEXT_EXPERIMENTAL_COLD_CACHE_BADGE': Boolean(
       config.experimental.coldCacheBadge
@@ -191,6 +188,8 @@ export function getDefineEnv({
       dev && !!config.experimental.requestInsights,
     'process.env.__NEXT_USE_CACHE': isUseCacheEnabled,
     'process.env.__NEXT_USE_NODE_STREAMS': isEdgeServer ? false : true,
+    'process.env.__NEXT_SEQUENTIAL_TASK_SCHEDULING':
+      config.experimental.sequentialTaskScheduling ?? 'unstable_timer',
 
     'process.env.NEXT_SUPPORTS_IMMUTABLE_ASSETS':
       config.supportsImmutableAssets || false,
@@ -225,6 +224,9 @@ export function getDefineEnv({
     'process.env.__NEXT_EXPERIMENTAL_STATIC_SHELL_DEBUGGING':
       process.env.__NEXT_EXPERIMENTAL_STATIC_SHELL_DEBUGGING || false,
     'process.env.__NEXT_FETCH_CACHE_KEY_PREFIX': fetchCacheKeyPrefix ?? '',
+    // Turbopack sets this for client code in production builds without
+    // middleware (see `client_compile_time_info` in `crates/next-api`).
+    // Otherwise the matchers are loaded from `_clientMiddlewareManifest.js`.
     ...(isTurbopack
       ? {}
       : {
@@ -290,6 +292,8 @@ export function getDefineEnv({
     'process.env.__NEXT_CASE_SENSITIVE_ROUTES': Boolean(
       config.experimental.caseSensitiveRoutes
     ),
+    // TODO(as-any): pre-existing cast, not yet reviewed
+    // eslint-disable-next-line @next/internal/no-as-any
     'process.env.__NEXT_REWRITES': rewrites as any,
     'process.env.__NEXT_TRAILING_SLASH': config.trailingSlash,
     'process.env.__NEXT_DEV_INDICATOR': config.devIndicators !== false,
@@ -371,7 +375,7 @@ export function getDefineEnv({
     'process.env.__NEXT_BROWSER_DEBUG_INFO_IN_TERMINAL': JSON.stringify(
       (config.logging && config.logging.browserToTerminal) || false
     ),
-    'process.env.__NEXT_MCP_SERVER': !!config.experimental.mcpServer,
+    'process.env.__NEXT_MCP_SERVER': !!config.mcpServer,
     'process.env.__NEXT_EXPOSE_RUNTIME_ERRORS_TO_HMR':
       dev &&
       (config.experimental.exposeRuntimeErrorsToHMR ||
@@ -398,6 +402,8 @@ export function getDefineEnv({
       config.experimental.transitionIndicator ?? false,
     'process.env.__NEXT_GESTURE_TRANSITION':
       config.experimental.gestureTransition ?? false,
+    'process.env.__NEXT_PREPARE_NAVIGATION':
+      config.experimental.prepareNavigation ?? false,
     'process.env.__NEXT_OPTIMISTIC_ROUTING':
       config.experimental.optimisticRouting ?? false,
     'process.env.__NEXT_CONCURRENT_ROUTER_QUEUE':

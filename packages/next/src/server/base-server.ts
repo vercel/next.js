@@ -40,6 +40,7 @@ import type { RouteMatch } from './route-matches/route-match'
 import type { RouteDefinition } from './route-definitions/route-definition'
 import type { AppPageRouteDefinition } from './route-definitions/app-page-route-definition'
 import type { AppRouteRouteDefinition } from './route-definitions/app-route-route-definition'
+import type { AppGoRouteRouteDefinition } from './route-definitions/app-go-route-route-definition'
 import type { LocaleRouteDefinition } from './route-definitions/locale-route-definition'
 import type {
   Server as HTTPServer,
@@ -47,7 +48,7 @@ import type {
   ServerResponse as HTTPServerResponse,
 } from 'http'
 import type { ProxyMatcher } from '../build/analysis/get-page-static-info'
-import type { TLSSocket } from 'tls'
+import { setForwardedHeaders } from './lib/router-utils/request-origin'
 import type { PathnameNormalizer } from './normalizers/request/pathname-normalizer'
 import type { InstrumentationModule } from './instrumentation/types'
 
@@ -106,7 +107,6 @@ import {
   NEXT_ROUTER_SEGMENT_PREFETCH_HEADER,
   NEXT_URL,
   NEXT_ROUTER_STATE_TREE_HEADER,
-  NEXT_INSTANT_TEST_COOKIE,
 } from '../client/components/app-router-headers'
 import { nanoid } from 'next/dist/compiled/nanoid'
 import { LocaleRouteNormalizer } from './normalizers/locale-route-normalizer'
@@ -120,7 +120,11 @@ import {
   SpanStatusCode,
 } from './lib/trace/tracer'
 import { BaseServerSpan } from './lib/trace/constants'
-import { runWithRequestInsightsIdentity } from './lib/trace/request-insights-identity'
+import {
+  resolveRequestInsightsIdentity,
+  runWithRequestInsightsIdentity,
+  type RequestInsightsIdentity,
+} from './lib/trace/request-insights-identity'
 import { isRequestInsightsEnabled } from './lib/trace/span-store'
 import { I18NProvider, type LocaleAnalysisResult } from './lib/i18n-provider'
 import { sendResponse } from './send-response'
@@ -184,6 +188,9 @@ import {
   computeLegacyCacheBustingSearchParam,
 } from '../shared/lib/router/utils/cache-busting-search-param'
 
+const BASE_VARY_HEADER = `${RSC_HEADER}, ${NEXT_ROUTER_STATE_TREE_HEADER}, ${NEXT_ROUTER_PREFETCH_HEADER}, ${NEXT_ROUTER_SEGMENT_PREFETCH_HEADER}`
+const INTERCEPTION_VARY_HEADER = `${BASE_VARY_HEADER}, ${NEXT_URL}`
+
 export type FindComponentsResult<
   NextModule extends GenericComponentMod = GenericComponentMod,
 > = {
@@ -191,10 +198,16 @@ export type FindComponentsResult<
   query: NextParsedUrlQuery
 }
 
-export interface MiddlewareRoutingItem {
+export type MiddlewareRoutingConfig = {
   page: string
-  match: MiddlewareRouteMatch
   matchers?: ProxyMatcher[]
+} & (
+  | { runtime: 'nodejs' | 'edge'; nativeEntry?: never }
+  | { runtime: 'go'; nativeEntry: string }
+)
+
+export type MiddlewareRoutingItem = MiddlewareRoutingConfig & {
+  match: MiddlewareRouteMatch
 }
 
 export type RouteHandler<
@@ -298,9 +311,8 @@ type BaseRenderOpts = RenderOpts & {
  */
 export interface BaseRequestHandler<
   ServerRequest extends BaseNextRequest | IncomingMessage = BaseNextRequest,
-  ServerResponse extends
-    | BaseNextResponse
-    | HTTPServerResponse = BaseNextResponse,
+  ServerResponse extends BaseNextResponse | HTTPServerResponse =
+    BaseNextResponse,
 > {
   (
     req: ServerRequest,
@@ -431,7 +443,9 @@ export default abstract class Server<
     | ServerComponentsHmrCache
     | undefined {
     return this.nextConfig.experimental.serverComponentsHmrCache
-      ? (globalThis as any).__serverComponentsHmrCache
+      ? // TODO(as-any): pre-existing cast, not yet reviewed
+        // eslint-disable-next-line @next/internal/no-as-any
+        (globalThis as any).__serverComponentsHmrCache
       : undefined
   }
 
@@ -519,6 +533,8 @@ export default abstract class Server<
       this.deploymentId = id
       process.env.NEXT_DEPLOYMENT_ID = id
     }
+    // TODO(as-any): pre-existing cast, not yet reviewed
+    // eslint-disable-next-line @next/internal/no-as-any
     ;(globalThis as any).NEXT_CLIENT_ASSET_SUFFIX =
       this.nextConfig.supportsImmutableAssets || !this.deploymentId
         ? ''
@@ -635,8 +651,6 @@ export default abstract class Server<
         durableUseCacheEntries: Boolean(
           this.nextConfig.experimental.durableUseCacheEntries
         ),
-        cachedNavigations:
-          this.nextConfig.experimental.cachedNavigations ?? false,
         maxPostponedStateSizeBytes: parseMaxPostponedStateSize(
           this.nextConfig.experimental.maxPostponedStateSize
         ),
@@ -648,6 +662,8 @@ export default abstract class Server<
           (this.dev === true ||
             this.nextConfig.experimental.exposeTestingApiInProductionBuild ===
               true),
+        externalBrowserRuntime:
+          this.nextConfig.experimental.externalBrowserRuntime === true,
       },
       prefetchHints: {},
       reactMaxHeadersLength: this.nextConfig.reactMaxHeadersLength,
@@ -740,13 +756,14 @@ export default abstract class Server<
 
   private handleNextDataRequest: RouteHandler<ServerRequest, ServerResponse> =
     async (req, res, parsedUrl) => {
-      const middleware = await this.getMiddleware()
       const params = matchNextDataPathname(parsedUrl.pathname)
 
       // ignore for non-next data URLs
       if (!params || !params.path) {
         return false
       }
+
+      const middleware = await this.getMiddleware()
 
       if (params.path[0] !== this.buildId) {
         // Ignore if its a middleware request when we aren't on edge.
@@ -1021,25 +1038,39 @@ export default abstract class Server<
       return handleRequest()
     }
 
-    const requestIdHeader = req.headers[NEXT_REQUEST_ID_HEADER]
-    const requestId =
-      typeof requestIdHeader === 'string' ? requestIdHeader : nanoid()
-    const htmlRequestIdHeader = req.headers[NEXT_HTML_REQUEST_ID_HEADER]
+    const resolvedRequestInsightsIdentity = resolveRequestInsightsIdentity({
+      previousIdentity: getRequestMeta(req, 'requestInsightsIdentity'),
+      requestIdHeader: req.headers[NEXT_REQUEST_ID_HEADER],
+      htmlRequestIdHeader: req.headers[NEXT_HTML_REQUEST_ID_HEADER],
+      url: req.url,
+      createRequestId: nanoid,
+    })
+    const isMiddlewareInvoke = getRequestMeta(req, 'middlewareInvoke') === true
+    const requestInsightsIdentity: RequestInsightsIdentity = isMiddlewareInvoke
+      ? {
+          ...resolvedRequestInsightsIdentity,
+          source: 'proxy',
+        }
+      : resolvedRequestInsightsIdentity
+    addRequestMeta(req, 'requestInsightsIdentity', requestInsightsIdentity)
 
     // The request root and route-matching spans start before App Render creates
     // its workStore. Carry their identity in this outer scope; App Render copies
     // it into the workStore so the complete timeline uses one request ID.
-    return runWithRequestInsightsIdentity(
-      {
-        requestId,
-        htmlRequestId:
-          typeof htmlRequestIdHeader === 'string'
-            ? htmlRequestIdHeader
-            : requestId,
-        url: req.url,
-      },
-      handleRequest
-    )
+    try {
+      return await runWithRequestInsightsIdentity(
+        requestInsightsIdentity,
+        handleRequest
+      )
+    } finally {
+      if (isMiddlewareInvoke) {
+        addRequestMeta(
+          req,
+          'requestInsightsIdentity',
+          resolvedRequestInsightsIdentity
+        )
+      }
+    }
   }
 
   private async handleRequestImpl(
@@ -1090,19 +1121,12 @@ export default abstract class Server<
 
       // Update the `x-forwarded-*` headers.
       const { originalRequest = null } = isNodeNextRequest(req) ? req : {}
-      const xForwardedProto = originalRequest?.headers['x-forwarded-proto']
-      const isHttps = xForwardedProto
-        ? xForwardedProto === 'https'
-        : !!(originalRequest?.socket as TLSSocket)?.encrypted
-
-      req.headers['x-forwarded-host'] ??= req.headers['host'] ?? this.hostname
-      req.headers['x-forwarded-port'] ??= this.port
-        ? this.port.toString()
-        : isHttps
-          ? '443'
-          : '80'
-      req.headers['x-forwarded-proto'] ??= isHttps ? 'https' : 'http'
-      req.headers['x-forwarded-for'] ??= originalRequest?.socket?.remoteAddress
+      setForwardedHeaders(
+        req.headers,
+        originalRequest,
+        this.hostname,
+        this.port
+      )
 
       // This should be done before any normalization of the pathname happens as
       // it captures the initial URL.
@@ -1581,7 +1605,6 @@ export default abstract class Server<
 
       if (pathnameInfo.locale) {
         req.url = formatUrl(url)
-        addRequestMeta(req, 'didStripLocale', true)
       }
 
       // If we aren't in minimal mode or there is no locale in the query
@@ -1603,6 +1626,8 @@ export default abstract class Server<
       // be passed down for edge functions and the fetch disk
       // cache can be leveraged locally
       if (
+        // TODO(as-any): pre-existing cast, not yet reviewed
+        // eslint-disable-next-line @next/internal/no-as-any
         !(this.serverOptions as any).webServerConfig &&
         !getRequestMeta(req, 'incrementalCache')
       ) {
@@ -1614,6 +1639,8 @@ export default abstract class Server<
         addRequestMeta(req, 'incrementalCache', incrementalCache)
         // This is needed for pages router to leverage unstable_cache
         // TODO: re-work this handling to not use global and use a AsyncStore
+        // TODO(as-any): pre-existing cast, not yet reviewed
+        // eslint-disable-next-line @next/internal/no-as-any
         ;(globalThis as any).__incrementalCache = incrementalCache
       }
 
@@ -1679,15 +1706,26 @@ export default abstract class Server<
           parsedUrl.pathname = parsedMatchedPath.pathname
           addRequestMeta(req, 'rewrittenPathname', invokePathnameInfo.pathname)
         }
+        const pathnameNoBasePath = removePathPrefix(
+          parsedUrl.pathname,
+          this.nextConfig.basePath || ''
+        )
         const normalizeResult = normalizeLocalePath(
-          removePathPrefix(parsedUrl.pathname, this.nextConfig.basePath || ''),
+          pathnameNoBasePath,
           this.nextConfig.i18n?.locales
         )
 
         if (normalizeResult.detectedLocale) {
           addRequestMeta(req, 'locale', normalizeResult.detectedLocale)
         }
-        parsedUrl.pathname = normalizeResult.pathname
+        // The resolver already selected an App route using this literal
+        // pathname, so keep its locale segment for App Router param parsing.
+        if (getRequestMeta(req, 'didMatchLocalePrefixedPath')) {
+          parsedUrl.pathname = pathnameNoBasePath
+          removeRequestMeta(req, 'localeInferredFromDefault')
+        } else {
+          parsedUrl.pathname = normalizeResult.pathname
+        }
 
         for (const key of Object.keys(parsedUrl.query)) {
           delete parsedUrl.query[key]
@@ -1717,6 +1755,8 @@ export default abstract class Server<
         if (finished) return
 
         const err = new Error()
+        // TODO(as-any): pre-existing cast, not yet reviewed
+        // eslint-disable-next-line @next/internal/no-as-any
         ;(err as any).result = {
           response: new Response(null, {
             headers: {
@@ -1724,6 +1764,8 @@ export default abstract class Server<
             },
           }),
         }
+        // TODO(as-any): pre-existing cast, not yet reviewed
+        // eslint-disable-next-line @next/internal/no-as-any
         ;(err as any).bubble = true
         throw err
       }
@@ -1847,14 +1889,16 @@ export default abstract class Server<
 
   private getAppRouteRouteDefinition(
     page: string
-  ): AppRouteRouteDefinition | undefined {
+  ): AppRouteRouteDefinition | AppGoRouteRouteDefinition | undefined {
     const filename = this.appPathsManifest?.[page]
     if (!filename) return
 
     const pathname = this.appNormalizers.pathname.normalize(page)
 
     return {
-      kind: RouteKind.APP_ROUTE,
+      kind: filename.endsWith('.native.json')
+        ? RouteKind.APP_ROUTE_GO
+        : RouteKind.APP_ROUTE,
       pathname,
       page,
       bundlePath: this.appNormalizers.bundlePath.normalize(page),
@@ -1927,8 +1971,8 @@ export default abstract class Server<
       }
     }
 
-    return getSortedRoutes(pathnames).flatMap(
-      (pathname) => references.get(pathname)!
+    return getSortedRoutes(pathnames).flatMap((pathname) =>
+      references.get(pathname)!
     )
   }
 
@@ -2399,21 +2443,37 @@ export default abstract class Server<
   }
 
   protected pathCouldBeIntercepted(resolvedPathname: string): boolean {
-    return (
-      isInterceptionRouteAppPath(resolvedPathname) ||
-      this.interceptionRoutePatterns.some((regexp) => {
-        return regexp.test(resolvedPathname)
-      })
-    )
+    if (isInterceptionRouteAppPath(resolvedPathname)) {
+      return true
+    }
+    const patterns = this.interceptionRoutePatterns
+    for (let i = 0; i < patterns.length; i++) {
+      if (patterns[i].test(resolvedPathname)) {
+        return true
+      }
+    }
+    return false
+  }
+
+  protected resolveAppRouteVaryHeader(
+    req: ServerRequest | IncomingMessage,
+    resolvedPathname: string
+  ): string {
+    if (this.pathCouldBeIntercepted(resolvedPathname)) {
+      return INTERCEPTION_VARY_HEADER
+    }
+    if (NEXT_URL in req.headers) {
+      delete req.headers[NEXT_URL]
+    }
+    return BASE_VARY_HEADER
   }
 
   protected setVaryHeader(
-    req: ServerRequest,
-    res: ServerResponse,
+    req: ServerRequest | IncomingMessage,
+    res: ServerResponse | HTTPServerResponse,
     isAppPath: boolean,
     resolvedPathname: string
   ): void {
-    const baseVaryHeader = `${RSC_HEADER}, ${NEXT_ROUTER_STATE_TREE_HEADER}, ${NEXT_ROUTER_PREFETCH_HEADER}, ${NEXT_ROUTER_SEGMENT_PREFETCH_HEADER}`
     const isRSCRequest = getRequestMeta(req, 'isRSCRequest') ?? false
 
     let addedNextUrlToVary = false
@@ -2421,15 +2481,15 @@ export default abstract class Server<
     if (isAppPath && this.pathCouldBeIntercepted(resolvedPathname)) {
       // Interception route responses can vary based on the `Next-URL` header.
       // We use the Vary header to signal this behavior to the client to properly cache the response.
-      res.appendHeader('vary', `${baseVaryHeader}, ${NEXT_URL}`)
+      res.appendHeader('vary', INTERCEPTION_VARY_HEADER)
       addedNextUrlToVary = true
     } else if (isAppPath || isRSCRequest) {
       // We don't need to include `Next-URL` in the Vary header for non-interception routes since it won't affect the response.
       // We also set this header for pages to avoid caching issues when navigating between pages and app.
-      res.appendHeader('vary', baseVaryHeader)
+      res.appendHeader('vary', BASE_VARY_HEADER)
     }
 
-    if (!addedNextUrlToVary) {
+    if (!addedNextUrlToVary && NEXT_URL in req.headers) {
       // Remove `Next-URL` from the request headers we determined it wasn't necessary to include in the Vary header.
       // This is to avoid any dependency on the `Next-URL` header being present when preparing the response.
       delete req.headers[NEXT_URL]
@@ -2583,6 +2643,8 @@ export default abstract class Server<
       !!(
         getRequestMeta(req, 'isNextDataReq') ||
         (req.headers['x-nextjs-data'] &&
+          // TODO(as-any): pre-existing cast, not yet reviewed
+          // eslint-disable-next-line @next/internal/no-as-any
           (this.serverOptions as any).webServerConfig)
       ) &&
       (isSSG || hasServerProps)
@@ -2633,57 +2695,15 @@ export default abstract class Server<
       routeModule = components.routeModule
     }
 
-    /**
-     * If the route being rendered is an app page, and the ppr feature has been
-     * enabled, then the given route _could_ support PPR.
-     */
-    const couldSupportPPR: boolean =
+    const isPPREnabled: boolean =
       this.isAppPPREnabled &&
       typeof routeModule !== 'undefined' &&
       isAppPageRouteModule(routeModule)
 
-    // When enabled, this will allow the use of the `?__nextppronly` query to
-    // enable debugging of the static shell.
-    const hasDebugStaticShellQuery =
-      process.env.__NEXT_EXPERIMENTAL_STATIC_SHELL_DEBUGGING === '1' &&
-      typeof query.__nextppronly !== 'undefined' &&
-      couldSupportPPR
-
-    // Whether the testing API is exposed (dev mode or explicit flag)
-    const exposeTestingApi =
-      this.dev === true ||
-      this.nextConfig.experimental.exposeTestingApiInProductionBuild === true
-
-    // Check for the instant test cookie for MPA navigations (page reload, full
-    // page load) in the Instant Navigation Testing API. Only applies to
-    // document requests (no RSC header) - RSC requests should proceed normally
-    // even during a locked scope, with blocking happening on the client side.
-    const hasInstantTestCookie =
-      exposeTestingApi &&
-      !isRSCRequestHeader(req.headers[RSC_HEADER]) &&
-      typeof req.headers.cookie === 'string' &&
-      req.headers.cookie.includes(NEXT_INSTANT_TEST_COOKIE + '=') &&
-      couldSupportPPR
-
-    // This page supports PPR if it is marked as being `PARTIALLY_STATIC` in the
-    // prerender manifest and this is an app page.
-    const isRoutePPREnabled: boolean =
-      couldSupportPPR &&
-      ((
-        prerenderManifest.routes[pathname] ??
-        prerenderManifest.dynamicRoutes[pathname]
-      )?.renderingMode === 'PARTIALLY_STATIC' ||
-        // Ideally we'd want to check the appConfig to see if this page has PPR
-        // enabled or not, but that would require plumbing the appConfig through
-        // to the server during development. We assume that the page supports it
-        // but only during development or when the testing API is exposed.
-        ((hasDebugStaticShellQuery || hasInstantTestCookie) &&
-          (exposeTestingApi || this.experimentalTestProxy === true)))
-
     // If we're in minimal mode, then try to get the postponed information from
     // the request metadata. If available, use it for resuming the postponed
     // render.
-    const minimalPostponed = isRoutePPREnabled
+    const minimalPostponed = isPPREnabled
       ? getRequestMeta(req, 'postponed')
       : undefined
     const hasPostponedState = typeof minimalPostponed === 'string'

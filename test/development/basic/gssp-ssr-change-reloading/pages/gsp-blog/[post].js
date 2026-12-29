@@ -30,7 +30,7 @@ export const getStaticProps = async ({ params }) => {
 }
 
 export const getStaticPaths = () => {
-  /* eslint-disable-next-line no-unused-vars */
+  /* oxlint-disable-next-line eslint-js/no-unused-vars */
   const paths = 1
 
   return {

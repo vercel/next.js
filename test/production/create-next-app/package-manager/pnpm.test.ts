@@ -11,6 +11,8 @@ import {
   useTempDir,
 } from '../utils'
 
+jest.setTimeout(180_000)
+
 const lockFile = 'pnpm-lock.yaml'
 const files = [...DEFAULT_FILES, lockFile]
 

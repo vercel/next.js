@@ -15,6 +15,8 @@ pub struct Query(BTreeMap<String, QueryValue>);
 // This type contains no VCs so the default implementation works.
 // Query is also recursive through QueryValue so the derive macro doesnt work
 impl TaskInput for Query {
+    const MAY_NEED_RESOLVE: bool = false;
+
     fn is_transient(&self) -> bool {
         false
     }

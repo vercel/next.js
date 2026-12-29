@@ -15,17 +15,18 @@ use turbopack_browser::{
 use turbopack_core::{
     chunk::{
         AssetSuffix, ChunkLoadRetry, ChunkingConfig, ChunkingContext, ContentHashing, CrossOrigin,
-        MangleType, MinifyType, SourceMapSourceType, SourceMapsType, UnusedReferences, UrlBehavior,
-        chunk_id_strategy::ModuleIdStrategy,
+        SourceMapSourceType, UnusedReferences, UrlBehavior, chunk_id_strategy::ModuleIdStrategy,
     },
     compile_time_info::{CompileTimeDefines, CompileTimeInfo, FreeVarReference, FreeVarReferences},
+    emitted_output::EmittedFilesLocation,
     environment::{BrowserEnvironment, Environment, ExecutionEnvironment},
     free_var_references,
     issue::IssueSeverity,
     module_graph::{
         binding_usage_info::OptionBindingUsageInfo, style_groups::StyleGroupsAlgorithm,
     },
-    resolve::{parse::Request, pattern::Pattern},
+    resolve::{options::ResolveOptions, parse::Request, pattern::Pattern},
+    source_map::{OptionSourceMapType, SourceMapGenerationOptions},
 };
 use turbopack_css::chunk::CssChunkType;
 use turbopack_ecmascript::{
@@ -38,7 +39,10 @@ use turbopack_node::{
     execution_context::ExecutionContext,
     transforms::postcss::{PostCssConfigLocation, PostCssTransformOptions},
 };
-use turbopack_resolve::resolve_options_context::{ResolveOptionsContext, TsConfigHandling};
+use turbopack_resolve::{
+    resolve::resolve_options,
+    resolve_options_context::{ResolveOptionsContext, TsConfigHandling},
+};
 
 use crate::{
     mode::NextMode,
@@ -47,7 +51,9 @@ use crate::{
         runtime_entry::{RuntimeEntries, RuntimeEntry},
         transforms::get_next_client_transforms_rules,
     },
-    next_config::NextConfig,
+    next_config::{
+        CLIENT_CHUNKING_CONFIG_OPTION_NAMES, NextConfig, warn_on_adjusted_chunking_config,
+    },
     next_import_map::{
         get_next_client_fallback_import_map, get_next_client_import_map,
         get_next_client_resolved_map,
@@ -66,7 +72,7 @@ use crate::{
     util::{
         OptionEnvMap, defines, foreign_code_context_condition,
         free_var_references_with_vercel_system_env_warnings, internal_assets_conditions,
-        module_styles_rule_condition, worker_forwarded_globals,
+        minify_emit_options, module_styles_rule_condition, worker_forwarded_globals,
     },
 };
 
@@ -149,12 +155,58 @@ pub async fn get_client_resolve_options_context(
     next_config: Vc<NextConfig>,
     execution_context: Vc<ExecutionContext>,
 ) -> Result<Vc<ResolveOptionsContext>> {
+    let provider_resolve_options = if next_config
+        .turbopack_module_federation(project_path.clone())
+        .await?
+        .remotes
+        .is_empty()
+    {
+        None
+    } else {
+        // Resolve providers with the client rules, but without the federation aliases
+        // that are about to be backed by these options.
+        let base_resolve_context = get_client_resolve_options_context_with_federation(
+            project_path.clone(),
+            ty.clone(),
+            mode,
+            next_config,
+            execution_context,
+            None,
+        );
+        let runtime_import_map = turbopack_ecmascript_runtime::turbopack_runtime_import_map()
+            .to_resolved()
+            .await?;
+        Some(
+            resolve_options(project_path.clone(), base_resolve_context)
+                .with_extended_import_map(*runtime_import_map),
+        )
+    };
+    Ok(get_client_resolve_options_context_with_federation(
+        project_path,
+        ty,
+        mode,
+        next_config,
+        execution_context,
+        provider_resolve_options,
+    ))
+}
+
+#[turbo_tasks::function]
+async fn get_client_resolve_options_context_with_federation(
+    project_path: FileSystemPath,
+    ty: ClientContextType,
+    mode: Vc<NextMode>,
+    next_config: Vc<NextConfig>,
+    execution_context: Vc<ExecutionContext>,
+    provider_resolve_options: Option<ResolvedVc<ResolveOptions>>,
+) -> Result<Vc<ResolveOptionsContext>> {
     let next_client_import_map = get_next_client_import_map(
         project_path.clone(),
         ty.clone(),
         next_config,
         mode,
         execution_context,
+        provider_resolve_options.map(|options| *options),
     )
     .to_resolved()
     .await?;
@@ -231,6 +283,8 @@ pub async fn get_client_module_options_context(
     mode: Vc<NextMode>,
     next_config: Vc<NextConfig>,
     encryption_key: ResolvedVc<RcStr>,
+    source_map_generation_options: Vc<SourceMapGenerationOptions>,
+    emitted_files_location: ResolvedVc<EmittedFilesLocation>,
 ) -> Result<Vc<ModuleOptionsContext>> {
     let next_mode = mode.await?;
     let resolve_options_context = get_client_resolve_options_context(
@@ -274,12 +328,22 @@ pub async fn get_client_module_options_context(
     // implicitly does by default.
     let mut foreign_conditions = loader_conditions.clone();
     foreign_conditions.insert(WebpackLoaderBuiltinCondition::Foreign);
-    let foreign_enable_webpack_loaders =
-        *webpack_loader_options(project_path.clone(), next_config, foreign_conditions).await?;
+    let foreign_enable_webpack_loaders = *webpack_loader_options(
+        project_path.clone(),
+        next_config,
+        foreign_conditions,
+        *emitted_files_location,
+    )
+    .await?;
 
     // Now creates a webpack rules that applies to all code.
-    let enable_webpack_loaders =
-        *webpack_loader_options(project_path.clone(), next_config, loader_conditions).await?;
+    let enable_webpack_loaders = *webpack_loader_options(
+        project_path.clone(),
+        next_config,
+        loader_conditions,
+        *emitted_files_location,
+    )
+    .await?;
 
     let module_fragments_enabled_for_user_code = *next_config
         .module_fragments_enabled_for_user_code(next_mode.is_development())
@@ -325,6 +389,7 @@ pub async fn get_client_module_options_context(
                 .await?,
         ),
         config_location: postcss_config_location,
+        emitted_files_location: Some(emitted_files_location),
         ..Default::default()
     };
     let postcss_foreign_transform_options = PostCssTransformOptions {
@@ -336,7 +401,7 @@ pub async fn get_client_module_options_context(
     let enable_postcss_transform = Some(postcss_transform_options.resolved_cell());
     let enable_foreign_postcss_transform = Some(postcss_foreign_transform_options.resolved_cell());
 
-    let source_maps = *next_config.client_source_maps(mode).await?;
+    let source_map_generation_options = *source_map_generation_options.await?;
 
     let preset_env_config = (*next_config.experimental_swc_env_options().await?)
         .as_ref()
@@ -370,7 +435,7 @@ pub async fn get_client_module_options_context(
             esm_url_rewrite_behavior: Some(UrlRewriteBehavior::Relative),
             enable_typeof_window_inlining: Some(TypeofWindow::Object),
             enable_import_as_bytes: *next_config.turbopack_import_type_bytes().await?,
-            source_maps,
+            source_map_generation_options,
             infer_module_side_effects: *next_config.turbopack_infer_module_side_effects().await?,
             cjs_tree_shaking: *next_config.turbopack_cjs_tree_shaking().await?,
             mangle_export_names: *next_config.turbopack_mangle_export_names(mode).await?,
@@ -386,7 +451,7 @@ pub async fn get_client_module_options_context(
             ..Default::default()
         },
         css: CssOptionsContext {
-            source_maps,
+            source_map_generation_options,
             module_css_condition: Some(module_styles_rule_condition()),
             lightningcss_features: *next_config.lightningcss_feature_flags().await?,
             module_css_debuggable_idents: next_mode.is_development(),
@@ -491,11 +556,14 @@ pub struct ClientChunkingContextOptions {
     pub export_usage: Vc<OptionBindingUsageInfo>,
     pub unused_references: Vc<UnusedReferences>,
     pub minify: Vc<bool>,
-    pub source_maps: Vc<SourceMapsType>,
+    pub emitted_source_map_type: Vc<OptionSourceMapType>,
+    pub source_map_generation_options: Vc<SourceMapGenerationOptions>,
     pub no_mangling: Vc<bool>,
     pub scope_hoisting: Vc<bool>,
     pub nested_async_chunking: Vc<bool>,
     pub shared_runtime: Vc<bool>,
+    pub external_browser_runtime: Vc<bool>,
+    pub support_module_federation: Vc<bool>,
     pub per_page_module_graph: Vc<bool>,
     pub lazy_dynamic_imports: Vc<bool>,
     pub debug_ids: Vc<bool>,
@@ -504,7 +572,7 @@ pub struct ClientChunkingContextOptions {
     pub css_url_suffix: Vc<Option<RcStr>>,
     pub hash_salt: ResolvedVc<RcStr>,
     pub cross_origin: Vc<CrossOrigin>,
-    pub chunk_loading_global: Vc<Option<RcStr>>,
+    pub chunk_loading_global: Vc<RcStr>,
     pub style_groups_algorithm: StyleGroupsAlgorithm,
     pub chunking_first_page_load_priority: Option<u32>,
     pub chunking_priority_boost_percent: Option<u32>,
@@ -512,6 +580,9 @@ pub struct ClientChunkingContextOptions {
     pub chunking_min_chunk_size: Option<usize>,
     pub chunking_max_chunk_count_per_group: Option<usize>,
     pub chunking_max_merge_chunk_size: Option<usize>,
+    /// Best-effort maximum JS chunk size override; `None` uses the scaled default, `0` disables
+    /// the limit.
+    pub chunking_max_chunk_size: Option<usize>,
     pub chunking_min_component_chunk_size: Option<usize>,
     pub generate_component_chunks: Vc<bool>,
 }
@@ -541,11 +612,14 @@ pub async fn get_client_chunking_context(
         export_usage,
         unused_references,
         minify,
-        source_maps,
+        emitted_source_map_type,
+        source_map_generation_options,
         no_mangling,
         scope_hoisting,
         nested_async_chunking,
         shared_runtime,
+        external_browser_runtime,
+        support_module_federation,
         per_page_module_graph,
         lazy_dynamic_imports,
         debug_ids,
@@ -562,6 +636,7 @@ pub async fn get_client_chunking_context(
         chunking_min_chunk_size,
         chunking_max_chunk_count_per_group,
         chunking_max_merge_chunk_size,
+        chunking_max_chunk_size,
         chunking_min_component_chunk_size,
         generate_component_chunks,
     } = options;
@@ -571,7 +646,7 @@ pub async fn get_client_chunking_context(
     let service_worker_scope_base_path = service_worker_scope_base_path.owned().await?;
     let cross_origin_loading = *cross_origin.await?;
     let mut builder = BrowserChunkingContext::builder(
-        root_path,
+        root_path.clone(),
         client_root.clone(),
         client_root_to_root_path,
         client_root.clone(),
@@ -587,18 +662,14 @@ pub async fn get_client_chunking_context(
     .chunk_base_path(Some(asset_prefix.clone()))
     .service_worker_scope_base_path(service_worker_scope_base_path)
     .asset_suffix(AssetSuffix::Inferred.resolved_cell())
-    .minify_type(if *minify.await? {
-        MinifyType::Minify {
-            mangle: (!*no_mangling.await?).then_some(MangleType::OptimalSize),
-        }
-    } else {
-        MinifyType::NoMinify
-    })
-    .source_maps(*source_maps.await?)
+    .emitted_source_map_type(*emitted_source_map_type.await?)
+    .source_map_generation_options(*source_map_generation_options.await?)
+    .emit_options(minify_emit_options(minify, no_mangling, false).await?)
     .asset_base_path(Some(asset_prefix))
     .current_chunk_method(CurrentChunkMethod::DocumentCurrentScript)
     .cross_origin(cross_origin_loading)
     .chunk_load_retry(NEXT_CHUNK_LOAD_RETRY)
+    .support_module_federation(*support_module_federation.await?)
     .export_usage(*export_usage.await?)
     .unused_references(unused_references.to_resolved().await?)
     .module_id_strategy(module_id_strategy.to_resolved().await?)
@@ -608,14 +679,11 @@ pub async fn get_client_chunking_context(
     .nested_async_availability(*nested_async_chunking.await?)
     .worker_forwarded_globals(worker_forwarded_globals())
     .hash_salt(hash_salt)
+    .chunk_loading_global(chunk_loading_global.owned().await?)
     .default_url_behavior(UrlBehavior {
         suffix: AssetSuffix::Inferred,
         static_suffix: css_url_suffix.to_resolved().await?,
     });
-
-    if let Some(g) = &*chunk_loading_global.await? {
-        builder = builder.chunk_loading_global(g.clone());
-    }
 
     // Per-page graphs each see only one page, so none of them can decide what the shared runtime
     // chunk may leave out.
@@ -629,22 +697,31 @@ pub async fn get_client_chunking_context(
             // A manifest chunk keeps a lazily compiled import's URL stable across activation.
             .manifest_chunks(*lazy_dynamic_imports.await?);
     } else {
+        // The sizes are of chunk items minified one by one before chunking, which are a few times
+        // smaller than their unminified code: about 40% of what the defaults were tuned for.
+        let ecmascript_chunking_config = ChunkingConfig {
+            min_chunk_size: chunking_min_chunk_size.unwrap_or(20_000),
+            max_chunk_count_per_group: chunking_max_chunk_count_per_group.unwrap_or(40),
+            max_merge_chunk_size: chunking_max_merge_chunk_size.unwrap_or(80_000),
+            max_chunk_size: chunking_max_chunk_size.unwrap_or(400_000),
+            first_page_load_priority: chunking_first_page_load_priority,
+            priority_boost_percent: chunking_priority_boost_percent,
+            request_cost: Some(chunking_request_cost.unwrap_or(80_000)),
+            // Generate component chunks alongside the merged chunk so that the browser
+            // runtime can fetch an already-cached one instead of the whole merged chunk.
+            generate_component_chunks: *generate_component_chunks.await?,
+            min_component_chunk_size: chunking_min_component_chunk_size.unwrap_or(8_000),
+            ..Default::default()
+        };
+        warn_on_adjusted_chunking_config(
+            &ecmascript_chunking_config,
+            &CLIENT_CHUNKING_CONFIG_OPTION_NAMES,
+            root_path.clone(),
+        );
         builder = builder
             .chunking_config(
                 Vc::<EcmascriptChunkType>::default().to_resolved().await?,
-                ChunkingConfig {
-                    min_chunk_size: chunking_min_chunk_size.unwrap_or(50_000),
-                    max_chunk_count_per_group: chunking_max_chunk_count_per_group.unwrap_or(40),
-                    max_merge_chunk_size: chunking_max_merge_chunk_size.unwrap_or(200_000),
-                    first_page_load_priority: chunking_first_page_load_priority,
-                    priority_boost_percent: chunking_priority_boost_percent,
-                    request_cost: chunking_request_cost,
-                    // Generate component chunks alongside the merged chunk so that the browser
-                    // runtime can fetch an already-cached one instead of the whole merged chunk.
-                    generate_component_chunks: *generate_component_chunks.await?,
-                    min_component_chunk_size: chunking_min_component_chunk_size.unwrap_or(20_000),
-                    ..Default::default()
-                },
+                ecmascript_chunking_config,
             )
             .chunking_config(
                 Vc::<CssChunkType>::default().to_resolved().await?,
@@ -656,7 +733,10 @@ pub async fn get_client_chunking_context(
             )
             .chunk_content_hashing(ContentHashing::Direct { length: 13 })
             .module_merging(*scope_hoisting.await?)
-            .shared_runtime(*shared_runtime.await?);
+            .shared_runtime(*shared_runtime.await?)
+            .bootstrap_metadata_attribute(
+                (*external_browser_runtime.await?).then(|| rcstr!("data-next-turbopack")),
+            );
     }
 
     Ok(Vc::upcast(builder.build()))
@@ -671,7 +751,8 @@ pub struct ServiceWorkerChunkingContextOptions {
     pub output_root_to_root_path: RcStr,
     pub environment: Vc<Environment>,
     pub minify: Vc<bool>,
-    pub source_maps: Vc<SourceMapsType>,
+    pub emitted_source_map_type: Vc<OptionSourceMapType>,
+    pub source_map_generation_options: Vc<SourceMapGenerationOptions>,
     pub no_mangling: Vc<bool>,
     pub hash_salt: ResolvedVc<RcStr>,
 }
@@ -687,7 +768,8 @@ pub async fn get_service_worker_chunking_context(
         output_root_to_root_path,
         environment,
         minify,
-        source_maps,
+        emitted_source_map_type,
+        source_map_generation_options,
         no_mangling,
         hash_salt,
     } = options;
@@ -705,14 +787,9 @@ pub async fn get_service_worker_chunking_context(
     )
     .current_chunk_method(CurrentChunkMethod::StringLiteral)
     .asset_suffix(AssetSuffix::None.resolved_cell())
-    .minify_type(if *minify.await? {
-        MinifyType::Minify {
-            mangle: (!*no_mangling.await?).then_some(MangleType::OptimalSize),
-        }
-    } else {
-        MinifyType::NoMinify
-    })
-    .source_maps(*source_maps.await?)
+    .emit_options(minify_emit_options(minify, no_mangling, false).await?)
+    .emitted_source_map_type(*emitted_source_map_type.await?)
+    .source_map_generation_options(*source_map_generation_options.await?)
     .hash_salt(hash_salt)
     .single_chunk()
     .await?;

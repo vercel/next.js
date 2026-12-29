@@ -7,7 +7,7 @@ use turbopack_core::{
     reference_type::{CommonJsReferenceSubType, EcmaScriptModulesReferenceSubType, ReferenceType},
     resolve::{
         ModuleResolveResult, ResolveErrorMode, ResolveResult,
-        error::{handle_resolve_error, handle_resolve_source_error},
+        error::{handle_resolve_result, handle_resolve_source_error},
         options::{
             ConditionValue, ResolutionConditions, ResolveInPackage, ResolveIntoPackage,
             ResolveOptions,
@@ -139,7 +139,8 @@ pub async fn cjs_resolve_source(
         .to_resolved()
         .await?;
     let origin_path = origin_ref.origin_path();
-    let result = resolve(origin_path.parent(), ty.clone(), request, options);
+    // Not `?`: a failed resolve is reported by `handle_resolve_source_error` below.
+    let result = resolve(origin_path.parent(), ty.clone(), request, options).await;
 
     handle_resolve_source_error(
         result,
@@ -161,14 +162,17 @@ async fn specific_resolve(
     error_mode: ResolveErrorMode,
     issue_source: Option<IssueSource>,
 ) -> Result<Vc<ModuleResolveResult>> {
-    let result = origin.asset_context().resolve_asset(
-        origin.origin_path(),
-        request,
-        options,
-        reference_type.clone(),
-    );
+    let result = origin
+        .asset_context()
+        .resolve_asset(
+            origin.origin_path(),
+            request,
+            options,
+            reference_type.clone(),
+        )
+        .await;
 
-    handle_resolve_error(
+    handle_resolve_result(
         result,
         reference_type,
         origin.origin_path(),

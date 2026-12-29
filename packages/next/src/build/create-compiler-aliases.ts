@@ -170,9 +170,6 @@ export function createWebpackAliases({
             'private-next-empty-module',
           ],
 
-          // disable typechecker, webpack5 allows aliases to be set to false to create a no-op module
-          'private-next-empty-module': false as any,
-
           // In the browser bundle, swap every module that has a `.browser` sibling
           // (see browser-variant-modules.ts, generated from the filesystem) for that
           // sibling. The default module holds the full server logic; bundling it would
@@ -220,7 +217,29 @@ export function createWebpackAliases({
               }
             : {}),
         }
-      : {}),
+      : {
+          // The project's own `instrumentation.{pageExt}` file, chained after
+          // the `instrumentationInject` entries by
+          // `next-instrumentation-inject-loader`. Checks the project root,
+          // then `src/`, trying each page extension in config order. Exact
+          // names, so compound extensions like `page.ts` match. Turbopack also
+          // checks parent folders and tries longer extensions first, so with
+          // more than one candidate file the two bundlers can pick different
+          // ones.
+          'private-next-instrumentation-user': [
+            ...['', 'src'].flatMap((subDir) =>
+              pageExtensions.map((ext) =>
+                path.join(dir, subDir, `instrumentation.${ext}`)
+              )
+            ),
+            'private-next-empty-module',
+          ],
+        }),
+
+    // disable typechecker, webpack5 allows aliases to be set to false to create a no-op module
+    // TODO(as-any): pre-existing cast, not yet reviewed
+    // eslint-disable-next-line @next/internal/no-as-any
+    'private-next-empty-module': false as any,
 
     [DOT_NEXT_ALIAS]: distDir,
     ...(isClient || isEdgeServer ? getOptimizedModuleAliases() : {}),
@@ -368,10 +387,12 @@ type ReactAliases = {
   // Edge Runtime does not use next-server runtime.
   // This means we rely on rewritten import sources in compiled React.
   // We need to alias those rewritten import sources.
-  [K in
-    | `next/dist/compiled/react${BundledReactChannel}$`
-    | `next/dist/compiled/react${BundledReactChannel}/${ReactEntrypoint}$`
-    | `next/dist/compiled/react-dom${BundledReactChannel}$`]?: string
+  [
+    K in
+      | `next/dist/compiled/react${BundledReactChannel}$`
+      | `next/dist/compiled/react${BundledReactChannel}/${ReactEntrypoint}$`
+      | `next/dist/compiled/react-dom${BundledReactChannel}$`
+  ]?: string
 }
 
 export function createVendoredReactAliases(
@@ -585,27 +606,20 @@ export function createVendoredReactAliases(
 export function getOptimizedModuleAliases(): CompilerAliases {
   return {
     unfetch: require.resolve('next/dist/build/polyfills/fetch/index.js'),
-    'isomorphic-unfetch': require.resolve(
-      'next/dist/build/polyfills/fetch/index.js'
-    ),
-    'whatwg-fetch': require.resolve(
-      'next/dist/build/polyfills/fetch/whatwg-fetch.js'
-    ),
-    'object-assign': require.resolve(
-      'next/dist/build/polyfills/object-assign.js'
-    ),
-    'object.assign/auto': require.resolve(
-      'next/dist/build/polyfills/object.assign/auto.js'
-    ),
-    'object.assign/implementation': require.resolve(
-      'next/dist/build/polyfills/object.assign/implementation.js'
-    ),
-    'object.assign/polyfill': require.resolve(
-      'next/dist/build/polyfills/object.assign/polyfill.js'
-    ),
-    'object.assign/shim': require.resolve(
-      'next/dist/build/polyfills/object.assign/shim.js'
-    ),
+    'isomorphic-unfetch':
+      require.resolve('next/dist/build/polyfills/fetch/index.js'),
+    'whatwg-fetch':
+      require.resolve('next/dist/build/polyfills/fetch/whatwg-fetch.js'),
+    'object-assign':
+      require.resolve('next/dist/build/polyfills/object-assign.js'),
+    'object.assign/auto':
+      require.resolve('next/dist/build/polyfills/object.assign/auto.js'),
+    'object.assign/implementation':
+      require.resolve('next/dist/build/polyfills/object.assign/implementation.js'),
+    'object.assign/polyfill':
+      require.resolve('next/dist/build/polyfills/object.assign/polyfill.js'),
+    'object.assign/shim':
+      require.resolve('next/dist/build/polyfills/object.assign/shim.js'),
     url: require.resolve('next/dist/compiled/native-url'),
   }
 }

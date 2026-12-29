@@ -2,23 +2,25 @@
 name: deploy-release-test
 description: >
   Validate a commit-specific Next.js preview package and manually trigger the
-  entire Next.js deployment test suite through the test_e2e_deploy_release.yml
-  GitHub Actions workflow. Use only when asked to run the full deploy test suite
-  or this workflow specifically from an internal vercel/next.js PR branch. Do
-  not use for focused deployment-test sanity checks; run the relevant tests
-  locally with pnpm test-deploy instead. Covers resolving the latest branch SHA,
-  waiting for vercel-packages, preserving default workflow inputs, dispatching
-  the workflow, and verifying the run.
+  test_e2e_deploy_release.yml GitHub Actions workflow (the Turbopack adapter
+  deploy suite by default, with optional runWebpack and runTurbopackNonAdapter
+  opt-ins). Use only when asked to run the deploy test workflow on an internal
+  vercel/next.js PR branch rather than focused local sanity checks with pnpm
+  test-deploy. Covers resolving the latest branch SHA, waiting for
+  vercel-packages, selecting workflow inputs, dispatching the workflow, and
+  verifying the run.
 metadata:
   internal: true
 ---
 
 # Deploy Release Test
 
-Use this skill only when manually running the entire Next.js deployment test
-suite for a pull request. Treat package validation as a hard gate: never
-dispatch the workflow until the exact commit's redirected tarball responds
-successfully.
+Use this skill only when manually triggering the `test_e2e_deploy_release.yml`
+workflow for a pull request. By default, manual runs test the full Turbopack
+adapter deploy suite; Webpack (`runWebpack`) and Turbopack non-adapter
+(`runTurbopackNonAdapter`) suites are opt-in (published releases still run all
+three). Treat package validation as a hard gate: never dispatch the workflow
+until the exact commit's redirected tarball responds successfully.
 
 ## Scope
 
@@ -31,8 +33,9 @@ instead:
 NEXT_TEST_VERSION=https://vercel-packages.vercel.app/next/commits/<commit-sha>/next pnpm test-deploy <path-to-test>
 ```
 
-If a request to "run deploy tests" does not explicitly call for the entire
-suite, prefer the focused local workflow and scope it to the affected tests.
+If a request to "run deploy tests" does not explicitly call for the CI deploy
+workflow (or the full deploy suite), prefer the focused local workflow and
+scope it to the affected tests.
 
 ## Inputs
 
@@ -84,7 +87,7 @@ suite, prefer the focused local workflow and scope it to the affected tests.
    return to step 2 and validate the new commit-specific URL. Never reuse the
    old package URL for a moved branch.
 
-5. Trigger the workflow from the PR branch and pass only `nextVersion`:
+5. Trigger the workflow from the PR branch with `nextVersion`:
 
    ```bash
    gh workflow run test_e2e_deploy_release.yml \
@@ -93,9 +96,18 @@ suite, prefer the focused local workflow and scope it to the affected tests.
      -f nextVersion=https://vercel-packages.vercel.app/next/commits/<commit-sha>/next
    ```
 
-   Do not pass any other `-f` values. Leaving them unspecified preserves the
-   workflow defaults, including `vercelCliVersion: vercel@latest` and empty
-   optional overrides.
+   By default, passing only `nextVersion` runs the Turbopack adapter deploy
+   suite and preserves the remaining workflow defaults (`vercelCliVersion:
+   vercel@latest` and empty optional overrides).
+
+   Add opt-in suite flags only when requested:
+   - Pass `-f runWebpack=true` to also run the Webpack deploy suite.
+   - Pass `-f runTurbopackNonAdapter=true` to also run the Turbopack
+     non-adapter deploy suite.
+   - Pass both `-f runWebpack=true -f runTurbopackNonAdapter=true` if the user
+     explicitly asks to run all three deploy matrices (release parity).
+
+   Do not pass any other `-f` values unless requested.
 
 6. Find and verify the newly created run:
 
@@ -119,9 +131,10 @@ suite, prefer the focused local workflow and scope it to the affected tests.
 
 ## Completion Report
 
-Report the PR branch, validated SHA and package URL, workflow run URL, and its
-current status. Do not wait for the full deployment suite unless the user asks
-you to monitor it.
+Report the PR branch, validated SHA and package URL, which deploy suite(s)
+were dispatched (Turbopack adapter by default, plus any opt-in flags passed),
+workflow run URL, and its current status. Do not wait for the deploy run to
+finish unless the user asks you to monitor it.
 
 ## Related Skills
 

@@ -34,7 +34,6 @@ import type {
   RawEntrypoints,
   Route,
   ServerHmrUpdate,
-  ServerHmrVersion,
   TurboEngineOptions,
   TurbopackResult,
   TurbopackStackFrame,
@@ -43,6 +42,7 @@ import type {
   WrittenEndpoint,
 } from './types'
 import { runLoaderWorkerPool } from './loaderWorkerPool'
+import { getWasmImportSpecifier } from './wasm-import-specifier'
 
 type RawBindings = typeof import('./generated-native')
 type RawWasmBindings = typeof import('./generated-wasm') & {
@@ -550,7 +550,7 @@ function bindingToApi(
         }[]
       }
     | {
-        type: 'app-route'
+        type: 'app-route' | 'app-route-go'
         originalName: string
         hasActionManifest: boolean
         endpoint: NapiEndpoint
@@ -775,15 +775,17 @@ function bindingToApi(
     }
 
     async getServerHmrUpdate(
-      from: ServerHmrVersion | undefined,
       entryPaths: string[]
     ): Promise<TurbopackResult<ServerHmrUpdate>> {
       // napi cannot express the field correlation.
       return binding.projectGetServerHmrUpdate(
         this._nativeProject,
-        from,
         entryPaths
       ) as Promise<TurbopackResult<ServerHmrUpdate>>
+    }
+
+    async resetServerHmrState(entryPaths?: string[]): Promise<void> {
+      await binding.projectResetServerHmrState(this._nativeProject, entryPaths)
     }
 
     clientHmrEvents(
@@ -902,6 +904,24 @@ function bindingToApi(
       await serverSubscription.next()
       return serverSubscription
     }
+
+    async lazyChanged(
+      server: boolean,
+      key: string
+    ): Promise<AsyncIterableIterator<TurbopackResult<void>>> {
+      const lazySubscription = subscribe<TurbopackResult<void>>(
+        false,
+        async (callback) =>
+          binding.endpointLazyChangedSubscribe(
+            this._nativeEndpoint,
+            server,
+            key,
+            callback
+          )
+      )
+      await lazySubscription.next()
+      return lazySubscription
+    }
   }
 
   async function serializeNextConfig(
@@ -987,6 +1007,17 @@ function bindingToApi(
             ]
           })
       )
+    }
+
+    // Turbopack resolves a leading `/` from the project root, so make absolute
+    // instrumentationInject entries relative. Package names stay as they are.
+    if (nextConfigSerializable.instrumentationInject?.length) {
+      nextConfigSerializable.instrumentationInject =
+        nextConfigSerializable.instrumentationInject.map((entry: string) =>
+          path.isAbsolute(entry)
+            ? './' + normalizePathOnWindows(path.relative(projectPath, entry))
+            : entry
+        )
     }
 
     if (nextConfigSerializable.turbopack != null) {
@@ -1243,8 +1274,9 @@ function bindingToApi(
           }
           break
         case 'app-route':
+        case 'app-route-go':
           route = {
-            type: 'app-route',
+            type: nativeRoute.type,
             originalName: nativeRoute.originalName,
             hasActionManifest: nativeRoute.hasActionManifest,
             endpoint: new EndpointImpl(nativeRoute.endpoint),
@@ -1342,14 +1374,8 @@ async function loadWasmRawBindings(importPath = ''): Promise<RawWasmBindings> {
   } else {
     for (let pkg of ['@next/swc-wasm-nodejs', '@next/swc-wasm-web']) {
       try {
-        let pkgPath = pkg
-
-        if (importPath) {
-          // the import path must be exact when not in node_modules
-          pkgPath = path.join(importPath, pkg, 'wasm.js')
-        }
         const importedRawBindings = await import(
-          pathToFileURL(pkgPath).toString()
+          getWasmImportSpecifier(pkg, importPath)
         )
         let rawBindings
         if (pkg === '@next/swc-wasm-web') {

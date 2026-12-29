@@ -3,7 +3,7 @@ use std::convert::Infallible;
 use anyhow::Result;
 use lightningcss::{
     stylesheet::StyleSheet,
-    values::url::Url,
+    values::{image::Image, url::Url},
     visit_types,
     visitor::{Visit, Visitor},
 };
@@ -58,7 +58,12 @@ impl UrlAssetReference {
         self: Vc<Self>,
         chunking_context: Vc<Box<dyn ChunkingContext>>,
     ) -> Result<Vc<ReferencedAsset>> {
-        if let Some(module) = self.resolve_reference().await?.first_module().await?
+        if let Some(module) = self
+            .resolve_reference()
+            .await?
+            .await?
+            .first_module()
+            .await?
             && let Some(embeddable) = ResolvedVc::try_downcast::<Box<dyn CssEmbed>>(module)
         {
             return Ok(ReferencedAsset::Some(
@@ -75,7 +80,7 @@ impl UrlAssetReference {
 
 #[turbo_tasks::value_impl]
 impl ModuleReference for UrlAssetReference {
-    #[turbo_tasks::function]
+    #[turbo_tasks::plain_function]
     fn resolve_reference(&self) -> Vc<ModuleResolveResult> {
         url_resolve(
             *self.origin,
@@ -145,7 +150,23 @@ impl Visitor<'_> for AssetReferenceReplacer<'_> {
     type Error = Infallible;
 
     fn visit_types(&self) -> lightningcss::visitor::VisitTypes {
-        visit_types!(URLS)
+        visit_types!(URLS | IMAGES)
+    }
+
+    fn visit_image(&mut self, image: &mut Image<'_>) -> std::result::Result<(), Self::Error> {
+        match image {
+            // lightningcss excludes the image of an `image-set()` option from the option's
+            // visited child types, so a visitor that only visits URLs never reaches it. Visit
+            // the option images explicitly to replace the same URLs that
+            // `ModuleReferencesVisitor` (which visits all types) found.
+            Image::ImageSet(image_set) => {
+                for option in &mut image_set.options {
+                    option.image.visit(self)?;
+                }
+                Ok(())
+            }
+            _ => image.visit_children(self),
+        }
     }
 
     fn visit_url(&mut self, u: &mut Url) -> std::result::Result<(), Self::Error> {

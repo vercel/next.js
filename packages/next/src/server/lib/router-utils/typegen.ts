@@ -1,6 +1,12 @@
 import type { RouteTypesManifest } from './route-types-utils'
 import { isDynamicRoute } from '../../../shared/lib/router/utils/is-dynamic'
 
+// Matches **/__(tests|mocks)__/** and **/*.(spec|test).* (requires a non-empty
+// filename stem before `.test.`/`.spec.` so ordinary routes like `pages/test.tsx`
+// or `pages/api/test.ts` remain validated).
+const IGNORED_TEST_FILE_REGEX =
+  /[\\/]__(?:tests|mocks)__[\\/]|[^\\/]+\.(?:spec|test)\.[^\\/]+$/
+
 function generateRouteTypes(routesManifest: RouteTypesManifest): string {
   const appRoutes = Object.keys(routesManifest.appRoutes).sort()
   const pageRoutes = Object.keys(routesManifest.pageRoutes).sort()
@@ -440,6 +446,25 @@ type ParamMatchingExports<Route extends keyof ParamMap> =
 
 `
 
+const API_ROUTE_CONFIG_TYPE_DEFINITION = `type ApiRouteConfig = {
+  default: (req: any, res: any) => ReturnType<NextApiHandler>
+  config?: {
+    api?: {
+      bodyParser?: boolean | { sizeLimit?: number | string }
+      responseLimit?: string | number | boolean
+      externalResolver?: boolean
+    }
+    runtime?: 'edge' | 'experimental-edge' | 'nodejs' | string // necessary unless config is exported as const
+    maxDuration?: number
+    regions?: string | readonly string[]
+    supportsResponseStreaming?: boolean
+    env?: readonly string[]
+    unstable_allowDynamic?: string | readonly string[]
+  }
+}
+
+`
+
 function getPrerenderMatcherKeyValidation(
   route: string | undefined,
   type: string
@@ -483,6 +508,9 @@ export function generateValidatorFile(
         if (type === 'RouteHandlerConfig') {
           // Match custom page extensions too, such as route.api.ts.
           return /(?:^|\/)route\.[^/]+$/.test(filePath)
+        }
+        if (type === 'PagesPageConfig' || type === 'ApiRouteConfig') {
+          return !IGNORED_TEST_FILE_REGEX.test(filePath)
         }
         return true
       })
@@ -528,7 +556,9 @@ export function generateValidatorFile(
     routesManifest.filePathToRoute
   )
   const appRouteHandlerValidations = generateValidations(
-    Array.from(routesManifest.appRouteHandlers).sort(),
+    Array.from(routesManifest.appRouteHandlers)
+      .filter((filePath) => !filePath.endsWith('route.go'))
+      .sort(),
     'RouteHandlerConfig',
     routesManifest.filePathToRoute
   )
@@ -546,8 +576,10 @@ export function generateValidatorFile(
     routesManifest.filePathToRoute
   )
 
-  const hasAppRouteHandlers =
-    Object.keys(routesManifest.appRouteHandlerRoutes).length > 0
+  // Only import route handler types when a route handler is validated.
+  // Metadata routes and JavaScript route handlers are listed in the manifest
+  // but aren't validated, so they mustn't add imports that would be unused.
+  const hasAppRouteHandlerValidations = appRouteHandlerValidations !== ''
 
   // Build type definitions based on what's actually used
   let typeDefinitions = ''
@@ -630,20 +662,7 @@ export function generateValidatorFile(
   }
 
   if (pagesApiRouteValidations) {
-    typeDefinitions += `type ApiRouteConfig = {
-  default: (req: any, res: any) => ReturnType<NextApiHandler>
-  config?: {
-    api?: {
-      bodyParser?: boolean | { sizeLimit?: number | string }
-      responseLimit?: string | number | boolean
-      externalResolver?: boolean
-    }
-    runtime?: 'edge' | 'experimental-edge' | 'nodejs' | string // necessary unless config is exported as const
-    maxDuration?: number
-  }
-}
-
-`
+    typeDefinitions += API_ROUTE_CONFIG_TYPE_DEFINITION
   }
 
   // Build import statement based on what's actually needed
@@ -664,7 +683,7 @@ export function generateValidatorFile(
     routeImports.push('ParamMap')
   }
 
-  if (hasAppRouteHandlers) {
+  if (hasAppRouteHandlerValidations) {
     routeImports.push('AppRouteHandlerRoutes')
   }
 
@@ -673,7 +692,7 @@ export function generateValidatorFile(
       ? `import type { ${routeImports.join(', ')} } from "./routes.js"`
       : ''
 
-  const nextRequestImport = hasAppRouteHandlers
+  const nextRequestImport = hasAppRouteHandlerValidations
     ? "import type { NextRequest } from 'next/server.js'\n"
     : ''
 
@@ -737,6 +756,9 @@ export function generateValidatorFileStrict(
           // Match custom page extensions too, such as route.api.ts.
           return /(?:^|\/)route\.[^/]+$/.test(filePath)
         }
+        if (type === 'PagesPageConfig' || type === 'ApiRouteConfig') {
+          return !IGNORED_TEST_FILE_REGEX.test(filePath)
+        }
         return true
       })
       .map((filePath) => {
@@ -775,7 +797,9 @@ export function generateValidatorFileStrict(
     routesManifest.filePathToRoute
   )
   const appRouteHandlerValidations = generateValidations(
-    Array.from(routesManifest.appRouteHandlers).sort(),
+    Array.from(routesManifest.appRouteHandlers)
+      .filter((filePath) => !filePath.endsWith('route.go'))
+      .sort(),
     'RouteHandlerConfig',
     routesManifest.filePathToRoute
   )
@@ -793,8 +817,9 @@ export function generateValidatorFileStrict(
     routesManifest.filePathToRoute
   )
 
-  const hasAppRouteHandlers =
-    Object.keys(routesManifest.appRouteHandlerRoutes).length > 0
+  // Only import route handler types when a route handler is validated.
+  // See generateValidatorFile.
+  const hasAppRouteHandlerValidations = appRouteHandlerValidations !== ''
 
   // Build type definitions based on what's actually used
   let typeDefinitions = ''
@@ -877,20 +902,7 @@ export function generateValidatorFileStrict(
   }
 
   if (pagesApiRouteValidations) {
-    typeDefinitions += `type ApiRouteConfig = {
-  default: (req: any, res: any) => ReturnType<NextApiHandler>
-  config?: {
-    api?: {
-      bodyParser?: boolean | { sizeLimit?: number | string }
-      responseLimit?: string | number | boolean
-      externalResolver?: boolean
-    }
-    runtime?: 'edge' | 'experimental-edge' | 'nodejs' | string // necessary unless config is exported as const
-    maxDuration?: number
-  }
-}
-
-`
+    typeDefinitions += API_ROUTE_CONFIG_TYPE_DEFINITION
   }
 
   // Build import statement based on what's actually needed
@@ -911,7 +923,7 @@ export function generateValidatorFileStrict(
     routeImports.push('ParamMap')
   }
 
-  if (hasAppRouteHandlers) {
+  if (hasAppRouteHandlerValidations) {
     routeImports.push('AppRouteHandlerRoutes')
   }
 
@@ -920,7 +932,7 @@ export function generateValidatorFileStrict(
       ? `import type { ${routeImports.join(', ')} } from "./routes.js"`
       : ''
 
-  const nextRequestImport = hasAppRouteHandlers
+  const nextRequestImport = hasAppRouteHandlerValidations
     ? "import type { NextRequest } from 'next/server.js'\n"
     : ''
 

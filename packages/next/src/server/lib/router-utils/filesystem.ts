@@ -40,6 +40,7 @@ import { pathHasPrefix } from '../../../shared/lib/router/utils/path-has-prefix'
 import { normalizeLocalePath } from '../../../shared/lib/i18n/normalize-locale-path'
 import { removePathPrefix } from '../../../shared/lib/router/utils/remove-path-prefix'
 import { getMiddlewareRouteMatcher } from '../../../shared/lib/router/utils/middleware-route-matcher'
+import { getGoProxyMatcher } from '../native-proxy-matcher'
 import { PageNotFoundError } from '../../../shared/lib/utils'
 import {
   APP_PATH_ROUTES_MANIFEST,
@@ -60,6 +61,10 @@ import { isMetadataRouteFile } from '../../../lib/metadata/is-metadata-route'
 import { PagesNormalizers } from '../../normalizers/built/pages'
 import { AppNormalizers } from '../../normalizers/built/app'
 import { RouteKind } from '../../route-kind'
+import {
+  buildProductionStaticAssetIndex,
+  type StaticAssetMeta,
+} from '../../serve-static'
 import { isAppPageRouteDefinition } from '../../route-definitions/app-page-route-definition'
 import { selectAppPageEntry } from '../../../shared/lib/router/utils/app-paths'
 import { normalizeCatchAllRoutes } from './normalize-catchall-routes'
@@ -80,6 +85,7 @@ export type FsOutput = {
   locale?: string
   route?: RouteDefinition
   params?: Params
+  didMatchLocalePrefixedPath?: boolean
   requestPath?: string
   error?: Error
 }
@@ -93,13 +99,17 @@ type FilesystemRouteDefinition = RouteDefinition & {
 const debug = setupDebug('next:router-server:filesystem')
 
 export type FilesystemDynamicRoute = ManifestRoute & {
+  kind: RouteKind
   /**
    * The path matcher that can be used to match paths against this route.
    */
   match: PatchMatcher
 }
 
-const buildFilesystemDynamicRoute = (page: string): FilesystemDynamicRoute => {
+const buildFilesystemDynamicRoute = (
+  page: string,
+  kind: RouteKind
+): FilesystemDynamicRoute => {
   const routeRegex = getNamedRouteRegex(page, {
     prefixRouteKeys: true,
     includePrefix: true,
@@ -112,6 +122,7 @@ const buildFilesystemDynamicRoute = (page: string): FilesystemDynamicRoute => {
     routeKeys: routeRegex.routeKeys,
     match: getRouteMatcher(routeRegex),
     page,
+    kind,
   }
 }
 
@@ -148,6 +159,8 @@ export const buildCustomRoute = <T>(
     strict: true,
     removeUnnamedParams: true,
     regexModifier: (regex: string) => {
+      // TODO(as-any): pre-existing cast, not yet reviewed
+      // eslint-disable-next-line @next/internal/no-as-any
       if (!(item as any).internal) {
         regex = modifyRouteRegex(
           regex,
@@ -196,22 +209,22 @@ export async function setupFsCheck(opts: {
   config: NextConfigRuntime
 }) {
   const getItemsLru = !opts.dev
-    ? new LRUCache<FsOutput | typeof notFound>(FS_LRU_MAX_SIZE, function length(
-        value,
-        key
-      ) {
-        const size = FS_LRU_ENTRY_OVERHEAD + key.length
-        if (value === notFound) {
-          // Negative cache entries only retain their key.
-          return size
+    ? new LRUCache<FsOutput | typeof notFound>(
+        FS_LRU_MAX_SIZE,
+        function length(value, key) {
+          const size = FS_LRU_ENTRY_OVERHEAD + key.length
+          if (value === notFound) {
+            // Negative cache entries only retain their key.
+            return size
+          }
+          return (
+            size +
+            (value.fsPath || '').length +
+            value.itemPath.length +
+            value.type.length
+          )
         }
-        return (
-          size +
-          (value.fsPath || '').length +
-          value.itemPath.length +
-          value.type.length
-        )
-      })
+      )
     : undefined
 
   // routes that have _next/data endpoints (SSG/SSP)
@@ -246,6 +259,9 @@ export async function setupFsCheck(opts: {
   const distDir = path.join(opts.dir, opts.config.distDir)
   const publicFolderPath = path.join(opts.dir, 'public')
   const nextStaticFolderPath = path.join(distDir, 'static')
+  let staticAssetIndex: Map<string, StaticAssetMeta> | undefined
+  let hasLegacyStaticDir = false
+  const edgeFunctions = new Set<string>()
   const legacyStaticFolderPath = path.join(opts.dir, 'static')
   let customRoutes: UnwrapPromise<ReturnType<typeof loadCustomRoutes>> = {
     redirects: [],
@@ -306,8 +322,11 @@ export async function setupFsCheck(opts: {
       )
     }
 
+    let publicFiles: string[] = []
+    let nextStaticFiles: string[] = []
     try {
-      for (const file of await recursiveReadDir(publicFolderPath)) {
+      publicFiles = await recursiveReadDir(publicFolderPath)
+      for (const file of publicFiles) {
         // Ensure filename is encoded and normalized.
         publicFolderItems.add(encodeURIPath(normalizePathSep(file)))
       }
@@ -322,6 +341,7 @@ export async function setupFsCheck(opts: {
         // Ensure filename is encoded and normalized.
         legacyStaticFolderItems.add(encodeURIPath(normalizePathSep(file)))
       }
+      hasLegacyStaticDir = true
       Log.warn(
         `The static directory has been deprecated in favor of the public directory. https://nextjs.org/docs/messages/static-dir-deprecated`
       )
@@ -332,7 +352,8 @@ export async function setupFsCheck(opts: {
     }
 
     try {
-      for (const file of await recursiveReadDir(nextStaticFolderPath)) {
+      nextStaticFiles = await recursiveReadDir(nextStaticFolderPath)
+      for (const file of nextStaticFiles) {
         // Ensure filename is encoded and normalized.
         nextStaticFolderItems.add(
           path.posix.join(
@@ -343,6 +364,17 @@ export async function setupFsCheck(opts: {
       }
     } catch (err) {
       if (opts.config.output !== 'standalone') throw err
+    }
+
+    if (!opts.minimalMode) {
+      staticAssetIndex = buildProductionStaticAssetIndex({
+        publicDir: publicFolderPath,
+        publicFiles,
+        nextStaticDir: nextStaticFolderPath,
+        nextStaticFiles,
+        generateEtags: opts.config.generateEtags !== false,
+        basePath: opts.config.basePath || '',
+      })
     }
 
     const routesManifestPath = path.join(distDir, ROUTES_MANIFEST)
@@ -381,6 +413,12 @@ export async function setupFsCheck(opts: {
       await fs.readFile(middlewareManifestPath, 'utf8').catch(() => '{}')
     ) as MiddlewareManifest
 
+    if (middlewareManifest.functions) {
+      for (const page in middlewareManifest.functions) {
+        edgeFunctions.add(page)
+      }
+    }
+
     const functionsConfigManifest = JSON.parse(
       await fs.readFile(functionsConfigManifestPath, 'utf8').catch(() => '{}')
     ) as FunctionsConfigManifest
@@ -396,13 +434,13 @@ export async function setupFsCheck(opts: {
     )
     const appDynamicRoutes: FilesystemDynamicRoute[] = []
     const appDynamicRoutePathnames = new Set<string>()
-    const addAppDynamicRoute = (pathname: string) => {
+    const addAppDynamicRoute = (pathname: string, kind: RouteKind) => {
       if (!isDynamicRoute(pathname) || appDynamicRoutePathnames.has(pathname)) {
         return
       }
 
       appDynamicRoutePathnames.add(pathname)
-      appDynamicRoutes.push(buildFilesystemDynamicRoute(pathname))
+      appDynamicRoutes.push(buildFilesystemDynamicRoute(pathname, kind))
     }
 
     for (const key of Object.keys(pagesManifest)) {
@@ -463,7 +501,7 @@ export async function setupFsCheck(opts: {
         filename: appNormalizers.filename.normalize(appPathsManifest[page]),
         appPaths,
       } as FilesystemRouteDefinition)
-      addAppDynamicRoute(pathname)
+      addAppDynamicRoute(pathname, RouteKind.APP_PAGE)
     }
 
     const appRouteHandlers = Object.keys(appPathsManifest).filter((page) =>
@@ -472,13 +510,15 @@ export async function setupFsCheck(opts: {
     for (const page of appRouteHandlers) {
       const pathname = appNormalizers.pathname.normalize(page)
       setRouteDefinition('appFile', pathname, {
-        kind: RouteKind.APP_ROUTE,
+        kind: appPathsManifest[page].endsWith('.native.json')
+          ? RouteKind.APP_ROUTE_GO
+          : RouteKind.APP_ROUTE,
         pathname,
         page,
         bundlePath: appNormalizers.bundlePath.normalize(page),
         filename: appNormalizers.filename.normalize(appPathsManifest[page]),
       } as FilesystemRouteDefinition)
-      addAppDynamicRoute(pathname)
+      addAppDynamicRoute(pathname, RouteKind.APP_ROUTE)
     }
 
     for (const route of routesManifest.dataRoutes) {
@@ -501,6 +541,7 @@ export async function setupFsCheck(opts: {
               : new RegExp(route.dataRouteRegex),
             groups: routeRegex.groups,
           }),
+          kind: isAPIRoute(route.page) ? RouteKind.PAGES_API : RouteKind.PAGES,
         })
       }
       nextDataRoutes.add(route.page)
@@ -517,9 +558,19 @@ export async function setupFsCheck(opts: {
         continue
       }
 
+      // App routes were built from app-paths-manifest above with their
+      // authoritative kind. routes-manifest also contains those paths, so
+      // avoid registering a second copy that would be mistaken for Pages.
+      if (appDynamicRoutePathnames.has(route.page)) {
+        continue
+      }
+
       filesystemDynamicRoutes.push({
         ...route,
-        ...buildFilesystemDynamicRoute(route.page),
+        ...buildFilesystemDynamicRoute(
+          route.page,
+          isAPIRoute(route.page) ? RouteKind.PAGES_API : RouteKind.PAGES
+        ),
       })
     }
 
@@ -530,7 +581,11 @@ export async function setupFsCheck(opts: {
         middlewareManifest.middleware?.['/']?.matchers
       )
     } else if (functionsConfigManifest?.functions['/_middleware']) {
-      middlewareMatcher = getMiddlewareRouteMatcher(
+      const getMatcher =
+        functionsConfigManifest.functions['/_middleware'].runtime === 'go'
+          ? getGoProxyMatcher
+          : getMiddlewareRouteMatcher
+      middlewareMatcher = getMatcher(
         functionsConfigManifest.functions['/_middleware'].matchers ?? [
           { regexp: '.*', originalSource: '/:path*' },
         ]
@@ -660,6 +715,10 @@ export async function setupFsCheck(opts: {
 
     appFiles,
     pageFiles,
+    publicFolderItems,
+    staticAssetIndex,
+    hasLegacyStaticDir,
+    edgeFunctions,
     staticMetadataFiles,
     dynamicRoutes,
     nextDataRoutes,
@@ -693,10 +752,13 @@ export async function setupFsCheck(opts: {
 
     async getItem(
       itemPath: string,
-      requestPath?: string
+      requestPath?: string,
+      preserveAppLocalePath = false
     ): Promise<FsOutput | null> {
       const originalItemPath = itemPath
-      const itemKey = originalItemPath
+      const itemKey = preserveAppLocalePath
+        ? `app-locale:${originalItemPath}`
+        : originalItemPath
       const lruResult = getItemsLru?.get(itemKey)
 
       if (lruResult !== undefined) {
@@ -766,12 +828,17 @@ export async function setupFsCheck(opts: {
 
       for (let [items, type] of itemsToCheck) {
         let locale: string | undefined
+        let didMatchLocalePrefixedPath = false
         let curItemPath = itemPath
         let curDecodedItemPath = decodedItemPath
 
         const isPageOrAppFile = type === 'pageFile' || type === 'appFile'
 
-        if (i18n) {
+        if (i18n && type === 'appFile' && preserveAppLocalePath) {
+          didMatchLocalePrefixedPath = Boolean(
+            normalizeLocalePath(itemPath, i18n.locales).detectedLocale
+          )
+        } else if (i18n) {
           const localeResult = handleLocale(
             itemPath,
             // legacy behavior allows visiting static assets under
@@ -1008,6 +1075,7 @@ export async function setupFsCheck(opts: {
             itemPath: flatKeyCopy(curItemPath),
             route,
             params,
+            didMatchLocalePrefixedPath,
             error,
           }
 

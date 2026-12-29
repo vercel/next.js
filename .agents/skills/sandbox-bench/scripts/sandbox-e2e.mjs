@@ -439,7 +439,7 @@ pnpm install --frozen-lockfile >/tmp/i-${a.name}.log 2>&1 || (tail -10 /tmp/i-${
   ${a.tgz ? `pnpm run sync-react --version "file:///vercel/sandbox/arm-${a.name}/" >/tmp/s-${a.name}.log 2>&1` : ': # vendored react, no sync'}
   pnpm --filter=@next/font build >/dev/null 2>&1
   echo "PHASE next-build-${a.name} $(date +%s)"
-  pnpm --filter=next build >/tmp/n-${a.name}.log 2>&1
+  pnpm build --filter=next >/tmp/n-${a.name}.log 2>&1
 ) &
 BUILD_${i}=$!`
       )
@@ -469,7 +469,7 @@ echo "tree ${a.name} ready"`
     await sbExec(
       vm,
       '55m',
-      `set -e\nnpm i -g pnpm@12.9.1 >/dev/null 2>&1\n` +
+      `set -e\nnpm i -g pnpm@12.23.0 >/dev/null 2>&1\n` +
         `(while true; do echo "hb mem=$(free -m | awk '/^Mem/{print $3}')MB"; sleep 30; done) & HB=$!\n` +
         `${extractCached}\n${installs}\n${builds}\n${waits}\n${verifies}\nkill $HB\n` +
         `echo "PHASE done $(date +%s)"\n` +

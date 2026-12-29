@@ -1,6 +1,7 @@
 import { resolveRouteParamsFromTree } from '../../build/static-paths/utils'
 import type { FallbackRouteParam } from '../../build/static-paths/types'
 import type AppPageRouteModule from '../route-modules/app-page/module'
+import type { DynamicPrerenderManifestRouteRuntime } from '../../build'
 import { parseNormalizedAppRoute } from '../../shared/lib/router/routes/app'
 import { extractPathnameRouteParamSegmentsFromLoaderTree } from '../../build/static-paths/app/extract-pathname-route-param-segments-from-loader-tree'
 import { getParamProperties } from '../../shared/lib/router/utils/get-segment-param'
@@ -53,11 +54,14 @@ export function createOpaqueFallbackRouteParams(
  * with the params that `generateStaticParams` can still supply. Only the params
  * that completion never resolves stay deferred.
  */
-export function getStagedFallbackParams(route: {
-  fallbackRouteParams: readonly FallbackRouteParam[] | undefined
-  remainingPrerenderableParams?: readonly FallbackRouteParam[]
-  throwOnEmptyStaticShell?: boolean
-}): OpaqueFallbackRouteParams | null {
+export function getStagedFallbackParams(
+  route: Pick<
+    DynamicPrerenderManifestRouteRuntime,
+    | 'fallbackRouteParams'
+    | 'remainingPrerenderableParams'
+    | 'throwOnEmptyStaticShell'
+  >
+): OpaqueFallbackRouteParams | null {
   const { fallbackRouteParams, remainingPrerenderableParams } = route
   if (!fallbackRouteParams?.length) {
     return null

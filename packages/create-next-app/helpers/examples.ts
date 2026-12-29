@@ -1,4 +1,4 @@
-/* eslint-disable import/no-extraneous-dependencies */
+/* oxlint-disable import-js/no-extraneous-dependencies */
 import { Readable } from 'node:stream'
 import { sep, posix } from 'node:path'
 import { pipeline } from 'node:stream/promises'
@@ -12,12 +12,30 @@ export type RepoInfo = {
 }
 
 export async function isUrlOk(url: string): Promise<boolean> {
-  try {
-    const res = await fetch(url, { method: 'HEAD' })
-    return res.status === 200
-  } catch {
-    return false
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const res = await fetch(url, {
+        method: 'HEAD',
+        signal: AbortSignal.timeout(15_000),
+      })
+      if (res.status === 200) {
+        await res.body?.cancel().catch(() => {})
+        return true
+      }
+      await res.body?.cancel().catch(() => {})
+      // Only retry transient server / rate-limit errors; 4xx (such as 404)
+      // is a definitive miss.
+      if (res.status < 500 && res.status !== 429) {
+        return false
+      }
+    } catch {
+      // Retry transient network errors (e.g. ECONNRESET, ETIMEDOUT).
+    }
+    if (attempt < 2) {
+      await new Promise((resolve) => setTimeout(resolve, 1000 * (attempt + 1)))
+    }
   }
+  return false
 }
 
 export async function getRepoInfo(
@@ -38,9 +56,11 @@ export async function getRepoInfo(
   ) {
     try {
       const infoResponse = await fetch(
-        `https://api.github.com/repos/${username}/${name}`
+        `https://api.github.com/repos/${username}/${name}`,
+        { signal: AbortSignal.timeout(15_000) }
       )
       if (infoResponse.status !== 200) {
+        await infoResponse.body?.cancel().catch(() => {})
         return
       }
 
@@ -89,11 +109,24 @@ export function existsInRepo(nameOrUrl: string): Promise<boolean> {
   }
 }
 
-async function downloadTarStream(url: string) {
-  const res = await fetch(url)
+export async function downloadTarStream(url: string) {
+  // Bound connection/response-header wait without cutting off slow streaming
+  // of large repository tarballs once headers arrive.
+  const controller = new AbortController()
+  const timeout = setTimeout(() => {
+    controller.abort(new Error(`Timed out downloading: ${url}`))
+  }, 30_000)
 
-  if (!res.body) {
-    throw new Error(`Failed to download: ${url}`)
+  let res: Response
+  try {
+    res = await fetch(url, { signal: controller.signal })
+  } finally {
+    clearTimeout(timeout)
+  }
+
+  if (!res.ok || !res.body) {
+    await res.body?.cancel().catch(() => {})
+    throw new Error(`Failed to download: ${url} (status ${res.status})`)
   }
 
   return Readable.fromWeb(res.body as import('stream/web').ReadableStream)

@@ -5,7 +5,7 @@ use anyhow::{Context, Result, anyhow};
 use bincode::{Decode, Encode};
 use rustc_hash::FxHashMap;
 use turbo_rcstr::RcStr;
-use turbo_tasks::{FxIndexSet, NonLocalValue, ResolvedVc, ValueToString, Vc};
+use turbo_tasks::{FxIndexSet, NonLocalValue, ResolvedVc, Vc};
 use turbopack_browser::ecmascript::{
     EcmascriptBrowserChunk, EcmascriptBrowserRuntimeChunk, EcmascriptBrowserSingleEntryChunk,
     EcmascriptBrowserWorkerEntrypoint,
@@ -21,6 +21,7 @@ use turbopack_ecmascript::{
     chunk::{EcmascriptChunk, EcmascriptChunkItemOrBatchWithAsyncInfo},
     manifest::{chunk_asset::ManifestAsyncModule, loader_module::ManifestLoaderModule},
     single_file_ecmascript_output::SingleFileEcmascriptOutput,
+    worker_chunk::module::WorkerLoaderModule,
 };
 use turbopack_nodejs::{EcmascriptBuildNodeChunk, EcmascriptBuildNodeRuntimeChunk};
 
@@ -48,14 +49,20 @@ async fn insert_chunk_item(
     async_loaders: &mut FxIndexSet<u32>,
 ) -> Result<()> {
     let module = module.to_resolved().await?;
+    // A worker loader is created while chunking and is not a module graph node, so it has no
+    // index entry. It only embeds the worker's chunk paths; the worker's own modules are members
+    // of the worker's chunks.
+    if ResolvedVc::try_downcast_type::<WorkerLoaderModule>(module).is_some() {
+        return Ok(());
+    }
     let loader_target_ident =
         if let Some(loader) = ResolvedVc::try_downcast_type::<AsyncLoaderModule>(module) {
-            Some(loader.await?.inner.ident().to_string().owned().await?)
+            Some(loader.await?.inner.ident_string().owned().await?)
         } else {
             None
         };
     insert_chunk_item_ident(
-        module.ident().to_string().owned().await?,
+        module.ident_string().owned().await?,
         loader_target_ident,
         &module_index.by_ident,
         indices,
@@ -107,7 +114,7 @@ async fn chunk_item_load_candidates(
     };
     // Use the same typed target as the module graph's async dependency, including
     // next/dynamic entry wrappers. Synthetic loader identities do not join it.
-    let ident = trigger.ident().to_string().owned().await?;
+    let ident = trigger.ident_string().owned().await?;
     let trigger_module_index = *index.by_ident.get(&ident).ok_or_else(|| {
         anyhow!("Async group trigger {ident} is missing from the analyzer module index")
     })?;

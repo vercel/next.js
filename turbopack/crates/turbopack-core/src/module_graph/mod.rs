@@ -1,9 +1,10 @@
 use std::{
     collections::{BinaryHeap, VecDeque},
     future::Future,
+    hash::{Hash, Hasher},
     iter::FusedIterator,
     ops::Deref,
-    sync::OnceLock,
+    sync::{Mutex, OnceLock},
 };
 
 use anyhow::{Context, Result, bail};
@@ -19,19 +20,19 @@ use serde::{Deserialize, Serialize};
 use tracing::{Instrument, Level, Span};
 use turbo_rcstr::{RcStr, rcstr};
 use turbo_tasks::{
-    CollectiblesSource, FxIndexMap, JoinIterExt, NonLocalValue, OperationVc, ReadRef, ResolvedVc,
+    CollectiblesSource, JoinIterExt, NonLocalValue, OperationVc, ReadRef, ResolvedVc,
     TryFlatJoinIterExt, TryJoinIterExt, ValueToString, Vc,
     debug::ValueDebugFormat,
     graph::{AdjacencyMap, GraphTraversal, Visit, VisitControlFlow},
-    keyed::KeyedAccess,
     util::SharedError,
 };
 use turbo_tasks_fs::FileSystemPath;
 
 use crate::{
-    chunk::{AsyncModuleInfo, ChunkingContext, ChunkingType, TracedMode},
+    chunk::{AsyncModuleInfo, ChunkingContext, ChunkingType, MergeableModule, TracedMode},
+    ident::AssetIdent,
     issue::{ImportTracer, ImportTraces, Issue, IssueExt, IssueSeverity, analyze::AnalyzeIssue},
-    module::Module,
+    module::{Module, ModuleSideEffects},
     module_graph::{
         async_module_info::{AsyncModulesInfo, compute_async_module_info},
         binding_usage_info::{BindingUsageInfo, UnusedReferenceEdges},
@@ -107,8 +108,7 @@ impl GraphEdgeIndex {
 #[turbo_tasks::value]
 #[derive(Clone, Debug)]
 pub struct VisitedModules {
-    #[bincode(with = "turbo_bincode::indexmap")]
-    pub modules: FxIndexMap<ResolvedVc<Box<dyn Module>>, GraphNodeIndex>,
+    pub modules: FxHashMap<ResolvedVc<Box<dyn Module>>, GraphNodeIndex>,
     next_graph_idx: u32,
 }
 
@@ -182,7 +182,7 @@ impl VisitedModules {
                     }),
             );
 
-        let mut map = FxIndexMap::with_capacity_and_hasher(
+        let mut map = FxHashMap::with_capacity_and_hasher(
             this.modules.len() + graph.number_of_modules,
             Default::default(),
         );
@@ -269,6 +269,62 @@ impl GraphEntries {
     }
 }
 
+/// Options controlling what data [`SingleModuleGraph`] collects while walking module references.
+/// Passed by value to the graph constructors.
+#[turbo_tasks::task_input]
+#[derive(Debug, Copy, Clone, Default, PartialEq, Eq, Hash, Encode, Decode)]
+pub struct ModuleGraphOptions {
+    /// Eagerly resolve and store each module's `ident_string()` `Vc` in its graph node, so the
+    /// module-id strategy reads it from the in-memory graph instead of fanning out a
+    /// `module.ident_string()` (i.e. `ident().to_string()`) turbo-task launch per module. Only the
+    /// whole-app/CLI-build graphs that run the global module-id strategy
+    /// (`turbopack::global_module_ids::get_global_module_id_strategy`) need it; other graphs leave
+    /// it off to avoid the per-module `to_string` resolve.
+    ///
+    /// (`ident()` itself is always collected — see [`ModuleGraphSnapshot::module_ident`].)
+    pub include_ident_strings: bool,
+    /// Eagerly resolve and store each module's `side_effects()` `Vc` in its graph node, so the
+    /// side-effect-free aggregation reads it from the in-memory graph instead of fanning out a
+    /// `module.side_effects()` turbo-task launch per module. Required by
+    /// `compute_side_effect_free_module_info`: that pass `bail!`s on graphs built without this.
+    pub include_side_effects: bool,
+    /// Eagerly resolve and store each module's `MergeableModule::is_mergeable()` `Vc` in its graph
+    /// node, so module merging (scope hoisting) reads it from the in-memory graph instead of
+    /// fanning out a `module.is_mergeable()` turbo-task launch per module. Required by
+    /// [`compute_merged_modules`]: that pass `bail!`s on graphs built without this. Should be
+    /// enabled wherever the chunking context has module merging enabled
+    /// ([`ChunkingContext::is_module_merging_enabled`]).
+    ///
+    /// When set, every `Module` node stores `Some`: the module's real `is_mergeable()` for types
+    /// that implement [`MergeableModule`], or a resolved `false` for types that don't (so `None`
+    /// unambiguously means "this graph wasn't built with `include_mergeable`").
+    ///
+    /// [`compute_merged_modules`]: crate::module_graph::merged_modules::compute_merged_modules
+    /// [`MergeableModule`]: crate::chunk::MergeableModule
+    /// [`ChunkingContext::is_module_merging_enabled`]:
+    /// crate::chunk::ChunkingContext::is_module_merging_enabled
+    pub include_mergeable: bool,
+    /// Whether to walk `ChunkingType::Traced` references.
+    pub include_traced: bool,
+    /// Whether to read `ModuleReference::binding_usage()`.
+    pub include_binding_usage: bool,
+    /// Treat every [`ActivatableModule`] in this graph as if it were already activated. This is
+    /// for graphs whose consumer can't activate modules on demand, e.g. code evaluated during the
+    /// build.
+    ///
+    /// The graph then follows [`ActivatableModule::activated_references`] instead of
+    /// [`Module::references`], so it includes what the module would reference once activated.
+    /// Chunk items of activatable modules check [`ModuleGraph::force_activated`] and generate
+    /// the code of an active module.
+    ///
+    /// This only affects this graph. It doesn't change the activation state, so other graphs that
+    /// contain the same modules still see them as inactive until they are really activated.
+    ///
+    /// [`ActivatableModule`]: crate::module::ActivatableModule
+    /// [`ActivatableModule::activated_references`]: crate::module::ActivatableModule::activated_references
+    pub force_activated: bool,
+}
+
 #[turbo_tasks::value(cell = "new", eq = "manual")]
 #[derive(Default)]
 pub struct SingleModuleGraph {
@@ -276,6 +332,25 @@ pub struct SingleModuleGraph {
 
     /// The number of modules in the graph (excluding VisitedModule nodes)
     pub number_of_modules: usize,
+
+    // Per-module data eagerly resolved at construction, stored as columns indexed by
+    // `NodeIndex::index()`. `new_inner` adds every `Module` node before any `VisitedModule` node,
+    // so the `Module` nodes are exactly `0..number_of_modules` and each column has one entry per
+    // `Module` node; an index past the end is a `VisitedModule` node, whose data lives in the
+    // graph that owns it. Consumers read these tracked: the producing tasks were already
+    // resolved here, so the read is cheap while still depending on the value.
+    /// Always collected: idents have many consumers (NFT, feature usage, module ids, import
+    /// tracing).
+    idents: Vec<ResolvedVc<AssetIdent>>,
+    /// Always collected: `async_module_info()` runs during chunking for every graph.
+    is_self_async: Vec<ResolvedVc<bool>>,
+    /// `ident().to_string()`, collected with [`ModuleGraphOptions::include_ident_strings`].
+    ident_strings: Option<Vec<ResolvedVc<RcStr>>>,
+    /// Collected with [`ModuleGraphOptions::include_side_effects`].
+    side_effects: Option<Vec<ResolvedVc<ModuleSideEffects>>>,
+    /// Collected with [`ModuleGraphOptions::include_mergeable`]: the module's `is_mergeable()`
+    /// for types that implement [`MergeableModule`], `false` for the others.
+    is_mergeable: Option<Vec<ResolvedVc<bool>>>,
 
     // NodeIndex isn't necessarily stable (because of swap_remove), but we never remove nodes.
     //
@@ -289,6 +364,9 @@ pub struct SingleModuleGraph {
 
     entries: GraphEntries,
 
+    /// Built with [`ModuleGraphOptions::force_activated`].
+    force_activated: bool,
+
     /// Derived from `entries` and `modules`. Both are immutable after graph construction, and node
     /// indices are stable because graph nodes are never removed.
     #[turbo_tasks(debug_ignore, unsafe_ignore)]
@@ -301,8 +379,14 @@ impl Clone for SingleModuleGraph {
         Self {
             graph: self.graph.clone(),
             number_of_modules: self.number_of_modules,
+            idents: self.idents.clone(),
+            is_self_async: self.is_self_async.clone(),
+            ident_strings: self.ident_strings.clone(),
+            side_effects: self.side_effects.clone(),
+            is_mergeable: self.is_mergeable.clone(),
             modules: self.modules.clone(),
             entries: self.entries.clone(),
+            force_activated: self.force_activated,
             // Never carry derived state into a clone that might be modified before being stored.
             entry_nodes: OnceLock::new(),
         }
@@ -334,9 +418,8 @@ impl SingleModuleGraph {
     /// The resulting graph's outgoing edges are in reverse order.
     async fn new_inner(
         entries: &GraphEntries,
-        visited_modules: &FxIndexMap<ResolvedVc<Box<dyn Module>>, GraphNodeIndex>,
-        include_traced: bool,
-        include_binding_usage: bool,
+        visited_modules: &FxHashMap<ResolvedVc<Box<dyn Module>>, GraphNodeIndex>,
+        options: ModuleGraphOptions,
     ) -> Result<Vc<Self>> {
         let emit_spans = tracing::enabled!(Level::INFO);
         let root_nodes = entries
@@ -347,19 +430,26 @@ impl SingleModuleGraph {
             .try_join()
             .await?;
 
+        let node_data = Mutex::new(FxHashMap::default());
         let children_nodes_iter = AdjacencyMap::new()
             .visit(
                 root_nodes,
                 SingleModuleGraphBuilder {
                     visited_modules,
+                    node_data: &node_data,
                     emit_spans,
-                    include_traced,
-                    include_binding_usage,
+                    options,
                 },
             )
             .await
             .completed()?;
         let node_count = children_nodes_iter.len();
+
+        let edges = children_nodes_iter
+            .into_breadth_first_edges()
+            .collect::<Vec<_>>();
+        // The traversal resolved every module's node data in `edges()`.
+        let mut node_data = node_data.into_inner().unwrap();
 
         let mut graph: DiGraph<SingleModuleGraphNode, RefData> = DiGraph::with_capacity(
             node_count,
@@ -368,40 +458,64 @@ impl SingleModuleGraph {
             node_count * 4,
         );
 
-        let mut number_of_modules = 0;
         let mut modules: FxHashMap<ResolvedVc<Box<dyn Module>>, NodeIndex> =
             FxHashMap::with_capacity_and_hasher(node_count, Default::default());
+        let module_count = node_data.len();
+        let mut idents = Vec::with_capacity(module_count);
+        let mut is_self_async = Vec::with_capacity(module_count);
+        let mut ident_strings = options
+            .include_ident_strings
+            .then(|| Vec::with_capacity(module_count));
+        let mut side_effects = options
+            .include_side_effects
+            .then(|| Vec::with_capacity(module_count));
+        let mut is_mergeable = options
+            .include_mergeable
+            .then(|| Vec::with_capacity(module_count));
         {
             let _span = tracing::info_span!("build module graph").entered();
-            for (parent, current) in children_nodes_iter.into_breadth_first_edges() {
-                let (module, graph_node, count) = match current {
-                    SingleModuleGraphBuilderNode::Module {
-                        module,
-                        is_traced: _,
-                        ident: _,
-                    } => (module, SingleModuleGraphNode::Module(module), 1),
-                    SingleModuleGraphBuilderNode::VisitedModule { module, idx } => (
-                        module,
-                        SingleModuleGraphNode::VisitedModule { idx, module },
-                        0,
-                    ),
-                };
+            // Synchronous: no `.await` here (the loop holds the `tracing` span guard and many
+            // mutable locals across iterations; the per-module `node_data` was resolved during the
+            // traversal).
 
-                // Find the current node, if it was already added
-                let current_idx = if let Some(current_idx) = modules.get(&module) {
-                    *current_idx
-                } else {
-                    let idx = graph.add_node(graph_node);
-                    number_of_modules += count;
-                    modules.insert(module, idx);
-                    idx
-                };
-                // Add the edge
+            // Nodes are added in breadth-first order, but all `Module` nodes before any
+            // `VisitedModule` node, so the per-module columns line up with `0..number_of_modules`.
+            for (_, current) in &edges {
+                if let &SingleModuleGraphBuilderNode::Module { module, .. } = current
+                    && !modules.contains_key(&module)
+                {
+                    let data = node_data
+                        .remove(&module)
+                        .context("the traversal resolves node data for every module it reaches")?;
+                    let node_idx = graph.add_node(SingleModuleGraphNode::Module(module));
+                    debug_assert_eq!(
+                        node_idx.index(),
+                        idents.len(),
+                        "node indices must line up with the per-module columns"
+                    );
+                    modules.insert(module, node_idx);
+                    idents.push(data.ident);
+                    is_self_async.push(data.is_self_async);
+                    push_collected(&mut ident_strings, data.ident_string);
+                    push_collected(&mut side_effects, data.side_effects);
+                    push_collected(&mut is_mergeable, data.is_mergeable);
+                }
+            }
+            for (_, current) in &edges {
+                if let &SingleModuleGraphBuilderNode::VisitedModule { module, idx } = current
+                    && !modules.contains_key(&module)
+                {
+                    modules.insert(
+                        module,
+                        graph.add_node(SingleModuleGraphNode::VisitedModule { idx, module }),
+                    );
+                }
+            }
+            for (parent, current) in edges {
                 if let Some((SingleModuleGraphBuilderNode::Module { module, .. }, ref_data)) =
                     parent
                 {
-                    let parent_idx = *modules.get(&module).unwrap();
-                    graph.add_edge(parent_idx, current_idx, ref_data);
+                    graph.add_edge(modules[&module], modules[&current.module()], ref_data);
                 }
             }
         }
@@ -410,93 +524,108 @@ impl SingleModuleGraph {
 
         #[cfg(debug_assertions)]
         {
-            use std::sync::LazyLock;
-            static CHECK_FOR_DUPLICATE_MODULES: LazyLock<bool> = LazyLock::new(|| {
-                match std::env::var_os("TURBOPACK_TEMP_DISABLE_DUPLICATE_MODULES_CHECK") {
-                    Some(v) => v != "1" && v != "true",
-                    None => true,
+            let mut duplicates = FxHashSet::default();
+            let mut set = FxHashSet::default();
+            for &module in modules.keys() {
+                let ident = module.ident_string().await?;
+                if !set.insert(ident.clone()) {
+                    duplicates.insert(ident);
                 }
-            });
-            if *CHECK_FOR_DUPLICATE_MODULES {
-                let mut duplicates = FxHashSet::default();
-                let mut set = FxHashSet::default();
-                for &module in modules.keys() {
-                    let ident = module.ident().to_string().await?;
-                    if !set.insert(ident.clone()) {
-                        duplicates.insert(ident);
-                    }
-                }
-                if !duplicates.is_empty() {
-                    use turbo_tasks::TryFlatJoinIterExt;
+            }
+            if !duplicates.is_empty() {
+                use turbo_tasks::TryFlatJoinIterExt;
 
-                    let duplicates_clone = duplicates.clone();
-                    let duplicate_modules = modules
-                        .iter()
-                        .map(async |(&m, &idx)| {
-                            let id = m.ident().to_string().await?;
-                            if duplicates_clone.contains(&id) {
-                                // 3 is arbitrary but it is enough to reveal a little bit
-                                // of detail.
-                                let debug = m.value_debug_format(3).try_to_string().await?;
+                let duplicates_clone = duplicates.clone();
+                let duplicate_modules = modules
+                    .iter()
+                    .map(async |(&m, &idx)| {
+                        let id = m.ident_string().await?;
+                        if duplicates_clone.contains(&id) {
+                            // 3 is arbitrary but it is enough to reveal a little bit
+                            // of detail.
+                            let debug = m.value_debug_format(3).try_to_string().await?;
 
-                                // Collect reverse dependencies (parents) to help
-                                // diagnose how this module entered the graph.
-                                let parent_modules: Vec<_> = graph
-                                    .edges_directed(idx, petgraph::Direction::Incoming)
-                                    .filter_map(|edge| match graph.node_weight(edge.source()) {
-                                        Some(SingleModuleGraphNode::Module(m)) => Some(*m),
-                                        Some(SingleModuleGraphNode::VisitedModule {
-                                            module,
-                                            ..
-                                        }) => Some(*module),
-                                        None => None,
-                                    })
-                                    .collect();
-                                let parents: Vec<String> = parent_modules
-                                    .iter()
-                                    .map(async |p| {
-                                        let ident = p.ident().to_string().await?;
-                                        Ok((*ident).to_string())
-                                    })
-                                    .try_join()
-                                    .await?;
-
-                                Ok(Some((id, debug, parents)))
-                            } else {
-                                Ok(None)
-                            }
-                        })
-                        .try_flat_join()
-                        .await?;
-                    // group by ident
-                    let mut map: FxHashMap<_, Vec<(String, Vec<String>)>> = FxHashMap::default();
-                    for (key, debug, parents) in duplicate_modules {
-                        map.entry(key).or_default().push((debug, parents));
-                    }
-                    let result = map
-                        .into_iter()
-                        .map(|(ident, modules)| {
-                            let modules = modules
-                                .into_iter()
-                                .map(|(debug, parents)| {
-                                    format!("Module: {debug}, Parents: {parents:?}")
+                            // Collect reverse dependencies (parents) to help
+                            // diagnose how this module entered the graph.
+                            let parent_modules: Vec<_> = graph
+                                .edges_directed(idx, petgraph::Direction::Incoming)
+                                .filter_map(|edge| match graph.node_weight(edge.source()) {
+                                    Some(SingleModuleGraphNode::Module(m)) => Some(*m),
+                                    Some(SingleModuleGraphNode::VisitedModule {
+                                        module, ..
+                                    }) => Some(*module),
+                                    None => None,
                                 })
-                                .collect::<Vec<_>>()
-                                .join("\n");
-                            format!("Ident: {ident}\n{modules}")
-                        })
-                        .collect::<Vec<_>>()
-                        .join("\n\n");
-                    bail!("Duplicate module idents in graph: {result}");
+                                .collect();
+                            let parents: Vec<String> = parent_modules
+                                .iter()
+                                .map(async |p| {
+                                    let ident = p.ident_string().await?;
+                                    Ok((*ident).to_string())
+                                })
+                                .try_join()
+                                .await?;
+
+                            Ok(Some((id, debug, parents)))
+                        } else {
+                            Ok(None)
+                        }
+                    })
+                    .try_flat_join()
+                    .await?;
+                // group by ident
+                let mut map: FxHashMap<_, Vec<(String, Vec<String>)>> = FxHashMap::default();
+                for (key, debug, parents) in duplicate_modules {
+                    map.entry(key).or_default().push((debug, parents));
                 }
+                let result = map
+                    .into_iter()
+                    .map(|(ident, modules)| {
+                        let modules = modules
+                            .into_iter()
+                            .map(|(debug, parents)| {
+                                format!("Module: {debug}, Parents: {parents:?}")
+                            })
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        format!("Ident: {ident}\n{modules}")
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n\n");
+                bail!("Duplicate module idents in graph: {result}");
             }
         }
 
+        let number_of_modules = idents.len();
+        debug_assert!(
+            graph
+                .node_indices()
+                .all(|idx| matches!(graph[idx], SingleModuleGraphNode::Module(_))
+                    == (idx.index() < number_of_modules)),
+            "all Module nodes must come before all VisitedModule nodes"
+        );
+        debug_assert!(
+            [
+                ident_strings.as_ref().map(Vec::len),
+                side_effects.as_ref().map(Vec::len),
+                is_mergeable.as_ref().map(Vec::len),
+            ]
+            .into_iter()
+            .flatten()
+            .all(|len| len == number_of_modules),
+            "collected columns must have one entry per Module node"
+        );
         let graph = SingleModuleGraph {
             graph: TracedDiGraph::new(graph),
             number_of_modules,
+            idents,
+            is_self_async,
+            ident_strings,
+            side_effects,
+            is_mergeable,
             modules,
             entries: entries.clone(),
+            force_activated: options.force_activated,
             entry_nodes: OnceLock::new(),
         }
         .cell();
@@ -511,9 +640,20 @@ impl SingleModuleGraph {
     /// Use iter_reachable_modules or one of the .traverse_* functions instead.
     pub fn iter_nodes(&self) -> impl Iterator<Item = ResolvedVc<Box<dyn Module>>> + '_ {
         self.graph.node_weights().filter_map(|n| match n {
-            SingleModuleGraphNode::Module(node) => Some(*node),
+            SingleModuleGraphNode::Module(module) => Some(*module),
             SingleModuleGraphNode::VisitedModule { .. } => None,
         })
+    }
+
+    /// Iterates the `Module` nodes with their eagerly-resolved idents. The `Module` nodes are the
+    /// first `number_of_modules` nodes, in the same order as the `idents` column.
+    pub fn iter_modules_with_idents(
+        &self,
+    ) -> impl Iterator<Item = (ResolvedVc<Box<dyn Module>>, ResolvedVc<AssetIdent>)> + '_ {
+        self.graph
+            .node_weights()
+            .zip(&self.idents)
+            .map(|(node, ident)| (node.module(), *ident))
     }
 
     fn entry_nodes(&self) -> &FxHashSet<NodeIndex> {
@@ -587,6 +727,11 @@ impl SingleModuleGraph {
             while let Some(step) = visit_stack.pop() {
                 match step {
                     VisitStep::UnvisitedNode(node) => {
+                        // A node can be pushed more than once when it has several incoming edges
+                        // from the same parent, as they are all pushed before any is visited.
+                        if node_states[node.index()].is_some() {
+                            continue;
+                        }
                         node_states[node.index()] = Some(NodeState {
                             index,
                             lowlink: index,
@@ -599,7 +744,7 @@ impl SingleModuleGraph {
                         let mut neighbors = self.graph.neighbors(node).detach();
                         while let Some((edge, succ)) = neighbors.next(&self.graph) {
                             if unused_references_edges.as_ref().is_some_and(|edges| {
-                                edges.contains_key(&GraphEdgeIndex::new(graph_idx, edge))
+                                edges.contains(&GraphEdgeIndex::new(graph_idx, edge))
                             }) {
                                 continue;
                             }
@@ -684,12 +829,19 @@ impl ModuleGraphImportTracer {
     // Compute this mapping on demand since it might not always be needed.
     #[turbo_tasks::function]
     async fn path_to_modules(&self) -> Result<Vc<PathToModulesMap>> {
-        let path_and_modules = self
+        let graph = self.graph.await?;
+        let path_and_modules = graph
             .graph
-            .await?
-            .modules
-            .iter()
-            .map(async |(&module, _)| Ok((module.ident().await?.path.clone(), module)))
+            .node_references()
+            .map(async |(idx, n)| {
+                let (module, ident) = match n {
+                    SingleModuleGraphNode::Module(module) => (*module, graph.idents[idx.index()]),
+                    SingleModuleGraphNode::VisitedModule { module, .. } => {
+                        (*module, module.ident().to_resolved().await?)
+                    }
+                };
+                Ok((ident.await?.path.clone(), module))
+            })
             .try_join()
             .await?;
         let mut map: FxHashMap<FileSystemPath, Vec<ResolvedVc<Box<dyn Module>>>> =
@@ -849,6 +1001,21 @@ impl ModuleGraph {
         .cell())
     }
 
+    /// Whether the graph was built with [`ModuleGraphOptions::force_activated`], so its
+    /// activatable modules have to generate the code of an active module. Errors if the graph
+    /// combines graphs built with and without it, since activatable modules in the others would
+    /// lack the references that active code needs.
+    #[turbo_tasks::function]
+    pub async fn force_activated(self: Vc<Self>) -> Result<Vc<bool>> {
+        let this = self.await?;
+        let graphs = &this.snapshot.graphs;
+        let force_activated = graphs.iter().any(|graph| graph.force_activated);
+        if force_activated && !graphs.iter().all(|graph| graph.force_activated) {
+            bail!("graphs built with and without `force_activated` can't be combined");
+        }
+        Ok(Vc::cell(force_activated))
+    }
+
     #[turbo_tasks::function]
     pub async fn collected_modules(self: Vc<Self>) -> Result<Vc<CollectedModules>> {
         collect_graph(self).await
@@ -911,6 +1078,16 @@ impl ModuleGraph {
         }
         .instrument(tracing::info_span!("compute async module info"))
         .await
+    }
+
+    /// Whether the graph contains any async module (see [`ModuleGraph::async_module_info`]).
+    ///
+    /// Prefer this over reading the whole [`AsyncModulesInfo`] set just to check emptiness: the
+    /// result is a `bool` cell, so dependents are only invalidated when the set transitions
+    /// between empty and nonempty, not on every change of its members.
+    #[turbo_tasks::function]
+    pub async fn has_async_modules(self: Vc<Self>) -> Result<Vc<bool>> {
+        Ok(Vc::cell(!self.async_module_info().await?.is_empty()))
     }
 
     #[turbo_tasks::function]
@@ -1150,7 +1327,7 @@ impl ModuleGraphSnapshot {
                     && self
                         .unused_references_edges
                         .as_ref()
-                        .is_some_and(|edges| edges.contains_key(&edge_idx))
+                        .is_some_and(|edges| edges.contains(&edge_idx))
                 {
                     // Don't just return None here, that would end the iterator
                     continue;
@@ -1170,11 +1347,98 @@ impl ModuleGraphSnapshot {
     /// This is primarily useful for debugging.
     pub async fn get_ids(&self) -> Result<FxHashMap<ResolvedVc<Box<dyn Module>>, ReadRef<RcStr>>> {
         self.iter_nodes()
-            .map(async |n| Ok((n, n.ident().to_string().await?)))
+            .map(async |n| Ok((n, n.ident_string().await?)))
             .join()
             .await
             .into_iter()
             .collect()
+    }
+
+    /// Returns a module's eagerly-resolved `AssetIdent` `Vc`. Idents are always collected, and
+    /// `get_entry` only resolves a module to its `Module` node, so this always finds one. The
+    /// returned `ResolvedVc` is read tracked by callers.
+    pub fn module_ident(
+        &self,
+        module: ResolvedVc<Box<dyn Module>>,
+    ) -> Result<ResolvedVc<AssetIdent>> {
+        let idx = self.get_entry(module)?;
+        self.node_ident(idx)
+            .context("get_entry resolves a module to its Module node")
+    }
+
+    /// Returns a module's eagerly-resolved `ident_string()` `Vc`.
+    ///
+    /// Requires the graph to have been built with [`ModuleGraphOptions::include_ident_strings`];
+    /// `bail!`s otherwise. Asking a graph for an ident string it never collected is a programming
+    /// error — only the whole-app/CLI-build graphs that run the module-id strategy set the bit, and
+    /// those are exactly the graphs this is called on.
+    pub fn module_ident_string(
+        &self,
+        module: ResolvedVc<Box<dyn Module>>,
+    ) -> Result<ResolvedVc<RcStr>> {
+        let idx = self.get_entry(module)?;
+        node_column(
+            &self.get_graph(idx.graph_idx).ident_strings,
+            idx,
+            "module_ident_string() requires the module graph to be built with \
+             `ModuleGraphOptions::include_ident_strings`",
+        )?
+        .context("get_entry resolves a module to its Module node")
+    }
+
+    /// The eagerly-resolved ident of a `Module` node, or `None` for a `VisitedModule` node (whose
+    /// ident lives in the graph that owns the module).
+    pub fn node_ident(&self, node: GraphNodeIndex) -> Option<ResolvedVc<AssetIdent>> {
+        self.get_graph(node.graph_idx)
+            .idents
+            .get(node.node_idx.index())
+            .copied()
+    }
+
+    /// The eagerly-resolved `is_self_async()` of a `Module` node, or `None` for a `VisitedModule`
+    /// node.
+    pub fn node_is_self_async(&self, node: GraphNodeIndex) -> Option<ResolvedVc<bool>> {
+        self.get_graph(node.graph_idx)
+            .is_self_async
+            .get(node.node_idx.index())
+            .copied()
+    }
+
+    /// The eagerly-resolved `side_effects()` of a `Module` node, or `None` for a `VisitedModule`
+    /// node. `bail!`s unless the graph was built with
+    /// [`ModuleGraphOptions::include_side_effects`].
+    pub fn node_side_effects(
+        &self,
+        node: GraphNodeIndex,
+    ) -> Result<Option<ResolvedVc<ModuleSideEffects>>> {
+        node_column(
+            &self.get_graph(node.graph_idx).side_effects,
+            node,
+            "side effects require the module graph to be built with \
+             `ModuleGraphOptions::include_side_effects`",
+        )
+    }
+
+    /// The eagerly-resolved `is_mergeable()` of a `Module` node (`false` for modules that don't
+    /// implement [`MergeableModule`]), or `None` for a `VisitedModule` node. `bail!`s unless the
+    /// graph was built with [`ModuleGraphOptions::include_mergeable`].
+    pub fn node_is_mergeable(&self, node: GraphNodeIndex) -> Result<Option<ResolvedVc<bool>>> {
+        node_column(
+            &self.get_graph(node.graph_idx).is_mergeable,
+            node,
+            "mergeability requires the module graph to be built with \
+             `ModuleGraphOptions::include_mergeable`",
+        )
+    }
+
+    /// Iterates every `Module` node of every graph with its eagerly-resolved ident. Unlike
+    /// [`Self::module_ident`], this needs no lookup per module.
+    pub fn iter_modules_with_idents(
+        &self,
+    ) -> impl Iterator<Item = (ResolvedVc<Box<dyn Module>>, ResolvedVc<AssetIdent>)> + '_ {
+        self.graphs
+            .iter()
+            .flat_map(|g| g.iter_modules_with_idents())
     }
 
     /// Traverses all reachable nodes exactly once and calls the visitor.
@@ -1770,7 +2034,7 @@ impl ModuleGraphSnapshot {
     pub fn iter_reachable_modules(
         &self,
     ) -> Result<impl Iterator<Item = ResolvedVc<Box<dyn Module>>>> {
-        Ok(self.iter_reachable_nodes()?.filter_map(|n| match n {
+        Ok(self.iter_reachable_nodes()?.filter_map(|(_, n)| match n {
             SingleModuleGraphNode::Module(m) => Some(*m),
             SingleModuleGraphNode::VisitedModule { .. } => None,
         }))
@@ -1780,7 +2044,7 @@ impl ModuleGraphSnapshot {
     /// This includes VisitedModule nodes (which means that some modules are returned twice).
     pub fn iter_reachable_nodes<'a>(
         &'a self,
-    ) -> Result<impl Iterator<Item = &'a SingleModuleGraphNode> + 'a> {
+    ) -> Result<impl Iterator<Item = (GraphNodeIndex, &'a SingleModuleGraphNode)> + 'a> {
         ModuleGraphSnapshotNodeIterator::new(self)
     }
 }
@@ -1808,7 +2072,7 @@ impl<'a> ModuleGraphSnapshotNodeIterator<'a> {
     }
 }
 impl<'a> Iterator for ModuleGraphSnapshotNodeIterator<'a> {
-    type Item = &'a SingleModuleGraphNode;
+    type Item = (GraphNodeIndex, &'a SingleModuleGraphNode);
 
     fn next(&mut self) -> Option<Self::Item> {
         while let Some(node_idx) = self.visit_queue.pop_front() {
@@ -1828,7 +2092,7 @@ impl<'a> Iterator for ModuleGraphSnapshotNodeIterator<'a> {
                             .filter(|succ| !self.visited.contains(succ)),
                     );
                 }
-                return Some(node_weight);
+                return Some((node_idx, node_weight));
             }
         }
         None
@@ -1841,14 +2105,12 @@ impl SingleModuleGraph {
     #[turbo_tasks::function(operation)]
     pub async fn new_with_entry(
         entry: ChunkGroupEntry,
-        include_traced: bool,
-        include_binding_usage: bool,
+        options: ModuleGraphOptions,
     ) -> Result<Vc<Self>> {
         SingleModuleGraph::new_inner(
             &GraphEntries::from_chunk_groups(vec![entry]),
             &Default::default(),
-            include_traced,
-            include_binding_usage,
+            options,
         )
         .await
     }
@@ -1856,30 +2118,21 @@ impl SingleModuleGraph {
     #[turbo_tasks::function(operation)]
     pub async fn new_with_entries(
         entries: ResolvedVc<GraphEntries>,
-        include_traced: bool,
-        include_binding_usage: bool,
+        options: ModuleGraphOptions,
     ) -> Result<Vc<Self>> {
-        SingleModuleGraph::new_inner(
-            &*entries.await?,
-            &Default::default(),
-            include_traced,
-            include_binding_usage,
-        )
-        .await
+        SingleModuleGraph::new_inner(&*entries.await?, &Default::default(), options).await
     }
 
     #[turbo_tasks::function(operation)]
     pub async fn new_with_entries_visited(
         entries: ResolvedVc<GraphEntries>,
         visited_modules: OperationVc<VisitedModules>,
-        include_traced: bool,
-        include_binding_usage: bool,
+        options: ModuleGraphOptions,
     ) -> Result<Vc<Self>> {
         SingleModuleGraph::new_inner(
             &*entries.await?,
             &visited_modules.connect().await?.modules,
-            include_traced,
-            include_binding_usage,
+            options,
         )
         .await
     }
@@ -1889,16 +2142,10 @@ impl SingleModuleGraph {
         // This must not be a Vc<Vec<_>> to ensure layout segment optimization hits the cache
         entries: GraphEntries,
         visited_modules: OperationVc<VisitedModules>,
-        include_traced: bool,
-        include_binding_usage: bool,
+        options: ModuleGraphOptions,
     ) -> Result<Vc<Self>> {
-        SingleModuleGraph::new_inner(
-            &entries,
-            &visited_modules.connect().await?.modules,
-            include_traced,
-            include_binding_usage,
-        )
-        .await
+        SingleModuleGraph::new_inner(&entries, &visited_modules.connect().await?.modules, options)
+            .await
     }
 
     #[turbo_tasks::function]
@@ -1921,6 +2168,18 @@ pub enum SingleModuleGraphNode {
         module: ResolvedVc<Box<dyn Module>>,
     },
 }
+#[cfg(test)]
+mod size_test {
+    use crate::module_graph::SingleModuleGraphNode;
+
+    /// Guards the per-module node size — there is one of these per module in the graph, so growth
+    /// here is multiplied across the whole app. Per-module data belongs in the
+    /// `SingleModuleGraph` columns instead.
+    #[test]
+    pub fn test_size() {
+        assert_eq!(16, size_of::<SingleModuleGraphNode>());
+    }
+}
 
 impl SingleModuleGraphNode {
     pub fn module(&self) -> ResolvedVc<Box<dyn Module>> {
@@ -1929,6 +2188,7 @@ impl SingleModuleGraphNode {
             SingleModuleGraphNode::VisitedModule { module, .. } => *module,
         }
     }
+
     pub fn target_idx(&self, direction: Direction) -> Option<GraphNodeIndex> {
         match self {
             SingleModuleGraphNode::VisitedModule { idx, .. } => match direction {
@@ -1952,13 +2212,17 @@ pub enum GraphTraversalAction {
 
 // These nodes are created while walking the Turbopack modules references, and are used to then
 // afterwards build the SingleModuleGraph.
-#[derive(Clone, Hash, PartialEq, Eq)]
+#[derive(Clone)]
 enum SingleModuleGraphBuilderNode {
     /// A regular module
     Module {
         module: ResolvedVc<Box<dyn Module>>,
-        /// module.ident().to_string(), eagerly computed for tracing, otherwise None
-        ident: Option<ReadRef<RcStr>>,
+        /// The module's `ident().to_string()`, read (untracked) only when `emit_spans` so [`span`]
+        /// can use it as the span name synchronously. Transient (never reaches the graph node) and
+        /// excluded from `Hash`/`Eq`.
+        ///
+        /// [`span`]: SingleModuleGraphBuilder::span
+        span_name: Option<ReadRef<RcStr>>,
         /// whether this module is a tracing context
         is_traced: bool,
     },
@@ -1969,7 +2233,156 @@ enum SingleModuleGraphBuilderNode {
     },
 }
 
+// `Hash`/`Eq` are implemented manually over the identity-determining fields only (`module` +
+// `is_traced` / `idx`), deliberately excluding `ident`. This node is the `AdjacencyMap` visit dedup
+// key; `ident` is fully determined by `module`, so including it would only waste cycles hashing a
+// full `AssetIdent` per insert.
+impl PartialEq for SingleModuleGraphBuilderNode {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (
+                SingleModuleGraphBuilderNode::Module {
+                    module: l_module,
+                    is_traced: l_is_traced,
+                    ..
+                },
+                SingleModuleGraphBuilderNode::Module {
+                    module: r_module,
+                    is_traced: r_is_traced,
+                    ..
+                },
+            ) => l_module == r_module && l_is_traced == r_is_traced,
+            (
+                SingleModuleGraphBuilderNode::VisitedModule {
+                    module: l_module,
+                    idx: l_idx,
+                },
+                SingleModuleGraphBuilderNode::VisitedModule {
+                    module: r_module,
+                    idx: r_idx,
+                },
+            ) => l_module == r_module && l_idx == r_idx,
+            _ => false,
+        }
+    }
+}
+impl Eq for SingleModuleGraphBuilderNode {}
+impl Hash for SingleModuleGraphBuilderNode {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        core::mem::discriminant(self).hash(state);
+        match self {
+            SingleModuleGraphBuilderNode::Module {
+                module, is_traced, ..
+            } => {
+                module.hash(state);
+                is_traced.hash(state);
+            }
+            SingleModuleGraphBuilderNode::VisitedModule { module, idx } => {
+                module.hash(state);
+                idx.hash(state);
+            }
+        }
+    }
+}
+
+/// Reads a node's entry from a per-module column of [`SingleModuleGraph`]: `None` for a
+/// `VisitedModule` node, which sits past the end of every column. `bail!`s with `missing` when the
+/// graph was built without collecting the column.
+fn node_column<T: Copy>(
+    column: &Option<Vec<T>>,
+    node: GraphNodeIndex,
+    missing: &'static str,
+) -> Result<Option<T>> {
+    Ok(column
+        .as_ref()
+        .context(missing)?
+        .get(node.node_idx.index())
+        .copied())
+}
+
+/// Appends to a per-module column of [`SingleModuleGraph`] if the graph collects it.
+fn push_collected<T>(column: &mut Option<Vec<T>>, value: Option<T>) {
+    if let (Some(column), Some(value)) = (column, value) {
+        column.push(value);
+    }
+}
+
+/// The eagerly-resolved per-module data, stored in the per-module columns of [`SingleModuleGraph`].
+struct ModuleGraphNodeData {
+    ident: ResolvedVc<AssetIdent>,
+    ident_string: Option<ResolvedVc<RcStr>>,
+    is_self_async: ResolvedVc<bool>,
+    side_effects: Option<ResolvedVc<ModuleSideEffects>>,
+    is_mergeable: Option<ResolvedVc<bool>>,
+}
+
+/// Resolves a module's graph-node data. Each `to_resolved()` resolves the pointer chain (executing
+/// the producing task, without reading the cell content).
+///
+/// This is deliberately a plain `async fn` rather than a `#[turbo_tasks::function]`: the producing
+/// tasks become children of the graph-construction task instead of a new task per module. On a
+/// large app the extra edges added little to the construction task's batched connect, while a task
+/// per module costs a creation, an execution and a connect of its own.
+///
+/// All calls are issued before the first `.await`: calling a turbo-tasks function schedules its
+/// task, so they execute concurrently rather than one after another.
+async fn module_graph_node_data(
+    module: ResolvedVc<Box<dyn Module>>,
+    ModuleGraphOptions {
+        include_ident_strings,
+        include_side_effects,
+        include_mergeable,
+        ..
+    }: ModuleGraphOptions,
+) -> Result<ModuleGraphNodeData> {
+    // Always collected: idents have many consumers (NFT, feature usage, module-id strategy, import
+    // tracer).
+    let ident = module.ident();
+    // Always collected: `async_module_info()` runs during chunking for every graph. Cheap to
+    // resolve (trait default `Vc::cell(false)`; ecma reads already-cached `references()`).
+    let is_self_async = module.is_self_async();
+    let side_effects = include_side_effects.then(|| module.side_effects());
+    // When collecting mergeability, store `Some` for *every* module so that `None` at the node
+    // level unambiguously means "graph not built with `include_mergeable`". Types that implement
+    // `MergeableModule` get their real `is_mergeable()`; others get a resolved `false` (the
+    // interned `false` cell, so this is cheap and deduped).
+    let is_mergeable = include_mergeable.then(|| {
+        match ResolvedVc::try_downcast::<Box<dyn MergeableModule>>(module) {
+            Some(mergeable) => mergeable.is_mergeable(),
+            None => Vc::<bool>::default(),
+        }
+    });
+
+    let ident = ident.to_resolved().await?;
+    Ok(ModuleGraphNodeData {
+        ident,
+        // Only the module-id strategy needs the stringified ident, and only on the graphs that set
+        // this bit. `ident_string()` is real work (recursive stringify), so it's gated.
+        ident_string: if include_ident_strings {
+            Some(ident.to_string().to_resolved().await?)
+        } else {
+            None
+        },
+        is_self_async: is_self_async.to_resolved().await?,
+        side_effects: match side_effects {
+            Some(side_effects) => Some(side_effects.to_resolved().await?),
+            None => None,
+        },
+        is_mergeable: match is_mergeable {
+            Some(is_mergeable) => Some(is_mergeable.to_resolved().await?),
+            None => None,
+        },
+    })
+}
+
 impl SingleModuleGraphBuilderNode {
+    fn module(&self) -> ResolvedVc<Box<dyn Module>> {
+        match self {
+            SingleModuleGraphBuilderNode::Module { module, .. } => *module,
+            SingleModuleGraphBuilderNode::VisitedModule { module, .. } => *module,
+        }
+    }
+
     async fn new_module(
         emit_spans: bool,
         module: ResolvedVc<Box<dyn Module>>,
@@ -1977,8 +2390,11 @@ impl SingleModuleGraphBuilderNode {
     ) -> Result<Self> {
         Ok(Self::Module {
             module,
-            ident: if emit_spans {
-                // INVALIDATION: we don't need to invalidate when the span name changes
+            // The span name needs the ident string synchronously. Read it (untracked — its value is
+            // non-load-bearing for correctness) only when spans are enabled. Stays on the builder
+            // node; never reaches the graph node.
+            span_name: if emit_spans {
+                // INVALIDATION: This ident is only used for tracing
                 Some(module.ident_string().untracked().await?)
             } else {
                 None
@@ -1992,15 +2408,15 @@ impl SingleModuleGraphBuilderNode {
 }
 
 struct SingleModuleGraphBuilder<'a> {
-    visited_modules: &'a FxIndexMap<ResolvedVc<Box<dyn Module>>, GraphNodeIndex>,
+    visited_modules: &'a FxHashMap<ResolvedVc<Box<dyn Module>>, GraphNodeIndex>,
+
+    /// Filled by `edges()`, which the traversal calls once per unique module, so each module's
+    /// node data is resolved exactly once and concurrently with the traversal.
+    node_data: &'a Mutex<FxHashMap<ResolvedVc<Box<dyn Module>>, ModuleGraphNodeData>>,
 
     emit_spans: bool,
 
-    /// Whether to walk ChunkingType::Traced references
-    include_traced: bool,
-
-    /// Whether to read ModuleReference::binding_usage()
-    include_binding_usage: bool,
+    options: ModuleGraphOptions,
 }
 impl Visit<SingleModuleGraphBuilderNode, RefData> for SingleModuleGraphBuilder<'_> {
     type EdgesIntoIter = Vec<(SingleModuleGraphBuilderNode, RefData)>;
@@ -2028,20 +2444,34 @@ impl Visit<SingleModuleGraphBuilderNode, RefData> for SingleModuleGraphBuilder<'
             unreachable!()
         };
         let visited_modules = self.visited_modules;
+        let node_data = self.node_data;
         let emit_spans = self.emit_spans;
-        let include_traced = self.include_traced;
-        let include_binding_usage = self.include_binding_usage;
+        let options = self.options;
+        let ModuleGraphOptions {
+            include_traced,
+            include_binding_usage,
+            force_activated,
+            ..
+        } = options;
         async move {
+            // Issued before resolving the node data so both run concurrently.
             let refs_cell = if !is_traced {
-                primary_chunkable_referenced_modules(*module, include_traced, include_binding_usage)
+                primary_chunkable_referenced_modules(
+                    *module,
+                    include_traced,
+                    include_binding_usage,
+                    force_activated,
+                )
             } else {
                 // Currently we don't care about the binding usage of traced references
                 referenced_modules_and_affecting_sources(*module, false)
             };
+            let data = module_graph_node_data(module, options).await?;
+            node_data.lock().unwrap().insert(module, data);
             let refs = match refs_cell.await {
                 Ok(refs) => refs,
                 Err(e) => {
-                    return Err(e.context(module.ident().to_string().await?));
+                    return Err(e.context(module.ident_string().await?));
                 }
             };
 
@@ -2108,14 +2538,22 @@ impl Visit<SingleModuleGraphBuilderNode, RefData> for SingleModuleGraphBuilder<'
 
         let mut span = match node {
             SingleModuleGraphBuilderNode::Module {
-                ident: Some(ident), ..
+                span_name: Some(span_name),
+                ..
             } => {
-                tracing::info_span!("module", name = display(ident))
+                // Use the precomputed `ident().to_string()` (read untracked in `new_module`).
+                // `span_name` is populated whenever `emit_spans`, so this arm is taken for every
+                // `Module` node here.
+                tracing::info_span!("module", name = display(span_name))
+            }
+            SingleModuleGraphBuilderNode::Module {
+                span_name: None, ..
+            } => {
+                tracing::info_span!("module")
             }
             SingleModuleGraphBuilderNode::VisitedModule { .. } => {
                 tracing::info_span!("visited module")
             }
-            _ => unreachable!(),
         };
 
         if let Some(edge) = edge {
@@ -2144,6 +2582,10 @@ impl Visit<SingleModuleGraphBuilderNode, RefData> for SingleModuleGraphBuilder<'
                     let _span = span.entered();
                     span =
                         tracing::info_span!("collected reference", namespace = debug(&namespace));
+                }
+                ChunkingType::Worker { ty } => {
+                    let _span = span.entered();
+                    span = tracing::info_span!("worker reference", ty = debug(&ty));
                 }
                 ChunkingType::Isolated { _ty: ty, merge_tag } => {
                     let _span = span.entered();
@@ -2182,14 +2624,21 @@ pub mod tests {
     use super::*;
     use crate::{
         asset::{Asset, AssetContent},
-        chunk::{ChunkItem, availability_info::AvailabilityInfo},
+        chunk::{
+            ChunkItem, ChunkableModule,
+            availability_info::AvailabilityInfo,
+            available_chunk_groups::{AvailableChunkGroups, available_chunk_group_indices},
+        },
         emit_collect::CollectingModule,
         ident::AssetIdent,
         issue::{CollectibleIssuesExt, IssueSeverity},
         module::{ActivatableModule, Module, ModuleSideEffects, Modules},
-        module_graph::chunk_group_info::{
-            AsyncLoaderRelevantChunkGroups, AsyncLoaderRelevantChunkGroupsMap, ChunkGroup,
-            ChunkGroupKey, EntryHeuristics,
+        module_graph::{
+            chunk_group_info::{
+                AsyncLoaderRelevantChunkGroups, AsyncLoaderRelevantChunkGroupsMap, ChunkGroup,
+                ChunkGroupKey, ChunkGroupKind, EntryHeuristics, chunk_group_at,
+            },
+            module_batch::{ModuleBatchGroup, ModuleOrBatch},
         },
         reference::{ModuleReference, ModuleReferences},
         resolve::ModuleResolveResult,
@@ -2224,8 +2673,7 @@ pub mod tests {
                 }],
                 vec![],
             )),
-            false,
-            false,
+            ModuleGraphOptions::default(),
         )
         .connect()
         .to_resolved()
@@ -2275,7 +2723,8 @@ pub mod tests {
     async fn import_trace_issues_operation(
         trace_operation: OperationVc<ImportTraceTestResult>,
     ) -> Result<Vc<ImportTraceIssues>> {
-        let _ = trace_operation.connect().await?;
+        // Collectibles are only stable after a strongly consistent read of their source.
+        let _ = trace_operation.read_strongly_consistent().await?;
         let issues = trace_operation
             .peek_issues()
             .iter()
@@ -2629,6 +3078,47 @@ pub mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_traverse_cycles_parallel_edges() {
+        run_graph_test(
+            vec![rcstr!("a.js")],
+            {
+                let mut deps = FxHashMap::default();
+                // `p` references `q` twice, which forms one cycle (p, q):
+                //     a
+                //     |
+                //     p <-\
+                //    ||   |
+                //     q --/
+                deps.insert(rcstr!("a.js"), vec![rcstr!("p.js")]);
+                deps.insert(rcstr!("p.js"), vec![rcstr!("q.js"), rcstr!("q.js")]);
+                deps.insert(rcstr!("q.js"), vec![rcstr!("p.js")]);
+                deps
+            },
+            |graph, _, module_to_name| {
+                let mut cycles = vec![];
+
+                graph.traverse_cycles(
+                    |_| true,
+                    |cycle| {
+                        cycles.push(
+                            cycle
+                                .iter()
+                                .map(|n| module_to_name.get(*n).unwrap().clone())
+                                .collect::<Vec<_>>(),
+                        );
+                        Ok(())
+                    },
+                )?;
+
+                assert_eq!(cycles, vec![vec![rcstr!("q.js"), rcstr!("p.js")]]);
+
+                Ok(())
+            },
+        )
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn test_reverse_edges_through_layered_graph() {
         let tt = turbo_tasks::TurboTasks::new(TurboTasksBackend::new(
             BackendOptions::default(),
@@ -2666,8 +3156,7 @@ pub mod tests {
                         heuristics: EntryHeuristics::default(),
                     }])
                     .resolved_cell(),
-                    false,
-                    false,
+                    ModuleGraphOptions::default(),
                 );
 
                 let module_graph = ModuleGraph::from_graphs(
@@ -2680,8 +3169,7 @@ pub mod tests {
                             }])
                             .resolved_cell(),
                             VisitedModules::from_graph(parent_graph),
-                            false,
-                            false,
+                            ModuleGraphOptions::default(),
                         ),
                     ],
                     None,
@@ -2710,7 +3198,7 @@ pub mod tests {
                 )?;
                 let forward = visited_forward
                     .iter()
-                    .map(|m| m.ident().to_string().owned())
+                    .map(|m| m.ident_string().owned())
                     .try_join()
                     .await?;
 
@@ -2720,7 +3208,7 @@ pub mod tests {
                     .map(async |(_index, module)| {
                         Ok(match module {
                             crate::module_graph::SingleModuleGraphNode::Module(module) => {
-                                if module.ident().to_string().owned().await? == "[test]/d.js" {
+                                if module.ident_string().owned().await? == "[test]/d.js" {
                                     Some(*module)
                                 } else {
                                     None
@@ -2753,7 +3241,7 @@ pub mod tests {
                     )?;
                     visited
                         .iter()
-                        .map(|m| m.ident().to_string().owned())
+                        .map(|m| m.ident_string().owned())
                         .try_join()
                         .await
                 }
@@ -2848,8 +3336,10 @@ pub mod tests {
                         heuristics: EntryHeuristics::default(),
                     }])
                     .resolved_cell(),
-                    true,
-                    false,
+                    ModuleGraphOptions {
+                        include_traced: true,
+                        ..Default::default()
+                    },
                 );
 
                 let module_graph = ModuleGraph::from_graphs(
@@ -2862,8 +3352,10 @@ pub mod tests {
                             }])
                             .resolved_cell(),
                             VisitedModules::from_graph(parent_graph),
-                            true,
-                            false,
+                            ModuleGraphOptions {
+                                include_traced: true,
+                                ..Default::default()
+                            },
                         ),
                     ],
                     None,
@@ -2875,7 +3367,7 @@ pub mod tests {
                     iter_nodes: module_graph
                         .await?
                         .iter_reachable_nodes()?
-                        .map(async |node| {
+                        .map(async |(_, node)| {
                             Ok(match node {
                                 SingleModuleGraphNode::Module(module) => {
                                     module.ident_string().owned().await?
@@ -2901,7 +3393,7 @@ pub mod tests {
                                 .connect()
                                 .await?
                                 .iter_reachable_nodes()?
-                                .map(async |node| {
+                                .map(async |(_, node)| {
                                     Ok(match node {
                                         SingleModuleGraphNode::Module(module) => {
                                             module.ident_string().owned().await?
@@ -3122,15 +3614,78 @@ pub mod tests {
     }
 
     /// Creates the mock module for `path`. Files named `collect*.js` become collecting modules
-    /// (namespace `ns`), files named `proxy*.js` activatable modules, everything else a plain
-    /// [`MockModule`].
+    /// (namespace `ns`), files named `proxy*.js` activatable modules, files named `chunk*.js`
+    /// chunkable modules, everything else a plain [`MockModule`].
     fn mock_module(path: FileSystemPath, repo: Vc<TestRepo>) -> Vc<Box<dyn Module>> {
         if path.file_name().starts_with("collect") {
             Vc::upcast(MockCollectingModule::new(path, repo))
         } else if path.file_name().starts_with("proxy") {
             Vc::upcast(MockActivatableModule::new(path, repo))
+        } else if path.file_name().starts_with("chunk") {
+            Vc::upcast(MockChunkableModule::new(path, repo))
         } else {
             Vc::upcast(MockModule::new(path, repo))
+        }
+    }
+
+    /// A [`MockModule`] that is also a [`ChunkableModule`], so that module batches treat it as
+    /// they treat a module with code. It can't be turned into a chunk item.
+    #[turbo_tasks::value]
+    struct MockChunkableModule {
+        inner: ResolvedVc<MockModule>,
+    }
+
+    #[turbo_tasks::value_impl]
+    impl MockChunkableModule {
+        #[turbo_tasks::function]
+        async fn new(path: FileSystemPath, repo: ResolvedVc<TestRepo>) -> Result<Vc<Self>> {
+            Ok(Self {
+                inner: MockModule::new(path, *repo).to_resolved().await?,
+            }
+            .cell())
+        }
+    }
+
+    #[turbo_tasks::value_impl]
+    impl Asset for MockChunkableModule {
+        #[turbo_tasks::function]
+        fn content(&self) -> Vc<AssetContent> {
+            panic!("MockChunkableModule::content shouldn't be called")
+        }
+    }
+
+    #[turbo_tasks::value_impl]
+    impl Module for MockChunkableModule {
+        #[turbo_tasks::function]
+        fn ident(&self) -> Vc<AssetIdent> {
+            self.inner.ident()
+        }
+
+        #[turbo_tasks::function]
+        fn source(&self) -> Vc<crate::source::OptionSource> {
+            Vc::cell(None)
+        }
+
+        #[turbo_tasks::function]
+        fn references(&self) -> Vc<ModuleReferences> {
+            self.inner.references()
+        }
+
+        #[turbo_tasks::function]
+        fn side_effects(self: Vc<Self>) -> Vc<ModuleSideEffects> {
+            ModuleSideEffects::SideEffectful.cell()
+        }
+    }
+
+    #[turbo_tasks::value_impl]
+    impl ChunkableModule for MockChunkableModule {
+        #[turbo_tasks::function]
+        fn as_chunk_item(
+            &self,
+            _module_graph: Vc<ModuleGraph>,
+            _chunking_context: Vc<Box<dyn ChunkingContext>>,
+        ) -> Vc<Box<dyn ChunkItem>> {
+            panic!("MockChunkableModule::as_chunk_item shouldn't be called")
         }
     }
 
@@ -3183,7 +3738,12 @@ pub mod tests {
     }
 
     #[turbo_tasks::value_impl]
-    impl ActivatableModule for MockActivatableModule {}
+    impl ActivatableModule for MockActivatableModule {
+        #[turbo_tasks::function]
+        fn activated_references(&self) -> Vc<ModuleReferences> {
+            self.inner.references()
+        }
+    }
 
     /// A [`MockModule`] that is also a [`CollectingModule`].
     #[turbo_tasks::value]
@@ -3277,7 +3837,7 @@ pub mod tests {
 
     #[turbo_tasks::value_impl]
     impl ModuleReference for MockModuleReference {
-        #[turbo_tasks::function]
+        #[turbo_tasks::plain_function]
         fn resolve_reference(&self) -> Vc<ModuleResolveResult> {
             *ModuleResolveResult::module(self.asset)
         }
@@ -3343,8 +3903,7 @@ pub mod tests {
                     }],
                     vec![],
                 )),
-                false,
-                false,
+                ModuleGraphOptions::default(),
             );
 
             // Create a simple name mapping to make analyzing the visitors easier.
@@ -3566,8 +4125,7 @@ pub mod tests {
                         heuristics: EntryHeuristics::default(),
                     }])
                     .resolved_cell(),
-                    false,
-                    false,
+                    ModuleGraphOptions::default(),
                 );
                 let module_graph = ModuleGraph::from_graphs(
                     vec![
@@ -3579,8 +4137,7 @@ pub mod tests {
                             }])
                             .resolved_cell(),
                             VisitedModules::from_graph(parent_graph),
-                            false,
-                            false,
+                            ModuleGraphOptions::default(),
                         ),
                     ],
                     None,
@@ -3702,8 +4259,7 @@ pub mod tests {
                             heuristics: EntryHeuristics::default(),
                         }])
                         .resolved_cell(),
-                        false,
-                        false,
+                        ModuleGraphOptions::default(),
                     );
                     let graph = ModuleGraph::from_graphs(vec![graph], None)
                         .connect()
@@ -3774,8 +4330,7 @@ pub mod tests {
                         heuristics: EntryHeuristics::default(),
                     }])
                     .resolved_cell(),
-                    false,
-                    false,
+                    ModuleGraphOptions::default(),
                 );
                 let layers = ModuleGraph::from_graphs(vec![graph], None)
                     .connect()
@@ -3830,6 +4385,129 @@ pub mod tests {
             },
         )
         .await;
+    }
+
+    #[turbo_tasks::value]
+    struct EntryOrder {
+        swapped: turbo_tasks::State<bool>,
+    }
+
+    #[turbo_tasks::value(transparent)]
+    struct ChunkGroupDescriptions(Vec<RcStr>);
+
+    /// Builds a graph with two entries that each have an async child, in the order given by
+    /// `order`, and describes the chunk groups that `get_chunk_groups_for_module` returns for
+    /// `page1.js` and `lazy1.js`.
+    ///
+    /// ```text
+    /// page1 -async-> lazy1
+    /// page2 -async-> lazy2
+    /// ```
+    #[turbo_tasks::function(operation, root)]
+    async fn chunk_groups_by_entry_order(
+        order: ResolvedVc<EntryOrder>,
+    ) -> Result<Vc<ChunkGroupDescriptions>> {
+        let swapped = order.await?.swapped.get();
+        let fs = VirtualFileSystem::new_with_name(rcstr!("test"));
+        let root = fs.root().await?;
+        let repo = TestRepo::new_with_chunking_types(
+            &root,
+            [
+                ("page1.js", vec!["lazy1.js"]),
+                ("page2.js", vec!["lazy2.js"]),
+            ],
+            [
+                ("page1.js", "lazy1.js", ChunkingType::Async),
+                ("page2.js", "lazy2.js", ChunkingType::Async),
+            ],
+        );
+        let module = |name: &str| {
+            Vc::upcast::<Box<dyn Module>>(MockModule::new(root.join(name).unwrap(), repo))
+                .to_resolved()
+        };
+        let page1 = module("page1.js").await?;
+        let page2 = module("page2.js").await?;
+        let lazy1 = module("lazy1.js").await?;
+        let entry = |module| ChunkGroupEntry::Entry {
+            modules: vec![module],
+            heuristics: EntryHeuristics::default(),
+        };
+        let mut entries = vec![entry(page1), entry(page2)];
+        if swapped {
+            entries.reverse();
+        }
+        let graph = SingleModuleGraph::new_with_entries(
+            GraphEntries::resolved_cell(GraphEntries::new(entries, vec![])),
+            ModuleGraphOptions::default(),
+        );
+        let chunk_group_info = ModuleGraph::from_graphs(vec![graph], None)
+            .connect()
+            .chunk_group_info();
+
+        let mut descriptions = Vec::new();
+        for module in [page1, lazy1] {
+            let module_name = module.ident().await?.path.path.clone();
+            for group in chunk_group_info
+                .get_chunk_groups_for_module(*module)
+                .await?
+                .iter()
+            {
+                let kind = match &group.kind {
+                    ChunkGroupKind::Entry => "entry",
+                    ChunkGroupKind::Async(_) => "async",
+                    _ => "other",
+                };
+                let chunk_group = chunk_group_info
+                    .chunk_groups()
+                    .get(&(group.index as usize))
+                    .await?
+                    .context("chunk group index out of range")?;
+                let entry_names = chunk_group
+                    .entries()
+                    .map(async |entry| Ok(entry.ident().await?.path.path.clone()))
+                    .try_join()
+                    .await?;
+                descriptions
+                    .push(format!("{module_name}: {kind} {}", entry_names.join(",")).into());
+            }
+        }
+        Ok(Vc::cell(descriptions))
+    }
+
+    /// Reordering the graph entries renumbers the chunk groups but keeps the same set of them.
+    /// The recomputed `ChunkGroupInfo` must not compare equal to the old one: if it did, the cell
+    /// would keep the old order while `module_chunk_groups` takes the new indices, and modules
+    /// would map to another entry's chunk groups.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_chunk_group_info_reordered_entries() {
+        let tt = turbo_tasks::TurboTasks::new(TurboTasksBackend::new(
+            BackendOptions::default(),
+            noop_backing_storage(),
+        ));
+        tt.run_once(async move {
+            let order = EntryOrder {
+                swapped: turbo_tasks::State::new(false),
+            }
+            .resolved_cell();
+            let expected = vec![
+                rcstr!("page1.js: entry page1.js"),
+                rcstr!("lazy1.js: async lazy1.js"),
+            ];
+
+            let descriptions = chunk_groups_by_entry_order(order)
+                .read_strongly_consistent()
+                .await?;
+            assert_eq!(*descriptions, expected);
+
+            order.await?.swapped.set(true);
+            let descriptions = chunk_groups_by_entry_order(order)
+                .read_strongly_consistent()
+                .await?;
+            assert_eq!(*descriptions, expected);
+            Ok(())
+        })
+        .await
+        .unwrap();
     }
 
     #[turbo_tasks::value(serialization = "skip", eq = "manual", cell = "new")]
@@ -3896,8 +4574,7 @@ pub mod tests {
         ];
         let graph = SingleModuleGraph::new_with_entries(
             GraphEntries::resolved_cell(GraphEntries::new(entries, vec![])),
-            false,
-            false,
+            ModuleGraphOptions::default(),
         );
         let module_to_name = graph
             .connect()
@@ -3933,10 +4610,12 @@ pub mod tests {
             let names = &setup.module_to_name;
             let name = |m: &ResolvedVc<Box<dyn Module>>| names[m].to_string();
             let info = setup.chunk_group_info.clone();
+            let chunk_groups = info.chunk_groups.await?;
+            let chunking_heuristics = info.chunking_heuristics.await?;
 
             // Describe chunk groups by name, independent of their index.
             fn describe(
-                info: &ChunkGroupInfo,
+                info: &[ChunkGroup],
                 index: usize,
                 names: &FxHashMap<ResolvedVc<Box<dyn Module>>, RcStr>,
             ) -> String {
@@ -3947,7 +4626,7 @@ pub mod tests {
                         .collect::<Vec<_>>()
                         .join(",")
                 };
-                match info.chunk_groups.get_index(index).unwrap() {
+                match chunk_group_at(info, index).unwrap() {
                     ChunkGroup::Entry(modules) => format!("entry {}", list(modules)),
                     ChunkGroup::Async(module) => format!("async {}", names[module]),
                     ChunkGroup::IsolatedMerged {
@@ -3970,7 +4649,7 @@ pub mod tests {
                 .map(|(module, groups)| {
                     let mut groups = groups
                         .iter()
-                        .map(|i| describe(&info, i as usize, names))
+                        .map(|i| describe(&chunk_groups, i as usize, names))
                         .collect::<Vec<_>>();
                     groups.sort();
                     (name(module), groups)
@@ -4003,12 +4682,12 @@ pub mod tests {
 
             // Heuristics: async groups inherit from the groups of the referencing module, merged
             // groups from their parent group.
-            let mut heuristics = (0..info.chunk_groups.len())
+            let mut heuristics = (0..chunk_groups.len())
                 .map(|i| {
                     (
-                        describe(&info, i, names),
-                        info.chunking_heuristics.clusters[i].clone(),
-                        info.chunking_heuristics.priority_routes.contains(i as u32),
+                        describe(&chunk_groups, i, names),
+                        chunking_heuristics.clusters[i].clone(),
+                        chunking_heuristics.priority_routes.contains(i as u32),
                     )
                 })
                 .collect::<Vec<_>>();
@@ -4022,6 +4701,286 @@ pub mod tests {
                     (iso.to_string(), vec![1], true),
                 ]
             );
+
+            Ok(())
+        })
+        .await
+        .unwrap();
+    }
+
+    /// A module that is an entry of several entry chunk groups, together with a different module
+    /// per group, and of a group of its own (listed last):
+    ///
+    /// ```text
+    /// entry [main, app]     entry [main, page]     entry [main]
+    /// main -> lib           app -> app_lib         page -> page_lib
+    /// ```
+    #[turbo_tasks::function(operation, root)]
+    async fn shared_entry_test_graph() -> Result<Vc<ChunkGroupInfoTestGraph>> {
+        let fs = VirtualFileSystem::new_with_name(rcstr!("test"));
+        let root = fs.root().await?;
+        let repo = TestRepo::new(
+            &root,
+            [
+                ("main.js", vec!["lib.js"]),
+                ("app.js", vec!["app_lib.js"]),
+                ("page.js", vec!["page_lib.js"]),
+            ],
+        );
+        let module = |name: &str| {
+            Vc::upcast::<Box<dyn Module>>(MockModule::new(root.join(name).unwrap(), repo))
+                .to_resolved()
+        };
+        let main = module("main.js").await?;
+        let entry = |modules| ChunkGroupEntry::Entry {
+            modules,
+            heuristics: EntryHeuristics::default(),
+        };
+        let entries = vec![
+            entry(vec![main, module("app.js").await?]),
+            entry(vec![main, module("page.js").await?]),
+            entry(vec![main]),
+        ];
+        let graph = SingleModuleGraph::new_with_entries(
+            GraphEntries::resolved_cell(GraphEntries::new(entries, vec![])),
+            ModuleGraphOptions::default(),
+        );
+        let module_to_name = graph
+            .connect()
+            .await?
+            .modules
+            .keys()
+            .map(async |m| Ok((*m, m.ident().await?.path.path.clone())))
+            .try_join()
+            .await?
+            .into_iter()
+            .collect();
+        let chunk_group_info = ModuleGraph::from_graphs(vec![graph], None)
+            .connect()
+            .chunk_group_info()
+            .await?;
+        Ok(ChunkGroupInfoTestGraph {
+            chunk_group_info,
+            module_to_name,
+        }
+        .cell())
+    }
+
+    /// A module shared as an entry by several entry chunk groups is part of all of them, and so is
+    /// everything it imports.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_chunk_group_info_shared_entry_module() {
+        let tt = turbo_tasks::TurboTasks::new(TurboTasksBackend::new(
+            BackendOptions::default(),
+            noop_backing_storage(),
+        ));
+        tt.run_once(async move {
+            let setup = shared_entry_test_graph().read_strongly_consistent().await?;
+            let names = &setup.module_to_name;
+            let info = setup.chunk_group_info.clone();
+            let chunk_groups = info.chunk_groups.await?;
+            let describe = |index: u32| match chunk_group_at(&chunk_groups, index as usize) {
+                Ok(ChunkGroup::Entry(modules)) => format!(
+                    "entry {}",
+                    modules
+                        .iter()
+                        .map(|m| names[m].to_string())
+                        .collect::<Vec<_>>()
+                        .join(",")
+                ),
+                other => panic!("unexpected chunk group {other:?}"),
+            };
+            let mut membership = info
+                .module_chunk_groups
+                .await?
+                .iter()
+                .map(|(module, groups)| {
+                    let mut groups = groups.iter().map(describe).collect::<Vec<_>>();
+                    groups.sort();
+                    (names[module].to_string(), groups)
+                })
+                .collect::<Vec<_>>();
+            membership.sort();
+
+            let app = "entry main.js,app.js".to_string();
+            let page = "entry main.js,page.js".to_string();
+            let main = "entry main.js".to_string();
+            let all = vec![main.clone(), app.clone(), page.clone()];
+            assert_eq!(
+                membership,
+                vec![
+                    ("app.js".to_string(), vec![app.clone()]),
+                    ("app_lib.js".to_string(), vec![app]),
+                    ("lib.js".to_string(), all.clone()),
+                    ("main.js".to_string(), all),
+                    ("page.js".to_string(), vec![page.clone()]),
+                    ("page_lib.js".to_string(), vec![page]),
+                ]
+            );
+            Ok(())
+        })
+        .await
+        .unwrap();
+    }
+
+    // ---- merge-tagged self-references ----
+
+    /// A module with a merge-tagged isolated self-reference, reached from the entry and from an
+    /// async chunk group:
+    ///
+    /// ```text
+    /// page -> proxy -isolated(merge_tag "m")-> proxy
+    ///  |-async-> lazy -> proxy2 -isolated(merge_tag "m")-> proxy2
+    /// proxy, proxy2 -> lib
+    /// ```
+    #[turbo_tasks::function(operation, root)]
+    async fn self_reference_test_graph() -> Result<Vc<ChunkGroupInfoTestGraph>> {
+        let fs = VirtualFileSystem::new_with_name(rcstr!("test"));
+        let root = fs.root().await?;
+        let merged = ChunkingType::Isolated {
+            _ty: crate::chunk::ChunkGroupType::Entry,
+            merge_tag: Some(rcstr!("m")),
+        };
+        let repo = TestRepo::new_with_chunking_types(
+            &root,
+            [
+                ("page.js", vec!["proxy.js", "lazy.js"]),
+                ("lazy.js", vec!["proxy2.js"]),
+                ("proxy.js", vec!["proxy.js", "lib.js"]),
+                ("proxy2.js", vec!["proxy2.js", "lib.js"]),
+            ],
+            [
+                ("page.js", "lazy.js", ChunkingType::Async),
+                ("proxy.js", "proxy.js", merged.clone()),
+                ("proxy2.js", "proxy2.js", merged),
+            ],
+        );
+        let page =
+            Vc::upcast::<Box<dyn Module>>(MockModule::new(root.join("page.js").unwrap(), repo))
+                .to_resolved()
+                .await?;
+        let graph = SingleModuleGraph::new_with_entries(
+            GraphEntries::resolved_cell(GraphEntries::new(
+                vec![ChunkGroupEntry::Entry {
+                    modules: vec![page],
+                    heuristics: EntryHeuristics::default(),
+                }],
+                vec![],
+            )),
+            ModuleGraphOptions::default(),
+        );
+        let module_to_name = graph
+            .connect()
+            .await?
+            .modules
+            .keys()
+            .map(async |m| Ok((*m, m.ident().await?.path.path.clone())))
+            .try_join()
+            .await?
+            .into_iter()
+            .collect();
+        let module_graph = ModuleGraph::from_graphs(vec![graph], None).connect();
+        let chunk_group_info = module_graph.chunk_group_info().await?;
+        // Batching derives the merged chunk groups from the edges again, it must agree with the
+        // chunk group info.
+        module_graph
+            .module_batches(module_batches::BatchingConfig::new(
+                module_batches::BatchingConfig {
+                    use_heuristic: false,
+                },
+            ))
+            .await?;
+        Ok(ChunkGroupInfoTestGraph {
+            chunk_group_info,
+            module_to_name,
+        }
+        .cell())
+    }
+
+    /// A merge-tagged self-reference creates one merged chunk group per chunk group of the module
+    /// (with the module as its entry), and doesn't nest merged groups into each other, which would
+    /// never terminate.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_chunk_group_info_merged_self_reference() {
+        let tt = turbo_tasks::TurboTasks::new(TurboTasksBackend::new(
+            BackendOptions::default(),
+            noop_backing_storage(),
+        ));
+        // Without the guard against nesting merged groups, computing the chunk group info doesn't
+        // terminate, so this test hangs.
+        tt.run_once(async move {
+            let setup = self_reference_test_graph()
+                .read_strongly_consistent()
+                .await?;
+            let names = &setup.module_to_name;
+            let info = setup.chunk_group_info.clone();
+            let chunk_groups = info.chunk_groups.await?;
+
+            fn describe(
+                info: &[ChunkGroup],
+                index: usize,
+                names: &FxHashMap<ResolvedVc<Box<dyn Module>>, RcStr>,
+            ) -> String {
+                match chunk_group_at(info, index).unwrap() {
+                    ChunkGroup::Entry(modules) => format!(
+                        "entry {}",
+                        modules
+                            .iter()
+                            .map(|m| names[m].to_string())
+                            .collect::<Vec<_>>()
+                            .join(",")
+                    ),
+                    ChunkGroup::Async(module) => format!("async {}", names[module]),
+                    ChunkGroup::IsolatedMerged {
+                        parent,
+                        merge_tag,
+                        entries,
+                    } => format!(
+                        "isolated merged {merge_tag} [{}] of ({})",
+                        entries
+                            .iter()
+                            .map(|m| names[m].to_string())
+                            .collect::<Vec<_>>()
+                            .join(","),
+                        describe(info, *parent, names)
+                    ),
+                    other => panic!("unexpected chunk group {other:?}"),
+                }
+            }
+
+            let mut membership = info
+                .module_chunk_groups
+                .await?
+                .iter()
+                .map(|(module, groups)| {
+                    let mut groups = groups
+                        .iter()
+                        .map(|i| describe(&chunk_groups, i as usize, names))
+                        .collect::<Vec<_>>();
+                    groups.sort();
+                    (names[module].to_string(), groups)
+                })
+                .collect::<Vec<_>>();
+            membership.sort();
+
+            let page = "entry page.js".to_string();
+            let lazy = "async lazy.js".to_string();
+            let proxy = "isolated merged m [proxy.js] of (entry page.js)".to_string();
+            let proxy2 = "isolated merged m [proxy2.js] of (async lazy.js)".to_string();
+            assert_eq!(
+                membership,
+                vec![
+                    ("lazy.js".to_string(), vec![lazy.clone()]),
+                    (
+                        "lib.js".to_string(),
+                        vec![lazy.clone(), page.clone(), proxy.clone(), proxy2.clone()]
+                    ),
+                    ("page.js".to_string(), vec![page.clone()]),
+                    ("proxy.js".to_string(), vec![page.clone(), proxy.clone()]),
+                    ("proxy2.js".to_string(), vec![lazy.clone(), proxy2.clone()]),
+                ]
+            );
+            assert_eq!(chunk_groups.len(), 4);
 
             Ok(())
         })
@@ -4074,6 +5033,16 @@ pub mod tests {
         entries: Vec<RcStr>,
         async_entries: Vec<RcStr>,
     ) -> Result<Vc<AsyncAvailabilityTestGraph>> {
+        build_async_availability_test_graph(dependencies, chunking_types, entries, async_entries)
+            .await
+    }
+
+    async fn build_async_availability_test_graph(
+        dependencies: Vec<(RcStr, Vec<RcStr>)>,
+        chunking_types: Vec<(RcStr, RcStr, RcStr)>,
+        entries: Vec<RcStr>,
+        async_entries: Vec<RcStr>,
+    ) -> Result<Vc<AsyncAvailabilityTestGraph>> {
         let fs = VirtualFileSystem::new_with_name(rcstr!("test"));
         let root = fs.root().await?;
         let repo = TestRepo::new_with_chunking_types(
@@ -4096,8 +5065,7 @@ pub mod tests {
         }
         let graph = SingleModuleGraph::new_with_entries(
             GraphEntries::resolved_cell(GraphEntries::new(graph_entries, vec![])),
-            false,
-            false,
+            ModuleGraphOptions::default(),
         );
         let modules = graph
             .connect()
@@ -4221,10 +5189,11 @@ pub mod tests {
             .map(|(name, module)| (*module, name.clone()))
             .collect::<FxHashMap<_, _>>();
         let info = module_graph.chunk_group_info().await?;
+        let chunk_groups = info.chunk_groups.await?;
         let describe = |groups: &Bitset| {
             let mut groups = groups
                 .iter()
-                .map(|index| describe_chunk_group(&info, index as usize, &names))
+                .map(|index| describe_chunk_group(&chunk_groups, index as usize, &names))
                 .collect::<Vec<_>>();
             groups.sort();
             groups
@@ -4279,7 +5248,14 @@ pub mod tests {
             {
                 let chunk_groups = async |availability: AvailabilityInfo| -> Result<Bitset> {
                     Ok(match availability.available_chunk_groups() {
-                        Some(available) => available.await?.chunk_groups(module_graph).clone(),
+                        Some(available) => {
+                            (*crate::chunk::available_chunk_groups::available_chunk_group_indices(
+                                available,
+                                module_graph,
+                            )
+                            .await?)
+                                .clone()
+                        }
                         None => Bitset::new(),
                     })
                 };
@@ -4294,11 +5270,27 @@ pub mod tests {
                 }
             }
             let available = match result.available_chunk_groups() {
-                Some(available) => describe(available.await?.chunk_groups(module_graph)),
+                Some(available) => {
+                    let indices =
+                        crate::chunk::available_chunk_groups::available_chunk_group_indices(
+                            available,
+                            module_graph,
+                        )
+                        .await?;
+                    describe(&indices)
+                }
                 None => vec![],
             };
             narrowed_input.push(match availability.available_chunk_groups() {
-                Some(available) => describe(available.await?.chunk_groups(module_graph)),
+                Some(available) => {
+                    let indices =
+                        crate::chunk::available_chunk_groups::available_chunk_group_indices(
+                            available,
+                            module_graph,
+                        )
+                        .await?;
+                    describe(&indices)
+                }
                 None => vec![],
             });
             narrowed.push((availability, result, available));
@@ -4313,12 +5305,12 @@ pub mod tests {
     }
 
     fn describe_chunk_group(
-        info: &ChunkGroupInfo,
+        info: &[ChunkGroup],
         index: usize,
         names: &FxHashMap<ResolvedVc<Box<dyn Module>>, RcStr>,
     ) -> String {
         let name = |module: &ResolvedVc<Box<dyn Module>>| names[module].to_string();
-        match &info.chunk_groups[index] {
+        match chunk_group_at(info, index).unwrap() {
             ChunkGroup::Entry(modules) => format!(
                 "entry {}",
                 modules.iter().map(name).collect::<Vec<_>>().join(",")
@@ -4802,7 +5794,7 @@ pub mod tests {
                 let (_, from_p1, ref from_p1_available) = report.narrowed[2];
                 let (_, from_p2, _) = report.narrowed[3];
                 assert_eq!(from_p1, from_p2);
-                assert!(from_p1_available.contains(&"entry p2.js".to_string()));
+                assert!(from_p1_available.iter().any(|i| i == "entry p2.js"));
             }
 
             // The containing target uses the subset filter and keeps the entry group.
@@ -4872,7 +5864,7 @@ pub mod tests {
         a: ResolvedVc<Box<dyn Module>>,
         b: ResolvedVc<Box<dyn Module>>,
     ) -> Result<Vc<AsyncLoaderRelevantChunkGroupsMap>> {
-        let step = *step.await?.get();
+        let step = step.await?.get();
         let entry = |reaches_collecting_module| AsyncLoaderRelevantChunkGroups {
             observed_chunk_groups: Default::default(),
             chunk_groups: Default::default(),
@@ -4970,6 +5962,362 @@ pub mod tests {
             assert!(b3.keeps_entry_group);
             assert_ne!(a2.execution, a3.execution);
             assert_eq!(b2.execution, b3.execution, "`b` must not be invalidated");
+            Ok(())
+        })
+        .await
+    }
+
+    /// `p1.js` loads `a.js` and `b.js` asynchronously. From step 2 on, `b.js` also loads
+    /// `extra.js` asynchronously, which adds a chunk group (and a module) to the graph without
+    /// changing anything about `a.js`.
+    #[turbo_tasks::function(operation, root)]
+    async fn changing_chunk_group_test_graph(
+        step: ResolvedVc<TestStep>,
+    ) -> Result<Vc<AsyncAvailabilityTestGraph>> {
+        let step = step.await?.get();
+        let mut dependencies = vec![(rcstr!("p1.js"), vec![rcstr!("a.js"), rcstr!("b.js")])];
+        let mut chunking_types = vec![
+            (rcstr!("p1.js"), rcstr!("a.js"), rcstr!("async")),
+            (rcstr!("p1.js"), rcstr!("b.js"), rcstr!("async")),
+        ];
+        if step >= 2 {
+            dependencies.push((rcstr!("b.js"), vec![rcstr!("extra.js")]));
+            chunking_types.push((rcstr!("b.js"), rcstr!("extra.js"), rcstr!("async")));
+        }
+        build_async_availability_test_graph(
+            dependencies,
+            chunking_types,
+            vec![rcstr!("p1.js")],
+            vec![],
+        )
+        .await
+    }
+
+    /// `p1.js` loads `a.js` asynchronously. From step 2 on it also loads `x.js` asynchronously.
+    /// The traversal discovers `x.js`'s chunk group before `a.js`'s, which renumbers `a.js`'s (the
+    /// test asserts this premise).
+    #[turbo_tasks::function(operation, root)]
+    async fn renumbering_chunk_group_test_graph(
+        step: ResolvedVc<TestStep>,
+    ) -> Result<Vc<AsyncAvailabilityTestGraph>> {
+        let step = step.await?.get();
+        let mut dependencies = vec![rcstr!("a.js")];
+        let mut chunking_types = vec![(rcstr!("p1.js"), rcstr!("a.js"), rcstr!("async"))];
+        if step >= 2 {
+            dependencies.push(rcstr!("x.js"));
+            chunking_types.push((rcstr!("p1.js"), rcstr!("x.js"), rcstr!("async")));
+        }
+        build_async_availability_test_graph(
+            vec![(rcstr!("p1.js"), dependencies)],
+            chunking_types,
+            vec![rcstr!("p1.js")],
+            vec![],
+        )
+        .await
+    }
+
+    #[turbo_tasks::value]
+    struct RenumberingTestResult {
+        /// The availability after chunking `p1.js`'s entry group and then `a.js`'s async group.
+        available: Option<ResolvedVc<AvailableChunkGroups>>,
+        /// Its members, by current index.
+        indices: Vec<u32>,
+        /// The current index of `a.js`'s async chunk group.
+        index_of_a: u32,
+    }
+
+    #[turbo_tasks::function(operation, root)]
+    async fn renumbering_availability_operation(
+        module_graph: ResolvedVc<ModuleGraph>,
+        p1: ResolvedVc<Box<dyn Module>>,
+        a: ResolvedVc<Box<dyn Module>>,
+    ) -> Result<Vc<RenumberingTestResult>> {
+        let available = AvailabilityInfo::root()
+            .with_chunk_group(module_graph, ChunkGroupKey::Entry(vec![p1]))
+            .await?
+            .with_chunk_group(module_graph, ChunkGroupKey::Async(a))
+            .await?
+            .available_chunk_groups();
+        let indices = match available {
+            Some(available) => available_chunk_group_indices(available, module_graph)
+                .await?
+                .iter()
+                .collect(),
+            None => vec![],
+        };
+        let index_of_a = module_graph
+            .chunk_group_info()
+            .get_index_of(ChunkGroupKey::Async(a))
+            .await? as u32;
+        Ok(RenumberingTestResult {
+            available,
+            indices,
+            index_of_a,
+        }
+        .cell())
+    }
+
+    /// Inserting a chunk group earlier in the order renumbers the later ones, but an availability
+    /// built from them keeps its task identity and resolves to the new indices.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_availability_survives_renumbering() {
+        run_turbo_test(async {
+            let step_op = test_step_operation();
+            let step_vc = step_op.resolve().strongly_consistent().await?;
+            let step = step_op.read_strongly_consistent().await?;
+            step.set(1);
+
+            let graph_op = renumbering_chunk_group_test_graph(step_vc);
+            let graph1 = graph_op.read_strongly_consistent().await?;
+            let module = |graph: &AsyncAvailabilityTestGraph, name: &str| {
+                *graph
+                    .modules
+                    .get(&RcStr::from(name))
+                    .unwrap_or_else(|| panic!("no module {name}"))
+            };
+            let p1 = module(&graph1, "p1.js");
+            let a = module(&graph1, "a.js");
+            let result_op = renumbering_availability_operation(graph1.module_graph, p1, a);
+            let before = result_op.read_strongly_consistent().await?;
+            assert!(before.available.is_some());
+            assert_eq!(before.indices.len(), 2);
+            assert!(before.indices.contains(&before.index_of_a));
+
+            step.set(2);
+            let graph2 = graph_op.read_strongly_consistent().await?;
+            assert!(graph2.modules.contains_key(&RcStr::from("x.js")));
+            assert_eq!(graph2.module_graph, graph1.module_graph);
+            let after = result_op.read_strongly_consistent().await?;
+            // The premise: `a.js`'s chunk group was renumbered.
+            assert_ne!(after.index_of_a, before.index_of_a);
+            assert_eq!(
+                after.available, before.available,
+                "renumbering must not change the availability's task identity"
+            );
+            assert_eq!(after.indices.len(), 2);
+            assert!(after.indices.contains(&after.index_of_a));
+            Ok(())
+        })
+        .await
+    }
+
+    #[turbo_tasks::value]
+    struct ChunkGroupReadsTestResult {
+        /// The chunk groups of `a.js`, by index.
+        groups_of_a: Vec<u32>,
+        /// The chunk groups that contain a loader of `a.js`, by index.
+        loader_groups_of_a: Vec<u32>,
+        /// The index of `a.js`'s async chunk group.
+        index_of_a: u32,
+    }
+
+    #[turbo_tasks::function(operation, root)]
+    async fn chunk_group_reads_test_operation(
+        module_graph: ResolvedVc<ModuleGraph>,
+        a: ResolvedVc<Box<dyn Module>>,
+    ) -> Result<Vc<ChunkGroupReadsTestResult>> {
+        let chunk_group_info = module_graph.chunk_group_info();
+        let groups_of_a = chunk_group_info
+            .get_chunk_groups_for_module(*a)
+            .await?
+            .iter()
+            .map(|g| g.index)
+            .collect();
+        let loader_groups_of_a = chunk_group_info
+            .get_async_loader_ancestor_chunk_groups(*a)
+            .await?
+            .iter()
+            .copied()
+            .collect();
+        let index_of_a = chunk_group_info
+            .get_index_of(ChunkGroupKey::Async(a))
+            .await? as u32;
+        let chunk_group = chunk_group_info
+            .get_chunk_group(ChunkGroupKey::Async(a))
+            .await?;
+        assert!(matches!(chunk_group, ChunkGroup::Async(m) if m == a));
+        Ok(ChunkGroupReadsTestResult {
+            groups_of_a,
+            loader_groups_of_a,
+            index_of_a,
+        }
+        .cell())
+    }
+
+    fn task_executions(name: &str) -> u64 {
+        let stats =
+            serde_json::to_value(turbo_tasks::turbo_tasks().task_statistics().get()).unwrap();
+        stats
+            .as_object()
+            .unwrap()
+            .iter()
+            .filter(|(key, _)| key.ends_with(name))
+            .map(|(_, value)| value["executions"].as_u64().unwrap_or(0))
+            .sum()
+    }
+
+    /// Reading one chunk group's data doesn't depend on the whole `ChunkGroupInfo`: adding an
+    /// unrelated chunk group doesn't re-execute the per-module chunk group lookups of `a.js`.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_chunk_group_info_reads_are_narrow() {
+        run_turbo_test(async {
+            turbo_tasks::turbo_tasks().task_statistics().enable();
+            let step_op = test_step_operation();
+            let step_vc = step_op.resolve().strongly_consistent().await?;
+            let step = step_op.read_strongly_consistent().await?;
+            step.set(1);
+
+            let graph_op = changing_chunk_group_test_graph(step_vc);
+            let graph1 = graph_op.read_strongly_consistent().await?;
+            let module = |graph: &AsyncAvailabilityTestGraph, name: &str| {
+                *graph
+                    .modules
+                    .get(&RcStr::from(name))
+                    .unwrap_or_else(|| panic!("no module {name}"))
+            };
+            let a = module(&graph1, "a.js");
+            let reads = chunk_group_reads_test_operation(graph1.module_graph, a);
+            let read1 = reads.read_strongly_consistent().await?;
+            assert!(!read1.groups_of_a.is_empty());
+            assert!(!read1.loader_groups_of_a.is_empty());
+            let lookups1 = task_executions("ChunkGroupInfo::get_chunk_groups_for_module");
+            let loaders1 =
+                task_executions("ChunkGroupInfo::get_async_loader_ancestor_chunk_groups");
+            assert!(lookups1 >= 1 && loaders1 >= 1, "{lookups1} {loaders1}");
+
+            // Add a chunk group that has nothing to do with `a.js`.
+            step.set(2);
+            let graph2 = graph_op.read_strongly_consistent().await?;
+            assert!(graph2.modules.contains_key(&RcStr::from("extra.js")));
+            assert_eq!(graph2.module_graph, graph1.module_graph);
+            assert_eq!(module(&graph2, "a.js"), a);
+            let read2 = reads.read_strongly_consistent().await?;
+            // The premise: nothing about `a.js` changed.
+            assert_eq!(read2.groups_of_a, read1.groups_of_a);
+            assert_eq!(read2.loader_groups_of_a, read1.loader_groups_of_a);
+            assert_eq!(read2.index_of_a, read1.index_of_a);
+            assert_eq!(
+                task_executions("ChunkGroupInfo::get_chunk_groups_for_module"),
+                lookups1,
+                "the chunk groups of `a.js` must not be recomputed"
+            );
+            assert_eq!(
+                task_executions("ChunkGroupInfo::get_async_loader_ancestor_chunk_groups"),
+                loaders1,
+                "the loader chunk groups of `a.js` must not be recomputed"
+            );
+            Ok(())
+        })
+        .await
+    }
+
+    /// Two chunk groups, with the entries `a.js` and `b.js`. Both reference `chunk-s1.js` and
+    /// `chunk-s2.js`, which therefore are one batch group. From step 2 on, both entries reference
+    /// them in the other order, so whichever entry is walked first finds them in the other order.
+    /// `b.js` references `x.js` between the two, so they never become one batch.
+    #[turbo_tasks::function(operation, root)]
+    async fn batch_group_test_graph(step: ResolvedVc<TestStep>) -> Result<Vc<ModuleGraph>> {
+        let fs = VirtualFileSystem::new_with_name(rcstr!("test"));
+        let root = fs.root().await?;
+        let (first, second) = if step.await?.get() >= 2 {
+            ("chunk-s2.js", "chunk-s1.js")
+        } else {
+            ("chunk-s1.js", "chunk-s2.js")
+        };
+        let repo = TestRepo::new(
+            &root,
+            [
+                ("a.js", vec![first, second]),
+                ("b.js", vec![first, "x.js", second]),
+            ],
+        );
+        let entries = ["a.js", "b.js"]
+            .into_iter()
+            .map(async |name| {
+                Ok(ChunkGroupEntry::Entry {
+                    modules: vec![mock_module(root.join(name)?, repo).to_resolved().await?],
+                    heuristics: EntryHeuristics::default(),
+                })
+            })
+            .try_join()
+            .await?;
+        let graph = SingleModuleGraph::new_with_entries(
+            GraphEntries::from_chunk_groups(entries).resolved_cell(),
+            ModuleGraphOptions::default(),
+        );
+        Ok(ModuleGraph::from_graphs(vec![graph], None).connect())
+    }
+
+    #[turbo_tasks::value]
+    struct BatchGroupTestResult {
+        group: ResolvedVc<ModuleBatchGroup>,
+        /// The file names of the group's modules, sorted.
+        names: Vec<RcStr>,
+    }
+
+    /// The batch group that contains the module named `name`.
+    #[turbo_tasks::function(operation, root)]
+    async fn batch_group_operation(
+        graph: OperationVc<ModuleGraph>,
+        name: RcStr,
+    ) -> Result<Vc<BatchGroupTestResult>> {
+        let graph = graph.connect();
+        let mut found = None;
+        for module in graph.await?.iter_nodes() {
+            if module.ident().await?.path.file_name() == name.as_str() {
+                found = Some(module);
+            }
+        }
+        let module = found.context("the graph has no module of that name")?;
+        let batches = graph
+            .module_batches(BatchingConfig::new(BatchingConfig::default()))
+            .await?;
+        let group = batches
+            .get_batch_group(&ModuleOrBatch::Module(module))
+            .context("the module is in no batch group")?;
+        let mut names = group
+            .await?
+            .items
+            .iter()
+            .map(async |item| match item {
+                ModuleOrBatch::Module(module) => {
+                    Ok(RcStr::from(module.ident().await?.path.file_name()))
+                }
+                _ => anyhow::bail!("expected the group to consist of modules"),
+            })
+            .try_join()
+            .await?;
+        names.sort();
+        Ok(BatchGroupTestResult { group, names }.cell())
+    }
+
+    /// A batch group is the same group for as long as it holds the same modules for the same
+    /// chunk groups. The order in which the modules were found is not part of it: when a module
+    /// references the group's modules in another order, the group is not a new one, which every
+    /// chunk group that contains it would have to chunk again.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_batch_group_is_independent_of_discovery_order() {
+        run_turbo_test(async {
+            let step_op = test_step_operation();
+            let step_vc = step_op.resolve().strongly_consistent().await?;
+            let step = step_op.read_strongly_consistent().await?;
+            step.set(1);
+
+            let group_op =
+                batch_group_operation(batch_group_test_graph(step_vc), rcstr!("chunk-s1.js"));
+            let before = group_op.read_strongly_consistent().await?;
+            assert_eq!(
+                before.names,
+                vec![rcstr!("chunk-s1.js"), rcstr!("chunk-s2.js")]
+            );
+
+            step.set(2);
+            let after = group_op.read_strongly_consistent().await?;
+            assert_eq!(after.names, before.names);
+            assert_eq!(
+                after.group, before.group,
+                "the same modules for the same chunk groups must be the same batch group"
+            );
             Ok(())
         })
         .await

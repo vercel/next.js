@@ -93,6 +93,7 @@ impl NextExternalResolvePlugin {
 
 #[turbo_tasks::value_impl]
 impl AfterResolvePlugin for NextExternalResolvePlugin {
+    #[turbo_tasks::plain_function]
     fn after_resolve_condition(&self) -> Vc<AfterResolvePluginCondition> {
         *self.condition
     }
@@ -154,6 +155,7 @@ impl NextNodeSharedRuntimeResolvePlugin {
 
 #[turbo_tasks::value_impl]
 impl AfterResolvePlugin for NextNodeSharedRuntimeResolvePlugin {
+    #[turbo_tasks::plain_function]
     fn after_resolve_condition(&self) -> Vc<AfterResolvePluginCondition> {
         *self.condition
     }
@@ -228,6 +230,7 @@ impl NextSharedRuntimeResolvePlugin {
 
 #[turbo_tasks::value_impl]
 impl AfterResolvePlugin for NextSharedRuntimeResolvePlugin {
+    #[turbo_tasks::plain_function]
     fn after_resolve_condition(&self) -> Vc<AfterResolvePluginCondition> {
         *self.condition
     }

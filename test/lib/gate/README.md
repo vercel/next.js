@@ -90,13 +90,19 @@ There are two tiers:
   opposed to another host that deploys through `NEXT_TEST_DEPLOY_SCRIPT_PATH`
   to test its adapter), specialized CI variants
   (`adapter`, `nodeMiddleware`, `standaloneOutput`, `turbopackDev`,
-  `turbopackBuild`), plus `FIXME` / `TODO`, which are always false.
+  `turbopackBuild`, `switchyardBinary`), plus `FIXME` / `TODO`, which are always false.
 
   Gate on `vercel` rather than `deploy` when the reason is specific to Vercel
   (its payload limit, image CDN, `x-vercel-*` headers), so other platforms
   still run the suite: `@force-gate vercel` for a Vercel-only suite,
   `@force-gate !deploy || vercel` to skip only other platforms, `!vercel` to
   skip only Vercel.
+
+  The static condition `onMiss` represents support for per-output cache-miss
+  scheduling. Set `NEXT_TEST_VERCEL_ON_MISS_ENABLED=1` in the test runner to
+  enable it; unset or `0` leaves it off. Use `vercel && adapter && onMiss`
+  for expectations specific to the Vercel adapter. This setting only selects
+  test expectations.
 
 - **lazy** — a predicate over the fixture's _resolved_ `next.config`
   (`cacheComponents`, `ppr`, `prefetchInlining`, `output`, …), read the first
@@ -106,9 +112,8 @@ Lazy conditions read the resolved config and never `process.env`, because
 `__NEXT_CACHE_COMPONENTS=true` (the `--experimental` shard) is only applied when
 the fixture has not set `cacheComponents` itself, and because resolution implies
 flags a fixture never mentions — `cacheComponents: true` alone turns on
-`experimental.ppr` and `experimental.cachedNavigations`. A gate therefore stays
-correct when a fixture's config changes or a CI shard's env var starts or stops
-applying.
+`experimental.ppr`. A gate therefore stays correct when a fixture's config
+changes or a CI shard's env var starts or stops applying.
 
 Add conditions freely; the guidance for doing so is at the top of
 `conditions.ts`.
@@ -119,8 +124,8 @@ On top of the dimensions the test matrix already has (mode, bundler, React
 version), the suites run once plainly and once per _test axis_ — a fixed,
 lettered set of alternate flag configurations marked by `__NEXT_TEST_AXIS`.
 (Today there is one axis, `A`, an alias for the `--experimental` /
-`__NEXT_CACHE_COMPONENTS` run; see `scripts/run-jest.sh`.) A fixture can key
-an experimental flag on an axis instead of pinning it — enabled by default,
+`__NEXT_CACHE_COMPONENTS` run; see `test/jest-global-setup.ts`.) A fixture can
+key an experimental flag on an axis instead of pinning it — enabled by default,
 disabled on that axis:
 
 ```js
@@ -149,8 +154,8 @@ dimension. The gate itself keeps working either way — lazy conditions read the
 _resolved_ config, so they observe whatever the fixture decided, not how it
 decided it.
 
-To reproduce the disabled (axis) state locally, set the marker the same way
-CI does:
+To reproduce the disabled (axis) state locally, set the marker. CI sets
+`__NEXT_CACHE_COMPONENTS=true` instead, which has the same effect:
 
 ```sh
 __NEXT_TEST_AXIS=A NEXT_SKIP_ISOLATE=1 pnpm test-start-webpack test/e2e/app-dir/concurrent-router-queue/concurrent-router-queue.test.ts

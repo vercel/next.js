@@ -3,9 +3,8 @@ import { FileRef, nextTestSetup } from 'e2e-utils'
 import { renderViaHTTP } from 'next-test-utils'
 import { join } from 'path'
 
-const mockedGoogleFontResponses = require.resolve(
-  './google-font-mocked-responses.js'
-)
+const mockedGoogleFontResponses =
+  require.resolve('./google-font-mocked-responses.js')
 
 // Deploy mode exclusion: This suite passes an absolute local mocked-font-response path into the build.
 // @force-gate !deploy

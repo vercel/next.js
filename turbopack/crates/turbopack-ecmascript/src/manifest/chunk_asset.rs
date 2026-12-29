@@ -16,7 +16,7 @@ use turbopack_core::{
 };
 
 use crate::{
-    async_chunk::proxy::{LazyCompilationProxyModule, lazy_compilation_state},
+    async_chunk::proxy::LazyCompilationProxyModule,
     chunk::{
         EcmascriptChunkItemContent, EcmascriptChunkPlaceable, EcmascriptExports,
         data::EcmascriptChunkData, ecmascript_chunk_item,
@@ -119,7 +119,7 @@ impl ManifestAsyncModule {
         // The same import can have different chunks depending on which modules its parent
         // already provides. Keep those chunk lists distinct without hashing their contents,
         // so their paths remain stable when chunks are added or removed during HMR.
-        let ident = if let Some(availability_ident) = this.availability_info.ident().await? {
+        let ident = if let Some(availability_ident) = self.availability_ident().owned().await? {
             ident
                 .owned()
                 .await?
@@ -132,6 +132,22 @@ impl ManifestAsyncModule {
             ident,
             *self.chunk_group().await?.assets,
             HmrChunkListSource::Dynamic,
+        ))
+    }
+
+    /// Distinguishes the chunks and chunk lists of the same import with different availability.
+    /// For a lazily compiled import it identifies the available modules rather than the available
+    /// chunk groups: activating any import changes the module graph, which can change the
+    /// identity of the parent's chunk groups, and the manifest chunk's name is referenced from the
+    /// parent's chunks.
+    #[turbo_tasks::function]
+    async fn availability_ident(&self) -> Result<Vc<Option<RcStr>>> {
+        Ok(Vc::cell(
+            if ResolvedVc::try_downcast_type::<LazyCompilationProxyModule>(self.inner).is_some() {
+                self.availability_info.modules_ident().await?
+            } else {
+                self.availability_info.ident().await?
+            },
         ))
     }
 
@@ -149,7 +165,7 @@ impl ManifestAsyncModule {
     pub async fn content_ident(self: Vc<Self>) -> Result<Vc<AssetIdent>> {
         let ident = self.ident();
         Ok(
-            if let Some(availability_ident) = self.await?.availability_info.ident().await? {
+            if let Some(availability_ident) = self.availability_ident().owned().await? {
                 ident
                     .owned()
                     .await?
@@ -174,10 +190,6 @@ impl ManifestAsyncModule {
     }
 }
 
-fn manifest_chunk_reference_description() -> RcStr {
-    rcstr!("manifest chunk")
-}
-
 #[turbo_tasks::value_impl]
 impl Module for ManifestAsyncModule {
     #[turbo_tasks::function]
@@ -187,7 +199,7 @@ impl Module for ManifestAsyncModule {
             .ident()
             .owned()
             .await?
-            .with_modifier(manifest_chunk_reference_description());
+            .with_modifier(rcstr!("manifest chunk"));
         // Requesting the manifest chunk of a lazily compiled dynamic import is what activates it,
         // so the key has to survive into the file name, and the path is the only part of an ident
         // that appears there literally. It must not move to the proxy's own ident, which also
@@ -273,14 +285,12 @@ impl EcmascriptChunkPlaceable for ManifestAsyncModule {
     async fn chunk_item_output_assets(
         self: Vc<Self>,
         _chunking_context: Vc<Box<dyn ChunkingContext>>,
-        _module_graph: Vc<ModuleGraph>,
+        module_graph: Vc<ModuleGraph>,
     ) -> Result<Vc<OutputAssetsWithReferenced>> {
         // An unactivated proxy has no references, so the chunk list would name nothing
         if let Some(proxy) =
             ResolvedVc::try_downcast_type::<LazyCompilationProxyModule>(self.await?.inner)
-            && !lazy_compilation_state(proxy.await?.key.clone())
-                .await?
-                .is_active()
+            && !proxy.await?.is_active_in(module_graph).await?
         {
             return Ok(self.chunk_group());
         }

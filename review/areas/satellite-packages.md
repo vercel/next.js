@@ -4,7 +4,7 @@
 
 ## Context
 
-- Small published packages with few shared internals: `eslint-plugin-next`/`eslint-config-next`, `@next/third-parties`, `@next/mdx`, `@next/bundle-analyzer`, `@next/env`, `@next/playwright`, `@next/plugin-storybook`, polyfills, `devlow-bench`, and the public `next/*` entry stubs.
+- Small published packages with few shared internals: `eslint-plugin-next`/`eslint-config-next`, `@next/third-parties`, `@next/mdx`, `@next/bundle-analyzer`, `@next/env`, `@next/playwright`, `@next/plugin-storybook`, polyfills, and the public `next/*` entry stubs.
 - TODO: key files and the invariants that must hold
 
 ## What failure looks like

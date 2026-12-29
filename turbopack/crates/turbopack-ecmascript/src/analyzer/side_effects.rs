@@ -166,6 +166,9 @@ static KNOWN_PURE_CONSTRUCTORS: phf::Set<&'static str> = phf_set! {
     "DataView",
     "URL",
     "URLSearchParams",
+    // Text encoding/decoding
+    "TextDecoder",
+    "TextEncoder",
     // Boxes
     "String",
     "Number",
@@ -1934,6 +1937,13 @@ mod tests {
             "const params = new URLSearchParams();"
         );
 
+        no_side_effects!(test_new_text_encoder, "const encoder = new TextEncoder();");
+
+        no_side_effects!(
+            test_new_text_decoder,
+            "const decoder = new TextDecoder('utf-8');"
+        );
+
         // Pure constructor with impure arguments is impure
         side_effects!(
             test_pure_constructor_with_impure_args,
@@ -1993,6 +2003,15 @@ mod tests {
             r#"
             const Set = class { constructor() { sideEffect(); } };
             const s = new Set();
+            "#
+        );
+
+        // TextDecoder is shadowed at top level
+        side_effects!(
+            test_shadowed_text_decoder_constructor,
+            r#"
+            const TextDecoder = class { constructor() { sideEffect(); } };
+            const d = new TextDecoder();
             "#
         );
 

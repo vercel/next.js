@@ -3,7 +3,6 @@ import React, {
   Suspense,
   useCallback,
   useMemo,
-  useRef,
   useState,
 } from 'react'
 import { VulnerabilityInsight } from '../components/vulnerability-insight/vulnerability-insight'
@@ -55,6 +54,8 @@ interface ErrorsProps extends ErrorBaseProps {
   debugInfo: DebugInfo
   onClose: () => void
   hasVulnerabilityInsight: boolean
+  activeTab: ErrorTab | null
+  onTabChange: (tab: ErrorTab) => void
 }
 
 function matchLinkType(text: string): string | null {
@@ -197,11 +198,13 @@ type DynamicViewportErrorDetails = {
 type SyncIOErrorDetails = {
   type: 'sync-io'
   cause: string
+  thirdPartyPackage: string | null
 }
 
 type SyncIOClientErrorDetails = {
   type: 'sync-io-client'
   cause: string
+  thirdPartyPackage: string | null
 }
 
 type UnrenderedSegmentErrorDetails = {
@@ -319,7 +322,6 @@ function InstantRuntimeError({
   explanation,
   cause,
   showExplanation = true,
-  dialogResizerRef,
   generateErrorInfo,
 }: {
   error: ReadyRuntimeError
@@ -328,7 +330,6 @@ function InstantRuntimeError({
   explanation?: string
   cause?: string
   showExplanation?: boolean
-  dialogResizerRef: React.RefObject<HTMLDivElement | null>
   generateErrorInfo: () => Promise<string>
 }) {
   const frames = useFrames(error)
@@ -363,19 +364,12 @@ function InstantRuntimeError({
         showExplanation={showExplanation}
         generateErrorInfo={generateErrorInfo}
       />
-      {frames.length > 0 && (
-        <ErrorOverlayCallStack
-          dialogResizerRef={dialogResizerRef}
-          frames={frames}
-        />
-      )}
+      {frames.length > 0 && <ErrorOverlayCallStack frames={frames} />}
 
       {/* Instant errors are always single errors, never AggregateError.
           Each blocking data access is tracked individually via
           dynamicValidation.dynamicErrors and surfaced one at a time. */}
-      {error.cause && (
-        <ErrorCause cause={error.cause} dialogResizerRef={dialogResizerRef} />
-      )}
+      {error.cause && <ErrorCause cause={error.cause} />}
     </>
   )
 }
@@ -441,6 +435,10 @@ export function isSyncIOClientError(message: string): boolean {
   const match = SYNC_IO_DOCS_PATTERN.exec(message)
   return match !== null && match[2] === '-client'
 }
+
+// Matches the sentence `thirdPartyPackageSentence` in
+// `server/app-render/sync-io-messages.ts` adds when a dependency made the read.
+const SYNC_IO_PACKAGE_PATTERN = /The call comes from the `([^`]+)` package\./
 
 // Detects Instant Insights emitted during navigation validation. Body errors
 // identify the navigation in their message. `prefetch()` and
@@ -543,6 +541,7 @@ export function getBlockingRouteErrorDetails(
         return {
           type: isClient ? 'sync-io-client' : 'sync-io',
           cause: api,
+          thirdPartyPackage: SYNC_IO_PACKAGE_PATTERN.exec(message)?.[1] ?? null,
         }
       }
     }
@@ -567,10 +566,10 @@ export function getUnrenderedSegmentErrorDetails(
   if (!routeMatch) return null
   const route = routeMatch[1]
 
-  // The body lists `Dropped segment:` or `Dropped segments:` followed
+  // The body lists `Affected segment:` or `Affected segments:` followed
   // by indented file paths on subsequent lines until the next blank line.
   const files: string[] = []
-  const filesBlockMatch = /\nDropped segments?:\n([^]*?)(?:\n\n|$)/.exec(
+  const filesBlockMatch = /\nAffected segments?:\n([^]*?)(?:\n\n|$)/.exec(
     message
   )
   if (filesBlockMatch) {
@@ -660,6 +659,11 @@ export function ErrorTabBar({
           'No issues'
         ) : (
           <>
+            <span
+              aria-hidden
+              className="error-overlay-tab-dot"
+              data-variant="issue"
+            />
             Issues
             <span
               className="error-overlay-tab-count"
@@ -677,6 +681,11 @@ export function ErrorTabBar({
           data-active={activeTab === 'instant'}
           onClick={() => onTabChange('instant')}
         >
+          <span
+            aria-hidden
+            className="error-overlay-tab-dot"
+            data-variant="insight"
+          />
           Insights
           <span
             className="error-overlay-tab-count"
@@ -701,10 +710,10 @@ export function Errors({
   debugInfo,
   onClose,
   hasVulnerabilityInsight,
+  activeTab,
+  onTabChange,
   ...props
 }: ErrorsProps) {
-  const dialogResizerRef = useRef<HTMLDivElement | null>(null)
-
   const { normalErrors, instantErrors } = useMemo(() => {
     const normal: ReadyRuntimeError[] = []
     const instant: ReadyRuntimeError[] = []
@@ -720,21 +729,14 @@ export function Errors({
 
   const insightCount = instantErrors.length + (hasVulnerabilityInsight ? 1 : 0)
 
-  const [activeTab, setActiveTab] = useState<ErrorTab>(() =>
-    normalErrors.length > 0 ? 'errors' : 'instant'
-  )
   const [activeIndices, setActiveIndices] = useState<Record<ErrorTab, number>>({
     errors: 0,
     instant: 0,
   })
   const effectiveActiveTab =
-    activeTab === 'errors'
-      ? normalErrors.length > 0
-        ? 'errors'
-        : 'instant'
-      : insightCount > 0
-        ? 'instant'
-        : 'errors'
+    insightCount > 0 && (activeTab === 'instant' || normalErrors.length === 0)
+      ? 'instant'
+      : 'errors'
   const activeErrors =
     effectiveActiveTab === 'instant' ? instantErrors : normalErrors
   const errorActiveIdx = Math.max(
@@ -793,7 +795,7 @@ export function Errors({
           activeTab={effectiveActiveTab}
           onTabChange={(tab) => {
             startTransition(() => {
-              setActiveTab(tab)
+              onTabChange(tab)
             })
           }}
           errorCount={normalErrors.length}
@@ -834,7 +836,7 @@ export function Errors({
           }
 
           if (normalErrors.length > 0) {
-            setActiveTab('errors')
+            onTabChange('errors')
             setActiveIndices((previous) => ({
               ...previous,
               errors: Math.max(0, normalErrors.length - 1),
@@ -854,7 +856,7 @@ export function Errors({
             }
 
             if (insightCount > 0) {
-              setActiveTab('instant')
+              onTabChange('instant')
               setActiveIndices((previous) => ({
                 ...previous,
                 instant: 0,
@@ -1015,7 +1017,6 @@ export function Errors({
           runtimeErrors={activeErrors}
           activeIdx={activeIdx}
           setActiveIndex={setActiveIndex}
-          dialogResizerRef={dialogResizerRef}
           generateErrorInfo={generateErrorInfo}
           {...props}
         >
@@ -1025,7 +1026,6 @@ export function Errors({
               error={activeError}
               variant={errorDetails.variant}
               showExplanation={false}
-              dialogResizerRef={dialogResizerRef}
               generateErrorInfo={generateErrorInfo}
             />
           </Suspense>
@@ -1055,7 +1055,6 @@ export function Errors({
           runtimeErrors={activeErrors}
           activeIdx={activeIdx}
           setActiveIndex={setActiveIndex}
-          dialogResizerRef={dialogResizerRef}
           generateErrorInfo={generateErrorInfo}
           {...props}
         >
@@ -1067,7 +1066,6 @@ export function Errors({
               kind="client-hook"
               cause={errorDetails.expression}
               showExplanation={false}
-              dialogResizerRef={dialogResizerRef}
               generateErrorInfo={generateErrorInfo}
             />
           </Suspense>
@@ -1100,7 +1098,6 @@ export function Errors({
           runtimeErrors={activeErrors}
           activeIdx={activeIdx}
           setActiveIndex={setActiveIndex}
-          dialogResizerRef={dialogResizerRef}
           generateErrorInfo={generateErrorInfo}
           {...props}
         >
@@ -1111,7 +1108,6 @@ export function Errors({
               variant={errorDetails.variant}
               kind={errorDetails.kind}
               showExplanation={false}
-              dialogResizerRef={dialogResizerRef}
               generateErrorInfo={generateErrorInfo}
             />
           </Suspense>
@@ -1184,7 +1180,6 @@ export function Errors({
           runtimeErrors={activeErrors}
           activeIdx={activeIdx}
           setActiveIndex={setActiveIndex}
-          dialogResizerRef={dialogResizerRef}
           generateErrorInfo={generateErrorInfo}
           {...props}
         >
@@ -1195,7 +1190,6 @@ export function Errors({
               variant={errorDetails.variant}
               kind="metadata"
               showExplanation={false}
-              dialogResizerRef={dialogResizerRef}
               generateErrorInfo={generateErrorInfo}
             />
           </Suspense>
@@ -1269,7 +1263,6 @@ export function Errors({
           runtimeErrors={activeErrors}
           activeIdx={activeIdx}
           setActiveIndex={setActiveIndex}
-          dialogResizerRef={dialogResizerRef}
           generateErrorInfo={generateErrorInfo}
           {...props}
         >
@@ -1280,7 +1273,6 @@ export function Errors({
               variant={errorDetails.variant}
               kind="viewport"
               showExplanation={false}
-              dialogResizerRef={dialogResizerRef}
               generateErrorInfo={generateErrorInfo}
             />
           </Suspense>
@@ -1301,6 +1293,7 @@ export function Errors({
             <InstantHeaderExplanation
               explanation="This value can change between renders, so it must be either prerendered or computed later."
               docsUrl={SYNC_IO_DOCS[errorDetails.cause]}
+              thirdPartyPackage={errorDetails.thirdPartyPackage}
             />
           }
           renderTabBar={renderTabBar}
@@ -1314,7 +1307,6 @@ export function Errors({
           runtimeErrors={activeErrors}
           activeIdx={activeIdx}
           setActiveIndex={setActiveIndex}
-          dialogResizerRef={dialogResizerRef}
           generateErrorInfo={generateErrorInfo}
           {...props}
         >
@@ -1326,7 +1318,6 @@ export function Errors({
               kind="sync-io"
               cause={errorDetails.cause}
               showExplanation={false}
-              dialogResizerRef={dialogResizerRef}
               generateErrorInfo={generateErrorInfo}
             />
           </Suspense>
@@ -1346,6 +1337,7 @@ export function Errors({
             <InstantHeaderExplanation
               explanation="This value would be evaluated during the prerender, instead of recomputed on each visit."
               docsUrl={SYNC_IO_CLIENT_DOCS[errorDetails.cause]}
+              thirdPartyPackage={errorDetails.thirdPartyPackage}
             />
           }
           renderTabBar={renderTabBar}
@@ -1359,7 +1351,6 @@ export function Errors({
           runtimeErrors={activeErrors}
           activeIdx={activeIdx}
           setActiveIndex={setActiveIndex}
-          dialogResizerRef={dialogResizerRef}
           generateErrorInfo={generateErrorInfo}
           {...props}
         >
@@ -1371,7 +1362,6 @@ export function Errors({
               kind="sync-io-client"
               cause={errorDetails.cause}
               showExplanation={false}
-              dialogResizerRef={dialogResizerRef}
               generateErrorInfo={generateErrorInfo}
             />
           </Suspense>
@@ -1396,7 +1386,6 @@ export function Errors({
           runtimeErrors={activeErrors}
           activeIdx={activeIdx}
           setActiveIndex={setActiveIndex}
-          dialogResizerRef={dialogResizerRef}
           generateErrorInfo={generateErrorInfo}
           {...props}
         >
@@ -1404,6 +1393,11 @@ export function Errors({
             route={errorDetails.route}
             files={errorDetails.files}
           />
+          {activeError.cause && (
+            <Suspense fallback={null}>
+              <ErrorCause cause={activeError.cause} isPossibleCause />
+            </Suspense>
+          )}
           <InstantGuidance
             kind="unrendered-segment"
             variant="dynamic"
@@ -1430,7 +1424,6 @@ export function Errors({
           runtimeErrors={activeErrors}
           activeIdx={activeIdx}
           setActiveIndex={setActiveIndex}
-          dialogResizerRef={dialogResizerRef}
           generateErrorInfo={generateErrorInfo}
           {...props}
         >
@@ -1441,7 +1434,6 @@ export function Errors({
               variant="runtime"
               kind="link-prefetch-partial"
               showExplanation={false}
-              dialogResizerRef={dialogResizerRef}
               generateErrorInfo={generateErrorInfo}
             />
           </Suspense>
@@ -1469,18 +1461,13 @@ export function Errors({
       runtimeErrors={activeErrors}
       activeIdx={activeIdx}
       setActiveIndex={setActiveIndex}
-      dialogResizerRef={dialogResizerRef}
       generateErrorInfo={generateErrorInfo}
       {...props}
     >
       {maybeNotes}
       {maybeDiff}
       <Suspense fallback={<div data-nextjs-error-suspended />}>
-        <RuntimeError
-          key={activeError.id.toString()}
-          error={activeError}
-          dialogResizerRef={dialogResizerRef}
-        />
+        <RuntimeError key={activeError.id.toString()} error={activeError} />
       </Suspense>
     </ErrorOverlayLayout>
   )
@@ -1600,6 +1587,24 @@ export const styles = `
     &:focus-visible {
       outline: var(--focus-ring);
       outline-offset: 2px;
+    }
+  }
+
+  /* The same dots as the DevTools menu's Issues and Insights rows, so each
+     tab matches the badge button and menu row that opened it. */
+  .error-overlay-tab-dot {
+    flex: none;
+    width: 7px;
+    height: 7px;
+    margin-right: 4px;
+    border-radius: 50%;
+
+    &[data-variant='issue'] {
+      background: var(--color-red-800);
+    }
+
+    &[data-variant='insight'] {
+      background: var(--color-amber-800);
     }
   }
 

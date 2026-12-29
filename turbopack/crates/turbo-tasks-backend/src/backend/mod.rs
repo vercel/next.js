@@ -1,5 +1,17 @@
+//! Core backend engine for turbo-tasks.
+//!
+//! This module contains [`TurboTasksBackend`], the `Backend` trait implementation. It manages the
+//! full lifecycle of tasks: scheduling, execution, dependency tracking, invalidation, and
+//! snapshot-based persistence.
+//!
+//! Graph updates and snapshots are coordinated by the [`SnapshotCoordinator`]: a snapshot waits
+//! for a moment with no active operations, then briefly closes admission while it captures the
+//! modified tasks. The captured tasks are encoded and written after operations have resumed.
+
+mod activity;
 mod cell_data;
 mod counter_map;
+pub(crate) mod edge_codec;
 mod eviction;
 mod gc;
 mod operation;
@@ -7,10 +19,6 @@ mod snapshot_coordinator;
 mod storage;
 pub mod storage_schema;
 
-// Only the `verify_aggregation_graph` feature still uses atomics here; `stopping` is an
-// `RwLock<bool>` so that checking it and acting on it cannot be split (see the field's docs).
-#[cfg(feature = "verify_aggregation_graph")]
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::{
     borrow::Cow,
     fmt::Write,
@@ -23,7 +31,7 @@ use std::{
 };
 
 use anyhow::{Result, bail};
-use auto_hash_map::{AutoMap, AutoSet};
+use auto_hash_map::AutoMap;
 use gc::DEFAULT_GC_ROOT_TTL;
 pub use gc::{GcPassResult, GcStats, TtlCounter};
 use hashbrown::hash_table::Entry;
@@ -34,30 +42,32 @@ use tokio::time::{Duration, Instant};
 use tracing::{Span, field::display, trace_span};
 use turbo_bincode::TurboBincodeBuffer;
 use turbo_tasks::{
-    CellId, DynTaskInputsStorage, RawVc, RawVcUnpacked, ReadCellOptions, ReadCellTracking,
+    CellId, CellKey, DynTaskInputsStorage, RawVc, RawVcUnpacked, ReadCellOptions, ReadCellTracking,
     ReadConsistency, ReadOutcome, ReadOutputOptions, ReadTracking, SharedReference,
     TRANSIENT_TASK_BIT, TaskExecutionReason, TaskId, TaskPersistence, TaskPriority, TraitTypeId,
     TurboTasks, TurboTasksCallApi, TurboTasksPanic, ValueTypeId,
     backend::{
-        Backend, CachedTaskType, CachedTaskTypeArc, CellContent, CellHash, TaskCollectiblesMap,
-        TaskExecutionSpec, TransientTaskType, TurboTaskContextError, TurboTaskLocalContextError,
-        TurboTasksError, TurboTasksExecutionError, TurboTasksExecutionErrorMessage,
-        TypedCellContent, VerificationMode,
+        Backend, CellContent, CellHash, TaskCollectiblesMap, TaskExecutionSpec, TransientTaskType,
+        TurboTaskContextError, TurboTaskLocalContextError, TurboTasksError,
+        TurboTasksExecutionError, TurboTasksExecutionErrorMessage, TypedCellContent,
+        VerificationMode,
     },
+    cached_task_type::{CachedTaskType, CachedTaskTypeArc},
     event::{Event, EventDescription, EventListener},
     macro_helpers::NativeFunction,
     message_queue::{DiagnosticEvent, Severity, TimingEvent, TraceEvent},
     parallel,
     registry::get_value_type,
-    scope_bounded::scope_bounded,
     task_statistics::TaskStatisticsApi,
-    util::{IdFactoryWithReuse, good_chunk_size, into_chunks},
+    util::IdFactoryWithReuse,
 };
 #[cfg(feature = "task_dirty_cause")]
 use turbo_tasks::{FunctionId, TaskDirtyCause};
 use turbo_tasks_malloc::TurboMalloc;
 
 use self::eviction::EvictionControl;
+#[cfg(not(target_family = "wasm"))]
+pub use self::operation::aggregation_queue;
 #[cfg(test)]
 pub(crate) use self::storage::TrackOutcome;
 pub use self::{
@@ -66,27 +76,29 @@ pub use self::{
 };
 use crate::{
     backend::{
+        activity::{ActivityMonitor, BackendActivity, IdleDeadlineStrategy},
         operation::{
-            AggregationUpdateJob, AggregationUpdateQueue, ExecuteContext, LeafDistanceUpdateQueue,
-            OutdatedEdge, TaskGuard, TaskType, TaskTypeRef, capture_all_edges, cleanup_old_edges,
-            compute_leaf_distance_update, connect_child, connect_children, get_aggregation_number,
-            get_uppers, invalidate, make_task_dirty_internal, prepare_new_children, update_cell,
+            AggregationUpdateJob, AggregationUpdateQueue, ExecuteContext, InteriorMutationScope,
+            LeafDistanceUpdateQueue, OutdatedEdge, TaskGuard, TaskType, TaskTypeRef,
+            TasksToSchedule, capture_all_edges, cleanup_old_edges, compute_leaf_distance_update,
+            connect_child, connect_children, get_aggregation_number, get_uppers, invalidate,
+            invalidate_without_scheduling, is_aggregating_node, make_task_dirty_without_scheduling,
+            prepare_new_children, update_cell,
         },
         snapshot_coordinator::{OperationGuard, SlowSettle, SnapshotCoordinator},
         storage::{Storage, StorageOptions, encode_snapshot_item},
-        storage_schema::{TaskStorage, TaskStorageAccessors},
+        storage_schema::{ActivenessAccessors, TaskStorage, TaskStorageAccessors},
     },
     backing_storage::SnapshotItem,
     data::{
-        ActivenessState, CellRef, CollectibleRef, CollectiblesRef, Dirtyness, InProgressCellState,
-        InProgressState, InProgressStateInner, LeafDistance, OutputValue, TransientTask,
+        CellRef, CollectibleRef, CollectiblesRef, Dirtyness, InProgressCellState, InProgressState,
+        InProgressStateInner, LeafDistance, OutputValue, TransientTask,
     },
     error::{TaskError, TaskErrorItem},
     kv_backing_storage::TurboBackingStorage,
     utils::{
         dash_map_entry::{get_in_shard, get_shard, with_entry_in_shard},
         shard_amount::compute_shard_amount,
-        stopwatch::Stopwatch,
     },
 };
 
@@ -94,6 +106,16 @@ use crate::{
 /// If the number of dependent tasks exceeds this threshold,
 /// the operation will be parallelized.
 const DEPENDENT_TASKS_DIRTY_PARALLELIZATION_THRESHOLD: usize = 10000;
+
+/// Concatenates the per-chunk results of a parallel invalidation into one batch, allocated once
+/// with the total length (no allocation when every chunk is empty).
+fn flatten_tasks_to_schedule(chunks: Vec<TasksToSchedule>) -> Vec<(TaskId, TaskPriority)> {
+    let mut to_schedule = Vec::with_capacity(chunks.iter().map(|chunk| chunk.len()).sum());
+    for chunk in chunks {
+        to_schedule.extend(chunk);
+    }
+    to_schedule
+}
 
 /// The minimum useful quantum of GC work: how much a pass always does before it will honour an
 /// interrupt.  GC holds an operation lock and so we can block concurrent operations.  Interruption
@@ -116,6 +138,7 @@ fn compute_stale_priority(task: &TaskGuard<'_>) -> TaskPriority {
     .in_parent(task.is_dirty().unwrap_or(TaskPriority::leaf()))
 }
 
+/// Controls how the backend interacts with the persistent backing storage.
 #[derive(PartialEq, Eq)]
 pub enum StorageMode {
     /// Queries the storage for cache entries that don't exist locally.
@@ -128,6 +151,7 @@ pub enum StorageMode {
     ReadWriteOnShutdown,
 }
 
+/// Configuration options for [`TurboTasksBackend`].
 pub struct BackendOptions {
     /// Enables dependency tracking.
     ///
@@ -157,12 +181,10 @@ pub struct BackendOptions {
     pub eviction_mode: EvictionMode,
 
     /// Whether the reference-counting GC runs for this backend. `None` (default) leaves it off.
-    ///
-    /// In Next.js this is driven by the `experimental.turbopackGc` config option.
     pub gc: Option<bool>,
 
-    /// How long a GC root may go un-anchored before it ages out. `None` (default) uses
-    /// `DEFAULT_GC_ROOT_TTL`.
+    /// How long a recorded GC root may go without a session-only pin before it ages out. `None`
+    /// (default) uses `DEFAULT_GC_ROOT_TTL`.
     pub gc_root_ttl: Option<Duration>,
 
     /// How long a GC pass runs before it will honour an interrupt. `None` (default) uses
@@ -186,7 +208,9 @@ impl Default for BackendOptions {
     }
 }
 
+/// Background jobs scheduled by the backend.
 pub enum TurboTasksBackendJob {
+    /// The background loop that periodically snapshots modified tasks to the backing storage.
     Snapshot,
 }
 
@@ -243,6 +267,10 @@ enum LastPersistenceStatus {
     Failed,
 }
 
+/// The backend implementation for turbo-tasks.
+///
+/// Create one with [`TurboTasksBackend::new`], passing [`BackendOptions`] and a backing storage
+/// from [`crate::turbo_backing_storage`] or [`crate::noop_backing_storage`].
 pub struct TurboTasksBackend {
     options: BackendOptions,
 
@@ -268,16 +296,14 @@ pub struct TurboTasksBackend {
     gc_enabled: bool,
 
     stopping: RwLock<bool>,
-    stopping_event: Event,
-    idle_start_event: Event,
-    idle_end_event: Event,
-    #[cfg(feature = "verify_aggregation_graph")]
-    is_idle: AtomicBool,
+    /// Whether the backend is idle, busy or stopping, when the current idle period began, and the
+    /// accumulated active time. See [`activity`].
+    activity: ActivityMonitor,
 
     task_statistics: TaskStatisticsApi,
 
     backing_storage: TurboBackingStorage,
-    /// How long a GC root may go un-anchored before it ages out.
+    /// How long a recorded GC root may go without a session-only pin before it ages out.
     gc_root_ttl: Duration,
 
     /// How long a GC pass runs before it will honour an interrupt
@@ -372,11 +398,7 @@ impl TurboTasksBackend {
             snapshot_coord: SnapshotCoordinator::new(),
             snapshot_in_progress: Mutex::new(LastPersistenceStatus::Ok),
             stopping: RwLock::new(false),
-            stopping_event: Event::new(|| || "TurboTasksBackend::stopping_event".to_string()),
-            idle_start_event: Event::new(|| || "TurboTasksBackend::idle_start_event".to_string()),
-            idle_end_event: Event::new(|| || "TurboTasksBackend::idle_end_event".to_string()),
-            #[cfg(feature = "verify_aggregation_graph")]
-            is_idle: AtomicBool::new(false),
+            activity: ActivityMonitor::new(),
             task_statistics: TaskStatisticsApi::default(),
             backing_storage,
             gc_root_ttl,
@@ -390,7 +412,7 @@ impl TurboTasksBackend {
         &'a self,
         turbo_tasks: &'a TurboTasks<TurboTasksBackend>,
     ) -> ExecuteContext<'a> {
-        ExecuteContext::new(self, turbo_tasks)
+        ExecuteContext::new(turbo_tasks)
     }
 
     /// Like [`TurboTasksBackend::execute_context`], but with an explicit current task priority
@@ -401,7 +423,7 @@ impl TurboTasksBackend {
         turbo_tasks: &'a TurboTasks<TurboTasksBackend>,
         current_task_priority: TaskPriority,
     ) -> ExecuteContext<'a> {
-        ExecuteContext::new(self, turbo_tasks).with_current_task_priority(current_task_priority)
+        ExecuteContext::new(turbo_tasks).with_current_task_priority(current_task_priority)
     }
 
     /// Like [`TurboTasksBackend::execute_context`], but refuses to hand out a context once
@@ -420,7 +442,6 @@ impl TurboTasksBackend {
             return None;
         }
         Some(ExecuteContext::new_with_shutdown_guard(
-            self,
             turbo_tasks,
             stopping,
         ))
@@ -514,6 +535,59 @@ impl TurboTasksBackend {
             .unwrap_or(0)
     }
 
+    /// The number of hashed keyed dependents (dependency edges of readers on keys of its cells,
+    /// `cell_dependents_keyed`) of a task, restoring it if needed. Test-only hook.
+    #[doc(hidden)]
+    pub fn keyed_cell_dependents_count_for_testing(
+        &self,
+        task: TaskId,
+        turbo_tasks: &TurboTasks<TurboTasksBackend>,
+    ) -> usize {
+        let mut ctx = self.execute_context(turbo_tasks);
+        let Some(task) = ctx.try_task(task, TaskDataCategory::Data) else {
+            return 0;
+        };
+        task.iter_cell_dependents_keyed().count()
+    }
+
+    /// The effective aggregation number of a task (`None` if it doesn't exist). `u32::MAX` means
+    /// the task is an aggregation root. Test-only hook.
+    #[doc(hidden)]
+    pub fn aggregation_number_for_testing(
+        &self,
+        task: TaskId,
+        turbo_tasks: &TurboTasks<TurboTasksBackend>,
+    ) -> Option<u32> {
+        let mut ctx = self.execute_context(turbo_tasks);
+        let task = ctx.try_task(task, TaskDataCategory::Meta)?;
+        Some(get_aggregation_number(&task))
+    }
+
+    /// The number of collectibles with changes that `task` hasn't sent to its uppers yet, because
+    /// the task is dirty (see delayed collectible propagation in `aggregation_update.rs`).
+    #[doc(hidden)]
+    pub fn pending_collectibles_count_for_testing(
+        &self,
+        task: TaskId,
+        turbo_tasks: &TurboTasks<TurboTasksBackend>,
+    ) -> Option<usize> {
+        let mut ctx = self.execute_context(turbo_tasks);
+        let task = ctx.try_task(task, TaskDataCategory::Meta)?;
+        Some(task.pending_collectibles_len())
+    }
+
+    /// Whether `task` is dirty (in any session).
+    #[doc(hidden)]
+    pub fn is_dirty_for_testing(
+        &self,
+        task: TaskId,
+        turbo_tasks: &TurboTasks<TurboTasksBackend>,
+    ) -> Option<bool> {
+        let mut ctx = self.execute_context(turbo_tasks);
+        let task = ctx.try_task(task, TaskDataCategory::Meta)?;
+        Some(task.is_dirty().is_some())
+    }
+
     /// The GC roots set as currently persisted on disk (task id -> [`TtlCounter`]).
     #[doc(hidden)]
     pub fn persisted_gc_roots_for_testing(&self) -> Vec<(TaskId, TtlCounter)> {
@@ -554,6 +628,11 @@ impl TurboTasksBackend {
             .map(|stats| stats.increment_cache_miss(native_fn));
     }
 
+    fn track_execution_by_fn(&self, native_fn: &'static NativeFunction) {
+        self.task_statistics
+            .map(|stats| stats.increment_execution(native_fn));
+    }
+
     /// Reconstructs a full [`TurboTasksExecutionError`] from the compact [`TaskError`] storage
     /// representation. For [`TaskError::TaskChain`], this looks up the source error from the last
     /// task's output and rebuilds the nested `TaskContext` wrappers with `TurboTasksCallApi`
@@ -583,26 +662,31 @@ impl TurboTasksBackend {
             }
             TaskError::TaskChain(chain) => {
                 let task_id = chain.last().unwrap();
-                let error = {
-                    let task = ctx.task(*task_id, TaskDataCategory::Meta);
-                    if let Some(OutputValue::Error(error)) = task.get_output() {
-                        Some(error.clone())
-                    } else {
-                        None
+                // Eventual consistency (or GC) will cause errors to no longer be available
+                fn make_missing_error_error(hint: &'static str) -> TurboTasksExecutionError {
+                    TurboTasksExecutionError::Panic(Arc::new(TurboTasksPanic {
+                        message: TurboTasksExecutionErrorMessage::PIISafe(Cow::Owned(format!(
+                            "Error no longer available: {hint}"
+                        ))),
+                        location: None,
+                        kind: Default::default(),
+                    }))
+                }
+                // When recovering a chain, eventual consistency means that the task can be missing
+                // and it might also not be an error any more, handle both.
+                let error = if let Some(task) = ctx.try_task(*task_id, TaskDataCategory::Meta) {
+                    match task.get_output() {
+                        Some(OutputValue::Error(error)) => {
+                            let error = error.clone();
+                            drop(task);
+                            self.task_error_to_turbo_tasks_execution_error(&error, ctx)
+                        }
+                        _ => make_missing_error_error("not errored"),
                     }
+                } else {
+                    make_missing_error_error("task missing, likely garbage collected")
                 };
-                let error = error.map_or_else(
-                    || {
-                        // Eventual consistency will cause errors to no longer be available
-                        TurboTasksExecutionError::Panic(Arc::new(TurboTasksPanic {
-                            message: TurboTasksExecutionErrorMessage::PIISafe(Cow::Borrowed(
-                                "Error no longer available",
-                            )),
-                            location: None,
-                        }))
-                    },
-                    |e| self.task_error_to_turbo_tasks_execution_error(&e, ctx),
-                );
+
                 let mut current_error = error;
                 for &task_id in chain.iter().rev() {
                     current_error =
@@ -646,20 +730,17 @@ fn lock_task_and_optional_reader<'e>(
     };
 
     // Immutable tasks never need dependency edges and can never be invalidated. Avoid locking the
-    // reader too in that common case. When the task is still mutable, drop the speculative lock
-    // and reacquire both locks together to preserve the invalidation race guarantee.
+    // reader too in that common case. When the task is still mutable, lock the reader together
+    // with it to preserve the invalidation race guarantee: locking the reader separately could
+    // lose an invalidation that races with dependency edge insertion.
     if task.immutable() && !cfg!(feature = "verify_immutable") {
         Some((task, None))
     } else {
-        drop(task);
-
-        // Having a task_pair here is not optimal, but locking the reader separately could lose an
-        // invalidation that races with dependency edge insertion.
-        // TODO(sokra): solve this more performantly for mutable tasks.
-        let (task, reader) = ctx.task_pair(task_id, reader_id, TaskDataCategory::All);
-        // The task can become immutable between the speculative task lock and the pair lock.
-        // Recheck under the final lock so callers can rely on a reader guard only being returned
-        // when dependency edges may still be added.
+        // Keeps the task locked when the reader can be locked right away, otherwise relocks both.
+        let (task, reader) = ctx.task_pair_upgrade(task, reader_id, TaskDataCategory::All);
+        // When the task was relocked, it can have become immutable in between. Recheck under the
+        // final lock so callers can rely on a reader guard only being returned when dependency
+        // edges may still be added.
         if task.immutable() && !cfg!(feature = "verify_immutable") {
             drop(reader);
             Some((task, None))
@@ -675,6 +756,26 @@ fn collected_task_read_error(task_id: TaskId, operation: &str) -> anyhow::Error 
         "{operation}: task {task_id} no longer exists (it was garbage collected). The reading \
          task holds a stale reference to it and is expected to be dropped by its parent."
     )
+}
+
+/// Whether an eventually consistent read of the output of `task` waits until the aggregated
+/// subgraph of the task is clean ("partially strongly consistent" read).
+///
+/// This applies to aggregating tasks only, since only they have the aggregated dirty state of a
+/// subgraph. They aggregate their inner subgraph, not the subgraphs of their followers, so this is
+/// weaker than a strongly consistent read, which reads a root task that aggregates its whole
+/// subgraph. The task doesn't become a root. Reads of leaf tasks stay eventually consistent.
+///
+/// When the task is in progress or has no output, the read waits for the execution of the task (or
+/// executes it inline) as usual, and checks again when reading again.
+fn should_wait_until_clean_for_eventual_read(task: &TaskGuard<'_>) -> bool {
+    if !is_aggregating_node(get_aggregation_number(task)) {
+        return false;
+    }
+    if task.get_in_progress().is_some() || !task.has_output() {
+        return false;
+    }
+    task.is_dirty().is_some() || task.has_dirty_containers()
 }
 
 // Operations
@@ -751,10 +852,13 @@ impl TurboTasksBackend {
             }
         }
 
-        if matches!(options.consistency, ReadConsistency::Strong) {
+        // Strongly consistent reads, and eventually consistent reads of aggregating tasks (see
+        // `should_wait_until_clean_for_eventual_read`), wait until the aggregated subgraph of the
+        // task is clean.
+        let wait_until_clean = if matches!(options.consistency, ReadConsistency::Strong) {
             if task
                 .get_persistent_task_type()
-                .is_some_and(|t| !t.native_fn.is_root)
+                .is_some_and(|t| !t.native_fn().is_root)
             {
                 drop(task);
                 drop(reader_task);
@@ -769,151 +873,154 @@ impl TurboTasksBackend {
                 );
             }
 
-            let is_dirty = task.is_dirty();
-
             // Check the dirty count of the root node
-            let has_dirty_containers = task.has_dirty_containers();
-            if has_dirty_containers || is_dirty.is_some() {
-                let activeness = task.get_activeness_mut();
-                let mut task_ids_to_schedule: Vec<_> = Vec::new();
-                // When there are dirty task, subscribe to the all_clean_event
-                let activeness = if let Some(activeness) = activeness {
-                    // This makes sure all tasks stay active and this task won't stale.
-                    // active_until_clean is automatically removed when this
-                    // task is clean.
-                    activeness.set_active_until_clean();
-                    activeness
-                } else {
-                    // If we don't have a root state, add one. This also makes sure all tasks stay
-                    // active and this task won't stale. active_until_clean
-                    // is automatically removed when this task is clean.
-                    if ctx.should_track_activeness() {
-                        // A newly added Activeness need to make sure to schedule the tasks
-                        task_ids_to_schedule = task.dirty_containers().collect();
-                        task_ids_to_schedule.push(task_id);
+            (task.has_dirty_containers() || task.is_dirty().is_some())
+                .then_some("strongly consistent")
+        } else {
+            should_wait_until_clean_for_eventual_read(&task)
+                .then_some("partially strongly consistent")
+        };
+        if let Some(consistency) = wait_until_clean {
+            let activeness = task.get_activeness_state_mut();
+            let mut task_ids_to_schedule: Vec<_> = Vec::new();
+            // When there are dirty task, subscribe to the all_clean_event
+            let activeness = if let Some(activeness) = activeness {
+                // This makes sure all tasks stay active and this task won't stale.
+                // active_until_clean is automatically removed when this
+                // task is clean.
+                activeness.set_active_until_clean();
+                activeness
+            } else {
+                // If we don't have a root state, add one. This also makes sure all tasks stay
+                // active and this task won't stale. active_until_clean
+                // is automatically removed when this task is clean.
+                if ctx.should_track_activeness() {
+                    // A newly added Activeness need to make sure to schedule the tasks
+                    task_ids_to_schedule = task.dirty_containers().collect();
+                    task_ids_to_schedule.push(task_id);
+                }
+                let activeness = task.activeness_state_mut_or_insert(task_id);
+                activeness.set_active_until_clean();
+                activeness
+            };
+            let listener = activeness.all_clean_event.listen_with_note(move || {
+                // Reach the backend through the pinned `turbo_tasks` handle rather than
+                // cloning `self`: pinning keeps the backend alive for the closure's lifetime.
+                let tt = turbo_tasks.pin();
+                move || {
+                    let mut ctx = tt.backend().execute_context(&tt);
+                    let mut visited = FxHashSet::default();
+                    fn indent(s: &str) -> String {
+                        s.split_inclusive('\n')
+                            .flat_map(|line: &str| ["  ", line].into_iter())
+                            .collect::<String>()
                     }
-                    let activeness =
-                        task.get_activeness_mut_or_insert_with(|| ActivenessState::new(task_id));
-                    activeness.set_active_until_clean();
-                    activeness
-                };
-                let listener = activeness.all_clean_event.listen_with_note(move || {
-                    // Reach the backend through the pinned `turbo_tasks` handle rather than
-                    // cloning `self`: pinning keeps the backend alive for the closure's lifetime.
-                    let tt = turbo_tasks.pin();
-                    move || {
-                        let mut ctx = tt.backend().execute_context(&tt);
-                        let mut visited = FxHashSet::default();
-                        fn indent(s: &str) -> String {
-                            s.split_inclusive('\n')
-                                .flat_map(|line: &str| ["  ", line].into_iter())
-                                .collect::<String>()
+                    fn get_info(
+                        ctx: &mut ExecuteContext<'_>,
+                        task_id: TaskId,
+                        parent_and_count: Option<(TaskId, i32)>,
+                        visited: &mut FxHashSet<TaskId>,
+                    ) -> String {
+                        let task = ctx.task(task_id, TaskDataCategory::All);
+                        let is_dirty = task.is_dirty();
+                        let in_progress =
+                            task.get_in_progress()
+                                .map_or("not in progress", |p| match p {
+                                    InProgressState::InProgress(_) => "in progress",
+                                    InProgressState::Scheduled { .. } => "scheduled",
+                                    InProgressState::Canceled => "canceled",
+                                });
+                        let activeness = if task.is_active() {
+                            format!(
+                                "active count {}, {:?}",
+                                task.active_count(),
+                                task.get_activeness_state()
+                            )
+                        } else {
+                            "not active".to_string()
+                        };
+                        let aggregation_number = get_aggregation_number(&task);
+                        let missing_upper = if let Some((parent_task_id, _)) = parent_and_count {
+                            let uppers = get_uppers(&task);
+                            !uppers.contains(&parent_task_id)
+                        } else {
+                            false
+                        };
+
+                        // Check the dirty count of the root node
+                        let has_dirty_containers = task.has_dirty_containers();
+
+                        let task_description = task.get_task_description();
+                        let is_dirty_label = if let Some(parent_priority) = is_dirty {
+                            format!(", dirty({parent_priority})")
+                        } else {
+                            String::new()
+                        };
+                        let has_dirty_containers_label = if has_dirty_containers {
+                            ", dirty containers"
+                        } else {
+                            ""
+                        };
+                        let count = if let Some((_, count)) = parent_and_count {
+                            format!(" {count}")
+                        } else {
+                            String::new()
+                        };
+                        let mut info = format!(
+                            "{task_id} {task_description}{count} (aggr={aggregation_number}, \
+                             {in_progress}, \
+                             {activeness}{is_dirty_label}{has_dirty_containers_label})",
+                        );
+                        let children: Vec<_> = task.dirty_containers_with_count().collect();
+                        drop(task);
+
+                        if missing_upper {
+                            info.push_str("\n  ERROR: missing upper connection");
                         }
-                        fn get_info(
-                            ctx: &mut ExecuteContext<'_>,
-                            task_id: TaskId,
-                            parent_and_count: Option<(TaskId, i32)>,
-                            visited: &mut FxHashSet<TaskId>,
-                        ) -> String {
-                            let task = ctx.task(task_id, TaskDataCategory::All);
-                            let is_dirty = task.is_dirty();
-                            let in_progress =
-                                task.get_in_progress()
-                                    .map_or("not in progress", |p| match p {
-                                        InProgressState::InProgress(_) => "in progress",
-                                        InProgressState::Scheduled { .. } => "scheduled",
-                                        InProgressState::Canceled => "canceled",
-                                    });
-                            let activeness = task.get_activeness().map_or_else(
-                                || "not active".to_string(),
-                                |activeness| format!("{activeness:?}"),
-                            );
-                            let aggregation_number = get_aggregation_number(&task);
-                            let missing_upper = if let Some((parent_task_id, _)) = parent_and_count
-                            {
-                                let uppers = get_uppers(&task);
-                                !uppers.contains(&parent_task_id)
-                            } else {
-                                false
-                            };
 
-                            // Check the dirty count of the root node
-                            let has_dirty_containers = task.has_dirty_containers();
+                        if has_dirty_containers || !children.is_empty() {
+                            writeln!(info, "\n  dirty tasks:").unwrap();
 
-                            let task_description = task.get_task_description();
-                            let is_dirty_label = if let Some(parent_priority) = is_dirty {
-                                format!(", dirty({parent_priority})")
-                            } else {
-                                String::new()
-                            };
-                            let has_dirty_containers_label = if has_dirty_containers {
-                                ", dirty containers"
-                            } else {
-                                ""
-                            };
-                            let count = if let Some((_, count)) = parent_and_count {
-                                format!(" {count}")
-                            } else {
-                                String::new()
-                            };
-                            let mut info = format!(
-                                "{task_id} {task_description}{count} (aggr={aggregation_number}, \
-                                 {in_progress}, \
-                                 {activeness}{is_dirty_label}{has_dirty_containers_label})",
-                            );
-                            let children: Vec<_> = task.dirty_containers_with_count().collect();
-                            drop(task);
-
-                            if missing_upper {
-                                info.push_str("\n  ERROR: missing upper connection");
-                            }
-
-                            if has_dirty_containers || !children.is_empty() {
-                                writeln!(info, "\n  dirty tasks:").unwrap();
-
-                                for (child_task_id, count) in children {
-                                    let task_description = ctx
-                                        .task(child_task_id, TaskDataCategory::Data)
-                                        .get_task_description();
-                                    if visited.insert(child_task_id) {
-                                        let child_info = get_info(
-                                            ctx,
-                                            child_task_id,
-                                            Some((task_id, count)),
-                                            visited,
-                                        );
-                                        info.push_str(&indent(&child_info));
-                                        if !info.ends_with('\n') {
-                                            info.push('\n');
-                                        }
-                                    } else {
-                                        writeln!(
-                                            info,
-                                            "  {child_task_id} {task_description} {count} \
-                                             (already visited)"
-                                        )
-                                        .unwrap();
+                            for (child_task_id, count) in children {
+                                let task_description = ctx
+                                    .task(child_task_id, TaskDataCategory::Data)
+                                    .get_task_description();
+                                if visited.insert(child_task_id) {
+                                    let child_info = get_info(
+                                        ctx,
+                                        child_task_id,
+                                        Some((task_id, count)),
+                                        visited,
+                                    );
+                                    info.push_str(&indent(&child_info));
+                                    if !info.ends_with('\n') {
+                                        info.push('\n');
                                     }
+                                } else {
+                                    writeln!(
+                                        info,
+                                        "  {child_task_id} {task_description} {count} (already \
+                                         visited)"
+                                    )
+                                    .unwrap();
                                 }
                             }
-                            info
                         }
-                        let info = get_info(&mut ctx, task_id, None, &mut visited);
-                        format!(
-                            "try_read_task_output (strongly consistent) from {reader:?}\n{info}"
-                        )
+                        info
                     }
-                });
-                drop(reader_task);
-                drop(task);
-                if !task_ids_to_schedule.is_empty() {
-                    let mut queue = AggregationUpdateQueue::new();
-                    queue.extend_find_and_schedule_dirty(task_ids_to_schedule);
-                    queue.execute(&mut ctx);
+                    let info = get_info(&mut ctx, task_id, None, &mut visited);
+                    format!("try_read_task_output ({consistency}) from {reader:?}\n{info}")
                 }
-
-                return Ok(ReadOutcome::InProgress(listener));
+            });
+            drop(reader_task);
+            drop(task);
+            if !task_ids_to_schedule.is_empty() {
+                let mut queue = AggregationUpdateQueue::new();
+                queue.extend_find_and_schedule_dirty(task_ids_to_schedule);
+                queue.execute(&mut ctx);
             }
+
+            return Ok(ReadOutcome::InProgress(listener));
         }
 
         let reader_description = reader_task
@@ -952,7 +1059,18 @@ impl TurboTasksBackend {
                 #[cfg(feature = "trace_leaf_distance_update")]
                 let mut leaf_distance_span = None;
                 let reader = reader.unwrap();
-                if task.add_output_dependent(reader) {
+                // Note: We use `task_pair` earlier to lock the task and its reader at the same
+                // time. If we didn't and just locked the reader here, an invalidation could occur
+                // between grabbing the locks. If that happened, and if the task is "outdated" or
+                // doesn't have the dependency edge yet, the invalidation would be lost.
+                //
+                // The reader's forward edge tells whether the reverse edge exists: an edge from the
+                // reader's previous execution (outdated) or an earlier read in this execution
+                // already has one, so only a new edge adds it.
+                let is_new_edge = !reader_task.remove_outdated_output_dependencies(&task_id)
+                    && reader_task.add_output_dependencies(task_id);
+                if is_new_edge {
+                    task.push_output_dependent(reader);
                     // Ensure that dependent leaf distance is strictly monotonic increasing.
                     let leaf_distance = task.get_leaf_distance().copied().unwrap_or_default();
                     if let Some(new_reader_leaf_distance) = compute_leaf_distance_update(
@@ -980,15 +1098,6 @@ impl TurboTasksBackend {
                 }
 
                 drop(task);
-
-                // Note: We use `task_pair` earlier to lock the task and its reader at the same
-                // time. If we didn't and just locked the reader here, an invalidation could occur
-                // between grabbing the locks. If that happened, and if the task is "outdated" or
-                // doesn't have the dependency edge yet, the invalidation would be lost.
-
-                if !reader_task.remove_outdated_output_dependencies(&task_id) {
-                    let _ = reader_task.add_output_dependencies(task_id);
-                }
                 drop(reader_task);
 
                 if let Some((reader_leaf_distance, dependents)) = leaf_distance_propagation {
@@ -1052,34 +1161,41 @@ impl TurboTasksBackend {
             reader: Option<TaskId>,
             reader_task: Option<TaskGuard<'_>>,
             cell: CellId,
-            key: Option<u64>,
+            key: Option<CellKey>,
         ) {
             if let Some(mut reader_task) = reader_task {
                 let reader = reader.unwrap();
                 let reverse = CellRef { task: reader, cell };
-                if let Some(k) = key {
-                    let _ = task.add_cell_dependents_hashed((reverse, k));
-                } else {
-                    let _ = task.add_cell_dependents(reverse);
-                }
-                drop(task);
 
                 // Note: We use `task_pair` earlier to lock the task and its reader at the same
                 // time. If we didn't and just locked the reader here, an invalidation could occur
                 // between grabbing the locks. If that happened, and if the task is "outdated" or
                 // doesn't have the dependency edge yet, the invalidation would be lost.
-
+                //
+                // The reader's forward edge tells whether the reverse edge exists: an edge from the
+                // reader's previous execution (outdated) or an earlier read in this execution
+                // already has one, so only a new edge adds it.
                 let target = CellRef {
                     task: task_id,
                     cell,
                 };
-                if let Some(k) = key {
-                    if !reader_task.remove_outdated_cell_dependencies_hashed(&(target, k)) {
-                        let _ = reader_task.add_cell_dependencies_hashed((target, k));
+                match key {
+                    None => {
+                        if !reader_task.remove_outdated_cell_dependencies(&target)
+                            && reader_task.add_cell_dependencies(target)
+                        {
+                            task.push_cell_dependents(reverse);
+                        }
                     }
-                } else if !reader_task.remove_outdated_cell_dependencies(&target) {
-                    let _ = reader_task.add_cell_dependencies(target);
+                    Some(key) => {
+                        if !reader_task.remove_outdated_cell_dependencies_keyed(&(target, key))
+                            && reader_task.add_cell_dependencies_keyed((target, key))
+                        {
+                            task.add_keyed_cell_dependent((reverse, key));
+                        }
+                    }
                 }
+                drop(task);
                 drop(reader_task);
             }
         }
@@ -1189,6 +1305,179 @@ impl TurboTasksBackend {
         Ok(ReadOutcome::Scheduled(listener))
     }
 
+    fn drop_task_cell_content_hint(
+        &self,
+        task_id: TaskId,
+        cell: CellId,
+        turbo_tasks: &TurboTasks<TurboTasksBackend>,
+    ) -> Result<()> {
+        let mut ctx = self.execute_context(turbo_tasks);
+        // The caller can hold a reference to a cell of a task that GC collected while it was
+        // executing (e.g. its parent dropped both). Fail like a read of that cell would.
+        let Some(mut task) = ctx.try_task(task_id, TaskDataCategory::Data) else {
+            return Err(collected_task_read_error(
+                task_id,
+                "drop_task_cell_content_hint",
+            ));
+        };
+        // Only drop the content, if it's there. A later read recomputes the task, exactly like
+        // after a `final_read_hint` read.
+        let _ = task.remove_cell_data(&cell, &get_value_type(cell.type_id()).persistence);
+        Ok(())
+    }
+
+    /// Refines the [`CellKeyKind::Provisional`] dependency of `reader` on `cell` of `task_id`
+    /// (created by a `Vc::keyed_reader()` or `Vc::lazy_reader()` read): it's replaced with
+    /// [`CellKeyKind::Hash`] dependencies on `keys`. With no `keys` (an unaccessed
+    /// `LazyReadRef`), it's removed.
+    ///
+    /// When the cell content is currently missing (e.g. while `update_cell` invalidates its
+    /// dependents), the [`CellKeyKind::Provisional`] dependency is kept, conservatively depending
+    /// on the whole cell.
+    ///
+    /// Fails when the cell's task no longer exists. GC doesn't wait for executions to finish, and
+    /// it ignores cell dependents, so it collects the task of a cell that `reader` is still using
+    /// when the task's parent drops it. That usually means `reader` is being dropped by its own
+    /// parent as well, so the caller fails the execution.
+    ///
+    /// [`CellKeyKind::Provisional`]: turbo_tasks::CellKeyKind::Provisional
+    /// [`CellKeyKind::Hash`]: turbo_tasks::CellKeyKind::Hash
+    fn refine_provisional_cell_dependency(
+        &self,
+        task_id: TaskId,
+        cell: CellId,
+        reader: TaskId,
+        id: u32,
+        keys: impl IntoIterator<Item = CellKey, IntoIter: Clone>,
+        turbo_tasks: &TurboTasks<TurboTasksBackend>,
+    ) -> Result<()> {
+        if !self.should_track_dependencies() || reader == task_id {
+            return Ok(());
+        }
+        let mut ctx = self.execute_context(turbo_tasks);
+        let target = CellRef {
+            task: task_id,
+            cell,
+        };
+        let provisional = CellKey::provisional(id);
+        // GC removed both halves of the edge when it collected the task. Drop the reader's half
+        // anyway, so nothing is left behind if it didn't. Checking existence first is race-free:
+        // the context excludes GC until it's dropped, and if `task_pair_upgrade` has to relock the
+        // task, it restores it when it was evicted in between.
+        let Some(task) = ctx.try_task(task_id, TaskDataCategory::All) else {
+            let mut reader_task = ctx.task(reader, TaskDataCategory::Data);
+            reader_task.remove_cell_dependencies_keyed(&(target, provisional));
+            reader_task.remove_outdated_cell_dependencies_keyed(&(target, provisional));
+            return Err(collected_task_read_error(
+                task_id,
+                "refine_provisional_cell_dependency",
+            ));
+        };
+        let (mut task, mut reader_task) =
+            ctx.task_pair_upgrade(task, reader, TaskDataCategory::All);
+        let immutable = task.immutable() && !cfg!(feature = "verify_immutable");
+        if !immutable && !task.cell_data_contains(&cell) {
+            return Ok(());
+        }
+        let reverse = CellRef { task: reader, cell };
+        task.remove_keyed_cell_dependent(&(reverse, provisional));
+        reader_task.remove_cell_dependencies_keyed(&(target, provisional));
+        reader_task.remove_outdated_cell_dependencies_keyed(&(target, provisional));
+        // Immutable tasks never need dependency edges and can never be invalidated.
+        if immutable {
+            return Ok(());
+        }
+        // Many readers can refine their dependencies on the same cell at once, all serialized on
+        // the owner task's lock. So the owner side is updated first, and the owner is released
+        // before the reader side is updated. The reader stays locked until its side is complete:
+        // an `update_cell` that collects the new owner-side edges in the meantime blocks on the
+        // reader, and then finds the edges on the reader side as well (see the same ordering in
+        // `add_cell_dependency` of `try_read_task_cell`). The keys are iterated once per side, so
+        // they don't need to be buffered.
+        //
+        // Only a new forward edge needs its reverse edge, see `try_read_task_cell`. While the
+        // reader is locked, its edges can't change, so the owner side can decide that from the
+        // reader side without changing it yet. This relies on `keys` being distinct: the
+        // forward edges are only added after the owner pass, so a duplicate key would push its
+        // reverse edge twice.
+        reader_task.cell_dependencies_keyed_inflate();
+        let keys = keys.into_iter();
+        for key in keys.clone() {
+            if !reader_task.outdated_cell_dependencies_keyed_contains(&(target, key))
+                && !reader_task.cell_dependencies_keyed_contains(&(target, key))
+            {
+                task.add_keyed_cell_dependent((reverse, key));
+            }
+        }
+        drop(task);
+        for key in keys {
+            if !reader_task.remove_outdated_cell_dependencies_keyed(&(target, key)) {
+                let _ = reader_task.add_cell_dependencies_keyed((target, key));
+            }
+        }
+        Ok(())
+    }
+
+    /// Converts all [`CellKeyKind::Provisional`] dependencies of `reader` that are still present
+    /// into normal (full) cell dependencies. Called when an execution of `reader` that made
+    /// `Vc::keyed_reader()` or `Vc::lazy_reader()` reads completes, as the ids are only meaningful
+    /// within that execution.
+    ///
+    /// They remain for accessed `LazyReadRef`s, when a `KeyedReadRef` or `LazyReadRef` wasn't
+    /// dropped within the execution (the manager then panics after the execution completed, but
+    /// the dependencies are still kept consistent), or when their refinement was refused (see
+    /// `refine_provisional_cell_dependency`).
+    ///
+    /// A concurrent `update_cell` that collected the [`CellKeyKind::Provisional`] dependent before
+    /// the conversion still invalidates `reader`, as it always invalidates collected
+    /// [`CellKeyKind::Provisional`] dependents.
+    ///
+    /// Unlike [`Self::refine_provisional_cell_dependency`], which narrows a dependency to
+    /// [`CellKeyKind::Hash`] dependencies and refuses while the cell content is missing, this
+    /// doesn't depend on the cell content and converts to a full dependency (or just removes the
+    /// edge when the cell's task is immutable), so it can't reuse that method.
+    ///
+    /// [`CellKeyKind::Provisional`]: turbo_tasks::CellKeyKind::Provisional
+    /// [`CellKeyKind::Hash`]: turbo_tasks::CellKeyKind::Hash
+    fn convert_remaining_provisional_cell_dependencies_at_task_completion(
+        &self,
+        ctx: &mut ExecuteContext<'_>,
+        reader: TaskId,
+    ) {
+        let remaining: SmallVec<[(CellRef, CellKey); 4]> = ctx
+            .task(reader, TaskDataCategory::Data)
+            .iter_cell_dependencies_keyed()
+            .filter(|(_, key)| key.is_provisional())
+            .collect();
+        for (target, key) in remaining {
+            let reverse = CellRef {
+                task: reader,
+                cell: target.cell,
+            };
+            if target.task == reader {
+                // Not expected (reads of own cells aren't tracked), but don't leave it behind.
+                let mut reader_task = ctx.task(reader, TaskDataCategory::All);
+                reader_task.remove_cell_dependencies_keyed(&(target, key));
+                reader_task.remove_keyed_cell_dependent(&(reverse, key));
+                continue;
+            }
+            let (mut task, mut reader_task) =
+                ctx.task_pair(target.task, reader, TaskDataCategory::All);
+            task.remove_keyed_cell_dependent(&(reverse, key));
+            reader_task.remove_cell_dependencies_keyed(&(target, key));
+            // Immutable tasks never need dependency edges and can never be invalidated.
+            if task.immutable() && !cfg!(feature = "verify_immutable") {
+                continue;
+            }
+            // Only a new forward edge needs its reverse edge, see `try_read_task_cell`.
+            if !reader_task.remove_outdated_cell_dependencies(&target)
+                && reader_task.add_cell_dependencies(target)
+            {
+                task.push_cell_dependents(reverse);
+            }
+        }
+    }
+
     fn listen_to_cell(
         &self,
         task: &mut TaskGuard<'_>,
@@ -1269,7 +1558,7 @@ impl TurboTasksBackend {
 
         // One exclusion covers the GC pass and the snapshot that follows it, so the collected
         // tasks' tombstones (derived from the `deleted` flag) ride this same commit and no
-        // operation can resurrect a collected task in between.
+        // operation can observe a collected task in between.
         let start = Instant::now();
         // SystemTime for wall-clock timestamps in trace events (milliseconds
         // since epoch). Instant is monotonic but has no defined epoch, so it
@@ -1465,12 +1754,33 @@ impl TurboTasksBackend {
         // but never modified don't need re-persisting since the on-disk version is still valid.
         // Captured tasks that were modified again before being persisted were already encoded by
         // `track_modification` (see `Storage::snapshots`), and are yielded without calling this.
+        // Roots in the map are protected by their TTL, so a collectible one is still persisted.
+        #[cfg(debug_assertions)]
+        let gc_protected_roots: FxHashSet<TaskId> = if !self.gc_enabled {
+            FxHashSet::default()
+        } else if let Some(roots) = &gc_roots_to_persist {
+            roots.iter().map(|(id, _)| *id).collect()
+        } else {
+            self.backing_storage
+                .roots()
+                .unwrap_or_else(|e| {
+                    self.backing_storage
+                        .panic_on_read_error("reading gc roots should not fail", e)
+                })
+                .into_iter()
+                .map(|(id, _)| id)
+                .collect()
+        };
         let process = |task_id: TaskId,
                        inner: &TaskStorage,
                        category: TaskDataCategory,
                        buffer: &mut TurboBincodeBuffer| {
+            #[cfg(debug_assertions)]
             debug_assert!(
-                !self.gc_enabled || inner.flags.deleted() || !inner.gc_collectible(),
+                !self.gc_enabled
+                    || inner.flags.deleted()
+                    || !inner.gc_collectible()
+                    || gc_protected_roots.contains(&task_id),
                 "tasks scheduled for persistent must not be collectible, this implies a missed \
                  task during GC"
             );
@@ -1675,15 +1985,18 @@ impl TurboTasksBackend {
     fn stopping(&self) {
         // modify via a write guard so we synchronize with top level calls into try_execute_context
         *self.stopping.write() = true;
-        self.stopping_event.notify(usize::MAX);
+        self.activity.publish_stopping();
     }
 
     #[allow(unused_variables)]
     fn stop(&self, turbo_tasks: &TurboTasks<TurboTasksBackend>) {
+        // `stopping` has already published `Stopping`, which makes a concurrent idle verification
+        // pass bail out.
         #[cfg(feature = "verify_aggregation_graph")]
         {
-            self.is_idle.store(false, Ordering::Release);
             self.verify_aggregation_graph(turbo_tasks, false);
+            // Storage is still alive here and no new aggregation updates can start.
+            self.verify_aggregation_edges();
         }
         // eagerly drop the task cache before persisting
         self.storage.drop_task_cache();
@@ -1701,39 +2014,38 @@ impl TurboTasksBackend {
 
     #[allow(unused_variables)]
     fn idle_start(&self, turbo_tasks: &TurboTasks<TurboTasksBackend>) {
-        self.idle_start_event.notify(usize::MAX);
+        self.activity.publish_idle_state(|| turbo_tasks.is_idle());
 
         #[cfg(feature = "verify_aggregation_graph")]
         {
             use tokio::select;
 
-            self.is_idle.store(true, Ordering::Release);
             // The spawned task reaches the backend through the pinned `turbo_tasks` handle
             // rather than cloning `self`: pinning keeps the `TurboTasks` (and therefore the
             // backend it owns) alive for the task's lifetime.
             let turbo_tasks = turbo_tasks.pin();
             tokio::task::spawn(async move {
                 let backend = &turbo_tasks.backend();
+                let mut activity = backend.activity.subscribe();
                 select! {
                     _ = tokio::time::sleep(Duration::from_secs(5)) => {
                         // do nothing
                     }
-                    _ = backend.idle_end_event.listen() => {
+                    // Checks the current value first, so this also returns if we are already
+                    // busy or stopping.
+                    _ = activity.wait_for(|activity| !activity.is_idle()) => {
                         return;
                     }
                 }
-                if !backend.is_idle.load(Ordering::Relaxed) {
-                    return;
-                }
+                // If both branches were ready, the walk itself stops once it sees we're no
+                // longer idle.
                 backend.verify_aggregation_graph(&turbo_tasks, true);
             });
         }
     }
 
-    fn idle_end(&self) {
-        #[cfg(feature = "verify_aggregation_graph")]
-        self.is_idle.store(false, Ordering::Release);
-        self.idle_end_event.notify(usize::MAX);
+    fn idle_end(&self, turbo_tasks: &TurboTasks<TurboTasksBackend>) {
+        self.activity.publish_idle_state(|| turbo_tasks.is_idle());
     }
 
     fn get_or_create_task(
@@ -1751,11 +2063,7 @@ impl TurboTasksBackend {
             && let Some(parent_task) = parent_task
             && !parent_task.is_transient()
         {
-            let task_type = CachedTaskType {
-                native_fn,
-                this,
-                arg: arg.take_box(),
-            };
+            let task_type = arg.take_task_type(native_fn, this);
             self.panic_persistent_calling_transient(
                 self.debug_get_task_description(parent_task),
                 Some(&task_type),
@@ -1832,14 +2140,10 @@ impl TurboTasksBackend {
                         (entry.get().1, false)
                     }
                     Entry::Vacant(entry) => {
-                        // Only now do we force the allocation.
-                        // NOTE: if our caller had to perform resolution, then this will have
-                        // already been boxed and take_box just takes it.
-                        let task_type = CachedTaskTypeArc::new(CachedTaskType {
-                            native_fn,
-                            this,
-                            arg: arg.take_box(),
-                        });
+                        // Only now do we force the allocation: the argument is moved from its typed
+                        // storage (the caller's stack, or a resolve task's future) into the new
+                        // task type.
+                        let task_type = arg.take_task_type(native_fn, this);
                         let task_id = if transient {
                             self.transient_task_id_factory.get()
                         } else {
@@ -1909,6 +2213,40 @@ impl TurboTasksBackend {
         );
     }
 
+    fn mutate_interior(
+        &self,
+        task_id: TaskId,
+        mutate: &mut dyn FnMut() -> SmallVec<[TaskId; 4]>,
+        turbo_tasks: &TurboTasks<TurboTasksBackend>,
+    ) {
+        // The context holds an operation open, and a snapshot waits for every open operation
+        // before it persists anything. Keeping it alive until the invalidations below are done is
+        // what makes the whole change atomic for persistence. A snapshot taken between marking the
+        // task modified and mutating it would clear the modified flag while persisting the old
+        // value, so the new value would never be persisted. One taken between mutating and
+        // invalidating would persist the new value without the readers' dirty flags, so a restore
+        // would reuse their stale outputs.
+        let mut ctx = self.execute_context(turbo_tasks);
+        // Transient tasks are never persisted, so there is nothing to keep in sync.
+        if !task_id.is_transient() {
+            // Eviction may run at any moment and trusts the modified flags alone, so the task must
+            // be marked modified before `mutate` changes anything in memory. This also preserves
+            // the old value for a snapshot that has captured the task, but not encoded it yet.
+            let mut task = ctx.task(task_id, TaskDataCategory::Data);
+            let _ = task.track_modification(SpecificTaskDataCategory::Data, "mutate_interior");
+        }
+        let invalidated = {
+            let _scope = InteriorMutationScope::enter();
+            mutate()
+        };
+        if !invalidated.is_empty() {
+            // This begins nested operations. They are admitted even when a snapshot is waiting,
+            // because it only closes admission once no operation is active.
+            self.invalidate_tasks(&invalidated, turbo_tasks);
+        }
+        drop(ctx);
+    }
+
     fn invalidate_tasks(&self, tasks: &[TaskId], turbo_tasks: &TurboTasks<TurboTasksBackend>) {
         if !self.should_track_dependencies() {
             panic!("Dependency tracking is disabled so invalidation is not allowed");
@@ -1922,45 +2260,26 @@ impl TurboTasksBackend {
         // Large batches are invalidated in parallel chunks. The chunks may run on other threads,
         // which don't have the calling task's state, so its priority (the parent priority of the
         // dirty tasks) is read once here and passed to every chunk.
+        //
+        // The tasks of all chunks are scheduled together after every chunk has propagated its dirty
+        // state, so no invalidated task starts before the whole batch is visible in the aggregated
+        // dirty state of its uppers (see `invalidate_without_scheduling`).
         let current_task_priority = turbo_tasks.get_current_task_priority();
-        parallel::for_each_chunk(tasks, |chunk| {
-            invalidate(
+        let chunks: Vec<TasksToSchedule> = parallel::map_collect_chunked(tasks, |chunk| {
+            let mut ctx = self.execute_context_with_priority(turbo_tasks, current_task_priority);
+            invalidate_without_scheduling(
                 chunk.iter().copied(),
-                // Called by `TurboTasksApi::invalidate_many*`, i.e. batched `Invalidator`s.
+                // Called by `TurboTasksApi::invalidate_many*` and `mutate_interior`, i.e. batched
+                // `Invalidator`s.
                 #[cfg(feature = "task_dirty_cause")]
                 TaskDirtyCause::Invalidator,
-                self.execute_context_with_priority(turbo_tasks, current_task_priority),
-            );
+                &mut ctx,
+            )
         });
-    }
-
-    fn invalidate_tasks_set(
-        &self,
-        tasks: &AutoSet<TaskId, BuildHasherDefault<FxHasher>, 2>,
-        turbo_tasks: &TurboTasks<TurboTasksBackend>,
-    ) {
-        if !self.should_track_dependencies() {
-            panic!("Dependency tracking is disabled so invalidation is not allowed");
+        let to_schedule = flatten_tasks_to_schedule(chunks);
+        if !to_schedule.is_empty() {
+            turbo_tasks.schedule_many(&to_schedule);
         }
-        invalidate(
-            tasks.iter().copied(),
-            #[cfg(feature = "task_dirty_cause")]
-            TaskDirtyCause::Unknown,
-            self.execute_context(turbo_tasks),
-        );
-    }
-
-    fn invalidate_serialization(
-        &self,
-        task_id: TaskId,
-        turbo_tasks: &TurboTasks<TurboTasksBackend>,
-    ) {
-        if task_id.is_transient() {
-            return;
-        }
-        let mut ctx = self.execute_context(turbo_tasks);
-        let mut task = ctx.task(task_id, TaskDataCategory::Data);
-        task.invalidate_serialization();
     }
 
     fn debug_get_task_description(&self, task_id: TaskId) -> String {
@@ -2007,7 +2326,13 @@ impl TurboTasksBackend {
         turbo_tasks: &TurboTasks<TurboTasksBackend>,
     ) {
         let mut ctx = self.execute_context(turbo_tasks);
-        let mut task = ctx.task(task_id, TaskDataCategory::All);
+        // Cancellation only happens during shutdown, and the task may already be gone by then:
+        // e.g. it was scheduled after the foreground jobs were drained and is only picked up once
+        // storage is being torn down. A task that is in neither memory nor persistent storage has
+        // no state to notify or update, so skip it instead of aborting the process.
+        let Some(mut task) = ctx.try_task(task_id, TaskDataCategory::All) else {
+            return;
+        };
         if let Some(in_progress) = task.take_in_progress() {
             match in_progress {
                 InProgressState::Scheduled {
@@ -2077,7 +2402,6 @@ impl TurboTasksBackend {
         {
             let mut ctx = self.execute_context(turbo_tasks);
             let mut task = ctx.task(task_id, TaskDataCategory::All);
-            task.assert_not_deleted("try_start_task_execution");
             task_type = task.get_task_type().to_owned();
             let once_task = matches!(task_type, TaskType::Transient(ref tt) if matches!(&**tt, TransientTask::Once(_)));
             if let Some(tasks) = task.prefetch() {
@@ -2144,27 +2468,56 @@ impl TurboTasksBackend {
                 // We copy to outdated which allows us to detect when we drop a dependency, but we
                 // keep existing dependencies in place to avoid redoing the
                 // dependency registration work if we re-read them
-                let cell_dependencies = task.iter_cell_dependencies().collect();
-                task.set_outdated_cell_dependencies(cell_dependencies);
-                let cell_dependencies_hashed = task.iter_cell_dependencies_hashed().collect();
-                task.set_outdated_cell_dependencies_hashed(cell_dependencies_hashed);
-
-                let outdated_output_dependencies = task.iter_output_dependencies().collect();
-                task.set_outdated_output_dependencies(outdated_output_dependencies);
-
-                let outdated_collectibles_dependencies =
-                    task.iter_collectibles_dependencies().collect();
-                task.set_outdated_collectibles_dependencies(outdated_collectibles_dependencies);
+                //
+                // An empty copy is left out rather than stored: storing it adds a lazy field, and
+                // so reallocates the task's lazy fields, on every execution. Most tasks have no
+                // keyed or collectibles dependencies, and many have no output dependencies. A
+                // missing outdated set reads as empty. A stale one, left by an execution that
+                // didn't complete, is removed.
+                macro_rules! make_outdated {
+                    ($iter:ident, $set:ident, $take:ident) => {{
+                        let mut dependencies = task.$iter().peekable();
+                        if dependencies.peek().is_some() {
+                            let dependencies = dependencies.collect();
+                            task.$set(dependencies);
+                        } else {
+                            drop(dependencies);
+                            task.$take();
+                        }
+                    }};
+                }
+                make_outdated!(
+                    iter_cell_dependencies,
+                    set_outdated_cell_dependencies,
+                    take_outdated_cell_dependencies
+                );
+                make_outdated!(
+                    iter_cell_dependencies_keyed,
+                    set_outdated_cell_dependencies_keyed,
+                    take_outdated_cell_dependencies_keyed
+                );
+                make_outdated!(
+                    iter_output_dependencies,
+                    set_outdated_output_dependencies,
+                    take_outdated_output_dependencies
+                );
+                make_outdated!(
+                    iter_collectibles_dependencies,
+                    set_outdated_collectibles_dependencies,
+                    take_outdated_collectibles_dependencies
+                );
             }
+
+            // `connect_child` looks up every child the execution connects in the previous
+            // execution's `children`, which completion flattened: switch a large set to a hash
+            // table for that. The completion flattens it again.
+            task.children_inflate();
         }
 
-        let (span, future) = match task_type {
+        let (span, future, is_session_dependent) = match task_type {
             TaskType::Cached(task_type) => {
-                let CachedTaskType {
-                    native_fn,
-                    this,
-                    arg,
-                } = &*task_type;
+                let native_fn = task_type.native_fn();
+                self.track_execution_by_fn(native_fn);
                 (
                     native_fn.span(
                         task_id.persistence(),
@@ -2173,7 +2526,8 @@ impl TurboTasksBackend {
                         #[cfg(feature = "task_dirty_cause")]
                         cause.as_ref(),
                     ),
-                    native_fn.execute(*this, &**arg),
+                    native_fn.execute(task_type.this(), task_type.arg()),
+                    native_fn.is_session_dependent,
                 )
             }
             TaskType::Transient(task_type) => {
@@ -2187,10 +2541,14 @@ impl TurboTasksBackend {
                     TransientTask::Root(f) => f(),
                     TransientTask::Once(future_mutex) => take(&mut *future_mutex.lock())?,
                 };
-                (span, future)
+                (span, future, false)
             }
         };
-        Some(TaskExecutionSpec { future, span })
+        Some(TaskExecutionSpec {
+            future,
+            span,
+            is_session_dependent,
+        })
     }
 
     /// Returns `Some(priority)` if the task became stale during execution and needs to be
@@ -2201,6 +2559,7 @@ impl TurboTasksBackend {
         task_id: TaskId,
         result: Result<RawVc, TurboTasksExecutionError>,
         cell_counters: &AutoMap<ValueTypeId, u32, BuildHasherDefault<FxHasher>, 8>,
+        has_provisional_reads: bool,
         #[cfg(feature = "verify_determinism")] stateful: bool,
         has_invalidator: bool,
         turbo_tasks: &TurboTasks<TurboTasksBackend>,
@@ -2245,6 +2604,30 @@ impl TurboTasksBackend {
         let is_error = result.is_err();
 
         let mut ctx = self.execute_context(turbo_tasks);
+
+        // Normally only the provisional dependencies of accessed `LazyReadRef`s remain here:
+        // dropping a `KeyedReadRef` or an unaccessed `LazyReadRef` within the execution already
+        // refined or removed its dependency. Others only remain when a ref leaked (the manager
+        // panics after this returns) or its refinement was refused because the cell content was
+        // missing (e.g. during a concurrent `update_cell`). Their ids are only meaningful within
+        // this execution, so convert them to normal dependencies first, before the outdated edges
+        // are cleaned up, to keep the dependency graph consistent.
+        if has_provisional_reads && self.should_track_dependencies() {
+            self.convert_remaining_provisional_cell_dependencies_at_task_completion(
+                &mut ctx, task_id,
+            );
+        }
+        // Only checked for executions with `keyed_reader()` or `lazy_reader()` reads, so other
+        // tasks don't pay for it.
+        debug_assert!(
+            !has_provisional_reads
+                || !ctx
+                    .task(task_id, TaskDataCategory::Data)
+                    .iter_cell_dependencies_keyed()
+                    .any(|(_, key)| key.is_provisional()),
+            "`CellKeyKind::Provisional` dependencies must be converted when the execution \
+             completes"
+        );
 
         let TaskExecutionCompletePrepareResult {
             new_children,
@@ -2347,7 +2730,7 @@ impl TurboTasksBackend {
         // Without dependency tracking, the SessionDependent dirty state is never read (no session
         // restore), so skip the work
         let is_session_dependent = self.should_track_dependencies()
-            && matches!(task.get_task_type(), TaskTypeRef::Cached(tt) if tt.native_fn.is_session_dependent);
+            && matches!(task.get_task_type(), TaskTypeRef::Cached(tt) if tt.native_fn().is_session_dependent);
         let Some(in_progress) = task.get_in_progress_mut() else {
             panic!("Task execution completed, but task is not in progress: {task:#?}");
         };
@@ -2416,9 +2799,9 @@ impl TurboTasksBackend {
         // get the function id for the dirty cause
         #[cfg(feature = "task_dirty_cause")]
         let function_id = match task.get_task_type() {
-            TaskTypeRef::Cached(task_type) => {
-                Some(turbo_tasks::registry::get_function_id(task_type.native_fn))
-            }
+            TaskTypeRef::Cached(task_type) => Some(turbo_tasks::registry::get_function_id(
+                task_type.native_fn(),
+            )),
             TaskTypeRef::Transient(_) => None,
         };
 
@@ -2483,7 +2866,7 @@ impl TurboTasksBackend {
                 // Collect all dependencies on tasks to check if all dependencies are immutable.
                 task.iter_output_dependencies()
                     .chain(task.iter_cell_dependencies().map(|r| r.task))
-                    .chain(task.iter_cell_dependencies_hashed().map(|(r, _)| r.task))
+                    .chain(task.iter_cell_dependencies_keyed().map(|(r, _)| r.task))
                     .collect::<FxHashSet<_>>(),
             )
         } else {
@@ -2527,8 +2910,8 @@ impl TurboTasksBackend {
                 }
             }));
             old_edges.extend(
-                task.iter_outdated_cell_dependencies_hashed()
-                    .map(|(cell, key)| OutdatedEdge::HashedCellDependency {
+                task.iter_outdated_cell_dependencies_keyed()
+                    .map(|(cell, key)| OutdatedEdge::KeyedCellDependency {
                         dependent: task_id,
                         cell,
                         key,
@@ -2675,6 +3058,7 @@ impl TurboTasksBackend {
             #[cfg(feature = "task_dirty_cause")] cause: &TaskDirtyCause,
             dependent_task_id: TaskId,
             queue: &mut AggregationUpdateQueue,
+            to_schedule: &mut TasksToSchedule,
         ) {
             #[cfg(feature = "trace_task_output_dependencies")]
             let span = tracing::trace_span!(
@@ -2708,45 +3092,58 @@ impl TurboTasksBackend {
                 span.record("result", "no backward dependency");
                 return;
             }
-            make_task_dirty_internal(
+            // The dependent is handed to the scheduler only after its dirty state has been
+            // propagated to the aggregating uppers (see `invalidate_without_scheduling`).
+            if let Some(parent_priority) = make_task_dirty_without_scheduling(
                 &mut dependent,
                 make_stale,
                 #[cfg(feature = "task_dirty_cause")]
                 cause.clone(),
                 queue,
                 ctx,
-            );
+            ) {
+                to_schedule.push((
+                    dependent_task_id,
+                    ctx.schedule_task_priority(&dependent, parent_priority),
+                ));
+            }
             #[cfg(feature = "trace_task_output_dependencies")]
             span.record("result", "marked dirty");
         }
 
+        // Like `invalidate_tasks`: the dependents of all chunks are handed to the scheduler
+        // together after every chunk has propagated its dirty state. This does not suppress
+        // pre-existing work, or a read that executes an already scheduled task itself.
         if output_dependent_tasks.len() > DEPENDENT_TASKS_DIRTY_PARALLELIZATION_THRESHOLD {
-            let chunk_size = good_chunk_size(output_dependent_tasks.len());
-            let chunks = into_chunks(output_dependent_tasks.to_vec(), chunk_size);
-            let _ = scope_bounded(chunks.len(), |scope| {
-                for chunk in chunks {
-                    let child_ctx = ctx.child_context();
-                    #[cfg(feature = "task_dirty_cause")]
-                    let cause = &cause;
-                    scope.spawn(move || {
-                        let mut ctx = child_ctx.create();
-                        let mut queue = AggregationUpdateQueue::new();
-                        for dependent_task_id in chunk {
-                            process_output_dependents(
-                                &mut ctx,
-                                task_id,
-                                #[cfg(feature = "task_dirty_cause")]
-                                cause,
-                                dependent_task_id,
-                                &mut queue,
-                            )
-                        }
-                        queue.execute(&mut ctx);
-                    });
-                }
-            });
+            let child_ctx = ctx.child_context();
+            #[cfg(feature = "task_dirty_cause")]
+            let cause = &cause;
+            let chunks: Vec<TasksToSchedule> =
+                parallel::map_collect_chunked(&output_dependent_tasks, |chunk| {
+                    let mut ctx = child_ctx.create();
+                    let mut queue = AggregationUpdateQueue::new();
+                    let mut to_schedule = TasksToSchedule::with_capacity(chunk.len());
+                    for &dependent_task_id in chunk {
+                        process_output_dependents(
+                            &mut ctx,
+                            task_id,
+                            #[cfg(feature = "task_dirty_cause")]
+                            cause,
+                            dependent_task_id,
+                            &mut queue,
+                            &mut to_schedule,
+                        )
+                    }
+                    to_schedule.extend(queue.execute_without_scheduling(&mut ctx));
+                    to_schedule
+                });
+            let to_schedule = flatten_tasks_to_schedule(chunks);
+            if !to_schedule.is_empty() {
+                ctx.schedule_tasks(&to_schedule);
+            }
         } else {
             let mut queue = AggregationUpdateQueue::new();
+            let mut to_schedule = TasksToSchedule::with_capacity(output_dependent_tasks.len());
             for dependent_task_id in output_dependent_tasks {
                 process_output_dependents(
                     ctx,
@@ -2755,9 +3152,13 @@ impl TurboTasksBackend {
                     &cause,
                     dependent_task_id,
                     &mut queue,
+                    &mut to_schedule,
                 );
             }
-            queue.execute(ctx);
+            to_schedule.extend(queue.execute_without_scheduling(ctx));
+            if !to_schedule.is_empty() {
+                ctx.schedule_tasks(&to_schedule);
+            }
         }
     }
 
@@ -2814,10 +3215,7 @@ impl TurboTasksBackend {
             return Some(stale_priority);
         }
 
-        let has_active_count = ctx.should_track_activeness()
-            && task
-                .get_activeness()
-                .is_some_and(|activeness| activeness.active_counter > 0);
+        let has_active_count = ctx.should_track_activeness() && task.has_positive_active_count();
         connect_children(
             ctx,
             task_id,
@@ -3091,69 +3489,64 @@ impl TurboTasksBackend {
                     });
 
                     let mut last_snapshot = self.start_time;
-                    let mut idle_start_listener = self.idle_start_event.listen();
-                    let mut idle_end_listener = self.idle_end_event.listen();
-                    // Whether to immediately set an idle timeout if possible.
-                    // Set to false if we don't persist anything in a cycle.
-                    let mut fresh_idle = true;
+                    let mut activity = self.activity.subscribe();
+                    // Which idle periods get an idle deadline in the next cycle. `None`: any idle
+                    // period, but not before a full timeout from the cycle start. `Some(cutoff)`:
+                    // only an idle period that began after `cutoff`; set when a cycle persisted
+                    // nothing, so we don't snapshot the same idle period again.
+                    let mut next_idle_cutoff: Option<Instant> = None;
                     let mut is_first = true;
                     // Owns the eviction policy (mode + threshold state); decides each
                     // cycle whether an eviction sweep is worthwhile.
                     let mut eviction_control = EvictionControl::new(self.options.eviction_mode);
-                    // Accumulated compilation (non-idle) time since the last persisted
-                    // snapshot. Runs while not idle, stops while idle. Used to skip periodic
-                    // snapshots that wouldn't save enough work to justify their fixed
-                    // overhead. Reset after each completed snapshot attempt.
-                    let mut active_time = Stopwatch::new();
                     'outer: loop {
                         const FIRST_SNAPSHOT_WAIT: Duration = Duration::from_secs(300);
                         const SNAPSHOT_INTERVAL: Duration = Duration::from_secs(120);
-                        let idle_timeout = *IDLE_TIMEOUT;
                         let (time, mut reason) = if is_first {
                             (FIRST_SNAPSHOT_WAIT, SnapshotReason::InitialSnapshotTimeout)
                         } else {
                             (SNAPSHOT_INTERVAL, SnapshotReason::RegularSnapshotInterval)
                         };
 
-                        // Begin (or continue) timing if we're not idle. Transitions below
-                        // keep this in sync via the idle events.
-                        if !turbo_tasks.is_idle() {
-                            active_time.start();
+                        if activity.status() == BackendActivity::Stopping {
+                            return;
                         }
+                        let strategy = match next_idle_cutoff {
+                            None => IdleDeadlineStrategy::Fresh {
+                                not_before: Instant::now(),
+                            },
+                            Some(cutoff) => IdleDeadlineStrategy::After { cutoff },
+                        };
 
                         let until = last_snapshot + time;
                         if until > Instant::now() {
-                            let mut stop_listener = self.stopping_event.listen();
-                            if *self.stopping.read() {
-                                return;
-                            }
-                            let mut idle_time = if turbo_tasks.is_idle() && fresh_idle {
-                                Instant::now() + idle_timeout
-                            } else {
-                                far_future()
-                            };
                             loop {
+                                let current = activity.status();
+                                if current == BackendActivity::Stopping {
+                                    return;
+                                }
+                                let idle_deadline = current
+                                    .idle_deadline(strategy, *IDLE_TIMEOUT)
+                                    .unwrap_or_else(far_future);
                                 tokio::select! {
-                                    _ = &mut stop_listener => {
-                                        return;
-                                    },
-                                    _ = &mut idle_start_listener => {
-                                        // Became idle: stop accumulating active time.
-                                        active_time.stop();
-                                        idle_time = Instant::now() + idle_timeout;
-                                        idle_start_listener = self.idle_start_event.listen()
-                                    },
-                                    _ = &mut idle_end_listener => {
-                                        // Became active: resume accumulating active time.
-                                        active_time.start();
-                                        idle_time = far_future();
-                                        idle_end_listener = self.idle_end_event.listen()
+                                    changed = activity.changed() => {
+                                        // Only fails once the sender (owned by the backend) is
+                                        // gone, i.e. the backend is being dropped.
+                                        if changed.is_err() {
+                                            return;
+                                        }
                                     },
                                     _ = tokio::time::sleep_until(until) => {
                                         break;
                                     },
-                                    _ = tokio::time::sleep_until(idle_time) => {
-                                        if turbo_tasks.is_idle() {
+                                    _ = tokio::time::sleep_until(idle_deadline) => {
+                                        // Decide on the latest value: the idle period may have
+                                        // changed since the deadline was computed. Otherwise, the
+                                        // next iteration recomputes the deadline.
+                                        if activity
+                                            .status()
+                                            .should_snapshot(strategy, *IDLE_TIMEOUT)
+                                        {
                                             reason = SnapshotReason::IdleTimeout;
                                             break;
                                         }
@@ -3168,14 +3561,14 @@ impl TurboTasksBackend {
                         // flush, but they don't run through this loop (Stop is handled in
                         // stop(), Test in snapshot_and_evict_for_testing), so every reason
                         // reaching here is subject to the threshold.
-                        if active_time.elapsed() < *MIN_SNAPSHOT_ACTIVE_TIME {
+                        if self.activity.active_time() < *MIN_SNAPSHOT_ACTIVE_TIME {
                             // Not enough compilation time accumulated — skip the (potentially
                             // expensive) snapshot. Advance scheduling state as if we had run,
-                            // but keep active_time running so it carries toward the next cycle.
-                            // Clear fresh_idle (as a no-data snapshot would) so we don't re-arm
-                            // the short idle timeout every cycle and spin while idle; a new
-                            // active period (idle_end) re-triggers timing and progress.
-                            fresh_idle = false;
+                            // but keep the active time so it carries toward the next cycle.
+                            // Only an idle period that begins after this decision gets an idle
+                            // deadline (as after a no-data snapshot), so we don't restart the
+                            // short idle timeout every cycle and spin while idle.
+                            next_idle_cutoff = Some(Instant::now());
                             is_first = false;
                             last_snapshot = Instant::now();
                             continue 'outer;
@@ -3186,6 +3579,10 @@ impl TurboTasksBackend {
                         // grouped together in trace viewers.
                         let background_span =
                             tracing::info_span!(parent: None, "background snapshot");
+                        // Taken before the attempt: an idle period that begins while it runs
+                        // still gets an idle deadline after a no-data snapshot. (The time
+                        // `snapshot_and_persist` returns is usually taken later, after GC.)
+                        let attempt_start = Instant::now();
                         match self.snapshot_and_persist(background_span.id(), reason, turbo_tasks) {
                             Err(err) => {
                                 // save_snapshot consumed persisted_task_cache_log entries;
@@ -3197,14 +3594,17 @@ impl TurboTasksBackend {
                             Ok(None) => {
                                 // An idle snapshot found operations in flight. Nothing was
                                 // persisted, so keep the accumulated active time and scheduling
-                                // state. Re-arm the idle timeout so we retry if we are still
-                                // idle; otherwise the next idle period or interval picks it up.
-                                fresh_idle = true;
+                                // state. Use a fresh idle deadline, so we retry after a full
+                                // timeout if we are still idle; otherwise the next idle period
+                                // or interval picks it up.
+                                next_idle_cutoff = None;
                                 continue 'outer;
                             }
                             Ok(Some((snapshot_start, new_data, _gc_outcome))) => {
-                                // if we see 'new_data' then the next idle transition is 'fresh'
-                                fresh_idle = new_data;
+                                // With new data, the next idle period is 'fresh'. Without, only
+                                // an idle period that began after this attempt started gets an
+                                // idle deadline (including one from during the attempt).
+                                next_idle_cutoff = (!new_data).then_some(attempt_start);
                                 is_first = false;
                                 last_snapshot = snapshot_start;
                                 // A completed snapshot attempt means the accumulated
@@ -3214,22 +3614,13 @@ impl TurboTasksBackend {
                                 // state. Either way, reset so stale time doesn't carry into the
                                 // next cycle. If still timing an active period, reset() keeps it
                                 // running from now so time before this snapshot isn't counted.
-                                active_time.reset();
+                                self.activity.reset_active_time();
 
-                                // Polls the idle-end event without blocking. Returns
-                                // `true` and refreshes the listener if idle has ended,
-                                // `false` if we are still idle.
+                                // Whether turbo-tasks has stopped being idle (busy or
+                                // stopping), from the latest published activity. Doesn't
+                                // block, and busy periods that already ended don't count.
                                 macro_rules! check_idle_ended {
-                                    () => {{
-                                        tokio::select! {
-                                            biased;
-                                            _ = &mut idle_end_listener => {
-                                                idle_end_listener = self.idle_end_event.listen();
-                                                true
-                                            },
-                                            _ = std::future::ready(()) => false,
-                                        }
-                                    }};
+                                    () => {{ !self.activity.status().is_idle() }};
                                 }
                                 // Evict persisted tasks from memory to reclaim space.
                                 // Like compaction, this runs after snapshot_and_persist
@@ -3324,7 +3715,6 @@ impl TurboTasksBackend {
     ) -> Result<TypedCellContent> {
         let mut ctx = self.execute_context(turbo_tasks);
         let task = ctx.task(task_id, TaskDataCategory::Data);
-        task.assert_not_deleted("try_read_own_task_cell");
         if let Some(content) = task.get_cell_data(&cell).cloned() {
             Ok(CellContent(Some(content)).into_typed(cell.type_id()))
         } else {
@@ -3341,56 +3731,68 @@ impl TurboTasksBackend {
     ) -> AutoMap<RawVc, i32, BuildHasherDefault<FxHasher>, 1> {
         let mut ctx = self.execute_context(turbo_tasks);
         let mut collectibles = AutoMap::default();
+        // Lock the reader together with the task, so that reading the collectibles and making the
+        // reader's dependency on them current happen atomically. Otherwise a collectibles change in
+        // between would still see the dependency as outdated (not read yet) and make the reader
+        // dirty, but not stale. The reader's execution would then complete with the collectibles
+        // it read before the change, and its dirty flag would be cleared.
+        let (mut task, mut reader) = match reader_id {
+            Some(reader_id) if reader_id != task_id => {
+                let (task, reader) = ctx.task_pair(task_id, reader_id, TaskDataCategory::All);
+                (task, Some(reader))
+            }
+            _ => (ctx.task(task_id, TaskDataCategory::All), None),
+        };
+        if task
+            .get_persistent_task_type()
+            .is_some_and(|t| !t.native_fn().is_root)
         {
-            let mut task = ctx.task(task_id, TaskDataCategory::All);
-            task.assert_not_deleted("read_task_collectibles");
-            if task
-                .get_persistent_task_type()
-                .is_some_and(|t| !t.native_fn.is_root)
-            {
-                drop(task);
-                panic!(
-                    "Reading collectibles of non-root task {} (reader: {}). The `root` attribute \
-                     is missing on the task.",
-                    self.debug_get_task_description(task_id),
-                    reader_id.map_or_else(
-                        || "unknown".to_string(),
-                        |r| self.debug_get_task_description(r)
-                    )
-                );
+            drop(task);
+            drop(reader);
+            panic!(
+                "Reading collectibles of non-root task {} (reader: {}). The `root` attribute is \
+                 missing on the task.",
+                self.debug_get_task_description(task_id),
+                reader_id.map_or_else(
+                    || "unknown".to_string(),
+                    |r| self.debug_get_task_description(r)
+                )
+            );
+        }
+        for (collectible, count) in task.iter_aggregated_collectibles() {
+            if *count > 0 && collectible.collectible_type == collectible_type {
+                *collectibles
+                    .entry(RawVc::task_cell(
+                        collectible.cell.task,
+                        collectible.cell.cell,
+                    ))
+                    .or_insert(0) += 1;
             }
-            for (collectible, count) in task.iter_aggregated_collectibles() {
-                if *count > 0 && collectible.collectible_type == collectible_type {
-                    *collectibles
-                        .entry(RawVc::task_cell(
-                            collectible.cell.task,
-                            collectible.cell.cell,
-                        ))
-                        .or_insert(0) += 1;
-                }
-            }
-            for (&collectible, &count) in task.iter_collectibles() {
-                if collectible.collectible_type == collectible_type {
-                    *collectibles
-                        .entry(RawVc::task_cell(
-                            collectible.cell.task,
-                            collectible.cell.cell,
-                        ))
-                        .or_insert(0) += count;
-                }
-            }
-            if let Some(reader_id) = reader_id {
-                let _ = task.add_collectibles_dependents((collectible_type, reader_id));
+        }
+        for (&collectible, &count) in task.iter_collectibles() {
+            if collectible.collectible_type == collectible_type {
+                *collectibles
+                    .entry(RawVc::task_cell(
+                        collectible.cell.task,
+                        collectible.cell.cell,
+                    ))
+                    .or_insert(0) += count;
             }
         }
         if let Some(reader_id) = reader_id {
-            let mut reader = ctx.task(reader_id, TaskDataCategory::Data);
             let target = CollectiblesRef {
                 task: task_id,
                 collectible_type,
             };
-            if !reader.remove_outdated_collectibles_dependencies(&target) {
-                let _ = reader.add_collectibles_dependencies(target);
+            // A task reading its own collectibles uses the same guard for both roles.
+            let reader = reader.as_mut().unwrap_or(&mut task);
+            // The reader's forward edge tells whether the reverse edge exists: an edge from the
+            // reader's previous execution (outdated) or an earlier read in this execution already
+            // has one, so only a new edge adds it. Both tasks are locked, so this is atomic.
+            let is_new_edge = !reader.remove_outdated_collectibles_dependencies(&target)
+                && reader.add_collectibles_dependencies(target);
+            if is_new_edge {
+                task.push_collectibles_dependents((collectible_type, reader_id));
             }
         }
         collectibles
@@ -3490,7 +3892,7 @@ impl TurboTasksBackend {
         task_id: TaskId,
         cell: CellId,
         content: CellContent,
-        updated_key_hashes: Option<SmallVec<[u64; 2]>>,
+        updated_key_hashes: Option<SmallVec<[u32; 2]>>,
         content_hash: Option<CellHash>,
         verification_mode: VerificationMode,
         turbo_tasks: &TurboTasks<TurboTasksBackend>,
@@ -3577,13 +3979,13 @@ impl TurboTasksBackend {
         let is_dirty = task.is_dirty();
         let has_dirty_containers = task.has_dirty_containers();
         if is_dirty.is_some() || has_dirty_containers {
-            if let Some(activeness_state) = task.get_activeness_mut() {
+            if let Some(activeness_state) = task.get_activeness_state_mut() {
                 // We will finish the task, but it would be removed after the task is done
                 activeness_state.unset_root_type();
                 activeness_state.set_active_until_clean();
             };
         } else {
-            if let Some(activeness_state) = task.take_activeness() {
+            if let Some(activeness_state) = task.take_all_activeness() {
                 // Technically nobody should be listening to this event, but just in case
                 // we notify it anyway
                 activeness_state.all_clean_event.notify(usize::MAX);
@@ -3595,6 +3997,30 @@ impl TurboTasksBackend {
             if !old_edges.is_empty() {
                 cleanup_old_edges(task_id, old_edges, AggregationUpdateQueue::new(), &mut ctx);
             }
+        }
+    }
+
+    /// Verifies the aggregation edges of all resident tasks (see
+    /// [`operation::verify_aggregation_edges`]). Must only be called when no aggregation updates
+    /// run.
+    #[cfg(any(test, feature = "verify_aggregation_graph"))]
+    pub(crate) fn verify_aggregation_edges(&self) {
+        if std::env::var("TURBO_ENGINE_VERIFY_GRAPH").ok().as_deref() == Some("0") {
+            return;
+        }
+        let violations =
+            operation::verify_aggregation_edges(&self.storage.aggregation_edges_for_verification());
+        if !violations.is_empty() {
+            panic!(
+                "The aggregation edges are inconsistent ({} violations):\n{}",
+                violations.len(),
+                violations
+                    .iter()
+                    .take(20)
+                    .map(String::as_str)
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            );
         }
     }
 
@@ -3631,7 +4057,7 @@ impl TurboTasksBackend {
                     );
                 }
                 let task = ctx.task(task_id, TaskDataCategory::All);
-                if idle && !self.is_idle.load(Ordering::Relaxed) {
+                if idle && !self.activity.status().is_idle() {
                     return;
                 }
 
@@ -3660,12 +4086,24 @@ impl TurboTasksBackend {
                     if value > 0 {
                         if let Some((flag, _)) = collectibles.get_mut(&collectible) {
                             *flag = true
-                        } else {
+                        } else if task.get_pending_collectibles(&collectible).is_none() {
+                            // A pending collectible hasn't been sent to the uppers yet. That's only
+                            // allowed while the task is dirty, which
+                            // `check_pending_collectibles_invariant` checks.
                             panic!(
                                 "Task {} has a collectible {:?} that is not in any upper task",
                                 task_id, collectible
                             );
                         }
+                    }
+                }
+                // A negative pending change is a collectible the uppers still see, but that is no
+                // longer emitted (or aggregated) by this task.
+                for (&collectible, &count) in task.iter_pending_collectibles() {
+                    if count < 0
+                        && let Some((flag, _)) = collectibles.get_mut(&collectible)
+                    {
+                        *flag = true
                     }
                 }
 
@@ -3690,6 +4128,12 @@ impl TurboTasksBackend {
                     }
                 }
                 drop(task);
+
+                if let Err(message) =
+                    operation::check_pending_collectibles_invariant(&mut ctx, task_id)
+                {
+                    panic!("{message}");
+                }
 
                 if should_be_in_upper {
                     for upper_id in uppers {
@@ -3848,8 +4292,8 @@ impl Backend for TurboTasksBackend {
         self.idle_start(turbo_tasks);
     }
 
-    fn idle_end(&self, _turbo_tasks: &TurboTasks<Self>) {
-        self.idle_end();
+    fn idle_end(&self, turbo_tasks: &TurboTasks<Self>) {
+        self.idle_end(turbo_tasks);
     }
 
     fn get_or_create_task(
@@ -3872,16 +4316,13 @@ impl Backend for TurboTasksBackend {
         self.invalidate_tasks(tasks, turbo_tasks);
     }
 
-    fn invalidate_tasks_set(
+    fn mutate_interior(
         &self,
-        tasks: &AutoSet<TaskId, BuildHasherDefault<FxHasher>, 2>,
+        task_id: TaskId,
+        mutate: &mut dyn FnMut() -> SmallVec<[TaskId; 4]>,
         turbo_tasks: &TurboTasks<Self>,
     ) {
-        self.invalidate_tasks_set(tasks, turbo_tasks);
-    }
-
-    fn invalidate_serialization(&self, task_id: TaskId, turbo_tasks: &TurboTasks<Self>) {
-        self.invalidate_serialization(task_id, turbo_tasks);
+        self.mutate_interior(task_id, mutate, turbo_tasks);
     }
 
     fn task_execution_canceled(&self, task: TaskId, turbo_tasks: &TurboTasks<Self>) {
@@ -3902,6 +4343,7 @@ impl Backend for TurboTasksBackend {
         task_id: TaskId,
         result: Result<RawVc, TurboTasksExecutionError>,
         cell_counters: &AutoMap<ValueTypeId, u32, BuildHasherDefault<FxHasher>, 8>,
+        has_provisional_reads: bool,
         #[cfg(feature = "verify_determinism")] stateful: bool,
         has_invalidator: bool,
         turbo_tasks: &TurboTasks<Self>,
@@ -3910,6 +4352,7 @@ impl Backend for TurboTasksBackend {
             task_id,
             result,
             cell_counters,
+            has_provisional_reads,
             #[cfg(feature = "verify_determinism")]
             stateful,
             has_invalidator,
@@ -3948,6 +4391,18 @@ impl Backend for TurboTasksBackend {
         self.try_read_task_cell(task_id, reader, cell, options, turbo_tasks)
     }
 
+    fn refine_provisional_cell_dependency(
+        &self,
+        task_id: TaskId,
+        cell: CellId,
+        reader: TaskId,
+        id: u32,
+        keys: impl IntoIterator<Item = CellKey, IntoIter: Clone>,
+        turbo_tasks: &TurboTasks<Self>,
+    ) -> Result<()> {
+        self.refine_provisional_cell_dependency(task_id, cell, reader, id, keys, turbo_tasks)
+    }
+
     fn try_read_own_task_cell(
         &self,
         task_id: TaskId,
@@ -3955,6 +4410,15 @@ impl Backend for TurboTasksBackend {
         turbo_tasks: &TurboTasks<Self>,
     ) -> Result<TypedCellContent> {
         self.try_read_own_task_cell(task_id, cell, turbo_tasks)
+    }
+
+    fn drop_task_cell_content_hint(
+        &self,
+        task_id: TaskId,
+        cell: CellId,
+        turbo_tasks: &TurboTasks<Self>,
+    ) -> Result<()> {
+        self.drop_task_cell_content_hint(task_id, cell, turbo_tasks)
     }
 
     fn read_task_collectibles(
@@ -4003,7 +4467,7 @@ impl Backend for TurboTasksBackend {
         task_id: TaskId,
         cell: CellId,
         content: CellContent,
-        updated_key_hashes: Option<SmallVec<[u64; 2]>>,
+        updated_key_hashes: Option<SmallVec<[u32; 2]>>,
         content_hash: Option<CellHash>,
         verification_mode: VerificationMode,
         turbo_tasks: &TurboTasks<Self>,

@@ -53,6 +53,8 @@ function AvatarSkeleton() {
 function DynamicUserAvatar({ avatar }) {
   let backgroundColor = avatar.preferredBackground
   if (!backgroundColor) {
+    // Renders at request time inside `<Suspense>`
+    // eslint-disable-next-line react-hooks/purity
     const randomColor = `#${Math.random().toString(16).slice(2, 8)}`
     // imagine safelyGetRandomColor is a function that handles synchronizing
     // the random color chosen between SSR and hydration to avoid hydration errors
@@ -115,25 +117,21 @@ function getOrCreateId(ref) {
 export default function Workflow({ currentStep, onNext, onPrev }) {
   const idRef = useRef(null)
 
-  const next = onNext
-    ? () => {
-        trackEvent(getOrCreateId(idRef), 'forward')
-        onNext()
-      }
-    : null
+  function handleNext() {
+    trackEvent(getOrCreateId(idRef), 'forward')
+    onNext()
+  }
 
-  const previous = onPrev
-    ? () => {
-        trackEvent(getOrCreateId(idRef), 'previous')
-        onPrev()
-      }
-    : null
+  function handlePrevious() {
+    trackEvent(getOrCreateId(idRef), 'previous')
+    onPrev()
+  }
 
   return (
     <>
       {currentStep}
-      {next ? <button onClick={next}>Next</button> : null}
-      {previous ? <button onClick={previous}>Previous</button> : null}
+      {onNext ? <button onClick={handleNext}>Next</button> : null}
+      {onPrev ? <button onClick={handlePrevious}>Previous</button> : null}
     </>
   )
 }

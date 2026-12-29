@@ -1,0 +1,24 @@
+{
+  "$schema": "https://turborepo.org/schema.json",
+  "extends": ["//"],
+  "tasks": {
+    "build": {
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/packages/next/font/index.d.ts",
+        "$TURBO_ROOT$/packages/next/src/server/font-utils.ts",
+        "$TURBO_ROOT$/packages/next/src/build/output/log.ts"
+      ]
+    },
+    "typescript": {
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/packages/next/font/index.d.ts",
+        "$TURBO_ROOT$/packages/next/src/server/font-utils.ts",
+        "$TURBO_ROOT$/packages/next/src/build/output/log.ts",
+        "$TURBO_ROOT$/packages/next/dist/server/font-utils.d.ts",
+        "$TURBO_ROOT$/packages/next/dist/build/output/log.d.ts"
+      ]
+    }
+  }
+}

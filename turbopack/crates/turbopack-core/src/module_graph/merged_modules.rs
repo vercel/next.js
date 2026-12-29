@@ -5,6 +5,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
+use either::Either;
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use tracing::Instrument;
 use turbo_bitset::Bitset;
@@ -16,7 +17,7 @@ use crate::{
         MergeableModulesExposed,
     },
     module::Module,
-    module_graph::{GraphTraversalAction, ModuleGraph, RefData},
+    module_graph::{GraphTraversalAction, ModuleGraph, RefData, SingleModuleGraphNode},
     resolve::ExportUsage,
 };
 
@@ -197,6 +198,7 @@ pub async fn compute_merged_modules(module_graph: Vc<ModuleGraph>) -> Result<Vc<
     async move {
         let async_module_info = module_graph.async_module_info();
         let chunk_group_info = module_graph.chunk_group_info().await?;
+        let all_chunk_groups = chunk_group_info.chunk_groups.await?;
         let module_graph = module_graph.await?;
 
         let graphs = &module_graph.graphs;
@@ -227,15 +229,26 @@ pub async fn compute_merged_modules(module_graph: Vc<ModuleGraph>) -> Result<Vc<
 
         let inner_span = tracing::info_span!("collect mergeable modules");
         let mergeable = module_graph
-            .iter_reachable_modules()?
-            .map(async |module| {
-                if let Some(mergeable) =
-                    ResolvedVc::try_downcast::<Box<dyn MergeableModule>>(module)
-                    && *mergeable.is_mergeable().await?
-                {
-                    return Ok(Some(module));
+            .iter_reachable_nodes()?
+            .map(async |(idx, node)| {
+                match node {
+                    SingleModuleGraphNode::Module(module) => {
+                        // Read the eagerly-resolved `is_mergeable` from the graph. The graph must
+                        // be built with `ModuleGraphOptions::include_mergeable` (we enable it
+                        // wherever the chunking context merges modules), so a missing value is a
+                        // misconfigured graph; `node_is_mergeable` bails rather than silently
+                        // treating everything as non-mergeable.
+                        // Tracked read: the producing task was resolved at graph construction, so
+                        // this is cheap while still depending on the value correctly.
+                        let is_mergeable = module_graph
+                            .node_is_mergeable(idx)?
+                            .context("Module nodes always have mergeability when collected")?;
+                        Ok(is_mergeable.await?.then_some(*module))
+                    }
+                    // VisitedModule nodes belong to a parent graph; their mergeability was already
+                    // accounted for there.
+                    SingleModuleGraphNode::VisitedModule { .. } => Ok(None),
                 }
-                Ok(None)
             })
             .try_flat_join()
             .instrument(inner_span)
@@ -386,9 +399,10 @@ pub async fn compute_merged_modules(module_graph: Vc<ModuleGraph>) -> Result<Vc<
         }
 
         // A list of all different execution traces (orderings) of all modules, initially a union of
-        // the partition of each chunk's modules (one for each ESM subtree in each chunks), but
-        // further split up later on.
-        // This is a list (one per chunk group, initially) of lists (one per ESM subtree) of modules
+        // the partition of each chunk's modules (one for each ESM or require subtree in each
+        // chunks), but further split up later on.
+        // This is a list (one per chunk group, initially) of lists (one per ESM or require subtree)
+        // of modules
         let mut lists;
         let mut lists_reverse_indices: FxIndexMap<
             ResolvedVc<Box<dyn MergeableModule>>,
@@ -433,7 +447,7 @@ pub async fn compute_merged_modules(module_graph: Vc<ModuleGraph>) -> Result<Vc<
 
             let result = turbo_tasks::parallel::map_collect_chunked_owned::<_, _, Result<Vec<_>>>(
                 // TODO without collect
-                chunk_group_info.chunk_groups.iter().enumerate().collect(),
+                all_chunk_groups.iter().enumerate().collect(),
                 |chunk| {
                     let mut list_lists = vec![];
                     let mut lists_reverse_indices: FxIndexMap<
@@ -452,91 +466,128 @@ pub async fn compute_merged_modules(module_graph: Vc<ModuleGraph>) -> Result<Vc<
                     for (chunk_group_idx, chunk_group) in chunk {
                         let mut lists = vec![];
 
-                        // A partition of all modules in the chunk into several execution traces
-                        // (orderings), stored in the top-level lists and referenced here by
-                        // index.
-                        // Keyed by bitmap id.
-                        let mut chunk_lists: FxHashMap<u32, usize> =
-                            FxHashMap::with_capacity_and_hasher(
-                                module_merged_groups.len() / chunk_group_info.chunk_groups.len(),
-                                Default::default(),
-                            );
+                        // For the execution trace, we only want to follow hoisted parallel edges.
+                        // Otherwise, a module first reached through a lazy require() and later
+                        // through an ESM import would be ordered by the require(), rather than by
+                        // the eager import. Save the non-hoisted targets for separate traces.
+                        let mut non_hoisted_entries = FxIndexSet::default();
 
-                        // This is necessary to have the correct order with cycles: a `a -> b -> a`
-                        // graph would otherwise be visited as `b->a`, `a->b`,
-                        // leading to the list `a, b` which is not execution order.
-                        let mut visited = FxHashSet::default();
+                        let mut collect_trace = |entries,
+                                                 non_hoisted_entries: &mut FxIndexSet<
+                            ResolvedVc<Box<dyn Module>>,
+                        >| {
+                            // A partition of all modules in the chunk into several execution traces
+                            // (orderings), stored in the top-level lists and referenced here by
+                            // index.
+                            // Keyed by bitmap id.
+                            let mut trace_lists = FxHashMap::default();
 
-                        module_graph.traverse_edges_dfs(
-                            chunk_group.entries(),
-                            &mut (),
-                            |parent_info, node, _| {
-                                if parent_info.is_none_or(|(_, r)| r.chunking_type.is_parallel())
-                                    && visited.insert(node)
-                                {
-                                    Ok(GraphTraversalAction::Continue)
-                                } else {
-                                    Ok(GraphTraversalAction::Exclude)
-                                }
-                            },
-                            |parent_info, node, _| {
-                                let module = node;
-                                let bitmap = bitmap_id(module)?;
+                            // This is necessary to have the correct order with cycles: a `a -> b ->
+                            // a` graph would otherwise be visited as `b->a`, `a->b`,
+                            // leading to the list `a, b` which is not execution order.
+                            let mut visited = FxHashSet::default();
+                            module_graph.traverse_edges_dfs(
+                                entries,
+                                non_hoisted_entries,
+                                |parent_info, node, non_hoisted_entries| {
+                                    match parent_info.as_ref().map(|(_, r)| &r.chunking_type) {
+                                        Some(ChunkingType::Parallel { hoisted: true, .. })
+                                        | None => {
+                                            // empty parent_info = entry to chunk group, also treat
+                                            // as hoisted
+                                            if visited.insert(node) {
+                                                Ok(GraphTraversalAction::Continue)
+                                            } else {
+                                                Ok(GraphTraversalAction::Exclude)
+                                            }
+                                        }
+                                        Some(ChunkingType::Parallel { hoisted: false, .. }) => {
+                                            // Trace lazy require() targets separately.
+                                            non_hoisted_entries.insert(node);
+                                            Ok(GraphTraversalAction::Exclude)
+                                        }
+                                        Some(_) => {
+                                            // Non-parallel edge, will be visited via other
+                                            // traversal paths
+                                            Ok(GraphTraversalAction::Exclude)
+                                        }
+                                    }
+                                },
+                                |parent_info, node, _| {
+                                    let module = node;
+                                    let bitmap = bitmap_id(module)?;
 
-                                if mergeable.contains(&module) {
-                                    let mergeable_module =
-                                        ResolvedVc::try_downcast::<Box<dyn MergeableModule>>(
-                                            module,
+                                    if mergeable.contains(&module) {
+                                        let mergeable_module = ResolvedVc::try_downcast::<
+                                            Box<dyn MergeableModule>,
+                                        >(
+                                            module
                                         )
                                         .context(
                                             "found mergeable module which is not a MergeableModule",
                                         )?;
-                                    match chunk_lists.entry(bitmap) {
-                                        Entry::Vacant(e) => {
-                                            // New list, insert the module
-                                            let idx = lists.len();
-                                            e.insert(idx);
-                                            lists.push(vec![mergeable_module]);
-                                            lists_reverse_indices
-                                                .entry(mergeable_module)
-                                                .or_default()
-                                                .insert(ListOccurrence {
-                                                    chunk_group: chunk_group_idx,
-                                                    list: idx,
-                                                    entry: 0,
-                                                });
-                                        }
-                                        Entry::Occupied(e) => {
-                                            let list_idx = *e.get();
-                                            let list = &mut lists[list_idx];
-                                            list.push(mergeable_module);
-                                            lists_reverse_indices
-                                                .entry(mergeable_module)
-                                                .or_default()
-                                                .insert(ListOccurrence {
-                                                    chunk_group: chunk_group_idx,
-                                                    list: list_idx,
-                                                    entry: list.len() - 1,
-                                                });
+                                        match trace_lists.entry(bitmap) {
+                                            Entry::Vacant(e) => {
+                                                // New list, insert the module
+                                                let idx = lists.len();
+                                                e.insert(idx);
+                                                lists.push(vec![mergeable_module]);
+                                                lists_reverse_indices
+                                                    .entry(mergeable_module)
+                                                    .or_default()
+                                                    .insert(ListOccurrence {
+                                                        chunk_group: chunk_group_idx,
+                                                        list: idx,
+                                                        entry: 0,
+                                                    });
+                                            }
+                                            Entry::Occupied(e) => {
+                                                let list_idx = *e.get();
+                                                let list = &mut lists[list_idx];
+                                                list.push(mergeable_module);
+                                                lists_reverse_indices
+                                                    .entry(mergeable_module)
+                                                    .or_default()
+                                                    .insert(ListOccurrence {
+                                                        chunk_group: chunk_group_idx,
+                                                        list: list_idx,
+                                                        entry: list.len() - 1,
+                                                    });
+                                            }
                                         }
                                     }
-                                }
 
-                                if let Some((parent, _)) = parent_info {
-                                    let same_bitmap = bitmap_id(parent)? == bitmap;
+                                    if let Some((parent, _)) = parent_info {
+                                        let same_bitmap = bitmap_id(parent)? == bitmap;
 
-                                    if same_bitmap {
-                                        intra_group_references_rev
-                                            .entry(module)
-                                            .or_default()
-                                            .insert(parent);
+                                        if same_bitmap {
+                                            intra_group_references_rev
+                                                .entry(module)
+                                                .or_default()
+                                                .insert(parent);
+                                        }
                                     }
-                                }
-                                Ok(())
-                            },
-                            false,
-                            false,
+                                    Ok(())
+                                },
+                                false,
+                                false,
+                            )
+                        };
+
+                        collect_trace(
+                            Either::Left(chunk_group.entries()),
+                            &mut non_hoisted_entries,
                         )?;
+                        // Visit the entries separately, they might each have different module
+                        // execution orderings.
+                        let mut next_entry = 0;
+                        while let Some(&entry) = non_hoisted_entries.get_index(next_entry) {
+                            next_entry += 1;
+                            collect_trace(
+                                Either::Right(std::iter::once(entry)),
+                                &mut non_hoisted_entries,
+                            )?;
+                        }
 
                         list_lists.push(lists);
                     }
@@ -552,7 +603,7 @@ pub async fn compute_merged_modules(module_graph: Vc<ModuleGraph>) -> Result<Vc<
             drop(span);
             let _span = tracing::info_span!("merging chunk group lists").entered();
 
-            lists = vec![Default::default(); chunk_group_info.chunk_groups.len() + 1];
+            lists = vec![Default::default(); all_chunk_groups.len() + 1];
             LISTS_COMMON_IDX = result.len();
             let mut reverse_index_parts = Vec::with_capacity(result.len());
             let mut intra_group_references_rev_parts = Vec::with_capacity(result.len());
@@ -821,8 +872,8 @@ pub async fn compute_merged_modules(module_graph: Vc<ModuleGraph>) -> Result<Vc<
                             .get(&ResolvedVc::upcast(**m))
                             .is_none_or(|refs| refs.is_disjoint(&list_set))
                     })
-                    .map(|m| **m)
-                    .collect::<Vec<_>>();
+                    .copied()
+                    .collect::<Box<[_]>>();
                 debug_assert_ne!(entry_points.len(), 0);
 
                 let list_exposed = list
@@ -839,7 +890,7 @@ pub async fn compute_merged_modules(module_graph: Vc<ModuleGraph>) -> Result<Vc<
                             },
                         )
                     })
-                    .collect::<Vec<_>>();
+                    .collect::<Box<[_]>>();
 
                 let entry = *list.last().unwrap();
                 let result = entry
