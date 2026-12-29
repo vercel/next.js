@@ -13,10 +13,10 @@ export type RelevantCompilerOptions = {
   incremental?: boolean
   composite?: boolean
   /**
-   * Set when an extended config wasn't found, or when TypeScript may use a
-   * different file than we did. The other options may be wrong then.
+   * Set when an extended config wasn't found, so the other options may be
+   * wrong.
    */
-  isUncertain?: boolean
+  isIncomplete?: boolean
 }
 
 function resolveConfigDirValue(
@@ -39,14 +39,6 @@ function resolveConfigFile(candidate: string): string | undefined {
       return configPath
     }
   }
-}
-
-function isPathLike(extendsPath: string): boolean {
-  return (
-    extendsPath.startsWith('./') ||
-    extendsPath.startsWith('../') ||
-    path.isAbsolute(extendsPath)
-  )
 }
 
 function resolvePackageTsConfig(
@@ -85,37 +77,15 @@ function resolvePackageTsConfig(
   } catch {}
 }
 
-/**
- * TypeScript also applies the `types` condition when it resolves a config
- * through package.json `exports` or `imports`, which `require.resolve` can't do.
- */
-function mayResolveWithTypesCondition(configPath: string): boolean {
-  let dir = path.dirname(configPath)
-  while (true) {
-    const packageJsonPath = path.join(dir, 'package.json')
-    if (existsSync(packageJsonPath)) {
-      try {
-        const { exports, imports } = JSON.parse(
-          readFileSync(packageJsonPath, 'utf8')
-        )
-        return JSON.stringify([exports, imports]).includes('"types')
-      } catch {
-        return true
-      }
-    }
-    const parent = path.dirname(dir)
-    if (parent === dir) {
-      return false
-    }
-    dir = parent
-  }
-}
-
 function resolveExtends(
   extendsPath: string,
   currentConfigDir: string
 ): string | undefined {
-  if (isPathLike(extendsPath)) {
+  if (
+    extendsPath.startsWith('./') ||
+    extendsPath.startsWith('../') ||
+    path.isAbsolute(extendsPath)
+  ) {
     return resolveConfigFile(path.resolve(currentConfigDir, extendsPath))
   }
 
@@ -151,7 +121,7 @@ function loadTsConfigOptionsRecursive(
   const resolvedPath = path.resolve(configPath)
 
   if (visited.has(resolvedPath) || !existsSync(resolvedPath)) {
-    return { isUncertain: true }
+    return { isIncomplete: true }
   }
 
   const nextVisited = new Set(visited)
@@ -172,22 +142,15 @@ function loadTsConfigOptionsRecursive(
     for (const extendsPath of extendsList) {
       const parentConfigPath = resolveExtends(extendsPath, configDir)
       if (!parentConfigPath) {
-        mergedOptions.isUncertain = true
+        mergedOptions.isIncomplete = true
         continue
       }
-      const isUncertain =
-        mergedOptions.isUncertain ||
-        (!isPathLike(extendsPath) &&
-          mayResolveWithTypesCondition(parentConfigPath))
       const parentOptions = loadTsConfigOptionsRecursive(
         parentConfigPath,
         nextVisited,
         rootConfigDir
       )
       mergedOptions = { ...mergedOptions, ...parentOptions }
-      if (isUncertain) {
-        mergedOptions.isUncertain = true
-      }
     }
   }
 

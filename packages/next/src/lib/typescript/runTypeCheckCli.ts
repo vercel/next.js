@@ -10,7 +10,7 @@ import {
 
 /**
  * Reads the config in this process, because asking `tsc` for it means running
- * it twice. Only asks `tsc` when we can't tell which files the config extends.
+ * it twice. Only asks `tsc` when we can't find a config that it extends.
  */
 async function isIncremental(options: {
   baseDir: string
@@ -18,10 +18,10 @@ async function isIncremental(options: {
   tscPath: string
 }): Promise<boolean> {
   try {
-    const { incremental, composite, isUncertain } = loadTsConfigOptions(
+    const { incremental, composite, isIncomplete } = loadTsConfigOptions(
       options.tsConfigPath
     )
-    if (!isUncertain) {
+    if (!isIncomplete) {
       return Boolean(incremental || composite)
     }
   } catch {

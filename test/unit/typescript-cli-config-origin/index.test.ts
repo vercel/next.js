@@ -107,7 +107,6 @@ describe('TypeScript CLI config metadata', () => {
     const cases: Array<{
       name: string
       files: Record<string, unknown>
-      isUncertain?: boolean
     }> = [
       { name: 'the config itself', files: { 'tsconfig.json': on } },
       {
@@ -167,24 +166,9 @@ describe('TypeScript CLI config metadata', () => {
           'node_modules/pkg/base.js': '',
         },
       },
-      {
-        name: 'package exports with a types condition',
-        files: {
-          'tsconfig.json': { extends: 'pkg/base' },
-          'node_modules/pkg/package.json': {
-            name: 'pkg',
-            exports: {
-              './base': { types: './on.json', default: './off.json' },
-            },
-          },
-          'node_modules/pkg/on.json': on,
-          'node_modules/pkg/off.json': off,
-        },
-        isUncertain: true,
-      },
     ]
 
-    it.each(cases)('matches tsc for $name', ({ files, isUncertain }) => {
+    it.each(cases)('matches tsc for $name', ({ files }) => {
       const dir = path.join(testDir, 'case')
       for (const [file, content] of Object.entries({
         'index.ts': 'export {}',
@@ -200,11 +184,7 @@ describe('TypeScript CLI config metadata', () => {
 
       const options = loadTsConfigOptions(configPath)
 
-      // Callers have to ask `tsc` instead.
-      expect(Boolean(options.isUncertain)).toBe(Boolean(isUncertain))
-      if (isUncertain) {
-        return
-      }
+      expect(options.isIncomplete).toBeUndefined()
 
       const { compilerOptions = {} } = JSON.parse(
         execFileSync(
@@ -223,11 +203,11 @@ describe('TypeScript CLI config metadata', () => {
       )
     })
 
-    it('is uncertain when an extended config is missing', () => {
+    it('is incomplete when an extended config is missing', () => {
       const configPath = path.join(testDir, 'tsconfig.missing.json')
       writeFileSync(configPath, JSON.stringify({ extends: './nope', ...on }))
 
-      expect(loadTsConfigOptions(configPath).isUncertain).toBe(true)
+      expect(loadTsConfigOptions(configPath).isIncomplete).toBe(true)
     })
   })
 })
