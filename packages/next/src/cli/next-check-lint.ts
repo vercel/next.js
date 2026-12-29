@@ -103,9 +103,9 @@ export function describeLint(lint: Lint): { summary: string; lines: string[] } {
     ]
       .filter(Boolean)
       .join(', ')
-      .concat('.')
-      .replace(/^\.$/, 'No errors or warnings.')
-      .replace(/^a /, 'A '),
+      .replace(/^$/, 'No errors or warnings')
+      .replace(/^a /, 'A ')
+      .concat(' in the project.'),
     lines: [
       ...list(errors, 'Error'),
       ...list(warnings, 'Warning'),
