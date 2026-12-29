@@ -265,7 +265,7 @@ With `--json`, the result is a single JSON object:
 | `routes[].rendering`       | `static`, `partial-prerender` or `dynamic`.                                                                                                                   |
 | `routes[].errors[].source` | `browser` for an error only the browser showed.                                                                                                               |
 | `routes[].warnings[]`      | Console warnings from the browser.                                                                                                                            |
-| `routes[].browser`         | `true` when the page was loaded in a browser.                                                                                                                 |
+| `routes[].browser`         | `true` when the page was loaded in a browser. One that fails on the server is not loaded.                                                                     |
 | `buildErrors[]`            | Compilation errors of the routes compiled so far.                                                                                                             |
 | `configErrors[]`           | Warnings about `next.config`.                                                                                                                                 |
 | `otherErrors[]`            | Server errors that belong to no request.                                                                                                                      |
