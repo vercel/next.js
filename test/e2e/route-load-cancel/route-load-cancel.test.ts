@@ -32,13 +32,13 @@ describe('route-load-cancel', () => {
       const router = window.next.router
       await router.push('/')
 
+      const errors = []
+      router.events.on('routeChangeError', (_err, url) => errors.push(url))
+
       const overlapping = await Promise.all([
         router.replace('/?a=1', undefined, { shallow: true }),
         router.replace('/?a=2', undefined, { shallow: true }),
       ])
-
-      const errors = []
-      router.events.on('routeChangeError', (_err, url) => errors.push(url))
 
       const later = [await router.push('/page2'), await router.push('/')]
       return { overlapping, later, errors }
@@ -47,7 +47,7 @@ describe('route-load-cancel', () => {
     expect(result).toEqual({
       overlapping: [false, true],
       later: [true, true],
-      errors: [],
+      errors: ['/?a=1'],
     })
   })
 })
