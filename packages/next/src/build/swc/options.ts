@@ -17,7 +17,7 @@ const nextDistPath = new RegExp(
 )
 
 const nextDistEsmClientFiles = new RegExp(
-  `${escapeStringRegexp(nextDirname)}[\\/]dist[\\/]client[\\/](?:flight-client-decoder|components[\\/]router-reducer[\\/]router-reducer)\\.js$`
+  `${escapeStringRegexp(nextDirname)}[\\/]dist[\\/]client[\\/](?:flight-client-decoder|components[\\/]router-reducer[\\/]load-server-action-reducer)\\.js$`
 )
 
 const nodeModulesPath = /[\\/]node_modules[\\/]/

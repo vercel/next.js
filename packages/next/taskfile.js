@@ -2514,7 +2514,7 @@ export async function next_compile(task, opts) {
       'client',
       'client_esm',
       'client_flight_decoder',
-      'client_router_reducer',
+      'client_load_server_action_reducer',
       'diagnostics',
       'telemetry',
       'trace',
@@ -2709,7 +2709,7 @@ export async function nextbuildjest(task, opts) {
 
 const clientEsmOnlyFiles = [
   'src/client/flight-client-decoder.ts',
-  'src/client/components/router-reducer/router-reducer.ts',
+  'src/client/components/router-reducer/load-server-action-reducer.ts',
 ]
 
 export async function client(task, opts) {
@@ -2730,7 +2730,7 @@ export async function client_esm(task, opts) {
     .target('dist/esm/client')
 }
 
-// Keep these client entrypoints as ESM in both dist/client and dist/esm/client
+// Keep these client leaf modules as ESM in both dist/client and dist/esm/client
 // so bundlers can tree-shake unused Flight encoder exports (`encodeReply`) and
 // preserve dynamic `import()` code-splitting for `server-action-reducer`.
 export async function client_flight_decoder(task, opts) {
@@ -2741,9 +2741,11 @@ export async function client_flight_decoder(task, opts) {
     .target('dist/esm/client')
 }
 
-export async function client_router_reducer(task, opts) {
+export async function client_load_server_action_reducer(task, opts) {
   await task
-    .source('src/client/components/router-reducer/router-reducer.+(ts)')
+    .source(
+      'src/client/components/router-reducer/load-server-action-reducer.+(ts)'
+    )
     .swc('client', { dev: opts.dev, esm: true })
     .target('dist/client/components/router-reducer')
     .target('dist/esm/client/components/router-reducer')
@@ -2975,7 +2977,7 @@ export default async function (task) {
   await task.watch('src/client', 'client', opts)
   await task.watch('src/client', 'client_esm', opts)
   await task.watch('src/client', 'client_flight_decoder', opts)
-  await task.watch('src/client', 'client_router_reducer', opts)
+  await task.watch('src/client', 'client_load_server_action_reducer', opts)
   await task.watch('src/diagnostics', 'diagnostics', opts)
   await task.watch('src/lib', 'lib', opts)
   await task.watch('src/lib', 'lib_esm', opts)
