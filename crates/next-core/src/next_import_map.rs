@@ -191,6 +191,15 @@ pub async fn get_next_client_import_map(
             } else {
                 ""
             };
+            // Keep the Flight client decoder on the server's experimental channel whenever
+            // server-only experimental flags (such as `taint` or `blockingSSR`) enable the
+            // experimental Flight server encoder so experimental Flight wire tags (e.g. `$y`
+            // ledger totals and `$H` server object references) round-trip without data loss.
+            let flight_channel = if *next_config.use_react_experimental().await? {
+                "-experimental"
+            } else {
+                ""
+            };
 
             import_map.insert_exact_alias(
                 rcstr!("react"),
@@ -217,21 +226,21 @@ pub async fn get_next_client_import_map(
                 rcstr!("react-dom/static"),
                 request_to_import_mapping(
                     app_dir.clone(),
-                    rcstr!("next/dist/compiled/react-dom-experimental/static"),
+                    format!("next/dist/compiled/react-dom{react_channel}/static").into(),
                 ),
             );
             import_map.insert_exact_alias(
                 rcstr!("react-dom/static.edge"),
                 request_to_import_mapping(
                     app_dir.clone(),
-                    rcstr!("next/dist/compiled/react-dom-experimental/static.edge"),
+                    format!("next/dist/compiled/react-dom{react_channel}/static.edge").into(),
                 ),
             );
             import_map.insert_exact_alias(
                 rcstr!("react-dom/static.browser"),
                 request_to_import_mapping(
                     app_dir.clone(),
-                    rcstr!("next/dist/compiled/react-dom-experimental/static.browser"),
+                    format!("next/dist/compiled/react-dom{react_channel}/static.browser").into(),
                 ),
             );
             let react_client_package = get_react_client_package(next_config).await?;
@@ -258,7 +267,7 @@ pub async fn get_next_client_import_map(
                 rcstr!("react-server-dom-turbopack/"),
                 request_to_import_mapping(
                     app_dir.clone(),
-                    format!("next/dist/compiled/react-server-dom-turbopack{react_channel}/*")
+                    format!("next/dist/compiled/react-server-dom-turbopack{flight_channel}/*")
                         .into(),
                 ),
             );

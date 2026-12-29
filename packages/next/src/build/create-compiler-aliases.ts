@@ -402,11 +402,13 @@ export function createVendoredReactAliases(
     isBrowser,
     isEdgeServer,
     reactProductionProfiling,
+    flightChannel = bundledReactChannel,
   }: {
     layer: WebpackLayerName
     isBrowser: boolean
     isEdgeServer: boolean
     reactProductionProfiling: boolean
+    flightChannel?: BundledReactChannel
   }
 ): CompilerAliases {
   const environmentCondition = isBrowser
@@ -442,10 +444,10 @@ export function createVendoredReactAliases(
       'react-dom/static.browser$':             /* ✅ */ `next/dist/compiled/react-dom${bundledReactChannel}/static.browser`,
       'react-dom/static.edge$':                /* ✅ */ `next/dist/compiled/react-dom${bundledReactChannel}/static.edge`,
       // file:///./../compiled/react-server-dom-webpack/package.json
-      'react-server-dom-webpack/client$':      /* ✅ */ `next/dist/compiled/react-server-dom-webpack${bundledReactChannel}/client.browser`,
-      'react-server-dom-webpack/server$':      /* ❌ */ `next/dist/compiled/react-server-dom-webpack${bundledReactChannel}/server.browser`,
-      'react-server-dom-webpack/server.node$': /* ❌ */ `next/dist/compiled/react-server-dom-webpack${bundledReactChannel}/server.node`,
-      'react-server-dom-webpack/static$':      /* ❌ */ `next/dist/compiled/react-server-dom-webpack${bundledReactChannel}/static.browser`,
+      'react-server-dom-webpack/client$':      /* ✅ */ `next/dist/compiled/react-server-dom-webpack${flightChannel}/client.browser`,
+      'react-server-dom-webpack/server$':      /* ❌ */ `next/dist/compiled/react-server-dom-webpack${flightChannel}/server.browser`,
+      'react-server-dom-webpack/server.node$': /* ❌ */ `next/dist/compiled/react-server-dom-webpack${flightChannel}/server.node`,
+      'react-server-dom-webpack/static$':      /* ❌ */ `next/dist/compiled/react-server-dom-webpack${flightChannel}/static.browser`,
     }
   } else if (
     environmentCondition === 'browser' &&
@@ -469,10 +471,10 @@ export function createVendoredReactAliases(
       'react-dom/static.browser$':             /* ❌ */ `next/dist/compiled/react-dom${bundledReactChannel}/static.browser`,
       'react-dom/static.edge$':                /* ❌ */ `next/dist/compiled/react-dom${bundledReactChannel}/static.edge`,
       // file:///./../compiled/react-server-dom-webpack/package.json
-      'react-server-dom-webpack/client$':      /* ✅ */ `next/dist/compiled/react-server-dom-webpack${bundledReactChannel}/client.browser`,
-      'react-server-dom-webpack/server$':      /* ✅ */ `next/dist/compiled/react-server-dom-webpack${bundledReactChannel}/server.browser`,
-      'react-server-dom-webpack/server.node$': /* ❌ */ `next/dist/compiled/react-server-dom-webpack${bundledReactChannel}/server.node`,
-      'react-server-dom-webpack/static$':      /* ✅ */ `next/dist/compiled/react-server-dom-webpack${bundledReactChannel}/static.browser`,
+      'react-server-dom-webpack/client$':      /* ✅ */ `next/dist/compiled/react-server-dom-webpack${flightChannel}/client.browser`,
+      'react-server-dom-webpack/server$':      /* ✅ */ `next/dist/compiled/react-server-dom-webpack${flightChannel}/server.browser`,
+      'react-server-dom-webpack/server.node$': /* ❌ */ `next/dist/compiled/react-server-dom-webpack${flightChannel}/server.node`,
+      'react-server-dom-webpack/static$':      /* ✅ */ `next/dist/compiled/react-server-dom-webpack${flightChannel}/static.browser`,
     }
   } else if (environmentCondition === 'nodejs' && reactCondition === 'client') {
     // prettier-ignore

@@ -417,13 +417,14 @@ export default async function getBaseWebpackConfig(
 
   const hasAppDir = !!appDir
   const disableOptimizedLoading = true
-  const bundledReactChannel = (
-    isClient
-      ? needsExperimentalReactClient(config)
-      : needsExperimentalReact(config)
-  )
+  const bundledFlightChannel = needsExperimentalReact(config)
     ? '-experimental'
     : ''
+  const bundledReactChannel = isClient
+    ? needsExperimentalReactClient(config)
+      ? '-experimental'
+      : ''
+    : bundledFlightChannel
 
   const reactProductionProfiling = config.reactProductionProfiling ?? false
 
@@ -1687,6 +1688,7 @@ export default async function getBaseWebpackConfig(
                     layer: WEBPACK_LAYERS.appPagesBrowser,
                     isBrowser: isClient,
                     isEdgeServer,
+                    flightChannel: bundledFlightChannel,
                   }),
                 },
               },
@@ -2726,6 +2728,7 @@ export default async function getBaseWebpackConfig(
             layer,
             isBrowser: isClient,
             isEdgeServer,
+            flightChannel: bundledFlightChannel,
           }),
         },
       })),
