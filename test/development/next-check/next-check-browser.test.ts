@@ -56,7 +56,8 @@ describe('next check browser', () => {
       warnings: [expect.stringContaining('Warned in the browser')],
     })
     expect(route('/streaming')).toMatchObject({ errors: [], warnings: [] })
-    // A server error is reported once, not again from the browser.
+    // The server says why it fails: it is not opened in the browser as well.
+    expect(route('/throws')).not.toHaveProperty('browser')
     expect(route('/throws').errors).toEqual([
       expect.objectContaining({
         name: 'Error',
