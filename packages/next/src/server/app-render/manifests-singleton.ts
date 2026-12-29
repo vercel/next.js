@@ -1,6 +1,7 @@
 import type { ActionManifest } from '../../build/webpack/plugins/flight-client-entry-plugin'
 import type { ClientReferenceManifest } from '../../build/webpack/plugins/flight-manifest-plugin'
 import type { DeepReadonly } from '../../shared/lib/deep-readonly'
+import { SERVER_ACTION_SUPPORT_MODULE } from '../../lib/constants'
 import { InvariantError } from '../../shared/lib/invariant-error'
 import { normalizeAppPath } from '../../shared/lib/router/utils/app-paths'
 import { pathHasPrefix } from '../../shared/lib/router/utils/path-has-prefix'
@@ -530,6 +531,49 @@ function getManifestsSingleton(): ManifestsSingleton {
  */
 export function getClientReferenceManifest(): DeepReadonly<ClientReferenceManifest> {
   return getManifestsSingleton().proxiedClientReferenceManifest
+}
+
+const serverActionSupportModules = new WeakMap<
+  DeepReadonly<ClientReferenceManifest>,
+  string | null
+>()
+
+/**
+ * Returns the client reference ID of the module that supports calling Server
+ * Actions, or null if the current route doesn't include it. Unlike a lookup in
+ * `getClientReferenceManifest()`, this never falls back to the manifests of
+ * other routes in development.
+ */
+export function getServerActionSupportModule(): string | null {
+  const workStore = workAsyncStorage.getStore()
+
+  if (!workStore) {
+    throw new InvariantError(
+      'Cannot look up the Server Action support without a work store.'
+    )
+  }
+
+  const manifest = getManifestsSingleton().clientReferenceManifestsPerRoute.get(
+    workStore.route
+  )?.clientReferenceManifest
+
+  if (!manifest) {
+    return null
+  }
+
+  let id = serverActionSupportModules.get(manifest)
+  if (id === undefined) {
+    id =
+      Object.keys(manifest.clientModules).find(
+        (key) =>
+          SERVER_ACTION_SUPPORT_MODULE.test(key) &&
+          // Webpack and Rspack also list modules that only other routes load.
+          // Those have no chunks.
+          manifest.clientModules[key].chunks.length > 0
+      ) ?? null
+    serverActionSupportModules.set(manifest, id)
+  }
+  return id
 }
 
 /**

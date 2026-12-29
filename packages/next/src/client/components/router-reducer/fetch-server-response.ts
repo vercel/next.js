@@ -29,7 +29,7 @@ import {
   NEXT_HTML_REQUEST_ID_HEADER,
   NEXT_REQUEST_ID_HEADER,
 } from '../app-router-headers'
-import { callServer } from '../../app-call-server'
+import { callServer } from '../../call-server-registry'
 import { findSourceMapURL } from '../../app-find-source-map-url'
 import { prepareFlightRouterStateForRequest } from '../../flight-data-helpers'
 import type { PartialTransportData } from '../../../shared/lib/rsc-transport'

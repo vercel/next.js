@@ -14,6 +14,7 @@ import {
   getEntryKey,
 } from '../../../server/dev/on-demand-entry-handler'
 import {
+  SERVER_ACTION_SUPPORT_MODULE,
   WEBPACK_LAYERS,
   WEBPACK_RESOURCE_QUERIES,
 } from '../../../lib/constants'
@@ -139,6 +140,10 @@ const pluginState = getProxiedPluginState({
       client?: ModuleInfo
     }
   },
+
+  // Whether the server modules of an entry register any server references, so
+  // that its client bundle includes the support for calling them.
+  serverActionSupportEntries: {} as { [entryName: string]: boolean },
 
   ssrModules: {} as { [ssrModuleId: string]: ModuleInfo },
   edgeSsrModules: {} as { [ssrModuleId: string]: ModuleInfo },
@@ -486,6 +491,13 @@ export class FlightClientEntryPlugin {
           })
         }
       }
+
+      pluginState.serverActionSupportEntries[name] = clientEntriesToInject.some(
+        ({ clientComponentImports }) =>
+          Object.keys(clientComponentImports).some((resource) =>
+            SERVER_ACTION_SUPPORT_MODULE.test(resource)
+          )
+      )
 
       // Make sure CSS imports are deduplicated before injecting the client entry
       // and SSR modules.

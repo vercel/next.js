@@ -3,7 +3,7 @@
 // This file must be bundled in the app's client layer, it shouldn't be directly
 // imported by the server.
 
-export { callServer } from '../../../../client/app-call-server'
+export { callServer } from '../../../../client/components/server-action-support'
 export { findSourceMapURL } from '../../../../client/app-find-source-map-url'
 
 // A noop wrapper to let the Flight client create the server reference.

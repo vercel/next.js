@@ -5,6 +5,7 @@ import { getAssetQueryString } from './get-asset-query-string'
 import { encodeURIPath } from '../../shared/lib/encode-uri-path'
 import type { PreloadCallbacks } from './types'
 import { renderCssResource } from './render-css-resource'
+import { createServerActionSupport } from './server-action-support'
 const EMPTY_SET: ReadonlySet<never> = new Set()
 
 export function getLayerAssets({
@@ -95,5 +96,15 @@ export function getLayerAssets({
     scriptIndex++
   }
 
-  return styles.length || scripts.length ? [...styles, ...scripts] : null
+  // Rendered in every segment, because on a client navigation the outer segments
+  // may have been cached from a route without any actions.
+  const serverActionSupport = createServerActionSupport(ctx)
+
+  if (!styles.length && !scripts.length && serverActionSupport === null) {
+    return null
+  }
+
+  return serverActionSupport === null
+    ? [...styles, ...scripts]
+    : [...styles, ...scripts, serverActionSupport]
 }

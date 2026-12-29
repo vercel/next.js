@@ -5,6 +5,7 @@ export {
   decodeReply,
   decodeAction,
   decodeFormState,
+  registerClientReference,
 } from 'react-server-dom-webpack/server'
 
 // oxlint-disable-next-line import-js/no-extraneous-dependencies

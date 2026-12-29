@@ -16,7 +16,10 @@ import {
 import { relative } from 'path'
 import { getProxiedPluginState } from '../../build-context'
 
-import { WEBPACK_LAYERS } from '../../../lib/constants'
+import {
+  SERVER_ACTION_SUPPORT_MODULE,
+  WEBPACK_LAYERS,
+} from '../../../lib/constants'
 import { normalizePagePath } from '../../../shared/lib/page-path/normalize-page-path'
 import { CLIENT_STATIC_FILES_RUNTIME_MAIN_APP } from '../../../shared/lib/constants'
 import { getAssetTokenQuery } from '../../../shared/lib/deployment-id'
@@ -44,6 +47,8 @@ type ModuleId = string | number /*| null*/
 export type ManifestChunks = ReadonlyArray<string>
 
 const pluginState = getProxiedPluginState({
+  serverActionSupportEntries: {} as { [entryName: string]: boolean },
+
   ssrModules: {} as { [ssrModuleId: string]: ModuleInfo },
   edgeSsrModules: {} as { [ssrModuleId: string]: ModuleInfo },
 
@@ -595,6 +600,17 @@ export class ClientReferenceManifestPlugin {
             mergeManifest(mergedManifest, manifest)
           }
           group += (group ? '/' : '') + segment
+        }
+      }
+
+      // The merged manifests can contain the Server Action support of other
+      // routes. The renderer loads it if it's in the manifest, so it must only
+      // be there if this route itself needs it.
+      if (pluginState.serverActionSupportEntries[pageName] === false) {
+        for (const resource of Object.keys(mergedManifest.clientModules)) {
+          if (SERVER_ACTION_SUPPORT_MODULE.test(resource)) {
+            delete mergedManifest.clientModules[resource]
+          }
         }
       }
 

@@ -15,7 +15,7 @@ import {
   onCaughtError,
   onUncaughtError,
 } from './react-client-callbacks/error-boundary-callbacks'
-import { callServer } from './app-call-server'
+import { callServer } from './call-server-registry'
 import { findSourceMapURL } from './app-find-source-map-url'
 import {
   type AppRouterActionQueue,

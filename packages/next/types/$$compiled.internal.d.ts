@@ -208,6 +208,12 @@ declare module 'react-server-dom-webpack/server.edge' {
     exportName: string | null
   ): T
 
+  export function registerClientReference<T>(
+    proxyImplementation: T,
+    id: string,
+    exportName: string
+  ): T
+
   export function createClientModuleProxy(moduleId: string): unknown
 }
 
@@ -221,6 +227,7 @@ declare module 'react-server-dom-webpack/server.node' {
   export {
     createClientModuleProxy,
     decodeReplyFromAsyncIterable,
+    registerClientReference,
     registerServerReference,
     renderToReadableStream,
   } from 'react-server-dom-webpack/server.edge'

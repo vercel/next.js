@@ -2,7 +2,7 @@ import type {
   ActionFlightResponse,
   ActionResult,
 } from '../../../../shared/lib/app-router-types'
-import { callServer } from '../../../app-call-server'
+import { callServer } from '../../../call-server-registry'
 import { findSourceMapURL } from '../../../app-find-source-map-url'
 import {
   ACTION_HEADER,

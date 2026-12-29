@@ -75,6 +75,10 @@ export const RSC_CACHE_WRAPPER_ALIAS = 'private-next-rsc-cache-wrapper'
 export const RSC_DYNAMIC_IMPORT_WRAPPER_ALIAS =
   'private-next-rsc-track-dynamic-import'
 export const RSC_ACTION_ENCRYPTION_ALIAS = 'private-next-rsc-action-encryption'
+// Matches the client module that supports calling Server Actions, in the CJS or
+// the ESM build of Next.js, as a file path or as a Turbopack module path.
+export const SERVER_ACTION_SUPPORT_MODULE =
+  /[\\/]dist[\\/](?:esm[\\/])?client[\\/]components[\\/]server-action-support\.js$/
 export const RSC_ACTION_CLIENT_WRAPPER_ALIAS =
   'private-next-rsc-action-client-wrapper'
 
