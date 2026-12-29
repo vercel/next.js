@@ -294,4 +294,26 @@ export function registerLoadingScrollTests(
       expect(result).toEqual({ text: 'Dynamic hash target 2', top: 0 })
     })
   })
+
+  it('should scroll to the top once the page content suspended without a fallback appears', async () => {
+    const browser = await next.browser('/suspense-without-fallback')
+    await scrollLinkIntoView(browser, 'to-suspended-page')
+    await browser.eval(() => {
+      const counted = window as typeof window & { observers: number }
+      counted.observers = 0
+      window.ResizeObserver = class extends ResizeObserver {
+        constructor(callback: ResizeObserverCallback) {
+          super(callback)
+          counted.observers++
+        }
+      }
+    })
+
+    await browser.elementByCss('#to-suspended-page').click()
+    await browser.waitForElementByCss('#suspended-content')
+    await retry(async () => {
+      expect(await browser.eval('window.scrollY')).toBe(0)
+    })
+    expect(await browser.eval('window.observers')).toBeLessThan(10)
+  })
 }
