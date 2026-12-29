@@ -43,6 +43,23 @@ describe('next check', () => {
     }
   })
 
+  it('says what the server logged when a page failed before it ran', async () => {
+    await next.stop()
+    try {
+      const result = await next.runCommand([
+        'check',
+        'errors',
+        '/streaming?proxy-throws=1',
+      ])
+      expect(result.cliOutput).toMatch(
+        /The page failed before it ran\. The server's log has this from the same time: Error: the proxy could not read its settings \(.*next-development\.log\)/
+      )
+      expect(result.code).toBe(1)
+    } finally {
+      await next.start()
+    }
+  })
+
   it('reports the errors of each path given and exits with an error', async () => {
     const result = await next.runCommand([
       'check',
@@ -132,6 +149,38 @@ describe('next check', () => {
         validation: 'passed',
       },
     ])
+  })
+
+  it('says that the code does not compile, without the colors of the compiler', async () => {
+    const page = 'app/streaming/page.tsx'
+    await next.patchFile(
+      page,
+      (content) => `import './not-there'\n${content}`,
+      async () => {
+        const result = await next.runCommand([
+          'check',
+          'errors',
+          '/streaming',
+          '--json',
+        ])
+        const { routes, buildErrors } = JSON.parse(result.cliOutput)
+
+        expect(result.code).toBe(1)
+        expect(routes[0].errors).toEqual([
+          {
+            name: 'Error',
+            message: 'The page failed: the code does not compile.',
+          },
+        ])
+        expect(buildErrors).toEqual([
+          expect.stringContaining("Can't resolve './not-there'"),
+        ])
+        expect(buildErrors[0]).not.toContain('\u001b')
+      }
+    )
+    await retry(async () => {
+      expect((await next.fetch('/streaming')).status).toBe(200)
+    })
   })
 
   it('checks one route and reports it as JSON', async () => {
@@ -463,7 +512,7 @@ describe('next check', () => {
       /^\/feed {2}405\. Not checked: it answers 405 to a GET request/m
     )
     expect(result.cliOutput).toMatch(
-      /^Checked 1 of 3 pages\. Not checked: \/moved, \/feed\. No errors or warnings\./m
+      /^Checked 1 of 3 pages\. Not checked: \/moved, \/feed\. Warnings: config\./m
     )
   })
 

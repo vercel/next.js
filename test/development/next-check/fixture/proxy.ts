@@ -12,6 +12,9 @@ export function proxy(request: NextRequest) {
       ? NextResponse.next()
       : NextResponse.redirect(new URL('/streaming', request.url))
   }
+  if (request.nextUrl.searchParams.has('proxy-throws')) {
+    throw new Error('the proxy could not read its settings')
+  }
   if (!request.nextUrl.searchParams.has('bypass')) return NextResponse.next()
 
   const headers = new Headers(request.headers)
