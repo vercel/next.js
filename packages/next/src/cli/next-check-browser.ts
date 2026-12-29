@@ -34,8 +34,9 @@ export function launchBrowser(executable: string) {
       '--no-first-run',
       '--no-default-browser-check',
       '--disable-gpu',
-      // Several pages load at once, and each has to paint as if it was the one
-      // in front: a page in the background shows nothing and moves nothing.
+      // While a computer's display is off, some versions of Chromium stop
+      // drawing after one frame: nothing would be seen to move.
+      '--disable-frame-rate-limit',
       '--use-mock-keychain',
       '--password-store=basic',
       '--user-data-dir=' + profile,
