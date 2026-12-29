@@ -1,3 +1,5 @@
+'use turbopack: no side effects'
+
 type OgModule = typeof import('next/dist/compiled/@vercel/og')
 
 function importModule(): Promise<

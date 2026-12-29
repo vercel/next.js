@@ -1,4 +1,5 @@
 'use client'
+'use turbopack: no side effects'
 
 import React, { useContext } from 'react'
 

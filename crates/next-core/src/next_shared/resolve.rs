@@ -1,5 +1,6 @@
 use anyhow::Result;
 use async_trait::async_trait;
+use indoc::formatdoc;
 use turbo_rcstr::{RcStr, rcstr};
 use turbo_tasks::{ResolvedVc, Vc};
 use turbo_tasks_fs::{
@@ -257,12 +258,99 @@ impl AfterResolvePlugin for NextSharedRuntimeResolvePlugin {
     }
 }
 
+/// Subdirectories under `next/dist/` whose browser modules have ESM counterparts under
+/// `next/dist/esm/` and must be canonicalized so singletons never split across CJS and ESM.
+const CLIENT_ESM_ELIGIBLE_DIRS: &[&str] = &[
+    "api/",
+    "client/",
+    "shared/",
+    "lib/",
+    "pages/",
+    "next-devtools/userspace/",
+    "next-devtools/shared/",
+];
+
+/// Public default-export entrypoints under `next/dist/{,esm/}` that need a virtual CommonJS
+/// compatibility bridge when targeted by `require(...)`.
+const CJS_DEFAULT_INTEROP_SUBPATHS: &[&str] = &[
+    "api/link.js",
+    "client/link.js",
+    "client/app-dir/link.js",
+    "api/router.js",
+    "client/router.js",
+    "client/with-router.js",
+    "api/image.js",
+    "shared/lib/image-external.js",
+    "client/legacy/image.js",
+    "api/head.js",
+    "shared/lib/head.js",
+    "client/components/noop-head.js",
+    "api/script.js",
+    "client/script.js",
+    "api/dynamic.js",
+    "api/app-dynamic.js",
+    "shared/lib/dynamic.js",
+    "shared/lib/app-dynamic.js",
+    "api/form.js",
+    "client/form.js",
+    "client/app-dir/form.js",
+    "api/error.js",
+    "pages/_error.js",
+    "api/app.js",
+    "pages/_app.js",
+];
+
+fn is_client_esm_eligible_subpath(subpath: &str) -> bool {
+    CLIENT_ESM_ELIGIBLE_DIRS
+        .iter()
+        .any(|dir| subpath.starts_with(dir))
+}
+
+fn is_cjs_default_interop_subpath(subpath: &str) -> bool {
+    CJS_DEFAULT_INTEROP_SUBPATHS.contains(&subpath)
+}
+
+fn client_esm_resolve_glob() -> RcStr {
+    let mut patterns =
+        Vec::with_capacity(CLIENT_ESM_ELIGIBLE_DIRS.len() + CJS_DEFAULT_INTEROP_SUBPATHS.len());
+    for dir in CLIENT_ESM_ELIGIBLE_DIRS {
+        patterns.push(format!("{dir}**/*.js"));
+    }
+    for subpath in CJS_DEFAULT_INTEROP_SUBPATHS {
+        patterns.push(format!("esm/{subpath}"));
+    }
+    format!("**/next/dist/{{{}}}", patterns.join(",")).into()
+}
+
+/// If `path` points to an eligible non-ESM file under `next_package_dist` (`next/dist/...`),
+/// returns its `next/dist/esm/...` counterpart when that file exists on disk.
+///
+/// Checking existence avoids turning a valid non-ESM file (e.g. non-JS assets or files only
+/// emitted under `dist/`) into a not-found error on a remapped path.
+pub(crate) async fn client_esm_counterpart(
+    next_package_dist: &FileSystemPath,
+    path: &FileSystemPath,
+) -> Result<Option<FileSystemPath>> {
+    let Some(rest) = next_package_dist.get_path_to(path) else {
+        return Ok(None);
+    };
+    if rest.starts_with("esm/") || !is_client_esm_eligible_subpath(rest) {
+        return Ok(None);
+    }
+    let candidate = next_package_dist.join(&format!("esm/{rest}"))?;
+    if matches!(*candidate.get_type().await?, FileSystemEntryType::File) {
+        Ok(Some(candidate))
+    } else {
+        Ok(None)
+    }
+}
+
 /// Client-side canonicalization and CommonJS default-export bridge plugin.
 ///
-/// 1. Canonicalizes any browser import landing on
-///    `next/dist/{api,client,shared,lib,pages,next-devtools/{userspace,shared}}/**/*.js` to its
-///    `next/dist/esm/...` counterpart so `*.shared-runtime.js` React Contexts, `singletonRouter`,
-///    and dev overlay/devtools modules never split across dual CJS/ESM module instances.
+/// 1. Canonicalizes any browser import landing on an eligible `next/dist/...` directory (see
+///    [`CLIENT_ESM_ELIGIBLE_DIRS`]) to its `next/dist/esm/...` counterpart so `*.shared-runtime.js`
+///    React Contexts, `singletonRouter`, and dev overlay/devtools modules never split across dual
+///    CJS/ESM module instances.
 /// 2. For CommonJS `require(...)` callers targeting public default-export entrypoints (e.g.
 ///    `require('next/link')`, `require('next/router')`), returns a tiny virtual CJS-compat bridge
 ///    that requires the exact same canonical ESM module and attaches named-export descriptors onto
@@ -271,108 +359,61 @@ impl AfterResolvePlugin for NextSharedRuntimeResolvePlugin {
 #[turbo_tasks::value]
 pub(crate) struct NextClientEsmResolvePlugin {
     condition: ResolvedVc<AfterResolvePluginCondition>,
-    next_package: FileSystemPath,
+    next_package_dist: FileSystemPath,
 }
 
 #[turbo_tasks::value_impl]
 impl NextClientEsmResolvePlugin {
     #[turbo_tasks::function]
     pub async fn new(next_package: FileSystemPath) -> Result<Vc<Self>> {
-        // Match all non-ESM
-        // `next/dist/{api,client,shared,lib,pages,next-devtools/{userspace,shared}}/**/*.js` so
-        // they are canonicalized to `next/dist/esm/`, plus only the public default-export
-        // entrypoints already under `next/dist/esm/` that may need a virtual CJS-compat bridge
-        // when targeted by `require(...)`. Avoiding a blanket `next/dist/esm/**/*.js` glob keeps
-        // internal ESM-to-ESM imports inside Next.js from invoking this plugin at all.
+        // Match all non-ESM eligible `next/dist/.../**/*.js` files so they are canonicalized to
+        // `next/dist/esm/`, plus only the public default-export entrypoints already under
+        // `next/dist/esm/` that may need a virtual CJS-compat bridge when targeted by
+        // `require(...)`. Avoiding a blanket `next/dist/esm/**/*.js` glob keeps internal
+        // ESM-to-ESM imports inside Next.js from invoking this plugin at all.
         let condition = AfterResolvePluginCondition::new_with_glob(
             None,
-            Glob::new(
-                RcStr::from(concat!(
-                    "**/next/dist/{{api,client,shared,lib,pages,",
-                    "next-devtools/{userspace,shared}}/**/*.js,",
-                    "esm/{api/{link,router,image,head,script,dynamic,app-dynamic,form,error,app},",
-                    "client/{link,app-dir/link,router,with-router,legacy/image,",
-                    "components/noop-head,script,form,app-dir/form},",
-                    "shared/lib/{image-external,head,dynamic,app-dynamic},",
-                    "pages/{_error,_app}}.js}",
-                )),
-                GlobOptions::default(),
-            ),
+            Glob::new(client_esm_resolve_glob(), GlobOptions::default()),
         )
         .to_resolved()
         .await?;
+        let next_package_dist = next_package.join("dist")?;
         Ok(NextClientEsmResolvePlugin {
             condition,
-            next_package,
+            next_package_dist,
         }
         .cell())
     }
 }
 
-fn is_cjs_default_interop_subpath(subpath: &str) -> bool {
-    matches!(
-        subpath,
-        "api/link.js"
-            | "client/link.js"
-            | "client/app-dir/link.js"
-            | "api/router.js"
-            | "client/router.js"
-            | "client/with-router.js"
-            | "api/image.js"
-            | "shared/lib/image-external.js"
-            | "client/legacy/image.js"
-            | "api/head.js"
-            | "shared/lib/head.js"
-            | "client/components/noop-head.js"
-            | "api/script.js"
-            | "client/script.js"
-            | "api/dynamic.js"
-            | "api/app-dynamic.js"
-            | "shared/lib/dynamic.js"
-            | "shared/lib/app-dynamic.js"
-            | "api/form.js"
-            | "client/form.js"
-            | "client/app-dir/form.js"
-            | "api/error.js"
-            | "pages/_error.js"
-            | "api/app.js"
-            | "pages/_app.js"
-    )
-}
-
 /// Checks whether `lookup_path` (which is the issuer's parent directory) lies inside a
 /// server/build-only Next.js internal directory (e.g. `next/dist/server` or
 /// `next/dist/server/api-utils`).
-fn is_excluded_server_issuer(lookup_path: &FileSystemPath, next_package: &FileSystemPath) -> bool {
-    let Some(rel) = next_package.get_path_to(lookup_path) else {
-        return false;
-    };
-    let Some(rest) = rel.strip_prefix("dist/") else {
+fn is_excluded_server_issuer(
+    lookup_path: &FileSystemPath,
+    next_package_dist: &FileSystemPath,
+) -> bool {
+    let Some(rest) = next_package_dist.get_path_to(lookup_path) else {
         return false;
     };
     let rest = rest.strip_prefix("esm/").unwrap_or(rest);
-    // `next-flight-loader/action-client-wrapper.js` runs in the browser client layer for Server
-    // Actions and re-exports `next/dist/client/{app-call-server,app-find-source-map-url}`.
-    if rest == "build/webpack/loaders/next-flight-loader" {
-        return false;
-    }
     const EXCLUDED_DIRS: &[&str] = &[
-        "server",
-        "build",
-        "export",
-        "cli",
-        "telemetry",
-        "trace",
-        "diagnostics",
-        "compiled/next-server",
+        "server/",
+        "build/",
+        "export/",
+        "cli/",
+        "telemetry/",
+        "trace/",
+        "diagnostics/",
+        "compiled/next-server/",
     ];
     EXCLUDED_DIRS
         .iter()
-        .any(|dir| rest == *dir || rest.starts_with(&format!("{dir}/")))
+        .any(|dir| rest == &dir[..dir.len() - 1] || rest.starts_with(dir))
 }
 
 /// Builds the virtual CommonJS default-export bridge for `dist/cjs-compat/{subpath}` in a task
-/// keyed only on `(next_package, subpath)`.
+/// keyed only on `(next_package_dist, subpath)`.
 ///
 /// `NextClientEsmResolvePlugin::after_resolve` is keyed on `(self, fs_path, lookup_path,
 /// reference_type, request)`. Allocating `FileContent::Content(...).cell()` directly inside
@@ -381,27 +422,53 @@ fn is_excluded_server_issuer(lookup_path: &FileSystemPath, next_package: &FileSy
 /// `fs_path`), resulting in duplicate modules with colliding `AssetIdent`s in `SingleModuleGraph`.
 #[turbo_tasks::function]
 async fn cjs_compat_bridge_source(
-    next_package: FileSystemPath,
+    next_package_dist: FileSystemPath,
     subpath: RcStr,
 ) -> Result<Vc<VirtualSource>> {
-    let compat_path = next_package.join(&format!("dist/cjs-compat/{subpath}"))?;
+    let compat_path = next_package_dist.join(&format!("cjs-compat/{subpath}"))?;
     let depth = subpath.matches('/').count() + 1;
     let rel_prefix = "../".repeat(depth);
     let esm_request = format!("{rel_prefix}esm/{subpath}");
-    let bridge_code = format!(
-        "var mod = require({esm_request:?});\nvar def = mod.default;\nvar canReuse = (typeof def \
-         === 'function' || (typeof def === 'object' && def !== null)) && (typeof def.__esModule \
-         === 'undefined' || (def.__esModule === true && def.default === def));\nif (canReuse && \
-         Object.isExtensible(def)) {{\nif (typeof def.__esModule === 'undefined') \
-         {{\nObject.defineProperty(def, '__esModule', {{ value: true }});\n}}\nvar keys = \
-         Object.keys(mod);\nfor (var i = 0; i < keys.length; i++) {{\nvar key = keys[i];\nif \
-         (!Object.prototype.hasOwnProperty.call(def, key)) {{\nvar desc = \
-         Object.getOwnPropertyDescriptor(mod, key);\nif (desc) {{\nObject.defineProperty(def, \
-         key, 'get' in desc ? {{ enumerable: true, configurable: true, get: desc.get }} : {{ \
-         enumerable: true, configurable: true, writable: true, value: desc.value \
-         }});\n}}\n}}\n}}\nmodule.exports = def;\n}} else if (canReuse && def.__esModule === \
-         true) {{\nmodule.exports = def;\n}} else {{\nmodule.exports = mod;\n}}\n"
-    );
+    // `mod` is the sealed ESM namespace object; `def = mod.default` is the default export value
+    // itself (e.g. a React component function/class or the plain `singletonRouter` object), which
+    // is normally extensible. Guarding with `Object.isExtensible(def)` falls back safely to `mod`
+    // if a default export is ever frozen or itself a module namespace.
+    let bridge_code = formatdoc! {
+        r#"
+        'use turbopack: no side effects';
+        var mod = require({esm_request:?});
+        var def = mod.default;
+        var canReuse =
+          (typeof def === 'function' || (typeof def === 'object' && def !== null)) &&
+          (typeof def.__esModule === 'undefined' || (def.__esModule === true && def.default === def));
+        if (canReuse && Object.isExtensible(def)) {{
+          if (typeof def.__esModule === 'undefined') {{
+            Object.defineProperty(def, '__esModule', {{ value: true }});
+          }}
+          var keys = Object.keys(mod);
+          for (var i = 0; i < keys.length; i++) {{
+            var key = keys[i];
+            if (!Object.prototype.hasOwnProperty.call(def, key)) {{
+              var desc = Object.getOwnPropertyDescriptor(mod, key);
+              if (desc) {{
+                Object.defineProperty(
+                  def,
+                  key,
+                  'get' in desc
+                    ? {{ enumerable: true, configurable: true, get: desc.get }}
+                    : {{ enumerable: true, configurable: true, writable: true, value: desc.value }}
+                );
+              }}
+            }}
+          }}
+          module.exports = def;
+        }} else if (canReuse && def.__esModule === true) {{
+          module.exports = def;
+        }} else {{
+          module.exports = mod;
+        }}
+        "#
+    };
     Ok(VirtualSource::new(
         compat_path,
         AssetContent::file(FileContent::Content(bridge_code.into()).cell()),
@@ -424,10 +491,7 @@ impl AfterResolvePlugin for NextClientEsmResolvePlugin {
         _request: Vc<Request>,
     ) -> Result<Vc<ResolveResultOption>> {
         let this = self.await?;
-        let Some(rel_in_next) = this.next_package.get_path_to(&fs_path) else {
-            return Ok(Vc::cell(None));
-        };
-        let Some(rest) = rel_in_next.strip_prefix("dist/") else {
+        let Some(rest) = this.next_package_dist.get_path_to(&fs_path) else {
             return Ok(Vc::cell(None));
         };
 
@@ -436,14 +500,7 @@ impl AfterResolvePlugin for NextClientEsmResolvePlugin {
             None => (false, rest),
         };
 
-        let is_eligible_dir = subpath.starts_with("api/")
-            || subpath.starts_with("client/")
-            || subpath.starts_with("shared/")
-            || subpath.starts_with("lib/")
-            || subpath.starts_with("pages/")
-            || subpath.starts_with("next-devtools/userspace/")
-            || subpath.starts_with("next-devtools/shared/");
-        if !is_eligible_dir {
+        if !is_client_esm_eligible_subpath(subpath) {
             return Ok(Vc::cell(None));
         }
 
@@ -455,7 +512,7 @@ impl AfterResolvePlugin for NextClientEsmResolvePlugin {
         // and `dist/esm/`. Still canonicalize `*.shared-runtime.js` React Context singletons
         // and pure-constant `lib/constants.js` (zero runtime imports) so singletons and
         // constants never split across CJS and ESM.
-        if is_excluded_server_issuer(&lookup_path, &this.next_package)
+        if is_excluded_server_issuer(&lookup_path, &this.next_package_dist)
             && !subpath.ends_with(".shared-runtime.js")
             && subpath != "lib/constants.js"
         {
@@ -465,25 +522,26 @@ impl AfterResolvePlugin for NextClientEsmResolvePlugin {
         let esm_path = if is_already_esm {
             fs_path.clone()
         } else {
-            let candidate = this.next_package.join(&format!("dist/esm/{subpath}"))?;
-            if !matches!(*candidate.get_type().await?, FileSystemEntryType::File) {
+            let Some(candidate) = client_esm_counterpart(&this.next_package_dist, &fs_path).await?
+            else {
                 return Ok(Vc::cell(None));
-            }
+            };
             candidate
         };
 
         let is_from_cjs_compat = this
-            .next_package
+            .next_package_dist
             .get_path_to(&lookup_path)
-            .is_some_and(|rel| rel == "dist/cjs-compat" || rel.starts_with("dist/cjs-compat/"));
+            .is_some_and(|rel| rel == "cjs-compat" || rel.starts_with("cjs-compat/"));
 
         if matches!(reference_type, ReferenceType::CommonJs(_))
             && !is_from_cjs_compat
             && is_cjs_default_interop_subpath(subpath)
         {
-            let source = cjs_compat_bridge_source(this.next_package.clone(), RcStr::from(subpath))
-                .to_resolved()
-                .await?;
+            let source =
+                cjs_compat_bridge_source(this.next_package_dist.clone(), RcStr::from(subpath))
+                    .to_resolved()
+                    .await?;
             return Ok(Vc::cell(Some(
                 ResolveResult::source(ResolvedVc::upcast(source)).resolved_cell(),
             )));
@@ -508,8 +566,12 @@ mod tests {
     use turbo_rcstr::{RcStr, rcstr};
     use turbo_tasks::{ResolvedVc, Vc};
     use turbo_tasks_backend::{BackendOptions, TurboTasksBackend, noop_backing_storage};
-    use turbo_tasks_fs::{DiskFileSystem, FileSystem};
+    use turbo_tasks_fs::{
+        DiskFileSystem, FileSystem,
+        glob::{Glob, GlobOptions},
+    };
     use turbopack_core::{
+        asset::{Asset, AssetContent},
         reference_type::{
             CommonJsReferenceSubType, EcmaScriptModulesReferenceSubType, ReferenceType,
         },
@@ -519,7 +581,10 @@ mod tests {
         source::Source,
     };
 
-    use super::NextClientEsmResolvePlugin;
+    use super::{
+        CJS_DEFAULT_INTEROP_SUBPATHS, CLIENT_ESM_ELIGIBLE_DIRS, NextClientEsmResolvePlugin,
+        client_esm_counterpart, client_esm_resolve_glob, is_excluded_server_issuer,
+    };
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn test_client_esm_resolve_plugin_deduplicates_cjs_compat_bridge_sources() {
@@ -527,6 +592,9 @@ mod tests {
         let root = scratch.path().canonicalize().unwrap();
         std::fs::create_dir_all(root.join("node_modules/next/dist/api")).unwrap();
         std::fs::create_dir_all(root.join("node_modules/next/dist/esm/api")).unwrap();
+        std::fs::create_dir_all(root.join("node_modules/next/dist/client")).unwrap();
+        std::fs::create_dir_all(root.join("node_modules/my-next/dist/client")).unwrap();
+        std::fs::create_dir_all(root.join("node_modules/my-next/dist/esm/client")).unwrap();
         std::fs::write(
             root.join("node_modules/next/dist/api/script.js"),
             "module.exports = {};",
@@ -535,6 +603,21 @@ mod tests {
         std::fs::write(
             root.join("node_modules/next/dist/esm/api/script.js"),
             "export default function Script() {}",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("node_modules/next/dist/client/only-cjs.js"),
+            "module.exports = {};",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("node_modules/my-next/dist/client/widget.js"),
+            "module.exports = {};",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("node_modules/my-next/dist/esm/client/widget.js"),
+            "export default {};",
         )
         .unwrap();
         let root: RcStr = root.to_str().unwrap().into();
@@ -549,10 +632,81 @@ mod tests {
                 let fs = DiskFileSystem::new(rcstr!("test"), Vc::cell(root));
                 let fs_root = fs.root().owned().await?;
                 let next_package = fs_root.join("node_modules/next")?;
+                let next_package_dist = next_package.join("dist")?;
                 let plugin = NextClientEsmResolvePlugin::new(next_package.clone());
 
+                // Verify the generated glob matches every eligible directory and CJS interop
+                // subpath while skipping general `dist/esm/` and excluded `dist/server/` files.
+                let glob = Glob::new(client_esm_resolve_glob(), GlobOptions::default()).await?;
+                for dir in CLIENT_ESM_ELIGIBLE_DIRS {
+                    assert!(
+                        glob.matches(&format!("node_modules/next/dist/{dir}foo/bar.js")),
+                        "glob should match eligible dir {dir}"
+                    );
+                }
+                for subpath in CJS_DEFAULT_INTEROP_SUBPATHS {
+                    assert!(
+                        glob.matches(&format!("node_modules/next/dist/{subpath}")),
+                        "glob should match CJS subpath {subpath}"
+                    );
+                    assert!(
+                        glob.matches(&format!("node_modules/next/dist/esm/{subpath}")),
+                        "glob should match ESM bridge subpath {subpath}"
+                    );
+                }
+                assert!(!glob.matches("node_modules/next/dist/esm/client/index.js"));
+                assert!(!glob.matches("node_modules/next/dist/server/app-render.js"));
+
+                // Verify shared `client_esm_counterpart` helper.
                 let esm_script = next_package.join("dist/esm/api/script.js")?;
                 let cjs_script = next_package.join("dist/api/script.js")?;
+                assert_eq!(
+                    client_esm_counterpart(&next_package_dist, &cjs_script).await?,
+                    Some(esm_script.clone())
+                );
+                assert_eq!(
+                    client_esm_counterpart(&next_package_dist, &esm_script).await?,
+                    None
+                );
+                assert_eq!(
+                    client_esm_counterpart(
+                        &next_package_dist,
+                        &next_package.join("dist/client/only-cjs.js")?,
+                    )
+                    .await?,
+                    None
+                );
+                assert_eq!(
+                    client_esm_counterpart(
+                        &next_package_dist,
+                        &fs_root.join("node_modules/my-next/dist/client/widget.js")?,
+                    )
+                    .await?,
+                    None
+                );
+
+                // Verify `is_excluded_server_issuer` without allocations.
+                assert!(is_excluded_server_issuer(
+                    &next_package.join("dist/server")?,
+                    &next_package_dist
+                ));
+                assert!(is_excluded_server_issuer(
+                    &next_package.join("dist/server/api-utils")?,
+                    &next_package_dist
+                ));
+                assert!(is_excluded_server_issuer(
+                    &next_package.join("dist/esm/build/webpack/loaders/next-flight-loader")?,
+                    &next_package_dist
+                ));
+                assert!(!is_excluded_server_issuer(
+                    &next_package.join("dist/client")?,
+                    &next_package_dist
+                ));
+                assert!(!is_excluded_server_issuer(
+                    &fs_root.join("app")?,
+                    &next_package_dist
+                ));
+
                 let request = Request::parse(Pattern::Constant(rcstr!("next/script")));
                 let cjs_ref = ReferenceType::CommonJs(CommonJsReferenceSubType::Undefined);
 
@@ -599,6 +753,16 @@ mod tests {
                     from_app.ident().await?.path,
                     next_package.join("dist/cjs-compat/api/script.js")?
                 );
+                let AssetContent::File(file_content) = &*from_app.content().await? else {
+                    anyhow::bail!("expected file content for bridge source");
+                };
+                let file_content = file_content.await?;
+                let bridge_text = file_content
+                    .as_content()
+                    .expect("expected bridge bytes")
+                    .content()
+                    .to_str()?;
+                assert!(bridge_text.starts_with("'use turbopack: no side effects';\n"));
 
                 // The bridge's own `require("../esm/api/script.js")` must bypass bridge creation.
                 let from_bridge = plugin

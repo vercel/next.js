@@ -60,8 +60,9 @@ describe('app dir - Metadata API on the Edge runtime', () => {
         )
 
         if (isTurbopack) {
-          // With package-level `sideEffects` and ESM client resolution, Turbopack
-          // omits `ImageResponse` from the page workers altogether.
+          // With `'use turbopack: no side effects'` on `image-response` / `next/og`
+          // and ESM client resolution, Turbopack omits `ImageResponse` from the page
+          // workers altogether.
           expect(pageFilesThatHaveImageResponse).toBeEmpty()
           expect(anotherFilesThatHaveImageResponse).toBeEmpty()
         } else {

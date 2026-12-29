@@ -3,9 +3,10 @@ import path from 'path'
 import { nextTestSetup } from 'e2e-utils'
 import { listClientChunks } from 'next-test-utils'
 
-// Verifies that client ESM resolution and scoped `sideEffects` allow Turbopack
-// to eliminate unused Next.js server/webpack constants from minimal production
-// App Router client bundles.
+// Verifies that client ESM resolution, side-effect inference, and
+// `'use turbopack: no side effects'` directives allow Turbopack to eliminate
+// unused Next.js server/webpack constants from minimal production App Router
+// client bundles.
 // @force-gate turbopack
 describe('turbopack-client-esm-pruning', () => {
   const { next, isNextStart } = nextTestSetup({

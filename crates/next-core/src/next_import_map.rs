@@ -183,8 +183,7 @@ pub async fn get_next_client_import_map(
 
     match &ty {
         ClientContextType::Pages { .. } => {
-            // `next/error` is already mapped to `next/dist/esm/api/error` by
-            // `insert_next_client_esm_aliases`.
+            // Pages Router `next/*` aliases are handled by `insert_next_client_esm_aliases`.
         }
         ClientContextType::App { app_dir } => {
             let react_channel = if *next_config.use_react_experimental().await? {
@@ -1616,28 +1615,46 @@ fn insert_wildcard_alias_map(
 /// CommonJS `require(...)` callers of default-export entrypoints are bridged back to their
 /// default export by the same plugin.
 fn insert_next_client_esm_aliases(import_map: &mut ImportMap, project_path: FileSystemPath) {
-    for (name, request) in fxindexmap! {
-        rcstr!("app") => rcstr!("next/dist/esm/api/app"),
-        rcstr!("client") => rcstr!("next/dist/esm/api/client"),
-        rcstr!("compat/router") => rcstr!("next/dist/esm/api/compat-router"),
-        rcstr!("constants") => rcstr!("next/dist/esm/api/constants-client"),
-        rcstr!("document") => rcstr!("next/dist/esm/api/document"),
-        rcstr!("dynamic") => rcstr!("next/dist/esm/api/dynamic"),
-        rcstr!("error") => rcstr!("next/dist/esm/api/error"),
-        rcstr!("form") => rcstr!("next/dist/esm/api/form"),
-        rcstr!("head") => rcstr!("next/dist/esm/api/head"),
-        rcstr!("image") => rcstr!("next/dist/esm/api/image"),
-        rcstr!("legacy/image") => rcstr!("next/dist/esm/client/legacy/image"),
-        rcstr!("link") => rcstr!("next/dist/esm/api/link"),
-        rcstr!("navigation") => rcstr!("next/dist/esm/api/navigation-client"),
-        rcstr!("offline") => rcstr!("next/dist/esm/api/offline"),
-        rcstr!("router") => rcstr!("next/dist/esm/api/router"),
-        rcstr!("script") => rcstr!("next/dist/esm/api/script"),
-        rcstr!("web-vitals") => rcstr!("next/dist/esm/api/web-vitals"),
-    } {
+    for (alias, request) in [
+        (rcstr!("next/app"), rcstr!("next/dist/esm/api/app")),
+        (rcstr!("next/client"), rcstr!("next/dist/esm/api/client")),
+        (
+            rcstr!("next/compat/router"),
+            rcstr!("next/dist/esm/api/compat-router"),
+        ),
+        (
+            rcstr!("next/constants"),
+            rcstr!("next/dist/esm/api/constants-client"),
+        ),
+        (
+            rcstr!("next/document"),
+            rcstr!("next/dist/esm/api/document"),
+        ),
+        (rcstr!("next/dynamic"), rcstr!("next/dist/esm/api/dynamic")),
+        (rcstr!("next/error"), rcstr!("next/dist/esm/api/error")),
+        (rcstr!("next/form"), rcstr!("next/dist/esm/api/form")),
+        (rcstr!("next/head"), rcstr!("next/dist/esm/api/head")),
+        (rcstr!("next/image"), rcstr!("next/dist/esm/api/image")),
+        (
+            rcstr!("next/legacy/image"),
+            rcstr!("next/dist/esm/client/legacy/image"),
+        ),
+        (rcstr!("next/link"), rcstr!("next/dist/esm/api/link")),
+        (
+            rcstr!("next/navigation"),
+            rcstr!("next/dist/esm/api/navigation-client"),
+        ),
+        (rcstr!("next/offline"), rcstr!("next/dist/esm/api/offline")),
+        (rcstr!("next/router"), rcstr!("next/dist/esm/api/router")),
+        (rcstr!("next/script"), rcstr!("next/dist/esm/api/script")),
+        (
+            rcstr!("next/web-vitals"),
+            rcstr!("next/dist/esm/api/web-vitals"),
+        ),
+    ] {
         insert_exact_alias_or_js(
             import_map,
-            format!("next/{name}").into(),
+            alias,
             request_to_import_mapping(project_path.clone(), request),
         );
     }
