@@ -2,6 +2,7 @@
 import React, { use, useEffect } from 'react'
 import type { AppRouterInstance } from '../../shared/lib/app-router-context.shared-runtime'
 import { useRouter } from './navigation'
+import { addBasePath } from '../add-base-path'
 import { getRedirectTypeFromError, getURLFromRedirectError } from './redirect'
 import { type RedirectType, isRedirectError } from './redirect-error'
 import { unresolvedThenable } from './unresolved-thenable'
@@ -25,7 +26,15 @@ function HandleRedirect({
 
   useEffect(() => {
     React.startTransition(() => {
-      if (redirectType === 'push') {
+      if (
+        new URL(addBasePath(redirect), window.location.href).href ===
+        window.location.href
+      ) {
+        // Already at the destination, so the redirect came from output that was
+        // reused from the previous page, such as a shared layout. Navigating
+        // again would reuse it again, so fetch it anew instead.
+        router.refresh()
+      } else if (redirectType === 'push') {
         router.push(redirect, {})
       } else {
         router.replace(redirect, {})
