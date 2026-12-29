@@ -1410,7 +1410,9 @@ export interface ExperimentalConfig {
 
   /**
    * Enables experimental taint APIs in React.
-   * Using this feature will enable the `react@experimental` for the `app` directory.
+   * Using this feature enables `react@experimental` on the server for the `app`
+   * directory while keeping the browser client bundle on standard React unless
+   * a client-side experimental React flag is also enabled.
    */
   taint?: boolean
 
@@ -1422,9 +1424,10 @@ export interface ExperimentalConfig {
    * `rel="expect"` is currently only implemented by Chromium-based browsers.
    *
    * This feature is currently only available in React's experimental release
-   * channel, so enabling it opts the `app` directory into `react@experimental`
-   * (the same channel used by `taint`, `transitionIndicator`, and
-   * `gestureTransition`). The name mirrors React's underlying feature flag.
+   * channel, so enabling it opts the server runtime for the `app` directory
+   * into `react@experimental` while keeping the browser client bundle on
+   * standard React unless a client-side experimental React flag is also
+   * enabled. The name mirrors React's underlying feature flag.
    *
    * This is an opt-in only. Setting it to `false` does not disable the
    * experimental channel when another feature (such as `taint`,

@@ -71,7 +71,10 @@ import { NextFontManifestPlugin } from './webpack/plugins/next-font-manifest-plu
 import { getSupportedBrowsers } from './get-supported-browsers'
 import { MemoryWithGcCachePlugin } from './webpack/plugins/memory-with-gc-cache-plugin'
 import { getBabelConfigFile } from './get-babel-config-file'
-import { needsExperimentalReact } from '../lib/needs-experimental-react'
+import {
+  needsExperimentalReact,
+  needsExperimentalReactClient,
+} from '../lib/needs-experimental-react'
 import type { SWCLoaderOptions } from './webpack/loaders/next-swc-loader'
 import { isResourceInPackages, makeExternalHandler } from './handle-externals'
 import { getMainField, edgeConditionName } from './webpack-config-rules/resolve'
@@ -414,7 +417,11 @@ export default async function getBaseWebpackConfig(
 
   const hasAppDir = !!appDir
   const disableOptimizedLoading = true
-  const bundledReactChannel = needsExperimentalReact(config)
+  const bundledReactChannel = (
+    isClient
+      ? needsExperimentalReactClient(config)
+      : needsExperimentalReact(config)
+  )
     ? '-experimental'
     : ''
 

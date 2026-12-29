@@ -68,9 +68,10 @@ describe('react@experimental', () => {
     }).toEqual({
       browserReact: expect.stringMatching('-experimental-'),
       browserReactDOM: expect.stringMatching('-experimental-'),
-      browserClientReact: expect.stringMatching('-experimental-'),
-      browserClientReactDOM: expect.stringMatching('-experimental-'),
-      browserClientReactDOMServer: expect.stringMatching('-experimental-'),
+      // `taint` is server-only, so the browser bundle stays on standard React.
+      browserClientReact: expect.stringMatching('-canary-'),
+      browserClientReactDOM: expect.stringMatching('-canary-'),
+      browserClientReactDOMServer: expect.stringMatching('-canary-'),
     })
   })
 })

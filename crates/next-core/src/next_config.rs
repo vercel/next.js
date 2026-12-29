@@ -2620,6 +2620,21 @@ impl NextConfig {
     }
 
     #[turbo_tasks::function]
+    pub fn use_react_experimental_client(&self) -> Vc<bool> {
+        // Keep in sync with file:///./../../../packages/next/src/lib/needs-experimental-react.ts
+        let transition_indicator = self.experimental.transition_indicator.unwrap_or(false);
+        let gesture_transition = self.experimental.gesture_transition.unwrap_or(false);
+        let hydration_change_event = self.experimental.hydration_change_event.unwrap_or(false);
+        let external_browser_runtime = self.experimental.external_browser_runtime.unwrap_or(false);
+        Vc::cell(
+            transition_indicator
+                || gesture_transition
+                || hydration_change_event
+                || external_browser_runtime,
+        )
+    }
+
+    #[turbo_tasks::function]
     pub fn use_react_experimental(&self) -> Vc<bool> {
         // Keep in sync with file:///./../../../packages/next/src/lib/needs-experimental-react.ts
         let blocking_ssr = self.experimental.blocking_ssr.unwrap_or(false);

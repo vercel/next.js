@@ -186,7 +186,7 @@ pub async fn get_next_client_import_map(
             // Pages Router `next/*` aliases are handled by `insert_next_client_esm_aliases`.
         }
         ClientContextType::App { app_dir } => {
-            let react_channel = if *next_config.use_react_experimental().await? {
+            let react_channel = if *next_config.use_react_experimental_client().await? {
                 "-experimental"
             } else {
                 ""
