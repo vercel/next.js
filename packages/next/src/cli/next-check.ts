@@ -1,7 +1,16 @@
 import path from 'path'
-import { readFileSync } from 'fs'
+import {
+  closeSync,
+  existsSync,
+  fstatSync,
+  openSync,
+  readFileSync,
+  readSync,
+  statSync,
+} from 'fs'
 import { randomBytes } from 'node:crypto'
 import { spawn, spawnSync, type ChildProcess } from 'child_process'
+import { stripVTControlCharacters } from 'util'
 import { NEXT_REQUEST_ID_HEADER } from '../client/components/app-router-headers'
 import type { DevValidationStatus } from '../server/mcp/tools/next-instance-error-state'
 import { readLockfileContent, parseDevServerInfo } from '../build/lockfile'
@@ -415,6 +424,8 @@ async function checkRoutes(
     ).map(errorKey)
   )
 
+  const serverLog = path.join(distDir, 'logs', 'next-development.log')
+  const logged = existsSync(serverLog) ? statSync(serverLog).size : 0
   const results: RouteResult[] = []
   const requests: {
     result: RouteResult
@@ -732,11 +743,18 @@ async function checkRoutes(
     }
   }
 
-  const buildErrors = (errors.buildErrors ?? []).map((e) => e.message)
+  const buildErrors = (errors.buildErrors ?? []).map((e) =>
+    // The compiler colors its code frame, whoever reads it.
+    stripVTControlCharacters(e.message)
+      .replace(/\n\s*\n(\s*\n)+/g, '\n\n')
+      .trim()
+  )
   const configErrors = errors.configErrors ?? []
+  const logPath = path.relative(process.cwd(), serverLog)
+  const loggedError = firstErrorIn(serverLog, logged)
   for (const result of results) {
     // What failed before the page could run, such as a module that is not
-    // found, is only in the log.
+    // found, is only in the log. It does not say which page that was.
     if (
       result.errors.length === 0 &&
       result.status !== null &&
@@ -744,7 +762,12 @@ async function checkRoutes(
     ) {
       result.errors.push({
         name: 'Error',
-        message: `The page failed, and the server recorded no error for it. Its log may say why: ${path.relative(process.cwd(), path.join(distDir, 'logs', 'next-development.log'))}`,
+        message:
+          buildErrors.length > 0
+            ? 'The page failed: the code does not compile.'
+            : loggedError === undefined
+              ? `The page failed, and the server recorded no error for it. Its log may say why: ${logPath}`
+              : `The page failed before it ran. The server's log has this from the same time: ${loggedError} (${logPath})`,
       })
     }
     result.outcome = outcomeOf(result)
@@ -1261,6 +1284,34 @@ function findDevServer(lockfile: string): URL | undefined {
     }
   }
   return parseUrl(info.appUrl)
+}
+
+/** The text a file gained after `offset`, without reading what came before. */
+function readFrom(file: string, offset: number): string {
+  const fd = openSync(file, 'r')
+  try {
+    const length = Math.max(0, fstatSync(fd).size - offset)
+    const buffer = Buffer.alloc(length)
+    readSync(fd, buffer, 0, length, offset)
+    return buffer.toString('utf8')
+  } finally {
+    closeSync(fd)
+  }
+}
+
+/** The first line of the first error that a server log gained after `offset`. */
+function firstErrorIn(logFile: string, offset: number): string | undefined {
+  if (!existsSync(logFile)) return undefined
+  for (const line of readFrom(logFile, offset).split('\n')) {
+    try {
+      const { source, level, message } = JSON.parse(line)
+      if (source !== 'Server' || level !== 'ERROR') continue
+      return stripVTControlCharacters(String(message))
+        .replace(/^\s*⨯\s*/, '')
+        .split('\n')[0]
+    } catch {}
+  }
+  return undefined
 }
 
 /**
