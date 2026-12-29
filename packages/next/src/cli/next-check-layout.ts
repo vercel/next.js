@@ -22,8 +22,11 @@ export type Moved = {
   width: number
   /** What changed size. Empty when nothing was found that accounts for it. */
   causes: Change[]
-  /** What moved, topmost first. Negative is up or left. */
-  elements: { element: string; down: number; right: number }[]
+  /**
+   * What moved, topmost first. Negative is up or left. With `back`, it is where
+   * it was again, and this is how far away it had been.
+   */
+  elements: { element: string; down: number; right: number; back?: true }[]
 }
 
 type RecordedChange = Omit<Change, 'source'> & { stack?: Frame[] }
@@ -41,6 +44,9 @@ const ELEMENTS_SHOWN = 3
  * On a dev server with fast data the content often arrives before the first
  * paint, so a plain load shows no movement that a visitor would see. With
  * Cache Components the load is held at what is prerendered, and then released.
+ *
+ * `settled` is false when the page was still changing when this stopped looking:
+ * what moves after that is not in the result.
  */
 export async function checkLayout(
   browser: Browser,
@@ -48,7 +54,7 @@ export async function checkLayout(
   width: number,
   hold: boolean,
   distDir: string
-): Promise<Moved[]> {
+): Promise<{ moved: Moved[]; settled: boolean }> {
   const page = await browser.openPage({
     width,
     height: width < 768 ? 844 : 800,
@@ -57,18 +63,18 @@ export async function checkLayout(
     await page.addScript(`(${trackMovement})()`)
     if (hold) await page.hold(url.hostname)
     await page.navigate(url)
-    await page.settled()
+    let settled = await page.settled()
     if (hold) {
       await page.evaluate('window.__nextCheckLayout.hold()')
       await page.release()
-      await page.settled()
+      settled = await page.settled()
     }
     // A page can send its visitor on to another origin. What moves there is not
     // this application's, and its files are not looked up.
     const shifts = await page.evaluate<Shift[]>(
       `location.origin === ${JSON.stringify(url.origin)} ? window.__nextCheckLayout.moved() : []`
     )
-    return await Promise.all(
+    const moved = await Promise.all(
       group(shifts).map(async ({ causes, elements }) => ({
         width,
         causes: await Promise.all(
@@ -80,6 +86,7 @@ export async function checkLayout(
         elements,
       }))
     )
+    return { moved, settled }
   } finally {
     await page.dispose()
   }
@@ -92,11 +99,43 @@ function group(shifts: Shift[]) {
     const key = JSON.stringify(shift.causes)
     groups.set(key, [...(groups.get(key) ?? []), shift])
   }
-  return [...groups.values()].map((moved) => ({
+  const found = [...groups.values()].map((moved) => ({
     causes: moved[0].causes,
-    elements: moved
-      .sort((a, b) => a.top - b.top)
-      .map(({ element, down, right }) => ({ element, down, right })),
+    elements: moved.sort((a, b) => a.top - b.top),
+  }))
+  // What arrived together with an element looks like what moved it. When it was
+  // moved as far itself, what moved it moved the element too.
+  for (const one of [...found]) {
+    const root = found.find(
+      (other) =>
+        other !== one &&
+        other.causes.length > 0 &&
+        one.causes.length > 0 &&
+        one.causes.every(({ element, content }) =>
+          other.elements.some(
+            (moved) =>
+              content === undefined &&
+              moved.element === element &&
+              one.elements.every(
+                ({ down, right }) =>
+                  down === moved.down && right === moved.right
+              )
+          )
+        )
+    )
+    if (!root) continue
+    root.elements.push(...one.elements)
+    root.elements.sort((a, b) => a.top - b.top)
+    found.splice(found.indexOf(one), 1)
+  }
+  return found.map(({ causes, elements }) => ({
+    causes,
+    elements: elements.map(({ element, down, right, back }) => ({
+      element,
+      down,
+      right,
+      ...(back && { back }),
+    })),
   }))
 }
 
@@ -131,7 +170,7 @@ const inPixels = (value: number, side: Change['side']) =>
 function describeChange({ fallback, content, side, from, to }: Change): string {
   if (content === undefined) {
     return from === null
-      ? `was not there at first, then took ${inPixels(to, side)}`
+      ? `it was not there at first, and is ${inPixels(to, side)}`
       : `it went from ${from} to ${inPixels(to, side)}`
   }
   const arrived =
@@ -160,8 +199,8 @@ export function describeMoved(
     const shown = elements
       .slice(0, ELEMENTS_SHOWN)
       .map(
-        ({ element, down, right }) =>
-          `${element} ${[distance(down, 'down', 'up'), distance(right, 'right', 'left')].filter(Boolean).join(' and ')}`
+        ({ element, down, right, back }) =>
+          `${element} ${[distance(down, 'down', 'up'), distance(right, 'right', 'left')].filter(Boolean).join(' and ')}${back ? ' and back' : ''}`
       )
     const rest = elements.length - shown.length
     const line = [
@@ -172,10 +211,10 @@ export function describeMoved(
             : describeChange(change)
         )
         .join('; '),
-      `${changes.length > 0 ? 'moves' : 'these move:'} ${shown.join(', ')}${rest > 0 ? ` and ${rest} more` : ''}`,
+      `${changes.length > 0 ? 'Moves' : 'These move:'} ${shown.join(', ')}${rest > 0 ? ` and ${rest} more` : ''}`,
     ]
       .filter(Boolean)
-      .join('. This ')
+      .join('. ')
     const lines = causes.get(cause) ?? new Map<string, number[]>()
     lines.set(line, [...(lines.get(line) ?? []), width])
     causes.set(cause, lines)
@@ -183,8 +222,7 @@ export function describeMoved(
   return [...causes].map(([cause, lines]) => ({
     cause: cause || 'What pushed these was not found',
     lines: [...lines].map(
-      ([line, widths]) =>
-        `In a window ${widths.join(' and ')} px wide, ${line}.`
+      ([line, widths]) => `At ${widths.join(' and ')} px wide: ${line}.`
     ),
   }))
 }
@@ -227,6 +265,7 @@ function trackMovement() {
     top: number
     down: number
     right: number
+    back?: true
     causes: RecordedChange[]
   }
   const SUSPENSE = 13
@@ -234,6 +273,8 @@ function trackMovement() {
   const HOST_TEXT = 6
 
   const moved = new Map<Element, Found>()
+  /** The furthest each was from where it started. */
+  const furthest = new Map<Element, { down: number; right: number }>()
   let sizes = new WeakMap<Element, Size>()
   // What had not arrived when the page was held. `undefined`: it was not.
   let boundaries: Boundary[] | undefined
@@ -525,11 +566,20 @@ function trackMovement() {
         const right = Math.round(currentRect.x - previousRect.x)
         if (down === 0 && right === 0) continue
         const found = moved.get(element)
+        const at = {
+          down: (found?.down ?? 0) + down,
+          right: (found?.right ?? 0) + right,
+        }
+        const far = furthest.get(element) ?? { down: 0, right: 0 }
+        if (
+          Math.abs(at.down) + Math.abs(at.right) >
+          Math.abs(far.down) + Math.abs(far.right)
+        )
+          furthest.set(element, at)
         moved.set(element, {
           element: name(element),
           top: currentRect.y,
-          down: (found?.down ?? 0) + down,
-          right: (found?.right ?? 0) + right,
+          ...at,
           // What was held back comes in more than one step. What accounts for
           // the movement is known when all of it is there.
           causes: boundaries
@@ -548,8 +598,12 @@ function trackMovement() {
       hold,
       moved: () =>
         [...moved]
-          // It can be back where it was.
-          .filter(([, { down, right }]) => down !== 0 || right !== 0)
+          // What moves away and comes back moves twice for a visitor.
+          .map(([element, found]): [Element, Found] =>
+            found.down === 0 && found.right === 0
+              ? [element, { ...found, ...furthest.get(element), back: true }]
+              : [element, found]
+          )
           .map(([element, found]) => ({
             ...found,
             causes:
