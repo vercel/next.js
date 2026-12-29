@@ -78,7 +78,6 @@ export type ProxyConfig = {
 }
 
 export interface SharedPageStaticInfo {
-  rsc?: RSCModuleType
   generateSitemaps?: boolean
   generateImageMetadata?: boolean
   middleware?: ProxyConfig
@@ -392,25 +391,43 @@ function validateMiddlewareProxyExports({
       node.type === 'ExportDeclaration' &&
       node.declaration?.type === 'VariableDeclaration'
     ) {
-      const id = node.declaration?.declarations[0]?.id.value
-      if (id === 'middleware') {
-        hasMiddlewareExport = true
+      for (const declaration of node.declaration.declarations ?? []) {
+        const id = declaration?.id?.value
+        if (id === 'middleware') {
+          hasMiddlewareExport = true
+        }
+        if (id === 'proxy') {
+          hasProxyExport = true
+        }
       }
-      if (id === 'proxy') {
-        hasProxyExport = true
-      }
+    }
+
+    if (node.type === 'ExportAllDeclaration') {
+      // `export * from '...'` can re-export named `middleware` or `proxy`
+      // functions (though not `default` in ESM); avoid false static rejection.
+      hasMiddlewareExport = true
+      hasProxyExport = true
     }
 
     if (node.type === 'ExportNamedDeclaration') {
       for (const specifier of node.specifiers) {
-        if (
-          specifier.type === 'ExportSpecifier' &&
-          specifier.orig?.type === 'Identifier'
-        ) {
-          // Use the exported name if it exists (for aliased exports like `export { foo as proxy }`),
-          // otherwise fall back to the original name (for simple re-exports like `export { proxy }`)
+        if (specifier.type === 'ExportDefaultSpecifier') {
+          hasDefaultExport = true
+          continue
+        }
+        if (specifier.type === 'ExportSpecifier') {
+          // Use the exported name if it exists (for aliased exports like `export { foo as proxy }`
+          // or `export { handler as default }`), otherwise fall back to the original name
+          // (for simple re-exports like `export { default } from '...'` or `export { proxy }`).
           const exportedIdentifier = specifier.exported || specifier.orig
-          const value = exportedIdentifier.value
+          const value =
+            exportedIdentifier?.type === 'Identifier' ||
+            exportedIdentifier?.type === 'StringLiteral'
+              ? exportedIdentifier.value
+              : undefined
+          if (value === 'default') {
+            hasDefaultExport = true
+          }
           if (value === 'middleware') {
             hasMiddlewareExport = true
           }
@@ -651,6 +668,18 @@ export async function getAppPageStaticInfo({
   isDev,
   page,
 }: GetPageStaticInfoParams): Promise<AppPageStaticInfo> {
+  if (/(?:^|[\\/])route\.go$/.test(pageFilePath)) {
+    if (!process.env.TURBOPACK)
+      throw new Error('route.go requires Turbopack; remove --webpack')
+    return {
+      type: PAGE_TYPES.APP,
+      config: { dynamic: 'force-dynamic' },
+      runtime: undefined,
+      preferredRegion: undefined,
+      maxDuration: undefined,
+      hadUnsupportedValue: false,
+    }
+  }
   const content = tryToReadFile(pageFilePath, !isDev)
   if (!content || !PARSE_PATTERN.test(content)) {
     return {
@@ -680,8 +709,6 @@ export async function getAppPageStaticInfo({
     exports,
     directives,
   } = checkExports(ast, AppSegmentConfigSchemaKeys, page)
-
-  const { type: rsc } = getRSCModuleInformation(content, true)
 
   const exportedConfig: Record<string, unknown> = {}
   if (exports) {
@@ -788,7 +815,6 @@ export async function getAppPageStaticInfo({
 
   return {
     type: PAGE_TYPES.APP,
-    rsc,
     generateImageMetadata,
     generateSitemaps,
     config,
@@ -806,6 +832,24 @@ export async function getPagesPageStaticInfo({
   isDev,
   page,
 }: GetPageStaticInfoParams): Promise<PagesPageStaticInfo> {
+  if (/(?:^|[\\/])proxy\.go$/.test(pageFilePath)) {
+    if (!process.env.TURBOPACK)
+      throw new Error('proxy.go requires Turbopack; remove --webpack')
+    if (!nextConfig.experimental?.goRoutes)
+      throw new Error('proxy.go requires experimental.goRoutes: true')
+    return {
+      // Root proxies use the non-App static-info shape, just like proxy.ts.
+      type: PAGE_TYPES.PAGES,
+      config: undefined,
+      runtime: undefined,
+      middleware: {
+        matchers: getMiddlewareMatchers('/:path*', nextConfig),
+      },
+      preferredRegion: undefined,
+      maxDuration: undefined,
+      hadUnsupportedValue: false,
+    }
+  }
   const content = tryToReadFile(pageFilePath, !isDev)
   if (!content || !PARSE_PATTERN.test(content)) {
     return {
@@ -827,8 +871,6 @@ export async function getPagesPageStaticInfo({
   })
 
   const { exports } = checkExports(ast, PagesSegmentConfigSchemaKeys, page)
-
-  const { type: rsc } = getRSCModuleInformation(content, true)
 
   const exportedConfig: Record<string, unknown> = {}
   if (exports) {
@@ -901,7 +943,6 @@ export async function getPagesPageStaticInfo({
 
   return {
     type: PAGE_TYPES.PAGES,
-    rsc,
     config,
     middleware: parseMiddlewareConfig(page, exportedConfig.config, nextConfig),
     runtime: resolvedRuntime,

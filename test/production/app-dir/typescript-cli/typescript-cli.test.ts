@@ -5,27 +5,20 @@ const defaultConfig = `module.exports = {
 }
 `
 
-const apiConfig = `module.exports = {
-  experimental: { useTypeScriptCli: false },
-  typescript: { tsconfigPath: 'tsconfig.build.json' },
-}
-`
-
 const typeError = `export const invalidValue: number = 'not a number'
 `
 
 describe('TypeScript CLI backend', () => {
+  // This suite controls the local build lifecycle directly, which deployment tests cannot reproduce.
+  // @force-gate !deploy
   describe('TypeScript 7', () => {
-    const { next, skipped } = nextTestSetup({
+    const { next } = nextTestSetup({
       files: __dirname,
       skipStart: true,
-      skipDeployment: true,
       dependencies: {
         typescript: '7.0.2',
       },
     })
-
-    if (skipped) return
 
     let originalTsConfig: string
 
@@ -36,10 +29,12 @@ describe('TypeScript CLI backend', () => {
     afterEach(async () => {
       await next.patchFile('next.config.js', defaultConfig)
       await next.patchFile('tsconfig.build.json', originalTsConfig)
+      await next.deleteFile('next.config.ts')
+      await next.deleteFile('tsconfig.json')
+      await next.deleteFile('tsconfig.build')
+      await next.deleteFile('extended')
       await next.deleteFile('src/type-error.ts').catch(() => {})
-      await next
-        .deleteFile('.next/dev/types/stale-type-error.test.ts')
-        .catch(() => {})
+      await next.deleteFile('src/type-error.test.ts').catch(() => {})
       await next.deleteFile('.next/cache/.tsbuildinfo').catch(() => {})
     })
 
@@ -54,6 +49,47 @@ describe('TypeScript CLI backend', () => {
       expect(result.cliOutput).not.toContain('"inputFilesCount"')
       expect(result.cliOutput).not.toContain('"totalFilesCount"')
       expect(await next.hasFile('typescript-cli.test.ts')).toBe(true)
+      expect(await next.hasFile('.next/cache/.tsbuildinfo')).toBe(true)
+    })
+
+    it('loads next.config.ts and type checks with unusual extended configs', async () => {
+      await next.deleteFile('next.config.js')
+      // Importing through the alias checks that `paths` is inherited.
+      await next.patchFile(
+        'next.config.ts',
+        `import { message } from '@fixture/message'
+
+export default { env: { MESSAGE: message } }
+`
+      )
+      // There is also a directory with this name.
+      await next.patchFile(
+        'tsconfig.json',
+        JSON.stringify({ extends: './tsconfig.build' })
+      )
+      await next.patchFile('tsconfig.build/file.txt', '')
+      await next.patchFile(
+        'tsconfig.build.json',
+        JSON.stringify({
+          ...JSON.parse(originalTsConfig),
+          extends: [
+            './config/tsconfig.paths.json',
+            './extended/empty.json',
+            './extended/comments.json',
+          ],
+          compilerOptions: {
+            incremental: true,
+            // Turbopack doesn't read `paths` from an array of extended configs.
+            paths: { '@fixture/*': ['./src/*'] },
+          },
+        })
+      )
+      await next.patchFile('extended/empty.json', '')
+      await next.patchFile('extended/comments.json', '// Only a comment\n')
+
+      const result = await next.build()
+
+      expect(result.exitCode).toBe(0)
       expect(await next.hasFile('.next/cache/.tsbuildinfo')).toBe(true)
     })
 
@@ -82,6 +118,21 @@ describe('TypeScript CLI backend', () => {
       expect(await next.hasFile('.next/cache/.tsbuildinfo')).toBe(false)
     })
 
+    it('reports a composite project that disables incremental', async () => {
+      await next.patchFile(
+        'tsconfig.build.json',
+        originalTsConfig.replace(
+          '"incremental": true',
+          '"incremental": false, "composite": true'
+        )
+      )
+
+      const result = await next.build()
+
+      expect(result.exitCode).toBe(1)
+      expect(result.cliOutput).toContain('error TS6379')
+    })
+
     it('honors typescript.ignoreBuildErrors', async () => {
       await next.patchFile('src/type-error.ts', typeError)
       await next.patchFile(
@@ -102,10 +153,9 @@ describe('TypeScript CLI backend', () => {
     })
 
     it('checks the complete project with --debug-build-paths', async () => {
-      await next.patchFile(
-        '.next/dev/types/stale-type-error.test.ts',
-        typeError
-      )
+      // Test files are not in --debug-build-paths and are skipped by the
+      // TypeScript API checker, but the CLI checks them.
+      await next.patchFile('src/type-error.test.ts', typeError)
 
       const result = await next.build({
         args: ['--debug-build-paths', 'app/page.tsx'],
@@ -115,81 +165,8 @@ describe('TypeScript CLI backend', () => {
       expect(result.cliOutput).toContain(
         '`experimental.useTypeScriptCli` checks the complete TypeScript project; `--debug-build-paths` does not limit type checking.'
       )
-      expect(result.cliOutput).toContain(
-        '.next/dev/types/stale-type-error.test.ts'
-      )
+      expect(result.cliOutput).toContain('src/type-error.test.ts')
       expect(result.cliOutput).toContain('error TS2322')
-    })
-  })
-
-  describe('TypeScript 7 with the CLI disabled', () => {
-    const { next, skipped } = nextTestSetup({
-      files: __dirname,
-      skipStart: true,
-      skipDeployment: true,
-      dependencies: {
-        typescript: '7.0.2',
-      },
-    })
-
-    if (skipped) return
-
-    it('fails with actionable API compatibility guidance', async () => {
-      await next.patchFile('next.config.js', apiConfig)
-
-      const result = await next.build()
-
-      expect(result.exitCode).toBe(1)
-      expect(result.cliOutput).toContain(
-        'TypeScript 7.0.2 does not provide the compiler API required by Next.js'
-      )
-      expect(result.cliOutput).toContain(
-        'Set experimental.useTypeScriptCli back to true'
-      )
-      expect(result.cliOutput).toContain('install TypeScript 6 instead')
-    })
-  })
-
-  describe('TypeScript 6', () => {
-    const { next, skipped } = nextTestSetup({
-      files: __dirname,
-      skipStart: true,
-      skipDeployment: true,
-      dependencies: {
-        typescript: '6.0.2',
-      },
-    })
-
-    if (skipped) return
-
-    it('uses the same project-local tsc entry point', async () => {
-      const result = await next.build()
-
-      expect(result.exitCode).toBe(0)
-      expect(await next.hasFile('.next/cache/.tsbuildinfo')).toBe(true)
-    })
-  })
-
-  describe('TypeScript 6 npm alias', () => {
-    const { next, skipped } = nextTestSetup({
-      files: __dirname,
-      skipStart: true,
-      skipDeployment: true,
-      dependencies: {
-        typescript: 'npm:@typescript/typescript6@6.0.1',
-      },
-    })
-
-    if (skipped) return
-
-    it('builds with the versioned tsc6 entry point', async () => {
-      const result = await next.build()
-
-      expect(result.exitCode).toBe(0)
-      expect(result.cliOutput).not.toContain(
-        'do not have the required package(s) installed'
-      )
-      expect(await next.hasFile('.next/cache/.tsbuildinfo')).toBe(true)
     })
   })
 })

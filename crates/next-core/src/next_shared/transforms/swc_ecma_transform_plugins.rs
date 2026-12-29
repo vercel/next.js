@@ -19,26 +19,16 @@ mod native_types {
     use bincode::{Decode, Encode};
     use serde::{Deserialize, Serialize};
 
-    /// A wrapper around [`serde_json::Value`] that implements [`turbo_tasks::TaskInput`].
-    ///
-    /// [`serde_json::Value`] does not implement [`std::hash::Hash`], so we implement it manually by
-    /// hashing the serialized JSON string.
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Encode, Decode)]
-    pub struct JsonValue(
-        #[bincode(with = "turbo_bincode::serde_self_describing")] pub serde_json::Value,
-    );
-
-    impl std::hash::Hash for JsonValue {
-        fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-            serde_json::to_string(&self.0)
-                .expect("JSON serialization should never fail")
-                .hash(state);
-        }
-    }
+    /// A wrapper around a JSON value that implements [`turbo_tasks::TaskInput`]. Ordered: the
+    /// value is passed to the plugin, where key order is observable.
+    #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Encode, Decode)]
+    pub struct JsonValue(pub turbo_tasks::OrderedJsonValue);
 
     // Manual impl because `serde_json::Value` doesn't implement `TaskInput`, but `JsonValue` can
     // never contain any `Vc` types.
     impl turbo_tasks::TaskInput for JsonValue {
+        const MAY_NEED_RESOLVE: bool = false;
+
         fn is_transient(&self) -> bool {
             false
         }
@@ -163,7 +153,7 @@ pub async fn get_swc_ecma_transform_rule_impl(
         asset::Asset,
         module::Module,
         reference_type::{CommonJsReferenceSubType, ReferenceType},
-        resolve::{ResolveErrorMode, error::handle_resolve_error, parse::Request, resolve},
+        resolve::{ResolveErrorMode, error::handle_resolve_result, parse::Request, resolve},
     };
     use turbopack_ecmascript_plugins::transform::swc_ecma_transform_plugins::SwcPluginModule;
     use turbopack_resolve::{
@@ -194,14 +184,16 @@ pub async fn get_swc_ecma_transform_rule_impl(
                     .cell(),
                 );
 
-                let plugin_wasm_module_resolve_result = handle_resolve_error(
+                // A failed resolve is reported by `handle_resolve_result`, not propagated.
+                let plugin_wasm_module_resolve_result = handle_resolve_result(
                     resolve(
                         project_path.clone(),
                         ReferenceType::CommonJs(CommonJsReferenceSubType::Undefined),
                         request,
                         resolve_options,
                     )
-                    .as_raw_module_result(),
+                    .await
+                    .map(|result| result.as_raw_module_result()),
                     ReferenceType::CommonJs(CommonJsReferenceSubType::Undefined),
                     // TODO proper error location
                     project_path.clone(),
@@ -218,7 +210,7 @@ pub async fn get_swc_ecma_transform_rule_impl(
                     .first_module()
                     .await?
                 else {
-                    // Ignore unresolvable plugin modules, handle_resolve_error has already emitted
+                    // Ignore unresolvable plugin modules, handle_resolve_result has already emitted
                     // an issue.
                     return Ok(None);
                 };
@@ -238,7 +230,7 @@ pub async fn get_swc_ecma_transform_rule_impl(
                 Ok(Some((
                     SwcPluginModule::new(name.clone(), file.content().to_bytes().to_vec())
                         .resolved_cell(),
-                    JsonValue(config.clone()),
+                    JsonValue(config.clone().into()),
                 )))
             }
         })
@@ -266,6 +258,9 @@ fn swc_ecma_transform_plugins_transform_plugin(
 ) -> Vc<TransformPlugin> {
     use turbopack_ecmascript_plugins::transform::swc_ecma_transform_plugins::SwcEcmaTransformPluginsTransformer;
     Vc::cell(Box::new(SwcEcmaTransformPluginsTransformer::new(
-        plugins.into_iter().map(|(m, v)| (m, v.0)).collect(),
+        plugins
+            .into_iter()
+            .map(|(m, v)| (m, v.0.into_inner()))
+            .collect(),
     )) as Box<dyn CustomTransformer + Send + Sync>)
 }

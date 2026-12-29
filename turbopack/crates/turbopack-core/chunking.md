@@ -71,6 +71,20 @@ Modules implementing the [`MergeableModule`] trait can be merged together (scope
 
 [`MergeableModule`]: crate::chunk::MergeableModule
 
+### Known gaps
+
+- **Namespace member calls lose their receiver.** With `import * as ns from './ns'`, the call
+  `ns.method()` should pass the namespace object as `this` to `method`. Namespace member accesses
+  are rewritten to direct binding accesses so that tree shaking only keeps the used exports. When
+  the target module is merged into the same scope hoisting group, the binding becomes a local
+  variable and the call becomes a plain `method()` call, so `this` is `undefined` (ES modules are
+  strict). This also applies to optional calls (`ns.method?.()`) and tagged templates
+  (`` ns.tag`...` ``). Without merging, the call keeps the namespace (exports) object as its
+  receiver. Treating such modules as non-mergeable would require knowing which exports can be
+  called with a caller-provided `this`, across all sources of exports including re-exports.
+  The execution tests `scope-hoisting/namespace-member-this` (current behavior) and
+  `scope-hoisting/namespace-member-this-no-hoisting` (expected behavior) cover this.
+
 ## Chunk Item Creation
 
 Modules (or module batches) are converted into [`ChunkItem`]s via [`ChunkableModule::as_chunk_item()`].
@@ -104,6 +118,7 @@ An [`OutputAsset`] is generated for each [`Chunk`]. The [`ChunkingContext`] impl
 
 ## Available Modules
 
-The chunking process tracks which modules are already available in parent chunk groups via [`AvailableModules`], to avoid duplication in nested chunk groups.
+The chunking process tracks which parent chunk groups are already available in [`AvailabilityInfo`], to avoid duplication in nested chunk groups. A module (or module batch) counts as available when its chunk group membership bitmap from [`ChunkGroupInfo`] intersects the set of available chunk groups, so only chunk group identities are retained instead of the full module sets.
 
-[`AvailableModules`]: crate::chunk::available_modules::AvailableModules
+[`AvailabilityInfo`]: crate::chunk::availability_info::AvailabilityInfo
+[`ChunkGroupInfo`]: crate::module_graph::chunk_group_info::ChunkGroupInfo

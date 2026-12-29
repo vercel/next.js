@@ -1,0 +1,7 @@
+/* `x` and `y` compose from each other, and from the shared leaf module. */
+.x1 {
+  composes: y1 from './y.module.css';
+}
+.x2 {
+  composes: all from './leaf.module.css';
+}

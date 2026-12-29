@@ -10,6 +10,19 @@ use turbo_tasks_hash::{DeterministicHash, Xxh3Hash64Hasher, encode_base38, hash_
 
 use crate::resolve::ModulePart;
 
+/// Returns `true` if applying the `rename_as` pattern to `path` would only append an extension the
+/// path already has, e.g. `*.css` on `foo.css` or `foo.module.css`.
+///
+/// [`AssetIdent::rename_as`] replaces `*` with the full path, so without this check `*.css` would
+/// rename `foo.module.css` to `foo.module.css.css`. The renamed path no longer ends in
+/// `.module.css`, so the source would be processed as global CSS instead of as a CSS module.
+/// Keeping the original ident makes such a rename behave like no rename.
+pub fn is_redundant_rename(rename_as: &str, path: &str) -> bool {
+    rename_as
+        .strip_prefix('*')
+        .is_some_and(|suffix| !suffix.is_empty() && !suffix.contains('*') && path.ends_with(suffix))
+}
+
 /// A layer identifies a distinct part of the module graph.
 #[turbo_tasks::task_input]
 #[derive(Clone, Hash, Debug, DeterministicHash, Eq, PartialEq, Encode, Decode)]
@@ -133,6 +146,8 @@ impl AssetIdent {
         self
     }
 
+    /// Replaces the path with `pattern`, where `*` stands for the current path. See
+    /// [`is_redundant_rename`] for patterns that should keep the path as is.
     pub fn rename_as(mut self, pattern: &str) -> Self {
         self.path = FileSystemPath::new_normalized_unchecked(
             self.path.fs,
@@ -145,7 +160,7 @@ impl AssetIdent {
 
 #[turbo_tasks::value_impl]
 impl AssetIdent {
-    #[turbo_tasks::function]
+    #[turbo_tasks::function(skip_cell_serialization)]
     fn new_inner(ident: ReadRef<AssetIdent>) -> Vc<Self> {
         debug_assert!(
             ident.query.is_empty() || ident.query.starts_with("?"),
@@ -343,12 +358,26 @@ impl AssetIdent {
         name += &expected_extension;
         Ok(Vc::cell(name.into()))
     }
+
+    /// Like .to_string() but with `layer` overwritten to None.
+    #[turbo_tasks::function]
+    pub async fn to_string_without_layer(&self) -> Result<Vc<RcStr>> {
+        let mut ident_without_layer = self.clone();
+        ident_without_layer.layer = None;
+        Ok(Vc::cell(ident_without_layer.to_string_ref().await?))
+    }
 }
 
 #[turbo_tasks::value_impl]
 impl ValueToString for AssetIdent {
     #[turbo_tasks::function]
     async fn to_string(&self) -> Result<Vc<RcStr>> {
+        Ok(Vc::cell(self.to_string_ref().await?))
+    }
+}
+
+impl ValueToStringRef for AssetIdent {
+    async fn to_string_ref(&self) -> Result<RcStr> {
         // The query string/fragment is either empty or non-empty starting with
         // `?` so we can just concat
         let mut s = turbofmt!("{}{}{}", self.path, self.query, self.fragment)
@@ -402,7 +431,7 @@ impl ValueToString for AssetIdent {
             }
         }
 
-        Ok(Vc::cell(s.into()))
+        Ok(s.into())
     }
 }
 

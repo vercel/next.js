@@ -1,5 +1,5 @@
 import { join } from 'path'
-import { getBrowserBodyText, retry, waitFor } from 'next-test-utils'
+import { getBrowserBodyText, retry } from 'next-test-utils'
 import { nextTestSetup } from 'e2e-utils'
 
 export function runHotModuleReloadHmrTest(nextConfig: {
@@ -91,6 +91,56 @@ export function runHotModuleReloadHmrTest(nextConfig: {
           /This is the about page/
         )
       })
+    })
+
+    // A page with a re-export is turned into a different module (a facade) than a page
+    // without one, so this changes which module the page's client entry points at.
+    it('should keep updating a page that adds and removes a re-export', async () => {
+      const browser = await next.browser(basePath + '/hmr/reexport')
+      expect(await browser.elementByCss('p').text()).toBe(
+        'This is the reexport page.'
+      )
+
+      const pagePath = join('pages', 'hmr', 'reexport.js')
+      const originalContent = await next.readFile(pagePath)
+      const reexport =
+        "export { default as Reexported } from '../../components/hmr/reexported'\n"
+
+      try {
+        await next.patchFile(
+          pagePath,
+          reexport +
+            originalContent.replace('the reexport page', 'the reexport page 1')
+        )
+        await retry(async () => {
+          expect(await browser.elementByCss('p').text()).toBe(
+            'This is the reexport page 1.'
+          )
+        })
+
+        await next.patchFile(
+          pagePath,
+          reexport +
+            originalContent.replace('the reexport page', 'the reexport page 2')
+        )
+        await retry(async () => {
+          expect(await browser.elementByCss('p').text()).toBe(
+            'This is the reexport page 2.'
+          )
+        })
+
+        await next.patchFile(
+          pagePath,
+          originalContent.replace('the reexport page', 'the reexport page 3')
+        )
+        await retry(async () => {
+          expect(await browser.elementByCss('p').text()).toBe(
+            'This is the reexport page 3.'
+          )
+        })
+      } finally {
+        await next.patchFile(pagePath, originalContent)
+      }
     })
 
     it('should not reload unrelated pages', async () => {
@@ -218,20 +268,21 @@ export function runHotModuleReloadHmrTest(nextConfig: {
         // Change the page
         await next.patchFile(pagePath, editedContent)
 
-        // wait for 5 seconds
-        await waitFor(5000)
+        let editedClientClassName: string | null = null
+        await retry(async () => {
+          // Check whether the this page has reloaded or not.
+          const editedDiv =
+            await secondBrowser.elementByCss('#dynamic-component')
+          editedClientClassName = await editedDiv.getAttribute('class')
+          const editedFontSize = await editedDiv.getComputedCss('font-size')
+          const browserHtml = await secondBrowser.eval(
+            'document.documentElement.innerHTML'
+          )
 
-        // Check whether the this page has reloaded or not.
-        const editedDiv = await secondBrowser.elementByCss('#dynamic-component')
-        const editedClientClassName = await editedDiv.getAttribute('class')
-        const editedFontSize = await editedDiv.getComputedCss('font-size')
-        const browserHtml = await secondBrowser.eval(
-          'document.documentElement.innerHTML'
-        )
-
-        expect(editedFontSize).toBe('200px')
-        expect(browserHtml.includes('font-size:200px')).toBe(true)
-        expect(browserHtml.includes('font-size:100px')).toBe(false)
+          expect(editedFontSize).toBe('200px')
+          expect(browserHtml.includes('font-size:200px')).toBe(true)
+          expect(browserHtml.includes('font-size:100px')).toBe(false)
+        }, 10_000)
 
         const editedHtml = await next.render(
           basePath + '/hmr/dynamic-component'

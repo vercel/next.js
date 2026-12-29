@@ -57,7 +57,9 @@ describe('FileLogger', () => {
     // Check format: JSON objects with timestamp, source, level, message
     const log1 = JSON.parse(lines[0])
     expect(log1).toMatchObject({
-      timestamp: expect.stringMatching(/^\d{2}:\d{2}:\d{2}\.\d{3}$/),
+      timestamp: expect.stringMatching(
+        /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/
+      ),
       source: 'Browser',
       level: 'LOG',
       message: 'Test message',
@@ -65,7 +67,9 @@ describe('FileLogger', () => {
 
     const log2 = JSON.parse(lines[1])
     expect(log2).toMatchObject({
-      timestamp: expect.stringMatching(/^\d{2}:\d{2}:\d{2}\.\d{3}$/),
+      timestamp: expect.stringMatching(
+        /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/
+      ),
       source: 'Server',
       level: 'ERROR',
       message: 'Server error',
@@ -165,6 +169,43 @@ describe('FileLogger', () => {
   })
 
   describe('batching behavior', () => {
+    it('flushes a browser warning on time while server logs keep arriving', () => {
+      jest.useFakeTimers()
+      const logPath = path.join(tempDir, 'logs', 'next-development.log')
+      const messages = () =>
+        fs
+          .readFileSync(logPath, 'utf8')
+          .trimEnd()
+          .split('\n')
+          .filter(Boolean)
+          .map((line) => JSON.parse(line).message)
+
+      try {
+        fileLogger.logBrowser('WARN', 'first warning')
+        for (const message of ['request 1', 'request 2', 'request 3']) {
+          jest.advanceTimersByTime(25)
+          fileLogger.logServer('INFO', message)
+        }
+
+        // No quiet period: the last request arrived only 25 ms before the deadline.
+        jest.advanceTimersByTime(25)
+        const firstBatch = [
+          'first warning',
+          'request 1',
+          'request 2',
+          'request 3',
+        ]
+        expect(messages()).toEqual(firstBatch)
+
+        fileLogger.logBrowser('WARN', 'next warning')
+        jest.advanceTimersByTime(100)
+        expect(messages()).toEqual([...firstBatch, 'next warning'])
+      } finally {
+        fileLogger.destroy()
+        jest.useRealTimers()
+      }
+    })
+
     it('should batch multiple logs and flush them together', async () => {
       // Log multiple messages without forcing flush
       fileLogger.logBrowser('LOG', 'First batched message')
@@ -216,7 +257,7 @@ describe('FileLogger', () => {
       expect(lines[0]).toContain('Auto-flush test message')
     })
 
-    it('should flush immediately when queue reaches max size', () => {
+    it('writes a large batch on forceFlush', () => {
       // Log many messages to test batching
       for (let i = 0; i < 100; i++) {
         fileLogger.logBrowser('LOG', `Message ${i}`)

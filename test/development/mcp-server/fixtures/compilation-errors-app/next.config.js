@@ -1,5 +1,3 @@
 module.exports = {
-  experimental: {
-    mcpServer: true,
-  },
+  mcpServer: true,
 }

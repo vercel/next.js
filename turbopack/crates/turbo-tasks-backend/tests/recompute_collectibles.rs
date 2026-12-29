@@ -76,7 +76,7 @@ async fn inner_compute(
     input2: ResolvedVc<ChangingInput>,
 ) -> Result<Vc<u32>> {
     println!("inner_compute()");
-    Ok(inner_compute2(*input, *input2.await?.state.get()))
+    Ok(inner_compute2(*input, input2.await?.state.get()))
 }
 
 #[turbo_tasks::function]
@@ -85,7 +85,7 @@ async fn inner_compute2(input: Vc<ChangingInput>, innerness: u32) -> Result<Vc<u
     if innerness > 0 {
         return Ok(inner_compute2(input, innerness - 1));
     }
-    let value = *input.await?.state.get();
+    let value = input.await?.state.get();
     let collectible: ResolvedVc<Box<dyn ValueToString>> =
         ResolvedVc::upcast(Collectible { value }.resolved_cell());
     emit(collectible);
@@ -104,7 +104,8 @@ async fn compute(
         return Ok(compute(input, input2, innerness - 1).connect());
     }
     let operation = inner_compute(input, input2);
-    let value = *operation.connect().await?;
+    // Collectibles are only stable after a strongly consistent read of their source.
+    let value = *operation.read_strongly_consistent().await?;
     let collectibles = operation.peek_collectibles::<Box<dyn ValueToString>>();
     if collectibles.len() != 1 {
         bail!("expected 1 collectible, found {}", collectibles.len());

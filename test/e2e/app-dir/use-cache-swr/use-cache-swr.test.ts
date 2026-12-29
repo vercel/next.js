@@ -1,17 +1,13 @@
-import { nextTestSetup } from 'e2e-utils'
 import { retry } from 'next-test-utils'
 import { randomUUID } from 'crypto'
 import escapeStringRegexp from 'escape-string-regexp'
-import stripAnsi from 'strip-ansi'
+import { getCacheOutput, setupUseCacheSWR } from '../use-cache-swr-test-utils'
 
 // TODO(deploy-test-completion): Re-enable this suite in deploy mode.
 // It likely asserts local CLI or runtime output that deploy tests do not expose.
 // @force-gate !deploy
 describe('use-cache-swr', () => {
-  const { next } = nextTestSetup({
-    files: __dirname,
-    env: { NEXT_PRIVATE_DEBUG_CACHE: '1' },
-  })
+  const { next } = setupUseCacheSWR(__dirname)
 
   let outputIndex: number
 
@@ -20,13 +16,10 @@ describe('use-cache-swr', () => {
   })
 
   function getOutput() {
-    return stripAnsi(next.cliOutput.slice(outputIndex))
-      .split('\n')
-      .filter((line) => !line.includes(' Cache '))
-      .join('\n')
+    return getCacheOutput(next.cliOutput.slice(outputIndex))
   }
 
-  it('should serve stale data and then pre-warmed data on subsequent request', async () => {
+  it('should serve stale data and then refreshed data on a subsequent request', async () => {
     const browser = await next.browser('/')
     const initialOuter = await browser.elementById('outer-data').text()
     expect(initialOuter).toBeDateString()
@@ -189,42 +182,46 @@ describe('use-cache-swr', () => {
     expect(cliOutput).toMatch(/PersistentCacheHandler::get.*"inner".*_N_T_\//)
   })
 
-  it.each(['concurrent', 'slow-read'])(
-    'should dedupe SWR regens across %s requests',
-    async (mode) => {
-      const id = `${mode}-${randomUUID()}`
-      const pathname = `/delayed-route?id=${id}`
-      const initial = await (await next.fetch(pathname)).json()
-      expect(initial.cached).toBeDateString()
-      outputIndex = next.cliOutput.length
+  it.each([
+    { mode: 'concurrent', scenario: 'across concurrent requests' },
+    {
+      mode: 'slow-read',
+      scenario:
+        'when a cache handler read returns stale data after revalidation completes',
+    },
+  ])('deduplicates background revalidations $scenario', async ({ mode }) => {
+    const id = `${mode}-${randomUUID()}`
+    const pathname = `/delayed-route?id=${id}`
+    const initial = await (await next.fetch(pathname)).json()
+    expect(initial.cached).toBeDateString()
+    outputIndex = next.cliOutput.length
 
-      // The simulated I/O takes as long as this entry's revalidate interval.
-      // Complete one stale read before starting another to avoid sharing only the
-      // lookup.
-      expect((await (await next.fetch(pathname)).json()).cached).toBe(
-        initial.cached
+    // The simulated I/O takes as long as this entry's revalidate interval.
+    // Complete one stale read before starting another to avoid sharing only the
+    // lookup.
+    expect((await (await next.fetch(pathname)).json()).cached).toBe(
+      initial.cached
+    )
+    expect((await (await next.fetch(pathname)).json()).cached).toBe(
+      initial.cached
+    )
+
+    await retry(() => {
+      const output = getOutput()
+      expect(output).toIncludeRepeated(
+        escapeStringRegexp(`use-cache-swr: generating delayed data ${id}`),
+        1
       )
-      expect((await (await next.fetch(pathname)).json()).cached).toBe(
-        initial.cached
+      expect(output).toIncludeRepeated(
+        escapeStringRegexp(`use-cache-swr: generated delayed data ${id}`),
+        1
       )
+    })
 
-      await retry(() => {
-        const output = getOutput()
-        expect(output).toIncludeRepeated(
-          escapeStringRegexp(`use-cache-swr: generating delayed data ${id}`),
-          1
-        )
-        expect(output).toIncludeRepeated(
-          escapeStringRegexp(`use-cache-swr: generated delayed data ${id}`),
-          1
-        )
-      })
-
-      const fresh = await (await next.fetch(pathname)).json()
-      expect(fresh.cached).toBeDateString()
-      expect(fresh.cached).not.toBe(initial.cached)
-    }
-  )
+    const fresh = await (await next.fetch(pathname)).json()
+    expect(fresh.cached).toBeDateString()
+    expect(fresh.cached).not.toBe(initial.cached)
+  })
 
   it('should not start another regeneration for a read during a background cache write', async () => {
     const id = `write-completion-${randomUUID()}`

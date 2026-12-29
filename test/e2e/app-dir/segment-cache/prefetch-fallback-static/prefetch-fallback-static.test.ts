@@ -1,7 +1,9 @@
-import { nextTestSetup } from 'e2e-utils'
+import { FileRef, nextTestSetup } from 'e2e-utils'
+import { join } from 'node:path'
+import { retry } from 'next-test-utils'
 
-import { PrefetchHint } from 'next/src/shared/lib/app-router-types'
-import { createRouterAct } from 'router-act'
+import { StaticAttemptHints } from 'next/src/shared/lib/app-router-types'
+import { createRouterAct, waitForSuccessfulISRFallbackRetry } from 'router-act'
 import type * as Playwright from 'playwright'
 import {
   HintsManifest,
@@ -36,8 +38,13 @@ function extractPrerenderedRouteInfo(cliOutput: string) {
 // eligibility and upgrade behavior asserted here.
 // @force-gate prefetching && (!deploy || adapter)
 describe('Partial prefetching with static params and ISR fallbacks', () => {
-  const { next } = nextTestSetup({
+  const { next, isNextStart } = nextTestSetup({
     files: __dirname,
+    overrideFiles: {
+      'incremental-cache-handler.js': new FileRef(
+        join(__dirname, '../isr-fallback-cache-handler.js')
+      ),
+    },
   })
 
   // @force-gate start
@@ -45,7 +52,7 @@ describe('Partial prefetching with static params and ISR fallbacks', () => {
     expect('\n' + extractPrerenderedRouteInfo(next.cliOutput) + '\n')
       .toMatchInlineSnapshot(`
      "
-     ┌ ○ /
+     ┌ ◐ /
      ├ ○ /_not-found
      ├   /static-for-some-params/[slug]
      │ ├ ◐ /static-for-some-params/[slug]
@@ -67,9 +74,7 @@ describe('Partial prefetching with static params and ISR fallbacks', () => {
     )
 
     // we only care about the static hints, inlining is not relevant.
-    const hintsMask =
-      PrefetchHint.ShouldAttemptStaticShell |
-      PrefetchHint.ShouldAttemptStaticPrefetch
+    const hintsMask = StaticAttemptHints
 
     // The page awaits static params, so:
     // - the shell can be static (ShouldAttemptStaticShell hint set),
@@ -81,16 +86,16 @@ describe('Partial prefetching with static params and ISR fallbacks', () => {
       )
     ).toMatchInlineSnapshot(`
      {
-       "hints": "ShouldAttemptStaticShell | ShouldAttemptStaticPrefetch | ...",
+       "hints": "ShouldAttemptStaticShell | ShouldAttemptStaticPrefetch | ShouldAttemptStaticNavigation | ...",
        "slots": {
          "children": {
-           "hints": "ShouldAttemptStaticShell | ShouldAttemptStaticPrefetch | ...",
+           "hints": "ShouldAttemptStaticShell | ShouldAttemptStaticPrefetch | ShouldAttemptStaticNavigation | ...",
            "slots": {
              "children": {
-               "hints": "ShouldAttemptStaticShell | ShouldAttemptStaticPrefetch | ...",
+               "hints": "ShouldAttemptStaticShell | ShouldAttemptStaticPrefetch | ShouldAttemptStaticNavigation | ...",
                "slots": {
                  "children": {
-                   "hints": "ShouldAttemptStaticShell | ShouldAttemptStaticPrefetch | ...",
+                   "hints": "ShouldAttemptStaticShell | ShouldAttemptStaticPrefetch | ShouldAttemptStaticNavigation | ...",
                    "slots": null,
                  },
                },
@@ -117,9 +122,6 @@ describe('Partial prefetching with static params and ISR fallbacks', () => {
     'This page only accesses runtime data for some param values.'
 
   describe('when the param was not prerendered and an ISR fallback was served', () => {
-    /** The router waits 2s before retrying ISR fallbacks. */
-    const ISR_RETRY_DELAY = 2000 + 500
-
     const usedSlugs = new Set<string>()
     /**
      * Used to prevent accidental slug re-use across tests.
@@ -138,554 +140,252 @@ describe('Partial prefetching with static params and ISR fallbacks', () => {
       return slug
     }
 
+    // To ensure that the pages that haven't been prerendered yet, we append
+    // a unique cache-buster value to all slugs (passed to the index page via a search param)
+    let unique: string = Date.now() + ''
+    beforeEach(() => {
+      unique = Date.now() + ''
+    })
+    const indexPageWithUnique = () => `/?unique=${unique}`
+    const slugWithUnique = (slug: string) => `${slug}_u${unique}`
+
+    async function prefetchFallback(
+      href: string,
+      prefetch: 'auto' | true,
+      slug: string
+    ) {
+      let page!: Playwright.Page
+      const browser = await next.browser(indexPageWithUnique(), {
+        beforePageLoad(p) {
+          page = p
+        },
+      })
+      const act = createRouterAct(page, { includeAppShellRequests: true })
+
+      // In next start, the route-tree request can finish regenerating this
+      // slug before the segment request arrives. Keep both on the fallback
+      // until we've checked the initial response.
+      const logStart = next.cliOutput.length
+      if (isNextStart) {
+        await page.setExtraHTTPHeaders({ 'x-test-force-fallback': '1' })
+      }
+      await act(async () => {
+        await act(
+          () =>
+            browser
+              .elementByCss(linkAccordionSelector({ href, prefetch }))
+              .click(),
+          [
+            { includes: STATIC_SHELL_CONTENT, kind: 'static', block: true },
+            { includes: `Slug: ${slug}`, block: 'reject' },
+          ]
+        )
+        if (isNextStart) {
+          // Keep the fallback blocked until the server has stored the upgrade.
+          // The client's retry interval starts when it receives the fallback.
+          await retry(async () => {
+            expect(next.cliOutput.slice(logStart)).toMatch(
+              new RegExp(`Stored upgraded ISR entry .*${href}\\b`)
+            )
+          })
+        }
+      }, 'no-requests')
+      // The link must wait for its scheduled retry instead of immediately
+      // requesting runtime data. Only that retry should see the upgrade.
+      if (isNextStart) {
+        await page.setExtraHTTPHeaders({})
+      }
+
+      async function waitForRetry({ block = false } = {}) {
+        const concrete = {
+          includes: `Slug: ${slug}`,
+          kind: 'static' as const,
+          block,
+        }
+        if (!isNextStart) {
+          // Deployments don't use the test cache handler and may serve
+          // another fallback while regenerating the entry.
+          return waitForSuccessfulISRFallbackRetry(act, concrete)
+        }
+        // Observe the real retry rather than guessing when the browser's
+        // timer has fired from elapsed time in the test process.
+        await act(
+          () =>
+            page.waitForRequest((req) => new URL(req.url()).pathname === href),
+          [concrete, { includes: '', kind: 'runtime', block: 'reject' }]
+        )
+      }
+      return { act, waitForRetry }
+    }
+
     describe('when the prefetch did not use runtime data during the prerender', () => {
       it('prefetch="auto": retries the static request, and does not use a runtime prefetch', async () => {
-        let page: Playwright.Page
-        const browser = await next.browser('/', {
-          beforePageLoad(p: Playwright.Page) {
-            page = p
-          },
-        })
-        const act = createRouterAct(page, { includeAppShellRequests: true })
         // The route was not prerendered during build.
         // It does not use runtime data based on the slug.
-        const slug = trackUsedSlug('not-prerendered_no-cookies_prefetch-auto')
+        const slug = trackUsedSlug(slugWithUnique('not-prerendered_no-cookies'))
         const href = `/static-for-some-params/${slug}`
         const prefetch = 'auto'
-        await act(async () => {
-          await act(
-            async () => {
-              // Reveal a prefetch-auto link to the route, but delay the initial request.
-              await act(
-                () =>
-                  browser
-                    .elementByCss(linkAccordionSelector({ href, prefetch }))
-                    .click(),
-                [
-                  // Static shell/prefetch (based on hint) yields an ISR fallback
-                  {
-                    includes: STATIC_SHELL_CONTENT,
-                    kind: 'static',
-                    block: true,
-                  },
-                  // It's a fallback, so it should not contain params.
-                  {
-                    includes: `Slug: ${slug}`,
-                    block: 'reject',
-                  },
-                ]
-              )
-            },
-            // After this act()'s callback, the initial request is resolved.
-            // It yielded an ISR fallback, so the router should retry it.
-            // But the retry is delayed, so initially nothing happens.
-            'no-requests'
-          )
-          // Wait for the router to do a retry.
-          await new Promise((resolve) => setTimeout(resolve, ISR_RETRY_DELAY))
-        }, [
-          // The retried request yields a concrete prerender with params.
-          {
-            includes: `Slug: ${slug}`,
-            kind: 'static',
-          },
-          // NO Runtime prefetch to get the content (not requested by link)
-          // or runtime requests of any kind
-          {
-            includes: '',
-            kind: 'runtime',
-            block: 'reject',
-          },
-        ])
+
+        const { waitForRetry } = await prefetchFallback(href, prefetch, slug)
+        await waitForRetry()
       })
 
-      it('prefetch={true}: uses a runtime prefetch as a replacement for not-yet-available ISR content', async () => {
-        let page: Playwright.Page
-        const browser = await next.browser('/', {
-          beforePageLoad(p: Playwright.Page) {
-            page = p
-          },
-        })
-        const act = createRouterAct(page, { includeAppShellRequests: true })
+      it('prefetch={true}: waits for the ISR retry instead of using a runtime prefetch', async () => {
         // The route was not prerendered during build.
         // It does not use runtime data based on the slug.
-        const slug = trackUsedSlug('not-prerendered_no-cookies_prefetch-true')
+        const slug = trackUsedSlug(slugWithUnique('not-prerendered_no-cookies'))
         const href = `/static-for-some-params/${slug}`
         const prefetch = true
 
-        await act(async () => {
-          await act(async () => {
-            // Reveal a prefetch-true link to the route, but delay the initial request.
-            await act(
-              () =>
-                browser
-                  .elementByCss(linkAccordionSelector({ href, prefetch }))
-                  .click(),
-              [
-                // Static shell/prefetch (based on hint) yields an ISR fallback
-                {
-                  includes: STATIC_SHELL_CONTENT,
-                  kind: 'static',
-                  block: true,
-                },
-                // It's a fallback, so it should not contain params.
-                {
-                  includes: `Slug: ${slug}`,
-                  block: 'reject',
-                },
-              ]
-            )
-          }, [
-            // After this act()'s callback, the blocked static request is resolved.
-            // The router sees that it's an ISR fallback and kicks off the ISR retry loop.
-            // It should also decide to do runtime prefetch, because the link needs one,
-            // and ISR fallbacks indicate that a runtime prefetch can be used to get the content.
-            {
-              includes: `Runtime data accessed on ${slug}: false`,
-              kind: 'runtime',
-            },
-          ])
-          // Wait for the router to do a retry.
-          await new Promise((resolve) => setTimeout(resolve, ISR_RETRY_DELAY))
-        }, [
-          // The retried request yields a concrete prerender with params.
-          {
-            includes: `Slug: ${slug}`,
-            kind: 'static',
-          },
-        ])
+        const { waitForRetry } = await prefetchFallback(href, prefetch, slug)
+        await waitForRetry()
       })
 
       describe('with ensureStatic', () => {
         describe('ensureStatic = "shell"', () => {
-          // FIXME: Flaky test
-          // @force-gate !deploy
-          it('prefetch={true}: uses a runtime prefetch as a replacement for not-yet-available ISR content', async () => {
-            let page: Playwright.Page
-            const browser = await next.browser('/', {
-              beforePageLoad(p: Playwright.Page) {
-                page = p
-              },
-            })
-            const act = createRouterAct(page, {
-              includeAppShellRequests: true,
-            })
-
+          it('prefetch={true}: waits for the ISR retry instead of using a runtime prefetch', async () => {
             // The route was not prerendered during build.
             // It does not use runtime data based on the slug, and has `ensureStatic = "shell"`.
             // The `ensureStatic` config should not change the behavior from the default, because
             // it affects the shell, not the prefetch.
             const slug = trackUsedSlug(
-              'not-prerendered_no-cookies_ensure-static-shell'
+              slugWithUnique('not-prerendered_no-cookies_es-shell')
             )
             const href = `/static-for-some-params/${slug}/ensure-static/shell`
             const prefetch = true
 
-            await act(async () => {
-              await act(async () => {
-                // Reveal a prefetch-true link to the route, but delay the initial request.
-                await act(
-                  () =>
-                    browser
-                      .elementByCss(linkAccordionSelector({ href, prefetch }))
-                      .click(),
-                  [
-                    // Static shell/prefetch (based on hint) yields an ISR fallback
-                    {
-                      includes: STATIC_SHELL_CONTENT,
-                      kind: 'static',
-                      block: true,
-                    },
-                    // It's a fallback, so it should not contain params.
-                    {
-                      includes: `Slug: ${slug}`,
-                      block: 'reject',
-                    },
-                  ]
-                )
-              }, [
-                // After this act()'s callback, the blocked static request is resolved.
-                // The router sees that it's an ISR fallback and kicks off the ISR retry loop.
-                // It should also decide to do runtime prefetch, because the link needs one,
-                // and ISR fallbacks indicate that a runtime prefetch can be used to get the content.
-                // (this should not be affected by `ensureStatic = "shell"`)
-                {
-                  includes: `Runtime data accessed on ${slug}: false`,
-                  kind: 'runtime',
-                },
-              ])
-              // Wait for the router to do a retry.
-              await new Promise((resolve) =>
-                setTimeout(resolve, ISR_RETRY_DELAY)
-              )
-            }, [
-              // The retried request yields a concrete prerender with params.
-              {
-                includes: `Slug: ${slug}`,
-                kind: 'static',
-              },
-            ])
+            const { waitForRetry } = await prefetchFallback(
+              href,
+              prefetch,
+              slug
+            )
+            await waitForRetry()
           })
         })
 
         describe('ensureStatic = "prefetch"', () => {
-          // FIXME: Flaky test
-          // @force-gate !deploy
           it('prefetch={true}: does not use a runtime prefetch as a replacement for not-yet-available ISR content', async () => {
-            let page: Playwright.Page
-            const browser = await next.browser('/', {
-              beforePageLoad(p: Playwright.Page) {
-                page = p
-              },
-            })
-            const act = createRouterAct(page, {
-              includeAppShellRequests: true,
-            })
-
             // The route was not prerendered during build.
             // It does not use runtime data based on the slug, and has `ensureStatic = "prefetch"`.
             // The `ensureStatic` config should change the behavior from the default, because it
             // disallows using runtime prefetches altogether.
             const slug = trackUsedSlug(
-              'not-prerendered_no-cookies_ensure-static-prefetch'
+              slugWithUnique('not-prerendered_no-cookies_es-prefetch')
             )
             const href = `/static-for-some-params/${slug}/ensure-static/prefetch`
             const prefetch = true
 
-            await act(async () => {
-              await act(async () => {
-                // Reveal a prefetch-true link to the route, but delay the initial request.
-                await act(
-                  () =>
-                    browser
-                      .elementByCss(linkAccordionSelector({ href, prefetch }))
-                      .click(),
-                  [
-                    // Static shell/prefetch (based on hint) yields an ISR fallback
-                    {
-                      includes: STATIC_SHELL_CONTENT,
-                      kind: 'static',
-                      block: true,
-                    },
-                    // It's a fallback, so it should not contain params.
-                    {
-                      includes: `Slug: ${slug}`,
-                      block: 'reject',
-                    },
-                  ]
-                )
-              }, [
-                // After this act()'s callback, the blocked static request is resolved.
-                // The router sees that it's an ISR fallback and kicks off the ISR retry loop.
-                // Unlike the default behavior, it should NOT use a runtime request for the
-                // missing content, because the route has `ensureStatic = "prefetch"`, so
-                // runtime prefetches are not allowed.
-                {
-                  includes: '',
-                  kind: 'runtime',
-                  block: 'reject',
-                },
-              ])
-              // Wait for the router to do a retry.
-              await new Promise((resolve) =>
-                setTimeout(resolve, ISR_RETRY_DELAY)
-              )
-            }, [
-              // The retried request yields a concrete prerender with params.
-              {
-                includes: `Slug: ${slug}`,
-                kind: 'static',
-              },
-              {
-                includes: '',
-                kind: 'runtime',
-                block: 'reject',
-              },
-            ])
+            const { waitForRetry } = await prefetchFallback(
+              href,
+              prefetch,
+              slug
+            )
+            await waitForRetry()
           })
         })
       })
     })
 
     describe('when the prefetch used runtime data during the prerender', () => {
-      // NOTE: This is essentially the same as the no-runtime-data tests above,
-      // because we do a runtime prefetch based on the ISR fallback itself
-      // (assuming the link allows it), before we find out that the concrete prerender
-      // used runtime data and merits a runtime prefetch.
+      // NOTE: The ISR fallback looks the same as in the no-runtime-data tests
+      // above, because it can't know the slug. We only find out that the page
+      // needs runtime data once the retry gets the concrete prerender.
 
-      // FIXME: Flaky test
-      // @force-gate !deploy
       it('prefetch="auto": does not use a runtime prefetch', async () => {
-        let page: Playwright.Page
-        const browser = await next.browser('/', {
-          beforePageLoad(p: Playwright.Page) {
-            page = p
-          },
-        })
-        const act = createRouterAct(page, { includeAppShellRequests: true })
-
         // The route was not prerendered during build.
         // It used runtime data based on the slug.
-        const slug = trackUsedSlug('not-prerendered_yes-cookies_prefetch-auto')
+        const slug = trackUsedSlug(
+          slugWithUnique('not-prerendered_yes-cookies')
+        )
         const href = `/static-for-some-params/${slug}`
         const prefetch = 'auto'
 
-        await act(async () => {
-          await act(
-            async () => {
-              // Reveal a prefetch-auto link to the route, but delay the initial request.
-              await act(
-                () =>
-                  browser
-                    .elementByCss(linkAccordionSelector({ href, prefetch }))
-                    .click(),
-                [
-                  // Static shell/prefetch (based on hint) yields an ISR fallback
-                  {
-                    includes: STATIC_SHELL_CONTENT,
-                    kind: 'static',
-                    block: true,
-                  },
-                  // It's a fallback, so it should not contain params.
-                  {
-                    includes: `Slug: ${slug}`,
-                    block: 'reject',
-                  },
-                ]
-              )
-            },
-            // After this act()'s callback, the initial request is resolved.
-            // It yielded an ISR fallback, so the router should retry it.
-            // But the retry is delayed, so initially nothing happens.
-            'no-requests'
-          )
-
-          // Wait for the router to do a retry.
-          await new Promise((resolve) => setTimeout(resolve, ISR_RETRY_DELAY))
-        }, [
-          // The retried request yields a concrete prerender with params.
-          {
-            includes: `Slug: ${slug}`,
-            kind: 'static',
-          },
-
-          // NO Runtime prefetch to get the content (not requested by link)
-          // or runtime requests of any kind
-          {
-            includes: '',
-            kind: 'runtime',
-            block: 'reject',
-          },
-        ])
+        const { waitForRetry } = await prefetchFallback(href, prefetch, slug)
+        await waitForRetry()
       })
 
-      // FIXME: Flaky test
-      // @force-gate !deploy
-      it('prefetch={true}: uses a runtime prefetch as a replacement for not-yet-available ISR content', async () => {
-        let page: Playwright.Page
-        const browser = await next.browser('/', {
-          beforePageLoad(p: Playwright.Page) {
-            page = p
-          },
-        })
-        const act = createRouterAct(page, { includeAppShellRequests: true })
-
+      it('prefetch={true}: waits for the ISR retry, then uses a runtime prefetch because the page needs one', async () => {
         // The route was not prerendered during build.
         // It used runtime data based on the slug.
-        const slug = trackUsedSlug('not-prerendered_yes-cookies_prefetch-true')
+        const slug = trackUsedSlug(
+          slugWithUnique('not-prerendered_yes-cookies')
+        )
         const href = `/static-for-some-params/${slug}`
         const prefetch = true
 
+        const { act, waitForRetry } = await prefetchFallback(
+          href,
+          prefetch,
+          slug
+        )
+
+        // The retried request yields a concrete prerender with params.
+        // It also says that the route needs a runtime prefetch (because it used
+        // runtime data) but we already did one.
         await act(async () => {
-          await act(async () => {
-            // Reveal a prefetch-true link to the route, but delay the initial request.
-            await act(
-              () =>
-                browser
-                  .elementByCss(linkAccordionSelector({ href, prefetch }))
-                  .click(),
-              [
-                // Static shell/prefetch (based on hint) yields an ISR fallback
-                {
-                  includes: STATIC_SHELL_CONTENT,
-                  kind: 'static',
-                  block: true,
-                },
-                // It's a fallback, so it should not contain params.
-                {
-                  includes: `Slug: ${slug}`,
-                  block: 'reject',
-                },
-              ]
-            )
-          }, [
-            // After this act()'s callback, the blocked static request is resolved.
-            // The router sees that it's an ISR fallback and kicks off the ISR retry loop.
-            // It should also decide to do runtime prefetch, because the link needs one,
-            // and ISR fallbacks indicate that a runtime prefetch can be used to get the content.
-            {
-              includes: `Runtime data accessed on ${slug}: true`,
-              kind: 'runtime',
-            },
-          ])
-          // Wait for the router to do a retry.
-          await new Promise((resolve) => setTimeout(resolve, ISR_RETRY_DELAY))
+          await waitForRetry({ block: true })
         }, [
-          // The retried request yields a concrete prerender with params.
-          // It also says that the route needs a runtime prefetch (because it used
-          // runtime data) but we already did one.
+          // After the outer act() callback, the blocked concrete response resolves.
+          // The concrete page needs runtime data, so now the link uses a
+          // runtime prefetch.
           {
-            includes: `Slug: ${slug}`,
-            kind: 'static',
+            includes: `Runtime data accessed on ${slug}: true`,
+            kind: 'runtime',
           },
         ])
       })
 
       describe('with ensureStatic', () => {
         describe('ensureStatic = "shell"', () => {
-          // FIXME: Flaky test
-          // @force-gate !deploy
-          it('prefetch={true}: uses a runtime prefetch as a replacement for not-yet-available ISR content', async () => {
-            let page: Playwright.Page
-            const browser = await next.browser('/', {
-              beforePageLoad(p: Playwright.Page) {
-                page = p
-              },
-            })
-            const act = createRouterAct(page, {
-              includeAppShellRequests: true,
-            })
+          it('prefetch={true}: waits for the ISR retry, then uses a runtime prefetch because the page needs one', async () => {
             // The route was not prerendered during build.
             // It used runtime data based on the slug, and has `ensureStatic = "shell"`.
             // The `ensureStatic` config should not affect the behavior here, because runtime
             // data is only used in the prefetch, not the shell.
             const slug = trackUsedSlug(
-              'not-prerendered_yes-cookies_ensure-static-shell'
+              slugWithUnique('not-prerendered_yes-cookies_es-shell')
             )
             const href = `/static-for-some-params/${slug}/ensure-static/shell`
             const prefetch = true
 
+            const { act, waitForRetry } = await prefetchFallback(
+              href,
+              prefetch,
+              slug
+            )
+
             await act(async () => {
-              await act(async () => {
-                // Reveal a prefetch-true link to the route, but delay the initial request.
-                await act(
-                  () =>
-                    browser
-                      .elementByCss(linkAccordionSelector({ href, prefetch }))
-                      .click(),
-                  [
-                    // Static shell/prefetch (based on hint) yields an ISR fallback
-                    {
-                      includes: STATIC_SHELL_CONTENT,
-                      kind: 'static',
-                      block: true,
-                    },
-                    // It's a fallback, so it should not contain params.
-                    {
-                      includes: `Slug: ${slug}`,
-                      block: 'reject',
-                    },
-                  ]
-                )
-              }, [
-                // After this act()'s callback, the blocked static request is resolved.
-                // The router sees that it's an ISR fallback and kicks off the ISR retry loop.
-                // It should also decide to do runtime prefetch, because the link needs one,
-                // and ISR fallbacks indicate that a runtime prefetch can be used to get the content.
-                // (this should not be affected by `ensureStatic = "shell"`)
-                {
-                  includes: `Runtime data accessed on ${slug}: true`,
-                  kind: 'runtime',
-                },
-              ])
-              // Wait for the router to do a retry.
-              await new Promise((resolve) =>
-                setTimeout(resolve, ISR_RETRY_DELAY)
-              )
+              await waitForRetry({ block: true })
             }, [
-              // The retried request yields a concrete prerender with params.
+              // After the outer act() callback, the blocked concrete response resolves.
+              // The concrete page needs runtime data, so now the link uses a
+              // runtime prefetch.
               {
-                includes: `Slug: ${slug}`,
-                kind: 'static',
+                includes: `Runtime data accessed on ${slug}: true`,
+                kind: 'runtime',
               },
             ])
           })
         })
 
         describe('ensureStatic = "prefetch"', () => {
-          // FIXME: Flaky test
-          // @force-gate !deploy
           it('prefetch={true}: does not use a runtime prefetch as a replacement for not-yet-available ISR content', async () => {
-            let page: Playwright.Page
-            const browser = await next.browser('/', {
-              beforePageLoad(p: Playwright.Page) {
-                page = p
-              },
-            })
-            const act = createRouterAct(page, {
-              includeAppShellRequests: true,
-            })
-
             // The route was not prerendered during build.
             // It used runtime data based on the slug, and has `ensureStatic = "prefetch"`.
             // The `ensureStatic` config SHOULD change the behavior here -- we should ignore the
             // fact that runtime data was used, and only use static requests anyway.
             const slug = trackUsedSlug(
-              'not-prerendered_yes-cookies_ensure-static-prefetch'
+              slugWithUnique('not-prerendered_yes-cookies_es-prefetch')
             )
             const href = `/static-for-some-params/${slug}/ensure-static/prefetch`
             const prefetch = true
 
-            await act(async () => {
-              await act(async () => {
-                // Reveal a prefetch-true link to the route, but delay the initial request.
-                await act(
-                  () =>
-                    browser
-                      .elementByCss(linkAccordionSelector({ href, prefetch }))
-                      .click(),
-                  [
-                    // Static shell/prefetch (based on hint) yields an ISR fallback
-                    {
-                      includes: STATIC_SHELL_CONTENT,
-                      kind: 'static',
-                      block: true,
-                    },
-                    // It's a fallback, so it should not contain params.
-                    {
-                      includes: `Slug: ${slug}`,
-                      block: 'reject',
-                    },
-                  ]
-                )
-              }, [
-                // After this act()'s callback, the blocked static request is resolved.
-                // The router sees that it's an ISR fallback and kicks off the ISR retry loop.
-                // Unlike the default behavior, it should NOT use a runtime request for the
-                // missing content, because the route has `ensureStatic = "prefetch"`, so
-                // runtime prefetches are not allowed.
-                {
-                  includes: '',
-                  kind: 'runtime',
-                  block: 'reject',
-                },
-              ])
-              // Wait for the router to do a retry.
-              await new Promise((resolve) =>
-                setTimeout(resolve, ISR_RETRY_DELAY)
-              )
-            }, [
-              // The retried request yields a concrete prerender with params.
-              {
-                includes: `Slug: ${slug}`,
-                kind: 'static',
-              },
-              {
-                includes: '',
-                kind: 'runtime',
-                block: 'reject',
-              },
-            ])
+            const { waitForRetry } = await prefetchFallback(
+              href,
+              prefetch,
+              slug
+            )
+            await waitForRetry()
           })
         })
       })

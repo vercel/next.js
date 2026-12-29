@@ -51,9 +51,21 @@ RUN HOST_ARCH=$(dpkg --print-architecture) && \
 # works on either host architecture.
 RUN apt-get update && apt-get install -y --no-install-recommends \
     curl ca-certificates \
-    clang lld llvm pkg-config wget git xz-utils libssl-dev \
+    clang lld llvm pkg-config wget git xz-utils libssl-dev libtinfo5 libtinfo6 \
     crossbuild-essential-amd64 crossbuild-essential-arm64 \
     && rm -rf /var/lib/apt/lists/*
+
+# Primary release targets compile C/C++ dependencies with pinned upstream LLVM.
+# Extract only the compiler, archive tools, and resource headers (~237 MB), not
+# the full 7.5 GB SDK. Target libc and headers still come from the GNU sysroots.
+# Excluded targets skip the large download and keep using the distro toolchain.
+ARG INSTALL_NATIVE_LLVM=1
+COPY scripts/install-native-llvm.sh scripts/native-llvm-version.txt /tmp/
+ENV NATIVE_LLVM_BIN=/opt/native-llvm/bin
+RUN if [ "$INSTALL_NATIVE_LLVM" = "1" ]; then \
+      /tmp/install-native-llvm.sh "${NATIVE_LLVM_BIN%/bin}"; \
+    fi && \
+    rm /tmp/install-native-llvm.sh /tmp/native-llvm-version.txt
 
 # Node.js 20 (glibc-linked, used as a build tool for all targets).
 # Installed from the official nodejs.org static tarball rather than via
@@ -107,14 +119,14 @@ RUN rustup target add \
     x86_64-unknown-linux-musl \
     aarch64-unknown-linux-musl
 
-# Install cargo-binstall, then use it for Rust tools.
+# Install cargo-binstall, then use it for cargo-rustflags.
 ARG CARGO_BINSTALL_VERSION=1.18.1
 RUN ARCH=$(uname -m) && \
-    curl -fsSL "https://github.com/cargo-bins/cargo-binstall/releases/download/v${CARGO_BINSTALL_VERSION}/cargo-binstall-${ARCH}-unknown-linux-musl.tgz" \
+    curl -fsSL --retry 3 --retry-delay 2 --retry-connrefused \
+      "https://github.com/cargo-bins/cargo-binstall/releases/download/v${CARGO_BINSTALL_VERSION}/cargo-binstall-${ARCH}-unknown-linux-musl.tgz" \
       | tar xz -C /root/.cargo/bin && \
     npm i -g @napi-rs/cli@3.7.2 && \
     cargo binstall --no-confirm --targets "${ARCH}-unknown-linux-musl" cargo-rustflags@0.4.0 && \
-    cargo binstall --no-confirm --git https://github.com/vercel/sccache sccache && \
-    node --version && rustc --version && napi -h > /dev/null && cargo rustflags --help > /dev/null && sccache --version
+    node --version && rustc --version && napi -h > /dev/null && cargo rustflags --help > /dev/null
 
 WORKDIR /build

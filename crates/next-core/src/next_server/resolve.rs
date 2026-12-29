@@ -51,12 +51,11 @@ pub(crate) struct ExternalCjsModulesResolvePlugin {
 impl ExternalCjsModulesResolvePlugin {
     #[turbo_tasks::function]
     pub async fn new(
-        root: FileSystemPath,
         predicate: ResolvedVc<ExternalPredicate>,
         import_externals: bool,
     ) -> Result<Vc<Self>> {
         let condition = AfterResolvePluginCondition::new_with_glob(
-            root,
+            None,
             Glob::new(rcstr!("**/node_modules/**"), GlobOptions::default()),
         )
         .to_resolved()
@@ -72,6 +71,7 @@ impl ExternalCjsModulesResolvePlugin {
 
 #[turbo_tasks::value_impl]
 impl AfterResolvePlugin for ExternalCjsModulesResolvePlugin {
+    #[turbo_tasks::plain_function]
     fn after_resolve_condition(&self) -> Vc<AfterResolvePluginCondition> {
         *self.condition
     }
@@ -222,7 +222,8 @@ impl AfterResolvePlugin for ExternalCjsModulesResolvePlugin {
                 reference_type.clone(),
                 request,
                 node_resolve_options,
-            );
+            )
+            .await?;
             let Some(result_from_original_location) =
                 node_resolved_from_original_location.await?.first_source()
             else {
@@ -280,7 +281,8 @@ impl AfterResolvePlugin for ExternalCjsModulesResolvePlugin {
                     reference_type.clone(),
                     request,
                     node_resolve_options,
-                );
+                )
+                .await?;
                 let resolves_equal = if let Some(result) = node_resolved.await?.first_source() {
                     let ident = result.ident().await?;
                     let cjs_path = &ident.path;

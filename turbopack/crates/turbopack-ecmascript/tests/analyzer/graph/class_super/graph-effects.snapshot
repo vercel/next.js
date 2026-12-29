@@ -27,6 +27,7 @@
                                 "named",
                             ),
                             member: None,
+                            namespace_access: None,
                             ast_path: [
                                 Program(
                                     Module,
@@ -115,6 +116,7 @@
                                 ),
                             ],
                             span: 152..157,
+                            usage: Escapes,
                         },
                         Call {
                             func: Member(

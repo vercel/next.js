@@ -1,5 +1,25 @@
-#![feature(anonymous_lifetime_in_impl_trait)]
+//! The execution and persistence backend for `turbo-tasks`.
+//!
+//! This crate provides [`TurboTasksBackend`], the implementation of the `turbo-tasks` `Backend`
+//! trait used by Turbopack. It manages task scheduling, dependency tracking, invalidation
+//! propagation, and persistent caching of computation results.
+//!
+//! # Getting started
+//!
+//! Create a backend with [`TurboTasksBackend::new`], passing [`BackendOptions`] and a
+//! [`TurboBackingStorage`]:
+//!
+//! - [`turbo_backing_storage`]: On-disk storage using `turbo-persistence`.
+//! - [`noop_backing_storage`]: In-memory only, no persistence (e.g. for tests).
+//!
+//! # Architecture
+//!
+//! See the crate's `README.md` for an overview of the architecture: snapshot-based persistence,
+//! the aggregation tree, and the task storage schema.
+
+#![feature(current_thread_id)]
 #![feature(deref_patterns)]
+#![feature(thread_id_value)]
 
 mod backend;
 mod backing_storage;
@@ -44,6 +64,9 @@ pub struct BackingStorageOptions {
 /// Creates a `BackingStorage` to be passed to [`TurboTasksBackend::new`].
 ///
 /// Information about the state of the on-disk cache is returned using [`StartupCacheState`].
+/// A database that can't be opened is replaced by an empty one and reported as
+/// [`StartupCacheState::Invalidated`], unless invalidation is disabled (see
+/// `TURBO_ENGINE_SKIP_INVALIDATE_ON_PANIC`), in which case the error is returned.
 pub fn turbo_backing_storage(
     base_path: &Path,
     version_info: &GitVersionInfo,
@@ -101,5 +124,13 @@ pub fn compact_database(
         max_merge_jobs: usize::MAX,
         ..turbo::COMPACT_CONFIG
     })?;
-    db.shutdown()
+    db.shutdown();
+    Ok(())
+}
+
+/// Internals exposed for benchmarks only. Not a stable API.
+#[doc(hidden)]
+pub mod private {
+    #[cfg(not(target_family = "wasm"))]
+    pub use crate::backend::aggregation_queue;
 }

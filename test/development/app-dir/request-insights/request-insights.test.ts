@@ -1,130 +1,28 @@
 import { nextTestSetup } from 'e2e-utils'
-import { createServer } from 'http'
-import type { AddressInfo } from 'net'
-import {
-  retry,
-  toggleDevToolsIndicatorPopover,
-  waitForNoRedbox,
-} from 'next-test-utils'
-
-type RequestInsight = {
-  requestId: string
-  kind?: 'request' | 'instant-insights'
-  htmlRequestId: string
-  route: string
-  startTime: number
-  status: 'ok'
-  spans: Array<{
-    name?: string
-    spanId?: string
-    parentSpanId?: string
-    attributes?: Record<string, string | number | boolean>
-  }>
-  fetches: Array<{
-    durationMs: number
-    statusCode: number
-    cacheStatus: string
-    method: string
-    url: string
-  }>
-}
+import { retry, waitForNoRedbox } from 'next-test-utils'
+import type { RequestInsight } from './request-insights.types'
 
 describe('request insights', () => {
-  const { next } = nextTestSetup({
+  const { next, isTurbopack } = nextTestSetup({
     files: __dirname,
   })
 
-  function createRequest(index: number, fetchCount = 0): RequestInsight {
-    return {
-      requestId: `request-${index}`,
-      htmlRequestId: `page-${index}`,
-      route: `/route-${index}`,
-      startTime: index,
-      status: 'ok',
-      spans: [],
-      fetches: Array.from({ length: fetchCount }, (_, fetchIndex) => ({
-        durationMs: fetchIndex + 1,
-        statusCode: 200,
-        cacheStatus: 'miss',
-        method: 'GET',
-        url: `https://example.com/fetch-${fetchIndex}`,
-      })),
-    }
-  }
-
-  async function openRequestInsightsPanel(
-    browser: Awaited<ReturnType<typeof next.browser>>
-  ) {
-    await toggleDevToolsIndicatorPopover(browser)
-    await browser.elementByCss('[data-request-insights]').click()
-    await browser.waitForElementByCss('.request-insights-list-toolbar')
-    // The panel selector menu stays mounted for its exit animation and its
-    // click-outside handler would close the freshly opened panel. Wait for
-    // it to fully unmount before interacting with the panel.
-    await retry(async () => {
-      const selectorMenuGone = await browser.eval(() => {
-        const root = document.querySelector('nextjs-portal')?.shadowRoot
-        return !root?.querySelector('#nextjs-dev-tools-menu')
-      })
-      expect(selectorMenuGone).toBe(true)
-    })
-  }
-
-  async function patchRequestInsightsConfig(patch: {
-    showInternal?: boolean
-    verbose?: boolean
-  }) {
-    const response = await next.fetch('/__nextjs_devtools_config', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ requestInsights: patch }),
-    })
-    expect(response.status).toBe(204)
-  }
-
-  let shouldResetRequestInsightsConfig = false
-  afterEach(async () => {
-    if (!shouldResetRequestInsightsConfig) {
-      return
-    }
-
-    await patchRequestInsightsConfig({
-      showInternal: false,
-      verbose: false,
-    })
-    shouldResetRequestInsightsConfig = false
-  })
-
-  async function runWithResponse(body: unknown, args: string[] = []) {
-    const requestedPaths: string[] = []
-    const server = createServer((req, res) => {
-      requestedPaths.push(req.url ?? '')
-      res.setHeader('Content-Type', 'application/json')
-      res.end(JSON.stringify(body))
-    })
-
-    await new Promise<void>((resolve) => {
-      server.listen(0, '127.0.0.1', resolve)
-    })
-
-    try {
-      const address = server.address() as AddressInfo
-      const result = await next.runCommand([
-        'experimental-request-insights',
-        '--url',
-        `http://127.0.0.1:${address.port}`,
-        ...args,
-      ])
-      return { result, requestedPaths }
-    } finally {
-      await new Promise<void>((resolve, reject) => {
-        server.close((error) => (error ? reject(error) : resolve()))
-      })
-    }
-  }
-
   it('discovers the running dev server from the project lockfile', async () => {
-    const result = await next.runCommand(['experimental-request-insights'])
+    // A stale default lock from an earlier run must not shadow `build/dev/lock`.
+    await next.patchFile(
+      '.next/dev/lock',
+      JSON.stringify({
+        pid: process.pid,
+        port: 1,
+        hostname: 'localhost',
+        appUrl: 'http://localhost:1',
+        startedAt: 0,
+      })
+    )
+    const result = await next.runCommand([
+      'experimental-request-insights',
+      'list',
+    ])
 
     if (result.code !== 0) {
       throw new Error(result.cliOutput)
@@ -132,6 +30,14 @@ describe('request insights', () => {
     expect(result.cliOutput).toMatch(
       /No request insights captured yet|retained requests \(newest first\)/
     )
+
+    const json = await next.runCommand([
+      'experimental-request-insights',
+      'list',
+      '--json',
+    ])
+    expect(json.code).toBe(0)
+    expect(JSON.parse(json.cliOutput)).toHaveProperty('requests')
   })
 
   it('keeps outer server and app render spans on the same request', async () => {
@@ -167,6 +73,300 @@ describe('request insights', () => {
           'AppRender.getBodyResult',
         ])
       )
+    })
+  })
+
+  it.each([
+    ['/catalog/available', 200, 'Rewritten legacy page', '/legacy/[slug]'],
+    [
+      '/catalog/missing',
+      404,
+      'Request Insights fallback page',
+      '/legacy/[slug]',
+    ],
+    [
+      '/unmatched-insight',
+      404,
+      'Request Insights fallback page',
+      '/_not-found',
+    ],
+    [
+      '/route-retry/accepted',
+      200,
+      'Specific App Router match',
+      '/route-retry/[slug]',
+    ],
+    [
+      '/route-retry/declined',
+      200,
+      'Retried Pages Router match',
+      '/route-retry/[...rest]',
+    ],
+  ])('records the request route for %s', async (url, status, marker, route) => {
+    const response = await next.fetch(url)
+    expect(response.status).toBe(status)
+    expect(await response.text()).toContain(marker)
+
+    await retry(async () => {
+      const snapshot = (await next
+        .fetch('/_next/development/request-insights')
+        .then((response) => response.json())) as { requests: RequestInsight[] }
+      const requests = snapshot.requests.filter(
+        (request) => request.kind === 'request' && request.url === url
+      )
+      expect(requests).toHaveLength(1)
+      expect(requests[0]).toMatchObject({
+        route,
+        completedAt: expect.any(Number),
+      })
+      if (status === 404) {
+        expect(requests[0].spans).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              attributes: expect.objectContaining({
+                'next.route': '/_not-found',
+              }),
+            }),
+          ])
+        )
+      }
+    })
+  })
+
+  it('keeps the rendered route when the proxy records spans', async () => {
+    const existingRequestIds = new Set(
+      (
+        (await next
+          .fetch('/_next/development/request-insights')
+          .then((response) => response.json())) as {
+          requests: RequestInsight[]
+        }
+      ).requests.map((request) => request.requestId)
+    )
+
+    expect((await next.fetch('/api/proxied-route?proxy-fetch=1')).status).toBe(
+      200
+    )
+    expect((await next.fetch('/proxied?proxy-fetch=1')).status).toBe(200)
+
+    await retry(async () => {
+      const snapshot = (await next
+        .fetch('/_next/development/request-insights')
+        .then((response) => response.json())) as {
+        requests: RequestInsight[]
+      }
+      for (const [pathname, route] of [
+        ['/api/proxied-route', '/api/proxied-route'],
+        ['/proxied', '/proxied'],
+      ]) {
+        const request = snapshot.requests.find(
+          (candidate) =>
+            !existingRequestIds.has(candidate.requestId) &&
+            candidate.kind !== 'instant-insights' &&
+            candidate.url?.split('?')[0] === pathname
+        )
+        expect(request?.route).toBe(route)
+        expect(
+          request?.spans.find(
+            (span) =>
+              span.attributes?.['next.span_type'] ===
+                'BaseServer.handleRequest' && span.name !== 'GET'
+          )?.name
+        ).toBe(`GET ${route}`)
+      }
+    })
+  })
+
+  it('records route module loading and preparation spans', async () => {
+    const existingRequestIds = new Set(
+      (
+        (await next
+          .fetch('/_next/development/request-insights')
+          .then((response) => response.json())) as {
+          requests: RequestInsight[]
+        }
+      ).requests.map((request) => request.requestId)
+    )
+
+    const response = await next.fetch('/api/source?route-module-spans=1')
+    expect(response.status).toBe(200)
+    await response.json()
+
+    await retry(async () => {
+      const snapshot = (await next
+        .fetch('/_next/development/request-insights')
+        .then((insightsResponse) => insightsResponse.json())) as {
+        requests: RequestInsight[]
+      }
+      const matchingRequests = snapshot.requests.filter(
+        (request) =>
+          !existingRequestIds.has(request.requestId) &&
+          request.url === '/api/source?query=redacted' &&
+          request.kind !== 'instant-insights'
+      )
+
+      expect(matchingRequests).toHaveLength(1)
+      const request = matchingRequests[0]
+      const loadSpans = request.spans.filter(
+        (span) =>
+          span.attributes?.['next.span_type'] ===
+          'LoadComponents.loadRouteModule'
+      )
+      const loadComponentsSpans = request.spans.filter(
+        (span) =>
+          span.attributes?.['next.span_type'] ===
+          'LoadComponents.loadComponents'
+      )
+      const prepareSpans = request.spans.filter(
+        (span) => span.attributes?.['next.span_type'] === 'RouteModule.prepare'
+      )
+      const renderResponseComponentsSpans = request.spans.filter(
+        (span) =>
+          span.attributes?.['next.span_type'] ===
+          'BaseServer.renderToResponseWithComponents'
+      )
+      const userlandSpans = request.spans.filter(
+        (span) =>
+          span.attributes?.['next.span_type'] ===
+          'AppRouteRouteModule.loadUserland'
+      )
+      const manifestSpans = request.spans.filter(
+        (span) =>
+          span.attributes?.['next.span_type'] === 'RouteModule.loadManifests'
+      )
+
+      expect(loadComponentsSpans).toHaveLength(1)
+      expect(prepareSpans).toHaveLength(1)
+      expect(renderResponseComponentsSpans).toHaveLength(1)
+      const rootSpans = request.spans.filter(
+        (span) =>
+          span.attributes?.['next.span_type'] === 'BaseServer.handleRequest' &&
+          span.traceId === prepareSpans[0].traceId
+      )
+      expect(rootSpans).toHaveLength(1)
+      const rootSpan = rootSpans[0]
+      expect(loadSpans).toEqual([
+        expect.objectContaining({
+          name: 'load route module',
+          parentSpanId: loadComponentsSpans[0].spanId,
+          durationMs: expect.any(Number),
+          status: 'ok',
+          traceId: rootSpan.traceId,
+          attributes: {
+            'next.span_category': 'nextjs',
+            'next.span_name': 'load route module',
+            'next.span_type': 'LoadComponents.loadRouteModule',
+          },
+        }),
+      ])
+      expect(prepareSpans).toEqual([
+        expect.objectContaining({
+          name: 'prepare route module',
+          parentSpanId: renderResponseComponentsSpans[0].spanId,
+          durationMs: expect.any(Number),
+          status: 'ok',
+          traceId: rootSpan.traceId,
+          attributes: {
+            'next.span_category': 'nextjs',
+            'next.span_name': 'prepare route module',
+            'next.span_type': 'RouteModule.prepare',
+          },
+        }),
+      ])
+      expect(userlandSpans).toEqual([
+        expect.objectContaining({
+          name: 'load app route module',
+          parentSpanId: renderResponseComponentsSpans[0].spanId,
+          durationMs: expect.any(Number),
+          status: 'ok',
+          traceId: rootSpan.traceId,
+          attributes: {
+            'next.route': '/api/source',
+            'next.span_category': 'nextjs',
+            'next.span_name': 'load app route module',
+            'next.span_type': 'AppRouteRouteModule.loadUserland',
+          },
+        }),
+      ])
+      expect(manifestSpans).toEqual([
+        expect.objectContaining({
+          name: 'load route manifests',
+          parentSpanId: prepareSpans[0].spanId,
+          durationMs: expect.any(Number),
+          status: 'ok',
+          traceId: rootSpan.traceId,
+          attributes: {
+            'next.span_category': 'nextjs',
+            'next.span_name': 'load route manifests',
+            'next.span_type': 'RouteModule.loadManifests',
+          },
+        }),
+      ])
+
+      for (const span of [
+        ...loadSpans,
+        ...prepareSpans,
+        ...userlandSpans,
+        ...manifestSpans,
+      ]) {
+        expect(Number.isFinite(span.durationMs)).toBe(true)
+        expect(span.durationMs).toBeGreaterThanOrEqual(0)
+      }
+    })
+  })
+
+  it('classifies static files as assets in the serialized snapshot', async () => {
+    const response = await next.fetch('/request-insights-asset.svg')
+    expect(response.status).toBe(200)
+    await response.text()
+
+    await retry(async () => {
+      const snapshot = (await next
+        .fetch('/_next/development/request-insights')
+        .then((insightsResponse) => insightsResponse.json())) as {
+        requests: RequestInsight[]
+      }
+      const request = snapshot.requests.find(
+        (candidate) =>
+          candidate.url === '/request-insights-asset.svg' &&
+          candidate.kind !== 'instant-insights'
+      )
+
+      expect(request).toEqual(expect.objectContaining({ source: 'asset' }))
+    })
+  })
+
+  it('does not classify an asset URL rewritten by proxy as an asset', async () => {
+    const existingRequestIds = new Set(
+      (
+        (await next
+          .fetch('/_next/development/request-insights')
+          .then((insightsResponse) => insightsResponse.json())) as {
+          requests: RequestInsight[]
+        }
+      ).requests.map((request) => request.requestId)
+    )
+
+    const response = await next.fetch(
+      '/request-insights-asset.svg?rewrite-to-page=1'
+    )
+    expect(response.status).toBe(200)
+    expect(await response.text()).toContain('behind proxy')
+
+    await retry(async () => {
+      const snapshot = (await next
+        .fetch('/_next/development/request-insights')
+        .then((insightsResponse) => insightsResponse.json())) as {
+        requests: RequestInsight[]
+      }
+      const request = snapshot.requests.find(
+        (candidate) =>
+          candidate.route === '/behind-proxy' &&
+          !existingRequestIds.has(candidate.requestId) &&
+          candidate.kind !== 'instant-insights'
+      )
+
+      expect(request).toEqual(expect.objectContaining({ source: 'page' }))
     })
   })
 
@@ -213,8 +413,8 @@ describe('request insights', () => {
       )
       const request = routeInsights.find(
         (item) =>
-          (item.kind === undefined || item.kind === 'request') &&
-          item.requestId === instantInsights?.requestId
+          item.kind === 'request' &&
+          item.requestId === instantInsights?.parentRequestId
       )
 
       expect(instantInsights).toEqual(
@@ -225,6 +425,7 @@ describe('request insights', () => {
         })
       )
       expect(instantInsights?.htmlRequestId).toBe(request?.htmlRequestId)
+      expect(instantInsights?.parentRequestId).toBe(request?.requestId)
       const rootSpans = instantInsights?.spans.filter(
         (span) =>
           span.attributes?.['next.span_type'] === 'AppRender.instantInsights' &&
@@ -257,6 +458,69 @@ describe('request insights', () => {
           rootSpans?.some((rootSpan) => rootSpan.spanId === span.parentSpanId)
         ).toBe(true)
       }
+
+      const runValidationSpan = pipelineSpans?.find(
+        (span) =>
+          span.attributes?.['next.span_type'] ===
+          'AppRender.instantInsights.runValidation'
+      )
+      const workerLoadSpan = instantInsights?.spans.find(
+        (span) =>
+          span.attributes?.['next.span_type'] ===
+          'LoadComponents.loadRouteModule'
+      )
+      for (const spanType of [
+        'AppRender.instantInsights.warmup',
+        'AppRender.instantInsights.staticShell',
+      ]) {
+        const phase = instantInsights?.spans.find(
+          (span) => span.attributes?.['next.span_type'] === spanType
+        )
+        expect(phase).toEqual(
+          expect.objectContaining({
+            parentSpanId: runValidationSpan?.spanId,
+            traceId: runValidationSpan?.traceId,
+            status: 'ok',
+            durationMs: expect.any(Number),
+          })
+        )
+      }
+      if (isTurbopack) {
+        const spansById = new Map(
+          instantInsights?.spans.flatMap((span) =>
+            span.spanId ? [[span.spanId, span] as const] : []
+          )
+        )
+        const expectDescendantOfRunValidation = (
+          span: RequestInsight['spans'][number] | undefined
+        ) => {
+          const visited = new Set<string>()
+          let ancestor = span
+          while (
+            ancestor?.parentSpanId &&
+            ancestor.parentSpanId !== runValidationSpan?.spanId
+          ) {
+            expect(visited.has(ancestor.parentSpanId)).toBe(false)
+            visited.add(ancestor.parentSpanId)
+            ancestor = spansById.get(ancestor.parentSpanId)
+          }
+          expect(ancestor?.parentSpanId).toBe(runValidationSpan?.spanId)
+        }
+
+        expect(workerLoadSpan).toEqual(
+          expect.objectContaining({
+            name: 'load route module',
+            traceId: runValidationSpan?.traceId,
+            status: 'ok',
+          })
+        )
+        expectDescendantOfRunValidation(workerLoadSpan)
+      } else {
+        // The dev validation worker only runs with Turbopack. Do not invent a
+        // worker span for the in-process Webpack validation path.
+        expect(workerLoadSpan).toBeUndefined()
+      }
+
       expect(
         request?.spans.some(
           (span) =>
@@ -270,263 +534,137 @@ describe('request insights', () => {
     })
   })
 
-  it('persists verbose trace settings', async () => {
-    const browser = await next.browser('/instant-insights')
-    shouldResetRequestInsightsConfig = true
-
-    function getSettingsMenuState(): Promise<{
-      open: boolean
-      checked: string | null
-    }> {
-      return browser.eval(() => {
-        const root = document.querySelector('nextjs-portal')?.shadowRoot
-        const item = Array.from(
-          root?.querySelectorAll('.request-insights-settings-item') ?? []
-        ).find((candidate) => candidate.textContent?.includes('Verbose traces'))
-        return {
-          open: !!root?.querySelector('.request-insights-settings-menu'),
-          checked:
-            item
-              ?.querySelector('.request-insights-settings-checkbox')
-              ?.getAttribute('data-checked') ?? null,
+  it('classifies an App Route before its handler completes', async () => {
+    const existingRequestIds = new Set(
+      (
+        (await next
+          .fetch('/_next/development/request-insights')
+          .then((response) => response.json())) as {
+          requests: RequestInsight[]
         }
-      })
-    }
+      ).requests.map((request) => request.requestId)
+    )
+    const waitKey = `active-${Date.now()}`
+    const requestPath = `/api/app-stream-lifecycle?wait=${waitKey}`
+    const recordedRequestPath = '/api/app-stream-lifecycle?query=redacted'
+    const responsePromise = next.fetch(requestPath)
 
-    function getSpanRowCount(): Promise<number> {
-      return browser.eval(() => {
-        const root = document.querySelector('nextjs-portal')?.shadowRoot
-        return root?.querySelectorAll('.request-insights-span-row').length ?? 0
-      })
-    }
-
-    await openRequestInsightsPanel(browser)
-    await retry(async () => {
-      const selectedRegularRequest = await browser.eval(() => {
-        const root = document.querySelector('nextjs-portal')?.shadowRoot
-        const row = Array.from(
-          root?.querySelectorAll<HTMLButtonElement>('.request-insights-row') ??
-            []
-        ).find(
-          (candidate) => !candidate.textContent?.includes('Instant Insights')
-        )
-        row?.click()
-        return row !== undefined
-      })
-      expect(selectedRegularRequest).toBe(true)
-    })
-    await browser.elementByCss('.request-insights-settings-trigger').click()
-
-    await retry(async () => {
-      expect(await getSettingsMenuState()).toEqual({
-        open: true,
-        checked: null,
-      })
-    })
-
-    let defaultSpanRowCount = 0
-    await retry(async () => {
-      defaultSpanRowCount = await getSpanRowCount()
-      expect(defaultSpanRowCount).toBeGreaterThan(0)
-    })
-
-    await browser
-      .elementByCss(
-        '.request-insights-settings-item:has-text("Verbose traces")'
-      )
-      .click()
-
-    await retry(async () => {
-      expect(await getSettingsMenuState()).toEqual({
-        open: true,
-        checked: 'true',
-      })
-      expect(await getSpanRowCount()).toBeGreaterThan(defaultSpanRowCount)
-    })
-
-    await retry(async () => {
-      const config = JSON.parse(
-        await next.readFile('build/dev/cache/next-devtools-config.json')
-      )
-      expect(config.requestInsights?.verbose).toBe(true)
-    })
-
-    await browser.elementByCss('.request-insights-details').click()
-    await retry(async () => {
-      expect((await getSettingsMenuState()).open).toBe(false)
-    })
-
-    await browser.refresh()
-    await openRequestInsightsPanel(browser)
-    await browser.elementByCss('.request-insights-settings-trigger').click()
-
-    await retry(async () => {
-      expect(await getSettingsMenuState()).toEqual({
-        open: true,
-        checked: 'true',
-      })
-    })
-  })
-
-  it('hides internal activity behind the settings menu', async () => {
-    const browser = await next.browser('/instant-insights')
-    shouldResetRequestInsightsConfig = true
-
-    function getSettingsMenuItems(): Promise<
-      Array<{ label: string | undefined; checked: string | null }>
-    > {
-      return browser.eval(() => {
-        const root = document.querySelector('nextjs-portal')?.shadowRoot
-        return Array.from(
-          root?.querySelectorAll('.request-insights-settings-item') ?? []
-        ).map((item) => ({
-          label: item.textContent?.trim(),
-          checked:
-            item
-              .querySelector('.request-insights-settings-checkbox')
-              ?.getAttribute('data-checked') ?? null,
-        }))
-      })
-    }
-
-    await openRequestInsightsPanel(browser)
-
-    await retry(async () => {
-      const state = await browser.eval(() => {
-        const root = document.querySelector('nextjs-portal')?.shadowRoot
-        const rows = Array.from(
-          root?.querySelectorAll('.request-insights-row') ?? []
-        )
-        return {
-          rowCount: rows.length,
-          hasInstantInsightsRow: rows.some((row) =>
-            row.textContent?.includes('Instant Insights')
-          ),
+    try {
+      await retry(async () => {
+        const snapshot = (await next
+          .fetch('/_next/development/request-insights')
+          .then((response) => response.json())) as {
+          requests: RequestInsight[]
         }
-      })
+        const matchingRequests = snapshot.requests.filter(
+          (request) =>
+            !existingRequestIds.has(request.requestId) &&
+            request.url === recordedRequestPath &&
+            request.kind !== 'instant-insights'
+        )
 
-      expect(state.rowCount).toBeGreaterThan(0)
-      expect(state.hasInstantInsightsRow).toBe(false)
-    })
+        expect(matchingRequests).toHaveLength(1)
+        expect(matchingRequests[0]).toEqual(
+          expect.objectContaining({
+            source: 'app-route',
+            proxyStatus: 'matched',
+          })
+        )
+        expect(matchingRequests[0].completedAt).toBeUndefined()
+      }, 30_000)
+    } finally {
+      await retry(async () => {
+        const release = await next.fetch(
+          `/api/app-stream-lifecycle?release=${waitKey}`,
+          { method: 'POST' }
+        )
+        expect(release.status).toBe(204)
+      }, 30_000)
+    }
 
-    await browser.elementByCss('.request-insights-settings-trigger').click()
+    const response = await responsePromise
+    expect(response.status).toBe(202)
+    expect(await response.text()).toContain('finished')
+
     await retry(async () => {
-      expect(await getSettingsMenuItems()).toEqual([
-        { label: 'Internal activity', checked: null },
-        { label: 'Verbose traces', checked: null },
-      ])
-    })
-
-    await browser
-      .elementByCss(
-        '.request-insights-settings-item:has-text("Internal activity")'
-      )
-      .click()
-    await browser
-      .elementByCss(
-        '.request-insights-settings-item:has-text("Verbose traces")'
-      )
-      .click()
-
-    await retry(async () => {
-      const nestedRows = await browser.eval(() => {
-        const root = document.querySelector('nextjs-portal')?.shadowRoot
-        return Array.from(
-          root?.querySelectorAll('.request-insights-row[data-nested="true"]') ??
-            []
-        ).map((row) => ({
-          internal: row.getAttribute('data-internal'),
-          hasArrow: !!row.querySelector('.request-insights-nested-arrow'),
-          label: row.textContent ?? '',
-        }))
-      })
-
-      expect(await getSettingsMenuItems()).toEqual([
-        { label: 'Internal activity', checked: 'true' },
-        { label: 'Verbose traces', checked: 'true' },
-      ])
-      expect(nestedRows.length).toBeGreaterThan(0)
-      for (const row of nestedRows) {
-        expect(row.internal).toBe('true')
-        expect(row.hasArrow).toBe(true)
-        expect(row.label).toContain('Instant Insights')
+      const snapshot = (await next
+        .fetch('/_next/development/request-insights')
+        .then((insightsResponse) => insightsResponse.json())) as {
+        requests: RequestInsight[]
       }
-    })
-
-    await retry(async () => {
-      const config = JSON.parse(
-        await next.readFile('build/dev/cache/next-devtools-config.json')
+      const matchingRequests = snapshot.requests.filter(
+        (request) =>
+          !existingRequestIds.has(request.requestId) &&
+          request.url === recordedRequestPath &&
+          request.kind !== 'instant-insights' &&
+          request.spans.some(
+            (span) => span.attributes?.['http.method'] === 'GET'
+          )
       )
-      expect(config.requestInsights).toEqual({
-        showInternal: true,
-        verbose: true,
-      })
-    })
 
-    await browser.elementByCss('.request-insights-details').click()
-    await browser.refresh()
-    await openRequestInsightsPanel(browser)
-    await browser.elementByCss('.request-insights-settings-trigger').click()
-
-    await retry(async () => {
-      expect(await getSettingsMenuItems()).toEqual([
-        { label: 'Internal activity', checked: 'true' },
-        { label: 'Verbose traces', checked: 'true' },
-      ])
+      expect(matchingRequests).toHaveLength(1)
+      expect(matchingRequests[0].completedAt).toEqual(expect.any(Number))
+      expect(
+        matchingRequests[0].spans.map(
+          (span) => span.attributes?.['next.span_type']
+        )
+      ).toEqual(
+        expect.arrayContaining([
+          'Middleware.execute',
+          'BaseServer.handleRequest',
+          'AppRouteRouteHandlers.runHandler',
+        ])
+      )
     })
   })
 
-  it('uses the development endpoint and reports truncated output', async () => {
-    const { result, requestedPaths } = await runWithResponse(
-      {
-        requests: [
-          createRequest(1),
-          createRequest(2),
-          { ...createRequest(3, 7), kind: 'instant-insights' },
-        ],
-      },
-      ['--limit', '1']
+  it('classifies a Page after proxy completes', async () => {
+    const existingRequestIds = new Set(
+      (
+        (await next
+          .fetch('/_next/development/request-insights')
+          .then((response) => response.json())) as {
+          requests: RequestInsight[]
+        }
+      ).requests.map((request) => request.requestId)
     )
+    const requestPath = `/api/proxied-page?run=${Date.now()}`
+    const recordedRequestPath = '/api/proxied-page?query=redacted'
+    const response = await next.fetch(requestPath)
+    expect(response.status).toBe(200)
+    expect(await response.text()).toContain('proxied page')
 
-    expect(result.code).toBe(0)
-    expect(requestedPaths).toEqual(['/_next/development/request-insights'])
-    expect(result.stdout).toContain(
-      'Showing 1 of 3 retained requests (newest first).'
-    )
-    expect(result.stdout).toContain('/route-3')
-    expect(result.stdout).toContain('Instant Insights · /route-3')
-    expect(result.stdout).toContain('kind instant-insights')
-    expect(result.stdout).not.toContain('/route-2')
-    expect(result.stdout).toContain('showing first 5 of 7 fetches')
-    expect(result.stdout).toContain('https://example.com/fetch-4')
-    expect(result.stdout).not.toContain('https://example.com/fetch-5')
-  })
-
-  it.each(['localhost:3000', 'https://[', 'ftp://localhost:3000'])(
-    'rejects invalid dev server URL %s',
-    async (url) => {
-      const result = await next.runCommand([
-        'experimental-request-insights',
-        '--url',
-        url,
-      ])
-
-      expect(result.code).toBe(1)
-      expect(result.stderr).toContain(
-        `Invalid dev server URL "${url}". Pass a valid HTTP or HTTPS URL.`
+    await retry(async () => {
+      const snapshot = (await next
+        .fetch('/_next/development/request-insights')
+        .then((insightsResponse) => insightsResponse.json())) as {
+        requests: RequestInsight[]
+      }
+      const matchingRequests = snapshot.requests.filter(
+        (request) =>
+          !existingRequestIds.has(request.requestId) &&
+          request.url === recordedRequestPath &&
+          request.kind !== 'instant-insights'
       )
-    }
-  )
 
-  it.each([
-    { body: { requests: null }, args: ['--json'] },
-    { body: { requests: [{ fetches: null }] }, args: [] },
-  ])('rejects malformed responses', async ({ body, args }) => {
-    const { result } = await runWithResponse(body, args)
-
-    expect(result.code).toBe(1)
-    expect(result.stderr).toContain(
-      'expected requests and fetches to be arrays'
-    )
+      expect(matchingRequests).toHaveLength(1)
+      expect(matchingRequests[0]).toEqual(
+        expect.objectContaining({
+          source: 'page',
+          proxyStatus: 'matched',
+        })
+      )
+      expect(
+        matchingRequests[0].spans.map(
+          (span) => span.attributes?.['next.span_type']
+        )
+      ).toEqual(
+        expect.arrayContaining([
+          'Middleware.execute',
+          'BaseServer.handleRequest',
+          'AppRender.getBodyResult',
+        ])
+      )
+    })
   })
 })

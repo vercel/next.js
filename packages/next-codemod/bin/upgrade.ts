@@ -1,4 +1,5 @@
 import * as os from 'os'
+import globby from 'globby'
 import prompts from 'prompts'
 import fs from 'fs'
 import {
@@ -6,6 +7,7 @@ import {
   compare as compareVersions,
   major,
   minor,
+  validRange,
 } from 'semver'
 import { execSync } from 'child_process'
 import path from 'path'
@@ -19,6 +21,7 @@ import {
 import { runTransform } from './transform'
 import { onCancel, TRANSFORMER_INQUIRER_CHOICES } from '../lib/utils'
 import { refreshAgentRulesBlock } from '../lib/agents-md'
+import { eslintSpecifierSatisfiesPeer } from '../lib/eslint-specifier'
 import { BadInput } from './shared'
 
 type PackageManager = 'pnpm' | 'npm' | 'yarn' | 'bun'
@@ -30,6 +33,7 @@ const optionalNextjsPackages = [
   '@next/codemod',
   '@next/env',
   '@next/eslint-plugin-next',
+  '@next/mcp',
   '@next/mdx',
   '@next/plugin-storybook',
   '@next/polyfill-module',
@@ -207,7 +211,7 @@ export async function runUpgrade(
     return
   }
 
-  const installedReactVersion = getInstalledReactVersion()
+  const installedReactVersion = getInstalledReactVersion(cwd, appPackageJson)
   // Align the prefix spaces
   console.log(`  Detected installed versions:`)
   console.log(`  - React: v${installedReactVersion}`)
@@ -297,8 +301,10 @@ export async function runUpgrade(
     compareVersions(installedReactVersion, '19.0.0-0') < 0
   ) {
     shouldRunReactCodemods = await suggestReactCodemods(nonInteractive)
-    shouldRunReactTypesCodemods =
-      await suggestReactTypesCodemods(nonInteractive)
+    if (hasTypeScriptProject(cwd, appPackageJson)) {
+      shouldRunReactTypesCodemods =
+        await suggestReactTypesCodemods(nonInteractive)
+    }
 
     execCommand = getNpxCommand(packageManager)
   }
@@ -400,7 +406,9 @@ export async function runUpgrade(
   //
   // Only act when the project is actually using `eslint-config-next` — we
   // don't want to silently upgrade eslint majors for projects that use
-  // eslint for unrelated reasons.
+  // eslint for unrelated reasons. Likewise, leave an `eslint` specifier alone
+  // when it already satisfies the peer range (e.g. a project that opted into
+  // ESLint 10), so the upgrade never changes a compatible ESLint major.
   if (
     !options.skipEslintUpgrade &&
     allDependencies['eslint'] &&
@@ -416,7 +424,10 @@ export async function runUpgrade(
           ? {}
           : JSON.parse(eslintConfigNextPeerDepsJSON)
       const eslintRange = eslintConfigNextPeerDeps?.eslint
-      if (eslintRange) {
+      if (
+        eslintRange &&
+        !eslintSpecifierSatisfiesPeer(allDependencies['eslint'], eslintRange)
+      ) {
         // TODO: Target ESLint 10 once eslint-config-next's plugins, especially
         // eslint-plugin-react, support its API removals (e.g. context.getFilename).
         const cappedRange = eslintRange
@@ -531,9 +542,20 @@ export async function runUpgrade(
     // https://react.dev/blog/2024/04/25/react-19-upgrade-guide#typescript-changes
     // `--yes` skips prompts and applies all codemods automatically
     // https://github.com/eps1lon/types-react-codemod/blob/8463103233d6b70aad3cd6bee1814001eae51b28/README.md?plain=1#L52
-    execSync(`${execCommand} types-react-codemod@latest --yes preset-19 .`, {
-      stdio: 'inherit',
-    })
+    // Exclude JavaScript files so TypeScript-only transforms (such as
+    // `react-prop-types-typescript`) never inject TS syntax into `.js`/`.jsx`.
+    try {
+      execSync(buildReactTypesCodemodCommand(execCommand), {
+        stdio: 'inherit',
+      })
+    } catch (error) {
+      console.warn(
+        new Error(
+          `${pc.yellow('⚠')} The React 19 Types codemod could not run. Continue the upgrade and review the React 19 TypeScript changes manually.`,
+          { cause: error }
+        )
+      )
+    }
   }
   console.log() // new line
   if (selectedCodemods.length > 0) {
@@ -572,21 +594,191 @@ function getInstalledNextVersion(): string {
   }
 }
 
-function getInstalledReactVersion(): string {
-  try {
-    return require(
-      require.resolve('react/package.json', {
-        paths: [cwd],
-      })
-    ).version
-  } catch (error) {
+function classifyReactNpmSpecifier(
+  specifier: string
+): 'official-react' | 'non-react-alias' | 'ambiguous-tag-or-alias' {
+  const target = specifier.slice('npm:'.length).trim()
+  if (!target) {
+    return 'non-react-alias'
+  }
+  // Yarn's version-only `npm:` protocol (e.g. `npm:^19.1.0`, `npm:19.1.0`)
+  // installs the declared package (`react`) itself rather than aliasing
+  // another package.
+  if (validRange(target) !== null) {
+    return 'official-react'
+  }
+
+  const versionSeparatorIndex = target.startsWith('@')
+    ? target.indexOf('@', 1)
+    : target.indexOf('@')
+  const packageName =
+    versionSeparatorIndex === -1
+      ? target
+      : target.slice(0, versionSeparatorIndex)
+
+  if (packageName === 'react') {
+    return 'official-react'
+  }
+
+  // Scoped targets (`npm:@preact/compat`, `npm:@preact/compat@^17.1.1`) or
+  // explicit `pkg@version` targets (`npm:preact-compat@3.19.0`) unambiguously
+  // alias `react` to another package.
+  if (target.startsWith('@') || versionSeparatorIndex !== -1) {
+    return 'non-react-alias'
+  }
+
+  // Bare unscoped targets without `@` can be either a Yarn dist-tag for
+  // `react` itself (e.g. `npm:latest`) or an unversioned alias (e.g.
+  // `npm:preact-compat`). Let module resolution check `react/package.json`
+  // first and surface the alias diagnostic if resolution fails.
+  return 'ambiguous-tag-or-alias'
+}
+
+export function getInstalledReactVersion(
+  projectDir: string = cwd,
+  packageJson?: {
+    dependencies?: Record<string, string>
+    devDependencies?: Record<string, string>
+  }
+): string {
+  const declaredReact =
+    packageJson?.dependencies?.react ?? packageJson?.devDependencies?.react
+  const npmSpecifierKind =
+    typeof declaredReact === 'string' && declaredReact.startsWith('npm:')
+      ? classifyReactNpmSpecifier(declaredReact)
+      : null
+
+  if (npmSpecifierKind === 'non-react-alias') {
     throw new BadInput(
-      `Failed to detect the installed React version in "${cwd}".\nIf you're working in a monorepo, please run this command from the Next.js app directory.`,
+      `Detected npm alias "${declaredReact}" for "react" in "${projectDir}".\n` +
+        `Next.js requires React 19 (official React packages rather than a compatibility alias such as @preact/compat). ` +
+        `Replace the "react" / "react-dom" aliases with official React 19 packages before running \`@next/codemod upgrade\`.`
+    )
+  }
+
+  let reactPackageJson: { name?: string; version?: string }
+  try {
+    reactPackageJson = require(
+      require.resolve('react/package.json', {
+        paths: [projectDir],
+      })
+    )
+  } catch (error) {
+    if (npmSpecifierKind === 'ambiguous-tag-or-alias') {
+      throw new BadInput(
+        `Detected npm alias "${declaredReact}" for "react" in "${projectDir}".\n` +
+          `Next.js requires React 19 (official React packages rather than a compatibility alias such as @preact/compat). ` +
+          `Replace the "react" / "react-dom" aliases with official React 19 packages before running \`@next/codemod upgrade\`.`,
+        {
+          cause: error,
+        }
+      )
+    }
+    throw new BadInput(
+      `Failed to detect the installed React version in "${projectDir}".\nIf you're working in a monorepo, please run this command from the Next.js app directory.`,
       {
         cause: error,
       }
     )
   }
+
+  if (reactPackageJson.name && reactPackageJson.name !== 'react') {
+    throw new BadInput(
+      `Resolved "react" to "${reactPackageJson.name}@${reactPackageJson.version ?? 'unknown'}" in "${projectDir}".\n` +
+        `Next.js requires React 19 (official React packages rather than a compatibility alias such as @preact/compat). ` +
+        `Replace the "react" / "react-dom" aliases with official React 19 packages before running \`@next/codemod upgrade\`.`
+    )
+  }
+
+  if (!reactPackageJson.version) {
+    throw new BadInput(
+      `Failed to detect the installed React version in "${projectDir}".\nIf you're working in a monorepo, please run this command from the Next.js app directory.`
+    )
+  }
+
+  return reactPackageJson.version
+}
+
+function hasCustomTsConfigInNextConfig(projectDir: string): boolean {
+  for (const configName of [
+    'next.config.ts',
+    'next.config.mts',
+    'next.config.js',
+    'next.config.mjs',
+    'next.config.cjs',
+  ]) {
+    const configPath = path.resolve(projectDir, configName)
+    if (!fs.existsSync(configPath)) {
+      continue
+    }
+    if (configName.endsWith('.ts') || configName.endsWith('.mts')) {
+      return true
+    }
+    try {
+      const content = fs.readFileSync(configPath, 'utf8')
+      if (/\btsconfigPath\s*:/.test(content)) {
+        return true
+      }
+    } catch {
+      // Ignore unreadable next.config.* files.
+    }
+  }
+  return false
+}
+
+function hasTsConfigFile(projectDir: string): boolean {
+  if (fs.existsSync(path.resolve(projectDir, 'tsconfig.json'))) {
+    return true
+  }
+  try {
+    return fs
+      .readdirSync(projectDir)
+      .some(
+        (entry) =>
+          (entry.startsWith('tsconfig.') && entry.endsWith('.json')) ||
+          entry.endsWith('.tsconfig.json')
+      )
+  } catch {
+    return false
+  }
+}
+
+export function hasTypeScriptProject(
+  projectDir: string,
+  packageJson?: {
+    dependencies?: Record<string, string>
+    devDependencies?: Record<string, string>
+  }
+): boolean {
+  if (
+    packageJson?.dependencies?.typescript ||
+    packageJson?.devDependencies?.typescript ||
+    hasTsConfigFile(projectDir) ||
+    hasCustomTsConfigInNextConfig(projectDir)
+  ) {
+    return true
+  }
+
+  const hasReactTypesDep = Boolean(
+    packageJson?.dependencies?.['@types/react'] ||
+    packageJson?.devDependencies?.['@types/react'] ||
+    packageJson?.dependencies?.['@types/react-dom'] ||
+    packageJson?.devDependencies?.['@types/react-dom']
+  )
+  if (hasReactTypesDep) {
+    try {
+      require.resolve('typescript/package.json', { paths: [projectDir] })
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  return false
+}
+
+export function buildReactTypesCodemodCommand(execCommand: string): string {
+  return `${execCommand} types-react-codemod@latest --yes --ignore-pattern "**/{node_modules/**,*.js,*.jsx,*.mjs,*.cjs}" preset-19 .`
 }
 
 function isUsingPagesDir(projectPath: string): boolean {
@@ -802,10 +994,129 @@ async function suggestReactTypesCodemods(
   return runReactTypesCodemod
 }
 
-function writeOverridesField(
+function matchesWorkspacePatterns(
+  workspaceRootDir: string,
+  targetDirs: string[],
+  patterns: unknown[]
+): boolean {
+  const normalizedTargets = targetDirs
+    .map((dir) =>
+      path
+        .relative(workspaceRootDir, dir)
+        .replace(/\\/g, '/')
+        .replace(/\/+$/, '')
+    )
+    .filter((rel) => Boolean(rel) && !rel.startsWith('..'))
+  if (normalizedTargets.length === 0) {
+    return false
+  }
+
+  const normalizedPatterns: string[] = []
+  for (const rawPattern of patterns) {
+    if (typeof rawPattern !== 'string') {
+      continue
+    }
+    const trimmed = rawPattern.trim()
+    if (!trimmed) {
+      continue
+    }
+    const isNegated = trimmed.startsWith('!')
+    const body = (isNegated ? trimmed.slice(1) : trimmed)
+      .replace(/\\/g, '/')
+      .replace(/^\.\//, '')
+      .replace(/\/+$/, '')
+    if (!body) {
+      continue
+    }
+    normalizedPatterns.push(isNegated ? `!${body}` : body)
+  }
+
+  if (!normalizedPatterns.some((p) => !p.startsWith('!'))) {
+    return false
+  }
+
+  const maxDepth = Math.max(
+    ...normalizedTargets.map((rel) => rel.split('/').length)
+  )
+  const matchedDirs = new Set(
+    globby.sync(normalizedPatterns, {
+      cwd: workspaceRootDir,
+      onlyDirectories: true,
+      expandDirectories: false,
+      deep: maxDepth,
+      followSymbolicLinks: false,
+      ignore: ['**/node_modules/**', '**/.git/**', '**/.next/**'],
+    })
+  )
+
+  return normalizedTargets.some((rel) => matchedDirs.has(rel))
+}
+
+export function findYarnWorkspaceRoot(startDir: string): string | null {
+  const resolvedStartDir = path.resolve(startDir)
+
+  // A directory with its own yarn.lock is an independent Yarn project root,
+  // never a child workspace of an enclosing repository.
+  if (fs.existsSync(path.join(resolvedStartDir, 'yarn.lock'))) {
+    return null
+  }
+
+  let currentDir = path.dirname(resolvedStartDir)
+  let ownedDir = resolvedStartDir
+  let matchedRootPkgPath: string | null = null
+
+  while (true) {
+    const candidatePath = path.join(currentDir, 'package.json')
+    const hasLockfile = fs.existsSync(path.join(currentDir, 'yarn.lock'))
+    let matchedHere = false
+
+    if (fs.existsSync(candidatePath)) {
+      try {
+        const candidatePkg = JSON.parse(fs.readFileSync(candidatePath, 'utf8'))
+        const workspaces = candidatePkg?.workspaces
+        const patterns = Array.isArray(workspaces)
+          ? workspaces
+          : workspaces &&
+              typeof workspaces === 'object' &&
+              Array.isArray(workspaces.packages)
+            ? workspaces.packages
+            : null
+        if (patterns) {
+          const targets =
+            ownedDir === resolvedStartDir
+              ? [resolvedStartDir]
+              : [ownedDir, resolvedStartDir]
+          if (matchesWorkspacePatterns(currentDir, targets, patterns)) {
+            matchedHere = true
+            matchedRootPkgPath = candidatePath
+            ownedDir = currentDir
+          }
+        }
+      } catch {
+        // Ignore unreadable/malformed ancestor package.json files and keep walking up.
+      }
+    }
+
+    // Stop at the nearest enclosing Yarn project boundary (yarn.lock):
+    // Yarn only applies `resolutions` at the top-level project root (not at
+    // intermediate nested workspace manifests).
+    if (hasLockfile) {
+      return matchedHere ? candidatePath : null
+    }
+
+    const parentDir = path.dirname(currentDir)
+    if (parentDir === currentDir) {
+      return matchedRootPkgPath
+    }
+    currentDir = parentDir
+  }
+}
+
+export function writeOverridesField(
   packageJson: any,
   packageManager: PackageManager,
-  overrides: Record<string, string>
+  overrides: Record<string, string>,
+  projectDir: string = cwd
 ) {
   const entries = Object.entries(overrides)
   // Avoids writing an empty overrides field into package.json
@@ -850,6 +1161,26 @@ function writeOverridesField(
       }
     }
   } else if (packageManager === 'yarn') {
+    const workspaceRootPkgPath = findYarnWorkspaceRoot(projectDir)
+    if (workspaceRootPkgPath) {
+      // Yarn ignores `resolutions` in child workspaces (YN0057); write them to
+      // the workspace root package.json instead.
+      const rootPackageJson = JSON.parse(
+        fs.readFileSync(workspaceRootPkgPath, 'utf8')
+      )
+      if (!rootPackageJson.resolutions) {
+        rootPackageJson.resolutions = {}
+      }
+      for (const [key, value] of entries) {
+        rootPackageJson.resolutions[key] = value
+      }
+      fs.writeFileSync(
+        workspaceRootPkgPath,
+        JSON.stringify(rootPackageJson, null, 2) + '\n'
+      )
+      return
+    }
+
     if (!packageJson.resolutions) {
       packageJson.resolutions = {}
     }

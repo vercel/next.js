@@ -54,9 +54,18 @@ type GetChunkRelativeURL = (
   basePath?: string
 ) => ChunkUrl
 
+/**
+ * The paths of the JS chunks whose module factories are installed in this
+ * runtime, in registration order.
+ */
+type GetLoadedJsChunkPaths = () => ChunkPath[]
+
 type CommonJsRequire = (moduleId: ModuleId) => Exports
 type RuntimeRequire = (request: string) => Exports
-type ModuleContextFactory = (map: ModuleContextMap) => ModuleContext
+type ModuleContextFactory = (
+  ids: ModuleContextIds,
+  mode?: ModuleContextMode
+) => ModuleContext
 type EsmImport = (
   moduleId: ModuleId,
   allowExportDefault: boolean
@@ -90,9 +99,15 @@ type DynamicExport = (
 ) => void
 
 type LoadChunk = (chunkPath: ChunkPath) => Promise<any> | undefined
-type LoadChunkByUrl = (chunkUrl: ChunkUrl) => Promise<any> | undefined
+type LoadChunkByUrl = (
+  chunkUrl: ChunkUrl,
+  resolveOnLoad?: boolean
+) => Promise<any> | undefined
 
-type ModuleCache<M> = Record<ModuleId, M>
+/**
+ * The runtime's module cache.  Stores the memoized 'Module' object for each instantiated module.
+ */
+type ModuleCache<M> = Map<ModuleId, M>
 // TODO properly type values here
 type ModuleFactories = Map<ModuleId, Function>
 /**
@@ -120,7 +135,7 @@ type AsyncModule = (
 ) => void
 
 type ResolveAbsolutePath = (modulePath?: string) => string
-type ResolveFileUrl = (modulePath?: string) => string
+type ResolveFileUrl = (modulePath: string, root?: string) => string
 
 type ExternalRequire = (
   id: DependencySpecifier,
@@ -146,6 +161,38 @@ interface ModuleWithDirection extends Module {
   parents: ModuleId[]
 }
 
+type FederationFactory = () => unknown
+type FederationInitScope = unknown[]
+type FederationShareScope = Record<string, Record<string, FederationProvider>>
+
+interface FederationProvider {
+  get: () => FederationFactory | Promise<FederationFactory>
+  from: string
+  eager: boolean
+  loaded?: 0 | 1
+}
+
+interface FederationContainer {
+  init: (
+    scope: FederationShareScope,
+    initScope: FederationInitScope
+  ) => void | Promise<void>
+  get: (
+    request: string,
+    initScope: FederationInitScope
+  ) => FederationFactory | Promise<FederationFactory>
+}
+
+interface ModuleFederationRuntimeState {
+  shareScopes: Record<string, FederationShareScope>
+  initScopes: Record<string, FederationInitScope>
+  remoteInitializations: Record<
+    string,
+    Promise<FederationContainer> | undefined
+  >
+  toNamespace(value: unknown): unknown
+}
+
 interface TurbopackBaseContext<M> {
   a: AsyncModule
   e: Exports
@@ -163,9 +210,13 @@ interface TurbopackBaseContext<M> {
   m: Module
   c: ModuleCache<M>
   M: ModuleFactories
+  J: (namespace: EsmNamespaceObject) => Exports
+  B: ModuleFederationRuntimeState
+  R: ResolvePathFromModule
   l: LoadChunk
   L: LoadChunkByUrl
   h: GetChunkRelativeURL
+  G: GetLoadedJsChunkPaths
   w: string
   P: ResolveAbsolutePath
   F: ResolveFileUrl

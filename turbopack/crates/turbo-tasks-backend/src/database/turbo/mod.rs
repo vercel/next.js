@@ -1,3 +1,10 @@
+//! The persistent cache database, backed by `turbo-persistence`.
+//!
+//! [`TurboKeyValueDatabase`] uses the `turbo_persistence` crate, an embedded database optimized for
+//! the turbo-tasks workload of large batch writes followed by random reads. Compaction depends on
+//! the session: short sessions don't compact while running, and CI runs fully compact on shutdown
+//! to reduce the cache size.
+
 use std::{
     cmp::max,
     path::PathBuf,
@@ -48,6 +55,11 @@ pub const COMPACT_CONFIG: CompactConfig = CompactConfig {
     max_merge_jobs: 16,
 };
 
+/// The persistent cache database, backed by `turbo_persistence::TurboPersistence` with one family
+/// per [`KeySpace`].
+///
+/// Supports concurrent writes to a write batch and compaction. See the module documentation for how
+/// compaction depends on [`BackingStorageOptions`].
 pub struct TurboKeyValueDatabase {
     db: TurboPersistence<TurboTasksParallelScheduler, FAMILIES>,
     options: BackingStorageOptions,
@@ -92,8 +104,15 @@ impl TurboKeyValueDatabase {
         self.db.get(key_space as usize, &key)
     }
 
-    pub fn batch_get(&self, key_space: KeySpace, keys: &[&[u8]]) -> Result<Vec<Option<ArcBytes>>> {
-        self.db.batch_get(key_space as usize, keys)
+    /// Looks up many keys at once. See [`TurboPersistence::batch_get`] for how `on_result` is
+    /// called.
+    pub fn batch_get(
+        &self,
+        key_space: KeySpace,
+        keys: &[&[u8]],
+        on_result: impl Fn(usize, Option<ArcBytes>) -> Result<()> + Sync,
+    ) -> Result<()> {
+        self.db.batch_get(key_space as usize, keys, on_result)
     }
 
     /// Looks up a key and returns all matching values.
@@ -139,20 +158,24 @@ impl TurboKeyValueDatabase {
         self.db.has_unrecoverable_write_error()
     }
 
-    pub fn shutdown(&self) -> Result<()> {
+    pub fn shutdown(&self) {
         // Compact the database on shutdown
         // (Avoid compacting a fresh database since we don't have any usage info yet)
         if !self.is_fresh && !self.options.skip_compaction {
-            if self.options.is_ci {
+            let result = if self.options.is_ci {
                 // Fully compact in CI to reduce cache size
-                do_compact(&self.db, COMPACTION_MESSAGE, usize::MAX)?;
+                do_compact(&self.db, COMPACTION_MESSAGE, usize::MAX)
             } else {
                 // Compact with a reasonable limit in non-CI environments
                 do_compact(
                     &self.db,
                     COMPACTION_MESSAGE,
                     available_parallelism().map_or(4, |c| max(4, c.get())),
-                )?;
+                )
+            };
+            if let Err(err) = result {
+                // Compacting failures are generally not fatal, so just log them
+                eprintln!("WARNING: Compacting the database failed {err}");
             }
         }
         // Shutdown the database
@@ -196,6 +219,8 @@ fn do_compact(
     Ok(stats)
 }
 
+/// A write batch of the [`TurboKeyValueDatabase`]. Writes take `&self`, so multiple threads can
+/// write to the same batch concurrently.
 pub struct TurboWriteBatch<'a> {
     batch: turbo_persistence::WriteBatch<
         'a,
@@ -260,9 +285,12 @@ impl KeyBase for WriteBuffer<'_> {
     }
 
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        for item in &**self {
-            state.write_u8(*item);
-        }
+        state.write(self);
+    }
+
+    #[inline]
+    fn as_u32_le(&self) -> Option<u32> {
+        <[u8; 4]>::try_from(&**self).ok().map(u32::from_le_bytes)
     }
 }
 
@@ -296,8 +324,7 @@ impl<'l> From<WriteBuffer<'l>> for ValueBuffer<'l> {
     fn from(val: WriteBuffer<'l>) -> Self {
         match val {
             WriteBuffer::Borrowed(b) => ValueBuffer::Borrowed(b),
-            WriteBuffer::Vec(v) => ValueBuffer::Vec(v),
-            WriteBuffer::SmallVec(sv) => ValueBuffer::SmallVec(sv),
+            WriteBuffer::Owned(b) => ValueBuffer::Owned(b),
         }
     }
 }

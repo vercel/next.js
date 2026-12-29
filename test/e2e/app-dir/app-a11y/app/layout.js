@@ -22,6 +22,17 @@ export default function Layout({ children }) {
           /noop-layout/page-2
         </Link>
         <br />
+        <Link href="/page-without-title" id="page-without-title">
+          /page-without-title
+        </Link>
+        <br />
+        <Link
+          href="/page-with-empty-h1?from=link#empty-heading"
+          id="page-with-empty-h1"
+        >
+          /page-with-empty-h1
+        </Link>
+        <br />
       </body>
     </html>
   )

@@ -16,6 +16,13 @@ pub fn create_selector(initial: bool) -> Vc<Selector> {
     Selector(State::new(initial)).cell()
 }
 
+/// A second, independent [`Selector`] starting at `false`, for a test that disconnects two
+/// subtrees at different times. `create_selector(false)` would return the same task.
+#[turbo_tasks::function(operation, root)]
+pub fn create_other_selector() -> Vc<Selector> {
+    Selector(State::new(false)).cell()
+}
+
 /// A never-changing State read by leaf tasks purely to make them mutable, so a reader records a
 /// real dependency edge (an immutable constant records none — see `add_cell_dependency`).
 #[turbo_tasks::value(transparent)]
@@ -23,6 +30,13 @@ pub struct Constant(State<u32>);
 
 #[turbo_tasks::function(operation, root)]
 pub fn create_constant() -> Vc<Constant> {
+    Constant(State::new(0)).cell()
+}
+
+/// A second, independent [`Constant`] cell, for a test that needs a dependency it can bump without
+/// touching the one [`create_constant`] returns.
+#[turbo_tasks::function(operation, root)]
+pub fn create_other_constant() -> Vc<Constant> {
     Constant(State::new(0)).cell()
 }
 
@@ -35,7 +49,7 @@ pub fn create_constant() -> Vc<Constant> {
 /// The forward-dependency target `B`.
 #[turbo_tasks::function]
 pub async fn diamond_target(constant: ResolvedVc<Constant>, index: u32) -> Result<Vc<u32>> {
-    let base = *constant.await?.get();
+    let base = constant.await?.get();
     Ok(Vc::cell(base.wrapping_add(index).wrapping_mul(7)))
 }
 
@@ -123,7 +137,7 @@ pub async fn live_parent(
     index: u32,
     span: u32,
 ) -> Result<Vc<u32>> {
-    let generation_value = *generation.await?.get();
+    let generation_value = generation.await?.get();
     Ok(Vc::cell(*subtree(generation_value, index, span).await?))
 }
 

@@ -96,7 +96,7 @@ static URI_PATH: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^([^/\\:]+:)(.+
 static DATA_URI_REMAINDER: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^([^;,]*)(?:;([^,]+))?,(.*)$").unwrap());
 static MODULE_PATH: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^((?:@[^/]+/)?[^/]+)(.*)$").unwrap());
+    LazyLock::new(|| Regex::new(r"^((?:@[^/?#]+/)?[^/?#]+)(.*)$").unwrap());
 
 impl Request {
     /// Turns the request into a string.
@@ -266,18 +266,40 @@ impl Request {
                 Request::Relative { path, .. } => {
                     path.push(item);
                 }
-                Request::Module { module, path, .. } => {
-                    if path.is_empty() && matches!(item, Pattern::Dynamic) {
-                        // TODO ideally this would be more general (i.e. support also
-                        // `module-part<dynamic>more-module/subpath`) and not just handle
-                        // Pattern::Dynamic, but this covers the common case of
-                        // `require('@img/sharp-' + arch + '/sharp.node')`
+                Request::Module {
+                    module,
+                    path,
+                    query,
+                    fragment,
+                } => {
+                    if !query.is_empty() || !fragment.is_empty() {
+                        match item {
+                            Pattern::Constant(s) => {
+                                if !fragment.is_empty() {
+                                    *fragment = format!("{fragment}{s}").into();
+                                } else {
+                                    let combined = format!("{query}{s}");
+                                    let (_, new_query, new_fragment) =
+                                        split_off_query_fragment(&combined);
+                                    *query = new_query;
+                                    *fragment = new_fragment;
+                                }
+                            }
+                            _ => return Request::Dynamic,
+                        }
+                    } else {
+                        if path.is_empty() && matches!(item, Pattern::Dynamic) {
+                            // TODO ideally this would be more general (i.e. support also
+                            // `module-part<dynamic>more-module/subpath`) and not just handle
+                            // Pattern::Dynamic, but this covers the common case of
+                            // `require('@img/sharp-' + arch + '/sharp.node')`
 
-                        // Insert dynamic between module and path (by adding it to both of them,
-                        // because both could happen).
-                        module.push(Pattern::DynamicNoSlash);
+                            // Insert dynamic between module and path (by adding it to both of them,
+                            // because both could happen).
+                            module.push(Pattern::DynamicNoSlash);
+                        }
+                        path.push(item);
                     }
-                    path.push(item);
                 }
                 Request::ServerRelative { path, .. } => {
                     path.push(item);
@@ -415,14 +437,20 @@ impl Request {
             Request::Module {
                 module,
                 path,
-                query: _,
-                fragment: _,
+                query,
+                fragment,
             } => {
                 let mut pat = module.clone();
                 pat.push_front(rcstr!("./").into());
                 pat.push(path.clone());
-                // TODO add query
-                Self::parse(pat)
+                let mut req = Self::parse(pat);
+                if !query.is_empty() {
+                    req = req.with_query(query.clone());
+                }
+                if !fragment.is_empty() {
+                    req = req.with_fragment(fragment.clone());
+                }
+                req
             }
             Request::PackageInternal { path } => {
                 let mut pat = Pattern::Constant(rcstr!("./"));
@@ -897,6 +925,57 @@ mod tests {
             },
             Request::parse_ref(rcstr!("@org/foo").into())
         );
+        assert_eq!(
+            Request::Module {
+                module: rcstr!("foo").into(),
+                path: rcstr!("").into(),
+                query: rcstr!("?q=1"),
+                fragment: rcstr!("#h"),
+            },
+            Request::parse_ref(rcstr!("foo?q=1#h").into())
+        );
+        assert_eq!(
+            Request::Module {
+                module: rcstr!("@org/foo").into(),
+                path: rcstr!("").into(),
+                query: rcstr!(""),
+                fragment: rcstr!("#h"),
+            },
+            Request::parse_ref(rcstr!("@org/foo#h").into())
+        );
+        assert_eq!(
+            Request::Dynamic,
+            Request::parse_ref(Pattern::Concatenation(vec![
+                Pattern::Constant(rcstr!("pkg?")),
+                Pattern::Dynamic,
+            ]))
+        );
+        assert_eq!(
+            Request::Dynamic,
+            Request::parse_ref(Pattern::Concatenation(vec![
+                Pattern::Constant(rcstr!("pkg#")),
+                Pattern::Dynamic,
+            ]))
+        );
+        assert_eq!(
+            Request::Dynamic,
+            Request::parse_ref(Pattern::Concatenation(vec![
+                Pattern::Constant(rcstr!("@org/pkg?q=")),
+                Pattern::Dynamic,
+            ]))
+        );
+        assert_eq!(
+            Request::Module {
+                module: rcstr!("pkg").into(),
+                path: rcstr!("").into(),
+                query: rcstr!("?a=1"),
+                fragment: rcstr!("#h"),
+            },
+            Request::parse_ref(Pattern::Concatenation(vec![
+                Pattern::Constant(rcstr!("pkg?a=")),
+                Pattern::Constant(rcstr!("1#h")),
+            ]))
+        );
 
         assert_eq!(
             Request::Module {
@@ -1048,5 +1127,51 @@ mod tests {
             ),
             split_off_query_fragment("foo?bar=baz#stuff")
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_as_relative_preserves_query_and_fragment() {
+        use turbo_tasks_backend::{BackendOptions, TurboTasksBackend, noop_backing_storage};
+
+        let tt = turbo_tasks::TurboTasks::new(TurboTasksBackend::new(
+            BackendOptions::default(),
+            noop_backing_storage(),
+        ));
+
+        #[turbo_tasks::value(transparent)]
+        struct RelativeQueryFragment((RcStr, RcStr));
+
+        #[turbo_tasks::function(operation, root)]
+        async fn as_relative_query_fragment(pat: Pattern) -> Result<Vc<RelativeQueryFragment>> {
+            let relative = Request::parse(pat).as_relative().await?;
+            let Request::Relative {
+                query, fragment, ..
+            } = &*relative
+            else {
+                panic!("expected Request::Relative, got {relative:?}");
+            };
+            Ok(Vc::cell((query.clone(), fragment.clone())))
+        }
+
+        tt.run_once(async move {
+            let constant = as_relative_query_fragment(rcstr!("pkg/sub?q=1#h").into())
+                .read_strongly_consistent()
+                .await?;
+            assert_eq!(&*constant, &(rcstr!("?q=1"), rcstr!("#h")));
+
+            // Dynamic concatenated module requests keep their trailing suffix inside `path`,
+            // which `Request::parse` recovers when converting to `Request::Relative`.
+            let dynamic = as_relative_query_fragment(Pattern::Concatenation(vec![
+                Pattern::Constant(rcstr!("assets/")),
+                Pattern::Dynamic,
+                Pattern::Constant(rcstr!(".svg?variant=dark#icon")),
+            ]))
+            .read_strongly_consistent()
+            .await?;
+            assert_eq!(&*dynamic, &(rcstr!("?variant=dark"), rcstr!("#icon")));
+            anyhow::Ok(())
+        })
+        .await
+        .unwrap();
     }
 }

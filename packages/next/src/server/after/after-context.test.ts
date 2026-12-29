@@ -1,4 +1,5 @@
 import { createPromiseWithResolvers } from '../../shared/lib/promise-with-resolvers'
+import { createDeferredCloseAwaiter } from './awaiter'
 import { AsyncLocalStorage } from 'async_hooks'
 
 import type { WorkStore } from '../app-render/work-async-storage.external'
@@ -431,6 +432,25 @@ describe('AfterContext', () => {
     expect(taskErrors).toEqual([])
   })
 
+  it('runs callbacks registered after close in the after phase', async () => {
+    const completions: Promise<unknown>[] = []
+    const { onClose, triggerOnClose } = createOnClose()
+    const afterContext = new AfterContext({
+      waitUntil: (promise) => completions.push(promise),
+      onClose,
+      onTaskError: undefined,
+    })
+    const workStore = createMockWorkStore(afterContext)
+    const workUnitStore = createMockWorkUnitStore()
+    const run = createRun(afterContext, workStore, workUnitStore)
+    triggerOnClose()
+    const callback = jest.fn(() => workUnitStore.phase)
+    run(() => after(callback))
+    await Promise.all(completions)
+    expect(callback).toHaveBeenCalledTimes(1)
+    expect(callback.mock.results[0].value).toBe('after')
+  })
+
   it('reports onClose failures', async () => {
     const waitUntilPromises: Promise<unknown>[] = []
     const waitUntil = jest.fn((promise) => waitUntilPromises.push(promise))
@@ -679,6 +699,328 @@ describe('AfterContext', () => {
     expect(store2 === store1).toBe(true)
     expect(taskErrors).toEqual([])
   })
+
+  describe('revalidations on close', () => {
+    function setup(overrides: MockWorkStoreOverrides = {}) {
+      const completions: Promise<unknown>[] = []
+      const { onClose, triggerOnClose } = createOnClose()
+      const afterContext = new AfterContext({
+        waitUntil: (promise) => completions.push(promise),
+        onClose,
+        onTaskError: undefined,
+      })
+      const workStore = createMockWorkStore(afterContext, overrides)
+      return { afterContext, workStore, completions, triggerOnClose }
+    }
+
+    it('waits for late writes without waiting again for an earlier flush', async () => {
+      const { afterContext, workStore, completions, triggerOnClose } = setup()
+
+      const initial = createPromiseWithResolvers<void>()
+      const late = createPromiseWithResolvers<void>()
+      workStore.pendingRevalidateWrites = [initial.promise]
+      const initialFlush = afterContext.executeRevalidations(workStore)
+      expect(completions).toHaveLength(1)
+      workStore.pendingRevalidateWrites.push(late.promise)
+      let settled = false
+      completions[0].then(() => {
+        settled = true
+      })
+
+      try {
+        triggerOnClose()
+        await waitForCallbackQueue()
+        expect(settled).toBe(false)
+        late.resolve()
+        await completions[0]
+        expect(settled).toBe(true)
+      } finally {
+        initial.resolve()
+        late.resolve()
+        await initialFlush
+      }
+    })
+
+    it('waits for late writes when the initial flush is empty', async () => {
+      const { afterContext, workStore, completions, triggerOnClose } = setup()
+      expect(afterContext.executeRevalidations(workStore)).toBe(false)
+      expect(completions).toHaveLength(1)
+
+      const late = createPromiseWithResolvers<void>()
+      workStore.pendingRevalidateWrites = [late.promise]
+      let settled = false
+      completions[0].then(() => {
+        settled = true
+      })
+
+      try {
+        triggerOnClose()
+        await waitForCallbackQueue()
+        expect(settled).toBe(false)
+      } finally {
+        late.resolve()
+        await completions[0]
+      }
+      expect(settled).toBe(true)
+    })
+
+    it('waits for a new promise registered under a previously flushed key', async () => {
+      const { afterContext, workStore, completions, triggerOnClose } = setup()
+      afterContext.scheduleRevalidationsOnClose(workStore)
+      workStore.pendingRevalidates = { key: Promise.resolve() }
+      await afterContext.executeRevalidations(workStore)
+
+      const replacement = createPromiseWithResolvers<void>()
+      workStore.pendingRevalidates.key = replacement.promise
+      let settled = false
+      completions[0].then(() => {
+        settled = true
+      })
+      try {
+        triggerOnClose()
+        await waitForCallbackQueue()
+        expect(settled).toBe(false)
+      } finally {
+        replacement.resolve()
+        await completions[0]
+      }
+    })
+
+    it('does not repeat flushed tags with colons in tags and profiles', async () => {
+      const revalidateTag = jest.fn(() => Promise.resolve())
+      const profile = { stale: 0, revalidate: 60, expire: 3600 }
+      const { afterContext, workStore, completions, triggerOnClose } = setup({
+        incrementalCache: { revalidateTag },
+        cacheLifeProfiles: { default: profile, c: profile, 'b:c': profile },
+      })
+      workStore.pendingRevalidatedTags = [
+        { tag: 'a:b', profile: 'c', revalidatedAt: 2 },
+        { tag: 'a', profile: 'b:c', revalidatedAt: 1 },
+      ]
+      afterContext.scheduleRevalidationsOnClose(workStore)
+      await afterContext.executeRevalidations(workStore)
+      expect(revalidateTag).toHaveBeenCalledTimes(2)
+      triggerOnClose()
+      await completions[0]
+      expect(revalidateTag).toHaveBeenCalledTimes(2)
+    })
+
+    it('flushes streamed tags at close and callback tags after the callback completes', async () => {
+      const { revalidateTag } = await import('../web/spec-extension/revalidate')
+      const updateTags = jest.fn(() => Promise.resolve())
+      const { afterContext, workStore, completions, triggerOnClose } = setup({
+        incrementalCache: { revalidateTag: updateTags },
+      })
+      const workUnitStore = {
+        type: 'request',
+        phase: 'action',
+      } as WorkUnitStore
+      const run = createRun(afterContext, workStore, workUnitStore)
+      const callbackCompletion = createPromiseWithResolvers<void>()
+
+      await run(() => {
+        revalidateTag('early', { expire: 0 })
+        after(async () => {
+          revalidateTag('callback', { expire: 0 })
+          await callbackCompletion.promise
+        })
+        return afterContext.executeRevalidations(workStore)
+      })
+      expect(updateTags.mock.calls).toEqual([[['early'], { expire: 0 }]])
+
+      run(() => revalidateTag('streamed', { expire: 0 }))
+      try {
+        expect(updateTags.mock.calls).toEqual([[['early'], { expire: 0 }]])
+        triggerOnClose()
+        await waitForCallbackQueue()
+        expect(updateTags.mock.calls).toEqual([
+          [['early'], { expire: 0 }],
+          [['streamed'], { expire: 0 }],
+        ])
+      } finally {
+        callbackCompletion.resolve()
+        await Promise.all(completions)
+      }
+      expect(updateTags.mock.calls).toEqual([
+        [['early'], { expire: 0 }],
+        [['streamed'], { expire: 0 }],
+        [['callback'], { expire: 0 }],
+      ])
+    })
+
+    it('does not register a close wait after close was already observed', () => {
+      const { afterContext, workStore, completions, triggerOnClose } = setup()
+      triggerOnClose()
+      afterContext.scheduleRevalidationsOnClose(workStore)
+      expect(completions).toHaveLength(0)
+    })
+
+    it('preserves the registration context when flushing at close', async () => {
+      let observedStore: WorkStore | undefined
+      const { afterContext, workStore, completions, triggerOnClose } = setup({
+        incrementalCache: {
+          revalidateTag: async () => {
+            observedStore = workAsyncStorage.getStore()
+          },
+        },
+      })
+      workAsyncStorage.run(workStore, () => {
+        afterContext.scheduleRevalidationsOnClose(workStore)
+      })
+      workStore.pendingRevalidatedTags = [{ tag: 'late', revalidatedAt: 1 }]
+      triggerOnClose()
+      await completions[0]
+      expect(observedStore === workStore).toBe(true)
+    })
+
+    it('leaves revalidation to the explicit flush when waitUntil is unavailable', async () => {
+      const { onClose, triggerOnClose } = createOnClose()
+      const afterContext = new AfterContext({
+        waitUntil: undefined,
+        onClose,
+        onTaskError: undefined,
+      })
+      const write = jest.fn(() => Promise.resolve())
+      const workStore = createMockWorkStore(afterContext, {
+        incrementalCache: { revalidateTag: write },
+      })
+      workStore.pendingRevalidatedTags = [{ tag: 'explicit', revalidatedAt: 1 }]
+      afterContext.scheduleRevalidationsOnClose(workStore)
+      triggerOnClose()
+      expect(write).not.toHaveBeenCalled()
+      const flushed = afterContext.executeRevalidations(workStore)
+      expect(flushed).not.toBe(false)
+      await flushed
+      expect(write).toHaveBeenCalledTimes(1)
+    })
+
+    it('keeps graceful shutdown waiting on real AwaiterOnce until open responses close and finish late revalidations', async () => {
+      const errors: unknown[] = []
+      const { waitUntil, awaiting } = createDeferredCloseAwaiter({
+        onError: (err) => errors.push(err),
+      })
+
+      // 1. Clean request closes and allows shutdown to settle with zero waitUntil errors.
+      const cleanClose = createOnClose()
+      const cleanAfter = new AfterContext({
+        waitUntil,
+        onClose: cleanClose.onClose,
+        onTaskError: undefined,
+      })
+      const cleanStore = createMockWorkStore(cleanAfter)
+      expect(cleanAfter.executeRevalidations(cleanStore)).toBe(false)
+
+      // 2. Second request remains open when shutdown begins concurrently (custom server pattern),
+      //    then queues a late revalidation before closing.
+      let observedStore: WorkStore | undefined
+      const lateClose = createOnClose()
+      const lateAfter = new AfterContext({
+        waitUntil,
+        onClose: lateClose.onClose,
+        onTaskError: undefined,
+      })
+      const lateWrite = createPromiseWithResolvers<void>()
+      const lateStore = createMockWorkStore(lateAfter, {
+        incrementalCache: {
+          revalidateTag: async () => {
+            observedStore = workAsyncStorage.getStore()
+            await lateWrite.promise
+          },
+        },
+      })
+      workAsyncStorage.run(lateStore, () => {
+        expect(lateAfter.executeRevalidations(lateStore)).toBe(false)
+      })
+
+      let shutdownResolved = false
+      const shutdownPromise = awaiting().then(() => {
+        shutdownResolved = true
+      })
+
+      cleanClose.triggerOnClose()
+      await waitForCallbackQueue()
+      // Still blocked because `lateClose` has not fired yet.
+      expect(shutdownResolved).toBe(false)
+
+      lateStore.pendingRevalidatedTags = [{ tag: 'late-tag', revalidatedAt: 1 }]
+      lateClose.triggerOnClose()
+      await waitForCallbackQueue()
+      // Still blocked because `lateWrite` registered at close has not settled yet.
+      expect(observedStore).toBe(lateStore)
+      expect(shutdownResolved).toBe(false)
+
+      lateWrite.resolve()
+      await shutdownPromise
+      expect(shutdownResolved).toBe(true)
+      expect(errors).toEqual([])
+    })
+
+    it('captures proxy preflight throws inside error handling and registration ALS context on both eager and deferred paths', async () => {
+      // Eager path: revoked WorkStore proxy rejects the waitUntil promise instead of escaping or hanging.
+      const eagerCompletions: Promise<unknown>[] = []
+      const eagerClose = createOnClose()
+      const eagerAfter = new AfterContext({
+        waitUntil: (p) => eagerCompletions.push(p),
+        onClose: eagerClose.onClose,
+        onTaskError: undefined,
+      })
+      const revocableEager = Proxy.revocable(
+        createMockWorkStore(eagerAfter),
+        {}
+      )
+      eagerAfter.scheduleRevalidationsOnClose(revocableEager.proxy)
+      revocableEager.revoke()
+      expect(() => eagerClose.triggerOnClose()).not.toThrow()
+      await expect(eagerCompletions[0]).rejects.toThrow(TypeError)
+
+      // Deferred path: revoked WorkStore proxy reports error via waitUntil and still releases shutdown gate.
+      const deferredErrors: unknown[] = []
+      const { waitUntil, awaiting } = createDeferredCloseAwaiter({
+        onError: (err) => deferredErrors.push(err),
+      })
+      const deferredClose = createOnClose()
+      const deferredAfter = new AfterContext({
+        waitUntil,
+        onClose: deferredClose.onClose,
+        onTaskError: undefined,
+      })
+      const revocableDeferred = Proxy.revocable(
+        createMockWorkStore(deferredAfter),
+        {}
+      )
+      deferredAfter.scheduleRevalidationsOnClose(revocableDeferred.proxy)
+      revocableDeferred.revoke()
+      expect(() => deferredClose.triggerOnClose()).not.toThrow()
+      await awaiting()
+      expect(deferredErrors).toHaveLength(1)
+      expect(deferredErrors[0]).toBeInstanceOf(TypeError)
+
+      // Preflight property reads run inside the captured registration ALS context.
+      let observedInPreflight: WorkStore | undefined
+      const alsClose = createOnClose()
+      const alsCompletions: Promise<unknown>[] = []
+      const alsAfter = new AfterContext({
+        waitUntil: (p) => alsCompletions.push(p),
+        onClose: alsClose.onClose,
+        onTaskError: undefined,
+      })
+      const baseStore = createMockWorkStore(alsAfter)
+      const trappingStore = new Proxy(baseStore, {
+        get(target, prop, receiver) {
+          if (prop === 'pendingRevalidatedTags') {
+            observedInPreflight = workAsyncStorage.getStore()
+          }
+          return Reflect.get(target, prop, receiver)
+        },
+      })
+      workAsyncStorage.run(trappingStore, () => {
+        alsAfter.scheduleRevalidationsOnClose(trappingStore)
+      })
+      alsClose.triggerOnClose()
+      await alsCompletions[0]
+      expect(observedInPreflight).toBe(trappingStore)
+    })
+  })
 })
 
 function createOnClose() {
@@ -701,8 +1043,20 @@ function waitForCallbackQueue() {
   return new Promise((resolve) => setImmediate(() => setImmediate(resolve)))
 }
 
-const createMockWorkStore = (afterContext: AfterContext): WorkStore => {
-  const partialStore: Partial<WorkStore> = {
+type MockWorkStoreOverrides = {
+  incrementalCache?: Pick<
+    NonNullable<WorkStore['incrementalCache']>,
+    'revalidateTag'
+  >
+  cacheLifeProfiles?: WorkStore['cacheLifeProfiles']
+}
+
+const createMockWorkStore = (
+  afterContext: AfterContext,
+  overrides: MockWorkStoreOverrides = {}
+): WorkStore => {
+  const partialStore: Partial<Omit<WorkStore, 'incrementalCache'>> &
+    MockWorkStoreOverrides = {
     afterContext: afterContext,
     forceStatic: false,
     forceDynamic: false,
@@ -711,6 +1065,7 @@ const createMockWorkStore = (afterContext: AfterContext): WorkStore => {
     pendingRevalidates: undefined,
     pendingRevalidateWrites: undefined,
     incrementalCache: undefined,
+    ...overrides,
   }
 
   return new Proxy(partialStore as WorkStore, {

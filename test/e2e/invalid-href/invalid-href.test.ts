@@ -1,8 +1,6 @@
-/* eslint-disable jest/no-identical-title */
+/* oxlint-disable jest-js/no-identical-title */
 import { nextTestSetup, isNextDev } from 'e2e-utils'
 import { waitForRedbox, getRedboxHeader, retry } from 'next-test-utils'
-
-jest.retryTimes(0)
 
 describe('Invalid hrefs', () => {
   const { next } = nextTestSetup({

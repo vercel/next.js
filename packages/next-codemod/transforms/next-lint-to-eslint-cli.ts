@@ -141,9 +141,17 @@ function replaceFlatCompatInConfig(configPath: string): boolean {
     // Detect compat.extends() calls and identify which configs are being used
     if (
       node.callee.type === 'MemberExpression' &&
+      // TODO(as-any): pre-existing cast, not yet reviewed
+      // eslint-disable-next-line @next/internal/no-as-any
       (node.callee as any).object.type === 'Identifier' &&
+      // TODO(as-any): pre-existing cast, not yet reviewed
+      // eslint-disable-next-line @next/internal/no-as-any
       (node.callee as any).object.name === 'compat' &&
+      // TODO(as-any): pre-existing cast, not yet reviewed
+      // eslint-disable-next-line @next/internal/no-as-any
       (node.callee as any).property.type === 'Identifier' &&
+      // TODO(as-any): pre-existing cast, not yet reviewed
+      // eslint-disable-next-line @next/internal/no-as-any
       (node.callee as any).property.name === 'extends'
     ) {
       // Check arguments for all configs
@@ -166,9 +174,17 @@ function replaceFlatCompatInConfig(configPath: string): boolean {
     // Detect compat.config({ extends: [...] }) calls and identify which configs are being used
     if (
       node.callee.type === 'MemberExpression' &&
+      // TODO(as-any): pre-existing cast, not yet reviewed
+      // eslint-disable-next-line @next/internal/no-as-any
       (node.callee as any).object.type === 'Identifier' &&
+      // TODO(as-any): pre-existing cast, not yet reviewed
+      // eslint-disable-next-line @next/internal/no-as-any
       (node.callee as any).object.name === 'compat' &&
+      // TODO(as-any): pre-existing cast, not yet reviewed
+      // eslint-disable-next-line @next/internal/no-as-any
       (node.callee as any).property.type === 'Identifier' &&
+      // TODO(as-any): pre-existing cast, not yet reviewed
+      // eslint-disable-next-line @next/internal/no-as-any
       (node.callee as any).property.name === 'config'
     ) {
       // Look for extends property in the object argument
@@ -601,6 +617,7 @@ function updateExistingFlatConfig(
   )
   const hasNextTs = configContent.includes('eslint-config-next/typescript')
   const hasNextConfigs = hasNextVitals || hasNextTs
+  const hasRequiredNextConfigs = hasNextVitals && (!isTypeScript || hasNextTs)
 
   // Parse the file using jscodeshift
   const j = createParserFromPath(configPath)
@@ -617,7 +634,24 @@ function updateExistingFlatConfig(
   if (directArrayExports.size() > 0) {
     exportedArray = directArrayExports.at(0).get('declaration')
   } else {
-    // Pattern 2: const config = [...]; export default config
+    // Pattern 2: export default defineConfig([...]) or similar direct wrapper call
+    const directCallExports = root.find(j.ExportDefaultDeclaration, {
+      declaration: { type: 'CallExpression' },
+    })
+
+    if (directCallExports.size() > 0) {
+      const callExpression = directCallExports.at(0).get('declaration')
+      if (
+        callExpression.value.arguments.length > 0 &&
+        callExpression.value.arguments[0].type === 'ArrayExpression'
+      ) {
+        exportedArray = callExpression.get('arguments', 0)
+      }
+    }
+  }
+
+  if (!exportedArray) {
+    // Pattern 3: const config = [...]; export default config
     const defaultExportIdentifier = root.find(j.ExportDefaultDeclaration, {
       declaration: { type: 'Identifier' },
     })
@@ -634,7 +668,7 @@ function updateExistingFlatConfig(
         if (varDeclaration.size() > 0) {
           exportedArray = varDeclaration.at(0).get('init')
         } else {
-          // Pattern 3: defineConfig([...]) or similar wrapper function
+          // Pattern 4: const config = defineConfig([...]); export default config
           const callDeclaration = root.find(j.VariableDeclarator, {
             id: { name: varName },
             init: { type: 'CallExpression' },
@@ -647,7 +681,7 @@ function updateExistingFlatConfig(
               callExpression.value.arguments[0].type === 'ArrayExpression'
             ) {
               exportedArray = callExpression.get('arguments', 0)
-            } else {
+            } else if (!hasRequiredNextConfigs) {
               console.warn(
                 prefixes.warn,
                 '   Wrapper function does not have an array parameter. Manual migration required.'
@@ -661,6 +695,10 @@ function updateExistingFlatConfig(
   }
 
   if (!exportedArray) {
+    if (hasRequiredNextConfigs) {
+      console.log('   Next.js ESLint configs already present in flat config')
+      return true
+    }
     console.warn(
       prefixes.warn,
       '   Config does not export an array or supported pattern. Manual migration required.'
@@ -725,19 +763,22 @@ function updateExistingFlatConfig(
     exportedArray.value.elements.unshift(spreadsToAdd[i])
   }
 
-  // Add ignores config if not already present
+  // Add ignores config if not already present (including `globalIgnores(...)` from @eslint/migrate-config)
   const hasIgnores = exportedArray.value.elements.some(
     (element) =>
       element &&
-      element.type === 'ObjectExpression' &&
-      element.properties &&
-      element.properties.some(
-        (prop) =>
-          prop.type === 'ObjectProperty' &&
-          prop.key &&
-          prop.key.type === 'Identifier' &&
-          prop.key.name === 'ignores'
-      )
+      ((element.type === 'CallExpression' &&
+        element.callee?.type === 'Identifier' &&
+        element.callee.name === 'globalIgnores') ||
+        (element.type === 'ObjectExpression' &&
+          element.properties &&
+          element.properties.some(
+            (prop) =>
+              prop.type === 'ObjectProperty' &&
+              prop.key &&
+              prop.key.type === 'Identifier' &&
+              prop.key.name === 'ignores'
+          )))
   )
 
   if (!hasIgnores) {

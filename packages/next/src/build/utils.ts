@@ -43,6 +43,7 @@ import { promises as fs } from 'fs'
 import { isValidElementType } from 'next/dist/compiled/react-is'
 import stripAnsi from 'next/dist/compiled/strip-ansi'
 import {
+  APP_PATHS_MANIFEST,
   UNDERSCORE_GLOBAL_ERROR_ROUTE,
   UNDERSCORE_GLOBAL_ERROR_ROUTE_ENTRY,
   UNDERSCORE_NOT_FOUND_ROUTE,
@@ -52,12 +53,9 @@ import { findPageFile } from '../server/lib/find-page-file'
 import { isEdgeRuntime } from '../lib/is-edge-runtime'
 import * as Log from './output/log'
 import type { LoadComponentsReturnType } from '../server/load-components'
-import { loadComponents } from '../server/load-components'
 import { trace } from '../trace'
-import { setHttpClientAndAgentOptions } from '../server/setup-http-agent-env'
 import { Sema } from 'next/dist/compiled/async-sema'
 import { normalizePagePath } from '../shared/lib/page-path/normalize-page-path'
-import { getRuntimeContext } from '../server/web/sandbox'
 import { RouteKind } from '../server/route-kind'
 import type { PageExtensions } from './page-extensions-type'
 import type { FallbackMode } from '../lib/fallback'
@@ -67,11 +65,8 @@ import type {
   AppSegment,
   ParamMatching,
 } from './segment-config/app/app-segments'
-import { collectSegments } from './segment-config/app/app-segments'
-import { createIncrementalCache } from '../export/helpers/create-incremental-cache'
+import type { collectSegments } from './segment-config/app/app-segments'
 import { collectRootParamKeys } from './segment-config/app/collect-root-param-keys'
-import { buildAppStaticPaths } from './static-paths/app'
-import { buildPagesStaticPaths } from './static-paths/pages'
 import type {
   PrerenderRouteMatcher,
   PrerenderedRoute,
@@ -93,6 +88,17 @@ import { getStaticMetadataPrerenderPathname } from '../lib/metadata/get-metadata
 import { isStaticMetadataFile } from '../lib/metadata/is-metadata-route'
 import { normalizeAppPath } from '../shared/lib/router/utils/app-paths'
 import { mapNftFileEntries, type NftJson, resolveNftOutputPath } from './nft'
+
+// Modules only needed when collecting page data / static paths (which runs in
+// build workers) are required lazily, so the main `next build` process doesn't
+// pay for evaluating them (and their dependency graphs) at startup.
+function loadComponents(
+  ...args: Parameters<typeof import('../server/load-components').loadComponents>
+) {
+  return (
+    require('../server/load-components') as typeof import('../server/load-components')
+  ).loadComponents(...args)
+}
 
 /**
  * Get the display path for build output. For static metadata files under
@@ -440,82 +446,122 @@ export async function printTreeView(
       ])
 
       if (pageInfo?.ssgPageRoutes?.length) {
-        const totalRoutes = pageInfo.ssgPageRoutes.length
+        const ssgPageRoutes = pageInfo.ssgPageRoutes
+        const totalRoutes = ssgPageRoutes.length
         const contSymbol = i === arr.length - 1 ? ' ' : '│'
+        const routeDurations = pageInfo.ssgPageDurations
+        let hasDuration = false
 
-        // HERE
-
-        let routes: { route: string; duration: number; avgDuration?: number }[]
-        if (pageInfo.ssgPageDurations?.some((d) => d > MIN_DURATION)) {
-          const previewPages = totalRoutes === 8 ? 8 : Math.min(totalRoutes, 7)
-          const routesWithDuration = pageInfo.ssgPageRoutes
-            .map((route, idx) => ({
-              route,
-              duration: pageInfo.ssgPageDurations![idx] || 0,
-            }))
-            .sort(({ duration: a }, { duration: b }) =>
-              // Sort by duration
-              // keep too small durations in original order at the end
-              a <= MIN_DURATION && b <= MIN_DURATION ? 0 : b - a
-            )
-          routes = routesWithDuration.slice(0, previewPages)
-          const remainingRoutes = routesWithDuration.slice(previewPages)
-          if (remainingRoutes.length) {
-            const remaining = remainingRoutes.length
-            const avgDuration = Math.round(
-              remainingRoutes.reduce(
-                (total, { duration }) => total + duration,
-                0
-              ) / remainingRoutes.length
-            )
-            routes.push({
-              route: `[+${remaining} more paths]`,
-              duration: 0,
-              avgDuration,
-            })
-          }
-        } else {
-          const previewPages = totalRoutes === 4 ? 4 : Math.min(totalRoutes, 3)
-          routes = pageInfo.ssgPageRoutes
-            .slice(0, previewPages)
-            .map((route) => ({ route, duration: 0 }))
-          if (totalRoutes > previewPages) {
-            const remaining = totalRoutes - previewPages
-            routes.push({ route: `[+${remaining} more paths]`, duration: 0 })
+        if (routeDurations) {
+          for (let index = 0; index < routeDurations.length; index++) {
+            if (routeDurations[index] > MIN_DURATION) {
+              hasDuration = true
+              break
+            }
           }
         }
 
-        routes.forEach(
-          ({ route, duration, avgDuration }, index, { length }) => {
-            const innerSymbol = index === length - 1 ? '└' : '├'
-            // Generated child paths can have more precise metadata than the
-            // parent route pattern, so prefer the child entry when present.
-            const routePageInfo = pageInfos.get(route) ?? pageInfo
-            const routeSymbol = getTreeViewSymbol(route, routePageInfo)
-            usedSymbols.add(routeSymbol)
+        const maxPreviewPages = hasDuration ? 7 : 3
+        const previewPages =
+          totalRoutes === maxPreviewPages + 1
+            ? totalRoutes
+            : Math.min(totalRoutes, maxPreviewPages)
+        let routeIndexes: number[] | undefined
 
-            const initialCacheControl =
-              pageInfos.get(route)?.initialCacheControl
-
-            messages.push([
-              `${contSymbol} ${innerSymbol} ${routeSymbol} ${route}${
-                duration > MIN_DURATION
-                  ? ` (${getPrettyDuration(duration)})`
-                  : ''
-              }${
-                avgDuration && avgDuration > MIN_DURATION
-                  ? ` (avg ${getPrettyDuration(avgDuration)})`
-                  : ''
-              }`,
-              showRevalidate && initialCacheControl
-                ? formatRevalidate(initialCacheControl)
-                : '',
-              showExpire && initialCacheControl
-                ? formatExpire(initialCacheControl)
-                : '',
-            ])
+        if (hasDuration) {
+          // Keep the source arrays immutable. Sorting only their indexes avoids
+          // allocating a route object for every generated path.
+          routeIndexes = []
+          for (let index = 0; index < totalRoutes; index++) {
+            routeIndexes.push(index)
           }
-        )
+
+          routeIndexes.sort((indexA, indexB) => {
+            const durationA = routeDurations![indexA] || 0
+            const durationB = routeDurations![indexB] || 0
+
+            // Keep too small durations in their original order at the end.
+            return durationA <= MIN_DURATION && durationB <= MIN_DURATION
+              ? 0
+              : durationB - durationA
+          })
+        }
+
+        const hasSummary = totalRoutes > previewPages
+        let summarySymbol: string | undefined
+        let avgDuration: number | undefined
+
+        if (hasSummary) {
+          const firstHiddenIndex = routeIndexes?.[previewPages] ?? previewPages
+          const firstHiddenRoute = ssgPageRoutes[firstHiddenIndex]
+          summarySymbol = getTreeViewSymbol(
+            firstHiddenRoute,
+            pageInfos.get(firstHiddenRoute) ?? pageInfo
+          )
+
+          let hiddenTotalDuration = 0
+          for (let index = previewPages; index < totalRoutes; index++) {
+            const routeIndex = routeIndexes?.[index] ?? index
+            const route = ssgPageRoutes[routeIndex]
+
+            if (
+              index > previewPages &&
+              summarySymbol !== undefined &&
+              getTreeViewSymbol(route, pageInfos.get(route) ?? pageInfo) !==
+                summarySymbol
+            ) {
+              summarySymbol = undefined
+            }
+
+            if (hasDuration) {
+              hiddenTotalDuration += routeDurations![routeIndex] || 0
+            }
+          }
+
+          if (hasDuration) {
+            avgDuration = Math.round(
+              hiddenTotalDuration / (totalRoutes - previewPages)
+            )
+          }
+        }
+
+        // Emit the preview and optional summary directly into the table instead
+        // of allocating intermediate route arrays.
+        const displayedRoutes = previewPages + (hasSummary ? 1 : 0)
+        for (let index = 0; index < displayedRoutes; index++) {
+          const isSummary = index === previewPages
+          const routeIndex = routeIndexes?.[index] ?? index
+          const route = isSummary
+            ? `[+${totalRoutes - previewPages} more paths]`
+            : ssgPageRoutes[routeIndex]
+          const duration = isSummary
+            ? 0
+            : hasDuration
+              ? routeDurations![routeIndex] || 0
+              : 0
+          const routeSymbol =
+            (isSummary ? summarySymbol : undefined) ??
+            getTreeViewSymbol(route, pageInfos.get(route) ?? pageInfo)
+          const innerSymbol = index === displayedRoutes - 1 ? '└' : '├'
+          const initialCacheControl = pageInfos.get(route)?.initialCacheControl
+
+          usedSymbols.add(routeSymbol)
+          messages.push([
+            `${contSymbol} ${innerSymbol} ${routeSymbol} ${route}${
+              duration > MIN_DURATION ? ` (${getPrettyDuration(duration)})` : ''
+            }${
+              isSummary && avgDuration && avgDuration > MIN_DURATION
+                ? ` (avg ${getPrettyDuration(avgDuration)})`
+                : ''
+            }`,
+            showRevalidate && initialCacheControl
+              ? formatRevalidate(initialCacheControl)
+              : '',
+            showExpire && initialCacheControl
+              ? formatExpire(initialCacheControl)
+              : '',
+          ])
+        }
       }
     })
   }
@@ -810,6 +856,7 @@ export async function isPageStatic({
   deploymentId,
   clientAssetToken,
   sriEnabled,
+  isNativeRoute = false,
 }: {
   dir: string
   page: string
@@ -839,6 +886,7 @@ export async function isPageStatic({
   deploymentId: string
   clientAssetToken: string
   sriEnabled: boolean
+  isNativeRoute?: boolean
 }): Promise<PageIsStaticResult> {
   // Skip page data collection for synthetic _global-error routes
   if (page === UNDERSCORE_GLOBAL_ERROR_ROUTE) {
@@ -857,6 +905,8 @@ export async function isPageStatic({
     }
   }
 
+  const { createIncrementalCache } =
+    require('../export/helpers/create-incremental-cache') as typeof import('../export/helpers/create-incremental-cache')
   await createIncrementalCache({
     cacheHandler,
     cacheHandlers,
@@ -869,10 +919,24 @@ export async function isPageStatic({
   const isPageStaticSpan = trace('is-page-static-utils', parentId)
   return isPageStaticSpan
     .traceAsyncFn(async (): Promise<PageIsStaticResult> => {
+      const { setHttpClientAndAgentOptions } =
+        require('../server/setup-http-agent-env') as typeof import('../server/setup-http-agent-env')
       setHttpClientAndAgentOptions({
         httpAgentOptions,
       })
 
+      if (isNativeRoute) {
+        return {
+          isStatic: false,
+          isRoutePPREnabled: false,
+          prerenderedRoutes: undefined,
+          prerenderRouteMatchers: undefined,
+          paramMatching: undefined,
+          prerenderFallbackMode: undefined,
+          rootParamKeys: undefined,
+          appConfig: { dynamic: 'force-dynamic', revalidate: 0 },
+        }
+      }
       let componentsResult: LoadComponentsReturnType
       let prerenderedRoutes: PrerenderedRoute[] | undefined
       let prerenderRouteMatchers: PrerenderRouteMatcher[] | undefined
@@ -883,6 +947,8 @@ export async function isPageStatic({
       const pathIsEdgeRuntime = isEdgeRuntime(pageRuntime)
 
       if (pathIsEdgeRuntime) {
+        const { getRuntimeContext } =
+          require('../server/web/sandbox') as typeof import('../server/web/sandbox')
         const runtime = await getRuntimeContext({
           paths: edgeInfo.files.map((file: string) => path.join(distDir, file)),
           edgeFunctionEntry: {
@@ -942,7 +1008,9 @@ export async function isPageStatic({
 
         let collectedSegments: Awaited<ReturnType<typeof collectSegments>>
         try {
-          collectedSegments = await collectSegments(
+          const { collectSegments: collectAppSegments } =
+            require('./segment-config/app/app-segments') as typeof import('./segment-config/app/app-segments')
+          collectedSegments = await collectAppSegments(
             // We know this is an app page or app route module because we
             // checked above that the page type is 'app'.
             routeModule as AppPageRouteModule | AppRouteRouteModule,
@@ -1008,7 +1076,9 @@ export async function isPageStatic({
               prerenderRouteMatchers,
               paramMatching,
               fallbackMode: prerenderFallbackMode,
-            } = await buildAppStaticPaths({
+            } = await (
+              require('./static-paths/app') as typeof import('./static-paths/app')
+            ).buildAppStaticPaths({
               dir,
               page,
               route,
@@ -1077,16 +1147,19 @@ export async function isPageStatic({
       }
 
       if (hasStaticProps && hasStaticPaths) {
-        ;({ prerenderedRoutes, fallbackMode: prerenderFallbackMode } =
-          await buildPagesStaticPaths({
-            page,
-            locales,
-            defaultLocale,
-            configFileName,
-            getStaticPaths: componentsResult.getStaticPaths!,
-          }))
+        ;({ prerenderedRoutes, fallbackMode: prerenderFallbackMode } = await (
+          require('./static-paths/pages') as typeof import('./static-paths/pages')
+        ).buildPagesStaticPaths({
+          page,
+          locales,
+          defaultLocale,
+          configFileName,
+          getStaticPaths: componentsResult.getStaticPaths!,
+        }))
       }
 
+      // TODO(as-any): pre-existing cast, not yet reviewed
+      // eslint-disable-next-line @next/internal/no-as-any
       const isNextImageImported = (globalThis as any).__NEXT_IMAGE_IMPORTED
 
       let isStatic = false
@@ -1360,7 +1433,7 @@ export async function copyTracedFiles(
   tracingRoot: string,
   serverConfig: NextConfigRuntime,
   middlewareManifest: MiddlewareManifest,
-  hasNodeMiddleware: boolean,
+  middlewareConfig: FunctionsConfigManifest['functions'][string] | undefined,
   hasInstrumentationHook: boolean,
   staticPages: Set<string>
 ) {
@@ -1557,15 +1630,44 @@ export async function copyTracedFiles(
     })
   }
 
-  if (hasNodeMiddleware) {
-    const middlewareFile = path.join(distDir, 'server', 'middleware.js')
+  if (middlewareConfig) {
+    const middlewareFile = path.join(
+      distDir,
+      'server',
+      middlewareConfig.runtime === 'go'
+        ? middlewareConfig.nativeEntry
+        : 'middleware.js'
+    )
     const middlewareTrace = `${middlewareFile}.nft.json`
     await handleTraceFiles(middlewareTrace)
   }
 
   if (appPageKeys) {
+    // Go route handlers emit a `.native.json` descriptor instead of a JS
+    // module. Its trace lists the executable, so resolve entries through the
+    // app paths manifest to copy it into the standalone output.
+    const appPathsManifest: Record<string, string> =
+      serverConfig.experimental.goRoutes && appPageKeys.length
+        ? JSON.parse(
+            await fs.readFile(
+              /* turbopackIgnore: true */ path.join(
+                distDir,
+                'server',
+                APP_PATHS_MANIFEST
+              ),
+              'utf8'
+            )
+          )
+        : {}
+
     for (const page of appPageKeys) {
       if (middlewareManifest.functions.hasOwnProperty(page)) {
+        continue
+      }
+      const nativeEntry = appPathsManifest[page]
+      if (nativeEntry?.endsWith('.native.json')) {
+        const descriptorFile = path.join(distDir, 'server', nativeEntry)
+        await handleTraceFiles(`${descriptorFile}.nft.json`)
         continue
       }
       const pageFile = path.join(distDir, 'server', 'app', `${page}.js`)
@@ -1618,7 +1720,13 @@ const nextConfig = ${JSON.stringify(nextConfig)}
 process.env.__NEXT_PRIVATE_STANDALONE_CONFIG = JSON.stringify(nextConfig)
 
 require('next')
-const { startServer } = require('next/dist/server/lib/start-server')
+const {
+  startServer: startNodeServer,
+} = require('next/dist/server/lib/start-server')
+const {
+  isSwitchyardEnabled,
+  startSwitchyard,
+} = require('next/dist/server/lib/switchyard')
 
 if (
   Number.isNaN(keepAliveTimeout) ||
@@ -1627,6 +1735,11 @@ if (
 ) {
   keepAliveTimeout = undefined
 }
+
+const startServer =
+  process.argv.includes('--experimental-new-server') || isSwitchyardEnabled()
+    ? (options) => startSwitchyard(options, path.join(dir, nextConfig.distDir, 'switchyard'))
+    : startNodeServer
 
 startServer({
   dir,
@@ -1711,12 +1824,17 @@ export function getPossibleInstrumentationHookFilenames(
 
 export function getPossibleMiddlewareFilenames(
   folder: string,
-  extensions: string[]
+  extensions: string[],
+  goRoutes = false
 ) {
-  return extensions.flatMap((extension) => [
-    path.join(folder, `${MIDDLEWARE_FILENAME}.${extension}`),
-    path.join(folder, `${PROXY_FILENAME}.${extension}`),
-  ])
+  return [
+    ...extensions.flatMap((extension) => [
+      path.join(folder, `${MIDDLEWARE_FILENAME}.${extension}`),
+      path.join(folder, `${PROXY_FILENAME}.${extension}`),
+    ]),
+    // proxy.go is only a convention file when Go routes are enabled.
+    ...(goRoutes ? [path.join(folder, `${PROXY_FILENAME}.go`)] : []),
+  ]
 }
 
 export class NestedMiddlewareError extends Error {
@@ -1744,6 +1862,8 @@ export function shouldUseReactServerCondition(
   layer: WebpackLayerName | null | undefined
 ): boolean {
   return Boolean(
+    // TODO(as-any): pre-existing cast, not yet reviewed
+    // eslint-disable-next-line @next/internal/no-as-any
     layer && WEBPACK_LAYERS.GROUP.serverOnly.includes(layer as any)
   )
 }
@@ -1752,6 +1872,8 @@ export function isWebpackClientOnlyLayer(
   layer: WebpackLayerName | null | undefined
 ): boolean {
   return Boolean(
+    // TODO(as-any): pre-existing cast, not yet reviewed
+    // eslint-disable-next-line @next/internal/no-as-any
     layer && WEBPACK_LAYERS.GROUP.clientOnly.includes(layer as any)
   )
 }
@@ -1771,12 +1893,16 @@ export function isWebpackDefaultLayer(
 export function isWebpackBundledLayer(
   layer: WebpackLayerName | null | undefined
 ): boolean {
+  // TODO(as-any): pre-existing cast, not yet reviewed
+  // eslint-disable-next-line @next/internal/no-as-any
   return Boolean(layer && WEBPACK_LAYERS.GROUP.bundled.includes(layer as any))
 }
 
 export function isWebpackAppPagesLayer(
   layer: WebpackLayerName | null | undefined
 ): boolean {
+  // TODO(as-any): pre-existing cast, not yet reviewed
+  // eslint-disable-next-line @next/internal/no-as-any
   return Boolean(layer && WEBPACK_LAYERS.GROUP.appPages.includes(layer as any))
 }
 

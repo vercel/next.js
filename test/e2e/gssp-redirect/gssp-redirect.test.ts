@@ -8,7 +8,6 @@ describe('GS(S)P Redirect Support', () => {
       react: '19.3.0-canary-fef12a01-20260413',
       'react-dom': '19.3.0-canary-fef12a01-20260413',
     },
-    env: { ENABLE_EXPERIMENTAL_COREPACK: '1' },
   })
 
   it('should apply temporary redirect when visited directly for GSSP page', async () => {
@@ -68,6 +67,8 @@ describe('GS(S)P Redirect Support', () => {
       },
     })
     const initialHref = await browser.eval(
+      // TODO(as-any): pre-existing cast, not yet reviewed
+      // eslint-disable-next-line @next/internal/no-as-any
       () => (window as any).initialHref as string
     )
     const { pathname } = new URL(initialHref)
@@ -88,6 +89,8 @@ describe('GS(S)P Redirect Support', () => {
       },
     })
     const initialHref = await browser.eval(
+      // TODO(as-any): pre-existing cast, not yet reviewed
+      // eslint-disable-next-line @next/internal/no-as-any
       () => (window as any).initialHref as string
     )
     const { pathname } = new URL(initialHref)
@@ -108,6 +111,8 @@ describe('GS(S)P Redirect Support', () => {
       },
     })
     const initialHref = await browser.eval(
+      // TODO(as-any): pre-existing cast, not yet reviewed
+      // eslint-disable-next-line @next/internal/no-as-any
       () => (window as any).initialHref as string
     )
     const { pathname } = new URL(initialHref)
@@ -128,6 +133,8 @@ describe('GS(S)P Redirect Support', () => {
       },
     })
     const initialHref = await browser.eval(
+      // TODO(as-any): pre-existing cast, not yet reviewed
+      // eslint-disable-next-line @next/internal/no-as-any
       () => (window as any).initialHref as string
     )
     const { pathname } = new URL(initialHref)
@@ -148,6 +155,8 @@ describe('GS(S)P Redirect Support', () => {
       },
     })
     const initialHref = await browser.eval(
+      // TODO(as-any): pre-existing cast, not yet reviewed
+      // eslint-disable-next-line @next/internal/no-as-any
       () => (window as any).initialHref as string
     )
     const { pathname } = new URL(initialHref)
@@ -169,6 +178,8 @@ describe('GS(S)P Redirect Support', () => {
         },
       })
       const initialHref = await browser.eval(
+        // TODO(as-any): pre-existing cast, not yet reviewed
+        // eslint-disable-next-line @next/internal/no-as-any
         () => (window as any).initialHref as string
       )
       const { pathname } = new URL(initialHref)
@@ -182,6 +193,8 @@ describe('GS(S)P Redirect Support', () => {
     await browser.waitForElementByCss('#index')
 
     const initialHref = await browser.eval(
+      // TODO(as-any): pre-existing cast, not yet reviewed
+      // eslint-disable-next-line @next/internal/no-as-any
       () => (window as any).initialHref as string
     )
     const { pathname } = new URL(initialHref)
@@ -195,6 +208,8 @@ describe('GS(S)P Redirect Support', () => {
       await browser.waitForElementByCss('#index')
 
       const initialHref = await browser.eval(
+        // TODO(as-any): pre-existing cast, not yet reviewed
+        // eslint-disable-next-line @next/internal/no-as-any
         () => (window as any).initialHref as string
       )
       const { pathname } = new URL(initialHref)
@@ -211,6 +226,8 @@ describe('GS(S)P Redirect Support', () => {
     })
 
     const initialHref = await browser.eval(
+      // TODO(as-any): pre-existing cast, not yet reviewed
+      // eslint-disable-next-line @next/internal/no-as-any
       () => (window as any).initialHref as string
     )
     expect(initialHref).toBeFalsy()
@@ -229,6 +246,8 @@ describe('GS(S)P Redirect Support', () => {
     })
 
     const initialHref = await browser.eval(
+      // TODO(as-any): pre-existing cast, not yet reviewed
+      // eslint-disable-next-line @next/internal/no-as-any
       () => (window as any).initialHref as string
     )
     expect(initialHref).toBeFalsy()
@@ -243,6 +262,8 @@ describe('GS(S)P Redirect Support', () => {
     })
 
     const initialHref = await browser.eval(
+      // TODO(as-any): pre-existing cast, not yet reviewed
+      // eslint-disable-next-line @next/internal/no-as-any
       () => (window as any).initialHref as string
     )
     expect(initialHref).toBeFalsy()

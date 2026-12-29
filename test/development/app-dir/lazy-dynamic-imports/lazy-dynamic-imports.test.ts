@@ -1,41 +1,11 @@
-import { promises as fs } from 'fs'
 import path from 'path'
 import { nextTestSetup } from 'e2e-utils'
 import { getRedboxSource, retry, waitForRedbox } from 'next-test-utils'
+import { setupLazyDynamicImportsTests } from './lazy-dynamic-imports.util'
 ;(process.env.IS_TURBOPACK_TEST ? describe : describe.skip)(
   'lazy-dynamic-imports',
   () => {
-    const { next } = nextTestSetup({
-      files: __dirname,
-      patchFileDelay: 500,
-    })
-
-    async function assetsContaining(
-      marker: string,
-      outputDir: 'static' | 'server' = 'static'
-    ): Promise<string[]> {
-      const root = path.join(next.testDir, next.distDir, outputDir)
-      const matches: string[] = []
-
-      async function walk(dir: string) {
-        for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
-          const entryPath = path.join(dir, entry.name)
-          if (entry.isDirectory()) {
-            await walk(entryPath)
-          } else if (
-            // The dev server may rewrite a chunk while we are walking it.
-            (await fs.readFile(entryPath, 'utf8').catch(() => '')).includes(
-              marker
-            )
-          ) {
-            matches.push(entryPath)
-          }
-        }
-      }
-
-      await walk(root)
-      return matches
-    }
+    const { next, assetsContaining } = setupLazyDynamicImportsTests()
 
     it('activates a dynamic import over HTTP and keeps Fast Refresh working', async () => {
       const targetPath = path.join('app', 'target.tsx')
@@ -191,90 +161,6 @@ import { getRedboxSource, retry, waitForRedbox } from 'next-test-utils'
       }
     })
 
-    it('does not compile a server component dynamic import before it is reached', async () => {
-      const targetPath = path.join(
-        'app',
-        'server-graph',
-        'lazy-server-content.tsx'
-      )
-      const originalTarget = await next.readFile(targetPath)
-
-      try {
-        await next.patchFile(
-          targetPath,
-          `${originalTarget}\nexport const invalid = ;`
-        )
-        expect(await next.render('/server-graph')).toContain(
-          'reveal server graph'
-        )
-        expect(
-          await assetsContaining('server-graph-marker', 'server')
-        ).toHaveLength(0)
-      } finally {
-        await next.patchFile(targetPath, originalTarget)
-      }
-      const renders = await Promise.all([
-        next.render('/server-graph?show=1'),
-        next.render('/server-graph?show=1'),
-      ])
-      for (const html of renders) {
-        expect(html).toContain('server-graph-marker')
-        expect(html).toContain('hydrate-client')
-        expect(html).not.toContain('Could not find the module')
-      }
-    })
-
-    it('preserves client and server references behind a lazy server component import', async () => {
-      const browser = await next.browser('/server-graph')
-
-      expect(
-        await browser.hasElementByCssSelector('#server-graph-marker')
-      ).toBe(false)
-      await browser.elementByCss('#reveal-server-graph').click()
-      await retry(async () => {
-        expect(await browser.elementByCss('#server-graph-marker').text()).toBe(
-          'server-graph-marker'
-        )
-      })
-
-      await browser.elementByCss('#hydrate-client').click()
-      await retry(async () => {
-        expect(await browser.elementByCss('#hydration-result').text()).toBe(
-          'hydrated'
-        )
-      })
-
-      await browser.elementByCss('#run-hidden-action').click()
-      await retry(async () => {
-        expect(await browser.elementByCss('#hidden-action-result').text()).toBe(
-          'hidden-action-result'
-        )
-      })
-
-      const targetPath = path.join(
-        'app',
-        'server-graph',
-        'lazy-server-content.tsx'
-      )
-      const originalTarget = await next.readFile(targetPath)
-      try {
-        await next.patchFile(
-          targetPath,
-          originalTarget.replace(
-            'server-graph-marker',
-            'updated-server-graph-marker'
-          )
-        )
-        await retry(async () => {
-          expect(await next.render('/server-graph?show=1')).toContain(
-            'updated-server-graph-marker'
-          )
-        }, 10000)
-      } finally {
-        await next.patchFile(targetPath, originalTarget)
-      }
-    })
-
     it('does not parse a dynamic import target before activation', async () => {
       const targetPath = path.join(
         'app',
@@ -368,6 +254,59 @@ export const invalid = ;`
       ).toContain('next-dynamic-css-marker')
     })
 
+    it('preloads and applies CSS for a Pages next/dynamic component', async () => {
+      const $ = await next.render$('/pages-next-dynamic-css')
+      expect($('#pages-dynamic-target').text()).toBe(
+        'pages-next-dynamic-marker'
+      )
+
+      const stylesheetHrefs = $('link[rel="stylesheet"]')
+        .map((_, link) => $(link).attr('href'))
+        .get()
+      const stylesheets = await Promise.all(
+        stylesheetHrefs.map((href) =>
+          next.fetch(href).then((response) => response.text())
+        )
+      )
+      const targetStylesheet = stylesheets.findIndex((css) =>
+        css.includes('pages-dynamic-target')
+      )
+      expect(targetStylesheet).not.toBe(-1)
+      const preloadHrefs = $('link[rel="preload"][as="style"]')
+        .map((_, link) => $(link).attr('href'))
+        .get()
+      expect(preloadHrefs).toContain(stylesheetHrefs[targetStylesheet])
+
+      const scriptPreloadHrefs = $('link[rel="preload"][as="script"]')
+        .map((_, link) => $(link).attr('href'))
+        .get()
+      const preloadedScripts = await Promise.all(
+        scriptPreloadHrefs.map((href) =>
+          next.fetch(href).then((response) => response.text())
+        )
+      )
+      const targetScript = preloadedScripts.findIndex((script) =>
+        script.includes('pages-next-dynamic-marker')
+      )
+      expect(targetScript).not.toBe(-1)
+      const scriptSources = $('script[src]')
+        .map((_, script) => $(script).attr('src'))
+        .get()
+      expect(scriptSources).toContain(scriptPreloadHrefs[targetScript])
+
+      const browser = await next.browser('/pages-next-dynamic-css')
+      await retry(async () => {
+        expect(await browser.elementByCss('#pages-dynamic-target').text()).toBe(
+          'pages-next-dynamic-marker'
+        )
+        expect(
+          await browser
+            .elementByCss('#pages-dynamic-target')
+            .getComputedCss('color')
+        ).toBe('rgb(23, 45, 67)')
+      })
+    })
+
     it('activates a pattern import without colliding with its target', async () => {
       const browser = await next.browser('/pattern')
       const getActivationKeys = async (): Promise<string[]> =>
@@ -404,6 +343,22 @@ export const invalid = ;`
           (pathname) => !manifestsAfterA.includes(pathname)
         )
       ).toHaveLength(1)
+    })
+
+    it('compiles an import.meta.glob match only when its thunk is called', async () => {
+      const browser = await next.browser('/glob')
+      expect(await browser.elementByCss('#load-glob').text()).toBe('idle')
+      expect(await assetsContaining('glob-marker-a-5e1d')).toHaveLength(0)
+      expect(await assetsContaining('glob-marker-b-8f3c')).toHaveLength(0)
+
+      await browser.elementByCss('#load-glob').click()
+      await retry(async () => {
+        expect(await browser.elementByCss('#load-glob').text()).toBe(
+          'glob-marker-a-5e1d'
+        )
+      })
+      expect(await assetsContaining('glob-marker-a-5e1d')).not.toHaveLength(0)
+      expect(await assetsContaining('glob-marker-b-8f3c')).toHaveLength(0)
     })
 
     it('shares a proxy for repeated imports', async () => {
@@ -551,59 +506,51 @@ export const invalid = ;`
         await next.patchFile(cssPath, originalCss)
       }
     })
+  }
+)
+;(process.env.IS_TURBOPACK_TEST ? describe : describe.skip)(
+  'Pages Router lazy dynamic imports',
+  () => {
+    describe.each([
+      { owner: '_app', modal: 'app-modal', text: 'App modal' },
+      { owner: 'the page', modal: 'page-modal', text: 'Page modal' },
+    ])('owned by $owner', ({ modal, text }) => {
+      const { next } = nextTestSetup({
+        files: path.join(__dirname, 'pages-global'),
+      })
 
-    it('activates dynamic imports reached during server rendering', async () => {
-      const hostPath = path.join('app', 'ssr-dynamic', 'host.tsx')
-      const targetPath = path.join('app', 'ssr-dynamic', 'ssr-target.tsx')
-      const originalHost = await next.readFile(hostPath)
-      const originalTarget = await next.readFile(targetPath)
+      it('activates the import on the first click', async () => {
+        const lazyRequests: string[] = []
+        const browser = await next.browser('/', {
+          beforePageLoad(page) {
+            page.on('request', (request) => {
+              const { pathname } = new URL(request.url())
+              if (
+                pathname.startsWith('/_next/static/chunks/') &&
+                pathname.includes('lazy-compilation-')
+              ) {
+                lazyRequests.push(pathname)
+              }
+            })
+          },
+        })
+        const timeOrigin = await browser.eval('performance.timeOrigin')
+        const cliOutput = next.getCliOutputFromHere()
 
-      try {
-        await next.patchFile(
-          targetPath,
-          `${originalTarget}\nexport const invalid = ;`
-        )
-        expect(await next.render('/ssr-dynamic')).toContain(
-          'SSR target not rendered'
+        expect(lazyRequests).toHaveLength(0)
+        await browser.elementByCss(`#open-${modal}`).click()
+        await retry(async () => {
+          expect(await browser.elementByCss(`#${modal}`).text()).toBe(text)
+        })
+        expect(lazyRequests.length).toBeGreaterThan(0)
+        expect(await browser.eval('performance.timeOrigin')).toBe(timeOrigin)
+        expect(cliOutput()).not.toMatch(
+          /PageNotFoundError|route not found \/_app/
         )
         expect(
-          await assetsContaining('ssr-lazy-marker-4f31', 'server')
-        ).toHaveLength(0)
-      } finally {
-        await next.patchFile(targetPath, originalTarget)
-      }
-
-      await retry(async () => {
-        expect(await next.render('/ssr-dynamic?target=ssr')).toContain(
-          'ssr-lazy-marker-4f31'
-        )
+          (await browser.log()).map(({ message }) => message).join('\n')
+        ).not.toMatch(/Lazily compiled dynamic import.*was not activated/)
       })
-      expect(
-        await assetsContaining('ssr-lazy-marker-4f31', 'server')
-      ).not.toHaveLength(0)
-      expect(await assetsContaining('ssr-lazy-marker-4f31')).toHaveLength(0)
-
-      try {
-        await next.patchFile(
-          hostPath,
-          originalHost.replace('<SsrTarget />', '<SsrTarget key="edited" />')
-        )
-        await retry(async () => {
-          expect(await next.render('/ssr-dynamic?target=ssr')).toContain(
-            'ssr-lazy-marker-4f31'
-          )
-        })
-      } finally {
-        await next.patchFile(hostPath, originalHost)
-      }
-
-      const renders = await Promise.all([
-        next.render('/ssr-dynamic?target=concurrent'),
-        next.render('/ssr-dynamic?target=concurrent'),
-      ])
-      for (const html of renders) {
-        expect(html).toContain('concurrent-lazy-marker-6c20')
-      }
     })
   }
 )

@@ -7,7 +7,7 @@ export function hasLoadingComponentInTree(tree: LoaderTree): boolean {
     return true
   }
 
-  return Object.values(parallelRoutes).some((parallelRoute) =>
+  return parallelRoutes.some(([, parallelRoute]) =>
     hasLoadingComponentInTree(parallelRoute)
-  ) as boolean
+  )
 }

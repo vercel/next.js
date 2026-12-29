@@ -1,3 +1,5 @@
+import { UNRENDERED_SEGMENT_EXPLANATION } from '../../../../shared/lib/instant-messages'
+
 export type CardColor = 'blue' | 'purple' | 'red' | 'amber' | 'teal' | 'gray'
 
 export type FixCardGroup =
@@ -11,6 +13,7 @@ export type FixCardGroup =
   | 'measure'
   | 'ignore'
   | 'render'
+  | 'mark'
   | 'upgrade'
   | 'disable'
   | 'remove'
@@ -18,6 +21,7 @@ export type FixCardGroup =
 export type FixCardIcon =
   | 'align-left'
   | 'arrow-up'
+  | 'check'
   | 'database'
   | 'history'
   | 'layout'
@@ -43,6 +47,7 @@ export const FIX_CARD_GROUPS: Record<
   measure: { label: 'Measure', color: 'gray', icon: 'timer' },
   ignore: { label: 'Ignore', color: 'red', icon: 'minus-circle' },
   render: { label: 'Render', color: 'gray', icon: 'layout' },
+  mark: { label: 'Mark', color: 'amber', icon: 'check' },
   upgrade: { label: 'Upgrade', color: 'amber', icon: 'arrow-up' },
   disable: { label: 'Disable', color: 'gray', icon: 'minus' },
   remove: { label: 'Remove', color: 'red', icon: 'minus' },
@@ -100,13 +105,12 @@ const linkCards: FixCard[] = [
   },
 ]
 
-// TODO(cache-stages): docs link
-const navigationCards: FixCard[] = [
+const cacheStageCards: FixCard[] = [
   {
     id: 'wrap-in-or-move-into-suspense',
     title: 'Wrap in or move into Suspense',
     group: 'stream',
-    link: 'https://nextjs.org/docs/messages/instant-shell-url-data#wrap-in-or-move-into-suspense',
+    link: 'https://nextjs.org/docs/messages/instant-navigation-stage#wrap-in-or-move-into-suspense',
     snippets: [
       { text: '<Suspense fallback={…}>', highlight: true },
       { text: '  <DataChild />' },
@@ -118,7 +122,7 @@ const navigationCards: FixCard[] = [
     id: 'allow-blocking-route',
     title: 'Allow blocking route',
     group: 'block',
-    link: 'https://nextjs.org/docs/messages/instant-shell-url-data#allow-blocking-route',
+    link: 'https://nextjs.org/docs/messages/instant-navigation-stage#allow-blocking-route',
     snippets: [
       { text: '// page.tsx or layout.tsx' },
       { text: 'export const instant = false', highlight: true },
@@ -220,10 +224,10 @@ const dynamicCards: FixCard[] = [
 
 const unrenderedSegmentCards: FixCard[] = [
   {
-    id: 'render-the-dropped-segment',
-    title: 'Render the dropped segment',
+    id: 'render-the-segment',
+    title: 'Render the segment',
     group: 'render',
-    link: 'https://nextjs.org/docs/messages/instant-unrendered-segment#render-the-dropped-segment',
+    link: 'https://nextjs.org/docs/messages/instant-unrendered-segment#render-the-segment',
     snippets: [
       {
         text: 'function Layout({ children }) {',
@@ -322,32 +326,36 @@ const metadataRuntimeCards: FixCard[] = [
   },
 ]
 
-// TODO(cache-stages): docs link
-const metadataNavigationCards: FixCard[] = [
-  {
-    id: 'use-static-metadata',
-    title: 'Use static metadata',
-    group: 'static',
-    link: 'https://nextjs.org/docs/messages/blocking-prerender-metadata-runtime#use-static-metadata',
-    snippets: [
-      { text: 'export const metadata = {', highlight: true },
-      { text: '  title: "My Page"' },
-      { text: '}' },
-    ],
-    copyable: true,
-  },
-  {
-    id: 'mark-the-route-as-dynamic',
-    title: 'Mark the route as dynamic',
-    group: 'dynamic',
-    link: 'https://nextjs.org/docs/messages/blocking-prerender-metadata-runtime#mark-the-route-as-dynamic',
-    snippets: [
-      { text: '// page.tsx or layout.tsx' },
-      { text: 'await connection()', highlight: true },
-    ],
-    copyable: true,
-  },
-]
+function getMetadataCacheStageCards(
+  variant: 'prefetch' | 'navigation'
+): FixCard[] {
+  const api = variant === 'prefetch' ? 'prefetch' : 'navigation'
+
+  return [
+    {
+      id: 'remove-the-api-call',
+      title: 'Remove the API call',
+      group: 'remove',
+      link: 'https://nextjs.org/docs/messages/instant-navigation-stage-metadata#remove-the-api-call',
+      snippets: [
+        { text: 'async function generateMetadata() {' },
+        { text: `-  await ${api}()`, highlight: true },
+        { text: '}' },
+      ],
+    },
+    {
+      id: 'confirm-the-metadata-delay',
+      title: 'Confirm the metadata delay',
+      group: 'mark',
+      link: 'https://nextjs.org/docs/messages/instant-navigation-stage-metadata#confirm-the-metadata-delay',
+      snippets: [
+        { text: '// page.tsx or layout.tsx' },
+        { text: `await ${api}()`, highlight: true },
+      ],
+      copyable: true,
+    },
+  ]
+}
 
 // URL data in `generateMetadata()` shares the same fixes as runtime data.
 const metadataLinkCards = metadataRuntimeCards
@@ -404,32 +412,36 @@ const viewportRuntimeCards: FixCard[] = [
   },
 ]
 
-// TODO(cache-stages): docs link
-const viewportNavigationCards: FixCard[] = [
-  {
-    id: 'use-static-viewport',
-    title: 'Use static viewport',
-    group: 'static',
-    link: 'https://nextjs.org/docs/messages/blocking-prerender-viewport-runtime#use-static-viewport',
-    snippets: [
-      { text: 'export const viewport = {', highlight: true },
-      { text: '  themeColor: "#000"' },
-      { text: '}' },
-    ],
-    copyable: true,
-  },
-  {
-    id: 'allow-blocking-route',
-    title: 'Allow blocking route',
-    group: 'block',
-    link: 'https://nextjs.org/docs/messages/blocking-prerender-viewport-runtime#allow-blocking-route',
-    snippets: [
-      { text: '// page.tsx or layout.tsx' },
-      { text: 'export const instant = false', highlight: true },
-    ],
-    copyable: true,
-  },
-]
+function getViewportCacheStageCards(
+  variant: 'prefetch' | 'navigation'
+): FixCard[] {
+  const api = variant === 'prefetch' ? 'prefetch' : 'navigation'
+
+  return [
+    {
+      id: 'remove-the-api-call',
+      title: 'Remove the API call',
+      group: 'remove',
+      link: 'https://nextjs.org/docs/messages/instant-navigation-stage-viewport#remove-the-api-call',
+      snippets: [
+        { text: 'async function generateViewport() {' },
+        { text: `-  await ${api}()`, highlight: true },
+        { text: '}' },
+      ],
+    },
+    {
+      id: 'disable-validation-on-this-route',
+      title: 'Disable validation on this route',
+      group: 'ignore',
+      link: 'https://nextjs.org/docs/messages/instant-navigation-stage-viewport#disable-validation-on-this-route',
+      snippets: [
+        { text: '// page.tsx or layout.tsx' },
+        { text: 'export const instant = false', highlight: true },
+      ],
+      copyable: true,
+    },
+  ]
+}
 
 // URL data in `generateViewport()` shares the same fixes as runtime data.
 const viewportLinkCards = viewportRuntimeCards
@@ -467,9 +479,8 @@ const syncMathCards: FixCard[] = [
     group: 'dynamic',
     link: 'https://nextjs.org/docs/messages/blocking-prerender-random#generate-on-every-request',
     snippets: [
-      { text: 'await connection()', highlight: true },
-      { text: 'const id = Math.random()' },
-      { text: 'return <Item id={id} />' },
+      { text: 'await io()', highlight: true },
+      { text: 'return Math.random()' },
     ],
     copyable: true,
   },
@@ -479,9 +490,8 @@ const syncMathCards: FixCard[] = [
     group: 'cache',
     link: 'https://nextjs.org/docs/messages/blocking-prerender-random#cache-the-random-value',
     snippets: [
-      { text: 'function RandomId() {' },
-      { text: '  "use cache"', highlight: true },
-      { text: '  return String(Math.random())' },
+      { text: '"use cache"', highlight: true },
+      { text: 'return Math.random()' },
     ],
     copyable: true,
   },
@@ -491,9 +501,9 @@ const syncMathCards: FixCard[] = [
     group: 'client',
     link: 'https://nextjs.org/docs/messages/blocking-prerender-random#render-on-the-client',
     snippets: [
-      { text: '"use client"', highlight: true },
-      { text: '// runs in the browser' },
-      { text: 'const id = Math.random()' },
+      { text: '<Suspense fallback={initials}>', highlight: true },
+      { text: '  <Avatar />' },
+      { text: '</Suspense>' },
     ],
     copyable: true,
   },
@@ -506,9 +516,8 @@ const syncDateCards: FixCard[] = [
     group: 'dynamic',
     link: 'https://nextjs.org/docs/messages/blocking-prerender-current-time#generate-on-every-request',
     snippets: [
-      { text: 'await connection()', highlight: true },
-      { text: 'const t = Date.now()' },
-      { text: 'return <Banner time={t} />' },
+      { text: 'await io()', highlight: true },
+      { text: 'return Date.now()' },
     ],
     copyable: true,
   },
@@ -518,9 +527,8 @@ const syncDateCards: FixCard[] = [
     group: 'cache',
     link: 'https://nextjs.org/docs/messages/blocking-prerender-current-time#cache-the-timestamp',
     snippets: [
-      { text: 'function Timestamp() {' },
-      { text: '  "use cache"', highlight: true },
-      { text: '  return <time>{Date.now()}</time>' },
+      { text: '"use cache"', highlight: true },
+      { text: 'return Date.now()' },
     ],
     copyable: true,
   },
@@ -530,9 +538,9 @@ const syncDateCards: FixCard[] = [
     group: 'client',
     link: 'https://nextjs.org/docs/messages/blocking-prerender-current-time#render-on-the-client',
     snippets: [
-      { text: '"use client"', highlight: true },
-      { text: '// runs in the browser' },
-      { text: 'const t = Date.now()' },
+      { text: '<Suspense fallback="…">', highlight: true },
+      { text: '  <TimeDisplay />' },
+      { text: '</Suspense>' },
     ],
     copyable: true,
   },
@@ -542,9 +550,9 @@ const syncDateCards: FixCard[] = [
     group: 'measure',
     link: 'https://nextjs.org/docs/messages/blocking-prerender-current-time#for-telemetry-use-a-timing-api',
     snippets: [
-      { text: 'const start = performance.now()', highlight: true },
+      { text: 'const t = performance.now()', highlight: true },
       { text: 'doWork()' },
-      { text: 'const ms = performance.now() - start' },
+      { text: 'return performance.now() - t' },
     ],
     copyable: true,
   },
@@ -557,7 +565,7 @@ const syncCryptoCards: FixCard[] = [
     group: 'dynamic',
     link: 'https://nextjs.org/docs/messages/blocking-prerender-crypto#generate-on-every-request',
     snippets: [
-      { text: 'await connection()', highlight: true },
+      { text: 'await io()', highlight: true },
       { text: 'const id = crypto.randomUUID()' },
       { text: 'return <Token id={id} />' },
     ],
@@ -569,9 +577,9 @@ const syncCryptoCards: FixCard[] = [
     group: 'cache',
     link: 'https://nextjs.org/docs/messages/blocking-prerender-crypto#cache-the-generated-value',
     snippets: [
-      { text: 'function TokenId() {' },
-      { text: '  "use cache"', highlight: true },
-      { text: '  return crypto.randomUUID()' },
+      { text: '"use cache"', highlight: true },
+      { text: 'const key = crypto.randomUUID()' },
+      { text: 'return db.query(key)' },
     ],
     copyable: true,
   },
@@ -581,9 +589,9 @@ const syncCryptoCards: FixCard[] = [
     group: 'client',
     link: 'https://nextjs.org/docs/messages/blocking-prerender-crypto#render-on-the-client',
     snippets: [
-      { text: '"use client"', highlight: true },
-      { text: '// runs in the browser' },
-      { text: 'const id = crypto.randomUUID()' },
+      { text: '<Suspense fallback="…">', highlight: true },
+      { text: '  <CorrelationId />' },
+      { text: '</Suspense>' },
     ],
     copyable: true,
   },
@@ -609,8 +617,8 @@ const syncClientDateCards: FixCard[] = [
     link: 'https://nextjs.org/docs/messages/blocking-prerender-current-time-client#move-into-effect-or-event-handler',
     snippets: [
       { text: '<button onClick={() => {', highlight: true },
-      { text: '  setT(Date.now())' },
-      { text: '}} />' },
+      { text: '  setTaken(Date.now())' },
+      { text: '}}>Snapshot</button>' },
     ],
     copyable: true,
   },
@@ -620,9 +628,9 @@ const syncClientDateCards: FixCard[] = [
     group: 'measure',
     link: 'https://nextjs.org/docs/messages/blocking-prerender-current-time-client#for-telemetry-use-a-timing-api',
     snippets: [
-      { text: 'const start = performance.now()', highlight: true },
+      { text: 'const t = performance.now()', highlight: true },
       { text: 'doWork()' },
-      { text: 'const ms = performance.now() - start' },
+      { text: 'return performance.now() - t' },
     ],
     copyable: true,
   },
@@ -648,8 +656,8 @@ const syncClientMathCards: FixCard[] = [
     link: 'https://nextjs.org/docs/messages/blocking-prerender-random-client#move-into-effect-or-event-handler',
     snippets: [
       { text: '<button onClick={() => {', highlight: true },
-      { text: '  setId(Math.random())' },
-      { text: '}} />' },
+      { text: '  setSeed(Math.random())' },
+      { text: '}}>Shuffle</button>' },
     ],
     copyable: true,
   },
@@ -676,7 +684,7 @@ const syncClientCryptoCards: FixCard[] = [
     snippets: [
       { text: '<button onClick={() => {', highlight: true },
       { text: '  setId(crypto.randomUUID())' },
-      { text: '}} />' },
+      { text: '}}>Start a draft</button>' },
     ],
     copyable: true,
   },
@@ -696,16 +704,16 @@ const staticRouteRuntimeCards: FixCard[] = [
     link: 'https://nextjs.org/docs/messages/static-route-runtime#remove-the-data-access',
   },
   {
-    id: 'read-search-parameters-on-the-client',
-    title: 'Read search parameters on the client',
+    id: 'read-the-data-on-the-client',
+    title: 'Read the data on the client',
     group: 'client',
     snippets: [
       { text: "'use client'" },
-      { text: 'const params = useSearchParams()', highlight: true },
-      { text: "return <p>{params.get('q')}</p>" },
+      { text: 'use(browser())', highlight: true },
+      { text: 'const value = readBrowserData()' },
     ],
     copyable: true,
-    link: 'https://nextjs.org/docs/messages/static-route-runtime#read-search-parameters-on-the-client',
+    link: 'https://nextjs.org/docs/messages/static-route-runtime#read-the-data-on-the-client',
   },
 ]
 
@@ -740,6 +748,18 @@ const staticRouteDynamicCards: FixCard[] = [
     ],
     copyable: true,
     link: 'https://nextjs.org/docs/messages/static-route-dynamic#remove-the-data-access',
+  },
+  {
+    id: 'read-the-data-on-the-client',
+    title: 'Read the data on the client',
+    group: 'client',
+    snippets: [
+      { text: "'use client'" },
+      { text: "const data = useSWR('/api')", highlight: true },
+      { text: 'return <Content data={data} />' },
+    ],
+    copyable: true,
+    link: 'https://nextjs.org/docs/messages/static-route-dynamic#read-the-data-on-the-client',
   },
 ]
 const staticMetadataRuntimeCards: FixCard[] = [
@@ -851,7 +871,12 @@ export type GuidanceKind =
   | 'unrendered-segment'
   | 'link-prefetch-partial'
 
-export type GuidanceVariant = 'link' | 'runtime' | 'navigation' | 'dynamic'
+export type GuidanceVariant =
+  | 'link'
+  | 'runtime'
+  | 'prefetch'
+  | 'navigation'
+  | 'dynamic'
 
 export const DOCS_URLS: Record<GuidanceKind, string> = {
   'static-viewport': 'https://nextjs.org/docs/messages/static-viewport',
@@ -876,8 +901,8 @@ export const BLOCKING_ROUTE_DOCS_URLS: Record<GuidanceVariant, string> = {
   runtime: 'https://nextjs.org/docs/messages/blocking-prerender-runtime',
   // TODO(app-shells): dedicated docs for link data errors (reuses runtime for now)
   link: 'https://nextjs.org/docs/messages/blocking-prerender-runtime',
-  // TODO(cache-stages): dedicated docs for navigation errors (reuses runtime for now)
-  navigation: 'https://nextjs.org/docs/messages/blocking-prerender-runtime',
+  prefetch: 'https://nextjs.org/docs/messages/instant-navigation-stage',
+  navigation: 'https://nextjs.org/docs/messages/instant-navigation-stage',
   dynamic: 'https://nextjs.org/docs/messages/blocking-prerender-dynamic',
 }
 
@@ -886,9 +911,10 @@ export const BLOCKING_METADATA_DOCS_URLS: Record<GuidanceVariant, string> = {
     'https://nextjs.org/docs/messages/blocking-prerender-metadata-runtime',
   // TODO(app-shells): dedicated docs for link data errors (reuses runtime for now)
   link: 'https://nextjs.org/docs/messages/blocking-prerender-metadata-runtime',
-  // TODO(cache-stages): dedicated docs for navigation errors (reuses runtime for now)
+  prefetch:
+    'https://nextjs.org/docs/messages/instant-navigation-stage-metadata',
   navigation:
-    'https://nextjs.org/docs/messages/blocking-prerender-metadata-runtime',
+    'https://nextjs.org/docs/messages/instant-navigation-stage-metadata',
   dynamic:
     'https://nextjs.org/docs/messages/blocking-prerender-metadata-dynamic',
 }
@@ -898,9 +924,10 @@ export const BLOCKING_VIEWPORT_DOCS_URLS: Record<GuidanceVariant, string> = {
     'https://nextjs.org/docs/messages/blocking-prerender-viewport-runtime',
   // TODO(app-shells): dedicated docs for link data errors (reuses runtime for now)
   link: 'https://nextjs.org/docs/messages/blocking-prerender-viewport-runtime',
-  // TODO(cache-stages): dedicated docs for navigation errors (reuses runtime for now)
+  prefetch:
+    'https://nextjs.org/docs/messages/instant-navigation-stage-viewport',
   navigation:
-    'https://nextjs.org/docs/messages/blocking-prerender-viewport-runtime',
+    'https://nextjs.org/docs/messages/instant-navigation-stage-viewport',
   dynamic:
     'https://nextjs.org/docs/messages/blocking-prerender-viewport-dynamic',
 }
@@ -963,11 +990,11 @@ export const SYNC_IO_CLIENT_DOCS: Record<string, string> = {
 
 export const EXPLANATIONS: Record<GuidanceKind, string> = {
   'static-viewport':
-    'This route is configured to be fully static, but data prevents its viewport from being fully prerendered.',
+    'This route is configured to be fully static, but some data requires rendering at request time.',
   'static-metadata':
-    'This route is configured to be fully static, but data prevents its metadata from being fully prerendered.',
+    'This route is configured to be fully static, but some data requires rendering at request time.',
   'static-route':
-    'This route is configured to be fully static, but data prevents it from being fully prerendered.',
+    'This route is configured to be fully static, but some data requires rendering at request time.',
   'blocking-route':
     'This prevents the route from being prerendered, blocking navigation and leading to a slower user experience.',
   'client-hook':
@@ -979,8 +1006,7 @@ export const EXPLANATIONS: Record<GuidanceKind, string> = {
   'sync-io': '',
   'sync-io-client':
     'This value would be evaluated during the prerender and fixed at build time, instead of recomputed on each visit.',
-  'unrendered-segment':
-    'This segment was dropped from rendering. Issues that would prevent instant navigation will go undetected.',
+  'unrendered-segment': UNRENDERED_SEGMENT_EXPLANATION,
   'link-prefetch-partial':
     'This will lead to slower, more expensive prefetches.',
 }
@@ -990,6 +1016,12 @@ export const BLOCKING_ROUTE_IN_NAVIGATION_EXPLANATION =
 
 export const BLOCKING_ROUTE_BLOCKED_SHELL_EXPLANATION =
   'This may prevent the navigation from being instant, leading to a slower user experience.'
+
+export const CACHE_STAGE_METADATA_EXPLANATION =
+  'Metadata can already stream, so delaying it may be unintentional.'
+
+export const CACHE_STAGE_VIEWPORT_EXPLANATION =
+  'This prevents Next.js from creating the App Shell, leading to a slower user experience.'
 
 const syncCardsByCause: Record<string, FixCard[]> = {
   'Math.random()': syncMathCards,
@@ -1042,17 +1074,17 @@ export function getCards(
     case 'static-viewport':
       return variant === 'runtime'
         ? staticViewportRuntimeCards
-        : staticViewportDynamicCards
+        : filterCacheForConnection(staticViewportDynamicCards, variant, cause)
 
     case 'static-metadata':
       return variant === 'runtime'
         ? staticMetadataRuntimeCards
-        : staticMetadataDynamicCards
+        : filterCacheForConnection(staticMetadataDynamicCards, variant, cause)
 
     case 'static-route':
       return variant === 'runtime'
         ? staticRouteRuntimeCards
-        : staticRouteDynamicCards
+        : filterCacheForConnection(staticRouteDynamicCards, variant, cause)
 
     case 'blocking-route': {
       switch (variant) {
@@ -1060,8 +1092,9 @@ export function getCards(
           return linkCards
         case 'runtime':
           return runtimeCards
+        case 'prefetch':
         case 'navigation':
-          return navigationCards
+          return cacheStageCards
         case 'dynamic':
           return filterCacheForConnection(dynamicCards, variant, cause)
         default:
@@ -1076,8 +1109,9 @@ export function getCards(
           return metadataLinkCards
         case 'runtime':
           return metadataRuntimeCards
+        case 'prefetch':
         case 'navigation':
-          return metadataNavigationCards
+          return getMetadataCacheStageCards(variant)
         case 'dynamic':
           return filterCacheForConnection(metadataDynamicCards, variant, cause)
         default:
@@ -1090,8 +1124,9 @@ export function getCards(
           return viewportLinkCards
         case 'runtime':
           return viewportRuntimeCards
+        case 'prefetch':
         case 'navigation':
-          return viewportNavigationCards
+          return getViewportCacheStageCards(variant)
         case 'dynamic':
           return filterCacheForConnection(viewportDynamicCards, variant, cause)
         default:

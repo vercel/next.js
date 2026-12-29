@@ -1,6 +1,7 @@
 import { nextTestSetup } from 'e2e-utils'
-import { hasErrorToast, retry, waitFor, waitForNoRedbox } from 'next-test-utils'
+import { retry, waitFor } from 'next-test-utils'
 import stripAnsi from 'strip-ansi'
+import { normalizeCacheHandlerPaths } from '../app-custom-cache-handler-errors-test-utils'
 
 // TODO(deploy-test-completion): Re-enable this suite in deploy mode.
 // It likely asserts local CLI or runtime output that deploy tests do not expose.
@@ -32,8 +33,8 @@ describe('app-custom-cache-handler-errors - get throws', () => {
          }
         `)
       } else {
-        // TODO(veil): Webpack renders the cache handler frame as a file://
-        // URL, which the redbox matcher flags as unintended.
+        // TODO(veil): Webpack renders the cache handler frame as a file:// URL,
+        // which the redbox matcher flags as unintended.
         await expect(browser).toDisplayRedbox(`
          {
            "description": "CustomCacheHandler.get failed",
@@ -61,7 +62,9 @@ describe('app-custom-cache-handler-errors - get throws', () => {
     // asserting its absence.
     await waitFor(1000)
 
-    const cliOutput = stripAnsi(next.cliOutput.slice(outputIndex))
+    const cliOutput = normalizeCacheHandlerPaths(
+      stripAnsi(next.cliOutput.slice(outputIndex))
+    )
 
     const errorBlock = isNextDev
       ? 'Error: CustomCacheHandler.get failed' +
@@ -91,43 +94,5 @@ describe('app-custom-cache-handler-errors - get throws', () => {
     // particular not additionally as an unhandled rejection.
     expect(cliOutput).not.toContain('unhandledRejection')
     expect(cliOutput.split(errorBlock).length - 1).toBe(1)
-  })
-})
-
-// TODO(deploy-test-completion): Re-enable this suite in deploy mode.
-// It likely asserts local CLI or runtime output that deploy tests do not expose.
-// @force-gate !deploy
-describe('app-custom-cache-handler-errors - set throws', () => {
-  const { next, isNextDev } = nextTestSetup({
-    files: __dirname,
-    env: { CACHE_HANDLER_THROW_ON: 'set' },
-  })
-
-  it('renders the page successfully', async () => {
-    const outputIndex = next.cliOutput.length
-    const browser = await next.browser('/?input=x')
-
-    expect(await browser.elementByCss('p').text()).toBe(
-      'cached data for input: x'
-    )
-
-    if (isNextDev) {
-      // A throwing set() is currently completely silent in dev: the cache
-      // handler is called and its rejection is swallowed without being logged
-      // or reported to the dev overlay.
-      await waitForNoRedbox(browser)
-      expect(await hasErrorToast(browser)).toBe(false)
-      expect(next.cliOutput.slice(outputIndex)).not.toContain(
-        'CustomCacheHandler.set failed'
-      )
-    } else {
-      await retry(async () => {
-        expect(stripAnsi(next.cliOutput.slice(outputIndex))).toContain(
-          'Error: CustomCacheHandler.set failed' +
-            '\n    at Object.set (throwing-cache-handler.js:50:13)' +
-            '\n    at <unknown> ('
-        )
-      })
-    }
   })
 })

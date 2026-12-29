@@ -19,7 +19,7 @@ import {
   mountFormInstance,
   unmountPrefetchableInstance,
 } from '../components/links'
-import { FetchStrategy } from '../components/segment-cache/types'
+import { AppStage } from '../components/segment-cache/types'
 
 export type { FormProps }
 
@@ -44,13 +44,11 @@ export default function Form({
 
   // Validate `prefetch`
   if (process.env.NODE_ENV === 'development') {
-    if (
-      !(
-        prefetchProp === undefined ||
-        prefetchProp === false ||
-        prefetchProp === null
-      )
-    ) {
+    if (!(
+      prefetchProp === undefined ||
+      prefetchProp === false ||
+      prefetchProp === null
+    )) {
       console.error('The `prefetch` prop of <Form> must be `false` or `null`')
     }
 
@@ -100,13 +98,7 @@ export default function Form({
   const observeFormVisibilityOnMount = useCallback(
     (element: HTMLFormElement) => {
       if (isPrefetchEnabled && router !== null) {
-        mountFormInstance(
-          element,
-          actionProp,
-          router,
-          // We default to PPR. We'll discover whether or not the route supports it with the initial prefetch.
-          FetchStrategy.PPR
-        )
+        mountFormInstance(element, actionProp, router, AppStage.Shell)
       }
       return () => {
         unmountPrefetchableInstance(element)

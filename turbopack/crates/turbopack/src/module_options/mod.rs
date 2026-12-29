@@ -17,7 +17,6 @@ use turbo_tasks_fs::{
     glob::{Glob, GlobOptions},
 };
 use turbopack_core::{
-    chunk::SourceMapsType,
     ident::Layer,
     reference_type::{
         CssReferenceSubType, EcmaScriptModulesReferenceSubType, ReferenceTypeCondition,
@@ -34,7 +33,9 @@ use turbopack_ecmascript::{
 use turbopack_mdx::MdxTransform;
 use turbopack_node::{
     execution_context::ExecutionContext,
-    transforms::{postcss::PostCssTransform, webpack::WebpackLoaders},
+    transforms::{
+        postcss::PostCssTransform, rename::RenameSourceTransform, webpack::WebpackLoaders,
+    },
 };
 use turbopack_resolve::resolve_options_context::ResolveOptionsContext;
 use turbopack_wasm::source::WebAssemblySourceType;
@@ -65,6 +66,57 @@ pub(crate) fn package_import_map_from_context(
         ImportMapping::PrimaryAlternative(package_name, Some(context_path)).resolved_cell(),
     );
     import_map.cell()
+}
+
+pub(crate) fn webpack_loader_import_map(
+    loader_runner_package: Option<ResolvedVc<ImportMapping>>,
+    schema_utils_package: Option<ResolvedVc<ImportMapping>>,
+    context_path: Option<FileSystemPath>,
+) -> Vc<ImportMap> {
+    // Only include `context_path` in the task cache key when at least one package mapping is
+    // absent and must be resolved relative to it, so callers with explicit mappings share one
+    // ImportMap, evaluate AssetContext, and worker pool.
+    let context_path = if loader_runner_package.is_none() || schema_utils_package.is_none() {
+        context_path
+    } else {
+        None
+    };
+    webpack_loader_import_map_internal(
+        loader_runner_package.map(|mapping| *mapping),
+        schema_utils_package.map(|mapping| *mapping),
+        context_path,
+    )
+}
+
+#[turbo_tasks::function]
+fn webpack_loader_import_map_internal(
+    loader_runner_package: Option<ResolvedVc<ImportMapping>>,
+    schema_utils_package: Option<ResolvedVc<ImportMapping>>,
+    context_path: Option<FileSystemPath>,
+) -> Result<Vc<ImportMap>> {
+    let mut import_map = ImportMap::default();
+    for (package_name, mapping) in [
+        (rcstr!("loader-runner"), loader_runner_package),
+        (rcstr!("schema-utils"), schema_utils_package),
+    ] {
+        let mapping = match mapping {
+            Some(mapping) => mapping,
+            None => ImportMapping::PrimaryAlternative(
+                package_name.clone(),
+                Some(
+                    context_path
+                        .clone()
+                        .context("loader package resolution requires a context path")?,
+                ),
+            )
+            .resolved_cell(),
+        };
+        import_map.insert_exact_alias(
+            RcStr::from(format!("@vercel/turbopack/{package_name}")),
+            mapping,
+        );
+    }
+    Ok(import_map.cell())
 }
 
 async fn rule_condition_from_webpack_condition_glob(
@@ -170,6 +222,11 @@ async fn rule_condition_from_webpack_condition(
 #[turbo_tasks::value(cell = "new", eq = "manual")]
 pub struct ModuleOptions {
     pub rules: Vec<ModuleRule>,
+    // Directory-selected options before any rule-specific effects.
+    pub(crate) ecmascript_options: ResolvedVc<EcmascriptOptions>,
+    /// The module type of an ES module (`.mjs`) in this directory, for generated modules that
+    /// are processed as ES modules without matching the module rules.
+    pub(crate) esm_module_type: ResolvedVc<ModuleType>,
 }
 
 #[turbo_tasks::value_impl]
@@ -209,7 +266,7 @@ impl ModuleOptions {
             })
             || if let Some(options) = enable_webpack_loaders {
                 let options = options.await?;
-                options.loader_runner_package.is_none()
+                options.loader_runner_package.is_none() || options.schema_utils_package.is_none()
             } else {
                 false
             };
@@ -242,11 +299,12 @@ impl ModuleOptions {
                     enable_typeof_window_inlining,
                     enable_exports_info_inlining,
                     enable_import_as_bytes,
-                    source_maps: ecmascript_source_maps,
+                    source_map_generation_options: ecmascript_source_map_generation_options,
                     inline_helpers,
                     infer_module_side_effects,
                     cjs_tree_shaking,
                     mangle_export_names,
+                    mangle_via_materialized_namespace_object,
                     cjs_scope_hoisting,
                     cross_module_constants,
                     lazy_compilation,
@@ -258,7 +316,7 @@ impl ModuleOptions {
             css:
                 CssOptionsContext {
                     enable_raw_css,
-                    source_maps: css_source_maps,
+                    source_map_generation_options: css_source_map_generation_options,
                     ref module_css_condition,
                     lightningcss_features,
                     module_css_debuggable_idents,
@@ -284,6 +342,12 @@ impl ModuleOptions {
             ])
         });
 
+        // CSS that its producer has already scoped (e.g. with unique, hashed class names). It is
+        // not renamed like a CSS Module, but it is chunked like one. Only the exact content type
+        // opts in.
+        let isolated_css_condition =
+            RuleCondition::ContentTypeEquals("text/css+isolated".to_string());
+
         // For React Client References, the CSS Module "facade" module lives in the parent (server)
         // module context, but the facade's references should be transitioned to the client (and
         // only then be processed with Webpack/PostCSS).
@@ -308,9 +372,9 @@ impl ModuleOptions {
         let mut ecma_preprocess = vec![];
         let mut postprocess = vec![];
 
-        if let Some(compilation_mode) = enable_rust_react_compiler {
+        if let Some(options) = enable_rust_react_compiler {
             ecma_preprocess.push(EcmascriptInputTransform::ReactCompilerRust {
-                compilation_mode,
+                options,
                 target: rust_react_compiler_target,
             });
         }
@@ -336,7 +400,7 @@ impl ModuleOptions {
             url_rewrite_behavior: esm_url_rewrite_behavior,
             import_externals,
             ignore_dynamic_requests,
-            extract_source_map: matches!(ecmascript_source_maps, SourceMapsType::Full),
+            source_map_generation_options: ecmascript_source_map_generation_options,
             keep_last_successful_parse,
             analyze_mode,
             enable_typeof_window_inlining,
@@ -345,6 +409,7 @@ impl ModuleOptions {
             infer_module_side_effects,
             cjs_tree_shaking,
             mangle_export_names,
+            mangle_via_materialized_namespace_object,
             cjs_scope_hoisting,
             cross_module_constants,
             lazy_compilation,
@@ -389,21 +454,31 @@ impl ModuleOptions {
             // specific order with typescript, then apply decorators to app_transforms.
             //
             // Append so ReactCompilerRust (needs original source text) runs before decorators.
-            ecma_preprocess.push(decorators_transform.clone());
+            ecma_preprocess.push(*decorators_transform);
         }
 
-        let ecma_preprocess = ResolvedVc::cell(ecma_preprocess);
-        let main = ResolvedVc::<EcmascriptInputTransforms>::cell(vec![]);
-        let postprocess = ResolvedVc::cell(postprocess);
-        let empty = ResolvedVc::<EcmascriptInputTransforms>::cell(vec![]);
+        let ecma_preprocess = ResolvedVc::cell(ecma_preprocess.into_boxed_slice());
+        let main = ResolvedVc::<EcmascriptInputTransforms>::cell(Box::default());
+        let postprocess = ResolvedVc::cell(postprocess.into_boxed_slice());
+        let empty = ResolvedVc::<EcmascriptInputTransforms>::cell(Box::default());
+
+        let ecmascript_with_mode = |specified_module_type| ModuleType::Ecmascript {
+            preprocess: ecma_preprocess,
+            main,
+            postprocess,
+            options: EcmascriptOptions {
+                specified_module_type,
+                ..ecmascript_options
+            }
+            .resolved_cell(),
+        };
+        let esm_module_type = ecmascript_with_mode(SpecifiedModuleType::EcmaScript);
+        let cjs_module_type = ecmascript_with_mode(SpecifiedModuleType::CommonJs);
 
         let mut rules = vec![];
 
-        // In tracing mode, we only need to record file dependencies — not transform them.
-        // Source transforms rename the file identity (e.g., foo.json -> foo.json.[json].cjs),
-        // which produces virtual paths that don't exist on disk. This breaks NFT file tracing
-        // and standalone build file copying. Use Raw module type instead so the original
-        // filesystem path is preserved in the trace.
+        // In tracing mode, use Raw modules to record file dependencies without generating
+        // JavaScript or following references introduced by the source transforms.
         let is_only_tracing = !analyze_mode.is_codegen;
 
         // Import attribute rules (bytes/text) must come BEFORE config rules.
@@ -417,9 +492,12 @@ impl ModuleOptions {
                 if is_only_tracing {
                     vec![ModuleRuleEffect::ModuleType(ModuleType::Raw)]
                 } else {
-                    vec![ModuleRuleEffect::SourceTransforms(ResolvedVc::cell(vec![
-                        ResolvedVc::upcast(BytesSourceTransform::new().to_resolved().await?),
-                    ]))]
+                    vec![
+                        ModuleRuleEffect::SourceTransforms(ResolvedVc::cell(vec![
+                            ResolvedVc::upcast(BytesSourceTransform::new().to_resolved().await?),
+                        ])),
+                        ModuleRuleEffect::ModuleType(esm_module_type.clone()),
+                    ]
                 },
             ));
         }
@@ -431,9 +509,12 @@ impl ModuleOptions {
             if is_only_tracing {
                 vec![ModuleRuleEffect::ModuleType(ModuleType::Raw)]
             } else {
-                vec![ModuleRuleEffect::SourceTransforms(ResolvedVc::cell(vec![
-                    ResolvedVc::upcast(TextSourceTransform::new().to_resolved().await?),
-                ]))]
+                vec![
+                    ModuleRuleEffect::SourceTransforms(ResolvedVc::cell(vec![ResolvedVc::upcast(
+                        TextSourceTransform::new().to_resolved().await?,
+                    )])),
+                    ModuleRuleEffect::ModuleType(esm_module_type.clone()),
+                ]
             },
         ));
 
@@ -441,20 +522,11 @@ impl ModuleOptions {
             let webpack_loaders_options = webpack_loaders_options.await?;
             let execution_context =
                 execution_context.context("execution_context is required for webpack_loaders")?;
-            let import_map = if let Some(loader_runner_package) =
-                webpack_loaders_options.loader_runner_package
-            {
-                package_import_map_from_import_mapping(
-                    rcstr!("loader-runner"),
-                    *loader_runner_package,
-                )
-            } else {
-                package_import_map_from_context(
-                    rcstr!("loader-runner"),
-                    path.clone()
-                        .context("need_path in ModuleOptions::new is incorrect")?,
-                )
-            };
+            let import_map = webpack_loader_import_map(
+                webpack_loaders_options.loader_runner_package,
+                webpack_loaders_options.schema_utils_package,
+                path.clone(),
+            );
             let builtin_conditions = webpack_loaders_options
                 .builtin_conditions
                 .into_trait_ref()
@@ -485,6 +557,12 @@ impl ModuleOptions {
                 let mut all_rule_condition = RuleCondition::All(rule_conditions);
                 all_rule_condition.flatten();
                 if !matches!(all_rule_condition, RuleCondition::False) {
+                    let module_type = rule
+                        .module_type
+                        .as_ref()
+                        .map(|type_str| ConfiguredModuleType::parse(type_str))
+                        .transpose()?;
+
                     let mut effects = Vec::new();
 
                     // Add source transforms if loaders are specified
@@ -504,26 +582,59 @@ impl ModuleOptions {
                                     *webpack_loaders_options.target,
                                     webpack_loaders_options.mode.clone(),
                                     rule.rename_as.clone(),
+                                    // Every import of a matching file goes through these loaders.
+                                    false,
                                     resolve_options_context,
-                                    matches!(ecmascript_source_maps, SourceMapsType::Full),
+                                    ecmascript_source_map_generation_options.full,
                                     config_tracing_module_context(*execution_context),
+                                    webpack_loaders_options.emitted_files_location.map(|l| *l),
                                 )
                                 .to_resolved()
                                 .await?,
                             ),
                         ])));
+                    } else if let Some(rename_as) = &rule.rename_as {
+                        effects.push(ModuleRuleEffect::SourceTransforms(ResolvedVc::cell(vec![
+                            ResolvedVc::upcast(
+                                RenameSourceTransform::new(rename_as.clone())
+                                    .to_resolved()
+                                    .await?,
+                            ),
+                        ])));
                     }
 
                     // Add module type if specified
-                    if let Some(type_str) = rule.module_type.as_ref() {
-                        effects.push(
-                            ConfiguredModuleType::parse(type_str)?
-                                .into_effect(
+                    if let Some(module_type) = module_type {
+                        if let Some(css_url_effect) = module_type.css_url_effect() {
+                            // Split the rule into one for CSS `url()` references, which need a
+                            // different module type, and one for all other references. The
+                            // conditions are mutually exclusive, so loaders still run only once.
+                            let css_url_condition = RuleCondition::ReferenceType(
+                                ReferenceTypeCondition::Url(Some(UrlReferenceSubType::CssUrl)),
+                            );
+                            let mut css_url_effects = effects.clone();
+                            css_url_effects.push(css_url_effect);
+                            rules.push(ModuleRule::new(
+                                RuleCondition::all(vec![
+                                    all_rule_condition.clone(),
+                                    css_url_condition.clone(),
+                                ]),
+                                css_url_effects,
+                            ));
+                            all_rule_condition = RuleCondition::all(vec![
+                                all_rule_condition,
+                                RuleCondition::not(css_url_condition),
+                            ]);
+                        }
+                        effects.extend(
+                            module_type
+                                .into_effects(
                                     ecma_preprocess,
                                     main,
                                     postprocess,
                                     ecmascript_options_vc,
                                     environment,
+                                    css_source_map_generation_options,
                                     lightningcss_features,
                                 )
                                 .await?,
@@ -614,10 +725,13 @@ impl ModuleOptions {
                 if is_only_tracing {
                     vec![ModuleRuleEffect::ModuleType(ModuleType::Raw)]
                 } else {
-                    vec![ModuleRuleEffect::SourceTransforms(ResolvedVc::cell(vec![
-                        // Use spec-compliant ESM for import attributes
-                        ResolvedVc::upcast(JsonSourceTransform::new_esm().to_resolved().await?),
-                    ]))]
+                    vec![
+                        ModuleRuleEffect::SourceTransforms(ResolvedVc::cell(vec![
+                            // Use spec-compliant ESM for import attributes
+                            ResolvedVc::upcast(JsonSourceTransform::new_esm().to_resolved().await?),
+                        ])),
+                        ModuleRuleEffect::ModuleType(esm_module_type.clone()),
+                    ]
                 },
             ),
         ]);
@@ -632,10 +746,13 @@ impl ModuleOptions {
                 if is_only_tracing {
                     vec![ModuleRuleEffect::ModuleType(ModuleType::Raw)]
                 } else {
-                    vec![ModuleRuleEffect::SourceTransforms(ResolvedVc::cell(vec![
-                        // For backcompat with webpack we generate a cjs style export
-                        ResolvedVc::upcast(JsonSourceTransform::new_cjs().to_resolved().await?),
-                    ]))]
+                    vec![
+                        ModuleRuleEffect::SourceTransforms(ResolvedVc::cell(vec![
+                            // For backcompat with webpack we generate a cjs style export
+                            ResolvedVc::upcast(JsonSourceTransform::new_cjs().to_resolved().await?),
+                        ])),
+                        ModuleRuleEffect::ModuleType(cjs_module_type.clone()),
+                    ]
                 },
             ),
             ModuleRule::new_all(
@@ -654,29 +771,11 @@ impl ModuleOptions {
             ),
             ModuleRule::new_all(
                 RuleCondition::ResourcePathEndsWith(".mjs".to_string()),
-                vec![ModuleRuleEffect::ModuleType(ModuleType::Ecmascript {
-                    preprocess: ecma_preprocess,
-                    main,
-                    postprocess,
-                    options: EcmascriptOptions {
-                        specified_module_type: SpecifiedModuleType::EcmaScript,
-                        ..ecmascript_options
-                    }
-                    .resolved_cell(),
-                })],
+                vec![ModuleRuleEffect::ModuleType(esm_module_type.clone())],
             ),
             ModuleRule::new_all(
                 RuleCondition::ResourcePathEndsWith(".cjs".to_string()),
-                vec![ModuleRuleEffect::ModuleType(ModuleType::Ecmascript {
-                    preprocess: ecma_preprocess,
-                    main,
-                    postprocess,
-                    options: EcmascriptOptions {
-                        specified_module_type: SpecifiedModuleType::CommonJs,
-                        ..ecmascript_options
-                    }
-                    .resolved_cell(),
-                })],
+                vec![ModuleRuleEffect::ModuleType(cjs_module_type)],
             ),
             ModuleRule::new(
                 RuleCondition::ResourcePathEndsWith(".d.ts".to_string()),
@@ -766,7 +865,7 @@ impl ModuleOptions {
             let ts_preprocess = ResolvedVc::cell(
                 extra_preprocess
                     .into_iter()
-                    .chain(decorators_transform.clone())
+                    .chain(decorators_transform)
                     .chain(std::iter::once(EcmascriptInputTransform::TypeScript {
                         use_define_for_class_fields: options.use_define_for_class_fields,
                         verbatim_module_syntax: options.verbatim_module_syntax,
@@ -866,6 +965,17 @@ impl ModuleOptions {
                     module_css_condition.clone(),
                     vec![ModuleRuleEffect::ModuleType(ModuleType::Css {
                         ty: CssModuleType::Module,
+                        source_map_generation_options: css_source_map_generation_options,
+                        environment,
+                        lightningcss_features,
+                        module_css_debuggable_idents,
+                    })],
+                ),
+                ModuleRule::new(
+                    isolated_css_condition.clone(),
+                    vec![ModuleRuleEffect::ModuleType(ModuleType::Css {
+                        ty: CssModuleType::Isolated,
+                        source_map_generation_options: css_source_map_generation_options,
                         environment,
                         lightningcss_features,
                         module_css_debuggable_idents,
@@ -878,6 +988,7 @@ impl ModuleOptions {
                     ]),
                     vec![ModuleRuleEffect::ModuleType(ModuleType::Css {
                         ty: CssModuleType::Default,
+                        source_map_generation_options: css_source_map_generation_options,
                         environment,
                         lightningcss_features,
                         module_css_debuggable_idents,
@@ -923,7 +1034,8 @@ impl ModuleOptions {
                                 config_tracing_module_context(*execution_context),
                                 *execution_context,
                                 options.config_location,
-                                matches!(css_source_maps, SourceMapsType::Full),
+                                css_source_map_generation_options.full,
+                                options.emitted_files_location.map(|l| *l),
                             )
                             .to_resolved()
                             .await?,
@@ -943,6 +1055,7 @@ impl ModuleOptions {
                     ]),
                     vec![ModuleRuleEffect::ModuleType(ModuleType::Css {
                         ty: CssModuleType::Module,
+                        source_map_generation_options: css_source_map_generation_options,
                         environment,
                         lightningcss_features,
                         module_css_debuggable_idents,
@@ -958,6 +1071,7 @@ impl ModuleOptions {
                     ]),
                     vec![ModuleRuleEffect::ModuleType(ModuleType::Css {
                         ty: CssModuleType::Module,
+                        source_map_generation_options: css_source_map_generation_options,
                         environment,
                         lightningcss_features,
                         module_css_debuggable_idents,
@@ -973,6 +1087,7 @@ impl ModuleOptions {
                     ]),
                     vec![ModuleRuleEffect::ModuleType(ModuleType::Css {
                         ty: CssModuleType::Module,
+                        source_map_generation_options: css_source_map_generation_options,
                         environment,
                         lightningcss_features,
                         module_css_debuggable_idents,
@@ -980,7 +1095,19 @@ impl ModuleOptions {
                 ),
                 ModuleRule::new(
                     RuleCondition::all(vec![module_css_condition.clone()]),
-                    vec![ModuleRuleEffect::ModuleType(ModuleType::CssModule)],
+                    vec![ModuleRuleEffect::ModuleType(ModuleType::CssModule {
+                        source_map_generation_options: css_source_map_generation_options,
+                    })],
+                ),
+                ModuleRule::new_all(
+                    isolated_css_condition,
+                    vec![ModuleRuleEffect::ModuleType(ModuleType::Css {
+                        ty: CssModuleType::Isolated,
+                        source_map_generation_options: css_source_map_generation_options,
+                        environment,
+                        lightningcss_features,
+                        module_css_debuggable_idents,
+                    })],
                 ),
                 ModuleRule::new_all(
                     RuleCondition::Any(vec![
@@ -989,6 +1116,7 @@ impl ModuleOptions {
                     ]),
                     vec![ModuleRuleEffect::ModuleType(ModuleType::Css {
                         ty: CssModuleType::Default,
+                        source_map_generation_options: css_source_map_generation_options,
                         environment,
                         lightningcss_features,
                         module_css_debuggable_idents,
@@ -997,6 +1125,66 @@ impl ModuleOptions {
             ]);
         }
 
-        Ok(ModuleOptions::cell(ModuleOptions { rules }))
+        Ok(ModuleOptions::cell(ModuleOptions {
+            rules,
+            ecmascript_options: ecmascript_options_vc,
+            esm_module_type: esm_module_type.resolved_cell(),
+        }))
+    }
+}
+
+#[cfg(test)]
+mod webpack_loader_import_map_tests {
+    use anyhow::Result;
+    use turbo_rcstr::rcstr;
+    use turbo_tasks_backend::{BackendOptions, TurboTasksBackend, noop_backing_storage};
+    use turbo_tasks_fs::{FileSystem, VirtualFileSystem};
+    use turbopack_core::resolve::{ExternalTraced, ExternalType, options::ImportMapping};
+
+    use super::webpack_loader_import_map;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_webpack_loader_import_map_ignores_unused_context_path() {
+        let tt = turbo_tasks::TurboTasks::new(TurboTasksBackend::new(
+            BackendOptions::default(),
+            noop_backing_storage(),
+        ));
+        tt.run_once(async {
+            #[turbo_tasks::function(operation, root)]
+            async fn check_import_map_dedup() -> Result<()> {
+                let fs = VirtualFileSystem::new();
+                let path = fs.root().owned().await?;
+
+                let loader_runner = ImportMapping::External(
+                    Some(rcstr!("loader-runner")),
+                    ExternalType::CommonJs,
+                    ExternalTraced::Untraced,
+                )
+                .resolved_cell();
+                let schema_utils = ImportMapping::External(
+                    Some(rcstr!("schema-utils")),
+                    ExternalType::CommonJs,
+                    ExternalTraced::Untraced,
+                )
+                .resolved_cell();
+
+                let without_path =
+                    webpack_loader_import_map(Some(loader_runner), Some(schema_utils), None)
+                        .to_resolved()
+                        .await?;
+                let with_path =
+                    webpack_loader_import_map(Some(loader_runner), Some(schema_utils), Some(path))
+                        .to_resolved()
+                        .await?;
+
+                assert_eq!(without_path, with_path);
+                Ok(())
+            }
+
+            check_import_map_dedup().read_strongly_consistent().await?;
+            Ok(())
+        })
+        .await
+        .unwrap();
     }
 }

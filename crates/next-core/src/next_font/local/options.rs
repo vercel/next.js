@@ -3,7 +3,7 @@ use std::{fmt::Display, str::FromStr};
 use anyhow::{Context, Result, bail};
 use bincode::{Decode, Encode};
 use turbo_rcstr::RcStr;
-use turbo_tasks::Vc;
+use turbo_tasks::{ReadRef, Vc};
 use turbo_tasks_fs::json::parse_json_with_source_context;
 
 use crate::next_font::local::request::{
@@ -41,13 +41,18 @@ impl NextFontLocalOptions {
     pub async fn font_family(self: Vc<Self>) -> Result<RcStr> {
         Ok(self.await?.variable_name.clone())
     }
+
+    pub fn new(options: NextFontLocalOptions) -> Vc<NextFontLocalOptions> {
+        // Share one allocation between the task input and the cell.
+        Self::new_inner(ReadRef::new_owned(options))
+    }
 }
 
 #[turbo_tasks::value_impl]
 impl NextFontLocalOptions {
-    #[turbo_tasks::function]
-    pub fn new(options: NextFontLocalOptions) -> Vc<NextFontLocalOptions> {
-        Self::cell(options)
+    #[turbo_tasks::function(skip_cell_serialization)]
+    fn new_inner(options: ReadRef<NextFontLocalOptions>) -> Vc<NextFontLocalOptions> {
+        ReadRef::cell(options)
     }
 
     #[turbo_tasks::function]

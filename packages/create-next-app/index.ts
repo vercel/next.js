@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/* eslint-disable import/no-extraneous-dependencies */
+/* oxlint-disable import-js/no-extraneous-dependencies */
 import ciInfo from 'ci-info'
 import { Command } from 'commander'
 import Conf from 'conf'
@@ -54,7 +54,10 @@ const program = new Command(packageJson.name)
   .option('--cache-components', 'Initialize with Cache Components enabled.')
   .option('--eslint', 'Initialize with ESLint config.')
   .option('--biome', 'Initialize with Biome config.')
-  .option('--app', 'Initialize as an App Router project.')
+  .option(
+    '--app',
+    'Initialize as an App Router project (default). Use --no-app for the Pages Router.'
+  )
   .option('--src-dir', "Initialize inside a 'src/' directory.")
   .option('--rspack', 'Enable Rspack as the bundler.')
   .option(
@@ -145,7 +148,10 @@ const packageManager: PackageManager = !!opts.useNpm
         : getPkgManager()
 
 async function run(): Promise<void> {
-  const conf = new Conf({ projectName: 'create-next-app' })
+  const conf = new Conf({
+    projectName: 'create-next-app',
+    cwd: process.env.NEXT_PRIVATE_TEST_CONFIG_DIR,
+  })
 
   if (opts.resetPreferences) {
     const { resetPreferences } = await prompts({
@@ -248,7 +254,6 @@ async function run(): Promise<void> {
       eslint: false,
       linter: 'eslint',
       tailwind: true,
-      app: true,
       srcDir: false,
       importAlias: '@/*',
       customizeImportAlias: false,
@@ -268,6 +273,7 @@ async function run(): Promise<void> {
       key: keyof typeof defaults | 'agentFeedback'
       values?: Record<string, string>
       flags?: Record<string, string>
+      legacyFlags?: string[]
     }
 
     const displayConfig: DisplayConfigItem[] = [
@@ -279,7 +285,8 @@ async function run(): Promise<void> {
       {
         key: 'linter',
         values: { eslint: 'ESLint', biome: 'Biome', none: 'None' },
-        flags: { eslint: '--eslint', biome: '--biome', none: '--no-eslint' },
+        flags: { eslint: '--eslint', biome: '--biome', none: '--no-linter' },
+        legacyFlags: ['--no-eslint'],
       },
       {
         key: 'reactCompiler',
@@ -295,11 +302,6 @@ async function run(): Promise<void> {
         key: 'srcDir',
         values: { true: 'src/ directory', false: 'No src/ directory' },
         flags: { true: '--src-dir', false: '--no-src-dir' },
-      },
-      {
-        key: 'app',
-        values: { true: 'App Router', false: 'Pages Router' },
-        flags: { true: '--app', false: '--no-app' },
       },
       {
         key: 'cacheComponents',
@@ -591,23 +593,10 @@ async function run(): Promise<void> {
       }
     }
 
+    // New projects always use the App Router. Saved preferences from older
+    // versions are ignored; only an explicit --no-app opts out.
     if (!opts.app && !args.includes('--no-app') && !opts.api) {
-      if (skipPrompt) {
-        opts.app = getPrefOrDefault('app')
-      } else {
-        const styledAppDir = blue('App Router')
-        const { app } = await prompts({
-          onState: onPromptState,
-          type: 'toggle',
-          name: 'app',
-          message: `Would you like to use ${styledAppDir}? (recommended)`,
-          initial: getPrefOrDefault('app'),
-          active: 'Yes',
-          inactive: 'No',
-        })
-        opts.app = Boolean(app)
-        preferences.app = Boolean(app)
-      }
+      opts.app = true
     }
 
     // Cache Components is an App Router feature, so only offer it when the App
@@ -716,7 +705,7 @@ async function run(): Promise<void> {
           {
             type: 'toggle',
             name: 'agentFeedback',
-            message: `Would you like to help improve Next.js by letting agents prepare ${blue('anonymized feedback')} for your review as you code? (Disable anytime with \`experimental.agentFeedback: false\`.)`,
+            message: `Would you like to help improve Next.js by letting agents prepare ${blue('anonymized feedback')} for your review as you code? (Disable anytime with \`agentFeedback: false\`.)`,
             initial: true,
             active: 'Yes',
             inactive: 'No',
@@ -743,8 +732,12 @@ async function run(): Promise<void> {
         if (!config.flags || !config.values) continue
 
         // Skip options the user already specified explicitly
+        const explicitFlags = [
+          ...Object.values(config.flags),
+          ...(config.legacyFlags ?? []),
+        ]
         const wasExplicit = process.argv.some((arg) =>
-          Object.values(config.flags!).includes(arg)
+          explicitFlags.includes(arg)
         )
         if (wasExplicit) continue
 
@@ -893,7 +886,6 @@ async function notifyUpdate(): Promise<void> {
           '\n'
       )
     }
-    process.exit(0)
   } catch {
     // ignore error
   }
@@ -915,4 +907,9 @@ async function exit(reason: { command?: string }) {
   process.exit(1)
 }
 
-run().then(notifyUpdate).catch(exit)
+run()
+  .then(async () => {
+    await notifyUpdate()
+    process.exit(0)
+  })
+  .catch(exit)

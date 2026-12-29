@@ -3,7 +3,6 @@ import React, {
   Suspense,
   useCallback,
   useMemo,
-  useRef,
   useState,
 } from 'react'
 import { VulnerabilityInsight } from '../components/vulnerability-insight/vulnerability-insight'
@@ -38,6 +37,8 @@ import {
 import {
   BLOCKING_ROUTE_IN_NAVIGATION_EXPLANATION,
   BLOCKING_ROUTE_BLOCKED_SHELL_EXPLANATION,
+  CACHE_STAGE_METADATA_EXPLANATION,
+  CACHE_STAGE_VIEWPORT_EXPLANATION,
 } from '../components/instant/instant-guidance-data'
 import { UnrenderedSegmentInfo } from '../components/instant/unrendered-segment-info'
 import { CodeFrame } from '../components/code-frame/code-frame'
@@ -53,6 +54,8 @@ interface ErrorsProps extends ErrorBaseProps {
   debugInfo: DebugInfo
   onClose: () => void
   hasVulnerabilityInsight: boolean
+  activeTab: ErrorTab | null
+  onTabChange: (tab: ErrorTab) => void
 }
 
 function matchLinkType(text: string): string | null {
@@ -105,10 +108,16 @@ export function getErrorTypeLabel(
   if (errorDetails.type === 'client-hook') {
     return `Blocking Route`
   }
-  if (errorDetails.type === 'dynamic-metadata') {
-    return `Blocking Route`
-  }
-  if (errorDetails.type === 'dynamic-viewport') {
+  if (
+    errorDetails.type === 'dynamic-metadata' ||
+    errorDetails.type === 'dynamic-viewport'
+  ) {
+    if (
+      errorDetails.variant === 'prefetch' ||
+      errorDetails.variant === 'navigation'
+    ) {
+      return `Instant`
+    }
     return `Blocking Route`
   }
   if (errorDetails.type === 'sync-io') {
@@ -177,21 +186,25 @@ type ClientHookErrorDetails = {
 type DynamicMetadataErrorDetails = {
   type: 'dynamic-metadata'
   variant: GuidanceVariant
+  explanation?: string
 }
 
 type DynamicViewportErrorDetails = {
   type: 'dynamic-viewport'
   variant: GuidanceVariant
+  explanation?: string
 }
 
 type SyncIOErrorDetails = {
   type: 'sync-io'
   cause: string
+  thirdPartyPackage: string | null
 }
 
 type SyncIOClientErrorDetails = {
   type: 'sync-io-client'
   cause: string
+  thirdPartyPackage: string | null
 }
 
 type UnrenderedSegmentErrorDetails = {
@@ -284,7 +297,14 @@ export function deriveCauseFromCodeFrame(
   codeFrame: string | null | undefined
 ): 'connection' | undefined {
   if (variant !== 'dynamic') return undefined
-  if (kind !== 'blocking-route' && kind !== 'metadata' && kind !== 'viewport')
+  if (
+    kind !== 'blocking-route' &&
+    kind !== 'metadata' &&
+    kind !== 'viewport' &&
+    kind !== 'static-route' &&
+    kind !== 'static-metadata' &&
+    kind !== 'static-viewport'
+  )
     return undefined
   if (!codeFrame) return undefined
   for (const line of stripAnsi(codeFrame).split('\n')) {
@@ -302,7 +322,6 @@ function InstantRuntimeError({
   explanation,
   cause,
   showExplanation = true,
-  dialogResizerRef,
   generateErrorInfo,
 }: {
   error: ReadyRuntimeError
@@ -311,7 +330,6 @@ function InstantRuntimeError({
   explanation?: string
   cause?: string
   showExplanation?: boolean
-  dialogResizerRef: React.RefObject<HTMLDivElement | null>
   generateErrorInfo: () => Promise<string>
 }) {
   const frames = useFrames(error)
@@ -346,19 +364,12 @@ function InstantRuntimeError({
         showExplanation={showExplanation}
         generateErrorInfo={generateErrorInfo}
       />
-      {frames.length > 0 && (
-        <ErrorOverlayCallStack
-          dialogResizerRef={dialogResizerRef}
-          frames={frames}
-        />
-      )}
+      {frames.length > 0 && <ErrorOverlayCallStack frames={frames} />}
 
       {/* Instant errors are always single errors, never AggregateError.
           Each blocking data access is tracked individually via
           dynamicValidation.dynamicErrors and surfaced one at a time. */}
-      {error.cause && (
-        <ErrorCause cause={error.cause} dialogResizerRef={dialogResizerRef} />
-      )}
+      {error.cause && <ErrorCause cause={error.cause} />}
     </>
   )
 }
@@ -369,6 +380,9 @@ export function getGuidanceVariant(message: string): GuidanceVariant {
   // `createDynamicBodyError` (and their in-navigation variants).
   if (message.includes('encountered `navigation()`')) {
     return 'navigation'
+  }
+  if (message.includes('encountered `prefetch()`')) {
+    return 'prefetch'
   }
   if (
     message.includes('encountered URL data') &&
@@ -422,14 +436,20 @@ export function isSyncIOClientError(message: string): boolean {
   return match !== null && match[2] === '-client'
 }
 
-// Detects errors emitted during navigation-phase instant validation: body
-// errors from `createRuntimeBodyErrorInNavigation` /
-// `createDynamicBodyErrorInNavigation` (SSR factories instead say "during
-// prerendering"), and validation errors from
-// `trackDynamicHoleInNavigation` / `getNavigationDisallowedDynamicReasons`.
+// Matches the sentence `thirdPartyPackageSentence` in
+// `server/app-render/sync-io-messages.ts` adds when a dependency made the read.
+const SYNC_IO_PACKAGE_PATTERN = /The call comes from the `([^`]+)` package\./
+
+// Detects Instant Insights emitted during navigation validation. Body errors
+// identify the navigation in their message. `prefetch()` and
+// `navigation()` in metadata and viewport use dedicated docs URLs
+// because their messages describe the affected API instead of the validation
+// phase.
 export function isBlockingRouteInNavError(message: string): boolean {
   return (
     message.includes('or a navigation') ||
+    message.includes('/instant-navigation-stage-metadata') ||
+    message.includes('/instant-navigation-stage-viewport') ||
     message.includes('Could not validate `instant`') ||
     message.includes(
       'Could not validate that a segment in your UI has instant navigation'
@@ -470,7 +490,10 @@ export function getBlockingRouteErrorDetails(
   const isBlockingPageLoadError =
     message.includes('/blocking-prerender-runtime') ||
     message.includes('/blocking-prerender-dynamic') ||
-    message.includes('/instant-shell-url-data')
+    message.includes('/instant-shell-url-data') ||
+    (message.includes('/instant-navigation-stage') &&
+      !message.includes('/instant-navigation-stage-metadata') &&
+      !message.includes('/instant-navigation-stage-viewport'))
   if (isBlockingPageLoadError) {
     return {
       type: 'blocking-route',
@@ -481,21 +504,33 @@ export function getBlockingRouteErrorDetails(
 
   const isDynamicMetadataError =
     message.includes('/blocking-prerender-metadata-dynamic') ||
-    message.includes('/blocking-prerender-metadata-runtime')
+    message.includes('/blocking-prerender-metadata-runtime') ||
+    message.includes('/instant-navigation-stage-metadata')
   if (isDynamicMetadataError) {
+    const variant = getGuidanceVariant(message)
     return {
       type: 'dynamic-metadata',
-      variant: getGuidanceVariant(message),
+      variant,
+      explanation:
+        variant === 'prefetch' || variant === 'navigation'
+          ? CACHE_STAGE_METADATA_EXPLANATION
+          : undefined,
     }
   }
 
   const isBlockingViewportError =
     message.includes('/blocking-prerender-viewport-dynamic') ||
-    message.includes('/blocking-prerender-viewport-runtime')
+    message.includes('/blocking-prerender-viewport-runtime') ||
+    message.includes('/instant-navigation-stage-viewport')
   if (isBlockingViewportError) {
+    const variant = getGuidanceVariant(message)
     return {
       type: 'dynamic-viewport',
-      variant: getGuidanceVariant(message),
+      variant,
+      explanation:
+        variant === 'prefetch' || variant === 'navigation'
+          ? CACHE_STAGE_VIEWPORT_EXPLANATION
+          : undefined,
     }
   }
 
@@ -506,6 +541,7 @@ export function getBlockingRouteErrorDetails(
         return {
           type: isClient ? 'sync-io-client' : 'sync-io',
           cause: api,
+          thirdPartyPackage: SYNC_IO_PACKAGE_PATTERN.exec(message)?.[1] ?? null,
         }
       }
     }
@@ -530,10 +566,10 @@ export function getUnrenderedSegmentErrorDetails(
   if (!routeMatch) return null
   const route = routeMatch[1]
 
-  // The body lists `Dropped segment:` or `Dropped segments:` followed
+  // The body lists `Affected segment:` or `Affected segments:` followed
   // by indented file paths on subsequent lines until the next blank line.
   const files: string[] = []
-  const filesBlockMatch = /\nDropped segments?:\n([^]*?)(?:\n\n|$)/.exec(
+  const filesBlockMatch = /\nAffected segments?:\n([^]*?)(?:\n\n|$)/.exec(
     message
   )
   if (filesBlockMatch) {
@@ -571,7 +607,14 @@ export function isInstantNavigationError(error: Error): boolean {
   if (getUnrenderedSegmentErrorDetails(error)) return true
   if (getLinkPrefetchPartialErrorDetails(error)) return true
   const details = getBlockingRouteErrorDetails(error)
-  return details?.type === 'blocking-route' && details.inNavigation
+  if (details?.type === 'blocking-route') return details.inNavigation
+  if (
+    details?.type === 'dynamic-metadata' ||
+    details?.type === 'dynamic-viewport'
+  ) {
+    return details.variant === 'prefetch' || details.variant === 'navigation'
+  }
+  return false
 }
 
 export type ErrorTab = 'errors' | 'instant'
@@ -616,6 +659,11 @@ export function ErrorTabBar({
           'No issues'
         ) : (
           <>
+            <span
+              aria-hidden
+              className="error-overlay-tab-dot"
+              data-variant="issue"
+            />
             Issues
             <span
               className="error-overlay-tab-count"
@@ -633,6 +681,11 @@ export function ErrorTabBar({
           data-active={activeTab === 'instant'}
           onClick={() => onTabChange('instant')}
         >
+          <span
+            aria-hidden
+            className="error-overlay-tab-dot"
+            data-variant="insight"
+          />
           Insights
           <span
             className="error-overlay-tab-count"
@@ -657,10 +710,10 @@ export function Errors({
   debugInfo,
   onClose,
   hasVulnerabilityInsight,
+  activeTab,
+  onTabChange,
   ...props
 }: ErrorsProps) {
-  const dialogResizerRef = useRef<HTMLDivElement | null>(null)
-
   const { normalErrors, instantErrors } = useMemo(() => {
     const normal: ReadyRuntimeError[] = []
     const instant: ReadyRuntimeError[] = []
@@ -676,21 +729,14 @@ export function Errors({
 
   const insightCount = instantErrors.length + (hasVulnerabilityInsight ? 1 : 0)
 
-  const [activeTab, setActiveTab] = useState<ErrorTab>(() =>
-    normalErrors.length > 0 ? 'errors' : 'instant'
-  )
   const [activeIndices, setActiveIndices] = useState<Record<ErrorTab, number>>({
     errors: 0,
     instant: 0,
   })
   const effectiveActiveTab =
-    activeTab === 'errors'
-      ? normalErrors.length > 0
-        ? 'errors'
-        : 'instant'
-      : insightCount > 0
-        ? 'instant'
-        : 'errors'
+    insightCount > 0 && (activeTab === 'instant' || normalErrors.length === 0)
+      ? 'instant'
+      : 'errors'
   const activeErrors =
     effectiveActiveTab === 'instant' ? instantErrors : normalErrors
   const errorActiveIdx = Math.max(
@@ -749,7 +795,7 @@ export function Errors({
           activeTab={effectiveActiveTab}
           onTabChange={(tab) => {
             startTransition(() => {
-              setActiveTab(tab)
+              onTabChange(tab)
             })
           }}
           errorCount={normalErrors.length}
@@ -790,7 +836,7 @@ export function Errors({
           }
 
           if (normalErrors.length > 0) {
-            setActiveTab('errors')
+            onTabChange('errors')
             setActiveIndices((previous) => ({
               ...previous,
               errors: Math.max(0, normalErrors.length - 1),
@@ -810,7 +856,7 @@ export function Errors({
             }
 
             if (insightCount > 0) {
-              setActiveTab('instant')
+              onTabChange('instant')
               setActiveIndices((previous) => ({
                 ...previous,
                 instant: 0,
@@ -926,6 +972,13 @@ export function Errors({
             </>
           )
           break
+        case 'prefetch':
+          errorMessage = (
+            <>
+              Next.js encountered <code>prefetch()</code> outside of Suspense.
+            </>
+          )
+          break
         case 'dynamic':
           errorMessage = errorDetails.inNavigation
             ? 'Next.js encountered uncached data during a navigation.'
@@ -944,6 +997,7 @@ export function Errors({
               variant={errorDetails.variant}
               explanation={
                 errorDetails.variant === 'link' ||
+                errorDetails.variant === 'prefetch' ||
                 errorDetails.variant === 'navigation'
                   ? BLOCKING_ROUTE_BLOCKED_SHELL_EXPLANATION
                   : errorDetails.inNavigation
@@ -963,7 +1017,6 @@ export function Errors({
           runtimeErrors={activeErrors}
           activeIdx={activeIdx}
           setActiveIndex={setActiveIndex}
-          dialogResizerRef={dialogResizerRef}
           generateErrorInfo={generateErrorInfo}
           {...props}
         >
@@ -973,7 +1026,6 @@ export function Errors({
               error={activeError}
               variant={errorDetails.variant}
               showExplanation={false}
-              dialogResizerRef={dialogResizerRef}
               generateErrorInfo={generateErrorInfo}
             />
           </Suspense>
@@ -1003,7 +1055,6 @@ export function Errors({
           runtimeErrors={activeErrors}
           activeIdx={activeIdx}
           setActiveIndex={setActiveIndex}
-          dialogResizerRef={dialogResizerRef}
           generateErrorInfo={generateErrorInfo}
           {...props}
         >
@@ -1015,7 +1066,6 @@ export function Errors({
               kind="client-hook"
               cause={errorDetails.expression}
               showExplanation={false}
-              dialogResizerRef={dialogResizerRef}
               generateErrorInfo={generateErrorInfo}
             />
           </Suspense>
@@ -1048,7 +1098,6 @@ export function Errors({
           runtimeErrors={activeErrors}
           activeIdx={activeIdx}
           setActiveIndex={setActiveIndex}
-          dialogResizerRef={dialogResizerRef}
           generateErrorInfo={generateErrorInfo}
           {...props}
         >
@@ -1059,7 +1108,6 @@ export function Errors({
               variant={errorDetails.variant}
               kind={errorDetails.kind}
               showExplanation={false}
-              dialogResizerRef={dialogResizerRef}
               generateErrorInfo={generateErrorInfo}
             />
           </Suspense>
@@ -1091,6 +1139,14 @@ export function Errors({
             </>
           )
           break
+        case 'prefetch':
+          errorMessage = (
+            <>
+              Next.js encountered <code>prefetch()</code> in{' '}
+              <code>generateMetadata()</code>.
+            </>
+          )
+          break
         case 'dynamic':
           errorMessage = (
             <>
@@ -1110,6 +1166,7 @@ export function Errors({
             <InstantHeaderExplanation
               kind="metadata"
               variant={errorDetails.variant}
+              explanation={errorDetails.explanation}
             />
           }
           renderTabBar={renderTabBar}
@@ -1123,7 +1180,6 @@ export function Errors({
           runtimeErrors={activeErrors}
           activeIdx={activeIdx}
           setActiveIndex={setActiveIndex}
-          dialogResizerRef={dialogResizerRef}
           generateErrorInfo={generateErrorInfo}
           {...props}
         >
@@ -1134,7 +1190,6 @@ export function Errors({
               variant={errorDetails.variant}
               kind="metadata"
               showExplanation={false}
-              dialogResizerRef={dialogResizerRef}
               generateErrorInfo={generateErrorInfo}
             />
           </Suspense>
@@ -1166,6 +1221,14 @@ export function Errors({
             </>
           )
           break
+        case 'prefetch':
+          errorMessage = (
+            <>
+              Next.js encountered <code>prefetch()</code> in{' '}
+              <code>generateViewport()</code>.
+            </>
+          )
+          break
         case 'dynamic':
           errorMessage = (
             <>
@@ -1186,6 +1249,7 @@ export function Errors({
             <InstantHeaderExplanation
               kind="viewport"
               variant={errorDetails.variant}
+              explanation={errorDetails.explanation}
             />
           }
           renderTabBar={renderTabBar}
@@ -1199,7 +1263,6 @@ export function Errors({
           runtimeErrors={activeErrors}
           activeIdx={activeIdx}
           setActiveIndex={setActiveIndex}
-          dialogResizerRef={dialogResizerRef}
           generateErrorInfo={generateErrorInfo}
           {...props}
         >
@@ -1210,7 +1273,6 @@ export function Errors({
               variant={errorDetails.variant}
               kind="viewport"
               showExplanation={false}
-              dialogResizerRef={dialogResizerRef}
               generateErrorInfo={generateErrorInfo}
             />
           </Suspense>
@@ -1231,6 +1293,7 @@ export function Errors({
             <InstantHeaderExplanation
               explanation="This value can change between renders, so it must be either prerendered or computed later."
               docsUrl={SYNC_IO_DOCS[errorDetails.cause]}
+              thirdPartyPackage={errorDetails.thirdPartyPackage}
             />
           }
           renderTabBar={renderTabBar}
@@ -1244,7 +1307,6 @@ export function Errors({
           runtimeErrors={activeErrors}
           activeIdx={activeIdx}
           setActiveIndex={setActiveIndex}
-          dialogResizerRef={dialogResizerRef}
           generateErrorInfo={generateErrorInfo}
           {...props}
         >
@@ -1256,7 +1318,6 @@ export function Errors({
               kind="sync-io"
               cause={errorDetails.cause}
               showExplanation={false}
-              dialogResizerRef={dialogResizerRef}
               generateErrorInfo={generateErrorInfo}
             />
           </Suspense>
@@ -1276,6 +1337,7 @@ export function Errors({
             <InstantHeaderExplanation
               explanation="This value would be evaluated during the prerender, instead of recomputed on each visit."
               docsUrl={SYNC_IO_CLIENT_DOCS[errorDetails.cause]}
+              thirdPartyPackage={errorDetails.thirdPartyPackage}
             />
           }
           renderTabBar={renderTabBar}
@@ -1289,7 +1351,6 @@ export function Errors({
           runtimeErrors={activeErrors}
           activeIdx={activeIdx}
           setActiveIndex={setActiveIndex}
-          dialogResizerRef={dialogResizerRef}
           generateErrorInfo={generateErrorInfo}
           {...props}
         >
@@ -1301,7 +1362,6 @@ export function Errors({
               kind="sync-io-client"
               cause={errorDetails.cause}
               showExplanation={false}
-              dialogResizerRef={dialogResizerRef}
               generateErrorInfo={generateErrorInfo}
             />
           </Suspense>
@@ -1326,7 +1386,6 @@ export function Errors({
           runtimeErrors={activeErrors}
           activeIdx={activeIdx}
           setActiveIndex={setActiveIndex}
-          dialogResizerRef={dialogResizerRef}
           generateErrorInfo={generateErrorInfo}
           {...props}
         >
@@ -1334,6 +1393,11 @@ export function Errors({
             route={errorDetails.route}
             files={errorDetails.files}
           />
+          {activeError.cause && (
+            <Suspense fallback={null}>
+              <ErrorCause cause={activeError.cause} isPossibleCause />
+            </Suspense>
+          )}
           <InstantGuidance
             kind="unrendered-segment"
             variant="dynamic"
@@ -1360,7 +1424,6 @@ export function Errors({
           runtimeErrors={activeErrors}
           activeIdx={activeIdx}
           setActiveIndex={setActiveIndex}
-          dialogResizerRef={dialogResizerRef}
           generateErrorInfo={generateErrorInfo}
           {...props}
         >
@@ -1371,7 +1434,6 @@ export function Errors({
               variant="runtime"
               kind="link-prefetch-partial"
               showExplanation={false}
-              dialogResizerRef={dialogResizerRef}
               generateErrorInfo={generateErrorInfo}
             />
           </Suspense>
@@ -1399,18 +1461,13 @@ export function Errors({
       runtimeErrors={activeErrors}
       activeIdx={activeIdx}
       setActiveIndex={setActiveIndex}
-      dialogResizerRef={dialogResizerRef}
       generateErrorInfo={generateErrorInfo}
       {...props}
     >
       {maybeNotes}
       {maybeDiff}
       <Suspense fallback={<div data-nextjs-error-suspended />}>
-        <RuntimeError
-          key={activeError.id.toString()}
-          error={activeError}
-          dialogResizerRef={dialogResizerRef}
-        />
+        <RuntimeError key={activeError.id.toString()} error={activeError} />
       </Suspense>
     </ErrorOverlayLayout>
   )
@@ -1530,6 +1587,24 @@ export const styles = `
     &:focus-visible {
       outline: var(--focus-ring);
       outline-offset: 2px;
+    }
+  }
+
+  /* The same dots as the DevTools menu's Issues and Insights rows, so each
+     tab matches the badge button and menu row that opened it. */
+  .error-overlay-tab-dot {
+    flex: none;
+    width: 7px;
+    height: 7px;
+    margin-right: 4px;
+    border-radius: 50%;
+
+    &[data-variant='issue'] {
+      background: var(--color-red-800);
+    }
+
+    &[data-variant='insight'] {
+      background: var(--color-amber-800);
     }
   }
 

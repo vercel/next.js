@@ -1,7 +1,6 @@
 import * as RspackCore from '@rspack/core'
 import { NapiNextExternalsPluginOptions } from '@next/rspack-binding'
 
-// eslint-disable-next-line @typescript-eslint/no-unused-vars
 declare class NextExternalsPlugin {
   /**
    * The banner text to be added to the output file.
@@ -9,7 +8,6 @@ declare class NextExternalsPlugin {
   constructor(options: NapiNextExternalsPluginOptions)
 }
 
-// eslint-disable-next-line @typescript-eslint/no-unused-vars
 declare class ForceCompleteRuntimePlugin {
   constructor()
 }

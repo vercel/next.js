@@ -35,26 +35,30 @@ export function getCurrentStatus(
 
 interface StatusIndicatorProps {
   status: Status
-  onClick?: () => void
 }
 
-export function StatusIndicator({ status, onClick }: StatusIndicatorProps) {
+/**
+ * Temporary status text shown in the badge next to the N while compiling or
+ * rendering. It is plain text, not a button, and goes away on its own. Cold
+ * and cache-disabled renders read as plain "Rendering"; the persistent cache
+ * badge explains the cache state once the load settles.
+ */
+export function StatusIndicator({ status }: StatusIndicatorProps) {
   const statusText: Record<Status, string> = {
     [Status.None]: '',
     [Status.Compiling]: 'Compiling',
     [Status.Rendering]: 'Rendering',
-    [Status.RenderingColdCache]: 'Rendering (cold cache)',
-    [Status.RenderingCacheDisabled]: 'Rendering (cache disabled)',
+    [Status.RenderingColdCache]: 'Rendering',
+    [Status.RenderingCacheDisabled]: 'Rendering',
   }
 
-  // Status dot colors: teal while rendering normally, orange when the render
-  // hit a cold cache or bypassed caches.
+  // Status dot colors: amber while compiling, teal while rendering.
   const statusDotColor: Record<Status, string> = {
     [Status.None]: '',
     [Status.Compiling]: '#f5a623',
     [Status.Rendering]: '#50e3c2',
-    [Status.RenderingColdCache]: '#f5a623',
-    [Status.RenderingCacheDisabled]: '#f5a623',
+    [Status.RenderingColdCache]: '#50e3c2',
+    [Status.RenderingCacheDisabled]: '#50e3c2',
   }
 
   if (status === Status.None) {
@@ -66,29 +70,21 @@ export function StatusIndicator({ status, onClick }: StatusIndicatorProps) {
       <style>
         {css`
           [data-indicator-status] {
-            --padding-left: 8px;
             display: flex;
             gap: 6px;
             align-items: center;
-            padding-left: 12px;
-            padding-right: 8px;
-            height: var(--size-32);
-            margin-right: 2px;
-            border-radius: var(--rounded-full);
-            transition: background var(--duration-short) ease;
+            /* The tray's inset plus half the mark keeps the status inside
+               the straight part of the pill, including its animated dots. */
+            padding-inline: var(--size-6) calc(var(--mark-size) / 2);
+            height: var(--size-28);
             color: white;
             font-size: var(--size-13);
             font-weight: 500;
             white-space: nowrap;
-            border: none;
-            background: transparent;
-            cursor: pointer;
-            outline: none;
           }
 
-          [data-indicator-status]:focus-visible {
-            outline: 2px solid var(--color-blue-800, #3b82f6);
-            outline-offset: 3px;
+          [data-next-badge-root][data-right-edge] [data-indicator-status] {
+            padding-inline: calc(var(--mark-size) / 2) var(--size-6);
           }
 
           [data-status-dot] {
@@ -160,18 +156,12 @@ export function StatusIndicator({ status, onClick }: StatusIndicatorProps) {
           }
         `}
       </style>
-      <button
-        data-indicator-status
-        data-nextjs-dev-tools-button
-        onClick={onClick}
-        aria-label={'Open Next.js Dev Tools'}
-      >
+      <span data-indicator-status role="status">
         {statusDotColor[status] && (
-          <div
+          <span
+            aria-hidden
             data-status-dot
-            style={{
-              backgroundColor: statusDotColor[status],
-            }}
+            style={{ backgroundColor: statusDotColor[status] }}
           />
         )}
         <AnimateStatusText
@@ -181,7 +171,7 @@ export function StatusIndicator({ status, onClick }: StatusIndicatorProps) {
         >
           {statusText[status]}
         </AnimateStatusText>
-      </button>
+      </span>
     </>
   )
 }

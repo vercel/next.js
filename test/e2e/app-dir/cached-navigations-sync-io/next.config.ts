@@ -2,10 +2,8 @@ import type { NextConfig } from 'next'
 
 const nextConfig: NextConfig = {
   cacheComponents: true,
-  partialPrefetching: false,
-  experimental: {
-    cachedNavigations: true,
-  },
+  // PPF is controlled by the test variant
+  // partialPrefetching: ...,
 }
 
 export default nextConfig

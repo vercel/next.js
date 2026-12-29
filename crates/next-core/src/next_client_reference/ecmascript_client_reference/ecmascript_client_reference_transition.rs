@@ -15,6 +15,8 @@ use crate::next_client_reference::ecmascript_client_reference::ecmascript_client
 pub struct NextEcmascriptClientReferenceTransition {
     client_transition: ResolvedVc<Box<dyn Transition>>,
     ssr_transition: ResolvedVc<Box<dyn Transition>>,
+    /// See [`EcmascriptClientReferenceModule::new`].
+    rsc_chunk_group: bool,
 }
 
 #[turbo_tasks::value_impl]
@@ -23,10 +25,12 @@ impl NextEcmascriptClientReferenceTransition {
     pub fn new(
         client_transition: ResolvedVc<Box<dyn Transition>>,
         ssr_transition: ResolvedVc<Box<dyn Transition>>,
+        rsc_chunk_group: bool,
     ) -> Vc<Self> {
         NextEcmascriptClientReferenceTransition {
             client_transition,
             ssr_transition,
+            rsc_chunk_group,
         }
         .cell()
     }
@@ -67,7 +71,7 @@ impl Transition for NextEcmascriptClientReferenceTransition {
         let client_module = this.client_transition.process(
             client_source,
             module_asset_context,
-            ReferenceType::Entry(EntryReferenceSubType::AppClientComponent),
+            ReferenceType::Entry(EntryReferenceSubType::default()),
         );
         let ProcessResult::Module(client_module) = *client_module.await? else {
             return Ok(ProcessResult::Ignore.cell());
@@ -76,7 +80,7 @@ impl Transition for NextEcmascriptClientReferenceTransition {
         let ssr_module = this.ssr_transition.process(
             source,
             module_asset_context,
-            ReferenceType::Entry(EntryReferenceSubType::AppClientComponent),
+            ReferenceType::Entry(EntryReferenceSubType::default()),
         );
 
         let ProcessResult::Module(ssr_module) = *ssr_module.await? else {
@@ -112,6 +116,7 @@ impl Transition for NextEcmascriptClientReferenceTransition {
                 Vc::upcast(server_context),
                 *client_module,
                 *ssr_module,
+                this.rsc_chunk_group,
             )
             .to_resolved()
             .await?,

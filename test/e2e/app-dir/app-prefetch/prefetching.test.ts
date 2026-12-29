@@ -1,5 +1,5 @@
 import { FileRef, nextTestSetup } from 'e2e-utils'
-import { waitFor, retry } from 'next-test-utils'
+import { retry } from 'next-test-utils'
 import { NEXT_RSC_UNION_QUERY } from 'next/dist/client/components/app-router-headers'
 import { computeCacheBustingSearchParam } from 'next/dist/shared/lib/router/utils/cache-busting-search-param'
 import { createRouterAct } from 'router-act'
@@ -67,10 +67,20 @@ describe('app dir - prefetching', () => {
   })
 
   it('should not have prefetch error for static path', async () => {
-    const browser = await next.browser('/')
-    await browser.eval('window.next.router.prefetch("/dashboard/123")')
-    await waitFor(3000)
+    let act: ReturnType<typeof createRouterAct>
+    const browser = await next.browser('/', {
+      beforePageLoad(page) {
+        act = createRouterAct(page)
+      },
+    })
+    await act(async () => {
+      await browser.eval('window.next.router.prefetch("/dashboard/123")')
+    })
+    // Navigating after prefetch may be served entirely from the client prefetch
+    // cache (zero network requests), so wait for the destination page DOM
+    // rather than requiring a network request via bare act().
     await browser.eval('window.next.router.push("/dashboard/123")')
+    await browser.waitForElementByCss('a[href="/dashboard/456"]')
     expect(next.cliOutput).not.toContain('ReferenceError')
     expect(next.cliOutput).not.toContain('is not defined')
   })
@@ -161,11 +171,11 @@ describe('app dir - prefetching', () => {
   })
 
   it('should not prefetch for a bot user agent', async () => {
-    const browser = await next.browser('/404')
-    let requests: string[] = []
-
-    browser.on('request', (req) => {
-      requests.push(new URL(req.url()).pathname)
+    let act: ReturnType<typeof createRouterAct>
+    const browser = await next.browser('/404', {
+      beforePageLoad(page) {
+        act = createRouterAct(page)
+      },
     })
     await browser.eval(
       `location.href = "/?useragent=${encodeURIComponent(
@@ -173,23 +183,14 @@ describe('app dir - prefetching', () => {
       )}"`
     )
 
-    // Reveal the static-page accordion
-    await browser.elementByCss('#accordion-to-static-page').click()
-    await browser.waitForElementByCss('#to-static-page')
+    await act(async () => {
+      // Reveal the static-page accordion
+      await browser.elementByCss('#accordion-to-static-page').click()
+      await browser.waitForElementByCss('#to-static-page')
 
-    // Hover over the link - bot agents should not trigger prefetch
-    await browser.elementByCss('#to-static-page').moveTo()
-
-    // check five times to ensure prefetch didn't occur
-    for (let i = 0; i < 5; i++) {
-      await waitFor(500)
-      expect(
-        requests.filter(
-          (request) =>
-            request === '/static-page' || request.includes(NEXT_RSC_UNION_QUERY)
-        ).length
-      ).toBe(0)
-    }
+      // Hover over the link - bot agents should not trigger prefetch
+      await browser.elementByCss('#to-static-page').moveTo()
+    }, 'no-requests')
   })
 
   it('should navigate when prefetch is false', async () => {
@@ -344,6 +345,48 @@ describe('app dir - prefetching', () => {
     await browser.waitForElementByCss('#prefetch-auto-page-data')
   })
 
+  it('treats a loading boundary prefetch as complete for the segments above the boundary', async () => {
+    let act: ReturnType<typeof createRouterAct>
+    const browser = await next.browser('/', {
+      beforePageLoad(page) {
+        act = createRouterAct(page)
+      },
+    })
+
+    // The route is dynamic, so it can't be prefetched per segment. The
+    // prefetch renders down to the loading boundary, so it includes the
+    // layouts but not the page.
+    await act(async () => {
+      const reveal = await browser.elementByCss(
+        '#accordion-to-loading-boundary-target'
+      )
+      await reveal.click()
+    }, [
+      { includes: '[lb-outer-layout]' },
+      { includes: '[lb-page]', block: 'reject' },
+    ])
+
+    // The navigation requests only the page below the boundary. The layouts
+    // above it are not requested again.
+    await act(async () => {
+      const link = await browser.elementByCss('#to-loading-boundary-target')
+      await link.click()
+    }, [
+      { includes: '[lb-page]' },
+      { includes: '[lb-outer-layout]', block: 'reject' },
+      { includes: '[lb-inner-layout]', block: 'reject' },
+    ])
+    expect(
+      await browser.elementByCss('#loading-boundary-outer-layout').text()
+    ).toBe('Outer layout [lb-outer-layout]')
+    expect(
+      await browser.elementByCss('#loading-boundary-inner-layout').text()
+    ).toBe('Inner layout [lb-inner-layout]')
+    expect(await browser.elementByCss('#loading-boundary-page').text()).toBe(
+      'Page content [lb-page]'
+    )
+  })
+
   it('should not unintentionally modify the requested prefetch by escaping the uri encoded query params', async () => {
     const rscRequests = []
     const browser = await next.browser('/uri-encoded-prefetch', {
@@ -423,8 +466,9 @@ describe('app dir - prefetching', () => {
 
           await retry(async () => {
             const logOccurrences =
-              next.cliOutput.slice(logStartIndex).split('re-fetching in layout')
-                .length - 1
+              next.cliOutput
+                .slice(logStartIndex)
+                .split('rendering dynamic layout').length - 1
 
             expect(logOccurrences).toBe(1)
           })

@@ -99,6 +99,7 @@ pub(crate) async fn can_use_next_font(project_path: FileSystemPath, query: &RcSt
             ])
             .resolved_cell(),
             severity: IssueSeverity::Error,
+            documentation_link: rcstr!(""),
         }
         .resolved_cell()
         .emit();

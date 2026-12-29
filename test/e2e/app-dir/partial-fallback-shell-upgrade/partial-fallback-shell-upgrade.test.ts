@@ -2,7 +2,7 @@ import cheerio from 'cheerio'
 import { randomUUID } from 'crypto'
 import { nextTestSetup } from 'e2e-utils'
 import { splitResponseWithPPRSentinel } from 'e2e-utils/ppr'
-import { retry, waitFor } from 'next-test-utils'
+import { gate, retry, waitFor } from 'next-test-utils'
 import path from 'path'
 
 type NextInstance = ReturnType<typeof nextTestSetup>['next']
@@ -284,8 +284,21 @@ describe('partial-fallback-shell-upgrade - partialPrefetching disabled', () => {
     )
   })
 
+  async function fetchPrerenderedHTML(pathname: string) {
+    let result = await fetchSplitHTML(pathname)
+    if (await gate((c) => c.vercel && c.adapter && c.onMiss)) {
+      // A cold request renders dynamically. Inspect the separately generated
+      // shell once it is cached, rather than the first response's HTML.
+      await retry(async () => {
+        result = await fetchSplitHTML(pathname)
+        expect(result.response.headers.get('x-vercel-cache')).toBe('HIT')
+      })
+    }
+    return result
+  }
+
   it('shares an on-demand shell across params without generateStaticParams', async () => {
-    const firstResult = await fetchSplitHTML('/blocking/c/foo')
+    const firstResult = await fetchPrerenderedHTML('/blocking/c/foo')
     const renderedAt = firstResult.static$('#one').attr('data-rendered-at')
 
     expect(firstResult.static$('#one').text()).toBe('c')
@@ -319,7 +332,7 @@ describe('partial-fallback-shell-upgrade - partialPrefetching disabled', () => {
 
   it('keeps params without generateStaticParams dynamic after explicit revalidation of an on-demand shell', async () => {
     const pathname = '/blocking/d/foo'
-    const firstResult = await fetchSplitHTML(pathname)
+    const firstResult = await fetchPrerenderedHTML(pathname)
     const firstRenderedAt = firstResult.static$('#one').attr('data-rendered-at')
     expect(firstRenderedAt).toMatch(/^\d+(?:\.\d+)?$/)
 
@@ -455,6 +468,46 @@ describe('partial-fallback-shell-upgrade - partialPrefetching disabled', () => {
           renderedAt: cached$('#optional').attr('data-rendered-at'),
         }).toEqual({ pathname, renderedAt: revalidatedRenderedAt })
       })
+    }
+  })
+
+  it('treats a request-supplied placeholder segment as a concrete value', async () => {
+    // A plain GET carries the bracketed name of the [three] param as its own
+    // segment. The render must defer both never-prerenderable params, so the
+    // unknown [two] value streams its 404 body after the shell has committed a
+    // 200, and nothing request-specific is stored in the shared shell entry. On
+    // deploy the platform strips those param values before calling the origin,
+    // so the deploy run pins the platform behavior that keeps the shared entry
+    // safe in minimal mode.
+    const placeholderResponse = await next.fetch(
+      '/placeholder/c/baz/%5Bthree%5D'
+    )
+    expect(placeholderResponse.status).toBe(200)
+
+    // Every URL sharing the shell entry must still render its own params.
+    const siblings = [
+      ['/placeholder/c/foo/x', 'foo', 'x'],
+      ['/placeholder/c/bar/y', 'bar', 'y'],
+    ] as const
+
+    let sharedRenderedAt: string | undefined
+    for (const [pathname, two, three] of siblings) {
+      const result = await fetchPrerenderedHTML(pathname)
+
+      expect(result.response.status).toBe(200)
+      expect(result.static$('#one').text()).toBe('c')
+      expect(result.static$('#two-fallback').text()).toBe('loading two...')
+      expect(result.dynamicPart).toContain(`<div id="two">${two}</div>`)
+      expect(result.dynamicPart).toContain(`<div id="three">${three}</div>`)
+
+      // Both sibling requests read the same shared shell entry.
+      const renderedAt = result.static$('#one').attr('data-rendered-at')
+      expect(renderedAt).toMatch(/^\d+(?:\.\d+)?$/)
+      if (sharedRenderedAt === undefined) {
+        sharedRenderedAt = renderedAt
+      } else {
+        expect(renderedAt).toBe(sharedRenderedAt)
+      }
     }
   })
 

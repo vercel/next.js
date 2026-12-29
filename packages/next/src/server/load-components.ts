@@ -11,6 +11,7 @@ import type {
   GetServerSideProps,
   GetStaticProps,
 } from '../types'
+import type { RequestMeta } from './request-meta'
 import type { RouteModule } from './route-modules/route-module'
 import type { BuildManifest } from './get-page-files'
 import type { ActionManifest } from '../build/webpack/plugins/flight-client-entry-plugin'
@@ -65,6 +66,7 @@ export type GenericComponentMod = {
     res: ServerResponse,
     ctx: {
       waitUntil?: (prom: Promise<void>) => void
+      requestMeta?: RequestMeta
     }
   ): Promise<void | null>
 }
@@ -363,6 +365,8 @@ async function loadComponentsImpl<
       isAppPath,
       page,
       routeModule,
+      // TODO(as-any): pre-existing cast, not yet reviewed
+      // eslint-disable-next-line @next/internal/no-as-any
     } as any // temporary `as any` to make TypeScript not fail so that the tests will run on the PR.
   }
 }

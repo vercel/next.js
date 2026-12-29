@@ -35,7 +35,6 @@ use crate::{
         pattern_mapping::{PatternMapping, ResolveType},
         util::SpecifiedChunkingType,
     },
-    runtime_functions::TURBOPACK_CACHE,
 };
 
 /// Generic CommonJS reference that doesn't perform any codegen. Used for tracing
@@ -69,7 +68,7 @@ impl CjsAssetReference {
 
 #[turbo_tasks::value_impl]
 impl ModuleReference for CjsAssetReference {
-    #[turbo_tasks::function]
+    #[turbo_tasks::plain_function]
     fn resolve_reference(&self) -> Vc<ModuleResolveResult> {
         cjs_resolve(
             *self.origin,
@@ -132,7 +131,7 @@ impl CjsRequireAssetReference {
 
 #[turbo_tasks::value_impl]
 impl ModuleReference for CjsRequireAssetReference {
-    #[turbo_tasks::function]
+    #[turbo_tasks::plain_function]
     fn resolve_reference(&self) -> Vc<ModuleResolveResult> {
         if let Some(resolved) = &self.resolve_override {
             return *ModuleResolveResult::module(*resolved);
@@ -163,6 +162,7 @@ impl ModuleReference for CjsRequireAssetReference {
         BindingUsage {
             import: ImportUsage::TopLevel,
             export: self.usage.clone(),
+            required: false,
         }
     }
 
@@ -210,7 +210,7 @@ impl CjsRequireAssetReferenceCodeGen {
             *reference.request,
             *reference.origin,
             chunking_context,
-            self.reference.resolve_reference(),
+            self.reference.resolve_reference().await?,
             ResolveType::ChunkItem,
             Some(Vc::upcast(*self.reference)),
         )
@@ -286,7 +286,7 @@ impl CjsRequireResolveAssetReference {
 
 #[turbo_tasks::value_impl]
 impl ModuleReference for CjsRequireResolveAssetReference {
-    #[turbo_tasks::function]
+    #[turbo_tasks::plain_function]
     fn resolve_reference(&self) -> Vc<ModuleResolveResult> {
         if let Some(resolved) = &self.resolve_override {
             return *ModuleResolveResult::module(*resolved);
@@ -356,7 +356,7 @@ impl CjsRequireResolveAssetReferenceCodeGen {
             *reference.request,
             *reference.origin,
             chunking_context,
-            self.reference.resolve_reference(),
+            self.reference.resolve_reference().await?,
             ResolveType::ChunkItem,
             Some(Vc::upcast(*self.reference)),
         )
@@ -398,45 +398,6 @@ impl CjsRequireResolveAssetReferenceCodeGen {
         ));
 
         Ok(CodeGeneration::visitors(visitors))
-    }
-}
-
-#[derive(PartialEq, Eq, ValueDebugFormat, NonLocalValue, Debug, Hash, Encode, Decode)]
-pub struct CjsRequireCacheAccess {
-    pub path: AstPathId,
-}
-impl CjsRequireCacheAccess {
-    pub fn new(path: AstPathId) -> Self {
-        CjsRequireCacheAccess { path }
-    }
-
-    pub async fn code_generation(
-        &self,
-        trie: &AstPathTrie,
-        _chunking_context: Vc<Box<dyn ChunkingContext>>,
-    ) -> Result<CodeGeneration> {
-        let mut visitors = Vec::new();
-
-        visitors.push(create_visitor!(
-            trie,
-            self.path,
-            visit_mut_expr,
-            |expr: &mut Expr| {
-                if let Expr::Member(_) = expr {
-                    *expr = TURBOPACK_CACHE.into();
-                } else {
-                    unreachable!("`CjsRequireCacheAccess` is only created from `MemberExpr`");
-                }
-            }
-        ));
-
-        Ok(CodeGeneration::visitors(visitors))
-    }
-}
-
-impl From<CjsRequireCacheAccess> for CodeGen {
-    fn from(val: CjsRequireCacheAccess) -> Self {
-        CodeGen::CjsRequireCacheAccess(val)
     }
 }
 
@@ -615,6 +576,6 @@ fn drop_object_literal_exports(obj: &mut ObjectLit, names: &[RcStr]) {
 
 impl From<CjsExportsDropCodeGen> for CodeGen {
     fn from(val: CjsExportsDropCodeGen) -> Self {
-        CodeGen::CjsExportsDropCodeGen(val)
+        CodeGen::CjsExportsDropCodeGen(Box::new(val))
     }
 }

@@ -1,0 +1,7 @@
+import { registerEnsureStaticSiblingSlotTests } from '../ensure-static-config-validation-test-utils'
+
+// Cannot prerender individual pages in deploy mode
+// @force-gate !deploy
+describe('ensureStatic config validation', () => {
+  registerEnsureStaticSiblingSlotTests()
+})

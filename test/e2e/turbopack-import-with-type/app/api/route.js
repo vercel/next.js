@@ -4,6 +4,7 @@ import bytes from './data.bin' with { type: 'bytes' }
 import jsAsBytes from './some.js' with { type: 'bytes' }
 import configuredAsJsAsBytes from './configured-as-ecmascript.txt' with { type: 'bytes' }
 import json from './data.json' with { type: 'json' }
+import jsonWithoutAttribute from './data.json'
 import jsonAsText from './data.json' with { type: 'text' }
 
 export async function GET(_req) {
@@ -35,6 +36,7 @@ export async function GET(_req) {
         typeofObject: typeof json === 'object',
         content: json,
       },
+      jsonWithoutAttribute,
       jsonAsText: {
         typeofString: typeof jsonAsText === 'string',
         content: jsonAsText,

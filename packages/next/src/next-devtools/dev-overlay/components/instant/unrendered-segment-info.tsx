@@ -97,7 +97,7 @@ function TreeRow({ node }: { node: TreeNode }) {
       {node.isMissing && (
         <span data-nextjs-unrendered-segment-tree-pointer>
           {' '}
-          ← dropped from rendering
+          ← not reached during validation
         </span>
       )}
     </div>

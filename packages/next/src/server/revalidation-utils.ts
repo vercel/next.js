@@ -25,14 +25,14 @@ export async function withExecuteRevalidates<T>(
   }
 }
 
-type RevalidationState = Required<
+export type RevalidationState = Required<
   Pick<
     WorkStore,
     'pendingRevalidatedTags' | 'pendingRevalidates' | 'pendingRevalidateWrites'
   >
 >
 
-function cloneRevalidationState(store: WorkStore): RevalidationState {
+export function cloneRevalidationState(store: WorkStore): RevalidationState {
   return {
     // revalidateTag updates revalidatedAt in place when the tag/profile already
     // exists, so snapshot the items as well as the array.
@@ -46,28 +46,27 @@ function cloneRevalidationState(store: WorkStore): RevalidationState {
   }
 }
 
-function diffRevalidationState(
+function getRevalidatedTagKey({
+  tag,
+  profile,
+}: RevalidationState['pendingRevalidatedTags'][number]): string {
+  return JSON.stringify([tag, typeof profile, profile])
+}
+
+export function diffRevalidationState(
   prev: RevalidationState,
   curr: RevalidationState
 ): RevalidationState {
   const prevTagsWithProfile = new Map(
-    prev.pendingRevalidatedTags.map((item) => {
-      const profileKey =
-        typeof item.profile === 'object'
-          ? JSON.stringify(item.profile)
-          : item.profile || ''
-      return [`${item.tag}:${profileKey}`, item.revalidatedAt] as const
-    })
+    prev.pendingRevalidatedTags.map(
+      (item) => [getRevalidatedTagKey(item), item.revalidatedAt] as const
+    )
   )
   const prevRevalidateWrites = new Set(prev.pendingRevalidateWrites)
   return {
     pendingRevalidatedTags: curr.pendingRevalidatedTags.filter((item) => {
-      const profileKey =
-        typeof item.profile === 'object'
-          ? JSON.stringify(item.profile)
-          : item.profile || ''
       const previousRevalidatedAt = prevTagsWithProfile.get(
-        `${item.tag}:${profileKey}`
+        getRevalidatedTagKey(item)
       )
       return (
         previousRevalidatedAt === undefined ||
@@ -76,7 +75,7 @@ function diffRevalidationState(
     }),
     pendingRevalidates: Object.fromEntries(
       Object.entries(curr.pendingRevalidates).filter(
-        ([key]) => !(key in prev.pendingRevalidates)
+        ([key, promise]) => prev.pendingRevalidates[key] !== promise
       )
     ),
     pendingRevalidateWrites: curr.pendingRevalidateWrites.filter(
@@ -191,16 +190,57 @@ async function revalidateTags(
   await Promise.all(promises)
 }
 
+function hasOwnKeys(obj: Record<string, unknown>): boolean {
+  for (const key in obj) {
+    if (Object.prototype.hasOwnProperty.call(obj, key)) {
+      return true
+    }
+  }
+  return false
+}
+
+export function hasPendingRevalidations(store: WorkStore): boolean {
+  return (
+    (store.pendingRevalidatedTags !== undefined &&
+      store.pendingRevalidatedTags.length > 0) ||
+    (store.pendingRevalidateWrites !== undefined &&
+      store.pendingRevalidateWrites.length > 0) ||
+    (store.pendingRevalidates !== undefined &&
+      hasOwnKeys(store.pendingRevalidates))
+  )
+}
+
 export function executeRevalidates(
   workStore: WorkStore,
   state?: RevalidationState
 ): false | Promise<void> {
+  const pendingRevalidatedTags =
+    state !== undefined
+      ? state.pendingRevalidatedTags
+      : workStore.pendingRevalidatedTags
+  const pendingRevalidates =
+    state !== undefined
+      ? state.pendingRevalidates
+      : workStore.pendingRevalidates
+  const pendingRevalidateWrites =
+    state !== undefined
+      ? state.pendingRevalidateWrites
+      : workStore.pendingRevalidateWrites
+
+  const hasTags =
+    pendingRevalidatedTags !== undefined && pendingRevalidatedTags.length > 0
+  const hasWrites =
+    pendingRevalidateWrites !== undefined && pendingRevalidateWrites.length > 0
+  const hasPending =
+    pendingRevalidates !== undefined && hasOwnKeys(pendingRevalidates)
+
+  if (!hasTags && !hasWrites && !hasPending) {
+    return false
+  }
+
   const promises: Promise<unknown>[] = []
 
-  const pendingRevalidatedTags =
-    state?.pendingRevalidatedTags ?? workStore.pendingRevalidatedTags ?? []
-
-  if (pendingRevalidatedTags.length > 0) {
+  if (hasTags) {
     promises.push(
       revalidateTags(
         pendingRevalidatedTags,
@@ -210,19 +250,12 @@ export function executeRevalidates(
     )
   }
 
-  const pendingRevalidates = Object.values(
-    state?.pendingRevalidates ?? workStore.pendingRevalidates ?? {}
-  )
+  if (hasPending) {
+    promises.push(...Object.values(pendingRevalidates))
+  }
 
-  promises.push(...pendingRevalidates)
-
-  const pendingRevalidateWrites =
-    state?.pendingRevalidateWrites ?? workStore.pendingRevalidateWrites ?? []
-
-  promises.push(...pendingRevalidateWrites)
-
-  if (promises.length === 0) {
-    return false
+  if (hasWrites) {
+    promises.push(...pendingRevalidateWrites)
   }
 
   return Promise.all(promises).then(() => undefined)

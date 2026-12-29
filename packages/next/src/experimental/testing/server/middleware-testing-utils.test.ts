@@ -4,6 +4,35 @@ import {
 } from './middleware-testing-utils'
 
 describe('unstable_doesMiddlewareMatch', () => {
+  it('tests every value of a repeated query key, like the server', () => {
+    const config: MiddlewareSourceConfig = {
+      matcher: [
+        {
+          source: '/api/document',
+          has: [{ type: 'query', key: 'resource', value: 'private' }],
+        },
+      ],
+    }
+    expect(
+      unstable_doesMiddlewareMatch({
+        config,
+        url: '/api/document?resource=private&resource=public',
+      })
+    ).toEqual(true)
+    expect(
+      unstable_doesMiddlewareMatch({
+        config,
+        url: '/api/document?resource=public&resource=private',
+      })
+    ).toEqual(true)
+    expect(
+      unstable_doesMiddlewareMatch({
+        config,
+        url: '/api/document?resource=public&resource=public',
+      })
+    ).toEqual(false)
+  })
+
   it('matches everything when no matcher is provided', () => {
     expect(
       unstable_doesMiddlewareMatch({

@@ -1,6 +1,6 @@
 import { traceGlobals, traceId } from '../shared'
-import fs from 'fs'
 import path from 'path'
+import { RotatingFile } from '../../lib/rotating-file'
 import { PHASE_DEVELOPMENT_SERVER } from '../../shared/lib/constants'
 import type { TraceEvent } from '../types'
 import type { Reporter } from './types'
@@ -12,6 +12,7 @@ const BUFFER_SIZE = 16 * 1024
 // for this and never used by event data.
 const TERMINATOR = Buffer.from(']\n', 'utf8')
 const MAX_UTF8_CHAR_BYTES = 4
+const DEV_FLUSH_DELAY_MS = 1000
 
 /**
  * An append-only newline-delimited JSON file.
@@ -23,50 +24,20 @@ const MAX_UTF8_CHAR_BYTES = 4
  * exists for callers that must then act on the file itself.
  */
 class RotatingWriteStream {
-  readonly file: string
-  // Undefined until the first write; see `open()`.
-  private fd: number | undefined
+  private readonly writer: RotatingFile
   private readonly buffer = Buffer.allocUnsafe(BUFFER_SIZE)
   // Bytes of event data in `buffer`, excluding the terminator written at
   // flush time. 0 means nothing is pending.
   private buffered: number = 0
-  private size: number = 0
-  private readonly sizeLimit: number
+  private timedFlushEnabled = false
+  private flushTimer: NodeJS.Timeout | undefined
 
-  constructor(file: string, sizeLimit: number) {
-    this.file = file
-    this.sizeLimit = sizeLimit
-    // TODO: opening a file in append mode like we do in dev should seed the
-    // size from the current file size.
-    this.size = 0
-  }
-
-  /**
-   * Open on first write rather than up front. The dev server records spans
-   * before it cleans its dist dir, and a descriptor opened that early would be
-   * unlinked by the clean -- writes to the orphaned inode still succeed, so
-   * the trace would silently never appear on disk.
-   */
-  private open(): number {
-    if (this.fd === undefined) {
-      fs.mkdirSync(path.dirname(this.file), { recursive: true })
-      // In dev, append so traces accumulate across sessions. In production,
-      // truncate so each build starts with a fresh trace file.
-      this.fd = fs.openSync(
-        this.file,
-        traceGlobals.get('phase') === PHASE_DEVELOPMENT_SERVER ? 'a' : 'w'
-      )
-    }
-    return this.fd
-  }
-
-  // Recreate the file
-  private rotate() {
-    this.closeFd()
-    fs.mkdirSync(path.dirname(this.file), { recursive: true })
-    // Opening in 'w' mode truncates the file, discarding what rotated out.
-    this.fd = fs.openSync(this.file, 'w')
-    this.size = 0
+  constructor(
+    readonly file: string,
+    sizeLimit: number
+  ) {
+    this.writer = new RotatingFile(file, sizeLimit)
+    // TODO: opening in append mode in dev should seed the existing file size.
   }
 
   /**
@@ -111,10 +82,34 @@ class RotatingWriteStream {
       return false
     }
     this.buffered += written
+    this.scheduleFlush()
     return true
   }
 
+  setTimedFlushEnabled(enabled: boolean): void {
+    if (this.timedFlushEnabled === enabled) return
+    this.timedFlushEnabled = enabled
+    if (enabled) this.scheduleFlush()
+    else this.clearFlushTimer()
+  }
+
+  private scheduleFlush(): void {
+    if (!this.timedFlushEnabled || !this.buffered || this.flushTimer) return
+
+    // Start the deadline with the first buffered event, not the most recent.
+    this.flushTimer = setTimeout(() => this.flush(), DEV_FLUSH_DELAY_MS)
+    this.flushTimer.unref()
+  }
+
+  private clearFlushTimer(): void {
+    if (this.flushTimer) {
+      clearTimeout(this.flushTimer)
+      this.flushTimer = undefined
+    }
+  }
+
   flush(): void {
+    this.clearFlushTimer()
     if (this.buffered === 0) {
       return
     }
@@ -125,38 +120,18 @@ class RotatingWriteStream {
   }
 
   private writeToFile(data: Buffer): void {
-    let offset = 0
     try {
-      if (this.size + data.length > this.sizeLimit) {
-        this.rotate()
-      }
-      const fd = this.open()
-      // writeSync can write fewer than all the bytes
-      while (offset < data.length) {
-        offset += fs.writeSync(fd, data, offset)
-      }
+      if (this.writer.wouldExceed(data.length)) this.writer.rotate()
+      // In dev, append across sessions. Each production build starts fresh.
+      this.writer.write(
+        data,
+        traceGlobals.get('phase') === PHASE_DEVELOPMENT_SERVER ? 'a' : 'w'
+      )
     } catch (err) {
       // Tracing is diagnostic, so a failed write should not fail the build.
       // N.B. This is incredibly rare and a torn write means the data may be corrupted on disk.
       console.log(err)
     }
-    this.size += offset
-  }
-
-  /**
-   * Release the descriptor without flushing. Callers that want the buffered
-   * tail on disk flush first; `rotate` deliberately does not.
-   */
-  private closeFd(): void {
-    if (this.fd === undefined) {
-      return
-    }
-    try {
-      fs.closeSync(this.fd)
-    } catch {
-      // Nothing useful to do if the descriptor is already gone.
-    }
-    this.fd = undefined
   }
 
   /**
@@ -167,7 +142,7 @@ class RotatingWriteStream {
    */
   close(): void {
     this.flush()
-    this.closeFd()
+    this.writer.close()
   }
 }
 
@@ -175,8 +150,9 @@ export function createJsonReporter(options: {
   filename: string
   sizeLimit: number | ((phase: string) => number)
   filter?: (event: TraceEvent) => boolean
-}): Reporter {
+}): Reporter & { setDevFlushEnabled(enabled: boolean): void } {
   let writeStream: RotatingWriteStream | undefined
+  let devFlushEnabled = false
 
   function report(event: TraceEvent) {
     if (options.filter && !options.filter(event)) {
@@ -206,11 +182,20 @@ export function createJsonReporter(options: {
           : options.sizeLimit
       writeStream = new RotatingWriteStream(file, limit)
     }
+    writeStream.setTimedFlushEnabled(
+      devFlushEnabled && phase === PHASE_DEVELOPMENT_SERVER
+    )
 
     writeStream.write(JSON.stringify({ ...event, traceId }))
   }
 
   return {
+    setDevFlushEnabled(enabled) {
+      devFlushEnabled = enabled
+      writeStream?.setTimedFlushEnabled(
+        enabled && traceGlobals.get('phase') === PHASE_DEVELOPMENT_SERVER
+      )
+    },
     flushAll: () => writeStream?.flush(),
     close: () => {
       writeStream?.close()
@@ -220,9 +205,12 @@ export function createJsonReporter(options: {
   }
 }
 
-export default createJsonReporter({
+const reportToJson = createJsonReporter({
   filename: 'trace',
   sizeLimit: (phase) =>
     // Development is limited to 50MB, production is unlimited
     phase === PHASE_DEVELOPMENT_SERVER ? 52428800 : Infinity,
 })
+
+export const setDevTraceFlushEnabled = reportToJson.setDevFlushEnabled
+export default reportToJson

@@ -35,8 +35,17 @@ export interface AdapterOutputs {
   staticFiles: Array<AdapterOutput['STATIC_FILE']>
 }
 
+export interface NextAdapterCapabilities {
+  supportsHtmlLimitedBotPrerenders?: boolean
+  supportsPrerenderMethodBypass?: boolean
+  minimalModeOnly?: boolean
+}
+
 export interface NextAdapter {
   name: string
+  getCapabilities?: (ctx: {
+    config: NextConfigComplete
+  }) => NextAdapterCapabilities
   modifyConfig?: (
     config: NextConfigComplete,
     ctx: {

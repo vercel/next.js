@@ -1,3 +1,8 @@
+//! Batch connecting multiple children to a parent task.
+//!
+//! [`connect_children`] adds a set of new child tasks to a parent, updating the aggregation
+//! tree in bulk. For large batches, work is parallelized across worker threads.
+
 use rustc_hash::FxHashSet;
 use smallvec::SmallVec;
 #[cfg(feature = "task_dirty_cause")]
@@ -10,18 +15,18 @@ use turbo_tasks::{
 
 use crate::backend::{
     operation::{
-        AggregationUpdateJob, AggregationUpdateQueue, ChildExecuteContext, ExecuteContext,
-        Operation, TaskGuard, aggregation_update::InnerOfUppersHasNewFollowersJob,
-        get_aggregation_number, get_uppers, invalidate::make_task_dirty_internal,
-        is_aggregating_node,
+        AggregationUpdateJob, AggregationUpdateQueue, ExecuteContext, TaskGuard,
+        aggregation_update::InnerOfUppersHasNewFollowersJob, get_aggregation_number, get_uppers,
+        invalidate::make_task_dirty_internal, is_aggregating_node,
     },
     storage_schema::TaskStorageAccessors,
 };
 
+/// Connects a set of new children to a parent task, updating the aggregation tree in bulk.
 pub fn connect_children(
-    ctx: &mut impl ExecuteContext<'_>,
+    ctx: &mut ExecuteContext<'_>,
     parent_task_id: TaskId,
-    mut parent_task: impl TaskGuard,
+    mut parent_task: TaskGuard<'_>,
     new_children: FxHashSet<TaskId>,
     parent_has_active_count: bool,
     should_track_activeness: bool,
@@ -47,7 +52,7 @@ pub fn connect_children(
     drop(parent_task);
 
     fn process_new_children(
-        ctx: &mut impl ExecuteContext<'_>,
+        ctx: &mut ExecuteContext<'_>,
         new_follower_ids: SmallVec<[TaskId; 4]>,
         upper_ids: Option<SmallVec<[TaskId; 4]>>,
         parent_task_id: TaskId,
@@ -60,8 +65,7 @@ pub fn connect_children(
 
         // Single pass over the newly-connected children, two things per child under one guard:
         //
-        // 1. Bump the child-side parent reference count. it is important to do this before any
-        //    suspend points persistence/GC cannot run
+        // 1. Bump the child-side parent reference count before graph propagation.
         //
         // 2. Make any child that has not produced output yet dirty, so it gets scheduled and
         //    computes.
@@ -151,21 +155,19 @@ pub fn connect_children(
             });
         }
 
+        #[cfg(any(
+            feature = "trace_task_completion",
+            feature = "trace_aggregation_update_stats"
+        ))]
+        let _span =
+            tracing::trace_span!("connect new children", stats = tracing::field::Empty).entered();
+        #[cfg(feature = "trace_aggregation_update_stats")]
         {
-            #[cfg(any(
-                feature = "trace_task_completion",
-                feature = "trace_aggregation_update_stats"
-            ))]
-            let _span = tracing::trace_span!("connect new children", stats = tracing::field::Empty)
-                .entered();
-            #[cfg(feature = "trace_aggregation_update_stats")]
-            {
-                let stats = queue.execute_with_stats(ctx);
-                _span.record("stats", tracing::field::debug(stats));
-            }
-            #[cfg(not(feature = "trace_aggregation_update_stats"))]
-            queue.execute(ctx);
+            let stats = queue.execute_with_stats(ctx);
+            _span.record("stats", tracing::field::debug(stats));
         }
+        #[cfg(not(feature = "trace_aggregation_update_stats"))]
+        queue.execute(ctx);
     }
 
     // Connecting a child varies a lot, but it's in the range of 10-30µs.

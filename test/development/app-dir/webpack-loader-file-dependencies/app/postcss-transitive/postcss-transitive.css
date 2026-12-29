@@ -1,0 +1,3 @@
+.postcss-transitive-value {
+  --build-dep: '__POSTCSS_TRANSITIVE_BUILD_DEPENDENCY__';
+}
