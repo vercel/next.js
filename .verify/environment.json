@@ -1,15 +1,15 @@
 {
   "schemaVersion": 1,
   "name": "next-js",
-  "description": "Prebuilt Next.js workspace with native SWC and offline Switchyard builds.",
+  "description": "Prebuilt Next.js workspace with offline JS, Rust/@next/swc, Switchyard, and Playwright Chromium verification.",
   "base": { "runtime": "node24" },
   "resources": { "vcpus": 8 },
   "workspace": {
     "setup": [
       {
-        "name": "Install Go and gcc for Switchyard and its race tests",
+        "name": "Install Go and C/C++ build tools for Switchyard and Rust native crates",
         "run": [
-          "sudo -n dnf install -y -q --setopt=install_weak_deps=False gcc",
+          "sudo -n dnf install -y -q --setopt=install_weak_deps=False gcc gcc-c++ make",
           "sudo -n dnf clean all -q",
           "case $(uname -m) in",
           "  x86_64) arch=amd64; sha=1fc94b57134d51669c72173ad5d49fd62afb0f1db9bf3f798fd98ee423f8d730 ;;",
@@ -27,6 +27,21 @@
           "sudo -n install -d -o \"$(id -u)\" /usr/local/share/go/pkg/mod",
           "echo GOMODCACHE=/usr/local/share/go/pkg/mod | sudo -n tee -a /usr/local/go/go.env"
         ]
+      },
+      {
+        "name": "Install Rustup in shared system directories for offline Cargo builds and tests",
+        "run": [
+          "sudo -n install -d -m 755 -o \"$(id -u)\" /usr/local/share/rustup /usr/local/share/cargo",
+          "installer=$(mktemp)",
+          "trap 'rm -f \"$installer\"' EXIT",
+          "curl --proto '=https' --tlsv1.2 -fsSL --max-time 300 -o \"$installer\" https://sh.rustup.rs",
+          "RUSTUP_HOME=/usr/local/share/rustup CARGO_HOME=/usr/local/share/cargo sh \"$installer\" -y --no-modify-path --default-toolchain none --profile minimal",
+          "# Offline repros run with env -i and a fresh HOME. Wrap rustup/cargo/rustc in /usr/local/bin so they always find the shared toolchain and crate cache.",
+          "for tool in rustup cargo rustc rustdoc rustfmt cargo-fmt cargo-clippy clippy-driver; do",
+          "  printf '#!/bin/sh\\nexport RUSTUP_HOME=\"${RUSTUP_HOME:-/usr/local/share/rustup}\"\\nexport CARGO_HOME=\"${CARGO_HOME:-/usr/local/share/cargo}\"\\nexec /usr/local/share/cargo/bin/%s \"$@\"\\n' \"$tool\" | sudo -n tee \"/usr/local/bin/$tool\" >/dev/null",
+          "  sudo -n chmod 755 \"/usr/local/bin/$tool\"",
+          "done"
+        ]
       }
     ],
     "env": {
@@ -36,7 +51,10 @@
       "NEXT_TELEMETRY_DISABLED": "1",
       "TURBO_TELEMETRY_DISABLED": "1",
       "TURBO_NO_UPDATE_NOTIFIER": "1",
-      "DO_NOT_TRACK": "1"
+      "DO_NOT_TRACK": "1",
+      "RUSTUP_HOME": "/usr/local/share/rustup",
+      "CARGO_HOME": "/usr/local/share/cargo",
+      "PLAYWRIGHT_BROWSERS_PATH": "/usr/local/share/ms-playwright"
     },
     "repositories": [
       {
@@ -55,12 +73,63 @@
           },
           "pnpm install --frozen-lockfile",
           "go -C packages/next/src/server/switchyard mod download",
+          {
+            "name": "Install Playwright Chromium headless shell and Amazon Linux 2023 runtime libraries",
+            "run": [
+              "sudo -n install -d -m 755 -o \"$(id -u)\" /usr/local/share/ms-playwright",
+              "PLAYWRIGHT_BROWSERS_PATH=/usr/local/share/ms-playwright ./node_modules/.bin/playwright install --only-shell chromium",
+              "rm -rf /usr/local/share/ms-playwright/.links",
+              "shell_bin=$(find /usr/local/share/ms-playwright -type f \\( -name chrome-headless-shell -o -name headless_shell \\) -print -quit)",
+              "test -n \"$shell_bin\" && test -x \"$shell_bin\"",
+              "missing_libs=$(ldd \"$shell_bin\" | awk '/not found/ { print $1 \"()(64bit)\" }' | sort -u)",
+              "sudo -n dnf install -y -q --setopt=install_weak_deps=False alsa-lib at-spi2-atk at-spi2-core atk cairo cups-libs libdrm libX11 libXcomposite libXdamage libXext libXfixes libXrandr libxcb libxkbcommon mesa-libgbm nspr nss pango fontconfig dejavu-sans-fonts liberation-sans-fonts $missing_libs",
+              "sudo -n dnf clean all -q",
+              "still_missing=$(ldd \"$shell_bin\" | grep 'not found' || true)",
+              "test -z \"$still_missing\"",
+              "chmod -R a+rX /usr/local/share/ms-playwright",
+              "sudo -n install -d -m 755 /etc/skel/.cache",
+              "sudo -n ln -sfn /usr/local/share/ms-playwright /etc/skel/.cache/ms-playwright"
+            ]
+          },
           "pnpm build",
-          "NEXT_BUILD_SWITCHYARD=1 GOPROXY=off pnpm --filter=next exec taskr switchyard"
+          "NEXT_BUILD_SWITCHYARD=1 GOPROXY=off pnpm --filter=next exec taskr switchyard",
+          {
+            "name": "Install pinned Rust toolchain, cache Cargo crates, and prebuild local @next/swc native bindings",
+            "run": [
+              "channel=$(node -p \"const m = require('node:fs').readFileSync('rust-toolchain.toml', 'utf8').match(/channel\\s*=\\s*\\\"([^\\\"]+)\\\"/); if (!m) throw new Error('missing channel in rust-toolchain.toml'); m[1]\")",
+              "rustc --version",
+              "rustup default \"$channel\"",
+              "host=$(rustc -vV | awk '/^host:/ { print $2 }')",
+              "cargo fetch --locked --target \"$host\"",
+              "pnpm --filter @next/swc build-native",
+              "# Drop path-bound incremental compiler caches (~3.5 GB) before snapshotting while keeping warm dependency .rlibs.",
+              "rm -rf target/*/debug/incremental target/debug/incremental",
+              "node -e '",
+              "const fs = require(\"node:fs\"), path = require(\"node:path\"), crypto = require(\"node:crypto\");",
+              "const hash = crypto.createHash(\"sha256\");",
+              "function walk(p) {",
+              "  if (!fs.existsSync(p)) return;",
+              "  const st = fs.lstatSync(p);",
+              "  if (st.isSymbolicLink()) { hash.update(\"L:\" + p + \":\" + fs.readlinkSync(p) + \"\\0\"); return; }",
+              "  if (st.isDirectory()) {",
+              "    const base = path.basename(p);",
+              "    if (base === \"node_modules\" || base === \"target\" || p === \"packages/next-swc/native\") return;",
+              "    for (const name of fs.readdirSync(p).sort()) walk(path.join(p, name));",
+              "    return;",
+              "  }",
+              "  if (st.isFile()) { hash.update(\"F:\" + p + \"\\0\"); hash.update(fs.readFileSync(p)); hash.update(\"\\0\"); }",
+              "}",
+              "for (const root of [\"Cargo.toml\", \"Cargo.lock\", \"rust-toolchain.toml\", \".cargo\", \"crates\", \"turbopack\", \"packages/next-swc\"]) walk(root);",
+              "fs.writeFileSync(\"packages/next-swc/native/.verify-rust-fingerprint\", hash.digest(\"hex\") + \"\\n\");",
+              "'",
+              "printf '[net]\\noffline = true\\n' > /usr/local/share/cargo/config.toml",
+              "chmod -R a+rX /usr/local/share/rustup /usr/local/share/cargo"
+            ]
+          }
         ],
         "maintenance": [
           {
-            "name": "Rebuild the worktree from the local Turbo cache",
+            "name": "Rebuild JS packages and Switchyard from the local Turbo cache",
             "run": [
               "# Turbo filters PNPM_* from child tasks. Keep them on the installed pnpm, even if the pin changed.",
               "tmp=$(mktemp -d)",
@@ -102,24 +171,74 @@
               "packages/tracing-napi/dist"
             ],
             "timeoutMs": 180000
+          },
+          {
+            "name": "Rebuild local @next/swc native bindings offline when Rust inputs changed",
+            "run": [
+              "current=$(node -e '",
+              "const fs = require(\"node:fs\"), path = require(\"node:path\"), crypto = require(\"node:crypto\");",
+              "const hash = crypto.createHash(\"sha256\");",
+              "function walk(p) {",
+              "  if (!fs.existsSync(p)) return;",
+              "  const st = fs.lstatSync(p);",
+              "  if (st.isSymbolicLink()) { hash.update(\"L:\" + p + \":\" + fs.readlinkSync(p) + \"\\0\"); return; }",
+              "  if (st.isDirectory()) {",
+              "    const base = path.basename(p);",
+              "    if (base === \"node_modules\" || base === \"target\" || p === \"packages/next-swc/native\") return;",
+              "    for (const name of fs.readdirSync(p).sort()) walk(path.join(p, name));",
+              "    return;",
+              "  }",
+              "  if (st.isFile()) { hash.update(\"F:\" + p + \"\\0\"); hash.update(fs.readFileSync(p)); hash.update(\"\\0\"); }",
+              "}",
+              "for (const root of [\"Cargo.toml\", \"Cargo.lock\", \"rust-toolchain.toml\", \".cargo\", \"crates\", \"turbopack\", \"packages/next-swc\"]) walk(root);",
+              "process.stdout.write(hash.digest(\"hex\"));",
+              "')",
+              "existing=$(cat packages/next-swc/native/.verify-rust-fingerprint 2>/dev/null || true)",
+              "has_native=$(find packages/next-swc/native -maxdepth 1 -type f -name 'next-swc.*.node' -print -quit 2>/dev/null || true)",
+              "if [ \"$current\" = \"$existing\" ] && [ -n \"$has_native\" ]; then",
+              "  echo 'Rust inputs unchanged; keeping prebuilt @next/swc native binary'",
+              "  exit 0",
+              "fi",
+              "tmp=$(mktemp -d)",
+              "trap 'rm -rf \"$tmp\"' EXIT",
+              "export HOME=\"$tmp\"",
+              "pnpm --pm-on-fail=ignore config set --global pmOnFail ignore",
+              "CARGO_NET_OFFLINE=true pnpm --filter @next/swc build-native",
+              "printf '%s\\n' \"$current\" > packages/next-swc/native/.verify-rust-fingerprint"
+            ],
+            "paths": [
+              "crates",
+              "turbopack",
+              "packages/next-swc",
+              "Cargo.toml",
+              "Cargo.lock",
+              "rust-toolchain.toml",
+              ".cargo"
+            ],
+            "outputs": ["packages/next-swc/native"],
+            "timeoutMs": 420000
           }
         ],
-        "guidance": "Run offline with node packages/next/dist/bin/next build <app> or pnpm testonly <test-file>. The first command waits for the worktree build. A failed build leaves dependencies only. Snapshot dependencies reflect canary's lockfile; use pnpm --pm-on-fail=ignore if the pnpm pin differs. Go modules are cached for Switchyard tests, including go test -race ./... in packages/next/src/server/switchyard. SWC uses published native bindings; Rust isn't rebuilt."
+        "guidance": "Run offline: unit tests with pnpm --pm-on-fail=ignore testonly <test-file>; direct CLI with node packages/next/dist/bin/next build <app>; browser e2e tests (Playwright Chromium headless shell is preinstalled at /usr/local/share/ms-playwright and linked into ~/.cache/ms-playwright) with PATH=\"$PWD/packages/next/dist/bin:$PATH\" NEXT_SKIP_ISOLATE=1 pnpm_config_pm_on_fail=ignore pnpm --pm-on-fail=ignore test-dev-turbo <test-file> (or test-start-turbo, test-dev-webpack, test-start-webpack); Rust checks/tests offline with cargo test --offline -p <crate> <test>; Switchyard tests with GOPROXY=off go -C packages/next/src/server/switchyard test -race ./... . The first command in a worktree waits for background JS, Switchyard, and (when Rust inputs changed) local @next/swc native rebuilds. A failed build leaves dependencies (including warm Cargo target/) only. Snapshot dependencies reflect canary's lockfile; use pnpm --pm-on-fail=ignore if the pnpm pin differs."
       }
     ]
   },
   "validate": [
     {
-      "name": "Next loads native SWC and the locally built Switchyard executable",
+      "name": "Next loads locally built native SWC and Switchyard executables",
       "run": [
         "node -e '",
         "const assert = require(\"node:assert/strict\")",
         "const fs = require(\"node:fs\")",
+        "const path = require(\"node:path\")",
         "require(\"next/constants\")",
         "const { findSwitchyardBinary } = require(\"next/dist/server/lib/switchyard-binary\")",
         "const binary = findSwitchyardBinary({ env: {}, platform: process.platform, arch: process.arch, exists: fs.existsSync })",
         "assert.equal(binary.source, \"bundled\")",
         "fs.accessSync(binary.path, fs.constants.X_OK)",
+        "const nativeFiles = fs.readdirSync(\"packages/next-swc/native\").filter(f => f.endsWith(\".node\"))",
+        "assert.equal(nativeFiles.length > 0, true, \"expected locally built @next/swc native binary\")",
+        "require(path.resolve(\"packages/next-swc/native\", nativeFiles[0]))",
         "require(\"next/dist/build/swc\").loadBindings().then(b => assert.equal(b.isWasm, false))",
         "'"
       ]
@@ -133,6 +252,41 @@
         "trap 'rm -rf \"$tmp\"' EXIT",
         "env -i HOME=\"$tmp\" PATH=/usr/local/bin:/usr/bin:/bin GOPROXY=off go -C packages/next/src/server/switchyard test -race -count=1 ./..."
       ]
+    },
+    {
+      "name": "Rust toolchain runs offline checks with a fresh home",
+      "run": [
+        "tmp=$(mktemp -d)",
+        "trap 'rm -rf \"$tmp\"' EXIT",
+        "env -i HOME=\"$tmp\" PATH=/usr/local/bin:/usr/bin:/bin cargo --version",
+        "env -i HOME=\"$tmp\" PATH=/usr/local/bin:/usr/bin:/bin rustc --version",
+        "env -i HOME=\"$tmp\" PATH=/usr/local/bin:/usr/bin:/bin CARGO_TARGET_DIR=\"$tmp/target\" cargo check --offline -p next-taskless"
+      ]
+    },
+    {
+      "name": "Playwright Chromium headless shell launches offline with a fresh home",
+      "run": [
+        "tmp=$(mktemp -d)",
+        "trap 'rm -rf \"$tmp\"' EXIT",
+        "test \"$(readlink /etc/skel/.cache/ms-playwright)\" = \"/usr/local/share/ms-playwright\"",
+        "mkdir -p \"$tmp/.cache\"",
+        "cp -a /etc/skel/.cache/ms-playwright \"$tmp/.cache/ms-playwright\"",
+        "node_bin=$(dirname \"$(command -v node)\")",
+        "env -i HOME=\"$tmp\" PATH=\"$node_bin:/usr/local/bin:/usr/bin:/bin\" node -e '",
+        "const assert = require(\"node:assert/strict\")",
+        "const { chromium } = require(\"playwright\")",
+        ";(async () => {",
+        "  const browser = await chromium.launch({ headless: true })",
+        "  try {",
+        "    const page = await browser.newPage()",
+        "    await page.setContent(\"<p id=ok>playwright-ok</p>\")",
+        "    assert.equal(await page.locator(\"#ok\").textContent(), \"playwright-ok\")",
+        "  } finally {",
+        "    await browser.close()",
+        "  }",
+        "})()",
+        "'"
+      ]
     }
   ],
   "network": {
@@ -143,7 +297,13 @@
       "dl.google.com",
       "proxy.golang.org",
       "sum.golang.org",
-      "storage.googleapis.com"
+      "storage.googleapis.com",
+      "sh.rustup.rs",
+      "static.rust-lang.org",
+      "index.crates.io",
+      "static.crates.io",
+      "cdn.playwright.dev",
+      "playwright.download.prss.microsoft.com"
     ]
   }
 }
