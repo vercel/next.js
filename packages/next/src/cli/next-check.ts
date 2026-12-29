@@ -828,7 +828,7 @@ async function checkRoutes(
   // The shell is what Cache Components prerenders: without it there is none.
   if (browser && runs(only, 'instant') && app.cacheComponents) {
     await inBatches(
-      pages,
+      toOpen,
       async (result) => {
         if (browserState.error !== undefined) return
         try {
