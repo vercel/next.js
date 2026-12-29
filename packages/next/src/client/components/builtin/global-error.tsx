@@ -2,7 +2,7 @@
 
 import React from 'react'
 import { handleISRError } from '../handle-isr-error'
-import { errorStyles, errorThemeCss, WarningIcon } from './error-styles'
+import { errorStyles, errorThemeCss } from './error-styles'
 
 export type GlobalErrorComponent = React.ComponentType<{
   error: any
@@ -13,49 +13,51 @@ export type GlobalErrorComponent = React.ComponentType<{
 function DefaultGlobalError({ error }: { error: any }) {
   const digest: string | undefined = error?.digest
   const isServerError = !!digest
-
-  const message = isServerError
-    ? 'A server error occurred. Reload to try again.'
-    : 'Reload to try again, or go back.'
+  const errorType = isServerError ? 'server-error' : 'client-error'
+  const title = isServerError
+    ? '500: This page couldn\u2019t load'
+    : 'Application error: This page couldn\u2019t load'
 
   handleISRError({ error })
 
   return (
     <html id="__next_error__">
       <head>
+        <meta charSet="utf-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <meta name="robots" content="noindex" />
+        <meta name="next-error" content={errorType} />
+        {digest && <meta name="next-error-digest" content={digest} />}
+        <title>{title}</title>
         <style dangerouslySetInnerHTML={{ __html: errorThemeCss }} />
       </head>
       <body>
-        <div style={errorStyles.container}>
-          <div style={errorStyles.card}>
-            <WarningIcon />
-            <h1 style={errorStyles.title}>This page couldn&#x2019;t load</h1>
-            <p style={errorStyles.message}>{message}</p>
-            <div style={errorStyles.buttonGroup}>
-              <form style={errorStyles.form}>
-                <button type="submit" style={errorStyles.button}>
-                  Reload
-                </button>
-              </form>
-              {!isServerError && (
-                <button
-                  type="button"
-                  style={errorStyles.buttonSecondary}
-                  onClick={() => {
-                    if (window.history.length > 1) {
-                      window.history.back()
-                    } else {
-                      window.location.href = '/'
-                    }
-                  }}
-                >
-                  Back
-                </button>
-              )}
-            </div>
+        <main role="alert" data-next-error="" style={errorStyles.container}>
+          <h1 style={errorStyles.title}>This page couldn&#x2019;t load</h1>
+          <div style={errorStyles.actions}>
+            <form style={errorStyles.form}>
+              <button type="submit" style={errorStyles.button}>
+                Reload page
+              </button>
+            </form>
+            {!isServerError && (
+              <button
+                type="button"
+                style={errorStyles.buttonSecondary}
+                onClick={() => {
+                  if (window.history.length > 1) {
+                    window.history.back()
+                  } else {
+                    window.location.href = '/'
+                  }
+                }}
+              >
+                Go back
+              </button>
+            )}
           </div>
-        </div>
-        {digest && <p style={errorStyles.digestFooter}>ERROR {digest}</p>}
+          {digest && <p style={errorStyles.digest}>ERROR {digest}</p>}
+        </main>
       </body>
     </html>
   )

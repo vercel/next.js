@@ -1,137 +1,88 @@
-import React from 'react'
+const buttonBase = {
+  boxSizing: 'border-box' as const,
+  display: 'inline-flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  height: '32px',
+  padding: '0 12px',
+  border: 'none',
+  borderRadius: '9999px',
+  fontFamily: 'inherit',
+  fontSize: '14px',
+  fontWeight: 500,
+  lineHeight: '20px',
+  cursor: 'pointer',
+} as const
 
 export const errorStyles = {
   container: {
-    fontFamily:
-      'system-ui,"Segoe UI",Roboto,Helvetica,Arial,sans-serif,"Apple Color Emoji","Segoe UI Emoji"',
-    height: '100vh',
+    boxSizing: 'border-box' as const,
+    minHeight: '100vh',
+    padding: '32px 24px',
     display: 'flex',
+    flexDirection: 'column' as const,
     alignItems: 'center',
     justifyContent: 'center',
-  },
-  card: {
-    marginTop: '-32px',
-    maxWidth: '325px',
-    padding: '32px 28px',
-    textAlign: 'left' as const,
-  },
-  icon: {
-    marginBottom: '24px',
+    gap: '24px',
+    textAlign: 'center' as const,
+    background: 'var(--next-error-bg)',
+    color: 'var(--next-error-fg)',
+    fontFamily:
+      'Geist,system-ui,"Segoe UI",Roboto,Helvetica,Arial,sans-serif,"Apple Color Emoji","Segoe UI Emoji"',
+    WebkitFontSmoothing: 'antialiased',
   },
   title: {
     fontSize: '24px',
     fontWeight: 500,
-    letterSpacing: '-0.02em',
     lineHeight: '32px',
-    margin: '0 0 12px 0',
-    color: 'var(--next-error-title)',
+    letterSpacing: '-0.04em',
+    margin: 0,
   },
   message: {
-    fontSize: '14px',
+    fontSize: '20px',
     fontWeight: 400,
-    lineHeight: '21px',
-    margin: '0 0 20px 0',
-    color: 'var(--next-error-message)',
+    lineHeight: '32px',
+    margin: 0,
+    color: 'var(--next-error-muted)',
+  },
+  actions: {
+    display: 'flex',
+    gap: '8px',
   },
   form: {
     margin: 0,
   },
-  buttonGroup: {
-    display: 'flex',
-    gap: '8px',
-    alignItems: 'center',
-  },
   button: {
-    display: 'inline-flex',
-    alignItems: 'center',
-    justifyContent: 'center',
-    height: '32px',
-    padding: '0 12px',
-    fontSize: '14px',
-    fontWeight: 500,
-    lineHeight: '20px',
-    borderRadius: '6px',
-    cursor: 'pointer',
-    color: 'var(--next-error-btn-text)',
-    background: 'var(--next-error-btn-bg)',
-    border: 'var(--next-error-btn-border)',
+    ...buttonBase,
+    background: 'var(--next-error-button-bg)',
+    color: 'var(--next-error-button-fg)',
   },
   buttonSecondary: {
-    display: 'inline-flex',
-    alignItems: 'center',
-    justifyContent: 'center',
-    height: '32px',
-    padding: '0 12px',
-    fontSize: '14px',
-    fontWeight: 500,
-    lineHeight: '20px',
-    borderRadius: '6px',
-    cursor: 'pointer',
-    color: 'var(--next-error-btn-secondary-text)',
-    background: 'var(--next-error-btn-secondary-bg)',
-    border: 'var(--next-error-btn-secondary-border)',
+    ...buttonBase,
+    background: 'var(--next-error-button-secondary-bg)',
+    color: 'var(--next-error-button-secondary-fg)',
   },
-  digestFooter: {
+  digest: {
     position: 'fixed' as const,
-    bottom: '32px',
-    left: '0',
-    right: '0',
-    textAlign: 'center' as const,
+    inset: 'auto 0 32px',
+    margin: 0,
     fontFamily:
-      'ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,monospace',
+      '"Geist Mono",ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,monospace',
     fontSize: '12px',
-    lineHeight: '18px',
-    fontWeight: 400,
-    margin: '0',
-    color: 'var(--next-error-digest)',
+    lineHeight: '16px',
+    color: 'var(--next-error-muted)',
+    userSelect: 'all' as const,
+    WebkitUserSelect: 'all' as const,
   },
 } as const
 
 export const errorThemeCss = `
-:root {
-  --next-error-bg: #fff;
-  --next-error-text: #171717;
-  --next-error-title: #171717;
-  --next-error-message: #171717;
-  --next-error-digest: #666666;
-  --next-error-btn-text: #fff;
-  --next-error-btn-bg: #171717;
-  --next-error-btn-border: none;
-  --next-error-btn-secondary-text: #171717;
-  --next-error-btn-secondary-bg: transparent;
-  --next-error-btn-secondary-border: 1px solid rgba(0,0,0,0.08);
-}
-@media (prefers-color-scheme: dark) {
-  :root {
-    --next-error-bg: #0a0a0a;
-    --next-error-text: #ededed;
-    --next-error-title: #ededed;
-    --next-error-message: #ededed;
-    --next-error-digest: #a0a0a0;
-    --next-error-btn-text: #0a0a0a;
-    --next-error-btn-bg: #ededed;
-    --next-error-btn-border: none;
-    --next-error-btn-secondary-text: #ededed;
-    --next-error-btn-secondary-bg: transparent;
-    --next-error-btn-secondary-border: 1px solid rgba(255,255,255,0.14);
-  }
-}
-body { margin: 0; color: var(--next-error-text); background: var(--next-error-bg); }
-`.replace(/\n\s*/g, '')
-
-export function WarningIcon() {
-  return (
-    <svg
-      width="32"
-      height="32"
-      viewBox="-0.2 -1.5 32 32"
-      fill="none"
-      style={errorStyles.icon}
-    >
-      <path
-        d="M16.9328 0C18.0839 0.000116771 19.1334 0.658832 19.634 1.69531L31.4299 26.1309C32.0708 27.4588 31.1036 28.9999 29.6291 29H2.00215C0.527541 29 -0.439628 27.4588 0.201371 26.1309L11.9973 1.69531C12.4979 0.658823 13.5474 7.75066e-05 14.6984 0H16.9328ZM3.59493 26H28.0363L16.9328 3H14.6984L3.59493 26ZM15.8156 19C16.9202 19.0001 17.8156 19.8955 17.8156 21C17.8156 22.1045 16.9202 22.9999 15.8156 23C14.7111 23 13.8156 22.1046 13.8156 21C13.8156 19.8954 14.7111 19 15.8156 19ZM17.3156 16.5H14.3156V8.5H17.3156V16.5Z"
-        fill="var(--next-error-title)"
-      />
-    </svg>
-  )
-}
+body{margin:0}
+[data-next-error]{--next-error-bg:#fff;--next-error-fg:#000;--next-error-muted:#4d4d4d;--next-error-button-bg:#171717;--next-error-button-fg:#fff;--next-error-button-secondary-bg:#fff;--next-error-button-secondary-fg:#171717;--next-error-border:rgba(0,0,0,.08)}
+@media (prefers-color-scheme:dark){[data-next-error]{--next-error-bg:#000;--next-error-fg:#fff;--next-error-muted:#a0a0a0;--next-error-button-bg:#ededed;--next-error-button-fg:#0a0a0a;--next-error-button-secondary-bg:#0a0a0a;--next-error-button-secondary-fg:#ededed;--next-error-border:rgba(255,255,255,.145)}}
+[data-next-error] button{transition:opacity .15s ease,box-shadow .15s ease}
+[data-next-error] button:hover{opacity:.88}
+[data-next-error] button[type="button"]{box-shadow:0 0 0 1px var(--next-error-border)}
+[data-next-error] button[type="button"]:hover{opacity:1;box-shadow:0 0 0 1px var(--next-error-border),inset 0 0 0 999px var(--next-error-border)}
+[data-next-error] button:focus-visible{outline:2px solid #0070f3;outline-offset:2px}
+`.replace(/\n/g, '')
