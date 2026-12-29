@@ -3,33 +3,16 @@ import path from 'node:path'
 import { CompileError } from '../compile-error'
 import { loadTsConfigOptions } from './loadTsConfig'
 import type { TypeCheckResult } from './runTypeCheck'
-import {
-  getTypeScriptConfigurationCli,
-  runTypeScriptCli,
-} from './runTypeScriptCli'
+import { runTypeScriptCli } from './runTypeScriptCli'
 
-/**
- * Reads the config in this process, because asking `tsc` for it means running
- * it twice. Only asks `tsc` when we can't find a config that it extends.
- */
-async function isIncremental(options: {
-  baseDir: string
-  tsConfigPath: string
-  tscPath: string
-}): Promise<boolean> {
+function isIncremental(tsConfigPath: string): boolean {
   try {
-    const { incremental, composite, isIncomplete } = loadTsConfigOptions(
-      options.tsConfigPath
-    )
-    if (!isIncomplete) {
-      return Boolean(incremental || composite)
-    }
+    const { incremental, composite } = loadTsConfigOptions(tsConfigPath)
+    return Boolean(incremental || composite)
   } catch {
-    // `tsc` reports errors in the config.
+    // The config is invalid, which `tsc` reports when it checks the types.
+    return false
   }
-
-  const { compilerOptions } = await getTypeScriptConfigurationCli(options)
-  return Boolean(compilerOptions.incremental || compilerOptions.composite)
 }
 
 export async function runTypeCheckCli({
@@ -49,7 +32,7 @@ export async function runTypeCheckCli({
    */
   onFirstOutput?: () => void
 }): Promise<TypeCheckResult> {
-  const incremental = await isIncremental({ baseDir, tsConfigPath, tscPath })
+  const incremental = isIncremental(tsConfigPath)
   const args = [
     '--project',
     tsConfigPath,
@@ -62,7 +45,8 @@ export async function runTypeCheckCli({
 
   if (incremental && cacheDir) {
     args.push(
-      // `--tsBuildInfoFile` is an error without it.
+      // `--tsBuildInfoFile` is an error without it, so pass it in case `tsc`
+      // reads the config differently than we do.
       '--incremental',
       '--tsBuildInfoFile',
       path.join(cacheDir, '.tsbuildinfo')

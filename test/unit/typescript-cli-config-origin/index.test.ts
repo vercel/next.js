@@ -151,6 +151,13 @@ describe('TypeScript CLI config metadata', () => {
         },
       },
       {
+        name: 'a path with backslashes',
+        files: {
+          'tsconfig.json': { extends: '.\\configs\\base.json' },
+          'configs/base.json': on,
+        },
+      },
+      {
         name: 'an empty extended config',
         files: {
           'tsconfig.json': { extends: './base.json', ...on },
@@ -184,8 +191,6 @@ describe('TypeScript CLI config metadata', () => {
 
       const options = loadTsConfigOptions(configPath)
 
-      expect(options.isIncomplete).toBeUndefined()
-
       const { compilerOptions = {} } = JSON.parse(
         execFileSync(
           process.execPath,
@@ -201,13 +206,6 @@ describe('TypeScript CLI config metadata', () => {
       expect(Boolean(options.incremental || options.composite)).toBe(
         Boolean(compilerOptions.incremental || compilerOptions.composite)
       )
-    })
-
-    it('is incomplete when an extended config is missing', () => {
-      const configPath = path.join(testDir, 'tsconfig.missing.json')
-      writeFileSync(configPath, JSON.stringify({ extends: './nope', ...on }))
-
-      expect(loadTsConfigOptions(configPath).isIncomplete).toBe(true)
     })
   })
 })

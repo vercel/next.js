@@ -12,11 +12,6 @@ export type RelevantCompilerOptions = {
   pathsBasePath?: string
   incremental?: boolean
   composite?: boolean
-  /**
-   * Set when an extended config wasn't found, so the other options may be
-   * wrong.
-   */
-  isIncomplete?: boolean
 }
 
 function resolveConfigDirValue(
@@ -81,6 +76,9 @@ function resolveExtends(
   extendsPath: string,
   currentConfigDir: string
 ): string | undefined {
+  // TypeScript accepts backslashes on every platform.
+  extendsPath = extendsPath.replace(/\\/g, '/')
+
   if (
     extendsPath.startsWith('./') ||
     extendsPath.startsWith('../') ||
@@ -121,7 +119,7 @@ function loadTsConfigOptionsRecursive(
   const resolvedPath = path.resolve(configPath)
 
   if (visited.has(resolvedPath) || !existsSync(resolvedPath)) {
-    return { isIncomplete: true }
+    return {}
   }
 
   const nextVisited = new Set(visited)
@@ -142,7 +140,7 @@ function loadTsConfigOptionsRecursive(
     for (const extendsPath of extendsList) {
       const parentConfigPath = resolveExtends(extendsPath, configDir)
       if (!parentConfigPath) {
-        mergedOptions.isIncomplete = true
+        // `tsc` reports this.
         continue
       }
       const parentOptions = loadTsConfigOptionsRecursive(
