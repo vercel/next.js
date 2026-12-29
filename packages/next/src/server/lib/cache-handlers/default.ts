@@ -216,7 +216,7 @@ export function createDefaultCacheHandler(maxSize: number): CacheHandler {
     },
 
     async updateTags(tags, durations) {
-      const now = Math.round(performance.timeOrigin + performance.now())
+      const now = performance.timeOrigin + performance.now()
       debug?.('updateTags', { tags, timestamp: now })
 
       for (const tag of tags) {
