@@ -1731,6 +1731,13 @@ impl Issue for AdjustedChunkingConfigIssue {
     }
 }
 
+/// Report a Module Federation configuration error without discarding other entrypoints.
+pub fn emit_invalid_module_federation_config(file_path: FileSystemPath, error: RcStr) {
+    InvalidModuleFederationConfigIssue { file_path, error }
+        .resolved_cell()
+        .emit();
+}
+
 #[turbo_tasks::value(shared)]
 struct InvalidModuleFederationConfigIssue {
     file_path: FileSystemPath,
@@ -2297,12 +2304,10 @@ impl NextConfig {
         Ok(match config.normalize() {
             Ok(config) => config,
             Err(error) => {
-                InvalidModuleFederationConfigIssue {
-                    file_path: project_path.join(&self.config_file_name)?,
-                    error: format!("{error:#}").into(),
-                }
-                .resolved_cell()
-                .emit();
+                emit_invalid_module_federation_config(
+                    project_path.join(&self.config_file_name)?,
+                    format!("{error:#}").into(),
+                );
                 // Keep the graph usable for reporting issues without enabling a
                 // partially validated federation configuration.
                 ModuleFederationConfig::default()

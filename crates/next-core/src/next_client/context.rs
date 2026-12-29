@@ -155,11 +155,11 @@ pub async fn get_client_resolve_options_context(
     next_config: Vc<NextConfig>,
     execution_context: Vc<ExecutionContext>,
 ) -> Result<Vc<ResolveOptionsContext>> {
-    let provider_resolve_options = if next_config
+    let federation = next_config
         .turbopack_module_federation(project_path.clone())
-        .await?
-        .remotes
-        .is_empty()
+        .await?;
+    let provider_resolve_options = if federation.remotes.is_empty()
+        && (federation.exposes.is_empty() || federation.shared.is_empty())
     {
         None
     } else {
