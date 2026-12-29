@@ -126,8 +126,10 @@ function loadTsConfigOptionsRecursive(
   nextVisited.add(resolvedPath)
 
   const configContent = readFileSync(resolvedPath, 'utf8')
-  // TypeScript treats an empty file like an empty object.
-  const config = CommentJson.parse(configContent.trim() || '{}')
+  // TypeScript treats a file that is empty, or only has comments, like an empty
+  // object.
+  const isEmpty = !configContent.replace(/\/\*[\s\S]*?\*\/|\/\/.*/g, '').trim()
+  const config = isEmpty ? {} : CommentJson.parse(configContent)
   const configDir = path.dirname(resolvedPath)
 
   let mergedOptions: RelevantCompilerOptions = {}
@@ -156,12 +158,12 @@ function loadTsConfigOptionsRecursive(
 
   // Carry `incremental`/`composite` through the extends chain. Assign whenever
   // the key is present (not just when truthy) so an explicit `false` in a child
-  // config correctly overrides an inherited `true`.
+  // config correctly overrides an inherited `true`. `null` unsets the option.
   if (Object.hasOwn(currentOptions, 'incremental')) {
-    mergedOptions.incremental = Boolean(currentOptions.incremental)
+    mergedOptions.incremental = currentOptions.incremental ?? undefined
   }
   if (Object.hasOwn(currentOptions, 'composite')) {
-    mergedOptions.composite = Boolean(currentOptions.composite)
+    mergedOptions.composite = currentOptions.composite ?? undefined
   }
 
   if (Object.hasOwn(currentOptions, 'paths')) {

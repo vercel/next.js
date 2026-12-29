@@ -165,6 +165,13 @@ describe('TypeScript CLI config metadata', () => {
         },
       },
       {
+        name: 'an extended config with only comments',
+        files: {
+          'tsconfig.json': { extends: './base.json', ...on },
+          'base.json': '// {\n/* "compilerOptions": {} } */\n',
+        },
+      },
+      {
         name: 'a package config next to a JavaScript file of the same name',
         files: {
           'tsconfig.json': { extends: 'pkg/base' },

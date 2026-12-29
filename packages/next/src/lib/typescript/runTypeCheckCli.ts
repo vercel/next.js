@@ -8,7 +8,9 @@ import { runTypeScriptCli } from './runTypeScriptCli'
 function isIncremental(tsConfigPath: string): boolean {
   try {
     const { incremental, composite } = loadTsConfigOptions(tsConfigPath)
-    return Boolean(incremental || composite)
+    // `composite` turns on `incremental` by default. It's an error to turn it off
+    // explicitly, which `tsc` only reports if we don't pass `--incremental`.
+    return Boolean(incremental ?? composite)
   } catch {
     // The config is invalid, which `tsc` reports when it checks the types.
     return false
