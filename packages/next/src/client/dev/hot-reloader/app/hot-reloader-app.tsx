@@ -31,10 +31,8 @@ import type { McpPageMetadataResponse } from '../../../../shared/lib/mcp-page-me
 import { useUntrackedPathname } from '../../../components/navigation-untracked'
 import reportHmrLatency from '../../report-hmr-latency'
 import { TurbopackHmr } from '../turbopack-hot-reloader-common'
-import {
-  publicAppRouterInstance,
-  type GlobalErrorState,
-} from '../../../components/app-router-instance'
+import type { GlobalErrorState } from '../../../components/app-router-instance'
+import { hmrRefresh } from './hmr-refresh'
 import { InvariantError } from '../../../../shared/lib/invariant-error'
 import { markErrorAsAlreadyLoggedOnServer } from '../../../../next-devtools/shared/forward-logs-shared'
 import { getOrCreateDebugChannelReadableWriterPair } from '../../debug-channel'
@@ -483,7 +481,7 @@ export function processMessage(
       }
 
       startTransition(() => {
-        publicAppRouterInstance.hmrRefresh()
+        hmrRefresh()
         dispatcher.onRefresh()
       })
 
@@ -511,7 +509,7 @@ export function processMessage(
       }
 
       startTransition(() => {
-        publicAppRouterInstance.hmrRefresh()
+        hmrRefresh()
         dispatcher.onRefresh()
       })
 
@@ -533,7 +531,7 @@ export function processMessage(
     case HMR_MESSAGE_SENT_TO_BROWSER.REMOVED_PAGE: {
       turbopackHmr?.onPageAddRemove()
       // TODO-APP: potentially only refresh if the currently viewed page was added/removed.
-      return publicAppRouterInstance.hmrRefresh()
+      return hmrRefresh()
     }
     case HMR_MESSAGE_SENT_TO_BROWSER.SERVER_ERROR: {
       const { errorJSON } = message

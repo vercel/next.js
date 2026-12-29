@@ -183,7 +183,6 @@ export function useRouter(): AppRouterInstance {
       back: router.back,
       forward: router.forward,
       refresh: router.refresh,
-      hmrRefresh: router.hmrRefresh,
       push: router.push,
       replace: router.replace,
       prefetch: router.prefetch,

@@ -11,14 +11,19 @@
 // reach. Only the browser copy ever runs.
 
 import { startTransition } from 'react'
-import { ACTION_SERVER_ACTION } from './components/router-reducer/router-reducer-types'
+import {
+  noopReducer,
+  type ServerActionAction,
+} from './components/router-reducer/router-reducer-types'
+import { serverActionReducer } from './components/router-reducer/reducers/server-action-reducer'
 import { dispatchAppRouterAction } from './components/use-action-queue'
 
 export async function callServer(actionId: string, actionArgs: any[]) {
   return new Promise((resolve, reject) => {
     startTransition(() => {
-      dispatchAppRouterAction({
-        type: ACTION_SERVER_ACTION,
+      dispatchAppRouterAction<ServerActionAction>({
+        reducer:
+          typeof window === 'undefined' ? noopReducer : serverActionReducer,
         actionId,
         actionArgs,
         resolve,

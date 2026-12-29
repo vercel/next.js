@@ -84,7 +84,7 @@ let checkedMissedTraversalBeforeReplay = false
 
 /**
  * Handles a popstate event (or one that was missed before hydration).
- * By default dispatches ACTION_RESTORE, however if the history entry was not
+ * By default restores the router state, however if the history entry was not
  * pushed/replaced by app-router it will reload the page.
  * That case can happen when the old router injected the history entry.
  */

@@ -25,7 +25,8 @@ import type {
 import type { LinkInstance } from './links'
 import type { RouterTransitionPrefetchIntent } from '../router-transition-types'
 
-// Keep in sync with the identical message in concurrent-call-server.ts, so
+// Keep in sync with the identical message in concurrent-call-server.ts and
+// dev/hot-reloader/app/hmr-refresh.ts, so
 // all unimplemented behavior shares a single error (and error code).
 function notImplemented(): never {
   throw new Error(
@@ -72,11 +73,6 @@ export function restore(
 }
 
 export function refresh(): void {
-  notImplemented()
-}
-
-// Development only.
-export function hmrRefresh(): void {
   notImplemented()
 }
 
