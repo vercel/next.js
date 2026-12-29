@@ -14,20 +14,22 @@
 
 import { addTransitionType, startTransition } from 'react'
 import {
-  ACTION_HMR_REFRESH,
-  ACTION_NAVIGATE,
-  ACTION_REFRESH,
-  ACTION_RESTORE,
   type AppHistoryState,
   type AppRouterState,
   type NavigateAction,
   type PreparedNavigationRecord,
+  type RefreshAction,
+  type RestoreAction,
+  noopReducer,
   ScrollBehavior,
 } from './router-reducer/router-reducer-types'
 import type {
   NavigateOptions,
   PreparedNavigation,
 } from '../../shared/lib/app-router-context.shared-runtime'
+import { navigateReducer } from './router-reducer/reducers/navigate-reducer'
+import { refreshReducer } from './router-reducer/reducers/refresh-reducer'
+import { restoreReducer } from './router-reducer/reducers/restore-reducer'
 import { dispatchAppRouterAction } from './use-action-queue'
 import { getCurrentAppRouterState } from './app-router-instance'
 import { setLinkForCurrentNavigation, type LinkInstance } from './links'
@@ -36,7 +38,6 @@ import { startRouterTransition } from './router-transition'
 import { addBasePath } from '../add-base-path'
 import { isExternalURL } from './app-router-utils'
 import { isJavaScriptURLString } from '../lib/javascript-url'
-import { resetKnownRoutes } from './segment-cache/optimistic-routes'
 import { navigate as navigateAppRouterState } from './app-router-state'
 import { FreshnessPolicy } from './render-tree'
 import { getBFCacheVersion } from './segment-cache/bfcache'
@@ -110,8 +111,9 @@ function dispatchNavigation(
       prefetchIntent
     )
 
-    dispatchAppRouterAction({
-      type: ACTION_NAVIGATE,
+    dispatchAppRouterAction<NavigateAction>({
+      reducer: typeof window === 'undefined' ? noopReducer : navigateReducer,
+      interruptsPending: true,
       url,
       isExternalUrl: isExternalURL(url),
       locationSearch: location.search,
@@ -291,8 +293,10 @@ export function restore(
   historyState: AppHistoryState | undefined
 ): void {
   startTransition(() => {
-    dispatchAppRouterAction({
-      type: ACTION_RESTORE,
+    dispatchAppRouterAction<RestoreAction>({
+      reducer: typeof window === 'undefined' ? noopReducer : restoreReducer,
+      interruptsPending: true,
+      skipsPendingState: true,
       url,
       historyState,
     })
@@ -301,40 +305,8 @@ export function restore(
 
 export function refresh(): void {
   startTransition(() => {
-    dispatchAppRouterAction({
-      type: ACTION_REFRESH,
+    dispatchAppRouterAction<RefreshAction>({
+      reducer: typeof window === 'undefined' ? noopReducer : refreshReducer,
     })
   })
-}
-
-// Tracks the newest HMR refresh generation so that a newer refresh can abort
-// the request of the one it supersedes. Development only.
-let activeHmrRefreshController: AbortController | null = null
-
-// Development only.
-export function hmrRefresh(): void {
-  if (process.env.NODE_ENV !== 'development') {
-    throw new Error(
-      'hmrRefresh can only be used in development mode. Please use refresh instead.'
-    )
-  } else {
-    // Reset the known routes table so that route predictions are cleared
-    // when routes change during development.
-    resetKnownRoutes()
-    let signal: AbortSignal | undefined
-    if (process.env.__NEXT_SERVER_COMPONENTS_HMR_CANCELLATION) {
-      // Abort the superseded generation before scheduling the new one, so its
-      // request is torn down as early as possible. Halting (not rejecting)
-      // makes the abort safe regardless of order.
-      activeHmrRefreshController?.abort()
-      activeHmrRefreshController = new AbortController()
-      signal = activeHmrRefreshController.signal
-    }
-    startTransition(() => {
-      dispatchAppRouterAction({
-        type: ACTION_HMR_REFRESH,
-        signal,
-      })
-    })
-  }
 }

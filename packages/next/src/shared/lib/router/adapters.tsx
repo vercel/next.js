@@ -22,7 +22,6 @@ export function adaptForAppRouterInstance(
     refresh() {
       pagesRouter.reload()
     },
-    hmrRefresh() {},
     push(href, { scroll } = {}) {
       void pagesRouter.push(href, undefined, { scroll })
     },

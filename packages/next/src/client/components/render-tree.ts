@@ -12,9 +12,10 @@ import { createHrefFromUrl } from './router-reducer/create-href-from-url'
 import { fetchServerResponse } from './router-reducer/fetch-server-response'
 import { dispatchAppRouterAction } from './use-action-queue'
 import {
-  ACTION_SERVER_PATCH,
+  noopReducer,
   type ServerPatchAction,
 } from './router-reducer/router-reducer-types'
+import { serverPatchReducer } from './router-reducer/reducers/server-patch-reducer'
 import { isNavigatingToNewRootLayout } from './router-reducer/is-navigating-to-new-root-layout'
 import { getLastCommittedTree } from './router-reducer/reducers/committed-state'
 import {
@@ -1822,7 +1823,7 @@ function dispatchRetryDueToTreeMismatch(
       : 'replace'
 
   const retryAction: ServerPatchAction = {
-    type: ACTION_SERVER_PATCH,
+    reducer: typeof window === 'undefined' ? noopReducer : serverPatchReducer,
     previousTree: baseTree,
     url: retryUrl,
     nextUrl: retryNextUrl,
