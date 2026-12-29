@@ -15,6 +15,8 @@ import type {
 import type { DevToolsConfig } from '../../next-devtools/dev-overlay/shared'
 import type {
   RequestInsightDelta,
+  RequestInsightWindowDelta,
+  RequestInsightsWindowSnapshot,
   RequestInsightsSnapshot,
 } from '../../shared/lib/request-insights'
 import type { ReactDebugChannelForBrowser } from './debug-channel'
@@ -47,6 +49,7 @@ export const enum HMR_MESSAGE_SENT_TO_BROWSER {
   RUNTIME_ERRORS = 'runtimeErrors',
   REQUEST_PAGE_METADATA = 'requestPageMetadata',
   REQUEST_INSIGHTS_UPDATE = 'requestInsightsUpdate',
+  REQUEST_INSIGHTS_WINDOW_UPDATE = 'requestInsightsWindowUpdate',
 
   // Binary messages:
   REACT_DEBUG_CHUNK = 0,
@@ -95,7 +98,7 @@ export interface SyncMessage {
   debug?: DebugInfo
   devIndicator: DevIndicatorServerState
   devToolsConfig?: DevToolsConfig
-  requestInsights?: RequestInsightsSnapshot
+  requestInsights?: RequestInsightsSnapshot | RequestInsightsWindowSnapshot
 }
 
 export interface BuiltMessage {
@@ -267,6 +270,11 @@ export interface RequestInsightsUpdateMessage {
   insight: RequestInsightDelta
 }
 
+export interface RequestInsightsWindowUpdateMessage {
+  type: HMR_MESSAGE_SENT_TO_BROWSER.REQUEST_INSIGHTS_WINDOW_UPDATE
+  insight: RequestInsightWindowDelta
+}
+
 export interface VulnerabilityInsightMessage {
   type: HMR_MESSAGE_SENT_TO_BROWSER.VULNERABILITY_INSIGHT
   hasVulnerabilityInsight: boolean
@@ -308,6 +316,7 @@ export type HmrMessageSentToBrowser =
   | RequestPageMetadataMessage
   | CacheIndicatorMessage
   | RequestInsightsUpdateMessage
+  | RequestInsightsWindowUpdateMessage
   | VulnerabilityInsightMessage
   | VersionInfoMessage
 
