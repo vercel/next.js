@@ -49,7 +49,7 @@ describe('next check lint', () => {
     const { code, cliOutput } = await next.runCommand(['check', 'lint'])
 
     expect(cliOutput).toMatch(
-      /lint +1 error, a React or Next\.js rule turned off in 1 place\./
+      /lint +1 error, a React or Next\.js rule turned off in 1 place in the project\./
     )
     expect(cliOutput).toContain('Error: app/page.js:10')
     expect(cliOutput).toContain('(no-var)')

@@ -18,6 +18,8 @@ export type BrowserPage = Awaited<ReturnType<Browser['openPage']>>
 // document, before what it shows is taken as final.
 const QUIET_MS = 500
 const SETTLE_TIMEOUT_MS = 10_000
+/** How often a page that waits for nothing can be seen changing. */
+const RESTLESS_LOOKS = 30
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -32,8 +34,9 @@ export function launchBrowser(executable: string) {
       '--no-first-run',
       '--no-default-browser-check',
       '--disable-gpu',
-      // Several pages load at once, and each has to paint as if it was the one
-      // in front: a page in the background shows nothing and moves nothing.
+      // While a computer's display is off, some versions of Chromium stop
+      // drawing after one frame: nothing would be seen to move.
+      '--disable-frame-rate-limit',
       '--use-mock-keychain',
       '--password-store=basic',
       '--user-data-dir=' + profile,
@@ -336,15 +339,22 @@ export function launchBrowser(executable: string) {
             // not reached the network yet.
             lastRequest = Date.now()
             const deadline = Date.now() + timeout
+            let looks = 0
             while (Date.now() < deadline) {
               if (failure) throw failure
               await sleep(100)
-              if (open.size > 0 || Date.now() - lastRequest < QUIET_MS) continue
+              if (open.size > 0 || Date.now() - lastRequest < QUIET_MS) {
+                looks = 0
+                continue
+              }
               // A document that is being replaced has no context to run in.
               const quiet = await evaluate<number>(
                 `document.readyState === 'complete' ? performance.now() - (window.__nextCheckChanged ?? 0) : 0`
               ).catch(() => 0)
               if (quiet >= QUIET_MS) return true
+              // Nothing more arrives, and the page still changes: an animation
+              // or a counter, which waiting does not end.
+              if (++looks >= RESTLESS_LOOKS) return false
             }
             return false
           },

@@ -45,15 +45,17 @@ const ELEMENTS_SHOWN = 3
  * paint, so a plain load shows no movement that a visitor would see. With
  * Cache Components the load is held at what is prerendered, and then released.
  *
- * `settled` is false when the page was still changing when this stopped looking:
- * what moves after that is not in the result.
+ * `settled` is false when the page was still changing when this stopped looking,
+ * or what was held back never came: what moves after that is not in the result.
  */
 export async function checkLayout(
   browser: Browser,
   url: URL,
   width: number,
   hold: boolean,
-  distDir: string
+  distDir: string,
+  /** Waits for its turn to request the page. */
+  inTurn: (open: () => Promise<boolean>) => Promise<boolean>
 ): Promise<{ moved: Moved[]; settled: boolean }> {
   const page = await browser.openPage({
     width,
@@ -62,13 +64,24 @@ export async function checkLayout(
   try {
     await page.addScript(`(${trackMovement})()`)
     if (hold) await page.hold(url.hostname)
-    await page.navigate(url)
-    let settled = await page.settled()
+    let settled = await inTurn(async () => {
+      await page.navigate(url)
+      return page.settled()
+    })
     if (hold) {
       await page.evaluate('window.__nextCheckLayout.hold()')
       await page.release()
-      settled = await page.settled()
+      settled =
+        (await page.settled()) &&
+        // Undefined where the visitor was sent on to another page.
+        !(await page.evaluate<boolean | undefined>(
+          'window.__nextCheckLayout?.waiting()'
+        ))
     }
+    // Movement is only recorded for what is drawn.
+    settled &&= await page.evaluate<boolean>(
+      `performance.getEntriesByType('paint').length > 0 || !document.body?.innerText`
+    )
     // A page can send its visitor on to another origin. What moves there is not
     // this application's, and its files are not looked up.
     const shifts = await page.evaluate<Shift[]>(
@@ -450,14 +463,27 @@ function trackMovement() {
     return found
   }
 
-  /** What came in the place of a fallback, now. */
-  function contentOf({ fiber, index, parent }: Boundary): Node[] {
+  /** The fiber that a boundary has now. */
+  function current({ fiber, index, parent }: Boundary): Fiber | undefined {
     const now = boundariesIn(parent)
     // The response can replace a boundary with one in the same place.
-    const boundary =
+    return (
       now.find((each) => each === fiber || each === fiber.alternate) ??
       now[index]
+    )
+  }
+
+  /** What came in the place of a fallback, now. */
+  function contentOf(recorded: Boundary): Node[] {
+    const boundary = current(recorded)
     return boundary && !boundary.memoizedState ? nodesOf(boundary.child) : []
+  }
+
+  /** Whether something that was held back is still not there. */
+  function waiting() {
+    return (boundaries ?? []).some((boundary) =>
+      Boolean(current(boundary)?.memoizedState)
+    )
   }
 
   const isIn = (element: Element, nodes: Node[]) =>
@@ -596,6 +622,7 @@ function trackMovement() {
   Object.assign(window, {
     __nextCheckLayout: {
       hold,
+      waiting,
       moved: () =>
         [...moved]
           // What moves away and comes back moves twice for a visitor.
