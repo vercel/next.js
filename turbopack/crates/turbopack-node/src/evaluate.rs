@@ -257,6 +257,10 @@ impl EvaluatePool {
     pub(crate) fn pre_warm(&self) {
         self.pool.pre_warm()
     }
+
+    fn stopped_description(&self) -> &'static str {
+        self.pool.stopped_description()
+    }
 }
 
 #[async_trait::async_trait]
@@ -270,6 +274,9 @@ pub(crate) trait EvaluateOperation: Send + Sync {
     /// If a worker request comes in while this is still initializing, it should wait on the bootup
     /// semaphore and will resume when the worker is ready.
     fn pre_warm(&self);
+    /// Describes, in issues, that the pool's runtime stopped before it sent a response, e.g.
+    /// "Node.js worker thread exited".
+    fn stopped_description(&self) -> &'static str;
 }
 
 #[async_trait::async_trait]
@@ -545,7 +552,7 @@ pub(crate) trait EvaluateContext {
 
     /// Optional human-readable prefix describing *what was being evaluated*,
     /// included verbatim in the message of the synthetic [`StructuredError`]
-    /// emitted when the Node.js subprocess crashes mid-evaluation. For
+    /// emitted when the Node.js process or worker thread stops mid-evaluation. For
     /// webpack-loader evaluations this is the loader chain ("loaders
     /// [foo, bar]"). The default returns `None`.
     fn crash_context_prefix(&self) -> Option<RcStr> {
@@ -761,7 +768,13 @@ async fn emit_crash<T: EvaluateContext>(
     pool: &EvaluatePool,
     reason: &str,
 ) -> Result<()> {
-    emit_stopped(evaluate_context, pool, "Node.js subprocess crashed", reason).await
+    let runtime = pool.stopped_description();
+    let message = match evaluate_context.crash_context_prefix() {
+        Some(prefix) => format!("{runtime} while evaluating {prefix}: {reason}"),
+        None => format!("{runtime} while evaluating: {reason}"),
+    };
+    let synthetic = StructuredError::from_message("Error".to_string(), message);
+    evaluate_context.emit_error(synthetic, pool).await
 }
 
 /// Reports an operation whose Node.js subprocess crashed or whose worker thread exited (or that
@@ -773,34 +786,7 @@ async fn emit_operation_failure<T: EvaluateContext>(
     err: &anyhow::Error,
     pool: &EvaluatePool,
 ) -> Result<()> {
-    let runtime = if WorkerExitedError::is_in(err) {
-        "Node.js worker thread exited"
-    } else {
-        "Node.js subprocess crashed"
-    };
-    emit_stopped(
-        evaluate_context,
-        pool,
-        runtime,
-        &PrettyPrintError(err).to_string(),
-    )
-    .await
-}
-
-/// Emits the issue for [`emit_crash`] and [`emit_operation_failure`]: `{runtime} while evaluating
-/// …: {reason}`.
-async fn emit_stopped<T: EvaluateContext>(
-    evaluate_context: &T,
-    pool: &EvaluatePool,
-    runtime: &str,
-    reason: &str,
-) -> Result<()> {
-    let message = match evaluate_context.crash_context_prefix() {
-        Some(prefix) => format!("{runtime} while evaluating {prefix}: {reason}"),
-        None => format!("{runtime} while evaluating: {reason}"),
-    };
-    let synthetic = StructuredError::from_message("Error".to_string(), message);
-    evaluate_context.emit_error(synthetic, pool).await
+    emit_crash(evaluate_context, pool, &PrettyPrintError(err).to_string()).await
 }
 
 /// The outcome of [`send_reply`].

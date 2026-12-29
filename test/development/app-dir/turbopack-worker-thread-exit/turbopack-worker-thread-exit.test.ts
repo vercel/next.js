@@ -47,6 +47,10 @@ describe('turbopack worker thread exit', () => {
     expect(next.cliOutput).toContain(
       'process.exit(0) was called in a Node.js worker thread'
     )
+    expect(next.cliOutput).toContain(
+      'Node.js worker thread exited while evaluating'
+    )
+    expect(next.cliOutput).not.toContain('Node.js subprocess crashed')
 
     // The next loader task runs on a healthy worker.
     await next.patchFile('exit.probe', 'recovered')
