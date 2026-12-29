@@ -1893,6 +1893,12 @@ export async function copy_vendor_react(task_) {
       join(dirname(require.resolve('react-is-builtin/package.json')), '**/*')
     )
     .target('src/compiled/react-is')
+
+  // Generate pure-ESM, tree-shakeable client production bundles for vendored React & Flight packages.
+  require('child_process').execSync(
+    `node ${join(__dirname, '../../scripts/optimize-compiled-react.mjs')}`,
+    { stdio: 'inherit' }
+  )
 }
 
 export async function ncc_rsc_poison_packages(task, opts) {

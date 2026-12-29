@@ -158,6 +158,15 @@ pub async fn get_next_client_import_map(
         request_to_import_mapping(project_path.clone(), rcstr!("next/dist/api/image")),
     );
 
+    insert_wildcard_alias_map(
+        &mut import_map,
+        project_path.clone(),
+        fxindexmap! {
+            rcstr!("next/dist/client/") => rcstr!("next/dist/esm/client/*"),
+            rcstr!("next/dist/shared/") => rcstr!("next/dist/esm/shared/*"),
+        },
+    );
+
     insert_next_shared_aliases(
         &mut import_map,
         project_path.clone(),
@@ -196,7 +205,7 @@ pub async fn get_next_client_import_map(
             );
         }
         ClientContextType::App { app_dir } => {
-            let react_channel = if *next_config.use_react_experimental().await? {
+            let react_channel = if *next_config.use_react_experimental_client().await? {
                 "-experimental"
             } else {
                 ""

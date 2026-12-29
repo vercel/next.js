@@ -1,0 +1,16 @@
+import { __DOM_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE as _p___DOM_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE, browser as _p_browser, createPortal as _p_createPortal, flushSync as _p_flushSync, preconnect as _p_preconnect, prefetchDNS as _p_prefetchDNS, preinit as _p_preinit, preinitModule as _p_preinitModule, preload as _p_preload, preloadModule as _p_preloadModule, requestFormReset as _p_requestFormReset, unstable_batchedUpdates as _p_unstable_batchedUpdates, useFormStatus as _p_useFormStatus, version as _p_version } from "./react-dom-core.production.mjs";
+import * as _dev from "../cjs/react-dom.development.js";
+export var __DOM_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE = process.env.NODE_ENV === "production" ? _p___DOM_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE : _dev.__DOM_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE;
+export var browser = process.env.NODE_ENV === "production" ? _p_browser : _dev.browser;
+export var createPortal = process.env.NODE_ENV === "production" ? _p_createPortal : _dev.createPortal;
+export var flushSync = process.env.NODE_ENV === "production" ? _p_flushSync : _dev.flushSync;
+export var preconnect = process.env.NODE_ENV === "production" ? _p_preconnect : _dev.preconnect;
+export var prefetchDNS = process.env.NODE_ENV === "production" ? _p_prefetchDNS : _dev.prefetchDNS;
+export var preinit = process.env.NODE_ENV === "production" ? _p_preinit : _dev.preinit;
+export var preinitModule = process.env.NODE_ENV === "production" ? _p_preinitModule : _dev.preinitModule;
+export var preload = process.env.NODE_ENV === "production" ? _p_preload : _dev.preload;
+export var preloadModule = process.env.NODE_ENV === "production" ? _p_preloadModule : _dev.preloadModule;
+export var requestFormReset = process.env.NODE_ENV === "production" ? _p_requestFormReset : _dev.requestFormReset;
+export var unstable_batchedUpdates = process.env.NODE_ENV === "production" ? _p_unstable_batchedUpdates : _dev.unstable_batchedUpdates;
+export var useFormStatus = process.env.NODE_ENV === "production" ? _p_useFormStatus : _dev.useFormStatus;
+export var version = process.env.NODE_ENV === "production" ? _p_version : _dev.version;

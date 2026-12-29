@@ -5,11 +5,17 @@
   "exports": {
     ".": {
       "react-server": "./react.react-server.js",
+      "browser": {
+        "production": "./esm/react.production.mjs"
+      },
       "default": "./index.js"
     },
     "./package.json": "./package.json",
     "./jsx-runtime": {
       "react-server": "./jsx-runtime.react-server.js",
+      "browser": {
+        "production": "./esm/react-jsx-runtime.production.mjs"
+      },
       "default": "./jsx-runtime.js"
     },
     "./jsx-dev-runtime": {
@@ -20,5 +26,12 @@
       "react-server": "./compiler-runtime.js",
       "default": "./compiler-runtime.js"
     }
+  },
+  "sideEffects": false,
+  "browser": {
+    "./index.js": "./esm/react.browser.mjs",
+    "./jsx-runtime.js": "./esm/react-jsx-runtime.browser.mjs",
+    "./cjs/react.production.js": "./esm/react.production.mjs",
+    "./cjs/react-jsx-runtime.production.js": "./esm/react-jsx-runtime.production.mjs"
   }
 }

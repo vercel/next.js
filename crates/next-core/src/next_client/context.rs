@@ -835,7 +835,7 @@ pub async fn get_client_runtime_entries(
         runtime_entries.push(
             RuntimeEntry::Request(
                 Request::parse(Pattern::Constant(rcstr!(
-                    "next/dist/client/app-next-turbopack.js"
+                    "next/dist/esm/client/app-next-turbopack.js"
                 )))
                 .to_resolved()
                 .await?,

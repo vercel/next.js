@@ -10,10 +10,18 @@
       "worker": "./client.edge.js",
       "node": "./client.node.js",
       "edge-light": "./client.edge.js",
-      "browser": "./client.browser.js",
+      "browser": {
+        "production": "./esm/client.browser.production.mjs",
+        "default": "./client.browser.js"
+      },
       "default": "./client.browser.js"
     },
-    "./client.browser": "./client.browser.js",
+    "./client.browser": {
+      "browser": {
+        "production": "./esm/client.browser.production.mjs"
+      },
+      "default": "./client.browser.js"
+    },
     "./client.edge": "./client.edge.js",
     "./client.node": "./client.node.js",
     "./server": {
@@ -42,7 +50,14 @@
     "./static.browser": "./static.browser.js",
     "./static.edge": "./static.edge.js",
     "./static.node": "./static.node.js",
-    "./package.json": "./package.json"
+    "./package.json": "./package.json",
+    "./client-reply": {
+      "browser": {
+        "production": "./esm/client-reply.browser.production.mjs",
+        "default": "./client-reply.browser.js"
+      },
+      "default": "./client-reply.browser.js"
+    }
   },
   "dependencies": {
     "acorn-loose": "^8.3.0",
@@ -51,5 +66,13 @@
   "peerDependencies": {
     "react": "19.3.0-canary-a1612768-20261130",
     "react-dom": "19.3.0-canary-a1612768-20261130"
+  },
+  "sideEffects": false,
+  "browser": {
+    "./client.js": "./esm/client.browser.mjs",
+    "./client.browser.js": "./esm/client.browser.mjs",
+    "./client-reply.js": "./esm/client-reply.browser.mjs",
+    "./client-reply.browser.js": "./esm/client-reply.browser.mjs",
+    "./cjs/react-server-dom-turbopack-client.browser.production.js": "./esm/client.browser.production.mjs"
   }
 }

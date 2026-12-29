@@ -5,10 +5,16 @@
   "exports": {
     ".": {
       "react-server": "./react-dom.react-server.js",
+      "browser": {
+        "production": "./esm/react-dom.production.mjs"
+      },
       "default": "./index.js"
     },
     "./client": {
       "react-server": "./client.react-server.js",
+      "browser": {
+        "production": "./esm/react-dom-client.production.mjs"
+      },
       "default": "./client.js"
     },
     "./server": {
@@ -65,7 +71,8 @@
       "default": "./profiling.js"
     },
     "./test-utils": "./test-utils.js",
-    "./package.json": "./package.json"
+    "./package.json": "./package.json",
+    "./esm/*": "./esm/*"
   },
   "dependencies": {
     "scheduler": "0.28.0-canary-a1612768-20261130"
@@ -75,6 +82,11 @@
   },
   "browser": {
     "./server.js": "./server.browser.js",
-    "./static.js": "./static.browser.js"
-  }
+    "./static.js": "./static.browser.js",
+    "./cjs/react-dom.production.js": "./esm/react-dom.production.mjs",
+    "./cjs/react-dom-client.production.js": "./esm/react-dom-client.production.mjs",
+    "./index.js": "./esm/react-dom.browser.mjs",
+    "./client.js": "./esm/react-dom-client.browser.mjs"
+  },
+  "sideEffects": false
 }

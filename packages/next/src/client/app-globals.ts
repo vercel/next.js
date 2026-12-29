@@ -1,5 +1,5 @@
 // imports polyfill from `@next/polyfill-module` after build.
-import '../build/polyfills/polyfill-module'
+import 'next/dist/build/polyfills/polyfill-module'
 
 // Only set up devtools for the dev server.
 if (process.env.__NEXT_DEV_SERVER) {

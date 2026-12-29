@@ -1,4 +1,19 @@
 {
   "name": "scheduler-builtin",
-  "version": "0.28.0-canary-a1612768-20261130"
+  "version": "0.28.0-canary-a1612768-20261130",
+  "sideEffects": false,
+  "main": "index.js",
+  "exports": {
+    ".": {
+      "browser": {
+        "production": "./esm/scheduler.production.mjs"
+      },
+      "default": "./index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "browser": {
+    "./index.js": "./esm/scheduler.browser.mjs",
+    "./cjs/scheduler.production.js": "./esm/scheduler.production.mjs"
+  }
 }

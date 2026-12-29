@@ -1,10 +1,12 @@
 import type { Dispatch } from 'react'
-import React, {
+import type React from 'react'
+import {
   startTransition,
   use,
   useEffect,
   useMemo,
   useOptimistic,
+  useState,
 } from 'react'
 import { isThenable } from '../../shared/lib/is-thenable'
 import type { AppRouterActionQueue } from './app-router-instance'
@@ -92,7 +94,7 @@ const promisesWithDebugInfo: WeakMap<
 export function useActionQueue(
   actionQueue: AppRouterActionQueue
 ): AppRouterState {
-  const [canonicalState, setState] = React.useState<ReducerState>(
+  const [canonicalState, setState] = useState<ReducerState>(
     actionQueue.state
   )
 

@@ -1,0 +1,18 @@
+import { unstable_now as _p_unstable_now, unstable_IdlePriority as _p_unstable_IdlePriority, unstable_ImmediatePriority as _p_unstable_ImmediatePriority, unstable_LowPriority as _p_unstable_LowPriority, unstable_NormalPriority as _p_unstable_NormalPriority, unstable_Profiling as _p_unstable_Profiling, unstable_UserBlockingPriority as _p_unstable_UserBlockingPriority, unstable_cancelCallback as _p_unstable_cancelCallback, unstable_forceFrameRate as _p_unstable_forceFrameRate, unstable_getCurrentPriorityLevel as _p_unstable_getCurrentPriorityLevel, unstable_next as _p_unstable_next, unstable_requestPaint as _p_unstable_requestPaint, unstable_runWithPriority as _p_unstable_runWithPriority, unstable_scheduleCallback as _p_unstable_scheduleCallback, unstable_shouldYield as _p_unstable_shouldYield, unstable_wrapCallback as _p_unstable_wrapCallback } from "./scheduler.production.mjs";
+import * as _dev from "../cjs/scheduler.development.js";
+export var unstable_now = process.env.NODE_ENV === "production" ? _p_unstable_now : _dev.unstable_now;
+export var unstable_IdlePriority = process.env.NODE_ENV === "production" ? _p_unstable_IdlePriority : _dev.unstable_IdlePriority;
+export var unstable_ImmediatePriority = process.env.NODE_ENV === "production" ? _p_unstable_ImmediatePriority : _dev.unstable_ImmediatePriority;
+export var unstable_LowPriority = process.env.NODE_ENV === "production" ? _p_unstable_LowPriority : _dev.unstable_LowPriority;
+export var unstable_NormalPriority = process.env.NODE_ENV === "production" ? _p_unstable_NormalPriority : _dev.unstable_NormalPriority;
+export var unstable_Profiling = process.env.NODE_ENV === "production" ? _p_unstable_Profiling : _dev.unstable_Profiling;
+export var unstable_UserBlockingPriority = process.env.NODE_ENV === "production" ? _p_unstable_UserBlockingPriority : _dev.unstable_UserBlockingPriority;
+export var unstable_cancelCallback = process.env.NODE_ENV === "production" ? _p_unstable_cancelCallback : _dev.unstable_cancelCallback;
+export var unstable_forceFrameRate = process.env.NODE_ENV === "production" ? _p_unstable_forceFrameRate : _dev.unstable_forceFrameRate;
+export var unstable_getCurrentPriorityLevel = process.env.NODE_ENV === "production" ? _p_unstable_getCurrentPriorityLevel : _dev.unstable_getCurrentPriorityLevel;
+export var unstable_next = process.env.NODE_ENV === "production" ? _p_unstable_next : _dev.unstable_next;
+export var unstable_requestPaint = process.env.NODE_ENV === "production" ? _p_unstable_requestPaint : _dev.unstable_requestPaint;
+export var unstable_runWithPriority = process.env.NODE_ENV === "production" ? _p_unstable_runWithPriority : _dev.unstable_runWithPriority;
+export var unstable_scheduleCallback = process.env.NODE_ENV === "production" ? _p_unstable_scheduleCallback : _dev.unstable_scheduleCallback;
+export var unstable_shouldYield = process.env.NODE_ENV === "production" ? _p_unstable_shouldYield : _dev.unstable_shouldYield;
+export var unstable_wrapCallback = process.env.NODE_ENV === "production" ? _p_unstable_wrapCallback : _dev.unstable_wrapCallback;
