@@ -13,8 +13,11 @@ export function getRequestDisplayUrl(request: RequestIdentity): string {
 }
 
 export function getRequestInsightAgentPrompt(
-  request: Pick<RequestInsight, 'requestId'>
+  request: Pick<RequestInsight, 'requestId' | 'kind'>
 ): string {
+  if (request.kind === 'background') {
+    return `Inspect background activity ${request.requestId} with the get_request_insights MCP tool. Explain where startup, compilation, or HMR time was spent using its span timeline.`
+  }
   return `Inspect Request Insights request ${request.requestId} with the get_request_insights MCP tool. Focus only on its server fetches. Trace slow, failed, or uncached fetches back to the application code, fix the underlying issue, and verify the request again in Request Insights.`
 }
 

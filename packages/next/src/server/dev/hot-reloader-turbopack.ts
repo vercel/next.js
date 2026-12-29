@@ -1,3 +1,7 @@
+import { trace } from '../../trace'
+import { startCompilePathSpan, type CompileOutcome } from './compile-trace'
+import { beginDevActivity } from '../lib/trace/dev-activity'
+import { normalizeSpanStoreAttributes } from '../lib/trace/span-attributes'
 import type { Socket } from 'net'
 import { mkdir } from 'fs/promises'
 import { realpathSync } from 'fs'
@@ -63,8 +67,6 @@ import {
   clearModuleContext,
 } from '../lib/render-server'
 import { denormalizePagePath } from '../../shared/lib/page-path/denormalize-page-path'
-import { trace, type Span } from '../../trace'
-import { formatCompileTrigger } from '../../shared/lib/format-compile-trigger'
 import {
   AssetMapper,
   type ChangeSubscriptions,
@@ -555,11 +557,14 @@ export async function createHotReloaderTurbopack(
     require('../lib/install-code-frame') as typeof import('../lib/install-code-frame')
   installCodeFrameSupport()
 
-  let compileSpan: Span | undefined
-  function stopCompileSpan() {
-    const span = compileSpan
-    compileSpan = undefined
-    span?.stop()
+  let finishCompileSpan: ReturnType<typeof startCompilePathSpan> | undefined
+  let batchFailed = false
+  function stopCompileSpan(outcome: CompileOutcome) {
+    const finish = finishCompileSpan
+    finishCompileSpan = undefined
+    const finalOutcome = batchFailed ? 'error' : outcome
+    batchFailed = false
+    finish?.(finalOutcome)
   }
 
   const building = new Set<object>()
@@ -567,7 +572,7 @@ export async function createHotReloaderTurbopack(
   opts.onDevServerCleanup?.(async () => {
     isShuttingDown = true
     building.clear()
-    stopCompileSpan()
+    stopCompileSpan('interrupted')
     setBundlerFindSourceMapImplementation(() => undefined)
     setBundlerFindSourceMapURLImplementation(() => null)
     if (process.env.__NEXT_DEV_WAIT_FOR_TURBOPACK_SHUTDOWN === '1') {
@@ -913,9 +918,7 @@ export async function createHotReloaderTurbopack(
     building.add(build)
     if (isFirst) {
       if (id && id !== 'initial') {
-        compileSpan = trace('compile-path', undefined, {
-          trigger: formatCompileTrigger(id),
-        })
+        finishCompileSpan = startCompilePathSpan(id)
       }
       consoleStore.setState(
         {
@@ -929,8 +932,9 @@ export async function createHotReloaderTurbopack(
     return function finishBuilding(succeeded) {
       if (!building.delete(build)) return
       if (succeeded) readyIds.add(id)
+      else batchFailed = true
       if (building.size === 0) {
-        stopCompileSpan()
+        stopCompileSpan('ok')
         hmrEventHappened = false
         consoleStore.setState(
           {
@@ -2053,18 +2057,27 @@ export async function createHotReloaderTurbopack(
               )
               break
             }
-            case 'client-hmr-latency': // { id, startTime, endTime, page, updatedModules, isPageHidden }
+            case 'client-hmr-latency': {
+              const start = msToNs(parsedData.startTime)
+              const end = msToNs(parsedData.endTime)
+              const attributes = {
+                updatedModules: parsedData.updatedModules,
+                page: parsedData.page,
+                isPageHidden: parsedData.isPageHidden,
+              }
               hotReloaderSpan.manualTraceChild(
                 parsedData.event,
-                msToNs(parsedData.startTime),
-                msToNs(parsedData.endTime),
-                {
-                  updatedModules: parsedData.updatedModules,
-                  page: parsedData.page,
-                  isPageHidden: parsedData.isPageHidden,
-                }
+                start,
+                end,
+                attributes
               )
+              beginDevActivity('client-hmr-latency', {
+                attributes: normalizeSpanStoreAttributes(attributes),
+                standalone: true,
+                startTime: Number(start) / 1e6,
+              })?.finish('ok', Number(end) / 1e6)
               break
+            }
 
             case 'client-error': // { errorCount, clientId }
             case 'client-warning': // { warningCount, clientId }

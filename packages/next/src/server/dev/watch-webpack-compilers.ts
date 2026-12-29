@@ -7,8 +7,7 @@ import { COMPILER_NAMES } from '../../shared/lib/constants'
 import type { CompilerNameValues } from '../../shared/lib/constants'
 import formatWebpackMessages from '../../shared/lib/format-webpack-messages'
 import { teardownTraceSubscriber } from '../../build/swc'
-import { formatCompileTrigger } from '../../shared/lib/format-compile-trigger'
-import { trace, type Span } from '../../trace'
+import { startCompilePathSpan, type CompileOutcome } from './compile-trace'
 
 const compilerNames = [
   COMPILER_NAMES.client,
@@ -30,7 +29,8 @@ export function watchCompilers(
   server: webpack.Compiler,
   edgeServer: webpack.Compiler
 ) {
-  let compileSpan: Span | undefined
+  let finishCompileSpan: ReturnType<typeof startCompilePathSpan> | undefined
+  let batchFailed = false
   const compilers = {
     [COMPILER_NAMES.client]: client,
     [COMPILER_NAMES.server]: server,
@@ -48,10 +48,8 @@ export function watchCompilers(
 
   function publishLoading() {
     // Keep the first route trigger for the lifetime of this batch.
-    if (!compileSpan && trigger && trigger !== 'initial') {
-      compileSpan = trace('compile-path', undefined, {
-        trigger: formatCompileTrigger(trigger),
-      })
+    if (!finishCompileSpan && trigger && trigger !== 'initial') {
+      finishCompileSpan = startCompilePathSpan(trigger)
     }
     consoleStore.setState(
       {
@@ -65,10 +63,12 @@ export function watchCompilers(
     )
   }
 
-  function stopCompileSpan() {
-    const span = compileSpan
-    compileSpan = undefined
-    span?.stop()
+  function stopCompileSpan(outcome: CompileOutcome) {
+    const finish = finishCompileSpan
+    finishCompileSpan = undefined
+    const finalOutcome = batchFailed ? 'error' : outcome
+    batchFailed = false
+    finish?.(finalOutcome)
   }
 
   publishLoading()
@@ -84,7 +84,7 @@ export function watchCompilers(
     compiler.hooks.failed.tap(`NextJsFailed-${key}`, () => {
       if (closed) return
       trigger = url = undefined
-      stopCompileSpan()
+      stopCompileSpan('error')
       teardownTraceSubscriber()
     })
     compiler.hooks.done.tap(`NextJsDone-${key}`, (stats: webpack.Stats) => {
@@ -92,6 +92,7 @@ export function watchCompilers(
       const { errors, warnings } = formatWebpackMessages(
         stats.toJson({ preset: 'errors-warnings', moduleTrace: true })
       )
+      batchFailed ||= Boolean(errors?.length)
       status[key] = {
         loading: false,
         totalModulesCount: stats.compilation.modules.size,
@@ -122,7 +123,7 @@ export function watchCompilers(
         if (result.warnings) allWarnings.push(...result.warnings)
       }
       if (building.size) {
-        stopCompileSpan()
+        stopCompileSpan('ok')
         teardownTraceSubscriber()
       }
       building.clear()
@@ -155,7 +156,7 @@ export function watchCompilers(
     },
     close() {
       closed = true
-      stopCompileSpan()
+      stopCompileSpan('interrupted')
       teardownTraceSubscriber()
     },
   }
