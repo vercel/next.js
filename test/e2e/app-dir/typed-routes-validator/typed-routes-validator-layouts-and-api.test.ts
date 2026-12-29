@@ -85,6 +85,113 @@ describe('typed-routes-validator', () => {
       expect(exitCode).toBe(0)
     })
 
+    it('should pass type checking when Pages API config sets supportsResponseStreaming or regions', async () => {
+      await next.patchFile(
+        'pages/api/streaming-api.ts',
+        `
+    import type { NextApiRequest, NextApiResponse } from 'next'
+
+    export default function handler(
+      req: NextApiRequest,
+      res: NextApiResponse
+    ) {
+      res.status(200).json({ message: 'OK' })
+    }
+
+    export const config = {
+      supportsResponseStreaming: true,
+    }
+            `
+      )
+      await next.patchFile(
+        'pages/api/regions-api.ts',
+        `
+    import type { NextApiRequest, NextApiResponse } from 'next'
+
+    export default function handler(
+      req: NextApiRequest,
+      res: NextApiResponse
+    ) {
+      res.status(200).json({ message: 'OK' })
+    }
+
+    export const config = {
+      regions: ['iad1'],
+      env: ['MY_ENV'],
+      unstable_allowDynamic: ['**/node_modules/lib/**'],
+    } as const
+            `
+      )
+      await next.patchFile(
+        'pages/api/single-glob-api.ts',
+        `
+    import type { NextApiRequest, NextApiResponse } from 'next'
+
+    export default function handler(
+      req: NextApiRequest,
+      res: NextApiResponse
+    ) {
+      res.status(200).json({ message: 'OK' })
+    }
+
+    export const config = {
+      runtime: 'nodejs',
+      unstable_allowDynamic: '**/node_modules/lib/**',
+    } as const
+            `
+      )
+
+      const { exitCode } = await next.build()
+      await next.deleteFile('pages/api/streaming-api.ts')
+      await next.deleteFile('pages/api/regions-api.ts')
+      await next.deleteFile('pages/api/single-glob-api.ts')
+      expect(exitCode).toBe(0)
+    })
+
+    it('should skip colocated test and mock files in Pages Router validation', async () => {
+      await next.patchFile(
+        'pages/api/valid-api.test.ts',
+        `
+    export const testHelper = true
+            `
+      )
+      await next.patchFile(
+        'pages/api/__tests__/helper.ts',
+        `
+    export const nestedTestHelper = true
+            `
+      )
+
+      const { exitCode } = await next.build()
+      await next.deleteFile('pages/api/valid-api.test.ts')
+      await next.deleteFile('pages/api/__tests__/helper.ts')
+      expect(exitCode).toBe(0)
+    })
+
+    it('should still validate ordinary routes named test.ts or spec.ts', async () => {
+      await next.patchFile(
+        'pages/api/test.ts',
+        `
+    // Invalid - not a function
+    export default { message: 'not a function' }
+            `
+      )
+
+      const { exitCode, cliOutput } = await next.build()
+      await next.deleteFile('pages/api/test.ts')
+
+      expect(exitCode).toBe(1)
+      if (await gate('strictRouteTypes')) {
+        expect(cliOutput).toMatch(
+          /Type error: Type 'typeof import\(.*' does not satisfy the expected type 'ApiRouteConfig'/
+        )
+      } else {
+        expect(cliOutput).toMatch(
+          /Type error: Type 'typeof import\(.*' does not satisfy the constraint 'ApiRouteConfig'/
+        )
+      }
+    })
+
     it('should fail type checking with invalid API route exports', async () => {
       await next.patchFile(
         'pages/api/invalid-api.ts',

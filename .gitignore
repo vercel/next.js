@@ -69,6 +69,7 @@ test-timings.json
 *.tsbuildinfo
 .swc/
 .turbo
+.vercel-ci-cache/
 
 # Storybook
 *storybook.log

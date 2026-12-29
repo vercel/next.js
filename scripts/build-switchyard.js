@@ -82,7 +82,7 @@ async function main() {
         '-ldflags=-s -w',
         '-o',
         outPath,
-        '.',
+        './bootstrap',
       ],
       {
         cwd: switchyardDir,
