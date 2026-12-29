@@ -1,4 +1,5 @@
 import { existsSync, readFileSync, statSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import path from 'node:path'
 
 import * as CommentJson from 'next/dist/compiled/comment-json'
@@ -9,6 +10,8 @@ export type RelevantCompilerOptions = {
   baseUrl?: string
   /** Absolute directory containing an inherited paths option without baseUrl. */
   pathsBasePath?: string
+  incremental?: boolean
+  composite?: boolean
 }
 
 function resolveConfigDirValue(
@@ -47,15 +50,12 @@ function resolvePackageTsConfig(
   }
 
   try {
-    const packageJsonPath = require.resolve(extendsPath + '/package.json', {
-      paths: [currentConfigDir],
-    })
+    const { resolve } = createRequire(path.join(currentConfigDir, 'noop.js'))
+    const packageJsonPath = resolve(extendsPath + '/package.json')
     const packageJson = JSON.parse(readFileSync(packageJsonPath, 'utf8'))
     if (packageJson.exports !== undefined) {
       try {
-        const exportedConfig = require.resolve(extendsPath, {
-          paths: [currentConfigDir],
-        })
+        const exportedConfig = resolve(extendsPath)
         if (path.extname(exportedConfig) === '.json') {
           return exportedConfig
         }
@@ -72,20 +72,19 @@ function resolvePackageTsConfig(
   } catch {}
 }
 
-function resolveExtends(extendsPath: string, currentConfigDir: string): string {
+function resolveExtends(
+  extendsPath: string,
+  currentConfigDir: string
+): string | undefined {
+  // TypeScript accepts backslashes on every platform.
+  extendsPath = extendsPath.replace(/\\/g, '/')
+
   if (
     extendsPath.startsWith('./') ||
     extendsPath.startsWith('../') ||
     path.isAbsolute(extendsPath)
   ) {
-    const resolved = path.resolve(currentConfigDir, extendsPath)
-    if (existsSync(resolved)) {
-      return resolved
-    }
-    if (!resolved.endsWith('.json') && existsSync(resolved + '.json')) {
-      return resolved + '.json'
-    }
-    return resolved
+    return resolveConfigFile(path.resolve(currentConfigDir, extendsPath))
   }
 
   const packageConfigPath = resolvePackageTsConfig(
@@ -96,19 +95,19 @@ function resolveExtends(extendsPath: string, currentConfigDir: string): string {
     return packageConfigPath
   }
 
-  try {
-    const resolved = require.resolve(extendsPath, { paths: [currentConfigDir] })
-    if (path.extname(resolved) === '.json') {
-      return resolved
-    }
-  } catch {}
-
-  try {
-    return require.resolve(extendsPath + '/tsconfig.json', {
-      paths: [currentConfigDir],
-    })
-  } catch {
-    return path.resolve(currentConfigDir, extendsPath)
+  const { resolve } = createRequire(path.join(currentConfigDir, 'noop.js'))
+  for (const request of [
+    extendsPath,
+    // The path without an extension can also resolve to a JavaScript file.
+    extendsPath + '.json',
+    extendsPath + '/tsconfig.json',
+  ]) {
+    try {
+      const resolved = resolve(request)
+      if (path.extname(resolved) === '.json') {
+        return resolved
+      }
+    } catch {}
   }
 }
 
@@ -127,7 +126,10 @@ function loadTsConfigOptionsRecursive(
   nextVisited.add(resolvedPath)
 
   const configContent = readFileSync(resolvedPath, 'utf8')
-  const config = CommentJson.parse(configContent)
+  // TypeScript treats a file that is empty, or only has comments, like an empty
+  // object.
+  const isEmpty = !configContent.replace(/\/\*[\s\S]*?\*\/|\/\/.*/g, '').trim()
+  const config = isEmpty ? {} : CommentJson.parse(configContent)
   const configDir = path.dirname(resolvedPath)
 
   let mergedOptions: RelevantCompilerOptions = {}
@@ -139,6 +141,10 @@ function loadTsConfigOptionsRecursive(
 
     for (const extendsPath of extendsList) {
       const parentConfigPath = resolveExtends(extendsPath, configDir)
+      if (!parentConfigPath) {
+        // `tsc` reports this.
+        continue
+      }
       const parentOptions = loadTsConfigOptionsRecursive(
         parentConfigPath,
         nextVisited,
@@ -149,6 +155,16 @@ function loadTsConfigOptionsRecursive(
   }
 
   const currentOptions = config.compilerOptions ?? {}
+
+  // Carry `incremental`/`composite` through the extends chain. Assign whenever
+  // the key is present (not just when truthy) so an explicit `false` in a child
+  // config correctly overrides an inherited `true`. `null` unsets the option.
+  if (Object.hasOwn(currentOptions, 'incremental')) {
+    mergedOptions.incremental = currentOptions.incremental ?? undefined
+  }
+  if (Object.hasOwn(currentOptions, 'composite')) {
+    mergedOptions.composite = currentOptions.composite ?? undefined
+  }
 
   if (Object.hasOwn(currentOptions, 'paths')) {
     mergedOptions.paths = currentOptions.paths

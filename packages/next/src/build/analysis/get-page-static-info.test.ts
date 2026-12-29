@@ -1,4 +1,12 @@
-import { getMiddlewareMatchers } from './get-page-static-info'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { PAGE_TYPES } from '../../lib/page-types'
+import { installBindings } from '../swc/install-bindings'
+import {
+  getMiddlewareMatchers,
+  getPagesPageStaticInfo,
+} from './get-page-static-info'
 
 describe('get-page-static-infos', () => {
   describe('getMiddlewareMatchers', () => {
@@ -85,6 +93,74 @@ describe('get-page-static-infos', () => {
       expect(
         regex.test('/index.segments/$c$children/__PAGE__.segment.rsc')
       ).toBe(true)
+    })
+  })
+
+  describe('validateMiddlewareProxyExports', () => {
+    let tempDir: string
+
+    beforeAll(async () => {
+      await installBindings()
+    })
+
+    beforeEach(() => {
+      tempDir = mkdtempSync(join(tmpdir(), 'next-static-info-test-'))
+    })
+
+    afterEach(() => {
+      rmSync(tempDir, { recursive: true, force: true })
+    })
+
+    async function runValidation(page: string, source: string) {
+      const filePath = join(
+        tempDir,
+        page.endsWith('proxy') ? 'proxy.ts' : 'middleware.ts'
+      )
+      writeFileSync(filePath, source, 'utf8')
+      return getPagesPageStaticInfo({
+        page,
+        pageFilePath: filePath,
+        nextConfig: {},
+        pageType: PAGE_TYPES.PAGES,
+        isDev: false,
+      })
+    }
+
+    it('accepts ESM default re-exports in middleware and proxy', async () => {
+      await expect(
+        runValidation(
+          '/src/middleware',
+          `export { default } from 'next-auth/middleware'\n`
+        )
+      ).resolves.toBeDefined()
+
+      await expect(
+        runValidation(
+          '/src/proxy',
+          `export { handler as default } from './handler'\nexport const config = { matcher: ['/dashboard/:path*'] }\n`
+        )
+      ).resolves.toBeDefined()
+    })
+
+    it('accepts namespace star re-exports and secondary variable declarators', async () => {
+      await expect(
+        runValidation('/middleware', `export * from './middleware-impl'\n`)
+      ).resolves.toBeDefined()
+
+      await expect(
+        runValidation('/proxy', `export const helper = 1, proxy = () => {}\n`)
+      ).resolves.toBeDefined()
+    })
+
+    it('still rejects middleware/proxy files without a valid export', async () => {
+      await expect(
+        runValidation(
+          '/middleware',
+          `export const config = { matcher: ['/'] }\nexport { other } from './other'\n`
+        )
+      ).rejects.toThrow(
+        /must export a function, either as a default export or as a named "middleware" export/
+      )
     })
   })
 })
