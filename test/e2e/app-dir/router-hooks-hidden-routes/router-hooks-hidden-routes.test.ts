@@ -562,7 +562,7 @@ describe('router-hooks-hidden-routes', () => {
           expect(new URL(await browser.url()).pathname).toBe(away)
           expect(await readBoundaryMarkers(browser)).toEqual(awayMarkers)
         })
-        // Let the hidden route render, so that it knows it was hidden.
+        // Let the hidden route render.
         await waitForIdle(browser)
 
         await browser.elementByCss('a[href="/acme/a"]').click()
@@ -575,10 +575,11 @@ describe('router-hooks-hidden-routes', () => {
 
     // Hidden routes render at the lowest priority, after the navigation that
     // hides them commits. When navigating back before that render, the
-    // boundaries never see that their route was hidden, so they don't reset.
-    // TODO: the boundaries should reset here too.
+    // boundaries never render while their route is hidden. They still reset,
+    // because the layout router above them tells them the route was shown
+    // again.
     for (const { action, fallback } of boundaries) {
-      it(`keeps the ${action} boundary fallback when navigating back right away`, async () => {
+      it(`resets the ${action} boundary when navigating back right away`, async () => {
         const browser = await next.browser('/acme/a')
         await waitForIdle(browser)
         expect(await readBoundaryMarkers(browser)).toEqual(throwers('a'))
@@ -629,10 +630,8 @@ describe('router-hooks-hidden-routes', () => {
 
         await retry(async () => {
           expect(new URL(await browser.url()).pathname).toBe('/acme/a')
+          expect(await readBoundaryMarkers(browser)).toEqual(throwers('a'))
         })
-        await waitForIdle(browser)
-        // TODO: should be `throwers('a')`.
-        expect(await readBoundaryMarkers(browser)).toEqual(fallback)
       })
     }
   })

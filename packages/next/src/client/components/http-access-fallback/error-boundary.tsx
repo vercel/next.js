@@ -29,10 +29,10 @@ interface HTTPAccessFallbackBoundaryProps {
   children?: React.ReactNode
   missingSlots?: Set<string>
   /**
-   * Whether the route this boundary belongs to is the one currently shown.
-   * False inside a hidden `<Activity>`. Defaults to true.
+   * Changes when the route this boundary belongs to is shown again after it
+   * was hidden in an `<Activity>`. Defaults to 0.
    */
-  isActive?: boolean
+  activationId?: number
 }
 
 interface HTTPAccessFallbackErrorBoundaryProps extends HTTPAccessFallbackBoundaryProps {
@@ -43,7 +43,7 @@ interface HTTPAccessFallbackErrorBoundaryProps extends HTTPAccessFallbackBoundar
 interface HTTPAccessBoundaryState {
   triggeredStatus: number | undefined
   previousPathname: string | null
-  previousIsActive: boolean
+  previousActivationId: number
 }
 
 class HTTPAccessFallbackErrorBoundary extends React.Component<
@@ -55,7 +55,7 @@ class HTTPAccessFallbackErrorBoundary extends React.Component<
     this.state = {
       triggeredStatus: undefined,
       previousPathname: props.pathname,
-      previousIsActive: props.isActive !== false,
+      previousActivationId: props.activationId ?? 0,
     }
   }
 
@@ -103,26 +103,27 @@ class HTTPAccessFallbackErrorBoundary extends React.Component<
      * Handles reset of the error boundary when a navigation happens.
      * Ensures the error boundary does not stay enabled when navigating to a new page,
      * or when navigating back to a route that was hidden. A hidden route keeps its pathname,
-     * so the pathname alone doesn't tell that the route is shown again.
+     * so the pathname alone doesn't tell that the route is shown again. The activation id does,
+     * including when the route was never rendered while it was hidden.
      * Approach of setState in render is safe as it checks the previous values and then overrides
      * them as outlined in https://react.dev/reference/react/useState#storing-information-from-previous-renders
      */
-    const isActive = props.isActive !== false
+    const activationId = props.activationId ?? 0
     if (
       state.triggeredStatus &&
       (props.pathname !== state.previousPathname ||
-        (isActive && !state.previousIsActive))
+        activationId !== state.previousActivationId)
     ) {
       return {
         triggeredStatus: undefined,
         previousPathname: props.pathname,
-        previousIsActive: isActive,
+        previousActivationId: activationId,
       }
     }
     return {
       triggeredStatus: state.triggeredStatus,
       previousPathname: props.pathname,
-      previousIsActive: isActive,
+      previousActivationId: activationId,
     }
   }
 
@@ -170,7 +171,7 @@ export function HTTPAccessFallbackBoundary({
   notFound,
   forbidden,
   unauthorized,
-  isActive,
+  activationId,
   children,
 }: HTTPAccessFallbackBoundaryProps) {
   // When we're rendering the missing params shell, this will return null. This
@@ -189,7 +190,7 @@ export function HTTPAccessFallbackBoundary({
         forbidden={forbidden}
         unauthorized={unauthorized}
         missingSlots={missingSlots}
-        isActive={isActive}
+        activationId={activationId}
       >
         {children}
       </HTTPAccessFallbackErrorBoundary>

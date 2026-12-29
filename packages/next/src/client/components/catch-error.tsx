@@ -12,7 +12,7 @@ import { handleISRError } from './handle-isr-error'
 import { isBot } from '../../shared/lib/router/utils/is-bot'
 import {
   AppRouterContext,
-  IsRouteActiveContext,
+  RouteActivationIdContext,
 } from '../../shared/lib/app-router-context.shared-runtime'
 import { RouterContext as PagesRouterContext } from '../../shared/lib/router-context.shared-runtime'
 
@@ -23,9 +23,9 @@ type UserProps = Record<string, any>
 
 type CatchErrorProps<P extends UserProps> = {
   pathname: string | null
-  // Whether the route this boundary is rendered in is the one currently shown.
-  // False inside a hidden `<Activity>`.
-  isActive: boolean
+  // Changes when the route this boundary is rendered in is shown again after
+  // it was hidden in an `<Activity>`.
+  activationId: number
   isPagesRouter: boolean
   fallback: React.ComponentType<{
     props: P
@@ -38,7 +38,7 @@ type CatchErrorProps<P extends UserProps> = {
 type CatchErrorState = {
   error: null | { thrownValue: unknown }
   previousPathname: string | null
-  previousIsActive: boolean
+  previousActivationId: number
 }
 
 // This is forked from error-boundary.
@@ -58,7 +58,7 @@ class CatchError<P extends UserProps> extends React.Component<
     this.state = {
       error: null,
       previousPathname: this.props.pathname,
-      previousIsActive: this.props.isActive,
+      previousActivationId: this.props.activationId,
     }
   }
 
@@ -90,7 +90,7 @@ class CatchError<P extends UserProps> extends React.Component<
         return {
           error: null,
           previousPathname: props.pathname,
-          previousIsActive: props.isActive,
+          previousActivationId: props.activationId,
         }
       }
     }
@@ -99,25 +99,26 @@ class CatchError<P extends UserProps> extends React.Component<
      * Handles reset of the error boundary when a navigation happens.
      * Ensures the error boundary does not stay enabled when navigating to a new page,
      * or when navigating back to a route that was hidden. A hidden route keeps its pathname,
-     * so the pathname alone doesn't tell that the route is shown again.
+     * so the pathname alone doesn't tell that the route is shown again. The activation id does,
+     * including when the route was never rendered while it was hidden.
      * Approach of setState in render is safe as it checks the previous values and then overrides
      * them as outlined in https://react.dev/reference/react/useState#storing-information-from-previous-renders
      */
     if (
       state.error &&
       (props.pathname !== state.previousPathname ||
-        (props.isActive && !state.previousIsActive))
+        props.activationId !== state.previousActivationId)
     ) {
       return {
         error: null,
         previousPathname: props.pathname,
-        previousIsActive: props.isActive,
+        previousActivationId: props.activationId,
       }
     }
     return {
       error: state.error,
       previousPathname: props.pathname,
-      previousIsActive: props.isActive,
+      previousActivationId: props.activationId,
     }
   }
 
@@ -222,13 +223,13 @@ export function catchError<P extends UserProps>(
     // (where these errors can occur), we will get the correct pathname.
     const pathname = useUntrackedPathname()
     const isPagesRouter = useContext(PagesRouterContext) !== null
-    // Always true in the Pages Router, where routes are never hidden.
-    const isActive = useContext(IsRouteActiveContext)
+    // Always 0 in the Pages Router, where routes are never hidden.
+    const activationId = useContext(RouteActivationIdContext)
 
     return (
       <CatchError
         pathname={pathname}
-        isActive={isActive}
+        activationId={activationId}
         isPagesRouter={isPagesRouter}
         fallback={Fallback}
         props={props as P}

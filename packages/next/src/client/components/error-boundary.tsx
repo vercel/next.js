@@ -28,10 +28,10 @@ export interface ErrorBoundaryProps {
   errorStyles?: React.ReactNode | undefined
   errorScripts?: React.ReactNode | undefined
   /**
-   * Whether the route this boundary belongs to is the one currently shown.
-   * False inside a hidden `<Activity>`. Defaults to true.
+   * Changes when the route this boundary belongs to is shown again after it
+   * was hidden in an `<Activity>`. Defaults to 0.
    */
-  isActive?: boolean | undefined
+  activationId?: number | undefined
 }
 
 interface ErrorBoundaryHandlerProps extends ErrorBoundaryProps {
@@ -42,7 +42,7 @@ interface ErrorBoundaryHandlerProps extends ErrorBoundaryProps {
 interface ErrorBoundaryHandlerState {
   error: null | { thrownValue: unknown }
   previousPathname: string | null
-  previousIsActive: boolean
+  previousActivationId: number
 }
 
 export class ErrorBoundaryHandler extends React.Component<
@@ -57,7 +57,7 @@ export class ErrorBoundaryHandler extends React.Component<
     this.state = {
       error: null,
       previousPathname: this.props.pathname,
-      previousIsActive: this.props.isActive !== false,
+      previousActivationId: this.props.activationId ?? 0,
     }
   }
 
@@ -78,7 +78,7 @@ export class ErrorBoundaryHandler extends React.Component<
     state: ErrorBoundaryHandlerState
   ): ErrorBoundaryHandlerState | null {
     const { error } = state
-    const isActive = props.isActive !== false
+    const activationId = props.activationId ?? 0
 
     // if we encounter an error while
     // a navigation is pending we shouldn't render
@@ -90,7 +90,7 @@ export class ErrorBoundaryHandler extends React.Component<
         return {
           error: null,
           previousPathname: props.pathname,
-          previousIsActive: isActive,
+          previousActivationId: activationId,
         }
       }
     }
@@ -99,25 +99,26 @@ export class ErrorBoundaryHandler extends React.Component<
      * Handles reset of the error boundary when a navigation happens.
      * Ensures the error boundary does not stay enabled when navigating to a new page,
      * or when navigating back to a route that was hidden. A hidden route keeps its pathname,
-     * so the pathname alone doesn't tell that the route is shown again.
+     * so the pathname alone doesn't tell that the route is shown again. The activation id does,
+     * including when the route was never rendered while it was hidden.
      * Approach of setState in render is safe as it checks the previous values and then overrides
      * them as outlined in https://react.dev/reference/react/useState#storing-information-from-previous-renders
      */
     if (
       state.error &&
       (props.pathname !== state.previousPathname ||
-        (isActive && !state.previousIsActive))
+        activationId !== state.previousActivationId)
     ) {
       return {
         error: null,
         previousPathname: props.pathname,
-        previousIsActive: isActive,
+        previousActivationId: activationId,
       }
     }
     return {
       error: state.error,
       previousPathname: props.pathname,
-      previousIsActive: isActive,
+      previousActivationId: activationId,
     }
   }
 
@@ -171,7 +172,7 @@ export function ErrorBoundary({
   errorComponent,
   errorStyles,
   errorScripts,
-  isActive,
+  activationId,
   children,
 }: ErrorBoundaryProps & {
   children: React.ReactNode
@@ -189,7 +190,7 @@ export function ErrorBoundary({
         errorComponent={errorComponent}
         errorStyles={errorStyles}
         errorScripts={errorScripts}
-        isActive={isActive}
+        activationId={activationId}
       >
         {children}
       </ErrorBoundaryHandler>

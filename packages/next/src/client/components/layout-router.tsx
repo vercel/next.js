@@ -30,6 +30,7 @@ import {
   LayoutRouterContext,
   GlobalLayoutRouterContext,
   IsRouteActiveContext,
+  RouteActivationIdContext,
   TemplateContext,
 } from '../../shared/lib/app-router-context.shared-runtime'
 import { unresolvedThenable } from './unresolved-thenable'
@@ -644,6 +645,7 @@ export default function OuterLayoutRouter({
 
   // Whether the segment this router is rendered in is currently shown.
   const isActive = useContext(IsRouteActiveContext)
+  const activationId = useContext(RouteActivationIdContext)
 
   // Get the render tree for this segment by reading it from the parent segment's
   // child map.
@@ -783,13 +785,17 @@ export default function OuterLayoutRouter({
     // every level above it.
     const isEntryActive = isActive && stateKey === activeStateKey
 
+    // Changes when this entry is shown again after it was hidden, at this
+    // level or at any level above it. The boundaries reset when it changes.
+    const entryActivationId = activationId + bfcacheEntry.activations
+
     let templateValue = (
       <ScrollHandler renderTree={renderTree}>
         <ErrorBoundary
           errorComponent={error}
           errorStyles={errorStyles}
           errorScripts={errorScripts}
-          isActive={isEntryActive}
+          activationId={entryActivationId}
         >
           <LoadingBoundary
             name={debugNameToDisplay}
@@ -809,7 +815,7 @@ export default function OuterLayoutRouter({
               notFound={notFound}
               forbidden={forbidden}
               unauthorized={unauthorized}
-              isActive={isEntryActive}
+              activationId={entryActivationId}
             >
               <RedirectBoundary
                 isActive={isActive && stateKey === activeStateKey}
@@ -879,15 +885,17 @@ export default function OuterLayoutRouter({
         }
         child = (
           <IsRouteActiveContext.Provider value={isEntryActive}>
-            <PathParamsContext.Provider value={navigationState.params}>
-              <PathnameContext.Provider value={navigationState.pathname}>
-                <SearchParamsContext.Provider
-                  value={navigationState.searchParams}
-                >
-                  {child}
-                </SearchParamsContext.Provider>
-              </PathnameContext.Provider>
-            </PathParamsContext.Provider>
+            <RouteActivationIdContext.Provider value={entryActivationId}>
+              <PathParamsContext.Provider value={navigationState.params}>
+                <PathnameContext.Provider value={navigationState.pathname}>
+                  <SearchParamsContext.Provider
+                    value={navigationState.searchParams}
+                  >
+                    {child}
+                  </SearchParamsContext.Provider>
+                </PathnameContext.Provider>
+              </PathParamsContext.Provider>
+            </RouteActivationIdContext.Provider>
           </IsRouteActiveContext.Provider>
         )
       }

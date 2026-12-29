@@ -41,6 +41,10 @@ export type RouterBFCacheEntry = {
   renderTree: RouteTree<CacheNode>
   stateKey: string
   navigationState: RouterNavigationState | null
+  // How many times this entry became active again after another entry was
+  // active at this level. The parent of the entry's `<Activity>` computes it,
+  // so it is up to date even when the entry was never rendered while hidden.
+  activations: number
   // The entries form a linked list, sorted in order of most recently active.
   next: RouterBFCacheEntry | null
 }
@@ -86,6 +90,7 @@ export function useRouterBFCache(
         renderTree: activeRenderTree,
         stateKey: activeStateKey,
         navigationState: activeNavigationState,
+        activations: 0,
         next: null,
       }
       return initialEntry
@@ -118,6 +123,8 @@ export function useRouterBFCache(
     renderTree: activeRenderTree,
     stateKey: activeStateKey,
     navigationState: activeNavigationState,
+    // Updated below if the entry is already in the cache.
+    activations: 0,
     next: null,
   }
 
@@ -137,6 +144,11 @@ export function useRouterBFCache(
       // is constant across renders. If we were to change it to a dynamic limit,
       // then the implementation would need to account for that.
       clonedEntry.next = oldEntry.next
+      newActiveEntry.activations =
+        oldEntry === prevActiveEntry
+          ? // The same entry is still active.
+            oldEntry.activations
+          : oldEntry.activations + 1
       break
     } else {
       // Clone the entry and append it to the list.
@@ -146,6 +158,7 @@ export function useRouterBFCache(
         renderTree: oldEntry.renderTree,
         stateKey: oldEntry.stateKey,
         navigationState: oldEntry.navigationState,
+        activations: oldEntry.activations,
         next: null,
       }
       clonedEntry.next = entry
