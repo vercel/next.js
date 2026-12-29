@@ -16,6 +16,10 @@ const nextDistPath = new RegExp(
   `${escapeStringRegexp(nextDirname)}[\\/]dist[\\/](shared[\\/]lib|client|pages)`
 )
 
+const nextDistEsmClientFiles = new RegExp(
+  `${escapeStringRegexp(nextDirname)}[\\/]dist[\\/]client[\\/](?:flight-client-decoder|components[\\/]router-reducer[\\/]router-reducer)\\.js$`
+)
+
 const nodeModulesPath = /[\\/]node_modules[\\/]/
 
 const regeneratorRuntimePath =
@@ -32,7 +36,10 @@ function isCommonJSFile(filename: string) {
 // Ensure Next.js internals and .cjs files are output as CJS modules,
 // By default all modules are output as ESM or will treated as CJS if next-swc/auto-cjs plugin detects file is CJS.
 function shouldOutputCommonJs(filename: string) {
-  return isCommonJSFile(filename) || nextDistPath.test(filename)
+  return (
+    isCommonJSFile(filename) ||
+    (nextDistPath.test(filename) && !nextDistEsmClientFiles.test(filename))
+  )
 }
 
 export function getParserOptions({ filename, jsConfig, ...rest }: any) {

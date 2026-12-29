@@ -1,12 +1,10 @@
 import './app-globals'
 import ReactDOMClient from 'react-dom/client'
 import React from 'react'
-// TODO: Explicitly import from client.browser
-// oxlint-disable-next-line import-js/no-extraneous-dependencies
 import {
   createFromReadableStream as createFromReadableStreamBrowser,
   createFromFetch as createFromFetchBrowser,
-} from 'react-server-dom-webpack/client'
+} from './flight-client-decoder'
 import { HeadManagerContext } from '../shared/lib/head-manager-context.shared-runtime'
 import { onRecoverableError } from './react-client-callbacks/on-recoverable-error'
 import {
