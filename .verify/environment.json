@@ -293,6 +293,7 @@
     "hosts": [
       "cdn.amazonlinux.com",
       "registry.npmjs.org",
+      "github.com",
       "codeload.github.com",
       "dl.google.com",
       "proxy.golang.org",
