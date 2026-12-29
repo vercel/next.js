@@ -16,6 +16,32 @@ import { serverPatchReducer } from './reducers/server-patch-reducer'
 import { restoreReducer } from './reducers/restore-reducer'
 import { refreshReducer } from './reducers/refresh-reducer'
 
+async function loadServerActionReducer(): Promise<
+  typeof import('./reducers/server-action-reducer')
+> {
+  if (process.env.__NEXT_USE_OFFLINE) {
+    const { checkOfflineError, getOffline, waitForConnection } =
+      require('../offline') as typeof import('../offline')
+    const offline = getOffline()
+    if (offline !== null) {
+      await waitForConnection(offline)
+    }
+    try {
+      return await import('./reducers/server-action-reducer')
+    } catch (err) {
+      if (checkOfflineError(err)) {
+        const offlineAfterError = getOffline()
+        if (offlineAfterError !== null) {
+          await waitForConnection(offlineAfterError)
+        }
+        return await import('./reducers/server-action-reducer')
+      }
+      throw err
+    }
+  }
+  return import('./reducers/server-action-reducer')
+}
+
 /**
  * Reducer that handles the app-router state updates.
  */
@@ -48,7 +74,7 @@ function clientReducer(
       }
     }
     case ACTION_SERVER_ACTION: {
-      return import('./reducers/server-action-reducer').then(
+      return loadServerActionReducer().then(
         ({ serverActionReducer }) => serverActionReducer(state, action),
         (err) => {
           action.reject(err)
