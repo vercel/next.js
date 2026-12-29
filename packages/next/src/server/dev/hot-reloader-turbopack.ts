@@ -154,7 +154,10 @@ import type { VersionInfo } from './parse-version-info'
 import { getMcpMiddleware } from '../mcp/get-mcp-middleware'
 import { formatCompilationIssues } from '../mcp/tools/utils/format-compilation-issues'
 import { getRequestInsightsWindowSnapshot } from '../lib/trace/request-insights'
-import { filterRequestInsightsHmrMessage } from './request-insights-hmr'
+import {
+  createRequestInsightsResyncHandler,
+  filterRequestInsightsHmrMessage,
+} from './request-insights-hmr'
 import { resolvePathToRoute } from '../mcp/tools/utils/resolve-path-to-route'
 import { handleErrorStateResponse } from '../mcp/tools/get-errors'
 import { clearServerRuntimeErrors } from '../mcp/tools/next-instance-error-state'
@@ -2065,6 +2068,11 @@ export async function createHotReloaderTurbopack(
           }
         })
 
+        const resyncRequestInsights = createRequestInsightsResyncHandler(
+          allowRequestInsights,
+          (message) => sendToClient(client, message)
+        )
+
         client.addEventListener('message', async ({ data }) => {
           const parsedData = JSON.parse(
             typeof data !== 'string' ? data.toString() : data
@@ -2072,6 +2080,9 @@ export async function createHotReloaderTurbopack(
 
           // Next.js messages
           switch (parsedData.event) {
+            case HMR_MESSAGE_SENT_TO_SERVER.REQUEST_INSIGHTS_RESYNC:
+              resyncRequestInsights?.()
+              return
             case 'span-end': {
               hotReloaderSpan.manualTraceChild(
                 parsedData.spanName,
@@ -2264,6 +2275,7 @@ export async function createHotReloaderTurbopack(
             requestInsights: allowRequestInsights
               ? getRequestInsightsWindowSnapshot()
               : undefined,
+            requestInsightsResync: allowRequestInsights ? true : undefined,
           }
 
           sendToClient(client, syncMessage)
