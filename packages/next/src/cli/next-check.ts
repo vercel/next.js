@@ -652,10 +652,26 @@ async function checkRoutes(
   // libraries) says nothing about the app: its pass is not run, like having
   // no browser at all.
   const browserState: { error?: string } = {}
-  if (browser && pages.length && runs(only, 'browser')) {
+  // The server already says why these fail. A browser would only repeat it,
+  // and the answer would come later.
+  const failing = new Set(
+    errors.serverErrors?.map(({ requestId }) => requestId)
+  )
+  const explained = new Set(
+    requests
+      .filter(
+        ({ result, requestId }) =>
+          (result.status ?? 0) >= 500 &&
+          (failing.has(requestId) || (errors.buildErrors ?? []).length > 0)
+      )
+      .map(({ result }) => result)
+  )
+  const toOpen = pages.filter((result) => !explained.has(result))
+  const openInBrowser = async () => {
+    if (!browser || !toOpen.length || !runs(only, 'browser')) return
     const logFile = path.join(distDir, 'logs', 'next-development.log')
-    for (let i = 0; i < pages.length; i += MAX_CONCURRENCY) {
-      const group = pages.slice(i, i + MAX_CONCURRENCY)
+    for (let i = 0; i < toOpen.length; i += MAX_CONCURRENCY) {
+      const group = toOpen.slice(i, i + MAX_CONCURRENCY)
       const findings = await checkInBrowser(
         browser,
         devServerUrl,
@@ -709,22 +725,9 @@ async function checkRoutes(
       ],
     }
   }
-  {
-    const seen = new Set(errors.serverErrors?.map(errorKey))
-    errors = {
-      ...errors,
-      serverErrors: [
-        ...[...collected.values()].filter(
-          (error) => !seen.has(errorKey(error))
-        ),
-        ...(errors.serverErrors ?? []),
-      ],
-    }
-  }
-  // On its own after the errors are read: a page that fails has them already,
-  // and loading it again here would only repeat them.
-  if (browser && runs(only, 'layout')) {
-    await inBatches(pages, async (result) => {
+  const watchLayout = async () => {
+    if (!browser || !runs(only, 'layout')) return
+    await inBatches(toOpen, async (result) => {
       // The not-found page takes the place of the whole page.
       if (notFoundPages.has(result)) return
       const url = new URL(
@@ -756,6 +759,20 @@ async function checkRoutes(
       result.layout = found
       if (unsettled.length > 0) result.layoutUnsettled = unsettled
     })
+  }
+  // Both open the pages, and neither changes what the other sees.
+  await Promise.all([openInBrowser(), watchLayout()])
+  {
+    const seen = new Set(errors.serverErrors?.map(errorKey))
+    errors = {
+      ...errors,
+      serverErrors: [
+        ...[...collected.values()].filter(
+          (error) => !seen.has(errorKey(error))
+        ),
+        ...(errors.serverErrors ?? []),
+      ],
+    }
   }
   for (const { result, requestId } of requests) {
     if (
@@ -1959,6 +1976,13 @@ function printResult(
       print(`To see its result, run: ${command('errors', [opened])}`, 4)
     if (r.rendering) row('INFO', 'rendering', RENDERINGS[r.rendering])
 
+    if (result.browser === 'checked' && !r.browser && (r.status ?? 0) >= 500)
+      row(
+        'INFO',
+        'browser',
+        'Not opened in the browser: the page fails on the server.',
+        r.route
+      )
     if (result.browser === 'checked' && r.browser) {
       const browserErrors = r.errors.filter((e) => e.source === 'browser')
       const consoleWarnings = r.warnings ?? []
