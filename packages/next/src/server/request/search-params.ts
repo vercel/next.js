@@ -345,7 +345,12 @@ function createStagedRenderSearchParams(
     return instrumentSearchParamsPromiseWithDevWarnings(
       underlyingSearchParams,
       promise,
-      workStore
+      workStore,
+      requestStore.accessedRuntimePrefetchData === false
+        ? () => {
+            requestStore.accessedRuntimePrefetchData = true
+          }
+        : undefined
     )
   } else {
     const promise = makePromiseFromTrigger(trigger, userspaceSearchParams)
@@ -688,7 +693,8 @@ function instrumentSearchParamsObjectWithDevWarnings(
 function instrumentSearchParamsPromiseWithDevWarnings(
   underlyingSearchParams: SearchParams,
   promise: Promise<SearchParams>,
-  workStore: WorkStore
+  workStore: WorkStore,
+  onUse?: () => void
 ) {
   // Track which properties we should warn for.
   const proxiedProperties = new Set<string>()
@@ -704,6 +710,15 @@ function instrumentSearchParamsPromiseWithDevWarnings(
 
   return new Proxy(promise, {
     get(target, prop, receiver) {
+      if (
+        onUse &&
+        (prop === 'then' ||
+          prop === 'catch' ||
+          prop === 'finally' ||
+          prop === 'status')
+      ) {
+        onUse()
+      }
       if (prop === 'then' && workStore.dynamicShouldError) {
         const expression = '`searchParams.then`'
         throwWithStaticGenerationBailoutErrorWithDynamicError(

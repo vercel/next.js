@@ -3616,6 +3616,19 @@ type RSCInitialPayloadPartialDev = {
   c?: InitialRSCPayload['c']
 }
 
+function loaderTreeHasDynamicSegment(tree: LoaderTree): boolean {
+  const [segment, parallelRoutes] = tree
+  if (getSegmentParam(segment) !== null) {
+    return true
+  }
+  for (let i = 0; i < parallelRoutes.length; i++) {
+    if (loaderTreeHasDynamicSegment(parallelRoutes[i][1])) {
+      return true
+    }
+  }
+  return false
+}
+
 async function renderToStream(
   requestStore: RequestStore,
   res: BaseNextResponse,
@@ -4078,7 +4091,8 @@ async function renderToStream(
               postponedState?.type === DynamicState.HTML &&
               postponedState.data[0] === DynamicHTMLPreludeState.Full &&
               (postponedState.stagedFallbackParams ?? null) === null &&
-              !isDynamicRoute(workStore.route)
+              !isDynamicRoute(workStore.route) &&
+              !loaderTreeHasDynamicSegment(tree)
             const initialRdcCacheSize = prerenderResumeDataCache.cache.size
             const initialRdcFetchSize = prerenderResumeDataCache.fetch.size
             if (canReuseStaticShellForRuntimePrefetch) {

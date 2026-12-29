@@ -98,21 +98,30 @@ describe('experimental.flightTee', () => {
 
   if (!isNextDeploy) {
     it('executes createTee and createFromTee on Turbopack and falls back on Webpack', async () => {
+      const beforeRes = await next.fetch('/api/probe')
+      expect(beforeRes.status).toBe(200)
+      const before = await beforeRes.json()
+      expect(before).not.toBeNull()
+
       const htmlRes = await next.fetch('/')
       expect(htmlRes.status).toBe(200)
 
-      const probeRes = await next.fetch('/api/probe')
-      expect(probeRes.status).toBe(200)
-      const probe = await probeRes.json()
-      expect(probe).not.toBeNull()
+      const afterRes = await next.fetch('/api/probe')
+      expect(afterRes.status).toBe(200)
+      const after = await afterRes.json()
+      expect(after).not.toBeNull()
+
+      const createTeeDelta = after.createTeeCalls - before.createTeeCalls
+      const createFromTeeDelta =
+        after.createFromTeeCalls - before.createFromTeeCalls
 
       if (isTurbopack) {
-        expect(probe.createTeeCalls).toBeGreaterThan(0)
-        expect(probe.createFromTeeCalls).toBeGreaterThan(0)
-        expect(probe.maxRowsByValue).toBeGreaterThan(0)
+        expect(createTeeDelta).toBeGreaterThan(0)
+        expect(createFromTeeDelta).toBeGreaterThan(0)
+        expect(after.maxRowsByValue).toBeGreaterThan(0)
       } else {
-        expect(probe.createTeeCalls).toBe(0)
-        expect(probe.createFromTeeCalls).toBe(0)
+        expect(createTeeDelta).toBe(0)
+        expect(createFromTeeDelta).toBe(0)
       }
     })
   }

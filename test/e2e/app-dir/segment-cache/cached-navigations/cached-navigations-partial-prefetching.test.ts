@@ -211,15 +211,17 @@ describe('cached navigations - global partialPrefetching', () => {
     })
     const act = createRouterAct(page)
 
-    expect(await browser.elementById('cached-content').text()).toBe(
-      'Cached content'
-    )
-    expect(await browser.elementById('search-params-boundary').text()).toBe(
-      'Search params: hello'
-    )
-    expect(await browser.elementById('connection-boundary').text()).toBe(
-      'Dynamic content'
-    )
+    await retry(async () => {
+      expect(await browser.elementById('cached-content').text()).toBe(
+        'Cached content'
+      )
+      expect(await browser.elementById('search-params-boundary').text()).toBe(
+        'Search params: hello'
+      )
+      expect(await browser.elementById('connection-boundary').text()).toBe(
+        'Dynamic content'
+      )
+    })
 
     // Navigate away to the index page.
     await act(() => browser.elementByCss('a[href="/"]').click())
@@ -266,12 +268,14 @@ describe('cached navigations - global partialPrefetching', () => {
     })
     const act = createRouterAct(page)
 
-    expect(await browser.elementById('cached-content').text()).toBe(
-      'Cached content'
-    )
-    expect(await browser.elementById('connection-boundary').text()).toBe(
-      'Dynamic content'
-    )
+    await retry(async () => {
+      expect(await browser.elementById('cached-content').text()).toBe(
+        'Cached content'
+      )
+      expect(await browser.elementById('connection-boundary').text()).toBe(
+        'Dynamic content'
+      )
+    })
 
     // Navigate away to the index page.
     await act(() => browser.elementByCss('a[href="/"]').click())

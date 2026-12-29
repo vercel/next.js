@@ -489,7 +489,9 @@ export async function mergeMetadata(
 /**
  * Merges the given viewport with the resolved viewport. Returns a new object.
  */
-function cloneViewport(resolvedViewport: ResolvedViewport): ResolvedViewport {
+export function cloneViewport(
+  resolvedViewport: ResolvedViewport
+): ResolvedViewport {
   return {
     ...resolvedViewport,
     themeColor: resolvedViewport.themeColor

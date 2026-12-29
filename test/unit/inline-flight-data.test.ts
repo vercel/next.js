@@ -354,6 +354,83 @@ describe('Node inline Flight data', () => {
         await new Promise((resolve) => setImmediate(resolve))
         expect(cancelled).toBe(true)
       })
+
+      it('does not trigger unhandledRejection when a Promise runtime prefetch rejects before main Flight EOF', async () => {
+        const source = new PassThrough({ objectMode: true })
+        const unhandled: unknown[] = []
+        const onUnhandled = (reason: unknown) => {
+          unhandled.push(reason)
+        }
+        process.on('unhandledRejection', onUnhandled)
+
+        try {
+          const out = createNodeInlinedDataStream(
+            source,
+            undefined,
+            null,
+            externalBrowserRuntime,
+            Promise.reject(new Error('early runtime prefetch rejection'))
+          ) as Readable
+
+          // Keep main stream open across a timer turn so any unhandled
+          // rejection would surface before main EOF.
+          source.write('main-before-eof')
+          await new Promise((resolve) => setTimeout(resolve, 10))
+          source.end()
+
+          const html = await collect(out)
+          const payloads = decodePayloads(
+            html,
+            externalBrowserRuntime
+          ) as Array<[number, ...any[]]>
+          expect(unhandled).toEqual([])
+          expect(payloads[0]).toEqual([0])
+          expect(payloads[1]).toEqual([4])
+          expect(payloads).toContainEqual([1, 'main-before-eof'])
+          expect(payloads).toContainEqual([4, 0])
+        } finally {
+          process.removeListener('unhandledRejection', onUnhandled)
+        }
+      })
+
+      it('flushes resolved runtime prefetch while the main Flight stream is still open', async () => {
+        const source = new PassThrough({ objectMode: true })
+        const out = createNodeInlinedDataStream(
+          source,
+          undefined,
+          null,
+          externalBrowserRuntime,
+          Promise.resolve([Buffer.from('~0:["prefetch-early"]')])
+        ) as Readable
+
+        const receivedChunks: Buffer[] = []
+        out.on('data', (chunk: Buffer) => {
+          receivedChunks.push(chunk)
+        })
+
+        source.write('main-shell')
+        // Wait for the runtime prefetch to flush while `source` remains open.
+        await new Promise((resolve) => setTimeout(resolve, 20))
+        const earlyPayloads = decodePayloads(
+          Buffer.concat(receivedChunks),
+          externalBrowserRuntime
+        ) as Array<[number, ...any[]]>
+        expect(earlyPayloads).toContainEqual([4, 1, '~0:["prefetch-early"]'])
+        expect(earlyPayloads).toContainEqual([4, 0])
+
+        source.write('main-late-dynamic')
+        source.end()
+        await new Promise<void>((resolve, reject) => {
+          out.once('end', resolve)
+          out.once('error', reject)
+        })
+
+        const finalPayloads = decodePayloads(
+          Buffer.concat(receivedChunks),
+          externalBrowserRuntime
+        ) as Array<[number, ...any[]]>
+        expect(finalPayloads).toContainEqual([1, 'main-late-dynamic'])
+      })
     }
   )
 

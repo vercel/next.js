@@ -39,6 +39,7 @@ import {
   type SelectedMetadata,
   type TitleTemplates,
   type ViewportItems,
+  cloneViewport,
   createSelectedMetadata,
   getDefinedMetadata,
   getDefinedViewport,
@@ -515,7 +516,6 @@ export async function accumulateMetadata(
     }
 
     let pendingMetadata = resolversAndResults[resultIndex++]
-    const hasParentResolver = typeof pendingMetadata === 'function'
     if (typeof pendingMetadata === 'function') {
       // This metadata item had a `generateMetadata` and
       // we need to provide the currently resolved metadata
@@ -525,7 +525,9 @@ export async function accumulateMetadata(
       // was a resolver
       pendingMetadata = resolversAndResults[resultIndex++] as Result<Metadata>
 
-      resolveParentMetadata(freezeInDev(resolvedMetadata))
+      // Clone before exposing/freezing so neither the mutable accumulator nor
+      // module-exported arrays from static layers alias into userland `parent`.
+      resolveParentMetadata(freezeInDev(structuredClone(resolvedMetadata)))
     }
     // Otherwise the item was either null or a static export
 
@@ -544,7 +546,7 @@ export async function accumulateMetadata(
       titleTemplates,
       buildState,
       leafSegmentStaticIcons,
-      cloneResolvedMetadata: hasParentResolver,
+      cloneResolvedMetadata: false,
     })
 
     // If the layout is the same layer with page, skip the leaf layout and leaf page
@@ -601,7 +603,6 @@ export async function accumulateViewport(
 
   while (i < resolversAndResults.length) {
     let pendingViewport = resolversAndResults[i++]
-    const hasParentResolver = typeof pendingViewport === 'function'
     if (typeof pendingViewport === 'function') {
       // this viewport item had a `generateViewport` and
       // we need to provide the currently resolved viewport
@@ -611,7 +612,7 @@ export async function accumulateViewport(
       // was a resolver
       pendingViewport = resolversAndResults[i++] as Result<Viewport>
 
-      resolveParentViewport(freezeInDev(resolvedViewport))
+      resolveParentViewport(freezeInDev(cloneViewport(resolvedViewport)))
     }
     // Otherwise the item was either null or a static export
 
@@ -625,7 +626,7 @@ export async function accumulateViewport(
     resolvedViewport = mergeViewport({
       resolvedViewport,
       viewport,
-      cloneResolvedViewport: hasParentResolver,
+      cloneResolvedViewport: false,
     })
   }
 

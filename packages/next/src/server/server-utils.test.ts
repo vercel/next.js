@@ -405,14 +405,15 @@ describe('handleRewrites', () => {
       slashes: null,
     }
 
+    const unmatchedParsedUrl = {
+      ...parsedUrl,
+      pathname: '/other',
+      href: '/other?__proto__=polluted&tags=a&tags=b',
+      path: '/other?__proto__=polluted&tags=a&tags=b',
+    }
     const unmatched = handleRewrites(
       { headers: {} } as Parameters<typeof handleRewrites>[0],
-      {
-        ...parsedUrl,
-        pathname: '/other',
-        href: '/other?__proto__=polluted&tags=a&tags=b',
-        path: '/other?__proto__=polluted&tags=a&tags=b',
-      }
+      unmatchedParsedUrl
     )
 
     expect(Object.getPrototypeOf(unmatched.rewrittenParsedUrl.query)).toBeNull()

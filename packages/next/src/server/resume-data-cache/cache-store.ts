@@ -110,11 +110,20 @@ export function parseUseCacheCacheStoreEntries(
     { entry, hasExplicitRevalidate, hasExplicitExpire, readRootParamNames },
   ] of entries) {
     // Use native Buffer base64 decoding on Node.js to avoid JS char-by-char
-    // string copying on every PPR resume.
-    const bytes: Uint8Array =
-      process.env.NEXT_RUNTIME === 'edge'
-        ? stringToUint8Array(atob(entry.value))
-        : Buffer.from(entry.value, 'base64')
+    // string copying on every PPR resume. Copy into an exact-sized standalone
+    // Uint8Array when Node allocated from its shared slab pool so small cached
+    // RDC entries do not pin full pool slabs in the LRU.
+    let bytes: Uint8Array
+    if (process.env.NEXT_RUNTIME === 'edge') {
+      bytes = stringToUint8Array(atob(entry.value))
+    } else {
+      const decoded = Buffer.from(entry.value, 'base64')
+      bytes =
+        decoded.byteOffset === 0 &&
+        decoded.buffer.byteLength === decoded.byteLength
+          ? new Uint8Array(decoded.buffer)
+          : new Uint8Array(decoded)
+    }
     decodedBytesSize += bytes.byteLength + key.length
     parsedEntries.push({
       key,
@@ -151,7 +160,9 @@ export function instantiateUseCacheCacheStore(
         entry: {
           value: new ReadableStream<Uint8Array>({
             start(controller) {
-              controller.enqueue(bytes)
+              // Copy per instantiation so Flight binary decoders that expose
+              // views into stream chunks cannot mutate bytes cached in the LRU.
+              controller.enqueue(new Uint8Array(bytes))
               controller.close()
             },
           }),

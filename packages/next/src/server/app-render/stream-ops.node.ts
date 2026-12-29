@@ -1080,7 +1080,11 @@ async function pullFlightData(
   let binaryStart: Buffer | undefined
 
   function waitForReadableOrEnd(): Promise<void> {
-    if (dataStream.readableLength > 0 || dataStream.readableEnded) {
+    if (
+      output.destroyed ||
+      dataStream.readableLength > 0 ||
+      dataStream.readableEnded
+    ) {
       return Promise.resolve()
     }
     return new Promise<void>((resolve, reject) => {
@@ -1088,6 +1092,7 @@ async function pullFlightData(
         dataStream.removeListener('readable', onDone)
         dataStream.removeListener('end', onDone)
         dataStream.removeListener('error', onError)
+        output.removeListener('close', onDone)
       }
       function onDone() {
         cleanup()
@@ -1100,28 +1105,72 @@ async function pullFlightData(
       dataStream.on('readable', onDone)
       dataStream.on('end', onDone)
       dataStream.on('error', onError)
+      output.once('close', onDone)
     })
   }
 
-  const cancelDeferredRuntimePrefetch =
+  // Normalize Promise-based runtimePrefetch immediately so an early rejection
+  // while `dataStream` is still open never triggers an unhandledRejection.
+  let normalizedRuntimePrefetch: InlineRuntimePrefetch | undefined =
+    runtimePrefetch
+  let cancelDeferredRuntimePrefetch: (() => void) | undefined
+  if (
     runtimePrefetch !== undefined &&
-    !(runtimePrefetch instanceof ReadableStream) &&
-    !(runtimePrefetch instanceof Promise)
-      ? runtimePrefetch.cancel
-      : undefined
-  const onOutputClose = cancelDeferredRuntimePrefetch
-    ? () => {
-        if (!output.writableEnded) {
-          cancelDeferredRuntimePrefetch()
-        }
+    !(runtimePrefetch instanceof ReadableStream)
+  ) {
+    if (runtimePrefetch instanceof Promise) {
+      normalizedRuntimePrefetch = runtimePrefetch.catch(() => null)
+    } else {
+      cancelDeferredRuntimePrefetch = runtimePrefetch.cancel
+      normalizedRuntimePrefetch = {
+        promise: runtimePrefetch.promise.catch(() => null),
+        cancel: runtimePrefetch.cancel,
       }
-    : undefined
+    }
+  }
+
+  let runtimePrefetchTask: Promise<void> | undefined
+  const ensureRuntimePrefetchStarted = () => {
+    if (
+      normalizedRuntimePrefetch !== undefined &&
+      runtimePrefetchTask === undefined
+    ) {
+      runtimePrefetchTask = pullRuntimePrefetchData(
+        normalizedRuntimePrefetch,
+        output,
+        start,
+        quote,
+        end,
+        externalBrowserRuntime
+      )
+    }
+  }
+
+  const cancelRuntimePrefetchIfNeeded = () => {
+    if (cancelDeferredRuntimePrefetch) {
+      cancelDeferredRuntimePrefetch()
+    } else if (
+      normalizedRuntimePrefetch instanceof ReadableStream &&
+      runtimePrefetchTask === undefined
+    ) {
+      void normalizedRuntimePrefetch.cancel().catch(() => {})
+    }
+  }
+
+  const onOutputClose =
+    normalizedRuntimePrefetch !== undefined
+      ? () => {
+          if (!output.writableEnded) {
+            cancelRuntimePrefetchIfNeeded()
+          }
+        }
+      : undefined
   if (onOutputClose) {
     output.once('close', onOutputClose)
   }
 
   try {
-    while (true) {
+    while (!output.destroyed) {
       const chunk = readInlineFlightData(dataStream)
       if (chunk !== null) {
         let fragments: string[]
@@ -1160,29 +1209,29 @@ async function pullFlightData(
         break
       }
 
+      // Main stream is idle waiting for async chunks: start pumping runtime
+      // prefetch concurrently so it can flush without waiting for main EOF.
+      ensureRuntimePrefetchStarted()
       await waitForReadableOrEnd()
     }
 
-    if (runtimePrefetch !== undefined) {
-      await pullRuntimePrefetchData(
-        runtimePrefetch,
-        output,
-        start,
-        quote,
-        end,
-        externalBrowserRuntime
-      )
-    }
-
-    if (!output.destroyed) {
-      output.end()
+    if (output.destroyed) {
+      if (!output.writableEnded) {
+        cancelRuntimePrefetchIfNeeded()
+      }
+    } else {
+      ensureRuntimePrefetchStarted()
+      if (runtimePrefetchTask !== undefined) {
+        await runtimePrefetchTask
+      }
+      if (!output.destroyed) {
+        output.end()
+      } else if (!output.writableEnded) {
+        cancelRuntimePrefetchIfNeeded()
+      }
     }
   } catch (err) {
-    if (runtimePrefetch instanceof ReadableStream) {
-      void runtimePrefetch.cancel().catch(() => {})
-    } else if (cancelDeferredRuntimePrefetch) {
-      cancelDeferredRuntimePrefetch()
-    }
+    cancelRuntimePrefetchIfNeeded()
     output.destroy(err as Error)
   } finally {
     if (onOutputClose) {

@@ -251,10 +251,23 @@ const parsedResumeDataCache = new LRUCache<ParsedPersistedResumeDataCache>(
 function instantiateRenderResumeDataCache(
   parsed: ParsedPersistedResumeDataCache
 ): RenderResumeDataCache {
+  const fetch = new Map<string, CachedFetchValue>()
+  for (let i = 0; i < parsed.fetchEntries.length; i++) {
+    const [key, value] = parsed.fetchEntries[i]
+    fetch.set(key, {
+      ...value,
+      data: {
+        ...value.data,
+        headers: { ...value.data.headers },
+      },
+      ...(value.tags !== undefined ? { tags: value.tags.slice() } : undefined),
+    })
+  }
+
   return {
     mutable: false,
     cache: instantiateUseCacheCacheStore(parsed.cacheEntries),
-    fetch: new Map(parsed.fetchEntries),
+    fetch,
     encryptedBoundArgs: new Map(parsed.encryptedBoundArgsEntries),
     decryptedBoundArgs: new Map(),
     imageResponses: new Map(),

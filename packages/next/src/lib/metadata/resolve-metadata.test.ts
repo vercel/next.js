@@ -3,7 +3,14 @@ import {
   accumulateMetadata as originAccumulateMetadata,
 } from './resolve-metadata'
 import type { MetadataItems as FullMetadataItems } from './resolve-metadata'
-import type { Metadata, Viewport } from './types/metadata-interface'
+import type {
+  Metadata,
+  ResolvedMetadata,
+  ResolvedViewport,
+  Viewport,
+} from './types/metadata-interface'
+
+const mutableEnv = process.env as { NODE_ENV?: string }
 
 type FullMetadataItem = FullMetadataItems[number]
 type MetadataItems = [FullMetadataItem[0], FullMetadataItem[1]][]
@@ -62,16 +69,20 @@ describe('accumulateMetadata', () => {
     })
 
     it('should not throw in development when generateMetadata returns null with parent openGraph and favicon', async () => {
-      const prevNodeEnv = process.env.NODE_ENV
-      process.env.NODE_ENV = 'development'
+      const prevNodeEnv = mutableEnv.NODE_ENV
+      mutableEnv.NODE_ENV = 'development'
       try {
         const generateMetadata = async (
-          _parent: Promise<unknown>
+          parent: Promise<ResolvedMetadata>
         ): Promise<Metadata> => {
-          await _parent
+          await parent
           // Userland `generateMetadata` can return null/undefined at runtime.
           return null as unknown as Metadata
         }
+        const originalGenerateMetadata = async (
+          _props: unknown,
+          parent: Promise<ResolvedMetadata>
+        ): Promise<Metadata> => generateMetadata(parent)
         const metadataItems: MetadataItems = [
           [
             {
@@ -86,13 +97,16 @@ describe('accumulateMetadata', () => {
             {
               icon: [{ url: '/favicon.ico', type: 'image/x-icon' }],
               apple: undefined,
-              openGraph: undefined,
+              openGraphImage: undefined,
+              openGraphVideo: undefined,
               twitter: undefined,
               manifest: undefined,
             },
           ],
           [
-            Object.assign(generateMetadata, { $$original: generateMetadata }),
+            Object.assign(generateMetadata, {
+              $$original: originalGenerateMetadata,
+            }),
             null,
           ],
         ]
@@ -109,7 +123,64 @@ describe('accumulateMetadata', () => {
           },
         })
       } finally {
-        process.env.NODE_ENV = prevNodeEnv
+        mutableEnv.NODE_ENV = prevNodeEnv
+      }
+    })
+
+    it('should isolate module-owned static metadata arrays from descendant generateMetadata resolvers', async () => {
+      const rootKeywords = ['global']
+      const rootMetadata: Metadata = { keywords: rootKeywords }
+
+      const mutateParent = async (
+        parent: Promise<ResolvedMetadata>
+      ): Promise<Metadata> => {
+        const resolvedParent = await parent
+        resolvedParent.keywords?.push('mutated')
+        return { description: 'child' }
+      }
+      const originalMutateParent = async (
+        _props: unknown,
+        parent: Promise<ResolvedMetadata>
+      ): Promise<Metadata> => mutateParent(parent)
+
+      // Production: mutating `(await parent).keywords` must not mutate the
+      // module-exported static array across layers or requests.
+      const prevNodeEnv = mutableEnv.NODE_ENV
+      mutableEnv.NODE_ENV = 'production'
+      try {
+        await accumulateMetadata([
+          [rootMetadata, null],
+          [null, null],
+          [
+            Object.assign(mutateParent, { $$original: originalMutateParent }),
+            null,
+          ],
+        ])
+        expect(rootKeywords).toEqual(['global'])
+
+        // Development: `freezeInDev` must freeze only the cloned parent
+        // snapshot, not the module-exported static array itself.
+        mutableEnv.NODE_ENV = 'development'
+        const readParent = async (
+          parent: Promise<ResolvedMetadata>
+        ): Promise<Metadata> => {
+          const resolvedParent = await parent
+          expect(Object.isFrozen(resolvedParent.keywords)).toBe(true)
+          return { description: 'dev-child' }
+        }
+        const originalReadParent = async (
+          _props: unknown,
+          parent: Promise<ResolvedMetadata>
+        ): Promise<Metadata> => readParent(parent)
+
+        await accumulateMetadata([
+          [rootMetadata, null],
+          [null, null],
+          [Object.assign(readParent, { $$original: originalReadParent }), null],
+        ])
+        expect(Object.isFrozen(rootKeywords)).toBe(false)
+      } finally {
+        mutableEnv.NODE_ENV = prevNodeEnv
       }
     })
   })
@@ -868,25 +939,31 @@ describe('accumulateViewport', () => {
     })
 
     it('should return an unfrozen viewport in development when generateViewport returns null', async () => {
-      const prevNodeEnv = process.env.NODE_ENV
-      process.env.NODE_ENV = 'development'
+      const prevNodeEnv = mutableEnv.NODE_ENV
+      mutableEnv.NODE_ENV = 'development'
       try {
         const generateViewport = async (
-          parent: Promise<unknown>
+          parent: Promise<ResolvedViewport>
         ): Promise<Viewport> => {
           await parent
           return null as unknown as Viewport
         }
+        const originalGenerateViewport = async (
+          _props: unknown,
+          parent: Promise<ResolvedViewport>
+        ): Promise<Viewport> => generateViewport(parent)
         const viewport = await originAccumulateViewport([
           { themeColor: '#000' },
-          Object.assign(generateViewport, { $$original: generateViewport }),
+          Object.assign(generateViewport, {
+            $$original: originalGenerateViewport,
+          }),
         ])
         expect(viewport).toMatchObject({
           themeColor: [{ color: '#000' }],
         })
         expect(Object.isFrozen(viewport)).toBe(false)
       } finally {
-        process.env.NODE_ENV = prevNodeEnv
+        mutableEnv.NODE_ENV = prevNodeEnv
       }
     })
   })

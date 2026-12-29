@@ -698,6 +698,9 @@ export function createPatchedFetcher(
             case 'validation-client':
               break
             case 'request':
+              if (workUnitStore.accessedRuntimePrefetchData === false) {
+                workUnitStore.accessedRuntimePrefetchData = true
+              }
               if (
                 process.env.NODE_ENV === 'development' &&
                 workUnitStore.stagedRendering
@@ -830,6 +833,9 @@ export function createPatchedFetcher(
                     'fetch()'
                   )
                 case 'request':
+                  if (workUnitStore.accessedRuntimePrefetchData === false) {
+                    workUnitStore.accessedRuntimePrefetchData = true
+                  }
                   if (
                     process.env.NODE_ENV === 'development' &&
                     workUnitStore.stagedRendering
@@ -1118,6 +1124,9 @@ export function createPatchedFetcher(
                   await getTimeoutBoundary()
                   break
                 case 'request':
+                  if (workUnitStore.accessedRuntimePrefetchData === false) {
+                    workUnitStore.accessedRuntimePrefetchData = true
+                  }
                   if (
                     process.env.NODE_ENV === 'development' &&
                     workUnitStore.stagedRendering
@@ -1232,6 +1241,9 @@ export function createPatchedFetcher(
                     'fetch()'
                   )
                 case 'request':
+                  if (workUnitStore.accessedRuntimePrefetchData === false) {
+                    workUnitStore.accessedRuntimePrefetchData = true
+                  }
                   if (
                     process.env.NODE_ENV === 'development' &&
                     workUnitStore.stagedRendering
@@ -1283,6 +1295,9 @@ export function createPatchedFetcher(
                       'fetch()'
                     )
                   case 'request':
+                    if (workUnitStore.accessedRuntimePrefetchData === false) {
+                      workUnitStore.accessedRuntimePrefetchData = true
+                    }
                     if (
                       process.env.NODE_ENV === 'development' &&
                       workUnitStore.stagedRendering
