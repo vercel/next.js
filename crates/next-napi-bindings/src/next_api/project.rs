@@ -58,7 +58,7 @@ use turbo_rcstr::{RcStr, rcstr};
 use turbo_tasks::{
     Effects, FxIndexSet, GcRoot, OperationValue, OperationVc, PrettyPrintError, ReadRef,
     ResolvedVc, TransientInstance, TryJoinIterExt, TurboTasksApi, TurboTasksCallApi, UpdateInfo,
-    Vc, mark_top_level_task,
+    ValueDefault, Vc, mark_top_level_task,
     memory::release_freed_memory,
     message_queue::{CompilationEvent, Severity, TraceEvent},
     read_strongly_consistent_and_apply_effects, take_effects, turbo_tasks,
@@ -77,6 +77,7 @@ use turbopack_core::{
     PROJECT_FILESYSTEM_NAME, SOURCE_URL_PROTOCOL,
     asset::Asset,
     issue::PlainIssue,
+    module_graph::ModuleGraphs,
     output::{OutputAsset, OutputAssets},
     source_map::{SourceMap, Token},
     version::{PartialUpdate, TotalUpdate, Update, VersionState},
@@ -1181,8 +1182,12 @@ async fn get_entrypoints_with_issues_operation(
         EntrypointsOperation::new(project_container_entrypoints_operation(container));
     let filter = container.project().issue_filter().await?;
     // Computing the entrypoints doesn't build module graphs, so there are no import traces.
-    let (entrypoints, issues, effects) =
-        strongly_consistent_catch_collectables(entrypoints_operation, &filter, None).await?;
+    let (entrypoints, issues, effects) = strongly_consistent_catch_collectables(
+        entrypoints_operation,
+        &filter,
+        ModuleGraphs::value_default(),
+    )
+    .await?;
     Ok(EntrypointsWithIssues {
         entrypoints,
         issues,
@@ -1732,11 +1737,9 @@ async fn get_all_written_entrypoints_with_issues_operation(
     let (entrypoints, issues, effects) = strongly_consistent_catch_collectables(
         entrypoints_operation,
         &filter,
-        Some(
-            container
-                .project()
-                .whole_app_module_graphs_for_import_traces(),
-        ),
+        container
+            .project()
+            .whole_app_module_graphs_for_import_traces(),
     )
     .await?;
     Ok(AllWrittenEntrypointsWithIssues {
@@ -1812,7 +1815,7 @@ async fn emit_all_output_assets_once_operation(
         output_assets_for_single_emit_operation(container, app_dir_only, has_deferred_entrypoints);
     container
         .project()
-        .emit_all_output_assets(output_assets_operation, None)
+        .emit_all_output_assets(output_assets_operation, ModuleGraphs::value_default())
         .as_side_effect()
         .await?;
 
@@ -1838,11 +1841,9 @@ async fn emit_all_output_assets_once_with_issues_operation(
         let (_, issues, effects) = strongly_consistent_catch_collectables(
             entrypoints_operation,
             &filter,
-            Some(
-                container
-                    .project()
-                    .whole_app_module_graphs_for_import_traces(),
-            ),
+            container
+                .project()
+                .whole_app_module_graphs_for_import_traces(),
         )
         .await?;
         Ok(OperationResult { issues, effects }.cell())
@@ -2082,12 +2083,7 @@ async fn hmr_update_with_issues_operation(
     // failures to trigger their recovery paths
     let update = update_op.read_strongly_consistent().await?;
     let filter = project.issue_filter().await?;
-    let issues = get_issues(
-        update_op,
-        &filter,
-        Some(project.hmr_module_graphs(chunk_name)),
-    )
-    .await?;
+    let issues = get_issues(update_op, &filter, project.hmr_module_graphs(chunk_name)).await?;
     let effects = Arc::new(take_effects(update_op).await?);
     Ok(HmrUpdateWithIssues {
         update,
@@ -2144,7 +2140,7 @@ async fn server_hmr_snapshot_with_effects_operation(
     let issues = get_issues(
         snapshot_op,
         &filter,
-        Some(project.server_hmr_module_graphs(entry_paths)),
+        project.server_hmr_module_graphs(entry_paths),
     )
     .await?;
     let effects = Arc::new(take_effects(snapshot_op).await?);
@@ -2410,7 +2406,7 @@ async fn get_client_hmr_chunk_names_with_issues_operation(
     // failure from the dev server log.
     let hmr_chunk_names = hmr_chunk_names_op.read_strongly_consistent().await?;
     let filter = container.project().issue_filter().await?;
-    let issues = get_issues(hmr_chunk_names_op, &filter, None).await?;
+    let issues = get_issues(hmr_chunk_names_op, &filter, ModuleGraphs::value_default()).await?;
     let effects = Arc::new(take_effects(hmr_chunk_names_op).await?);
     Ok(HmrChunkNamesWithIssues {
         chunk_names: hmr_chunk_names,
@@ -3086,11 +3082,9 @@ async fn get_all_compilation_issues_operation(
     let (_, issues, effects) = strongly_consistent_catch_collectables(
         inner_op,
         &filter,
-        Some(
-            container
-                .project()
-                .whole_app_module_graphs_for_import_traces(),
-        ),
+        container
+            .project()
+            .whole_app_module_graphs_for_import_traces(),
     )
     .await?;
     Ok(OperationResult { issues, effects }.cell())
