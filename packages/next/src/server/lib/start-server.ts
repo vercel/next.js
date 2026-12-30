@@ -385,9 +385,17 @@ export async function startServer(
       return
     }
     try {
-      const result = requestHandler(req, res)
+      const result: unknown = requestHandler(req, res)
       if (result instanceof Promise) {
         result.catch((err) => handleRequestError(req, res, err))
+      } else if (
+        result !== null &&
+        (typeof result === 'object' || typeof result === 'function') &&
+        typeof (result as PromiseLike<unknown>).then === 'function'
+      ) {
+        Promise.resolve(result).catch((err) =>
+          handleRequestError(req, res, err)
+        )
       }
     } catch (err) {
       handleRequestError(req, res, err)
