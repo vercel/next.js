@@ -3282,7 +3282,11 @@ async function prerenderToHTMLOrFlightImpl(
     interpolatedParams,
     fallbackRouteParams,
     routeMatch,
-    generatePrerenderRequestId,
+    // In development this document is opened in a browser, which gets its debug
+    // data by this ID. Two tabs with the same URL must not share one.
+    process.env.__NEXT_DEV_SERVER
+      ? generateRenderRequestId
+      : generatePrerenderRequestId,
     getMissingPrefetchHintPolicy(
       renderOpts.isBuildTimePrerendering ?? false,
       true,
