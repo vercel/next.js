@@ -166,7 +166,7 @@ When upgrade reminders are enabled, `next dev` also creates or updates a separat
 
 ## Verification instructions
 
-The experimental [`agentVerification`](/docs/app/api-reference/config/next-config-js/agentVerification) option tells coding agents to check a change with [`next check`](/docs/app/api-reference/cli/next#next-check-options) on the development server and to build once at the end. It is disabled by default. When enabled, `next dev` adds a separate managed block to `AGENTS.md`, and `next build` ends with a one-line reminder when a coding agent runs it.
+The experimental [`agentVerification`](/docs/app/api-reference/config/next-config-js/agentVerification) option tells coding agents to check a change with [`next experimental-check`](/docs/app/api-reference/cli/next#next-experimental-check-options) on the development server and to build once at the end. It is disabled by default. When enabled, `next dev` adds a separate managed block to `AGENTS.md`, and `next build` ends with a one-line reminder when a coding agent runs it.
 
 <span id="step-2-give-agents-runtime-visibility" />
 
@@ -188,13 +188,13 @@ Open a route on your development server in a browser to check layout and reprodu
 
 Use [React introspection](/docs/app/guides/ai-agents/react-introspection) to inspect the component tree, list Suspense boundaries, or see which components rendered after an interaction.
 
-### Route checks with `next check`
+### Route checks with `next experimental-check`
 
-To check routes from the command line, run [`next check`](/docs/app/api-reference/cli/next#next-check-options) with their paths. It reports what Next.js knows about those pages on the development server. It does not replace a browser: use one to try interactions and to look at the page.
+To check routes from the command line, run [`next experimental-check`](/docs/app/api-reference/cli/next#next-experimental-check-options) with their paths. It reports what Next.js knows about those pages on the development server. It does not replace a browser: use one to try interactions and to look at the page.
 
 <AgentsOnly>
 
-> **For coding agents**: After changing a route, run [`next check`](/docs/app/api-reference/cli/next#next-check-options) with its path, such as `next check /dashboard`. When it finds something, it prints the command that checks only that again. [Development or a production build](/docs/app/api-reference/cli/next#development-or-a-production-build) lists what works on the development server and what needs `next build`, with the reason for each.
+> **For coding agents**: After changing a route, run [`next experimental-check`](/docs/app/api-reference/cli/next#next-experimental-check-options) with its path, such as `next experimental-check /dashboard`. When it finds something, it prints the command that checks only that again. [Development or a production build](/docs/app/api-reference/cli/next#development-or-a-production-build) lists what works on the development server and what needs `next build`, with the reason for each.
 
 </AgentsOnly>
 

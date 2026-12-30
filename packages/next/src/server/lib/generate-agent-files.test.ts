@@ -227,7 +227,7 @@ describe('opt-in verification instructions', () => {
   it('is not part of the agent rules block', () => {
     writeAgentFiles(dir)
     const content = fs.readFileSync(path.join(dir, 'AGENTS.md'), 'utf-8')
-    expect(content).not.toContain('next check')
+    expect(content).not.toContain('next experimental-check')
     expect(hasCurrentAgentVerification(dir)).toBe(false)
   })
 
@@ -240,7 +240,7 @@ describe('opt-in verification instructions', () => {
     expect(writeAgentVerificationFiles(dir).agentsMd).toBe('updated')
     const content = fs.readFileSync(filePath, 'utf-8')
     expect(content).toContain(AGENT_VERIFICATION_START_MARKER)
-    expect(content).toContain('run `next check` with the paths')
+    expect(content).toContain('run `next experimental-check` with the paths')
     expect(hasCurrentAgentVerification(dir)).toBe(true)
     expect(writeAgentVerificationFiles(dir).agentsMd).toBe('unchanged')
 

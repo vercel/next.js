@@ -6,7 +6,7 @@ const layout = `
   }
 `
 
-describe('next check lint', () => {
+describe('next experimental-check lint', () => {
   const { next } = nextTestSetup({
     files: {
       'app/layout.js': layout,
@@ -46,7 +46,10 @@ describe('next check lint', () => {
   })
 
   it('lists what the linter of the project finds and what comments hide', async () => {
-    const { code, cliOutput } = await next.runCommand(['check', 'lint'])
+    const { code, cliOutput } = await next.runCommand([
+      'experimental-check',
+      'lint',
+    ])
 
     expect(cliOutput).toMatch(
       /lint +1 error, a React or Next\.js rule turned off in 1 place in the project\./
@@ -62,13 +65,15 @@ describe('next check lint', () => {
 
   it('leaves options about pages out of the command to run again', async () => {
     const { cliOutput } = await next.runCommand([
-      'check',
+      'experimental-check',
       'lint',
       '--cookie',
       'session=1',
     ])
 
-    expect(cliOutput).toMatch(/After fixing this, run: next check lint\n/)
+    expect(cliOutput).toMatch(
+      /After fixing this, run: next experimental-check lint\n/
+    )
   })
 
   it('does not fail on a rule that a comment turned off', async () => {
@@ -76,7 +81,10 @@ describe('next check lint', () => {
       'app/page.js',
       (content) => content.replace('var unused = 1', ''),
       async () => {
-        const { code, cliOutput } = await next.runCommand(['check', 'lint'])
+        const { code, cliOutput } = await next.runCommand([
+          'experimental-check',
+          'lint',
+        ])
 
         expect(cliOutput).toMatch(/WARNING +lint/)
         expect(code).toBe(0)
@@ -85,7 +93,7 @@ describe('next check lint', () => {
   })
 })
 
-describe('next check lint without a linter', () => {
+describe('next experimental-check lint without a linter', () => {
   const { next } = nextTestSetup({
     files: {
       'app/layout.js': layout,
@@ -95,7 +103,10 @@ describe('next check lint without a linter', () => {
   })
 
   it('says that none is set up', async () => {
-    const { code, cliOutput } = await next.runCommand(['check', 'lint'])
+    const { code, cliOutput } = await next.runCommand([
+      'experimental-check',
+      'lint',
+    ])
 
     expect(cliOutput).toContain(
       'Not checked: no linter is set up in this project.'

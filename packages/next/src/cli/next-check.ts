@@ -65,7 +65,7 @@ export type NextCheckOptions = {
   cookie?: string[]
 }
 
-/** What can be checked, each on its own with `next check <name> <paths...>`. */
+/** What can be checked, each on its own with `next experimental-check <name> <paths...>`. */
 export const CHECKS = {
   errors: 'errors',
   rendering: 'rendering',
@@ -229,7 +229,7 @@ const MAX_CONCURRENCY = 4
 const MAX_SOURCES = 4
 
 /**
- * `next check [check] <paths...>`: requests the given paths from the dev server
+ * `next experimental-check [check] <paths...>`: requests the given paths from the dev server
  * and reports what Next.js knows about each. Without a name, every check runs
  * except `instant`, which describes a page more than it judges it: the result
  * says when to run it. A name is for iterating on a finding.
@@ -246,14 +246,14 @@ export async function nextCheck(
 ): Promise<void> {
   if (routes.length === 0 && only !== 'lint') {
     return printAndExit(
-      `Pass the paths your change affects: next check ${only ? only + ' ' : ''}/dashboard\nWhat is checked: next check --help`,
+      `Pass the paths your change affects: next experimental-check ${only ? only + ' ' : ''}/dashboard\nWhat is checked: next experimental-check --help`,
       // 2 is a mistake in the command, 1 is errors found in the application.
       2
     )
   }
   if (options.from !== undefined && only !== 'instant') {
     return printAndExit(
-      `--from is the page the instant check follows a link from: next check instant ${routes.map(shellArg).join(' ')} --from ${shellArg(options.from)}`,
+      `--from is the page the instant check follows a link from: next experimental-check instant ${routes.map(shellArg).join(' ')} --from ${shellArg(options.from)}`,
       2
     )
   }
@@ -287,7 +287,7 @@ export async function nextCheck(
   } else {
     const command = (check: CheckName | undefined, paths: string[]) =>
       [
-        'next check',
+        'next experimental-check',
         check,
         ...paths.map(shellArg),
         directory && shellArg(directory),
@@ -1686,14 +1686,14 @@ async function callTool<T>(
             // Node does not trust the self-signed certificate of
             // `next dev --experimental-https`.
             (devServerUrl.protocol === 'https:'
-              ? '\nThe dev server uses HTTPS, and next check cannot verify a self-signed certificate. Run next dev without --experimental-https for the check.'
+              ? '\nThe dev server uses HTTPS, and next experimental-check cannot verify a self-signed certificate. Run next dev without --experimental-https for the check.'
               : '')
     )
   )
   // The endpoint answers loopback hosts only.
   if (response.status === 403) {
     return printAndExit(
-      `The dev server at ${devServerUrl.origin} answers next check on localhost only. Run next dev without --hostname for the check.`
+      `The dev server at ${devServerUrl.origin} answers next experimental-check on localhost only. Run next dev without --hostname for the check.`
     )
   }
   // The deadline covers the body too: a response can start and never end.
@@ -1713,7 +1713,7 @@ async function callTool<T>(
     return result
   } catch {
     return printAndExit(
-      `The dev server at ${devServerUrl.origin} did not answer ${name}. next check needs the dev server of the same Next.js version, without \`experimental.mcpServer: false\` in its config.`
+      `The dev server at ${devServerUrl.origin} did not answer ${name}. next experimental-check needs the dev server of the same Next.js version, without \`experimental.mcpServer: false\` in its config.`
     )
   }
 }
@@ -2008,7 +2008,8 @@ function waitForDevServer(
     child.stderr?.on('data', drain)
     const timer = setTimeout(() => {
       printAndExit(
-        'next check timed out starting a dev server.\n\n' + output.trim()
+        'next experimental-check timed out starting a dev server.\n\n' +
+          output.trim()
       )
     }, DEV_SERVER_START_TIMEOUT_MS)
     child.once('error', (error) => printAndExit(error.message))
@@ -2018,7 +2019,8 @@ function waitForDevServer(
       if (url) resolve({ url, state: 'running' })
       else
         printAndExit(
-          'next check could not start a dev server.\n\n' + output.trim()
+          'next experimental-check could not start a dev server.\n\n' +
+            output.trim()
         )
     }
     child.once('exit', onExit)
