@@ -15,9 +15,9 @@ module.exports = {
 }
 ```
 
-Now if you run `next build` Next.js will use `build` instead of the default `.next` folder.
+With `distDir: 'build'`, `next dev` writes to `build/dev`. For a server deployment, `next build` writes to `build`. See [how `next build` handles development output](/docs/app/guides/building#what-next-build-does).
 
-> **Good To Know:** Next.js takes ownership of `distDir` and will sometimes delete its contents. Point it at a directory used only by Next.js.
+> **Good to know**: Next.js takes ownership of `distDir` and will sometimes delete its contents. Point it at a directory used only by Next.js.
 
 `distDir` is resolved relative to the directory holding your `next.config.js`, and may
 point to a dedicated directory inside the workspace that contains it. In a monorepo, an

@@ -243,6 +243,8 @@ In development, the error retains its original `name`, `message`, and stack for 
 
 For [expected failures](/docs/app/getting-started/error-handling#handling-expected-errors), return a serializable value, such as `{ ok: false, code: 'NOT_FOUND' }`, and branch on the returned value in the caller.
 
+A returned failure is cached like any other value. For a temporary failure, such as an unavailable service, call `cacheLife` with a shorter lifetime before returning, so that a retry runs the function again. See [Conditional cache lifetimes](/docs/app/api-reference/functions/cacheLife#conditional-cache-lifetimes).
+
 ## Constraints
 
 Cached functions execute in an isolated environment. The following constraints ensure cache behavior remains predictable and secure.

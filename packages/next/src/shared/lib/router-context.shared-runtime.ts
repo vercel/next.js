@@ -1,4 +1,4 @@
-import React from 'react'
+import * as React from 'react'
 import type { NextRouter } from './router/router'
 
 export const RouterContext = React.createContext<NextRouter | null>(null)

@@ -15,9 +15,9 @@ describe.each([
     env: { ...env, CLAUDECODE: '1' },
     nextConfig: {
       agentRules: false,
+      agentFeedback: true,
       experimental: {
         agentUpgrade: false,
-        agentFeedback: true,
       },
     },
     skipStart: true,

@@ -1,6 +1,8 @@
 import './app-globals'
-import ReactDOMClient from 'react-dom/client'
-import React from 'react'
+import { createRoot, hydrateRoot, type RootOptions } from 'react-dom/client'
+import type React from 'react'
+import { startTransition, StrictMode, useEffect } from 'react'
+import { Fragment } from 'react/jsx-runtime'
 // TODO: Explicitly import from client.browser
 // oxlint-disable-next-line import-js/no-extraneous-dependencies
 import {
@@ -449,13 +451,13 @@ function ServerRoot({
 }
 
 const StrictModeIfEnabled = process.env.__NEXT_STRICT_MODE_APP
-  ? React.StrictMode
-  : React.Fragment
+  ? StrictMode
+  : Fragment
 
 function Root({ children }: React.PropsWithChildren<{}>) {
   if (process.env.__NEXT_TEST_MODE) {
     // eslint-disable-next-line react-hooks/rules-of-hooks
-    React.useEffect(() => {
+    useEffect(() => {
       window.__NEXT_HYDRATED = true
       window.__NEXT_HYDRATED_AT = performance.now()
       window.__NEXT_HYDRATED_CB?.()
@@ -471,7 +473,7 @@ function noDefaultTransitionIndicator() {
   return () => {}
 }
 
-const reactRootOptions: ReactDOMClient.RootOptions = {
+const reactRootOptions: RootOptions = {
   onDefaultTransitionIndicator: enableTransitionIndicator
     ? // TODO: Compose default with user-configureable (e.g. nprogress)
       undefined
@@ -560,10 +562,10 @@ export async function hydrate(
       )
     }
 
-    ReactDOMClient.createRoot(appElement, reactRootOptions).render(element)
+    createRoot(appElement, reactRootOptions).render(element)
   } else {
-    React.startTransition(() => {
-      ReactDOMClient.hydrateRoot(appElement, reactEl, {
+    startTransition(() => {
+      hydrateRoot(appElement, reactEl, {
         ...reactRootOptions,
         formState: initialFormStateData,
       })

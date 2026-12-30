@@ -668,11 +668,26 @@ describe('production static file delivery', () => {
     // Replace public/asset.json with a symlink; lstat must trigger fallback instead of fast read
     const targetPath = path.join(publicDir, 'sub', 'hello world.txt')
     fs.unlinkSync(assetPath)
-    fs.symlinkSync(targetPath, assetPath)
-    const symRes = await fetch(`${url}/asset.json`)
-    expect(symRes.status).toBe(200)
-    expect(fallbackCalls).toBe(2)
-    expect(await symRes.text()).toBe('hi there')
+    let createdSymlink = false
+    try {
+      fs.symlinkSync(targetPath, assetPath)
+      createdSymlink = true
+    } catch (err: unknown) {
+      // Creating file symlinks requires elevated privileges or Developer Mode on Windows.
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? err.code
+          : undefined
+      if (process.platform !== 'win32' || code !== 'EPERM') {
+        throw err
+      }
+    }
+    if (createdSymlink) {
+      const symRes = await fetch(`${url}/asset.json`)
+      expect(symRes.status).toBe(200)
+      expect(fallbackCalls).toBe(2)
+      expect(await symRes.text()).toBe('hi there')
+    }
   })
 
   it('falls back to send when custom ETag or Last-Modified headers are already set on res', async () => {
