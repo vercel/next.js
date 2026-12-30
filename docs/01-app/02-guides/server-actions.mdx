@@ -17,6 +17,12 @@ related:
     - app/api-reference/config/next-config-js/serverActions
 ---
 
+<AgentsOnly>
+
+> **For coding agents**: After a change, run [`next experimental-check`](/docs/app/api-reference/cli/next#next-experimental-check-options) with the paths it affects, such as `next experimental-check /dashboard`. It checks them on `next dev`, without a build. Run `next build` once, after your last edit.
+
+</AgentsOnly>
+
 A **Server Action** is a [React Server Function](https://react.dev/reference/rsc/server-functions) invoked through React's action mechanisms, such as `<form action>`, `<button formAction>`, or a client-side transition.
 
 You create one by adding the [`'use server'`](/docs/app/api-reference/directives/use-server) directive, then invoke it from a form, or from an event handler or `useEffect` wrapped in `startTransition`. For the basics of creating and invoking Server Functions, see [Mutating data](/docs/app/getting-started/mutating-data) and the [Forms guide](/docs/app/guides/forms).

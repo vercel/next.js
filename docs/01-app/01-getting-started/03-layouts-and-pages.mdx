@@ -12,6 +12,12 @@ related:
     - app/api-reference/file-conventions/dynamic-routes
 ---
 
+<AgentsOnly>
+
+> **For coding agents**: After a change, run [`next experimental-check`](/docs/app/api-reference/cli/next#next-experimental-check-options) with the paths it affects, such as `next experimental-check /dashboard`. It checks them on `next dev`, without a build. Run `next build` once, after your last edit.
+
+</AgentsOnly>
+
 Next.js uses **file-system based routing**, meaning you can use folders and files to define routes. This page will guide you through how to create layouts and pages, and link between them.
 
 ## Creating a page

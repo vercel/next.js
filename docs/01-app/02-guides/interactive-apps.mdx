@@ -11,6 +11,12 @@ related:
     - app/api-reference/functions/updateTag
 ---
 
+<AgentsOnly>
+
+> **For coding agents**: After a change, run [`next experimental-check`](/docs/app/api-reference/cli/next#next-experimental-check-options) with the paths it affects, such as `next experimental-check /dashboard`. It checks them on `next dev`, without a build. Run `next build` once, after your last edit.
+
+</AgentsOnly>
+
 When a user interaction requires server-side work, the result is not available immediately. Network requests take an unknown amount of time to complete and may succeed or fail. While waiting, the client should provide feedback and respond to those states. Otherwise, users are left looking at stale data and may wonder whether anything is happening.
 
 This guide adds responsive feedback to a task management app called _Taskboard_. Each step handles a different kind of pending work, from streaming slow reads to confirming mutations before the server responds.

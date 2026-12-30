@@ -12,6 +12,12 @@ related:
     - app/api-reference/file-conventions/not-found
 ---
 
+<AgentsOnly>
+
+> **For coding agents**: After a change, run [`next experimental-check`](/docs/app/api-reference/cli/next#next-experimental-check-options) with the paths it affects, such as `next experimental-check /dashboard`. It checks them on `next dev`, without a build. Run `next build` once, after your last edit.
+
+</AgentsOnly>
+
 Errors can be divided into two categories: [expected errors](#handling-expected-errors) and [uncaught exceptions](#handling-uncaught-exceptions). This page will walk you through how you can handle these errors in your Next.js application.
 
 ## Handling expected errors

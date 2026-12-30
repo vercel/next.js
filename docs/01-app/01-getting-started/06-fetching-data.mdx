@@ -13,6 +13,12 @@ related:
     - app/api-reference/config/next-config-js/taint
 ---
 
+<AgentsOnly>
+
+> **For coding agents**: After a change, run [`next experimental-check`](/docs/app/api-reference/cli/next#next-experimental-check-options) with the paths it affects, such as `next experimental-check /dashboard`. It checks them on `next dev`, without a build. Run `next build` once, after your last edit.
+
+</AgentsOnly>
+
 This page will walk you through how you can fetch data in [Server](#server-components) and [Client](#client-components) Components, and how to [stream](#streaming) components that depend on uncached data.
 
 ## Fetching data

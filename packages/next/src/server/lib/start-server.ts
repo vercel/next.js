@@ -735,7 +735,7 @@ export async function startServer(
           logAgentFileSync(
             await syncAgentVerificationForDev(
               dir,
-              initResult.agentVerification === true
+              false
             ),
             (files) =>
               `Generated verification instructions in ${files}. Set \`experimental.agentVerification: false\` in next.config to disable.`,

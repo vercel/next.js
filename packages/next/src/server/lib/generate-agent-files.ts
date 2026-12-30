@@ -199,13 +199,10 @@ export function writeAgentFiles(projectDir: string): AgentFilesResult {
   const block = buildAgentRulesBlock()
 
   if (fs.existsSync(agentsMdPath)) {
-    const agentsMd = upsertFile(agentsMdPath, block)
-    writeAgentVerificationFiles(projectDir)
-    return { agentsMd }
+    return { agentsMd: upsertFile(agentsMdPath, block) }
   }
 
   fs.writeFileSync(agentsMdPath, block + '\n', 'utf-8')
-  writeAgentVerificationFiles(projectDir)
   return { agentsMd: 'created' }
 }
 

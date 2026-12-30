@@ -4,6 +4,12 @@ nav_title: Preventing Flash
 description: Learn how to prevent a flash of unstyled content (FOUC) in Next.js from stylesheets and client-only state, such as a dark mode theme, and how to reduce font swaps.
 ---
 
+<AgentsOnly>
+
+> **For coding agents**: After a change, run [`next experimental-check`](/docs/app/api-reference/cli/next#next-experimental-check-options) with the paths it affects, such as `next experimental-check /dashboard`. It checks them on `next dev`, without a build. Run `next build` once, after your last edit.
+
+</AgentsOnly>
+
 A flash of unstyled content (FOUC), also described as a flicker on page load, happens when the browser paints a page before something the page depends on has arrived. The missing piece can be a stylesheet, or a value that only exists in the browser, such as a theme, a locale, or a persisted preference. A web font that arrives late causes a related flash, where text renders in a fallback font and then swaps, known as a flash of unstyled text (FOUT).
 
 Next.js prevents FOUC from the [CSS](/docs/app/getting-started/css) you import and reduces FOUT when you load fonts with [`next/font`](/docs/app/getting-started/fonts). This guide covers both, then shows how to prevent FOUC from client-only state with an inline script that runs before the first paint.
