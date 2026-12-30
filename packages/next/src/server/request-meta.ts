@@ -104,6 +104,13 @@ export interface RequestMeta {
   defaultVaryHeader?: string
 
   /**
+   * Deferred compression middleware installer for direct App Route invocations.
+   * Small buffered responses below the 1024-byte compression threshold skip
+   * wrapping `res` and emit `Vary: Accept-Encoding` directly in `writeHead()`.
+   */
+  applyCompression?: (req: IncomingMessage, res: ServerResponse) => void
+
+  /**
    * The match on the request for a given route.
    */
   match?: RouteMatch
