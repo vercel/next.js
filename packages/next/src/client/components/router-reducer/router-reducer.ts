@@ -26,7 +26,7 @@ let serverActionReducerPromise: Promise<
 function importServerActionReducer(): Promise<
   typeof import('./reducers/server-action-reducer')
 > {
-  if (typeof window !== 'undefined') {
+  if (process.env.NODE_ENV === 'production' && typeof window !== 'undefined') {
     if (serverActionReducerPromise === null) {
       serverActionReducerPromise =
         import('./reducers/server-action-reducer').then(
@@ -48,7 +48,11 @@ function importServerActionReducer(): Promise<
 }
 
 export function preloadServerActionReducer(): void {
-  if (typeof window !== 'undefined' && cachedServerActionReducer === null) {
+  if (
+    process.env.NODE_ENV === 'production' &&
+    typeof window !== 'undefined' &&
+    cachedServerActionReducer === null
+  ) {
     importServerActionReducer().catch(() => {})
   }
 }
@@ -111,6 +115,11 @@ function clientReducer(
       }
     }
     case ACTION_SERVER_ACTION: {
+      if (process.env.NODE_ENV !== 'production') {
+        const { serverActionReducer } =
+          require('./reducers/server-action-reducer') as typeof import('./reducers/server-action-reducer')
+        return serverActionReducer(state, action)
+      }
       if (cachedServerActionReducer !== null) {
         return cachedServerActionReducer(state, action)
       }
