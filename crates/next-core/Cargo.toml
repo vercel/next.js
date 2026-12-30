@@ -39,6 +39,7 @@ smallvec = { workspace = true }
 swc_sourcemap = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
+urlencoding = { workspace = true }
 
 swc_core = { workspace = true, features = [
   "base",

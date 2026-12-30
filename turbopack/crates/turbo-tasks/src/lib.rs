@@ -29,6 +29,7 @@ mod fixint;
 pub mod graph;
 mod id;
 mod id_factory;
+mod interior_mutation;
 mod invalidation;
 mod join_iter_ext;
 pub mod keyed;
@@ -53,7 +54,6 @@ mod read_ref;
 pub mod registry;
 pub mod scope_bounded;
 pub mod scope_unbounded;
-mod serialization_invalidation;
 pub mod small_duration;
 mod spawn;
 mod state;
@@ -72,7 +72,6 @@ mod vc;
 use std::hash::BuildHasherDefault;
 
 pub use anyhow::{Error, Result};
-use auto_hash_map::AutoSet;
 use rustc_hash::FxHasher;
 pub use shrink_to_fit::ShrinkToFit;
 pub use turbo_tasks_macros::{DeterministicHash, turbobail, turbofmt};
@@ -97,17 +96,18 @@ pub use crate::{
     id::{
         ExecutionId, FunctionId, LocalTaskId, TRANSIENT_TASK_BIT, TaskId, TraitTypeId, ValueTypeId,
     },
+    interior_mutation::InteriorMutator,
     invalidation::{
         InvalidationReason, InvalidationReasonKind, InvalidationReasonSet, Invalidator,
-        get_invalidator,
+        get_invalidator, invalidate_current_task,
     },
     join_iter_ext::{JoinIterExt, TryFlatJoinIterExt, TryJoinIterExt},
     manager::{
         CellKey, CellKeyKind, CurrentCellRef, GcRoot, InputResolution, ReadCellTracking,
         ReadConsistency, ReadTracking, ScheduleKey, TaskPersistence, TaskPriority, TurboTasks,
         TurboTasksApi, TurboTasksCallApi, Unused, UpdateInfo, dynamic_call, emit,
-        get_serialization_invalidator, mark_finished, mark_stateful, mark_top_level_task,
-        prevent_gc, run, run_once, run_once_with_reason, trait_call, try_turbo_tasks, turbo_tasks,
+        get_interior_mutator, mark_finished, mark_stateful, mark_top_level_task, prevent_gc, run,
+        run_once, run_once_with_reason, trait_call, try_turbo_tasks, turbo_tasks,
         turbo_tasks_scope, turbo_tasks_weak,
         unmark_top_level_task_may_leak_eventually_consistent_state, with_turbo_tasks,
     },
@@ -115,9 +115,8 @@ pub use crate::{
     output::OutputContent,
     read_options::{ReadCellOptions, ReadOutcome, ReadOutputOptions},
     read_ref::ReadRef,
-    serialization_invalidation::SerializationInvalidator,
     spawn::{JoinHandle, block_for_future, block_in_place, spawn, spawn_blocking, spawn_thread},
-    state::{State, parking_lot_mutex_bincode},
+    state::{State, TransientState, parking_lot_mutex_bincode},
     task::{
         SharedReference, TypedSharedReference,
         task_input::{EitherTaskInput, TaskInput},
@@ -187,6 +186,11 @@ pub mod _singleton_pattern {}
 #[doc = include_str!("../function.md")]
 #[rustfmt::skip]
 pub use turbo_tasks_macros::function;
+
+/// Marks a method of a `#[turbo_tasks::value_trait]` trait, or of its
+/// `#[turbo_tasks::value_impl]` implementations, that runs inside the calling task instead of
+/// in a task of its own. See the "Plain trait methods" section of [`function`].
+pub use turbo_tasks_macros::plain_function;
 
 /// Implements [`VcValueType`] for the given `struct` or `enum`. These value types can be used
 /// inside of a "value cell" as [`Vc<...>`][Vc].
@@ -432,8 +436,11 @@ pub use turbo_tasks_macros::value_impl;
 ///   fields that are frequently accessed.
 /// - `default` - Use `Default::default()` semantics instead of `Option` for inline direct fields.
 /// - `filter_transient` - Filter out transient values during serialization.
+/// - `bincode_codec = "path::to::module"` - Encode and decode a collection field with the module's
+///   `encode(entries, encoder) -> usize` and `decode(decoder) -> Result<Field, DecodeError>`
+///   instead of its bincode traits. `encode` receives the collection's `iter()` (without
+///   transient entries for `filter_transient` fields), writes to the infallible
+///   `TurboBincodeEncoder`, and returns how many entries it wrote.
 /// - Serialization methods
 #[rustfmt::skip]
 pub use turbo_tasks_macros::task_storage;
-
-pub type TaskIdSet = AutoSet<TaskId, BuildHasherDefault<FxHasher>, 2>;

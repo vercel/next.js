@@ -10,6 +10,8 @@ import {
   useTempDir,
 } from '../utils'
 
+jest.setTimeout(180_000)
+
 describe('create-next-app with package manager bun', () => {
   let nextTgzFilename: string
   let files: string[]

@@ -16,7 +16,7 @@ Before Cache Components, preserving page-level state across navigations required
 
 Instead of unmounting pages on navigation, Next.js hides them using React's [`<Activity>`](https://react.dev/reference/react/Activity) component. Activity keeps the DOM in the document (hidden with `display: none`), so both React state and DOM state are preserved: form drafts, scroll positions, expanded `<details>` elements, video playback progress, and more.
 
-Next.js preserves up to 3 routes. Beyond that, the oldest route is evicted and will re-render fresh.
+Next.js uses heuristics to keep a few recently visited routes `"hidden"`, while older routes are evicted from the DOM to prevent excessive growth and re-render fresh on future visits. Write components so they handle being hidden, revealed, and unmounted rather than relying on a specific number of preserved routes.
 
 > **Good to know:** Use [`useRouter().bfcacheId`](/docs/app/api-reference/functions/use-router#bfcacheid) as a [React `key`](https://react.dev/learn/preserving-and-resetting-state#option-2-resetting-state-with-a-key): a single `<Fragment key={bfcacheId}>` resets an entire subtree on push or replace navigations (including `<Link>` clicks and `router.push` / `router.replace`) while still restoring state on browser back/forward. `bfcacheId` is mainly a migration tool. For new code, prefer the per-pattern resets below.
 
@@ -372,9 +372,12 @@ function PageWithStyles() {
   const styleRef = useRef<HTMLStyleElement>(null)
 
   useLayoutEffect(() => {
-    if (styleRef.current) styleRef.current.media = ''
+    const style = styleRef.current
+    if (!style) return
+
+    style.media = ''
     return () => {
-      if (styleRef.current) styleRef.current.media = 'not all'
+      style.media = 'not all'
     }
   }, [])
 

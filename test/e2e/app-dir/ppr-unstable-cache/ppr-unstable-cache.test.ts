@@ -36,8 +36,7 @@ describe('ppr-unstable-cache', () => {
         const cache = new URL(req.url, 'http://n').searchParams.get('cache')
         if (!cache) throw new Error('No cache key')
 
-        const random = Math.floor(Math.random() * 1000).toString()
-        const data = cache + ':' + random
+        const data = `${cache}:${generations.length}`
         generations.push(data)
         res.end(data)
       } catch (err) {

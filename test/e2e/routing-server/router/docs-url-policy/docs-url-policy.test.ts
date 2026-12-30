@@ -8,7 +8,6 @@ for (const trailingSlash of [false, true]) {
       files: __dirname,
       nextConfig: {
         cacheComponents: false,
-        experimental: { cachedNavigations: false },
         trailingSlash,
       },
     })
@@ -60,7 +59,6 @@ for (const trailingSlash of [false, true]) {
       files: __dirname,
       nextConfig: {
         cacheComponents: false,
-        experimental: { cachedNavigations: false },
         trailingSlash,
         skipTrailingSlashRedirect: true,
       },

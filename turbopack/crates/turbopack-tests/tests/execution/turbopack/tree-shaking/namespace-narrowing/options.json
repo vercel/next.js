@@ -1,0 +1,5 @@
+{
+  "moduleFragmentsEnabled": true,
+  "removeUnusedImports": true,
+  "removeUnusedExports": true
+}

@@ -12,9 +12,6 @@ describe('Read-only source HMR', () => {
   const { next } = nextTestSetup({
     files: path.join(__dirname, '..'),
     skipStart: true,
-    env: {
-      __NEXT_TEST_WITH_DEVTOOL: '1',
-    },
   })
 
   beforeAll(async () => {

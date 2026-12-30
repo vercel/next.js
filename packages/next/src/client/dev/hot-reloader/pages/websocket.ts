@@ -5,6 +5,7 @@ import {
 } from '../../../../server/dev/hot-reloader-types'
 import { getSocketUrl } from '../get-socket-url'
 import { WEB_SOCKET_MAX_RECONNECTIONS } from '../../../../lib/constants'
+import { reportInitialHmrConnectionFailure } from '../shared'
 
 let source: WebSocket
 
@@ -22,6 +23,7 @@ export function sendMessage(data: string) {
 }
 
 let reconnections = 0
+let hasConnected = false
 let reloading = false
 let serverSessionId: number | null = null
 
@@ -31,9 +33,12 @@ export function connectHMR(options: { path: string; assetPrefix: string }) {
   function init() {
     if (source) source.close()
 
+    const socketUrl = `${getSocketUrl(options.assetPrefix)}${options.path}`
+
     function handleOnline() {
       logQueue.onSocketReady(source)
       reconnections = 0
+      hasConnected = true
       window.console.log('[HMR] connected')
     }
 
@@ -74,6 +79,10 @@ export function connectHMR(options: { path: string; assetPrefix: string }) {
       source.onclose = null
       source.close()
       reconnections++
+
+      if (!hasConnected) {
+        reportInitialHmrConnectionFailure(socketUrl)
+      }
       // After WEB_SOCKET_MAX_RECONNECTIONS reconnects we'll want to reload the page as it indicates the dev server is no longer running.
       if (reconnections > WEB_SOCKET_MAX_RECONNECTIONS) {
         reloading = true
@@ -86,9 +95,7 @@ export function connectHMR(options: { path: string; assetPrefix: string }) {
       timer = setTimeout(init, reconnections > 5 ? 5000 : 1000)
     }
 
-    const url = getSocketUrl(options.assetPrefix)
-
-    source = new window.WebSocket(`${url}${options.path}`)
+    source = new window.WebSocket(socketUrl)
     source.onopen = handleOnline
     source.onerror = handleDisconnect
     source.onclose = handleDisconnect

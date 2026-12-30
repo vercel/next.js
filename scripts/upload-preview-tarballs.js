@@ -287,7 +287,6 @@ async function main() {
     }
   }
   if (failedUploads.length > 0) {
-    // eslint-disable-next-line no-undef -- Defined in Node.js
     throw new AggregateError(
       failedUploads,
       `Failed to upload ${failedUploads.length} package(s)`

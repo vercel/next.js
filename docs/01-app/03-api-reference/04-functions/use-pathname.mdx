@@ -116,25 +116,29 @@ function ExampleClientComponent() {
 
 When a page is prerendered, the HTML is generated for its path, such as `/blog/hello` for `app/blog/[slug]/page.tsx`. If a rewrite in `next.config` or `Proxy` serves that page at a different URL, the browser keeps the URL it requested, and `usePathname()` reads that browser URL on the client rather than the rewrite destination.
 
-To avoid hydration mismatches, design the UI so that only a small, isolated part depends on the client pathname. Render a stable fallback on the server and update that part after mount. The deferred read shows a brief moment of the fallback before the real pathname appears; see [Preventing flash before hydration](/docs/app/guides/preventing-flash-before-hydration) for techniques that eliminate the visible flicker.
+To avoid hydration mismatches, isolate the UI that depends on the client pathname and defer it to the browser with [`use(browser())`](/docs/app/guides/single-page-applications#rendering-components-only-in-the-browser) (React 19.3) inside a `<Suspense>` boundary. The fallback renders in the initial HTML and swaps to the client pathname once the browser renders the component.
 
 ```tsx filename="app/example-client-component.tsx" switcher
 'use client'
 
-import { useEffect, useState } from 'react'
+import { Suspense, use } from 'react'
+import { browser } from 'react-dom'
 import { usePathname } from 'next/navigation'
 
-export default function PathnameBadge() {
+function ClientPathname() {
+  use(browser())
   const pathname = usePathname()
-  const [clientPathname, setClientPathname] = useState('')
 
-  useEffect(() => {
-    setClientPathname(pathname)
-  }, [pathname])
+  return <span>{pathname}</span>
+}
 
+export default function PathnameBadge() {
   return (
     <p>
-      Current pathname: <span>{clientPathname}</span>
+      Current pathname:{' '}
+      <Suspense fallback={<span />}>
+        <ClientPathname />
+      </Suspense>
     </p>
   )
 }
@@ -143,24 +147,30 @@ export default function PathnameBadge() {
 ```jsx filename="app/example-client-component.js" switcher
 'use client'
 
-import { useEffect, useState } from 'react'
+import { Suspense, use } from 'react'
+import { browser } from 'react-dom'
 import { usePathname } from 'next/navigation'
 
-export default function PathnameBadge() {
+function ClientPathname() {
+  use(browser())
   const pathname = usePathname()
-  const [clientPathname, setClientPathname] = useState('')
 
-  useEffect(() => {
-    setClientPathname(pathname)
-  }, [pathname])
+  return <span>{pathname}</span>
+}
 
+export default function PathnameBadge() {
   return (
     <p>
-      Current pathname: <span>{clientPathname}</span>
+      Current pathname:{' '}
+      <Suspense fallback={<span />}>
+        <ClientPathname />
+      </Suspense>
     </p>
   )
 }
 ```
+
+Avoid copying `usePathname()` into state inside a `useEffect`. Setting state synchronously in an effect adds an extra render and triggers [`react-hooks/set-state-in-effect`](https://react.dev/reference/eslint-plugin-react-hooks/lints/set-state-in-effect) in [`eslint-config-next`](/docs/app/api-reference/config/eslint). If the fallback-to-pathname swap causes a visible flicker, see [Preventing flash before hydration](/docs/app/guides/preventing-flash-before-hydration) for techniques that update the DOM before the first paint.
 
 | Version   | Changes                   |
 | --------- | ------------------------- |

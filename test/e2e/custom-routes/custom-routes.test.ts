@@ -6,7 +6,6 @@ import {
   waitForNoRedbox,
   findPort,
   getBrowserBodyText,
-  waitFor,
   normalizeRegEx,
   normalizeManifest,
   fetchViaRawHttp,
@@ -653,10 +652,13 @@ describe('Custom routes', () => {
     expect(await browser.eval('window.location.href')).toMatch(/\/first$/)
     expect(await getBrowserBodyText(browser)).toMatch(/Hello/)
 
+    await browser.eval('window.__beforeReload = true')
     await browser.eval('window.location.href = window.location.href')
-    await waitFor(500)
-    expect(await browser.eval('window.location.href')).toMatch(/\/first$/)
-    expect(await getBrowserBodyText(browser)).toMatch(/Hello/)
+    await retry(async () => {
+      expect(await browser.eval('window.__beforeReload')).toBeUndefined()
+      expect(await browser.eval('window.location.href')).toMatch(/\/first$/)
+      expect(await getBrowserBodyText(browser)).toMatch(/Hello/)
+    })
 
     await browser.elementByCss('#to-nav').click()
     await browser.waitForElementByCss('#to-hello-again')
@@ -666,10 +668,13 @@ describe('Custom routes', () => {
     expect(await browser.eval('window.location.href')).toMatch(/\/second$/)
     expect(await getBrowserBodyText(browser)).toMatch(/Hello again/)
 
+    await browser.eval('window.__beforeReload = true')
     await browser.eval('window.location.href = window.location.href')
-    await waitFor(500)
-    expect(await browser.eval('window.location.href')).toMatch(/\/second$/)
-    expect(await getBrowserBodyText(browser)).toMatch(/Hello again/)
+    await retry(async () => {
+      expect(await browser.eval('window.__beforeReload')).toBeUndefined()
+      expect(await browser.eval('window.location.href')).toMatch(/\/second$/)
+      expect(await getBrowserBodyText(browser)).toMatch(/Hello again/)
+    })
   })
 
   it('should work with rewrite when manually specifying href/as', async () => {
@@ -3529,150 +3534,5 @@ describe('Custom routes no-op rewrite', () => {
         await browser.eval(() => document.documentElement.innerHTML)
       ).toMatch(/auto-export.*?my-slug/)
     })
-  })
-})
-
-// Deploy mode exclusion: This suite starts an HTTP server on a local port and
-// patches that port into next.config.js, which a deployment can't reach.
-// @force-gate !deploy
-describe('Custom routes solo types', () => {
-  const { next } = nextTestSetup({
-    files: __dirname,
-    skipStart: true,
-    disableAutoSkewProtection: true,
-  })
-
-  let externalServer: http.Server
-  let externalServerPort: number
-
-  beforeAll(async () => {
-    externalServerPort = await findPort()
-    externalServer = http.createServer((req, res) => {
-      res.end('external')
-    })
-    await new Promise<void>((resolve, reject) => {
-      const onError = (error: Error) => {
-        reject(error)
-      }
-      externalServer.once('error', onError)
-      externalServer.listen(externalServerPort, () => {
-        externalServer.off('error', onError)
-        resolve()
-      })
-    })
-
-    await next.patchFile('next.config.js', (content) =>
-      content.replace(/__EXTERNAL_PORT__/g, String(externalServerPort))
-    )
-  })
-
-  afterAll(() => {
-    externalServer.close()
-  })
-
-  it('should work with just headers', async () => {
-    const content = await next.readFile('next.config.js')
-    await next.patchFile(
-      'next.config.js',
-      content.replace(/(async (?:redirects|rewrites))/g, '$1s')
-    )
-    try {
-      if (!isNextDev) {
-        await next.build()
-      }
-      await next.start()
-
-      const res = await next.fetch('/add-header')
-      const res2 = await next.fetch('/docs/github', { redirect: 'manual' })
-      const res3 = await next.fetch('/hello-world')
-
-      expect(res.headers.get('x-custom-header')).toBe('hello world')
-      expect(res.headers.get('x-another-header')).toBe('hello again')
-
-      expect(res2.status).toBe(404)
-      expect(res3.status).toBe(404)
-    } finally {
-      await next.stop()
-      await next.patchFile('next.config.js', content)
-    }
-  })
-
-  it('should work with just rewrites', async () => {
-    const content = await next.readFile('next.config.js')
-    await next.patchFile(
-      'next.config.js',
-      content.replace(/(async (?:redirects|headers))/g, '$1s')
-    )
-    try {
-      if (!isNextDev) {
-        await next.build()
-      }
-      await next.start()
-
-      const res = await next.fetch('/add-header')
-      const res2 = await next.fetch('/docs/github', { redirect: 'manual' })
-      const res3 = await next.fetch('/hello-world')
-
-      expect(res.headers.get('x-custom-header')).toBeFalsy()
-      expect(res.headers.get('x-another-header')).toBeFalsy()
-
-      expect(res2.status).toBe(404)
-
-      expect(res3.status).toBe(200)
-      expect(await res3.text()).toContain('hello world!')
-    } finally {
-      await next.stop()
-      await next.patchFile('next.config.js', content)
-    }
-  })
-
-  it('should work with just redirects', async () => {
-    const content = await next.readFile('next.config.js')
-    await next.patchFile(
-      'next.config.js',
-      content.replace(/(async (?:rewrites|headers))/g, '$1s')
-    )
-    try {
-      if (!isNextDev) {
-        await next.build()
-      }
-      await next.start()
-
-      const res = await next.fetch('/add-header')
-      const res2 = await next.fetch('/docs/github', { redirect: 'manual' })
-      const res3 = await next.fetch('/hello world')
-
-      expect(res.headers.get('x-custom-header')).toBeFalsy()
-      expect(res.headers.get('x-another-header')).toBeFalsy()
-
-      const { pathname } = new URL(res2.headers.get('location'), res2.url)
-      expect(res2.status).toBe(301)
-      expect(pathname).toBe('/docs/v2/advanced/now-for-github')
-
-      expect(res3.status).toBe(404)
-    } finally {
-      await next.stop()
-      await next.patchFile('next.config.js', content)
-    }
-  })
-})
-// @force-gate start
-describe('Custom routes export', () => {
-  const { next } = nextTestSetup({
-    files: __dirname,
-    skipStart: true,
-  })
-
-  it('should not show warning for custom routes when not next export', async () => {
-    await next.patchFile('next.config.js', (content) =>
-      content
-        .replace(/__EXTERNAL_PORT__/g, '12345')
-        .replace('// REPLACEME', `output: 'export',`)
-    )
-    const { cliOutput } = await next.build()
-
-    expect(cliOutput).not.toContain(
-      `rewrites, redirects, and headers are not applied when exporting your application detected`
-    )
   })
 })

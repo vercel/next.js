@@ -1,4 +1,4 @@
-/* eslint-disable import/no-extraneous-dependencies */
+/* oxlint-disable import-js/no-extraneous-dependencies */
 import retry from 'async-retry'
 import { copyFileSync, existsSync, mkdirSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
@@ -266,7 +266,7 @@ export async function createApp({
   }
 
   if (agentsMd) {
-    // Examples don't get `experimental.agentFeedback` written to their config.
+    // Examples don't get `agentFeedback` written to their config.
     generateAgentFiles(root, {
       agentFeedback: !example && agentFeedback,
       // Examples can override the policy; next dev will sync their block.

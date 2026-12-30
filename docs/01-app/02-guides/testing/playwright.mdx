@@ -143,6 +143,18 @@ With Cache Components, previous pages remain hidden in the DOM after client-side
 
 </AppOnly>
 
+### Testing alerts
+
+Next.js includes a [route announcer](/docs/architecture/accessibility#route-announcements) that tells screen readers when the page changes. It has `role="alert"`, so `getByRole('alert')` matches it on every page, even when your application shows no alert. Filter by the text you expect:
+
+```ts filename="tests/example.spec.ts"
+await expect(
+  page.getByRole('alert').filter({ hasText: 'Could not save' })
+).toBeVisible()
+```
+
+After a client-side navigation, the route announcer contains the new page's title, so `getByText` can match it too. To find a heading with the same text, use `getByRole('heading')`.
+
 ### Running your Playwright tests
 
 Playwright will simulate a user navigating your application using three browsers: Chromium, Firefox and WebKit, this requires your Next.js server to be running. We recommend running your tests against your production code to more closely resemble how your application will behave.

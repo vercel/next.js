@@ -4,7 +4,6 @@
 //! (sizing counts it as empty, code generation reports it and emits a throwing factory).
 
 use anyhow::{Result, bail};
-use async_trait::async_trait;
 use turbo_tasks::{OperationVc, ReadRef, ResolvedVc, Vc};
 use turbo_tasks_backend::{BackendOptions, TurboTasksBackend, noop_backing_storage};
 use turbo_tasks_fs::{FileSystem, VirtualFileSystem};
@@ -67,6 +66,7 @@ impl ChunkItem for TestItem {
         *self.ident
     }
 
+    #[turbo_tasks::plain_function]
     fn ty(&self) -> Vc<Box<dyn ChunkType>> {
         Vc::upcast(Vc::<EcmascriptChunkType>::default())
     }
@@ -76,14 +76,15 @@ impl ChunkItem for TestItem {
         bail!("not needed by the tests")
     }
 
+    #[turbo_tasks::plain_function]
     fn chunking_context(&self) -> Vc<Box<dyn ChunkingContext>> {
         unreachable!("not needed by the tests")
     }
 }
 
-#[async_trait]
 #[turbo_tasks::value_impl]
 impl EcmascriptChunkItem for TestItem {
+    #[turbo_tasks::plain_function]
     async fn content_with_async_module_info(
         &self,
         _async_module_info: Option<Vc<AsyncModuleInfo>>,

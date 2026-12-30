@@ -1,5 +1,8 @@
+//! Buffers for keys and values written to the database in a write batch.
+
 use std::{borrow::Cow, ops::Deref};
 
+/// A buffer for a key or value of a write batch, either borrowed or owned.
 pub enum WriteBuffer<'a> {
     Borrowed(&'a [u8]),
     Owned(Box<[u8]>),

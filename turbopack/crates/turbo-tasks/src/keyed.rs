@@ -6,7 +6,20 @@ use std::{
 
 use auto_hash_map::{OrderedAutoMap, OrderedAutoSet};
 use indexmap::{Equivalent, IndexMap, IndexSet};
+use rustc_hash::FxBuildHasher;
 use smallvec::SmallVec;
+
+/// The hash of a key of a keyed cell value, which identifies the sub-value a keyed read depends
+/// on (see [`CellKey::hash`](crate::CellKey::hash)). Keyed reads and the changed keys of an
+/// update must hash keys the same way, so both go through this.
+///
+/// It folds a 64-bit Fx hash to 32 bits. On 64-bit targets that is cheaper than hashing with a
+/// 32-bit state: Fx consumes 8 bytes of the key per round with a 64-bit state, but only 4 with a
+/// 32-bit one, and the fold is two instructions.
+pub(crate) fn key_hash(key: impl Hash) -> u32 {
+    let hash = FxBuildHasher.hash_one(key);
+    (hash ^ (hash >> 32)) as u32
+}
 
 /// Keyed comparison for keyed cells (`cell = "keyed"`).
 pub trait KeyedEq {

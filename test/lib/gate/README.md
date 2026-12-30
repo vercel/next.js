@@ -98,6 +98,12 @@ There are two tiers:
   `@force-gate !deploy || vercel` to skip only other platforms, `!vercel` to
   skip only Vercel.
 
+  The static condition `onMiss` represents support for per-output cache-miss
+  scheduling. Set `NEXT_TEST_VERCEL_ON_MISS_ENABLED=1` in the test runner to
+  enable it; unset or `0` leaves it off. Use `vercel && adapter && onMiss`
+  for expectations specific to the Vercel adapter. This setting only selects
+  test expectations.
+
 - **lazy** — a predicate over the fixture's _resolved_ `next.config`
   (`cacheComponents`, `ppr`, `prefetchInlining`, `output`, …), read the first
   time a gate asks for it.
@@ -106,9 +112,8 @@ Lazy conditions read the resolved config and never `process.env`, because
 `__NEXT_CACHE_COMPONENTS=true` (the `--experimental` shard) is only applied when
 the fixture has not set `cacheComponents` itself, and because resolution implies
 flags a fixture never mentions — `cacheComponents: true` alone turns on
-`experimental.ppr` and `experimental.cachedNavigations`. A gate therefore stays
-correct when a fixture's config changes or a CI shard's env var starts or stops
-applying.
+`experimental.ppr`. A gate therefore stays correct when a fixture's config
+changes or a CI shard's env var starts or stops applying.
 
 Add conditions freely; the guidance for doing so is at the top of
 `conditions.ts`.

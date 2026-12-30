@@ -54,7 +54,9 @@ imports=$(
   run_go go list -e -f '{{join .Imports "\n"}}' \
     "$GITHUB_WORKSPACE"/crates/next-api/src/templates/go_*.go
 )
-mapfile -t packages < <(sort -u <<< "$imports" | sed '/^$/d')
+# The generated route imports the user's module in place of this placeholder.
+# It isn't a package we can compile ahead of time.
+mapfile -t packages < <(sort -u <<< "$imports" | sed '/^$/d; /^__NEXT_GO_ROUTE_IMPORT__$/d')
 if [ "${#packages[@]}" -eq 0 ]; then
   echo "No imports found in the Go route templates" >&2
   exit 1

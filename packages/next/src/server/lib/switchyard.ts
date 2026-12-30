@@ -36,13 +36,15 @@ export function isSwitchyardEnabled(): boolean {
 }
 
 export async function startSwitchyard(
-  options: StartServerOptions
+  options: StartServerOptions,
+  standaloneDir?: string
 ): Promise<StartServerResult> {
   const binary = findSwitchyardBinary({
     env: process.env,
     platform: process.platform,
     arch: process.arch,
     exists: fs.existsSync,
+    standaloneDir,
   })
   if ('error' in binary) {
     return printAndExit(binary.error, 1)
@@ -142,8 +144,8 @@ function spawnSwitchyard(
     return exited
   }
   // Control messages to Switchyard, one JSON object per line on its stdin
-  // (src/server/switchyard/control.go): the route table once the router has
-  // loaded, then each route.go worker as Node starts or retires it.
+  // (src/server/switchyard/bootstrap/control.go): the route table once the
+  // router has loaded, then each route.go worker as Node starts or retires it.
   const send = (message: object) => {
     if (!closing) switchyard.stdin.write(JSON.stringify(message) + '\n')
   }

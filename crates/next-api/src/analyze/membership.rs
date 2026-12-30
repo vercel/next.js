@@ -21,6 +21,7 @@ use turbopack_ecmascript::{
     chunk::{EcmascriptChunk, EcmascriptChunkItemOrBatchWithAsyncInfo},
     manifest::{chunk_asset::ManifestAsyncModule, loader_module::ManifestLoaderModule},
     single_file_ecmascript_output::SingleFileEcmascriptOutput,
+    worker_chunk::module::WorkerLoaderModule,
 };
 use turbopack_nodejs::{EcmascriptBuildNodeChunk, EcmascriptBuildNodeRuntimeChunk};
 
@@ -48,6 +49,12 @@ async fn insert_chunk_item(
     async_loaders: &mut FxIndexSet<u32>,
 ) -> Result<()> {
     let module = module.to_resolved().await?;
+    // A worker loader is created while chunking and is not a module graph node, so it has no
+    // index entry. It only embeds the worker's chunk paths; the worker's own modules are members
+    // of the worker's chunks.
+    if ResolvedVc::try_downcast_type::<WorkerLoaderModule>(module).is_some() {
+        return Ok(());
+    }
     let loader_target_ident =
         if let Some(loader) = ResolvedVc::try_downcast_type::<AsyncLoaderModule>(module) {
             Some(loader.await?.inner.ident_string().owned().await?)

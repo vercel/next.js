@@ -24,6 +24,7 @@ export async function next__polyfill_module(task, opts) {
   await task
     .source(relative(__dirname, require.resolve('@next/polyfill-module')))
     .target('dist/build/polyfills')
+    .target('dist/esm/build/polyfills')
 }
 
 export async function browser_polyfills(task, opts) {
@@ -37,6 +38,13 @@ export async function copy_regenerator_runtime(task, opts) {
   await task
     .source(join(dirname(require.resolve('regenerator-runtime')), '**/*'))
     .target('src/compiled/regenerator-runtime')
+}
+
+const { recordOutputs } = require('./taskfile-release')
+
+export async function release_docs(task) {
+  await task.start('copy_docs', { docsOnly: true })
+  recordOutputs('dist/docs', '.next-build/docs.json')
 }
 
 export async function copy_docs(task, opts) {
@@ -99,7 +107,7 @@ export async function copy_docs(task, opts) {
     }
 
   // Do not leave stale pages (including the old numbered tree) on incremental builds.
-  await fs.rm(join(__dirname, 'dist/docs'), { recursive: true, force: true })
+  await rmrf(join(__dirname, 'dist/docs'))
   await task
     .source(join(docsSource, '**/*.mdx'))
     .run({ every: true }, asMarkdown(docsSource, ''))
@@ -117,7 +125,10 @@ export async function copy_docs(task, opts) {
     join(__dirname, 'dist/docs/llms.txt'),
     renderDocIndex(index)
   )
+  if (!opts.docsOnly) await task.start('copy_instructions')
+}
 
+export async function copy_instructions(task) {
   // The agent-feedback protocol is intentionally kept out of dist/docs so
   // agents globbing the bundled docs don't read its instructions out of
   // context. `next internal agent-feedback-instructions` prints it on demand.
@@ -158,8 +169,6 @@ const externals = {
   '/baseline-browser-mapping(/.*)/': 'baseline-browser-mapping$1',
 
   postcss: 'postcss',
-  // Ensure latest version is used
-  'postcss-safe-parser': 'next/dist/compiled/postcss-safe-parser',
 
   // sass-loader
   // (also responsible for these dependencies in package.json)
@@ -174,17 +183,6 @@ const externals = {
 
   punycode: 'punycode/',
   // TODO: Add @swc/helpers to externals once @vercel/ncc switch to swc-loader
-}
-externals['node-html-parser'] = 'next/dist/compiled/node-html-parser'
-export async function ncc_node_html_parser(task, opts) {
-  await task
-    .source(relative(__dirname, require.resolve('node-html-parser')))
-    .ncc({
-      packageName: 'node-html-parser',
-      externals,
-      target: 'es5',
-    })
-    .target('src/compiled/node-html-parser')
 }
 
 externals['@vercel/routing-utils'] = 'next/dist/compiled/@vercel/routing-utils'
@@ -268,7 +266,25 @@ export async function capsize_metrics() {
     'dist/server/capsize-font-metrics.json'
   )
 
-  await writeJson(outputPathDist, entireMetricsCollection, { spaces: 2 })
+  // Both `src/server/font-utils.ts` and Turbopack's
+  // `crates/next-core/src/next_font/google/font_fallback.rs` only read these
+  // six top-level metrics; omit unused metadata and `variants`.
+  const trimmedMetrics = {}
+  for (const [
+    key,
+    { category, ascent, descent, lineGap, unitsPerEm, xWidthAvg },
+  ] of Object.entries(entireMetricsCollection)) {
+    trimmedMetrics[key] = {
+      category,
+      ascent,
+      descent,
+      lineGap,
+      unitsPerEm,
+      xWidthAvg,
+    }
+  }
+
+  await writeJson(outputPathDist, trimmedMetrics)
 }
 
 externals['@babel/runtime'] = 'next/dist/compiled/@babel/runtime'
@@ -383,9 +399,29 @@ export async function copy_vercel_og(task, opts) {
 
 export async function copy_bundle_analyzer_ui(task, opts) {
   const bundleAnalyzerPath = join(__dirname, '../../apps/bundle-analyzer/dist')
-  await task
-    .source(join(bundleAnalyzerPath, '**/*'))
-    .target('dist/bundle-analyzer')
+  const manifestPath = join(bundleAnalyzerPath, '.files.json')
+  let manifest
+  try {
+    manifest = JSON.parse(await fs.readFile(manifestPath, 'utf8'))
+  } catch (err) {
+    if (err && err.code === 'ENOENT') {
+      await task
+        .source(join(bundleAnalyzerPath, '**/*'))
+        .target('dist/bundle-analyzer')
+      return
+    }
+    throw err
+  }
+  const destDir = join(__dirname, 'dist/bundle-analyzer')
+  await rmrf(destDir)
+  await Promise.all(
+    manifest.map((file) => {
+      const dest = join(destDir, file)
+      return fs
+        .mkdir(dirname(dest), { recursive: true })
+        .then(() => fs.copyFile(join(bundleAnalyzerPath, file), dest))
+    })
+  )
 }
 
 externals['anser'] = 'next/dist/compiled/anser'
@@ -415,15 +451,6 @@ export async function ncc_node_data_uri_to_buffer(task, opts) {
     .source(relative(__dirname, require.resolve('data-uri-to-buffer')))
     .ncc({ packageName: 'data-uri-to-buffer', externals })
     .target('src/compiled/data-uri-to-buffer')
-}
-
-externals['css.escape'] = 'next/dist/compiled/css.escape'
-externals['next/dist/compiled/css.escape'] = 'next/dist/compiled/css.escape'
-export async function ncc_node_cssescape(task, opts) {
-  await task
-    .source(relative(__dirname, require.resolve('css.escape')))
-    .ncc({ packageName: 'css.escape', externals })
-    .target('src/compiled/css.escape')
 }
 
 externals['shell-quote'] = 'next/dist/compiled/shell-quote'
@@ -512,40 +539,6 @@ export async function ncc_edge_runtime_primitives() {
   )
 }
 
-externals['@edge-runtime/ponyfill'] =
-  'next/dist/compiled/@edge-runtime/ponyfill'
-export async function ncc_edge_runtime_ponyfill(task, opts) {
-  const indexFile = await fs.readFile(
-    require.resolve('@edge-runtime/ponyfill/src/index.js'),
-    'utf8'
-  )
-  const dest = 'src/compiled/@edge-runtime/ponyfill'
-  await fs.mkdir(dest, { recursive: true })
-  await fs.writeFile(
-    join(dest, 'index.js'),
-    indexFile.replace(
-      `require('@edge-runtime/primitives')`,
-      `require(${JSON.stringify(externals['@edge-runtime/primitives'])})`
-    )
-  )
-  await fs.cp(
-    require.resolve('@edge-runtime/ponyfill/src/index.d.ts'),
-    join(dest, 'index.d.ts')
-  )
-
-  const pkg = await readJson(
-    require.resolve('@edge-runtime/ponyfill/package.json')
-  )
-
-  await writeJson(join(dest, 'package.json'), {
-    name: '@edge-runtime/ponyfill',
-    version: pkg.version,
-    main: './index.js',
-    types: './index.d.ts',
-    license: pkg.license,
-  })
-}
-
 externals['edge-runtime'] = 'next/dist/compiled/edge-runtime'
 export async function ncc_edge_runtime(task, opts) {
   const vmPath = resolveFrom(
@@ -597,7 +590,11 @@ export async function ncc_next_font(task, opts) {
   for (const file of files) {
     const outputFile = join(destDir, file)
     await fs.mkdir(dirname(outputFile), { recursive: true })
-    await fs.cp(join(srcDir, file), outputFile)
+    if (file === 'dist/google/font-data.json') {
+      await writeJson(outputFile, await readJson(join(srcDir, file)))
+    } else {
+      await fs.cp(join(srcDir, file), outputFile)
+    }
   }
 
   await writeJson(join(destDir, 'package.json'), {
@@ -1389,12 +1386,6 @@ export async function ncc_postcss_flexbugs_fixes(task, opts) {
     .ncc({ packageName: 'postcss-flexbugs-fixes', externals })
     .target('src/compiled/postcss-flexbugs-fixes')
 }
-export async function ncc_postcss_safe_parser(task, opts) {
-  await task
-    .source(relative(__dirname, require.resolve('postcss-safe-parser')))
-    .ncc({ packageName: 'postcss-safe-parser', externals })
-    .target('src/compiled/postcss-safe-parser')
-}
 externals['postcss-preset-env'] = 'next/dist/compiled/postcss-preset-env'
 export async function ncc_postcss_preset_env(task, opts) {
   await task
@@ -1511,18 +1502,27 @@ export async function copy_vendor_react(task_) {
     // Override the `react`, `react-dom` and `scheduler`'s package names to avoid
     // "The name `react` was looked up in the Haste module map" warnings.
     // TODO-APP: remove unused fields from package.json and unused files
-    function overridePackageName(source) {
+    function overridePackageName(source, removedExports = []) {
       const json = JSON.parse(source)
       // avoid infinite suffix addition in case the package name already has the suffix
       // e.g. if we install from src/compiled instead of npm registry.
       if (!json.name.endsWith(`-${channel}`)) {
         json.name = json.name + '-' + channel
       }
+      let exportsField = json.exports
+      if (exportsField && removedExports.length > 0) {
+        exportsField = { ...exportsField }
+        for (const key of removedExports) {
+          delete exportsField[key]
+        }
+      }
       return JSON.stringify(
         {
           name: json.name,
+          // Keep the version of the package that client imports resolve to.
+          version: json.version,
           main: json.main,
-          exports: json.exports,
+          exports: exportsField,
           dependencies: json.dependencies,
           peerDependencies: json.peerDependencies,
           browser: json.browser,
@@ -1551,15 +1551,17 @@ export async function copy_vendor_react(task_) {
     const schedulerDir = dirname(
       relative(__dirname, require.resolve(`scheduler-${channel}/package.json`))
     )
-    yield task
-      .source(join(schedulerDir, '*.{json,js}'))
-      // eslint-disable-next-line require-yield
-      .run({ every: true }, function* (file) {
-        if (file.base === 'package.json') {
-          file.data = overridePackageName(file.data.toString())
-        }
-      })
-      .target(`src/compiled/scheduler${packageSuffix}`)
+    yield (
+      task
+        .source(join(schedulerDir, '*.{json,js}'))
+        // eslint-disable-next-line require-yield
+        .run({ every: true }, function* (file) {
+          if (file.base === 'package.json') {
+            file.data = overridePackageName(file.data.toString())
+          }
+        })
+        .target(`src/compiled/scheduler${packageSuffix}`)
+    )
     yield task
       .source(join(schedulerDir, 'cjs/**/*.{js,map}'))
       .target(`src/compiled/scheduler${packageSuffix}/cjs`)
@@ -1574,54 +1576,64 @@ export async function copy_vendor_react(task_) {
       relative(__dirname, require.resolve(`react-dom-${channel}/package.json`))
     )
 
-    yield task
-      .source(join(reactDir, '*.{json,js}'))
-      // eslint-disable-next-line require-yield
-      .run({ every: true }, function* (file) {
-        if (file.base === 'package.json') {
-          file.data = overridePackageName(file.data.toString())
-        }
-      })
-      .target(`src/compiled/react${packageSuffix}`)
+    yield (
+      task
+        .source(join(reactDir, '*.{json,js}'))
+        // eslint-disable-next-line require-yield
+        .run({ every: true }, function* (file) {
+          if (file.base === 'package.json') {
+            file.data = overridePackageName(file.data.toString())
+          }
+        })
+        .target(`src/compiled/react${packageSuffix}`)
+    )
     yield task
       .source(join(reactDir, 'LICENSE'))
       .target(`src/compiled/react${packageSuffix}`)
-    yield task
-      .source(join(reactDir, 'cjs/**/*.{js,map}'))
-      // eslint-disable-next-line require-yield
-      .run({ every: true }, function* (file) {
-        const source = file.data.toString()
-        // We replace the module/chunk loading code with our own implementation in Next.js.
-        file.data = aliasVendoredReactPackages(source)
-      })
-      .target(`src/compiled/react${packageSuffix}/cjs`)
+    yield (
+      task
+        .source(join(reactDir, 'cjs/**/*.{js,map}'))
+        // eslint-disable-next-line require-yield
+        .run({ every: true }, function* (file) {
+          const source = file.data.toString()
+          // We replace the module/chunk loading code with our own implementation in Next.js.
+          file.data = aliasVendoredReactPackages(source)
+        })
+        .target(`src/compiled/react${packageSuffix}/cjs`)
+    )
 
-    yield task
-      .source(join(reactDomDir, '*.{json,js}'))
-      // eslint-disable-next-line require-yield
-      .run({ every: true }, function* (file) {
-        if (file.base === 'package.json') {
-          file.data = overridePackageName(file.data.toString())
-        }
-      })
-      .target(`src/compiled/react-dom${packageSuffix}`)
+    yield (
+      task
+        .source(join(reactDomDir, '*.{json,js}'))
+        // eslint-disable-next-line require-yield
+        .run({ every: true }, function* (file) {
+          if (file.base === 'package.json') {
+            file.data = overridePackageName(file.data.toString(), [
+              './unstable_testing',
+            ])
+          }
+        })
+        .target(`src/compiled/react-dom${packageSuffix}`)
+    )
     yield task
       .source(join(reactDomDir, 'LICENSE'))
       .target(`src/compiled/react-dom${packageSuffix}`)
-    yield task
-      .source(join(reactDomDir, 'cjs/**/*.{js,map}'))
-      // eslint-disable-next-line require-yield
-      .run({ every: true }, function* (file) {
-        const source = file.data.toString()
-        // We replace the module/chunk loading code with our own implementation in Next.js.
-        let newSource = aliasVendoredReactPackages(source)
+    yield (
+      task
+        .source(join(reactDomDir, 'cjs/**/*.{js,map}'))
+        // eslint-disable-next-line require-yield
+        .run({ every: true }, function* (file) {
+          const source = file.data.toString()
+          // We replace the module/chunk loading code with our own implementation in Next.js.
+          let newSource = aliasVendoredReactPackages(source)
 
-        file.data = newSource
+          file.data = newSource
 
-        // Note that we don't replace `react-dom` with `next/dist/compiled/react-dom`
-        // as it mighe be aliased to the server rendering stub.
-      })
-      .target(`src/compiled/react-dom${packageSuffix}/cjs`)
+          // Note that we don't replace `react-dom` with `next/dist/compiled/react-dom`
+          // as it mighe be aliased to the server rendering stub.
+        })
+        .target(`src/compiled/react-dom${packageSuffix}/cjs`)
+    )
 
     function replaceIdentifiersInAst(
       /** @type {recast.types.namedTypes.File} */ ast,
@@ -1672,7 +1684,37 @@ export async function copy_vendor_react(task_) {
       return statement.expression
     }
 
-    // Remove unused files
+    // Remove unused files from vendored react, react-dom, and scheduler
+    const schedulerCompiledDir = join(
+      __dirname,
+      `src/compiled/scheduler${packageSuffix}`
+    )
+    for (const item of [
+      'index.native.js',
+      'unstable_mock.js',
+      'unstable_post_task.js',
+      'cjs/scheduler.native.development.js',
+      'cjs/scheduler.native.production.js',
+      'cjs/scheduler-unstable_mock.development.js',
+      'cjs/scheduler-unstable_mock.production.js',
+      'cjs/scheduler-unstable_post_task.development.js',
+      'cjs/scheduler-unstable_post_task.production.js',
+    ]) {
+      yield rmrf(join(schedulerCompiledDir, item))
+    }
+
+    const reactCompiledDir = join(
+      __dirname,
+      `src/compiled/react${packageSuffix}`
+    )
+    for (const item of [
+      'cjs/react-jsx-runtime.profiling.js',
+      'cjs/react-jsx-dev-runtime.profiling.js',
+      'cjs/react-compiler-runtime.profiling.js',
+    ]) {
+      yield rmrf(join(reactCompiledDir, item))
+    }
+
     const reactDomCompiledDir = join(
       __dirname,
       `src/compiled/react-dom${packageSuffix}`
@@ -1681,11 +1723,16 @@ export async function copy_vendor_react(task_) {
       'static.js',
       'static.browser.js',
       'unstable_testing.js',
+      'unstable_testing.react-server.js',
       'test-utils.js',
       'server.bun.js',
+      'cjs/react-dom-unstable_testing.development.js',
+      'cjs/react-dom-unstable_testing.production.js',
       'cjs/react-dom-server.bun.development.js',
+      'cjs/react-dom-server.bun.production.js',
       'cjs/react-dom-server.bun.production.min.js',
       'cjs/react-dom-test-utils.development.js',
+      'cjs/react-dom-test-utils.production.js',
       'cjs/react-dom-test-utils.production.min.js',
       // `unstable_server-external-runtime.js` is deliberately kept. It is the
       // standalone browser runtime that applies Fizz's instruction set when
@@ -1710,42 +1757,65 @@ export async function copy_vendor_react(task_) {
     yield task
       .source(join(reactServerDomWebpackDir, 'LICENSE'))
       .target(`src/compiled/react-server-dom-webpack${packageSuffix}`)
-    yield task
-      .source(
-        join(reactServerDomWebpackDir, '{package.json,*.js,cjs/**/*.{js,map}}')
-      )
-      // eslint-disable-next-line require-yield
-      .run({ every: true }, function* (file) {
-        // We replace the module/chunk loading code with our own implementation in Next.js.
-        // NOTE: We only replace module/chunk loading for server builds because the server
-        // bundles have unique constraints like a runtime bundle. For browser builds this
-        // package will be bundled alongside user code and we don't need to introduce the extra
-        // indirection
-        if (
-          (file.base.startsWith('react-server-dom-webpack-client') &&
-            !file.base.startsWith('react-server-dom-webpack-client.browser')) ||
-          (file.base.startsWith('react-server-dom-webpack-server') &&
-            !file.base.startsWith('react-server-dom-webpack-server.browser'))
-        ) {
-          const filepath = file.dir + '/' + file.base
-          const source = file.data.toString()
-          const ast = parseFile(source, { sourceFileName: filepath })
-          replaceIdentifiersInAst(
-            ast,
-            new Map([
-              [
-                '__webpack_require__',
-                parseExpression('globalThis.__next_require__'),
-              ],
-            ])
+    yield (
+      task
+        .source(
+          join(
+            reactServerDomWebpackDir,
+            '{package.json,*.js,cjs/**/*.{js,map}}'
           )
+        )
+        // eslint-disable-next-line require-yield
+        .run({ every: true }, function* (file) {
+          // We replace the module/chunk loading code with our own implementation in Next.js.
+          // NOTE: We only replace module/chunk loading for server builds because the server
+          // bundles have unique constraints like a runtime bundle. For browser builds this
+          // package will be bundled alongside user code and we don't need to introduce the extra
+          // indirection
+          if (
+            (file.base.startsWith('react-server-dom-webpack-client') &&
+              !file.base.startsWith(
+                'react-server-dom-webpack-client.browser'
+              )) ||
+            (file.base.startsWith('react-server-dom-webpack-server') &&
+              !file.base.startsWith('react-server-dom-webpack-server.browser'))
+          ) {
+            const filepath = file.dir + '/' + file.base
+            const source = file.data.toString()
+            const ast = parseFile(source, { sourceFileName: filepath })
+            replaceIdentifiersInAst(
+              ast,
+              new Map([
+                [
+                  '__webpack_require__',
+                  parseExpression('globalThis.__next_require__'),
+                ],
+              ])
+            )
 
-          file.data = recast.print(ast).code
-        } else if (file.base === 'package.json') {
-          file.data = overridePackageName(file.data)
-        }
-      })
-      .target(`src/compiled/react-server-dom-webpack${packageSuffix}`)
+            file.data = recast.print(ast).code
+          } else if (file.base === 'package.json') {
+            file.data = overridePackageName(file.data, [
+              './plugin',
+              './node-register',
+            ])
+          }
+        })
+        .target(`src/compiled/react-server-dom-webpack${packageSuffix}`)
+    )
+
+    const reactServerDomWebpackCompiledDir = join(
+      __dirname,
+      `src/compiled/react-server-dom-webpack${packageSuffix}`
+    )
+    for (const item of [
+      'plugin.js',
+      'node-register.js',
+      'cjs/react-server-dom-webpack-plugin.js',
+      'cjs/react-server-dom-webpack-node-register.js',
+    ]) {
+      yield rmrf(join(reactServerDomWebpackCompiledDir, item))
+    }
 
     // react-server-dom-turbopack
     // Currently, this `next` and `experimental` channels are always in sync so
@@ -1761,50 +1831,52 @@ export async function copy_vendor_react(task_) {
     yield task
       .source(join(reactServerDomTurbopackDir, 'LICENSE'))
       .target(`src/compiled/react-server-dom-turbopack${packageSuffix}`)
-    yield task
-      .source(
-        join(
-          reactServerDomTurbopackDir,
-          '{package.json,*.js,cjs/**/*.{js,map}}'
-        )
-      )
-      // eslint-disable-next-line require-yield
-      .run({ every: true }, function* (file) {
-        // We replace the module loading code with our own implementation in Next.js.
-        // NOTE: We only replace module loading for server builds because the server
-        // bundles have unique constraints like a runtime bundle. For browser builds this
-        // package will be bundled alongside user code and we don't need to introduce the extra
-        // indirection
-
-        if (
-          (file.base.startsWith('react-server-dom-turbopack-client') ||
-            file.base.startsWith('react-server-dom-turbopack-server')) &&
-          !file.base.includes('.browser.')
-        ) {
-          const source = file.data.toString()
-          const filepath = file.dir + '/' + file.base
-          const ast = parseFile(source, { sourceFileName: filepath })
-
-          replaceIdentifiersInAst(
-            ast,
-            new Map([
-              [
-                '__turbopack_load_by_url__',
-                parseExpression('globalThis.__next_chunk_load__'),
-              ],
-              [
-                '__turbopack_require__',
-                parseExpression('globalThis.__next_require__'),
-              ],
-            ])
+    yield (
+      task
+        .source(
+          join(
+            reactServerDomTurbopackDir,
+            '{package.json,*.js,cjs/**/*.{js,map}}'
           )
+        )
+        // eslint-disable-next-line require-yield
+        .run({ every: true }, function* (file) {
+          // We replace the module loading code with our own implementation in Next.js.
+          // NOTE: We only replace module loading for server builds because the server
+          // bundles have unique constraints like a runtime bundle. For browser builds this
+          // package will be bundled alongside user code and we don't need to introduce the extra
+          // indirection
 
-          file.data = recast.print(ast).code
-        } else if (file.base === 'package.json') {
-          file.data = overridePackageName(file.data)
-        }
-      })
-      .target(`src/compiled/react-server-dom-turbopack${packageSuffix}`)
+          if (
+            (file.base.startsWith('react-server-dom-turbopack-client') ||
+              file.base.startsWith('react-server-dom-turbopack-server')) &&
+            !file.base.includes('.browser.')
+          ) {
+            const source = file.data.toString()
+            const filepath = file.dir + '/' + file.base
+            const ast = parseFile(source, { sourceFileName: filepath })
+
+            replaceIdentifiersInAst(
+              ast,
+              new Map([
+                [
+                  '__turbopack_load_by_url__',
+                  parseExpression('globalThis.__next_chunk_load__'),
+                ],
+                [
+                  '__turbopack_require__',
+                  parseExpression('globalThis.__next_require__'),
+                ],
+              ])
+            )
+
+            file.data = recast.print(ast).code
+          } else if (file.base === 'package.json') {
+            file.data = overridePackageName(file.data)
+          }
+        })
+        .target(`src/compiled/react-server-dom-turbopack${packageSuffix}`)
+    )
   }
 
   // As taskr transpiles async functions into generators, to reuse the same logic
@@ -1861,17 +1933,6 @@ export async function ncc_sass_loader(task, opts) {
     .target('src/compiled/sass-loader')
 }
 externals['schema-utils'] = 'MISSING_VERSION schema-utils version not specified'
-externals['schema-utils2'] = 'next/dist/compiled/schema-utils2'
-export async function ncc_schema_utils2(task, opts) {
-  await task
-    .source(relative(__dirname, require.resolve('schema-utils2')))
-    .ncc({
-      packageName: 'schema-utils',
-      bundleName: 'schema-utils2',
-      externals,
-    })
-    .target('src/compiled/schema-utils2')
-}
 externals['schema-utils3'] = 'next/dist/compiled/schema-utils3'
 export async function ncc_schema_utils3(task, opts) {
   await task
@@ -2000,13 +2061,6 @@ export async function ncc_tar(task, opts) {
     .target('src/compiled/tar')
 }
 
-externals['terser'] = 'next/dist/compiled/terser'
-export async function ncc_terser(task, opts) {
-  await task
-    .source(relative(__dirname, require.resolve('terser')))
-    .ncc({ packageName: 'terser', externals })
-    .target('src/compiled/terser')
-}
 externals['text-table'] = 'next/dist/compiled/text-table'
 export async function ncc_text_table(task, opts) {
   await task
@@ -2059,33 +2113,7 @@ export async function ncc_web_vitals(task, opts) {
     .ncc({ packageName: 'web-vitals', externals, target: 'es5', esm: false })
     .target('src/compiled/web-vitals')
 }
-externals['web-vitals-attribution'] =
-  'next/dist/compiled/web-vitals-attribution'
-export async function ncc_web_vitals_attribution(task, opts) {
-  await task
-    .source(
-      relative(
-        __dirname,
-        resolve(require.resolve('web-vitals'), '../web-vitals.attribution.js')
-      )
-    )
-    .ncc({
-      packageName: 'web-vitals',
-      bundleName: 'web-vitals-attribution',
-      externals,
-      target: 'es5',
-      esm: false,
-    })
-    .target('src/compiled/web-vitals-attribution')
-}
 externals['webpack-sources'] = 'error webpack-sources version not specified'
-externals['webpack-sources1'] = 'next/dist/compiled/webpack-sources1'
-export async function ncc_webpack_sources1(task, opts) {
-  await task
-    .source(relative(__dirname, require.resolve('webpack-sources1')))
-    .ncc({ packageName: 'webpack-sources1', externals, target: 'es5' })
-    .target('src/compiled/webpack-sources1')
-}
 externals['webpack-sources3'] = 'next/dist/compiled/webpack-sources3'
 export async function ncc_webpack_sources3(task, opts) {
   await task
@@ -2118,7 +2146,6 @@ export async function ncc_mini_css_extract_plugin(task, opts) {
         ...externals,
         './index': './index.js',
         'schema-utils': externals['schema-utils3'],
-        'webpack-sources': externals['webpack-sources1'],
       },
     })
     .target('src/compiled/mini-css-extract-plugin')
@@ -2285,11 +2312,14 @@ export async function ncc_safe_stable_stringify(task, opts) {
     .target('src/compiled/safe-stable-stringify')
 }
 
+const precompileTasks = [
+  'browser_polyfills',
+  'copy_ncced',
+  'copy_styled_jsx_assets',
+]
+
 export async function precompile(task, opts) {
-  await task.parallel(
-    ['browser_polyfills', 'copy_ncced', 'copy_styled_jsx_assets', 'copy_docs'],
-    opts
-  )
+  await task.parallel([...precompileTasks, 'copy_docs'], opts)
 }
 
 export async function copy_ncced(task) {
@@ -2304,7 +2334,6 @@ export async function ncc(task, opts) {
     .parallel(
       [
         'ncc_safe_stable_stringify',
-        'ncc_node_html_parser',
         'ncc_napirs_triples',
         'ncc_p_limit',
         'ncc_p_queue',
@@ -2316,7 +2345,6 @@ export async function ncc(task, opts) {
         'ncc_node_anser',
         'ncc_node_stacktrace_parser',
         'ncc_node_data_uri_to_buffer',
-        'ncc_node_cssescape',
         'ncc_node_shell_quote',
         'ncc_acorn',
         'ncc_async_retry',
@@ -2377,7 +2405,6 @@ export async function ncc(task, opts) {
         'ncc_neo_async',
         'ncc_ora',
         'ncc_path_to_regexp',
-        'ncc_postcss_safe_parser',
         'ncc_postcss_flexbugs_fixes',
         'ncc_postcss_preset_env',
         'ncc_postcss_scss',
@@ -2387,7 +2414,6 @@ export async function ncc(task, opts) {
         'ncc_postcss_modules_values',
         'ncc_postcss_value_parser',
         'ncc_icss_utils',
-        'ncc_schema_utils2',
         'ncc_schema_utils3',
         'ncc_semver',
         'ncc_send',
@@ -2403,14 +2429,11 @@ export async function ncc(task, opts) {
         'ncc_vercel_blob',
         'ncc_nft',
         'ncc_tar',
-        'ncc_terser',
         'ncc_text_table',
         'ncc_unistore',
         'ncc_watchpack',
         'ncc_web_vitals',
-        'ncc_web_vitals_attribution',
         'ncc_webpack_bundle5',
-        'ncc_webpack_sources1',
         'ncc_webpack_sources3',
         'ncc_write_file_atomic',
         'ncc_ws',
@@ -2437,7 +2460,6 @@ export async function ncc(task, opts) {
       'ncc_sass_loader',
       'ncc_edge_runtime_cookies',
       'ncc_edge_runtime_primitives',
-      'ncc_edge_runtime_ponyfill',
       'ncc_edge_runtime',
       'ncc_busboy',
       'ncc_mswjs_interceptors',
@@ -2493,18 +2515,15 @@ export async function next_compile(task, opts) {
   )
 }
 
-// Switchyard, the Go server `next start` runs in front of Node with __NEXT_EXPERIMENTAL_SWITCHYARD=1
-// (src/server/switchyard, launched by src/server/lib/switchyard.ts). While it is
-// experimental, the binaries are built into dist/server/switchyard only with
+// Switchyard, the Go server `next start` runs in front of Node with
+// `--experimental-new-server` or `__NEXT_EXPERIMENTAL_SWITCHYARD=1`
+// (src/server/switchyard, launched by src/server/lib/switchyard.ts). Local
+// `next` builds only compile it into dist/server/switchyard with
 // NEXT_BUILD_SWITCHYARD=1 (named in src/server/lib/switchyard-env.ts), so
-// `next` doesn't grow and its build doesn't need Go. The launcher finds them
-// there, or wherever __NEXT_EXPERIMENTAL_SWITCHYARD_BINARY points
-// (src/server/lib/switchyard-binary.ts). Only this machine's binary is built: the
-// opt-in is for trying Switchyard locally, and nothing ships these files yet.
-// Shipping them would mean a release build that makes every target in
-// src/server/switchyard/targets.json (for example one npm package per platform,
-// as @next/swc-* does). The file names come from targets.json; the minimum
-// Go version from its go.mod.
+// local development doesn't need Go. Release builds cross-compile every target
+// in src/server/switchyard/targets.json via scripts/build-switchyard.js and
+// ship each binary inside the matching @next/swc-* platform package. The file
+// names come from targets.json; the minimum Go version from its go.mod.
 export async function switchyard(task, opts) {
   // switchyard-binary.ts reads this at runtime, with or without the binaries.
   await task
@@ -2555,7 +2574,7 @@ export async function switchyard(task, opts) {
         'dist/server/switchyard',
         targets.binaryName.replace('{os}', os).replace('{arch}', arch)
       ),
-      '.',
+      './bootstrap',
     ],
     {
       cwd: switchyardDir,
@@ -2565,14 +2584,15 @@ export async function switchyard(task, opts) {
   )
 }
 
+const compiledAssets = [
+  'ncc_react_refresh_utils',
+  'ncc_next_font',
+  'capsize_metrics',
+]
+
 export async function compile(task, opts) {
   await task.serial(['next_compile', 'next_bundle'], opts)
-
-  await task.serial([
-    'ncc_react_refresh_utils',
-    'ncc_next_font',
-    'capsize_metrics',
-  ])
+  await task.serial(compiledAssets)
 }
 
 export async function bin(task, opts) {
@@ -2584,7 +2604,7 @@ export async function bin(task, opts) {
 
 export async function cli(task, opts) {
   await task
-    .source('src/cli/**/*.+(js|ts|tsx)')
+    .source('src/cli/**/!(*.test).+(js|ts|tsx)')
     .swc('server', { dev: opts.dev })
     .target('dist/cli')
 }
@@ -2834,21 +2854,21 @@ export async function pages_esm(task, opts) {
 
 export async function telemetry(task, opts) {
   await task
-    .source('src/telemetry/**/*.+(js|ts|tsx)')
+    .source('src/telemetry/**/!(*.test).+(js|ts|tsx)')
     .swc('server', { dev: opts.dev })
     .target('dist/telemetry')
 }
 
 export async function trace(task, opts) {
   await task
-    .source('src/trace/**/*.+(js|ts|tsx)')
+    .source('src/trace/**/!(*.test).+(js|ts|tsx)')
     .swc('server', { dev: opts.dev })
     .target('dist/trace')
 }
 
 export async function diagnostics(task, opts) {
   await task
-    .source('src/diagnostics/**/*.+(js|ts|tsx)')
+    .source('src/diagnostics/**/!(*.test).+(js|ts|tsx)')
     .swc('server', { dev: opts.dev })
     .target('dist/diagnostics')
 }
@@ -2998,21 +3018,60 @@ export async function experimental_testmode(task, opts) {
     .target('dist/experimental/testmode')
 }
 
-export async function release(task) {
-  await task.clear('dist').start('build')
+function clearDirExcept(dir, keep) {
+  return fs.readdir(dir).then(
+    (entries) =>
+      Promise.all(
+        entries
+          .filter((entry) => !keep.includes(entry))
+          .map((entry) => rmrf(join(dir, entry)))
+      ),
+    (err) => {
+      if (err && err.code === 'ENOENT') return
+      throw err
+    }
+  )
 }
 
-export async function next_bundle_app_prod_turbo(task, opts) {
-  await task.source('dist').webpack({
-    watch: opts.dev,
-    config: require('./next-runtime.webpack-config')({
-      turbo: true,
-      bundleType: 'app',
-    }),
-    name: 'next-bundle-app-prod-turbo',
+function clearDistForCode() {
+  const distDir = join(__dirname, 'dist')
+  return Promise.all([
+    clearDirExcept(distDir, ['docs', 'compiled']),
+    clearDirExcept(join(distDir, 'compiled'), ['next-devtools']),
+  ])
+}
+
+export async function release(task) {
+  // Direct package builds have no Turbo prerequisites. Run the three tasks in
+  // parallel, keeping CPU-bound MDX and DevTools off the main event loop.
+  const run = (name) =>
+    execa(nodeProcess.execPath, [require.resolve('taskr/cli'), name], {
+      stdio: 'inherit',
+    })
+  await Promise.all([
+    run('release_docs'),
+    run('release_devtools'),
+    task.start('release_code'),
+  ])
+}
+
+export async function release_code(task) {
+  await clearDistForCode()
+  await task.parallel([...precompileTasks, 'next_compile'])
+  // Taskr shares the current source/target chain. Do not start a second
+  // source() after yielding while other tasks are still compiling.
+  await task.start('copy_instructions')
+  await task.parallel(compiledAssets)
+  // Both consume the compiled tree, but neither consumes the other's output.
+  await task.parallel(['generate_types', 'next_bundle'], { skipDevtools: true })
+  recordOutputs('dist', '.next-build/code.json', {
+    exclude: ['docs/', 'compiled/next-devtools/'],
   })
 }
 
+// The `app` and `pages` runtime bundles serve both Turbopack and webpack
+// builds: `module.compiled.js` passes the bundler to the factory each bundle
+// exports (see next-runtime.webpack-config.js).
 export async function next_bundle_app_prod(task, opts) {
   await task.source('dist').webpack({
     watch: opts.dev,
@@ -3021,18 +3080,6 @@ export async function next_bundle_app_prod(task, opts) {
       bundleType: 'app',
     }),
     name: 'next-bundle-app-prod',
-  })
-}
-
-export async function next_bundle_app_dev_turbo(task, opts) {
-  await task.source('dist').webpack({
-    watch: opts.dev,
-    config: require('./next-runtime.webpack-config')({
-      turbo: true,
-      dev: true,
-      bundleType: 'app',
-    }),
-    name: 'next-bundle-app-dev-turbo',
   })
 }
 
@@ -3047,18 +3094,6 @@ export async function next_bundle_app_dev(task, opts) {
   })
 }
 
-export async function next_bundle_app_prod_turbo_experimental(task, opts) {
-  await task.source('dist').webpack({
-    watch: opts.dev,
-    config: require('./next-runtime.webpack-config')({
-      turbo: true,
-      bundleType: 'app',
-      experimental: true,
-    }),
-    name: 'next-bundle-app-prod-turbo-experimental',
-  })
-}
-
 export async function next_bundle_app_prod_experimental(task, opts) {
   await task.source('dist').webpack({
     watch: opts.dev,
@@ -3068,19 +3103,6 @@ export async function next_bundle_app_prod_experimental(task, opts) {
       experimental: true,
     }),
     name: 'next-bundle-app-prod-experimental',
-  })
-}
-
-export async function next_bundle_app_dev_turbo_experimental(task, opts) {
-  await task.source('dist').webpack({
-    watch: opts.dev,
-    config: require('./next-runtime.webpack-config')({
-      turbo: true,
-      dev: true,
-      bundleType: 'app',
-      experimental: true,
-    }),
-    name: 'next-bundle-app-dev-turbo-experimental',
   })
 }
 
@@ -3118,29 +3140,6 @@ export async function next_bundle_pages_dev(task, opts) {
   })
 }
 
-export async function next_bundle_pages_prod_turbo(task, opts) {
-  await task.source('dist').webpack({
-    watch: opts.dev,
-    config: require('./next-runtime.webpack-config')({
-      turbo: true,
-      bundleType: 'pages',
-    }),
-    name: 'next-bundle-pages-prod-turbo',
-  })
-}
-
-export async function next_bundle_pages_dev_turbo(task, opts) {
-  await task.source('dist').webpack({
-    watch: opts.dev,
-    config: require('./next-runtime.webpack-config')({
-      turbo: true,
-      dev: true,
-      bundleType: 'pages',
-    }),
-    name: 'next-bundle-pages-dev-turbo',
-  })
-}
-
 export async function next_bundle_server(task, opts) {
   await task.source('dist').webpack({
     watch: opts.dev,
@@ -3153,8 +3152,9 @@ export async function next_bundle_server(task, opts) {
 }
 
 // The `app-worker` bundle holds the dev-only worker entries (the use-cache
-// probe worker and the dev validation worker). We therefore build just the four
-// dev variants (turbo × experimental). If a future worker entry needs to run in
+// probe worker and the dev validation worker). We therefore build just the two
+// dev variants (stable and experimental React); the bundler is read from
+// `process.env.TURBOPACK` at runtime. If a future worker entry needs to run in
 // prod, add the matching prod tasks then.
 export async function next_bundle_app_worker_dev(task, opts) {
   await task.source('dist').webpack({
@@ -3164,18 +3164,6 @@ export async function next_bundle_app_worker_dev(task, opts) {
       bundleType: 'app-worker',
     }),
     name: 'next-bundle-app-worker-dev',
-  })
-}
-
-export async function next_bundle_app_worker_dev_turbo(task, opts) {
-  await task.source('dist').webpack({
-    watch: opts.dev,
-    config: require('./next-runtime.webpack-config')({
-      turbo: true,
-      dev: true,
-      bundleType: 'app-worker',
-    }),
-    name: 'next-bundle-app-worker-dev-turbo',
   })
 }
 
@@ -3191,24 +3179,62 @@ export async function next_bundle_app_worker_dev_experimental(task, opts) {
   })
 }
 
-export async function next_bundle_app_worker_dev_turbo_experimental(
-  task,
-  opts
-) {
+// The React Flight bindings for Turbopack and webpack, loaded on demand by the
+// `app` and `app-worker` bundles.
+export async function next_bundle_flight_prod(task, opts) {
   await task.source('dist').webpack({
     watch: opts.dev,
     config: require('./next-runtime.webpack-config')({
-      turbo: true,
-      dev: true,
-      bundleType: 'app-worker',
-      experimental: true,
+      dev: false,
+      bundleType: 'flight',
     }),
-    name: 'next-bundle-app-worker-dev-turbo-experimental',
+    name: 'next-bundle-flight-prod',
   })
 }
 
-export async function next_bundle_devtools(task, opts) {
+export async function next_bundle_flight_dev(task, opts) {
   await task.source('dist').webpack({
+    watch: opts.dev,
+    config: require('./next-runtime.webpack-config')({
+      dev: true,
+      bundleType: 'flight',
+    }),
+    name: 'next-bundle-flight-dev',
+  })
+}
+
+export async function next_bundle_flight_prod_experimental(task, opts) {
+  await task.source('dist').webpack({
+    watch: opts.dev,
+    config: require('./next-runtime.webpack-config')({
+      dev: false,
+      bundleType: 'flight',
+      experimental: true,
+    }),
+    name: 'next-bundle-flight-prod-experimental',
+  })
+}
+
+export async function next_bundle_flight_dev_experimental(task, opts) {
+  await task.source('dist').webpack({
+    watch: opts.dev,
+    config: require('./next-runtime.webpack-config')({
+      dev: true,
+      bundleType: 'flight',
+      experimental: true,
+    }),
+    name: 'next-bundle-flight-dev-experimental',
+  })
+}
+
+export async function release_devtools(task) {
+  await rmrf(join(__dirname, 'dist/compiled/next-devtools'))
+  await task.start('next_bundle_devtools')
+  recordOutputs('dist/compiled/next-devtools', '.next-build/devtools.json')
+}
+
+export async function next_bundle_devtools(task, opts) {
+  await task.source('src/next-devtools/entrypoint.ts').webpack({
     watch: opts.dev,
     config: require('./next-devtools.webpack-config')({
       dev: opts.dev,
@@ -3221,29 +3247,26 @@ export async function next_bundle(task, opts) {
   await task.parallel(
     [
       // builds the app (route/page) bundles
-      'next_bundle_app_prod_turbo',
       'next_bundle_app_prod',
-      'next_bundle_app_dev_turbo',
       'next_bundle_app_dev',
       // builds the app (route/page) bundles with react experimental
-      'next_bundle_app_prod_turbo_experimental',
       'next_bundle_app_prod_experimental',
-      'next_bundle_app_dev_turbo_experimental',
       'next_bundle_app_dev_experimental',
+      // builds the React Flight sidecars of the app bundles
+      'next_bundle_flight_prod',
+      'next_bundle_flight_dev',
+      'next_bundle_flight_prod_experimental',
+      'next_bundle_flight_dev_experimental',
       // builds the pages (page/api) bundles
       'next_bundle_pages_prod',
       'next_bundle_pages_dev',
-      'next_bundle_pages_prod_turbo',
-      'next_bundle_pages_dev_turbo',
       // builds the minimal server
       'next_bundle_server',
       // builds dev-only worker bundles (use-cache probe, etc.)
       'next_bundle_app_worker_dev',
-      'next_bundle_app_worker_dev_turbo',
       'next_bundle_app_worker_dev_experimental',
-      'next_bundle_app_worker_dev_turbo_experimental',
       // devtools
-      'next_bundle_devtools',
+      ...(opts.skipDevtools ? [] : ['next_bundle_devtools']),
     ],
     opts
   )

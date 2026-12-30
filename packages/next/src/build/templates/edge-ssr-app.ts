@@ -212,7 +212,6 @@ async function requestHandler(
         durableUseCacheEntries: Boolean(
           nextConfig.experimental.durableUseCacheEntries
         ),
-        cachedNavigations: nextConfig.experimental.cachedNavigations ?? false,
         clientTraceMetadata: nextConfig.experimental.clientTraceMetadata || [],
         clientParamParsingOrigins:
           nextConfig.experimental.clientParamParsingOrigins,

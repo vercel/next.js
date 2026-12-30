@@ -1,3 +1,4 @@
+pub mod leb128;
 mod len_prefixed;
 #[doc(hidden)]
 pub mod macro_helpers;

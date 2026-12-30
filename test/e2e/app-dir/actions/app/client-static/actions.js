@@ -1,10 +1,6 @@
 'use server'
 
-let counter = 0
-
-export async function incrementCounter() {
+export async function incrementCounter(count) {
   console.log('Button clicked!')
-
-  counter++
-  return counter
+  return count + 1
 }

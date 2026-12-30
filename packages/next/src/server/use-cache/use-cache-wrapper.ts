@@ -1,5 +1,5 @@
 import type { DeepReadonly } from '../../shared/lib/deep-readonly'
-/* eslint-disable import/no-extraneous-dependencies */
+/* oxlint-disable import-js/no-extraneous-dependencies */
 import {
   renderToReadableStream,
   decodeReply,
@@ -1264,7 +1264,7 @@ async function collectResult(
   const reader = savedStream.getReader()
 
   try {
-    for (let entry; !(entry = await reader.read()).done; ) {
+    for (let entry; !(entry = await reader.read()).done;) {
       buffer.push(entry.value)
     }
   } catch (error) {

@@ -213,7 +213,7 @@ async function sync({ channel, newVersionStr, noInstall }) {
   await fsp.writeFile(
     path.join(cwd, 'package.json'),
     JSON.stringify(pkgJson, null, 2) +
-      // Prettier would add a newline anyway so do it manually to skip the additional `pnpm prettier-write`
+      // Include the final newline so the manifest doesn't need a formatting pass.
       '\n'
   )
 
@@ -595,10 +595,10 @@ Or, run this command with no arguments to use the most recently published versio
   for (const fileName of filesReferencingReactPeerDependencyVersion) {
     const filePath = path.join(cwd, fileName)
     const previousSource = await fsp.readFile(filePath, 'utf-8')
-    const previousHighestVersionMatch = previousSource.match(
-      /const nextjsReactPeerVersion = "([^"]+)";/
-    )
-    if (previousHighestVersionMatch === null) {
+    // The template and test fixture use different quotes and semicolon styles.
+    const versionPattern =
+      /(?<=const nextjsReactPeerVersion = ['"])[^'"]+(?=['"])/
+    if (!versionPattern.test(previousSource)) {
       errors.push(
         new Error(
           `${fileName}: Is this file still referencing the React peer dependency version?`
@@ -606,8 +606,8 @@ Or, run this command with no arguments to use the most recently published versio
       )
     } else {
       const updatedSource = previousSource.replace(
-        previousHighestVersionMatch[0],
-        `const nextjsReactPeerVersion = "${highestPagesRouterReactVersion}";`
+        versionPattern,
+        highestPagesRouterReactVersion
       )
       if (updatedSource !== previousSource) {
         await fsp.writeFile(filePath, updatedSource)
@@ -628,7 +628,7 @@ Or, run this command with no arguments to use the most recently published versio
     await fsp.writeFile(
       packageJsonPath,
       JSON.stringify(manifest, null, 2) +
-        // Prettier would add a newline anyway so do it manually to skip the additional `pnpm prettier-write`
+        // Include the final newline so the manifest doesn't need a formatting pass.
         '\n'
     )
   }
@@ -651,7 +651,7 @@ Or, run this command with no arguments to use the most recently published versio
     await fsp.writeFile(
       packageJsonPath,
       JSON.stringify(manifest, null, 2) +
-        // Prettier would add a newline anyway so do it manually to skip the additional `pnpm prettier-write`
+        // Include the final newline so the manifest doesn't need a formatting pass.
         '\n'
     )
   }
@@ -746,7 +746,6 @@ Or run this command again without the --no-install flag to do both automatically
   }
 
   if (errors.length) {
-    // eslint-disable-next-line no-undef -- Defined in Node.js
     throw new AggregateError(errors)
   }
 
@@ -844,7 +843,6 @@ Or run this command again without the --no-install flag to do both automatically
       (result) => result.status === 'rejected'
     )
     if (failures.length > 0) {
-      // eslint-disable-next-line no-undef -- Defined in Node.js
       throw new AggregateError(
         failures.map((failure) => failure.reason),
         `${failures.length} of ${finalizeResults.length} requests to finalize the Pull Request failed.`

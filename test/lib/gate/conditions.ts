@@ -26,7 +26,7 @@
  * (set by the `--experimental` shard in `scripts/run-jest.sh`) is only applied
  * when the fixture has not set `cacheComponents` itself, and resolution implies
  * flags a fixture never mentions — `cacheComponents: true` alone turns on
- * `experimental.ppr` and `experimental.cachedNavigations`.
+ * `experimental.ppr`.
  *
  * ## Adding a condition
  *
@@ -111,6 +111,13 @@ export const conditions: Record<string, Condition> = {
     () =>
       getGateTestContext().mode === 'deploy' &&
       process.env.NEXT_TEST_DEPLOY_TARGET_VERCEL === '1'
+  ),
+  onMiss: staticCondition(
+    'the platform honors per-output onMiss scheduling ' +
+      '(`NEXT_TEST_VERCEL_ON_MISS_ENABLED=1`); combine with vercel and adapter',
+    () =>
+      getGateTestContext().mode === 'deploy' &&
+      process.env.NEXT_TEST_VERCEL_ON_MISS_ENABLED === '1'
   ),
 
   // Semantic aliases for `!dev`. A gate is a claim about *why* a suite cannot
@@ -225,10 +232,6 @@ export const conditions: Record<string, Condition> = {
     'partial prerendering is enabled (implied by `cacheComponents`)',
     (config) => config.experimental?.ppr
   ),
-  cachedNavigations: lazyCondition(
-    'client navigations are cached (implied by `cacheComponents`)',
-    (config) => config.experimental?.cachedNavigations
-  ),
   optimisticRouting: lazyCondition(
     'optimistic routing is enabled',
     (config) => config.experimental?.optimisticRouting
@@ -265,6 +268,13 @@ export const conditions: Record<string, Condition> = {
   trailingSlash: lazyCondition(
     'URLs are normalized to a trailing slash',
     (config) => config.trailingSlash
+  ),
+  turbopackWorkerThreads: lazyCondition(
+    'Turbopack runs webpack loaders in worker threads; false when the ' +
+      'fixture uses child processes, e.g. when `auto` falls back on an ' +
+      'affected Node.js version',
+    (config) =>
+      config.experimental?.turbopackPluginRuntimeStrategy === 'workerThreads'
   ),
 }
 

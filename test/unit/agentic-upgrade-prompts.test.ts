@@ -690,8 +690,8 @@ describe('agentic upgrade prompts', () => {
 
   it('delegates to the age-eligible canary instead of the latest tag', async () => {
     delete process.env.__NEXT_UPGRADE_EXPECTED_CLI_VERSION
-    const selected = '16.6.0-canary.9'
-    const tag = '16.6.0-canary.13'
+    const selected = '99.0.0-canary.9'
+    const tag = '99.0.0-canary.13'
     jest.mocked(readReleaseAgePolicy).mockResolvedValue({
       packageManagerVersion: '12.9.1',
       publishedBefore: Date.parse('2026-10-14T00:00:00Z'),
@@ -1833,6 +1833,57 @@ describe('agentic upgrade prompts', () => {
       { rawConfig: true }
     )
     expect(prepareUpgrade).toHaveBeenCalledWith('/workspace/app', 'security')
+  })
+
+  it('defaults NODE_ENV to production and chdirs into an existing target directory while loading config', async () => {
+    const existingDir = resolve(__dirname)
+    const originalCwd = process.cwd()
+    const originalNodeEnv = process.env.NODE_ENV
+    jest.mocked(getProjectDir).mockReturnValue(existingDir)
+
+    let observedCwd: string | undefined
+    let observedNodeEnv: string | undefined
+    jest.mocked(loadConfig).mockImplementation(async () => {
+      observedCwd = process.cwd()
+      observedNodeEnv = process.env.NODE_ENV
+      return { default: {} } as never
+    })
+
+    delete (process.env as Record<string, string | undefined>).NODE_ENV
+    try {
+      await spawnNextUpgrade(
+        existingDir,
+        { revision: 'latest', verbose: false, agent: 'latest' },
+        null
+      )
+    } finally {
+      ;(process.env as Record<string, string | undefined>).NODE_ENV =
+        originalNodeEnv
+    }
+
+    expect(observedCwd).toBe(existingDir)
+    expect(observedNodeEnv).toBe('production')
+    expect(process.cwd()).toBe(originalCwd)
+    expect(prepareUpgrade).toHaveBeenCalledWith(existingDir, 'latest')
+  })
+
+  it('warns and continues with defaults when next.config throws during upgrade preparation', async () => {
+    jest
+      .mocked(loadConfig)
+      .mockRejectedValue(new Error('Please set NEXTAUTH_SECRET'))
+
+    await spawnNextUpgrade(
+      '/workspace/app',
+      { revision: 'latest', verbose: false, agent: 'latest' },
+      null
+    )
+
+    expect(Log.warn).toHaveBeenCalledWith(
+      'Could not load Next.js config during upgrade preparation; continuing with default settings:',
+      'Please set NEXTAUTH_SECRET'
+    )
+    expect(process.exitCode).toBeUndefined()
+    expect(prepareUpgrade).toHaveBeenCalledWith('/workspace/app', 'latest')
   })
 
   it.each(['security', 'latest', 'experimental-future'] as const)(

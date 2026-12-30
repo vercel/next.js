@@ -27,6 +27,8 @@ import {
   type WorkStore,
 } from '../../app-render/work-async-storage.external'
 import { filterInvalidDevRequestIdHeaders } from '../dev-request-id'
+import { reporter as fileTraceReporter } from '../../../trace/report'
+import { trace as fileTrace } from '../../../trace/trace'
 
 const originalDevServer = process.env.__NEXT_DEV_SERVER
 const spanRecords: SpanStoreRecord[] = []
@@ -52,14 +54,14 @@ describe('local recording span', () => {
   })
 
   it('records a snapshot exactly once when the span ends', () => {
+    const attributes = { 'next.phase': 'render' }
     const span = createLocalSpan({
       name: 'test.local-span',
       traceId: '0123456789abcdef0123456789abcdef',
       spanId: '0123456789abcdef',
-      attributes: {
-        'next.phase': 'render',
-      },
+      attributes,
     })
+    attributes['next.phase'] = 'mutated input'
 
     span.setAttribute('next.route', '/dashboard')
     expect(span.isRecording()).toBe(true)
@@ -82,6 +84,54 @@ describe('local recording span', () => {
           'next.route': '/dashboard',
         },
       }),
+    ])
+  })
+
+  it('does not report local-only spans or allocate file trace IDs for them', () => {
+    const report = jest
+      .spyOn(fileTraceReporter, 'report')
+      .mockImplementation(() => {})
+    try {
+      const first = fileTrace('file before')
+      first.stop()
+      const local = createLocalSpan({ name: 'local only' })
+      local.end()
+      local.end()
+      const second = fileTrace('file after')
+      second.stop()
+
+      expect(second.getId()).toBe(first.getId() + 1)
+      expect(report.mock.calls.map(([event]) => event.name)).toEqual([
+        'file before',
+        'file after',
+      ])
+      expect(spanRecords.map((record) => record.name)).toEqual(['local only'])
+    } finally {
+      report.mockRestore()
+    }
+  })
+
+  it('derives the span category from Next.js attributes', () => {
+    const spans: Array<[string, Record<string, string>]> = [
+      ['explicit nextjs', { 'next.span_category': 'nextjs' }],
+      ['explicit application', { 'next.span_category': 'application' }],
+      ['typed', { 'next.span_type': 'BaseServer.render' }],
+      ['fetch', { 'next.span_type': 'AppRender.fetch' }],
+      ['custom', {}],
+      // The attribute is public; only the span processor may claim this.
+      ['spoofed', { 'next.span_category': 'opentelemetry' }],
+    ]
+    for (const [name, attributes] of spans) {
+      createLocalSpan({ name, attributes }).end()
+    }
+
+    expect(spanRecords.map(({ name, category }) => [name, category])).toEqual([
+      ['explicit nextjs', 'nextjs'],
+      ['explicit application', 'application'],
+      ['typed', 'nextjs'],
+      ['fetch', 'application'],
+      ['custom', 'application'],
+      ['spoofed', 'application'],
     ])
   })
 
@@ -232,6 +282,39 @@ describe('local recording span', () => {
     ])
   })
 
+  it('forwards error details to the OpenTelemetry delegate', () => {
+    const delegate = Object.assign(
+      trace.wrapSpanContext({
+        traceId: '0123456789abcdef0123456789abcdef',
+        spanId: '0123456789abcdef',
+        traceFlags: 1,
+      }),
+      {
+        recordException: jest.fn(),
+        setAttribute: jest.fn(),
+        setStatus: jest.fn(),
+      }
+    )
+    const span = createLocalSpan({
+      name: 'delegated span',
+      delegateSpan: delegate,
+    })
+    const error = new TypeError('boom')
+
+    span.recordError(error)
+    span.end()
+
+    expect(delegate.recordException).toHaveBeenCalledWith(error, undefined)
+    expect(delegate.setAttribute).toHaveBeenCalledWith(
+      'error.type',
+      'TypeError'
+    )
+    expect(delegate.setStatus).toHaveBeenCalledWith({
+      code: SpanStatusCode.ERROR,
+      message: 'boom',
+    })
+  })
+
   it('ends traced local spans and records thrown errors', async () => {
     const error = new TypeError('boom')
 
@@ -250,6 +333,25 @@ describe('local recording span', () => {
           message: 'boom',
         },
       }),
+    ])
+  })
+
+  it('preserves the thrown value when error recording fails', async () => {
+    const original = new Error()
+    Object.defineProperty(original, 'message', {
+      get() {
+        throw new Error('Cannot read the error message')
+      },
+    })
+
+    const result = traceLocalSpan({ name: 'unreadable error' }, () => {
+      throw original
+    })
+    await expect(result.catch((error) => error === original)).resolves.toBe(
+      true
+    )
+    expect(spanRecords).toMatchObject([
+      { name: 'unreadable error', status: 'error' },
     ])
   })
 
@@ -341,7 +443,6 @@ describe('local recording span', () => {
       runWithRequestInsightsIdentity(
         {
           requestId: 'originating-request',
-          kind: 'instant-insights',
           htmlRequestId: 'originating-html',
           url: '/dashboard',
         },
@@ -355,9 +456,7 @@ describe('local recording span', () => {
     expect(spanRecords).toEqual([
       expect.objectContaining({
         requestId: 'originating-request',
-        requestInsightKind: 'instant-insights',
         htmlRequestId: 'originating-html',
-        route: '/dashboard',
       }),
     ])
   })

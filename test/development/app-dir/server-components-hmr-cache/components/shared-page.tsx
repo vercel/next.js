@@ -8,8 +8,8 @@ export async function SharedPage({ runtime }: { runtime: string }) {
   const value = await fetchRandomValue(`render-${runtime}`)
 
   after(async () => {
-    const value = await fetchRandomValue(`after-${runtime}`)
-    console.log('After:', value)
+    const afterValue = await fetchRandomValue(`after-${runtime}`)
+    console.log(`After: ${afterValue} (render: ${value})`)
   })
 
   return (

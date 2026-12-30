@@ -6,6 +6,13 @@
 /** The default for `experimental.imgOptTimeoutInSeconds`. */
 export const DEFAULT_IMG_OPT_TIMEOUT_IN_SECONDS = 7
 
+/**
+ * The default for `experimental.imgOptMaxInputPixels`: 8,192 x 8,192 (2^26).
+ * This matches the limit Vercel's image optimization uses, and is a quarter of
+ * sharp's own default (0x3FFF x 0x3FFF).
+ */
+export const DEFAULT_IMG_OPT_MAX_INPUT_PIXELS = 67_108_864
+
 /** The content types that nsio can encode. */
 export const NSIO_OUTPUT_MIME_TYPES: readonly string[] = [
   'image/gif',

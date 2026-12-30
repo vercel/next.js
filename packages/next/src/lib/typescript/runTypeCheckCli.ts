@@ -1,11 +1,21 @@
 import path from 'node:path'
 
 import { CompileError } from '../compile-error'
+import { loadTsConfigOptions } from './loadTsConfig'
 import type { TypeCheckResult } from './runTypeCheck'
-import {
-  getTypeScriptConfigurationCli,
-  runTypeScriptCli,
-} from './runTypeScriptCli'
+import { runTypeScriptCli } from './runTypeScriptCli'
+
+function isIncremental(tsConfigPath: string): boolean {
+  try {
+    const { incremental, composite } = loadTsConfigOptions(tsConfigPath)
+    // `composite` turns on `incremental` by default. It's an error to turn it off
+    // explicitly, which `tsc` only reports if we don't pass `--incremental`.
+    return Boolean(incremental ?? composite)
+  } catch {
+    // The config is invalid, which `tsc` reports when it checks the types.
+    return false
+  }
+}
 
 export async function runTypeCheckCli({
   baseDir,
@@ -24,15 +34,7 @@ export async function runTypeCheckCli({
    */
   onFirstOutput?: () => void
 }): Promise<TypeCheckResult> {
-  const configuration = await getTypeScriptConfigurationCli({
-    baseDir,
-    tsConfigPath,
-    tscPath,
-  })
-  const incremental = Boolean(
-    configuration.compilerOptions.incremental ||
-      configuration.compilerOptions.composite
-  )
+  const incremental = isIncremental(tsConfigPath)
   const args = [
     '--project',
     tsConfigPath,
@@ -44,7 +46,13 @@ export async function runTypeCheckCli({
   ]
 
   if (incremental && cacheDir) {
-    args.push('--tsBuildInfoFile', path.join(cacheDir, '.tsbuildinfo'))
+    args.push(
+      // `--tsBuildInfoFile` is an error without it, so pass it in case `tsc`
+      // reads the config differently than we do.
+      '--incremental',
+      '--tsBuildInfoFile',
+      path.join(cacheDir, '.tsbuildinfo')
+    )
   }
 
   const result = await runTypeScriptCli({

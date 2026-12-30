@@ -1,0 +1,5 @@
+{
+  "browserslist": "chrome 49",
+  "removeUnusedImports": true,
+  "removeUnusedExports": true
+}

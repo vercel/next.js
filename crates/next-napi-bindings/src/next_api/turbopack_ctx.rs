@@ -19,6 +19,7 @@ use napi::{
     threadsafe_function::ThreadsafeFunction,
 };
 use napi_derive::napi;
+use next_core::turbopack_bug_report::turbopack_bug_report_url;
 use owo_colors::OwoColorize;
 use serde::Serialize;
 use terminal_hyperlink::Hyperlink;
@@ -55,14 +56,24 @@ pub struct NextTurbopackContext {
 struct NextTurboContextInner {
     turbo_tasks: NextTurboTasks,
     napi_callbacks: NapiNextTurbopackCallbacks,
+    /// The version of the `next` package that created this context, as passed from JavaScript.
+    ///
+    /// This is used instead of the version in `packages/next/package.json` at compile time,
+    /// because CI normalizes that version to `0.0.0` before building the native bindings.
+    next_version: String,
 }
 
 impl NextTurbopackContext {
-    pub fn new(turbo_tasks: NextTurboTasks, napi_callbacks: NapiNextTurbopackCallbacks) -> Self {
+    pub fn new(
+        turbo_tasks: NextTurboTasks,
+        napi_callbacks: NapiNextTurbopackCallbacks,
+        next_version: String,
+    ) -> Self {
         NextTurbopackContext {
             inner: Arc::new(NextTurboContextInner {
                 turbo_tasks,
                 napi_callbacks,
+                next_version,
             }),
         }
     }
@@ -106,7 +117,7 @@ impl NextTurbopackContext {
                 report_persistent_cache_unreadable(&cache_unreadable_message);
             }
         } else {
-            log_internal_error_and_inform(err);
+            log_internal_error_and_inform(err, &self.inner.next_version);
         }
 
         async move {
@@ -437,10 +448,12 @@ static PANIC_LOG: LazyLock<PathBuf> = LazyLock::new(|| {
 });
 
 /// Log the error to stderr and write a log file to disk, subject to throttling.
+///
+/// `next_version` is the version of the `next` package, reported in the bug report link.
 //
 // TODO: Now that we're passing the error to a JS callback, handle this logic in Next.js using the
 // logger there instead of writing directly to stderr.
-pub fn log_internal_error_and_inform(internal_error: &anyhow::Error) {
+pub fn log_internal_error_and_inform(internal_error: &anyhow::Error, next_version: &str) {
     if cfg!(debug_assertions)
         || env::var("SWC_DEBUG") == Ok("1".to_string())
         || env::var("CI").is_ok_and(|v| !v.is_empty())
@@ -469,23 +482,8 @@ pub fn log_internal_error_and_inform(internal_error: &anyhow::Error) {
         }
     };
 
-    let title = format!(
-        "Turbopack Error: {}",
-        internal_error_str.lines().next().unwrap_or("Unknown")
-    );
-    let version_str = format!(
-        "Turbopack version: `{}`\nNext.js version: `{}`",
-        env!("VERGEN_GIT_SHA"),
-        env!("NEXTJS_VERSION")
-    );
-    let bug_report_url = format!(
-        "https://bugs.nextjs.org/search?category=turbopack-error-report&title={}&body={}&labels=Turbopack,Turbopack%20Panic%20Backtrace",
-        urlencoding::encode(&title),
-        urlencoding::encode(&format!(
-            "{}\n\nError message:\n```\n{}\n```",
-            version_str, internal_error_str
-        ))
-    );
+    let bug_report_url =
+        turbopack_bug_report_url(&internal_error_str, env!("VERGEN_GIT_SHA"), next_version);
     let bug_report_message = if supports_hyperlinks::supports_hyperlinks() {
         "clicking here.".hyperlink(&bug_report_url)
     } else {

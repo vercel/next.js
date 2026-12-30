@@ -10,7 +10,7 @@ import { getSegmentParam } from '../../shared/lib/router/utils/get-segment-param
 import { INTERCEPTION_ROUTE_MARKERS } from '../../shared/lib/router/utils/interception-routes'
 
 /**
- * The route table Node sends Switchyard (src/server/switchyard/routing). It
+ * The route table Node sends Switchyard (src/server/switchyard/router). It
  * tells Switchyard which requests it may send straight to a route.go worker.
  * Switchyard goes direct only when Node would have passed the request to that
  * worker unchanged; everything else still goes to Node.
@@ -21,9 +21,10 @@ import { INTERCEPTION_ROUTE_MARKERS } from '../../shared/lib/router/utils/interc
  * direct requests would skip.
  */
 export type SwitchyardRouteTable =
-  | Readonly<{ contract: { version: 1 }; reason: string }>
+  | Readonly<{ contract: { version: 2 }; reason: string }>
   | Readonly<{
-      contract: { version: 1 }
+      contract: { version: 2 }
+      basePath: string
       maxHeaderBytes: number
       compress: boolean
       nodePrefixes: readonly string[]
@@ -33,7 +34,7 @@ export type SwitchyardRouteTable =
       dynamic: ReadonlyArray<{ path: readonly PatternEntry[]; go?: string }>
       /**
        * How Switchyard sends a direct request and its response, for the
-       * host's HTTP code. The routing package reads only the fields above.
+       * host's HTTP code. The router package reads only the fields above.
        */
       direct: Readonly<{
         stripRequestHeaders: readonly string[]
@@ -78,7 +79,7 @@ export type SwitchyardRouteTableInput = Readonly<{
   maxHeaderBytes: number
 }>
 
-const VERSION = 1
+const VERSION = 2
 
 export function buildSwitchyardRouteTable(
   input: SwitchyardRouteTableInput
@@ -86,15 +87,14 @@ export function buildSwitchyardRouteTable(
   const reason = ineligibleReason(input)
   if (reason) return { contract: { version: VERSION }, reason }
 
-  // Headers added when a rule matches (a deploymentId adds two). One that
-  // only applies under /_next/ never meets a direct request; one that
+  // Headers added when a rule matches (a deploymentId adds two). Their
+  // sources carry no basePath, and Node matches them against the full path.
+  // One that only applies under /_next/ never meets a direct request (an app
+  // whose basePath starts with _next gets no direct routes); one that
   // depends on a request header sends requests with that header to Node.
   const nodeRequestHeaders = new Set<string>()
   for (const rule of input.onMatchHeaders) {
-    const source = rule.source.startsWith(input.basePath + '/')
-      ? rule.source.slice(input.basePath.length)
-      : rule.source
-    if (source.startsWith('/_next/')) continue
+    if (rule.source.startsWith('/_next/')) continue
     const header = rule.has?.find((condition) => condition.type === 'header')
     if (!header?.key) {
       return { contract: { version: VERSION }, reason: 'headers' }
@@ -138,6 +138,7 @@ export function buildSwitchyardRouteTable(
 
   return {
     contract: { version: VERSION },
+    basePath: input.basePath,
     maxHeaderBytes: input.maxHeaderBytes,
     compress: input.compress,
     // Next.js's own files, and the legacy static/ folder, whose contents the
@@ -173,10 +174,31 @@ function ineligibleReason(
   if (input.redirects.some((redirect) => !redirect.internal)) {
     return 'redirects'
   }
-  // Not handled yet: Switchyard would have to strip the basePath.
-  if (input.basePath) return 'basePath'
+  // Next.js's config accepts any basePath that starts with "/" and doesn't
+  // end with one. Direct routes are kept to a conservative set of them:
+  // segments that are not empty, "." or "..", with only letters, digits,
+  // "-", ".", "_" and "~", and a first segment other than _next. Node
+  // redirects every path under "/a//b"; under "/_next/data/shop" (in any
+  // letter case) it adds a deploymentId's header through a rule that the
+  // table above leaves out.
+  if (input.basePath) {
+    const segments = input.basePath.slice(1).split('/')
+    if (
+      segments[0].toLowerCase() === '_next' ||
+      segments.some(
+        (segment) =>
+          segment === '.' || segment === '..' || !PLAIN_SEGMENT.test(segment)
+      )
+    ) {
+      return `unsupported basePath ${input.basePath}`
+    }
+  }
   return undefined
 }
+
+// Unreserved characters only, the set `plain` in Switchyard's
+// router/decide.go accepts in a request path.
+const PLAIN_SEGMENT = /^[A-Za-z0-9\-._~]+$/
 
 /**
  * Turns a route's page path into a segment list, or undefined when a segment

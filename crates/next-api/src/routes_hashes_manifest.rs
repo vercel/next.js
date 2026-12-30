@@ -1,4 +1,5 @@
 use anyhow::Result;
+use next_core::next_manifests::manifest_to_string;
 use serde::Serialize;
 use turbo_rcstr::RcStr;
 use turbo_tasks::{
@@ -241,21 +242,24 @@ impl Asset for RoutesHashesManifestAsset {
             .try_join()
             .await?;
 
-        let manifest = serde_json::to_string_pretty(&RoutesHashesManifest {
-            routes: entrypoint_hashes
-                .into_keys()
-                .zip(entrypoint_hashes_values)
-                .map(|(k, (sources_hash, outputs_hash))| {
-                    (
-                        k,
-                        EndpointHashStrings {
-                            sources_hash: format!("{:016x}", *sources_hash),
-                            outputs_hash: format!("{:016x}", *outputs_hash),
-                        },
-                    )
-                })
-                .collect(),
-        })?;
+        let manifest = manifest_to_string(
+            &RoutesHashesManifest {
+                routes: entrypoint_hashes
+                    .into_keys()
+                    .zip(entrypoint_hashes_values)
+                    .map(|(k, (sources_hash, outputs_hash))| {
+                        (
+                            k,
+                            EndpointHashStrings {
+                                sources_hash: format!("{:016x}", *sources_hash),
+                                outputs_hash: format!("{:016x}", *outputs_hash),
+                            },
+                        )
+                    })
+                    .collect(),
+            },
+            *self.project.next_mode().await?,
+        )?;
         Ok(AssetContent::File(FileContent::Content(manifest.into()).resolved_cell()).cell())
     }
 }

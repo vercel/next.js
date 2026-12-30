@@ -318,14 +318,6 @@ describe(`Terminal Logging (${bundlerName})`, () => {
   })
 
   describe('App Router - Hydration Errors', () => {
-    let logs: string[] = []
-    let logCapture: ReturnType<typeof setupLogCapture>
-
-    beforeAll(() => {
-      logCapture = setupLogCapture()
-      logs = logCapture.logs
-    })
-
     const { next } = nextTestSetup({
       files: {
         app: new FileRef(join(__dirname, 'fixtures/app')),
@@ -335,31 +327,21 @@ describe(`Terminal Logging (${bundlerName})`, () => {
       },
     })
 
-    afterAll(() => {
-      logCapture.restore()
-    })
-
-    beforeEach(() => {
-      logCapture.clearLogs()
-    })
-
     it('should show hydration errors with owner stack trace', async () => {
+      // Playwright also prints the page error to Jest's stderr. Only capture
+      // the error forwarded to the Next.js server.
+      const getOutput = next.getCliOutputFromHere()
       const browser = await next.browser('/hydration-error')
 
-      let hydrationErrorLog = ''
-      await retry(() => {
-        const logOutput = logs.join('\n')
-        // Find the hydration error log entry
-        // Stop at: another [browser] log, status indicators (○ ⨯),
-        // or timestamp-prefixed logs (e.g. "[12:34:56.789Z] Browser Log: ...")
-        const hydrationMatch = logOutput.match(
-          /\[browser\].*Hydration[\s\S]*?(?=\n\[browser\]|\n *○|\n *⨯|\n *\[\d|$)/
+      const hydrationErrorLog = await retry(() => {
+        const hydrationMatch = stripAnsi(getOutput()).match(
+          /\[browser\].*Hydration[\s\S]*?\n(?=\[browser\]| *○| *⨯|$)/
         )
         expect(hydrationMatch).not.toBeNull()
-        hydrationErrorLog = hydrationMatch![0]
-        // Verify the Page component is in the forwarded stack trace with source location
-        expect(hydrationErrorLog).toMatch(/Page/)
-        expect(hydrationErrorLog).toMatch(/app\/hydration-error\/page/)
+        const log = hydrationMatch![0]
+        expect(log).toMatch(/Page/)
+        expect(log).toMatch(/app\/hydration-error\/page/)
+        return log
       })
 
       // Assert the entire hydration error message including owner stack trace

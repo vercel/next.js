@@ -1,0 +1,13 @@
+error: Only one #[turbo_tasks::function] or #[turbo_tasks::plain_function] attribute is allowed per method
+  --> tests/value_trait/fail_plain_function_and_function.rs:10:5
+   |
+10 |     #[turbo_tasks::plain_function]
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `turbo_tasks::Vc`
+ --> tests/value_trait/fail_plain_function_and_function.rs:5:5
+  |
+5 | use turbo_tasks::Vc;
+  |     ^^^^^^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default

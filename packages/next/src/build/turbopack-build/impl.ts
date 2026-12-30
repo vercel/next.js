@@ -17,7 +17,7 @@ import { isCI } from '../../server/ci-info'
 import { backgroundLogCompilationEvents } from '../../shared/lib/turbopack/compilation-events'
 import { getSupportedBrowsers } from '../get-supported-browsers'
 import { printBuildErrors } from '../print-build-errors'
-import { normalizePath } from '../../lib/normalize-path'
+import { getTurbopackProjectPath } from '../../lib/turbopack-root'
 import type { ProjectOptions, RawEntrypoints } from '../swc/types'
 import { Bundler } from '../../lib/bundler'
 import { getStrictRouteMatchingDefaultWarning } from '../../server/lib/router-utils/strict-route-matching-config'
@@ -71,7 +71,7 @@ export async function turbopackBuild(telemetry: Telemetry): Promise<{
   // Shared options for createProject calls
   const sharedProjectOptions: Omit<ProjectOptions, 'debugBuildPaths'> = {
     rootPath,
-    projectPath: normalizePath(path.relative(rootPath, dir) || '.'),
+    projectPath: getTurbopackProjectPath(rootPath, dir),
     distDir,
     nextConfig: config,
     ensureShallowSourceMaps: NextBuildContext.analyze,

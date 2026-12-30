@@ -288,7 +288,7 @@ async function ensureNextBuilt() {
     await access(NEXT_BIN)
   } catch {
     throw new Error(
-      `Missing ${NEXT_BIN}. Build Next.js first (pnpm --filter=next build).`
+      `Missing ${NEXT_BIN}. Build Next.js first (pnpm build --filter=next).`
     )
   }
 }

@@ -1,4 +1,5 @@
 # build output
+/packages/next/.next-build/
 dist
 !.github/actions/*/dist
 .next
@@ -68,6 +69,7 @@ test-timings.json
 *.tsbuildinfo
 .swc/
 .turbo
+.vercel-ci-cache/
 
 # Storybook
 *storybook.log

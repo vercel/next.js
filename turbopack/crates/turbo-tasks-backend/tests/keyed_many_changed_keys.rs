@@ -43,7 +43,7 @@ struct Map(FxHashMap<u32, u32>);
 /// Keys `0 .. m` have the value `values + key`.
 #[turbo_tasks::function]
 async fn make_map(inputs: ResolvedVc<Inputs>, m: u32) -> Result<Vc<Map>> {
-    let values = *inputs.await?.values.get();
+    let values = inputs.await?.values.get();
     Ok(Vc::cell((0..m).map(|key| (key, values + key)).collect()))
 }
 

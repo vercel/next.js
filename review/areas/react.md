@@ -15,7 +15,7 @@
 
 ## Escalate when
 
-- The diff matches [react-internals-need-human-review](../rules/react-internals-need-human-review.md) (strong, can't be justified). It's a REVIEW.md trigger, not a signal of this area, so it escalates even when the author is one of the owners here.
+- The diff matches [react-internals-need-human-review](../rules/react-internals-need-human-review.md) (strong, can't be justified). It's a REVIEW.md trigger, not a signal of this area, so it escalates for every author.
 
 ## Preferences
 

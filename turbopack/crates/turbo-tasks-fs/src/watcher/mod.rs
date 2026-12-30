@@ -47,20 +47,29 @@ use crate::{
 };
 
 /// Overrides [`DiskWatcherConfig::recursive_mode`]. Users shouldn't need to set this, this is
-/// intended only for debugging purposes.
-static FORCED_WATCH_RECURSIVE_MODE: LazyLock<Option<DiskWatcherRecursiveMode>> = LazyLock::new(
-    || match env::var("TURBO_TASKS_FORCE_WATCH_MODE").as_deref() {
-        Ok("recursive") => Some(DiskWatcherRecursiveMode::Recursive),
-        Ok("nonrecursive") => Some(DiskWatcherRecursiveMode::NonRecursive),
-        Ok(_) => {
-            eprintln!(
-                "unsupported `TURBO_TASKS_FORCE_WATCH_MODE`, must be `recursive` or `nonrecursive`"
-            );
-            None
-        }
-        _ => None,
-    },
-);
+/// intended only for debugging purposes. A warning is printed to stderr when it is set.
+static FORCED_WATCH_RECURSIVE_MODE: LazyLock<Option<DiskWatcherRecursiveMode>> =
+    LazyLock::new(|| {
+        let Ok(raw) = env::var("TURBO_TASKS_FORCE_WATCH_MODE") else {
+            return None;
+        };
+        let mode = match raw.as_str() {
+            "recursive" => DiskWatcherRecursiveMode::Recursive,
+            "nonrecursive" => DiskWatcherRecursiveMode::NonRecursive,
+            _ => {
+                eprintln!(
+                    "unsupported `TURBO_TASKS_FORCE_WATCH_MODE`, must be `recursive` or \
+                     `nonrecursive`"
+                );
+                return None;
+            }
+        };
+        eprintln!(
+            "WARNING: TURBO_TASKS_FORCE_WATCH_MODE={raw} is set, forcing the file watching mode. \
+             This is a debugging option and is not expected to be set otherwise."
+        );
+        Some(mode)
+    });
 
 #[turbo_tasks::task_input]
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Encode, Decode)]

@@ -39,8 +39,8 @@ export function getServerActionRequestMetadata(
   )
   const isFetchAction = Boolean(
     actionId !== undefined &&
-      typeof actionId === 'string' &&
-      req.method === 'POST'
+    typeof actionId === 'string' &&
+    req.method === 'POST'
   )
 
   const isPossibleServerAction = Boolean(
@@ -59,5 +59,8 @@ export function getServerActionRequestMetadata(
 export function getIsPossibleServerAction(
   req: IncomingMessage | BaseNextRequest | NextRequest
 ): boolean {
+  if (req.method !== 'POST') {
+    return false
+  }
   return getServerActionRequestMetadata(req).isPossibleServerAction
 }

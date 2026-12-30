@@ -1,14 +1,13 @@
 import type { NextConfigComplete } from '../../server/config-shared'
 import type { __ApiPreviewProps } from '../../server/api-utils'
 
-import path from 'path'
 import { validateTurboNextConfig } from '../../lib/turbopack-warning'
 import { createDefineEnv, loadBindings } from '../swc'
 import { isCI } from '../../server/ci-info'
 import { backgroundLogCompilationEvents } from '../../shared/lib/turbopack/compilation-events'
 import { getSupportedBrowsers } from '../get-supported-browsers'
 import { trace } from '../../trace'
-import { normalizePath } from '../../lib/normalize-path'
+import { getTurbopackProjectPath } from '../../lib/turbopack-root'
 import { PHASE_PRODUCTION_BUILD } from '../../shared/lib/constants'
 import { printBuildErrors } from '../print-build-errors'
 
@@ -54,8 +53,8 @@ export async function turbopackAnalyze(
   const rootPath = config.turbopack?.root || config.outputFileTracingRoot || dir
   const projectResult = await bindings.turbo.createProject(
     {
-      rootPath: config.turbopack?.root || config.outputFileTracingRoot || dir,
-      projectPath: normalizePath(path.relative(rootPath, dir) || '.'),
+      rootPath,
+      projectPath: getTurbopackProjectPath(rootPath, dir),
       distDir,
       nextConfig: config,
       ensureShallowSourceMaps: true,

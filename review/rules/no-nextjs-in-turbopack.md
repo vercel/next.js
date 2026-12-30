@@ -2,7 +2,7 @@
 
 rule: Code under `turbopack/` stays general-purpose. It doesn't name, branch on, or encode Next.js concepts. When Next.js needs different behavior, Turbopack exposes a generic option, and the Next.js crates under `crates/` choose its value.
 
-severity: escalate (strong). This applies even when the author owns the Turbopack area, because it's a rule, not an area signal.
+severity: escalate (strong). It applies to every author, because it's a rule, not an area signal.
 
 Not in scope:
 

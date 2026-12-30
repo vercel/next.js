@@ -1,4 +1,4 @@
-use anyhow::Result;
+use anyhow::{Context, Result};
 use rustc_hash::FxHashMap;
 use smallvec::{SmallVec, smallvec};
 use turbo_rcstr::RcStr;
@@ -53,6 +53,7 @@ async fn code_module_id_and_path(
     source_maps: bool,
 ) -> Result<CodeModuleIdAndPath> {
     let async_info = item.async_info.map(|info| *info);
+    let path = item.chunk_item.asset_ident().to_string().owned().await?;
     // `None` here means chunk items aren't minified. A strict factory keeps its `"use strict"`
     // directive either way; the chunk drops it where it places the factory in a strict context
     // (see `write_module_factories`).
@@ -66,7 +67,12 @@ async fn code_module_id_and_path(
         )
         .await
     {
-        (factory.await?, strict)
+        (
+            factory
+                .await
+                .with_context(|| format!("failed to minify the module factory of {path}"))?,
+            strict,
+        )
     } else {
         // Not minified per item, or the content failed to generate. Dropping that error is
         // intentional: `code` reports it as an issue and returns a factory that throws it, so the
@@ -77,7 +83,7 @@ async fn code_module_id_and_path(
     Ok(CodeModuleIdAndPath {
         id: item.chunk_item.id().await?,
         code,
-        path: item.chunk_item.asset_ident().to_string().owned().await?,
+        path,
         strict,
     })
 }

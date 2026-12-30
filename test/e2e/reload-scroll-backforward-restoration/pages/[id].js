@@ -4,12 +4,14 @@ import { useRouter } from 'next/router'
 
 const Page = ({ id }) => {
   const router = useRouter()
-  const [ready, setReady] = useState(false)
+  const [listening, setListening] = useState(false)
+  const [completedUrl, setCompletedUrl] = useState(null)
   useEffect(() => {
-    router.events.on('routeChangeComplete', () => {
-      setReady(true)
-    })
-  }, [router, ready, setReady])
+    const onComplete = (url) => setCompletedUrl(url)
+    router.events.on('routeChangeComplete', onComplete)
+    setListening(true)
+    return () => router.events.off('routeChangeComplete', onComplete)
+  }, [router.events])
 
   return (
     <>
@@ -20,7 +22,12 @@ const Page = ({ id }) => {
           background: 'blue',
         }}
       />
-      <p>{ready ? 'routeChangeComplete' : 'loading'}</p>
+      <p
+        data-router-ready={router.isReady && listening}
+        data-completed-url={completedUrl}
+      >
+        {completedUrl ? 'routeChangeComplete' : 'loading'}
+      </p>
       <Link
         href={`/${id + 1}`}
         id="link"

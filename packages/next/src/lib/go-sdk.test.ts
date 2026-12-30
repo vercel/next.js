@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from 'child_process'
+import { execFile, execFileSync, spawnSync } from 'child_process'
 import { mkdtempSync } from 'fs'
 import {
   cp,
@@ -12,6 +12,7 @@ import {
 } from 'fs/promises'
 import * as os from 'os'
 import { delimiter, dirname, join } from 'path'
+import { promisify } from 'util'
 import * as Log from '../build/output/log'
 import { ensureGoSdk, ensureGoSdkQueued } from './go-sdk'
 
@@ -20,7 +21,6 @@ jest.mock('../build/output/log', () => ({
   warn: jest.fn(),
 }))
 
-// The first Go build compiles the standard library into a cold cache.
 jest.setTimeout(120_000)
 
 const go = process.env.TURBOPACK_GO || 'go'
@@ -102,6 +102,16 @@ async function verifyModule(directory: string) {
   })
 }
 
+function buildEnv() {
+  return {
+    ...process.env,
+    GOWORK: 'off',
+    GOFLAGS: '',
+    GOPROXY: 'off',
+    GOTOOLCHAIN: 'local',
+  }
+}
+
 /** Builds the package in `directory`, or the named files in it. */
 function build(directory: string, files: string[] = ['.']) {
   // Windows cannot write a build output to os.devNull. An existing directory
@@ -110,13 +120,7 @@ function build(directory: string, files: string[] = ['.']) {
   temporaryDirectories.push(output)
   execFileSync(go, ['build', '-mod=readonly', '-o', output, ...files], {
     cwd: directory,
-    env: {
-      ...process.env,
-      GOWORK: 'off',
-      GOFLAGS: '',
-      GOPROXY: 'off',
-      GOTOOLCHAIN: 'local',
-    },
+    env: buildEnv(),
     stdio: 'pipe',
   })
 }
@@ -131,6 +135,15 @@ afterEach(async () => {
   )
 })
 ;(hasGo ? describe : describe.skip)('ensureGoSdk', () => {
+  beforeAll(async () => {
+    // Compiling net/http from a cold cache can outlast a test on Windows.
+    // Warm only the standard library, not the SDK or the fixture modules.
+    await promisify(execFile)(go, ['build', '-mod=readonly', 'net/http'], {
+      cwd: SDK_SOURCE,
+      env: buildEnv(),
+    })
+  }, 300_000)
+
   it('adds the requirement and the replacement when nextjs.org/go is imported', async () => {
     const dir = await temporaryDirectory()
     await writeModule(dir, 'example.com/app')

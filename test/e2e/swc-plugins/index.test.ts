@@ -66,7 +66,7 @@ module.exports = {
     })
     if (skipped) return
 
-    // eslint-disable-next-line jest/no-identical-title
+    // oxlint-disable-next-line jest-js/no-identical-title
     it('shows a redbox in dev', async () => {
       const browser = await next.browser('/')
 

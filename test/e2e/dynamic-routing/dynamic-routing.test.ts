@@ -12,5 +12,8 @@ describe('Dynamic Routing', () => {
     disableAutoSkewProtection: true,
   })
 
-  runTests({ next, isNextDev, isTurbopack, middlewareEnabled: false })
+  runTests(
+    { next, isNextDev, isTurbopack, middlewareEnabled: false },
+    isNextDev ? 'navigation' : undefined
+  )
 })

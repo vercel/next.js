@@ -107,13 +107,27 @@ async function PhotoContent({ id }) {
 
 The `name` prop creates identity. React finds elements with the same name on the old and new pages, then animates between their size and position automatically. No additional props are needed for the morph to work.
 
-If we click a thumbnail now, the image scales and repositions from its grid cell to the hero slot. Returning to the gallery with a `<Link href="/">` reverses the morph. The user sees one object moving, not two objects swapping.
+If we click a thumbnail now, the image should scale and reposition from its grid cell to the hero slot. Returning to the gallery with a `<Link href="/">` reverses the morph. The user sees one object moving, not two objects swapping.
 
-The morph plays when the destination content renders in the same commit as the navigation, which is the case with prefetched (cached) pages. If the destination suspends into a fallback first, no pair forms, and the content animates with its enter animation instead when it arrives.
+But on the first visit, we might see a loading skeleton instead. The full-size image must render in the same commit as the navigation. Otherwise, it can [animate in](#step-2-animate-loading-states-with-suspense-reveals) later, but it won't morph from the thumbnail.
+
+This demo uses [Partial Prefetching](/docs/app/guides/adopting-partial-prefetching), so `<Link>` prefetches the App Shell for the [dynamic route](/docs/app/api-reference/file-conventions/dynamic-routes) `/photo/[id]` by default. Add [`prefetch={true}`](/docs/app/api-reference/components/link#prefetch) to also prefetch the cached content for that photo ID:
+
+```tsx filename="components/photo-grid.tsx" highlight={1}
+<Link key={photo.id} href={`/photo/${photo.id}`} prefetch={true}>
+  <ViewTransition name={`photo-${photo.id}`}>
+    <Image src={photo.src} alt={photo.title} />
+  </ViewTransition>
+</Link>
+```
+
+In a production build, wait for the prefetch to finish, then click the thumbnail to see the morph.
+
+> **Good to know**: The browser may still need to download the full-size image. The demo uses the same [`sizes`](/docs/app/api-reference/components/image#sizes) in both views so the browser can reuse the optimized file, at the cost of larger thumbnails.
 
 #### Customizing the morph animation
 
-The morph works without any CSS. To customize it, add `share="morph"` together with `default="none"`. The `share` prop assigns the `morph` class to the view transition, which you can target with CSS pseudo-elements. For example, to soften the morph mid-flight with a [`blur`](https://developer.mozilla.org/en-US/docs/Web/CSS/filter-function/blur) keyframe:
+The morph works without any CSS. To customize it, add `share="morph"` together with `default="none"`. The `share` prop assigns the `morph` class to the view transition, which you can target with CSS pseudo-elements:
 
 ```tsx
 <ViewTransition name={`photo-${photo.id}`} share="morph" default="none">
@@ -123,21 +137,22 @@ The morph works without any CSS. To customize it, add `share="morph"` together w
 
 Add the same props to both Step 1 snippets (`photo-grid.tsx` and `photo-content.tsx`). `default="none"` keeps each named image from running its own crossfade on every unrelated transition. Without it, every named `<ViewTransition>` animates whenever any transition runs on the page. When you add `default="none"` to a named pair, keep the explicit `share`. With `default="none"` and no `share` prop, the pair silently stops morphing.
 
+If the thumbnail and full-size image have different aspect ratios, use `object-fit: cover` to fill the moving frame. The browser renders the snapshots in an overlay, so clip the transition group to keep the photo inside the frame.
+
 ```css filename="app/globals.css"
 ::view-transition-group(.morph) {
   animation-duration: 400ms;
+  overflow: clip;
 }
-::view-transition-image-pair(.morph) {
-  animation-name: via-blur;
-}
-@keyframes via-blur {
-  30% {
-    filter: blur(3px);
-  }
+
+::view-transition-old(.morph),
+::view-transition-new(.morph) {
+  height: 100%;
+  object-fit: cover;
 }
 ```
 
-The blur hides pixel-level interpolation artifacts during the transition. At 400ms, the morph is slow enough to register but fast enough to feel direct.
+At 400ms, the morph is slow enough to register but fast enough to feel direct.
 
 ### Step 2: Animate loading states with Suspense reveals
 
@@ -152,9 +167,7 @@ Wrap the Suspense fallback in a `ViewTransition` with an exit animation, and the
 ```tsx filename="app/photo/[id]/page.tsx"
 import { Suspense, ViewTransition } from 'react'
 
-export default async function PhotoPage({ params }) {
-  const { id } = await params
-
+export default function PhotoPage({ params }) {
   return (
     <Suspense
       fallback={
@@ -163,9 +176,11 @@ export default async function PhotoPage({ params }) {
         </ViewTransition>
       }
     >
-      <ViewTransition enter="slide-up" default="none">
-        <PhotoContent id={id} />
-      </ViewTransition>
+      {params.then(({ id }) => (
+        <ViewTransition enter="slide-up" default="none">
+          <PhotoContent id={id} />
+        </ViewTransition>
+      ))}
     </Suspense>
   )
 }
@@ -226,7 +241,11 @@ In film and animation, horizontal direction encodes spatial position. Moving lef
 Use the `transitionTypes` prop on `<Link>` to tag forward navigations:
 
 ```tsx filename="components/photo-grid.tsx"
-<Link href={`/photo/${photo.id}`} transitionTypes={['nav-forward']}>
+<Link
+  href={`/photo/${photo.id}`}
+  prefetch={true}
+  transitionTypes={['nav-forward']}
+>
   {/* photo thumbnail */}
 </Link>
 ```
@@ -236,7 +255,7 @@ The same pattern works for other links within the app. For example, previous/nex
 For links that return the user to a previous page, use `nav-back`:
 
 ```tsx filename="app/photo/[id]/page.tsx"
-<Link href="/" transitionTypes={['nav-back']}>
+<Link href="/" prefetch={true} transitionTypes={['nav-back']}>
   ← Gallery
 </Link>
 ```

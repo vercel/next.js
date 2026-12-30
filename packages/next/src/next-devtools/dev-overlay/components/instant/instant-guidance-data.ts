@@ -1,3 +1,5 @@
+import { UNRENDERED_SEGMENT_EXPLANATION } from '../../../../shared/lib/instant-messages'
+
 export type CardColor = 'blue' | 'purple' | 'red' | 'amber' | 'teal' | 'gray'
 
 export type FixCardGroup =
@@ -222,10 +224,10 @@ const dynamicCards: FixCard[] = [
 
 const unrenderedSegmentCards: FixCard[] = [
   {
-    id: 'render-the-dropped-segment',
-    title: 'Render the dropped segment',
+    id: 'render-the-segment',
+    title: 'Render the segment',
     group: 'render',
-    link: 'https://nextjs.org/docs/messages/instant-unrendered-segment#render-the-dropped-segment',
+    link: 'https://nextjs.org/docs/messages/instant-unrendered-segment#render-the-segment',
     snippets: [
       {
         text: 'function Layout({ children }) {',
@@ -1004,8 +1006,7 @@ export const EXPLANATIONS: Record<GuidanceKind, string> = {
   'sync-io': '',
   'sync-io-client':
     'This value would be evaluated during the prerender and fixed at build time, instead of recomputed on each visit.',
-  'unrendered-segment':
-    'This segment was dropped from rendering. Issues that would prevent instant navigation will go undetected.',
+  'unrendered-segment': UNRENDERED_SEGMENT_EXPLANATION,
   'link-prefetch-partial':
     'This will lead to slower, more expensive prefetches.',
 }

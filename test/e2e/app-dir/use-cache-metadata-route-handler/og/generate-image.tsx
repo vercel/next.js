@@ -11,23 +11,21 @@ const font = await readFile(join(process.cwd(), 'assets/typewr__.ttf'))
 
 export async function generateImage(text: string) {
   return new ImageResponse(
-    (
-      <div
-        style={{
-          width: '100%',
-          height: '100%',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          fontSize: 88,
-          fontFamily: 'Typewriter',
-          background: '#fff',
-          color: '#000',
-        }}
-      >
-        {text}
-      </div>
-    ),
+    <div
+      style={{
+        width: '100%',
+        height: '100%',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        fontSize: 88,
+        fontFamily: 'Typewriter',
+        background: '#fff',
+        color: '#000',
+      }}
+    >
+      {text}
+    </div>,
     { ...size, fonts: [{ name: 'Typewriter', data: font, style: 'normal' }] }
   )
 }

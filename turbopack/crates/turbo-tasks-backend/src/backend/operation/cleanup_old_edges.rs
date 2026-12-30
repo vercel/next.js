@@ -1,3 +1,10 @@
+//! Removal of stale edges after task re-execution, and edge teardown for GC.
+//!
+//! When a task is re-executed, its new set of children, collectibles and dependencies may differ
+//! from the old set. [`cleanup_old_edges`] removes the outdated edges (both halves of dependency
+//! edges) and updates the aggregation tree accordingly. [`cleanup_old_edges_deletions_only`] is
+//! the variant used by GC to tear down the edges of collected tasks.
+
 #[cfg(feature = "trace_aggregation_update_stats")]
 use std::mem::take;
 
@@ -21,6 +28,7 @@ use crate::{
     data::{CellRef, CollectibleRef, CollectiblesRef},
 };
 
+/// An edge of a task that is no longer needed and should be removed.
 pub enum OutdatedEdge {
     Child(TaskId),
     Collectible(CollectibleRef, i32),
@@ -118,6 +126,7 @@ pub struct DeferredCleanup {
     pub balance_edges: Vec<(TaskId, TaskId)>,
 }
 
+/// Removes the `outdated` edges of `task_id` and runs the resulting aggregation updates on `queue`.
 pub fn cleanup_old_edges(
     task_id: TaskId,
     outdated: Vec<OutdatedEdge>,

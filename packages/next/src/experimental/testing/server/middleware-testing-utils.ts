@@ -1,6 +1,7 @@
 import type { IncomingHttpHeaders } from 'http'
 import { getMiddlewareMatchers } from '../../../build/analysis/get-page-static-info'
 import { getMiddlewareRouteMatcher } from '../../../shared/lib/router/utils/middleware-route-matcher'
+import { searchParamsToUrlQuery } from '../../../shared/lib/router/utils/querystring'
 import type { NextConfig } from '../../../server/config-shared'
 import { parseUrl } from '../../../lib/url'
 import { constructRequest } from './utils'
@@ -36,5 +37,5 @@ export function unstable_doesMiddlewareMatch({
   const routeMatchFn = getMiddlewareRouteMatcher(matchers)
   const { pathname, searchParams = new URLSearchParams() } = parseUrl(url) || {}
   const request = constructRequest({ url, headers, cookies })
-  return routeMatchFn(pathname, request, Object.fromEntries(searchParams))
+  return routeMatchFn(pathname, request, searchParamsToUrlQuery(searchParams))
 }

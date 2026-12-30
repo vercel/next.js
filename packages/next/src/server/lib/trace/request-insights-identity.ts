@@ -1,6 +1,5 @@
 import type { AsyncLocalStorage } from 'async_hooks'
 import type {
-  RequestInsightKind,
   RequestInsightProxyStatus,
   RequestInsightSource,
 } from '../../../shared/lib/request-insights'
@@ -15,7 +14,6 @@ export type RequestInsightsIdentity = Readonly<{
   // the development debug channel and must never become Request Insights keys.
   requestId: string
   debugRequestId?: string
-  kind?: RequestInsightKind
   source?: RequestInsightSource
   proxyStatus?: RequestInsightProxyStatus
   htmlRequestId: string

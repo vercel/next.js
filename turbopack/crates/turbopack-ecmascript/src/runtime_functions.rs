@@ -77,6 +77,9 @@ pub const TURBOPACK_EXPORT_URL: &TurbopackRuntimeFunctionShortcut = make_shortcu
 pub const TURBOPACK_EXPORT_NAMESPACE: &TurbopackRuntimeFunctionShortcut = make_shortcut!("n");
 pub const TURBOPACK_CACHE: &TurbopackRuntimeFunctionShortcut = make_shortcut!("c");
 pub const TURBOPACK_MODULES: &TurbopackRuntimeFunctionShortcut = make_shortcut!("M");
+pub const TURBOPACK_MODULE_FEDERATION: &TurbopackRuntimeFunctionShortcut = make_shortcut!("B");
+pub const TURBOPACK_FEDERATION_SHARED_VALUE: &TurbopackRuntimeFunctionShortcut =
+    make_shortcut!("J");
 pub const TURBOPACK_LOAD: &TurbopackRuntimeFunctionShortcut = make_shortcut!("l");
 pub const TURBOPACK_LOAD_BY_URL: &TurbopackRuntimeFunctionShortcut = make_shortcut!("L");
 pub const TURBOPACK_CLEAR_CHUNK_CACHE: &TurbopackRuntimeFunctionShortcut = make_shortcut!("C");
@@ -93,13 +96,15 @@ pub const TURBOPACK_REQUIRE_STUB: &TurbopackRuntimeFunctionShortcut = make_short
 pub const TURBOPACK_REQUIRE_REAL: &TurbopackRuntimeFunctionShortcut = make_shortcut!("t");
 pub const TURBOPACK_GLOBAL: &TurbopackRuntimeFunctionShortcut = make_shortcut!("g");
 pub const TURBOPACK_CHUNK_RELATIVE_URL: &TurbopackRuntimeFunctionShortcut = make_shortcut!("h");
+pub const TURBOPACK_GET_LOADED_JS_CHUNK_PATHS: &TurbopackRuntimeFunctionShortcut =
+    make_shortcut!("G");
 pub const TURBOPACK_RUNTIME_ROOT: &TurbopackRuntimeFunctionShortcut = make_shortcut!("w");
 pub const TURBOPACK_CHUNK_BASE_PATH: &TurbopackRuntimeFunctionShortcut = make_shortcut!("b");
 pub const TURBOPACK_ASSET_SUFFIX: &TurbopackRuntimeFunctionShortcut = make_shortcut!("X");
 
 /// Adding an entry to this list will automatically ensure that `__turbopack_XXX__` can be called
 /// from user code (by inserting a replacement into free_var_references)
-pub const TURBOPACK_RUNTIME_FUNCTION_SHORTCUTS: [(&str, &TurbopackRuntimeFunctionShortcut); 24] = [
+pub const TURBOPACK_RUNTIME_FUNCTION_SHORTCUTS: [(&str, &TurbopackRuntimeFunctionShortcut); 27] = [
     ("__turbopack_require__", TURBOPACK_REQUIRE),
     ("__turbopack_module_context__", TURBOPACK_MODULE_CONTEXT),
     ("__turbopack_import__", TURBOPACK_IMPORT),
@@ -107,6 +112,14 @@ pub const TURBOPACK_RUNTIME_FUNCTION_SHORTCUTS: [(&str, &TurbopackRuntimeFunctio
     ("__turbopack_export_url__", TURBOPACK_EXPORT_URL),
     ("__turbopack_export_namespace__", TURBOPACK_EXPORT_NAMESPACE),
     ("__turbopack_modules__", TURBOPACK_MODULES),
+    (
+        "__turbopack_module_federation__",
+        TURBOPACK_MODULE_FEDERATION,
+    ),
+    (
+        "__turbopack_federation_shared_value__",
+        TURBOPACK_FEDERATION_SHARED_VALUE,
+    ),
     ("__turbopack_load__", TURBOPACK_LOAD),
     ("__turbopack_load_by_url__", TURBOPACK_LOAD_BY_URL),
     ("__turbopack_dynamic__", TURBOPACK_DYNAMIC),
@@ -132,6 +145,10 @@ pub const TURBOPACK_RUNTIME_FUNCTION_SHORTCUTS: [(&str, &TurbopackRuntimeFunctio
     (
         "__turbopack_chunk_relative_url__",
         TURBOPACK_CHUNK_RELATIVE_URL,
+    ),
+    (
+        "__turbopack_get_loaded_js_chunk_paths__",
+        TURBOPACK_GET_LOADED_JS_CHUNK_PATHS,
     ),
     ("__turbopack_chunk_base_path__", TURBOPACK_CHUNK_BASE_PATH),
     ("__turbopack_chunk_asset_suffix__", TURBOPACK_ASSET_SUFFIX),

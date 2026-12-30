@@ -406,6 +406,28 @@ describe('next analyze', () => {
         .some((ident: string) => ident.endsWith('async loader)'))
     ).toBe(false)
 
+    // A web worker loader is created while chunking and isn't a module of the
+    // analyzed graph. The worker's own module is a member of its output.
+    const workerModules = records.filter(
+      (record) =>
+        record.type === 'module' &&
+        record.ident.includes('[app-client]') &&
+        record.path.endsWith('/app/analyze-worker.ts')
+    )
+    expect(workerModules.length).toBe(1)
+    for (const workerModule of workerModules) {
+      expect(
+        outputRecords.some((output) =>
+          output.modules.includes(workerModule.ident)
+        )
+      ).toBe(true)
+    }
+    expect(
+      outputRecords
+        .flatMap((record) => record.modules)
+        .some((ident: string) => ident.endsWith('worker loader)'))
+    ).toBe(false)
+
     const modulesByIdent = new Map(
       records
         .filter((record) => record.type === 'module')

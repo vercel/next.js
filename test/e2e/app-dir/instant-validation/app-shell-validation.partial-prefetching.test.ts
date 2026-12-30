@@ -6,6 +6,9 @@ import { registerAppShellValidationTests } from './app-shell-validation.util'
 // @force-gate !deploy
 describe('instant validation', () => {
   runInstantValidationTests((ctx) => {
-    registerAppShellValidationTests(ctx)
+    registerAppShellValidationTests(
+      ctx,
+      ctx.isNextDev ? 'simple-shells' : 'all'
+    )
   })
 })

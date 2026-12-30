@@ -4,10 +4,11 @@ import {
   bindSnapshot,
   getOrCreateGlobalAsyncLocalStorage,
 } from '../app-render/async-local-storage'
+import * as Queue from '../../lib/intrusive-queue'
 
 type Execution = {
   state: ExecutionState
-  queuedImmediates: QueueItem[]
+  queuedImmediates: Queue.Queue<QueueItem>
 }
 
 enum ExecutionState {
@@ -419,7 +420,7 @@ function performWork(execution: Execution) {
   }
   execution.state = ExecutionState.Working
 
-  const queueItem = takeNextActiveQueueItem(execution)
+  const queueItem = Queue.takeNext(execution.queuedImmediates)
 
   if (queueItem === null) {
     debug?.(`scheduler :: no immediates queued, exiting`)
@@ -430,9 +431,7 @@ function performWork(execution: Execution) {
   debug?.(`scheduler :: executing queued immediate`)
 
   const { immediateObject, callback, args } = queueItem
-
   immediateObject[INTERNALS].queueItem = null
-  clearQueueItem(queueItem)
 
   // Execute the immediate.
 
@@ -491,47 +490,6 @@ function performWork(execution: Execution) {
   scheduleWorkAfterNextTicksAndMicrotasks(execution)
 }
 
-function takeNextActiveQueueItem(execution: Execution): ActiveQueueItem | null {
-  // Find the first (if any) queued immediate that wasn't cleared.
-  // We don't remove immediates from the array when they're cleared,
-  // so this requires some legwork to exclude (and possibly drop) cleared items.
-  const { queuedImmediates } = execution
-
-  let firstActiveItem: ActiveQueueItem | null = null
-  let firstActiveItemIndex = -1
-  for (let i = 0; i < queuedImmediates.length; i++) {
-    const item = queuedImmediates[i]
-    if (!item.isCleared) {
-      firstActiveItem = item
-      firstActiveItemIndex = i
-      break
-    }
-  }
-
-  if (firstActiveItem === null) {
-    // We didn't find an active item.
-
-    // If the queue isn't empty, then it must only contain cleared items. Empty it.
-    if (queuedImmediates.length > 0) {
-      queuedImmediates.length = 0
-    }
-
-    return null
-  }
-
-  // Remove all items up to and including `nextActiveItemIndex` from the queue.
-  // (if it's not the first item, then it must be preceded by cleared items, which we want to drop anyway)
-  if (firstActiveItemIndex === 0) {
-    // Fast path - drop the first item
-    // (`splice` creates a result array for the removed items, so this is more efficient)
-    queuedImmediates.shift()
-  } else {
-    queuedImmediates.splice(0, firstActiveItemIndex + 1)
-  }
-
-  return firstActiveItem
-}
-
 function startCapturingImmediates(): Execution {
   if (currentExecution !== null) {
     bail(
@@ -545,7 +503,7 @@ function startCapturingImmediates(): Execution {
 
   const execution: Execution = {
     state: ExecutionState.Waiting,
-    queuedImmediates: [],
+    queuedImmediates: Queue.create(),
   }
   currentExecution = execution
 
@@ -589,13 +547,10 @@ function bail(execution: Execution, error: Error): never {
   // e.g. hanging promises (for `new Promise((resolve) => setImmediate(resolve))`),
   // but we're in an inconsistent state and can't run them as fast immediates,
   // so this is the next best thing.
-  for (const queueItem of execution.queuedImmediates) {
-    if (queueItem.isCleared) {
-      continue
-    }
+  let queueItem: QueueItem | null
+  while ((queueItem = Queue.takeNext(execution.queuedImmediates)) !== null) {
     scheduleQueuedImmediateAsNativeImmediate(queueItem)
   }
-  execution.queuedImmediates.length = 0
 
   // Don't reset `pendingNextTicks` -- it will reset to 0 on its own as the nextTicks execute.
   // If we set it to 0 here while we still have pending ticks, they'd decrement it below 0.
@@ -603,11 +558,9 @@ function bail(execution: Execution, error: Error): never {
   throw error
 }
 
-function scheduleQueuedImmediateAsNativeImmediate(queueItem: ActiveQueueItem) {
+function scheduleQueuedImmediateAsNativeImmediate(queueItem: QueueItem) {
   const { callback, args, immediateObject } = queueItem
   const hasRef = immediateObject[INTERNALS].hasRef
-
-  clearQueueItem(queueItem)
 
   const nativeImmediate =
     args !== null
@@ -623,26 +576,33 @@ function scheduleQueuedImmediateAsNativeImmediate(queueItem: ActiveQueueItem) {
   proxyQueuedImmediateToNativeImmediate(immediateObject, nativeImmediate)
 }
 
-type QueueItem = ActiveQueueItem | ClearedQueueItem
-type ActiveQueueItem = {
-  isCleared: false
+type QueueItem = {
+  // Pointers used by the intrusive queue implementation.
+  // We're using an intrusive queue because it saves us from allocating
+  // wrapper objects for a linked list.
+  _owner: Queue.Queue<QueueItem> | null
+  _prev: QueueItem | null
+  _next: QueueItem | null
+
   callback: (...args: any[]) => any
   args: any[] | null
   immediateObject: NextImmediate
 }
-type ClearedQueueItem = {
-  isCleared: true
-  callback: null
-  args: null
-  immediateObject: null
-}
 
-function clearQueueItem(originalQueueItem: QueueItem) {
-  const queueItem = originalQueueItem as ClearedQueueItem
-  queueItem.isCleared = true
-  queueItem.callback = null
-  queueItem.args = null
-  queueItem.immediateObject = null
+function createQueueItem(
+  callback: QueueItem['callback'],
+  args: QueueItem['args'],
+  immediateObject: QueueItem['immediateObject']
+): QueueItem {
+  return {
+    _owner: null,
+    _prev: null,
+    _next: null,
+
+    callback,
+    args,
+    immediateObject,
+  }
 }
 
 //========================================================
@@ -763,15 +723,13 @@ function patchedSetImmediate(): NodeJS.Immediate {
 
   const immediateObject = new NextImmediate()
 
-  const queueItem: ActiveQueueItem = {
-    isCleared: false,
-    callback: callbackWithAsyncContext,
+  const queueItem = createQueueItem(
+    callbackWithAsyncContext,
     args,
-    immediateObject,
-  }
-  currentExecution.queuedImmediates.push(queueItem)
-
-  immediateObject[INTERNALS].queueItem = queueItem
+    immediateObject
+  )
+  Queue.push(currentExecution.queuedImmediates, queueItem)
+  attachImmediateObjectToQueue(immediateObject, currentExecution, queueItem)
 
   return immediateObject
 }
@@ -845,22 +803,36 @@ type NextImmediateInternals =
   | {
       /** Stored to reflect `ref()`/`unref()` calls, but has no effect otherwise */
       hasRef: boolean
-      queueItem: ActiveQueueItem | null
+      execution: Execution | null
+      queueItem: QueueItem | null
       nativeImmediate: null
     }
   | {
       hasRef: null
+      execution: null
       queueItem: null
       nativeImmediate: NodeJS.Immediate
     }
+
+function attachImmediateObjectToQueue(
+  immediateObject: NextImmediate,
+  execution: Execution,
+  queueItem: QueueItem
+) {
+  const internals = immediateObject[INTERNALS]
+  internals.execution = execution
+  internals.queueItem = queueItem
+}
 
 function proxyQueuedImmediateToNativeImmediate(
   immediateObject: NextImmediate,
   nativeImmediate: NodeJS.Immediate
 ) {
-  immediateObject[INTERNALS].hasRef = null
-  immediateObject[INTERNALS].queueItem = null
-  immediateObject[INTERNALS].nativeImmediate = nativeImmediate
+  const internals = immediateObject[INTERNALS]
+  internals.hasRef = null
+  internals.execution = null
+  internals.queueItem = null
+  internals.nativeImmediate = nativeImmediate
 }
 
 /** Makes sure that we're implementing all the public `Immediate` methods */
@@ -869,15 +841,16 @@ interface NativeImmediate extends NodeJS.Immediate {}
 /** Implements a shim for the native `Immediate` class returned by `setImmediate` */
 class NextImmediate implements NativeImmediate {
   [INTERNALS]: NextImmediateInternals = {
-    queueItem: null,
     hasRef: true,
+    execution: null,
+    queueItem: null,
     nativeImmediate: null,
   }
   hasRef() {
     const internals = this[INTERNALS]
-    if (internals.queueItem) {
+    if (internals.queueItem !== null) {
       return internals.hasRef
-    } else if (internals.nativeImmediate) {
+    } else if (internals.nativeImmediate !== null) {
       return internals.nativeImmediate.hasRef()
     } else {
       // if we're no longer queued (cleared or executed), hasRef is always false
@@ -886,18 +859,18 @@ class NextImmediate implements NativeImmediate {
   }
   ref() {
     const internals = this[INTERNALS]
-    if (internals.queueItem) {
+    if (internals.queueItem !== null) {
       internals.hasRef = true
-    } else if (internals.nativeImmediate) {
+    } else if (internals.nativeImmediate !== null) {
       internals.nativeImmediate.ref()
     }
     return this
   }
   unref() {
     const internals = this[INTERNALS]
-    if (internals.queueItem) {
+    if (internals.queueItem !== null) {
       internals.hasRef = false
-    } else if (internals.nativeImmediate) {
+    } else if (internals.nativeImmediate !== null) {
       internals.nativeImmediate.unref()
     }
     return this
@@ -913,12 +886,13 @@ class NextImmediate implements NativeImmediate {
   [Symbol.dispose]() {
     // This is equivalent to `clearImmediate`.
     const internals = this[INTERNALS]
-    if (internals.queueItem) {
+    const { execution, queueItem } = internals
+    if (execution !== null && queueItem !== null) {
       // this is still queued. drop it.
-      const queueItem = internals.queueItem
       internals.queueItem = null
-      clearQueueItem(queueItem)
-    } else if (internals.nativeImmediate) {
+      Queue.remove(execution.queuedImmediates, queueItem)
+    } else if (internals.nativeImmediate !== null) {
+      // we bailed out and replaced the fast immediate with a native immediate.
       internals.nativeImmediate[Symbol.dispose]()
     }
   }

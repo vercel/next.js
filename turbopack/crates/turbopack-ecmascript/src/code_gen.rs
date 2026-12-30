@@ -1,11 +1,14 @@
 use anyhow::Result;
 use bincode::{Decode, Encode};
-use swc_core::ecma::{
-    ast::{
-        BlockStmt, CallExpr, Expr, FunctionBody, Lit, MemberExpr, ModuleDecl, ModuleItem, Pat,
-        Program, Prop, SimpleAssignTarget, Stmt, Str, SwitchCase,
+use swc_core::{
+    common::SyntaxContext,
+    ecma::{
+        ast::{
+            BlockStmt, CallExpr, Expr, FunctionBody, Lit, MemberExpr, ModuleDecl, ModuleItem, Pat,
+            Program, Prop, SimpleAssignTarget, Stmt, Str, SwitchCase,
+        },
+        visit::AstParentKind,
     },
-    visit::AstParentKind,
 };
 use turbo_rcstr::RcStr;
 use turbo_tasks::{NonLocalValue, ResolvedVc, Vc, debug::ValueDebugFormat};
@@ -95,7 +98,7 @@ impl CodeGeneration {
         }
     }
 
-    pub fn hoisted_stmt(key: RcStr, stmt: Stmt) -> Self {
+    pub fn hoisted_stmt(key: impl Into<HoistedStmtKey>, stmt: Stmt) -> Self {
         CodeGeneration {
             hoisted_stmts: vec![CodeGenerationHoistedStmt::new(key, stmt)],
             ..Default::default()
@@ -110,15 +113,58 @@ impl CodeGeneration {
     }
 }
 
+/// Identifies a hoisted statement, and what happens when a later statement has the same key.
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub enum HoistedStmtKey {
+    /// A fixed name, unique by construction (`__turbopack_esm__`, `import.meta`, …).
+    ///
+    /// A later statement with the same key is the same statement again, so it is dropped and the
+    /// first one is kept.
+    Deduplicated(RcStr),
+    /// The `const` (or, in older environments, `var`) declarations that read one imported
+    /// namespace.
+    ///
+    /// A later statement with the same key is merged into the first one: one source import is split
+    /// into a separate reference per named export, so several statements legitimately declare
+    /// different bindings against the same namespace.
+    ///
+    /// The namespace identifier is derived from the target module's chunk item id, so it names an
+    /// actual dependency and is shared by exactly the declarations that should merge.
+    MergedValueBindings {
+        namespace_ident: RcStr,
+        ctxt: Option<SyntaxContext>,
+    },
+}
+
+impl HoistedStmtKey {
+    /// Whether a later statement sharing this key is merged into the one already emitted, rather
+    /// than dropped.
+    pub fn is_mergeable(&self) -> bool {
+        match self {
+            HoistedStmtKey::Deduplicated(_) => false,
+            HoistedStmtKey::MergedValueBindings { .. } => true,
+        }
+    }
+}
+
+impl From<RcStr> for HoistedStmtKey {
+    fn from(name: RcStr) -> Self {
+        HoistedStmtKey::Deduplicated(name)
+    }
+}
+
 #[derive(Clone)]
 pub struct CodeGenerationHoistedStmt {
-    pub key: RcStr,
+    pub key: HoistedStmtKey,
     pub stmt: Stmt,
 }
 
 impl CodeGenerationHoistedStmt {
-    pub fn new(key: RcStr, stmt: Stmt) -> Self {
-        CodeGenerationHoistedStmt { key, stmt }
+    pub fn new(key: impl Into<HoistedStmtKey>, stmt: Stmt) -> Self {
+        CodeGenerationHoistedStmt {
+            key: key.into(),
+            stmt,
+        }
     }
 }
 
@@ -178,19 +224,21 @@ impl_modify!(visit_mut_program, Program);
 
 #[derive(PartialEq, Eq, ValueDebugFormat, NonLocalValue, Hash, Debug, Encode, Decode)]
 pub enum CodeGen {
-    // AMD occurs very rarely and makes the enum much bigger
+    // Variants larger than 24 bytes are boxed so they don't inflate every `CodeGen`. Each of
+    // them is rare (AMD, `module.hot`, CJS `exports` dropping, `import.meta` bindings,
+    // compile-time constants), while modules carry many small removals and module items.
     AmdDefineWithDependenciesCodeGen(Box<AmdDefineWithDependenciesCodeGen>),
     CollectReferenceCodeGen(CollectReferenceCodeGen),
     ConstantConditionCodeGen(ConstantConditionCodeGen),
-    ConstantValueCodeGen(ConstantValueCodeGen),
+    ConstantValueCodeGen(Box<ConstantValueCodeGen>),
     DynamicExpression(DynamicExpression),
     EsmBindings(EsmBindings),
     EsmModuleItem(EsmModuleItem),
     ExportsInfoBinding(ExportsInfoBinding),
     ExportsInfoRef(ExportsInfoRef),
-    CjsExportsDropCodeGen(CjsExportsDropCodeGen),
+    CjsExportsDropCodeGen(Box<CjsExportsDropCodeGen>),
     IdentReplacement(IdentReplacement),
-    ImportMetaBinding(ImportMetaBinding),
+    ImportMetaBinding(Box<ImportMetaBinding>),
     ImportMetaRef(ImportMetaRef),
     MemberReplacement(MemberReplacement),
     RemovalCodeGen(RemovalCodeGen),
@@ -202,7 +250,7 @@ pub enum CodeGen {
     UrlAssetReferenceCodeGen(UrlAssetReferenceCodeGen),
     WorkerAssetReferenceCodeGen(WorkerAssetReferenceCodeGen),
     ServiceWorkerAssetReferenceCodeGen(ServiceWorkerAssetReferenceCodeGen),
-    ModuleHotReferenceCodeGen(ModuleHotReferenceCodeGen),
+    ModuleHotReferenceCodeGen(Box<ModuleHotReferenceCodeGen>),
     WorkerGlobalsReplacementCodeGen(WorkerGlobalsReplacementCodeGen),
 }
 
@@ -221,7 +269,10 @@ impl CodeGen {
             Self::CollectReferenceCodeGen(v) => v.code_generation(trie, ctx).await,
             Self::ConstantValueCodeGen(v) => v.code_generation(trie, ctx).await,
             Self::DynamicExpression(v) => v.code_generation(trie, ctx).await,
-            Self::EsmBindings(v) => v.code_generation(trie, ctx, scope_hoisting_context).await,
+            Self::EsmBindings(v) => {
+                v.code_generation(trie, ctx, scope_hoisting_context, module)
+                    .await
+            }
             Self::EsmModuleItem(v) => v.code_generation(trie, ctx).await,
             Self::ExportsInfoBinding(v) => v.code_generation(trie, ctx, module, exports).await,
             Self::ExportsInfoRef(v) => v.code_generation(trie, ctx).await,
@@ -253,7 +304,7 @@ impl CodeGen {
 /// rather than being cloned into each one.
 #[turbo_tasks::value(shared)]
 pub struct CodeGens {
-    pub code_gens: Vec<CodeGen>,
+    pub code_gens: Box<[CodeGen]>,
     pub ast_paths: AstPathTrie,
 }
 
@@ -262,7 +313,7 @@ impl CodeGens {
     #[turbo_tasks::function]
     pub fn empty() -> Vc<Self> {
         CodeGens {
-            code_gens: Vec::new(),
+            code_gens: Box::default(),
             ast_paths: AstPathTrie::default(),
         }
         .cell()
@@ -340,4 +391,17 @@ macro_rules! create_visitor {
             )
         }
     }};
+}
+
+#[cfg(test)]
+mod tests {
+    use super::CodeGen;
+
+    // The size depends on pointer width, so only check it where it was measured.
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn code_gen_stays_small() {
+        // Modules hold many `CodeGen`s, so keep large variants boxed.
+        assert!(size_of::<CodeGen>() <= 32, "{}", size_of::<CodeGen>());
+    }
 }

@@ -74,6 +74,15 @@ impl<T: Ord> IdleHeapQueue<T> {
         heap.into_iter().map(|idle| idle.item).collect()
     }
 
+    /// Removes the items for which `remove` returns true, and returns how many were removed.
+    #[cfg_attr(not(feature = "worker_pool"), allow(dead_code))]
+    pub(crate) fn remove_where(&self, mut remove: impl FnMut(&T) -> bool) -> usize {
+        let mut heap = self.heap.lock();
+        let before = heap.len();
+        heap.retain(|idle| !remove(&idle.item));
+        before - heap.len()
+    }
+
     /// The queued items, in no particular order.
     #[cfg(test)]
     pub(crate) fn items(&self) -> Vec<T>

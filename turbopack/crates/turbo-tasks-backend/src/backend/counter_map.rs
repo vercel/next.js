@@ -1,3 +1,9 @@
+//! A reference-counting map used for tracking graph edges and collectible counts.
+//!
+//! [`CounterMap`] automatically removes entries when their count reaches zero, providing
+//! memory-efficient storage for sparse counter data such as aggregation tree edges and
+//! collectible reference counts.
+
 use std::{
     hash::{BuildHasherDefault, Hash},
     ops::{Add, AddAssign, Sub},
@@ -149,6 +155,18 @@ impl<K, V, const I: usize> CounterMap<K, V, I> {
         K: Eq + Hash,
     {
         self.0.extend(iter);
+    }
+}
+
+impl<K: Eq + Hash, V: CounterValue, const I: usize> FromIterator<(K, V)> for CounterMap<K, V, I> {
+    /// Collects the entries as they are. Like every entry of a counter map, their counts must not
+    /// be zero.
+    fn from_iter<T: IntoIterator<Item = (K, V)>>(iter: T) -> Self {
+        Self(
+            iter.into_iter()
+                .inspect(|(_, count)| debug_assert!(!count.is_zero(), "zero count"))
+                .collect(),
+        )
     }
 }
 

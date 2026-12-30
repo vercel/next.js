@@ -1,37 +1,49 @@
-# Using Storm in `vercel/next.js` (Opt-In Agent Guide)
+# Using Storm in `vercel/next.js` (Agent Guide)
 
-This repository includes [Storm](https://storm.playground-vercel.tools/) (`@cnc-tools/storm`, `storm.config.mts`) for offloading heavy builds and Next.js test runs to 32-vCPU cloud runner sandboxes directly from a local checkout, including uncommitted edits.
+This repository includes [Storm](https://storm.playground-vercel.tools/) (`storm.config.mts`, `@cnc-tools/storm-sdk`) for offloading heavy builds and Next.js test runs to 32-vCPU cloud runner sandboxes directly from a local checkout, including uncommitted edits.
 
-This guide is intentionally opt-in during evaluation. Point an agent to it directly in a prompt or add a pointer in a local, gitignored instruction file such as `CLAUDE.local.md`:
+## Prerequisites and Fallback
 
-```markdown
-Read and follow `scripts/storm/AGENT_GUIDE.md` when running builds or tests in `vercel/next.js`.
-```
+Storm is distributed through Vercel's internal binary manager, `bin` ([bin.vercel.tools](https://bin.vercel.tools)). For Vercel team members setting up Storm locally:
 
-## Prerequisites
+1. Authenticate with `vercel login` using an account with access to the Storm project configured in `storm.config.mts`.
+2. If you don't have `bin` installed yet, run:
 
-- Node `>=22.19.0` on the launch machine (required by `@cnc-tools/storm`).
-- Run `pnpm install` and verify sandbox credentials with:
+   ```sh
+   pnpx @vercel/setup-bin
+   ```
 
-```sh
-pnpm exec storm doctor
-```
+   This installs `bin` and `binx` into `~/.bin-manager/bin` (ensure `~/.bin-manager/bin` is on your `PATH`).
+
+3. Install `storm` via `bin` so `storm` is on `PATH`:
+
+   ```sh
+   bin install storm
+   ```
+
+4. Verify `storm` availability and credentials once per session before using Storm:
+
+   ```sh
+   command -v storm >/dev/null && storm doctor
+   ```
+
+- **Fallback:** If `storm` is not installed or `storm doctor` fails (for example, external contributors or environments without Vercel team access), do not attempt interactive logins or fail the task—fall back to the standard local build and test commands in the root `AGENTS.md` (`pnpm --filter=next dev`, `pnpm build-all`, `pnpm test-dev-turbo`, etc.).
 
 ## 1. Load Storm's embedded CLI skills first
 
 Before invoking Storm in a session, inspect and load the skills embedded in the CLI so you use current flags, output readers, and workflows rather than guessing:
 
 ```sh
-pnpm exec storm skills list
-pnpm exec storm skills get overview
+storm skills list
+storm skills get overview
 ```
 
 Load task-specific skills as needed:
 
-- `pnpm exec storm skills get read-run-output` — inspect run summaries, failures, step logs, and command logs.
-- `pnpm exec storm skills get plan-runs` — inspect planned runs (`--plan-only`) and rerun subsets.
-- `pnpm exec storm skills get optimize-builds` — diagnose slow sandbox `install` or `build` steps.
-- `pnpm exec storm skills get feedback` — format and submit structured feedback on Storm itself.
+- `storm skills get read-run-output` — inspect run summaries, failures, step logs, and command logs.
+- `storm skills get plan-runs` — inspect planned runs (`--plan-only`) and rerun subsets.
+- `storm skills get optimize-builds` — diagnose slow sandbox `install` or `build` steps.
+- `storm skills get feedback` — format and submit structured feedback on Storm itself.
 
 ## 2. Decide when to run locally vs. in Storm
 
@@ -45,7 +57,7 @@ Use judgment — do not default to blanket Storm runs when local execution is fa
 
 ## 3. Direct CLI latitude
 
-You have latitude to invoke either the Next.js wrapper (`pnpm test-storm`) or `pnpm exec storm` directly depending on the task:
+You have latitude to invoke either the Next.js wrapper (`pnpm test-storm`) or `storm` directly depending on the task:
 
 - **Next.js test wrapper (`pnpm test-storm`):**
   - Always scope runs with explicit test file/directory paths, `--test-pattern`, or `--type` and a bounded `--sandboxes <N>` count rather than running blanket suite-wide runs by default.
@@ -57,10 +69,10 @@ You have latitude to invoke either the Next.js wrapper (`pnpm test-storm`) or `p
     pnpm test-storm --sandboxes 4 --show-failures --test-pattern "^test/e2e/filesystem-cache/"
     pnpm test-storm --show-output --show-failures test/e2e/app-dir/no-duplicate-headers-next-config/no-duplicate-headers-next-config.test.ts
     ```
-- **Direct `storm` CLI (`pnpm exec storm ...`):**
-  - Run arbitrary commands in the 32-vCPU sandbox (for example, `cargo nextest` or targeted diagnostic scripts) with `pnpm exec storm exec -- <command>`.
-  - Inspect past runs and build/command logs with `pnpm exec storm runs list`, `pnpm exec storm runs show <run-id> --json`, and `pnpm exec storm runs logs <run-id> [--step build|command]`.
-  - Check or build snapshots with `pnpm exec storm snapshots list` and `pnpm storm:build-snapshot`.
+- **Direct `storm` CLI (`storm ...`):**
+  - Run arbitrary commands in the 32-vCPU sandbox (for example, `cargo nextest` or targeted diagnostic scripts) with `storm exec -- <command>`.
+  - Inspect past runs and build/command logs with `storm runs list`, `storm runs show <run-id> --json`, and `storm runs logs <run-id> [--step build|command]`.
+  - Check or build snapshots with `storm snapshots list --shared` and `pnpm storm:build-snapshot`.
 
 ## 4. Provide structured feedback on Storm
 
@@ -68,11 +80,11 @@ After finishing or unblocking a task in which you used Storm, run a brief end-of
 
 1. Load the retrospective format:
    ```sh
-   pnpm exec storm skills get feedback
+   storm skills get feedback
    ```
 2. Preview each distinct root cause with `--dry-run` (ensuring no secrets or confidential snippets are included) and submit once with:
    ```sh
-   pnpm exec storm feedback "<message>" --dry-run
-   pnpm exec storm feedback "<message>"
+   storm feedback "<message>" --dry-run
+   storm feedback "<message>"
    ```
 3. If Storm worked cleanly with no actionable friction, skip submitting feedback.

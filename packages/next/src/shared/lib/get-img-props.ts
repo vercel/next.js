@@ -23,11 +23,10 @@ export interface StaticRequire {
 
 export type StaticImport = StaticRequire | StaticImageData
 
-export interface ImageProps
-  extends Omit<
-    JSX.IntrinsicElements['img'],
-    'src' | 'srcSet' | 'ref' | 'alt' | 'width' | 'height' | 'loading'
-  > {
+export interface ImageProps extends Omit<
+  JSX.IntrinsicElements['img'],
+  'src' | 'srcSet' | 'ref' | 'alt' | 'width' | 'height' | 'loading'
+> {
   src: string | StaticImport
   alt: string
   width?: number | `${number}`

@@ -41,7 +41,7 @@ impl SourceMapReference {
 
 #[turbo_tasks::value_impl]
 impl ModuleReference for SourceMapReference {
-    #[turbo_tasks::function]
+    #[turbo_tasks::plain_function]
     async fn resolve_reference(&self) -> Result<Vc<ModuleResolveResult>> {
         if let Some(file) = self.get_file().await {
             return Ok(*ModuleResolveResult::module(ResolvedVc::upcast(

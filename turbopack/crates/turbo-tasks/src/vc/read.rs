@@ -1,22 +1,14 @@
-use std::{
-    any::Any,
-    hash::{BuildHasher, Hash},
-    marker::PhantomData,
-    mem::ManuallyDrop,
-    pin::Pin,
-    task::Poll,
-};
+use std::{any::Any, hash::Hash, marker::PhantomData, mem::ManuallyDrop, pin::Pin, task::Poll};
 
 use anyhow::Result;
 use futures::Future;
 use pin_project_lite::pin_project;
-use rustc_hash::FxBuildHasher;
 
 use super::traits::VcValueType;
 use crate::{
     CellId, MappedReadRef, ReadRawVcFuture, ReadRef, TaskId, VcCast, VcValueTrait,
     VcValueTraitCast, VcValueTypeCast,
-    keyed::{KeyedAccess, KeyedEq},
+    keyed::{KeyedAccess, KeyedEq, key_hash},
     manager::ProvisionalReadDependency,
     vc::{keyed_read_ref::KeyedReadRef, lazy_read_ref::LazyReadRef},
 };
@@ -208,7 +200,7 @@ where
         Q: Hash + ?Sized,
         VcReadTarget<T>: KeyedAccess<Q>,
     {
-        self.raw = self.raw.track_with_key(FxBuildHasher.hash_one(key));
+        self.raw = self.raw.track_with_key(key_hash(key));
         ReadKeyedVcFuture { future: self, key }
     }
 
@@ -222,7 +214,7 @@ where
         Q: Hash + ?Sized,
         VcReadTarget<T>: KeyedAccess<Q>,
     {
-        self.raw = self.raw.track_with_key(FxBuildHasher.hash_one(key));
+        self.raw = self.raw.track_with_key(key_hash(key));
         ReadContainsKeyedVcFuture { future: self, key }
     }
 

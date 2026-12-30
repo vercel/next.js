@@ -26,8 +26,36 @@ pub async fn handle_resolve_error(
 
     source: Option<IssueSource>,
 ) -> Result<Vc<ModuleResolveResult>> {
-    Ok(match result.await {
-        Ok(result_ref) => {
+    handle_resolve_result(
+        Ok(result),
+        reference_type,
+        origin_path,
+        request,
+        resolve_options,
+        error_mode,
+        source,
+    )
+    .await
+}
+
+/// Like [`handle_resolve_error`], for a resolution that ran inline (such as
+/// [`crate::context::AssetContext::resolve_asset`]) and so can fail before it produces a result.
+/// That error is reported the same way as a failed result.
+pub async fn handle_resolve_result(
+    result: Result<Vc<ModuleResolveResult>>,
+    reference_type: ReferenceType,
+    origin_path: FileSystemPath,
+    request: Vc<Request>,
+    resolve_options: Vc<ResolveOptions>,
+    error_mode: ResolveErrorMode,
+    source: Option<IssueSource>,
+) -> Result<Vc<ModuleResolveResult>> {
+    let result = match result {
+        Ok(result) => result.await.map(|result_ref| (result, result_ref)),
+        Err(err) => Err(err),
+    };
+    Ok(match result {
+        Ok((result, result_ref)) => {
             if result_ref.is_unresolvable() {
                 emit_unresolvable_issue(
                     error_mode,
@@ -94,8 +122,13 @@ pub async fn handle_resolve_error(
     })
 }
 
+/// Like [`handle_resolve_result`], for a [`ResolveResult`]: reports an unresolvable or failed
+/// resolve as an issue according to `error_mode`, and turns a failure into an unresolvable result.
+///
+/// Takes a `Result` so that an error from resolving inline (see [`resolve`](super::resolve)) is
+/// reported the same way as one from reading a resolve task's result.
 pub async fn handle_resolve_source_error(
-    result: Vc<ResolveResult>,
+    result: Result<Vc<ResolveResult>>,
     reference_type: ReferenceType,
     origin_path: FileSystemPath,
     request: Vc<Request>,
@@ -103,8 +136,12 @@ pub async fn handle_resolve_source_error(
     error_mode: ResolveErrorMode,
     source: Option<IssueSource>,
 ) -> Result<Vc<ResolveResult>> {
-    Ok(match result.await {
-        Ok(result_ref) => {
+    let result = match result {
+        Ok(result) => result.await.map(|result_ref| (result, result_ref)),
+        Err(err) => Err(err),
+    };
+    Ok(match result {
+        Ok((result, result_ref)) => {
             if result_ref.is_unresolvable() {
                 emit_unresolvable_issue(
                     error_mode,

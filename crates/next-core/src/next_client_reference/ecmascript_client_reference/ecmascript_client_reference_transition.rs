@@ -1,5 +1,6 @@
 use anyhow::{Result, bail};
 use turbo_tasks::{ResolvedVc, Vc};
+use turbo_tasks_fs::FileSystemPath;
 use turbopack::{ModuleAssetContext, transition::Transition};
 use turbopack_core::{
     context::ProcessResult,
@@ -9,12 +10,20 @@ use turbopack_core::{
 };
 use turbopack_ecmascript::chunk::EcmascriptChunkPlaceable;
 
-use crate::next_client_reference::ecmascript_client_reference::ecmascript_client_reference_module::EcmascriptClientReferenceModule;
+use crate::{
+    next_client_reference::ecmascript_client_reference::ecmascript_client_reference_module::EcmascriptClientReferenceModule,
+    next_shared::resolve::client_esm_counterpart,
+};
 
 #[turbo_tasks::value(shared)]
 pub struct NextEcmascriptClientReferenceTransition {
     client_transition: ResolvedVc<Box<dyn Transition>>,
     ssr_transition: ResolvedVc<Box<dyn Transition>>,
+    /// See [`EcmascriptClientReferenceModule::new`].
+    rsc_chunk_group: bool,
+    /// Pre-joined `dist` directory of the verified `next` package root, so third-party packages
+    /// with a similar suffix (e.g. `my-next/dist/...`) are never rewritten.
+    next_package_dist: FileSystemPath,
 }
 
 #[turbo_tasks::value_impl]
@@ -23,12 +32,16 @@ impl NextEcmascriptClientReferenceTransition {
     pub fn new(
         client_transition: ResolvedVc<Box<dyn Transition>>,
         ssr_transition: ResolvedVc<Box<dyn Transition>>,
-    ) -> Vc<Self> {
-        NextEcmascriptClientReferenceTransition {
+        rsc_chunk_group: bool,
+        next_package: FileSystemPath,
+    ) -> Result<Vc<Self>> {
+        Ok(NextEcmascriptClientReferenceTransition {
             client_transition,
             ssr_transition,
+            rsc_chunk_group,
+            next_package_dist: next_package.join("dist")?,
         }
-        .cell()
+        .cell())
     }
 }
 
@@ -50,12 +63,9 @@ impl Transition for NextEcmascriptClientReferenceTransition {
 
         let ident = source.ident();
         let ident_ref = ident.await?;
-        let client_source = if ident_ref.path.path.contains("next/dist/esm/") {
-            let path = ident_ref
-                .path
-                .root()
-                .await?
-                .join(&ident_ref.path.path.replace("next/dist/esm/", "next/dist/"))?;
+        let client_source = if let Some(path) =
+            client_esm_counterpart(&this.next_package_dist, &ident_ref.path).await?
+        {
             Vc::upcast(FileSource::new_with_query_and_fragment(
                 path,
                 ident_ref.query.clone(),
@@ -112,6 +122,7 @@ impl Transition for NextEcmascriptClientReferenceTransition {
                 Vc::upcast(server_context),
                 *client_module,
                 *ssr_module,
+                this.rsc_chunk_group,
             )
             .to_resolved()
             .await?,
