@@ -628,6 +628,11 @@ export default class NextNodeServer extends BaseServer<
         waitUntil: this.getWaitUntil(),
       })
     } catch (err) {
+      const applyCompression = requestMeta.applyCompression
+      if (applyCompression !== undefined) {
+        requestMeta.applyCompression = undefined
+        applyCompression(req, res)
+      }
       const vary = requestMeta.defaultVaryHeader
       if (vary !== undefined) {
         requestMeta.defaultVaryHeader = undefined

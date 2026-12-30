@@ -18,6 +18,7 @@ import {
   LAZY_REQUEST_FAST_PROTO_KEY,
   LAZY_REQUEST_MATERIALIZE_KEY,
   NATIVE_RESPONSE_KEY,
+  NO_MIDDLEWARE_HEADERS_KEY,
   ensureLinkedHeadersMap,
   isFastNullBodyStatus,
   isPlainFastHeadersRecord,
@@ -577,6 +578,14 @@ if (
 
     [FAST_RESPONSE_INTEROP_KEY](): FastResponseInterop | undefined {
       return this[FAST_STATE_KEY] ? fastResponseInterop : undefined
+    }
+
+    [NO_MIDDLEWARE_HEADERS_KEY](): boolean {
+      if (Object.prototype.hasOwnProperty.call(this, 'headers')) {
+        return false
+      }
+      const st = this[FAST_STATE_KEY]
+      return Boolean(st && !st.native && !st.headers && !st.headersInit)
     }
 
     [NODE_INSPECT_CUSTOM](
