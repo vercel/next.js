@@ -605,6 +605,43 @@ describe('client component loading measurement at first write', () => {
     )
     expect(observedStore).toBe('render-span-ctx')
   })
+
+  it('settles cleanly when the response closes without emitting finish during end() with tracing active', async () => {
+    const readable = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('chunk'))
+        controller.close()
+      },
+    })
+
+    const res = Object.assign(new EventEmitter(), {
+      errored: null,
+      destroyed: false,
+      writableFinished: false,
+      flushHeaders: jest.fn(),
+      write: jest.fn(() => true),
+      end() {
+        // Simulate a client disconnect during response finalization (e.g.
+        // compressed flush) where `close` fires without `finish`.
+        setImmediate(() => {
+          ;(res as unknown as { destroyed: boolean }).destroyed = true
+          res.emit('close')
+        })
+      },
+      destroy: jest.fn(),
+    }) as unknown as http.ServerResponse
+
+    const outcome = await Promise.race([
+      pipe.pipeToNodeResponse(readable, res).then(() => 'settled'),
+      new Promise<string>((resolve) => setTimeout(() => resolve('hung'), 1000)),
+    ])
+
+    expect(outcome).toBe('settled')
+    expect(readable.locked).toBe(false)
+    expect(res.listenerCount('drain')).toBe(0)
+    expect(res.listenerCount('close')).toBe(0)
+    expect(res.listenerCount('finish')).toBe(0)
+  })
 })
 
 describe('pipeToNodeResponse lifecycle', () => {

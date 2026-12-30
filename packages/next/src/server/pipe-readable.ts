@@ -25,6 +25,7 @@ function createWriterFromResponse(
   clientComponentLoadTracker?: ClientComponentLoadTracker
 ): WritableStream<Uint8Array> {
   let started = false
+  let closed = false
 
   // Create a promise that will resolve once the response has drained. See
   // https://nodejs.org/api/stream.html#stream_event_drain
@@ -34,19 +35,26 @@ function createWriterFromResponse(
   }
   res.on('drain', onDrain)
 
-  // If the finish event fires, it means we shouldn't block and wait for the
-  // drain event.
-  res.once('close', () => {
-    res.off('drain', onDrain)
-    drained.resolve()
-  })
-
-  // Create a promise that will resolve once the response has finished. See
-  // https://nodejs.org/api/http.html#event-finish_1
+  // Create a promise that will resolve once the response has finished or
+  // closed prematurely. See https://nodejs.org/api/http.html#event-finish_1
   const finished = createPromiseWithResolvers<void>()
-  res.once('finish', () => {
+  function cleanupListeners() {
+    res.off('drain', onDrain)
+    res.off('close', onClose)
+    res.off('finish', onFinish)
+  }
+  function onFinish() {
+    cleanupListeners()
     finished.resolve()
-  })
+  }
+  function onClose() {
+    closed = true
+    cleanupListeners()
+    drained.resolve()
+    finished.resolve()
+  }
+  res.once('close', onClose)
+  res.once('finish', onFinish)
 
   // Create a writable stream that will write to the response.
   return new WritableStream<Uint8Array>({
@@ -105,6 +113,9 @@ function createWriterFromResponse(
       }
     },
     abort: (err) => {
+      cleanupListeners()
+      drained.resolve()
+      finished.resolve()
       if (res.writableFinished) return
 
       res.destroy(err)
@@ -116,9 +127,16 @@ function createWriterFromResponse(
         await waitUntilForEnd
       }
 
-      if (res.writableFinished) return
+      if (closed || res.writableFinished || res.destroyed) {
+        cleanupListeners()
+        return
+      }
 
       res.end()
+      if (closed || res.writableFinished || res.destroyed) {
+        cleanupListeners()
+        return
+      }
       return finished.promise
     },
   })
@@ -675,13 +693,13 @@ export async function pipeToNodeResponse(
       return
     }
 
-    if (!res.writableFinished) {
+    if (!res.writableFinished && !res.destroyed) {
       const finishPromise = new Promise<void>((resolve) => {
         finishResolve = resolve
       })
       res.once('finish', onFinish)
       res.end()
-      if (!res.writableFinished && !aborted) {
+      if (!res.writableFinished && !res.destroyed && !aborted) {
         await finishPromise
       }
       if (aborted) {
