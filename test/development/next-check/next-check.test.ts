@@ -5,7 +5,7 @@ import path from 'path'
 const partialPrefetchingWarning =
   'Set `partialPrefetching` to either `true` or `false`.'
 
-describe('next check', () => {
+describe('next experimental-check', () => {
   const { next } = nextTestSetup({
     files: path.join(__dirname, 'fixture'),
     // The fixture omits partialPrefetching to exercise its config warning.
@@ -13,7 +13,7 @@ describe('next check', () => {
   })
 
   beforeAll(async () => {
-    // The dev server writes its lockfile, which next check finds it by, once
+    // The dev server writes its lockfile, which next experimental-check finds it by, once
     // it has handled a request.
     await next.fetch('/')
     await retry(async () => {
@@ -26,7 +26,7 @@ describe('next check', () => {
     try {
       for (const route of ['/streaming', '/blog/hello']) {
         const result = await next.runCommand([
-          'check',
+          'experimental-check',
           'errors',
           route,
           '--json',
@@ -47,7 +47,7 @@ describe('next check', () => {
     await next.stop()
     try {
       const result = await next.runCommand([
-        'check',
+        'experimental-check',
         'errors',
         '/streaming?proxy-throws=1',
       ])
@@ -62,7 +62,7 @@ describe('next check', () => {
 
   it('reports the errors of each path given and exits with an error', async () => {
     const result = await next.runCommand([
-      'check',
+      'experimental-check',
       'errors',
       '/',
       '/streaming',
@@ -102,15 +102,15 @@ describe('next check', () => {
     )
     // Each finding names the one command to run after it is fixed, and
     // nothing asks for the whole check again.
-    expect(result.cliOutput.match(/next check .*/g)).toEqual([
-      'next check errors /blocking',
-      'next check errors /throws',
+    expect(result.cliOutput.match(/next experimental-check .*/g)).toEqual([
+      'next experimental-check errors /blocking',
+      'next experimental-check errors /throws',
     ])
   })
 
   it('checks the routes it is given', async () => {
     const result = await next.runCommand([
-      'check',
+      'experimental-check',
       'errors',
       '/streaming',
       '/throws',
@@ -158,7 +158,7 @@ describe('next check', () => {
       (content) => `import './not-there'\n${content}`,
       async () => {
         const result = await next.runCommand([
-          'check',
+          'experimental-check',
           'errors',
           '/streaming',
           '--json',
@@ -185,7 +185,7 @@ describe('next check', () => {
 
   it('checks one route and reports it as JSON', async () => {
     const result = await next.runCommand([
-      'check',
+      'experimental-check',
       'errors',
       '/streaming',
       '--json',
@@ -230,7 +230,11 @@ describe('next check', () => {
   })
 
   it('prints config warnings without failing a healthy route', async () => {
-    const result = await next.runCommand(['check', 'errors', '/streaming'])
+    const result = await next.runCommand([
+      'experimental-check',
+      'errors',
+      '/streaming',
+    ])
 
     expect(result.code).toBe(0)
     expect(result.cliOutput).toContain('WARNING  config')
@@ -239,7 +243,7 @@ describe('next check', () => {
 
   it('checks a dynamic route without generateStaticParams when given a path', async () => {
     const result = await next.runCommand([
-      'check',
+      'experimental-check',
       'errors',
       '/users/1',
       '--json',
@@ -258,7 +262,11 @@ describe('next check', () => {
   })
 
   it('fails a path that no route of the app serves', async () => {
-    const result = await next.runCommand(['check', 'errors', '/does-not-exist'])
+    const result = await next.runCommand([
+      'experimental-check',
+      'errors',
+      '/does-not-exist',
+    ])
     expect(result.code).toBe(1)
     expect(result.cliOutput).toContain('/does-not-exist  404')
     expect(result.cliOutput).toContain('The app has no page at this path.')
@@ -266,7 +274,7 @@ describe('next check', () => {
 
   it('does not request a path that resolves to another host', async () => {
     const result = await next.runCommand([
-      'check',
+      'experimental-check',
       'errors',
       '//example.com/',
       '--json',
@@ -284,9 +292,9 @@ describe('next check', () => {
   })
 
   it('does not report an error again that an earlier check reported', async () => {
-    await next.runCommand(['check', 'errors', '/throws'])
+    await next.runCommand(['experimental-check', 'errors', '/throws'])
     const result = await next.runCommand([
-      'check',
+      'experimental-check',
       'errors',
       '/streaming',
       '--json',
@@ -297,7 +305,7 @@ describe('next check', () => {
 
   it('reports the errors of a rewritten path under the path that was asked for', async () => {
     const result = await next.runCommand([
-      'check',
+      'experimental-check',
       'errors',
       '/streaming',
       '/rewritten',
@@ -336,7 +344,7 @@ describe('next check', () => {
 
   it('checks the route a rewritten path renders, under the path that was asked for', async () => {
     const result = await next.runCommand([
-      'check',
+      'experimental-check',
       'errors',
       '/post/hello?ref=home',
     ])
@@ -351,7 +359,11 @@ describe('next check', () => {
 
   it('checks a pattern with the path it generates now, not one it generated before', async () => {
     const page = 'app/blog/[slug]/page.tsx'
-    const before = await next.runCommand(['check', 'errors', '/blog/[slug]'])
+    const before = await next.runCommand([
+      'experimental-check',
+      'errors',
+      '/blog/[slug]',
+    ])
     expect(before.cliOutput).toContain('(/blog/hello)')
     await next.patchFile(
       page,
@@ -359,7 +371,7 @@ describe('next check', () => {
       async () => {
         await retry(async () => {
           const after = await next.runCommand([
-            'check',
+            'experimental-check',
             'errors',
             '/blog/[slug]',
           ])
@@ -370,7 +382,7 @@ describe('next check', () => {
     // The file is back as it was: wait until the dev server has seen it.
     await retry(async () => {
       const restored = await next.runCommand([
-        'check',
+        'experimental-check',
         'errors',
         '/blog/[slug]',
       ])
@@ -380,7 +392,7 @@ describe('next check', () => {
 
   it('checks a path whose query has brackets, and refuses an argument that is not a path', async () => {
     const result = await next.runCommand([
-      'check',
+      'experimental-check',
       'errors',
       '/streaming?filter[tag]=a',
     ])
@@ -391,7 +403,7 @@ describe('next check', () => {
 
     // A pattern given with a final slash or a query is still that route.
     const pattern = await next.runCommand([
-      'check',
+      'experimental-check',
       'errors',
       '/blog/[slug]/?ref=home',
     ])
@@ -402,7 +414,7 @@ describe('next check', () => {
 
     // The source of a route is not the directory of an application.
     const source = await next.runCommand([
-      'check',
+      'experimental-check',
       '/streaming',
       'app/blocking',
     ])
@@ -413,27 +425,35 @@ describe('next check', () => {
     )
 
     // The name of a check can follow the paths.
-    const after = await next.runCommand(['check', '/streaming', 'errors'])
+    const after = await next.runCommand([
+      'experimental-check',
+      '/streaming',
+      'errors',
+    ])
     expect(after.code).toBe(0)
     expect(after.cliOutput).toMatch(/^\/streaming {2}200\n {2}OK +errors/m)
 
-    const typo = await next.runCommand(['check', 'streaming'])
+    const typo = await next.runCommand(['experimental-check', 'streaming'])
     expect(typo.code).toBe(2)
     expect(typo.cliOutput).toContain(
-      'A path starts with a slash: next check /streaming'
+      'A path starts with a slash: next experimental-check /streaming'
     )
 
-    const option = await next.runCommand(['check', '/streaming', '--bogus'])
+    const option = await next.runCommand([
+      'experimental-check',
+      '/streaming',
+      '--bogus',
+    ])
     expect(option.code).toBe(2)
 
-    const help = await next.runCommand(['check', '--help'])
+    const help = await next.runCommand(['experimental-check', '--help'])
     expect(help.code).toBe(0)
-    expect(help.cliOutput).toContain('next check /dashboard')
+    expect(help.cliOutput).toContain('next experimental-check /dashboard')
   })
 
   it('reports validation separately for requests to the same path', async () => {
     const result = await next.runCommand([
-      'check',
+      'experimental-check',
       'errors',
       '/streaming',
       '/streaming?bypass=1',
@@ -467,7 +487,11 @@ describe('next check', () => {
   })
 
   it('says where a route redirects to instead of passing it', async () => {
-    const result = await next.runCommand(['check', 'errors', '/moved'])
+    const result = await next.runCommand([
+      'experimental-check',
+      'errors',
+      '/moved',
+    ])
 
     // No page was seen, so there is nothing to pass.
     expect(result.code).toBe(1)
@@ -482,7 +506,7 @@ describe('next check', () => {
 
   it('does not take the redirect of a page for an error', async () => {
     const result = await next.runCommand([
-      'check',
+      'experimental-check',
       'errors',
       '/sends-on',
       '/streaming',
@@ -500,7 +524,7 @@ describe('next check', () => {
 
   it('counts only the pages it saw', async () => {
     const result = await next.runCommand([
-      'check',
+      'experimental-check',
       'errors',
       '/streaming',
       '/moved',
@@ -518,7 +542,7 @@ describe('next check', () => {
 
   it('does not follow a redirect to the same page with another query', async () => {
     const result = await next.runCommand([
-      'check',
+      'experimental-check',
       'errors',
       '/account?team=unknown',
       '--cookie',
@@ -540,8 +564,8 @@ describe('next check', () => {
 
   it('does not blame a page for a request it did not make', async () => {
     const [healthy, broken] = await Promise.all([
-      next.runCommand(['check', 'errors', '/streaming', '--json']),
-      next.runCommand(['check', 'errors', '/throws', '--json']),
+      next.runCommand(['experimental-check', 'errors', '/streaming', '--json']),
+      next.runCommand(['experimental-check', 'errors', '/throws', '--json']),
       // An open browser that loads another page.
       ...Array.from({ length: 20 }, async (_, i) => {
         await new Promise((resolve) => setTimeout(resolve, i * 150))
@@ -567,7 +591,7 @@ describe('next check', () => {
       (_, i) => `/moved?i=${i}&${'x'.repeat(900)}`
     )
     const result = await next.runCommand([
-      'check',
+      'experimental-check',
       'errors',
       ...paths,
       '--json',
@@ -577,14 +601,18 @@ describe('next check', () => {
   })
 
   it('opens a page with the cookies it is given, and never prints their values', async () => {
-    const signedOut = await next.runCommand(['check', 'errors', '/account'])
+    const signedOut = await next.runCommand([
+      'experimental-check',
+      'errors',
+      '/account',
+    ])
     expect(signedOut.cliOutput).toMatch(/^\/account {2}307, redirects to/m)
     expect(signedOut.cliOutput).toContain(
-      'If it needs a signed-in user: next check errors /account --cookie "<name>=<value>"'
+      'If it needs a signed-in user: next experimental-check errors /account --cookie "<name>=<value>"'
     )
 
     const signedIn = await next.runCommand([
-      'check',
+      'experimental-check',
       'errors',
       '/account',
       '/throws',
@@ -599,7 +627,7 @@ describe('next check', () => {
     expect(signedIn.cliOutput).not.toContain('s3cr3t')
 
     const invalid = await next.runCommand([
-      'check',
+      'experimental-check',
       '/account',
       '--cookie',
       'secret-value',
@@ -612,15 +640,19 @@ describe('next check', () => {
   })
 
   it('says how to use the command when no path is given', async () => {
-    const result = await next.runCommand(['check'])
+    const result = await next.runCommand(['experimental-check'])
 
     expect(result.code).toBe(2)
-    expect(result.cliOutput).toContain('next check /dashboard')
-    expect(result.cliOutput).toContain('next check --help')
+    expect(result.cliOutput).toContain('next experimental-check /dashboard')
+    expect(result.cliOutput).toContain('next experimental-check --help')
   })
 
   it('says what was checked, and names the other routes', async () => {
-    const result = await next.runCommand(['check', 'errors', '/streaming'])
+    const result = await next.runCommand([
+      'experimental-check',
+      'errors',
+      '/streaming',
+    ])
 
     expect(result.code).toBe(0)
     expect(result.cliOutput).toMatch(
@@ -632,11 +664,14 @@ describe('next check', () => {
   })
 
   it('names the command that checks one finding again, as a shell takes it', async () => {
-    const result = await next.runCommand(['check', '/throws?tab=a&b=c'])
+    const result = await next.runCommand([
+      'experimental-check',
+      '/throws?tab=a&b=c',
+    ])
 
     expect(result.code).toBe(1)
     expect(result.cliOutput).toContain(
-      "After fixing this, run: next check errors '/throws?tab=a&b=c'"
+      "After fixing this, run: next experimental-check errors '/throws?tab=a&b=c'"
     )
   })
 })

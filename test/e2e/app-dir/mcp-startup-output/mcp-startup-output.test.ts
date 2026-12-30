@@ -1,7 +1,6 @@
 import type { ChildProcess } from 'node:child_process'
 import http from 'node:http'
 import os from 'node:os'
-import { join } from 'node:path'
 import { nextTestSetup } from 'e2e-utils'
 import { fetchViaHTTP, findPort, killApp, retry } from 'next-test-utils'
 import stripAnsi from 'strip-ansi'
@@ -54,13 +53,10 @@ function postMcp(
 
 // These tests start a local CLI subprocess and capture its stdout.
 // @force-gate !deploy
-describe('MCP startup output', () => {
+describe('MCP endpoint of the dev server', () => {
   const { next } = nextTestSetup({ files: __dirname, skipStart: true })
 
-  async function captureStartup(
-    args: string[],
-    check: (stdout: () => string) => Promise<void>
-  ) {
+  async function captureStartup(args: string[], check: () => Promise<void>) {
     let child: ChildProcess | undefined
     let output = ''
     const exit = next.runCommand(args, {
@@ -74,7 +70,7 @@ describe('MCP startup output', () => {
 
     try {
       await Promise.race([
-        check(() => output),
+        check(),
         exit.then(() => {
           throw new Error('Next.js exited before the startup check completed')
         }),
@@ -96,57 +92,27 @@ describe('MCP startup output', () => {
 
   // @force-gate dev
   describe('next dev', () => {
-    it.each(['http', 'https'])(
-      'prints the MCP endpoint at the Local %s URL',
-      async (protocol) => {
-        const port = await findPort()
-        const args = ['dev', next.testDir, '--port', String(port)]
-        if (protocol === 'https') {
-          const certificates = join(__dirname, '../../cli/certificates')
-          args.push(
-            '--experimental-https',
-            '--experimental-https-key',
-            join(certificates, 'localhost-key.pem'),
-            '--experimental-https-cert',
-            join(certificates, 'localhost.pem')
-          )
-        }
-
-        await captureStartup(args, async (stdout) => {
-          await retry(() => {
-            const output = stdout()
-            const local = output.match(/^- Local:\s*(\S+)$/m)?.[1]
-            const mcp = output.match(/^- MCP:\s*(\S+)$/m)?.[1]
-            expect(local).toBe(`${protocol}://localhost:${port}`)
-            expect(mcp).toBe(`${local}/_next/mcp`)
-          })
-        })
-      }
-    )
-
-    it('does not print the endpoint when MCP is disabled', async () => {
-      await next.patchFile(
-        'next.config.ts',
-        'export default { mcpServer: false }',
+    it('serves the MCP endpoint without printing it', async () => {
+      const port = await findPort()
+      const output = await captureStartup(
+        ['dev', next.testDir, '--port', String(port)],
         async () => {
-          const port = await findPort()
-          const output = await captureStartup(
-            ['dev', next.testDir, '--port', String(port)],
-            async () => waitForPage(port)
+          await waitForPage(port)
+          expect(await postMcp('localhost', port, `localhost:${port}`)).toBe(
+            200
           )
-          expect(output).not.toMatch(/^- MCP:/m)
         }
       )
+      expect(output).toContain('- Local:')
+      expect(output).not.toContain('MCP')
     })
 
     it('rejects non-loopback peers and non-loopback Host headers on /_next/mcp', async () => {
       const port = await findPort()
       await captureStartup(
         ['dev', next.testDir, '--hostname', '0.0.0.0', '--port', String(port)],
-        async (stdout) => {
-          await retry(() => {
-            expect(stdout()).toMatch(/^- MCP:\s*\S+$/m)
-          })
+        async () => {
+          await waitForPage(port)
 
           // Loopback peer with loopback Host succeeds
           expect(await postMcp('127.0.0.1', port, `127.0.0.1:${port}`)).toBe(
@@ -166,32 +132,5 @@ describe('MCP startup output', () => {
         }
       )
     })
-
-    it('does not print the MCP endpoint when bound to a non-loopback hostname', async () => {
-      const lanIp = getNonLoopbackIPv4()
-      if (!lanIp) return
-      const port = await findPort()
-      const output = await captureStartup(
-        ['dev', next.testDir, '--hostname', lanIp, '--port', String(port)],
-        async () => {
-          await retry(async () => {
-            const response = await fetch(`http://${lanIp}:${port}/`)
-            expect(response.status).toBe(200)
-          })
-        }
-      )
-      expect(output).not.toMatch(/^- MCP:/m)
-    })
-  })
-
-  // @force-gate start
-  it('does not print the endpoint in next start', async () => {
-    await next.build()
-    const port = await findPort()
-    const output = await captureStartup(
-      ['start', next.testDir, '--port', String(port)],
-      async () => waitForPage(port)
-    )
-    expect(output).not.toMatch(/^- MCP:/m)
   })
 })

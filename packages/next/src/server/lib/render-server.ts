@@ -24,8 +24,6 @@ export type ServerInitResult = {
   cacheComponents: boolean
   // Whether partial prefetching is enabled
   partialPrefetching?: boolean
-  // Whether to advertise the development server's MCP endpoint
-  mcpServer?: boolean
   // Whether AGENTS.md auto-generation is enabled (default true)
   agentRules?: boolean
   // Whether managed agent-feedback instructions are enabled (default false)

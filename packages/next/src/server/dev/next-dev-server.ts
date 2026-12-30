@@ -821,7 +821,7 @@ export default class DevServer extends Server {
         }
 
         // A path this route generated before and no longer does is not one
-        // of its paths: `next check` reads the first one from the manifest.
+        // of its paths: `next experimental-check` reads the first one from the manifest.
         const stalePaths =
           paramMatching === undefined
             ? (this.staticPathsCache.get(pathname)?.staticPaths ?? []).filter(
@@ -909,7 +909,7 @@ export default class DevServer extends Server {
           )
         }
         // After the paths are written: a request for the pattern itself is
-        // how `next check` finds the paths the route does generate.
+        // how `next experimental-check` finds the paths the route does generate.
         if (
           isAppPath &&
           this.nextConfig.output === 'export' &&
@@ -953,7 +953,7 @@ export default class DevServer extends Server {
 
     if (result) {
       // A request for the pattern itself (e.g. /blog/[slug]) is how
-      // next check discovers static paths. Finish updating the manifest
+      // next experimental-check discovers static paths. Finish updating the manifest
       // before it reads it. Real paths keep stale-while-revalidate.
       if (
         urlPathname === pathname &&

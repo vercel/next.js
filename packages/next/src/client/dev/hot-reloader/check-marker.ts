@@ -1,4 +1,4 @@
-// `next check` opens a page with a marker in its hash to tell its own pages
+// `next experimental-check` opens a page with a marker in its hash to tell its own pages
 // apart. Read once, when the page opens: a page that replaces its URL or
 // navigates on mount would otherwise drop out of its check.
 const opened =
