@@ -2,7 +2,7 @@ import { nextTestSetup } from 'e2e-utils'
 import { retry } from 'next-test-utils'
 import path from 'path'
 
-describe('next check rendering', () => {
+describe('next experimental-check rendering', () => {
   const { next } = nextTestSetup({
     files: path.join(__dirname, 'fixture'),
     env: { __NEXT_PARTIAL_PREFETCHING: 'false' },
@@ -17,7 +17,7 @@ describe('next check rendering', () => {
 
   it('says how each page rendered, as the route table of next build would', async () => {
     const result = await next.runCommand([
-      'check',
+      'experimental-check',
       'rendering',
       '/',
       '/streaming',
@@ -40,7 +40,11 @@ describe('next check rendering', () => {
   })
 
   it('prints the names of the route table', async () => {
-    const result = await next.runCommand(['check', 'rendering', '/streaming'])
+    const result = await next.runCommand([
+      'experimental-check',
+      'rendering',
+      '/streaming',
+    ])
     expect(result.cliOutput).toMatch(/INFO +rendering +◐ Partial Prerender/)
   })
 })

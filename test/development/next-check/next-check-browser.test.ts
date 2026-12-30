@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'fs/promises'
 import { tmpdir } from 'os'
 import path from 'path'
 
-describe('next check browser', () => {
+describe('next experimental-check browser', () => {
   const { next } = nextTestSetup({
     files: path.join(__dirname, 'fixture'),
     env: { __NEXT_PARTIAL_PREFETCHING: 'false' },
@@ -20,7 +20,7 @@ describe('next check browser', () => {
   it('reports what only a browser shows', async () => {
     const result = await next.runCommand(
       [
-        'check',
+        'experimental-check',
         'browser',
         '/client-error',
         '/hydration',
@@ -72,7 +72,7 @@ describe('next check browser', () => {
   it('opens a page behind a sign-in with the cookies it is given', async () => {
     const result = await next.runCommand(
       [
-        'check',
+        'experimental-check',
         'browser',
         '/account',
         '--cookie',
@@ -95,7 +95,7 @@ describe('next check browser', () => {
 
   it('checks a page in the browser that replaces its URL when it loads', async () => {
     const result = await next.runCommand(
-      ['check', 'browser', '/console-warning?replace', '--json'],
+      ['experimental-check', 'browser', '/console-warning?replace', '--json'],
       { env: { CHROME_PATH: require('playwright').chromium.executablePath() } }
     )
     const output = JSON.parse(result.cliOutput)
@@ -112,7 +112,7 @@ describe('next check browser', () => {
 
   it('does not count a browser that cannot start as an error in the app', async () => {
     const result = await next.runCommand(
-      ['check', 'browser', '/streaming', '--json'],
+      ['experimental-check', 'browser', '/streaming', '--json'],
       // Not a browser: it exits at once on Chromium's arguments.
       { env: { CHROME_PATH: process.execPath } }
     )
@@ -139,7 +139,7 @@ describe('next check browser', () => {
     }
     const started = async () => {
       const result = await next.runCommand(
-        ['check', 'browser', '/streaming', '--json'],
+        ['experimental-check', 'browser', '/streaming', '--json'],
         { env: { CHROME_PATH: '', PLAYWRIGHT_BROWSERS_PATH: browsers } }
       )
       return JSON.parse(result.cliOutput).browserError
@@ -157,7 +157,7 @@ describe('next check browser', () => {
 
   it('fails a path that no route serves when the browser loads it too', async () => {
     const result = await next.runCommand(
-      ['check', 'browser', '/does-not-exist'],
+      ['experimental-check', 'browser', '/does-not-exist'],
       { env: { CHROME_PATH: require('playwright').chromium.executablePath() } }
     )
     expect(result.code).toBe(1)
@@ -167,7 +167,7 @@ describe('next check browser', () => {
   it('keeps warnings separate for two queries on the same page', async () => {
     const result = await next.runCommand(
       [
-        'check',
+        'experimental-check',
         'browser',
         '/console-warning?label=first',
         '/console-warning?label=second',
@@ -185,7 +185,7 @@ describe('next check browser', () => {
   it('loads several routes in the browser at the same time', async () => {
     const result = await next.runCommand(
       [
-        'check',
+        'experimental-check',
         'browser',
         '/client-error',
         '/hydration',
@@ -215,7 +215,7 @@ describe('next check browser', () => {
 
   it('does not report a browser check when no path answered with a page', async () => {
     const result = await next.runCommand([
-      'check',
+      'experimental-check',
       'browser',
       '/moved',
       '--json',
@@ -230,7 +230,7 @@ describe('next check browser', () => {
 
   it('opens a page with the fragment it was given', async () => {
     const result = await next.runCommand([
-      'check',
+      'experimental-check',
       'browser',
       '/console-warning?hash#reviews',
       '--json',
@@ -243,7 +243,7 @@ describe('next check browser', () => {
 
   it('opens a page without a fragment when none was given', async () => {
     const result = await next.runCommand([
-      'check',
+      'experimental-check',
       'browser',
       '/console-warning?hash',
       '--json',
