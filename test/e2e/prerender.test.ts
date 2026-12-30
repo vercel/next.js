@@ -1,9 +1,17 @@
+// run deploy tests: v1
 import fs from 'fs-extra'
 import cookie from 'cookie'
 import cheerio from 'cheerio'
 import { join, sep } from 'path'
 import escapeRegex from 'escape-string-regexp'
-import { FileRef, isReact18, nextTestSetup } from 'e2e-utils'
+import {
+  FileRef,
+  isReact18,
+  nextTestSetup,
+  isNextStart,
+  isNextDev,
+  isNextDeploy,
+} from 'e2e-utils'
 import {
   waitForRedbox,
   check,
@@ -15,8 +23,10 @@ import {
   retry,
   waitFor,
   getCacheHeader,
+  expectDirectives,
 } from 'next-test-utils'
 import stripAnsi from 'strip-ansi'
+import { RouteKind } from 'next/dist/server/route-kind'
 
 describe('Prerender', () => {
   const { next } = nextTestSetup({
@@ -27,6 +37,9 @@ describe('Prerender', () => {
     dependencies: {
       firebase: '7.14.5',
     },
+    // Only the next start suite checks the build summary. Deploy rejects
+    // environment keys starting with an underscore.
+    env: isNextStart ? { __NEXT_PRIVATE_DETERMINISTIC_BUILD_OUTPUT: '1' } : {},
     nextConfig: {
       async rewrites() {
         return [
@@ -53,32 +66,30 @@ describe('Prerender', () => {
     timeBeforeRevalidateMilliseconds,
     retries = 30
   ) {
-    for (let i = 0; i < retries; i++) {
-      const lastRetry = i === retries - 1
-      const jsonPath = join(
-        next.testDir,
-        '.next',
-        'server',
-        'pages',
-        `${prerenderPath}.html`
-      )
-      try {
+    const jsonPath = join(
+      next.testDir,
+      next.getPrerenderFilePath(prerenderPath, '.html', {
+        router: 'pages',
+        route: {
+          kind: RouteKind.PAGES,
+          sourceRoute: '/blocking-fallback/[slug]',
+        },
+      })
+    )
+    await retry(
+      async () => {
         const jsonStats = await fs.stat(jsonPath)
         const jsonLastModified = jsonStats.mtime.getTime()
 
-        if (timeBeforeRevalidateMilliseconds <= jsonLastModified) {
-          break
+        if (timeBeforeRevalidateMilliseconds > jsonLastModified) {
+          throw new Error(
+            `revalidate cache not past ${timeBeforeRevalidateMilliseconds} received time ${jsonLastModified}`
+          )
         }
-        throw new Error(
-          `revalidate cache not past ${timeBeforeRevalidateMilliseconds} received time ${jsonLastModified}`
-        )
-      } catch (err) {
-        if (lastRetry) {
-          throw err
-        }
-      }
-      await waitFor(500)
-    }
+      },
+      retries * 500,
+      500
+    )
   }
 
   function isCachingHeader(cacheControl) {
@@ -93,6 +104,22 @@ describe('Prerender', () => {
     'x-next-revalidated-tags',
     'x-next-revalidate-tag-token',
   ]
+
+  const completeStaticPageClassification = {
+    routeType: 'page',
+    response: 'complete',
+    compute: 'static',
+  }
+  const initialStaticFallbackClassification = {
+    routeType: 'fallback',
+    response: 'initial',
+    compute: 'static',
+  }
+  const emptyBlockingPageClassification = {
+    routeType: 'page',
+    response: 'empty',
+    compute: 'blocking',
+  }
 
   const expectedManifestRoutes = () => ({
     '/': {
@@ -363,17 +390,21 @@ describe('Prerender', () => {
 
   const navigateTest = (isDev = false) => {
     it('should navigate between pages successfully', async () => {
-      // TODO: Compiling this many pages in parallel hits some race condition
-      // causing "SyntaxError: Unexpected non-whitespace character after JSON at position 614"
-      // which persists throughout Next.js Server instance lifetime.
-      // Compiling in batches to avoid that unknown bug.
-      const toBuildBatches = [
-        ['/', '/another', '/something', '/normal'],
-        ['/blog/post-1', '/blog/post-1/comment-1', '/catchall/first'],
+      // Parallel dev warmup has triggered JSON parsing failures that persist
+      // for the lifetime of the server. Warm these routes serially so this
+      // test can exercise navigation after compilation.
+      const toBuild = [
+        '/',
+        '/another',
+        '/something',
+        '/normal',
+        '/blog/post-1',
+        '/blog/post-1/comment-1',
+        '/catchall/first',
       ]
 
-      for (const toBuild of toBuildBatches) {
-        await Promise.all(toBuild.map((pg) => renderViaHTTP(next.url, pg)))
+      for (const page of toBuild) {
+        await renderViaHTTP(next.url, page)
       }
 
       const browser = await next.browser('/')
@@ -667,20 +698,22 @@ describe('Prerender', () => {
     if (!isDev) {
       it('should use correct caching headers for a revalidate page', async () => {
         const initialRes = await fetchViaHTTP(next.url, '/')
-        expect(initialRes.headers.get('cache-control')).toBe(
+        expectDirectives(
+          initialRes.headers.get('cache-control'),
           isDeploy
-            ? 'public, max-age=0, must-revalidate'
-            : 's-maxage=2, stale-while-revalidate=31535998'
+            ? ['public', 'max-age=0', 'must-revalidate']
+            : ['s-maxage=2', 'stale-while-revalidate=31535998']
         )
       })
 
       it('should use correct caching headers for a fallback-true page (prerendered)', async () => {
         const initialRes = await fetchViaHTTP(next.url, '/fallback-true/first')
         expect(initialRes.status).toBe(200)
-        expect(initialRes.headers.get('cache-control')).toBe(
+        expectDirectives(
+          initialRes.headers.get('cache-control'),
           isDeploy
-            ? 'public, max-age=0, must-revalidate'
-            : 's-maxage=2, stale-while-revalidate=31535998'
+            ? ['public', 'max-age=0', 'must-revalidate']
+            : ['s-maxage=2', 'stale-while-revalidate=31535998']
         )
         expect(await initialRes.text()).not.toContain('hi fallback')
 
@@ -689,19 +722,21 @@ describe('Prerender', () => {
           `/_next/data/${next.buildId}/fallback-true/first.json`
         )
         expect(dataRes.status).toBe(200)
-        expect(dataRes.headers.get('cache-control')).toBe(
+        expectDirectives(
+          dataRes.headers.get('cache-control'),
           isDeploy
-            ? 'public, max-age=0, must-revalidate'
-            : 's-maxage=2, stale-while-revalidate=31535998'
+            ? ['public', 'max-age=0', 'must-revalidate']
+            : ['s-maxage=2', 'stale-while-revalidate=31535998']
         )
 
         await retry(async () => {
           const finalRes = await fetchViaHTTP(next.url, `/fallback-true/first`)
           expect(finalRes.status).toBe(200)
-          expect(finalRes.headers.get('cache-control')).toBe(
+          expectDirectives(
+            finalRes.headers.get('cache-control'),
             isDeploy
-              ? 'public, max-age=0, must-revalidate'
-              : 's-maxage=2, stale-while-revalidate=31535998'
+              ? ['public', 'max-age=0', 'must-revalidate']
+              : ['s-maxage=2', 'stale-while-revalidate=31535998']
           )
           expect(await finalRes.text()).not.toContain('hi fallback')
         })
@@ -710,10 +745,17 @@ describe('Prerender', () => {
       it('should use correct caching headers for a fallback-true page (lazy)', async () => {
         const initialRes = await fetchViaHTTP(next.url, '/fallback-true/second')
         expect(initialRes.status).toBe(200)
-        expect(initialRes.headers.get('cache-control')).toBe(
+        expectDirectives(
+          initialRes.headers.get('cache-control'),
           isDeploy
-            ? 'public, max-age=0, must-revalidate'
-            : 'private, no-cache, no-store, max-age=0, must-revalidate'
+            ? ['public', 'max-age=0', 'must-revalidate']
+            : [
+                'private',
+                'no-cache',
+                'no-store',
+                'max-age=0',
+                'must-revalidate',
+              ]
         )
         expect(await initialRes.text()).toContain('hi fallback')
 
@@ -722,19 +764,21 @@ describe('Prerender', () => {
           `/_next/data/${next.buildId}/fallback-true/second.json`
         )
         expect(dataRes.status).toBe(200)
-        expect(dataRes.headers.get('cache-control')).toBe(
+        expectDirectives(
+          dataRes.headers.get('cache-control'),
           isDeploy
-            ? 'public, max-age=0, must-revalidate'
-            : 's-maxage=2, stale-while-revalidate=31535998'
+            ? ['public', 'max-age=0', 'must-revalidate']
+            : ['s-maxage=2', 'stale-while-revalidate=31535998']
         )
 
         await retry(async () => {
           const finalRes = await fetchViaHTTP(next.url, `/fallback-true/second`)
           expect(finalRes.status).toBe(200)
-          expect(finalRes.headers.get('cache-control')).toBe(
+          expectDirectives(
+            finalRes.headers.get('cache-control'),
             isDeploy
-              ? 'public, max-age=0, must-revalidate'
-              : 's-maxage=2, stale-while-revalidate=31535998'
+              ? ['public', 'max-age=0', 'must-revalidate']
+              : ['s-maxage=2', 'stale-while-revalidate=31535998']
           )
           expect(await finalRes.text()).not.toContain('hi fallback')
         })
@@ -886,7 +930,7 @@ describe('Prerender', () => {
       expect(value).toMatch(/Hi \[third\] \[fourth\]/)
     })
 
-    if ((global as any).isNextStart) {
+    if (isNextStart) {
       // TODO: dev currently renders this page as blocking, meaning it shows the
       // server error instead of continuously retrying. Do we want to change this?
       it.skip('should reload page on failed data request, and retry', async () => {
@@ -1110,7 +1154,7 @@ describe('Prerender', () => {
       )
     })
 
-    if ((global as any).isNextDev) {
+    if (isNextDev) {
       it('should show warning every time page with large amount of page data is returned', async () => {
         await renderViaHTTP(next.url, '/large-page-data-ssr')
         await check(
@@ -1127,7 +1171,7 @@ describe('Prerender', () => {
       })
     }
 
-    if ((global as any).isNextStart) {
+    if (isNextStart) {
       it('should only show warning once per page when large amount of page data is returned', async () => {
         await renderViaHTTP(next.url, '/large-page-data-ssr')
         await check(
@@ -1143,7 +1187,7 @@ describe('Prerender', () => {
       })
     }
 
-    if ((global as any).isNextDev) {
+    if (isNextDev) {
       it('should not show warning from url prop being returned', async () => {
         await next.patchFile(
           'pages/url-prop.js',
@@ -1368,8 +1412,11 @@ describe('Prerender', () => {
     } else {
       it('should use correct caching headers for a no-revalidate page', async () => {
         const initialRes = await fetchViaHTTP(next.url, '/something')
-        expect(initialRes.headers.get('cache-control')).toBe(
-          isDeploy ? 'public, max-age=0, must-revalidate' : 's-maxage=31536000'
+        expectDirectives(
+          initialRes.headers.get('cache-control'),
+          isDeploy
+            ? ['public', 'max-age=0', 'must-revalidate']
+            : ['s-maxage=31536000']
         )
         const initialHtml = await initialRes.text()
         expect(initialHtml).toMatch(/hello.*?world/)
@@ -1387,7 +1434,7 @@ describe('Prerender', () => {
         await check(() => getBrowserBodyText(browser), /hello /)
       })
 
-      if ((global as any).isNextStart && !isDeploy) {
+      if (isNextStart && !isDeploy) {
         it('outputs dataRoutes in routes-manifest correctly', async () => {
           const { dataRoutes } = JSON.parse(
             await next.readFile('.next/routes-manifest.json')
@@ -1721,9 +1768,22 @@ describe('Prerender', () => {
           })
 
           expect(manifest.version).toBe(4)
-          expect(manifest.routes).toEqual(expectedManifestRoutes())
+          expect(manifest.routes).toEqual(
+            Object.fromEntries(
+              Object.entries(expectedManifestRoutes()).map(
+                ([pathname, route]) => [
+                  pathname,
+                  {
+                    ...route,
+                    ...completeStaticPageClassification,
+                  },
+                ]
+              )
+            )
+          )
           expect(manifest.dynamicRoutes).toEqual({
             '/api-docs/[...slug]': {
+              ...initialStaticFallbackClassification,
               dataRoute: `/_next/data/${next.buildId}/api-docs/[...slug].json`,
               dataRouteRegex: normalizeRegEx(
                 `^\\/_next\\/data\\/${escapedBuildId}\\/api\\-docs\\/(.+?)\\.json$`
@@ -1733,6 +1793,7 @@ describe('Prerender', () => {
               allowHeader,
             },
             '/blocking-fallback-once/[slug]': {
+              ...emptyBlockingPageClassification,
               dataRoute: `/_next/data/${next.buildId}/blocking-fallback-once/[slug].json`,
               dataRouteRegex: normalizeRegEx(
                 `^\\/_next\\/data\\/${escapedBuildId}\\/blocking\\-fallback\\-once\\/([^\\/]+?)\\.json$`
@@ -1744,6 +1805,7 @@ describe('Prerender', () => {
               allowHeader,
             },
             '/blocking-fallback-some/[slug]': {
+              ...emptyBlockingPageClassification,
               dataRoute: `/_next/data/${next.buildId}/blocking-fallback-some/[slug].json`,
               dataRouteRegex: normalizeRegEx(
                 `^\\/_next\\/data\\/${escapedBuildId}\\/blocking\\-fallback\\-some\\/([^\\/]+?)\\.json$`
@@ -1755,6 +1817,7 @@ describe('Prerender', () => {
               allowHeader,
             },
             '/blocking-fallback/[slug]': {
+              ...emptyBlockingPageClassification,
               dataRoute: `/_next/data/${next.buildId}/blocking-fallback/[slug].json`,
               dataRouteRegex: normalizeRegEx(
                 `^\\/_next\\/data\\/${escapedBuildId}\\/blocking\\-fallback\\/([^\\/]+?)\\.json$`
@@ -1766,6 +1829,7 @@ describe('Prerender', () => {
               allowHeader,
             },
             '/blog/[post]': {
+              ...initialStaticFallbackClassification,
               fallback: '/blog/[post].html',
               dataRoute: `/_next/data/${next.buildId}/blog/[post].json`,
               dataRouteRegex: normalizeRegEx(
@@ -1775,6 +1839,7 @@ describe('Prerender', () => {
               allowHeader,
             },
             '/blog/[post]/[comment]': {
+              ...initialStaticFallbackClassification,
               fallback: '/blog/[post]/[comment].html',
               dataRoute: `/_next/data/${next.buildId}/blog/[post]/[comment].json`,
               dataRouteRegex: normalizeRegEx(
@@ -1795,6 +1860,7 @@ describe('Prerender', () => {
               allowHeader,
             },
             '/fallback-only/[slug]': {
+              ...initialStaticFallbackClassification,
               dataRoute: `/_next/data/${next.buildId}/fallback-only/[slug].json`,
               dataRouteRegex: normalizeRegEx(
                 `^\\/_next\\/data\\/${escapedBuildId}\\/fallback\\-only\\/([^\\/]+?)\\.json$`
@@ -1806,6 +1872,7 @@ describe('Prerender', () => {
               allowHeader,
             },
             '/fallback-true/[slug]': {
+              ...initialStaticFallbackClassification,
               allowHeader,
               dataRoute: `/_next/data/${next.buildId}/fallback-true/[slug].json`,
               dataRouteRegex: normalizeRegEx(
@@ -1828,6 +1895,7 @@ describe('Prerender', () => {
               allowHeader,
             },
             '/non-json-blocking/[p]': {
+              ...emptyBlockingPageClassification,
               dataRoute: `/_next/data/${next.buildId}/non-json-blocking/[p].json`,
               dataRouteRegex: normalizeRegEx(
                 `^\\/_next\\/data\\/${escapedBuildId}\\/non\\-json\\-blocking\\/([^\\/]+?)\\.json$`
@@ -1839,6 +1907,7 @@ describe('Prerender', () => {
               allowHeader,
             },
             '/non-json/[p]': {
+              ...initialStaticFallbackClassification,
               dataRoute: `/_next/data/${next.buildId}/non-json/[p].json`,
               dataRouteRegex: normalizeRegEx(
                 `^\\/_next\\/data\\/${escapedBuildId}\\/non\\-json\\/([^\\/]+?)\\.json$`
@@ -1850,6 +1919,7 @@ describe('Prerender', () => {
               allowHeader,
             },
             '/user/[user]/profile': {
+              ...initialStaticFallbackClassification,
               fallback: '/user/[user]/profile.html',
               dataRoute: `/_next/data/${next.buildId}/user/[user]/profile.json`,
               dataRouteRegex: normalizeRegEx(
@@ -1862,6 +1932,7 @@ describe('Prerender', () => {
             },
 
             '/catchall/[...slug]': {
+              ...initialStaticFallbackClassification,
               fallback: '/catchall/[...slug].html',
               routeRegex: normalizeRegEx('^\\/catchall\\/(.+?)(?:\\/)?$'),
               dataRoute: `/_next/data/${next.buildId}/catchall/[...slug].json`,
@@ -2038,13 +2109,10 @@ describe('Prerender', () => {
         expect(newHtml).toMatch(/Post:.*?post-2/)
         expect(newHtml).toMatch(/Comment:.*?comment-2/)
 
-        await waitFor(2 * 1000)
-        await renderViaHTTP(next.url, route)
-
-        await check(async () => {
+        await retry(async () => {
           newHtml = await renderViaHTTP(next.url, route)
-          return newHtml !== initialHtml ? 'success' : newHtml
-        }, 'success')
+          expect(newHtml).not.toBe(initialHtml)
+        }, 10_000)
 
         expect(newHtml === initialHtml).toBe(false)
         expect(newHtml).toMatch(/Post:.*?post-2/)
@@ -2067,16 +2135,13 @@ describe('Prerender', () => {
           expect(newJson).toBe(initialJson)
         }
 
-        await waitFor(2 * 1000)
-        await renderViaHTTP(next.url, route)
-
-        await check(async () => {
+        await retry(async () => {
           const newRes = await fetchViaHTTP(next.url, route)
           expect(newRes.headers.get('Content-Length')).toBeDefined()
           expect(newRes.headers.get('ETag')).toBeDefined()
           newJson = await newRes.text()
-          return newJson !== initialJson ? 'success' : newJson
-        }, 'success')
+          expect(newJson).not.toBe(initialJson)
+        }, 10_000)
 
         expect(newJson === initialJson).toBe(false)
         expect(newJson).toMatch(/post-2/)
@@ -2094,13 +2159,10 @@ describe('Prerender', () => {
           // we can't guarantee the cache timing on deployment
           expect(newHtml).toBe(initialHtml)
         }
-        await waitFor(2 * 1000)
-        await renderViaHTTP(next.url, route)
-
-        await check(async () => {
+        await retry(async () => {
           newHtml = await renderViaHTTP(next.url, route)
-          return newHtml !== initialHtml ? 'success' : newHtml
-        }, 'success')
+          expect(newHtml).not.toBe(initialHtml)
+        }, 10_000)
 
         expect(newHtml === initialHtml).toBe(false)
         expect(newHtml).toMatch(/Post:.*?pewpew/)
@@ -2117,13 +2179,10 @@ describe('Prerender', () => {
           // we can't guarantee the cache on deploy
           expect(newJson).toBe(initialJson)
         }
-        await waitFor(2 * 1000)
-        await renderViaHTTP(next.url, route)
-
-        await check(async () => {
+        await retry(async () => {
           newJson = await renderViaHTTP(next.url, route)
-          return newJson !== initialJson ? 'success' : newJson
-        }, 'success')
+          expect(newJson).not.toBe(initialJson)
+        }, 10_000)
 
         expect(newJson === initialJson).toBe(false)
         expect(newJson).toMatch(/pewpewdata/)
@@ -2145,16 +2204,13 @@ describe('Prerender', () => {
           expect(newHtml).toBe(initialHtml)
         }
 
-        await waitFor(2 * 1000)
-        await renderViaHTTP(next.url, route)
-
-        await check(async () => {
+        await retry(async () => {
           const newRes = await fetchViaHTTP(next.url, route)
           expect(newRes.headers.get('Content-Length')).toBeDefined()
           expect(newRes.headers.get('ETag')).toBeDefined()
           newHtml = await newRes.text()
-          return newHtml !== initialHtml ? 'success' : newHtml
-        }, 'success')
+          expect(newHtml).not.toBe(initialHtml)
+        }, 10_000)
 
         expect(newHtml === initialHtml).toBe(false)
         const $new = cheerio.load(newHtml)
@@ -2174,13 +2230,10 @@ describe('Prerender', () => {
           // we can't guarantee the cache time on deploy
           expect(newJson).toBe(initialJson)
         }
-        await waitFor(2 * 1000)
-        await renderViaHTTP(next.url, route)
-
-        await check(async () => {
+        await retry(async () => {
           newJson = await renderViaHTTP(next.url, route)
-          return newJson !== initialJson ? 'success' : newJson
-        }, 'success')
+          expect(newJson).not.toBe(initialJson)
+        }, 10_000)
 
         expect(newJson === initialJson).toBe(false)
         expect(JSON.parse(newJson)).toMatchObject({
@@ -2205,7 +2258,7 @@ describe('Prerender', () => {
       })
     }
 
-    if ((global as any).isNextStart) {
+    if (isNextStart) {
       it('should of formatted build output correctly', () => {
         expect(next.cliOutput).toMatch(/○ \/normal/)
         expect(next.cliOutput).toMatch(/[├└] {3}\/blog\/\[post\]/)
@@ -2625,7 +2678,6 @@ describe('Prerender', () => {
     })
 
     it('should not have experimental undici warning', async () => {
-      await waitFor(1000)
       expect(next.cliOutput).not.toContain('option is unnecessary in Node.js')
     })
 
@@ -2633,5 +2685,5 @@ describe('Prerender', () => {
       expect(next.cliOutput).not.toContain('argument entity must be string')
     })
   }
-  runTests((global as any).isNextDev, (global as any).isNextDeploy)
+  runTests(isNextDev, isNextDeploy)
 })

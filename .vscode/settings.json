@@ -1,21 +1,15 @@
 {
-  // Formatting using Prettier by default for all languages
-  "editor.defaultFormatter": "esbenp.prettier-vscode",
-  // Formatting using Prettier for JavaScript, overrides VSCode default.
+  // Use oxfmt by default, including for JavaScript.
+  "editor.defaultFormatter": "oxc.oxc-vscode",
   "[javascript]": {
-    "editor.defaultFormatter": "esbenp.prettier-vscode"
+    "editor.defaultFormatter": "oxc.oxc-vscode"
   },
   // Formatting using Rust-Analyzer for Rust.
   "[rust]": {
     "editor.defaultFormatter": "rust-lang.rust-analyzer"
   },
-  // Linting using ESLint.
-  "eslint.validate": [
-    "javascript",
-    "javascriptreact",
-    "typescript",
-    "typescriptreact"
-  ],
+  // Oxc checks JavaScript and TypeScript. Only ESLint runs the MDX processor.
+  "eslint.validate": ["mdx"],
   "eslint.useFlatConfig": true,
   // Set Jest runMode to on-demand as otherwise it will start running all tests the first time.
   // Equivalent to deprecated option "jest.autoRun": "off"

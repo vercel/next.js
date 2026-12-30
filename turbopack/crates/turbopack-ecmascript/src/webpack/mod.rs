@@ -88,7 +88,7 @@ impl Module for WebpackModuleAsset {
 #[derive(ValueToString)]
 #[value_to_string("webpack chunk {}", self.chunk_id())]
 pub struct WebpackChunkAssetReference {
-    #[turbo_tasks(trace_ignore)]
+    #[turbo_tasks(unsafe_ignore)]
     #[bincode(with_serde)]
     pub chunk_id: Lit,
     pub runtime: ResolvedVc<WebpackRuntime>,
@@ -108,7 +108,7 @@ impl WebpackChunkAssetReference {
 
 #[turbo_tasks::value_impl]
 impl ModuleReference for WebpackChunkAssetReference {
-    #[turbo_tasks::function]
+    #[turbo_tasks::plain_function]
     async fn resolve_reference(&self) -> Result<Vc<ModuleResolveResult>> {
         let runtime = self.runtime.await?;
         Ok(match &*runtime {
@@ -157,7 +157,7 @@ pub struct WebpackEntryAssetReference {
 
 #[turbo_tasks::value_impl]
 impl ModuleReference for WebpackEntryAssetReference {
-    #[turbo_tasks::function]
+    #[turbo_tasks::plain_function]
     async fn resolve_reference(&self) -> Result<Vc<ModuleResolveResult>> {
         Ok(*ModuleResolveResult::module(ResolvedVc::upcast(
             WebpackModuleAsset::new(
@@ -191,7 +191,7 @@ pub struct WebpackRuntimeAssetReference {
 
 #[turbo_tasks::value_impl]
 impl ModuleReference for WebpackRuntimeAssetReference {
-    #[turbo_tasks::function]
+    #[turbo_tasks::plain_function]
     async fn resolve_reference(&self) -> Result<Vc<ModuleResolveResult>> {
         let origin = self.origin.into_trait_ref().await?;
         let options = origin.resolve_options();
@@ -203,11 +203,12 @@ impl ModuleReference for WebpackRuntimeAssetReference {
             ReferenceType::CommonJs(CommonJsReferenceSubType::Undefined),
             *self.request,
             options,
-        );
+        )
+        .await?;
 
         Ok(resolved
             .await?
-            .map_module(|source| async move {
+            .map_module(async |source| {
                 Ok(ModuleResolveResultItem::Module(ResolvedVc::upcast(
                     WebpackModuleAsset::new(
                         *source,

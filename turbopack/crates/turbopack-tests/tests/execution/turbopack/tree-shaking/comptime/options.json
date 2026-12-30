@@ -1,3 +1,4 @@
 {
-  "treeShakingMode": "module-fragments"
+  "moduleFragmentsEnabled": true,
+  "scopeHoisting": false
 }

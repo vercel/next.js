@@ -1,9 +1,10 @@
 use std::{fmt::Display, str::FromStr};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use bincode::{Decode, Encode};
 use turbo_rcstr::RcStr;
-use turbo_tasks::{Vc, trace::TraceRawVcs};
+use turbo_tasks::{ReadRef, Vc};
+use turbo_tasks_fs::json::parse_json_with_source_context;
 
 use crate::next_font::local::request::{
     AdjustFontFallback, NextFontLocalDeclaration, NextFontLocalRequest,
@@ -40,20 +41,42 @@ impl NextFontLocalOptions {
     pub async fn font_family(self: Vc<Self>) -> Result<RcStr> {
         Ok(self.await?.variable_name.clone())
     }
+
+    pub fn new(options: NextFontLocalOptions) -> Vc<NextFontLocalOptions> {
+        // Share one allocation between the task input and the cell.
+        Self::new_inner(ReadRef::new_owned(options))
+    }
 }
 
 #[turbo_tasks::value_impl]
 impl NextFontLocalOptions {
+    #[turbo_tasks::function(skip_cell_serialization)]
+    fn new_inner(options: ReadRef<NextFontLocalOptions>) -> Vc<NextFontLocalOptions> {
+        ReadRef::cell(options)
+    }
+
     #[turbo_tasks::function]
-    pub fn new(options: NextFontLocalOptions) -> Vc<NextFontLocalOptions> {
-        Self::cell(options)
+    pub fn from_query_map(query: RcStr) -> Result<Vc<NextFontLocalOptions>> {
+        let query_map = qstring::QString::from(query.as_str());
+
+        if query_map.len() != 1 {
+            bail!("next/font/local queries have exactly one entry");
+        }
+
+        let Some((json, _)) = query_map.into_iter().next() else {
+            bail!("Expected one entry");
+        };
+
+        Ok(NextFontLocalOptions::new(options_from_request(
+            &parse_json_with_source_context(&json)?,
+        )?))
     }
 }
 
 /// Describes an individual font file's path, weight, style, etc. Derived from
 /// the `src` field or top-level object provided by the user
 #[turbo_tasks::task_input]
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, TraceRawVcs, Encode, Decode)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Encode, Decode)]
 pub(super) struct FontDescriptor {
     pub weight: Option<FontWeight>,
     pub style: Option<RcStr>,
@@ -83,7 +106,7 @@ impl FontDescriptor {
 }
 
 #[turbo_tasks::task_input]
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, TraceRawVcs, Encode, Decode)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Encode, Decode)]
 pub(super) enum FontDescriptors {
     /// `One` is a special case when the user did not provide a `src` field and
     /// instead included font path, weight etc in the top-level object: in
@@ -94,7 +117,7 @@ pub(super) enum FontDescriptors {
 }
 
 #[turbo_tasks::task_input]
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, TraceRawVcs, Encode, Decode)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Encode, Decode)]
 pub(super) enum FontWeight {
     Variable(RcStr, RcStr),
     Fixed(RcStr),

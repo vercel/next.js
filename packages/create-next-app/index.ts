@@ -1,7 +1,5 @@
 #!/usr/bin/env node
-/* eslint-disable import/no-extraneous-dependencies */
-import { existsSync } from 'node:fs'
-import { isFolderEmpty } from './helpers/is-folder-empty'
+/* oxlint-disable import-js/no-extraneous-dependencies */
 import ciInfo from 'ci-info'
 import { Command } from 'commander'
 import Conf from 'conf'
@@ -51,9 +49,13 @@ const program = new Command(packageJson.name)
   .option('--js, --javascript', 'Initialize as a JavaScript project.')
   .option('--tailwind', 'Initialize with Tailwind CSS config. (default)')
   .option('--react-compiler', 'Initialize with React Compiler enabled.')
+  .option('--cache-components', 'Initialize with Cache Components enabled.')
   .option('--eslint', 'Initialize with ESLint config.')
   .option('--biome', 'Initialize with Biome config.')
-  .option('--app', 'Initialize as an App Router project.')
+  .option(
+    '--app',
+    'Initialize as an App Router project (default). Use --no-app for the Pages Router.'
+  )
   .option('--src-dir', "Initialize inside a 'src/' directory.")
   .option('--rspack', 'Enable Rspack as the bundler.')
   .option(
@@ -110,6 +112,14 @@ const program = new Command(packageJson.name)
     '--agents-md',
     'Include AGENTS.md to guide coding agents to write up-to-date Next.js code. (default)'
   )
+  .option(
+    '--agent-feedback',
+    'Prepare anonymized Next.js feedback for your review.'
+  )
+  .option(
+    '--no-agent-feedback',
+    'Do not prepare anonymized Next.js feedback for your review.'
+  )
   .option('--disable-git', `Skip initializing a git repository.`)
   .option('--mongodb', 'Initialize with MongoDB connection logic.')
   .action((name) => {
@@ -137,7 +147,10 @@ const packageManager: PackageManager = !!opts.useNpm
         : getPkgManager()
 
 async function run(): Promise<void> {
-  const conf = new Conf({ projectName: 'create-next-app' })
+  const conf = new Conf({
+    projectName: 'create-next-app',
+    cwd: process.env.NEXT_PRIVATE_TEST_CONFIG_DIR,
+  })
 
   if (opts.resetPreferences) {
     const { resetPreferences } = await prompts({
@@ -231,6 +244,7 @@ async function run(): Promise<void> {
    */
   let skipPrompt = ciInfo.isCI || opts.yes
   let useRecommendedDefaults = false
+  let enableAgentFeedbackByDefault = false
 
   if (!example) {
     const defaults: typeof preferences = {
@@ -239,20 +253,26 @@ async function run(): Promise<void> {
       mongodb: false,
       linter: 'eslint',
       tailwind: true,
-      app: true,
       srcDir: false,
       importAlias: '@/*',
       customizeImportAlias: false,
       empty: false,
       disableGit: false,
       reactCompiler: false,
+      cacheComponents: true,
       agentsMd: true,
     }
 
+    const recommendedDefaults = {
+      ...defaults,
+      agentFeedback: true,
+    }
+
     type DisplayConfigItem = {
-      key: keyof typeof defaults
+      key: keyof typeof defaults | 'agentFeedback'
       values?: Record<string, string>
       flags?: Record<string, string>
+      legacyFlags?: string[]
     }
 
     const displayConfig: DisplayConfigItem[] = [
@@ -264,7 +284,8 @@ async function run(): Promise<void> {
       {
         key: 'linter',
         values: { eslint: 'ESLint', biome: 'Biome', none: 'None' },
-        flags: { eslint: '--eslint', biome: '--biome', none: '--no-eslint' },
+        flags: { eslint: '--eslint', biome: '--biome', none: '--no-linter' },
+        legacyFlags: ['--no-eslint'],
       },
       {
         key: 'reactCompiler',
@@ -282,21 +303,19 @@ async function run(): Promise<void> {
         flags: { true: '--src-dir', false: '--no-src-dir' },
       },
       {
-        key: 'app',
-        values: { true: 'App Router', false: 'Pages Router' },
-        flags: { true: '--app', false: '--no-app' },
+        key: 'cacheComponents',
+        values: { true: 'Cache Components', false: 'No Cache Components' },
+        flags: { true: '--cache-components', false: '--no-cache-components' },
       },
       {
         key: 'agentsMd',
         values: { true: 'AGENTS.md', false: 'No AGENTS.md' },
         flags: { true: '--agents-md', false: '--no-agents-md' },
       },
-      { key: 'linter', values: { eslint: 'ESLint', biome: 'Biome' } },
-      { key: 'reactCompiler', values: { true: 'React Compiler' } },
-      { key: 'tailwind', values: { true: 'Tailwind CSS' } },
-      { key: 'srcDir', values: { true: 'src/ dir' } },
-      { key: 'app', values: { true: 'App Router', false: 'Pages Router' } },
-      { key: 'mongodb', values: { true: 'MongoDB', false: '' } },
+      {
+        key: 'agentFeedback',
+        values: { true: 'Agent feedback', false: 'No agent feedback' },
+      },
     ]
 
     // Helper to format settings for display based on displayConfig
@@ -329,6 +348,8 @@ async function run(): Promise<void> {
     // --typescript --tailwind --app and expect the rest to use sensible defaults
     // without entering interactive mode.
     const hasProvidedOptions = process.argv.some((arg) => arg.startsWith('--'))
+    const shouldPromptForAgentFeedback =
+      !ciInfo.isCI && !opts.yes && !hasProvidedOptions
 
     if (!skipPrompt && hasProvidedOptions) {
       skipPrompt = true
@@ -347,7 +368,7 @@ async function run(): Promise<void> {
         {
           title: 'Yes, use recommended defaults',
           value: 'recommended',
-          description: formatSettingsDescription(defaults),
+          description: formatSettingsDescription(recommendedDefaults),
         },
         {
           title: 'No, customize settings',
@@ -384,6 +405,7 @@ async function run(): Promise<void> {
 
       if (setupChoice === 'recommended') {
         useRecommendedDefaults = true
+        enableAgentFeedbackByDefault = recommendedDefaults.agentFeedback
         skipPrompt = true
       } else if (setupChoice === 'reuse') {
         skipPrompt = true
@@ -589,22 +611,34 @@ async function run(): Promise<void> {
       }
     }
 
+    // New projects always use the App Router. Saved preferences from older
+    // versions are ignored; only an explicit --no-app opts out.
     if (!opts.app && !args.includes('--no-app') && !opts.api) {
+      opts.app = true
+    }
+
+    // Cache Components is an App Router feature, so only offer it when the App
+    // Router is in use, including API-only projects.
+    if (
+      (opts.app || opts.api) &&
+      !opts.cacheComponents &&
+      !args.includes('--no-cache-components')
+    ) {
       if (skipPrompt) {
-        opts.app = getPrefOrDefault('app')
+        opts.cacheComponents = getPrefOrDefault('cacheComponents')
       } else {
-        const styledAppDir = blue('App Router')
-        const { app } = await prompts({
+        const styledCacheComponents = blue('Cache Components')
+        const { cacheComponents } = await prompts({
           onState: onPromptState,
           type: 'toggle',
-          name: 'app',
-          message: `Would you like to use ${styledAppDir}? (recommended)`,
-          initial: getPrefOrDefault('app'),
+          name: 'cacheComponents',
+          message: `Would you like to use ${styledCacheComponents}?`,
+          initial: getPrefOrDefault('cacheComponents'),
           active: 'Yes',
           inactive: 'No',
         })
-        opts.app = Boolean(app)
-        preferences.app = Boolean(app)
+        opts.cacheComponents = Boolean(cacheComponents)
+        preferences.cacheComponents = Boolean(cacheComponents)
       }
     }
 
@@ -662,8 +696,7 @@ async function run(): Promise<void> {
           {
             type: 'toggle',
             name: 'agentsMd',
-            message:
-              'Would you like to include AGENTS.md to guide coding agents to write up-to-date Next.js code?',
+            message: `Would you like to include ${blue('AGENTS.md')} to guide coding agents to write up-to-date Next.js code?`,
             initial: getPrefOrDefault('agentsMd'),
             active: 'Yes',
             inactive: 'No',
@@ -680,6 +713,34 @@ async function run(): Promise<void> {
       }
     }
 
+    if (opts.agentFeedback === false) {
+      opts.agentFeedback = false
+    } else if (!opts.agentFeedback) {
+      if (enableAgentFeedbackByDefault) {
+        opts.agentFeedback = true
+      } else if (shouldPromptForAgentFeedback) {
+        const { agentFeedback } = await prompts(
+          {
+            type: 'toggle',
+            name: 'agentFeedback',
+            message: `Would you like to help improve Next.js by letting agents prepare ${blue('anonymized feedback')} for your review as you code? (Disable anytime with \`agentFeedback: false\`.)`,
+            initial: true,
+            active: 'Yes',
+            inactive: 'No',
+          },
+          {
+            onCancel: () => {
+              console.error('Exiting.')
+              process.exit(1)
+            },
+          }
+        )
+        opts.agentFeedback = Boolean(agentFeedback)
+      } else {
+        opts.agentFeedback = false
+      }
+    }
+
     // When prompts were skipped because flags were provided, print the
     // defaults that were assumed so agents and users know what to override.
     if (hasProvidedOptions && useRecommendedDefaults) {
@@ -689,8 +750,12 @@ async function run(): Promise<void> {
         if (!config.flags || !config.values) continue
 
         // Skip options the user already specified explicitly
+        const explicitFlags = [
+          ...Object.values(config.flags),
+          ...(config.legacyFlags ?? []),
+        ]
         const wasExplicit = process.argv.some((arg) =>
-          Object.values(config.flags!).includes(arg)
+          explicitFlags.includes(arg)
         )
         if (wasExplicit) continue
 
@@ -709,6 +774,15 @@ async function run(): Promise<void> {
 
         const altText = alts.length > 0 ? ` (use ${alts.join(', ')})` : ''
         lines.push(`  ${flag.padEnd(24)}${label}${altText}`)
+      }
+
+      const hasAgentFeedback = process.argv.some(
+        (arg) => arg === '--agent-feedback' || arg === '--no-agent-feedback'
+      )
+      if (!hasAgentFeedback) {
+        lines.push(
+          `  ${'--no-agent-feedback'.padEnd(24)}No agent feedback (use --agent-feedback for Agent feedback)`
+        )
       }
 
       // Import alias is not a boolean toggle, handle separately
@@ -753,7 +827,9 @@ async function run(): Promise<void> {
       bundler,
       disableGit: opts.disableGit,
       reactCompiler: opts.reactCompiler,
+      cacheComponents: opts.cacheComponents,
       agentsMd: opts.agentsMd,
+      agentFeedback: opts.agentFeedback,
     })
   } catch (reason) {
     if (!(reason instanceof DownloadError)) {
@@ -789,7 +865,9 @@ async function run(): Promise<void> {
       bundler,
       disableGit: opts.disableGit,
       reactCompiler: opts.reactCompiler,
+      cacheComponents: opts.cacheComponents,
       agentsMd: opts.agentsMd,
+      agentFeedback: opts.agentFeedback,
     })
   }
   conf.set('preferences', preferences)
@@ -828,7 +906,6 @@ async function notifyUpdate(): Promise<void> {
           '\n'
       )
     }
-    process.exit(0)
   } catch {
     // ignore error
   }
@@ -850,4 +927,9 @@ async function exit(reason: { command?: string }) {
   process.exit(1)
 }
 
-run().then(notifyUpdate).catch(exit)
+run()
+  .then(async () => {
+    await notifyUpdate()
+    process.exit(0)
+  })
+  .catch(exit)

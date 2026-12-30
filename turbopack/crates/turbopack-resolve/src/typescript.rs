@@ -4,7 +4,7 @@ use anyhow::Result;
 use async_trait::async_trait;
 use serde_json::Value as JsonValue;
 use turbo_rcstr::{RcStr, rcstr};
-use turbo_tasks::{FxIndexMap, ResolvedVc, ValueDefault, Vc, fxindexset};
+use turbo_tasks::{FxIndexMap, ResolvedVc, ValueDefault, Vc};
 use turbo_tasks_fs::{FileContent, FileJsonContent, FileSystemPath, FileSystemPathOption};
 use turbopack_core::{
     asset::Asset,
@@ -14,7 +14,7 @@ use turbopack_core::{
     reference_type::{ReferenceType, TypeScriptReferenceSubType},
     resolve::{
         AliasPattern, ModuleResolveResult, RequestKey, ResolveErrorMode,
-        error::handle_resolve_error,
+        error::handle_resolve_result,
         node::node_cjs_resolve_options,
         options::{
             ConditionValue, ImportMap, ImportMapping, ResolveIntoPackage, ResolveModules,
@@ -112,7 +112,7 @@ pub async fn read_tsconfigs(
 }
 
 /// Resolves tsconfig files according to TS's implementation:
-/// https://github.com/microsoft/TypeScript/blob/611a912d/src/compiler/commandLineParser.ts#L3294-L3326
+/// <https://github.com/microsoft/TypeScript/blob/611a912d/src/compiler/commandLineParser.ts#L3294-L3326>
 #[tracing::instrument(skip_all)]
 async fn resolve_extends(
     tsconfig: Vc<Box<dyn Source>>,
@@ -148,18 +148,18 @@ async fn resolve_extends(
         Request::Empty => {
             let request = Request::parse_string(rcstr!("./tsconfig"));
             Ok(resolve(parent_dir,
-                ReferenceType::TypeScript(TypeScriptReferenceSubType::Undefined), request, resolve_options).await?.first_source())
+                ReferenceType::TypeScript(TypeScriptReferenceSubType::Undefined), request, resolve_options).await?.await?.first_source())
         }
 
         // All other types are treated as module imports, and potentially joined with
         // "tsconfig.json". This includes "relative" imports like '.' and '..'.
         _ => {
-            let result = resolve(parent_dir.clone(), ReferenceType::TypeScript(TypeScriptReferenceSubType::Undefined), request, resolve_options).await?;
+            let result = resolve(parent_dir.clone(), ReferenceType::TypeScript(TypeScriptReferenceSubType::Undefined), request, resolve_options).await?.await?;
             if let Some(source) = result.first_source() {
                 return Ok(Some(source));
             }
             let request = Request::parse_string(format!("{extends}/tsconfig").into());
-            Ok(resolve(parent_dir, ReferenceType::TypeScript(TypeScriptReferenceSubType::Undefined), request, resolve_options).await?.first_source())
+            Ok(resolve(parent_dir, ReferenceType::TypeScript(TypeScriptReferenceSubType::Undefined), request, resolve_options).await?.await?.first_source())
         }
     }
 }
@@ -176,6 +176,7 @@ async fn resolve_extends_rooted_or_relative(
         request,
         resolve_options,
     )
+    .await?
     .await?;
 
     let mut result = result.first_source();
@@ -191,6 +192,7 @@ async fn resolve_extends_rooted_or_relative(
             request,
             resolve_options,
         )
+        .await?
         .await?
         .first_source();
     }
@@ -246,7 +248,7 @@ pub async fn tsconfig_resolve_options(
     let configs = read_tsconfigs(
         tsconfig.read(),
         ResolvedVc::upcast(FileSource::new(tsconfig.clone()).to_resolved().await?),
-        node_cjs_resolve_options(tsconfig.root().owned().await?),
+        node_cjs_resolve_options(),
     )
     .await?;
 
@@ -368,7 +370,7 @@ pub async fn apply_tsconfig_resolve_options(
             ResolveModules::Path {
                 dir: base_url.clone(),
                 // tsconfig basepath doesn't apply to json requests
-                excluded_extensions: ResolvedVc::cell(fxindexset![rcstr!(".json")]),
+                excluded_extensions: ResolvedVc::cell(std::iter::once(rcstr!(".json")).collect()),
             },
         );
     }
@@ -427,9 +429,10 @@ pub async fn type_resolve(
             ReferenceType::TypeScript(TypeScriptReferenceSubType::Undefined),
             request,
             options,
-        );
+        )
+        .await?;
         if !result1.await?.is_unresolvable() {
-            result1
+            Ok(result1)
         } else {
             resolve(
                 context_path,
@@ -437,6 +440,7 @@ pub async fn type_resolve(
                 types_request,
                 options,
             )
+            .await
         }
     } else {
         resolve(
@@ -445,13 +449,18 @@ pub async fn type_resolve(
             request,
             options,
         )
+        .await
     };
-    let result = as_typings_result(
-        origin_ref
-            .asset_context()
-            .process_resolve_result(result, ty.clone()),
-    );
-    handle_resolve_error(
+    // A failed resolve is reported by `handle_resolve_result` below, so it isn't propagated with
+    // `?` above.
+    let result = result.map(|result| {
+        as_typings_result(
+            origin_ref
+                .asset_context()
+                .process_resolve_result(result, ty.clone()),
+        )
+    });
+    handle_resolve_result(
         result,
         ty,
         origin_ref.origin_path(),

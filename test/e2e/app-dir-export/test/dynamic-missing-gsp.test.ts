@@ -1,14 +1,16 @@
 import { isNextDev } from 'e2e-utils'
 import { runTests } from './utils'
 
+// These cases patch fixture files and manually run local builds.
+// @force-gate !deploy
 describe('app dir - with output export - dynamic missing gsp', () => {
   describe('should error when dynamic route is missing generateStaticParams', () => {
     runTests({
       dynamicPage: 'undefined',
       generateStaticParamsOpt: 'set noop',
       expectedErrMsg: isNextDev
-        ? 'Page "/another/[slug]/page" is missing exported function "generateStaticParams()", which is required with "output: export" config.'
-        : 'Page "/another/[slug]" is missing "generateStaticParams()" so it cannot be used with "output: export" config.',
+        ? 'Page "/another/[slug]/page" is missing exported function "generateStaticParams()", which is required with "output: export" config. See more info here: https://nextjs.org/docs/messages/generate-static-params'
+        : 'Page "/another/[slug]" is missing "generateStaticParams()" so it cannot be used with "output: export" config. See more info here: https://nextjs.org/docs/messages/generate-static-params',
     })
   })
 

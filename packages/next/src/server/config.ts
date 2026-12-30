@@ -1,4 +1,5 @@
 import { existsSync } from 'fs'
+import { createRequire } from 'module'
 import { basename, extname, join, relative, isAbsolute, resolve } from 'path'
 import { pathToFileURL } from 'url'
 import findUp from 'next/dist/compiled/find-up'
@@ -11,6 +12,8 @@ import {
   PHASE_EXPORT,
   PHASE_PRODUCTION_BUILD,
   PHASE_PRODUCTION_SERVER,
+  PHASE_INFO,
+  PHASE_TEST,
   type PHASE_TYPE,
 } from '../shared/lib/constants'
 import {
@@ -33,6 +36,7 @@ import { flushTelemetry } from '../telemetry/flush-telemetry'
 import {
   findRootDirAndLockFiles,
   warnDuplicatedLockFiles,
+  warnRootBoundary,
 } from '../lib/find-root'
 import { setHttpClientAndAgentOptions } from './setup-http-agent-env'
 import { pathHasPrefix } from '../shared/lib/router/utils/path-has-prefix'
@@ -42,24 +46,65 @@ import type { ZodError } from 'next/dist/compiled/zod'
 import { hasNextSupport } from '../server/ci-info'
 import { transpileConfig } from '../build/next-config-ts/transpile-config'
 import { dset } from '../shared/lib/dset'
-import { normalizeZodErrors } from '../shared/lib/zod'
+import { cloneObject } from './lib/clone-object'
+import { deepFreeze, deepFreezePlainValues } from '../shared/lib/deep-freeze'
 import { HTML_LIMITED_BOT_UA_RE_STRING } from '../shared/lib/router/utils/is-bot'
 import { findDir } from '../lib/find-pages-dir'
+import { INFINITE_CACHE } from '../lib/constants'
+import { validateAndNormalizeCacheLifeProfile } from './use-cache/cache-life-profile'
 import { resolveCacheHandlerPathToFilesystem } from '../lib/format-dynamic-import-path'
 import { interopDefault } from '../lib/interop-default'
 import { djb2Hash } from '../shared/lib/hash'
-import type { NextAdapter } from '../build/adapter/build-complete'
+import { loadAdapter } from '../build/adapter/load-adapter'
 import { HardDeprecatedConfigError } from '../shared/lib/errors/hard-deprecated-config-error'
+import { isStableBuild } from '../shared/lib/errors/canary-only-config-error'
 import { NextInstanceErrorState } from './mcp/tools/next-instance-error-state'
 import { Bundler } from '../lib/bundler'
-import type { MemoryEvictionMode } from '../build/swc/types'
+import type { MemoryEvictionMode, TurbopackGcOptions } from '../build/swc/types'
+import { hrtimeBigIntDurationToString } from '../build/duration-to-string'
 
 export { normalizeConfig } from './config-shared'
+import { verifyDistDir } from '../lib/dist-dir'
+import { NSIO_OUTPUT_MIME_TYPES } from '../shared/lib/image-optimizer-constants'
 export type { DomainLocale, NextConfig } from './config-shared'
+
+const REACT_18_DEPRECATION_WARNING =
+  'React 18 support is deprecated in Next.js 16 and will be removed in Next.js 17. Please upgrade to React 19. Learn more: https://nextjs.org/docs/messages/react-version'
+
+function getInstalledPackageVersion(dir: string, name: 'react' | 'react-dom') {
+  try {
+    const projectRequire = createRequire(join(dir, 'package.json'))
+    return (projectRequire(name) as { version?: string }).version
+  } catch {
+    return undefined
+  }
+}
+
+function warnIfReact18IsInstalled(
+  phase: PHASE_TYPE,
+  dir: string,
+  silent: boolean | undefined
+) {
+  if (
+    silent !== false ||
+    (phase !== PHASE_DEVELOPMENT_SERVER && phase !== PHASE_PRODUCTION_BUILD)
+  ) {
+    return
+  }
+
+  const reactVersion = getInstalledPackageVersion(dir, 'react')
+  const reactDomVersion = getInstalledPackageVersion(dir, 'react-dom')
+
+  if (reactVersion?.startsWith('18.') || reactDomVersion?.startsWith('18.')) {
+    Log.warnOnce(REACT_18_DEPRECATION_WARNING)
+  }
+}
 
 function normalizeNextConfigZodErrors(
   error: ZodError<NextConfig>
 ): [warnings: string[], fatalErrors: string[]] {
+  const { normalizeZodErrors } =
+    require('../shared/lib/zod') as typeof import('../shared/lib/zod')
   const warnings: string[] = []
   const fatalErrors: string[] = []
   const issues = normalizeZodErrors(error)
@@ -95,7 +140,7 @@ function normalizeNextConfigZodErrors(
         message +=
           '\n`experimental.dynamicIO` has been replaced by `cacheComponents`. Please update your next.config file accordingly.'
         message +=
-          '\nLearn more: https://nextjs.org/docs/app/api-reference/config/next-config-js/cacheComponents'
+          '\nLearn more: https://nextjs.org/docs/app/guides/migrating-to-cache-components'
       }
     }
 
@@ -109,11 +154,50 @@ function normalizeNextConfigZodErrors(
   return [warnings, fatalErrors]
 }
 
+// Infinity means "never", but turns into null when serialized as JSON (e.g.
+// for build workers or the prerender manifest), unlike INFINITE_CACHE.
+function normalizeInfiniteDuration(
+  value: number | undefined,
+  name: string
+): number | undefined {
+  if (value === undefined || Number.isFinite(value)) {
+    return value
+  }
+  if (value === Infinity) {
+    return INFINITE_CACHE
+  }
+  throw new Error(
+    `Invalid "${name}" provided, expected a finite number of seconds or Infinity, received ${value}`
+  )
+}
+
+function createConfigWarningLogger(phase: PHASE_TYPE, silent: boolean) {
+  function record(message: string) {
+    if (phase === PHASE_DEVELOPMENT_SERVER && !silent) {
+      NextInstanceErrorState.nextConfigWarnings.add(message)
+    }
+  }
+
+  return {
+    warn(message: string) {
+      record(message)
+      Log.warn(message)
+    },
+    warnOnce(message: string) {
+      record(message)
+      Log.warnOnce(message)
+    },
+  }
+}
+
+type ConfigWarningLogger = ReturnType<typeof createConfigWarningLogger>
+
 export function warnOptionHasBeenDeprecated(
   config: NextConfig,
   nestedPropertyKey: string,
   reason: string,
-  silent: boolean
+  silent: boolean,
+  warnOnce = Log.warnOnce
 ): boolean {
   let hasWarned = false
   if (!silent) {
@@ -121,7 +205,11 @@ export function warnOptionHasBeenDeprecated(
     let found = true
     const nestedPropertyKeys = nestedPropertyKey.split('.')
     for (const key of nestedPropertyKeys) {
+      // TODO(as-any): pre-existing cast, not yet reviewed
+      // eslint-disable-next-line @next/internal/no-as-any
       if ((current as any)[key] !== undefined) {
+        // TODO(as-any): pre-existing cast, not yet reviewed
+        // eslint-disable-next-line @next/internal/no-as-any
         current = (current as any)[key]
       } else {
         found = false
@@ -129,7 +217,7 @@ export function warnOptionHasBeenDeprecated(
       }
     }
     if (found) {
-      Log.warnOnce(reason)
+      warnOnce(reason)
       hasWarned = true
     }
   }
@@ -140,59 +228,68 @@ function checkDeprecations(
   userConfig: NextConfig,
   configFileName: string,
   silent: boolean,
-  dir: string
+  dir: string,
+  warnOnce: ConfigWarningLogger['warnOnce']
 ) {
   warnOptionHasBeenDeprecated(
     userConfig,
     'experimental.middlewarePrefetch',
     `\`experimental.middlewarePrefetch\` is deprecated. Please use \`experimental.proxyPrefetch\` instead in ${configFileName}.`,
-    silent
+    silent,
+    warnOnce
   )
   warnOptionHasBeenDeprecated(
     userConfig,
     'experimental.middlewareClientMaxBodySize',
     `\`experimental.middlewareClientMaxBodySize\` is deprecated. Please use \`experimental.proxyClientMaxBodySize\` instead in ${configFileName}.`,
-    silent
+    silent,
+    warnOnce
   )
   warnOptionHasBeenDeprecated(
     userConfig,
     'experimental.externalMiddlewareRewritesResolve',
     `\`experimental.externalMiddlewareRewritesResolve\` is deprecated. Please use \`experimental.externalProxyRewritesResolve\` instead in ${configFileName}.`,
-    silent
+    silent,
+    warnOnce
   )
   warnOptionHasBeenDeprecated(
     userConfig,
     'skipMiddlewareUrlNormalize',
     `\`skipMiddlewareUrlNormalize\` is deprecated. Please use \`skipProxyUrlNormalize\` instead in ${configFileName}.`,
-    silent
+    silent,
+    warnOnce
   )
 
   warnOptionHasBeenDeprecated(
     userConfig,
     'experimental.instrumentationHook',
     `\`experimental.instrumentationHook\` is no longer needed, because \`instrumentation.js\` is available by default. You can remove it from ${configFileName}.`,
-    silent
+    silent,
+    warnOnce
   )
 
   warnOptionHasBeenDeprecated(
     userConfig,
     'experimental.after',
     `\`experimental.after\` is no longer needed, because \`after\` is available by default. You can remove it from ${configFileName}.`,
-    silent
+    silent,
+    warnOnce
   )
 
   warnOptionHasBeenDeprecated(
     userConfig,
     'experimental.rootParams',
     `\`experimental.rootParams\` is no longer needed, because \`next/root-params\` is available by default. You can remove it from ${configFileName}.`,
-    silent
+    silent,
+    warnOnce
   )
 
   warnOptionHasBeenDeprecated(
     userConfig,
     'eslint',
     `\`eslint\` configuration in ${configFileName} is no longer supported. See more info here: https://nextjs.org/docs/app/api-reference/cli/next#next-lint-options`,
-    silent
+    silent,
+    warnOnce
   )
 
   if (userConfig.images?.domains?.length) {
@@ -200,7 +297,8 @@ function checkDeprecations(
       userConfig,
       'images.domains',
       `\`images.domains\` is deprecated in favor of \`images.remotePatterns\`. Please update ${configFileName} to protect your application from malicious users.`,
-      silent
+      silent,
+      warnOnce
     )
   }
 
@@ -212,7 +310,8 @@ function checkDeprecations(
         userConfig,
         'i18n',
         `i18n configuration in ${configFileName} is unsupported in App Router.\nLearn more about internationalization in App Router: https://nextjs.org/docs/app/building-your-application/routing/internationalization`,
-        silent
+        silent,
+        warnOnce
       )
     }
   }
@@ -223,7 +322,8 @@ function checkDeprecations(
       userConfig,
       'experimental.browserDebugInfoInTerminal',
       `\`experimental.browserDebugInfoInTerminal\` has been moved to \`logging.browserToTerminal\`. Please update your ${configFileName} file accordingly.`,
-      silent
+      silent,
+      warnOnce
     )
   }
 }
@@ -233,11 +333,12 @@ export function warnOptionHasBeenMovedOutOfExperimental(
   oldExperimentalKey: string,
   newKey: string,
   configFileName: string,
-  silent: boolean
+  silent: boolean,
+  warn = Log.warn
 ) {
   if (config.experimental && oldExperimentalKey in config.experimental) {
     if (!silent) {
-      Log.warn(
+      warn(
         `\`experimental.${oldExperimentalKey}\` has been moved to \`${newKey}\`. ` +
           `Please update your ${configFileName} file accordingly.`
       )
@@ -247,9 +348,15 @@ export function warnOptionHasBeenMovedOutOfExperimental(
     const newKeys = newKey.split('.')
     while (newKeys.length > 1) {
       const key = newKeys.shift()!
+      // TODO(as-any): pre-existing cast, not yet reviewed
+      // eslint-disable-next-line @next/internal/no-as-any
       ;(current as any)[key] = (current as any)[key] || {}
+      // TODO(as-any): pre-existing cast, not yet reviewed
+      // eslint-disable-next-line @next/internal/no-as-any
       current = (current as any)[key]
     }
+    // TODO(as-any): pre-existing cast, not yet reviewed
+    // eslint-disable-next-line @next/internal/no-as-any
     ;(current as any)[newKeys.shift()!] = (config.experimental as any)[
       oldExperimentalKey
     ]
@@ -264,7 +371,8 @@ function warnCustomizedOption(
   defaultValue: any,
   customMessage: string,
   configFileName: string,
-  silent: boolean
+  silent: boolean,
+  warn: ConfigWarningLogger['warn']
 ) {
   const segs = key.split('.')
   let current = config
@@ -274,11 +382,13 @@ function warnCustomizedOption(
     if (!(seg in current)) {
       return
     }
+    // TODO(as-any): pre-existing cast, not yet reviewed
+    // eslint-disable-next-line @next/internal/no-as-any
     current = (current as any)[seg]
   }
 
   if (!silent && current !== defaultValue) {
-    Log.warn(
+    warn(
       `The "${key}" option has been modified. ${customMessage ? customMessage + '. ' : ''}It should be removed from your ${configFileName}.`
     )
   }
@@ -296,23 +406,37 @@ function assignDefaultsAndValidate(
   dir: string,
   userConfig: NextConfig & { configFileName: string },
   silent: boolean,
-  phase: PHASE_TYPE
+  phase: PHASE_TYPE,
+  configLog: ConfigWarningLogger,
+  { skipBundlerValidation = false } = {}
 ): NextConfigComplete {
   const configFileName = userConfig.configFileName
+  // TODO(as-any): pre-existing cast, not yet reviewed
+  // eslint-disable-next-line @next/internal/no-as-any
   if (typeof (userConfig as any).exportTrailingSlash !== 'undefined') {
     if (!silent) {
-      Log.warn(
+      configLog.warn(
         `The "exportTrailingSlash" option has been renamed to "trailingSlash". Please update your ${configFileName}.`
       )
     }
     if (typeof userConfig.trailingSlash === 'undefined') {
+      // TODO(as-any): pre-existing cast, not yet reviewed
+      // eslint-disable-next-line @next/internal/no-as-any
       userConfig.trailingSlash = (userConfig as any).exportTrailingSlash
     }
+    // TODO(as-any): pre-existing cast, not yet reviewed
+    // eslint-disable-next-line @next/internal/no-as-any
     delete (userConfig as any).exportTrailingSlash
   }
 
+  // Normalization below writes into nested objects such as `images`. Merge from
+  // a copy so those writes never reach the shared module-level defaults.
+  const defaults = cloneObject(defaultConfig)
+
   const config = Object.keys(userConfig).reduce<{ [key: string]: any }>(
     (currentConfig, key) => {
+      // TODO(as-any): pre-existing cast, not yet reviewed
+      // eslint-disable-next-line @next/internal/no-as-any
       const value = (userConfig as any)[key]
 
       if (value === undefined || value === null) {
@@ -327,13 +451,6 @@ function assignDefaultsAndValidate(
         }
         const userDistDir = value.trim()
 
-        // don't allow public as the distDir as this is a reserved folder for
-        // public files
-        if (userDistDir === 'public') {
-          throw new Error(
-            `The 'public' directory is reserved in Next.js and can not be set as the 'distDir'. https://nextjs.org/docs/messages/can-not-output-to-public`
-          )
-        }
         // make sure distDir isn't an empty string as it can result in the provided
         // directory being deleted in development mode
         if (userDistDir.length === 0) {
@@ -365,7 +482,7 @@ function assignDefaultsAndValidate(
         })
       }
 
-      const defaultValue = (defaultConfig as Record<string, unknown>)[key]
+      const defaultValue = (defaults as Record<string, unknown>)[key]
 
       if (
         !!value &&
@@ -392,12 +509,39 @@ function assignDefaultsAndValidate(
   ) as NextConfig & { configFileName: string }
 
   const result = {
-    ...defaultConfig,
+    ...defaults,
     ...config,
     experimental: {
-      ...defaultConfig.experimental,
+      ...defaults.experimental,
       ...config.experimental,
     },
+  }
+
+  // Copy so a push in `modifyConfig` can't change the shared default or a
+  // cached user config.
+  result.instrumentationInject = [...(result.instrumentationInject ?? [])]
+  result.instrumentationClientInject = [
+    ...(result.instrumentationClientInject ?? []),
+  ]
+
+  result.experimental.strictRouteMatching =
+    !result.deprecated.looseRouteMatching
+
+  // Pruning assumes that children only exists when it is backed by an
+  // ordinary route branch. Restoring the legacy implicit children slot must
+  // therefore also restore the legacy matcher behavior.
+  if (!result.experimental.explicitParallelRouteChildren) {
+    result.experimental.strictRouteMatching = false
+  }
+
+  if (result.experimental.goRoutes) {
+    // Go handlers always execute dynamically, so they cannot be prerendered
+    // into static export files. Standalone output copies their executables.
+    if (result.output === 'export') {
+      throw new Error(
+        '`route.go` and `proxy.go` do not support `output: "export"`'
+      )
+    }
   }
 
   // Normalize prefetchInlining: true | { maxSize?, maxBundleSize? } into a
@@ -423,22 +567,49 @@ function assignDefaultsAndValidate(
     result.experimental.trustHostHeader = true
   }
 
+  // Seed new git worktrees' Turbopack cache by default on canary to get
+  // dogfooding before it is enabled for stable releases. An explicit value
+  // always wins.
+  result.experimental.turbopackSeedCacheFromWorktree ??= !isStableBuild()
+
   // Normalize the user-facing `turbopackMemoryEviction` (`false | 'full' |
-  // undefined`) into the `turbopackMemoryEvictionMode` enum expected by napi
-  // (`'off' | 'full'`).
-  let turbopackMemoryEvictionMode: 'off' | 'full'
-  if (result.experimental.turbopackMemoryEviction === false) {
-    turbopackMemoryEvictionMode = 'off'
-  } else if (result.experimental.turbopackMemoryEviction === 'full') {
-    turbopackMemoryEvictionMode = 'full'
-  } else {
-    // Not set by the user: fall back to the env var if present, otherwise 'off'.
-    const rawEnv = process.env.TURBO_ENGINE_EVICT_AFTER_SNAPSHOT
-    turbopackMemoryEvictionMode =
-      rawEnv == null || rawEnv === '1' || rawEnv === 'true' ? 'full' : 'off'
+  // 'auto' | undefined`) into the `turbopackMemoryEvictionMode` enum expected by
+  // napi (`'off' | 'full' | 'auto'`).
+  let turbopackMemoryEvictionMode: 'off' | 'full' | 'auto'
+
+  switch (result.experimental.turbopackMemoryEviction) {
+    case false:
+      turbopackMemoryEvictionMode = 'off'
+      break
+    case 'full':
+    case 'auto':
+      turbopackMemoryEvictionMode = result.experimental.turbopackMemoryEviction
+      break
+    case undefined:
+    default:
+      // Not set by the user, or an invalid value, use the default.
+      turbopackMemoryEvictionMode = 'auto'
   }
   ;(result as NextConfigComplete).experimental.turbopackMemoryEvictionMode =
     turbopackMemoryEvictionMode as MemoryEvictionMode
+
+  // Normalize the user-facing `turbopackGc` (`boolean | { minProgressMs?,
+  // rootTtlMs? } | undefined`) into the object napi expects
+  const turbopackGc = result.experimental.turbopackGc
+  let turbopackGcOptions: TurbopackGcOptions | undefined
+  if (typeof turbopackGc === 'boolean') {
+    turbopackGcOptions = turbopackGc ? {} : undefined
+  } else if (typeof turbopackGc === 'object' && turbopackGc !== null) {
+    turbopackGcOptions = {
+      minProgressMs: turbopackGc.minProgressMs,
+      rootTtlMs: turbopackGc.rootTtlMs,
+    }
+  } else {
+    // Not set by the user: enabled by default with the default timings.
+    turbopackGcOptions = {}
+  }
+  ;(result as NextConfigComplete).experimental.turbopackGcOptions =
+    turbopackGcOptions
 
   // Normalize experimental.browserDebugInfoInTerminal to logging.browserToTerminal
   if (
@@ -474,6 +645,7 @@ function assignDefaultsAndValidate(
 
   // Validate sassOptions.functions is not used with Turbopack
   if (
+    !skipBundlerValidation &&
     process.env.TURBOPACK &&
     result.sassOptions &&
     'functions' in result.sassOptions
@@ -485,42 +657,58 @@ function assignDefaultsAndValidate(
     )
   }
 
-  // Validate experimental.cssChunking compatibility with the active bundler. Graph mode is
-  // Turbopack-only; strict mode and `false` (single-chunk-per-module) are webpack-only.
-  // Only validate during build/dev — `next start` doesn't pick a bundler and would otherwise
-  // see `process.env.TURBOPACK` unset and reject a valid `cssChunking: "graph"` config.
-  if (phase !== PHASE_PRODUCTION_SERVER) {
-    const cssChunkingValue = result.experimental.cssChunking
-    const cssChunkingMode = resolveCssChunkingMode(cssChunkingValue)
-    if (cssChunkingMode === 'graph' && !process.env.TURBOPACK) {
-      throw new Error(
-        `\`experimental.cssChunking: "graph"\` is only supported with Turbopack. ` +
-          `Please remove the option or run Next.js with Turbopack in ${configFileName}.`
-      )
-    }
-    if (cssChunkingMode === 'strict' && process.env.TURBOPACK) {
-      throw new Error(
-        `\`experimental.cssChunking: "strict"\` is only supported with webpack. ` +
-          `Please remove the option or run Next.js with webpack in ${configFileName}.`
-      )
-    }
-    // Only error when `false` was set explicitly. `undefined` (the default) also resolves to
-    // `'off'` but that's the implicit default and must not error on Turbopack.
-    if (cssChunkingValue === false && process.env.TURBOPACK) {
-      throw new Error(
-        `\`experimental.cssChunking: false\` is only supported with webpack. ` +
-          `Please remove the option or run Next.js with webpack in ${configFileName}.`
-      )
-    }
+  // Build and development phases validate bundler-specific options. Server,
+  // info, and test phases do not select a bundler. They must accept
+  // configuration from either bundler. `loadDistDirForDevServer` skips these
+  // checks too, because it doesn't know which bundler the dev server uses.
+  if (
+    phase !== PHASE_PRODUCTION_SERVER &&
+    phase !== PHASE_INFO &&
+    phase !== PHASE_TEST
+  ) {
+    if (!skipBundlerValidation) {
+      if (
+        result.experimental.useCacheStaticRootParamTracking &&
+        !process.env.TURBOPACK
+      ) {
+        throw new Error(
+          `\`experimental.useCacheStaticRootParamTracking: true\` is only supported with Turbopack. ` +
+            `Please remove the option or run Next.js with Turbopack in ${configFileName}.`
+        )
+      }
 
-    if (
-      result.experimental.turbopackRustReactCompiler &&
-      !process.env.TURBOPACK
-    ) {
-      throw new Error(
-        `\`experimental.turbopackRustReactCompiler\` is only supported with Turbopack. ` +
-          `Please remove the option or run Next.js with Turbopack in ${configFileName}.`
-      )
+      const cssChunkingValue = result.experimental.cssChunking
+      const cssChunkingMode = resolveCssChunkingMode(cssChunkingValue)
+      if (cssChunkingMode === 'graph' && !process.env.TURBOPACK) {
+        throw new Error(
+          `\`experimental.cssChunking: "graph"\` is only supported with Turbopack. ` +
+            `Please remove the option or run Next.js with Turbopack in ${configFileName}.`
+        )
+      }
+      if (cssChunkingMode === 'strict' && process.env.TURBOPACK) {
+        throw new Error(
+          `\`experimental.cssChunking: "strict"\` is only supported with webpack. ` +
+            `Please remove the option or run Next.js with webpack in ${configFileName}.`
+        )
+      }
+      // Only error when `false` was set explicitly. `undefined` (the default) also resolves to
+      // `'off'` but that's the implicit default and must not error on Turbopack.
+      if (cssChunkingValue === false && process.env.TURBOPACK) {
+        throw new Error(
+          `\`experimental.cssChunking: false\` is only supported with webpack. ` +
+            `Please remove the option or run Next.js with webpack in ${configFileName}.`
+        )
+      }
+
+      if (
+        result.experimental.turbopackRustReactCompiler &&
+        !process.env.TURBOPACK
+      ) {
+        throw new Error(
+          `\`experimental.turbopackRustReactCompiler\` is only supported with Turbopack. ` +
+            `Please remove the option or run Next.js with Turbopack in ${configFileName}.`
+        )
+      }
     }
 
     if (
@@ -534,9 +722,12 @@ function assignDefaultsAndValidate(
     }
   }
 
-  if (result.experimental.cachedNavigations && !result.cacheComponents) {
+  if (
+    result.experimental.exposeTestingApiInProductionBuild &&
+    !result.cacheComponents
+  ) {
     throw new Error(
-      `\`experimental.cachedNavigations\` requires \`cacheComponents\` to be enabled. Please update your ${configFileName} accordingly.`
+      `\`experimental.exposeTestingApiInProductionBuild\` requires \`cacheComponents\` to be enabled. Please update your ${configFileName} accordingly.`
     )
   }
 
@@ -546,33 +737,21 @@ function assignDefaultsAndValidate(
     )
   }
 
-  if (result.experimental.appShells) {
-    // App Shells is tested in combination with the experimental flags it
-    // expects to ship alongside. All of these are on track to become
-    // defaults, so we don't support enabling App Shells against arbitrary
-    // subsets of them — the validation goes away once each becomes a
-    // default.
-    // Note: `prefetchInlining` is intentionally NOT required. App Shells works
-    // correctly whether or not prefetch inlining is enabled, so disabling it
-    // (e.g. to exercise non-inlined prefetch paths) must not force App Shells off.
-    const missing: string[] = []
-    if (!result.cacheComponents) {
-      missing.push('`cacheComponents`')
-    }
-    if (!result.experimental.varyParams) {
-      missing.push('`experimental.varyParams`')
-    }
-    if (!result.experimental.optimisticRouting) {
-      missing.push('`experimental.optimisticRouting`')
-    }
-    if (!result.experimental.cachedNavigations) {
-      missing.push('`experimental.cachedNavigations`')
-    }
-    if (missing.length > 0) {
-      throw new Error(
-        `\`experimental.appShells\` requires the following to also be enabled: ${missing.join(', ')}. Please update your ${configFileName} accordingly.`
-      )
-    }
+  // TODO: Before Next.js 17, also warn when `partialPrefetching` is `false`
+  // so apps can migrate before both features are enabled together by default.
+  if (
+    result.cacheComponents &&
+    result.partialPrefetching === undefined &&
+    !silent
+  ) {
+    configLog.warnOnce(
+      [
+        '`cacheComponents` is enabled without a corresponding `partialPrefetching` option. Set `partialPrefetching` to either `true` or `false`.',
+        "The only reason to set `partialPrefetching` to `false` is if you're migrating an older Cache Components app. The initial release of Cache Components did not include Partial Prefetching. New projects should enable both Cache Components and Partial Prefetching.",
+        'Both Cache Components and Partial Prefetching will be enabled everywhere in the next major release, and the old configurations will be removed.',
+        'Learn more: https://nextjs.org/docs/app/guides/adopting-partial-prefetching',
+      ].join('\n\n')
+    )
   }
 
   if (result.experimental.ppr) {
@@ -590,17 +769,17 @@ function assignDefaultsAndValidate(
 
     if (!hasNextSupport) {
       if (result.rewrites) {
-        Log.warn(
+        configLog.warn(
           'Specified "rewrites" will not automatically work with "output: export". See more info here: https://nextjs.org/docs/messages/export-no-custom-routes'
         )
       }
       if (result.redirects) {
-        Log.warn(
+        configLog.warn(
           'Specified "redirects" will not automatically work with "output: export". See more info here: https://nextjs.org/docs/messages/export-no-custom-routes'
         )
       }
       if (result.headers) {
-        Log.warn(
+        configLog.warn(
           'Specified "headers" will not automatically work with "output: export". See more info here: https://nextjs.org/docs/messages/export-no-custom-routes'
         )
       }
@@ -806,13 +985,56 @@ function assignDefaultsAndValidate(
     }
   }
 
+  // Normalize imgOptSafeMode: boolean | { nextImage? } into a resolved object.
+  // `true` enables every feature, and omitted keys in the object form are
+  // disabled.
+  const safeImgOpt = result.experimental.imgOptSafeMode
+  const resolvedSafeImgOpt =
+    typeof safeImgOpt === 'object'
+      ? { nextImage: safeImgOpt.nextImage ?? false }
+      : { nextImage: !!safeImgOpt }
+  ;(result as NextConfigComplete).experimental.imgOptSafeMode =
+    resolvedSafeImgOpt
+
+  // `ImageOptimizerCache.validateParams` filters out unsupported formats. Nsio
+  // does not support all the output formats that Sharp does (notably AVIF).
+  // Warn about it here so that the warning is shown at startup.
+  //
+  // Don't filter them out of NextConfigComplete. If there's an optimization
+  // service used by the adapter (e.g. Vercel Image Optimization), we may
+  // actually be able to handle this value when deployed.
+  const userImageFormats = userConfig.images?.formats
+  if (
+    userImageFormats &&
+    resolvedSafeImgOpt.nextImage &&
+    // Otherwise the image optimizer isn't used
+    result.images?.loader === 'default' &&
+    !result.images.unoptimized &&
+    !silent
+  ) {
+    const unsupportedFormats = userImageFormats.filter(
+      (format) => !NSIO_OUTPUT_MIME_TYPES.includes(format)
+    )
+    if (unsupportedFormats.length > 0) {
+      // TODO: when turning on `imgOptSafeMode` by default, give
+      // users an easy way to disable this warning if they're using an external
+      // image optimization provider that supports the output format, and then
+      // document that in the warning. E.g. Vercel does this at the proxy layer
+      // for `_next/image`, so we can't know that here.
+      configLog.warnOnce(
+        `Some "images.formats" are ignored when using "experimental.imgOptSafeMode": ${unsupportedFormats.join(', ')}`
+      )
+    }
+  }
+
   warnCustomizedOption(
     result,
     'experimental.esmExternals',
     true,
     'experimental.esmExternals is not recommended to be modified as it may disrupt module resolution',
     configFileName,
-    silent
+    silent,
+    configLog.warn
   )
 
   warnOptionHasBeenMovedOutOfExperimental(
@@ -820,131 +1042,171 @@ function assignDefaultsAndValidate(
     'bundlePagesExternals',
     'bundlePagesRouterDependencies',
     configFileName,
-    silent
+    silent,
+    configLog.warn
   )
   warnOptionHasBeenMovedOutOfExperimental(
     result,
     'serverComponentsExternalPackages',
     'serverExternalPackages',
     configFileName,
-    silent
+    silent,
+    configLog.warn
   )
   warnOptionHasBeenMovedOutOfExperimental(
     result,
     'relay',
     'compiler.relay',
     configFileName,
-    silent
+    silent,
+    configLog.warn
   )
   warnOptionHasBeenMovedOutOfExperimental(
     result,
     'styledComponents',
     'compiler.styledComponents',
     configFileName,
-    silent
+    silent,
+    configLog.warn
   )
   warnOptionHasBeenMovedOutOfExperimental(
     result,
     'emotion',
     'compiler.emotion',
     configFileName,
-    silent
+    silent,
+    configLog.warn
   )
   warnOptionHasBeenMovedOutOfExperimental(
     result,
     'reactRemoveProperties',
     'compiler.reactRemoveProperties',
     configFileName,
-    silent
+    silent,
+    configLog.warn
   )
   warnOptionHasBeenMovedOutOfExperimental(
     result,
     'removeConsole',
     'compiler.removeConsole',
     configFileName,
-    silent
+    silent,
+    configLog.warn
   )
   warnOptionHasBeenMovedOutOfExperimental(
     result,
     'swrDelta',
     'expireTime',
     configFileName,
-    silent
+    silent,
+    configLog.warn
   )
   warnOptionHasBeenMovedOutOfExperimental(
     result,
     'typedRoutes',
     'typedRoutes',
     configFileName,
-    silent
+    silent,
+    configLog.warn
   )
   warnOptionHasBeenMovedOutOfExperimental(
     result,
     'outputFileTracingRoot',
     'outputFileTracingRoot',
     configFileName,
-    silent
+    silent,
+    configLog.warn
   )
   warnOptionHasBeenMovedOutOfExperimental(
     result,
     'outputFileTracingIncludes',
     'outputFileTracingIncludes',
     configFileName,
-    silent
+    silent,
+    configLog.warn
   )
   warnOptionHasBeenMovedOutOfExperimental(
     result,
     'outputFileTracingExcludes',
     'outputFileTracingExcludes',
     configFileName,
-    silent
+    silent,
+    configLog.warn
   )
   warnOptionHasBeenMovedOutOfExperimental(
     result,
     'reactCompiler',
     'reactCompiler',
     configFileName,
-    silent
+    silent,
+    configLog.warn
   )
   warnOptionHasBeenMovedOutOfExperimental(
     result,
     'enablePrerenderSourceMaps',
     'enablePrerenderSourceMaps',
     configFileName,
-    silent
+    silent,
+    configLog.warn
   )
   warnOptionHasBeenMovedOutOfExperimental(
     result,
     'cacheComponents',
     'cacheComponents',
     configFileName,
-    silent
+    silent,
+    configLog.warn
+  )
+  warnOptionHasBeenMovedOutOfExperimental(
+    result,
+    'mcpServer',
+    'mcpServer',
+    configFileName,
+    silent,
+    configLog.warn
   )
   warnOptionHasBeenMovedOutOfExperimental(
     result,
     'cacheLife',
     'cacheLife',
     configFileName,
-    silent
+    silent,
+    configLog.warn
   )
   warnOptionHasBeenMovedOutOfExperimental(
     result,
     'cacheHandlers',
     'cacheHandlers',
     configFileName,
-    silent
+    silent,
+    configLog.warn
   )
   warnOptionHasBeenMovedOutOfExperimental(
     result,
     'adapterPath',
     'adapterPath',
     configFileName,
-    silent
+    silent,
+    configLog.warn
   )
+  warnOptionHasBeenMovedOutOfExperimental(
+    result,
+    'agentFeedback',
+    'agentFeedback',
+    configFileName,
+    silent,
+    configLog.warn
+  )
+  // An explicit top-level value takes precedence over the deprecated key.
+  if (config.agentFeedback !== undefined) {
+    result.agentFeedback = config.agentFeedback
+  }
 
+  // TODO(as-any): pre-existing cast, not yet reviewed
+  // eslint-disable-next-line @next/internal/no-as-any
   if ((result.experimental as any).outputStandalone) {
     if (!silent) {
-      Log.warn(
+      configLog.warn(
         `experimental.outputStandalone has been renamed to "output: 'standalone'", please move the config.`
       )
     }
@@ -1087,21 +1349,24 @@ function assignDefaultsAndValidate(
     'transpilePackages',
     'transpilePackages',
     configFileName,
-    silent
+    silent,
+    configLog.warn
   )
   warnOptionHasBeenMovedOutOfExperimental(
     result,
     'skipMiddlewareUrlNormalize',
     'skipMiddlewareUrlNormalize',
     configFileName,
-    silent
+    silent,
+    configLog.warn
   )
   warnOptionHasBeenMovedOutOfExperimental(
     result,
     'skipTrailingSlashRedirect',
     'skipTrailingSlashRedirect',
     configFileName,
-    silent
+    silent,
+    configLog.warn
   )
 
   if (
@@ -1110,7 +1375,7 @@ function assignDefaultsAndValidate(
   ) {
     result.outputFileTracingRoot = resolve(result.outputFileTracingRoot)
     if (!silent) {
-      Log.warn(
+      configLog.warn(
         `outputFileTracingRoot should be absolute, using: ${result.outputFileTracingRoot}`
       )
     }
@@ -1119,7 +1384,7 @@ function assignDefaultsAndValidate(
   if (result?.turbopack?.root && !isAbsolute(result.turbopack.root)) {
     result.turbopack.root = resolve(result.turbopack.root)
     if (!silent) {
-      Log.warn(
+      configLog.warn(
         `turbopack.root should be absolute, using: ${result.turbopack.root}`
       )
     }
@@ -1155,25 +1420,24 @@ function assignDefaultsAndValidate(
   }
 
   if (process.env.NEXT_HASH_SALT) {
-    result.experimental.outputHashSalt =
-      (result.experimental.outputHashSalt ?? '') + process.env.NEXT_HASH_SALT
+    result.outputHashSalt =
+      (result.outputHashSalt ?? '') + (process.env.NEXT_HASH_SALT ?? '')
   }
 
   const tracingRoot = result?.outputFileTracingRoot
   const turbopackRoot = result?.turbopack?.root
 
   let repoRoot = process.env.NEXT_PRIVATE_OUTPUT_TRACE_ROOT
-  let lockFiles: string[] | undefined = undefined
+  let rootDirResult: ReturnType<typeof findRootDirAndLockFiles> | undefined
   if (!repoRoot) {
-    const rootDirResult = findRootDirAndLockFiles(dir)
+    rootDirResult = findRootDirAndLockFiles(dir)
     repoRoot = rootDirResult.rootDir
-    lockFiles = rootDirResult.lockFiles
   }
   ;(result as NextConfigComplete).repoRoot = repoRoot
 
   // If both provided, validate they match. If not, use outputFileTracingRoot.
   if (tracingRoot && turbopackRoot && tracingRoot !== turbopackRoot) {
-    Log.warn(
+    configLog.warn(
       `Both \`outputFileTracingRoot\` and \`turbopack.root\` are set, but they must have the same value.\n` +
         `Using \`outputFileTracingRoot\` value: ${tracingRoot}.`
     )
@@ -1181,8 +1445,11 @@ function assignDefaultsAndValidate(
   let rootDir = tracingRoot || turbopackRoot
   if (!rootDir) {
     rootDir = repoRoot
-    if (lockFiles && !silent) {
-      warnDuplicatedLockFiles(lockFiles)
+    if (rootDirResult && !silent) {
+      if (rootDirResult.boundary) {
+        warnRootBoundary(rootDirResult.boundary)
+      }
+      warnDuplicatedLockFiles(rootDirResult.lockFiles)
     }
   }
   if (!rootDir) {
@@ -1193,6 +1460,8 @@ function assignDefaultsAndValidate(
   // Ensure both properties are set to the same value
   result.outputFileTracingRoot = rootDir
   dset(result, ['turbopack', 'root'], rootDir)
+
+  verifyDistDir(resolve(dir, result.distDir), dir, repoRoot)
 
   setHttpClientAndAgentOptions(result || defaultConfig)
 
@@ -1213,7 +1482,7 @@ function assignDefaultsAndValidate(
     }
 
     if (i18n.locales.length > 100 && !silent) {
-      Log.warn(
+      configLog.warn(
         `Received ${i18n.locales.length} i18n.locales items which exceeds the recommended max of 100.\nSee more info here: https://nextjs.org/docs/advanced-features/i18n-routing#how-does-this-work-with-static-generation`
       )
     }
@@ -1374,10 +1643,42 @@ function assignDefaultsAndValidate(
     }
   }
 
+  result.expireTime = normalizeInfiniteDuration(result.expireTime, 'expireTime')
+  const staleTimes = result.experimental.staleTimes
+  if (staleTimes) {
+    staleTimes.dynamic = normalizeInfiniteDuration(
+      staleTimes.dynamic,
+      'experimental.staleTimes.dynamic'
+    )
+    staleTimes.static = normalizeInfiniteDuration(
+      staleTimes.static,
+      'experimental.staleTimes.static'
+    )
+  }
+
   if (result.cacheLife) {
-    result.cacheLife = {
-      ...defaultConfig.cacheLife,
-      ...result.cacheLife,
+    const userCacheLifeProfiles: NonNullable<NextConfig['cacheLife']> =
+      result.cacheLife
+    // The default profiles are cloned because the backfill below mutates the
+    // default profile, and multiple next() instances in the same process must
+    // not observe each other's config through the shared objects.
+    const cacheLifeProfiles: NonNullable<NextConfig['cacheLife']> = {
+      ...structuredClone(defaultConfig.cacheLife),
+      ...userCacheLifeProfiles,
+    }
+    result.cacheLife = cacheLifeProfiles
+
+    // Only validate values the user wrote themselves. Backfilling the
+    // default profile below can produce a revalidate that's larger than a
+    // user-provided expire (e.g. for `default: { expire: 0 }`), which is
+    // fine — the expire wins — but would fail validation.
+    for (const [profileName, profile] of Object.entries(
+      userCacheLifeProfiles
+    )) {
+      cacheLifeProfiles[profileName] = validateAndNormalizeCacheLifeProfile(
+        profile,
+        { kind: 'config', profileName }
+      )
     }
     const defaultDefault = defaultConfig.cacheLife?.['default']
     if (
@@ -1408,7 +1709,7 @@ function assignDefaultsAndValidate(
   }
 
   if (result.cacheHandlers) {
-    const allowedHandlerNameRegex = /[a-z-]/
+    const allowedHandlerNameRegex = /^[a-z-]+$/
 
     if (typeof result.cacheHandlers !== 'object') {
       throw new Error(
@@ -1564,15 +1865,46 @@ function assignDefaultsAndValidate(
   }
 
   if (
-    typeof result.experimental.mcpServer === 'undefined' &&
+    userConfig.mcpServer === undefined &&
+    userConfig.experimental?.mcpServer === undefined &&
     process.env.__NEXT_EXPERIMENTAL_MCP_SERVER === 'true'
   ) {
-    result.experimental.mcpServer = true
+    result.mcpServer = true
   }
 
+  // Kept for backwards compatibility: the flag was previously read from
+  // `experimental.mcpServer`.
+  result.experimental.mcpServer = result.mcpServer
+
   if (result.cacheComponents) {
-    // TODO: remove once we've finished migrating internally to cacheComponents.
-    result.experimental.ppr = true
+    // TODO: Kept for backwards compatibility with legacy builders.
+    result.experimental.cacheComponents = true
+  }
+
+  // `experimental.useCache` is deprecated in favor of the top-level
+  // `cacheComponents` option. A defined value means the user set the option
+  // explicitly, because it's only backfilled from `cacheComponents` below.
+  if (result.experimental.useCache !== undefined) {
+    // Disabling the directive that Cache Components is built around leaves the
+    // app in a state where every `"use cache"` fails to compile with an error
+    // that asks for the already-enabled `cacheComponents` option.
+    if (!result.experimental.useCache && result.cacheComponents) {
+      throw new Error(
+        `\`experimental.useCache\` cannot be disabled when \`cacheComponents\` is enabled, because Cache Components relies on the \`"use cache"\` directive. Please remove it from ${configFileName}.`
+      )
+    }
+
+    if (!silent) {
+      if (result.cacheComponents) {
+        configLog.warnOnce(
+          `\`experimental.useCache\` is no longer needed, because \`cacheComponents\` already enables the \`"use cache"\` directive. You can remove it from ${configFileName}.`
+        )
+      } else {
+        configLog.warnOnce(
+          `\`experimental.useCache\` is deprecated. Please use the top-level \`cacheComponents\` option instead in ${configFileName}.`
+        )
+      }
+    }
   }
 
   // "use cache" was originally implicitly enabled with the cacheComponents flag, so
@@ -1582,47 +1914,49 @@ function assignDefaultsAndValidate(
     result.experimental.useCache = result.cacheComponents
   }
 
-  // Node.js version gate for turbopackPluginRuntimeStrategy: 'workerThreads'.
-  // Older Node.js versions have memory safety bugs in worker threads. Bun and
-  // Deno are not affected by this check.
-  {
-    const strategy = result.experimental.turbopackPluginRuntimeStrategy
-    const isForced = strategy === 'forceWorkerThreads'
-    if (strategy === 'workerThreads' || isForced) {
-      // Normalize 'forceWorkerThreads' → 'workerThreads' for Rust/serde
-      result.experimental.turbopackPluginRuntimeStrategy = 'workerThreads'
+  let pluginRuntimeStrategy = result.experimental
+    .turbopackPluginRuntimeStrategy as
+    | 'auto'
+    | 'workerThreads'
+    | 'childProcesses'
+    | 'forceWorkerThreads'
+    | undefined
+  if (pluginRuntimeStrategy === 'forceWorkerThreads') {
+    configLog.warn(
+      `\`experimental.turbopackPluginRuntimeStrategy = 'forceWorkerThreads'\` is deprecated and has been replaced by \`'workerThreads'\`. Please update your ${configFileName}.`
+    )
+    pluginRuntimeStrategy = 'workerThreads'
+  }
+  if (
+    pluginRuntimeStrategy === 'auto' ||
+    pluginRuntimeStrategy === 'workerThreads'
+  ) {
+    result.experimental.turbopackPluginRuntimeStrategy = 'workerThreads'
 
-      const isBun = !!process.versions.bun
-      const isDeno = !!process.versions.deno
-      if (!isBun && !isDeno) {
-        const nodeVersion = process.versions.node
-        const WORKER_THREADS_SAFE_RANGE = '>=24.13.1 <25.0.0 || >=25.4.0'
-        if (
-          !semver.satisfies(nodeVersion, WORKER_THREADS_SAFE_RANGE, {
-            includePrerelease: true,
-          })
-        ) {
-          if (isForced) {
-            Log.warn(
-              `\`experimental.turbopackPluginRuntimeStrategy = ` +
-                `'forceWorkerThreads'\` has been enabled, but you're using ` +
-                `Node.js ${nodeVersion}, which has known memory safety bugs ` +
-                `with worker threads used from the Node-API. You may ` +
-                `experience crashes, segmentation faults, or other ` +
-                `instability. Upgrade to Node.js ${WORKER_THREADS_SAFE_RANGE}.`
-            )
-          } else {
-            Log.warn(
-              `\`experimental.turbopackPluginRuntimeStrategy = ` +
-                `'workerThreads'\` is set but has been ` +
-                `ignored because you're using Node.js ${nodeVersion}, which ` +
-                `has memory safety bugs in worker threads. Falling back to ` +
-                `'childProcesses'. Upgrade to Node.js ` +
-                `${WORKER_THREADS_SAFE_RANGE}.`
-            )
-            result.experimental.turbopackPluginRuntimeStrategy =
-              'childProcesses'
-          }
+    if (!process.versions.bun && !process.versions.deno) {
+      const nodeVersion = process.versions.node
+      // Node.js #55877 landed in 25.4.0 and was backported to 24.13.1.
+      // Node.js #65967 fixed the teardown crash in 26.14.0 and 27.0.0-alpha.0.1.0.
+      const affectedNodeRange =
+        '>=24.13.1 <25 || >=25.4.0 <26.14.0 || >=27.0.0-0 <27.0.0-alpha.0.1.0'
+      if (
+        semver.satisfies(nodeVersion, affectedNodeRange, {
+          includePrerelease: true,
+        })
+      ) {
+        if (pluginRuntimeStrategy === 'workerThreads') {
+          configLog.warn(
+            `\`experimental.turbopackPluginRuntimeStrategy = ` +
+              `'workerThreads'\` is enabled, bypassing protection ` +
+              `against a known potential crash in Node.js ${nodeVersion}.\n` +
+              `A Node.js worker-thread teardown bug can abort the process ` +
+              `when a native addon, such as fsevents, has a live Node-API ` +
+              `threadsafe function as a worker exits.\n` +
+              `See https://github.com/nodejs/node/issues/65100.`
+          )
+        } else {
+          // Silently fall back to child processes on affected Node.js versions.
+          result.experimental.turbopackPluginRuntimeStrategy = 'childProcesses'
         }
       }
     }
@@ -1633,6 +1967,7 @@ function assignDefaultsAndValidate(
 
   if (phase === PHASE_DEVELOPMENT_SERVER) {
     result.distDir = join(result.distDir, 'dev')
+    result.experimental.durableUseCacheEntries = false
   }
 
   // Derive the `'use cache'` fill timeout from `staticPageGenerationTimeout`
@@ -1653,7 +1988,10 @@ function assignDefaultsAndValidate(
  * consumers don't each need to know the current framework default (which may
  * evolve over time).
  */
-function finalizeConfig(config: NextConfigComplete): NextConfigComplete {
+function finalizeConfig(
+  config: NextConfigComplete,
+  bundler: Bundler | undefined
+): NextConfigComplete {
   config.experimental.instantInsights = {
     validationLevel:
       config.experimental.instantInsights?.validationLevel ?? 'warning',
@@ -1667,7 +2005,58 @@ function finalizeConfig(config: NextConfigComplete): NextConfigComplete {
     config.deploymentId &&
     process.env.__NEXT_SUPPORTS_IMMUTABLE_ASSETS
   ) {
-    config.experimental.supportsImmutableAssets = true
+    config.supportsImmutableAssets = true
+  }
+
+  // Lets CI run existing test suites with the adaptive static generation
+  // scheduler without editing every fixture.
+  if (
+    process.env.__NEXT_TEST_MODE &&
+    process.env.__NEXT_EXPERIMENTAL_STATIC_GENERATION_ADAPTIVE === 'true' &&
+    config.experimental &&
+    config.experimental.staticGenerationAdaptive === undefined
+  ) {
+    config.experimental.staticGenerationAdaptive = true
+  }
+
+  // Normalize again for Adapters that only set config.experimental.supportsImmutableAssets for now.
+  if (
+    config.supportsImmutableAssets !==
+    config.experimental?.supportsImmutableAssets
+  ) {
+    config.supportsImmutableAssets =
+      config.supportsImmutableAssets ??
+      config.experimental?.supportsImmutableAssets
+  }
+
+  if (bundler !== undefined && bundler !== Bundler.Turbopack) {
+    // Silently ignore that flag for Webpack/Rspack since the server code assumes that all files
+    // in `static/chunks` are always immutable without checking the manifest.
+    config.supportsImmutableAssets = false
+  }
+
+  if (
+    config.supportsImmutableAssets &&
+    config.output === 'standalone' &&
+    !config.adapterPath
+  ) {
+    // supportsImmutableAssets is designed to work with adapters: the adapter receives the
+    // immutable static files in onBuildComplete and deploys them. output=standalone without an
+    // adapter has nothing to do that, so disable it there. With an adapter, the build still calls
+    // onBuildComplete before it writes the standalone directory.
+    // TODO remove again once output=standalone is using adapters.
+    config.supportsImmutableAssets = false
+  }
+
+  if (config.experimental.outputHashSalt !== undefined) {
+    config.outputHashSalt =
+      (config.outputHashSalt ?? '') + config.experimental.outputHashSalt
+  }
+
+  // In tests, freeze the loaded config so that any later write throws where it
+  // happens instead of silently changing the config other code reads.
+  if (process.env.__NEXT_TEST_MODE) {
+    deepFreezePlainValues(config)
   }
 
   return config
@@ -1682,20 +2071,22 @@ async function applyModifyConfig(
   // we always call modify config  and phase can be used to only
   // modify for specific times
   if (config.adapterPath) {
-    const adapterMod = interopDefault(
-      await import(pathToFileURL(require.resolve(config.adapterPath)).href)
-    ) as NextAdapter
+    const adapterMod = await loadAdapter(config.adapterPath)
 
     if (typeof adapterMod.modifyConfig === 'function') {
       if (!silent) {
         Log.info(`Applying modifyConfig from ${adapterMod.name}`)
       }
 
-      config = await adapterMod.modifyConfig(config, {
-        phase,
-        nextVersion: process.env.__NEXT_VERSION as string,
-        projectDir: dir,
-      })
+      // Copy the result so finalizeConfig never writes into objects the
+      // adapter still holds a reference to.
+      config = cloneObject(
+        await adapterMod.modifyConfig(config, {
+          phase,
+          nextVersion: process.env.__NEXT_VERSION as string,
+          projectDir: dir,
+        })
+      )
     }
   }
   return config
@@ -1719,6 +2110,7 @@ function getCacheKey(
   customConfig?: object | null,
   reactProductionProfiling?: boolean,
   debugPrerender?: boolean,
+  skipBundlerValidation?: boolean,
   pid?: number
 ): string {
   // The next.config.js is unique per project, so we can use the dir as the major key
@@ -1729,6 +2121,7 @@ function getCacheKey(
     hasCustomConfig: Boolean(customConfig),
     reactProductionProfiling: Boolean(reactProductionProfiling),
     debugPrerender: Boolean(debugPrerender),
+    skipBundlerValidation: Boolean(skipBundlerValidation),
     pid: pid || 0,
   })
 
@@ -1745,6 +2138,13 @@ type LoadConfigOptions = {
   reactProductionProfiling?: boolean
   debugPrerender?: boolean
   bundler?: Bundler
+}
+
+// Kept out of `LoadConfigOptions` so that only `loadDistDirForDevServer` can
+// skip bundler validation. A config loaded this way may not be valid for the
+// bundler that will use it, so it must never be returned as a whole.
+type LoadConfigImplOptions = LoadConfigOptions & {
+  skipBundlerValidation?: boolean
 }
 
 export default async function loadConfig(
@@ -1766,6 +2166,47 @@ export default async function loadConfig(
 export default async function loadConfig(
   phase: PHASE_TYPE,
   dir: string,
+  opts: LoadConfigOptions = {}
+): Promise<NextConfigComplete> {
+  // Test for an explicit `silent == false` since the default in loadConfig is true
+  const logTiming = opts.silent === false
+  const startTimeNanos = logTiming ? process.hrtime.bigint() : undefined
+  const [config, meta] = await loadConfigImpl(phase, dir, opts)
+
+  warnIfReact18IsInstalled(phase, dir, opts.silent)
+
+  if (!meta.cacheHit && logTiming) {
+    const durationNanos = process.hrtime.bigint() - startTimeNanos!
+    Log.event(
+      `Running ${meta.configFileName ?? 'next.config'} took ${hrtimeBigIntDurationToString(durationNanos)}`
+    )
+  }
+  return config
+}
+
+/**
+ * Resolves the `distDir` a running `next dev` uses, without knowing which
+ * bundler it was started with. This is for tools that inspect a running dev
+ * server (e.g. to find its lockfile) and never bundle. It accepts options
+ * that only one bundler supports and returns only `distDir`.
+ */
+export async function loadDistDirForDevServer(
+  dir: string
+): Promise<{ distDir: string }> {
+  const [config] = await loadConfigImpl(PHASE_DEVELOPMENT_SERVER, dir, {
+    skipBundlerValidation: true,
+  })
+  return { distDir: config.distDir }
+}
+
+// The resolved config plus metadata the timing wrapper in `loadConfig` needs:
+// `configFileName` names the actual file (e.g. `next.config.ts`) in the log
+// line, and `cacheHit` flags the fast path so its ~0ms timing is ignored.
+type LoadConfigMeta = { configFileName?: string; cacheHit?: boolean }
+
+async function loadConfigImpl(
+  phase: PHASE_TYPE,
+  dir: string,
   {
     customConfig,
     rawConfig,
@@ -1774,8 +2215,10 @@ export default async function loadConfig(
     reactProductionProfiling,
     debugPrerender,
     bundler,
-  }: LoadConfigOptions = {}
-): Promise<NextConfigComplete> {
+    skipBundlerValidation,
+  }: LoadConfigImplOptions
+): Promise<[NextConfigComplete, LoadConfigMeta]> {
+  const meta: LoadConfigMeta = {}
   // Generate cache key based on parameters that affect config output
   // Include process.pid to invalidate cache on server restart
   const cacheKey = getCacheKey(
@@ -1784,12 +2227,15 @@ export default async function loadConfig(
     customConfig,
     reactProductionProfiling,
     debugPrerender,
+    skipBundlerValidation,
     process.pid
   )
 
   // Check if we have a cached result
   const cachedResult = configCache.get(cacheKey)
   if (cachedResult) {
+    meta.cacheHit = true
+
     // Call the experimental features callback if provided
     if (reportExperimentalFeatures) {
       reportExperimentalFeatures(cachedResult.configuredExperimentalFeatures)
@@ -1797,20 +2243,23 @@ export default async function loadConfig(
 
     // Return raw config if requested and available
     if (rawConfig && cachedResult.rawConfig) {
-      return cachedResult.rawConfig
+      return [cachedResult.rawConfig, meta]
     }
 
-    return cachedResult.config
+    return [cachedResult.config, meta]
   } else {
     // Reset next.config errors before loading config
     // This happens on every config load to ensure fresh validation
     NextInstanceErrorState.nextConfig = []
+    if (phase === PHASE_DEVELOPMENT_SERVER && !silent) {
+      NextInstanceErrorState.nextConfigWarnings.clear()
+    }
   }
 
   // Original implementation continues below...
   if (!process.env.__NEXT_PRIVATE_RENDER_WORKER) {
     try {
-      loadWebpackHook()
+      loadWebpackHook(dir)
     } catch (err) {
       // this can fail in standalone mode as the files
       // aren't traced/included
@@ -1826,6 +2275,10 @@ export default async function loadConfig(
     const standaloneConfig = JSON.parse(
       process.env.__NEXT_PRIVATE_STANDALONE_CONFIG
     )
+    // The standalone config is JSON written at build time, like the manifests.
+    if (process.env.__NEXT_TEST_MODE) {
+      deepFreeze(standaloneConfig)
+    }
 
     // Cache the standalone config
     configCache.set(cacheKey, {
@@ -1834,9 +2287,10 @@ export default async function loadConfig(
       configuredExperimentalFeatures: [],
     })
 
-    return standaloneConfig
+    return [standaloneConfig, meta]
   }
 
+  const configLog = createConfigWarningLogger(phase, silent)
   const curLog = silent
     ? {
         warn: () => {},
@@ -1852,7 +2306,13 @@ export default async function loadConfig(
 
   if (customConfig) {
     // Check deprecation warnings on the custom config before merging with defaults
-    checkDeprecations(customConfig as NextConfig, configFileName, silent, dir)
+    checkDeprecations(
+      customConfig as NextConfig,
+      configFileName,
+      silent,
+      dir,
+      configLog.warnOnce
+    )
 
     const config = finalizeConfig(
       await applyModifyConfig(
@@ -1861,15 +2321,19 @@ export default async function loadConfig(
           {
             configOrigin: 'server',
             configFileName,
-            ...customConfig,
+            // Copy so normalization never writes into the caller's objects.
+            ...cloneObject(customConfig),
           },
           silent,
-          phase
+          phase,
+          configLog,
+          { skipBundlerValidation }
         ),
         phase,
         silent,
         dir
-      )
+      ),
+      bundler
     )
 
     // Cache the custom config result
@@ -1881,7 +2345,7 @@ export default async function loadConfig(
 
     reportExperimentalFeatures?.(configuredExperimentalFeatures)
 
-    return config
+    return [config, meta]
   }
 
   const path = await findUp(CONFIG_FILES, { cwd: dir })
@@ -1889,6 +2353,7 @@ export default async function loadConfig(
   // If config file was found
   if (path?.length) {
     configFileName = basename(path)
+    meta.configFileName = configFileName
 
     let userConfigModule: any
     let loadedConfig: NextConfig
@@ -1911,6 +2376,8 @@ export default async function loadConfig(
       } else {
         userConfigModule = await import(pathToFileURL(path).href)
       }
+      // TODO(as-any): pre-existing cast, not yet reviewed
+      // eslint-disable-next-line @next/internal/no-as-any
       const newEnv: typeof process.env = {} as any
 
       for (const key of Object.keys(process.env)) {
@@ -1930,7 +2397,7 @@ export default async function loadConfig(
 
         reportExperimentalFeatures?.(configuredExperimentalFeatures)
 
-        return userConfigModule
+        return [userConfigModule, meta]
       }
 
       // `normalizeConfig` invokes the user's exported config function (or
@@ -1975,10 +2442,50 @@ export default async function loadConfig(
     }
 
     // Clone a new userConfig each time to avoid mutating the original
-    const userConfig = cloneObject(loadedConfig) as NextConfig
+    const userConfig = cloneObject(loadedConfig)
 
     // Check deprecation warnings on the actual user config before merging with defaults
-    checkDeprecations(userConfig, configFileName, silent, dir)
+    checkDeprecations(
+      userConfig,
+      configFileName,
+      silent,
+      dir,
+      configLog.warnOnce
+    )
+
+    if (
+      userConfig.supportsImmutableAssets === undefined &&
+      userConfig.experimental?.supportsImmutableAssets !== undefined
+    ) {
+      userConfig.supportsImmutableAssets =
+        userConfig.experimental.supportsImmutableAssets
+    }
+
+    // `experimental.turbopackGenerateComponentChunks` has moved into
+    // `experimental.turbopackChunking.generateComponentChunks`.
+    if (
+      // TODO(as-any): pre-existing cast, not yet reviewed
+      // eslint-disable-next-line @next/internal/no-as-any
+      (userConfig.experimental as any)?.turbopackGenerateComponentChunks !==
+      undefined
+    ) {
+      throw new Error(
+        `\`experimental.turbopackGenerateComponentChunks\` has been moved to \`experimental.turbopackChunking.generateComponentChunks\`. Please update your ${configFileName} file accordingly.`
+      )
+    }
+
+    // `experimental.turbopackChunkingHeuristics` has been renamed to
+    // `experimental.turbopackChunking`.
+    if (
+      // TODO(as-any): pre-existing cast, not yet reviewed
+      // eslint-disable-next-line @next/internal/no-as-any
+      (userConfig.experimental as any)?.turbopackChunkingHeuristics !==
+      undefined
+    ) {
+      throw new Error(
+        `\`experimental.turbopackChunkingHeuristics\` has been renamed to \`experimental.turbopackChunking\`. Please update your ${configFileName} file accordingly.`
+      )
+    }
 
     // Always validate the config against schema in non minimal mode
     if (!process.env.NEXT_MINIMAL && !silent) {
@@ -1996,21 +2503,13 @@ export default async function loadConfig(
       )
     }
 
+    // TODO(as-any): pre-existing cast, not yet reviewed
+    // eslint-disable-next-line @next/internal/no-as-any
     if ((userConfig as any).target && (userConfig as any).target !== 'server') {
       throw new Error(
         `The "target" property is no longer supported in ${configFileName}.\n` +
           'See more info here https://nextjs.org/docs/messages/deprecated-target-config'
       )
-    }
-
-    if (
-      userConfig.experimental?.supportsImmutableAssets &&
-      bundler !== undefined &&
-      bundler !== Bundler.Turbopack
-    ) {
-      // Silently ignore that flag for Webpack/Rspack since the server code assumes that all files
-      // in `static/chunks` are always immutable without checking the manifest.
-      userConfig.experimental.supportsImmutableAssets = undefined
     }
 
     if (reactProductionProfiling) {
@@ -2022,10 +2521,11 @@ export default async function loadConfig(
       !userConfig.experimental?.useLightningcss &&
       bundler !== Bundler.Turbopack
     ) {
-      curLog.warn(
-        `experimental.lightningCssFeatures is set but experimental.useLightningcss is not enabled. ` +
-          `The lightningCssFeatures option has no effect without useLightningcss.`
-      )
+      if (!silent)
+        configLog.warn(
+          `experimental.lightningCssFeatures is set but experimental.useLightningcss is not enabled. ` +
+            `The lightningCssFeatures option has no effect without useLightningcss.`
+        )
     }
 
     if (
@@ -2039,9 +2539,10 @@ export default async function loadConfig(
       )?.css?.lightning
 
       if (!isLightningSupported) {
-        curLog.warn(
-          `experimental.useLightningcss is set, but the setting is disabled because next-swc/wasm does not support it yet.`
-        )
+        if (!silent)
+          configLog.warn(
+            `experimental.useLightningcss is set, but the setting is disabled because next-swc/wasm does not support it yet.`
+          )
         userConfig.experimental.useLightningcss = false
       }
     }
@@ -2068,12 +2569,28 @@ export default async function loadConfig(
         ...userConfig,
       },
       silent,
-      phase
+      phase,
+      configLog,
+      { skipBundlerValidation }
     )
 
     const finalConfig = finalizeConfig(
-      await applyModifyConfig(completeConfig, phase, silent, dir)
+      await applyModifyConfig(completeConfig, phase, silent, dir),
+      bundler
     )
+
+    // Normalize so that also Adapters can still see userConfig.experimental.supportsImmutableAssets for now
+    if (
+      userConfig.supportsImmutableAssets === undefined ||
+      userConfig.experimental?.supportsImmutableAssets === undefined
+    ) {
+      const value =
+        userConfig.supportsImmutableAssets ??
+        userConfig.experimental?.supportsImmutableAssets
+      userConfig.supportsImmutableAssets = value
+      userConfig.experimental ??= {}
+      userConfig.experimental.supportsImmutableAssets = value
+    }
 
     // Cache the final result
     configCache.set(cacheKey, {
@@ -2086,7 +2603,7 @@ export default async function loadConfig(
       reportExperimentalFeatures(configuredExperimentalFeatures)
     }
 
-    return finalConfig
+    return [finalConfig, meta]
   } else {
     const configBaseName = basename(CONFIG_FILES[0], extname(CONFIG_FILES[0]))
     const unsupportedConfig = findUp.sync(
@@ -2094,6 +2611,8 @@ export default async function loadConfig(
         `${configBaseName}.cjs`,
         `${configBaseName}.cts`,
         // TODO: Remove `as any` once we bump @types/node to v22.10.0+
+        // TODO(as-any): pre-existing cast, not yet reviewed
+        // eslint-disable-next-line @next/internal/no-as-any
         ...((process.features as any).typescript ? [] : ['next.config.mts']),
         `${configBaseName}.json`,
         `${configBaseName}.jsx`,
@@ -2110,7 +2629,7 @@ export default async function loadConfig(
     }
   }
 
-  const clonedDefaultConfig = cloneObject(defaultConfig) as NextConfig
+  const clonedDefaultConfig = cloneObject(defaultConfig)
 
   enforceExperimentalFeatures(clonedDefaultConfig, {
     isDefaultConfig: true,
@@ -2125,13 +2644,16 @@ export default async function loadConfig(
     dir,
     { ...clonedDefaultConfig, configFileName },
     silent,
-    phase
+    phase,
+    configLog,
+    { skipBundlerValidation }
   )
 
   setHttpClientAndAgentOptions(completeConfig)
 
   const finalConfig = finalizeConfig(
-    await applyModifyConfig(completeConfig, phase, silent, dir)
+    await applyModifyConfig(completeConfig, phase, silent, dir),
+    bundler
   )
 
   // Cache the default config result
@@ -2145,7 +2667,7 @@ export default async function loadConfig(
     reportExperimentalFeatures(configuredExperimentalFeatures)
   }
 
-  return finalConfig
+  return [finalConfig, meta]
 }
 
 export type ConfiguredExperimentalFeature = {
@@ -2215,86 +2737,48 @@ function enforceExperimentalFeatures(
     config.cacheComponents = true
   }
 
-  // TODO: Remove this once cachedNavigations is the default. Note:
-  // cachedNavigations may be the string 'allow-runtime'. These guards treat it
-  // as truthy, so an explicit 'allow-runtime' is respected here and in the
-  // cacheComponents-tied default below rather than being downgraded to `true`.
+  if (process.env.__NEXT_PARTIAL_PREFETCHING === 'true') {
+    config.partialPrefetching = true
+  }
+
+  const sequentialTaskScheduling = process.env.__NEXT_SEQUENTIAL_TASK_SCHEDULING
   if (
-    process.env.__NEXT_EXPERIMENTAL_CACHED_NAVIGATIONS === 'true' &&
+    (sequentialTaskScheduling === 'unstable_timer' ||
+      sequentialTaskScheduling === 'unstable_immediate' ||
+      sequentialTaskScheduling === 'unstable_message-port') &&
     // We do respect an explicit value in the user config.
-    (config.experimental.cachedNavigations === undefined ||
-      (isDefaultConfig && !config.experimental.cachedNavigations))
+    (config.experimental.sequentialTaskScheduling === undefined ||
+      (isDefaultConfig &&
+        config.experimental.sequentialTaskScheduling === 'unstable_timer'))
   ) {
-    config.experimental.cachedNavigations = true
+    config.experimental.sequentialTaskScheduling = sequentialTaskScheduling
 
     if (configuredExperimentalFeatures) {
       addConfiguredExperimentalFeature(
         configuredExperimentalFeatures,
-        'cachedNavigations',
-        true,
-        'enabled by `__NEXT_EXPERIMENTAL_CACHED_NAVIGATIONS`'
+        'sequentialTaskScheduling',
+        sequentialTaskScheduling,
+        'set by `__NEXT_SEQUENTIAL_TASK_SCHEDULING`'
       )
     }
   }
 
-  // Enable cachedNavigations by default when cacheComponents is enabled.
-  // cachedNavigations relies on Cache Components rendering to do anything
-  // useful, so the two features are tied together: we only flip the default
-  // for projects that are already using Cache Components. Done silently —
-  // we don't report this through `configuredExperimentalFeatures` because
-  // (a) the existing `cacheComponents` env-var auto-enable above is also
-  // silent, and (b) reporting it would force every snapshot test that has
-  // `cacheComponents: true` to take on a new line.
-  // TODO: Remove this once cachedNavigations is unconditionally the default.
+  // TODO: Remove this once serverComponentsHmrCancellation is the default.
   if (
-    config.cacheComponents &&
-    (config.experimental.cachedNavigations === undefined ||
-      (isDefaultConfig && !config.experimental.cachedNavigations))
-  ) {
-    config.experimental.cachedNavigations = true
-  }
-
-  // Enable appShells by default when cacheComponents is enabled, unless
-  // explicitly disabled. App Shells builds on Cache Components rendering, so
-  // the two features are tied together: we only flip the default for projects
-  // that are already using Cache Components. Done silently for the same reasons
-  // as the cachedNavigations default above.
-  //
-  // We only auto-enable when App Shells's required dependencies are satisfied.
-  // If a project has explicitly disabled one of them, we leave App Shells off
-  // rather than force it on — otherwise the validation in
-  // `assignDefaultsAndValidate` would turn a previously-valid config into a
-  // hard error. Users who want App Shells in that situation can still enable it
-  // explicitly and get the actionable validation message. `prefetchInlining` is
-  // intentionally not part of this gate (App Shells works without it). This runs
-  // after the cachedNavigations default above so that dependency is already set.
-  // TODO: Remove this once appShells is unconditionally the default.
-  if (
-    config.cacheComponents &&
-    config.experimental.varyParams !== false &&
-    config.experimental.optimisticRouting !== false &&
-    config.experimental.cachedNavigations !== false &&
-    (config.experimental.appShells === undefined ||
-      (isDefaultConfig && !config.experimental.appShells))
-  ) {
-    config.experimental.appShells = true
-  }
-
-  // TODO: Remove this once appNewScrollHandler is the default.
-  if (
-    process.env.__NEXT_EXPERIMENTAL_APP_NEW_SCROLL_HANDLER === 'true' &&
+    process.env.__NEXT_EXPERIMENTAL_SERVER_COMPONENTS_HMR_CANCELLATION ===
+      'true' &&
     // We do respect an explicit value in the user config.
-    (config.experimental.appNewScrollHandler === undefined ||
-      (isDefaultConfig && !config.experimental.appNewScrollHandler))
+    (config.experimental.serverComponentsHmrCancellation === undefined ||
+      (isDefaultConfig && !config.experimental.serverComponentsHmrCancellation))
   ) {
-    config.experimental.appNewScrollHandler = true
+    config.experimental.serverComponentsHmrCancellation = true
 
     if (configuredExperimentalFeatures) {
       addConfiguredExperimentalFeature(
         configuredExperimentalFeatures,
-        'appNewScrollHandler',
+        'serverComponentsHmrCancellation',
         true,
-        'enabled by `__NEXT_EXPERIMENTAL_APP_NEW_SCROLL_HANDLER`'
+        'enabled by `__NEXT_EXPERIMENTAL_SERVER_COMPONENTS_HMR_CANCELLATION`'
       )
     }
   }
@@ -2385,55 +2869,6 @@ function setExperimentalFeatureForDebugPrerender<
       )
     }
   }
-}
-
-function cloneObject(obj: any): any {
-  // Primitives & null
-  if (obj === null || typeof obj !== 'object') {
-    return obj
-  }
-
-  // RegExp → clone via constructor
-  if (obj instanceof RegExp) {
-    return new RegExp(obj.source, obj.flags)
-  }
-
-  // Function → just reuse the function reference
-  if (typeof obj === 'function') {
-    return obj
-  }
-
-  // Arrays → map each element
-  if (Array.isArray(obj)) {
-    return obj.map(cloneObject)
-  }
-
-  // Detect non‑plain objects (class instances)
-  const proto = Object.getPrototypeOf(obj)
-  const isPlainObject = proto === Object.prototype || proto === null
-
-  // If it's not a plain object, just return the original
-  if (!isPlainObject) {
-    return obj
-  }
-
-  // Plain object → create a new object with the same prototype
-  // and copy all properties, cloning data properties and keeping
-  // accessor properties (getters/setters) as‑is.
-  const result = Object.create(proto)
-  for (const key of Reflect.ownKeys(obj)) {
-    const descriptor = Object.getOwnPropertyDescriptor(obj, key)
-
-    if (descriptor && (descriptor.get || descriptor.set)) {
-      // Accessor property → copy descriptor as‑is (get/set functions)
-      Object.defineProperty(result, key, descriptor)
-    } else {
-      // Data property → clone the value
-      result[key] = cloneObject(obj[key])
-    }
-  }
-
-  return result
 }
 
 async function validateConfigSchema(

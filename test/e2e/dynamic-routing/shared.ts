@@ -7,13 +7,27 @@ import {
   retry,
 } from 'next-test-utils'
 
-export function runTests(ctx: {
+type TestContext = {
   next: any
   isNextDev: boolean
   isTurbopack: boolean
   middlewareEnabled: boolean
-}) {
-  const { next, isNextDev, isTurbopack, middlewareEnabled } = ctx
+}
+
+export function runTests(
+  ctx: TestContext,
+  group?: 'navigation' | 'catch-all-and-assets'
+) {
+  if (group !== 'catch-all-and-assets') {
+    runNavigationTests(ctx)
+  }
+  if (group !== 'navigation') {
+    runCatchAllAndAssetsTests(ctx)
+  }
+}
+
+function runNavigationTests(ctx: TestContext) {
+  const { next, isNextDev, middlewareEnabled } = ctx
 
   if (isNextStart) {
     it('should have correct cache entries on prefetch', async () => {
@@ -613,6 +627,10 @@ export function runTests(ctx: {
     const text = await browser.elementByCss('#asdf').text()
     expect(text).toMatch(/i am.*comment-1.*on.*post-1/i)
   })
+}
+
+function runCatchAllAndAssetsTests(ctx: TestContext) {
+  const { next, isNextDev, middlewareEnabled } = ctx
 
   it('should pass params in getInitialProps during SSR', async () => {
     const html = await next.render('/post-1/cmnt-1')
@@ -1018,22 +1036,27 @@ export function runTests(ctx: {
       `
       )
 
-      await retry(async () => {
-        const res = await next.fetch(
-          '/_next/static/development/_devPagesManifest.json'
+      try {
+        await retry(async () => {
+          const res = await next.fetch(
+            '/_next/static/development/_devPagesManifest.json'
+          )
+          expect(res.ok).toBe(true)
+          expect((await res.json()).pages).toContain('/added-later/[slug]')
+          // HMR updates the client's route list asynchronously, after the
+          // server can already serve the new manifest.
+          expect(
+            await browser.eval('window.__DEV_PAGES_MANIFEST?.pages')
+          ).toContain('/added-later/[slug]')
+        })
+
+        await browser.elementByCss('#added-later-link').click()
+        expect(await browser.waitForElementByCss('#added-later').text()).toBe(
+          'slug: first'
         )
-        expect(res.ok).toBe(true)
-        const contents = await res.text()
-        expect(contents).toContain('added-later')
-      })
-
-      await browser.elementByCss('#added-later-link').click()
-      await browser.waitForElementByCss('#added-later')
-
-      const text = await browser.elementByCss('#added-later').text()
-
-      await next.deleteFile('pages/added-later/[slug].js')
-      expect(text).toBe('slug: first')
+      } finally {
+        await next.deleteFile('pages/added-later/[slug].js')
+      }
     })
 
     if (!middlewareEnabled) {
@@ -1615,63 +1638,33 @@ export function runTests(ctx: {
         await next.readFile('.next/server/pages-manifest.json')
       )
 
-      if (isTurbopack) {
-        expect(manifest).toMatchInlineSnapshot(`
-         {
-           "/": "pages/index.html",
-           "/404": "pages/404.html",
-           "/[name]": "pages/[name].js",
-           "/[name]/[comment]": "pages/[name]/[comment].js",
-           "/[name]/[comment]/[...rest]": "pages/[name]/[comment]/[...rest].js",
-           "/[name]/comments": "pages/[name]/comments.js",
-           "/[name]/on-mount-redir": "pages/[name]/on-mount-redir.html",
-           "/_app": "pages/_app.js",
-           "/_document": "pages/_document.js",
-           "/_error": "pages/_error.js",
-           "/another": "pages/another.html",
-           "/b/[123]": "pages/b/[123].js",
-           "/blog/[name]/comment/[id]": "pages/blog/[name]/comment/[id].js",
-           "/c/[alongparamnameshouldbeallowedeventhoughweird]": "pages/c/[alongparamnameshouldbeallowedeventhoughweird].js",
-           "/catchall-dash/[...hello-world]": "pages/catchall-dash/[...hello-world].html",
-           "/d/[id]": "pages/d/[id].html",
-           "/dash/[hello-world]": "pages/dash/[hello-world].html",
-           "/index/[...slug]": "pages/index/[...slug].html",
-           "/on-mount/[post]": "pages/on-mount/[post].html",
-           "/p1/p2/all-ssg/[...rest]": "pages/p1/p2/all-ssg/[...rest].js",
-           "/p1/p2/all-ssr/[...rest]": "pages/p1/p2/all-ssr/[...rest].js",
-           "/p1/p2/nested-all-ssg/[...rest]": "pages/p1/p2/nested-all-ssg/[...rest].js",
-           "/p1/p2/predefined-ssg/[...rest]": "pages/p1/p2/predefined-ssg/[...rest].js",
-         }
-        `)
-      } else {
-        expect(manifest).toMatchInlineSnapshot(`
-         {
-           "/": "pages/index.html",
-           "/404": "pages/404.html",
-           "/[name]": "pages/[name].js",
-           "/[name]/[comment]": "pages/[name]/[comment].js",
-           "/[name]/[comment]/[...rest]": "pages/[name]/[comment]/[...rest].js",
-           "/[name]/comments": "pages/[name]/comments.js",
-           "/[name]/on-mount-redir": "pages/[name]/on-mount-redir.html",
-           "/_app": "pages/_app.js",
-           "/_document": "pages/_document.js",
-           "/_error": "pages/_error.js",
-           "/another": "pages/another.html",
-           "/b/[123]": "pages/b/[123].js",
-           "/blog/[name]/comment/[id]": "pages/blog/[name]/comment/[id].js",
-           "/c/[alongparamnameshouldbeallowedeventhoughweird]": "pages/c/[alongparamnameshouldbeallowedeventhoughweird].js",
-           "/catchall-dash/[...hello-world]": "pages/catchall-dash/[...hello-world].html",
-           "/d/[id]": "pages/d/[id].html",
-           "/dash/[hello-world]": "pages/dash/[hello-world].html",
-           "/index/[...slug]": "pages/index/[...slug].html",
-           "/on-mount/[post]": "pages/on-mount/[post].html",
-           "/p1/p2/all-ssg/[...rest]": "pages/p1/p2/all-ssg/[...rest].js",
-           "/p1/p2/all-ssr/[...rest]": "pages/p1/p2/all-ssr/[...rest].js",
-           "/p1/p2/nested-all-ssg/[...rest]": "pages/p1/p2/nested-all-ssg/[...rest].js",
-           "/p1/p2/predefined-ssg/[...rest]": "pages/p1/p2/predefined-ssg/[...rest].js",
-         }
-        `)
-      }
+      expect(manifest).toMatchInlineSnapshot(`
+       {
+         "/": "pages/index.html",
+         "/404": "pages/404.html",
+         "/[name]": "pages/[name].js",
+         "/[name]/[comment]": "pages/[name]/[comment].js",
+         "/[name]/[comment]/[...rest]": "pages/[name]/[comment]/[...rest].js",
+         "/[name]/comments": "pages/[name]/comments.js",
+         "/[name]/on-mount-redir": "pages/[name]/on-mount-redir.html",
+         "/_app": "pages/_app.js",
+         "/_document": "pages/_document.js",
+         "/_error": "pages/_error.js",
+         "/another": "pages/another.html",
+         "/b/[123]": "pages/b/[123].js",
+         "/blog/[name]/comment/[id]": "pages/blog/[name]/comment/[id].js",
+         "/c/[alongparamnameshouldbeallowedeventhoughweird]": "pages/c/[alongparamnameshouldbeallowedeventhoughweird].js",
+         "/catchall-dash/[...hello-world]": "pages/catchall-dash/[...hello-world].html",
+         "/d/[id]": "pages/d/[id].html",
+         "/dash/[hello-world]": "pages/dash/[hello-world].html",
+         "/index/[...slug]": "pages/index/[...slug].html",
+         "/on-mount/[post]": "pages/on-mount/[post].html",
+         "/p1/p2/all-ssg/[...rest]": "pages/p1/p2/all-ssg/[...rest].js",
+         "/p1/p2/all-ssr/[...rest]": "pages/p1/p2/all-ssr/[...rest].js",
+         "/p1/p2/nested-all-ssg/[...rest]": "pages/p1/p2/nested-all-ssg/[...rest].js",
+         "/p1/p2/predefined-ssg/[...rest]": "pages/p1/p2/predefined-ssg/[...rest].js",
+       }
+      `)
     })
   }
 }

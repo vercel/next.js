@@ -1,42 +1,46 @@
 import type { FetchEventResult } from '../../web/types'
 import type { TextMapSetter } from '@opentelemetry/api'
+import { api, getTracerInstance } from './otel-api'
 import type { SpanTypes } from './constants'
-import { LogSpanAllowList, NextVanillaSpanAllowlist } from './constants'
+import type { LocalSpanRecorder } from './local-span-recorder'
+import {
+  BaseServerSpan,
+  LogSpanAllowList,
+  NextVanillaSpanAllowlist,
+} from './constants'
+import { getRegisteredLocalSpanRecorder } from './local-span-recorder-registry'
 
 import type {
+  Context,
   ContextAPI,
   Span,
   SpanOptions,
-  Tracer,
   AttributeValue,
   TextMapGetter,
-} from 'next/dist/compiled/@opentelemetry/api'
+} from '@opentelemetry/api'
 import { isThenable } from '../../../shared/lib/is-thenable'
 
 const NEXT_OTEL_PERFORMANCE_PREFIX = process.env.NEXT_OTEL_PERFORMANCE_PREFIX
 
-let api: typeof import('next/dist/compiled/@opentelemetry/api')
-
-// we want to allow users to use their own version of @opentelemetry/api if they
-// want to, so we try to require it first, and if it fails we fall back to the
-// version that is bundled with Next.js
-// this is because @opentelemetry/api has to be synced with the version of
-// @opentelemetry/tracing that is used, and we don't want to force users to use
-// the version that is bundled with Next.js.
-// the API is ~stable, so this should be fine
-if (process.env.NEXT_RUNTIME === 'edge') {
-  api = require('@opentelemetry/api') as typeof import('@opentelemetry/api')
-} else {
-  try {
-    api = require('@opentelemetry/api') as typeof import('@opentelemetry/api')
-  } catch (err) {
-    api =
-      require('next/dist/compiled/@opentelemetry/api') as typeof import('next/dist/compiled/@opentelemetry/api')
+function getLocalSpanRecorder(): LocalSpanRecorder | undefined {
+  const recorder = getRegisteredLocalSpanRecorder()
+  if (recorder !== undefined && process.env.__NEXT_DEV_SERVER) {
+    return recorder
   }
+  return undefined
 }
 
 const { context, propagation, trace, SpanStatusCode, SpanKind, ROOT_CONTEXT } =
   api
+
+// Bundlers such as Turbopack can minify `NoopTracerProvider` to an anonymous
+// class expression (`b.NoopTracerProvider = class { ... }`), clearing
+// `constructor.name`. Capture the local API's default no-op delegate once so
+// `isOpenTelemetryEnabled()` stays accurate after minification.
+const DEFAULT_NOOP_TRACER_PROVIDER =
+  typeof api.ProxyTracerProvider === 'function'
+    ? new api.ProxyTracerProvider().getDelegate()
+    : undefined
 
 export class BubbledError extends Error {
   constructor(
@@ -52,7 +56,11 @@ export function isBubbledError(error: unknown): error is BubbledError {
   return error instanceof BubbledError
 }
 
-const closeSpanWithError = (span: Span, error?: Error) => {
+/**
+ * Records `error` on `span` the way a span traced with `NextTracer.trace` that
+ * throws it does, without ending the span.
+ */
+export const recordSpanError = (span: Span, error?: Error) => {
   if (isBubbledError(error) && error.bubble) {
     span.setAttribute('next.bubble', true)
   } else {
@@ -62,10 +70,19 @@ const closeSpanWithError = (span: Span, error?: Error) => {
     }
     span.setStatus({ code: SpanStatusCode.ERROR, message: error?.message })
   }
-  span.end()
+}
+
+const closeSpanWithError = (
+  span: Span,
+  error?: Error,
+  endTime?: Parameters<Span['end']>[0]
+) => {
+  recordSpanError(span, error)
+  span.end(endTime)
 }
 
 type TracerSpanOptions = Omit<SpanOptions, 'attributes'> & {
+  endTime?: Parameters<Span['end']>[0]
   parentSpan?: Span
   spanName?: string
   attributes?: Partial<Record<AttributeNames, AttributeValue | undefined>>
@@ -159,6 +176,27 @@ interface NextTracer {
   getTracePropagationData(): ClientTraceDataEntry[]
 
   /**
+   * Returns the W3C trace context (`traceparent` / `tracestate`) of the
+   * currently active context, as produced by the configured propagator.
+   * Returns `undefined` when OpenTelemetry is not enabled, no span context is
+   * active, or the propagator doesn't produce a `traceparent`.
+   */
+  getTraceContextHeaders(): TraceContextHeaders | undefined
+
+  /**
+   * Whether OpenTelemetry is enabled: a tracer provider is registered, or a
+   * recording span is active.
+   */
+  isOpenTelemetryEnabled(): boolean
+  isTracingActive(): boolean
+
+  /**
+   * Whether the currently active context has a valid span context: an active
+   * span, or a remote parent extracted from incoming trace headers.
+   */
+  hasActiveSpanContext(): boolean
+
+  /**
    * Executes a function with the given span set as the active span in the context.
    * This allows child spans created within the function to automatically parent to this span.
    */
@@ -170,6 +208,7 @@ type NextAttributeNames =
   | 'next.page'
   | 'next.rsc'
   | 'next.segment'
+  | 'next.span_category'
   | 'next.span_name'
   | 'next.span_type'
   | 'next.clientComponentLoadCount'
@@ -185,9 +224,30 @@ const rootSpanIdKey = api.createContextKey('next.rootSpanId')
 let lastSpanId = 0
 const getSpanId = () => lastSpanId++
 
+function getRootSpanId(ctx: Context): number | undefined {
+  const spanId = ctx.getValue(rootSpanIdKey)
+  if (typeof spanId === 'number') return spanId
+  // Without a registered context manager, OTel context never propagates.
+  return getLocalSpanRecorder()?.getActiveRootSpanId()
+}
+
+/** The attributes `NextTracer.trace` adds to every span it starts. */
+export function getNextSpanAttributes(type: SpanTypes, spanName: string) {
+  return {
+    'next.span_category': 'nextjs',
+    'next.span_name': spanName,
+    'next.span_type': type,
+  }
+}
+
 export interface ClientTraceDataEntry {
   key: string
   value: string
+}
+
+export interface TraceContextHeaders {
+  traceparent: string
+  tracestate?: string
 }
 
 const clientTraceDataSetter: TextMapSetter<ClientTraceDataEntry[]> = {
@@ -200,17 +260,16 @@ const clientTraceDataSetter: TextMapSetter<ClientTraceDataEntry[]> = {
 }
 
 class NextTracerImpl implements NextTracer {
-  /**
-   * Returns an instance to the trace with configured name.
-   * Since wrap / trace can be defined in any place prior to actual trace subscriber initialization,
-   * This should be lazily evaluated.
-   */
-  private getTracerInstance(): Tracer {
-    return trace.getTracer('next.js', '0.0.1')
+  public isTracingActive(): boolean {
+    if (NEXT_OTEL_PERFORMANCE_PREFIX) return true
+    const localRecorder = getLocalSpanRecorder()
+    if (localRecorder?.isLocalSpanRecordingEnabled()) return true
+    return this.isOpenTelemetryEnabled()
   }
 
-  private isTracingEnabled(): boolean {
-    if (this.getActiveScopeSpan()?.isRecording()) {
+  public isOpenTelemetryEnabled(): boolean {
+    const activeSpan = trace.getSpan(context.active())
+    if (activeSpan?.isRecording()) {
       return true
     }
 
@@ -222,8 +281,11 @@ class NextTracerImpl implements NextTracer {
       return true
     }
 
+    const delegate = tracerProvider.getDelegate?.()
     return (
-      tracerProvider.getDelegate?.()?.constructor?.name !== 'NoopTracerProvider'
+      (DEFAULT_NOOP_TRACER_PROVIDER === undefined ||
+        delegate !== DEFAULT_NOOP_TRACER_PROVIDER) &&
+      delegate?.constructor?.name !== 'NoopTracerProvider'
     )
   }
 
@@ -238,8 +300,36 @@ class NextTracerImpl implements NextTracer {
     return entries
   }
 
+  public getTraceContextHeaders(): TraceContextHeaders | undefined {
+    const activeContext = context.active()
+    if (
+      !trace.getSpanContext(activeContext) ||
+      !this.isOpenTelemetryEnabled()
+    ) {
+      return undefined
+    }
+
+    const carrier: Record<string, string> = {}
+    propagation.inject(activeContext, carrier)
+
+    const { traceparent, tracestate } = carrier
+    if (!traceparent) {
+      return undefined
+    }
+    return { traceparent, tracestate }
+  }
+
+  public hasActiveSpanContext(): boolean {
+    const spanContext = trace.getSpanContext(context.active())
+    return Boolean(spanContext && trace.isSpanContextValid(spanContext))
+  }
+
   public getActiveScopeSpan(): Span | undefined {
-    return trace.getSpan(context?.active())
+    return (
+      getLocalSpanRecorder()?.getLocalParentSpan(
+        trace.getSpanContext(context.active())
+      ) ?? trace.getSpan(context.active())
+    )
   }
 
   public withPropagatedContext<T, C>(
@@ -252,7 +342,7 @@ class NextTracerImpl implements NextTracer {
 
     if (
       !NEXT_OTEL_PERFORMANCE_PREFIX &&
-      !this.isTracingEnabled() &&
+      !this.isOpenTelemetryEnabled() &&
       !trace.getSpanContext(activeContext)
     ) {
       return fn()
@@ -302,8 +392,15 @@ class NextTracerImpl implements NextTracer {
   ): T
   public trace<T>(...args: Array<any>) {
     const [type, fnOrOptions, fnOrEmpty] = args
+    const tracingEnabled =
+      Boolean(NEXT_OTEL_PERFORMANCE_PREFIX) || this.isOpenTelemetryEnabled()
+    const localSpanRecorder = getLocalSpanRecorder()
+    const localSpanRecordingEnabled =
+      localSpanRecorder?.isLocalSpanRecordingEnabled() ?? false
+    const localSpanSinkActive =
+      localSpanRecorder?.isLocalSpanSinkActive() ?? false
 
-    if (!NEXT_OTEL_PERFORMANCE_PREFIX && !this.isTracingEnabled()) {
+    if (!tracingEnabled && !localSpanRecordingEnabled) {
       return typeof fnOrOptions === 'function' ? fnOrOptions() : fnOrEmpty()
     }
 
@@ -327,43 +424,60 @@ class NextTracerImpl implements NextTracer {
 
     const spanName = options.spanName ?? type
 
-    if (
-      (!NextVanillaSpanAllowlist.has(type) &&
-        process.env.NEXT_OTEL_VERBOSE !== '1') ||
-      options.hideSpan
-    ) {
+    const parentSpan = options.parentSpan ?? this.getActiveScopeSpan()
+    const isolatedParentSpan =
+      parentSpan && localSpanRecorder?.isOpenTelemetryIsolatedSpan(parentSpan)
+        ? parentSpan
+        : undefined
+    const shouldDelegateSpan =
+      !localSpanSinkActive &&
+      !isolatedParentSpan &&
+      (NextVanillaSpanAllowlist.has(type) ||
+        process.env.NEXT_OTEL_VERBOSE === '1')
+    const shouldTraceSpan = shouldDelegateSpan || localSpanRecordingEnabled
+
+    if (!shouldTraceSpan || options.hideSpan) {
       return fn()
     }
 
-    // Trying to get active scoped span to assign parent. If option specifies parent span manually, will try to use it.
-    let spanContext = this.getSpanContext(
-      options?.parentSpan ?? this.getActiveScopeSpan()
-    )
-
-    if (!spanContext) {
-      spanContext = context?.active() ?? ROOT_CONTEXT
+    // Local-only parentage must not change the public SDK context.
+    let spanContext: Context
+    if (!isolatedParentSpan && options.parentSpan) {
+      spanContext = this.getSpanContext(options.parentSpan)
+    } else {
+      spanContext = context.active()
     }
+
     // Check if there's already a root span in the store for this trace
     // We are intentionally not checking whether there is an active context
     // from outside of nextjs to ensure that we can provide the same level
     // of telemetry when using a custom server
-    const existingRootSpanId = spanContext.getValue(rootSpanIdKey)
+    const existingRootSpanId = getRootSpanId(spanContext)
+    // Root attributes (next.route) belong to the request span, even under an
+    // outer span such as NextServer.getRequestHandler.
     const isRootSpan =
-      typeof existingRootSpanId !== 'number' ||
+      type === BaseServerSpan.handleRequest ||
+      existingRootSpanId === undefined ||
       !rootSpanAttributesStore.has(existingRootSpanId)
 
     const spanId = getSpanId()
+    const rootSpanId = isRootSpan ? spanId : existingRootSpanId
 
     options.attributes = {
-      'next.span_name': spanName,
-      'next.span_type': type,
+      ...getNextSpanAttributes(type, spanName),
       ...options.attributes,
     }
 
-    return context.with(spanContext.setValue(rootSpanIdKey, spanId), () =>
-      this.getTracerInstance().startActiveSpan(
+    return context.with(spanContext.setValue(rootSpanIdKey, rootSpanId), () =>
+      this.runWithActiveSpan(
         spanName,
         options,
+        spanContext,
+        tracingEnabled && shouldDelegateSpan,
+        localSpanRecordingEnabled,
+        parentSpan,
+        isolatedParentSpan !== undefined || localSpanSinkActive,
+        rootSpanId,
         (span: Span) => {
           let startTime: number | undefined
           if (
@@ -411,9 +525,15 @@ class NextTracerImpl implements NextTracer {
           }
           if (fn.length > 1) {
             try {
-              return fn(span, (err) => closeSpanWithError(span, err))
+              return fn(span, (err) => {
+                if (err) {
+                  closeSpanWithError(span, err, options.endTime)
+                } else {
+                  span.end(options.endTime)
+                }
+              })
             } catch (err: any) {
-              closeSpanWithError(span, err)
+              closeSpanWithError(span, err, options.endTime)
               throw err
             } finally {
               onCleanup()
@@ -426,30 +546,90 @@ class NextTracerImpl implements NextTracer {
               // If there's error make sure it throws
               return result
                 .then((res) => {
-                  span.end()
+                  span.end(options.endTime)
                   // Need to pass down the promise result,
                   // it could be react stream response with error { error, stream }
                   return res
                 })
                 .catch((err) => {
-                  closeSpanWithError(span, err)
+                  closeSpanWithError(span, err, options.endTime)
                   throw err
                 })
                 .finally(onCleanup)
             } else {
-              span.end()
+              span.end(options.endTime)
               onCleanup()
             }
 
             return result
           } catch (err: any) {
-            closeSpanWithError(span, err)
+            closeSpanWithError(span, err, options.endTime)
             onCleanup()
             throw err
           }
         }
       )
     )
+  }
+
+  private runWithActiveSpan<T>(
+    spanName: string,
+    options: TracerSpanOptions,
+    parentContext: Context,
+    tracingEnabled: boolean,
+    localSpanRecordingEnabled: boolean,
+    parentSpan: Span | undefined,
+    isolateOpenTelemetry: boolean,
+    rootSpanId: number,
+    fn: (span: Span) => T
+  ): T {
+    const runLocal = (delegateSpan?: Span) => {
+      const recorder = getLocalSpanRecorder()!
+      const span = this.createLocalRecordingSpan(
+        spanName,
+        options,
+        parentContext,
+        parentSpan,
+        isolateOpenTelemetry,
+        delegateSpan
+      )
+      return recorder.withLocalSpan(
+        span,
+        () => fn(span),
+        trace.getSpanContext(context.active()),
+        rootSpanId
+      )
+    }
+
+    if (tracingEnabled) {
+      return getTracerInstance().startActiveSpan(
+        spanName,
+        options,
+        localSpanRecordingEnabled ? runLocal : fn
+      )
+    }
+    return runLocal()
+  }
+
+  private createLocalRecordingSpan(
+    name: string,
+    options: TracerSpanOptions,
+    parentContext: Context,
+    parentSpan: Span | undefined,
+    isolateOpenTelemetry: boolean,
+    delegateSpan?: Span
+  ): Span {
+    const publicParentSpan = trace.getSpan(parentContext)
+    return getLocalSpanRecorder()!.createLocalSpan({
+      name,
+      attributes: options.attributes,
+      links: options.links,
+      startTime: options.startTime,
+      delegateSpan,
+      publicParentSpan,
+      parent: parentSpan ?? publicParentSpan,
+      isolateOpenTelemetry,
+    })
   }
 
   public wrap<T = (...args: Array<any>) => any>(type: SpanTypes, fn: T): T
@@ -470,7 +650,8 @@ class NextTracerImpl implements NextTracer {
 
     if (
       !NextVanillaSpanAllowlist.has(name) &&
-      process.env.NEXT_OTEL_VERBOSE !== '1'
+      process.env.NEXT_OTEL_VERBOSE !== '1' &&
+      !process.env.__NEXT_DEV_SERVER
     ) {
       return fn
     }
@@ -503,38 +684,95 @@ class NextTracerImpl implements NextTracer {
   public startSpan(type: SpanTypes): Span
   public startSpan(type: SpanTypes, options: TracerSpanOptions): Span
   public startSpan(...args: Array<any>): Span {
-    const [type, options]: [string, TracerSpanOptions | undefined] = args as any
+    const [type, passedOptions]: [string, TracerSpanOptions | undefined] =
+      // TODO(as-any): pre-existing cast, not yet reviewed
+      // eslint-disable-next-line @next/internal/no-as-any
+      args as any
+    const options: TracerSpanOptions = passedOptions
+      ? {
+          ...passedOptions,
+          attributes: {
+            'next.span_category': 'nextjs',
+            ...passedOptions.attributes,
+          },
+        }
+      : { attributes: { 'next.span_category': 'nextjs' } }
 
-    const spanContext = this.getSpanContext(
-      options?.parentSpan ?? this.getActiveScopeSpan()
+    const localSpanRecorder = getLocalSpanRecorder()
+    const parentSpan = options.parentSpan ?? this.getActiveScopeSpan()
+    const isolatedParentSpan =
+      parentSpan && localSpanRecorder?.isOpenTelemetryIsolatedSpan(parentSpan)
+        ? parentSpan
+        : undefined
+    const parentContext =
+      !isolatedParentSpan && options.parentSpan
+        ? this.getSpanContext(options.parentSpan)
+        : context.active()
+    const localSpanRecordingEnabled =
+      localSpanRecorder?.isLocalSpanRecordingEnabled() ?? false
+    const localSpanSinkActive =
+      localSpanRecorder?.isLocalSpanSinkActive() ?? false
+
+    if (!localSpanRecordingEnabled) {
+      return getTracerInstance().startSpan(type, options, parentContext)
+    }
+
+    const delegateSpan =
+      !localSpanSinkActive &&
+      !isolatedParentSpan &&
+      this.isOpenTelemetryEnabled()
+        ? getTracerInstance().startSpan(type, options, parentContext)
+        : undefined
+
+    return this.createLocalRecordingSpan(
+      type,
+      options,
+      parentContext,
+      parentSpan,
+      isolatedParentSpan !== undefined || localSpanSinkActive,
+      delegateSpan
     )
-    return this.getTracerInstance().startSpan(type, options, spanContext)
   }
 
-  private getSpanContext(parentSpan?: Span) {
-    const spanContext = parentSpan
-      ? trace.setSpan(context.active(), parentSpan)
-      : undefined
-
-    return spanContext
+  private getSpanContext(parentSpan: Span) {
+    const recorder = getLocalSpanRecorder()
+    const publicSpan = recorder?.isLocalRecordingSpan(parentSpan)
+      ? recorder.getOpenTelemetrySpan(parentSpan)
+      : parentSpan
+    return publicSpan
+      ? trace.setSpan(context.active(), publicSpan)
+      : trace.deleteSpan(context.active())
   }
 
   public getRootSpanAttributes() {
-    const spanId = context.active().getValue(rootSpanIdKey) as number
-    return rootSpanAttributesStore.get(spanId)
+    const spanId = getRootSpanId(context.active())
+    return spanId === undefined
+      ? undefined
+      : rootSpanAttributesStore.get(spanId)
   }
 
   public setRootSpanAttribute(key: AttributeNames, value: AttributeValue) {
-    const spanId = context.active().getValue(rootSpanIdKey) as number
-    const attributes = rootSpanAttributesStore.get(spanId)
+    const spanId = getRootSpanId(context.active())
+    const attributes =
+      spanId === undefined ? undefined : rootSpanAttributesStore.get(spanId)
     if (attributes && !attributes.has(key)) {
       attributes.set(key, value)
+    }
+
+    if (process.env.__NEXT_DEV_SERVER) {
+      const localSpan = getLocalSpanRecorder()?.getActiveLocalSpan()
+      if (localSpan) {
+        localSpan.setAttribute(key, value)
+      }
     }
   }
 
   public withSpan<T>(span: Span, fn: () => T): T {
-    const spanContext = trace.setSpan(context.active(), span)
-    return context.with(spanContext, fn)
+    const recorder = getLocalSpanRecorder()
+    if (recorder?.isLocalRecordingSpan(span)) {
+      return recorder.runInLocalSpan(span, fn)
+    }
+    return context.with(trace.setSpan(context.active(), span), fn)
   }
 }
 

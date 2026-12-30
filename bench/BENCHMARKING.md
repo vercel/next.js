@@ -12,7 +12,7 @@ Primary tools:
 Always rebuild `next` before benchmark runs when framework source changed.
 
 ```bash
-pnpm --filter=next build
+pnpm build --filter=next
 ```
 
 ## 2. E2E benchmark (real production server)
@@ -66,6 +66,11 @@ pnpm bench:render-pipeline \
 Default stress routes currently include:
 
 - `/`
+- `/attributes`
+- `/tailwind`
+- `/dashboard`
+- `/docs`
+- `/blog`
 - `/streaming/light`
 - `/streaming/medium`
 - `/streaming/heavy`
@@ -92,6 +97,20 @@ Artifacts are written under:
 - `bench/render-pipeline/artifacts/<run>/node/node-trace-*.json`
 - `bench/render-pipeline/artifacts/<run>/node/next-runtime-trace.log`
 - `bench/render-pipeline/artifacts/<run>/results.json`
+
+## 5b. Client-side attribution (opt-in)
+
+When a change can affect client cost (payload shape, chunk layout, hydration),
+run the traced client pass after the server benchmark (it reuses the build):
+
+```bash
+pnpm bench:render-pipeline:client
+```
+
+This reports main-thread buckets per route (chunk eval/compile, inline script
+eval, hydration mark, blocking time, GC) plus FCP/LCP/DCL/load as secondary
+rows. Compare bucket medians across A/B runs; document bytes and Flight share
+from the HTTP benchmark are the deterministic cross-check.
 
 ## 6. Analyze hotspots
 
@@ -159,7 +178,7 @@ Example workflow:
 ```bash
 # 1. Checkout baseline, build, run 3 times
 git checkout canary
-pnpm --filter=next build
+pnpm build --filter=next
 for i in 1 2 3; do
   pnpm bench:render-pipeline --scenario=e2e --stream-mode=node --build=false \
     --routes=/ --serial-requests=500 --load-requests=5000 --load-concurrency=80 \
@@ -169,7 +188,7 @@ done
 
 # 2. Checkout candidate, build, run 3 times
 git checkout <branch>
-pnpm --filter=next build
+pnpm build --filter=next
 for i in 1 2 3; do
   pnpm bench:render-pipeline --scenario=e2e --stream-mode=node --build=false \
     --routes=/ --serial-requests=500 --load-requests=5000 --load-concurrency=80 \
@@ -186,7 +205,7 @@ done
 
 Use these rules to keep measurements trustworthy:
 
-- Build first (`pnpm --filter=next build`) after framework source changes.
+- Build first (`pnpm build --filter=next`) after framework source changes.
 - Compare runs with identical route sets and request knobs.
 - Repeat suspicious runs at least once (especially if one route regresses while others improve).
 - Use dedicated artifact directories per run.
@@ -196,7 +215,7 @@ Use these rules to keep measurements trustworthy:
 ## 10. Suggested iteration loop
 
 1. Change one thing.
-2. Build (`pnpm --filter=next build`).
+2. Build (`pnpm build --filter=next`).
 3. Run `--scenario=e2e` for production-realistic numbers.
 4. Run `--scenario=minimal-server` to isolate render-path-only impact (skip this if your change is in routing/middleware, not the render pipeline).
 5. Run focused stress routes with CPU profile (`--capture-cpu=true`).

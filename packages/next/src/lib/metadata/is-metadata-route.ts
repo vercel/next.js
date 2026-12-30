@@ -16,13 +16,22 @@ export const STATIC_METADATA_IMAGES = {
     filename: 'favicon',
     extensions: ['ico'],
   },
-  openGraph: {
+  openGraphImage: {
     filename: 'opengraph-image',
     extensions: ['jpg', 'jpeg', 'png', 'gif'],
   },
   twitter: {
     filename: 'twitter-image',
     extensions: ['jpg', 'jpeg', 'png', 'gif'],
+  },
+} as const
+
+// Static-only metadata video files. Only a single `opengraph-video.<ext>` file
+// per segment is supported, without numeric variants or dynamic routes.
+export const STATIC_METADATA_VIDEOS = {
+  openGraphVideo: {
+    filename: 'opengraph-video',
+    extensions: ['mp4', 'webm'],
   },
 } as const
 
@@ -85,6 +94,7 @@ function fastPathCheck(normalizedPath: string): boolean | null {
     !normalizedPath.includes('icon') &&
     !normalizedPath.includes('apple-icon') &&
     !normalizedPath.includes('opengraph-image') &&
+    !normalizedPath.includes('opengraph-video') &&
     !normalizedPath.includes('twitter-image') &&
     !normalizedPath.includes('favicon')
   ) {
@@ -145,7 +155,7 @@ function getCompiledRegexes(
     ),
     new RegExp(
       `[\\\\/]opengraph-image${suffixMatcher}${getExtensionRegexString(
-        STATIC_METADATA_IMAGES.openGraph.extensions,
+        STATIC_METADATA_IMAGES.openGraphImage.extensions,
         pageExtensions
       )}${trailingMatcher}`
     ),
@@ -153,6 +163,14 @@ function getCompiledRegexes(
       `[\\\\/]twitter-image${suffixMatcher}${getExtensionRegexString(
         STATIC_METADATA_IMAGES.twitter.extensions,
         pageExtensions
+      )}${trailingMatcher}`
+    ),
+    // opengraph-video is static only: no numeric variants and no dynamic
+    // route extensions.
+    new RegExp(
+      `[\\\\/]opengraph-video${groupSuffix}${getExtensionRegexString(
+        STATIC_METADATA_VIDEOS.openGraphVideo.extensions,
+        null
       )}${trailingMatcher}`
     ),
   ]

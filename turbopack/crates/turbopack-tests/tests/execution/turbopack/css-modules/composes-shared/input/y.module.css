@@ -1,0 +1,6 @@
+.y1 {
+  composes: x2 from './x.module.css';
+}
+.y2 {
+  composes: x1 from './x.module.css';
+}

@@ -1,6 +1,7 @@
 import {
   FixCardAlignLeftIcon,
   FixCardArrowUpIcon,
+  FixCardCheckIcon,
   FixCardDatabaseIcon,
   FixCardHistoryIcon,
   FixCardLayoutIcon,
@@ -17,12 +18,16 @@ import { ExternalIcon } from '../../icons/external'
 import { CopyPromptIcon } from '../../icons/copy-prompt'
 import { css } from '../../utils/css'
 import {
+  BLOCKING_METADATA_DOCS_URLS,
+  BLOCKING_ROUTE_DOCS_URLS,
+  BLOCKING_VIEWPORT_DOCS_URLS,
   DOCS_URLS,
   EXPLANATIONS,
   FIX_CARD_GROUPS,
   SYNC_IO_CLIENT_DOCS,
   SYNC_IO_DOCS,
   getCards,
+  getStaticRouteDocsUrl,
   type FixCard,
   type FixCardGroup,
   type FixCardIcon,
@@ -57,6 +62,8 @@ function getCardIcon(icon: FixCardIcon) {
       return <FixCardLayoutIcon />
     case 'arrow-up':
       return <FixCardArrowUpIcon />
+    case 'check':
+      return <FixCardCheckIcon />
     case 'minus':
       return <FixCardMinusIcon />
     default:
@@ -107,7 +114,7 @@ function CopyPromptButton({
         const info = await generateErrorInfo()
         return info ? `${fixHeader}\n\n${info}` : fixHeader
       }}
-      actionLabel="Copy as prompt"
+      actionLabel="Copy prompt"
       successLabel="Copied"
       icon={<CopyPromptIcon />}
       showLabel
@@ -116,7 +123,7 @@ function CopyPromptButton({
   ) : (
     <CopyButton
       content={fixHeader}
-      actionLabel="Copy as prompt"
+      actionLabel="Copy prompt"
       successLabel="Copied"
       icon={<CopyPromptIcon />}
       showLabel
@@ -243,28 +250,35 @@ export function InstantGuidance({
 }) {
   const cards = getCards(kind, variant, cause)
   let docsUrl: string
-  if (kind === 'sync-io' && cause) {
-    docsUrl = SYNC_IO_DOCS[cause] || DOCS_URLS[kind]
-  } else if (kind === 'sync-io-client' && cause) {
-    docsUrl = SYNC_IO_CLIENT_DOCS[cause] || DOCS_URLS[kind]
-  } else if (kind === 'blocking-route') {
-    docsUrl =
-      variant === 'runtime'
-        ? 'https://nextjs.org/docs/messages/blocking-prerender-runtime'
-        : 'https://nextjs.org/docs/messages/blocking-prerender-dynamic'
-  } else if (kind === 'metadata') {
-    docsUrl =
-      variant === 'runtime'
-        ? 'https://nextjs.org/docs/messages/blocking-prerender-metadata-runtime'
-        : 'https://nextjs.org/docs/messages/blocking-prerender-metadata-dynamic'
-  } else if (kind === 'viewport') {
-    docsUrl =
-      variant === 'runtime'
-        ? 'https://nextjs.org/docs/messages/blocking-prerender-viewport-runtime'
-        : 'https://nextjs.org/docs/messages/blocking-prerender-viewport-dynamic'
-  } else {
-    docsUrl = DOCS_URLS[kind]
+  switch (kind) {
+    case 'static-route':
+    case 'static-metadata':
+    case 'static-viewport':
+      docsUrl = getStaticRouteDocsUrl(kind, variant)
+      break
+    case 'sync-io':
+      docsUrl = (cause ? SYNC_IO_DOCS[cause] : undefined) ?? DOCS_URLS[kind]
+      break
+    case 'sync-io-client':
+      docsUrl =
+        (cause ? SYNC_IO_CLIENT_DOCS[cause] : undefined) ?? DOCS_URLS[kind]
+      break
+    case 'blocking-route':
+      docsUrl = BLOCKING_ROUTE_DOCS_URLS[variant]
+      break
+    case 'metadata':
+      docsUrl = BLOCKING_METADATA_DOCS_URLS[variant]
+      break
+    case 'viewport':
+      docsUrl = BLOCKING_VIEWPORT_DOCS_URLS[variant]
+      break
+    case 'client-hook':
+    case 'unrendered-segment':
+    case 'link-prefetch-partial':
+      docsUrl = DOCS_URLS[kind]
+      break
   }
+
   const defaultExplanation = explanation || EXPLANATIONS[kind]
 
   return (
@@ -297,36 +311,47 @@ export function InstantHeaderExplanation({
   variant,
   explanation,
   docsUrl,
+  thirdPartyPackage,
 }: {
   kind?: GuidanceKind
   variant?: GuidanceVariant
   explanation?: string
   docsUrl?: string
+  /** The dependency that made the read, for sync IO errors. */
+  thirdPartyPackage?: string | null
 }) {
   const resolvedExplanation = explanation || (kind ? EXPLANATIONS[kind] : '')
   let resolvedDocsUrl = docsUrl
   if (!resolvedDocsUrl && kind === 'blocking-route') {
-    resolvedDocsUrl =
-      variant === 'runtime'
-        ? 'https://nextjs.org/docs/messages/blocking-prerender-runtime'
-        : 'https://nextjs.org/docs/messages/blocking-prerender-dynamic'
+    resolvedDocsUrl = BLOCKING_ROUTE_DOCS_URLS[variant ?? 'dynamic']
   } else if (!resolvedDocsUrl && kind === 'metadata') {
-    resolvedDocsUrl =
-      variant === 'runtime'
-        ? 'https://nextjs.org/docs/messages/blocking-prerender-metadata-runtime'
-        : 'https://nextjs.org/docs/messages/blocking-prerender-metadata-dynamic'
+    resolvedDocsUrl = BLOCKING_METADATA_DOCS_URLS[variant ?? 'dynamic']
   } else if (!resolvedDocsUrl && kind === 'viewport') {
-    resolvedDocsUrl =
-      variant === 'runtime'
-        ? 'https://nextjs.org/docs/messages/blocking-prerender-viewport-runtime'
-        : 'https://nextjs.org/docs/messages/blocking-prerender-viewport-dynamic'
+    resolvedDocsUrl = BLOCKING_VIEWPORT_DOCS_URLS[variant ?? 'dynamic']
+  } else if (
+    !resolvedDocsUrl &&
+    (kind === 'static-route' ||
+      kind === 'static-metadata' ||
+      kind === 'static-viewport')
+  ) {
+    resolvedDocsUrl = getStaticRouteDocsUrl(kind, variant ?? 'dynamic')
   } else if (!resolvedDocsUrl && kind) {
     resolvedDocsUrl = DOCS_URLS[kind]
   }
 
+  if (resolvedDocsUrl && thirdPartyPackage) {
+    resolvedDocsUrl += '#when-the-read-comes-from-an-external-library'
+  }
+
   return (
     <p data-nextjs-instant-explanation>
-      {resolvedExplanation}{' '}
+      {resolvedExplanation}
+      {thirdPartyPackage ? (
+        <>
+          {' '}
+          The call comes from the <code>{thirdPartyPackage}</code> package.
+        </>
+      ) : null}{' '}
       {resolvedDocsUrl ? (
         <a href={resolvedDocsUrl} target="_blank" rel="noopener noreferrer">
           Learn more
@@ -363,9 +388,10 @@ export const INSTANT_GUIDANCE_STYLES = css`
   }
 
   [data-nextjs-card-grid] {
+    --copy-prompt-offset: 10px;
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
-    gap: 12px;
+    gap: calc(12px + var(--copy-prompt-offset)) 12px;
   }
 
   [data-nextjs-fix-card] {
@@ -583,12 +609,13 @@ export const INSTANT_GUIDANCE_STYLES = css`
     font-family: var(--font-stack-sans);
     font-size: var(--size-11);
     font-weight: 500;
-    gap: 4px;
+    gap: 6px;
     height: auto;
-    padding: 3px 8px 3px 7px;
+    line-height: 1;
+    padding: 5px 10px;
     position: absolute;
     right: 10px;
-    top: -10px;
+    top: calc(-1 * var(--copy-prompt-offset));
     transition:
       background 120ms ease,
       border-color 120ms ease,

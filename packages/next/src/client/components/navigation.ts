@@ -1,6 +1,6 @@
 import type { Params } from '../../server/request/params'
 
-import React, { useContext, useMemo, use } from 'react'
+import { useContext, useMemo, use } from 'react'
 import {
   AppRouterContext,
   LayoutRouterContext,
@@ -18,28 +18,18 @@ import {
   getSelectedLayoutSegmentPath,
 } from '../../shared/lib/segment'
 
-const useDynamicRouteParams =
-  typeof window === 'undefined'
-    ? (
-        require('../../server/app-render/dynamic-rendering') as typeof import('../../server/app-render/dynamic-rendering')
-      ).useDynamicRouteParams
-    : undefined
-
-const useDynamicSearchParams =
-  typeof window === 'undefined'
-    ? (
-        require('../../server/app-render/dynamic-rendering') as typeof import('../../server/app-render/dynamic-rendering')
-      ).useDynamicSearchParams
-    : undefined
+import {
+  useDynamicRouteParams,
+  useDynamicSearchParams,
+} from './navigation-dynamic-rendering'
 
 const {
   instrumentParamsForClientValidation,
   instrumentSearchParamsForClientValidation,
   expectCompleteParamsInClientValidation,
-} =
-  typeof window === 'undefined' && process.env.__NEXT_CACHE_COMPONENTS
-    ? (require('../../server/app-render/instant-validation/instant-samples-client') as typeof import('../../server/app-render/instant-validation/instant-samples-client'))
-    : {}
+} = process.env.__NEXT_CACHE_COMPONENTS
+  ? (require('./instant-samples') as typeof import('./instant-samples'))
+  : {}
 
 /**
  * A [Client Component](https://nextjs.org/docs/app/building-your-application/rendering/client-components) hook
@@ -91,7 +81,7 @@ export function useSearchParams(): ReadonlyURLSearchParams {
   }
 
   // Instrument with Suspense DevTools (dev-only)
-  if (process.env.NODE_ENV !== 'production' && 'use' in React) {
+  if (process.env.NODE_ENV !== 'production' && typeof use === 'function') {
     const navigationPromises = use(NavigationPromisesContext)
     if (navigationPromises) {
       return use(navigationPromises.searchParams)
@@ -138,7 +128,7 @@ export function usePathname(): string {
   }
 
   // Instrument with Suspense DevTools (dev-only)
-  if (process.env.NODE_ENV !== 'production' && 'use' in React) {
+  if (process.env.NODE_ENV !== 'production' && typeof use === 'function') {
     const navigationPromises = use(NavigationPromisesContext)
     if (navigationPromises) {
       return use(navigationPromises.pathname)
@@ -187,7 +177,7 @@ export function useRouter(): AppRouterInstance {
   // a `b` prefix, so the id can be safely concatenated with other keys
   // without collision.
   const layout = useContext(LayoutRouterContext)
-  const bfcacheIdNumber = layout?.parentCacheNode.bfcacheId ?? 0
+  const bfcacheIdNumber = layout?.parentRenderTree.data.bfcacheId ?? 0
   return useMemo<AppRouterInstance>(
     () => ({
       back: router.back,
@@ -198,6 +188,7 @@ export function useRouter(): AppRouterInstance {
       replace: router.replace,
       prefetch: router.prefetch,
       experimental_gesturePush: router.experimental_gesturePush,
+      experimental_prepare: router.experimental_prepare,
       bfcacheId: '_b_' + bfcacheIdNumber + '_',
     }),
     [router, bfcacheIdNumber]
@@ -238,7 +229,7 @@ export function useParams<T extends Params = Params>(): T {
   }
 
   // Instrument with Suspense DevTools (dev-only)
-  if (process.env.NODE_ENV !== 'production' && 'use' in React) {
+  if (process.env.NODE_ENV !== 'production' && typeof use === 'function') {
     const navigationPromises = use(NavigationPromisesContext)
     if (navigationPromises) {
       return use(navigationPromises.params) as T
@@ -294,7 +285,7 @@ export function useSelectedLayoutSegments(
   }
 
   // Instrument with Suspense DevTools (dev-only)
-  if (process.env.NODE_ENV !== 'production' && 'use' in React) {
+  if (process.env.NODE_ENV !== 'production' && typeof use === 'function') {
     const navigationPromises = use(NavigationPromisesContext)
     if (navigationPromises) {
       const promise =
@@ -346,7 +337,7 @@ export function useSelectedLayoutSegment(
   if (
     process.env.NODE_ENV !== 'production' &&
     navigationPromises &&
-    'use' in React
+    typeof use === 'function'
   ) {
     const promise =
       navigationPromises.selectedLayoutSegmentPromises?.get(parallelRouteKey)

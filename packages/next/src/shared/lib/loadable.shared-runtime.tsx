@@ -94,7 +94,7 @@ function createLoadableComponent(loadFn: any, options: any) {
   if (!initialized && typeof window !== 'undefined') {
     // require.resolveWeak check is needed for environments that don't have it available like Jest
     const moduleIds =
-      opts.webpack && typeof (require as any).resolveWeak === 'function'
+      opts.webpack && typeof require.resolveWeak === 'function'
         ? opts.webpack()
         : opts.modules
     if (moduleIds) {
@@ -122,6 +122,8 @@ function createLoadableComponent(loadFn: any, options: any) {
   function LoadableComponent(props: any, ref: any) {
     useLoadableModule()
 
+    // TODO(as-any): pre-existing cast, not yet reviewed
+    // eslint-disable-next-line @next/internal/no-as-any
     const state = (React as any).useSyncExternalStore(
       subscription.subscribe,
       subscription.getCurrentValue,
@@ -153,10 +155,16 @@ function createLoadableComponent(loadFn: any, options: any) {
     }, [props, state])
   }
 
-  LoadableComponent.preload = () => init()
   LoadableComponent.displayName = 'LoadableComponent'
 
-  return React.forwardRef(LoadableComponent)
+  return Object.assign(React.forwardRef(LoadableComponent), {
+    // Starts the load that rendering shares (if it hasn't started yet) and
+    // resolves once the module has loaded. `async` turns a loader that throws
+    // synchronously into a rejection.
+    async preload(): Promise<void> {
+      await init()
+    },
+  })
 }
 
 class LoadableSubscription {

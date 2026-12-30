@@ -10,7 +10,7 @@ static REGISTRATION: Registration = register!();
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_emptied_cells() {
-    run(&REGISTRATION, || async {
+    run(&REGISTRATION, async || {
         let input_op = get_state_operation();
         let input_vc = input_op.resolve().strongly_consistent().await?;
         let input = input_op.read_strongly_consistent().await?;
@@ -68,7 +68,7 @@ async fn compute_operation(input: ResolvedVc<ChangingInput>) -> Result<Vc<u32>> 
 #[turbo_tasks::function]
 async fn inner_compute(input: Vc<ChangingInput>) -> Result<Vc<u32>> {
     println!("inner_compute()");
-    let state_value = *input.await?.state.get();
+    let state_value = input.await?.state.get();
     let mut last = None;
     for i in 0..=state_value {
         last = Some(compute2(Vc::cell(i)));

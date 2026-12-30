@@ -1,12 +1,13 @@
 /* eslint-env jest */
 
 import cheerio from 'cheerio'
-import { FileRef, nextTestSetup } from 'e2e-utils'
+import { FileRef, nextTestSetup, isNextDev, isNextDeploy } from 'e2e-utils'
 import escapeRegex from 'escape-string-regexp'
 import {
   check,
   retry,
   fetchViaHTTP,
+  expectDirectives,
   getBrowserBodyText,
   getRedboxHeader,
   normalizeRegEx,
@@ -15,6 +16,7 @@ import {
   waitForRedbox,
 } from 'next-test-utils'
 import { join } from 'path'
+import type { Page } from 'playwright'
 
 const appDir = join(__dirname, '../app')
 
@@ -217,9 +219,6 @@ const navigateTest = (next: ReturnType<typeof nextTestSetup>['next']) => {
     let text = await browser.elementByCss('p').text()
     expect(text).toMatch(/hello.*?world/)
 
-    // hydration
-    await waitFor(2500)
-
     // go to /another
     async function goFromHomeToAnother() {
       await browser.elementByCss('#another').click()
@@ -317,7 +316,7 @@ const runTests = (
     const res = await fetchViaHTTP(next.url, '/not-found', { hiding: true })
 
     expect(res.status).toBe(404)
-    expect(await res.text()).toContain('This page could not be found')
+    expect(await res.text()).toContain('Custom 404 page')
   })
 
   it('should render 404 correctly when notFound is returned client-transition (non-dynamic)', async () => {
@@ -329,7 +328,7 @@ const runTests = (
 
     await browser.waitForElementByCss('h1')
     expect(await browser.elementByCss('html').text()).toContain(
-      'This page could not be found'
+      'Custom 404 page'
     )
     expect(await browser.eval('window.beforeNav')).toBe(1)
   })
@@ -346,7 +345,7 @@ const runTests = (
     })
 
     expect(res.status).toBe(404)
-    expect(await res.text()).toContain('This page could not be found')
+    expect(await res.text()).toContain('Custom 404 page')
   })
 
   it('should render 404 correctly when notFound is returned client-transition (dynamic)', async () => {
@@ -358,7 +357,7 @@ const runTests = (
 
     await browser.waitForElementByCss('h1')
     expect(await browser.elementByCss('html').text()).toContain(
-      'This page could not be found'
+      'Custom 404 page'
     )
     expect(await browser.eval('window.beforeNav')).toBe(1)
   })
@@ -382,7 +381,7 @@ const runTests = (
     } else {
       expect(res.status).toBe(500)
       expect(html).toContain('custom pages/500')
-      expect(html).not.toContain('This page could not be found')
+      expect(html).not.toContain('Custom 404 page')
     }
   })
 
@@ -616,10 +615,11 @@ const runTests = (
 
   it('should parse query values on mount correctly', async () => {
     const browser = await next.browser('/blog/post-1?another=value')
-    await waitFor(2000)
-    const text = await browser.elementByCss('#query').text()
-    expect(text).toMatch(/another.*?value/)
-    expect(text).toMatch(/post.*?post-1/)
+    await retry(async () => {
+      const text = await browser.elementByCss('#query').text()
+      expect(text).toMatch(/another.*?value/)
+      expect(text).toMatch(/post.*?post-1/)
+    })
   })
 
   it('should pass query for data request on navigation', async () => {
@@ -636,7 +636,6 @@ const runTests = (
 
   it('should reload page on failed data request', async () => {
     const browser = await next.browser('/')
-    await waitFor(500)
     await browser.eval('window.beforeClick = "abc"')
     await browser.elementByCss('#broken-post').click()
     await retry(async () => {
@@ -693,29 +692,49 @@ const runTests = (
   })
 
   it('should dedupe server data requests', async () => {
-    const browser = await next.browser('/')
-    await waitFor(2000)
+    let page!: Page
+    const browser = await next.browser('/', {
+      beforePageLoad(p) {
+        page = p
+      },
+    })
 
-    // Keep clicking on the link
-    await browser.elementByCss('#slow').click()
-    await browser.elementByCss('#slow').click()
-    await browser.elementByCss('#slow').click()
-    await browser.elementByCss('#slow').click()
+    // Keep the first data request in flight until all four clicks have run.
+    // Otherwise the navigation can unmount the link between clicks.
+    const slowData = '**/_next/data/**/slow.json*'
+    let release!: () => void
+    const clicksDone = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let requests = 0
+    await page.route(slowData, async (route) => {
+      requests++
+      await clicksDone
+      await route.continue()
+    })
 
-    await check(() => getBrowserBodyText(browser), /a slow page/)
+    try {
+      await Promise.all([
+        page.waitForRequest(slowData),
+        browser.elementByCss('#slow').click(),
+      ])
+      await browser.elementByCss('#slow').click()
+      await browser.elementByCss('#slow').click()
+      await browser.elementByCss('#slow').click()
+    } finally {
+      release()
+    }
 
-    // Requests should be deduped
-    const hitCount = await browser.elementByCss('#hit').text()
-    expect(hitCount).toBe('hit: 1')
+    expect(await browser.waitForElementByCss('#hit').text()).toBe('hit: 1')
+    expect(await getBrowserBodyText(browser)).toContain('a slow page')
+    expect(requests).toBe(1)
 
     // Should send request again
     await browser.elementByCss('#home').click()
-    await browser.waitForElementByCss('#slow')
-    await browser.elementByCss('#slow').click()
-    await check(() => getBrowserBodyText(browser), /a slow page/)
-
-    const newHitCount = await browser.elementByCss('#hit').text()
-    expect(newHitCount).toBe('hit: 2')
+    await browser.waitForElementByCss('#slow').click()
+    expect(await browser.waitForElementByCss('#hit').text()).toBe('hit: 2')
+    expect(await getBrowserBodyText(browser)).toContain('a slow page')
+    expect(requests).toBe(2)
   })
 
   if (isDev) {
@@ -821,28 +840,42 @@ const runTests = (
 
     it('should set default caching header', async () => {
       const resPage = await fetchViaHTTP(next.url, `/something`)
-      expect(resPage.headers.get('cache-control')).toBe(
-        'private, no-cache, no-store, max-age=0, must-revalidate'
-      )
+      expectDirectives(resPage.headers.get('cache-control'), [
+        'private',
+        'no-cache',
+        'no-store',
+        'max-age=0',
+        'must-revalidate',
+      ])
 
       const resData = await fetchViaHTTP(
         next.url,
         `/_next/data/${buildId}/something.json`
       )
-      expect(resData.headers.get('cache-control')).toBe(
-        'private, no-cache, no-store, max-age=0, must-revalidate'
-      )
+      expectDirectives(resData.headers.get('cache-control'), [
+        'private',
+        'no-cache',
+        'no-store',
+        'max-age=0',
+        'must-revalidate',
+      ])
     })
 
     it('should respect custom caching header', async () => {
       const resPage = await fetchViaHTTP(next.url, `/custom-cache`)
-      expect(resPage.headers.get('cache-control')).toBe('public, max-age=3600')
+      expectDirectives(resPage.headers.get('cache-control'), [
+        'public',
+        'max-age=3600',
+      ])
 
       const resData = await fetchViaHTTP(
         next.url,
         `/_next/data/${buildId}/custom-cache.json`
       )
-      expect(resData.headers.get('cache-control')).toBe('public, max-age=3600')
+      expectDirectives(resData.headers.get('cache-control'), [
+        'public',
+        'max-age=3600',
+      ])
     })
 
     it('should not show error for invalid JSON returned from getServerSideProps', async () => {
@@ -883,5 +916,5 @@ describe('getServerSideProps', () => {
     buildId = next.buildId
   })
 
-  runTests(next, (global as any).isNextDev, (global as any).isNextDeploy)
+  runTests(next, isNextDev, isNextDeploy)
 })

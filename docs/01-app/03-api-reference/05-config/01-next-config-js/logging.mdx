@@ -65,7 +65,7 @@ Since this is only logged in development, this option doesn't affect production 
 module.exports = {
   logging: {
     incomingRequests: {
-      ignore: [/\api\/v1\/health/],
+      ignore: [/\/api\/v1\/health/],
     },
   },
 }
@@ -111,6 +111,8 @@ module.exports = {
   },
 }
 ```
+
+> **Good to know**: While the MCP endpoint is enabled, browser console logs are also written to a development log file. See [Development log file](/docs/app/guides/mcp#development-log-file) for its location and fields.
 
 #### Source Location
 

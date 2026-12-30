@@ -8,7 +8,7 @@ use crate::{
     file_source::FileSource,
     raw_module::RawModule,
     resolve::ModuleResolveResult,
-    source_map::{GenerateSourceMap, utils::resolve_source_map_sources},
+    source_map::{GenerateSourceMap, SourceMapType, utils::resolve_source_map_sources},
 };
 
 #[turbo_tasks::value]
@@ -41,7 +41,7 @@ impl SourceMapReference {
 
 #[turbo_tasks::value_impl]
 impl ModuleReference for SourceMapReference {
-    #[turbo_tasks::function]
+    #[turbo_tasks::plain_function]
     async fn resolve_reference(&self) -> Result<Vc<ModuleResolveResult>> {
         if let Some(file) = self.get_file().await {
             return Ok(*ModuleResolveResult::module(ResolvedVc::upcast(
@@ -63,7 +63,7 @@ impl ModuleReference for SourceMapReference {
 #[turbo_tasks::value_impl]
 impl GenerateSourceMap for SourceMapReference {
     #[turbo_tasks::function]
-    async fn generate_source_map(&self) -> Result<Vc<FileContent>> {
+    async fn generate_source_map(&self, _ty: SourceMapType) -> Result<Vc<FileContent>> {
         let Some(file) = self.get_file().await else {
             return Ok(FileContent::NotFound.cell());
         };

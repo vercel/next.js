@@ -1,33 +1,34 @@
 if (process.env.NEXT_RUNTIME === 'edge') {
   module.exports = require('next/dist/server/route-modules/app-page/module.js')
 } else {
+  // There is one runtime bundle per React channel and mode, shared by Turbopack and webpack.
+  // It exports a factory that takes the bundler. `process.env.TURBOPACK` is
+  // inlined here by the user's bundler. The runtime bundle doesn't read it from
+  // the environment: webpack servers don't set it, and Turbopack's runtime only
+  // sets it once a Turbopack chunk has loaded.
   if (process.env.__NEXT_EXPERIMENTAL_REACT) {
     if (process.env.NODE_ENV === 'development') {
-      if (process.env.TURBOPACK) {
-        module.exports = require('next/dist/compiled/next-server/app-page-turbo-experimental.runtime.dev.js')
-      } else {
-        module.exports = require('next/dist/compiled/next-server/app-page-experimental.runtime.dev.js')
-      }
+      module.exports =
+        require('next/dist/compiled/next-server/app-page-experimental.runtime.dev.js')(
+          process.env.TURBOPACK
+        )
     } else {
-      if (process.env.TURBOPACK) {
-        module.exports = require('next/dist/compiled/next-server/app-page-turbo-experimental.runtime.prod.js')
-      } else {
-        module.exports = require('next/dist/compiled/next-server/app-page-experimental.runtime.prod.js')
-      }
+      module.exports =
+        require('next/dist/compiled/next-server/app-page-experimental.runtime.prod.js')(
+          process.env.TURBOPACK
+        )
     }
   } else {
     if (process.env.NODE_ENV === 'development') {
-      if (process.env.TURBOPACK) {
-        module.exports = require('next/dist/compiled/next-server/app-page-turbo.runtime.dev.js')
-      } else {
-        module.exports = require('next/dist/compiled/next-server/app-page.runtime.dev.js')
-      }
+      module.exports =
+        require('next/dist/compiled/next-server/app-page.runtime.dev.js')(
+          process.env.TURBOPACK
+        )
     } else {
-      if (process.env.TURBOPACK) {
-        module.exports = require('next/dist/compiled/next-server/app-page-turbo.runtime.prod.js')
-      } else {
-        module.exports = require('next/dist/compiled/next-server/app-page.runtime.prod.js')
-      }
+      module.exports =
+        require('next/dist/compiled/next-server/app-page.runtime.prod.js')(
+          process.env.TURBOPACK
+        )
     }
   }
 }

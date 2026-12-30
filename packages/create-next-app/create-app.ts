@@ -1,5 +1,4 @@
-/* eslint-disable import/no-extraneous-dependencies */
-
+/* oxlint-disable import-js/no-extraneous-dependencies */
 import retry from 'async-retry'
 import {
   copyFileSync,
@@ -53,7 +52,9 @@ export async function createApp({
   bundler,
   disableGit,
   reactCompiler,
+  cacheComponents,
   agentsMd,
+  agentFeedback,
 }: {
   appPath: string
   packageManager: PackageManager
@@ -73,7 +74,9 @@ export async function createApp({
   bundler: Bundler
   disableGit?: boolean
   reactCompiler: boolean
+  cacheComponents: boolean
   agentsMd: boolean
+  agentFeedback: boolean
 }): Promise<void> {
   let repoInfo: RepoInfo | undefined
   const mode: TemplateMode = typescript ? 'ts' : 'js'
@@ -266,7 +269,10 @@ export async function createApp({
       skipInstall,
       bundler,
       reactCompiler,
+      cacheComponents,
+      agentFeedback,
     })
+    hasPackageJson = true
   }
 // --- MongoDB Logic Start ---
 if (mongodb) {
@@ -349,7 +355,12 @@ export default clientPromise
 // --- MongoDB Logic End ---
 
   if (agentsMd) {
-    generateAgentFiles(root)
+    // Examples don't get `agentFeedback` written to their config.
+    generateAgentFiles(root, {
+      agentFeedback: !example && agentFeedback,
+      // Examples can override the policy; next dev will sync their block.
+      agentUpgrade: !example,
+    })
   }
 
   if (disableGit) {

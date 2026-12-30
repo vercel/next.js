@@ -372,8 +372,8 @@ export class ClientReferenceManifestPlugin {
         function addClientReference() {
           const isAsync = Boolean(
             compilation.moduleGraph.isAsync(mod) ||
-              pluginState.ssrModules[ssrNamedModuleId]?.async ||
-              pluginState.edgeSsrModules[ssrNamedModuleId]?.async
+            pluginState.ssrModules[ssrNamedModuleId]?.async ||
+            pluginState.edgeSsrModules[ssrNamedModuleId]?.async
           )
 
           const exportName = resource
@@ -523,7 +523,7 @@ export class ClientReferenceManifestPlugin {
                   const concatenatedMod = connection.module
                   const concatenatedModId =
                     compilation.chunkGraph.getModuleId(concatenatedMod)
-                  if (concatenatedModId) {
+                  if (concatenatedModId !== null) {
                     recordModule(concatenatedModId, clientEntryMod)
                   }
                 }

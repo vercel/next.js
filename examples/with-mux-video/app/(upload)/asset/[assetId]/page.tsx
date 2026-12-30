@@ -1,4 +1,4 @@
-import Mux from "@mux/mux-node";
+import Mux from "@mux/ts";
 import { redirect } from "next/navigation";
 import { Status } from "./types";
 import AssetStatusPoll from "./AssetStatusPoll";

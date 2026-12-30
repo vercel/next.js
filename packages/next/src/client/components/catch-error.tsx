@@ -3,7 +3,8 @@
 import type { ErrorInfo } from './error-boundary'
 import type { AppRouterInstance } from '../../shared/lib/app-router-context.shared-runtime'
 
-import React, { startTransition, useContext } from 'react'
+import type React from 'react'
+import { Component, startTransition, useContext } from 'react'
 
 import { useUntrackedPathname } from './navigation-untracked'
 import { isNextRouterError } from './is-next-router-error'
@@ -36,7 +37,7 @@ type CatchErrorState = {
 
 // This is forked from error-boundary.
 // TODO: Extend it instead of forking to easily sync the behavior?
-class CatchError<P extends UserProps> extends React.Component<
+class CatchError<P extends UserProps> extends Component<
   CatchErrorProps<P>,
   CatchErrorState
 > {

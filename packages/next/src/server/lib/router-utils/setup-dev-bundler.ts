@@ -1,11 +1,14 @@
+import type { MiddlewareRoutingConfig } from '../../base-server'
 import type { NextConfigComplete } from '../../config-shared'
 import type { FilesystemDynamicRoute } from './filesystem'
 import type { UnwrapPromise } from '../../../lib/coalesced-function'
-import type { ProxyMatcher } from '../../../build/analysis/get-page-static-info'
-import type { RoutesManifest } from '../../../build'
-import type { MiddlewareRouteMatch } from '../../../shared/lib/router/utils/middleware-route-matcher'
+import type { PrerenderManifest, RoutesManifest } from '../../../build'
 import type { PropagateToWorkersField } from './types'
 import type { NextJsHotReloaderInterface } from '../../dev/hot-reloader-types'
+import type { AppPageRouteDefinition } from '../../route-definitions/app-page-route-definition'
+import type { AppRouteRouteDefinition } from '../../route-definitions/app-route-route-definition'
+import type { AppGoRouteRouteDefinition } from '../../route-definitions/app-go-route-route-definition'
+import type { LocaleRouteDefinition } from '../../route-definitions/locale-route-definition'
 
 import { createDefineEnv } from '../../../build/swc'
 import { installBindings } from '../../../build/swc/install-bindings'
@@ -14,9 +17,11 @@ import path from 'path'
 import qs from 'querystring'
 import Watchpack from 'next/dist/compiled/watchpack'
 import findUp from 'next/dist/compiled/find-up'
+import { cyan } from '../../../lib/picocolors'
 import { buildCustomRoute } from './filesystem'
 import * as Log from '../../../build/output/log'
 import { setGlobal } from '../../../trace/shared'
+import { setDevTraceFlushEnabled } from '../../../trace/report/to-json'
 import type { Telemetry } from '../../../telemetry/storage'
 import type { IncomingMessage, ServerResponse } from 'http'
 import { createValidFileMatcher } from '../find-page-file'
@@ -26,11 +31,17 @@ import {
 } from '../../../telemetry/events'
 import { getSortedRoutes } from '../../../shared/lib/router/utils'
 import { sortByPageExts } from '../../../build/sort-by-page-exts'
+import { getConventionFileBaseName } from '../../../build/get-convention-file-base-name'
+import { normalizeCatchAllRoutes } from './normalize-catchall-routes'
 import { verifyAndRunTypeScript } from '../../../lib/verify-typescript-setup'
 import { verifyPartytownSetup } from '../../../lib/verify-partytown-setup'
 import { getNamedRouteRegex } from '../../../shared/lib/router/utils/route-regex'
-import { buildDataRoute } from './build-data-route'
+import {
+  addLocalePrefixToDataRouteRegex,
+  buildDataRoute,
+} from './build-data-route'
 import { getRouteMatcher } from '../../../shared/lib/router/utils/route-matcher'
+import { normalizePagePath } from '../../../shared/lib/page-path/normalize-page-path'
 import { normalizePathSep } from '../../../shared/lib/page-path/normalize-path-sep'
 import { createClientRouterFilter } from '../../../lib/create-client-router-filter'
 import { absolutePathToPage } from '../../../shared/lib/page-path/absolute-path-to-page'
@@ -44,12 +55,17 @@ import {
   TURBOPACK_CLIENT_MIDDLEWARE_MANIFEST,
   ROUTES_MANIFEST,
   PRERENDER_MANIFEST,
+  PREVIEW_PROPS_MANIFEST,
+  SERVER_DIRECTORY,
 } from '../../../shared/lib/constants'
 
 import { getMiddlewareRouteMatcher } from '../../../shared/lib/router/utils/middleware-route-matcher'
+import { getGoProxyMatcher } from '../native-proxy-matcher'
+import { ensureGoSdkQueued, goSdkOptions } from '../../../lib/go-sdk'
 
 import {
   isMiddlewareFile,
+  isProxyFile,
   NestedMiddlewareError,
   isInstrumentationHookFile,
   getPossibleMiddlewareFilenames,
@@ -76,13 +92,22 @@ import {
 } from '../../../shared/lib/turbopack/utils'
 import { getDefineEnv } from '../../../build/define-env'
 import { TurbopackInternalError } from '../../../shared/lib/turbopack/internal-error'
-import { normalizePath } from '../../../lib/normalize-path'
+import { recursiveReadDir } from '../../../lib/recursive-readdir'
 import {
   JSON_CONTENT_TYPE_HEADER,
+  INSTRUMENTATION_HOOK_FILENAME,
   MIDDLEWARE_FILENAME,
   PROXY_FILENAME,
 } from '../../../lib/constants'
 import { parseUrl } from '../../../lib/url'
+import { isAPIRoute } from '../../../lib/is-api-route'
+import { isAppPageRoute } from '../../../lib/is-app-page-route'
+import { isAppRouteRoute } from '../../../lib/is-app-route-route'
+import { UnmatchedAppPagesError } from '../../../shared/lib/errors/unmatched-app-pages-error'
+import { MissingCanonicalInterceptionRoutesError } from '../../../shared/lib/errors/missing-canonical-interception-routes-error'
+import { IncompatibleParallelRouteSlotsError } from '../../../shared/lib/errors/incompatible-parallel-route-slots-error'
+import { findMissingCanonicalInterceptionRoutes } from '../../../shared/lib/router/utils/interception-routes'
+import { getStrictRouteMatchingDefaultWarning } from './strict-route-matching-config'
 import {
   createRouteTypesManifest,
   writeRouteTypesManifest,
@@ -90,6 +115,7 @@ import {
 } from './route-types-utils'
 import { writeCacheLifeTypes } from './cache-life-type-utils'
 import { writeRootParamsTypes } from './root-params-type-utils'
+import { serializeAndCoalesce } from './serialize-and-coalesce'
 import {
   addSlotIfNew,
   type RouteInfo,
@@ -98,10 +124,17 @@ import {
 import {
   normalizeAppPath,
   compareAppPaths,
+  selectAppPageEntry,
 } from '../../../shared/lib/router/utils/app-paths'
 import { ensureLeadingSlash } from '../../../shared/lib/page-path/ensure-leading-slash'
 import { Lockfile, type DevServerInfo } from '../../../build/lockfile'
 import { deobfuscateText } from '../../../shared/lib/magic-identifier'
+import { RouteKind } from '../../route-kind'
+import {
+  clearServerRuntimeErrors,
+  recordServerRuntimeError,
+} from '../../mcp/tools/next-instance-error-state'
+import { workAsyncStorage } from '../../app-render/work-async-storage.external'
 
 export type SetupOpts = {
   renderServer: LazyRenderServerInstance
@@ -117,8 +150,10 @@ export type SetupOpts = {
   nextConfig: NextConfigComplete
   port: number
   onDevServerCleanup: ((listener: () => Promise<void>) => void) | undefined
+  onDevServerLockAcquired?: () => void
   resetFetch: () => void
   serverFastRefresh?: boolean
+  hasVulnerabilityInsight: Promise<boolean>
 }
 
 export interface DevRoutesManifest {
@@ -137,19 +172,40 @@ export type ServerFields = {
   actualMiddlewareFile?: string | undefined
   actualInstrumentationHookFile?: string | undefined
   appPathRoutes?: Record<string, string | string[]>
-  middleware?:
-    | {
-        page: string
-        match: MiddlewareRouteMatch
-        matchers?: ProxyMatcher[]
-      }
-    | undefined
+  middleware?: MiddlewareRoutingConfig
   hasAppNotFound?: boolean
   interceptionRoutes?: ReturnType<
     typeof import('./filesystem').buildCustomRoute
   >[]
   setIsrStatus?: (key: string, value: boolean | undefined) => void
   resetFetch?: () => void
+  /**
+   * Why proxy.go's static Config is invalid, while it is. Requests then fail
+   * with this error instead of running without the proxy.
+   */
+  goProxyConfigError?: string
+}
+
+/**
+ * Whether a route has a segment after a catch-all segment, e.g.
+ * `/blog/[...slug]/opengraph-image`. A catch-all segment must be the last
+ * segment of a route, so such a route can never be matched.
+ */
+function isNestedInCatchAllSegment(route: string): boolean {
+  const segments = route
+    .split('/')
+    .filter(
+      (segment) =>
+        segment !== '' &&
+        !(segment.startsWith('(') && segment.endsWith(')')) &&
+        !segment.startsWith('@')
+    )
+  const catchAllIndex = segments.findIndex(
+    (segment) =>
+      (segment.startsWith('[[...') && segment.endsWith(']]')) ||
+      (segment.startsWith('[...') && segment.endsWith(']'))
+  )
+  return catchAllIndex !== -1 && catchAllIndex < segments.length - 1
 }
 
 async function verifyTypeScript(opts: SetupOpts) {
@@ -165,6 +221,7 @@ async function verifyTypeScript(opts: SetupOpts) {
     hasPagesDir: !!opts.pagesDir,
     appDir: opts.appDir,
     pagesDir: opts.pagesDir,
+    useTypeScriptCli: Boolean(opts.nextConfig.experimental.useTypeScriptCli),
   })
 
   if (verifyResult.version) {
@@ -191,33 +248,40 @@ async function startWatcher(
 
   const distDir = path.join(opts.dir, opts.nextConfig.distDir)
 
+  setDevTraceFlushEnabled(false)
   setGlobal('distDir', distDir)
   setGlobal('phase', PHASE_DEVELOPMENT_SERVER)
 
-  let lockfile
-  if (opts.nextConfig.experimental.lockDistDir) {
-    fs.mkdirSync(distDir, { recursive: true })
+  fs.mkdirSync(distDir, { recursive: true })
 
-    // Create server info to store in the lockfile itself
-    // This allows other processes to discover the running server
-    const appUrl = `http://localhost:${opts.port}`
-    const serverInfo: DevServerInfo = {
-      pid: process.pid,
-      port: opts.port,
-      hostname: 'localhost',
-      appUrl,
-      startedAt: Date.now(),
-    }
-
-    lockfile = await Lockfile.acquireWithRetriesOrExit(
-      path.join(distDir, 'lock'),
-      'next dev',
-      true,
-      JSON.stringify(serverInfo),
-      opts.dir,
-      opts.nextConfig.distDir
-    )
+  const goSdk = goSdkOptions(dir, distDir, nextConfig)
+  if (nextConfig.experimental.goRoutes) {
+    await ensureGoSdkQueued(goSdk)
   }
+
+  // Create server info to store in the lockfile itself
+  // This allows other processes to discover the running server
+  const appUrl =
+    process.env.__NEXT_PRIVATE_ORIGIN ?? `http://localhost:${opts.port}`
+  const serverInfo: DevServerInfo = {
+    pid: process.pid,
+    port: opts.port,
+    hostname: new URL(appUrl).hostname,
+    appUrl,
+    startedAt: Date.now(),
+  }
+
+  const lockfile = await Lockfile.acquireWithRetriesOrExit(
+    path.join(distDir, 'lock'),
+    'next dev',
+    {
+      content: JSON.stringify(serverInfo),
+      projectDir: opts.dir,
+      relativeDistDir: opts.nextConfig.distDir,
+    }
+  )
+
+  opts.onDevServerLockAcquired?.()
 
   const validFileMatcher = createValidFileMatcher(
     nextConfig.pageExtensions,
@@ -230,6 +294,14 @@ async function startWatcher(
   consoleStore.setState({
     logging: nextConfig.logging !== false,
   })
+
+  const hasInstrumentationInject =
+    (nextConfig.instrumentationInject?.length ?? 0) > 0
+  // Turbopack reports instrumentation through its entrypoints
+  // (turbopack-utils.ts). Webpack has no such list.
+  if (hasInstrumentationInject && !opts.turbo) {
+    serverFields.actualInstrumentationHookFile = `/${INSTRUMENTATION_HOOK_FILENAME}`
+  }
 
   const hotReloader: NextJsHotReloaderInterface = opts.turbo
     ? await (async () => {
@@ -270,10 +342,15 @@ async function startWatcher(
           resetFetch,
           lockfile,
           onDevServerCleanup: opts.onDevServerCleanup,
+          hasVulnerabilityInsight: opts.hasVulnerabilityInsight,
+          hasInstrumentationInject,
         })
       })()
 
   await hotReloader.start()
+  // The bundler has cleaned the output directory. Timed writes can now open
+  // the trace file without leaving its descriptor pointed at an unlinked file.
+  setDevTraceFlushEnabled(true)
 
   const distTypesDir = path.join(distDir, 'types')
   await writeRouteTypesManifest(
@@ -308,25 +385,31 @@ async function startWatcher(
     i18n: nextConfig.i18n || undefined,
     skipProxyUrlNormalize: nextConfig.skipProxyUrlNormalize,
   }
-  await fs.promises.writeFile(
-    routesManifestPath,
-    JSON.stringify(routesManifest)
+  fs.writeFileSync(routesManifestPath, JSON.stringify(routesManifest))
+
+  const previewPropsManifestPath = path.join(
+    distDir,
+    SERVER_DIRECTORY,
+    PREVIEW_PROPS_MANIFEST
+  )
+  fs.mkdirSync(path.join(distDir, SERVER_DIRECTORY), { recursive: true })
+  fs.writeFileSync(
+    previewPropsManifestPath,
+    JSON.stringify(opts.fsChecker.previewProps, null, 2)
   )
 
+  const prerenderManifest: Omit<PrerenderManifest, 'preview'> = {
+    version: 4,
+    routes: {},
+    dynamicRoutes: {},
+    notFoundRoutes: [],
+    // Technically required in the manifest type, but we don't provide it here
+    // preview: ...
+  }
   const prerenderManifestPath = path.join(distDir, PRERENDER_MANIFEST)
-  await fs.promises.writeFile(
+  fs.writeFileSync(
     prerenderManifestPath,
-    JSON.stringify(
-      {
-        version: 4,
-        routes: {},
-        dynamicRoutes: {},
-        notFoundRoutes: [],
-        preview: opts.fsChecker.previewProps,
-      },
-      null,
-      2
-    )
+    JSON.stringify(prerenderManifest, null, 2)
   )
 
   if (opts.nextConfig.experimental.nextScriptWorkers) {
@@ -337,43 +420,63 @@ async function startWatcher(
   }
 
   opts.fsChecker.ensureCallback(async function ensure(item) {
-    if (item.type === 'appFile' || item.type === 'pageFile') {
-      await hotReloader.ensurePage({
-        clientOnly: false,
-        page: item.itemPath,
-        isApp: item.type === 'appFile',
-        definition: undefined,
-      })
-    }
+    const definition = item.route
+    // FsOutput also includes static assets, which do not need compilation.
+    if (!definition) return
+
+    // Static-info lookup needs the concrete grouped or parallel app path to
+    // discover segment configuration such as `runtime = 'edge'`.
+    await hotReloader.ensurePage({
+      clientOnly: false,
+      page: definition.page,
+      isApp: item.type === 'appFile',
+      definition,
+      url: item.requestPath,
+    })
   })
 
   let resolved = false
   let prevSortedRoutes: string[] = []
+  let hasComputedSortedRoutes = false
 
-  await new Promise<void>(async (resolve, reject) => {
-    if (pagesDir) {
-      // Watchpack doesn't emit an event for an empty directory
-      fs.readdir(pagesDir, (_, files) => {
-        if (files?.length) {
-          return
-        }
+  const pages = pagesDir ? [pagesDir] : []
+  const app = appDir ? [appDir] : []
+  const directories = [...pages, ...app]
 
-        if (!resolved) {
-          resolve()
-          resolved = true
+  // Snapshot the route directories before watching starts. Watchpack can report
+  // its first aggregation while a directory scan is still in flight, so route
+  // discovery needs this snapshot to avoid observing a partial filesystem.
+  const initialFiles = (
+    await Promise.all(
+      directories.map(async (directory) => {
+        try {
+          return await recursiveReadDir(directory, {
+            relativePathnames: false,
+          })
+        } catch (err: any) {
+          // The directory can be removed while the dev server boots. Watchpack
+          // reports that as a removal later on.
+          if (err.code !== 'ENOENT') throw err
+          return []
         }
       })
-    }
+    )
+  ).flat()
+  const initialPageFiles = initialFiles.filter(validFileMatcher.isPageFile)
 
-    const pages = pagesDir ? [pagesDir] : []
-    const app = appDir ? [appDir] : []
-    const directories = [...pages, ...app]
+  await new Promise<void>(async (resolve, reject) => {
+    if (initialFiles.length === 0) {
+      // Watchpack doesn't emit an event when all route directories are empty.
+      resolve()
+      resolved = true
+    }
 
     const rootDir = pagesDir || appDir
     const files = [
       ...getPossibleMiddlewareFilenames(
         path.join(rootDir!, '..'),
-        nextConfig.pageExtensions
+        nextConfig.pageExtensions,
+        !!nextConfig.experimental.goRoutes
       ),
       ...getPossibleInstrumentationHookFilenames(
         path.join(rootDir!, '..'),
@@ -414,30 +517,68 @@ async function startWatcher(
     let enabledTypeScript = await verifyTypeScript(opts)
     let previousClientRouterFilters: any
     let previousConflictingPagePaths: Set<string> = new Set()
+    let previousRouteMatchingErrors: string | null = null
+    let hadInitialScan = false
+    let previousDuplicatePagePaths: Set<string> = new Set()
+    // The interception rewrites generated by the previous watcher pass. They are
+    // removed from `fsChecker.rewrites.beforeFiles` before the current set is
+    // added, so the rewrites are regenerated rather than accumulated.
+    let previousInterceptionRoutes: Set<ReturnType<typeof buildCustomRoute>> =
+      new Set()
 
     const routeTypesFilePath = path.join(distDir, 'types', 'routes.d.ts')
     const validatorFilePath = path.join(distDir, 'types', 'validator.ts')
 
     let initialWatchTime = performance.now() + performance.timeOrigin
-    wp.on('aggregated', async () => {
+    // Startup only waits this long for Watchpack to observe the files found by
+    // the snapshot above, so a file it never reports cannot stall the server.
+    const initialScanDeadline = initialWatchTime + 30_000
+    // Watchpack doesn't await its listeners, and a scan awaits between reading
+    // the file snapshot and publishing the route state. Run one scan at a time
+    // and coalesce the events that arrive meanwhile into one trailing scan, so
+    // an older scan can't interleave with, or publish after, a newer one.
+    const scheduleScan = serializeAndCoalesce(async () => {
+      const isInitialScan = !hadInitialScan
       let writeEnvDefinitions = false
       let typescriptStatusFromLastAggregation = enabledTypeScript
-      let middlewareMatchers: ProxyMatcher[] | undefined
+      let middlewareEntry: MiddlewareRoutingConfig | undefined
       const routedPages: string[] = []
       const knownFiles = wp.getTimeInfoEntries()
+
+      // Watchpack can emit an aggregation while its initial directory scan is
+      // still in flight. Ignore partial startup passes so route definitions and
+      // errors are not published until every initial page file is observable.
+      // Bounded by a deadline so an unwatchable file can never block startup.
+      if (
+        !resolved &&
+        performance.now() + performance.timeOrigin < initialScanDeadline &&
+        initialPageFiles.some(
+          (file) => fs.existsSync(file) && !knownFiles.has(file)
+        )
+      ) {
+        return
+      }
+      hadInitialScan = true
+
       const appPaths: Record<string, string[]> = {}
+      const defaultAppPaths = new Set<string>()
       const pageNameSet = new Set<string>()
       const conflictingAppPagePaths = new Set<string>()
+      const duplicatePagePaths = new Set<string>()
       const appPageFilePaths = new Map<string, string>()
+      const appRouteFilePaths = new Map<string, string>()
+      const parallelRouteLayoutFiles = new Map<string, string>()
       const pagesPageFilePaths = new Map<string, string>()
-      const appRouteHandlers: RouteInfo[] = []
+      const appRouteHandlers: Array<RouteInfo & { page: string }> = []
       const pageApiRoutes: RouteInfo[] = []
       const pageRoutes: RouteInfo[] = []
       const appRoutes: RouteInfo[] = []
       const layoutRoutes: RouteInfo[] = []
       const slots: SlotInfo[] = []
 
-      let envChange = false
+      let envFileChange = false
+      let goFileChange = false
+      let clientRouterFiltersChange = false
       let tsconfigChange = false
       let conflictingPageChange = 0
       let hasRootAppNotFound = false
@@ -464,7 +605,8 @@ async function startWatcher(
           continue
         }
 
-        const { name: fileBaseName, dir: fileDir } = path.parse(fileName)
+        const { base: fileBase, dir: fileDir } = path.parse(fileName)
+        const fileBaseName = getConventionFileBaseName(fileBase)
 
         const isAtConventionLevel =
           fileDir === dir || fileDir === path.join(dir, 'src')
@@ -473,6 +615,15 @@ async function startWatcher(
           middlewareFilePath = fileName
         }
         if (isAtConventionLevel && fileBaseName === PROXY_FILENAME) {
+          // A Go proxy cannot be combined with a JavaScript one. Multiple
+          // JavaScript Proxy files keep resolving to the last one.
+          if (
+            proxyFilePath &&
+            (proxyFilePath.endsWith('.go') || fileName.endsWith('.go'))
+          )
+            throw new Error(
+              `Multiple Proxy files detected: "./${normalizePathSep(path.relative(dir, proxyFilePath))}" and "./${normalizePathSep(path.relative(dir, fileName))}". Remove one of these files; Next.js supports a single Proxy file.`
+            )
           proxyFilePath = fileName
         }
 
@@ -508,9 +659,13 @@ async function startWatcher(
           (watchTime && watchTime !== nextWatchTime)
         fileWatchTimes.set(fileName, nextWatchTime)
 
+        if (fileChanged && fileName.endsWith('.go')) {
+          goFileChange = true
+        }
+
         if (envFiles.includes(fileName)) {
           if (fileChanged) {
-            envChange = true
+            envFileChange = true
           }
           continue
         }
@@ -525,29 +680,39 @@ async function startWatcher(
           continue
         }
 
+        const fileExists = fs.existsSync(fileName)
         if (
-          meta?.accuracy === undefined ||
-          !validFileMatcher.isPageFile(fileName)
+          (!validFileMatcher.isPageFile(fileName) &&
+            !(isAtConventionLevel && fileBase === 'proxy.go')) ||
+          (meta?.accuracy === undefined && !fileExists)
         ) {
           continue
+        }
+        if (fileExists) {
+          try {
+            if (!fs.statSync(fileName).isFile()) {
+              continue
+            }
+          } catch {
+            continue
+          }
         }
 
         const isAppPath = Boolean(
           appDir &&
-            normalizePathSep(fileName).startsWith(
-              normalizePathSep(appDir) + '/'
-            )
+          normalizePathSep(fileName).startsWith(normalizePathSep(appDir) + '/')
         )
         const isPagePath = Boolean(
           pagesDir &&
-            normalizePathSep(fileName).startsWith(
-              normalizePathSep(pagesDir) + '/'
-            )
+          normalizePathSep(fileName).startsWith(
+            normalizePathSep(pagesDir) + '/'
+          )
         )
 
         const rootFile = absolutePathToPage(fileName, {
           dir: dir,
-          extensions: nextConfig.pageExtensions,
+          extensions:
+            fileBase === 'proxy.go' ? ['go'] : nextConfig.pageExtensions,
           keepIndex: false,
           pagesType: PAGE_TYPES.ROOT,
         })
@@ -578,9 +743,25 @@ async function startWatcher(
             'actualMiddlewareFile',
             serverFields.actualMiddlewareFile
           )
-          middlewareMatchers = staticInfo.middleware?.matchers || [
-            { regexp: '^/.*$', originalSource: '/:path*' },
-          ]
+          middlewareEntry = {
+            page: '/',
+            // proxy.go matchers come from Turbopack's compiled descriptor (see
+            // loadNativeMiddleware); keep them across file system events.
+            matchers: (fileBase === 'proxy.go' &&
+            serverFields.middleware?.runtime === 'go'
+              ? serverFields.middleware.matchers
+              : staticInfo.middleware?.matchers) || [
+              { regexp: '^/.*$', originalSource: '/:path*' },
+            ],
+            ...(fileBase === 'proxy.go'
+              ? { runtime: 'go', nativeEntry: 'middleware.native.json' }
+              : {
+                  runtime:
+                    staticInfo.runtime === 'nodejs' || isProxyFile(rootFile)
+                      ? 'nodejs'
+                      : 'edge',
+                }),
+          }
           continue
         }
         if (isInstrumentationHookFile(rootFile)) {
@@ -606,7 +787,10 @@ async function startWatcher(
 
         let pageName = absolutePathToPage(fileName, {
           dir: isAppPath ? appDir! : pagesDir!,
-          extensions: nextConfig.pageExtensions,
+          extensions:
+            fileName.endsWith('route.go') && isAppPath
+              ? ['go']
+              : nextConfig.pageExtensions,
           keepIndex: isAppPath,
           pagesType: isAppPath ? PAGE_TYPES.APP : PAGE_TYPES.PAGES,
         })
@@ -665,10 +849,20 @@ async function startWatcher(
 
           // Handle layouts separately - they don't get added to appPaths
           if (validFileMatcher.isAppLayoutPage(fileName)) {
+            const layoutPath =
+              normalizedPageName
+                .replace(/%5F/g, '_')
+                .replace(/\/layout$/, '') || '/'
+            parallelRouteLayoutFiles.set(layoutPath, fileName)
             const layoutRoute = ensureLeadingSlash(
               normalizeAppPath(normalizedPageName).replace(/\/layout$/, '')
             )
             layoutRoutes.push({ route: layoutRoute, filePath: fileName })
+            continue
+          }
+
+          if (validFileMatcher.isAppDefaultPage(fileName)) {
+            defaultAppPaths.add(normalizedPageName.replace(/%5F/g, '_'))
             continue
           }
 
@@ -678,15 +872,15 @@ async function startWatcher(
           const originalPageName = pageName
           pageName = normalizeAppPath(pageName).replace(/%5F/g, '_')
           const appRoute = normalizePathSep(pageName)
+          const appPath = opts.turbo
+            ? originalPageName.replace(/%5F/g, '_')
+            : originalPageName
 
           if (!appPaths[pageName]) {
             appPaths[pageName] = []
           }
-          appPaths[pageName].push(
-            opts.turbo
-              ? originalPageName.replace(/%5F/g, '_')
-              : originalPageName
-          )
+          appPaths[pageName].push(appPath)
+          appRouteFilePaths.set(appPath, fileName)
 
           if (useFileSystemPublicRoutes) {
             if (appDir && isStaticMetadataFile(fileName.replace(appDir, ''))) {
@@ -703,8 +897,8 @@ async function startWatcher(
           }
 
           const routeEntry = { route: appRoute, filePath: fileName }
-          if (validFileMatcher.isAppRouterRoute(fileName)) {
-            appRouteHandlers.push(routeEntry)
+          if (isAppRouteRoute(appPath)) {
+            appRouteHandlers.push({ ...routeEntry, page: appPath })
           } else {
             appRoutes.push(routeEntry)
           }
@@ -712,6 +906,31 @@ async function startWatcher(
           if (routedPages.includes(pageName)) continue
         } else {
           // Pages router
+          const existingPageFilePath = pagesPageFilePaths.get(pageName)
+          if (pagesDir && existingPageFilePath) {
+            duplicatePagePaths.add(pageName)
+
+            if (!previousDuplicatePagePaths.has(pageName)) {
+              const existingPagePath = normalizePathSep(
+                path.join(
+                  'pages',
+                  path.relative(pagesDir, existingPageFilePath)
+                )
+              )
+              const duplicatePagePath = normalizePathSep(
+                path.join('pages', path.relative(pagesDir, fileName))
+              )
+
+              Log.warn(
+                `Duplicate page detected. ${cyan(
+                  existingPagePath
+                )} and ${cyan(duplicatePagePath)} both resolve to ${cyan(
+                  pageName
+                )}.`
+              )
+            }
+          }
+
           if (useFileSystemPublicRoutes) {
             pageFiles.add(pageName)
             opts.fsChecker.nextDataRoutes.add(pageName)
@@ -719,7 +938,7 @@ async function startWatcher(
 
           const route = normalizePathSep(pageName)
           const routeEntry = { route, filePath: fileName }
-          if (pageName.startsWith('/api/')) {
+          if (isAPIRoute(pageName)) {
             pageApiRoutes.push(routeEntry)
           } else {
             pageRoutes.push(routeEntry)
@@ -768,19 +987,19 @@ async function startWatcher(
           hotReloader.setHmrServerError(new Error(errorMessage))
         } else if (numConflicting === 0) {
           hotReloader.clearHmrServerError()
-          await propagateServerField(opts, 'reloadMatchers', undefined)
         }
       }
 
       previousConflictingPagePaths = conflictingAppPagePaths
+      previousDuplicatePagePaths = duplicatePagePaths
 
       let clientRouterFilters: any
       if (nextConfig.experimental.clientRouterFilter) {
         clientRouterFilters = createClientRouterFilter(
           Object.keys(appPaths),
           nextConfig.experimental.clientRouterFilterRedirects
-            ? ((nextConfig as any)._originalRedirects || []).filter(
-                (r: any) => !r.internal
+            ? (opts.fsChecker.originalRedirects || []).filter(
+                (r) => !r.internal
               )
             : [],
           nextConfig.experimental.clientRouterFilterAllowedRate
@@ -791,15 +1010,27 @@ async function startWatcher(
           JSON.stringify(previousClientRouterFilters) !==
             JSON.stringify(clientRouterFilters)
         ) {
-          envChange = true
+          clientRouterFiltersChange = true
           previousClientRouterFilters = clientRouterFilters
         }
       }
 
-      if (envChange || tsconfigChange) {
-        if (envChange) {
-          writeEnvDefinitions = true
+      // A Go route or Proxy file can start importing nextjs.org/go after startup.
+      // Add the go.mod requirement before it is compiled; Turbopack tracks
+      // go.mod. Other Go sources are covered when Turbopack recompiles the
+      // endpoints that import them (see the hot reloader).
+      if (goFileChange && nextConfig.experimental.goRoutes) {
+        void ensureGoSdkQueued(goSdk)
+      }
 
+      // Also set on the initial scan, so that typed env definitions exist
+      // from startup.
+      if (envFileChange || isInitialScan) {
+        writeEnvDefinitions = true
+      }
+
+      if (envFileChange || clientRouterFiltersChange || tsconfigChange) {
+        if (envFileChange) {
           await propagateServerField(opts, 'loadEnvConfig', [
             { dev: true, forceReload: true },
           ])
@@ -811,10 +1042,6 @@ async function startWatcher(
             opts.fsChecker.rewrites.beforeFiles.length > 0 ||
             opts.fsChecker.rewrites.fallback.length > 0
 
-          const rootPath =
-            opts.nextConfig.turbopack?.root ||
-            opts.nextConfig.outputFileTracingRoot ||
-            opts.dir
           await hotReloader.turbopackProject.update({
             defineEnv: createDefineEnv({
               isTurbopack: true,
@@ -830,8 +1057,6 @@ async function startWatcher(
               projectPath: opts.dir,
               rewrites: opts.fsChecker.rewrites,
             }),
-            rootPath,
-            projectPath: normalizePath(path.relative(rootPath, dir)),
           })
         } else {
           let tsconfigResult:
@@ -902,7 +1127,7 @@ async function startWatcher(
               })
             }
 
-            if (envChange) {
+            if (envFileChange || clientRouterFiltersChange) {
               config.plugins?.forEach((plugin: any) => {
                 // we look for the DefinePlugin definitions so we can
                 // update them on the active compilers
@@ -940,7 +1165,10 @@ async function startWatcher(
           })
         }
         await hotReloader.invalidate({
-          reloadAfterInvalidation: envChange,
+          // A router-filter change only requires the updated define to be
+          // compiled into the bundles; unlike env, it can't affect rendered
+          // output or cached data.
+          reloadAfterInvalidation: envFileChange,
         })
       }
 
@@ -955,6 +1183,93 @@ async function startWatcher(
         nestedMiddleware = []
       }
 
+      // appPaths intentionally contains both pages and route handlers. The
+      // removed matcher providers classified those entries independently, so
+      // isolate pages before catch-all normalization and definition creation.
+      const appPagePaths: Record<string, string[]> = {}
+      for (const [route, routeAppPaths] of Object.entries(appPaths)) {
+        const pageAppPaths = routeAppPaths.filter(isAppPageRoute)
+        if (pageAppPaths.length > 0) {
+          appPagePaths[route] = pageAppPaths
+        }
+      }
+
+      const { unmatchedAppPages, incompatibleParallelRouteSlots } =
+        normalizeCatchAllRoutes(appPagePaths, undefined, {
+          strictRouteMatching: nextConfig.experimental.strictRouteMatching,
+          defaultAppPaths,
+        })
+      const missingCanonicalInterceptionRoutes = nextConfig.experimental
+        .strictRouteMatching
+        ? findMissingCanonicalInterceptionRoutes(appPagePaths)
+        : []
+      const routeMatchingErrors: Error[] = []
+      if (missingCanonicalInterceptionRoutes.length > 0) {
+        routeMatchingErrors.push(
+          new MissingCanonicalInterceptionRoutesError(
+            missingCanonicalInterceptionRoutes
+          )
+        )
+      }
+      if (incompatibleParallelRouteSlots.length > 0) {
+        routeMatchingErrors.push(
+          new IncompatibleParallelRouteSlotsError(
+            incompatibleParallelRouteSlots.map((incompatibleRoute) => ({
+              ...incompatibleRoute,
+              layoutFile: path.relative(
+                dir,
+                parallelRouteLayoutFiles.get(incompatibleRoute.layoutPath) ??
+                  path.join(appDir!, incompatibleRoute.layoutPath, 'layout')
+              ),
+            }))
+          )
+        )
+      }
+      if (unmatchedAppPages.length > 0) {
+        routeMatchingErrors.push(
+          new UnmatchedAppPagesError(
+            unmatchedAppPages.map((appPath) => {
+              const filePath = appRouteFilePaths.get(appPath)
+              return filePath
+                ? normalizePathSep(path.relative(dir, filePath))
+                : appPath
+            })
+          )
+        )
+      }
+      const routeMatchingError = routeMatchingErrors[0] ?? null
+      const routeMatchingErrorsKey =
+        routeMatchingErrors.map((error) => error.message).join('\n\n') || null
+      if (
+        numConflicting === 0 &&
+        routeMatchingErrorsKey !== null &&
+        routeMatchingErrorsKey !== previousRouteMatchingErrors
+      ) {
+        for (const error of routeMatchingErrors) {
+          Log.error(error.message)
+        }
+        const warning = getStrictRouteMatchingDefaultWarning(nextConfig)
+        if (warning) {
+          Log.warnOnce(warning)
+        }
+      }
+      // Turbopack reports route-matching failures as app-structure issues.
+      // Webpack needs an HMR server error so dev can finish booting and surface
+      // the problem to connected clients instead of throwing from this watcher.
+      if (!opts.turbo) {
+        if (numConflicting === 0 && routeMatchingError) {
+          hotReloader.setHmrServerError(routeMatchingError)
+        } else if (numConflicting === 0 && previousRouteMatchingErrors) {
+          hotReloader.clearHmrServerError()
+        }
+      }
+      previousRouteMatchingErrors = routeMatchingErrorsKey
+      for (const pageAppPaths of Object.values(appPagePaths)) {
+        pageAppPaths.sort(compareAppPaths)
+      }
+
+      normalizeCatchAllRoutes(appPaths)
+
       // Make sure to sort parallel routes to make the result deterministic.
       serverFields.appPathRoutes = Object.fromEntries(
         Object.entries(appPaths).map(([k, v]) => [k, v.sort(compareAppPaths)])
@@ -965,20 +1280,100 @@ async function startWatcher(
         serverFields.appPathRoutes
       )
 
+      // fsChecker replaces the removed dev matcher providers. Refresh its
+      // definitions on every watcher pass so newly added routes can be ensured
+      // and rendered without waiting for a separate matcher reload.
+      const pageRouteDefinitions = [
+        ...pageRoutes.map(
+          ({ route, filePath }) =>
+            ({
+              kind: RouteKind.PAGES,
+              pathname: route,
+              page: route,
+              bundlePath: path.posix.join('pages', normalizePagePath(route)),
+              filename: filePath,
+              ...(opts.nextConfig.i18n ? { i18n: {} } : undefined),
+            }) satisfies LocaleRouteDefinition<RouteKind.PAGES>
+        ),
+        ...pageApiRoutes.map(
+          ({ route, filePath }) =>
+            ({
+              kind: RouteKind.PAGES_API,
+              pathname: route,
+              page: route,
+              bundlePath: path.posix.join('pages', normalizePagePath(route)),
+              filename: filePath,
+              ...(opts.nextConfig.i18n ? { i18n: {} } : undefined),
+            }) satisfies LocaleRouteDefinition<RouteKind.PAGES_API>
+        ),
+      ] satisfies Array<
+        LocaleRouteDefinition<RouteKind.PAGES | RouteKind.PAGES_API>
+      >
+
+      const appRouteDefinitions = [
+        ...Object.entries(appPagePaths).map(([route, routeAppPaths]) => {
+          const page = selectAppPageEntry(route, routeAppPaths)
+          const filePath = appRouteFilePaths.get(page)!
+          return {
+            kind: RouteKind.APP_PAGE,
+            pathname: route,
+            page,
+            bundlePath: path.posix.join('app', normalizePagePath(page)),
+            filename: filePath,
+            appPaths: routeAppPaths,
+          } satisfies AppPageRouteDefinition
+        }),
+        ...appRouteHandlers.map(({ route, page, filePath }) => {
+          return {
+            kind: filePath.endsWith('.go')
+              ? RouteKind.APP_ROUTE_GO
+              : RouteKind.APP_ROUTE,
+            pathname: route,
+            page,
+            bundlePath: path.posix.join('app', normalizePagePath(page)),
+            filename: filePath,
+          } satisfies AppRouteRouteDefinition | AppGoRouteRouteDefinition
+        }),
+      ] satisfies Array<
+        | AppPageRouteDefinition
+        | AppRouteRouteDefinition
+        | AppGoRouteRouteDefinition
+      >
+
+      opts.fsChecker.setRouteDefinitions('pageFile', pageRouteDefinitions)
+      opts.fsChecker.setRouteDefinitions('appFile', appRouteDefinitions)
+
+      const routeKinds = new Map(
+        [...pageRouteDefinitions, ...appRouteDefinitions].map((definition) => [
+          definition.pathname,
+          definition.kind,
+        ])
+      )
+
+      // The scan can await while Turbopack updates proxy.go's matchers. Preserve
+      // the latest failure or recovery state instead of committing its snapshot.
+      if (
+        middlewareEntry?.runtime === 'go' &&
+        serverFields.middleware?.runtime === 'go'
+      ) {
+        middlewareEntry.matchers = serverFields.middleware.matchers
+      }
       // TODO: pass this to fsChecker/next-dev-server?
-      serverFields.middleware = middlewareMatchers
-        ? {
-            match: null as any,
-            page: '/',
-            matchers: middlewareMatchers,
-          }
-        : undefined
+      serverFields.middleware = middlewareEntry
+      // A removed or replaced proxy.go takes its Config error with it.
+      if (middlewareEntry?.runtime !== 'go') {
+        serverFields.goProxyConfigError = undefined
+      }
 
       await propagateServerField(opts, 'middleware', serverFields.middleware)
       serverFields.hasAppNotFound = hasRootAppNotFound
 
+      const getMatcher =
+        serverFields.middleware?.runtime === 'go'
+          ? getGoProxyMatcher
+          : getMiddlewareRouteMatcher
       opts.fsChecker.middlewareMatcher = serverFields.middleware?.matchers
-        ? getMiddlewareRouteMatcher(serverFields.middleware?.matchers)
+        ? getMatcher(serverFields.middleware.matchers)
         : undefined
 
       const interceptionRoutes = generateInterceptionRoutesRewrites(
@@ -993,7 +1388,24 @@ async function startWatcher(
         )
       )
 
-      opts.fsChecker.rewrites.beforeFiles.push(...interceptionRoutes)
+      // This runs on every watcher pass (i.e. every file change). Drop the
+      // interception rewrites from the previous pass before adding the new
+      // ones: a duplicated dynamic interception rewrite matches its own output
+      // (e.g. `/list/:id` matches `/list/(.)1`), so every stale copy would add
+      // another `(.)` marker to the rewritten path and the intercepted params.
+      // Mutate in place to keep the user-defined `beforeFiles` rewrites first.
+      const { beforeFiles } = opts.fsChecker.rewrites
+      if (previousInterceptionRoutes.size > 0) {
+        let writeIndex = 0
+        for (const route of beforeFiles) {
+          if (!previousInterceptionRoutes.has(route)) {
+            beforeFiles[writeIndex++] = route
+          }
+        }
+        beforeFiles.length = writeIndex
+      }
+      beforeFiles.push(...interceptionRoutes)
+      previousInterceptionRoutes = new Set(interceptionRoutes)
 
       const exportPathMap =
         (typeof nextConfig.exportPathMap === 'function' &&
@@ -1032,12 +1444,21 @@ async function startWatcher(
         // we serve a separate manifest with all pages for the client in
         // dev mode so that we can match a page after a rewrite on the client
         // before it has been built and is populated in the _buildManifest
-        const sortedRoutes = getSortedRoutes(routedPages)
+        const sortedRoutes = getSortedRoutes(
+          // Turbopack reports routes nested inside a catch-all segment as an
+          // error and doesn't create entrypoints for them. Leave them out here
+          // so they don't stop the dev server from starting.
+          opts.turbo
+            ? routedPages.filter((page) => !isNestedInCatchAllSegment(page))
+            : routedPages
+        )
 
         opts.fsChecker.dynamicRoutes = sortedRoutes.map(
           (page): FilesystemDynamicRoute => {
             const regex = getNamedRouteRegex(page, {
               prefixRouteKeys: true,
+              includePrefix: true,
+              includeSuffix: true,
             })
             return {
               regex: regex.re.toString(),
@@ -1045,6 +1466,9 @@ async function startWatcher(
               routeKeys: regex.routeKeys,
               match: getRouteMatcher(regex),
               page,
+              kind:
+                routeKinds.get(page) ??
+                (isAPIRoute(page) ? RouteKind.PAGES_API : RouteKind.PAGES),
             }
           }
         )
@@ -1066,14 +1490,17 @@ async function startWatcher(
               // upstream builder that relies on this
               re: opts.nextConfig.i18n
                 ? new RegExp(
-                    route.dataRouteRegex.replace(
-                      `/development/`,
-                      `/development/(?<nextLocale>[^/]+?)/`
+                    addLocalePrefixToDataRouteRegex(
+                      route.dataRouteRegex,
+                      'development'
                     )
                   )
                 : new RegExp(route.dataRouteRegex),
               groups: routeRegex.groups,
             }),
+            kind: isAPIRoute(route.page)
+              ? RouteKind.PAGES_API
+              : RouteKind.PAGES,
           })
         }
         opts.fsChecker.dynamicRoutes.unshift(...dataRoutes)
@@ -1081,15 +1508,13 @@ async function startWatcher(
         // For Turbopack ADDED_PAGE and REMOVED_PAGE are implemented in hot-reloader-turbopack.ts
         // in order to avoid a race condition where ADDED_PAGE and REMOVED_PAGE are sent before Turbopack picked up the file change.
         if (!opts.turbo) {
-          // Reload the matchers. The filesystem would have been written to,
-          // and the matchers need to re-scan it to update the router.
-          // Reloading the matchers should happen before `ADDED_PAGE` or `REMOVED_PAGE` is sent over the websocket
-          // otherwise it sends the event too early.
-          await propagateServerField(opts, 'reloadMatchers', undefined)
+          const sortedRoutesChanged =
+            prevSortedRoutes.length !== sortedRoutes.length ||
+            prevSortedRoutes.some((route, idx) => route !== sortedRoutes[idx])
 
-          if (
-            !prevSortedRoutes?.every((val, idx) => val === sortedRoutes[idx])
-          ) {
+          // The first aggregation has nothing to compare against, so every
+          // route would look added to a client that is already connected.
+          if (hasComputedSortedRoutes && sortedRoutesChanged) {
             const addedRoutes = sortedRoutes.filter(
               (route) => !prevSortedRoutes.includes(route)
             )
@@ -1123,6 +1548,7 @@ async function startWatcher(
           }
         }
         prevSortedRoutes = sortedRoutes
+        hasComputedSortedRoutes = true
 
         if (enabledTypeScript) {
           // Using === false to make the check clearer.
@@ -1214,6 +1640,11 @@ async function startWatcher(
         }
       }
     })
+    wp.on('aggregated', () => {
+      // Route additions and removals may not invalidate a compiled entry.
+      if (hadInitialScan) clearServerRuntimeErrors()
+      scheduleScan()
+    })
 
     wp.watch({ directories: [dir], startTime: 0 })
   })
@@ -1259,10 +1690,24 @@ async function startWatcher(
 
   function logErrorWithOriginalStack(
     err: unknown,
-    type?: 'unhandledRejection' | 'uncaughtException' | 'warning' | 'app-dir'
+    type?: 'unhandledRejection' | 'uncaughtException' | 'warning' | 'app-dir',
+    route?: string
   ) {
     if (err instanceof Error) {
       err.message = deobfuscateText(err.message)
+    }
+    if (
+      type !== 'warning' &&
+      !(err instanceof ModuleBuildError) &&
+      !(err instanceof TurbopackInternalError)
+    ) {
+      // Expose server errors to the MCP `get_errors` tool, so they are
+      // available even when no browser is connected. Compilation errors are
+      // reported separately as build errors.
+      recordServerRuntimeError(
+        err,
+        route ?? workAsyncStorage.getStore()?.route ?? null
+      )
     }
     if (err instanceof ModuleBuildError) {
       // Errors that may come from issues from the user's code
@@ -1289,6 +1734,15 @@ async function startWatcher(
 
     async ensureMiddleware(requestUrl?: string) {
       if (!serverFields.actualMiddlewareFile) return
+      // An invalid proxy.go Config fails the request, like a proxy that does
+      // not compile, rather than skipping the proxy and serving routes it may
+      // protect. `next build` fails on the same Config.
+      if (
+        serverFields.middleware?.runtime === 'go' &&
+        serverFields.goProxyConfigError
+      ) {
+        throw new ModuleBuildError(serverFields.goProxyConfigError)
+      }
       return hotReloader.ensurePage({
         page: serverFields.actualMiddlewareFile,
         clientOnly: false,
@@ -1329,13 +1783,24 @@ export async function setupDevBundler(opts: SetupOpts) {
   )
 
   // Track build features for dev server here:
-  opts.telemetry.record({
-    eventName: EVENT_BUILD_FEATURE_USAGE,
-    payload: {
-      featureName: 'turbopackFileSystemCache',
-      invocationCount: isFileSystemCacheEnabledForDev(opts.nextConfig) ? 1 : 0,
+  opts.telemetry.record([
+    {
+      eventName: EVENT_BUILD_FEATURE_USAGE,
+      payload: {
+        featureName: 'turbopackFileSystemCache',
+        invocationCount: isFileSystemCacheEnabledForDev(opts.nextConfig)
+          ? 1
+          : 0,
+      },
     },
-  })
+    {
+      eventName: EVENT_BUILD_FEATURE_USAGE,
+      payload: {
+        featureName: 'experimental/goRoutes',
+        invocationCount: opts.nextConfig.experimental.goRoutes ? 1 : 0,
+      },
+    },
+  ])
 
   return result
 }

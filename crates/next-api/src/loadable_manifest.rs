@@ -1,5 +1,9 @@
 use anyhow::Result;
-use next_core::{next_manifests::LoadableManifest, util::NextRuntime};
+use next_core::{
+    mode::NextMode,
+    next_manifests::{LoadableManifest, manifest_to_string},
+    util::NextRuntime,
+};
 use turbo_tasks::{FxIndexMap, ResolvedVc, TryFlatJoinIterExt, TryJoinIterExt, Vc};
 use turbo_tasks_fs::{File, FileContent, FileSystemPath};
 use turbopack_core::{
@@ -19,6 +23,7 @@ pub async fn create_react_loadable_manifest(
     client_relative_path: FileSystemPath,
     output_path: FileSystemPath,
     runtime: NextRuntime,
+    mode: NextMode,
 ) -> Result<Vc<OutputAssets>> {
     let dynamic_import_entries = &*dynamic_import_entries.await?;
 
@@ -61,7 +66,7 @@ pub async fn create_react_loadable_manifest(
         loadable_manifest.insert(module_id.to_string(), manifest_item);
     }
 
-    let manifest_json = serde_json::to_string_pretty(&loadable_manifest)?;
+    let manifest_json = manifest_to_string(&loadable_manifest, mode)?;
 
     Ok(Vc::cell(match runtime {
         NextRuntime::NodeJs => vec![ResolvedVc::upcast(

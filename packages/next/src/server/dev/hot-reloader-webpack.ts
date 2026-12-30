@@ -15,6 +15,7 @@ import {
 } from './middleware-webpack'
 import { WebpackHotMiddleware } from './hot-middleware'
 import * as inspector from 'inspector'
+import { randomUUID } from 'crypto'
 import { join, relative, isAbsolute, posix, dirname } from 'path'
 import {
   createEntrypoints,
@@ -27,7 +28,7 @@ import {
 } from '../../build/entries'
 import { createPagesMapping } from '../../build/route-discovery'
 import { getStaticInfoIncludingLayouts } from '../../build/get-static-info-including-layouts'
-import { watchCompilers } from '../../build/output'
+import { watchCompilers } from './watch-webpack-compilers'
 import * as Log from '../../build/output/log'
 import getBaseWebpackConfig, {
   getCacheDirectories,
@@ -41,7 +42,6 @@ import {
   CLIENT_STATIC_FILES_RUNTIME_MAIN_APP,
   CLIENT_STATIC_FILES_RUNTIME_REACT_REFRESH,
   COMPILER_NAMES,
-  RSC_MODULE_TYPES,
 } from '../../shared/lib/constants'
 import type { __ApiPreviewProps } from '../api-utils'
 import { findPageFile } from '../lib/find-page-file'
@@ -83,7 +83,6 @@ import type { HmrMessageSentToBrowser } from './hot-reloader-types'
 import type { WebpackError } from 'webpack'
 import { PAGE_TYPES } from '../../lib/page-types'
 import { FAST_REFRESH_RUNTIME_RELOAD } from './messages'
-import { getNextErrorFeedbackMiddleware } from '../../next-devtools/server/get-next-error-feedback-middleware'
 import { getDevOverlayFontMiddleware } from '../../next-devtools/server/font/get-dev-overlay-font-middleware'
 import { getDisableDevIndicatorMiddleware } from '../../next-devtools/server/dev-indicator-middleware'
 import getWebpackBundler from '../../shared/lib/get-webpack-bundler'
@@ -104,15 +103,19 @@ import {
   type ReactDebugChannelForBrowser,
 } from './debug-channel'
 import {
+  getPendingVersionInfo,
   getVersionInfo,
   matchNextPageBundleRequest,
 } from './hot-reloader-shared-utils'
 import { getMcpMiddleware } from '../mcp/get-mcp-middleware'
 import { setStackFrameResolver } from '../mcp/tools/utils/format-errors'
+import { clearServerRuntimeErrors } from '../mcp/tools/next-instance-error-state'
 import { recordMcpTelemetry } from '../mcp/mcp-telemetry-tracker'
 import { getFileLogger } from './browser-logs/file-logger'
+import { createAtomicManifestOutputFileSystem } from './atomic-manifest-output-fs'
 import type { ServerCacheStatus } from '../../next-devtools/dev-overlay/cache-indicator'
 import type { Lockfile } from '../../build/lockfile'
+import formatWebpackMessages from '../../shared/lib/format-webpack-messages'
 import {
   sendSerializedErrorsToClient,
   sendSerializedErrorsToClientForHtmlRequest,
@@ -127,6 +130,9 @@ function diff(a: Set<any>, b: Set<any>) {
 
 const wsServer = new ws.Server({ noServer: true })
 
+// Folded into the HMR refresh hash to make it differ between dev server runs.
+const devServerSessionId = randomUUID()
+
 export async function renderScriptError(
   res: ServerResponse,
   error: Error,
@@ -138,6 +144,8 @@ export async function renderScriptError(
     'no-cache, no-store, max-age=0, must-revalidate'
   )
 
+  // TODO(as-any): pre-existing cast, not yet reviewed
+  // eslint-disable-next-line @next/internal/no-as-any
   if ((error as any).code === 'ENOENT') {
     return { finished: undefined }
   }
@@ -241,6 +249,7 @@ export default class HotReloaderWebpack implements NextJsHotReloaderInterface {
   private serverError: Error | null = null
   private hmrServerError: Error | null = null
   private serverPrevDocumentHash: string | null
+  private serverComponentsHmrRefreshHash: string | undefined
   private serverChunkNames?: Set<string>
   private prevChunkNames?: Set<any>
   private onDemandEntries?: ReturnType<typeof onDemandEntryHandler>
@@ -253,19 +262,21 @@ export default class HotReloaderWebpack implements NextJsHotReloaderInterface {
   protected appDir?: string
   private telemetry: Telemetry
   private resetFetch: () => void
-  private lockfile: Lockfile | undefined
-  private versionInfo: VersionInfo = {
-    staleness: 'unknown',
-    installed: '0.0.0',
-  }
+  // Resolves once the registry lookup settles, with the placeholder info if it
+  // fails. Never awaited during start-up so a slow registry cannot delay the
+  // dev server or the dev overlay.
+  private versionInfo!: Promise<VersionInfo>
   private devtoolsFrontendUrl: string | undefined
   private reloadAfterInvalidation: boolean = false
   private isSrcDir: boolean
   private cacheStatusesByRequestId = new Map<string, ServerCacheStatus>()
+  private hasVulnerabilityInsight: Promise<boolean>
+  private hasInstrumentationInject: boolean
 
   public serverStats: webpack.Stats | null
   public edgeServerStats: webpack.Stats | null
   public multiCompiler?: webpack.MultiCompiler
+  private compileWatcher?: ReturnType<typeof watchCompilers>
   public activeWebpackConfigs?: Array<
     UnwrapPromise<ReturnType<typeof getBaseWebpackConfig>>
   >
@@ -286,6 +297,8 @@ export default class HotReloaderWebpack implements NextJsHotReloaderInterface {
       resetFetch,
       lockfile,
       onDevServerCleanup,
+      hasVulnerabilityInsight,
+      hasInstrumentationInject,
     }: {
       config: NextConfigComplete
       isSrcDir: boolean
@@ -298,8 +311,10 @@ export default class HotReloaderWebpack implements NextJsHotReloaderInterface {
       appDir?: string
       telemetry: Telemetry
       resetFetch: () => void
-      lockfile: Lockfile | undefined
+      lockfile: Lockfile
       onDevServerCleanup: ((listener: () => Promise<void>) => void) | undefined
+      hasVulnerabilityInsight: Promise<boolean>
+      hasInstrumentationInject: boolean
     }
   ) {
     this.hasAppRouterEntrypoints = false
@@ -318,7 +333,8 @@ export default class HotReloaderWebpack implements NextJsHotReloaderInterface {
     this.serverPrevDocumentHash = null
     this.telemetry = telemetry
     this.resetFetch = resetFetch
-    this.lockfile = lockfile
+    this.hasVulnerabilityInsight = hasVulnerabilityInsight
+    this.hasInstrumentationInject = hasInstrumentationInject
 
     this.config = config
     this.previewProps = previewProps
@@ -332,12 +348,12 @@ export default class HotReloaderWebpack implements NextJsHotReloaderInterface {
 
     // Initialize log monitor for file logging
     // Enable logging by default in development mode
-    const mcpServerEnabled = !!config.experimental.mcpServer
+    const mcpServerEnabled = !!config.mcpServer
     const fileLogger = getFileLogger()
     fileLogger.initialize(this.distDir, mcpServerEnabled)
 
     onDevServerCleanup?.(async () => {
-      await lockfile?.unlock()
+      await lockfile.unlock()
     })
   }
 
@@ -431,12 +447,16 @@ export default class HotReloaderWebpack implements NextJsHotReloaderInterface {
   }
 
   protected async refreshServerComponents(hash: string): Promise<void> {
+    this.serverComponentsHmrRefreshHash = hash
     this.send({
       type: HMR_MESSAGE_SENT_TO_BROWSER.SERVER_COMPONENT_CHANGES,
-      hash,
       // TODO: granular reloading of changes
       // entrypoints: serverComponentChanges,
     })
+  }
+
+  public getServerComponentsHmrRefreshHash(): string {
+    return `${devServerSessionId}-${this.serverComponentsHmrRefreshHash ?? '0'}`
   }
 
   public onHMR(
@@ -458,7 +478,11 @@ export default class HotReloaderWebpack implements NextJsHotReloaderInterface {
       }
 
       this.webpackHotMiddleware.onHMR(client, htmlRequestId)
-      this.onDemandEntries?.onHMR(client, () => this.hmrServerError)
+      this.onDemandEntries?.onHMR(
+        client,
+        () => this.hmrServerError,
+        htmlRequestId
+      )
 
       const enableCacheComponents = this.config.cacheComponents
       // Clients with a request ID are inferred App Router clients. If Cache
@@ -666,7 +690,14 @@ export default class HotReloaderWebpack implements NextJsHotReloaderInterface {
       client.on('close', () => {
         this.webpackHotMiddleware?.deleteClient(client, htmlRequestId)
 
-        if (htmlRequestId) {
+        // Unless a different socket is currently registered for the document,
+        // because it reconnected. No registered socket is expected here: the
+        // hot middleware's own close listener has already removed this one.
+        if (
+          htmlRequestId &&
+          (this.webpackHotMiddleware?.getClient(htmlRequestId) ?? client) ===
+            client
+        ) {
           deleteReactDebugChannelForHtmlRequest(htmlRequestId)
         }
       })
@@ -679,7 +710,7 @@ export default class HotReloaderWebpack implements NextJsHotReloaderInterface {
       .traceAsyncFn(() =>
         recursiveDeleteSyncWithAsyncRetries(
           join(this.dir, this.config.distDir),
-          /^(cache|lock)/
+          new Set(['cache', 'lock'])
         )
       )
   }
@@ -746,8 +777,6 @@ export default class HotReloaderWebpack implements NextJsHotReloaderInterface {
         config: this.config,
         pagesDir: this.pagesDir,
         rewrites: this.rewrites,
-        originalRewrites: this.config._originalRewrites,
-        originalRedirects: this.config._originalRedirects,
         runWebpackSpan: this.hotReloaderSpan,
         appDir: this.appDir,
         previewProps: this.previewProps,
@@ -809,12 +838,6 @@ export default class HotReloaderWebpack implements NextJsHotReloaderInterface {
         afterFiles: [],
         fallback: [],
       },
-      originalRewrites: {
-        beforeFiles: [],
-        afterFiles: [],
-        fallback: [],
-      },
-      originalRedirects: [],
       isDevFallback: true,
       entrypoints: (
         await createEntrypoints({
@@ -837,6 +860,10 @@ export default class HotReloaderWebpack implements NextJsHotReloaderInterface {
     })
 
     const fallbackCompiler = getWebpackBundler()(fallbackConfig)
+    // Requests can read manifests while a rebuild is emitting them.
+    fallbackCompiler.outputFileSystem = createAtomicManifestOutputFileSystem(
+      fallbackCompiler.outputFileSystem!
+    )
 
     this.fallbackWatcher = await new Promise((resolve) => {
       let bootedFallbackCompiler = false
@@ -865,7 +892,13 @@ export default class HotReloaderWebpack implements NextJsHotReloaderInterface {
     const startSpan = this.hotReloaderSpan.traceChild('start')
     startSpan.stop() // Stop immediately to create an artificial parent span
 
-    this.versionInfo = await this.tracedGetVersionInfo(startSpan)
+    // Not awaited, so a slow registry doesn't delay startup. The catch is
+    // attached right away: nothing subscribes to this promise until the hot
+    // middleware is created.
+    this.versionInfo = this.tracedGetVersionInfo(startSpan).catch((error) => {
+      console.error(error)
+      return getPendingVersionInfo()
+    })
 
     const inspectorURLRaw = inspector.url()
     if (inspectorURLRaw !== undefined) {
@@ -969,9 +1002,6 @@ export default class HotReloaderWebpack implements NextJsHotReloaderInterface {
                 })
               : undefined
 
-            const isServerComponent =
-              isAppPath && staticInfo?.rsc !== RSC_MODULE_TYPES.client
-
             const pageType: PAGE_TYPES = entryData.bundlePath.startsWith(
               'pages/'
             )
@@ -989,6 +1019,13 @@ export default class HotReloaderWebpack implements NextJsHotReloaderInterface {
 
             const isInstrumentation =
               isInstrumentationHookFile(page) && pageType === PAGE_TYPES.ROOT
+
+            const entryAppPaths =
+              'appPaths' in entryData ? entryData.appPaths : null
+            const isFinalRouteMatcher =
+              pageType === PAGE_TYPES.APP &&
+              this.config.experimental.strictRouteMatching &&
+              !!entryAppPaths?.length
 
             let pageRuntime = staticInfo?.runtime
 
@@ -1045,6 +1082,17 @@ export default class HotReloaderWebpack implements NextJsHotReloaderInterface {
                         .globalNotFound
                         ? true
                         : undefined,
+                      explicitParallelRouteChildren: this.config.experimental
+                        .explicitParallelRouteChildren
+                        ? true
+                        : undefined,
+                      strictRouteMatching: this.config.experimental
+                        .strictRouteMatching
+                        ? true
+                        : undefined,
+                      isFinalRouteMatcher: isFinalRouteMatcher
+                        ? true
+                        : undefined,
                     }).import
                   : undefined
 
@@ -1060,7 +1108,7 @@ export default class HotReloaderWebpack implements NextJsHotReloaderInterface {
                     isDev: true,
                     page,
                     pages: this.pagesMapping,
-                    isServerComponent,
+                    isServerComponent: isAppPath,
                     appDirLoader,
                     pagesType: isAppPath ? PAGE_TYPES.APP : PAGE_TYPES.PAGES,
                     preferredRegion: staticInfo?.preferredRegion,
@@ -1130,7 +1178,7 @@ export default class HotReloaderWebpack implements NextJsHotReloaderInterface {
                     isDev: true,
                     page,
                     pages: this.pagesMapping,
-                    isServerComponent,
+                    isServerComponent: isAppPath,
                     pagesType: PAGE_TYPES.PAGES,
                     preferredRegion: staticInfo?.preferredRegion,
                   })
@@ -1169,6 +1217,15 @@ export default class HotReloaderWebpack implements NextJsHotReloaderInterface {
                       .globalNotFound
                       ? true
                       : undefined,
+                    explicitParallelRouteChildren: this.config.experimental
+                      .explicitParallelRouteChildren
+                      ? true
+                      : undefined,
+                    strictRouteMatching: this.config.experimental
+                      .strictRouteMatching
+                      ? true
+                      : undefined,
+                    isFinalRouteMatcher: isFinalRouteMatcher ? true : undefined,
                   })
                 } else if (isAPIRoute(page)) {
                   value = getRouteLoaderEntry({
@@ -1199,7 +1256,7 @@ export default class HotReloaderWebpack implements NextJsHotReloaderInterface {
                 entrypoints[bundlePath] = finalizeEntrypoint({
                   compilerType: COMPILER_NAMES.server,
                   name: bundlePath,
-                  isServerComponent,
+                  isServerComponent: isAppPath,
                   value,
                   hasAppDir,
                 })
@@ -1243,8 +1300,13 @@ export default class HotReloaderWebpack implements NextJsHotReloaderInterface {
 
     // Copy over the filesystem so that it is shared between all compilers.
     const inputFileSystem = this.multiCompiler.compilers[0].inputFileSystem
+    // Requests can read manifests while a rebuild is emitting them.
+    const outputFileSystem = createAtomicManifestOutputFileSystem(
+      this.multiCompiler.compilers[0].outputFileSystem!
+    )
     for (const compiler of this.multiCompiler.compilers) {
       compiler.inputFileSystem = inputFileSystem
+      compiler.outputFileSystem = outputFileSystem
       // This is set for the initial compile. After that Watching class in webpack adds it.
       compiler.fsStartTime = Date.now()
       // Ensure NodeEnvironmentPlugin doesn't purge the inputFileSystem. Purging is handled in `done` below.
@@ -1261,11 +1323,11 @@ export default class HotReloaderWebpack implements NextJsHotReloaderInterface {
     this.multiCompiler.hooks.done.tap('NextjsHotReloader', () => {
       inputFileSystem?.purge?.()
     })
-    watchCompilers(
+    const compileWatcher = (this.compileWatcher = watchCompilers(
       this.multiCompiler.compilers[0],
       this.multiCompiler.compilers[1],
       this.multiCompiler.compilers[2]
-    )
+    ))
 
     // Watch for changes to client/server page files so we can tell when just
     // the server file changes and trigger a reload for GS(S)P pages
@@ -1419,6 +1481,34 @@ export default class HotReloaderWebpack implements NextJsHotReloaderInterface {
         changedServerComponentPages
       )
     )
+
+    // Clear the recorded server errors once a rebuild for changed files is
+    // done, not when the change is detected: until then the old code serves
+    // requests and records the errors again. The multi-compiler's stats keep
+    // compilers that did not run again, so note the changes per compilation.
+    // On-demand builds that only add an entry have no changed files.
+    const compilersWithChangedFiles = new Set<webpack.Compiler>()
+    for (const compiler of this.multiCompiler.compilers) {
+      // Before the multi-compiler's own tap, which calls its `done` hook once
+      // the last compiler is done.
+      compiler.hooks.done.tap(
+        { name: 'NextjsHotReloaderForMcp', before: 'MultiCompiler' },
+        () => {
+          if (
+            (compiler.modifiedFiles?.size ?? 0) > 0 ||
+            (compiler.removedFiles?.size ?? 0) > 0
+          ) {
+            compilersWithChangedFiles.add(compiler)
+          }
+        }
+      )
+    }
+    this.multiCompiler.hooks.done.tap('NextjsHotReloaderForMcp', () => {
+      if (compilersWithChangedFiles.size > 0) {
+        compilersWithChangedFiles.clear()
+        clearServerRuntimeErrors()
+      }
+    })
 
     // This plugin watches for changes to _document.js and notifies the client side that it should reload the page
     this.multiCompiler.compilers[1].hooks.failed.tap(
@@ -1609,7 +1699,8 @@ export default class HotReloaderWebpack implements NextJsHotReloaderInterface {
       this.versionInfo,
       this.devtoolsFrontendUrl,
       this.config,
-      initialDevToolsConfig
+      initialDevToolsConfig,
+      this.hasVulnerabilityInsight
     )
 
     let booted = false
@@ -1630,11 +1721,13 @@ export default class HotReloaderWebpack implements NextJsHotReloaderInterface {
 
     this.onDemandEntries = onDemandEntryHandler({
       hotReloader: this,
+      reportTrigger: compileWatcher.reportTrigger,
       multiCompiler: this.multiCompiler,
       pagesDir: this.pagesDir,
       appDir: this.appDir,
       rootDir: this.dir,
       nextConfig: this.config,
+      hasInstrumentationInject: this.hasInstrumentationInject,
       ...(this.config.onDemandEntries as {
         maxInactiveAge: number
         pagesBufferLength: number
@@ -1654,7 +1747,6 @@ export default class HotReloaderWebpack implements NextJsHotReloaderInterface {
         serverStats: () => this.serverStats,
         edgeServerStats: () => this.edgeServerStats,
       }),
-      getNextErrorFeedbackMiddleware(this.telemetry),
       getDevOverlayFontMiddleware(),
       getDisableDevIndicatorMiddleware(),
       getRestartDevServerMiddleware({
@@ -1678,7 +1770,7 @@ export default class HotReloaderWebpack implements NextJsHotReloaderInterface {
         },
       }),
       getAttachNodejsDebuggerMiddleware(),
-      ...(this.config.experimental.mcpServer
+      ...(this.config.mcpServer
         ? [
             getMcpMiddleware({
               projectPath: this.dir,
@@ -1689,6 +1781,10 @@ export default class HotReloaderWebpack implements NextJsHotReloaderInterface {
               sendHmrMessage: (message) => this.send(message),
               getActiveConnectionCount: () =>
                 this.webpackHotMiddleware?.getClientCount() ?? 0,
+              // Build errors for the MCP `get_errors` tool, formatted like the
+              // build errors shown in the browser.
+              getCompilationErrors: async () =>
+                this.getFormattedCompilationErrors(),
               getDevServerUrl: () => process.env.__NEXT_PRIVATE_ORIGIN,
               // compile_route is Turbopack-only; intentionally omitted here.
             }),
@@ -1747,6 +1843,39 @@ export default class HotReloaderWebpack implements NextJsHotReloaderInterface {
     } else {
       return []
     }
+  }
+
+  /**
+   * All current compilation errors across the client, server and edge server
+   * compilers, formatted like the build errors shown in the browser.
+   */
+  private getFormattedCompilationErrors(): string[] {
+    const errors: string[] = []
+    for (const error of [this.clientError, this.serverError]) {
+      if (error) {
+        errors.push(error.message)
+      }
+    }
+    for (const stats of [
+      this.clientStats,
+      this.serverStats,
+      this.edgeServerStats,
+    ]) {
+      if (stats?.hasErrors()) {
+        const { errors: statsErrors = [] } = stats.toJson({
+          all: false,
+          errors: true,
+          moduleTrace: true,
+        })
+        errors.push(
+          // `verbose` keeps all errors; otherwise a syntax error in one route
+          // would hide the errors of every other compiled route.
+          ...formatWebpackMessages({ errors: statsErrors, warnings: [] }, true)
+            .errors
+        )
+      }
+    }
+    return errors
   }
 
   public send(message: HmrMessageSentToBrowser): void {
@@ -1877,6 +2006,8 @@ export default class HotReloaderWebpack implements NextJsHotReloaderInterface {
   }
 
   public close() {
+    this.compileWatcher?.close()
+
     // Report MCP telemetry if MCP server is enabled
     recordMcpTelemetry(this.telemetry)
 

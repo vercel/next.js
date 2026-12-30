@@ -2,6 +2,8 @@ import execa from 'execa'
 import { join } from 'path'
 import { spawn } from 'child_process'
 import { fetchViaHTTP, findPort, killApp } from 'next-test-utils'
+import webdriver from 'next-webdriver'
+import { getPreferencesDir } from './lib/utils'
 import {
   resolveTestPkgPaths,
   serializeTestPkgPathsEnv,
@@ -45,13 +47,20 @@ export const run = async (
   options:
     | execa.Options
     | {
+        cwd?: string
         reject?: boolean
         env?: Record<string, string>
       }
 ) => {
   return execa('node', [CNA_PATH].concat(args), {
-    // tests with options.reject false are expected to exit(1) so don't inherit
-    stdio: options.reject === false ? 'pipe' : 'inherit',
+    // tests with options.reject false are expected to exit(1) so don't inherit;
+    // close stdin for non-interactive runs so unexpected fallback prompts
+    // fail fast instead of hanging until the Jest timeout.
+    stdio:
+      options.reject === false ||
+      ('input' in options && options.input !== undefined)
+        ? 'pipe'
+        : ['ignore', 'inherit', 'inherit'],
     ...options,
     env: {
       ...process.env,
@@ -62,11 +71,17 @@ export const run = async (
       // doesn't survive being copied into the isolated test directory.
       // Clear the variable to mirror CI behavior across environments.
       npm_config_user_agent: undefined,
+      // Give real `npm install` calls extra fetch retries so transient registry
+      // `ECONNRESET` aborts on CI don't fail the suite immediately.
+      npm_config_fetch_retries: '5',
+      npm_config_fetch_retry_mintimeout: '2000',
+      npm_config_fetch_retry_maxtimeout: '15000',
       // Forward all packed workspace tarballs so CNA can install siblings
       // (`next-rspack`, `eslint-config-next`, ...) from their own tarballs
       // when running tests directly (without `run-tests.js`).
       NEXT_TEST_PKG_PATHS: serializeTestPkgPathsEnv(),
       ...options.env,
+      NEXT_PRIVATE_TEST_CONFIG_DIR: getPreferencesDir(options.cwd),
       NEXT_PRIVATE_TEST_VERSION: nextJSVersion,
     },
   })
@@ -84,12 +99,14 @@ export async function tryNextDev({
   isApp = true,
   isApi = false,
   isEmpty = false,
+  tailwind = false,
 }: {
   cwd: string
   projectName: string
   isApp?: boolean
   isApi?: boolean
   isEmpty?: boolean
+  tailwind?: boolean
 }) {
   // The caller wraps this in `useTempDir`, so `cwd` (and the CNA project
   // inside it) is already an isolated temp directory that gets removed
@@ -129,6 +146,8 @@ export async function tryNextDev({
   // headroom so these tests aren't flaky on loaded CI machines.
   const startServerTimeout = 60_000
 
+  let browser: Awaited<ReturnType<typeof webdriver>> | undefined
+
   try {
     await new Promise<void>((resolve, reject) => {
       const onTimeout = setTimeout(() => {
@@ -164,17 +183,33 @@ export async function tryNextDev({
       })
     })
 
+    // The webpack test matrix forces generated apps to build with webpack,
+    // but create-next-app only exposes Turbopack and Rspack as bundler choices.
+    // Only assert rendered Tailwind styles when the generated bundler matches
+    // the test bundler.
+    if (tailwind && !process.env.IS_WEBPACK_TEST) {
+      browser = await webdriver(port, '/')
+      expect(await browser.elementByCss('main').getComputedCss('display')).toBe(
+        'flex'
+      )
+    }
+
     const res = await fetchViaHTTP(port, '/')
     if (isEmpty || isApi) {
       expect(await res.text()).toContain('Hello world!')
     } else {
       const responseText = await res.text()
+      // The filename in the intro line is wrapped in a `<code>` element, so
+      // strip HTML tags and collapse whitespace before matching the copy.
+      const textContent = responseText
+        .replace(/<[^>]+>/g, '')
+        .replace(/\s+/g, ' ')
       const hasAppRouterText =
-        responseText.includes('To get started, edit the page.tsx file.') ||
-        responseText.includes('To get started, edit the page.js file.')
+        textContent.includes('To get started, edit the page.tsx file.') ||
+        textContent.includes('To get started, edit the page.js file.')
       const hasPagesRouterText =
-        responseText.includes('To get started, edit the index.tsx file.') ||
-        responseText.includes('To get started, edit the index.js file.')
+        textContent.includes('To get started, edit the index.tsx file.') ||
+        textContent.includes('To get started, edit the index.js file.')
       expect(hasAppRouterText || hasPagesRouterText).toBe(true)
     }
     expect(res.status).toBe(200)
@@ -185,12 +220,14 @@ export async function tryNextDev({
       expect(apiRes.status).toBe(200)
     }
   } finally {
+    await browser?.close()
     await killApp(server).catch(() => {})
   }
 }
 
 export {
   createNextApp,
+  getPreferencesDir,
   projectFilesShouldExist,
   projectFilesShouldNotExist,
   projectShouldHaveNoGitChanges,

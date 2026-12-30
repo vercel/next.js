@@ -14,6 +14,9 @@ use turbo_tasks::{
     ResolvedVc, Vc, duration_span, util::StaticOrArc,
 };
 
+// Route every `reqwest::…` path in this module to the local stand-in on wasm.
+#[cfg(target_family = "wasm")]
+use crate::wasm_reqwest as reqwest;
 use crate::{FetchError, FetchResult, HttpResponse, HttpResponseBody};
 
 const MAX_CLIENTS: usize = 16;
@@ -34,12 +37,23 @@ pub struct FetchClientConfig {
     /// will be clamped to this value. This prevents pathologically short timeouts from causing an
     /// invalidation bomb. Defaults to 1 hour.
     pub min_cache_control: Duration,
+    /// Maximum time to establish a connection (DNS + TCP + TLS). Defaults to 10 seconds.
+    pub connect_timeout: Duration,
+    /// Maximum time for the entire request. Always larger than `connect_timeout`. Defaults to
+    /// 60 seconds.
+    pub timeout: Duration,
+    /// Times to retry a transient failure (connection error, timeout, or 5xx) before surfacing
+    /// it. Total attempts is `max_retries + 1`. Defaults to 0.
+    pub max_retries: u32,
 }
 
 impl Default for FetchClientConfig {
     fn default() -> Self {
         Self {
             min_cache_control: Duration::from_secs(60 * 60),
+            connect_timeout: Duration::from_secs(10),
+            timeout: Duration::from_secs(60),
+            max_retries: 0,
         }
     }
 }
@@ -56,7 +70,7 @@ impl FetchClientConfig {
     /// The reqwest client fails to construct if the TLS backend cannot be initialized, or the
     /// resolver cannot load the system configuration. These failures should be treated as
     /// cached for some amount of time, but ultimately transient (e.g. using
-    /// [`turbo_tasks::function(session_dependent)`]).
+    /// `#[turbo_tasks::function(session_dependent)]`).
     pub fn try_get_cached_reqwest_client(
         self: ReadRef<FetchClientConfig>,
     ) -> reqwest::Result<reqwest::Client> {
@@ -67,8 +81,39 @@ impl FetchClientConfig {
     }
 
     fn try_build_uncached_reqwest_client(&self) -> reqwest::Result<reqwest::Client> {
+        self.reqwest_client_builder()
+            .build()
+            .or_else(|err| self.build_with_bundled_roots(err))
+    }
+
+    /// Bare-bones docker images (e.g. Debian `-slim` images like `node:lts-slim`) ship no root
+    /// certs, which fails `rustls-platform-verifier` construction in `build()`. Fall back to the
+    /// bundled Mozilla roots only then: merging unconditionally would re-trust roots the OS has
+    /// removed.
+    ///
+    /// Retries on any `build()` error: reqwest doesn't expose the empty-store error as a distinct
+    /// type, and other errors aren't root-related, so the retry fails the same way.
+    #[cfg(target_os = "linux")]
+    fn build_with_bundled_roots(&self, _err: reqwest::Error) -> reqwest::Result<reqwest::Client> {
+        self.reqwest_client_builder()
+            .tls_certs_merge(webpki_root_certs::TLS_SERVER_ROOT_CERTS.iter().map(|der| {
+                reqwest::Certificate::from_der(der)
+                    .expect("webpki_root_certs should parse correctly")
+            }))
+            .build()
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn build_with_bundled_roots(&self, err: reqwest::Error) -> reqwest::Result<reqwest::Client> {
+        // macOS/Windows verifiers use the OS store directly; no empty-store failure to recover.
+        Err(err)
+    }
+
+    fn reqwest_client_builder(&self) -> reqwest::ClientBuilder {
         #[allow(unused_mut)]
-        let mut builder = reqwest::Client::builder();
+        let mut builder = reqwest::Client::builder()
+            .connect_timeout(self.connect_timeout)
+            .timeout(self.timeout);
         #[cfg(any(target_os = "linux", all(windows, not(target_arch = "aarch64"))))]
         {
             use std::sync::Once;
@@ -84,19 +129,7 @@ impl FetchClientConfig {
         {
             builder = builder.tls_backend_native();
         }
-        #[cfg(target_os = "linux")]
-        {
-            // Add webpki_root_certs on Linux (in addition to reqwest's default
-            // `rustls-platform-verifier`), in case the user is building in a bare-bones docker
-            // image that does not contain any root certs (e.g. `oven/bun:slim`).
-            builder = builder.tls_certs_merge(webpki_root_certs::TLS_SERVER_ROOT_CERTS.iter().map(
-                |der| {
-                    reqwest::Certificate::from_der(der)
-                        .expect("webpki_root_certs should parse correctly")
-                },
-            ))
-        }
-        builder.build()
+        builder
     }
 }
 
@@ -159,6 +192,7 @@ impl FetchClientConfig {
         let url_ref = &*url;
         let this = self.await?;
         let min_cache_control_secs = this.min_cache_control;
+        let max_retries = this.max_retries;
         let response_result: reqwest::Result<(HttpResponse, Option<u64>)> = async move {
             let reqwest_client = this.try_get_cached_reqwest_client()?;
 
@@ -168,16 +202,40 @@ impl FetchClientConfig {
             }
 
             let response = {
-                let _span = duration_span!("fetch request", url = url_ref);
-                builder.send().await
-            }
-            .and_then(|r| r.error_for_status())?;
+                let _span = duration_span!("fetch request", blocking = true, url = url_ref);
+                let mut attempt = 0;
+                loop {
+                    let request = builder.try_clone().expect("request should be cloneable");
+                    let result = {
+                        let _span = duration_span!(
+                            "fetch attempt",
+                            blocking = true,
+                            url = url_ref,
+                            attempt
+                        );
+                        request.send().await.and_then(|r| r.error_for_status())
+                    };
+                    match result {
+                        Ok(response) => break response,
+                        Err(err)
+                            if attempt < max_retries
+                                && (err.is_connect()
+                                    || err.is_timeout()
+                                    || err.is_request()
+                                    || err.status().is_some_and(|s| s.is_server_error())) =>
+                        {
+                            attempt += 1;
+                        }
+                        Err(err) => return Err(err),
+                    }
+                }
+            };
 
             let status = response.status().as_u16();
             let max_age = parse_cache_control(response.headers());
 
             let body = {
-                let _span = duration_span!("fetch response", url = url_ref);
+                let _span = duration_span!("fetch response", blocking = true, url = url_ref);
                 response.bytes().await?
             }
             .to_vec();

@@ -11,6 +11,79 @@ describe('segment cache (search params)', () => {
     return
   }
 
+  it('prefetches new vary data for a query-only navigation from the active page', async () => {
+    let act: ReturnType<typeof createRouterAct>
+    const browser = await next.browser(
+      '/search-params/target-page?searchParam=initial',
+      {
+        beforePageLoad(page) {
+          act = createRouterAct(page)
+        },
+      }
+    )
+    expect(
+      await browser.elementById('target-page-with-search-param').text()
+    ).toContain('Search param: initial')
+    await act(
+      async () => {
+        await browser
+          .elementByCss(
+            'input[data-link-accordion="/search-params/target-page?searchParam=query_only"]'
+          )
+          .click()
+      },
+      { includes: 'Search param: query_only' }
+    )
+    await act(async () => {
+      await browser
+        .elementByCss(
+          'a[href="/search-params/target-page?searchParam=query_only"]'
+        )
+        .click()
+    }, 'no-requests')
+    expect(
+      await browser.elementById('target-page-with-search-param').text()
+    ).toContain('Search param: query_only')
+  })
+
+  it('navigates to a prefetched page with encoded and repeated search params', async () => {
+    let act: ReturnType<typeof createRouterAct>
+    const browser = await next.browser(
+      '/search-params/target-page?searchParam=initial',
+      {
+        beforePageLoad(page) {
+          act = createRouterAct(page)
+        },
+      }
+    )
+
+    // Prefetch the shell before navigating. This URL uses both space encodings,
+    // unescaped punctuation, a bare key, and interleaved repeated values.
+    await act(async () => {
+      await browser
+        .elementByCss(
+          'input[data-link-accordion="/search-params/target-page?searchParam=hello+world,/x&unused&searchParam=another%20value"]'
+        )
+        .click()
+    })
+    await act(
+      async () => {
+        await browser
+          .elementByCss(
+            'a[href="/search-params/target-page?searchParam=hello+world,/x&unused&searchParam=another%20value"]'
+          )
+          .click()
+      },
+      { includes: 'Search param: hello world,/x,another value' }
+    )
+    expect(
+      await browser.elementById('target-page-with-search-param').text()
+    ).toBe('Search param: hello world,/x,another value')
+    expect(new URL(await browser.url()).search).toBe(
+      '?searchParam=hello+world,/x&unused&searchParam=another%20value'
+    )
+  })
+
   it('when fetching with PPR, does not include search params in the cache key', async () => {
     let act: ReturnType<typeof createRouterAct>
     const browser = await next.browser('/search-params', {
@@ -45,7 +118,7 @@ describe('segment cache (search params)', () => {
         await revealC.click()
       },
       // This should not issue a new request for the page segment, because
-      // search params are not included in the the PPR shell. So we can reuse
+      // search params are not included in the PPR shell. So we can reuse
       // the shell we fetched for `searchParam=a`.
       { includes: 'target-page-with-search-param', block: 'reject' }
     )
@@ -67,7 +140,7 @@ describe('segment cache (search params)', () => {
     expect(await result.innerText()).toBe('Search param: c_PPR')
   })
 
-  it('when fetching without PPR (e.g. prefetch="unstable_forceStale"), includes the search params in the cache key', async () => {
+  it('when fully prefetching, includes the search params in the cache key', async () => {
     let act: ReturnType<typeof createRouterAct>
     const browser = await next.browser('/search-params', {
       beforePageLoad(page) {
@@ -75,8 +148,8 @@ describe('segment cache (search params)', () => {
       },
     })
 
-    // Prefetch a page with search param `b_full`. This link has prefetch='unstable_forceStale'
-    // so it will fetch the entire page, including the search param.
+    // This link uses prefetch={true} to fetch the entire page, including the
+    // search param `b_full`.
     const revealB = await browser.elementByCss(
       'input[data-link-accordion="/search-params/target-page?searchParam=b_full"]'
     )
@@ -90,10 +163,9 @@ describe('segment cache (search params)', () => {
       }
     )
 
-    // Prefetch a link with a different search param, and without
-    // prefetch='unstable_forceStale'. This must fetch a new shell, because it can't use the
-    // entry we fetched for `searchParam=b_full` (because that one wasn't a
-    // shell — it included the search param).
+    // Prefetch only the shell for a different search param. This must fetch a
+    // new shell, because the entry for `searchParam=b_full` is a full prefetch
+    // that includes the search param.
     const revealA = await browser.elementByCss(
       'input[data-link-accordion="/search-params/target-page?searchParam=a_PPR"]'
     )
@@ -106,10 +178,9 @@ describe('segment cache (search params)', () => {
       { includes: 'target-page-with-search-param' }
     )
 
-    // Prefetch a different link using prefetch='unstable_forceStale'. Again, this must issue
-    // a new request, because it's a full page prefetch and we haven't fetched
-    // this particular search param before.
-    // TODO: As an future optimization, if a navigation to this link occurs
+    // Fully prefetch a different link. This must issue a new request because
+    // we haven't fetched this particular search param before.
+    // TODO: As a future optimization, if a navigation to this link occurs
     // before the prefetch completes, we could render the PPR shell in
     // the meantime, since it contains no search params. This would effectively
     // be a "per-segment fallback".

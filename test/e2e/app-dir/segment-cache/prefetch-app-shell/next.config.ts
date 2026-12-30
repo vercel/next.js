@@ -5,8 +5,6 @@ const nextConfig: NextConfig = {
   experimental: {
     prefetchInlining: true,
     optimisticRouting: true,
-    cachedNavigations: true,
-    appShells: true,
     varyParams: true,
   },
 }

@@ -1,0 +1,25 @@
+name: Get pnpm store directory
+description: Locate the pnpm store after pnpm has been set up
+outputs:
+  STORE_PATH:
+    description: Path to the pnpm store
+    value: ${{ steps.store.outputs.STORE_PATH }}
+runs:
+  using: composite
+  steps:
+    - id: store
+      shell: bash
+      run: |
+        set -euo pipefail
+        store_path="$(pnpm store path)"
+        # Allow a Windows line ending, but don't write multiline outputs.
+        store_path="${store_path%$'\r'}"
+        if [[ -z "$store_path" ]]; then
+          echo '::error::pnpm store path returned an empty path' >&2
+          exit 1
+        fi
+        if [[ "$store_path" == *$'\n'* || "$store_path" == *$'\r'* ]]; then
+          echo '::error::pnpm store path returned more than one line' >&2
+          exit 1
+        fi
+        printf 'STORE_PATH=%s\n' "$store_path" >> "$GITHUB_OUTPUT"

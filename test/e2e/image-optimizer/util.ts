@@ -17,7 +17,9 @@ import { nextTestSetup, isNextDev } from 'e2e-utils'
 import isAnimated from 'next/dist/compiled/is-animated'
 import type { NextInstance } from '../../lib/next-modes/base'
 
-function toQueryString(query: Record<string, any> | null | undefined): string {
+export function toQueryString(
+  query: Record<string, any> | null | undefined
+): string {
   if (!query) return ''
   const params = new URLSearchParams()
   for (const [k, v] of Object.entries(query)) {
@@ -410,7 +412,8 @@ export function runTests(ctx: RunTestsCtx) {
     const query = { w: ctx.w, q: ctx.q, url: '/api/conditional-cookie' }
     const opts = { headers: { accept: 'image/webp', cookie: '1' } }
     const res = await next.fetch(`/_next/image?${toQueryString(query)}`, opts)
-    expect(res.status).toBe(400)
+    // the cookie is not forwarded so the internal handler responds 401
+    expect(res.status).toBe(401)
   })
 
   if (ctx.nextConfigImages?.dangerouslyAllowSVG) {
@@ -497,6 +500,36 @@ export function runTests(ctx: RunTestsCtx) {
       "The requested resource isn't a valid image"
     )
   })
+
+  it.each([
+    ['html', '/test.html'],
+    ['ppm', '/test.ppm'],
+    ['pgm', '/test.pgm'],
+    ['pam', '/test.pam'],
+    ['pfm', '/test.pfm'],
+    ['csv', '/test.csv'],
+    ['vips', '/test.vips'],
+    ['hdr', '/test.hdr'],
+    ['exr', '/test.exr'],
+    ['fits', '/test.fits'],
+    ['j2c', '/test.j2c'],
+    ['psd', '/test.psd'],
+    ['tga', '/test.tga'],
+    ['cur', '/test.cur'],
+    ['dds', '/test.dds'],
+    ['ktx', '/test.ktx'],
+  ])(
+    'should not allow %s because detectContentType returns null',
+    async (_name, url) => {
+      const query = { w: ctx.w, q: ctx.q, url }
+      const opts = { headers: { accept: 'image/webp' } }
+      const res = await next.fetch(`/_next/image?${toQueryString(query)}`, opts)
+      expect(res.status).toBe(400)
+      expect(await res.text()).toBe(
+        "The requested resource isn't a valid image."
+      )
+    }
+  )
 
   it('should maintain ico format', async () => {
     const query = { w: ctx.w, q: ctx.q, url: `/test.ico` }
@@ -817,21 +850,55 @@ export function runTests(ctx: RunTestsCtx) {
     // FIXME: await expectWidth(res, ctx.w)
   })
 
-  it('should resize relative url with invalid accept header as tiff', async () => {
-    const query = { url: '/test.tiff', w: ctx.w, q: ctx.q }
+  it('should resize relative url with invalid accept header as jpeg', async () => {
+    const query = { url: '/test.jpg', w: ctx.w, q: ctx.q }
     const opts = { headers: { accept: 'image/invalid' } }
     const res = await next.fetch(`/_next/image?${toQueryString(query)}`, opts)
     expect(res.status).toBe(200)
-    expect(res.headers.get('Content-Type')).toBe('image/tiff')
+    expect(res.headers.get('Content-Type')).toBe('image/jpeg')
     expect(res.headers.get('Cache-Control')).toBe(
       `public, max-age=${isDev ? 0 : minimumCacheTTL}, must-revalidate`
     )
     expect(res.headers.get('Vary')).toBe('Accept')
     expect(res.headers.get('etag')).toBeTruthy()
     expect(res.headers.get('Content-Disposition')).toBe(
-      `${contentDispositionType}; filename="test.tiff"`
+      `${contentDispositionType}; filename="test.jpeg"`
     )
-    // FIXME: await expectWidth(res, ctx.w)
+    await expectWidth(res, ctx.w)
+  })
+
+  it('should resize jpeg', async () => {
+    const query = { url: '/test.jpg', w: ctx.w, q: ctx.q }
+    const opts = { headers: { accept: 'image/webp' } }
+    const res = await next.fetch(`/_next/image?${toQueryString(query)}`, opts)
+    expect(res.status).toBe(200)
+    expect(res.headers.get('Content-Type')).toBe('image/webp')
+    expect(res.headers.get('Cache-Control')).toBe(
+      `public, max-age=${isDev ? 0 : minimumCacheTTL}, must-revalidate`
+    )
+    expect(res.headers.get('Vary')).toBe('Accept')
+    expect(res.headers.get('etag')).toBeTruthy()
+    expect(res.headers.get('Content-Disposition')).toBe(
+      `${contentDispositionType}; filename="test.webp"`
+    )
+    await expectWidth(res, ctx.w)
+  })
+
+  it('should resize webp (not animated)', async () => {
+    const query = { url: '/test.webp', w: ctx.w, q: ctx.q }
+    const opts = { headers: { accept: 'image/webp' } }
+    const res = await next.fetch(`/_next/image?${toQueryString(query)}`, opts)
+    expect(res.status).toBe(200)
+    expect(res.headers.get('Content-Type')).toBe('image/webp')
+    expect(res.headers.get('Cache-Control')).toBe(
+      `public, max-age=${isDev ? 0 : minimumCacheTTL}, must-revalidate`
+    )
+    expect(res.headers.get('Vary')).toBe('Accept')
+    expect(res.headers.get('etag')).toBeTruthy()
+    expect(res.headers.get('Content-Disposition')).toBe(
+      `${contentDispositionType}; filename="test.webp"`
+    )
+    await expectWidth(res, ctx.w)
   })
 
   it('should resize gif (not animated)', async () => {
@@ -851,21 +918,26 @@ export function runTests(ctx: RunTestsCtx) {
     await expectWidth(res, ctx.w)
   })
 
-  it('should resize tiff', async () => {
-    const query = { url: '/test.tiff', w: ctx.w, q: ctx.q }
+  it('should maintain tiff', async () => {
+    const query = { w: ctx.w, q: ctx.q, url: '/test.tiff' }
     const opts = { headers: { accept: 'image/webp' } }
     const res = await next.fetch(`/_next/image?${toQueryString(query)}`, opts)
     expect(res.status).toBe(200)
-    expect(res.headers.get('Content-Type')).toBe('image/webp')
+    expect(res.headers.get('Content-Type')).toBe('image/tiff')
     expect(res.headers.get('Cache-Control')).toBe(
       `public, max-age=${isDev ? 0 : minimumCacheTTL}, must-revalidate`
     )
     expect(res.headers.get('Vary')).toBe('Accept')
     expect(res.headers.get('etag')).toBeTruthy()
     expect(res.headers.get('Content-Disposition')).toBe(
-      `${contentDispositionType}; filename="test.webp"`
+      `${contentDispositionType}; filename="test.tiff"`
     )
-    await expectWidth(res, ctx.w)
+    const buffer = Buffer.from(await res.arrayBuffer())
+    const expected = await fs.readFile(join(__dirname, 'app/public/test.tiff'))
+    expect(buffer).toEqual(expected)
+    expect(res.headers.get('Content-Length')).toBe(
+      expected.byteLength.toString()
+    )
   })
 
   it('should resize avif', async () => {
@@ -1275,33 +1347,30 @@ export function runTests(ctx: RunTestsCtx) {
       expect(four.res.headers.get('Content-Disposition')).toBe(
         `${contentDispositionType}; filename="test.webp"`
       )
-      await check(async () => {
-        const json3 = await fsToJson(imagesDir)
-        try {
-          assert.deepStrictEqual(json3, json1)
-          return 'fail'
-        } catch (err) {
-          return 'success'
-        }
-      }, 'success')
 
-      const five = await fetchWithDuration(next, '/_next/image', query, opts)
-      // expect(five.duration).toBeLessThan(one.duration) // TODO: investigate why this timing varies randomly
-      expect(five.res.status).toBe(200)
-      expect(five.res.headers.get('X-Nextjs-Cache')).toBe('HIT')
-      expect(five.res.headers.get('Content-Type')).toBe('image/webp')
-      expect(five.res.headers.get('Content-Disposition')).toBe(
+      // Wait for the stale requests to trigger a cache update before probing it.
+      // Revalidation removes the old directory before writing the new image,
+      // so even after the directory changes a request can still join the stale batch.
+      const fresh = await retry(async () => {
+        expect(await fsToJson(imagesDir)).not.toStrictEqual(json1)
+        const result = await fetchWithDuration(
+          next,
+          '/_next/image',
+          query,
+          opts
+        )
+        expect(result.res.headers.get('X-Nextjs-Cache')).not.toBe('STALE')
+        return result
+      })
+      expect(fresh.res.status).toBe(200)
+      expect(fresh.res.headers.get('X-Nextjs-Cache')).toBe('HIT')
+      expect(fresh.res.headers.get('Content-Type')).toBe('image/webp')
+      expect(fresh.res.headers.get('Content-Disposition')).toBe(
         `${contentDispositionType}; filename="test.webp"`
       )
-      await check(async () => {
-        const json5 = await fsToJson(imagesDir)
-        try {
-          assert.deepStrictEqual(json5, json1)
-          return 'fail'
-        } catch (err) {
-          return 'success'
-        }
-      }, 'success')
+      // The stateful endpoint serves a different image on each request.
+      expect(fresh.buffer).not.toEqual(one.buffer)
+      expect(await fsToJson(imagesDir)).not.toStrictEqual(json1)
     }
   })
 
@@ -1404,7 +1473,12 @@ export function runTests(ctx: RunTestsCtx) {
     )
     await expectWidth(res1, ctx.w)
 
-    const opts2 = { headers: { accept: 'image/webp', 'if-none-match': etag } }
+    // undici injects Cache-Control: no-cache into requests with
+    // conditional headers, which would defeat the etag freshness check.
+    const opts2 = {
+      headers: { accept: 'image/webp', 'if-none-match': etag },
+      cache: 'force-cache' as const,
+    }
     const res2 = await next.fetch(`/_next/image?${toQueryString(query)}`, opts2)
     expect(res2.status).toBe(304)
     expect(res2.headers.get('Content-Type')).toBeFalsy()
@@ -1542,7 +1616,7 @@ export function runTests(ctx: RunTestsCtx) {
   })
 
   it("should error if the resource isn't a valid image", async () => {
-    const query = { url: '/test.txt', w: ctx.w, q: ctx.q }
+    const query = { url: '/text.txt', w: ctx.w, q: ctx.q }
     const opts = { headers: { accept: 'image/webp' } }
     const res = await next.fetch(`/_next/image?${toQueryString(query)}`, opts)
     expect(res.status).toBe(400)
@@ -1553,8 +1627,10 @@ export function runTests(ctx: RunTestsCtx) {
     const query = { url: '/does_not_exist.jpg', w: ctx.w, q: ctx.q }
     const opts = { headers: { accept: 'image/webp' } }
     const res = await next.fetch(`/_next/image?${toQueryString(query)}`, opts)
-    expect(res.status).toBe(400)
-    expect(await res.text()).toBe("The requested resource isn't a valid image.")
+    expect(res.status).toBe(404)
+    expect(await res.text()).toBe(
+      '"url" parameter is valid but internal response is invalid'
+    )
   })
 
   if (domains.length > 0 && dangerouslyAllowLocalIP) {
@@ -1692,19 +1768,12 @@ export const setupTests = (ctx: SetupTestsCtx) => {
   if (!ctx.nextConfigImages) {
     maybeSkipTurbopackProd('w/o next.config.js', () => {
       const size = 384
-      const { next, isNextDeploy } = nextTestSetup({
+      const { next } = nextTestSetup({
         files: join(__dirname, 'app'),
         nextConfig: ctx.nextConfigExperimental
           ? { experimental: ctx.nextConfigExperimental }
           : undefined,
-        // The image optimizer suite asserts on the local Next.js image
-        // pipeline (custom upstream HTTP server, on-disk cache, response
-        // headers from `/_next/image`). Vercel's deploy serves images
-        // through its own image CDN with different headers, paths, and
-        // cache semantics, so these assertions don't apply.
-        skipDeployment: true,
       })
-      if (isNextDeploy) return
 
       runTests({
         next,
@@ -1733,7 +1802,7 @@ export const setupTests = (ctx: SetupTestsCtx) => {
       ...ctx.nextConfigImages,
     }
 
-    const { next, isNextDeploy } = nextTestSetup({
+    const { next } = nextTestSetup({
       files: join(__dirname, 'app'),
       nextConfig: {
         images: mergedImages,
@@ -1741,14 +1810,7 @@ export const setupTests = (ctx: SetupTestsCtx) => {
           ? { experimental: ctx.nextConfigExperimental }
           : {}),
       },
-      // The image optimizer suite asserts on the local Next.js image
-      // pipeline (custom upstream HTTP server, on-disk cache, response
-      // headers from `/_next/image`). Vercel's deploy serves images
-      // through its own image CDN with different headers, paths, and
-      // cache semantics, so these assertions don't apply.
-      skipDeployment: true,
     })
-    if (isNextDeploy) return
 
     runTests({
       next,
@@ -1757,5 +1819,38 @@ export const setupTests = (ctx: SetupTestsCtx) => {
       nextConfigImages: mergedImages,
       nextConfigExperimental: ctx.nextConfigExperimental,
     })
+  })
+}
+
+// These checks inspect local build errors and cannot run against a deployment.
+export function runImageConfigChecks(
+  configChecks: Array<{
+    name: string
+    config: string
+    expected: string | string[]
+  }>
+) {
+  describe('config checks', () => {
+    const { next } = nextTestSetup({
+      files: join(__dirname, 'app'),
+      skipStart: true,
+    })
+
+    for (const { name, config, expected } of configChecks) {
+      it(name, async () => {
+        const outputBefore = next.cliOutput.length
+        await next.patchFile('next.config.js', `module.exports = ${config}`)
+        await next.build()
+        const newOutput = next.cliOutput.slice(outputBefore)
+        const expectations = Array.isArray(expected) ? expected : [expected]
+        for (const exp of expectations) {
+          expect(newOutput).toContain(exp)
+        }
+        await next.patchFile(
+          'next.config.js',
+          '// prettier-ignore\nmodule.exports = {}'
+        )
+      })
+    }
   })
 }

@@ -4,7 +4,7 @@ title: Cannot access `Date.now()`, `Date()`, or `new Date()` before other uncach
 
 ## Why This Error Occurred
 
-`Date.now()`, `Date()`, or `new Date()` was used in a Server Component before accessing other uncached data through APIs like `fetch()` and native database drivers, or the `connection()` API. While typically reading the current time can be guarded behind Runtime data like `cookies()`, `headers()`, `params`, and `searchParams`, this particular route is configured for Runtime Prefetching which makes these APIs available as part of the prefetch request. Reading the current time without preceding it with uncached data or `await connection()` interferes with the framework's ability to produce a correct prefetch result.
+`Date.now()`, `Date()`, or `new Date()` was used in a Server Component before accessing other uncached data through APIs like `fetch()` and native database drivers, or the `connection()` API. While typically reading the current time can be guarded behind Runtime data like `cookies()`, `headers()`, `params`, and `searchParams`, this particular route is configured for per-link prefetching, which makes these APIs available as part of the prefetch request. Reading the current time without preceding it with uncached data or `await connection()` interferes with the framework's ability to produce a correct prefetch result.
 
 ## Possible Ways to Fix It
 
@@ -23,7 +23,7 @@ If you are using the current time for performance tracking with elapsed time use
 Before:
 
 ```jsx filename="app/page.js"
-export const prefetch = 'allow-runtime'
+export const prefetch = 'partial'
 
 export default async function Page({ params }) {
   const { id } = await params
@@ -39,12 +39,15 @@ export default async function Page({ params }) {
 After:
 
 ```jsx filename="app/page.js"
-export const prefetch = 'allow-runtime'
+export const prefetch = 'partial'
 
 export default async function Page({ params }) {
   const { id } = await params
+  // Only used for timing, not rendered
+  // eslint-disable-next-line react-hooks/purity
   const start = performance.now();
   const data = computeDataSlowly(id, ...);
+  // eslint-disable-next-line react-hooks/purity
   const end = performance.now();
   console.log(`somethingSlow took ${end - start} milliseconds to complete`)
   return ...
@@ -61,7 +64,7 @@ If you want to read the time when some cache entry is created (such as when a Ne
 Before:
 
 ```jsx filename="app/page.js"
-export const prefetch = 'allow-runtime'
+export const prefetch = 'partial'
 
 async function InformationTable({ id }) {
   const data = await fetch(urlFrom(id))
@@ -87,7 +90,7 @@ export default async function Page({ params }) {
 After:
 
 ```jsx filename="app/page.js"
-export const prefetch = 'allow-runtime'
+export const prefetch = 'partial'
 
 async function InformationTable({ id }) {
   'use cache'
@@ -124,7 +127,7 @@ If you go with this approach you will need to ensure the Client Component which 
 Before:
 
 ```jsx filename="app/page.js"
-export const prefetch = 'allow-runtime'
+export const prefetch = 'partial'
 
 function RelativeTime({ when }) {
   return computeTimeAgo(new Date(), when)
@@ -141,7 +144,7 @@ export default async function Page({ params }) {
   return (
     <main>
       ...
-      <Suspense>
+      <Suspense fallback={<span>Loading time...</span>}>
         <RelativeTime when={data.createdAt} />
       </Suspense>
     </main>
@@ -178,7 +181,7 @@ export function RelativeTime({ when }) {
 ```
 
 ```jsx filename="app/page.js"
-export const prefetch = 'allow-runtime'
+export const prefetch = 'partial'
 
 import { RelativeTime } from './relative-time'
 
@@ -193,7 +196,7 @@ export default async function Page({ params }) {
   return (
     <main>
       ...
-      <Suspense>
+      <Suspense fallback={<span>Loading time...</span>}>
         <RelativeTime when={data.createdAt} />
       </Suspense>
     </main>
@@ -212,7 +215,7 @@ Next.js enforces that it can always produce at least a partially static initial 
 Before:
 
 ```jsx filename="app/page.js"
-export const prefetch = 'allow-runtime'
+export const prefetch = 'partial'
 
 export default async function Page() {
   const lastImpressionTime = (await cookies()).get(
@@ -230,7 +233,7 @@ export default async function Page() {
 After:
 
 ```jsx filename="app/page.js"
-export const prefetch = 'allow-runtime'
+export const prefetch = 'partial'
 
 import { Suspense } from 'react'
 import { connection } from 'next/server'
@@ -248,6 +251,8 @@ export default async function Page() {
 async function DynamicBanner() {
   await connection();
   const lastImpressionTime = (await cookies()).get('last-impression-time')?.value
+  // Runs per request after `connection()`, so the new value is intended
+  // eslint-disable-next-line react-hooks/purity
   const currentTime = Date.now()
   if (currentTime > lastImpressionTime + SOME_INTERVAL) {
     return <SpecialBanner />

@@ -11,12 +11,28 @@ import type { WEB_VITALS } from '../shared/lib/utils'
 import type { NextParsedUrlQuery } from './request-meta'
 import type { SizeLimit } from '../types'
 import type { SupportedTestRunners } from '../cli/next-test'
-import type { ExperimentalPPRConfig } from './lib/experimental/ppr'
 import { INFINITE_CACHE } from '../lib/constants'
+import { cloneObject } from './lib/clone-object'
+import { deepFreeze } from '../shared/lib/deep-freeze'
 import type { FallbackRouteParam } from '../build/static-paths/types'
-import type { MemoryEvictionMode } from '../build/swc/types'
-import { isStableBuild } from '../shared/lib/errors/canary-only-config-error'
-import { isCI } from './ci-info'
+import type { MemoryEvictionMode, TurbopackGcOptions } from '../build/swc/types'
+import type { CacheLife } from './use-cache/cache-life'
+import {
+  DEFAULT_IMG_OPT_MAX_INPUT_PIXELS,
+  DEFAULT_IMG_OPT_TIMEOUT_IN_SECONDS,
+} from '../shared/lib/image-optimizer-constants'
+
+/**
+ * The `cacheLife` profiles after config normalization. `config.ts` always
+ * backfills the `default` profile so that its `stale`, `revalidate`, and
+ * `expire` are all defined, which is why `default` is `Required<CacheLife>`
+ * here while other profiles may still be partial. Runtime `"use cache"` code
+ * can therefore read `cacheLifeProfiles.default` without re-validating it.
+ */
+export interface ResolvedCacheLifeProfiles {
+  default: Required<CacheLife>
+  [profile: string]: CacheLife
+}
 
 /**
  * Resolved form of the prefetchInlining config after normalization in
@@ -26,31 +42,73 @@ export type PrefetchInliningConfig =
   | false
   | { maxSize: number; maxBundleSize: number }
 
-export type NextConfigComplete = Required<Omit<NextConfig, 'configFile'>> & {
-  images: Required<ImageConfigComplete>
-  typescript: TypeScriptConfig
-  configFile: string | undefined
-  configFileName: string
-  // override NextConfigComplete.experimental.htmlLimitedBots to string
-  // because it's not defined in NextConfigComplete.experimental
-  htmlLimitedBots: string | undefined
-  experimental: ExperimentalConfig & {
-    // Normalized by config.ts: true and partial objects become resolved objects
-    prefetchInlining?: PrefetchInliningConfig
-    // Normalized by config.ts: defaulted to 90% of staticPageGenerationTimeout
-    useCacheTimeout: number
-    // Normalized by config.ts `finalizeConfig`: defaulted to `'warning'`
-    instantInsights: { validationLevel: ValidationLevel }
-    // Normalized by finalized config with a default and the expected type
-    turbopackMemoryEvictionMode: MemoryEvictionMode
-  }
-  // The root directory of the distDir. In development mode, this is the parent directory of `distDir`
-  // since development builds use `{distDir}/dev`. This is used to ensure that the bundler doesn't
-  // traverse into the output directory.
-  distDirRoot: string
-  // The repository root, regardless of overwritten outputFileTracingRoot or turbopack.root.
-  repoRoot: string
+/**
+ * Resolved form of the `imgOptSafeMode` config after
+ * normalization in config.ts. Booleans and partial objects are converted to
+ * this shape.
+ */
+export interface ImgOptSafeModeConfig {
+  nextImage: boolean
 }
+
+export type NextConfigComplete = Required<
+  Omit<
+    NextConfig,
+    | 'configFile'
+    | 'generateBuildId'
+    | 'cacheLife'
+    | 'expireTime'
+    | 'output'
+    | 'modularizeImports'
+    | 'allowedDevOrigins'
+    | 'adapterPath'
+  >
+> &
+  // Don't apply `Required<>` for these properties. They really can be undefined in the finalized config.
+  Pick<
+    NextConfig,
+    | 'generateBuildId'
+    | 'cacheLife'
+    | 'expireTime'
+    | 'output'
+    | 'modularizeImports'
+    | 'allowedDevOrigins'
+    | 'adapterPath'
+  > & {
+    images: Required<ImageConfigComplete>
+    typescript: TypeScriptConfig
+    configFile: string | undefined
+    configFileName: string
+    // Normalized by config.ts: the `default` profile is backfilled to be complete
+    // (see `ResolvedCacheLifeProfiles`), unlike the optional/partial user input.
+    // Omitted from the base so this is a clean replacement, not an intersection.
+    cacheLife: ResolvedCacheLifeProfiles
+    // override NextConfigComplete.experimental.htmlLimitedBots to string
+    // because it's not defined in NextConfigComplete.experimental
+    htmlLimitedBots: string | undefined
+    experimental: ExperimentalConfig & {
+      // Normalized by config.ts: true and partial objects become resolved objects
+      prefetchInlining?: PrefetchInliningConfig
+      // Normalized by config.ts: defaulted to 90% of staticPageGenerationTimeout
+      useCacheTimeout: number
+      // Normalized by config.ts `finalizeConfig`: defaulted to `'warning'`
+      instantInsights: { validationLevel: ValidationLevel }
+      // Normalized by finalized config with a default and the expected type
+      turbopackMemoryEvictionMode: MemoryEvictionMode
+      // Normalized by config.ts: `false` becomes `undefined` (GC off),
+      // `true`/unset becomes `{}` (GC on with default timings)
+      turbopackGcOptions: TurbopackGcOptions | undefined
+      // Normalized by config.ts: booleans and partial objects become resolved
+      // objects
+      imgOptSafeMode: ImgOptSafeModeConfig
+    }
+    // The root directory of the distDir. In development mode, this is the parent directory of `distDir`
+    // since development builds use `{distDir}/dev`. This is used to ensure that the bundler doesn't
+    // traverse into the output directory.
+    distDirRoot: string
+    // The repository root, regardless of overwritten outputFileTracingRoot or turbopack.root.
+    repoRoot: string
+  }
 
 export type I18NDomains = readonly DomainLocale[]
 
@@ -152,10 +210,12 @@ export type TurbopackRuleCondition =
  * - `'typescript'` - Process as TypeScript module
  * - `'css'` - Process as CSS file
  * - `'css-module'` - Process as CSS module
+ * - `'json'` - Parse as JSON and export it
  * - `'wasm'` - Process as WebAssembly module
- * - `'raw'` - Return raw file contents as a string
+ * - `'raw'` - Export file contents as a string (an alias of `'text'`)
  * - `'node'` - Process as native Node.js addon
- * - `'bytes'` - Inline file contents as bytes in JavaScript
+ * - `'bytes'` - Export file contents as a `Uint8Array`
+ * - `'text'` - Export file contents as a string
  *
  * @see [Module Types](https://nextjs.org/docs/app/api-reference/config/next-config-js/turbopack#module-types)
  */
@@ -165,6 +225,7 @@ export type TurbopackModuleType =
   | 'typescript'
   | 'css'
   | 'css-module'
+  | 'json'
   | 'wasm'
   | 'raw'
   | 'node'
@@ -206,7 +267,7 @@ export interface TurbopackOptions {
    */
   resolveAlias?: Record<
     string,
-    string | string[] | Record<string, string | string[]>
+    false | string | string[] | Record<string, false | string | string[]>
   >
 
   /**
@@ -259,6 +320,44 @@ export interface TurbopackOptions {
    * @see https://webpack.js.org/configuration/output/#outputchunkloadingglobal
    */
   chunkLoadingGlobal?: string
+}
+
+export type TurbopackModuleFederationRemoteConfig =
+  | string
+  | string[]
+  | {
+      external: string | string[]
+      shareScope?: string
+    }
+
+export type TurbopackModuleFederationSharedConfig =
+  | string
+  | {
+      eager?: boolean
+      import?: string | false
+      shareKey?: string
+      shareScope?: string
+      version?: string
+    }
+
+export interface TurbopackModuleFederationOptions {
+  /** Name used when registering this host's shared providers. */
+  name?: string
+  /**
+   * Browser script remotes. A bare `globalName@url` array entry uses `globalName`
+   * as its alias. Entries with the same alias and share scope are tried in order.
+   */
+  remotes?:
+    | Record<string, TurbopackModuleFederationRemoteConfig>
+    | Array<string | Record<string, TurbopackModuleFederationRemoteConfig>>
+  /** Local modules provided to browser remotes through share scopes. */
+  shared?:
+    | Record<string, TurbopackModuleFederationSharedConfig>
+    | Array<string | Record<string, TurbopackModuleFederationSharedConfig>>
+  /** Default share scope. */
+  shareScope?: string
+  /** Remote transport. Only `script` is currently supported. */
+  remoteType?: 'script'
 }
 
 export interface WebpackConfigContext {
@@ -316,6 +415,15 @@ export interface ReactCompilerOptions {
    * @see https://react.dev/reference/react-compiler/compilationMode
    */
   compilationMode?: 'infer' | 'annotation' | 'all'
+  environment?: {
+    /**
+     * Controls whether the React Compiler preserves existing memoization
+     * guarantees from `useMemo`, `useCallback`, and `React.memo`.
+     *
+     * When omitted, the installed React Compiler's default is used.
+     */
+    enablePreserveExistingMemoizationGuarantees?: boolean
+  }
   /**
    * Controls how the React Compiler handles errors during compilation.
    *
@@ -423,7 +531,7 @@ export type CssChunkingConfig =
   | 'graph'
   | { type: 'strict' }
   | { type: 'loose' }
-  | { type: 'graph'; requestCost?: number; moduleFactorCost?: number }
+  | { type: 'graph'; requestCost?: number; weightDistribution?: number }
 
 /**
  * Normalize any [`CssChunkingConfig`] value to one of the four modes the build pipeline cares
@@ -440,25 +548,59 @@ export function resolveCssChunkingMode(
   if (value === undefined || value === false) return 'off'
   if (value === true || value === 'loose') return 'loose'
   if (value === 'strict' || value === 'graph') return value
-  // Object form. `requestCost` and `moduleFactorCost` are validated by the schema.
+  // Object form. `requestCost` and `weightDistribution` are validated by the schema.
   if (value.type === 'strict') return 'strict'
   if (value.type === 'graph') return 'graph'
   return 'loose'
 }
 
-export interface ExperimentalConfig {
+export interface DeprecatedConfig {
   /**
-   * A string that is incorporated into content-addressed output filenames
-   * (chunks, assets) for both Webpack and Turbopack. Changing this value
-   * forces all output hashes to change, which is useful for invalidating
-   * cached assets across deployments without modifying source files.
+   * Use the legacy loose App Router matching behavior instead of requiring
+   * every URL to construct a complete parallel route tree.
    *
-   * When `NEXT_HASH_SALT` environment variable is also set, the two values are
-   * concatenated (`outputHashSalt + NEXT_HASH_SALT`) to form the effective salt.
+   * @default false
+   */
+  looseRouteMatching?: true
+}
+
+export interface ExperimentalConfig {
+  /** Enable native Go route handlers and proxies. Requires Turbopack. */
+  goRoutes?: boolean
+  /**
+   * Nudge coding agents about security upgrades, stable releases, or Future Defaults.
+   * `next dev` manages upgrade instructions in AGENTS.md using this policy.
+   */
+  agentUpgrade?: 'security' | 'latest' | 'experimental-future' | false
+  /**
+   * @deprecated Use the top-level `agentFeedback` option instead.
+   */
+  agentFeedback?: boolean
+  /**
+   * Additional filesystem roots that symlinked dependencies may resolve into.
+   * Relative paths are resolved from the current working directory.
+   *
+   * Root names must contain 1-40 characters, using only ASCII letters, digits,
+   * underscores, or hyphens. They must not be Windows device names and must be
+   * unique under ASCII case-insensitive comparison. Invalid roots produce a
+   * warning and are ignored.
+   */
+  turbopackAdditionalRoots?: Record<
+    string,
+    { path: string; ignoreIfMissing?: boolean }
+  >
+  /**
+   * Detect pnpm's global virtual store and add it as an additional root. Requires pnpm 11 or later.
+   *
+   * @default false
+   */
+  turbopackDetectGlobalVirtualStore?: boolean
+
+  /**
+   * @deprecated Use the top-level `outputHashSalt` option instead.
    */
   outputHashSalt?: string
 
-  appNewScrollHandler?: boolean
   /**
    * Shows a persistent "Cold cache" badge in the dev overlay after a load that
    * filled an empty cache while streaming. Off by default while the badge's
@@ -471,6 +613,7 @@ export interface ExperimentalConfig {
   cacheHandlers?: NextConfig['cacheHandlers']
   multiZoneDraftMode?: boolean
   appNavFailHandling?: boolean
+  parallelRouteMetadata?: boolean
   prerenderEarlyExit?: boolean
   linkNoTouchStart?: boolean
   caseSensitiveRoutes?: boolean
@@ -480,27 +623,21 @@ export interface ExperimentalConfig {
    * rewrites will get the rewrite headers.
    */
   clientParamParsingOrigins?: string[]
-  /**
-   * Caches subsets of a route, seeded from actual navigations, so subsequent
-   * navigations to the same or similar pages can be served instantly. Requires
-   * Cache Components. `true` caches the static stage only (the runtime stage is
-   * opted into per segment via `export const prefetch = 'allow-runtime'`).
-   * `'allow-runtime'` additionally treats every segment as runtime-cached,
-   * regardless of its per-segment `prefetch` config.
-   */
-  cachedNavigations?: boolean | 'allow-runtime'
   dynamicOnHover?: boolean
+  /**
+   * Uses ReactDOM's browser rendering primitive for supported client-rendering
+   * bailouts instead of Next.js' internal bailout error.
+   */
+  reactBrowserBailout?: boolean
   useOffline?: boolean
   optimisticRouting?: boolean
-  instrumentationClientRouterTransitionEvents?: boolean
   /**
-   * Enables App Shell prefetching: a route's reusable, param-free loading
-   * state is prefetched once per session and served instantly for any
-   * concrete navigation. Routes marked as fully static (no per-request
-   * server work) are unaffected; the App Shell phase only runs for
-   * runtime-prefetchable routes.
+   * Replaces the client router's sequential action queue with a rewritten
+   * concurrent implementation. The implementations are swapped at the module
+   * level by the bundler; the inactive one is not included in the bundle.
    */
-  appShells?: boolean
+  concurrentRouterQueue?: boolean
+  instrumentationClientRouterTransitionEvents?: boolean
   varyParams?: boolean
   prefetchInlining?:
     | boolean
@@ -536,8 +673,8 @@ export interface ExperimentalConfig {
   externalMiddlewareRewritesResolve?: boolean
   externalProxyRewritesResolve?: boolean
   /**
-   * Exposes the Instant Navigation Testing API in production builds. This
-   * API is always available in development mode.
+   * Exposes the Instant Navigation Testing API in production builds. This API
+   * requires Cache Components. It is enabled by default in development.
    *
    * The testing API allows e2e tests to control navigation timing, enabling
    * deterministic assertions on prefetched/cached UI before dynamic data
@@ -547,15 +684,65 @@ export interface ExperimentalConfig {
    * Do not enable in user-facing production deployments.
    */
   exposeTestingApiInProductionBuild?: boolean
+  /**
+   * Show Request Insights in the dev tools indicator. Request Insights records
+   * the local framework spans needed to explain App Router request, render,
+   * fetch, and cache behavior without requiring an external OTEL collector.
+   */
+  requestInsights?: boolean
   extensionAlias?: Record<string, any>
   allowedRevalidateHeaderKeys?: string[]
   fetchCacheKeyPrefix?: string
+  /**
+   * With `sharp`, this is the number of libvips threads used to process each
+   * image. The number of images processed in parallel is bounded by
+   * `UV_THREADPOOL_SIZE`. With `imgOptSafeMode`, this is the size of the
+   * worker process pool, which is the maximum number of images optimized in
+   * parallel.
+   *
+   * `null` selects a default. With `sharp`, this is a fraction of the
+   * available CPUs, depending on `NODE_ENV`. With
+   * `imgOptSafeMode`, this is the number of available CPUs.
+   */
   imgOptConcurrency?: number | null
   imgOptOperationCache?: boolean | null
   imgOptTimeoutInSeconds?: number
   imgOptMaxInputPixels?: number
   imgOptSequentialRead?: boolean | null
-  imgOptSkipMetadata?: boolean | null
+  imgOptMozjpeg?: boolean
+  /**
+   * Uses `@next/safe-image-optimization` instead of `sharp`. This utilizes
+   * memory-safe image decoders written in Rust combined with OS-level
+   * sandboxing on Linux. It does not support some uncommon image formats, and
+   * it may sacrifice some performance.
+   *
+   * This will have no effect in production if your hosting platform (e.g.
+   * Vercel) provides image optimization as a service by overriding the
+   * `_next/image` route.
+   *
+   * This also has no effect if a custom loader is configured with
+   * `images.loader: 'custom'` and [`images.loaderFile`], as the built-in image
+   * optimizer is not used.
+   *
+   * `true` enables it everywhere. An object enables it individually per
+   * feature. Currently the only feature is `next/image` (`nextImage`). Omitted
+   * keys default to `false`.
+   *
+   * Compared to `sharp`, for `next/image`:
+   * - Output formats: Only WebP, PNG, JPEG, and GIF output are supported.
+   *   Unsupported values in `images.formats` (i.e. AVIF) generate a warning and
+   *   are ignored.
+   * - `imgOptSequentialRead` and `imgOptOperationCache` are ignored.
+   *
+   * [`images.loaderFile`]: https://nextjs.org/docs/app/api-reference/components/image#loaderfile
+   *
+   * @default false
+   */
+  imgOptSafeMode?:
+    | boolean
+    | {
+        nextImage?: boolean
+      }
   optimisticClientCache?: boolean
   /**
    * @deprecated use config.expireTime instead
@@ -575,20 +762,26 @@ export interface ExperimentalConfig {
    * - `'strict'` / `{ type: 'strict' }` — preserve correct ordering as much as possible, even
    *   when this leads to many requests. Webpack only.
    * - `false` — disable chunking; emit one chunk per CSS module. Webpack only.
-   * - `'graph'` / `{ type: 'graph', requestCost?, moduleFactorCost? }` — Turbopack only.
+   * - `'graph'` / `{ type: 'graph', requestCost?, weightDistribution? }` — Turbopack only.
    *   Selects a CSS chunking strategy that analyzes the most common style orderings across the
    *   application and produces shared chunks accordingly. Compared to the default mode it
    *   intentionally overships some styles in order to reduce the number of CSS requests per
    *   page. Cost overrides:
-   *     - `requestCost` (bytes, default `20000`) — additional cost charged for every CSS
+   *     - `requestCost` (bytes, default `100000`) — additional cost charged for every CSS
    *       request a chunk group makes. Larger values bias the algorithm toward fewer, larger
    *       shared chunks; smaller values toward more, smaller chunks.
-   *     - `moduleFactorCost` (default `1`) — controls how much the algorithm cares about
-   *       small chunk groups. `0` distributes overshipped bytes evenly across chunk groups.
-   *       Higher values penalize overshipping in small chunk groups proportionally more, so
-   *       small pages ship fewer unrelated styles at the expense of more requests overall.
+   *     - `weightDistribution` (default `0.1`) — controls how a chunk's cost is distributed across
+   *       the chunk groups that load it, via a per-group weight of
+   *       `groupSize ^ (-weightDistribution)`. `0` weights every chunk group equally; higher
+   *       values give smaller chunk groups more weight, so small pages ship fewer unrelated
+   *       styles at the expense of more requests overall.
    */
   cssChunking?: CssChunkingConfig
+  /**
+   * Controls whether the development server automatically restarts when its
+   * heap usage exceeds the memory threshold. Defaults to `true`.
+   */
+  devMemoryThresholdRestart?: boolean
   disablePostcssPresetEnv?: boolean
   cpus?: number
   memoryBasedWorkersCount?: boolean
@@ -691,6 +884,12 @@ export interface ExperimentalConfig {
   strictRouteTypes?: boolean
 
   /**
+   * Runs the project-local TypeScript CLI instead of using TypeScript's
+   * programmatic API for build-time type checking and config loading.
+   */
+  useTypeScriptCli?: boolean
+
+  /**
    * Displays an indicator when a React Transition has no other indicator rendered.
    * This includes displaying an indicator on client-side navigations.
    */
@@ -703,6 +902,13 @@ export interface ExperimentalConfig {
   gestureTransition?: boolean
 
   /**
+   * Enables `router.experimental_prepare()`, which starts a navigation
+   * without committing it, so its data can be requested ahead of time (e.g.
+   * on `pointerdown`) and the navigation committed later (e.g. on `click`).
+   */
+  prepareNavigation?: boolean
+
+  /**
    * Controls Turbopack's memory eviction strategy for development sessions
    *
    * Only effective in dev sessions where
@@ -710,43 +916,61 @@ export interface ExperimentalConfig {
    *
    * - `false`: disable eviction.
    * - `'full'`: after every snapshot, drop as much memory as possible.
+   * - `'auto'`: evict after a snapshot when we expect to save a lot of memory or the system is under pressure
    *
-   * Defaults to `'full'`
+   * Defaults to `'auto'`
    */
-  turbopackMemoryEviction?: false | 'full'
+  turbopackMemoryEviction?: false | 'full' | 'auto'
+
+  /**
+   * Enables Turbopack's garbage collector, which deletes unreachable
+   * tasks from the persistent cache and from memory.
+   *
+   * - `false`: never collect.
+   * - `true` (default): collect
+   * - An object: collect, overriding individual timings.
+   *   - `minProgressMs`: how long a GC pass runs before it will honour an
+   *     interrupt. Defaults to 100ms.
+   *   - `rootTtlMs`: how long a GC root may go un-anchored before it ages out.
+   *     Defaults to 3 days.
+   */
+  turbopackGc?: boolean | { minProgressMs?: number; rootTtlMs?: number }
 
   /**
    * Selects the backend used by Turbopack for Node.js evaluation, e.g. webpack
    * loaders, Babel, or PostCSS.
    *
-   * This defaults to `'childProcesses'`, which creates a pool of child node.js
-   * processes and communciates with them over sockets.
+   * Defaults to `'childProcesses'`.
    *
-   * `'workerThreads'` should use less memory and CPU. It may become the default
-   * in a future version of Next.js.
+   * `'auto'` uses worker threads on unaffected Node.js versions (and on
+   * Bun/Deno) and silently falls back to `'childProcesses'` on affected
+   * Node.js versions where a teardown bug can abort the process
+   * when a native addon has a live Node-API threadsafe function as a worker
+   * exits. See <https://github.com/nodejs/node/issues/65100>.
    *
-   * Node.js 24.13.1+ or 25.4.0+ is required for `'workerThreads'` due to memory
-   * safety bugs in older versions. If you use this option with an older Node.js
-   * version, the setting is ignored and a warning is emitted. Bun and Deno are
-   * assumed safe, and are not checked for compatibility.
+   * `'workerThreads'` forces worker threads, which should use less memory and
+   * CPU, bypassing the affected-version fallback. It may cause the process to
+   * abort on affected Node.js versions.
    *
-   * - Fix for memory safety issue: <https://github.com/nodejs/node/pull/55877>
-   * - Backported to 25.4.0: <https://github.com/nodejs/node/pull/61400>
-   * - Backported to 24.13.1: <https://github.com/nodejs/node/pull/61661>
-   *
-   * `'forceWorkerThreads'` behaves like `'workerThreads'` but skips the
-   * version-gated downgrade. You should not use this option unless you're
-   * confident that the version check in Next.js is wrong.
+   * `'childProcesses'` forces a pool of child Node.js processes communicating
+   * over sockets.
    */
-  turbopackPluginRuntimeStrategy?:
-    | 'workerThreads'
-    | 'childProcesses'
-    | 'forceWorkerThreads'
+  turbopackPluginRuntimeStrategy?: 'auto' | 'workerThreads' | 'childProcesses'
 
   /**
    * Enable minification. Defaults to true in build mode and false in dev mode.
+   *
+   * Pass an object to configure each environment separately, e.g.
+   * `{ server: false, client: true }`. The `server` option takes precedence
+   * over `experimental.serverMinification`.
+   *
+   * We don't recommend disabling minification in production. Disabling it
+   * increases server function size, slows down cold starts, and leads to
+   * degraded performance.
    */
-  turbopackMinify?: boolean
+  turbopackMinify?:
+    | boolean
+    | { server?: boolean; client?: boolean; edge?: boolean }
 
   /**
    * Enable support for `with {type: "bytes"}` for ESM imports.
@@ -754,14 +978,132 @@ export interface ExperimentalConfig {
   turbopackImportTypeBytes?: boolean
 
   /**
-   * Enable support for `with {type: "text"}` for ESM imports.
-   */
-  turbopackImportTypeText?: boolean
-
-  /**
    * Enable scope hoisting. Defaults to true in build mode. Always disabled in development mode.
    */
   turbopackScopeHoisting?: boolean
+
+  /**
+   * Share the browser runtime across routes in a single `runtime.js` asset and inline the
+   * per-route chunk-group bootstrap into the HTML, dropping the per-route runtime. Defaults to
+   * true. Only applies to production builds; has no effect in development mode.
+   */
+  turbopackSharedRuntime?: boolean
+
+  /**
+   * Enables webpack-compatible Module Federation for Turbopack client bundles.
+   * Static remote imports are not supported in server-rendered code. In App Router
+   * Client Components or Pages Router pages, load remotes in `useEffect` or use
+   * `dynamic(() => import('remote/component'), { ssr: false })`.
+   *
+   * @experimental
+   */
+  turbopackModuleFederation?: TurbopackModuleFederationOptions
+
+  /**
+   * (`next --turbopack` only) These options change the assumptions Turbopack makes when
+   * making chunk merging decisions and the raw size thresholds it uses.
+   *
+   * Sizes are measured on minified code when the build is minified (each module is minified on
+   * its own), and on unminified code otherwise. The default sizes and request cost below are
+   * tuned for minified code; values set here are used as-is.
+   */
+  turbopackChunking?: {
+    /**
+     * Groups of pages commonly visited together, each defined by a list of regular
+     * expressions matched against the route pathname.
+     *
+     * @example
+     * ```js
+     * clusters: [
+     *   [/^\/dashboard/, /^\/dashboard\/settings/],
+     *   [/^\/blog/, /^\/blog\/[^/]+$/],
+     * ]
+     * ```
+     */
+    clusters?: RegExp[][]
+    /**
+     * This is a number between `0..1`, when higher, we weight the benefits of
+     * merging chunks for a signal page load higher. If you don't know a good
+     * number for this, your bounce rate is a good approximate for this value.
+     */
+    firstPageLoadPriority?: number
+    /**
+     * Regular expressions matching routes that are often the first page
+     * visited and whose client-side bundles should be merged more eagerly to reduce the single-route
+     * request cost (e.g. the homepage). This is at the cost of extra requests on other pages.
+     */
+    priorityRoutes?: RegExp[]
+    /**
+     * How much more eagerly to merge the client-side bundles of
+     * `priorityRoutes` routes, as a multiplier on their single-request probability (default
+     * `1.5`). Higher values merge more aggressively for those routes at the cost of extra requests
+     * elsewhere.
+     */
+    priorityBoost?: number
+    /**
+     * Estimated cost of an additional request, in bytes (uncompressed minified code, default is
+     * 80 KB), used by the chunker to trade off request count against preventing double-fetching.
+     */
+    requestCost?: number
+    /**
+     * Avoid creating more than one client-side chunk smaller than this size, in bytes. Smaller
+     * chunks are merged into bigger ones to avoid that. Defaults to `20000` (20 KB).
+     */
+    minChunkSize?: number
+    /**
+     * Avoid creating more than this number of chunks per chunk group. Chunks are
+     * merged into bigger ones to avoid that. Defaults to `40`.
+     */
+    maxChunkCountPerGroup?: number
+    /**
+     * Never merge client-side chunks bigger than this size, in bytes, with other chunks. This
+     * keeps code in big chunks from being duplicated across multiple chunks. Defaults to `80000`
+     * (80 KB).
+     */
+    maxMergeChunkSize?: number
+    /**
+     * Best-effort maximum estimated size of a client JavaScript chunk, in uncompressed bytes
+     * (minified when the build is minified). Chunks are never merged into bigger
+     * chunks, and chunks that are bigger on their own are split deterministically (by module
+     * identifier) into smaller chunks. This can create chunks smaller than `minChunkSize` or
+     * exceed `maxChunkCountPerGroup`. Must be at
+     * least 3 times `minChunkSize`, and not smaller than `maxMergeChunkSize`; otherwise the values
+     * are adjusted with a warning. Set to `0` to disable the limit. Defaults to `400000`
+     * (400 KB), tuned for minified code.
+     */
+    maxChunkSize?: number
+    /**
+     * Like `maxChunkSize`, but for server (Node.js and edge) JavaScript chunks. For Node.js,
+     * must be at least 3 times `minServerChunkSize`, and not smaller than `maxMergeServerChunkSize`;
+     * otherwise the values are adjusted with a warning. Edge uses a minimum of 8 KB and the
+     * effective maximum as its merge limit. Set to `0` to disable the maximum size limit.
+     * Defaults to `4000000` (4 MB), tuned for minified code.
+     */
+    maxServerChunkSize?: number
+    /**
+     * Emit each merged production chunk's constituent component chunks alongside it, so the
+     * browser runtime can load only the ones it doesn't already have. Defaults to `false`.
+     */
+    generateComponentChunks?: boolean
+    /**
+     * Minimum size, in bytes, for a component chunk to be emitted on its own when
+     * `generateComponentChunks` is enabled. Component chunks smaller than this are folded into a
+     * single remainder chunk. Defaults to `8000` (8 KB).
+     */
+    minComponentChunkSize?: number
+    /**
+     * Avoid creating more than one Node.js server chunk smaller than this size, in bytes.
+     * Smaller chunks are merged into bigger ones to avoid that, unless `maxServerChunkSize` takes
+     * precedence. Defaults to `1600` (1.6 KB). Doesn't apply to Edge runtime chunks.
+     */
+    minServerChunkSize?: number
+    /**
+     * Never merge Node.js server chunks bigger than this size, in bytes, with other chunks. This
+     * keeps code in big chunks from being duplicated across multiple chunks. Defaults to `40000`
+     * (40 KB). Doesn't apply to Edge runtime chunks.
+     */
+    maxMergeServerChunkSize?: number
+  }
 
   /**
    * (`next --turbopack` only) A custom URL prefix for Web Worker URLs
@@ -807,6 +1149,20 @@ export interface ExperimentalConfig {
   turbopackServerSideNestedAsyncChunking?: boolean
 
   /**
+   * Compile client dynamic import targets when they are first used in development.
+   *
+   * Defaults to `true`.
+   */
+  turbopackLazyDynamicImports?: boolean
+
+  /**
+   * Compile SSR dynamic import targets when they are first reached during server rendering in development.
+   *
+   * Defaults to `true`.
+   */
+  turbopackLazyDynamicImportsSSR?: boolean
+
+  /**
    * Enable filesystem cache for the turbopack dev server.
    *
    * Defaults to `true`.
@@ -816,9 +1172,24 @@ export interface ExperimentalConfig {
   /**
    * Enable filesystem cache for the turbopack build.
    *
-   * Defaults to `true` in canary/preview builds, `false` in production.
+   * Defaults to `true`.
    */
   turbopackFileSystemCacheForBuild?: boolean
+
+  /**
+   * When running inside a git worktree, warm-start this worktree's Turbopack
+   * filesystem cache by seeding it from the main checkout's cache if the
+   * worktree doesn't have one yet. This is best-effort and never fails a build.
+   *
+   * Defaults to `true` on canary releases and `false` on stable releases.
+   */
+  turbopackSeedCacheFromWorktree?: boolean
+
+  /**
+   * The maximum age, in milliseconds, of Turbopack development output kept
+   * between dev server sessions. Defaults to one week.
+   */
+  turbopackStaleOutputMaxAge?: number
 
   /**
    * Enable source maps. Defaults to true.
@@ -831,9 +1202,18 @@ export interface ExperimentalConfig {
   turbopackInputSourceMaps?: boolean
 
   /**
-   * Enable tree shaking for the turbopack dev server and build.
+   * Enable file tracing (NFT) in the Turbopack dev server. File references in
+   * server code and externals are traced and included in the module graph,
+   * but no `.nft.json` files are written. This option does not change
+   * production builds. Defaults to false.
    */
-  turbopackTreeShaking?: boolean
+  turbopackFileTracingForDev?: boolean
+
+  /**
+   * Currently in active development. This splits modules into fragments and
+   * chunks only import the used fragments of the modules.
+   */
+  turbopackModuleFragments?: boolean
 
   /**
    * Enable removing unused imports for turbopack dev server and build.
@@ -853,6 +1233,48 @@ export interface ExperimentalConfig {
    * Defaults to `true`
    */
   turbopackInferModuleSideEffects?: boolean
+
+  /**
+   * Enable tree shaking of unused exports from analyzable CommonJS modules in Turbopack.
+   *
+   * Defaults to `false`
+   */
+  turbopackCjsTreeShaking?: boolean
+
+  /**
+   * Shorten ("mangle") the export names modules expose to each other in Turbopack, to reduce
+   * bundle size. Only affects the keys used to link modules together: a module whose export names
+   * can be observed by user code (a namespace object that escapes, a dynamic `import()`, a
+   * CommonJS `require()`) keeps its original names.
+   *
+   * Defaults to `true` for production builds and `false` in development.
+   */
+  turbopackMangleExportNames?: boolean
+
+  /**
+   * Materialize namespace objects behind a facade so their local export keys can still be
+   * mangled. This can interfere with code that patches modules, since a module might be split
+   * into multiple parts.
+   *
+   * Defaults to `true` only when `turbopackMangleExportNames` is explicitly `true`; otherwise
+   * defaults to `false`, including when export mangling is enabled by default.
+   */
+  turbopackMangleViaMaterializedNamespaceObject?: boolean
+
+  /**
+   * Enable scope hoisting of static CommonJS modules.
+   *
+   * Defaults to `false`
+   */
+  turbopackCjsScopeHoisting?: boolean
+
+  /**
+   * Enable cross-module constant inlining in Turbopack. Constants exported from other
+   * modules are inlined at their use sites, which enables dead code elimination.
+   *
+   * Defaults to `false`
+   */
+  turbopackCrossModuleConstants?: boolean
 
   /**
    * Set this to `false` to disable the automatic configuration of the babel loader when a Babel
@@ -984,7 +1406,7 @@ export interface ExperimentalConfig {
    * @deprecated This configuration option has been merged into `cacheComponents`.
    * The Partial Prerendering feature is still available via `cacheComponents`.
    */
-  ppr?: ExperimentalPPRConfig
+  ppr?: boolean | 'incremental'
 
   /**
    * Enables experimental taint APIs in React.
@@ -1009,6 +1431,42 @@ export interface ExperimentalConfig {
    * `transitionIndicator`, or `gestureTransition`) requires it.
    */
   blockingSSR?: boolean
+
+  /**
+   * Opts the `app` directory into React's experimental release channel
+   * (`react@experimental`), which ships React's internal
+   * `enableHydrationChangeEvent` feature flag. This lets teams try that flag
+   * before it lands in React's canary channel. The name mirrors React's
+   * underlying feature flag.
+   *
+   * This flag has no effect of its own beyond selecting the experimental
+   * React build.
+   */
+  hydrationChangeEvent?: boolean
+
+  /**
+   * Streams React's instruction set for the `app` directory as data instead of
+   * as inline `<script>` tags. React emits `<template data-rci="" …>` elements,
+   * and a standalone runtime script, served as a static asset from
+   * `/_next/static/chunks`, collects them with a `MutationObserver` and applies
+   * the instructions. This also removes React's inline form-replaying runtime.
+   *
+   * The goal is a document with no inline scripts, so a Content-Security-Policy
+   * can drop `unsafe-inline` without a per-response nonce (which is
+   * incompatible with static generation). Note that this alone is not
+   * sufficient yet: the Flight payload and the bootstrap script are still
+   * inlined.
+   *
+   * This feature is currently only available in React's experimental release
+   * channel, so enabling it opts the `app` directory into `react@experimental`
+   * (the same channel used by `taint`, `transitionIndicator`,
+   * `gestureTransition`, and `blockingSSR`).
+   *
+   * This is an opt-in only. Setting it to `false` does not disable the
+   * experimental channel when another feature (such as `taint`,
+   * `transitionIndicator`, or `gestureTransition`) requires it.
+   */
+  externalBrowserRuntime?: boolean
 
   /**
    * Uninstalls all "unhandledRejection" and "uncaughtException" listeners from
@@ -1050,7 +1508,17 @@ export interface ExperimentalConfig {
   maxPostponedStateSize?: SizeLimit
 
   /**
+   * Disables compression of the Resume Data Cache (RDC) when persisting
+   * postponed state.
+   * @default false
+   */
+  disableResumeDataCacheCompression?: boolean
+
+  /**
    * enables the minification of server code.
+   *
+   * Under Turbopack this is overridden by `experimental.turbopackMinify` when
+   * that option specifies a `server` value.
    */
   serverMinification?: boolean
 
@@ -1081,11 +1549,6 @@ export interface ExperimentalConfig {
    * Requires `useLightningcss: true`.
    */
   lightningCssFeatures?: LightningCssFeatures
-
-  /**
-   * Enables view transitions by using the {@link https://react.dev/reference/react/ViewTransition ViewTransition} Component.
-   */
-  viewTransition?: boolean
 
   /**
    * Enables `fetch` requests to be proxied to the experimental test proxy server
@@ -1138,12 +1601,27 @@ export interface ExperimentalConfig {
   }
 
   /**
+   * Runs development Cache Components validation on a worker thread rather than
+   * the main thread, keeping the dev server's event loop responsive during
+   * rapid navigation. This covers static-shell validation (which runs on
+   * initial load and HMR refresh) as well as instant-navigation validation
+   * (when `instant` is configured). Enabled by default; set to `false` to run
+   * validation in-process, as an escape hatch to isolate a problem or fall back
+   * if the worker misbehaves.
+   *
+   * Has no effect with Webpack, where validation always runs in process. The
+   * worker's thread cannot reach Webpack's dev source maps, so validation
+   * errors would be reported without a source location.
+   */
+  devValidationWorker?: boolean
+
+  /**
    * The number of times to retry static generation (per page) before giving up.
    */
   staticGenerationRetryCount?: number
 
   /**
-   * The amount of pages to export per worker during static generation.
+   * The maximum number of pages to export concurrently per worker. Defaults to 8.
    */
   staticGenerationMaxConcurrency?: number
 
@@ -1153,9 +1631,55 @@ export interface ExperimentalConfig {
   staticGenerationMinPagesPerWorker?: number
 
   /**
+   * Opt into the adaptive static generation scheduler. Pages start rendering
+   * as soon as a render slot frees up instead of in fixed groups of
+   * `staticGenerationMaxConcurrency`.
+   */
+  staticGenerationAdaptive?: boolean
+
+  /**
    * Allows previously fetched data to be re-used when editing server components.
    */
   serverComponentsHmrCache?: boolean
+
+  /**
+   * Cancels the render and validation work for a Server Components HMR refresh
+   * once a newer refresh supersedes it. Development only.
+   */
+  serverComponentsHmrCancellation?: boolean
+
+  /**
+   * Selects the scheduling mechanism used for sequential tasks in Cache Components.
+   *
+   * Warning: This option is highly experimental, and should be used with caution.
+   * Depending on the runtime, it may lead to non-deterministic and hard-to-debug problems,
+   * such as:
+   *
+   * - content missing from prerenders
+   * - poisoning the ISR cache with uncached data that should be omitted from a prerender
+   *
+   * It is intended for experimention by people maintaining Next.js integrations with
+   * non-Node.js runtimes. Do not change the default setting unless you fully understand the
+   * implications and your runtime's scheduling behavior.
+   *
+   * - `unstable_timer` (default): Sequential tasks will be scheduled using `setTimeout()`.
+   *   Note that this implementation relies on internals of Node.js `Timeout` objects
+   *   to ensure consistent behavior, so it may not be portable.
+   * - `unstable_immediate`: Sequential tasks will be scheduled using `setImmediate()`.
+   *   Assumes that multiple immediates queued synchronously will run without interruption
+   *   by other tasks.
+   * - `unstable_message-port`: Sequential tasks will be scheduled by queueing messages
+   *   on a `MessagePort` and then attaching a listener. Assumes Node.js-like behavior
+   *   of `MessagePort` listeners, where each message is processed in a separate task,
+   *   and queued messages are processed without interruption by other tasks (up to a
+   *   large limit).
+   *
+   * @default 'unstable_timer'
+   */
+  sequentialTaskScheduling?:
+    | 'unstable_timer'
+    | 'unstable_immediate'
+    | 'unstable_message-port'
 
   /**
    * Render <style> tags inline in the HTML for imported CSS assets.
@@ -1183,6 +1707,19 @@ export interface ExperimentalConfig {
   useCache?: boolean
 
   /**
+   * Enables durable `"use cache"` remote cache entries across deployments. Enabled by default.
+   * Ignored in development and when using webpack or Rspack.
+   */
+  durableUseCacheEntries?: boolean
+
+  /**
+   * Collects root param dependencies for `'use cache'` in Turbopack production
+   * builds. Defaults to `false`. When disabled, the server-reference manifest
+   * omits `rootParamDependencies`.
+   */
+  useCacheStaticRootParamTracking?: boolean
+
+  /**
    * Enables detection and reporting of slow modules during development builds.
    * Enabling this may impact build performance to ensure accurate measurements.
    */
@@ -1199,6 +1736,21 @@ export interface ExperimentalConfig {
    *
    */
   globalNotFound?: boolean
+
+  /**
+   * Only includes `children` in a parallel route layout when an ordinary route
+   * branch declares content for it. Set this to `false` to temporarily restore
+   * the legacy implicit `children` slot.
+   */
+  explicitParallelRouteChildren?: boolean
+
+  /**
+   * Omits catch-all-derived App Router matchers that cannot construct a
+   * complete parallel route tree.
+   *
+   * @internal Used by the Next.js internals only.
+   */
+  strictRouteMatching?: boolean
 
   /**
    * @experimental Use the Rust port of the React compiler (Turbopack only).
@@ -1267,21 +1819,12 @@ export interface ExperimentalConfig {
    * code intelligence and project context to AI assistants.
    *
    * @default true
+   * @deprecated use top-level `mcpServer` instead
    */
   mcpServer?: boolean
 
-  /**
-   * Acquires a lockfile at `<distDir>/lock` when starting `next dev` or `next
-   * build`. Failing to acquire the lock causes the process to exit with an
-   * error message.
-   *
-   * This is because if multiple processes write to the same `distDir` at the
-   * same time, it can mangle the state of the directory. Disabling this option
-   * is not recommended.
-   *
-   * @default true
-   */
-  lockDistDir?: boolean
+  /** Report runtime errors and their catching boundary over the development HMR socket. */
+  exposeRuntimeErrorsToHMR?: boolean
 
   /**
    * Hide logs that occur after a render has already aborted.
@@ -1300,9 +1843,7 @@ export interface ExperimentalConfig {
   runtimeServerDeploymentId?: boolean
 
   /**
-   * Whether the deployment environment supports immutable assets (assets deployed to
-   * `_next/static/immutable` don't need a `?dpl` parameter and can be safely requested across
-   * deployments.)
+   * @deprecated Use the top-level `supportsImmutableAssets` option instead.
    */
   supportsImmutableAssets?: boolean
 
@@ -1322,6 +1863,8 @@ export interface ExperimentalConfig {
   /**
    * Whether to report inlined system environment variables as warnings or errors.
    * Only supported for Turbopack.
+   *
+   * @default 'warn'
    */
   reportSystemEnvInlining?: 'error' | 'warn'
 }
@@ -1360,6 +1903,9 @@ export type ExportPathMap = {
      */
     _fallbackRouteParams?: readonly FallbackRouteParam[]
 
+    /** Parameters whose novel values are rejected by routing. @internal */
+    _notFoundParams?: readonly string[]
+
     /**
      * @internal
      */
@@ -1378,7 +1924,7 @@ export type ExportPathMap = {
     /**
      * When true, the page is prerendered as a fallback shell, while allowing
      * any dynamic accesses to result in an empty shell. This is the case when
-     * the app has `experimental.ppr` and `cacheComponents` enabled, and
+     * the app has Cache Components enabled, and
      * there are also routes prerendered with a more complete set of params.
      * Prerendering those routes would catch any invalid dynamic accesses.
      *
@@ -1591,6 +2137,15 @@ export interface NextConfig {
    */
   instrumentationClientInject?: string[]
 
+  /**
+   * Module specifiers compiled into the server `instrumentation` slot, ahead
+   * of the project's own `instrumentation.{ts,js}` file. Every entry's
+   * `register` and `onRequestError` run in array order, then the project
+   * file's. A hook that throws does not stop the others. Each entry may be a bare
+   * npm package name, a path relative to the project root, or an absolute path.
+   */
+  instrumentationInject?: string[]
+
   /** @see [Compression documentation](https://nextjs.org/docs/app/api-reference/config/next-config-js/compress) */
   compress?: boolean
 
@@ -1627,6 +2182,13 @@ export interface NextConfig {
    * A unique identifier for a deployment that will be included in each request's query string or header.
    */
   deploymentId?: string
+
+  /**
+   * Whether the deployment environment supports immutable assets (assets deployed to
+   * `_next/static/immutable` don't need a `?dpl` parameter and can be safely requested across
+   * deployments.)
+   */
+  supportsImmutableAssets?: boolean
 
   /**
    * Deploy a Next.js application under a sub-path of a domain
@@ -1823,6 +2385,15 @@ export interface NextConfig {
   cacheComponents?: boolean
 
   /**
+   * Enable the Model Context Protocol (MCP) server for AI-assisted development.
+   * When enabled, Next.js will expose an MCP server at `/_next/mcp` that provides
+   * code intelligence and project context to AI assistants.
+   *
+   * @default true
+   */
+  mcpServer?: boolean
+
+  /**
    * Opts the whole app into Partial Prefetching: `<Link prefetch={true}>`
    * prefetches only the static parts of a route, never its dynamic data.
    * When `true`, the default segment-level `prefetch` becomes
@@ -1831,12 +2402,8 @@ export interface NextConfig {
    *
    * When `false` or omitted, this does nothing (the legacy behavior, where
    * dynamic data is included in the prefetch).
-   *
-   * `'unstable_eager'` is like `true`, except the default becomes
-   * `'unstable_eager'` instead of `'partial'`: every Link has an implied
-   * prefetch={true}. Internal migration aid; not part of the public API.
    */
-  partialPrefetching?: boolean | 'unstable_eager'
+  partialPrefetching?: boolean
 
   cacheLife?: {
     [profile: string]: {
@@ -1858,15 +2425,29 @@ export interface NextConfig {
   expireTime?: number
 
   /**
-   * When `next dev` detects an AI coding agent and no managed
-   * agent-rules block is present, Next.js auto-generates `AGENTS.md`
-   * and `CLAUDE.md` at the project root so the agent reads
-   * version-matched docs from `node_modules/next/dist/docs/` instead
-   * of stale training data. Set to `false` to disable this behavior.
+   * When `next dev` runs, Next.js creates or updates the managed agent-rules
+   * block in `AGENTS.md` at the project root so coding agents read version-matched
+   * docs from `node_modules/next/dist/docs/` instead of stale training data. Set to
+   * `false` to disable this behavior.
    *
    * @default true
    */
   agentRules?: boolean
+
+  /**
+   * Adds managed instructions to AGENTS.md that let AI coding agents prepare
+   * anonymized Next.js feedback for user review. Written by `next dev` when
+   * enabled. Requires telemetry and does not run in CI.
+   *
+   * @default false
+   */
+  agentFeedback?: boolean
+
+  /**
+   * Options for deprecated features that are still available for backwards
+   * compatibility.
+   */
+  deprecated?: DeprecatedConfig
 
   /**
    * Enable experimental features. Note that all experimental features are subject to breaking changes in the future.
@@ -1903,6 +2484,17 @@ export interface NextConfig {
    */
   outputFileTracingIncludes?: Record<string, string[]>
 
+  /**
+   * A string that is incorporated into content-addressed output filenames
+   * (chunks, assets) for both Webpack and Turbopack. Changing this value
+   * forces all output hashes to change, which is useful for invalidating
+   * cached assets across deployments without modifying source files.
+   *
+   * When `NEXT_HASH_SALT` environment variable is also set, the two values are
+   * concatenated (`outputHashSalt + NEXT_HASH_SALT`) to form the effective salt.
+   */
+  outputHashSalt?: string
+
   watchOptions?: {
     pollIntervalMs?: number
   }
@@ -1925,16 +2517,6 @@ export interface NextConfig {
    * @internal
    */
   configOrigin?: string | undefined
-
-  /**
-   * @internal
-   */
-  _originalRedirects?: any
-
-  /**
-   * @internal
-   */
-  _originalRewrites?: any
 }
 
 export const defaultConfig = Object.freeze({
@@ -1953,10 +2535,10 @@ export const defaultConfig = Object.freeze({
   cacheMaxMemorySize: 50 * 1024 * 1024,
   configOrigin: 'default',
   useFileSystemPublicRoutes: true,
-  generateBuildId: () => null,
   generateEtags: true,
   pageExtensions: ['tsx', 'ts', 'jsx', 'js'],
   instrumentationClientInject: [],
+  instrumentationInject: [],
   poweredByHeader: true,
   compress: true,
   images: imageConfigDefault,
@@ -1993,6 +2575,7 @@ export const defaultConfig = Object.freeze({
   allowedDevOrigins: undefined,
   enablePrerenderSourceMaps: true,
   cacheComponents: false,
+  mcpServer: true,
   cacheLife: {
     default: {
       stale: undefined, // defaults to staleTimes.static
@@ -2036,23 +2619,28 @@ export const defaultConfig = Object.freeze({
     static: process.env.NEXT_STATIC_CACHE_HANDLER_PATH,
   },
   adapterPath: process.env.NEXT_ADAPTER_PATH || undefined,
+  agentFeedback: false,
+  deprecated: {} as DeprecatedConfig,
   experimental: {
-    appNewScrollHandler: false,
+    agentUpgrade: 'security',
     coldCacheBadge: false,
+    devValidationWorker: true,
     useSkewCookie: false,
     cssChunking: true,
     multiZoneDraftMode: false,
     appNavFailHandling: false,
+    parallelRouteMetadata: false,
     prerenderEarlyExit: true,
     serverMinification: true,
     linkNoTouchStart: false,
     caseSensitiveRoutes: false,
     clientParamParsingOrigins: undefined,
-    cachedNavigations: false,
     dynamicOnHover: false,
+    reactBrowserBailout: true,
     useOffline: false,
     varyParams: true,
     optimisticRouting: true,
+    concurrentRouterQueue: false,
     instrumentationClientRouterTransitionEvents: false,
     prefetchInlining: true,
     preloadEntriesOnStart: true,
@@ -2064,16 +2652,16 @@ export const defaultConfig = Object.freeze({
     manualClientBasePath: false,
     cpus: Math.max(
       1,
-      (Number(process.env.CIRCLE_NODE_TOTAL) ||
-        (os.cpus() || { length: 1 }).length) - 1
+      (Number(process.env.CIRCLE_NODE_TOTAL) || os.availableParallelism()) - 1
     ),
     memoryBasedWorkersCount: false,
     imgOptConcurrency: null,
     imgOptOperationCache: null,
-    imgOptTimeoutInSeconds: 7,
-    imgOptMaxInputPixels: 268_402_689, // https://sharp.pixelplumbing.com/api-constructor#:~:text=%5Boptions.limitInputPixels%5D
+    imgOptTimeoutInSeconds: DEFAULT_IMG_OPT_TIMEOUT_IN_SECONDS,
+    imgOptMaxInputPixels: DEFAULT_IMG_OPT_MAX_INPUT_PIXELS,
     imgOptSequentialRead: null,
-    imgOptSkipMetadata: null,
+    imgOptMozjpeg: true,
+    imgOptSafeMode: false,
     isrFlushToDisk: true,
     workerThreads: false,
     proxyTimeout: undefined,
@@ -2081,6 +2669,7 @@ export const defaultConfig = Object.freeze({
     nextScriptWorkers: false,
     scrollRestoration: false,
     externalDir: false,
+    devMemoryThresholdRestart: true,
     disableOptimizedLoading: false,
     gzipSize: true,
     craCompat: false,
@@ -2088,6 +2677,7 @@ export const defaultConfig = Object.freeze({
     fullySpecified: false,
     swcTraceProfiling: false,
     forceSwcTransforms: false,
+    requestInsights: false,
     swcPlugins: undefined,
     largePageDataBytes: 128 * 1000, // 128KB by default
     disablePostcssPresetEnv: undefined,
@@ -2102,7 +2692,7 @@ export const defaultConfig = Object.freeze({
     webpackMemoryOptimizations: false,
     optimizeServerReact: true,
     strictRouteTypes: false,
-    viewTransition: false,
+    useTypeScriptCli: true,
     removeUncaughtErrorAndRejectionListeners: false,
     validateRSCRequestHeaders: true,
     staleTimes: {
@@ -2113,40 +2703,63 @@ export const defaultConfig = Object.freeze({
     reactDebugChannel: true,
     staticGenerationRetryCount: undefined,
     serverComponentsHmrCache: true,
+    serverComponentsHmrCancellation: false,
+    sequentialTaskScheduling: 'unstable_timer',
     staticGenerationMaxConcurrency: 8,
     staticGenerationMinPagesPerWorker: 25,
     transitionIndicator: false,
     gestureTransition: false,
+    hydrationChangeEvent: false,
+    prepareNavigation: false,
     inlineCss: false,
     useCache: undefined,
+    durableUseCacheEntries: true,
+    useCacheStaticRootParamTracking: false,
     slowModuleDetection: undefined,
     globalNotFound: false,
+    explicitParallelRouteChildren: true,
+    strictRouteMatching: true,
     browserDebugInfoInTerminal: 'warn',
-    lockDistDir: true,
+    reportSystemEnvInlining: 'warn',
+    disableResumeDataCacheCompression: false,
     proxyClientMaxBodySize: 10_485_760, // 10MB
     hideLogsAfterAbort: false,
-    mcpServer: true,
+    exposeRuntimeErrorsToHMR: false,
+    turbopackLazyDynamicImports: true,
+    turbopackLazyDynamicImportsSSR: true,
     turbopackFileSystemCacheForDev: true,
-    turbopackFileSystemCacheForBuild: turbopackFileSystemCacheForBuildDefault(),
+    turbopackFileSystemCacheForBuild: true,
+    turbopackStaleOutputMaxAge: 7 * 24 * 60 * 60 * 1000, // One week
     turbopackInferModuleSideEffects: true,
     turbopackPluginRuntimeStrategy: 'childProcesses',
+    turbopackSharedRuntime: true,
+    // Left unset so the Turbopack side picks the default from the build mode (on for production
+    // builds, off in development) — see `NextConfig::turbopack_mangle_export_names`. An explicit
+    // value always wins either way.
+    turbopackMangleExportNames: undefined,
   },
   htmlLimitedBots: undefined,
   bundlePagesRouterDependencies: false,
 } satisfies NextConfig)
 
-function turbopackFileSystemCacheForBuildDefault() {
-  if (isStableBuild()) return false
-  if (isCI && process.env.NOW_BUILDER) {
-    // Assume caching is available on vercel
-    return true
+// In tests, deeply freeze the shared defaults (this also covers
+// `imageConfigDefault`, which `defaultConfig.images` points to). A write to
+// them would leak into every later `loadConfig` in the process, so make it
+// throw instead. `defaultConfig` itself is already shallowly frozen, which
+// makes `deepFreeze` stop at the top level, so freeze what it contains.
+if (process.env.__NEXT_TEST_MODE) {
+  for (const value of Object.values(defaultConfig)) {
+    if (value && typeof value === 'object') deepFreeze(value)
   }
-  return false
 }
 
 export async function normalizeConfig(phase: string, config: any) {
   if (typeof config === 'function') {
-    config = config(phase, { defaultConfig })
+    // Pass a copy so a config function that writes into the nested defaults
+    // (e.g. `defaultConfig.images`) cannot change them for later loads.
+    config = config(phase, {
+      defaultConfig: Object.freeze(cloneObject(defaultConfig)),
+    })
   }
   // Support `new Promise` and `async () =>` as return values of the config export
   return await config
@@ -2161,13 +2774,13 @@ export async function normalizeConfig(phase: string, config: any) {
 //     cacheComponents?: boolean;
 //     clientParamParsingOrigins?: string[];
 //     clientSegmentCache?: boolean;
-//     ppr?: boolean | 'incremental';
 //     serverActions?: Record<string, never>;
 //   };
 // };
 export interface NextConfigRuntime {
   // Can be undefined, particularly when experimental.runtimeServerDeploymentId is true
   deploymentId?: NextConfigComplete['deploymentId']
+  supportsImmutableAssets?: NextConfigComplete['supportsImmutableAssets']
 
   configFileName?: string
   // Should only be included when using isExperimentalCompile
@@ -2177,16 +2790,17 @@ export interface NextConfigRuntime {
   cacheComponents: NextConfigComplete['cacheComponents']
   partialPrefetching: NextConfigComplete['partialPrefetching']
   agentRules: NextConfigComplete['agentRules']
+  agentFeedback: NextConfigComplete['agentFeedback']
   htmlLimitedBots: NextConfigComplete['htmlLimitedBots']
   assetPrefix: NextConfigComplete['assetPrefix']
-  output: NextConfigComplete['output']
+  output?: NextConfigComplete['output']
   crossOrigin: NextConfigComplete['crossOrigin']
   trailingSlash: NextConfigComplete['trailingSlash']
   images: NextConfigComplete['images']
   reactMaxHeadersLength: NextConfigComplete['reactMaxHeadersLength']
   cacheLife: NextConfigComplete['cacheLife']
   basePath: NextConfigComplete['basePath']
-  expireTime: NextConfigComplete['expireTime']
+  expireTime?: NextConfigComplete['expireTime']
   generateEtags: NextConfigComplete['generateEtags']
   poweredByHeader: NextConfigComplete['poweredByHeader']
   cacheHandler: NextConfigComplete['cacheHandler']
@@ -2204,18 +2818,20 @@ export interface NextConfigRuntime {
 
   experimental: Pick<
     NextConfigComplete['experimental'],
-    | 'ppr'
+    | 'goRoutes'
     | 'taint'
     | 'serverActions'
     | 'staleTimes'
     | 'dynamicOnHover'
     | 'useOffline'
     | 'optimisticRouting'
-    | 'appShells'
+    | 'parallelRouteMetadata'
     | 'inlineCss'
     | 'prefetchInlining'
     | 'authInterrupts'
+    | 'reactBrowserBailout'
     | 'useCacheTimeout'
+    | 'durableUseCacheEntries'
     | 'clientTraceMetadata'
     | 'clientParamParsingOrigins'
     | 'allowedRevalidateHeaderKeys'
@@ -2226,6 +2842,8 @@ export interface NextConfigRuntime {
     | 'disableOptimizedLoading'
     | 'largePageDataBytes'
     | 'serverComponentsHmrCache'
+    | 'serverComponentsHmrCancellation'
+    | 'sequentialTaskScheduling'
     | 'caseSensitiveRoutes'
     | 'validateRSCRequestHeaders'
     | 'sri'
@@ -2237,17 +2855,19 @@ export interface NextConfigRuntime {
     | 'imgOptOperationCache'
     | 'imgOptMaxInputPixels'
     | 'imgOptSequentialRead'
-    | 'imgOptSkipMetadata'
     | 'imgOptTimeoutInSeconds'
+    | 'imgOptMozjpeg'
+    | 'imgOptSafeMode'
     | 'proxyClientMaxBodySize'
     | 'proxyTimeout'
     | 'testProxy'
     | 'runtimeServerDeploymentId'
     | 'maxPostponedStateSize'
-    | 'cachedNavigations'
+    | 'disableResumeDataCacheCompression'
     | 'exposeTestingApiInProductionBuild'
-    | 'supportsImmutableAssets'
     | 'instantInsights'
+    | 'requestInsights'
+    | 'externalBrowserRuntime'
   > & {
     // Pick on @internal fields generates invalid .d.ts files
     /** @internal */
@@ -2272,18 +2892,19 @@ export function getNextConfigRuntime(
   }
 
   const experimental = {
-    ppr: ex.ppr,
     taint: ex.taint,
     serverActions: ex.serverActions,
     staleTimes: ex.staleTimes,
     dynamicOnHover: ex.dynamicOnHover,
     useOffline: ex.useOffline,
     optimisticRouting: ex.optimisticRouting,
-    appShells: ex.appShells,
+    parallelRouteMetadata: ex.parallelRouteMetadata,
     inlineCss: ex.inlineCss,
     prefetchInlining: ex.prefetchInlining,
     authInterrupts: ex.authInterrupts,
+    reactBrowserBailout: ex.reactBrowserBailout,
     useCacheTimeout: ex.useCacheTimeout,
+    durableUseCacheEntries: ex.durableUseCacheEntries,
     clientTraceMetadata: ex.clientTraceMetadata,
     clientParamParsingOrigins: ex.clientParamParsingOrigins,
     allowedRevalidateHeaderKeys: ex.allowedRevalidateHeaderKeys,
@@ -2294,6 +2915,8 @@ export function getNextConfigRuntime(
     disableOptimizedLoading: ex.disableOptimizedLoading,
     largePageDataBytes: ex.largePageDataBytes,
     serverComponentsHmrCache: ex.serverComponentsHmrCache,
+    serverComponentsHmrCancellation: ex.serverComponentsHmrCancellation,
+    sequentialTaskScheduling: ex.sequentialTaskScheduling,
     caseSensitiveRoutes: ex.caseSensitiveRoutes,
     validateRSCRequestHeaders: ex.validateRSCRequestHeaders,
     sri: ex.sri,
@@ -2306,18 +2929,21 @@ export function getNextConfigRuntime(
     imgOptOperationCache: ex.imgOptOperationCache,
     imgOptMaxInputPixels: ex.imgOptMaxInputPixels,
     imgOptSequentialRead: ex.imgOptSequentialRead,
-    imgOptSkipMetadata: ex.imgOptSkipMetadata,
     imgOptTimeoutInSeconds: ex.imgOptTimeoutInSeconds,
+    imgOptMozjpeg: ex.imgOptMozjpeg,
+    imgOptSafeMode: ex.imgOptSafeMode,
     proxyClientMaxBodySize: ex.proxyClientMaxBodySize,
     proxyTimeout: ex.proxyTimeout,
     testProxy: ex.testProxy,
     runtimeServerDeploymentId: ex.runtimeServerDeploymentId,
     maxPostponedStateSize: ex.maxPostponedStateSize,
-    cachedNavigations: ex.cachedNavigations,
+    disableResumeDataCacheCompression: ex.disableResumeDataCacheCompression,
     exposeTestingApiInProductionBuild: ex.exposeTestingApiInProductionBuild,
-    supportsImmutableAssets: ex.supportsImmutableAssets,
     instantInsights: ex.instantInsights,
+    requestInsights: ex.requestInsights,
+    externalBrowserRuntime: ex.externalBrowserRuntime,
 
+    goRoutes: ex.goRoutes,
     trustHostHeader: ex.trustHostHeader,
     isExperimentalCompile: ex.isExperimentalCompile,
   } satisfies Requiredish<NextConfigRuntime['experimental']>
@@ -2326,6 +2952,7 @@ export function getNextConfigRuntime(
     deploymentId: config.experimental.runtimeServerDeploymentId
       ? ''
       : config.deploymentId,
+    supportsImmutableAssets: config.supportsImmutableAssets,
 
     configFileName: undefined,
     env: undefined,
@@ -2334,6 +2961,7 @@ export function getNextConfigRuntime(
     cacheComponents: config.cacheComponents,
     partialPrefetching: config.partialPrefetching,
     agentRules: config.agentRules,
+    agentFeedback: config.agentFeedback,
     htmlLimitedBots: config.htmlLimitedBots,
     assetPrefix: config.assetPrefix,
     output: config.output,

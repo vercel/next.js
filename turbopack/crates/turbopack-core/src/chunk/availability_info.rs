@@ -2,55 +2,150 @@ use anyhow::Result;
 use bincode::{Decode, Encode};
 use bitfield::bitfield;
 use turbo_rcstr::RcStr;
-use turbo_tasks::{OperationVc, ResolvedVc, trace::TraceRawVcs};
+use turbo_tasks::{ResolvedVc, ShrinkToFit, TryJoinIterExt, Vc};
 
-use crate::chunk::available_modules::{AvailableModules, AvailableModulesSet};
+use crate::{
+    chunk::available_chunk_groups::{
+        AvailableChunkGroups, available_chunk_group_indices, chunk_group_ident_of,
+    },
+    module::{Module, Modules},
+    module_graph::{
+        ModuleGraph,
+        chunk_group_info::{
+            AsyncLoaderRelevantChunkGroupsMap, ChunkGroupIdentSet, ChunkGroupKey,
+            chunk_group_ident_set_of_indices,
+        },
+        module_batch::ChunkableModuleOrBatch,
+    },
+};
 
 bitfield! {
     #[turbo_tasks::task_input]
-    #[derive(Clone, Copy, Default, TraceRawVcs, PartialEq, Eq, Hash, Encode, Decode)]
+    #[derive(Clone, Copy, Default, PartialEq, Eq, Hash, Encode, Decode)]
     pub struct AvailabilityFlags(u8);
     impl Debug;
     pub is_in_async_module, set_is_in_async_module: 0;
+    pub is_in_web_worker, set_is_in_web_worker: 1;
 }
 
 #[turbo_tasks::task_input]
-#[derive(Eq, PartialEq, Hash, Clone, Copy, Debug, TraceRawVcs, Encode, Decode)]
+#[derive(Eq, PartialEq, Hash, Clone, Copy, Debug, Encode, Decode)]
 pub struct AvailabilityInfo {
     flags: AvailabilityFlags,
-    /// There are modules already available.
-    available_modules: Option<ResolvedVc<AvailableModules>>,
+    /// Chunk groups whose contents are already available.
+    available_chunk_groups: Option<ResolvedVc<AvailableChunkGroups>>,
+    /// The root ChunkGroup::Entry
+    entry_group: Option<ResolvedVc<Modules>>,
 }
 
 impl AvailabilityInfo {
     pub fn root() -> Self {
         Self {
             flags: AvailabilityFlags::default(),
-            available_modules: None,
+            available_chunk_groups: None,
+            entry_group: None,
         }
     }
 
-    pub fn available_modules(&self) -> Option<ResolvedVc<AvailableModules>> {
-        self.available_modules
+    pub fn available_chunk_groups(&self) -> Option<ResolvedVc<AvailableChunkGroups>> {
+        self.available_chunk_groups
     }
 
-    pub async fn with_modules(self, modules: OperationVc<AvailableModulesSet>) -> Result<Self> {
-        Ok(if let Some(available_modules) = self.available_modules {
-            Self {
-                flags: self.flags,
-                available_modules: Some(
-                    available_modules
-                        .with_modules(modules)
+    pub async fn with_chunk_group(
+        self,
+        module_graph: ResolvedVc<ModuleGraph>,
+        chunk_group: ChunkGroupKey,
+    ) -> Result<Self> {
+        // Resolve the key to the chunk group's identity here, in the caller, so the availability
+        // tasks are keyed by identity. See `AvailableChunkGroups::new`.
+        let chunk_group = chunk_group_ident_of(module_graph, chunk_group).await?;
+        Ok(Self {
+            flags: self.flags,
+            available_chunk_groups: Some(
+                if let Some(available_chunk_groups) = self.available_chunk_groups {
+                    available_chunk_groups
+                        .with_chunk_group(*module_graph, chunk_group)
                         .to_resolved()
-                        .await?,
-                ),
-            }
-        } else {
-            Self {
-                flags: self.flags,
-                available_modules: Some(AvailableModules::new(modules).to_resolved().await?),
-            }
+                        .await?
+                } else {
+                    AvailableChunkGroups::new(*module_graph, chunk_group)
+                        .to_resolved()
+                        .await?
+                },
+            ),
+            entry_group: self.entry_group,
         })
+    }
+
+    /// Adds all `chunk_groups` at once. The same as calling [`AvailabilityInfo::with_chunk_group`]
+    /// for each of them, but with one availability task instead of a chain of one per chunk group.
+    pub async fn with_chunk_groups(
+        self,
+        module_graph: ResolvedVc<ModuleGraph>,
+        chunk_groups: impl IntoIterator<Item = ChunkGroupKey>,
+    ) -> Result<Self> {
+        let mut chunk_groups = chunk_groups.into_iter().collect::<Vec<_>>();
+        if chunk_groups.len() <= 1 {
+            // Keep the task identities of the common single chunk group case.
+            return match chunk_groups.pop() {
+                Some(chunk_group) => self.with_chunk_group(module_graph, chunk_group).await,
+                None => Ok(self),
+            };
+        }
+        // Resolve the keys to identities here, in the caller, so the availability task is keyed by
+        // identity. See `AvailableChunkGroups::new`.
+        let idents = chunk_groups
+            .into_iter()
+            .map(|chunk_group| chunk_group_ident_of(module_graph, chunk_group))
+            .try_join()
+            .await?;
+        let chunk_groups = ChunkGroupIdentSet::from_idents(module_graph, idents);
+        Ok(Self {
+            flags: self.flags,
+            available_chunk_groups: Some(
+                if let Some(available_chunk_groups) = self.available_chunk_groups {
+                    available_chunk_groups
+                        .with_chunk_groups(chunk_groups)
+                        .to_resolved()
+                        .await?
+                } else {
+                    AvailableChunkGroups::from_chunk_groups(chunk_groups)
+                        .to_resolved()
+                        .await?
+                },
+            ),
+            entry_group: self.entry_group,
+        })
+    }
+
+    /// Whether the module or module batch is already part of one of the available chunk groups.
+    pub async fn is_available(
+        &self,
+        module_graph: ResolvedVc<ModuleGraph>,
+        item: ChunkableModuleOrBatch,
+    ) -> Result<bool> {
+        let Some(available_chunk_groups) = self.available_chunk_groups else {
+            return Ok(false);
+        };
+        let module = match item {
+            ChunkableModuleOrBatch::Module(module) => ResolvedVc::upcast(module),
+            // All modules of a batch have the same chunk groups, so the first one is
+            // representative.
+            ChunkableModuleOrBatch::Batch(batch) => match batch.await?.modules.first() {
+                Some(&module) => ResolvedVc::upcast(module),
+                None => return Ok(false),
+            },
+            ChunkableModuleOrBatch::None(_) => return Ok(false),
+        };
+        let available = available_chunk_group_indices(available_chunk_groups, module_graph).await?;
+        // A keyed read of the one module's chunk groups, so this neither depends on the whole
+        // `ChunkGroupInfo` nor on the chunk groups of other modules.
+        Ok(module_graph
+            .chunk_group_info()
+            .module_chunk_groups()
+            .get(&module)
+            .await?
+            .is_some_and(|groups| !groups.is_disjoint(&available)))
     }
 
     pub fn in_async_module(self) -> Self {
@@ -58,7 +153,8 @@ impl AvailabilityInfo {
         flags.set_is_in_async_module(true);
         Self {
             flags,
-            available_modules: self.available_modules,
+            available_chunk_groups: self.available_chunk_groups,
+            entry_group: self.entry_group,
         }
     }
 
@@ -66,11 +162,135 @@ impl AvailabilityInfo {
         self.flags.is_in_async_module()
     }
 
-    pub async fn ident(&self) -> Result<Option<RcStr>> {
-        Ok(if let Some(available_modules) = self.available_modules {
-            Some(available_modules.hash().await?.to_string().into())
-        } else {
-            None
+    pub fn in_web_worker(self) -> Self {
+        let mut flags = self.flags;
+        flags.set_is_in_web_worker(true);
+        Self {
+            flags,
+            available_chunk_groups: self.available_chunk_groups,
+            entry_group: self.entry_group,
+        }
+    }
+
+    pub fn is_in_web_worker(&self) -> bool {
+        self.flags.is_in_web_worker()
+    }
+
+    pub fn with_entry_group(self, entry_group: ResolvedVc<Modules>) -> Self {
+        Self {
+            flags: self.flags,
+            available_chunk_groups: self.available_chunk_groups,
+            entry_group: Some(entry_group),
+        }
+    }
+
+    pub fn entry_group(&self) -> Option<ResolvedVc<Modules>> {
+        self.entry_group
+    }
+
+    /// Reduces the availability to the canonical set that always produces the same chunks for the
+    /// async chunk group of `module` (and everything chunked from it). Use it for the availability
+    /// an async loader is created with, so parents that make the same modules available share one
+    /// async loader instead of each creating its own. The entry group is dropped unless chunking
+    /// reaches a collecting module. See
+    /// [`crate::module_graph::chunk_group_info::AsyncLoaderRelevantChunkGroups::canonicalize`].
+    ///
+    /// An [`crate::module::ActivatableModule`] can gain references later, so its async loader
+    /// keeps the availability as is, and so does every module without an entry (see
+    /// [`AsyncLoaderRelevantChunkGroupsMap`]). When the chunking of `module` reaches an
+    /// activatable module, the result is only a subset of `self` and keeps the entry group.
+    ///
+    /// Not a `turbo_tasks::function`, to avoid a task per parent availability and module. It reads
+    /// a single entry of the keyed [`AsyncLoaderRelevantChunkGroupsMap`] cell, and equal results
+    /// share one cell through [`AvailableChunkGroups::from_chunk_groups`].
+    pub async fn canonicalize_for_async_loader(
+        self,
+        module_graph: ResolvedVc<ModuleGraph>,
+        module: ResolvedVc<Box<dyn Module>>,
+    ) -> Result<Self> {
+        self.canonicalize_for_async_loader_with(
+            module_graph,
+            module_graph
+                .chunk_group_info()
+                .async_loader_relevant_chunk_groups(),
+            module,
+        )
+        .await
+    }
+
+    /// [`AvailabilityInfo::canonicalize_for_async_loader`] with the relevant chunk groups of
+    /// `module_graph` passed in.
+    pub(crate) async fn canonicalize_for_async_loader_with(
+        self,
+        module_graph: ResolvedVc<ModuleGraph>,
+        relevant_chunk_groups: Vc<AsyncLoaderRelevantChunkGroupsMap>,
+        module: ResolvedVc<Box<dyn Module>>,
+    ) -> Result<Self> {
+        let Some(relevant) = relevant_chunk_groups.get(&module).await? else {
+            return Ok(self);
+        };
+        let available_chunk_groups = match self.available_chunk_groups {
+            Some(available_chunk_groups) => {
+                let available =
+                    available_chunk_group_indices(available_chunk_groups, module_graph).await?;
+                let canonical = relevant.canonicalize(&available);
+                if canonical.is_zero() {
+                    None
+                } else {
+                    // The set becomes a task input, so pass it by chunk group identity rather than
+                    // by index: indices shift when chunk groups are added earlier in the order.
+                    // The set operations in `canonicalize` can leave leading and trailing zero
+                    // blocks, which would make equal sets distinct task inputs.
+                    let mut canonical = canonical;
+                    canonical.shrink_to_fit();
+                    let members = chunk_group_ident_set_of_indices(*module_graph, canonical)
+                        .owned()
+                        .await?;
+                    Some(
+                        AvailableChunkGroups::from_chunk_groups(members)
+                            .to_resolved()
+                            .await?,
+                    )
+                }
+            }
+            None => None,
+        };
+        Ok(Self {
+            flags: self.flags,
+            available_chunk_groups,
+            entry_group: if relevant.needs_entry_group() {
+                self.entry_group
+            } else {
+                None
+            },
         })
+    }
+
+    /// Like [`AvailabilityInfo::ident`], but identifies the available modules instead of the
+    /// available chunk groups. See [`AvailableChunkGroups::modules_hash`].
+    pub async fn modules_ident(&self) -> Result<Option<RcStr>> {
+        Ok(
+            if let Some(available_chunk_groups) = self.available_chunk_groups {
+                Some(
+                    available_chunk_groups
+                        .modules_hash()
+                        .await?
+                        .to_string()
+                        .into(),
+                )
+            } else {
+                None
+            },
+        )
+    }
+
+    pub async fn ident(&self) -> Result<Option<RcStr>> {
+        Ok(
+            if let Some(available_chunk_groups) = self.available_chunk_groups {
+                Some(available_chunk_groups.hash().await?.to_string().into())
+            } else {
+                None
+            },
+        )
     }
 }

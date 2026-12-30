@@ -127,8 +127,7 @@ function Search() {
 
 export function Searchbar() {
   return (
-    // You could have a loading skeleton as the `fallback` too
-    <Suspense>
+    <Suspense fallback={<p>Loading search...</p>}>
       <Search />
     </Suspense>
   )
@@ -149,13 +148,14 @@ function Search() {
 
 export function Searchbar() {
   return (
-    // You could have a loading skeleton as the `fallback` too
-    <Suspense>
+    <Suspense fallback={<p>Loading search...</p>}>
       <Search />
     </Suspense>
   )
 }
 ```
+
+If you still see this error, check whether a component in the `fallback` or [`loading.js`](/docs/app/api-reference/file-conventions/loading) calls `useSearchParams()`. Use a loading message that doesn't depend on the query string or [wrap that component in its own `<Suspense>` boundary](/docs/app/guides/instant-navigation#when-a-fallback-suspends).
 
 ## Disabling
 

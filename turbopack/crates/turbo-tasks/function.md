@@ -1,6 +1,6 @@
 Tasks are created by defining a Rust function annotated with the `#[turbo_tasks::function]` macro and calling it with arguments. Each unique combination of function and arguments create a new task at runtime. Tasks are the fundamental units of work within the build system.
 
-```rust
+```ignore
 #[turbo_tasks::function]
 fn add(a: i32, b: i32) -> Vc<Something> {
     // Task implementation goes here...
@@ -65,7 +65,7 @@ async fn foo(
 
 will have an external signature of
 
-```rust
+```ignore
 fn foo(
     self: Vc<Self>,           // was: &self
     a: i32,
@@ -80,7 +80,7 @@ fn foo(
 The `#[turbo_tasks::function]` macro accepts optional attributes that modify the behavior of the
 task. Multiple attributes can be combined by separating them with commas.
 
-```rust
+```ignore
 #[turbo_tasks::function(fs, session_dependent)]
 async fn read_file(path: RcStr) -> Result<Vc<FileContent>> {
     // ...
@@ -145,7 +145,63 @@ Note: `session_dependent` should be applied to the **leaf task** that directly r
 Tasks that transitively depend on a session-dependent task do not need this attribute — they will
 naturally re-execute when the session-dependent task they depend on produces a new result.
 
+### `skip_cell_serialization`
+
+Leaves the cell contents produced by the task out of the persistent cache. The task's inputs and
+cell metadata are still persisted. When a missing cell is read after a cache restore or eviction,
+the task is recomputed from its inputs without invalidating readers.
+
+Use this only for cheap interning functions whose cells contain data already present in their task
+inputs. On traits, add it to a default method body or to an implementation; a declaration without a
+body creates no task of its own. Prefer taking a `ReadRef<T>` and returning `ReadRef::cell(value)`,
+so the recomputed cell shares the restored task input allocation:
+
+```ignore
+#[turbo_tasks::function(skip_cell_serialization)]
+fn new_inner(value: ReadRef<MyValue>) -> Vc<MyValue> {
+    ReadRef::cell(value)
+}
+```
+
 [`OperationVc<T>`]: crate::OperationVc
+
+## Plain trait methods
+
+`#[turbo_tasks::plain_function]` replaces `#[turbo_tasks::function]` on a **trait method** that
+should run inside the calling task instead of in a task of its own. Calls still dispatch on the
+type behind a `Vc<Box<dyn Trait>>`, but the result isn't cached: every call runs the body, its reads
+become dependencies of the caller, and the cells it creates belong to the caller.
+
+Use it for a trait method that a task would only add overhead to, because its task would be keyed
+so narrowly (for example on the importing file) that it deduplicates nothing, while the work it
+delegates to is already cached by the tasks it calls.
+
+The signature rules are the same as for a task: arguments must be task inputs, `ResolvedVc`
+arguments are resolved before the body runs, and the return type is a `Vc`. Arguments an
+implementation ignores with a `_` prefix aren't resolved, so the caller doesn't depend on them. The
+exposed method is async instead, so callers `.await?` it to get the `Vc`:
+
+```ignore
+#[turbo_tasks::value_trait]
+pub trait AssetContext {
+    #[turbo_tasks::plain_function]
+    fn resolve_asset(self: Vc<Self>, request: Vc<Request>) -> Vc<ModuleResolveResult>;
+}
+
+#[turbo_tasks::value_impl]
+impl AssetContext for ModuleAssetContext {
+    #[turbo_tasks::plain_function]
+    async fn resolve_asset(self: Vc<Self>, request: Vc<Request>) -> Result<Vc<ModuleResolveResult>> {
+        // ...
+    }
+}
+
+let result: Vc<ModuleResolveResult> = asset_context.resolve_asset(request).await?;
+```
+
+The trait and every implementation must agree on which attribute they use, otherwise the
+signatures don't match and the impl doesn't compile. `plain_function` takes no arguments, since the
+options above all configure the task. Outside of traits, use a plain `async fn`.
 
 ## Methods and Self
 
@@ -155,7 +211,7 @@ Tasks can be methods associated with a value or a trait implementation using the
 
 ### Inherent Implementations
 
-```rust
+```ignore
 #[turbo_tasks::value_impl]
 impl Something {
     #[turbo_tasks::function]
@@ -201,7 +257,7 @@ impl Something {
 
 ### Trait Implementations
 
-```rust
+```ignore
 #[turbo_tasks::value_impl]
 impl Trait for Something {
     #[turbo_tasks::function]

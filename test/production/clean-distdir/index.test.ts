@@ -3,12 +3,10 @@
 import { nextTestSetup } from 'e2e-utils'
 
 describe('Cleaning distDir', () => {
-  const { next, isTurbopack, skipped } = nextTestSetup({
+  const { next, isTurbopack } = nextTestSetup({
     files: __dirname,
     skipStart: true,
   })
-
-  if (skipped) return
 
   beforeEach(async () => {
     await next.stop()
@@ -35,20 +33,6 @@ describe('Cleaning distDir', () => {
   describe('disabled write', () => {
     it('should clean up .next before build start', async () => {
       await checkFileWrite(false)
-    })
-
-    it('should not clean up .next before build start', async () => {
-      await next.patchFile(
-        'next.config.js',
-        `
-          module.exports = {
-            cleanDistDir: false
-          }
-        `,
-        async () => {
-          await checkFileWrite(true)
-        }
-      )
     })
   })
 })

@@ -1,5 +1,6 @@
 {
   "name": "react-dom-experimental-builtin",
+  "version": "0.0.0-experimental-a1612768-20261130",
   "main": "index.js",
   "exports": {
     ".": {
@@ -64,18 +65,14 @@
       "default": "./profiling.js"
     },
     "./test-utils": "./test-utils.js",
-    "./unstable_testing": {
-      "react-server": "./unstable_testing.react-server.js",
-      "default": "./unstable_testing.js"
-    },
     "./unstable_server-external-runtime": "./unstable_server-external-runtime.js",
     "./package.json": "./package.json"
   },
   "dependencies": {
-    "scheduler": "0.0.0-experimental-247fbb45-20260622"
+    "scheduler": "0.0.0-experimental-a1612768-20261130"
   },
   "peerDependencies": {
-    "react": "0.0.0-experimental-247fbb45-20260622"
+    "react": "0.0.0-experimental-a1612768-20261130"
   },
   "browser": {
     "./server.js": "./server.browser.js",

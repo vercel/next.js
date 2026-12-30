@@ -8,6 +8,7 @@ use turbopack_core::{
     file_source::FileSource,
     issue::{Issue, IssueExt, IssueSeverity, IssueStage, StyledString},
     module::Module,
+    module_graph::binding_usage_info::ModuleExportUsageInfo,
     reference_type::ReferenceType,
 };
 use turbopack_ecmascript::chunk::{EcmascriptChunkPlaceable, EcmascriptExports};
@@ -15,8 +16,18 @@ use turbopack_ecmascript::chunk::{EcmascriptChunkPlaceable, EcmascriptExports};
 use crate::{next_config::NextConfig, util::load_next_js_template};
 
 #[turbo_tasks::function]
-pub async fn middleware_files(page_extensions: Vc<Vec<RcStr>>) -> Result<Vc<Vec<RcStr>>> {
+pub async fn middleware_files(
+    page_extensions: Vc<Vec<RcStr>>,
+    go_routes: Vc<bool>,
+) -> Result<Vc<Vec<RcStr>>> {
     let extensions = page_extensions.await?;
+    // `proxy.go` is only a convention file when Go routes are enabled, so an
+    // unrelated Go file at the project root does not change JavaScript apps.
+    let go_files = if *go_routes.await? {
+        vec![rcstr!("proxy.go"), rcstr!("src/proxy.go")]
+    } else {
+        Vec::new()
+    };
     let files = ["middleware.", "src/middleware.", "proxy.", "src/proxy."]
         .into_iter()
         .flat_map(|f| {
@@ -25,6 +36,7 @@ pub async fn middleware_files(page_extensions: Vc<Vec<RcStr>>) -> Result<Vc<Vec<
                 .map(move |ext| String::from(f) + ext.as_str())
                 .map(RcStr::from)
         })
+        .chain(go_files)
         .collect();
     Ok(Vc::cell(files))
 }
@@ -53,16 +65,21 @@ pub async fn get_middleware_module(
 
         // Check if the module has the required exports
         let has_valid_export = match &*exports {
-            // ESM modules - check for named or default export
-            EcmascriptExports::EsmExports(esm_exports) => {
-                let esm_exports = esm_exports.await?;
-                let has_default = esm_exports.exports.contains_key("default");
-                let expected_named = function_name;
-                let has_named = esm_exports.exports.contains_key(expected_named);
-                has_default || has_named
+            // ESM modules - check for named or default export (including `export * from`)
+            EcmascriptExports::EsmExports(exports) => {
+                let esm_exports = exports.await?;
+                let has_direct = esm_exports.exports.contains_key("default")
+                    || esm_exports.exports.contains_key(function_name);
+                if has_direct || esm_exports.star_exports.is_empty() {
+                    has_direct
+                } else {
+                    let exports = exports.expand_exports(ModuleExportUsageInfo::all()).await?;
+                    exports.exports.contains_key(function_name)
+                        || !exports.dynamic_exports.is_empty()
+                }
             }
             // CommonJS modules are valid (they can have module.exports or exports.default)
-            EcmascriptExports::CommonJs | EcmascriptExports::Value => true,
+            EcmascriptExports::CommonJs(_) | EcmascriptExports::Value => true,
             // DynamicNamespace might be valid for certain module types
             EcmascriptExports::DynamicNamespace => true,
             // None/Unknown likely indicate parsing errors - skip validation
@@ -129,7 +146,7 @@ pub async fn get_middleware_module(
     let module = asset_context
         .process(
             source,
-            ReferenceType::Internal(ResolvedVc::cell(inner_assets)),
+            ReferenceType::Internal(ResolvedVc::cell(inner_assets.into())),
         )
         .module();
 

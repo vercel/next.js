@@ -7,7 +7,6 @@ import {
 import { workUnitAsyncStorage } from '../app-render/work-unit-async-storage.external'
 import { getServerReact, getClientReact } from '../runtime-reacts.external'
 
-// eslint-disable-next-line @typescript-eslint/no-unused-vars -- we may use later and want parity with the HIDDEN_STYLE value
 const DIMMED_STYLE = 'dimmed'
 const HIDDEN_STYLE = 'hidden'
 
@@ -257,12 +256,11 @@ function patchConsoleMethod(methodName: InterceptableConsoleMethod): void {
         }
         // intentional fallthrough
         case 'prerender-legacy':
-        case 'prerender-ppr':
         case 'cache':
         case 'unstable-cache':
         case 'private-cache':
         case 'request':
-        case 'generate-static-params':
+        case 'build-time-generator':
         case undefined:
           if (consoleStore?.dim === true) {
             return applyWithDimming.call(

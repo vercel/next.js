@@ -1,38 +1,30 @@
 import { nextTestSetup, type Playwright } from 'e2e-utils'
-import { check, assertNoConsoleErrors, retry } from 'next-test-utils'
-
-const enableNewScrollHandler =
-  process.env.__NEXT_EXPERIMENTAL_APP_NEW_SCROLL_HANDLER === 'true'
+import { retry } from 'next-test-utils'
+import {
+  getTopScroll,
+  scrollTo,
+  waitForScrollToComplete,
+  registerScrollRegressions,
+} from '../router-autoscroll-utils'
 
 describe('router autoscrolling on navigation', () => {
   const { next, isNextDev } = nextTestSetup({
     files: __dirname,
   })
 
-  const getTopScroll = async (browser: Playwright) =>
-    await browser.eval('document.documentElement.scrollTop')
-
-  const getLeftScroll = async (browser: Playwright) =>
-    await browser.eval('document.documentElement.scrollLeft')
-
-  const waitForScrollToComplete = async (
+  const setScrollPaddingTop = async (
     browser: Playwright,
-    options: { x: number; y: number }
+    scrollPaddingTop: string
   ) => {
-    await retry(async function expectScrolledTo() {
-      const top = await getTopScroll(browser)
-      const left = await getLeftScroll(browser)
-      expect({ top, left }).toEqual({ top: options.y, left: options.x })
-    })
-    await assertNoConsoleErrors(browser)
-  }
+    const rule = `html { scroll-padding-top: ${scrollPaddingTop}; }`
 
-  const scrollTo = async (
-    browser: Playwright,
-    options: { x: number; y: number }
-  ) => {
-    await browser.eval(`window.scrollTo(${options.x}, ${options.y})`)
-    await waitForScrollToComplete(browser, options)
+    // Avoid mutating the root style attribute, which React owns and validates
+    // during client navigations.
+    await browser.eval(`
+      const sheet = new CSSStyleSheet()
+      sheet.replaceSync(${JSON.stringify(rule)})
+      document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet]
+    `)
   }
 
   describe('vertical scroll', () => {
@@ -79,6 +71,29 @@ describe('router autoscrolling on navigation', () => {
 
       await browser.eval(`window.router.push("/10/100/100/1000/page2")`)
       await waitForScrollToComplete(browser, { x: 0, y: 50 })
+    })
+
+    it.each(['100px', '50%'])(
+      'should scroll when the page top is obscured by scroll padding (%s)',
+      async (scrollPaddingTop) => {
+        const browser = await next.browser('/10/100/100/1000/page1')
+
+        await setScrollPaddingTop(browser, scrollPaddingTop)
+        await scrollTo(browser, { x: 0, y: 50 })
+
+        await browser.eval(`window.router.push("/10/100/100/1000/page2")`)
+        await waitForScrollToComplete(browser, { x: 0, y: 0 })
+      }
+    )
+
+    it('should maintain scroll when the page top is below the scroll padding boundary', async () => {
+      const browser = await next.browser('/10/1000/100/1000/page1')
+
+      await setScrollPaddingTop(browser, '100px')
+      await scrollTo(browser, { x: 0, y: 800 })
+
+      await browser.eval(`window.router.push("/10/1000/100/1000/page2")`)
+      await waitForScrollToComplete(browser, { x: 0, y: 800 })
     })
 
     it('should scroll to top of document if possible while giving focus to page', async () => {
@@ -199,94 +214,6 @@ describe('router autoscrolling on navigation', () => {
     })
   })
 
-  describe('bugs', () => {
-    it('Should scroll to the top of the layout when the first child is display none', async () => {
-      const browser = await next.browser('/')
-      await browser.eval('window.scrollTo(0, 500)')
-      await browser
-        .elementByCss('#to-invisible-first-element')
-        .click()
-        .waitForElementByCss('#content-that-is-visible')
-      await check(() => browser.eval('window.scrollY'), 0)
-    })
-
-    it('Should scroll to the top of the layout when the first child is position fixed', async () => {
-      const browser = await next.browser('/')
-      await browser.eval('window.scrollTo(0, 500)')
-      await browser
-        .elementByCss('#to-fixed-first-element')
-        .click()
-        .waitForElementByCss('#content-that-is-visible')
-      await check(() => browser.eval('window.scrollY'), 0)
-    })
-
-    it('Should scroll to the top of the layout when the first child is position sticky', async () => {
-      const browser = await next.browser('/')
-      await browser.eval('window.scrollTo(0, 500)')
-      await browser
-        .elementByCss('#to-sticky-first-element')
-        .click()
-        .waitForElementByCss('#content-that-is-visible')
-      await check(() => browser.eval('window.scrollY'), 0)
-    })
-
-    it('Should apply scroll when loading.js is used', async () => {
-      const browser = await next.browser('/')
-      await browser.eval('window.scrollTo(0, 500)')
-      await browser.elementByCss('#to-loading-scroll').click()
-      await browser.waitForElementByCss('#loading-component')
-      await check(() => browser.eval('window.scrollY'), 0)
-      await browser.waitForElementByCss('#content-that-is-visible')
-      await check(() => browser.eval('window.scrollY'), 0)
-    })
-
-    it('should scroll to top when navigating to same page with different search params', async () => {
-      const browser = await next.browser('/loading-scroll?skipSleep=1')
-
-      await retry(async () => {
-        // scroll to the links at the bottom of the page
-        await browser.eval(`document.getElementById("pages").scrollIntoView()`)
-
-        // grab the current scroll position
-        const scrollY = await browser.eval(`window.scrollY`)
-
-        // sanity check: we should not be scrolled to the top
-        expect(scrollY).not.toBe(0)
-      })
-
-      // click a link
-      await browser.elementByCss("a[href='?page=2&skipSleep=1']").click()
-
-      // assert the new page id has been committed
-      expect(await browser.elementById('current-page').text()).toBe('2')
-
-      await retry(async () => {
-        // we should have scrolled to the top
-        expect(await browser.eval(`window.scrollY`)).toBe(0)
-      })
-    })
-  })
-
-  it('should scroll to top even if React hoists children', async () => {
-    const browser = await next.browser('/')
-
-    // scroll to bottom
-    await browser.eval(
-      `window.scrollTo(0, ${await browser.eval('document.documentElement.scrollHeight')})`
-    )
-    // Just need to scroll by something
-    expect(await getTopScroll(browser)).toBeGreaterThan(0)
-
-    await browser.elementByCss('[href="/hoisted"]').click()
-    expect(
-      await browser.eval('document.documentElement.scrollHeight')
-    ).toBeGreaterThan(0)
-    if (enableNewScrollHandler) {
-      await waitForScrollToComplete(browser, { x: 0, y: 0 })
-    } else {
-      await expect(
-        waitForScrollToComplete(browser, { x: 0, y: 0 })
-      ).rejects.toThrow()
-    }
-  })
+  // Dev runs these separately; start and deploy reuse the existing build.
+  if (!isNextDev) registerScrollRegressions(next)
 })

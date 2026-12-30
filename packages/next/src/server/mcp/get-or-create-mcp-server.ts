@@ -7,6 +7,7 @@ import { registerGetActionByIdTool } from './tools/get-server-action-by-id'
 import { registerGetRoutesTool } from './tools/get-routes'
 import { registerGetCompilationIssuesTool } from './tools/get-compilation-issues'
 import { registerCompileRouteTool } from './tools/compile-route'
+import { registerGetRequestInsightsTool } from './tools/get-request-insights'
 import type { HmrMessageSentToBrowser } from '../dev/hot-reloader-types'
 import type { NextConfigComplete } from '../config-shared'
 import type { Project } from '../../build/swc/types'
@@ -20,6 +21,8 @@ export interface McpServerOptions {
   appDir: string | undefined
   sendHmrMessage: (message: HmrMessageSentToBrowser) => void
   getActiveConnectionCount: () => number
+  /** Compilation errors known to the dev server, independent of any browser session. */
+  getCompilationErrors: () => Promise<unknown[]>
   getDevServerUrl: () => string | undefined
   getTurbopackProject?: () => Project | undefined
   compileRoute?: (opts: {
@@ -48,7 +51,8 @@ export const getOrCreateMcpServer = (options: McpServerOptions) => {
   registerGetErrorsTool(
     mcpServer,
     options.sendHmrMessage,
-    options.getActiveConnectionCount
+    options.getActiveConnectionCount,
+    options.getCompilationErrors
   )
   registerGetPageMetadataTool(
     mcpServer,
@@ -63,6 +67,7 @@ export const getOrCreateMcpServer = (options: McpServerOptions) => {
     pagesDir: options.pagesDir,
     appDir: options.appDir,
   })
+  registerGetRequestInsightsTool(mcpServer)
 
   if (options.getTurbopackProject) {
     registerGetCompilationIssuesTool(mcpServer, options.getTurbopackProject)

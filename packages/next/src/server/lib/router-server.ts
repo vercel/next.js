@@ -9,27 +9,60 @@ import '../require-hook'
 
 import url from 'url'
 import path from 'path'
+import type { IncomingMessage, ServerResponse } from 'http'
+import type { PrerenderManifest } from '../../build'
+import { loadManifest } from '../load-manifest.external'
+import { RouteKind } from '../route-kind'
+import { denormalizePagePath } from '../../shared/lib/page-path/denormalize-page-path'
+import { getResponseCacheOwner, isRouteCacheOwner } from './route-cache-key'
+import { formatHostname } from './format-hostname'
+import { createProductionRouteMatcher } from './router-utils/production-route-matcher'
+import {
+  getServerRequestOrigin,
+  setForwardedHeaders,
+} from './router-utils/request-origin'
 import loadConfig, { type ConfiguredExperimentalFeature } from '../config'
-import { serveStatic } from '../serve-static'
+import { finalizeBundlerFromConfig, getBundlerFromEnv } from '../../lib/bundler'
+import {
+  buildProductionStaticRouteIndex,
+  resolveStaticRouteFile,
+  serveStatic,
+  serveStaticAssetFast,
+  serveStaticRouteFast,
+  STATIC_ROUTE_INVALIDATOR_SYMBOL,
+  type ResolveStaticRouteOptions,
+  type StaticAssetMeta,
+  type StaticRouteInvalidator,
+  type StaticRouteMeta,
+} from '../serve-static'
 import setupDebug from 'next/dist/compiled/debug'
 import * as Log from '../../build/output/log'
+import {
+  isUnhandledRejectionListenerRegistered,
+  registerUnhandledRejectionListener,
+} from '../node-environment-extensions/process-error-handlers'
 import { DecodeError } from '../../shared/lib/utils'
+import { InvalidGoProxyRequestError } from './native-proxy-matcher'
+import { deobfuscateText } from '../../shared/lib/magic-identifier'
 import { findPagesDir } from '../../lib/find-pages-dir'
 import { setupFsCheck } from './router-utils/filesystem'
 import { proxyRequest } from './router-utils/proxy-request'
-import { isAbortError, pipeToNodeResponse } from '../pipe-readable'
+import { isAbortError, streamToNodeResponse } from '../pipe-readable'
 import { getResolveRoutes } from './router-utils/resolve-routes'
 import { addRequestMeta, getRequestMeta } from '../request-meta'
 import { pathHasPrefix } from '../../shared/lib/router/utils/path-has-prefix'
 import { removePathPrefix } from '../../shared/lib/router/utils/remove-path-prefix'
 import setupCompression from 'next/dist/compiled/compression'
+import { releaseCompressionStream } from './release-compression-stream'
 import { signalFromNodeResponse } from '../web/spec-extension/adapters/next-request'
-import { isPostpone } from './router-utils/is-postpone'
+import { isNonHtmlSecFetchDest } from './is-non-html-sec-fetch-dest'
 import { parseUrl as parseUrlUtil } from '../../shared/lib/router/utils/parse-url'
 
 import {
   PHASE_PRODUCTION_SERVER,
+  PRERENDER_MANIFEST,
   PHASE_DEVELOPMENT_SERVER,
+  REQUEST_INSIGHTS_DEV_ENDPOINT,
   UNDERSCORE_NOT_FOUND_ROUTE,
 } from '../../shared/lib/constants'
 import { RedirectStatusCode } from '../../client/components/redirect-status-code'
@@ -45,7 +78,7 @@ import {
   type AppIsrManifestMessage,
 } from '../dev/hot-reloader-types'
 import { normalizedAssetPrefix } from '../../shared/lib/normalized-asset-prefix'
-import { NEXT_PATCH_SYMBOL } from './patch-fetch'
+import { NEXT_PATCH_SYMBOL } from './patch-fetch-symbol'
 import type { ServerInitResult } from './render-server'
 import { filterInternalHeaders } from './server-ipc/utils'
 import { blockCrossSiteDEV } from './router-utils/block-cross-site-dev'
@@ -60,10 +93,63 @@ import {
   isChromeDevtoolsWorkspaceUrl,
 } from './chrome-devtools-workspace'
 import { getNextConfigRuntime, type NextConfigComplete } from '../config-shared'
+import { isCI } from '../ci-info'
+import {
+  completeRequestInsight,
+  getRequestInsightsSnapshot,
+  isRequestInsightsEnabled,
+  recordRequestInsightMatchedRoute,
+  recordRequestInsightSource,
+} from './trace/request-insights'
+import {
+  NEXT_HTML_REQUEST_ID_HEADER,
+  NEXT_REQUEST_ID_HEADER,
+} from '../../client/components/app-router-headers'
+import { nanoid } from 'next/dist/compiled/nanoid'
+import { filterInvalidDevRequestIdHeaders } from './dev-request-id'
+import { resolveRequestInsightsIdentity } from './trace/request-insights-identity'
+import { waitForResponseToFinish } from '../app-render/wait-for-response'
+import { getTracer } from './trace/tracer'
 
 const debug = setupDebug('next:router-server:main')
 const isNextFont = (pathname: string | null) =>
   pathname && /\/media\/[^/]+\.(woff|woff2|eot|ttf|otf)$/.test(pathname)
+
+// ModuleBuildError can cross compiled module boundaries, so constructor
+// identity is not reliable. Check its stable fields and string prefix instead.
+function isModuleBuildError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') {
+    return false
+  }
+
+  const maybeError = error as {
+    code?: unknown
+    constructor?: { name?: unknown }
+    name?: unknown
+  }
+  const errorString = String(error)
+
+  return (
+    maybeError.name === 'ModuleBuildError' ||
+    maybeError.code === 'ModuleBuildError' ||
+    maybeError.constructor?.name === 'ModuleBuildError' ||
+    errorString.startsWith('ModuleBuildError:') ||
+    errorString.startsWith('Error [ModuleBuildError]:')
+  )
+}
+
+function getErrorMessage(error: unknown): string {
+  if (
+    error &&
+    typeof error === 'object' &&
+    'message' in error &&
+    typeof error.message === 'string'
+  ) {
+    return deobfuscateText(error.message)
+  }
+
+  return deobfuscateText(String(error))
+}
 
 export type RenderServer = Pick<
   typeof import('./render-server'),
@@ -79,11 +165,48 @@ export interface LazyRenderServerInstance {
 
 const requestHandlers: Record<string, WorkerRequestHandler> = {}
 
+// IncrementalCache is also bundled into route modules. Share the registrations
+// across those copies, but only retain indexes for the lifetime of their server.
+/** @internal */
+export class StaticRouteRegistry implements StaticRouteInvalidator {
+  readonly indexes = new Set<Map<string, StaticRouteMeta>>()
+
+  onSet(pathname: string) {
+    const normalized = ensureLeadingSlash(pathname)
+    const marker = normalized.indexOf('/$/')
+    const scopedRoutePath = marker !== -1 ? normalized.slice(marker + 2) : null
+    const denormalizedScopedPath =
+      scopedRoutePath !== null ? denormalizePagePath(scopedRoutePath) : null
+    for (const index of this.indexes) {
+      index.delete(normalized)
+      if (normalized === '/index') index.delete('/')
+      if (scopedRoutePath !== null) {
+        index.delete(scopedRoutePath)
+        if (denormalizedScopedPath !== null) {
+          index.delete(denormalizedScopedPath)
+        }
+      }
+    }
+  }
+
+  onRevalidateTag(tags: string | string[]) {
+    const tagList = Array.isArray(tags) ? tags : [tags]
+    for (const index of this.indexes) {
+      for (const [pathname, { cacheTags }] of index) {
+        if (!cacheTags || tagList.some((tag) => cacheTags.has(tag))) {
+          index.delete(pathname)
+        }
+      }
+    }
+  }
+}
+
 export async function initialize(opts: {
   dir: string
   port: number
   dev: boolean
   onDevServerCleanup: ((listener: () => Promise<void>) => void) | undefined
+  onDevServerLockAcquired?: () => void
   server?: import('http').Server
   minimalMode?: boolean
   hostname?: string
@@ -99,6 +222,9 @@ export async function initialize(opts: {
     process.env.NODE_ENV = opts.dev ? 'development' : 'production'
   }
 
+  // Capture the bundler before loading the config
+  const bundlerBeforeConfig = opts.dev ? getBundlerFromEnv() : undefined
+
   let experimentalFeatures: ConfiguredExperimentalFeature[] = []
   const config = await loadConfig(
     opts.dev ? PHASE_DEVELOPMENT_SERVER : PHASE_PRODUCTION_SERVER,
@@ -112,11 +238,24 @@ export async function initialize(opts: {
       },
     }
   )
+  if (bundlerBeforeConfig !== undefined) {
+    finalizeBundlerFromConfig(bundlerBeforeConfig)
+  }
 
   let compress: ReturnType<typeof setupCompression> | undefined
 
   if (config?.compress !== false) {
     compress = setupCompression()
+  }
+
+  function applyCompression(req: IncomingMessage, res: ServerResponse) {
+    if (!compress) return
+    // @ts-expect-error not express req/res
+    compress(req, res, () => {})
+    // On disconnect the middleware never ends its zlib stream.
+    res.once('close', () => {
+      if (!res.writableFinished) releaseCompressionStream(res)
+    })
   }
 
   const fsChecker = await setupFsCheck({
@@ -126,6 +265,7 @@ export async function initialize(opts: {
     minimalMode: opts.minimalMode,
   })
 
+  const { staticAssetIndex } = fsChecker
   const renderServer: LazyRenderServerInstance = {}
 
   let development:
@@ -137,6 +277,7 @@ export async function initialize(opts: {
     | undefined = undefined
 
   let originalFetch = globalThis.fetch
+  let hasVulnerabilityInsight: Promise<boolean> = Promise.resolve(false)
 
   if (opts.dev) {
     const { Telemetry } =
@@ -163,6 +304,79 @@ export async function initialize(opts: {
 
     // In development, it's always the complete config.
     let developmentConfig = config as NextConfigComplete
+
+    // Check only development; production startup does not query advisories.
+    if (
+      developmentConfig.experimental.agentUpgrade === 'security' ||
+      developmentConfig.experimental.agentUpgrade === 'latest' ||
+      developmentConfig.experimental.agentUpgrade === 'experimental-future' ||
+      process.env.__NEXT_AGENT_UPGRADE ||
+      process.env.__NEXT_AGENT_UPGRADE_FORCE_DEVTOOLS_FOR_TESTING === '1'
+    ) {
+      const { nudgeUpgrade, getUpgradeContext, assessUpgrade } =
+        require('../../lib/upgrade/nudge') as typeof import('../../lib/upgrade/nudge')
+      const upgradeContext = getUpgradeContext(developmentConfig)
+      const installedVersion = process.env.__NEXT_VERSION || 'unknown'
+      const policy = upgradeContext.experimental.agentUpgrade
+      const forced = process.env.__NEXT_AGENT_UPGRADE === policy
+      const forceDevToolsForTesting =
+        process.env.__NEXT_AGENT_UPGRADE_FORCE_DEVTOOLS_FOR_TESTING === '1'
+      const assessment: ReturnType<typeof assessUpgrade> =
+        isCI || forceDevToolsForTesting
+          ? Promise.resolve(null)
+          : assessUpgrade(
+              opts.dir,
+              upgradeContext,
+              installedVersion,
+              null,
+              forced
+            )
+      hasVulnerabilityInsight = assessment.then(
+        (result) => result?.kind === 'security' || forceDevToolsForTesting,
+        (error) => {
+          Log.warn(`Could not check the DevTools security insight: ${error}`)
+          return false
+        }
+      )
+      if (process.env.NEXT_PRIVATE_UPGRADE_PROMPT === '1' && process.send) {
+        // The CLI shows the menu; keep serving instead of waiting for it.
+        void Promise.allSettled([assessment]).then(([promptAssessment]) => {
+          if (process.connected) {
+            process.send!({
+              nextUpgradeContext: upgradeContext,
+              telemetryDisabled: process.env.NEXT_TELEMETRY_DISABLED,
+              ...(promptAssessment.status === 'fulfilled'
+                ? { nextUpgradeAssessment: promptAssessment.value }
+                : {}),
+            })
+          }
+        })
+      } else {
+        // CI skips the DevTools assessment, but agents still need the nudge.
+        void nudgeUpgrade(
+          opts.dir,
+          upgradeContext,
+          'dev',
+          null,
+          isCI || forceDevToolsForTesting ? null : assessment,
+          {
+            telemetry,
+            onNudgeId: null,
+          }
+        ).catch((error) => {
+          const { printAndExit } =
+            require('./utils') as typeof import('./utils')
+          const exitCode =
+            error && typeof error === 'object'
+              ? Reflect.get(error, 'exitCode')
+              : undefined
+          printAndExit(
+            error instanceof Error ? error.message : String(error),
+            typeof exitCode === 'number' ? exitCode : 1
+          )
+        })
+      }
+    }
 
     // Resolve the effective serverFastRefresh value.
     // Both default to enabled (true). CLI takes precedence over config.
@@ -199,8 +413,10 @@ export async function initialize(opts: {
         turbo: !!process.env.TURBOPACK,
         port: opts.port,
         onDevServerCleanup: opts.onDevServerCleanup,
+        onDevServerLockAcquired: opts.onDevServerLockAcquired,
         resetFetch,
         serverFastRefresh: effectiveServerFastRefresh,
+        hasVulnerabilityInsight,
       })
     )
 
@@ -210,7 +426,8 @@ export async function initialize(opts: {
       // reference to it.
       (req, res) => {
         return requestHandlers[opts.dir](req, res)
-      }
+      },
+      Boolean(developmentConfig.experimental.requestInsights)
     )
 
     development = {
@@ -219,16 +436,71 @@ export async function initialize(opts: {
       config: developmentConfig,
     }
   }
+  const devMemoryThresholdRestart =
+    development?.config.experimental.devMemoryThresholdRestart !== false
 
   renderServer.instance =
     require('./render-server') as typeof import('./render-server')
 
-  const requestHandlerImpl: WorkerRequestHandler = async (req, res) => {
+  const requestHandlerInner: WorkerRequestHandler = async (req, res) => {
     addRequestMeta(req, 'relativeProjectDir', relativeProjectDir)
+    const assetPrefix = getAssetPrefix()
 
     // internal headers should not be honored by the request handler
     if (!process.env.NEXT_PRIVATE_TEST_HEADERS) {
       filterInternalHeaders(req.headers)
+    }
+
+    if (opts.dev && req.url) {
+      if (config.experimental.requestInsights) {
+        process.env.__NEXT_REQUEST_INSIGHTS = 'true'
+        filterInvalidDevRequestIdHeaders(req.headers)
+        const identity = resolveRequestInsightsIdentity({
+          previousIdentity: getRequestMeta(req, 'requestInsightsIdentity'),
+          requestIdHeader: req.headers[NEXT_REQUEST_ID_HEADER],
+          htmlRequestIdHeader: req.headers[NEXT_HTML_REQUEST_ID_HEADER],
+          url: req.url,
+          createRequestId: nanoid,
+        })
+        addRequestMeta(req, 'requestInsightsIdentity', identity)
+      }
+
+      const urlParts = req.url.split('?', 1)
+      const pathname = removePathPrefix(urlParts[0] || '', config.basePath)
+
+      if (pathname === REQUEST_INSIGHTS_DEV_ENDPOINT) {
+        if (
+          development &&
+          blockCrossSiteDEV(
+            req,
+            res,
+            development.config.allowedDevOrigins,
+            opts.hostname
+          )
+        ) {
+          return
+        }
+
+        res.setHeader('Content-Type', 'application/json; charset=utf-8')
+        res.setHeader('Cache-Control', 'private, no-store')
+        if (
+          !config.experimental.requestInsights &&
+          !isRequestInsightsEnabled()
+        ) {
+          res.statusCode = 404
+          res.end(
+            JSON.stringify({
+              error:
+                'Request Insights is not enabled. Set experimental.requestInsights = true and restart next dev.',
+            })
+          )
+          return
+        }
+
+        res.statusCode = 200
+        res.end(JSON.stringify(getRequestInsightsSnapshot()))
+        return
+      }
     }
 
     if (
@@ -282,10 +554,7 @@ export async function initialize(opts: {
       }
     }
 
-    if (compress) {
-      // @ts-expect-error not express req/res
-      compress(req, res, () => {})
-    }
+    applyCompression(req, res)
     req.on('error', (_err) => {
       // TODO: log socket errors?
     })
@@ -347,14 +616,26 @@ export async function initialize(opts: {
       try {
         const initResult =
           await renderServer?.instance?.initialize(renderServerOpts)
+        let retrying = false
         try {
           await initResult?.requestHandler(req, res)
         } catch (err) {
           if (err instanceof NoFallbackError) {
+            retrying = true
             await handleRequest(handleIndex + 1)
             return
           }
           throw err
+        } finally {
+          // A declined match can be replaced on retry. A 404/500 render, on
+          // the other hand, does not replace the application route we matched.
+          if (!retrying && opts.dev && isRequestInsightsEnabled()) {
+            const route = additionalRequestMeta?.match?.definition.pathname
+            const identity = getRequestMeta(req, 'requestInsightsIdentity')
+            if (route && identity) {
+              recordRequestInsightMatchedRoute(identity.requestId, route)
+            }
+          }
         }
         return
       } catch (e) {
@@ -392,11 +673,8 @@ export async function initialize(opts: {
         // so that the development bundler can find the correct file
         if (config.basePath && pathHasPrefix(origUrl, config.basePath)) {
           req.url = removePathPrefix(origUrl, config.basePath)
-        } else if (
-          config.assetPrefix &&
-          pathHasPrefix(origUrl, config.assetPrefix)
-        ) {
-          req.url = removePathPrefix(origUrl, config.assetPrefix)
+        } else if (assetPrefix && pathHasPrefix(origUrl, assetPrefix)) {
+          req.url = removePathPrefix(origUrl, assetPrefix)
         }
 
         const parsedUrl = parseUrlUtil(req.url || '/')
@@ -438,11 +716,8 @@ export async function initialize(opts: {
 
         if (config.basePath && pathHasPrefix(origUrl, config.basePath)) {
           req.url = removePathPrefix(origUrl, config.basePath)
-        } else if (
-          config.assetPrefix &&
-          pathHasPrefix(origUrl, config.assetPrefix)
-        ) {
-          req.url = removePathPrefix(origUrl, config.assetPrefix)
+        } else if (assetPrefix && pathHasPrefix(origUrl, assetPrefix)) {
+          req.url = removePathPrefix(origUrl, assetPrefix)
         }
 
         if (resHeaders !== null) {
@@ -493,7 +768,7 @@ export async function initialize(opts: {
       // handle middleware body response
       if (bodyStream) {
         res.statusCode = statusCode || 200
-        return await pipeToNodeResponse(bodyStream, res)
+        return await streamToNodeResponse(bodyStream, res)
       }
 
       if (finished && parsedUrl.protocol) {
@@ -527,7 +802,14 @@ export async function initialize(opts: {
           !res.getHeader('cache-control') &&
           matchedOutput.type === 'nextStaticFolder'
         ) {
-          if (opts.dev && !isNextFont(parsedUrl.pathname)) {
+          if (matchedOutput.itemPath.startsWith('/service-worker/')) {
+            res.setHeader('Cache-Control', 'public, max-age=0, must-revalidate')
+            res.setHeader('Service-Worker-Allowed', config.basePath || '/')
+          } else if (opts.dev && !isNextFont(parsedUrl.pathname)) {
+            // Development assets stay revalidatable. `serveStatic` adds an
+            // `ETag`, so the browser sends a conditional request and reuses the
+            // stored body when the server answers `304`. This keeps the browser
+            // from downloading every chunk again on each page load.
             res.setHeader('Cache-Control', 'no-cache, must-revalidate')
           } else {
             res.setHeader(
@@ -545,11 +827,41 @@ export async function initialize(opts: {
         }
 
         try {
-          return await serveStatic(req, res, matchedOutput.itemPath, {
-            root: matchedOutput.itemsRoot,
-            // Ensures that etags are not generated for static files when disabled.
-            etag: config.generateEtags,
-          })
+          if (config.experimental.requestInsights) {
+            const requestInsightsIdentity = getRequestMeta(
+              req,
+              'requestInsightsIdentity'
+            )
+            if (requestInsightsIdentity) {
+              recordRequestInsightSource(requestInsightsIdentity, 'asset')
+            }
+          }
+          const serveFromDisk = () =>
+            serveStatic(req, res, matchedOutput.itemPath, {
+              root: matchedOutput.itemsRoot,
+              etag: config.generateEtags,
+            })
+          if (staticAssetIndex !== undefined) {
+            const lookupKey =
+              matchedOutput.type === 'nextStaticFolder'
+                ? `/_next/static${matchedOutput.itemPath}`
+                : matchedOutput.type === 'publicFolder'
+                  ? matchedOutput.itemPath
+                  : undefined
+            const asset = lookupKey && staticAssetIndex.get(lookupKey)
+            if (lookupKey && asset) {
+              const response = serveStaticAssetFast(req, res, asset, {
+                hasCompression: Boolean(compress),
+                preserveExistingHeaders: true,
+                onErrorFallback: () => {
+                  staticAssetIndex.delete(lookupKey)
+                  return serveFromDisk()
+                },
+              })
+              if (response !== false) return await response
+            }
+          }
+          return await serveFromDisk()
         } catch (err: any) {
           /**
            * Hardcoded every possible error status code that could be thrown by "serveStatic" method
@@ -592,7 +904,7 @@ export async function initialize(opts: {
 
           // normalize non-allowed status codes
           if (!validErrorStatus) {
-            ;(err as any).statusCode = 400
+            err.statusCode = 400
           }
 
           if (typeof err.statusCode === 'number') {
@@ -615,12 +927,41 @@ export async function initialize(opts: {
       if (matchedOutput) {
         invokedOutputs.add(matchedOutput.itemPath)
 
+        // fsChecker preserves compilation errors from its dev ensure step so
+        // the route remains matched. Log the compiler diagnostic, then render
+        // the matched route as a 500 instead of falling through to a 404.
+        if (matchedOutput.error && development) {
+          development.bundler.logErrorWithOriginalStack(
+            matchedOutput.error,
+            matchedOutput.type === 'appFile' ? 'app-dir' : undefined
+          )
+        }
+
         return await invokeRender(
           parsedUrl,
           parsedUrl.pathname || '/',
           handleIndex,
           {
             invokeOutput: matchedOutput.itemPath,
+            ...(matchedOutput.didMatchLocalePrefixedPath
+              ? { didMatchLocalePrefixedPath: true }
+              : undefined),
+            ...(matchedOutput.error
+              ? {
+                  invokeStatus: 500,
+                  invokeError: matchedOutput.error,
+                }
+              : undefined),
+            // fsChecker owns the route match for filesystem requests. Forward
+            // it so BaseServer does not need the removed matcher manager.
+            ...(matchedOutput.route
+              ? {
+                  match: {
+                    definition: matchedOutput.route,
+                    params: matchedOutput.params,
+                  },
+                }
+              : undefined),
           }
         )
       }
@@ -645,10 +986,10 @@ export async function initialize(opts: {
             config.basePath
           )
         }
-        if (config.assetPrefix) {
+        if (assetPrefix) {
           realRequestPathname = removePathPrefix(
             realRequestPathname,
-            config.assetPrefix
+            assetPrefix
           )
         }
         if (config.i18n) {
@@ -661,6 +1002,18 @@ export async function initialize(opts: {
       // For not found static assets, return plain text 404 instead of
       // full HTML 404 pages to save bandwidth.
       if (realRequestPathname.startsWith('/_next/static/')) {
+        res.statusCode = 404
+        res.setHeader('Content-Type', 'text/plain; charset=utf-8')
+        res.end('Not Found')
+        return null
+      }
+
+      // For subresource requests (e.g. images or fonts), return plain text
+      // 404 instead of rendering the not-found route.
+      if (
+        (req.method === 'GET' || req.method === 'HEAD') &&
+        isNonHtmlSecFetchDest(req.headers['sec-fetch-dest'])
+      ) {
         res.statusCode = 404
         res.setHeader('Content-Type', 'text/plain; charset=utf-8')
         res.end('Not Found')
@@ -699,6 +1052,11 @@ export async function initialize(opts: {
     try {
       await handleRequest(0)
     } catch (err) {
+      if (err instanceof InvalidGoProxyRequestError) {
+        res.statusCode = 400
+        res.end('Bad Request')
+        return
+      }
       try {
         let invokePath = '/500'
         let invokeStatus = '500'
@@ -706,6 +1064,10 @@ export async function initialize(opts: {
         if (err instanceof DecodeError) {
           invokePath = '/400'
           invokeStatus = '400'
+        } else if (isModuleBuildError(err)) {
+          // Webpack compilation failures may bubble out of invokeRender. Log
+          // the readable diagnostic without printing the wrapper stack again.
+          Log.error(getErrorMessage(err))
         } else {
           console.error(err)
         }
@@ -720,6 +1082,32 @@ export async function initialize(opts: {
       res.end('Internal Server Error')
     }
   }
+
+  const requestHandlerImpl: WorkerRequestHandler = (req, res) => {
+    if (tryServeProductionRequest) {
+      const response = tryServeProductionRequest(req, res)
+      if (response !== false) return response
+    }
+    if (opts.dev && config.experimental.requestInsights) {
+      return (async () => {
+        try {
+          return await requestHandlerInner(req, res)
+        } finally {
+          const identity = getRequestMeta(req, 'requestInsightsIdentity')
+          if (identity) {
+            void waitForResponseToFinish(res).then(() => {
+              completeRequestInsight(identity)
+            })
+          }
+        }
+      })()
+    }
+    return requestHandlerInner(req, res)
+  }
+
+  let tryServeProductionRequest:
+    | ((req: IncomingMessage, res: ServerResponse) => false | Promise<unknown>)
+    | undefined
 
   let requestHandler: WorkerRequestHandler = requestHandlerImpl
   if (config.experimental.testProxy) {
@@ -757,11 +1145,13 @@ export async function initialize(opts: {
     experimentalFeatures,
     cacheComponents: config.cacheComponents,
     partialPrefetching: config.partialPrefetching,
+    devMemoryThresholdRestart,
   }
   renderServerOpts.serverFields.routerServerHandler = requestHandlerImpl
 
   // pre-initialize workers
   const handlers = await renderServer.instance.initialize(renderServerOpts)
+  const getAssetPrefix = () => handlers.server.getAssetPrefix()
 
   // this must come after initialize of render server since it's
   // using initialized methods
@@ -770,10 +1160,20 @@ export async function initialize(opts: {
   }
   const relativeProjectDir = path.relative(process.cwd(), opts.dir)
 
+  let staticRoutes: Map<string, StaticRouteMeta> | undefined
+
   routerServerGlobal[RouterServerContextSymbol][relativeProjectDir] = {
     nextConfig: getNextConfigRuntime(config),
+    getAssetPrefix,
     hostname: handlers.server.hostname,
-    revalidate: handlers.server.revalidate.bind(handlers.server),
+    revalidate: (revalidateOpts) => {
+      if (staticRoutes) {
+        const target = ensureLeadingSlash(revalidateOpts.urlPath.split('?')[0])
+        staticRoutes.delete(target)
+        if (target === '/index') staticRoutes.delete('/')
+      }
+      return handlers.server.revalidate(revalidateOpts)
+    },
     render404: handlers.server.render404.bind(handlers.server),
     experimentalTestProxy: renderServerOpts.experimentalTestProxy,
     logErrorWithOriginalStack: opts.dev
@@ -789,30 +1189,247 @@ export async function initialize(opts: {
     sendErrorsToBrowser: development?.service?.sendErrorsToBrowser.bind(
       development?.service
     ),
+    isWrappedByNextServer: true,
   }
 
-  const logError = async (
-    type: 'uncaughtException' | 'unhandledRejection',
-    err: Error | undefined
-  ) => {
-    if (isPostpone(err)) {
-      // React postpones that are unhandled might end up logged here but they're
-      // not really errors. They're just part of rendering.
-      return
-    }
-    if (type === 'unhandledRejection') {
-      Log.error('unhandledRejection: ', err)
-    } else if (type === 'uncaughtException') {
-      Log.error('uncaughtException: ', err)
+  // Only bypass resolveRoutes when no routing rule can affect the result.
+  if (
+    !opts.dev &&
+    !opts.minimalMode &&
+    config.useFileSystemPublicRoutes !== false &&
+    !config.i18n &&
+    !config.basePath &&
+    !config.trailingSlash &&
+    !config.experimental.testProxy &&
+    !fsChecker.getMiddlewareMatchers()?.length &&
+    fsChecker.headers.length === 0 &&
+    fsChecker.onMatchHeaders.length === 0 &&
+    fsChecker.rewrites.beforeFiles.length === 0 &&
+    fsChecker.rewrites.afterFiles.length === 0 &&
+    fsChecker.rewrites.fallback.length === 0 &&
+    fsChecker.redirects.every((redirect) => redirect.internal)
+  ) {
+    try {
+      const distDir = path.join(opts.dir, config.distDir)
+      const prerenderManifest = loadManifest<PrerenderManifest>(
+        path.join(distDir, PRERENDER_MANIFEST)
+      )
+      const { invokeRouteModule, onClose } =
+        await handlers.server.getRouterServerHelpers()
+      const matchRoute = createProductionRouteMatcher(fsChecker)
+      const hostname = handlers.server.hostname || opts.hostname || 'localhost'
+      const fetchHostname = formatHostname(hostname)
+      const allowTestHeaders = Boolean(process.env.NEXT_PRIVATE_TEST_HEADERS)
+
+      const deploymentId = config.experimental.runtimeServerDeploymentId
+        ? process.env.NEXT_DEPLOYMENT_ID
+        : config.deploymentId
+      const staticRouteResolveOpts: ResolveStaticRouteOptions = {
+        validateRSCRequestHeaders:
+          config.experimental.validateRSCRequestHeaders !== false,
+        cacheComponents: Boolean(config.cacheComponents),
+        exposeTestingApiInProductionBuild: Boolean(
+          config.experimental.exposeTestingApiInProductionBuild
+        ),
+        htmlLimitedBots: config.htmlLimitedBots,
+      }
+
+      if (
+        config.cacheMaxMemorySize !== 0 &&
+        !config.cacheHandler &&
+        !Object.values(config.cacheHandlers ?? {}).some(Boolean)
+      ) {
+        const index = buildProductionStaticRouteIndex({
+          serverDir: path.join(distDir, 'server'),
+          prerenderRoutes: prerenderManifest.routes,
+          generateEtags: config.generateEtags !== false,
+          poweredByHeader: config.poweredByHeader !== false,
+          cacheComponents: Boolean(config.cacheComponents),
+          deploymentId: deploymentId || undefined,
+        })
+        // A prerendered pathname is only a shortcut for the route that owns
+        // it. Validate once, not on every file hit.
+        for (const pathname of index.keys()) {
+          const match = matchRoute(pathname)
+          if (
+            !match ||
+            !isRouteCacheOwner(
+              pathname,
+              getResponseCacheOwner(match.definition),
+              prerenderManifest.routes[pathname]
+            )
+          ) {
+            index.delete(pathname)
+          }
+        }
+        if (index.size) {
+          staticRoutes = index
+          const shared = globalThis as typeof globalThis & {
+            [STATIC_ROUTE_INVALIDATOR_SYMBOL]?: StaticRouteRegistry
+          }
+          const invalidator = (shared[STATIC_ROUTE_INVALIDATOR_SYMBOL] ??=
+            new StaticRouteRegistry())
+          invalidator.indexes.add(index)
+          onClose(async () => {
+            invalidator.indexes.delete(index)
+          })
+        }
+      }
+
+      function deliveryOptions(
+        req: IncomingMessage,
+        res: ServerResponse,
+        index: Map<string, StaticAssetMeta | StaticRouteMeta>,
+        pathname: string
+      ) {
+        return {
+          hasCompression: Boolean(compress),
+          beforeDeliver: compress
+            ? () => applyCompression(req, res)
+            : undefined,
+          onErrorFallback: () => {
+            index.delete(pathname)
+            return requestHandlerInner(req, res)
+          },
+        }
+      }
+
+      tryServeProductionRequest = (req, res) => {
+        const rawUrl = req.url
+        if (
+          !rawUrl?.startsWith('/') ||
+          rawUrl.includes('..') ||
+          rawUrl.includes('/.') ||
+          rawUrl.includes('\\') ||
+          rawUrl.includes('#') ||
+          rawUrl.includes('\0')
+        ) {
+          return false
+        }
+
+        const queryStart = rawUrl.indexOf('?')
+        const pathname =
+          queryStart === -1 ? rawUrl : rawUrl.slice(0, queryStart)
+        if (
+          pathname === '/index' ||
+          pathname.includes('//') ||
+          (pathname !== '/' && pathname.endsWith('/')) ||
+          (fsChecker.hasLegacyStaticDir && pathname.startsWith('/static/'))
+        ) {
+          return false
+        }
+
+        if (
+          process.env.NEXT_OTEL_PERFORMANCE_PREFIX ||
+          getTracer().isOpenTelemetryEnabled()
+        ) {
+          return false
+        }
+
+        const asset = staticAssetIndex?.get(pathname)
+        if (asset && staticAssetIndex) {
+          return serveStaticAssetFast(
+            req,
+            res,
+            asset,
+            deliveryOptions(req, res, staticAssetIndex, pathname)
+          )
+        }
+        if (pathname.startsWith('/_') || pathname.includes('%')) {
+          return false
+        }
+
+        const prerender = staticRoutes?.get(pathname)
+        if (prerender && staticRoutes) {
+          const staticFile = resolveStaticRouteFile(
+            req,
+            prerender,
+            queryStart === -1 ? undefined : rawUrl.slice(queryStart + 1),
+            staticRouteResolveOpts
+          )
+          if (staticFile) {
+            return serveStaticRouteFast(
+              req,
+              res,
+              staticFile,
+              deliveryOptions(req, res, staticRoutes, pathname)
+            )
+          }
+          // Fall through on a static route mismatch (e.g. RSC 307 redirect,
+          // unknown segment 404, draft mode, or revalidation) without probing
+          // dynamic App Routes below.
+          return false
+        }
+
+        const { headers } = req
+        if (
+          headers['x-nextjs-data'] !== undefined ||
+          headers.rsc !== undefined ||
+          headers['next-action'] !== undefined ||
+          headers['x-middleware-subrequest'] !== undefined ||
+          pathname.includes('[')
+        ) {
+          return false
+        }
+
+        // Choose the winner before deciding whether it can bypass the render
+        // server. A page or an Edge route must still shadow a catch-all handler.
+        const match = matchRoute(pathname)
+        if (!match) return false
+        const { definition, params } = match
+        if (
+          definition.kind !== RouteKind.APP_ROUTE ||
+          !definition.filename.endsWith('.js') ||
+          fsChecker.edgeFunctions.has(definition.page) ||
+          fsChecker.edgeFunctions.has(definition.pathname) ||
+          prerenderManifest.routes[pathname] ||
+          prerenderManifest.routes[definition.pathname] ||
+          prerenderManifest.dynamicRoutes[definition.pathname]
+        ) {
+          return false
+        }
+
+        if (!allowTestHeaders) filterInternalHeaders(headers)
+        applyCompression(req, res)
+        setForwardedHeaders(headers, req, hostname, opts.port)
+        const origin = getServerRequestOrigin(
+          req,
+          { fetchHostname, port: opts.port },
+          config.experimental.trustHostHeader
+        )
+        // `distDir` must be passed like `NextNodeServer` does so relocated
+        // build outputs (e.g. Nx `outputPath`) resolve manifests from runtime.
+        return invokeRouteModule(definition.filename, req, res, {
+          relativeProjectDir,
+          distDir,
+          ...origin,
+          invokePath: pathname,
+          match,
+          params,
+        })
+      }
+    } catch (error) {
+      debug('Unable to initialize direct routing, using resolveRoutes', error)
     }
   }
 
-  process.on('uncaughtException', logError.bind(null, 'uncaughtException'))
-  process.on('unhandledRejection', logError.bind(null, 'unhandledRejection'))
+  const logError = async (err: Error | undefined) => {
+    Log.error('uncaughtException: ', err)
+  }
+
+  process.on('uncaughtException', logError)
+
+  // The render server may run in the same process and have already registered
+  // the unhandled rejection listener, in which case we must not register
+  // another one, to avoid logging unhandled rejections multiple times.
+  if (!isUnhandledRejectionListenerRegistered()) {
+    registerUnhandledRejectionListener()
+  }
 
   const resolveRoutes = getResolveRoutes(
     fsChecker,
     config,
+    getAssetPrefix,
     opts,
     renderServer.instance,
     renderServerOpts,
@@ -841,7 +1458,8 @@ export async function initialize(opts: {
         ) {
           return
         }
-        const { basePath, assetPrefix } = config
+        const { basePath } = config
+        const assetPrefix = getAssetPrefix()
 
         let hmrPrefix = basePath
 
@@ -937,6 +1555,21 @@ export async function initialize(opts: {
     experimentalFeatures,
     cacheComponents: config.cacheComponents,
     partialPrefetching: config.partialPrefetching,
+    mcpServer: development?.config.mcpServer,
     agentRules: config.agentRules,
+    agentFeedback: config.agentFeedback,
+    agentUpgrade: development
+      ? development.config.experimental.agentUpgrade !== false
+      : undefined,
+    devMemoryThresholdRestart,
+    getSwitchyardRouteTable: () => {
+      const { collectSwitchyardRouteTable } =
+        require('./switchyard-route-table') as typeof import('./switchyard-route-table')
+      return collectSwitchyardRouteTable({
+        dir: opts.dir,
+        config,
+        fsChecker,
+      })
+    },
   }
 }

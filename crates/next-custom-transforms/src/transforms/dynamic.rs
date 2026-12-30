@@ -9,12 +9,12 @@ use swc_core::{
     common::{DUMMY_SP, FileName, Span, errors::HANDLER},
     ecma::{
         ast::{
-            ArrayLit, ArrowExpr, BinExpr, BlockStmt, BlockStmtOrExpr, Bool, CallExpr, Callee, Expr,
-            ExprOrSpread, ExprStmt, Id, Ident, IdentName, ImportDecl, ImportNamedSpecifier,
-            ImportSpecifier, KeyValueProp, Lit, ModuleDecl, ModuleItem, ObjectLit, Pass, Prop,
-            PropName, PropOrSpread, Stmt, Str, Tpl, UnaryExpr, UnaryOp, op,
+            ArrayLit, ArrowExpr, ArrowFunctionBody, BinExpr, Bool, CallExpr, Callee, Expr,
+            ExprOrSpread, ExprStmt, FunctionBody, Id, Ident, IdentName, ImportDecl,
+            ImportNamedSpecifier, ImportSpecifier, KeyValueProp, Lit, ModuleDecl, ModuleItem,
+            ObjectLit, Pass, Prop, PropName, PropOrSpread, Stmt, Str, Tpl, UnaryExpr, UnaryOp, op,
         },
-        utils::{ExprFactory, private_ident, quote_ident},
+        utils::{ExprFactory, private_ident, prop_name_eq, quote_ident},
         visit::{VisitMut, VisitMutWith, visit_mut_pass},
     },
     quote,
@@ -22,9 +22,6 @@ use swc_core::{
 
 /// Creates a SWC visitor to transform `next/dynamic` calls to have the
 /// corresponding `loadableGenerated` property.
-///
-/// **NOTE** We do not use `NextDynamicMode::Turbopack` yet. It isn't compatible
-/// with current loadable manifest, which causes hydration errors.
 pub fn next_dynamic(
     is_development: bool,
     is_server_compiler: bool,
@@ -49,9 +46,11 @@ pub fn next_dynamic(
             NextDynamicMode::Turbopack {
                 dynamic_client_transition_name,
                 dynamic_transition_name,
+                elide_pages_ssr_false_loader,
             } => NextDynamicPatcherState::Turbopack {
                 dynamic_client_transition_name,
                 dynamic_transition_name,
+                elide_pages_ssr_false_loader,
                 imports: vec![],
             },
         },
@@ -78,6 +77,9 @@ pub enum NextDynamicMode {
     Turbopack {
         dynamic_client_transition_name: Atom,
         dynamic_transition_name: Atom,
+        /// Do not put a browser-only Pages loader into the SSR graph when Module Federation
+        /// remotes are configured.
+        elide_pages_ssr_false_loader: bool,
     },
 }
 
@@ -104,6 +106,7 @@ enum NextDynamicPatcherState {
     Turbopack {
         dynamic_client_transition_name: Atom,
         dynamic_transition_name: Atom,
+        elide_pages_ssr_false_loader: bool,
         imports: Vec<TurbopackImport>,
     },
 }
@@ -115,6 +118,35 @@ enum TurbopackImport {
         id_ident: Ident,
         specifier: Wtf8Atom,
     },
+}
+
+/// Determine whether the last possible `ssr` assignment is a literal `false`.
+/// A later spread or computed key may override it, so keep the server loader in that case.
+fn has_definite_ssr_false(props: &[PropOrSpread]) -> bool {
+    for prop in props.iter().rev() {
+        let PropOrSpread::Prop(prop) = prop else {
+            return false;
+        };
+        let (key, value) = match &**prop {
+            Prop::KeyValue(prop) => (&prop.key, Some(&*prop.value)),
+            Prop::Getter(prop) => (&prop.key, None),
+            Prop::Setter(prop) => (&prop.key, None),
+            Prop::Method(prop) => (&prop.key, None),
+            Prop::Shorthand(ident) if ident.sym == "ssr" => return false,
+            Prop::Shorthand(_) => continue,
+            Prop::Assign(_) => return false,
+        };
+        if matches!(key, PropName::Computed(_)) {
+            return false;
+        }
+        if prop_name_eq(key, "ssr") {
+            return matches!(
+                value.and_then(Expr::as_lit),
+                Some(Lit::Bool(Bool { value: false, .. }))
+            );
+        }
+    }
+    false
 }
 
 impl VisitMut for NextDynamicPatcher {
@@ -261,6 +293,7 @@ impl VisitMut for NextDynamicPatcher {
             })))];
 
             let mut has_ssr_false = false;
+            let mut definitely_ssr_false = false;
 
             if expr.args.len() == 2
                 && let Expr::Object(ObjectLit {
@@ -275,10 +308,7 @@ impl VisitMut for NextDynamicPatcher {
                             _ => None,
                         },
                         _ => None,
-                    } && let Some(IdentName { sym, span: _ }) = match key {
-                        PropName::Ident(ident) => Some(ident),
-                        _ => None,
-                    } && sym == "ssr"
+                    } && prop_name_eq(key, "ssr")
                         && let Some(Lit::Bool(Bool {
                             value: false,
                             span: _,
@@ -286,6 +316,15 @@ impl VisitMut for NextDynamicPatcher {
                     {
                         has_ssr_false = true
                     }
+                }
+                if matches!(
+                    self.state,
+                    NextDynamicPatcherState::Turbopack {
+                        elide_pages_ssr_false_loader: true,
+                        ..
+                    }
+                ) {
+                    definitely_ssr_false = has_definite_ssr_false(options_props);
                 }
                 props.extend(options_props.iter().cloned());
             }
@@ -331,7 +370,7 @@ impl VisitMut for NextDynamicPatcher {
                         let side_effect_free_loader_arg = Expr::Arrow(ArrowExpr {
                             span: DUMMY_SP,
                             params: vec![],
-                            body: Box::new(BlockStmtOrExpr::BlockStmt(BlockStmt {
+                            body: Box::new(ArrowFunctionBody::FunctionBody(FunctionBody {
                                 span: DUMMY_SP,
                                 stmts: vec![Stmt::Expr(ExprStmt {
                                     span: DUMMY_SP,
@@ -339,7 +378,6 @@ impl VisitMut for NextDynamicPatcher {
                                         &require_resolve_weak_expr,
                                     )),
                                 })],
-                                ..Default::default()
                             })),
                             is_async: true,
                             is_generator: false,
@@ -351,22 +389,31 @@ impl VisitMut for NextDynamicPatcher {
                 }
                 NextDynamicPatcherState::Turbopack {
                     dynamic_transition_name,
+                    elide_pages_ssr_false_loader,
                     ..
                 } => {
-                    // When `ssr: false`
-                    // if it's server components SSR layer
-                    // Transform 1st argument `expr.args[0]` aka the module loader from:
-                    // dynamic(() => import('./client-mod'), { ssr: false }))`
-                    // into:
-                    // dynamic(async () => {}, { ssr: false }))`
-                    if should_skip_ssr_compile {
+                    // Retain the browser module ID above, but don't compile the actual
+                    // loader into a server graph that will only render the loading state:
+                    //
+                    // dynamic(() => import('./client-mod'), { ssr: false })
+                    // becomes dynamic(async () => {}, { ssr: false }).
+                    //
+                    // For Pages with federation remotes, a definitely disabled SSR
+                    // loader must likewise stay out of the server graph: the remote
+                    // exists only in the browser. Don't elide it when a later option
+                    // may override `ssr: false`.
+                    if should_skip_ssr_compile
+                        || (*elide_pages_ssr_false_loader
+                            && definitely_ssr_false
+                            && self.is_server_compiler
+                            && !self.is_react_server_layer)
+                    {
                         let side_effect_free_loader_arg = Expr::Arrow(ArrowExpr {
                             span: DUMMY_SP,
                             params: vec![],
-                            body: Box::new(BlockStmtOrExpr::BlockStmt(BlockStmt {
+                            body: Box::new(ArrowFunctionBody::FunctionBody(FunctionBody {
                                 span: DUMMY_SP,
                                 stmts: vec![],
-                                ..Default::default()
                             })),
                             is_async: true,
                             is_generator: false,
@@ -450,7 +497,7 @@ fn webpack_options(module_id: Expr) -> Vec<PropOrSpread> {
         key: PropName::Ident(IdentName::new(atom!("webpack"), DUMMY_SP)),
         value: Box::new(Expr::Arrow(ArrowExpr {
             params: vec![],
-            body: Box::new(BlockStmtOrExpr::Expr(Box::new(Expr::Array(ArrayLit {
+            body: Box::new(ArrowFunctionBody::Expr(Box::new(Expr::Array(ArrayLit {
                 elems: vec![Some(ExprOrSpread {
                     expr: Box::new(module_id),
                     spread: None,

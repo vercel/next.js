@@ -393,7 +393,8 @@ describe('accumulateMetadata', () => {
             icon: undefined,
             apple: undefined,
             twitter: ['/og/twitter.png'],
-            openGraph: undefined,
+            openGraphImage: undefined,
+            openGraphVideo: undefined,
             manifest: undefined,
           },
         ],
@@ -456,7 +457,8 @@ describe('accumulateMetadata', () => {
             icon: undefined,
             apple: undefined,
             twitter: ['/filebased/twitter.png'],
-            openGraph: ['/filebased/og.png'],
+            openGraphImage: ['/filebased/og.png'],
+            openGraphVideo: undefined,
             manifest: undefined,
           },
         ],
@@ -488,7 +490,8 @@ describe('accumulateMetadata', () => {
             icon: undefined,
             apple: undefined,
             twitter: undefined,
-            openGraph: ['/filebased/og.png'],
+            openGraphImage: ['/filebased/og.png'],
+            openGraphVideo: undefined,
             manifest: undefined,
           },
         ],
@@ -592,6 +595,25 @@ describe('accumulateMetadata', () => {
   })
 
   describe('alternate', () => {
+    it('should preserve a canonical descriptor title', async () => {
+      const metadata = await accumulateMetadata([
+        [
+          {
+            metadataBase: 'https://example.com',
+            alternates: {
+              canonical: { url: '/article', title: 'Article' },
+            },
+          },
+          null,
+        ],
+      ])
+
+      expect(metadata.alternates?.canonical).toEqual({
+        url: 'https://example.com/article',
+        title: 'Article',
+      })
+    })
+
     it('should support string alternate', async () => {
       const metadataItems: MetadataItems = [
         [

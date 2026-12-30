@@ -11,6 +11,7 @@ import type {
   GetServerSideProps,
   GetStaticProps,
 } from '../types'
+import type { RequestMeta } from './request-meta'
 import type { RouteModule } from './route-modules/route-module'
 import type { BuildManifest } from './get-page-files'
 import type { ActionManifest } from '../build/webpack/plugins/flight-client-entry-plugin'
@@ -65,6 +66,7 @@ export type GenericComponentMod = {
     res: ServerResponse,
     ctx: {
       waitUntil?: (prom: Promise<void>) => void
+      requestMeta?: RequestMeta
     }
   ): Promise<void | null>
 }
@@ -142,11 +144,26 @@ export async function evalManifestWithRetries<T extends object>(
   }
 }
 
-async function tryLoadClientReferenceManifest(
-  manifestPath: string,
-  entryName: string,
+/**
+ * Loads the client reference manifest that the bundler emitted for an app page,
+ * or returns undefined if there is none. Both the manifest file and the entry
+ * inside it are addressed by the page with `%5F` decoded back to `_`, so
+ * callers pass the page as-is and this resolves both.
+ */
+export async function loadClientReferenceManifestForPage(
+  distDir: string,
+  page: string,
   attempts?: number
 ): Promise<DeepReadonly<ClientReferenceManifest> | undefined> {
+  const entryName = page.replace(/%5F/g, '_')
+
+  const manifestPath = join(
+    /* turbopackIgnore: true */ distDir,
+    'server',
+    'app',
+    entryName + '_' + CLIENT_REFERENCE_MANIFEST + '.js'
+  )
+
   try {
     const context = await evalManifestWithRetries<{
       __RSC_MANIFEST: { [key: string]: ClientReferenceManifest }
@@ -155,6 +172,14 @@ async function tryLoadClientReferenceManifest(
   } catch (err) {
     return undefined
   }
+}
+
+function loadRouteModule(page: string, distDir: string, isAppPath: boolean) {
+  return getTracer().trace(
+    LoadComponentsSpan.loadRouteModule,
+    { spanName: 'load route module' },
+    () => requirePage(page, distDir, isAppPath)
+  )
 }
 
 async function loadComponentsImpl<
@@ -252,17 +277,9 @@ async function loadComponentsImpl<
             manifestLoadAttempts
           ).catch(() => undefined),
       isAppPath && hasClientManifest
-        ? tryLoadClientReferenceManifest(
-            join(
-              /* turbopackIgnore: true */ distDir,
-              'server',
-              'app',
-              page.replace(/%5F/g, '_') +
-                '_' +
-                CLIENT_REFERENCE_MANIFEST +
-                '.js'
-            ),
-            page.replace(/%5F/g, '_'),
+        ? loadClientReferenceManifestForPage(
+            distDir,
+            page,
             manifestLoadAttempts
           )
         : undefined,
@@ -298,7 +315,7 @@ async function loadComponentsImpl<
       })
     }
 
-    const ComponentMod = await requirePage(page, distDir, isAppPath)
+    const ComponentMod = await loadRouteModule(page, distDir, isAppPath)
 
     const Component = interopDefault(ComponentMod)
     const Document = interopDefault(DocumentMod)
@@ -327,7 +344,7 @@ async function loadComponentsImpl<
       routeModule,
     }
   } else {
-    const ComponentMod = await requirePage(page, distDir, isAppPath)
+    const ComponentMod = await loadRouteModule(page, distDir, isAppPath)
 
     const Component = interopDefault(ComponentMod)
     const Document = interopDefault(DocumentMod)
@@ -348,6 +365,8 @@ async function loadComponentsImpl<
       isAppPath,
       page,
       routeModule,
+      // TODO(as-any): pre-existing cast, not yet reviewed
+      // eslint-disable-next-line @next/internal/no-as-any
     } as any // temporary `as any` to make TypeScript not fail so that the tests will run on the PR.
   }
 }

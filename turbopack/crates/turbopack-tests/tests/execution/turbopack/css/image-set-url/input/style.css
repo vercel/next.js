@@ -1,0 +1,11 @@
+.image-set-url {
+  background-image: image-set(url('./image.png') type('image/png'));
+}
+
+.image-set-string {
+  background-image: image-set('image.png' 1x, './image.png' 2x);
+}
+
+.webkit-image-set {
+  background-image: -webkit-image-set(url(image.png) 1x);
+}

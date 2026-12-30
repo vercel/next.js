@@ -12,9 +12,10 @@
 //! 1. **`create_graph`** — for each chunk group, the ordered list of CSS modules is converted into
 //!    pairwise "later depends on earlier" edges in a directed weighted graph. Edge weights
 //!    accumulate when the same `(from, to)` pair occurs in multiple groups.
-//! 2. **`make_acyclic`** — co-occurrence almost always produces cycles. Each multi-node SCC has its
-//!    lowest-weight edge cut until the graph is a DAG. Heavy edges represent strong co-occurrence
-//!    and are preserved.
+//! 2. **`make_acyclic`** — co-occurrence almost always produces cycles. Each multi-node SCC is
+//!    ordered with a weighted feedback-arc heuristic, refined with bounded insertion moves, then
+//!    all backward edges are removed in one pass. The heuristic preferentially preserves heavy
+//!    edges that represent strong co-occurrence.
 //! 3. **`linearize`** — Kahn-style topological sort with a tie-break: when several dependents
 //!    become unblocked at once, the heaviest edge wins (and insertion order breaks ties among equal
 //!    weights). This places strongly co-occurring modules adjacent in the global order.
@@ -28,9 +29,9 @@
 //!
 //! ```text
 //! cost_per_group(chunk, group)
-//!   = chunk_size
-//!   + (chunk_size / group_total_size) * module_factor_cost
-//!   + request_cost
+//!   = chunk_group_weight * (chunk_size + request_cost)
+//!
+//! chunk_group_weight = group_total_size ^ (-weight_distribution)
 //! ```
 //!
 //! where `chunk_size` is the sum of module byte sizes in the chunk and `group_total_size` is the
@@ -40,11 +41,13 @@
 //! `request_cost` (in bytes — same unit as module sizes) charges for every CSS request a chunk
 //! group makes. Larger values bias toward fewer, larger shared chunks.
 //!
-//! `module_factor_cost` controls how much the algorithm cares about small chunk groups:
+//! `weight_distribution` controls how a chunk's cost is distributed across the chunk groups that
+//! load it, via the per-group weight `group_total_size ^ (-weight_distribution)`:
 //!
-//! * `0` distributes overshipped bytes evenly across chunk groups.
-//! * Higher values penalize overshipping in small chunk groups proportionally more, so small pages
-//!   ship fewer unrelated styles at the expense of more requests overall.
+//! * `0` weights every chunk group equally (the chunk's bytes/requests are spread evenly).
+//! * Higher values give smaller chunk groups a larger weight, so the algorithm cares proportionally
+//!   more about what it ships to them and overships less to small pages — at the expense of more
+//!   requests overall.
 //!
 //! # Constraints
 //!
@@ -65,7 +68,7 @@ use std::{
 use anyhow::Result;
 use indexmap::map::Entry;
 use petgraph::graph::NodeIndex;
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 use tracing::{Instrument, instrument};
 use turbo_tasks::{FxIndexMap, FxIndexSet, ResolvedVc, TryJoinIterExt, Vc};
 
@@ -116,7 +119,7 @@ pub async fn compute_style_groups_graph(
     module_graph: Vc<ModuleGraph>,
     chunking_context: Vc<Box<dyn ChunkingContext>>,
     request_cost: f32,
-    module_factor_cost: f32,
+    weight_distribution: f32,
     max_chunk_size: u64,
 ) -> Result<Vc<StyleGroups>> {
     // 1. Walk every chunk group post-order and collect, for each group, the ordered list of CSS
@@ -126,7 +129,7 @@ pub async fn compute_style_groups_graph(
         .await?;
 
     if modules_in_order.is_empty() {
-        return Ok(make_style_groups(FxIndexMap::default()));
+        return Ok(make_style_groups(FxHashMap::default()));
     }
 
     // 2. Resolve each module's `ChunkItemWithAsyncModuleInfo` and byte size in parallel.
@@ -138,10 +141,11 @@ pub async fn compute_style_groups_graph(
     let module_style_types: Vec<StyleType> = module_data.iter().map(|m| m.style_type).collect();
 
     // 3. Run the synchronous chunking pipeline.
-    let mut graph = tracing::trace_span!("create_graph")
+    let (mut graph, module_to_groups) = tracing::trace_span!("create_graph")
         .in_scope(|| algorithm::create_graph(&chunk_groups, modules_in_order.len()));
     tracing::trace_span!("make_acyclic").in_scope(|| algorithm::make_acyclic(&mut graph));
-    let global_order = tracing::trace_span!("linearize").in_scope(|| algorithm::linearize(&graph));
+    let global_order = tracing::trace_span!("linearize")
+        .in_scope(|| algorithm::linearize(&graph, &module_to_groups));
     let chunks = tracing::trace_span!("split_into_chunks").in_scope(|| {
         algorithm::split_into_chunks(
             &global_order,
@@ -149,7 +153,7 @@ pub async fn compute_style_groups_graph(
             &module_sizes,
             &module_style_types,
             request_cost,
-            module_factor_cost,
+            weight_distribution,
             max_chunk_size,
         )
     });
@@ -286,11 +290,11 @@ async fn assemble_style_groups(
     chunks: &[(Vec<usize>, Option<f32>)],
     module_data: &[ModuleData],
 ) -> Result<Vc<StyleGroups>> {
-    let mut shared_chunk_items: FxIndexMap<ChunkItemWithAsyncModuleInfo, StyleItemInfo> =
-        FxIndexMap::default();
+    let mut shared_chunk_items: FxHashMap<ChunkItemWithAsyncModuleInfo, StyleItemInfo> =
+        FxHashMap::default();
     let mut order_counter: u32 = 0;
     let mut push =
-        |map: &mut FxIndexMap<ChunkItemWithAsyncModuleInfo, StyleItemInfo>,
+        |map: &mut FxHashMap<ChunkItemWithAsyncModuleInfo, StyleItemInfo>,
          chunk_item: ChunkItemWithAsyncModuleInfo,
          batch: Option<ResolvedVc<ChunkItemBatchWithAsyncModuleInfo>>| {
             map.insert(
@@ -347,7 +351,7 @@ async fn collect_chunk_groups(
     module_graph: Vc<ModuleGraph>,
     chunking_context: Vc<Box<dyn ChunkingContext>>,
 ) -> Result<(Vec<Vec<usize>>, Vec<StyleModuleRef>)> {
-    let chunk_group_info = module_graph.chunk_group_info().await?;
+    let all_chunk_groups = module_graph.chunk_group_info().chunk_groups().await?;
     let batches_graph = module_graph
         .module_batches(chunking_context.batching_config())
         .await?;
@@ -360,8 +364,8 @@ async fn collect_chunk_groups(
     let mut next_css_id: usize = 0;
     let mut chunk_groups: Vec<Vec<usize>> = Vec::new();
 
-    for (i, chunk_group) in chunk_group_info.chunk_groups.iter().enumerate() {
-        let ordered_entries = batches_graph.get_ordered_entries(&chunk_group_info, i);
+    for (i, chunk_group) in all_chunk_groups.iter().enumerate() {
+        let ordered_entries = batches_graph.get_ordered_entries(chunk_group, i)?;
         let mut entries = Vec::with_capacity(chunk_group.entries_count());
         for entry in ordered_entries {
             entries.push(batches_graph.get_entry_index(entry).await?);
@@ -370,6 +374,8 @@ async fn collect_chunk_groups(
         let mut items_in_postorder = FxIndexSet::default();
         batches_graph.traverse_edges_from_entries_dfs(
             entries.iter().copied(),
+            // TODO this would be wrong with emitted CSS modules
+            None,
             &mut (),
             |parent_info, module, _| {
                 if let Some((_, ModuleBatchesGraphEdge { ty, .. })) = parent_info
@@ -398,7 +404,7 @@ async fn collect_chunk_groups(
         // order.
         let mut ids: Vec<usize> = Vec::new();
         let mut seen: FxHashSet<usize> = FxHashSet::default();
-        let mut handle_module = async |module| -> Result<()> {
+        let mut handle_module = |module| {
             let id_slot = match module_id_map.entry(module) {
                 Entry::Occupied(e) => *e.get(),
                 Entry::Vacant(e) => {
@@ -417,19 +423,18 @@ async fn collect_chunk_groups(
             {
                 ids.push(id);
             }
-            Ok(())
         };
 
         for item in items_in_postorder {
             match item {
                 ModuleOrBatch::Batch(batch) => {
                     for &module in &batch.await?.modules {
-                        handle_module(module).await?;
+                        handle_module(module);
                     }
                 }
                 ModuleOrBatch::Module(module) => {
                     if let Some(chunkable_module) = ResolvedVc::try_downcast(module) {
-                        handle_module(chunkable_module).await?;
+                        handle_module(chunkable_module);
                     }
                 }
                 ModuleOrBatch::None(_) => {}

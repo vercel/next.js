@@ -1,14 +1,6 @@
 // @ts-check
 
-if (process.env.POLYFILL_FETCH) {
-  // @ts-expect-error
-  global.fetch = require('node-fetch').default
-  // @ts-expect-error
-  global.Request = require('node-fetch').Request
-  // @ts-expect-error
-  global.Headers = require('node-fetch').Headers
-}
-
+const { once } = require('events')
 const { readFileSync } = require('fs')
 
 /** @type {import('next').default} */
@@ -17,7 +9,6 @@ const next = require('next')
 
 const { join } = require('path')
 const { parse } = require('url')
-const getPort = require('get-port')
 
 const dev = process.env.NODE_ENV !== 'production'
 const dir = __dirname
@@ -34,8 +25,11 @@ process.on('unhandledRejection', (err) => {
 })
 
 async function main() {
-  const envPort = process.env.PORT ? parseInt(process.env.PORT, 10) : 0
-  const port = envPort > 0 ? envPort : await getPort()
+  // Keep the port bound while Next prepares so another test can't claim it.
+  const server = createServer(httpOptions)
+  server.listen(Number(process.env.PORT || 0))
+  await once(server, 'listening')
+  const { port } = server.address()
   const hostname = 'localhost'
   const protocol = useHttps ? 'https' : 'http'
 
@@ -44,7 +38,7 @@ async function main() {
 
   await app.prepare()
 
-  const server = createServer(httpOptions, async (req, res) => {
+  server.on('request', async (req, res) => {
     if (/\/_next\//.test(req.url)) {
       return handleNextRequests(req, res)
     }
@@ -112,7 +106,11 @@ async function main() {
     if (/legacy-methods\/revalidate/.test(req.url)) {
       try {
         await app.revalidate({ urlPath: '/', headers: {}, opts: {} })
-      } catch {}
+      } catch (err) {
+        res.statusCode = 500
+        res.end(err.stack)
+        return
+      }
       res.end('ok')
       return
     }
@@ -170,9 +168,7 @@ async function main() {
     handleNextRequests(req, res)
   })
 
-  server.listen(port, () => {
-    console.log(`- Local: ${protocol}://${hostname}:${port}`)
-  })
+  console.log(`- Local: ${protocol}://${hostname}:${port}`)
 }
 
 main().catch((err) => {

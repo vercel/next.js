@@ -1,5 +1,5 @@
 import { resolveRoutes } from '../resolve-routes'
-import type { ResolveRoutesParams } from '../types'
+import type { ResolveRoutesParams, Route, RouteHas } from '../types'
 
 // Helper to create a ReadableStream
 function createReadableStream(): ReadableStream {
@@ -564,6 +564,167 @@ describe('resolveRoutes - invokeMiddleware', () => {
     expect(result.resolvedPathname).toBe('/test')
     expect(result.resolvedHeaders?.get('authorization')).toBeNull()
     expect(result.resolvedHeaders?.get('x-request-id')).toBeNull()
+  })
+
+  describe('repeated query values', () => {
+    function createGuardedParams(
+      url: string,
+      middlewareMock: jest.Mock,
+      condition: 'has' | 'missing'
+    ) {
+      return createBaseParams({
+        url: new URL(url),
+        pathnames: ['/api/document'],
+        invokeMiddleware: middlewareMock,
+        routes: {
+          beforeMiddleware: [],
+          middlewareMatchers: [
+            condition === 'has'
+              ? {
+                  sourceRegex: '^/api/document$',
+                  has: [{ type: 'query', key: 'resource', value: 'private' }],
+                }
+              : {
+                  sourceRegex: '^/api/document$',
+                  missing: [
+                    { type: 'query', key: 'resource', value: 'public' },
+                  ],
+                },
+          ],
+          beforeFiles: [],
+          afterFiles: [],
+          dynamicRoutes: [],
+          onMatch: [],
+          fallback: [],
+        },
+      })
+    }
+
+    it('should call invokeMiddleware when the last duplicate value matches a has condition', async () => {
+      const middlewareMock = jest.fn().mockResolvedValue({})
+      await resolveRoutes(
+        createGuardedParams(
+          'https://example.com/api/document?resource=public&resource=private',
+          middlewareMock,
+          'has'
+        )
+      )
+      expect(middlewareMock).toHaveBeenCalledTimes(1)
+    })
+
+    it('should call invokeMiddleware when the first duplicate value matches a has condition', async () => {
+      const middlewareMock = jest.fn().mockResolvedValue({})
+      await resolveRoutes(
+        createGuardedParams(
+          'https://example.com/api/document?resource=private&resource=public',
+          middlewareMock,
+          'has'
+        )
+      )
+      expect(middlewareMock).toHaveBeenCalledTimes(1)
+    })
+
+    it('should skip invokeMiddleware when no duplicate value matches a has condition', async () => {
+      const middlewareMock = jest.fn().mockResolvedValue({})
+      await resolveRoutes(
+        createGuardedParams(
+          'https://example.com/api/document?resource=public&resource=public',
+          middlewareMock,
+          'has'
+        )
+      )
+      expect(middlewareMock).not.toHaveBeenCalled()
+    })
+
+    it('should call invokeMiddleware when a duplicate value does not match a missing condition', async () => {
+      const middlewareMock = jest.fn().mockResolvedValue({})
+      await resolveRoutes(
+        createGuardedParams(
+          'https://example.com/api/document?resource=public&resource=private',
+          middlewareMock,
+          'missing'
+        )
+      )
+      expect(middlewareMock).toHaveBeenCalledTimes(1)
+
+      middlewareMock.mockClear()
+      await resolveRoutes(
+        createGuardedParams(
+          'https://example.com/api/document?resource=private&resource=public',
+          middlewareMock,
+          'missing'
+        )
+      )
+      expect(middlewareMock).toHaveBeenCalledTimes(1)
+    })
+
+    it('should skip invokeMiddleware when every duplicate value matches a missing condition', async () => {
+      const middlewareMock = jest.fn().mockResolvedValue({})
+      await resolveRoutes(
+        createGuardedParams(
+          'https://example.com/api/document?resource=public&resource=public',
+          middlewareMock,
+          'missing'
+        )
+      )
+      expect(middlewareMock).not.toHaveBeenCalled()
+    })
+
+    // A condition without a value, and one whose value also matches an empty
+    // string. The Next.js router's `matchHas` has the same table in
+    // `prepare-destination.test.ts`.
+    describe.each<RouteHas>([
+      { type: 'query', key: 'skip' },
+      { type: 'query', key: 'skip', value: '.*' },
+    ])('empty values count as absent for %j', (condition) => {
+      async function invokesMiddleware(
+        search: string,
+        matcher: Pick<Route, 'has' | 'missing'>
+      ) {
+        const middlewareMock = jest.fn().mockResolvedValue({})
+        await resolveRoutes(
+          createBaseParams({
+            url: new URL(`https://example.com/api/document?${search}`),
+            pathnames: ['/api/document'],
+            invokeMiddleware: middlewareMock,
+            routes: {
+              beforeMiddleware: [],
+              middlewareMatchers: [
+                { sourceRegex: '^/api/document$', ...matcher },
+              ],
+              beforeFiles: [],
+              afterFiles: [],
+              dynamicRoutes: [],
+              onMatch: [],
+              fallback: [],
+            },
+          })
+        )
+        return middlewareMock.mock.calls.length > 0
+      }
+
+      it.each([
+        // query string, `has` matches, `missing` finds the key
+        ['skip=', false, false],
+        ['skip', false, false],
+        ['skip=1', true, true],
+        ['skip=&skip=', false, false],
+        ['skip&skip', false, false],
+        ['skip=&skip=1', true, false],
+        ['skip=1&skip=', true, false],
+        ['skip=1&skip=2', true, true],
+      ])(
+        'in `?%s`: `has` matches is %s, `missing` finds the key is %s',
+        async (search, hasMatches, missingFindsKey) => {
+          expect(await invokesMiddleware(search, { has: [condition] })).toBe(
+            hasMatches
+          )
+          expect(
+            await invokesMiddleware(search, { missing: [condition] })
+          ).toBe(!missingFindsKey)
+        }
+      )
+    })
   })
 })
 

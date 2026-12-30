@@ -1,7 +1,7 @@
 /**
  * @jest-environment jsdom
  */
-/* eslint-disable import/no-extraneous-dependencies -- Not a prod file */
+/* oxlint-disable import-js/no-extraneous-dependencies -- Not a prod file */
 import { act, renderHook } from '@testing-library/react'
 import { useDebouncedValue } from './use-debounced-value'
 

@@ -23,11 +23,7 @@ function getExcludedCases(suite = {}) {
   return new Set([...(suite.failed ?? []), ...(suite.flakey ?? [])])
 }
 
-function getExternalTestsFilterPaths() {
-  const externalTestsFilters =
-    process.env.NEXT_EXTERNAL_TESTS_FILTERS ??
-    DEFAULT_DEPLOY_TESTS_MANIFEST_PATH
-
+function getExternalTestsFilterPaths(externalTestsFilters) {
   const manifestPaths = new Map()
 
   for (const manifestPath of externalTestsFilters.split(',')) {
@@ -49,20 +45,21 @@ function getExternalTestsFilterPaths() {
   return [...manifestPaths.values()]
 }
 
-function getDeployTestsFromManifest(manifest) {
+function getDeployTestsFromManifest(
+  manifest,
+  files = glob.sync('test/e2e/**/*.test.{js,ts,tsx}', {
+    cwd: process.cwd(),
+    ignore: '**/node_modules/**',
+    nodir: true,
+  })
+) {
   const testFilter = getTestFilterFromManifest(manifest)
-  if (!testFilter) {
-    return []
-  }
+  if (!testFilter) return files
 
-  const tests = glob
-    .sync('test/e2e/**/*.test.{js,ts,tsx}', {
-      cwd: process.cwd(),
-      ignore: '**/node_modules/**',
-      nodir: true,
-    })
-    .map((file) => ({ file: normalizePath(file), excludedCases: [] }))
-
+  const tests = files.map((file) => ({
+    file: normalizePath(file),
+    excludedCases: [],
+  }))
   return testFilter(tests).map((test) => test.file)
 }
 
@@ -110,35 +107,30 @@ export function getDeployManifestChangedTests(
 }
 
 /**
- * Detects changed tests files by comparing the current branch with `origin/canary`
+ * Detects changed (see {@link getDiffRevision}) tests files.
  * Returns tests separated by test mode (dev/prod), as well as the corresponding commit hash
  * that the current branch is pointing to
  */
-export default async function getChangedTests() {
+export default async function getChangedTests(
+  externalTestsFilters = process.env.NEXT_EXTERNAL_TESTS_FILTERS ??
+    DEFAULT_DEPLOY_TESTS_MANIFEST_PATH
+) {
   /** @type import('execa').Options */
   const EXECA_OPTS = { shell: true }
 
-  const { branchName, remoteUrl, commitSha, isCanary } = await getGitInfo()
-
-  if (isCanary) {
-    console.log(`Skipping flake detection for canary`)
-    return { devTests: [], prodTests: [], deployTests: [], commitSha }
-  }
+  const { branchName, remoteUrl, commitSha } = await getGitInfo()
 
   const diffRevision = await getDiffRevision()
 
+  // A failed diff must not be mistaken for an empty test matrix.
   const changesResult = await execa(
     `git diff ${diffRevision} --name-only`,
     EXECA_OPTS
-  ).catch((err) => {
-    console.error(err)
-    return { stdout: '', stderr: '' }
-  })
+  )
   console.log(
     {
       branchName,
       remoteUrl,
-      isCanary,
       commitSha,
     },
     `\ngit diff:\n${changesResult.stderr}\n${changesResult.stdout}`
@@ -172,20 +164,21 @@ export default async function getChangedTests() {
     }
   }
 
-  const externalTestsFilterPaths = getExternalTestsFilterPaths()
+  const externalTestsFilterPaths =
+    getExternalTestsFilterPaths(externalTestsFilters)
+  const currentManifest = mergeManifests(
+    await Promise.all(
+      externalTestsFilterPaths.map(async ({ absolutePath }) =>
+        JSON.parse(await fs.readFile(absolutePath, 'utf8'))
+      )
+    )
+  )
 
   if (
     externalTestsFilterPaths.some(({ repoRelativePath }) =>
       changedFiles.includes(repoRelativePath)
     )
   ) {
-    const currentManifest = mergeManifests(
-      await Promise.all(
-        externalTestsFilterPaths.map(async ({ absolutePath }) =>
-          JSON.parse(await fs.readFile(absolutePath, 'utf8'))
-        )
-      )
-    )
     const previousManifest = mergeManifests(
       (
         await Promise.all(
@@ -214,7 +207,8 @@ export default async function getChangedTests() {
   const detectedTests = {
     devTests: [...devTests],
     prodTests: [...prodTests],
-    deployTests: [...deployTests],
+    // Filter before sharding so excluded suites don't get their own runners.
+    deployTests: getDeployTestsFromManifest(currentManifest, [...deployTests]),
   }
 
   console.log('Detected tests:', JSON.stringify(detectedTests, null, 2))

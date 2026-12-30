@@ -5,10 +5,12 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use swc_core::{
     atoms::{Atom, atom},
-    base::SwcComments,
     common::{Mark, SourceMap, comments::Comments},
     ecma::{
-        ast::{ExprStmt, ModuleItem, Pass, Program, Stmt},
+        ast::{
+            ArrowExpr, ArrowFunctionBody, Expr, ExprStmt, Function, Lit, ModuleItem, Pass, Program,
+            Stmt,
+        },
         preset_env::{self, Feature, FeatureOrModule, Targets},
         transforms::{
             base::{
@@ -19,11 +21,12 @@ use swc_core::{
             typescript::{Config, typescript},
         },
         utils::IsDirective,
+        visit::{Visit, VisitWith},
     },
     quote,
 };
 use turbo_rcstr::{RcStr, rcstr};
-use turbo_tasks::{ResolvedVc, Vc};
+use turbo_tasks::{ResolvedVc, TryJoinIterExt, Vc};
 use turbo_tasks_fs::FileSystemPath;
 use turbopack_core::{
     environment::Environment,
@@ -31,7 +34,10 @@ use turbopack_core::{
     source::Source,
 };
 
-use crate::runtime_functions::{TURBOPACK_MODULE, TURBOPACK_REFRESH};
+use crate::{
+    runtime_functions::{TURBOPACK_MODULE, TURBOPACK_REFRESH},
+    swc_comments::MutableComments,
+};
 
 /// Additional options for SWC's preset-env, beyond the browserslist-derived
 /// targets that are already provided by the `Environment`.
@@ -62,8 +68,8 @@ pub struct PresetEnvConfig {
     pub loose: Option<bool>,
 }
 
-#[turbo_tasks::value]
-#[derive(Debug, Clone, Hash)]
+#[turbo_tasks::value(task_input)]
+#[derive(Debug, Clone, Copy, Hash)]
 pub enum EcmascriptInputTransform {
     Plugin(ResolvedVc<TransformPlugin>),
     PresetEnv(ResolvedVc<Environment>, ResolvedVc<PresetEnvConfig>),
@@ -88,12 +94,22 @@ pub enum EcmascriptInputTransform {
         use_define_for_class_fields: bool,
     },
     ReactCompilerRust {
-        compilation_mode: ReactCompilerCompilationMode,
+        options: ReactCompilerTransformOptions,
         target: ReactCompilerTarget,
     },
 }
 
-#[turbo_tasks::value(shared, operation)]
+#[turbo_tasks::value(shared, operation, task_input)]
+#[derive(Default, Debug, Clone, Copy, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReactCompilerTransformOptions {
+    #[serde(default)]
+    pub compilation_mode: ReactCompilerCompilationMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enable_preserve_existing_memoization_guarantees: Option<bool>,
+}
+
+#[turbo_tasks::value(shared, operation, task_input)]
 #[derive(Default, Debug, Clone, Copy, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ReactCompilerCompilationMode {
@@ -114,9 +130,9 @@ impl ReactCompilerCompilationMode {
 }
 
 #[turbo_tasks::value(transparent)]
-pub struct OptionReactCompilerCompilationMode(Option<ReactCompilerCompilationMode>);
+pub struct OptionReactCompilerTransformOptions(Option<ReactCompilerTransformOptions>);
 
-#[turbo_tasks::value(shared, operation)]
+#[turbo_tasks::value(shared, operation, task_input)]
 #[derive(Default, Debug, Clone, Copy, Hash, Serialize, Deserialize)]
 pub enum ReactCompilerTarget {
     #[default]
@@ -146,7 +162,7 @@ pub trait CustomTransformer: Debug {
 /// the turbo_task caching requirements.
 #[turbo_tasks::value(transparent, serialization = "skip", eq = "manual", cell = "new")]
 #[derive(Debug)]
-pub struct TransformPlugin(#[turbo_tasks(trace_ignore)] Box<dyn CustomTransformer + Send + Sync>);
+pub struct TransformPlugin(#[turbo_tasks(unsafe_ignore)] Box<dyn CustomTransformer + Send + Sync>);
 
 #[async_trait]
 impl CustomTransformer for TransformPlugin {
@@ -157,25 +173,33 @@ impl CustomTransformer for TransformPlugin {
 
 #[turbo_tasks::value(transparent)]
 #[derive(Debug, Clone, Hash)]
-pub struct EcmascriptInputTransforms(Vec<EcmascriptInputTransform>);
+pub struct EcmascriptInputTransforms(Box<[EcmascriptInputTransform]>);
 
 #[turbo_tasks::value_impl]
 impl EcmascriptInputTransforms {
     #[turbo_tasks::function]
     pub fn empty() -> Vc<Self> {
-        Vc::cell(Vec::new())
+        Vc::cell(Box::default())
     }
 
+    /// Creates a cell from a list of transforms. Being a task function, equal lists share the same
+    /// cell, so the result can be used as a cache key (e.g. for module identity).
     #[turbo_tasks::function]
-    pub async fn extend(self: Vc<Self>, other: Vc<EcmascriptInputTransforms>) -> Result<Vc<Self>> {
-        let mut transforms = self.owned().await?;
-        transforms.extend(other.owned().await?);
-        Ok(Vc::cell(transforms))
+    pub fn new(transforms: Vec<EcmascriptInputTransform>) -> Vc<Self> {
+        Vc::cell(transforms.into_boxed_slice())
+    }
+
+    /// Concatenates the given transform lists (in order) into a single interned cell.
+    #[turbo_tasks::function]
+    pub async fn concat(parts: Vec<ResolvedVc<Self>>) -> Result<Vc<Self>> {
+        let parts = parts.into_iter().try_join().await?;
+        let transforms = parts.iter().flat_map(|part| part.iter().copied()).collect();
+        Ok(Self::new(transforms))
     }
 }
 
 pub struct TransformContext<'a> {
-    pub comments: &'a SwcComments,
+    pub comments: &'a MutableComments,
     pub top_level_mark: Mark,
     pub unresolved_mark: Mark,
     pub source_map: &'a Arc<SourceMap>,
@@ -397,11 +421,8 @@ impl EcmascriptInputTransform {
 
                 apply_transform(program, helpers, decorators(config))
             }
-            EcmascriptInputTransform::ReactCompilerRust {
-                compilation_mode,
-                target,
-            } => {
-                apply_rust_react_compiler(program, ctx, helpers, *compilation_mode, *target).await?
+            EcmascriptInputTransform::ReactCompilerRust { options, target } => {
+                apply_rust_react_compiler(program, ctx, helpers, *options, *target).await?
             }
             EcmascriptInputTransform::Plugin(transform) => {
                 // We cannot pass helpers to plugins, so we return them as is
@@ -447,16 +468,106 @@ impl Issue for ReactCompilerIssue {
     }
 }
 
+// Keep this in sync with React Compiler's annotation-mode opt-ins. Next.js does not configure
+// `dynamic_gating`, so only the standard `use memo` and legacy `use forget` directives enable a
+// function.
+fn has_react_compiler_opt_in_directive(statements: &[Stmt]) -> bool {
+    for statement in statements {
+        if !statement.directive_continue() {
+            break;
+        }
+
+        let Stmt::Expr(expression) = statement else {
+            continue;
+        };
+        let Expr::Lit(Lit::Str(value)) = &*expression.expr else {
+            continue;
+        };
+        if value
+            .value
+            .as_str()
+            .is_some_and(|value| matches!(value, "use memo" | "use forget"))
+        {
+            return true;
+        }
+    }
+
+    false
+}
+
+#[derive(Default)]
+struct ReactCompilerAnnotationFinder {
+    found: bool,
+}
+
+impl Visit for ReactCompilerAnnotationFinder {
+    fn visit_arrow_expr(&mut self, node: &ArrowExpr) {
+        if self.found {
+            return;
+        }
+        if let ArrowFunctionBody::FunctionBody(body) = &*node.body
+            && has_react_compiler_opt_in_directive(&body.stmts)
+        {
+            self.found = true;
+            return;
+        }
+
+        node.visit_children_with(self);
+    }
+
+    fn visit_function(&mut self, node: &Function) {
+        if self.found {
+            return;
+        }
+        if node
+            .body
+            .as_ref()
+            .is_some_and(|body| has_react_compiler_opt_in_directive(&body.stmts))
+        {
+            self.found = true;
+            return;
+        }
+
+        node.visit_children_with(self);
+    }
+}
+
+fn has_react_compiler_annotation(program: &Program) -> bool {
+    let mut finder = ReactCompilerAnnotationFinder::default();
+    finder.visit_program(program);
+    finder.found
+}
+
+fn should_run_rust_react_compiler(
+    program: &Program,
+    compilation_mode: ReactCompilerCompilationMode,
+) -> bool {
+    match compilation_mode {
+        ReactCompilerCompilationMode::Infer => {
+            swc_ecma_react_compiler::fast_check::is_required(program)
+        }
+        ReactCompilerCompilationMode::Annotation => has_react_compiler_annotation(program),
+        ReactCompilerCompilationMode::All => true,
+    }
+}
+
 async fn apply_rust_react_compiler(
     program: &mut Program,
     ctx: &TransformContext<'_>,
     helpers: HelperData,
-    compilation_mode: ReactCompilerCompilationMode,
+    options: ReactCompilerTransformOptions,
     target: ReactCompilerTarget,
 ) -> Result<HelperData> {
     let Program::Module(_) = program else {
         return Ok(helpers);
     };
+
+    // Avoid invoking the compiler when the selected mode cannot change this module. These checks
+    // run on the SWC AST we already parsed, before converting it to the compiler AST. `All` mode
+    // remains unconditional because every function is eligible.
+    if !should_run_rust_react_compiler(program, options.compilation_mode) {
+        return Ok(helpers);
+    }
 
     let single_threaded_comments =
         crate::swc_comments::swc_comments_to_single_threaded(ctx.comments);
@@ -465,7 +576,7 @@ async fn apply_rust_react_compiler(
         swc_ecma_react_compiler::SourceType::from_program(program),
         ctx.source_text,
         Some(&single_threaded_comments),
-        react_compiler_options(ctx, compilation_mode, target),
+        react_compiler_options(ctx.node_env.as_str(), ctx.file_name_str, options, target),
     );
 
     // TODO: Emit these diagnostics with an Info level once there's a way of adjusting log levels in
@@ -491,18 +602,19 @@ async fn apply_rust_react_compiler(
 }
 
 fn react_compiler_options(
-    ctx: &TransformContext<'_>,
-    compilation_mode: ReactCompilerCompilationMode,
+    node_env: &str,
+    file_name: &str,
+    options: ReactCompilerTransformOptions,
     target: ReactCompilerTarget,
 ) -> react_compiler::entrypoint::plugin_options::PluginOptions {
     use react_compiler::entrypoint::plugin_options::{CompilerTarget, PluginOptions};
 
-    PluginOptions {
+    let mut plugin_options = PluginOptions {
         should_compile: true,
         enable_reanimated: false,
-        is_dev: ctx.node_env != "production",
-        filename: Some(ctx.file_name_str.to_string()),
-        compilation_mode: compilation_mode.as_str().to_string(),
+        is_dev: node_env != "production",
+        filename: Some(file_name.to_string()),
+        compilation_mode: options.compilation_mode.as_str().to_string(),
         panic_threshold: "none".to_string(),
         target: CompilerTarget::Version(target.as_str().to_string()),
         gating: None,
@@ -517,7 +629,17 @@ fn react_compiler_options(
         source_code: None,
         profiling: false,
         debug: false,
+    };
+    if let Some(enable_preserve_existing_memoization_guarantees) =
+        options.enable_preserve_existing_memoization_guarantees
+    {
+        plugin_options
+            .environment
+            .enable_preserve_existing_memoization_guarantees =
+            enable_preserve_existing_memoization_guarantees;
     }
+
+    plugin_options
 }
 
 fn apply_transform(program: &mut Program, helpers: HelperData, op: impl Pass) -> HelperData {
@@ -580,6 +702,164 @@ pub fn remove_directives(program: &mut Program) {
                 })
                 .count();
             script.body.drain(0..directive_count);
+        }
+    }
+}
+
+#[cfg(test)]
+mod react_compiler_tests {
+    use swc_core::{
+        common::{DUMMY_SP, FileName, GLOBALS, SourceMap},
+        ecma::{
+            ast::{EsVersion, Module},
+            parser::{Syntax, TsSyntax, parse_file_as_program},
+        },
+    };
+
+    use super::*;
+
+    #[test]
+    fn preserves_default_environment_without_explicit_option() {
+        let options = react_compiler_options(
+            "production",
+            "input.js",
+            ReactCompilerTransformOptions::default(),
+            ReactCompilerTarget::React19,
+        );
+
+        assert!(
+            options
+                .environment
+                .enable_preserve_existing_memoization_guarantees
+        );
+    }
+
+    #[test]
+    fn forwards_explicit_memoization_preservation_option() {
+        let options = react_compiler_options(
+            "production",
+            "input.js",
+            ReactCompilerTransformOptions {
+                compilation_mode: ReactCompilerCompilationMode::Infer,
+                enable_preserve_existing_memoization_guarantees: Some(false),
+            },
+            ReactCompilerTarget::React19,
+        );
+
+        assert!(
+            !options
+                .environment
+                .enable_preserve_existing_memoization_guarantees
+        );
+    }
+
+    fn parse_program(source: &str) -> Program {
+        GLOBALS.set(&Default::default(), || {
+            let cm = SourceMap::default();
+            let fm = cm.new_source_file(
+                FileName::Custom("test.tsx".into()).into(),
+                source.to_owned(),
+            );
+            let mut errors = Vec::new();
+            let program = parse_file_as_program(
+                &fm,
+                Syntax::Typescript(TsSyntax {
+                    tsx: true,
+                    ..Default::default()
+                }),
+                EsVersion::EsNext,
+                None,
+                &mut errors,
+            )
+            .expect("test fixture should parse");
+            assert!(errors.is_empty(), "test fixture should not recover errors");
+            program
+        })
+    }
+
+    #[test]
+    fn compilation_modes_use_their_respective_fast_checks() {
+        let program = Program::Module(Module {
+            span: DUMMY_SP,
+            body: Vec::new(),
+            shebang: None,
+        });
+
+        for mode in [
+            ReactCompilerCompilationMode::Infer,
+            ReactCompilerCompilationMode::Annotation,
+        ] {
+            assert!(!should_run_rust_react_compiler(&program, mode));
+        }
+        assert!(should_run_rust_react_compiler(
+            &program,
+            ReactCompilerCompilationMode::All,
+        ));
+    }
+
+    #[test]
+    fn infer_mode_uses_upstream_conservative_fast_check() {
+        for source in [
+            "const Button = React.forwardRef((props, ref) => <button ref={ref} />);",
+            "function useCounter() { return React.useState(0); }",
+            "function helper() { 'use memo'; return 1; }",
+        ] {
+            assert!(should_run_rust_react_compiler(
+                &parse_program(source),
+                ReactCompilerCompilationMode::Infer
+            ));
+        }
+
+        for source in [
+            "export const answer = 42;",
+            "const user = getUser();",
+            "function helper() { log(); 'use memo'; }",
+        ] {
+            assert!(!should_run_rust_react_compiler(
+                &parse_program(source),
+                ReactCompilerCompilationMode::Infer
+            ));
+        }
+    }
+
+    #[test]
+    fn annotation_mode_only_runs_for_function_opt_in_directives() {
+        for source in [
+            "function helper() { 'use memo'; return 1; }",
+            "const helper = () => { 'use forget'; return 1; };",
+            "function outer() { function inner() { 'use memo'; return 1; } }",
+        ] {
+            assert!(should_run_rust_react_compiler(
+                &parse_program(source),
+                ReactCompilerCompilationMode::Annotation,
+            ));
+        }
+
+        for source in [
+            "function Component() { return <div />; }",
+            "function useCounter() { return useState(0); }",
+            "function helper() { log(); 'use memo'; }",
+            "'use memo'; export const answer = 42;",
+            "function helper() { 'use memo if(featureFlag)'; return 1; }",
+            "function helper() { 'use no memo'; return 1; }",
+        ] {
+            assert!(!should_run_rust_react_compiler(
+                &parse_program(source),
+                ReactCompilerCompilationMode::Annotation,
+            ));
+        }
+    }
+
+    #[test]
+    fn all_mode_remains_unconditional() {
+        for source in [
+            "export const answer = 42;",
+            "function helper() { return 1; }",
+        ] {
+            assert!(should_run_rust_react_compiler(
+                &parse_program(source),
+                ReactCompilerCompilationMode::All,
+            ));
         }
     }
 }

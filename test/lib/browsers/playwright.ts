@@ -1,9 +1,6 @@
 import fs from 'fs-extra'
 import { debugPrint } from 'next-test-utils'
 import {
-  chromium,
-  webkit,
-  firefox,
   Browser,
   BrowserContext,
   Page,
@@ -15,6 +12,7 @@ import {
   BrowserContextOptions,
 } from 'playwright'
 import path from 'path'
+import { getBrowserLaunch, PROXY_HOST_MAP_ENV_KEY } from './launch'
 
 type EventType = 'request' | 'response'
 
@@ -32,29 +30,65 @@ let websocketFrames: Array<{ payload: string | Buffer }> = []
 
 const tracePlaywright = process.env.TRACE_PLAYWRIGHT
 
+interface BrowserTrace {
+  owner: symbol
+  context: BrowserContext
+  url: string
+}
+
+let activeTrace: BrowserTrace | undefined
+let traceExport: Promise<void> | undefined
+
 const defaultTimeout = process.env.NEXT_E2E_TEST_TIMEOUT
   ? parseInt(process.env.NEXT_E2E_TEST_TIMEOUT, 10)
   : // In development mode, compilation can take longer due to lower CPU
     // availability in GitHub Actions.
     60 * 1000
 
-// loose global to register teardown functions before quitting the browser instance.
-// This is due to `quit` can be called anytime outside of Playwright's lifecycle,
-// which can create corrupted state by terminating the context.
-// [TODO] global `quit` might need to be removed, instead should introduce per-instance teardown
-const pendingTeardown: Array<() => Promise<void>> = []
 export async function quit() {
-  await Promise.all(pendingTeardown.map((fn) => fn()))
-  await context?.close()
-  await browser?.close()
-  context = undefined
-  browser = undefined
+  await finishTracing()
+  // Closing the shared context closes its pages once the trace is exported.
+  try {
+    await context?.close()
+  } finally {
+    context = undefined
+    const closingBrowser = browser
+    browser = undefined
+    await closingBrowser?.close()
+  }
 }
 
-async function teardown(tearDownFn: () => Promise<void>) {
-  pendingTeardown.push(tearDownFn)
-  await tearDownFn()
-  pendingTeardown.splice(pendingTeardown.indexOf(tearDownFn), 1)
+function finishTracing() {
+  if (!traceExport && activeTrace) {
+    traceExport = exportTrace(activeTrace).finally(() => {
+      activeTrace = undefined
+      traceExport = undefined
+    })
+  }
+  return traceExport
+}
+
+async function exportTrace(trace: BrowserTrace) {
+  try {
+    const traceDir = path.join(__dirname, '../../traces')
+    const traceOutputPath = path.join(
+      traceDir,
+      `${path
+        .relative(path.join(__dirname, '../../'), process.env.TEST_FILE_PATH!)
+        .replace(/\//g, '-')}`,
+      ...(process.env.NEXT_TEST_RUN_NUMBER
+        ? [`run-${process.env.NEXT_TEST_RUN_NUMBER}`]
+        : []),
+      `playwright-${encodeURIComponent(trace.url)}-${Date.now()}.zip`
+    )
+
+    await fs.remove(traceOutputPath)
+    await trace.context.tracing.stop({
+      path: traceOutputPath,
+    })
+  } catch (e) {
+    require('console').warn('Failed to teardown playwright tracing', e)
+  }
 }
 
 interface ElementHandleExt extends ElementHandle {
@@ -83,7 +117,7 @@ export type PlaywrightNavigationWaitUntil =
   | 'commit'
 
 export class Playwright<TCurrent = undefined> {
-  private activeTrace?: string
+  private traceOwner?: symbol
   private eventCallbacks: Record<EventType, Set<(...args: any[]) => void>> = {
     request: new Set(),
     response: new Set(),
@@ -93,45 +127,20 @@ export class Playwright<TCurrent = undefined> {
       return
     }
 
-    try {
-      // Clean up if any previous traces are still active
-      await teardown(this.teardownTracing.bind(this))
+    // Save the previous page load's trace first, even if another instance
+    // started it on the shared context. The browser keeps a trace in memory
+    // until it is stopped, so a trace spanning a whole suite grows unbounded.
+    await finishTracing()
 
+    try {
       await context.tracing.start({
         screenshots: true,
         snapshots: true,
         sources: true,
       })
-      this.activeTrace = encodeURIComponent(url)
-    } catch (e) {
-      this.activeTrace = undefined
-    }
-  }
-
-  private async teardownTracing() {
-    if (!this.activeTrace) {
-      return
-    }
-
-    try {
-      const traceDir = path.join(__dirname, '../../traces')
-      const traceOutputPath = path.join(
-        traceDir,
-        `${path
-          .relative(path.join(__dirname, '../../'), process.env.TEST_FILE_PATH!)
-          .replace(/\//g, '-')}`,
-        `playwright-${this.activeTrace}-${Date.now()}.zip`
-      )
-
-      await fs.remove(traceOutputPath)
-      await context!.tracing.stop({
-        path: traceOutputPath,
-      })
-    } catch (e) {
-      require('console').warn('Failed to teardown playwright tracing', e)
-    } finally {
-      this.activeTrace = undefined
-    }
+      this.traceOwner = Symbol()
+      activeTrace = { owner: this.traceOwner, context, url }
+    } catch {}
   }
 
   on(
@@ -170,7 +179,6 @@ export class Playwright<TCurrent = undefined> {
     locale: string,
     javaScriptEnabled: boolean,
     ignoreHTTPSErrors: boolean,
-    headless: boolean,
     userAgent: string | undefined,
     permissions: Permissions
   ) {
@@ -195,7 +203,7 @@ export class Playwright<TCurrent = undefined> {
         contextPermissions !== permissions
       ) {
         // If we have switched from having JS enable/disabled we need to recreate the context.
-        await teardown(this.teardownTracing.bind(this))
+        await finishTracing()
         await context?.close()
         context = await browser.newContext({
           locale,
@@ -211,7 +219,7 @@ export class Playwright<TCurrent = undefined> {
       return
     }
 
-    browser = await this.launchBrowser(browserName, { headless })
+    browser = await this.launchBrowser(browserName)
     context = await browser.newContext({
       locale,
       javaScriptEnabled,
@@ -224,39 +232,63 @@ export class Playwright<TCurrent = undefined> {
   }
 
   async close(): Promise<void> {
-    await teardown(this.teardownTracing.bind(this))
-    await page?.close()
+    const closingPage = page
+    if (activeTrace && activeTrace.owner === this.traceOwner) {
+      await finishTracing()
+    } else if (traceExport) {
+      await traceExport
+    }
+    if (closingPage && !closingPage.isClosed()) {
+      await closingPage.close()
+    }
   }
 
-  async launchBrowser(
-    browserName: string,
-    launchOptions: { headless: boolean }
-  ) {
-    if (browserName === 'safari') {
-      return await webkit.launch(launchOptions)
-    } else if (browserName === 'firefox') {
-      return await firefox.launch({
-        ...launchOptions,
-        firefoxUserPrefs: {
-          // The "fission.webContentIsolationStrategy" pref must be
-          // set to 1 on Firefox due to the bug where a new history
-          // state is pushed on a page reload.
-          // See https://github.com/microsoft/playwright/issues/22640
-          // See https://bugzilla.mozilla.org/show_bug.cgi?id=1832341
-          'fission.webContentIsolationStrategy': 1,
-        },
-      })
-    } else {
-      let launchArgs: string[] = []
-      if (!launchOptions.headless) {
-        launchArgs.push('--auto-open-devtools-for-tabs')
+  async launchBrowser(browserName: string) {
+    // Headless mode is controlled exclusively by the HEADLESS env var. It
+    // can't be a per-test option because the browser is shared: either
+    // launched once per process, or via the shared browser server below.
+    const headless = !!process.env.HEADLESS
+    const { browserType, launchOptions } = getBrowserLaunch(browserName, {
+      headless,
+    })
+
+    // A deploy test can redirect the deployment host to a proxy address inside
+    // this process (`NEXT_TEST_PROXY_IN_PROCESS`). The patched `dns.lookup`
+    // reaches only this process, so the browser needs the same mapping through
+    // a launch argument.
+    const [mappedHostname, mappedAddress] =
+      process.env[PROXY_HOST_MAP_ENV_KEY]?.split('=') ?? []
+    const hostRule =
+      mappedHostname && mappedAddress
+        ? `--host-rules=MAP ${mappedHostname} ${mappedAddress}`
+        : undefined
+
+    if (hostRule) {
+      if (browserType.name() !== 'chromium') {
+        throw new Error(
+          `NEXT_TEST_PROXY_IN_PROCESS redirects the browser with a Chromium launch argument, so it does not support BROWSER_NAME=${browserName}. Use the /etc/hosts mode instead.`
+        )
       }
-      return await chromium.launch({
-        ...launchOptions,
-        args: launchArgs,
-        ignoreDefaultArgs: ['--disable-back-forward-cache'],
-      })
+
+      launchOptions.args = [...(launchOptions.args ?? []), hostRule]
     }
+
+    // `run-tests.js` launches a browser server that's shared across all test
+    // suites. Connect to it if it's available, otherwise (e.g. when running a
+    // test directly via the jest CLI) launch a browser owned by this process.
+    // The shared server is always headless (`run-tests.js` sets HEADLESS=true
+    // for all test suites), so only connect when we're headless too.
+    //
+    // A host mapping forces a browser owned by this process. The shared server
+    // starts before any mapping exists, and `connect` cannot add a launch
+    // argument, so its requests reach the deployment through the production
+    // CDN. The deployment is the same either way, which is why this is easy to
+    // miss: the test passes, and it exercises none of the proxy under test.
+    const wsEndpoint = process.env.NEXT_TEST_BROWSER_WS_ENDPOINT
+    if (wsEndpoint && headless && !hostRule) {
+      return await browserType.connect(wsEndpoint)
+    }
+    return await browserType.launch(launchOptions)
   }
 
   async get(url: string): Promise<void> {

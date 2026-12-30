@@ -25,12 +25,6 @@ module.exports = function (task) {
       )
         return
 
-      const plugins = [
-        ...(file.base.includes('.test.') || file.base.includes('.stories.')
-          ? []
-          : [[path.join(__dirname, 'next_error_code_swc_plugin.wasm'), {}]]),
-      ]
-
       const isClient = serverOrClient === 'client'
       /** @type {import('@swc/core').Options} */
       const swcClientOptions = {
@@ -57,7 +51,6 @@ module.exports = function (task) {
           },
           experimental: {
             keepImportAttributes: esm,
-            plugins,
           },
           transform: {
             react: {
@@ -103,7 +96,6 @@ module.exports = function (task) {
           },
           experimental: {
             keepImportAttributes: esm,
-            plugins,
           },
           transform: {
             react: {
@@ -134,7 +126,10 @@ module.exports = function (task) {
       const options = {
         filename: path.join(file.dir, file.base),
         sourceMaps: true,
-        inlineSourcesContent: true,
+        // Every compiled source is ignore-listed below, and Next.js never
+        // renders code frames for ignore-listed frames. Omit `sourcesContent`
+        // unless `NEXT_DEBUG_INTERNALS=true` (matching next-runtime bundles).
+        inlineSourcesContent: process.env.NEXT_DEBUG_INTERNALS === 'true',
         sourceFileName: path.relative(distFilePath, fullFilePath),
 
         ...swcOptions,
@@ -181,6 +176,14 @@ if ((typeof exports.default === 'function' || (typeof exports.default === 'objec
             return sourceIndex
           }
         )
+        if (process.env.NEXT_DEBUG_INTERNALS !== 'true') {
+          // Keep empty placeholders rather than omitting `sourcesContent` so
+          // Turbopack's `resolve_source_map_sources` skips disk lookups for
+          // unpublished `src/` paths during `next dev`.
+          sourceMapPayload.sourcesContent = sourceMapPayload.sources.map(
+            () => ''
+          )
+        }
 
         // add sourcemap to `files` array
         this._.files.push({

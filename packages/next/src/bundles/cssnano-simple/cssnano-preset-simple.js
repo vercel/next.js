@@ -11,6 +11,6 @@ module.exports = function (opts = {}) {
     { cssDeclarationSorter: { exclude: true }, calc: { exclude: true } },
     opts
   )
-  // eslint-disable-next-line import/no-extraneous-dependencies
+  // oxlint-disable-next-line import-js/no-extraneous-dependencies
   return require('cssnano-preset-default')(options)
 }

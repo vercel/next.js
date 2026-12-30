@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, sync::LazyLock};
+use std::{borrow::Cow, collections::BTreeMap, sync::LazyLock};
 
 use anyhow::{Context, Result};
 use async_trait::async_trait;
@@ -7,15 +7,22 @@ use next_taskless::{EDGE_NODE_EXTERNALS, NODE_EXTERNALS};
 use rustc_hash::FxHashMap;
 use turbo_rcstr::{RcStr, rcstr};
 use turbo_tasks::{FxIndexMap, ResolvedVc, Vc, fxindexmap};
-use turbo_tasks_fs::{FileContent, FileSystem, FileSystemPath, to_sys_path};
+use turbo_tasks_fs::{
+    FileContent, FileSystem, FileSystemPath,
+    glob::{Glob, GlobOptions},
+    to_sys_path,
+};
+use turbopack::module_federation::apply_module_federation_import_map;
 use turbopack_core::{
     asset::AssetContent,
+    ident::AssetIdent,
     issue::{Issue, IssueExt, IssueSeverity, IssueStage, StyledString},
     reference_type::{CommonJsReferenceSubType, ReferenceType},
     resolve::{
-        AliasPattern, ExternalTraced, ExternalType, ResolveAliasMap, ResolveResult, SubpathValue,
+        AliasKey, AliasPattern, AliasTemplate, ExternalTraced, ExternalType,
+        ReplacedSubpathValueResultType, ResolveAliasMap, ResolveResult, SubpathValue,
         node::node_cjs_resolve_options,
-        options::{ConditionValue, ImportMap, ImportMapping, ResolvedMap},
+        options::{ConditionValue, ImportMap, ImportMapping, ResolveOptions, ResolvedMap},
         parse::Request,
         pattern::Pattern,
         resolve,
@@ -27,19 +34,111 @@ use turbopack_node::execution_context::ExecutionContext;
 
 use crate::{
     app_structure::CollectedRootParams,
+    browser_variant_modules::BROWSER_VARIANT_MODULES,
     embed_js::{VIRTUAL_PACKAGE_NAME, next_js_fs},
     mode::NextMode,
     next_client::context::ClientContextType,
     next_config::{NextConfig, OptionFileSystemPath},
     next_edge::unsupported::NextEdgeUnsupportedModuleReplacer,
-    next_font::google::{
-        GOOGLE_FONTS_INTERNAL_PREFIX, NextFontGoogleCssModuleReplacer,
-        NextFontGoogleFontFileReplacer, NextFontGoogleReplacer,
+    next_font::{
+        google::{
+            GOOGLE_FONTS_INTERNAL_PREFIX, NextFontGoogleCssModuleReplacer,
+            NextFontGoogleFontFileReplacer, NextFontGoogleReplacer,
+        },
+        local::{
+            NextFontLocalCssModuleReplacer, NextFontLocalFontFileReplacer, NextFontLocalReplacer,
+        },
     },
     next_root_params::insert_next_root_params_mapping,
     next_server::context::ServerContextType,
+    next_shared::ContextType,
     util::NextRuntime,
 };
+
+async fn insert_module_federation_aliases(
+    import_map: &mut ImportMap,
+    project_path: &FileSystemPath,
+    next_config: Vc<NextConfig>,
+    provider_resolve_options: ResolvedVc<ResolveOptions>,
+) -> Result<()> {
+    let config = next_config
+        .turbopack_module_federation(project_path.clone())
+        .await?;
+    apply_module_federation_import_map(
+        import_map,
+        project_path.clone(),
+        &config,
+        provider_resolve_options,
+    )
+    .await
+}
+
+pub static FEDERATION_SSR_STUB_MODIFIER: RcStr = rcstr!("next-federation-ssr-stub");
+
+async fn insert_module_federation_server_aliases(
+    import_map: &mut ImportMap,
+    project_path: &FileSystemPath,
+    next_config: Vc<NextConfig>,
+    ty: &ServerContextType,
+) -> Result<()> {
+    let config = next_config
+        .turbopack_module_federation(project_path.clone())
+        .await?;
+    if config.remotes.is_empty() {
+        return Ok(());
+    }
+
+    static MESSAGE: RcStr =
+        rcstr!("Module Federation remotes are only supported in browser client code");
+    let mapping = if matches!(
+        ty,
+        ServerContextType::AppSSR { .. } | ServerContextType::Pages { .. }
+    ) {
+        // The SSR graph rejects synchronous edges to this module. A deferred
+        // import can still resolve here, but must not run on the server.
+        let ident = AssetIdent::from_path(
+            project_path.join(".turbopack-module-federation-browser-only.js")?,
+        )
+        .with_modifier(FEDERATION_SSR_STUB_MODIFIER.clone())
+        .into_vc();
+        let source = VirtualSource::new_with_ident(
+            ident,
+            AssetContent::file(
+                FileContent::Content(
+                    format!(
+                        "module.exports = (() => {{ throw new Error({:?}) }})();",
+                        MESSAGE.as_str(),
+                    )
+                    .into(),
+                )
+                .cell(),
+            ),
+        )
+        .to_resolved()
+        .await?;
+        ImportMapping::Direct(ResolveResult::source(ResolvedVc::upcast(source)).resolved_cell())
+    } else {
+        ImportMapping::Error(ResolvedVc::upcast(
+            InvalidImportIssue {
+                title: StyledString::Text(MESSAGE.clone()).resolved_cell(),
+                description: Some(
+                    StyledString::Text(rcstr!(
+                        "Load the remote in browser-only code, for example from a Client \
+                         Component using next/dynamic with ssr: false."
+                    ))
+                    .resolved_cell(),
+                ),
+            }
+            .resolved_cell(),
+        ))
+    }
+    .resolved_cell();
+    for remote in &config.remotes {
+        import_map.insert_exact_alias(remote.request.clone(), mapping);
+        import_map.insert_wildcard_alias(format!("{}/", remote.request), mapping);
+    }
+    Ok(())
+}
 
 // Make sure to not add any external requests here.
 /// Computes the Next-specific client import map.
@@ -50,8 +149,11 @@ pub async fn get_next_client_import_map(
     next_config: Vc<NextConfig>,
     next_mode: Vc<NextMode>,
     execution_context: Vc<ExecutionContext>,
+    provider_resolve_options: Option<ResolvedVc<ResolveOptions>>,
 ) -> Result<Vc<ImportMap>> {
     let mut import_map = ImportMap::empty();
+
+    insert_next_client_esm_aliases(&mut import_map, project_path.clone());
 
     insert_next_shared_aliases(
         &mut import_map,
@@ -59,6 +161,7 @@ pub async fn get_next_client_import_map(
         execution_context,
         next_config,
         next_mode,
+        ContextType::Client(ty.clone()),
         false,
     )
     .await?;
@@ -73,29 +176,21 @@ pub async fn get_next_client_import_map(
     )
     .await?;
 
+    if let Some(options) = provider_resolve_options {
+        insert_module_federation_aliases(&mut import_map, &project_path, next_config, options)
+            .await?;
+    }
+
     match &ty {
         ClientContextType::Pages { .. } => {
-            // Resolve next/error to the ESM entry point so the bundler can
-            // tree-shake the error-boundary dependency chain from Pages
-            // Router bundles that only use the default Error component.
-            insert_exact_alias_or_js(
-                &mut import_map,
-                rcstr!("next/error"),
-                request_to_import_mapping(project_path.clone(), rcstr!("next/dist/api/error")),
-            );
+            // Pages Router `next/*` aliases are handled by `insert_next_client_esm_aliases`.
         }
         ClientContextType::App { app_dir } => {
-            // Keep in sync with file:///./../../../packages/next/src/lib/needs-experimental-react.ts
-            let blocking_ssr = *next_config.enable_blocking_ssr().await?;
-            let taint = *next_config.enable_taint().await?;
-            let transition_indicator = *next_config.enable_transition_indicator().await?;
-            let gesture_transition = *next_config.enable_gesture_transition().await?;
-            let react_channel =
-                if blocking_ssr || taint || transition_indicator || gesture_transition {
-                    "-experimental"
-                } else {
-                    ""
-                };
+            let react_channel = if *next_config.use_react_experimental().await? {
+                "-experimental"
+            } else {
+                ""
+            };
 
             import_map.insert_exact_alias(
                 rcstr!("react"),
@@ -172,7 +267,7 @@ pub async fn get_next_client_import_map(
                 rcstr!("next/head"),
                 request_to_import_mapping(
                     project_path.clone(),
-                    rcstr!("next/dist/client/components/noop-head"),
+                    rcstr!("next/dist/esm/client/components/noop-head"),
                 ),
             );
             insert_exact_alias_or_js(
@@ -180,7 +275,7 @@ pub async fn get_next_client_import_map(
                 rcstr!("next/dynamic"),
                 request_to_import_mapping(
                     project_path.clone(),
-                    rcstr!("next/dist/shared/lib/app-dynamic"),
+                    rcstr!("next/dist/esm/shared/lib/app-dynamic"),
                 ),
             );
             insert_exact_alias_or_js(
@@ -188,7 +283,7 @@ pub async fn get_next_client_import_map(
                 rcstr!("next/link"),
                 request_to_import_mapping(
                     project_path.clone(),
-                    rcstr!("next/dist/client/app-dir/link"),
+                    rcstr!("next/dist/esm/client/app-dir/link"),
                 ),
             );
             insert_exact_alias_or_js(
@@ -196,7 +291,7 @@ pub async fn get_next_client_import_map(
                 rcstr!("next/form"),
                 request_to_import_mapping(
                     project_path.clone(),
-                    rcstr!("next/dist/client/app-dir/form"),
+                    rcstr!("next/dist/esm/client/app-dir/form"),
                 ),
             );
         }
@@ -275,12 +370,18 @@ pub async fn get_next_server_import_map(
 ) -> Result<Vc<ImportMap>> {
     let mut import_map = ImportMap::empty();
 
+    import_map.insert_exact_alias(
+        rcstr!("next/image"),
+        request_to_import_mapping(project_path.clone(), rcstr!("next/dist/api/image")),
+    );
+
     insert_next_shared_aliases(
         &mut import_map,
         project_path.clone(),
         execution_context,
         next_config,
         next_mode,
+        ContextType::Server(ty.clone()),
         false,
     )
     .await?;
@@ -292,6 +393,9 @@ pub async fn get_next_server_import_map(
         [],
     )
     .await?;
+
+    insert_module_federation_server_aliases(&mut import_map, &project_path, next_config, &ty)
+        .await?;
 
     let external = ImportMapping::External(None, ExternalType::CommonJs, ExternalTraced::Traced)
         .resolved_cell();
@@ -426,6 +530,7 @@ pub async fn get_next_edge_import_map(
         execution_context,
         next_config,
         next_mode,
+        ContextType::Server(ty.clone()),
         true,
     )
     .await?;
@@ -439,6 +544,9 @@ pub async fn get_next_edge_import_map(
         [],
     )
     .await?;
+
+    insert_module_federation_server_aliases(&mut import_map, &project_path, next_config, &ty)
+        .await?;
 
     match &ty {
         ServerContextType::Pages { .. }
@@ -559,16 +667,103 @@ async fn insert_unsupported_node_internal_aliases(import_map: &mut ImportMap) ->
     Ok(())
 }
 
-pub fn get_next_client_resolved_map(
-    _context: FileSystemPath,
-    _root: FileSystemPath,
+pub async fn get_next_client_resolved_map(
+    context_path: FileSystemPath,
     _mode: NextMode,
-) -> Vc<ResolvedMap> {
-    let glob_mappings = vec![];
-    ResolvedMap {
+    expose_testing_api: bool,
+    concurrent_router_queue: bool,
+) -> Result<Vc<ResolvedMap>> {
+    // In the browser bundle, swap every module that has a `.browser` sibling (see
+    // BROWSER_VARIANT_MODULES, generated from the filesystem) for that sibling. The default
+    // module holds the full server logic, and bundling it would drag server-only modules
+    // into the client bundle. This is the Turbopack analog of the webpack alias in
+    // `create-compiler-aliases.ts` and is client-only because `get_next_client_resolved_map`
+    // is used only by the client context. Matching is on the resolved file path, so it
+    // intercepts the relative import regardless of which module pulls it in. Not anchored to
+    // any filesystem, so it matches wherever `next` resolves from (node_modules, pnpm store,
+    // monorepo `packages/next`, or an additional root such as a global pnpm virtual store).
+    let mut glob_mappings = Vec::with_capacity(BROWSER_VARIANT_MODULES.len() + 3);
+    for module in BROWSER_VARIANT_MODULES {
+        glob_mappings.push((
+            None,
+            Glob::new(
+                format!("**/next/dist/{{,esm/}}{module}.js").into(),
+                GlobOptions::default(),
+            )
+            .to_resolved()
+            .await?,
+            request_to_import_mapping(
+                context_path.clone(),
+                format!("next/dist/esm/{module}.browser").into(),
+            ),
+        ));
+    }
+
+    // When the Instant Navigation Testing API is disabled (production build
+    // without `experimental.exposeTestingApiInProductionBuild`), swap the
+    // navigation lock implementation for an inert shim so the testing
+    // machinery does not ship in the browser bundle. This mirrors the webpack
+    // alias in `create-compiler-aliases.ts`.
+    if !expose_testing_api {
+        glob_mappings.push((
+            None,
+            Glob::new(
+                rcstr!(
+                    "**/next/dist/{,esm/}client/components/segment-cache/navigation-testing-lock.\
+                     js"
+                ),
+                GlobOptions::default(),
+            )
+            .to_resolved()
+            .await?,
+            request_to_import_mapping(
+                context_path.clone(),
+                rcstr!(
+                    "next/dist/esm/client/components/segment-cache/navigation-testing-lock.\
+                     disabled"
+                ),
+            ),
+        ));
+    }
+
+    // When `experimental.concurrentRouterQueue` is enabled, resolve the
+    // router's forked entry-point modules (the navigator interface and the
+    // callServer action door) to the concurrent implementations. Neither the
+    // interface module nor the sequential implementation is bundled at all.
+    // This mirrors the webpack alias in `create-compiler-aliases.ts`.
+    if concurrent_router_queue {
+        glob_mappings.push((
+            None,
+            Glob::new(
+                rcstr!("**/next/dist/{,esm/}client/components/navigator.js"),
+                GlobOptions::default(),
+            )
+            .to_resolved()
+            .await?,
+            request_to_import_mapping(
+                context_path.clone(),
+                rcstr!("next/dist/esm/client/components/concurrent-router-queue"),
+            ),
+        ));
+        glob_mappings.push((
+            None,
+            Glob::new(
+                rcstr!("**/next/dist/{,esm/}client/app-call-server.js"),
+                GlobOptions::default(),
+            )
+            .to_resolved()
+            .await?,
+            request_to_import_mapping(
+                context_path.clone(),
+                rcstr!("next/dist/esm/client/concurrent-call-server"),
+            ),
+        ));
+    }
+
+    Ok(ResolvedMap {
         by_glob: glob_mappings,
     }
-    .cell()
+    .cell())
 }
 
 static NEXT_ALIASES: LazyLock<[(RcStr, RcStr); 23]> = LazyLock::new(|| {
@@ -784,11 +979,7 @@ async fn apply_vendored_react_aliases_server(
     runtime: NextRuntime,
     next_config: Vc<NextConfig>,
 ) -> Result<()> {
-    let blocking_ssr = *next_config.enable_blocking_ssr().await?;
-    let taint = *next_config.enable_taint().await?;
-    let transition_indicator = *next_config.enable_transition_indicator().await?;
-    let gesture_transition = *next_config.enable_gesture_transition().await?;
-    let react_channel = if blocking_ssr || taint || transition_indicator || gesture_transition {
+    let react_channel = if *next_config.use_react_experimental().await? {
         "-experimental"
     } else {
         ""
@@ -1006,6 +1197,7 @@ async fn insert_next_shared_aliases(
     execution_context: Vc<ExecutionContext>,
     next_config: Vc<NextConfig>,
     next_mode: Vc<NextMode>,
+    ty: ContextType,
     is_runtime_edge: bool,
 ) -> Result<()> {
     let package_root = next_js_fs().root().owned().await?;
@@ -1027,10 +1219,43 @@ async fn insert_next_shared_aliases(
         package_root,
     );
 
-    // NOTE: `@next/font/local` has moved to a BeforeResolve Plugin, so it does not
-    // have ImportMapping replacers here.
-    //
-    // TODO: Add BeforeResolve plugins for `@next/font/google`
+    match ty {
+        ContextType::Client(_)
+        | ContextType::Server(
+            ServerContextType::Pages { .. }
+            | ServerContextType::AppSSR { .. }
+            | ServerContextType::AppRSC { .. },
+        ) => {
+            import_map.insert_alias(
+                AliasPattern::exact(rcstr!("next/font/local/target.css")),
+                ImportMapping::Dynamic(ResolvedVc::upcast(
+                    NextFontLocalReplacer::new(project_path.clone())
+                        .to_resolved()
+                        .await?,
+                ))
+                .resolved_cell(),
+            );
+
+            import_map.insert_alias(
+                AliasPattern::exact(rcstr!(
+                    "@vercel/turbopack-next/internal/font/local/cssmodule.module.css"
+                )),
+                ImportMapping::Dynamic(ResolvedVc::upcast(
+                    NextFontLocalCssModuleReplacer::new().to_resolved().await?,
+                ))
+                .resolved_cell(),
+            );
+
+            import_map.insert_alias(
+                AliasPattern::exact(rcstr!("@vercel/turbopack-next/internal/font/local/font")),
+                ImportMapping::Dynamic(ResolvedVc::upcast(
+                    NextFontLocalFontFileReplacer::new().to_resolved().await?,
+                ))
+                .resolved_cell(),
+            );
+        }
+        _ => {}
+    }
 
     let next_font_google_replacer_mapping = ImportMapping::Dynamic(ResolvedVc::upcast(
         NextFontGoogleReplacer::new(project_path.clone())
@@ -1051,7 +1276,7 @@ async fn insert_next_shared_aliases(
         next_font_google_replacer_mapping,
     );
 
-    let fetch_client = next_config.fetch_client();
+    let fetch_client = next_config.fetch_client(next_mode);
     import_map.insert_alias(
         AliasPattern::exact(rcstr!(
             "@vercel/turbopack-next/internal/font/google/cssmodule.module.css"
@@ -1070,9 +1295,9 @@ async fn insert_next_shared_aliases(
     );
 
     import_map.insert_alias(
-        AliasPattern::exact(GOOGLE_FONTS_INTERNAL_PREFIX),
+        AliasPattern::exact(GOOGLE_FONTS_INTERNAL_PREFIX.clone()),
         ImportMapping::Dynamic(ResolvedVc::upcast(
-            NextFontGoogleFontFileReplacer::new(project_path.clone(), fetch_client)
+            NextFontGoogleFontFileReplacer::new(project_path.clone(), next_mode, fetch_client)
                 .to_resolved()
                 .await?,
         ))
@@ -1121,7 +1346,13 @@ async fn insert_next_shared_aliases(
         rcstr!("private-next-rsc-action-client-wrapper"),
         request_to_import_mapping(
             project_path.clone(),
-            rcstr!("next/dist/build/webpack/loaders/next-flight-loader/action-client-wrapper"),
+            if is_runtime_edge || matches!(ty, ContextType::Client(_)) {
+                rcstr!(
+                    "next/dist/esm/build/webpack/loaders/next-flight-loader/action-client-wrapper"
+                )
+            } else {
+                rcstr!("next/dist/build/webpack/loaders/next-flight-loader/action-client-wrapper")
+            },
         ),
     );
     import_map.insert_exact_alias(
@@ -1166,7 +1397,7 @@ async fn insert_next_shared_aliases(
             request_to_import_mapping(project_path.clone(), loader_file.clone()),
         );
 
-        if is_runtime_edge {
+        if is_runtime_edge || matches!(ty, ContextType::Client(_)) {
             import_map.insert_exact_alias(
                 rcstr!("next/dist/esm/shared/lib/image-loader"),
                 request_to_import_mapping(project_path.clone(), loader_file),
@@ -1283,8 +1514,9 @@ pub async fn try_get_next_package(
         context_directory.clone(),
         ReferenceType::CommonJs(CommonJsReferenceSubType::Undefined),
         Request::parse(Pattern::Constant(rcstr!("next/package.json"))),
-        node_cjs_resolve_options(root.clone()),
-    );
+        node_cjs_resolve_options(),
+    )
+    .await?;
     if let Some(source) = result.await?.first_source() {
         Ok(Vc::cell(Some(source.ident().await?.path.parent())))
     } else {
@@ -1318,31 +1550,35 @@ fn export_value_to_import_mapping(
     conditions: &BTreeMap<RcStr, ConditionValue>,
     project_path: &FileSystemPath,
 ) -> Option<ResolvedVc<ImportMapping>> {
-    let mut result = Vec::new();
-    value.add_results(
+    let alias_key = AliasKey::Exact;
+    let mut results = Vec::new();
+    value.convert().add_results(
+        Cow::Borrowed(""),
+        &alias_key,
         conditions,
         &ConditionValue::Unset,
         &mut FxHashMap::default(),
-        &mut result,
+        &mut results,
     );
-    if result.is_empty() {
-        None
-    } else {
-        Some(if result.len() == 1 {
-            ImportMapping::PrimaryAlternative(result[0].0.into(), Some(project_path.clone()))
-                .resolved_cell()
-        } else {
-            ImportMapping::Alternatives(
-                result
-                    .iter()
-                    .map(|(m, _)| {
-                        ImportMapping::PrimaryAlternative((*m).into(), Some(project_path.clone()))
-                            .resolved_cell()
-                    })
-                    .collect(),
-            )
-            .resolved_cell()
+
+    let mappings: Vec<_> = results
+        .iter()
+        .filter_map(|r| match &r.ty {
+            ReplacedSubpathValueResultType::Path(path) => {
+                let m = path.as_constant_string()?;
+                Some(
+                    ImportMapping::PrimaryAlternative(m.clone(), Some(project_path.clone()))
+                        .resolved_cell(),
+                )
+            }
+            ReplacedSubpathValueResultType::Empty => Some(ImportMapping::Empty.resolved_cell()),
         })
+        .collect();
+
+    match mappings.len() {
+        0 => None,
+        1 => mappings.into_iter().next(),
+        _ => Some(ImportMapping::Alternatives(mappings).resolved_cell()),
     }
 }
 
@@ -1367,6 +1603,58 @@ fn insert_wildcard_alias_map(
     for (pattern, request) in map {
         import_map.insert_wildcard_alias(
             pattern,
+            request_to_import_mapping(project_path.clone(), request),
+        );
+    }
+}
+
+/// Alias public Next.js client API entrypoints (`next/*`) to `next/dist/esm/api/*`
+/// so Turbopack can tree-shake, scope-hoist, and mangle exports without SWC CJS boilerplate.
+/// Direct `next/dist/{api,client,shared,lib,pages}/*` imports are canonicalized by
+/// `NextClientEsmResolvePlugin` (after checking issuer exclusions and file existence), and
+/// CommonJS `require(...)` callers of default-export entrypoints are bridged back to their
+/// default export by the same plugin.
+fn insert_next_client_esm_aliases(import_map: &mut ImportMap, project_path: FileSystemPath) {
+    for (alias, request) in [
+        (rcstr!("next/app"), rcstr!("next/dist/esm/api/app")),
+        (rcstr!("next/client"), rcstr!("next/dist/esm/api/client")),
+        (
+            rcstr!("next/compat/router"),
+            rcstr!("next/dist/esm/api/compat-router"),
+        ),
+        (
+            rcstr!("next/constants"),
+            rcstr!("next/dist/esm/api/constants-client"),
+        ),
+        (
+            rcstr!("next/document"),
+            rcstr!("next/dist/esm/api/document"),
+        ),
+        (rcstr!("next/dynamic"), rcstr!("next/dist/esm/api/dynamic")),
+        (rcstr!("next/error"), rcstr!("next/dist/esm/api/error")),
+        (rcstr!("next/form"), rcstr!("next/dist/esm/api/form")),
+        (rcstr!("next/head"), rcstr!("next/dist/esm/api/head")),
+        (rcstr!("next/image"), rcstr!("next/dist/esm/api/image")),
+        (
+            rcstr!("next/legacy/image"),
+            rcstr!("next/dist/esm/client/legacy/image"),
+        ),
+        (rcstr!("next/link"), rcstr!("next/dist/esm/api/link")),
+        (
+            rcstr!("next/navigation"),
+            rcstr!("next/dist/esm/api/navigation-client"),
+        ),
+        (rcstr!("next/offline"), rcstr!("next/dist/esm/api/offline")),
+        (rcstr!("next/router"), rcstr!("next/dist/esm/api/router")),
+        (rcstr!("next/script"), rcstr!("next/dist/esm/api/script")),
+        (
+            rcstr!("next/web-vitals"),
+            rcstr!("next/dist/esm/api/web-vitals"),
+        ),
+    ] {
+        insert_exact_alias_or_js(
+            import_map,
+            alias,
             request_to_import_mapping(project_path.clone(), request),
         );
     }

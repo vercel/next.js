@@ -1,16 +1,19 @@
 // @ts-check
-const path = require('path')
 const execa = require('execa')
-const fs = require('fs/promises')
 const semver = require('semver')
-const resolveFrom = require('resolve-from')
 const {
   configureGitHubAuth,
   getGitHubToken,
   getGitHubTokenMissingMessage,
   verifyGitHubApiAccess,
 } = require('./release-github-auth')
-const { createGitHubReleaseCommit } = require('./release-github-api')
+const {
+  createGitHubReleaseCommit,
+  createGitHubRelease,
+  updateLtsBranchRefs,
+  deleteReleaseBranchAfterLtsMove,
+} = require('./release-github-api')
+const { readReleaseVersion } = require('./release-version')
 
 const SEMVER_TYPES = ['patch', 'minor', 'major']
 
@@ -23,6 +26,10 @@ const SEMVER_TYPES = ['patch', 'minor', 'major']
  */
 function createMockGitHubRequest() {
   let counter = 0
+  // The SHA last written to each ref, so later reads (e.g. the release branch
+  // tip check before deleting it) see what the dry run would have pushed.
+  /** @type {Map<string, string>} */
+  const refs = new Map()
 
   const formatBody = (body) =>
     JSON.stringify(body, (_key, value) =>
@@ -37,6 +44,34 @@ function createMockGitHubRequest() {
         body ? ` ${formatBody(body)}` : ''
       }`
     )
+
+    // Branch ref lookups: the SHA the dry run wrote to the ref, or a canned
+    // commit SHA (e.g. LTS branch moves).
+    if (method === 'GET' && apiPath.includes('/git/ref/heads/')) {
+      const ref = apiPath.slice(
+        apiPath.indexOf('/git/ref/') + '/git/ref/'.length
+      )
+      return {
+        object: { sha: refs.get(ref) ?? 'f'.repeat(40), type: 'commit' },
+      }
+    }
+
+    // Pull request listings (retargeting before a branch is deleted): none.
+    if (method === 'GET' && /\/pulls\?/.test(apiPath)) {
+      return []
+    }
+
+    if (
+      (method === 'PATCH' || method === 'POST') &&
+      apiPath.includes('/git/refs') &&
+      body?.sha
+    ) {
+      const ref =
+        method === 'POST'
+          ? String(body.ref).replace(/^refs\//, '')
+          : apiPath.slice(apiPath.indexOf('/git/refs/') + '/git/refs/'.length)
+      refs.set(ref, body.sha)
+    }
 
     // One canned shape covers every consumer: `.sha` (blobs/trees/commits) and
     // `.verification.verified` (commits). Ref writes ignore the return value.
@@ -65,7 +100,7 @@ function createMockGitHubRequest() {
 async function computePreviewVersion(canaryVersion) {
   const parsed = semver.parse(canaryVersion)
   if (!parsed) {
-    throw new Error(`Invalid version in lerna.json: ${canaryVersion}`)
+    throw new Error(`Invalid version: ${canaryVersion}`)
   }
   const canaryBase = `${parsed.major}.${parsed.minor}.${parsed.patch}`
 
@@ -147,15 +182,6 @@ async function main() {
       return
     }
 
-    const configStorePath = resolveFrom(
-      path.join(process.cwd(), 'node_modules/release'),
-      'configstore'
-    )
-    const ConfigStore = require(configStorePath)
-
-    const config = new ConfigStore('release')
-    config.set('token', githubToken)
-
     await configureGitHubAuth(githubToken)
     await verifyGitHubApiAccess(
       githubToken,
@@ -164,19 +190,17 @@ async function main() {
     )
   }
 
-  console.log(`Running pnpm release-${releaseType}...`)
+  console.log(`Running release-${releaseType}...`)
 
-  const { version: canaryVersion } = JSON.parse(
-    await fs.readFile(path.join(process.cwd(), 'lerna.json'), 'utf-8')
-  )
+  const canaryVersion = readReleaseVersion()
 
-  // The current branch tip, captured before Lerna creates the release
-  // commit(s). For a preview release this is the base that both the
+  // The current branch tip, captured before the version bump creates the
+  // release commit(s). For a preview release this is the base that both the
   // preview-bump and the revert-to-canary commits are signed on top of.
   const { stdout: baseSha } = await execa('git', ['rev-parse', 'HEAD'])
 
   // Preview cuts ad-hoc from canary use an explicit, computed version rather
-  // than a Lerna prerelease bump (see computePreviewVersion).
+  // than a semver prerelease bump (see computePreviewVersion).
   const previewVersion = isPreview
     ? await computePreviewVersion(canaryVersion)
     : null
@@ -192,32 +216,24 @@ async function main() {
     previewVersion ??
     (isCanary || isReleaseCandidate || isBeta ? preleaseType : semverType)
 
-  const lernaArgs = ['lerna', 'version', versionArg]
+  const versionBumpArgs = ['scripts/version-bump.js', versionArg]
 
   if (isCanary) {
-    lernaArgs.push('--preid', 'canary')
+    versionBumpArgs.push('--preid', 'canary')
   } else if (isReleaseCandidate) {
-    lernaArgs.push('--preid', 'rc')
+    versionBumpArgs.push('--preid', 'rc')
   } else if (isBeta) {
-    lernaArgs.push('--preid', 'beta')
+    versionBumpArgs.push('--preid', 'beta')
   }
 
-  lernaArgs.push('--force-publish', '-y', '--no-push')
-
-  if (dryRun) {
-    // So the dry-run can be exercised outside
-    // of the release branches lerna.json restricts in real publishes.
-    lernaArgs.push('--allow-branch', '**')
-  }
-
-  const child = execa('pnpm', lernaArgs, {
+  const child = execa('node', versionBumpArgs, {
     stdio: 'inherit',
   })
 
   await child
 
   if (isPreview) {
-    // Lerna's bump commit (now HEAD, tagged v<previewVersion>) carries the
+    // The bump commit (now HEAD, tagged v<previewVersion>) carries the
     // preview versions. Add a second commit that restores the canary versions
     // so `canary` keeps advancing its own line; the preview tag still points at
     // the bump commit. Both land in a single push (see
@@ -240,33 +256,53 @@ async function main() {
     ? { baseSha, tagName: `v${previewVersion}` }
     : {}
 
+  // On a dry run, route every GitHub API call through a mock client that logs
+  // instead of hitting the API, so the whole sign/tag/push + release flow is
+  // exercised without creating any remote commits, tags, refs, or releases.
+  const mockRequest = dryRun ? createMockGitHubRequest() : undefined
   if (dryRun) {
-    // Exercise the full sign/tag/push flow with a mock GitHub client that logs
-    // instead of calling the API, so the replay and tagging logic is covered
-    // without creating any remote commits, tags, or refs.
     console.log(
-      'Dry run: creating GitHub-signed release commit(s) with a mock GitHub client (no API calls)'
+      'Dry run: creating GitHub-signed release commit(s) and the GitHub release with a mock GitHub client (no API calls)'
     )
-    await createGitHubReleaseCommit(githubToken, {
-      ...releaseCommitOptions,
-      githubRequest: createMockGitHubRequest(),
-    })
-    console.log('Dry run: skipping GitHub release creation')
-  } else {
-    await createGitHubReleaseCommit(githubToken, releaseCommitOptions)
-
-    if (isCanary || isReleaseCandidate || isBeta || isPreview) {
-      const releaseChild = execa(
-        'pnpm',
-        ['release', '--pre', '--skip-questions', '--show-url'],
-        {
-          stdio: 'inherit',
-        }
-      )
-
-      await releaseChild
-    }
   }
+
+  const {
+    branch,
+    headSha,
+    tagName,
+    sha: signedTagSha,
+  } = await createGitHubReleaseCommit(githubToken, {
+    ...releaseCommitOptions,
+    githubRequest: mockRequest,
+  })
+
+  if (releaseType === 'stable') {
+    const movedLtsBranches = await updateLtsBranchRefs(githubToken, {
+      tagName,
+      tagSha: signedTagSha,
+      githubRequest: mockRequest,
+    })
+
+    // Once an LTS branch carries this release, the release branch it was cut
+    // from (e.g. releases/16-2) is redundant: its open pull requests are
+    // retargeted to that LTS branch and it is deleted, unless its tip moved
+    // past the release. canary, LTS branches and tag-only releases are never
+    // deleted.
+    await deleteReleaseBranchAfterLtsMove(githubToken, {
+      branch,
+      headSha,
+      movedLtsBranches,
+      githubRequest: mockRequest,
+    })
+  }
+
+  // Every release type gets a draft GitHub release. Prereleases are un-drafted
+  // automatically after the npm publish; stable drafts stay drafts until a
+  // maintainer publishes them.
+  await createGitHubRelease(githubToken, {
+    tagName,
+    githubRequest: mockRequest,
+  })
 
   console.log('Release process is finished')
 }

@@ -1,0 +1,8 @@
+diff --git a/package.json b/package.json
+--- a/package.json
++++ b/package.json
+@@ -34,3 +34,3 @@
+     "bin": {
+-        "tsc": "./bin/tsc"
++        "tsc": "./lib/tsc.js"
+     },

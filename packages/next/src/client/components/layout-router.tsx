@@ -1,5 +1,7 @@
 'use client'
 
+import type { RouteTree } from './segment-cache/cache'
+
 import type { CacheNode } from '../../shared/lib/app-router-types'
 import type { LoadingModuleData } from '../../shared/lib/app-router-types'
 import type {
@@ -8,21 +10,22 @@ import type {
   Segment,
 } from '../../shared/lib/app-router-types'
 import type { ErrorComponent } from './error-boundary'
-import type { FocusAndScrollRef } from './router-reducer/router-reducer-types'
+import type { ScrollHandlerRef } from './router-reducer/router-reducer-types'
 
-import React, {
+import type React from 'react'
+import {
   Activity,
-  Fragment,
   useContext,
   use,
   Suspense,
   useDeferredValue,
   useLayoutEffect,
+  useRef,
   type FragmentInstance,
   type JSX,
   type ActivityProps,
 } from 'react'
-import ReactDOM from 'react-dom'
+import { Fragment } from 'react/jsx-runtime'
 import {
   LayoutRouterContext,
   GlobalLayoutRouterContext,
@@ -33,7 +36,11 @@ import { ErrorBoundary } from './error-boundary'
 import { disableSmoothScrollDuringRouteTransition } from '../../shared/lib/router/utils/disable-smooth-scroll'
 import { RedirectBoundary } from './redirect-boundary'
 import { HTTPAccessFallbackBoundary } from './http-access-fallback/error-boundary'
-import { createRouterCacheKey } from './router-reducer/create-router-cache-key'
+import {
+  InstantValidationBoundaryContext,
+  RenderValidationBoundaryAtThisLevel,
+} from './instant-validation/boundary'
+import { createSegmentKey } from './router-reducer/create-segment-key'
 import {
   useRouterBFCache,
   type RouterBFCacheEntry,
@@ -45,69 +52,58 @@ import {
 } from '../../shared/lib/hooks-client-context.shared-runtime'
 import { getParamValueFromCacheKey } from '../route-params'
 import type { Params } from '../../server/request/params'
-import { isDeferredRsc } from './router-reducer/ppr-navigations'
+import { isDeferredRsc } from './render-tree'
 
-const enableNewScrollHandler = process.env.__NEXT_APP_NEW_SCROLL_HANDLER
-
-const __DOM_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE = (
-  ReactDOM as any
-).__DOM_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE
-
-// TODO-APP: Replace with new React API for finding dom nodes without a `ref` when available
-/**
- * Wraps ReactDOM.findDOMNode with additional logic to hide React Strict Mode warning
- */
-function findDOMNode(
-  instance: React.ReactInstance | null | undefined
-): Element | Text | null {
-  // Tree-shake for server bundle
-  if (typeof window === 'undefined') return null
-
-  // __DOM_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE.findDOMNode is null during module init.
-  // We need to lazily reference it.
-  const internal_reactDOMfindDOMNode =
-    __DOM_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE.findDOMNode
-  return internal_reactDOMfindDOMNode(instance)
+const enum ScrollTargetState {
+  NoClientRects,
+  InViewport,
+  OutOfViewport,
 }
 
-const rectProperties = [
-  'bottom',
-  'height',
-  'left',
-  'right',
-  'top',
-  'width',
-  'x',
-  'y',
-] as const
 /**
- * Check if a HTMLElement is hidden or fixed/sticky position
+ * Resolve the root scroll padding used by the viewport check.
+ *
+ * Computed lengths serialize as pixels, but percentages remain relative to
+ * the scrollport. Preserve the existing behavior for values that still
+ * contain unresolved CSS math.
  */
-function shouldSkipElement(element: HTMLElement) {
-  // we ignore fixed or sticky positioned elements since they'll likely pass the "in-viewport" check
-  // and will result in a situation we bail on scroll because of something like a fixed nav,
-  // even though the actual page content is offscreen
-  if (['sticky', 'fixed'].includes(getComputedStyle(element).position)) {
-    return true
+function getScrollPaddingTopInPixels(
+  htmlElement: HTMLElement,
+  viewportHeight: number
+): number {
+  const scrollPaddingTop = getComputedStyle(htmlElement).scrollPaddingTop
+  const value = Number.parseFloat(scrollPaddingTop)
+
+  if (!Number.isFinite(value) || value < 0) {
+    return 0
   }
 
-  // Uses `getBoundingClientRect` to check if the element is hidden instead of `offsetParent`
-  // because `offsetParent` doesn't consider document/body
-  const rect = element.getBoundingClientRect()
-  return rectProperties.every((item) => rect[item] === 0)
+  if (scrollPaddingTop.endsWith('px')) {
+    return value
+  }
+
+  if (scrollPaddingTop.endsWith('%')) {
+    return (value / 100) * viewportHeight
+  }
+
+  return 0
 }
 
 /**
- * Check if the top corner of the HTMLElement is in the viewport.
+ * Check where the top corner of the HTMLElement is relative to the usable
+ * viewport.
+ *
+ * Scroll padding is resolved lazily so an empty Fragment does not trigger a
+ * computed style read. The caller caches the value for the second check.
  */
-function topOfElementInViewport(
+function getScrollTargetState(
   instance: HTMLElement | FragmentInstance,
-  viewportHeight: number
-): boolean {
+  viewportHeight: number,
+  getScrollPaddingTop: () => number
+): ScrollTargetState {
   const rects = instance.getClientRects()
   if (rects.length === 0) {
-    // Just to be explicit.
-    return false
+    return ScrollTargetState.NoClientRects
   }
   let elementTop = Number.POSITIVE_INFINITY
   for (let i = 0; i < rects.length; i++) {
@@ -116,208 +112,190 @@ function topOfElementInViewport(
       elementTop = rect.top
     }
   }
-  return elementTop >= 0 && elementTop <= viewportHeight
+  return elementTop >= getScrollPaddingTop() && elementTop <= viewportHeight
+    ? ScrollTargetState.InViewport
+    : ScrollTargetState.OutOfViewport
+}
+
+function isRenderedHashTarget(el: Element): boolean {
+  // Under Cache Components, an outgoing segment kept in a hidden <Activity>
+  // has `display: none !important` applied by React. Prefer `checkVisibility()`
+  // when available so empty inline anchors (`<a id="section" />`) still match
+  // while `display: none` subtrees are skipped; fall back to `getClientRects()`
+  // otherwise.
+  if (typeof el.checkVisibility === 'function') {
+    return el.checkVisibility()
+  }
+  return el.getClientRects().length > 0
 }
 
 /**
- * Find the DOM node for a hash fragment.
+ * Find the rendered DOM node for a hash fragment.
  * If `top` the page has to scroll to the top of the page. This mirrors the browser's behavior.
- * If the hash fragment is an id, the page has to scroll to the element with that id.
- * If the hash fragment is a name, the page has to scroll to the first element with that name.
+ * If the hash fragment is an id, the page has to scroll to the first rendered element with that id.
+ * If the hash fragment is a name, the page has to scroll to the first rendered element with that name.
  */
-function getHashFragmentDomNode(hashFragment: string) {
+function getHashFragmentDomNode(hashFragment: string): Element | null {
   // If the hash fragment is `top` the page has to scroll to the top of the page.
   if (hashFragment === 'top') {
     return document.body
   }
 
-  // If the hash fragment is an id, the page has to scroll to the element with that id.
-  return (
-    document.getElementById(hashFragment) ??
-    // If the hash fragment is a name, the page has to scroll to the first element with that name.
-    document.getElementsByName(hashFragment)[0]
-  )
+  // If the hash fragment is an id, scroll to the first rendered element with
+  // that id. Start with the O(1) getElementById fast path; only fall back to
+  // scanning all matching ids if the first match is hidden (e.g. an outgoing
+  // segment inside a hidden <Activity> that shares the same id).
+  const byId = document.getElementById(hashFragment)
+  if (byId !== null) {
+    if (isRenderedHashTarget(byId)) {
+      return byId
+    }
+    if (typeof CSS !== 'undefined' && typeof CSS.escape === 'function') {
+      const matches = document.querySelectorAll(`#${CSS.escape(hashFragment)}`)
+      for (let i = 0; i < matches.length; i++) {
+        const match = matches[i]
+        if (isRenderedHashTarget(match)) {
+          return match
+        }
+      }
+    }
+  }
+
+  // If the hash fragment is a name, scroll to the first rendered element with
+  // that name.
+  const byName = document.getElementsByName(hashFragment)
+  for (let i = 0; i < byName.length; i++) {
+    const match = byName[i]
+    if (isRenderedHashTarget(match)) {
+      return match
+    }
+  }
+
+  return null
 }
-interface ScrollAndMaybeFocusHandlerProps {
-  focusAndScrollRef: FocusAndScrollRef
+interface ScrollHandlerProps {
+  scrollRef: ScrollHandlerRef
   children: React.ReactNode
-  cacheNode: CacheNode
-}
-class InnerScrollAndFocusHandlerOld extends React.Component<ScrollAndMaybeFocusHandlerProps> {
-  handlePotentialScroll = () => {
-    // Handle scroll and focus, it's only applied once.
-    const { focusAndScrollRef, cacheNode } = this.props
-
-    const scrollRef = focusAndScrollRef.forceScroll
-      ? focusAndScrollRef.scrollRef
-      : cacheNode.scrollRef
-    if (scrollRef === null || !scrollRef.current) return
-
-    let domNode:
-      | ReturnType<typeof getHashFragmentDomNode>
-      | ReturnType<typeof findDOMNode> = null
-    const hashFragment = focusAndScrollRef.hashFragment
-
-    if (hashFragment) {
-      domNode = getHashFragmentDomNode(hashFragment)
-    }
-
-    // `findDOMNode` is tricky because it returns just the first child if the component is a fragment.
-    // This already caused a bug where the first child was a <link/> in head.
-    if (!domNode) {
-      domNode = findDOMNode(this)
-    }
-
-    // If there is no DOM node this layout-router level is skipped. It'll be handled higher-up in the tree.
-    if (!(domNode instanceof Element)) {
-      return
-    }
-
-    // Verify if the element is a HTMLElement and if we want to consider it for scroll behavior.
-    // If the element is skipped, try to select the next sibling and try again.
-    while (!(domNode instanceof HTMLElement) || shouldSkipElement(domNode)) {
-      if (process.env.NODE_ENV !== 'production') {
-        if (domNode.parentElement?.localName === 'head') {
-          // We enter this state when metadata was rendered as part of the page or via Next.js.
-          // This is always a bug in Next.js and caused by React hoisting metadata.
-          // Fixed with `experimental.appNewScrollHandler`
-        }
-      }
-
-      // No siblings found that match the criteria are found, so handle scroll higher up in the tree instead.
-      if (domNode.nextElementSibling === null) {
-        return
-      }
-      domNode = domNode.nextElementSibling
-    }
-
-    // Mark as scrolled so no other segment scrolls for this navigation.
-    scrollRef.current = false
-
-    disableSmoothScrollDuringRouteTransition(
-      () => {
-        // In case of hash scroll, we only need to scroll the element into view
-        if (hashFragment) {
-          domNode.scrollIntoView()
-
-          return
-        }
-        // Store the current viewport height because reading `clientHeight` causes a reflow,
-        // and it won't change during this function.
-        const htmlElement = document.documentElement
-        const viewportHeight = htmlElement.clientHeight
-
-        // If the element's top edge is already in the viewport, exit early.
-        if (topOfElementInViewport(domNode, viewportHeight)) {
-          return
-        }
-
-        // Otherwise, try scrolling go the top of the document to be backward compatible with pages
-        // scrollIntoView() called on `<html/>` element scrolls horizontally on chrome and firefox (that shouldn't happen)
-        // We could use it to scroll horizontally following RTL but that also seems to be broken - it will always scroll left
-        // scrollLeft = 0 also seems to ignore RTL and manually checking for RTL is too much hassle so we will scroll just vertically
-        htmlElement.scrollTop = 0
-
-        // Scroll to domNode if domNode is not in viewport when scrolled to top of document
-        if (!topOfElementInViewport(domNode, viewportHeight)) {
-          // Scroll into view doesn't scroll horizontally by default when not needed
-          domNode.scrollIntoView()
-        }
-      },
-      {
-        // We will force layout by querying domNode position
-        dontForceLayout: true,
-        onlyHashChange: focusAndScrollRef.onlyHashChange,
-      }
-    )
-
-    // Mutate after scrolling so that it can be read by `disableSmoothScrollDuringRouteTransition`
-    focusAndScrollRef.onlyHashChange = false
-    focusAndScrollRef.hashFragment = null
-
-    // Set focus on the element
-    domNode.focus()
-  }
-
-  componentDidMount() {
-    this.handlePotentialScroll()
-  }
-
-  componentDidUpdate() {
-    this.handlePotentialScroll()
-  }
-
-  render() {
-    return this.props.children
-  }
+  renderTree: RouteTree<CacheNode>
 }
 
 /**
- * Fork of InnerScrollAndFocusHandlerOld using Fragment refs for scrolling.
- * No longer focuses the first host descendant.
+ * Uses Fragment refs for scrolling.
+ * Does not focus the first host descendant.
  */
-function InnerScrollHandlerNew(props: ScrollAndMaybeFocusHandlerProps) {
-  const childrenRef = React.useRef<FragmentInstance>(null)
+function InnerScrollHandler(props: ScrollHandlerProps) {
+  const childrenRef = useRef<FragmentInstance>(null)
 
   useLayoutEffect(
     () => {
-      const { focusAndScrollRef, cacheNode } = props
+      const { scrollRef: scrollHandlerRef, renderTree } = props
 
-      const scrollRef = focusAndScrollRef.forceScroll
-        ? focusAndScrollRef.scrollRef
-        : cacheNode.scrollRef
-      if (scrollRef === null || !scrollRef.current) return
+      const scrollRef = scrollHandlerRef.forceScroll
+        ? scrollHandlerRef.scrollRef
+        : renderTree.data.scrollRef
+      if (scrollRef === null) return
 
-      let instance: FragmentInstance | HTMLElement | null = null
-      const hashFragment = focusAndScrollRef.hashFragment
+      // A navigation has two scroll intents, both tracked on the shared
+      // `ScrollRef`: scrolling the new route into view (`current`), and
+      // scrolling to the hash target (`hashFragment`). Usually both are
+      // handled at once. But if the hash target is inside a segment that
+      // hasn't mounted yet (e.g. a page suspended inside a loading
+      // boundary), an ancestor scrolls the route into view first, and the
+      // hash stays pending on the shared ref until its target mounts.
+      const hashFragment = scrollRef.hashFragment
+      const isRouteScrollPending = scrollRef.current
+      if (!isRouteScrollPending && !hashFragment) return
 
       if (hashFragment) {
-        instance = getHashFragmentDomNode(hashFragment)
+        const hashTarget = getHashFragmentDomNode(hashFragment)
+        if (hashTarget !== null) {
+          disableSmoothScrollDuringRouteTransition(
+            () => {
+              hashTarget.scrollIntoView()
+            },
+            {
+              dontForceLayout: true,
+              onlyHashChange: scrollHandlerRef.onlyHashChange,
+            }
+          )
+          scrollRef.current = false
+          scrollRef.hashFragment = null
+          scrollHandlerRef.onlyHashChange = false
+          return
+        }
+
+        const isLeafSegment = renderTree.slots === null
+        if (isLeafSegment) {
+          // No rendered hash target was found at the leaf segment. Drop the
+          // scroll intent rather than falling back to the route Fragment.
+          // TODO: When `loading.tsx` is a sibling of `page.tsx`, this handler
+          // wraps that LoadingBoundary, so it can run while the page is still
+          // suspended and drop a hash target that hasn't mounted yet.
+          scrollRef.current = false
+          scrollRef.hashFragment = null
+          scrollHandlerRef.onlyHashChange = false
+          return
+        }
+
+        // The hash target may be inside a descendant that hasn't mounted
+        // yet. Scroll the route into view as if there were no hash, and
+        // leave the hash pending on the shared ref until a descendant mounts
+        // it (even if the user scrolls the fallback in the meantime).
+        if (!isRouteScrollPending) return
       }
 
-      if (!instance) {
-        instance = childrenRef.current
-      }
+      const instance = childrenRef.current
 
       // If there is no DOM node this layout-router level is skipped. It'll be handled higher-up in the tree.
       if (instance === null) {
         return
       }
 
-      // Mark as scrolled so no other segment scrolls for this navigation.
-      scrollRef.current = false
-
-      const activeElement = document.activeElement
-      if (
-        activeElement !== null &&
-        'blur' in activeElement &&
-        typeof activeElement.blur === 'function'
-      ) {
-        // Trying to match hard navigations.
-        // Ideally we'd move the internal focus cursor either to the top
-        // or at least before the segment. But there's no DOM API to do that,
-        // so we just blur.
-        // We could workaround this by moving focus to a temporary element in
-        // the body. But adding elements might trigger layout or other effects
-        // so it should be well motivated.
-        activeElement.blur()
-      }
+      let didHandleScroll = false
 
       disableSmoothScrollDuringRouteTransition(
         () => {
-          // In case of hash scroll, we only need to scroll the element into view
-          if (hashFragment) {
-            instance.scrollIntoView()
-
-            return
+          const htmlElement = document.documentElement
+          let viewportHeight: number | null = null
+          let initialTargetState: ScrollTargetState | null = null
+          let scrollPaddingTop: number | null = null
+          const getScrollPaddingTop = () => {
+            if (scrollPaddingTop === null) {
+              // Reuse the style and layout update from the geometry read.
+              scrollPaddingTop = getScrollPaddingTopInPixels(
+                htmlElement,
+                viewportHeight!
+              )
+            }
+            return scrollPaddingTop
           }
+
           // Store the current viewport height because reading `clientHeight` causes a reflow,
           // and it won't change during this function.
-          const htmlElement = document.documentElement
-          const viewportHeight = htmlElement.clientHeight
+          viewportHeight = htmlElement.clientHeight
+          initialTargetState = getScrollTargetState(
+            instance,
+            viewportHeight,
+            getScrollPaddingTop
+          )
+
+          // An empty Fragment is not a scroll target. In particular, avoid
+          // React's sibling fallback and leave the scroll signal available
+          // for another changed segment.
+          if (initialTargetState === ScrollTargetState.NoClientRects) {
+            return
+          }
+
+          didHandleScroll = true
+
+          // Mark as scrolled so no other segment scrolls for this navigation.
+          scrollRef.current = false
+
+          // This handler intentionally leaves focus untouched; resetting focus on
+          // navigation is deferred.
 
           // If the element's top edge is already in the viewport, exit early.
-          if (topOfElementInViewport(instance, viewportHeight)) {
+          if (initialTargetState === ScrollTargetState.InViewport) {
             return
           }
 
@@ -328,7 +306,13 @@ function InnerScrollHandlerNew(props: ScrollAndMaybeFocusHandlerProps) {
           htmlElement.scrollTop = 0
 
           // Scroll to domNode if domNode is not in viewport when scrolled to top of document
-          if (!topOfElementInViewport(instance, viewportHeight)) {
+          if (
+            getScrollTargetState(
+              instance,
+              viewportHeight!,
+              getScrollPaddingTop
+            ) === ScrollTargetState.OutOfViewport
+          ) {
             // Scroll into view doesn't scroll horizontally by default when not needed
             instance.scrollIntoView()
           }
@@ -336,13 +320,18 @@ function InnerScrollHandlerNew(props: ScrollAndMaybeFocusHandlerProps) {
         {
           // We will force layout by querying domNode position
           dontForceLayout: true,
-          onlyHashChange: focusAndScrollRef.onlyHashChange,
+          onlyHashChange: scrollHandlerRef.onlyHashChange,
         }
       )
 
+      if (!didHandleScroll || hashFragment) {
+        // Either nothing scrolled, or a hash is still pending; leave the
+        // hash state for whichever segment handles it.
+        return
+      }
+
       // Mutate after scrolling so that it can be read by `disableSmoothScrollDuringRouteTransition`
-      focusAndScrollRef.onlyHashChange = false
-      focusAndScrollRef.hashFragment = null
+      scrollHandlerRef.onlyHashChange = false
     },
     // Used to run on every commit. We may be able to be smarter about this
     // but be prepared for lots of manual testing.
@@ -352,16 +341,12 @@ function InnerScrollHandlerNew(props: ScrollAndMaybeFocusHandlerProps) {
   return <Fragment ref={childrenRef}>{props.children}</Fragment>
 }
 
-const InnerScrollAndMaybeFocusHandler = enableNewScrollHandler
-  ? InnerScrollHandlerNew
-  : InnerScrollAndFocusHandlerOld
-
-function ScrollAndMaybeFocusHandler({
+function ScrollHandler({
   children,
-  cacheNode,
+  renderTree,
 }: {
   children: React.ReactNode
-  cacheNode: CacheNode
+  renderTree: RouteTree<CacheNode>
 }) {
   const context = useContext(GlobalLayoutRouterContext)
   if (!context) {
@@ -369,12 +354,9 @@ function ScrollAndMaybeFocusHandler({
   }
 
   return (
-    <InnerScrollAndMaybeFocusHandler
-      focusAndScrollRef={context.focusAndScrollRef}
-      cacheNode={cacheNode}
-    >
+    <InnerScrollHandler scrollRef={context.scrollRef} renderTree={renderTree}>
       {children}
-    </InnerScrollAndMaybeFocusHandler>
+    </InnerScrollHandler>
   )
 }
 
@@ -385,7 +367,7 @@ function InnerLayoutRouter({
   tree,
   segmentPath,
   debugNameContext,
-  cacheNode: maybeCacheNode,
+  renderTree,
   params,
   url,
   isActive,
@@ -393,7 +375,7 @@ function InnerLayoutRouter({
   tree: FlightRouterState
   segmentPath: FlightSegmentPath
   debugNameContext: string
-  cacheNode: CacheNode | null
+  renderTree: RouteTree<CacheNode>
   params: Params
   url: string
   isActive: boolean
@@ -405,19 +387,6 @@ function InnerLayoutRouter({
     throw new Error('invariant global layout router not mounted')
   }
 
-  const cacheNode =
-    maybeCacheNode !== null
-      ? maybeCacheNode
-      : // This segment is not in the cache. Suspend indefinitely.
-        //
-        // This should only be reachable for inactive/hidden segments, during
-        // prerendering The active segment should always be consistent with the
-        // CacheNode tree. Regardless, if we don't have a matching CacheNode, we
-        // must suspend rather than render nothing, to prevent showing an
-        // inconsistent route.
-
-        (use(unresolvedThenable) as never)
-
   // `rsc` represents the renderable node for this segment.
 
   // If this segment has a `prefetchRsc`, it's the statically prefetched data.
@@ -426,12 +395,14 @@ function InnerLayoutRouter({
   //
   // If no prefetch data is available, then we go straight to rendering `rsc`.
   const resolvedPrefetchRsc =
-    cacheNode.prefetchRsc !== null ? cacheNode.prefetchRsc : cacheNode.rsc
+    renderTree.data.prefetchRsc !== null
+      ? renderTree.data.prefetchRsc
+      : renderTree.data.rsc
 
   // We use `useDeferredValue` to handle switching between the prefetched and
   // final values. The second argument is returned on initial render, then it
   // re-renders with the first argument.
-  const rsc: any = useDeferredValue(cacheNode.rsc, resolvedPrefetchRsc)
+  const rsc: any = useDeferredValue(renderTree.data.rsc, resolvedPrefetchRsc)
 
   // `rsc` is either a React node or a promise for a React node, except we
   // special case `null` to represent that this segment's data is missing. If
@@ -485,7 +456,7 @@ function InnerLayoutRouter({
     <LayoutRouterContext.Provider
       value={{
         parentTree: tree,
-        parentCacheNode: cacheNode,
+        parentRenderTree: renderTree,
         parentSegmentPath: segmentPath,
         parentParams: params,
         // This is always set to null as we enter a child segment. It's
@@ -518,7 +489,7 @@ export function LoadingBoundaryProvider({
   // loading.tsx creates a Suspense boundary around each of a layout's child
   // slots. (Might be bit confusing to think about the data flow, but: if
   // loading.tsx and layout.tsx are in the same directory, they are assigned
-  // to the same CacheNode.)
+  // to the same render tree.)
   //
   // This provider component does not render the Suspense boundary directly;
   // that's handled by LoadingBoundary.
@@ -537,7 +508,7 @@ export function LoadingBoundaryProvider({
     <LayoutRouterContext.Provider
       value={{
         parentTree: parentContext.parentTree,
-        parentCacheNode: parentContext.parentCacheNode,
+        parentRenderTree: parentContext.parentRenderTree,
         parentSegmentPath: parentContext.parentSegmentPath,
         parentParams: parentContext.parentParams,
         parentLoadingData: loading,
@@ -628,7 +599,7 @@ export default function OuterLayoutRouter({
 
   const {
     parentTree,
-    parentCacheNode,
+    parentRenderTree,
     parentSegmentPath,
     parentParams,
     parentLoadingData,
@@ -637,7 +608,7 @@ export default function OuterLayoutRouter({
     debugNameContext,
   } = context
 
-  // Get the CacheNode for this segment by reading it from the parent segment's
+  // Get the render tree for this segment by reading it from the parent segment's
   // child map.
   const parentTreeSegment = parentTree[0]
   const segmentPath =
@@ -648,19 +619,19 @@ export default function OuterLayoutRouter({
         [parallelRouterKey]
       : parentSegmentPath.concat([parentTreeSegment, parallelRouterKey])
 
-  // The "state" key of a segment is the one passed to React — it represents the
-  // identity of the UI tree. Whenever the state key changes, the tree is
-  // recreated and the state is reset. In the App Router model, search params do
-  // not cause state to be lost, so two segments with the same segment path but
-  // different search params should have the same state key.
+  // The "state" key of a segment is the one passed to React. In the browser it
+  // represents the identity of the UI tree. Whenever the state key changes,
+  // the tree is recreated and the state is reset. In the App Router model,
+  // search params do not cause state to be lost, so two segments with the same
+  // segment path but different search params should have the same state key.
+  // On the server, the key describes the segment's structure instead, so it
+  // stays the same when unknown params become known during HTML resume.
   //
-  // The "cache" key of a segment, however, *does* include the search params, if
-  // it's possible that the segment accessed the search params on the server.
-  // (This only applies to page segments; layout segments cannot access search
-  // params on the server.)
+  // Whether the data can be reused is tracked separately, by the segment
+  // cache's vary paths.
   const activeTree = parentTree[1][parallelRouterKey]
-  const maybeParentSlots = parentCacheNode.slots
-  if (activeTree === undefined || maybeParentSlots === null) {
+  const activeRenderTree = parentRenderTree.slots?.get(parallelRouterKey)
+  if (activeTree === undefined || activeRenderTree === undefined) {
     // Could not find a matching segment. The client tree is inconsistent with
     // the server tree. Suspend indefinitely; the router will have already
     // detected the inconsistency when handling the server response, and
@@ -670,14 +641,11 @@ export default function OuterLayoutRouter({
 
   let maybeValidationBoundaryId: string | null = null
   if (typeof window === 'undefined' && process.env.__NEXT_CACHE_COMPONENTS) {
-    const { InstantValidationBoundaryContext } =
-      require('./instant-validation/boundary') as typeof import('./instant-validation/boundary')
     maybeValidationBoundaryId = use(InstantValidationBoundaryContext)
   }
 
   const activeSegment = activeTree[0]
-  const activeCacheNode = maybeParentSlots![parallelRouterKey] ?? null
-  const activeStateKey = createRouterCacheKey(activeSegment, true) // no search params
+  const activeStateKey = createSegmentKey(activeSegment)
 
   // At each level of the route tree, not only do we render the currently
   // active segment — we also render the last N segments that were active at
@@ -687,16 +655,15 @@ export default function OuterLayoutRouter({
   // bfcacheEntry is a linked list of FlightRouterStates.
   let bfcacheEntry: RouterBFCacheEntry | null = useRouterBFCache(
     activeTree,
-    activeCacheNode,
+    activeRenderTree!,
     activeStateKey
   )
   let children: Array<React.ReactNode> = []
   do {
     const tree = bfcacheEntry.tree
-    const cacheNode = bfcacheEntry.cacheNode
+    const renderTree = bfcacheEntry.renderTree
     const stateKey = bfcacheEntry.stateKey
     const segment = tree[0]
-
     /*
     - Error boundary
       - Only renders error boundary if error component is provided.
@@ -761,7 +728,7 @@ export default function OuterLayoutRouter({
     const debugNameToDisplay = isVirtual ? undefined : debugNameContext
 
     let templateValue = (
-      <ScrollAndMaybeFocusHandler cacheNode={cacheNode}>
+      <ScrollHandler renderTree={renderTree}>
         <ErrorBoundary
           errorComponent={error}
           errorStyles={errorStyles}
@@ -786,12 +753,14 @@ export default function OuterLayoutRouter({
               forbidden={forbidden}
               unauthorized={unauthorized}
             >
-              <RedirectBoundary>
+              <RedirectBoundary
+                isActive={isActive && stateKey === activeStateKey}
+              >
                 <InnerLayoutRouter
                   url={url}
                   tree={tree}
                   params={params}
-                  cacheNode={cacheNode}
+                  renderTree={renderTree}
                   segmentPath={segmentPath}
                   debugNameContext={childDebugNameContext}
                   isActive={isActive && stateKey === activeStateKey}
@@ -802,7 +771,7 @@ export default function OuterLayoutRouter({
           </LoadingBoundary>
         </ErrorBoundary>
         {segmentViewStateNode}
-      </ScrollAndMaybeFocusHandler>
+      </ScrollHandler>
     )
 
     if (
@@ -810,8 +779,6 @@ export default function OuterLayoutRouter({
       process.env.__NEXT_CACHE_COMPONENTS &&
       typeof maybeValidationBoundaryId === 'string'
     ) {
-      const { RenderValidationBoundaryAtThisLevel } =
-        require('./instant-validation/boundary') as typeof import('./instant-validation/boundary')
       templateValue = (
         <RenderValidationBoundaryAtThisLevel id={maybeValidationBoundaryId}>
           {templateValue}

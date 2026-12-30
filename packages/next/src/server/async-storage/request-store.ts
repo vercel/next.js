@@ -28,31 +28,44 @@ import type { ServerComponentsHmrCache } from '../response-cache'
 import type { ResumeDataCache } from '../resume-data-cache/resume-data-cache'
 import type { Params } from '../request/params'
 import type { ImplicitTags } from '../lib/implicit-tags'
-import type { OpaqueFallbackRouteParams } from '../request/fallback-params'
+
+/**
+ * Internal request headers that userland `headers()` must not expose. They stay
+ * on the shared request headers for framework plumbing.
+ *
+ * Every internal header that the client can send must be listed here. The
+ * sealed userland view reads through to the shared request headers, so an
+ * omission leaks the header to userland.
+ *
+ * The names are lowercased because `HeadersAdapter.seal` matches them in
+ * lowercase.
+ */
+const HIDDEN_REQUEST_HEADERS: ReadonlySet<string> = new Set(
+  [
+    ...FLIGHT_HEADERS,
+    // The client sends these dev-only request IDs so the server can route debug
+    // information back to the originating request. Like the flight headers,
+    // they are internal plumbing.
+    NEXT_REQUEST_ID_HEADER,
+    NEXT_HTML_REQUEST_ID_HEADER,
+  ].map((header) => header.toLowerCase())
+)
 
 function getHeaders(headers: Headers | IncomingHttpHeaders): ReadonlyHeaders {
-  // `HeadersAdapter.from` wraps `IncomingHttpHeaders` (and returns a `Headers`
-  // instance unchanged) without copying, so the `delete` calls below would
-  // otherwise mutate the caller's underlying request headers. We copy first so
-  // that stripping internal headers only affects the sealed userland view, not
-  // the shared `req.headers`. The latter matters because the dev server reads
-  // the request-id headers from the raw request again (e.g. when rendering a
-  // redirect target after a server action), and mutating them there would break
-  // the dev debug channel routing.
-  const cleaned = HeadersAdapter.from(
-    headers instanceof Headers ? new Headers(headers) : { ...headers }
+  // The sealed userland view must not copy the request headers.
+  // `HeadersAdapter.from` returns a `Headers` instance unchanged, so the view
+  // reads through to `NextRequest.headers`. A copy detaches `headers()` from
+  // the writes that Proxy makes to `NextRequest.headers` afterwards.
+  //
+  // The view must also not delete the internal headers. Because
+  // `HeadersAdapter.from` does not copy, a delete removes them from the shared
+  // `req.headers`. The dev server reads the request-id headers from the raw
+  // request again, for example when it renders a redirect target after a server
+  // action. Their removal breaks the dev debug channel routing.
+  return HeadersAdapter.seal(
+    HeadersAdapter.from(headers),
+    HIDDEN_REQUEST_HEADERS
   )
-  for (const header of FLIGHT_HEADERS) {
-    cleaned.delete(header)
-  }
-
-  // The client sends these dev-only request IDs so the server can route debug
-  // information back to the originating request. Like the flight headers, they
-  // are internal plumbing and must not be exposed to userland `headers()`.
-  cleaned.delete(NEXT_REQUEST_ID_HEADER)
-  cleaned.delete(NEXT_HTML_REQUEST_ID_HEADER)
-
-  return HeadersAdapter.seal(cleaned)
 }
 
 function getMutableCookies(
@@ -121,12 +134,18 @@ export type RequestStoreInputs = {
   onUpdateCookies: ((cookies: string[]) => void) | undefined
   url: { pathname: string; search?: string }
   rootParams: Params
-  implicitTags: ImplicitTags
+  implicitTags: ImplicitTags | (() => ImplicitTags)
   resumeDataCache: ResumeDataCache | null
   previewProps: WrapperRenderOpts['previewProps']
   isHmrRefresh: boolean | undefined
   serverComponentsHmrCache: ServerComponentsHmrCache | undefined
-  fallbackParams: OpaqueFallbackRouteParams | null | undefined
+  /**
+   * The hash of the most recent server component change (dev only). Included in
+   * `"use cache"` cache keys so that cached entries are revalidated after an
+   * edit, for every client, regardless of whether it runs the HMR client.
+   */
+  hmrRefreshHash: string | undefined
+  stagedFallbackParams: ReadonlySet<string> | null | undefined
 }
 
 /**
@@ -163,7 +182,7 @@ function mergeMiddlewareCookies(
 }
 
 export function createRequestStoreForRender(
-  req: RequestContext['req'],
+  headers: IncomingHttpHeaders,
   res: RequestContext['res'],
   url: RequestContext['url'],
   rootParams: Params,
@@ -173,12 +192,13 @@ export function createRequestStoreForRender(
   isHmrRefresh: RequestContext['isHmrRefresh'],
   serverComponentsHmrCache: RequestContext['serverComponentsHmrCache'],
   resumeDataCache: ResumeDataCache | null,
-  fallbackParams: OpaqueFallbackRouteParams | null
+  stagedFallbackParams: ReadonlySet<string> | null,
+  hmrRefreshHash: string | undefined
 ): RequestStore {
   return createRequestStore({
     // Pages start in render phase by default
     phase: 'render',
-    headers: req.headers,
+    headers,
     onUpdateCookies:
       onUpdateCookies ??
       (res
@@ -193,16 +213,18 @@ export function createRequestStoreForRender(
     previewProps,
     isHmrRefresh,
     serverComponentsHmrCache,
-    fallbackParams,
+    hmrRefreshHash,
+    stagedFallbackParams,
   })
 }
 
 export function createRequestStoreForAPI(
   req: RequestContext['req'],
   url: RequestContext['url'],
-  implicitTags: RequestContext['implicitTags'],
+  implicitTags: ImplicitTags | (() => ImplicitTags),
   onUpdateCookies: RenderOpts['onUpdateCookies'],
-  previewProps: WrapperRenderOpts['previewProps']
+  previewProps: WrapperRenderOpts['previewProps'],
+  hmrRefreshHash: string | undefined
 ): RequestStore {
   return createRequestStore({
     // API routes start in action phase by default
@@ -216,7 +238,8 @@ export function createRequestStoreForAPI(
     previewProps,
     isHmrRefresh: false,
     serverComponentsHmrCache: undefined,
-    fallbackParams: null,
+    hmrRefreshHash,
+    stagedFallbackParams: null,
   })
 }
 
@@ -227,102 +250,150 @@ export function createRequestStoreForAPI(
  * `'use cache'` deadlock probe worker that don't have a real `req`/`res` pair
  * but do have a forwarded snapshot of the outer request's headers etc.
  */
-export function createRequestStore(inputs: RequestStoreInputs): RequestStore {
-  const {
-    phase,
-    headers,
-    onUpdateCookies,
-    url,
-    rootParams,
-    implicitTags,
-    resumeDataCache,
-    previewProps,
-    isHmrRefresh,
-    serverComponentsHmrCache,
-    fallbackParams,
-  } = inputs
+const REQUEST_STORE_IMPL = Symbol('next.requestStoreImpl')
 
-  const cache: {
-    headers?: ReadonlyHeaders
-    cookies?: ReadonlyRequestCookies
-    mutableCookies?: ResponseCookies
-    userspaceMutableCookies?: ResponseCookies
-    draftMode?: DraftModeProvider
-  } = {}
+class RequestStoreImpl implements RequestStore {
+  public readonly type = 'request' as const
+  public phase: RequestStore['phase']
+  public readonly url: { readonly pathname: string; readonly search: string }
+  public readonly rootParams: Params
+  public resumeDataCache: ResumeDataCache | null
+  public readonly isHmrRefresh?: boolean
+  public readonly serverComponentsHmrCache?: ServerComponentsHmrCache
+  public readonly hmrRefreshHash?: string
+  public readonly stagedFallbackParams?: ReadonlySet<string> | null
+  public usedDynamic = false
 
-  return {
-    type: 'request',
-    phase,
-    implicitTags,
-    // Rather than just using the whole `url` here, we pull the parts we want
-    // to ensure we don't use parts of the URL that we shouldn't. This also
-    // lets us avoid requiring an empty string for `search` in the type.
-    url: { pathname: url.pathname, search: url.search ?? '' },
-    rootParams,
-    get headers() {
-      if (!cache.headers) {
-        // Seal the headers object that'll freeze out any methods that could
-        // mutate the underlying data.
-        cache.headers = getHeaders(headers)
-      }
+  private _rawHeaders: Headers | IncomingHttpHeaders
+  private _onUpdateCookies: ((cookies: string[]) => void) | undefined
+  private _previewProps: WrapperRenderOpts['previewProps']
+  private _implicitTagsSource: ImplicitTags | (() => ImplicitTags)
+  private _implicitTags: ImplicitTags | undefined
+  private _headers: ReadonlyHeaders | undefined
+  private _cookies: ReadonlyRequestCookies | undefined
+  private _mutableCookies: ResponseCookies | undefined
+  private _userspaceMutableCookies: ResponseCookies | undefined
+  private _draftMode: DraftModeProvider | undefined
 
-      return cache.headers
-    },
-    get cookies() {
-      if (!cache.cookies) {
-        // if middleware is setting cookie(s), then include those in
-        // the initial cached cookies so they can be read in render
-        const requestCookies = new RequestCookies(HeadersAdapter.from(headers))
+  readonly [REQUEST_STORE_IMPL] = true
 
-        mergeMiddlewareCookies(headers, requestCookies)
+  constructor(inputs: RequestStoreInputs) {
+    this.phase = inputs.phase
+    this.url = {
+      pathname: inputs.url.pathname,
+      search: inputs.url.search ?? '',
+    }
+    this.rootParams = inputs.rootParams
+    this.resumeDataCache = inputs.resumeDataCache ?? null
+    this.isHmrRefresh = inputs.isHmrRefresh
+    this.serverComponentsHmrCache =
+      inputs.serverComponentsHmrCache ||
+      // TODO(as-any): pre-existing cast, not yet reviewed
+      // eslint-disable-next-line @next/internal/no-as-any
+      (globalThis as any).__serverComponentsHmrCache
+    this.hmrRefreshHash = inputs.hmrRefreshHash
+    this.stagedFallbackParams = inputs.stagedFallbackParams
 
-        // Seal the cookies object that'll freeze out any methods that could
-        // mutate the underlying data.
-        cache.cookies = RequestCookiesAdapter.seal(requestCookies)
-      }
-
-      return cache.cookies
-    },
-    set cookies(value: ReadonlyRequestCookies) {
-      cache.cookies = value
-    },
-    get mutableCookies() {
-      if (!cache.mutableCookies) {
-        const mutableCookies = getMutableCookies(headers, onUpdateCookies)
-
-        mergeMiddlewareCookies(headers, mutableCookies)
-
-        cache.mutableCookies = mutableCookies
-      }
-      return cache.mutableCookies
-    },
-    get userspaceMutableCookies() {
-      if (!cache.userspaceMutableCookies) {
-        const userspaceMutableCookies =
-          createCookiesWithMutableAccessCheck(this)
-        cache.userspaceMutableCookies = userspaceMutableCookies
-      }
-      return cache.userspaceMutableCookies
-    },
-    get draftMode() {
-      if (!cache.draftMode) {
-        cache.draftMode = new DraftModeProvider(
-          previewProps,
-          headers,
-          this.cookies,
-          this.mutableCookies
-        )
-      }
-
-      return cache.draftMode
-    },
-    resumeDataCache: resumeDataCache ?? null,
-    isHmrRefresh,
-    serverComponentsHmrCache:
-      serverComponentsHmrCache ||
-      (globalThis as any).__serverComponentsHmrCache,
-    fallbackParams,
+    this._rawHeaders = inputs.headers
+    this._onUpdateCookies = inputs.onUpdateCookies
+    this._previewProps = inputs.previewProps
+    this._implicitTagsSource = inputs.implicitTags
+    if (typeof inputs.implicitTags !== 'function') {
+      this._implicitTags = inputs.implicitTags
+    }
   }
+
+  get implicitTags(): ImplicitTags {
+    if (!this._implicitTags) {
+      this._implicitTags = (this._implicitTagsSource as () => ImplicitTags)()
+    }
+    return this._implicitTags
+  }
+
+  get headers(): ReadonlyHeaders {
+    if (!this._headers) {
+      this._headers = getHeaders(this._rawHeaders)
+    }
+    return this._headers
+  }
+
+  get cookies(): ReadonlyRequestCookies {
+    if (!this._cookies) {
+      const requestCookies = new RequestCookies(
+        HeadersAdapter.from(this._rawHeaders)
+      )
+      mergeMiddlewareCookies(this._rawHeaders, requestCookies)
+      this._cookies = RequestCookiesAdapter.seal(requestCookies)
+    }
+    return this._cookies
+  }
+
+  set cookies(value: ReadonlyRequestCookies) {
+    this._cookies = value
+  }
+
+  get mutableCookies(): ResponseCookies {
+    if (!this._mutableCookies) {
+      const mutableCookies = getMutableCookies(
+        this._rawHeaders,
+        this._onUpdateCookies
+      )
+      mergeMiddlewareCookies(this._rawHeaders, mutableCookies)
+      this._mutableCookies = mutableCookies
+    }
+    return this._mutableCookies
+  }
+
+  get userspaceMutableCookies(): ResponseCookies {
+    if (!this._userspaceMutableCookies) {
+      this._userspaceMutableCookies = createCookiesWithMutableAccessCheck(this)
+    }
+    return this._userspaceMutableCookies
+  }
+
+  get draftMode(): DraftModeProvider {
+    if (!this._draftMode) {
+      this._draftMode = new DraftModeProvider(
+        this._previewProps,
+        this._rawHeaders,
+        this.cookies,
+        this.mutableCookies
+      )
+    }
+    return this._draftMode
+  }
+
+  getAccessedMutableCookiesInternal(): ResponseCookies | undefined {
+    if (this._mutableCookies) return this._mutableCookies
+    const h = this._rawHeaders
+    if (
+      'x-middleware-set-cookie' in h &&
+      typeof h['x-middleware-set-cookie'] === 'string' &&
+      h['x-middleware-set-cookie'].length > 0
+    ) {
+      return this.mutableCookies
+    }
+    return undefined
+  }
+}
+
+export function createRequestStore(inputs: RequestStoreInputs): RequestStore {
+  return new RequestStoreImpl(inputs)
+}
+
+/**
+ * Returns `store.mutableCookies` only if it was already materialized (e.g. via
+ * `cookies()` or `draftMode()`) or if middleware provided cookies via
+ * `x-middleware-set-cookie`. Avoids triggering lazy cookie parsing and adapter
+ * allocation on requests that never touch cookies.
+ */
+export function getAccessedMutableCookies(
+  store: RequestStore
+): ResponseCookies | undefined {
+  if (REQUEST_STORE_IMPL in store) {
+    return (store as RequestStoreImpl).getAccessedMutableCookiesInternal()
+  }
+  return store.mutableCookies
 }
 
 export function synchronizeMutableCookies(store: RequestStore) {

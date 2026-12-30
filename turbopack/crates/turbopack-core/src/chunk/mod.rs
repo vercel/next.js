@@ -1,12 +1,14 @@
 pub mod availability_info;
-pub mod available_modules;
+pub mod available_chunk_groups;
 pub mod chunk_group;
 pub mod chunk_id_strategy;
 pub(crate) mod chunk_item_batch;
 pub mod chunking;
-pub(crate) mod chunking_context;
+pub mod chunking_context;
 pub(crate) mod data;
 pub(crate) mod evaluate;
+pub mod shared_worker_cycle;
+pub mod worker_type;
 
 use std::{fmt::Display, hash::Hash};
 
@@ -16,8 +18,8 @@ use bincode::{Decode, Encode};
 use serde::{Deserialize, Serialize};
 use turbo_rcstr::RcStr;
 use turbo_tasks::{
-    FxIndexSet, NonLocalValue, ReadRef, ResolvedVc, Upcast, ValueToString, Vc,
-    debug::ValueDebugFormat, trace::TraceRawVcs,
+    NonLocalValue, OrderedAutoSet, ReadRef, ResolvedVc, Upcast, ValueToString, Vc,
+    debug::ValueDebugFormat,
 };
 use turbo_tasks_hash::DeterministicHash;
 
@@ -27,17 +29,18 @@ pub use crate::chunk::{
         ChunkItemOrBatchWithAsyncModuleInfo, batch_info,
     },
     chunking_context::{
-        AssetSuffix, ChunkGroupResult, ChunkGroupType, ChunkingConfig, ChunkingConfigs,
-        ChunkingContext, ChunkingContextExt, EntryChunkGroupResult, MangleType, MinifyType,
-        SourceMapSourceType, SourceMapsType, UnusedReferences, UrlBehavior,
-        WorkerConfigurationOptions,
+        AssetSuffix, AsyncLoaderAvailabilityMap, ChunkGroupResult, ChunkGroupType, ChunkingConfig,
+        ChunkingConfigs, ChunkingContext, ChunkingContextExt, EmitOption, EmitOptions,
+        EntryChunkGroupResult, HmrChunkListSource, OptionChunkGroupResult, SourceMapSourceType,
+        UnusedReferences, UrlBehavior, WorkerConfigurationOptions,
     },
     data::{ChunkData, ChunkDataOption, ChunksData},
     evaluate::{EvaluatableAsset, EvaluatableAssetExt, EvaluatableAssets},
 };
 use crate::{
     asset::Asset,
-    chunk::{availability_info::AvailabilityInfo, available_modules::AvailableModulesSet},
+    chunk::{availability_info::AvailabilityInfo, worker_type::WorkerType},
+    emit_collect::CollectingModule,
     ident::AssetIdent,
     module::Module,
     module_graph::{
@@ -48,9 +51,7 @@ use crate::{
 };
 
 #[turbo_tasks::task_input]
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Hash, TraceRawVcs, DeterministicHash, Encode, Decode,
-)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, DeterministicHash, Encode, Decode)]
 pub enum ContentHashing {
     /// Direct content hashing: Embeds the chunk content hash directly into the referencing chunk.
     /// Benefit: No hash manifest needed.
@@ -189,20 +190,28 @@ pub trait MergeableModule: Module {
         entry_points: Vc<MergeableModules>,
     ) -> Vc<Box<dyn ChunkableModule>>;
 }
-#[turbo_tasks::value(transparent)]
-pub struct MergeableModules(Vec<ResolvedVc<Box<dyn MergeableModule>>>);
+#[turbo_tasks::value(transparent, task_input)]
+#[derive(Clone, Debug, Hash)]
+pub struct MergeableModules(Box<[ResolvedVc<Box<dyn MergeableModule>>]>);
+
+impl MergeableModules {
+    pub fn interned(modules: Box<[ResolvedVc<Box<dyn MergeableModule>>]>) -> Vc<Self> {
+        // Share one allocation between the task input and the cell.
+        Self::interned_inner(ReadRef::new_owned(MergeableModules(modules)))
+    }
+}
 
 #[turbo_tasks::value_impl]
 impl MergeableModules {
-    #[turbo_tasks::function]
-    pub fn interned(modules: Vec<ResolvedVc<Box<dyn MergeableModule>>>) -> Vc<Self> {
-        Vc::cell(modules)
+    #[turbo_tasks::function(skip_cell_serialization)]
+    fn interned_inner(modules: ReadRef<MergeableModules>) -> Vc<Self> {
+        ReadRef::cell(modules)
     }
 }
 
 /// Whether a given module needs to be exposed (depending on how it is imported by other modules)
 #[turbo_tasks::task_input]
-#[derive(Copy, Clone, Debug, PartialEq, Eq, TraceRawVcs, Hash, Encode, Decode)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Encode, Decode)]
 pub enum MergeableModuleExposure {
     // This module is only used from within the current group, and only individual exports are
     // used (and no namespace object is required).
@@ -215,24 +224,28 @@ pub enum MergeableModuleExposure {
     External,
 }
 
-#[turbo_tasks::value(transparent)]
-pub struct MergeableModulesExposed(
-    Vec<(
-        ResolvedVc<Box<dyn MergeableModule>>,
-        MergeableModuleExposure,
-    )>,
+/// A mergeable module and whether it needs to be exposed.
+pub type MergeableModuleWithExposure = (
+    ResolvedVc<Box<dyn MergeableModule>>,
+    MergeableModuleExposure,
 );
+
+#[turbo_tasks::value(transparent, task_input)]
+#[derive(Clone, Debug, Hash)]
+pub struct MergeableModulesExposed(Box<[MergeableModuleWithExposure]>);
+
+impl MergeableModulesExposed {
+    pub fn interned(modules: Box<[MergeableModuleWithExposure]>) -> Vc<Self> {
+        // Share one allocation between the task input and the cell.
+        Self::interned_inner(ReadRef::new_owned(MergeableModulesExposed(modules)))
+    }
+}
 
 #[turbo_tasks::value_impl]
 impl MergeableModulesExposed {
-    #[turbo_tasks::function]
-    pub fn interned(
-        modules: Vec<(
-            ResolvedVc<Box<dyn MergeableModule>>,
-            MergeableModuleExposure,
-        )>,
-    ) -> Vc<Self> {
-        Vc::cell(modules)
+    #[turbo_tasks::function(skip_cell_serialization)]
+    fn interned_inner(modules: ReadRef<MergeableModulesExposed>) -> Vc<Self> {
+        ReadRef::cell(modules)
     }
 }
 
@@ -301,7 +314,6 @@ pub trait OutputChunk: Asset {
     Clone,
     Copy,
     Hash,
-    TraceRawVcs,
     Serialize,
     Deserialize,
     Eq,
@@ -334,7 +346,6 @@ impl Display for TracedMode {
     Debug,
     Clone,
     Hash,
-    TraceRawVcs,
     Serialize,
     Deserialize,
     Eq,
@@ -364,6 +375,17 @@ pub enum ChunkingType {
         _ty: ChunkGroupType,
         merge_tag: Option<RcStr>,
     },
+    /// Declare an emitted module (corresponds to __turboack_emit__).
+    Emitted {
+        namespace: RcStr,
+        /// false = emit to current entry, true = emit to all entries
+        emit_to_all_entries: bool,
+    },
+    /// During the build process, edges with ChunkingType::Emitted are collected and reattached to
+    /// the collecting module. These should not be used manually in a reference.
+    Collected { namespace: RcStr },
+    /// Chunk this reference once per entry, like async loaders.
+    PerEntry,
     /// Create a new chunk group in a separate context, merging references with the same tag into a
     /// single chunk group. It provides available modules to the current chunk group. It's assumed
     /// to be loaded before the current chunk group.
@@ -371,6 +393,9 @@ pub enum ChunkingType {
         inherit_async: bool,
         merge_tag: Option<RcStr>,
     },
+    /// A worker loader is placed into the referencing chunk and loads the
+    /// separate chunk group in which the module is placed.
+    Worker { ty: WorkerType },
     /// The module not placed in chunk group, but its references are still followed. This is used
     /// for NFT, to list all unbundled files that are still needed at runtime (some static assets,
     /// or externals and their transitive dependencies).
@@ -393,6 +418,8 @@ impl Display for ChunkingType {
                 )
             }
             ChunkingType::Async => write!(f, "Async"),
+            ChunkingType::PerEntry => write!(f, "PerEntry"),
+            ChunkingType::Worker { ty } => write!(f, "Worker({ty:?})"),
             ChunkingType::Isolated {
                 _ty,
                 merge_tag: Some(merge_tag),
@@ -404,6 +431,18 @@ impl Display for ChunkingType {
                 merge_tag: None,
             } => {
                 write!(f, "Isolated")
+            }
+            ChunkingType::Emitted {
+                namespace,
+                emit_to_all_entries,
+            } => {
+                write!(
+                    f,
+                    "Emitted(namespace: {namespace}, emit_to_all_entries: {emit_to_all_entries})"
+                )
+            }
+            ChunkingType::Collected { namespace } => {
+                write!(f, "Collected(namespace: {namespace})")
             }
             ChunkingType::Shared {
                 inherit_async,
@@ -467,9 +506,21 @@ impl ChunkingType {
                 inherit_async: false,
             },
             ChunkingType::Async => ChunkingType::Async,
+            ChunkingType::PerEntry => ChunkingType::PerEntry,
+            ChunkingType::Worker { ty } => ChunkingType::Worker { ty: *ty },
             ChunkingType::Isolated { _ty, merge_tag } => ChunkingType::Isolated {
                 _ty: *_ty,
                 merge_tag: merge_tag.clone(),
+            },
+            ChunkingType::Emitted {
+                namespace,
+                emit_to_all_entries,
+            } => ChunkingType::Emitted {
+                namespace: namespace.clone(),
+                emit_to_all_entries: *emit_to_all_entries,
+            },
+            ChunkingType::Collected { namespace } => ChunkingType::Collected {
+                namespace: namespace.clone(),
             },
             ChunkingType::Shared {
                 inherit_async: _,
@@ -483,13 +534,26 @@ impl ChunkingType {
     }
 }
 
-#[turbo_tasks::value(cell = "new")]
+/// The modules (soon to be chunk items) that were discovered after traversing a given chunk group.
+///
+/// Compared on update, so a recomputation that finds the same content (e.g. after an unrelated
+/// module graph change) doesn't invalidate the chunking of the chunk group. The comparison is
+/// order-sensitive (the sets are [`OrderedAutoSet`]s): the order of all collections is the order
+/// of the chunk items.
+#[turbo_tasks::value]
 pub struct ChunkGroupContentInner {
+    /// Regular chunkable modules/module batches
     pub chunkable_items: Vec<ChunkableModuleOrBatch>,
+    /// As an optimization, we also keep track of the batch groups that were discovered.
     pub batch_groups: Vec<ResolvedVc<ModuleBatchGroup>>,
-    #[bincode(with = "turbo_bincode::indexset")]
-    pub async_modules: FxIndexSet<ResolvedVc<Box<dyn ChunkableModule>>>,
-    pub available_modules: ResolvedVc<AvailableModulesSet>,
+    /// The modules that were imported with ChunkingType::Async
+    pub async_modules: OrderedAutoSet<ResolvedVc<Box<dyn ChunkableModule>>>,
+    /// All modules that implement CollectingModule
+    pub collecting_modules: OrderedAutoSet<ResolvedVc<Box<dyn CollectingModule>>>,
+    /// The worker entry modules reached over `ChunkingType::Worker` edges, with the worker type
+    /// from the edge. The real `WorkerLoaderModule` is created from each of these during
+    /// `make_chunk_group`, so it can be given this chunk group's availability info.
+    pub worker_modules: OrderedAutoSet<(ResolvedVc<Box<dyn ChunkableModule>>, WorkerType)>,
 }
 
 pub struct ChunkGroupContent {
@@ -515,6 +579,7 @@ pub trait ChunkItem: OutputAssetsReference {
     }
 
     /// The type of chunk this item should be assembled into.
+    #[turbo_tasks::plain_function]
     fn ty(&self) -> Vc<Box<dyn ChunkType>>;
 
     /// A temporary method to retrieve the module associated with this
@@ -522,6 +587,7 @@ pub trait ChunkItem: OutputAssetsReference {
     #[turbo_tasks::function]
     fn module(self: Vc<Self>) -> Vc<Box<dyn Module>>;
 
+    #[turbo_tasks::plain_function]
     fn chunking_context(&self) -> Vc<Box<dyn ChunkingContext>>;
 }
 
@@ -536,8 +602,9 @@ pub trait ChunkType: ValueToString {
     fn chunk(
         &self,
         chunking_context: Vc<Box<dyn ChunkingContext>>,
-        chunk_items: Vec<ChunkItemOrBatchWithAsyncModuleInfo>,
-        batch_groups: Vec<ResolvedVc<ChunkItemBatchGroup>>,
+        chunk_items: Box<[ChunkItemOrBatchWithAsyncModuleInfo]>,
+        batch_groups: Box<[ResolvedVc<ChunkItemBatchGroup>]>,
+        component_chunks: Box<[ResolvedVc<Box<dyn Chunk>>]>,
     ) -> Vc<Box<dyn Chunk>>;
 
     #[turbo_tasks::function]
@@ -574,11 +641,11 @@ impl AsyncModuleInfo {
 }
 
 #[turbo_tasks::task_input]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, TraceRawVcs, Encode, Decode)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Encode, Decode)]
 pub struct ChunkItemWithAsyncModuleInfo {
     pub chunk_item: ResolvedVc<Box<dyn ChunkItem>>,
     pub chunk_type: ResolvedVc<Box<dyn ChunkType>>,
-    pub module: Option<ResolvedVc<Box<dyn ChunkableModule>>>,
+    pub module: Option<ResolvedVc<Box<dyn Module>>>,
     pub async_info: Option<ResolvedVc<AsyncModuleInfo>>,
 }
 
@@ -595,9 +662,8 @@ where
     async fn id(self: Vc<Self>) -> Result<ModuleId> {
         let chunk_item = Vc::upcast_non_strict(self);
         chunk_item
-            .into_trait_ref()
-            .await?
             .chunking_context()
+            .await?
             .chunk_item_id_strategy()
             .await?
             .get_id(chunk_item)

@@ -3,7 +3,6 @@ import Link from 'next/link'
 let serverHitCount = 0
 
 export async function getServerSideProps() {
-  await new Promise((resolve) => setTimeout(resolve, 500))
   return {
     props: {
       count: ++serverHitCount,

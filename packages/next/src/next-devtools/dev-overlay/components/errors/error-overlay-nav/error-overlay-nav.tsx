@@ -97,13 +97,27 @@ export const styles = `
 
   @media (max-width: 767px) {
     [data-nextjs-error-overlay-nav] {
-      overflow-x: auto;
-      overflow-y: hidden;
-      scrollbar-width: none;
-      -ms-overflow-style: none;
+      /* When the tabs and the version pill don't fit on one row, give the
+         wrapped pill its own row with the same spacing as the rest of the
+         header instead of stacking it tight against the tabs and the card. */
+      flex-wrap: wrap;
+      justify-content: flex-start;
+      column-gap: 8px;
+      row-gap: 8px;
+      box-sizing: border-box;
+      padding: 10px 12px 12px;
 
-      &::-webkit-scrollbar {
-        display: none;
+      .error-overlay-nav-item {
+        max-width: 100%;
+        padding: 0;
+
+        &[data-side='left'] {
+          flex-grow: 1;
+        }
+      }
+
+      .error-overlay-tab {
+        white-space: nowrap;
       }
     }
   }

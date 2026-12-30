@@ -67,6 +67,8 @@ export enum AdapterOutputType {
   MIDDLEWARE = 'MIDDLEWARE',
 }
 
+export const SUPPORTED_TEST_RUNNERS_LIST = ['playwright'] as const
+
 export const PHASE_EXPORT = 'phase-export'
 export const PHASE_ANALYZE = 'phase-analyze'
 export const PHASE_PRODUCTION_BUILD = 'phase-production-build'
@@ -95,10 +97,13 @@ export const EXPORT_MARKER = 'export-marker.json'
 export const EXPORT_DETAIL = 'export-detail.json'
 export const PRERENDER_MANIFEST = 'prerender-manifest.json'
 export const PREFETCH_HINTS = 'prefetch-hints.json'
+export const PREVIEW_PROPS_MANIFEST = 'preview-props.json'
 export const ROUTES_MANIFEST = 'routes-manifest.json'
 export const IMAGES_MANIFEST = 'images-manifest.json'
 export const SERVER_FILES_MANIFEST = 'required-server-files'
 export const DEV_CLIENT_PAGES_MANIFEST = '_devPagesManifest.json'
+export const REQUEST_INSIGHTS_DEV_ENDPOINT =
+  '/_next/development/request-insights'
 export const MIDDLEWARE_MANIFEST = 'middleware-manifest.json'
 export const TURBOPACK_CLIENT_MIDDLEWARE_MANIFEST =
   '_clientMiddlewareManifest.js'
@@ -112,6 +117,8 @@ export const CONFIG_FILES = [
   'next.config.ts',
   // process.features can be undefined on Edge runtime
   // TODO: Remove `as any` once we bump @types/node to v22.10.0+
+  // TODO(as-any): pre-existing cast, not yet reviewed
+  // eslint-disable-next-line @next/internal/no-as-any
   ...((process?.features as any)?.typescript ? ['next.config.mts'] : []),
 ]
 export const BUILD_ID_FILE = 'BUILD_ID'
@@ -151,6 +158,11 @@ export const CLIENT_STATIC_FILES_RUNTIME_POLYFILLS = 'polyfills'
 export const CLIENT_STATIC_FILES_RUNTIME_POLYFILLS_SYMBOL = Symbol(
   CLIENT_STATIC_FILES_RUNTIME_POLYFILLS
 )
+// static/chunks/external-browser-runtime.js
+export const CLIENT_STATIC_FILES_RUNTIME_EXTERNAL_BROWSER_RUNTIME =
+  'external-browser-runtime'
+export const CLIENT_STATIC_FILES_RUNTIME_EXTERNAL_BROWSER_RUNTIME_SYMBOL =
+  Symbol(CLIENT_STATIC_FILES_RUNTIME_EXTERNAL_BROWSER_RUNTIME)
 export const DEFAULT_RUNTIME_WEBPACK = 'webpack-runtime'
 export const EDGE_RUNTIME_WEBPACK = 'edge-runtime-webpack'
 export const STATIC_PROPS_ID = '__N_SSG'
