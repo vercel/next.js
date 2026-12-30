@@ -1,4 +1,7 @@
+import { connection } from 'next/server'
+
 export async function GET() {
+  await connection()
   const probe = (
     globalThis as typeof globalThis & {
       __flightTeeProbe?: {

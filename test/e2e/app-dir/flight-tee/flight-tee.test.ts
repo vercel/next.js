@@ -7,7 +7,7 @@ const EXPECTED_LONG_TEXT =
   )
 
 describe('experimental.flightTee', () => {
-  const { next, isTurbopack, isNextDeploy } = nextTestSetup({
+  const { next, isTurbopack, isNextStart, isNextDeploy } = nextTestSetup({
     files: __dirname,
     env: {
       TEST_FLIGHT_TEE_PROBE: '1',
@@ -115,7 +115,13 @@ describe('experimental.flightTee', () => {
       const createFromTeeDelta =
         after.createFromTeeCalls - before.createFromTeeCalls
 
-      if (isTurbopack) {
+      // In production with Cache Components enabled, `/` has a static heading
+      // and a dynamic Suspense hole, so it resumes a full-prelude PPR shell
+      // where `canUseFlightTee` intentionally falls back to stream parsing.
+      const isFullPreludePpr =
+        isNextStart && process.env.__NEXT_CACHE_COMPONENTS === 'true'
+
+      if (isTurbopack && !isFullPreludePpr) {
         expect(createTeeDelta).toBeGreaterThan(0)
         expect(createFromTeeDelta).toBeGreaterThan(0)
         expect(after.maxRowsByValue).toBeGreaterThan(0)

@@ -146,7 +146,11 @@ export function createInitialRouterState({
         r: initialRootVaryParams,
         s: initialStaleTime,
         a: initialShellByteLength,
-        p: initialRuntimePrefetchStream ?? inlineRuntimePrefetchStream,
+        p:
+          initialRuntimePrefetchStream ??
+          (process.env.__NEXT_CACHE_COMPONENTS
+            ? inlineRuntimePrefetchStream
+            : undefined),
       },
       initialStaleTime === undefined ||
         initialRuntimeDataAccessed === undefined,

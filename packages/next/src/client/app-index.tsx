@@ -137,7 +137,8 @@ function nextServerDataCallback(seg: FlightSegment): void {
     } else {
       initialServerDataBuffer.push(decodedChunk)
     }
-  } else if (seg[0] === 4) {
+  }
+  if (process.env.__NEXT_CACHE_COMPONENTS && seg[0] === 4) {
     if (seg.length === 1) {
       initialRuntimePrefetchStream = new ReadableStream<Uint8Array>({
         start(controller) {
@@ -168,7 +169,7 @@ function nextServerDataCallback(seg: FlightSegment): void {
       if (initialRuntimePrefetchWriter) {
         const binaryString = atob(seg[2])
         const decodedChunk = new Uint8Array(binaryString.length)
-        for (var j = 0; j < binaryString.length; j++) {
+        for (let j = 0; j < binaryString.length; j++) {
           decodedChunk[j] = binaryString.charCodeAt(j)
         }
         initialRuntimePrefetchWriter.enqueue(decodedChunk)
@@ -238,7 +239,7 @@ const DOMContentLoaded = function () {
     initialServerDataBuffer = undefined
     initialServerDataChunks = null
   }
-  if (initialRuntimePrefetchWriter) {
+  if (process.env.__NEXT_CACHE_COMPONENTS && initialRuntimePrefetchWriter) {
     initialRuntimePrefetchWriter.close()
     initialRuntimePrefetchWriter = undefined
   }
@@ -514,16 +515,21 @@ export async function hydrate(
   const initialTimestamp = Date.now()
   const initialRSCPayloadChunks = initialServerDataChunksForHydration
   initialServerDataChunksForHydration = null
-  const initialRuntimePrefetch = initialRuntimePrefetchStream
-  initialRuntimePrefetchStream = undefined
+  const initialRouterStateParams: Parameters<
+    typeof createInitialRouterState
+  >[0] = {
+    navigatedAt: initialTimestamp,
+    initialRSCPayload,
+    initialRSCPayloadChunks,
+    location: window.location,
+  }
+  if (process.env.__NEXT_CACHE_COMPONENTS) {
+    initialRouterStateParams.initialRuntimePrefetchStream =
+      initialRuntimePrefetchStream
+    initialRuntimePrefetchStream = undefined
+  }
   const actionQueue: AppRouterActionQueue = createMutableActionQueue(
-    createInitialRouterState({
-      navigatedAt: initialTimestamp,
-      initialRSCPayload,
-      initialRSCPayloadChunks,
-      initialRuntimePrefetchStream: initialRuntimePrefetch,
-      location: window.location,
-    })
+    createInitialRouterState(initialRouterStateParams)
   )
 
   const reactEl = (
