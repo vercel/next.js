@@ -1,6 +1,6 @@
 import { nextTestSetup } from 'e2e-utils'
 
-describe('next check with nested catch-all routes', () => {
+describe('next experimental-check with nested catch-all routes', () => {
   const { next } = nextTestSetup({
     files: {
       'app/layout.tsx': `
@@ -39,9 +39,9 @@ describe('next check with nested catch-all routes', () => {
   it('checks a catch-all route with a path of its own, not of a nested one', async () => {
     // The nested route's path is generated first, and the outer route
     // matches it too.
-    await next.runCommand(['check', 'errors', '/docs/[...path]'])
+    await next.runCommand(['experimental-check', 'errors', '/docs/[...path]'])
     const result = await next.runCommand([
-      'check',
+      'experimental-check',
       'errors',
       '/[...slug]',
       '--json',
@@ -54,7 +54,7 @@ describe('next check with nested catch-all routes', () => {
 
   it('counts a path as a check of the route that serves it', async () => {
     const result = await next.runCommand([
-      'check',
+      'experimental-check',
       'errors',
       '/docs/intro',
       '--json',

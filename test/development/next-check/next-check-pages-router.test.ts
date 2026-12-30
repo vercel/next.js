@@ -1,6 +1,6 @@
 import { nextTestSetup } from 'e2e-utils'
 
-describe('next check with the Pages Router', () => {
+describe('next experimental-check with the Pages Router', () => {
   const { next } = nextTestSetup({
     files: {
       'next.config.js': `
@@ -74,7 +74,7 @@ describe('next check with the Pages Router', () => {
 
   it('checks a route with a path of its getStaticPaths in an app with locales', async () => {
     const result = await next.runCommand([
-      'check',
+      'experimental-check',
       'errors',
       '/blog/[slug]',
       '--json',
@@ -88,7 +88,7 @@ describe('next check with the Pages Router', () => {
 
   it('names getStaticPaths for a route that has no path, and does not count it as checked', async () => {
     const result = await next.runCommand([
-      'check',
+      'experimental-check',
       'errors',
       '/item/[id]',
       '--json',
@@ -101,7 +101,7 @@ describe('next check with the Pages Router', () => {
 
   it("takes a rewritten path's 404 as the answer of the route it was sent to", async () => {
     const result = await next.runCommand([
-      'check',
+      'experimental-check',
       'errors',
       '/alias/gone',
       '--json',
@@ -114,7 +114,7 @@ describe('next check with the Pages Router', () => {
 
   it('names the route a rewritten path was served by, and counts it as checked', async () => {
     const result = await next.runCommand([
-      'check',
+      'experimental-check',
       'errors',
       '/alias/1',
       '--json',
@@ -129,7 +129,7 @@ describe('next check with the Pages Router', () => {
 
   it('follows a rewrite whose condition holds for the request a check makes', async () => {
     const result = await next.runCommand([
-      'check',
+      'experimental-check',
       'errors',
       '/by-query?id=gone',
       '/by-query?id=1',
@@ -146,7 +146,7 @@ describe('next check with the Pages Router', () => {
 
   it('does not take a rewrite whose condition a check does not meet', async () => {
     const result = await next.runCommand([
-      'check',
+      'experimental-check',
       'errors',
       '/preview/gone',
       '--json',
@@ -159,7 +159,7 @@ describe('next check with the Pages Router', () => {
 
   it('takes a path with a locale as a path of its route', async () => {
     const result = await next.runCommand([
-      'check',
+      'experimental-check',
       'errors',
       '/fr/item/gone',
       '/fr/item/1',
@@ -176,7 +176,7 @@ describe('next check with the Pages Router', () => {
 
   it('keeps the fragment of a path that redirects to its final slash', async () => {
     const result = await next.runCommand([
-      'check',
+      'experimental-check',
       'browser',
       '/#reviews',
       '--json',

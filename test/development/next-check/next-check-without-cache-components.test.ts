@@ -1,7 +1,7 @@
 import { nextTestSetup } from 'e2e-utils'
 import { retry } from 'next-test-utils'
 
-describe('next check without Cache Components', () => {
+describe('next experimental-check without Cache Components', () => {
   const { next } = nextTestSetup({
     files: {
       'app/layout.tsx': `
@@ -90,7 +90,7 @@ describe('next check without Cache Components', () => {
   })
 
   beforeAll(async () => {
-    // The dev server writes its lockfile, which next check finds it by, once
+    // The dev server writes its lockfile, which next experimental-check finds it by, once
     // it has handled a request.
     await next.fetch('/')
     await retry(async () => {
@@ -100,7 +100,7 @@ describe('next check without Cache Components', () => {
 
   it('says whether each page rendered as static or dynamic', async () => {
     const result = await next.runCommand([
-      'check',
+      'experimental-check',
       'rendering',
       '/',
       '/dynamic',
@@ -135,7 +135,7 @@ describe('next check without Cache Components', () => {
 
   it('does not keep the rendering of a page that now fails', async () => {
     const before = await next.runCommand([
-      'check',
+      'experimental-check',
       'rendering',
       '/sometimes-throws',
       '--json',
@@ -143,7 +143,7 @@ describe('next check without Cache Components', () => {
     expect(JSON.parse(before.stdout).routes[0].rendering).toBe('dynamic')
 
     const after = await next.runCommand([
-      'check',
+      'experimental-check',
       'rendering',
       '/sometimes-throws?fail=1',
       '--json',
@@ -155,7 +155,7 @@ describe('next check without Cache Components', () => {
   it('does not call a rewritten path absent when the route it renders answers 404', async () => {
     const check = async (pathname: string) => {
       const result = await next.runCommand([
-        'check',
+        'experimental-check',
         'errors',
         pathname,
         '--json',

@@ -577,7 +577,7 @@ export interface ExperimentalConfig {
    */
   agentFeedback?: boolean
   /**
-   * Tells AI coding agents to check a change with `next check` on the
+   * Tells AI coding agents to check a change with `next experimental-check` on the
    * dev server and to build once at the end. `next dev` writes a managed
    * block to AGENTS.md, and `next build` reminds an agent that runs it.
    */

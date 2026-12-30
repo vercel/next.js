@@ -48,7 +48,7 @@ The following commands are available:
 | [`info`](#next-info-options)                                                   | Prints relevant details about the current system which can be used to report Next.js bugs.                    |
 | [`telemetry`](#next-telemetry-options)                                         | Allows you to enable or disable Next.js' completely anonymous telemetry collection.                           |
 | [`typegen`](#next-typegen-options)                                             | Generates TypeScript definitions for routes, pages, layouts, and route handlers without running a full build. |
-| [`check`](#next-check-options)                                                 | Reports what Next.js knows about the given paths on the development server.                                   |
+| [`experimental-check`](#next-experimental-check-options)                       | Reports what Next.js knows about the given paths on the development server.                                   |
 | [`upgrade`](#next-upgrade-options)                                             | Upgrades your Next.js application to the latest version.                                                      |
 | [`analyze`](#next-analyze-options)                                             | Analyzes bundle output using Turbopack. Does not produce build artifacts.                                     |
 | [`experimental-request-insights`](#next-experimental-request-insights-options) | Inspects recent App Router request timelines from a running development server.                               |
@@ -219,12 +219,12 @@ To ensure `next-env.d.ts` is present before type-checking run `next typegen`. Th
 
 > **Good to know**: `next typegen` loads your Next.js config (`next.config.js`, `next.config.mjs`, or `next.config.ts`) using the production build phase. Ensure any required environment variables and dependencies are available so the config can load correctly.
 
-### `next check` options
+### `next experimental-check` options
 
-`next check` checks the paths you give it on the development server and reports what Next.js knows about each. It uses the development server that is already running for the project, or starts one for the duration of the check.
+`next experimental-check` checks the paths you give it on the development server and reports what Next.js knows about each. It uses the development server that is already running for the project, or starts one for the duration of the check.
 
 ```bash filename="Terminal"
-next check /dashboard /settings
+next experimental-check /dashboard /settings
 ```
 
 Pass the paths a change can affect, as a visitor opens them. There is no way to check every route at once: `next build` is what covers every route.
@@ -232,7 +232,7 @@ Pass the paths a change can affect, as a visitor opens them. There is no way to 
 Every check except `instant` runs by default. A finding is printed with the command to run after you fix it. It runs only the check that found it, on that page:
 
 ```bash filename="Terminal"
-next check errors /dashboard
+next experimental-check errors /dashboard
 ```
 
 | Check       | Reports                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
@@ -243,9 +243,9 @@ next check errors /dashboard
 | `layout`    | What moves after the page is first shown, and what moved it: the `<Suspense>` boundary or element, where it is in the code, and its size before and after. Looked at in a window as wide as a phone (390 pixels) and one as wide as a laptop (1280). With Cache Components, the content that is not prerendered is held back first, so movement shows even when the data is fast in development.                                                                                                                                                                                                                                                                                                                         |
 | `instant`   | The instant UI: what a person sees at a click on a link to the page, with what the link prefetched, as text and as a screenshot. Then each part that comes later, what shows in its place, what it waited for, how long, and where in the source. Runs only when you name it, and nothing it shows is an error: whether the right parts are on screen is for you to judge. To keep the instant UI as a test, assert it with [`instant()`](/docs/app/guides/testing/playwright). The click is on the first page that links to it, of `/`, the other paths you pass and the pages it links to itself, or on the page of `--from`. Needs [Cache Components](/docs/app/api-reference/config/next-config-js/cacheComponents). |
 
-`next check` exits with `1` when it finds an error in the application, and with `2` when the command itself is wrong, such as an unknown option. Everything else it prints is for you to look at and does not fail the check.
+`next experimental-check` exits with `1` when it finds an error in the application, and with `2` when the command itself is wrong, such as an unknown option. Everything else it prints is for you to look at and does not fail the check.
 
-`next check` opens pages and does not use them. Clicks, forms and flows across pages still need a browser or [end-to-end tests](/docs/app/guides/testing/playwright). The result ends with what it did not check.
+`next experimental-check` opens pages and does not use them. Clicks, forms and flows across pages still need a browser or [end-to-end tests](/docs/app/guides/testing/playwright). The result ends with what it did not check.
 
 #### JSON output
 
@@ -278,7 +278,7 @@ With `--json`, the result is a single JSON object:
 | `notChecked`               | The application's routes that were not checked.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `browser`                  | `checked`, `skipped`, `not found`, `no page` when no path answered with a page to load, or `failed` when the browser did not start (`browserError` says why).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 
-The following options are available for `next check`:
+The following options are available for `next experimental-check`:
 
 | Option                  | Description                                                                                                                                                       |
 | ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -298,12 +298,12 @@ Most of what you verify while changing a route works on the development server, 
 
 | What to verify                                                                                 | Where                                       | Why                                                                                                                                                                                 |
 | ---------------------------------------------------------------------------------------------- | ------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Errors of a route: render errors, hydration errors, client errors, Cache Components validation | `next dev`, with `next check`               | The development server records them as the route renders, with source-mapped stacks. A build does not render dynamic pages or load a browser.                                       |
-| How a route renders: static, partial prerender or dynamic                                      | `next dev`, with `next check`               | With Cache Components, validation works this out per request, as the route table of `next build` does for every route.                                                              |
-| What moves while a page loads                                                                  | `next dev`, with `next check`               | Content that arrives fast in development is held back first, so its movement shows.                                                                                                 |
+| Errors of a route: render errors, hydration errors, client errors, Cache Components validation | `next dev`, with `next experimental-check`  | The development server records them as the route renders, with source-mapped stacks. A build does not render dynamic pages or load a browser.                                       |
+| How a route renders: static, partial prerender or dynamic                                      | `next dev`, with `next experimental-check`  | With Cache Components, validation works this out per request, as the route table of `next build` does for every route.                                                              |
+| What moves while a page loads                                                                  | `next dev`, with `next experimental-check`  | Content that arrives fast in development is held back first, so its movement shows.                                                                                                 |
 | Interactions, appearance and focus                                                             | `next dev`, in the browser you already have | The page behaves the same, in a built-in browser or with browser automation. See [browser inspection](/docs/app/guides/ai-agents#browser-inspection).                               |
 | What [`"use cache"`](/docs/app/api-reference/directives/use-cache) caches                      | `next dev`, by requesting the route twice   | Entries are reused in development. A request sent with `Cache-Control: no-cache`, such as a hard reload, skips the cache, and development reads uncached data again to validate it. |
-| What a navigation shows instantly                                                              | `next dev`, with `next check`               | With Cache Components. To keep it as a test, assert it with [`instant()`](/docs/app/guides/testing/playwright).                                                                     |
+| What a navigation shows instantly                                                              | `next dev`, with `next experimental-check`  | With Cache Components. To keep it as a test, assert it with [`instant()`](/docs/app/guides/testing/playwright).                                                                     |
 | Type errors anywhere in the project, and that every route compiles                             | `next build`                                | The development server compiles only the routes that were requested.                                                                                                                |
 | That every route prerenders, including every `generateStaticParams` path                       | `next build`                                | Development renders on demand, one path at a time.                                                                                                                                  |
 | Link prefetching as it happens                                                                 | `next build`, then `next start`             | [Automatic prefetching](/docs/app/guides/prefetching) runs only in production.                                                                                                      |
@@ -313,12 +313,12 @@ Most of what you verify while changing a route works on the development server, 
 
 > **Good to know**:
 >
-> - `next build` reports compile, type and prerender errors for every route. Errors thrown while a dynamic page renders, hydration errors, client errors and console warnings are only reported by `next check`, for the routes you give.
-> - `next check` opens pages without a session. A page that redirects to a login is listed with its destination and is not checked. To check it, pass the session cookie your browser has after signing in: `next check /account --cookie "session=<value>"`.
+> - `next build` reports compile, type and prerender errors for every route. Errors thrown while a dynamic page renders, hydration errors, client errors and console warnings are only reported by `next experimental-check`, for the routes you give.
+> - `next experimental-check` opens pages without a session. A page that redirects to a login is listed with its destination and is not checked. To check it, pass the session cookie your browser has after signing in: `next experimental-check /account --cookie "session=<value>"`.
 > - For screenshots and interactions, use the [browser inspection guide](/docs/app/guides/ai-agents#browser-inspection).
 > - The browser is headless Chromium: a browser binary installed by Playwright, a system Chrome installation, or the executable at `CHROME_PATH`.
-> - A path is requested as given, query string included, so pass the URL a visitor opens: `next check "/post/123?tab=reviews"`. When a rewrite or the proxy sends it to another route, the result names that route.
-> - A route pattern such as `/blog/[slug]` is checked with the first path from [`generateStaticParams`](/docs/app/api-reference/functions/generate-static-params). Without one, pass a path: `next check /blog/hello`.
+> - A path is requested as given, query string included, so pass the URL a visitor opens: `next experimental-check "/post/123?tab=reviews"`. When a rewrite or the proxy sends it to another route, the result names that route.
+> - A route pattern such as `/blog/[slug]` is checked with the first path from [`generateStaticParams`](/docs/app/api-reference/functions/generate-static-params). Without one, pass a path: `next experimental-check /blog/hello`.
 
 ### `next upgrade` options
 

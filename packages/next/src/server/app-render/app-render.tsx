@@ -6876,7 +6876,7 @@ function reportDevValidationStatus(
   ctx: AppRenderContext,
   status: DevValidationStatus
 ) {
-  // Track the HTML requests that next check tags using the existing dev
+  // Track the HTML requests that next experimental-check tags using the existing dev
   // request ID. Browser and prefetch requests can validate separately.
   if (process.env.__NEXT_DEV_SERVER && !ctx.parsedRequestHeaders.isRSCRequest) {
     const requestId = getValidatedDevRequestId(

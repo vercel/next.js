@@ -2,7 +2,7 @@ import { nextTestSetup } from 'e2e-utils'
 import { retry } from 'next-test-utils'
 import path from 'path'
 
-describe('next check layout', () => {
+describe('next experimental-check layout', () => {
   const { next } = nextTestSetup({
     files: path.join(__dirname, 'fixture-pages'),
   })
@@ -15,7 +15,7 @@ describe('next check layout', () => {
   })
 
   const check = (...args: string[]) =>
-    next.runCommand(['check', 'layout', ...args], {
+    next.runCommand(['experimental-check', 'layout', ...args], {
       env: { CHROME_PATH: require('playwright').chromium.executablePath() },
     })
 

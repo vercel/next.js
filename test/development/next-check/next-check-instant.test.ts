@@ -4,7 +4,7 @@ import { createServer } from 'http'
 import type { AddressInfo } from 'net'
 import path from 'path'
 
-describe('next check instant', () => {
+describe('next experimental-check instant', () => {
   const { next } = nextTestSetup({
     files: path.join(__dirname, 'fixture-pages'),
   })
@@ -17,7 +17,7 @@ describe('next check instant', () => {
   })
 
   const check = (...args: string[]) =>
-    next.runCommand(['check', 'instant', ...args], {
+    next.runCommand(['experimental-check', 'instant', ...args], {
       env: { CHROME_PATH: require('playwright').chromium.executablePath() },
     })
 
@@ -142,14 +142,23 @@ describe('next check instant', () => {
   }, 240_000)
 
   it('runs only when it is named, and the check of everything says how', async () => {
-    const result = await next.runCommand(['check', '/waits'])
+    const result = await next.runCommand(['experimental-check', '/waits'])
 
     expect(result.cliOutput).not.toMatch(/^ {2}\w+ +instant/m)
-    expect(result.cliOutput).toContain('Run: next check instant /waits')
+    expect(result.cliOutput).toContain(
+      'Run: next experimental-check instant /waits'
+    )
 
-    const from = await next.runCommand(['check', '/waits', '--from', '/'])
+    const from = await next.runCommand([
+      'experimental-check',
+      '/waits',
+      '--from',
+      '/',
+    ])
     expect(from.code).toBe(2)
-    expect(from.cliOutput).toContain('next check instant /waits --from /')
+    expect(from.cliOutput).toContain(
+      'next experimental-check instant /waits --from /'
+    )
   }, 240_000)
 
   it('passes a page that is meant to wait for its data', async () => {
