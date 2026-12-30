@@ -1,7 +1,7 @@
 import { nextTestSetup } from 'e2e-utils'
 import { retry } from 'next-test-utils'
 
-describe('next check without Cache Components', () => {
+describe('next experimental-check without Cache Components', () => {
   const { next } = nextTestSetup({
     files: {
       'app/layout.tsx': `
@@ -90,7 +90,7 @@ describe('next check without Cache Components', () => {
   })
 
   beforeAll(async () => {
-    // The dev server writes its lockfile, which next check finds it by, once
+    // The dev server writes its lockfile, which next experimental-check finds it by, once
     // it has handled a request.
     await next.fetch('/')
     await retry(async () => {
@@ -101,7 +101,7 @@ describe('next check without Cache Components', () => {
   it('does not call a rewritten path absent when the route it renders answers 404', async () => {
     const check = async (pathname: string) => {
       const result = await next.runCommand([
-        'check',
+        'experimental-check',
         'errors',
         pathname,
         '--json',

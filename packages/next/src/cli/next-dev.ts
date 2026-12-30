@@ -120,7 +120,7 @@ const DEV_STATE_FILE = path.join(
   'dev-state.json'
 )
 
-// Only a dev server spawned by next check reports readiness to that CLI.
+// Only a dev server spawned by next experimental-check reports readiness to that CLI.
 const startedByCheck =
   process.env.NEXT_PRIVATE_CHECK_SERVER === '1' && !!process.send
 
