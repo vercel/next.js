@@ -28,7 +28,6 @@ import {
   serveStaticRouteFast,
   STATIC_ROUTE_INVALIDATOR_SYMBOL,
   type ResolveStaticRouteOptions,
-  type StaticAssetMeta,
   type StaticRouteInvalidator,
   type StaticRouteMeta,
 } from '../serve-static'
@@ -1284,41 +1283,77 @@ export async function initialize(opts: {
         }
       }
 
-      function deliveryOptions(
-        req: IncomingMessage,
-        res: ServerResponse,
-        index: Map<string, StaticAssetMeta | StaticRouteMeta>,
-        pathname: string
-      ) {
-        return {
-          hasCompression: Boolean(compress),
-          beforeDeliver: compress
-            ? () => applyCompression(req, res)
-            : undefined,
-          onErrorFallback: () => {
-            index.delete(pathname)
-            return requestHandlerInner(req, res)
-          },
+      const isCleanDirectPathname = (pathname: string) =>
+        pathname.startsWith('/') &&
+        pathname !== '/index' &&
+        !pathname.includes('..') &&
+        !pathname.includes('/.') &&
+        !pathname.includes('\\') &&
+        !pathname.includes('#') &&
+        !pathname.includes('\0') &&
+        !pathname.includes('?') &&
+        !pathname.includes('//') &&
+        (pathname === '/' || !pathname.endsWith('/')) &&
+        !(fsChecker.hasLegacyStaticDir && pathname.startsWith('/static/'))
+
+      let unsafeStaticAssetKeys: Set<string> | undefined
+      if (staticAssetIndex) {
+        for (const pathname of staticAssetIndex.keys()) {
+          if (!isCleanDirectPathname(pathname)) {
+            ;(unsafeStaticAssetKeys ??= new Set()).add(pathname)
+          }
         }
+      }
+
+      let unsafeStaticRouteKeys: Set<string> | undefined
+      if (staticRoutes) {
+        for (const pathname of staticRoutes.keys()) {
+          if (
+            !isCleanDirectPathname(pathname) ||
+            pathname.startsWith('/_') ||
+            pathname.includes('%') ||
+            staticAssetIndex?.has(pathname)
+          ) {
+            ;(unsafeStaticRouteKeys ??= new Set()).add(pathname)
+          }
+        }
+      }
+
+      const staticAssetDeliveryOptions = {
+        applyCompression: compress ? applyCompression : undefined,
+        onErrorFallback: (
+          req: IncomingMessage,
+          res: ServerResponse,
+          pathname?: string
+        ) => {
+          if (pathname !== undefined) {
+            staticAssetIndex?.delete(pathname)
+          }
+          return requestHandlerInner(req, res)
+        },
+      }
+
+      const staticRouteDeliveryOptions = {
+        applyCompression: compress ? applyCompression : undefined,
+        onErrorFallback: (
+          req: IncomingMessage,
+          res: ServerResponse,
+          pathname?: string
+        ) => {
+          if (pathname !== undefined) {
+            staticRoutes?.delete(pathname)
+          }
+          return requestHandlerInner(req, res)
+        },
       }
 
       const directStaticAppRoutes = new Map<string, RouteMatch>()
       for (const pathname of fsChecker.appFiles) {
         if (
-          !pathname.startsWith('/') ||
-          pathname === '/index' ||
-          pathname.includes('..') ||
-          pathname.includes('/.') ||
-          pathname.includes('\\') ||
-          pathname.includes('#') ||
-          pathname.includes('\0') ||
-          pathname.includes('?') ||
-          pathname.includes('//') ||
+          !isCleanDirectPathname(pathname) ||
           pathname.includes('%') ||
           pathname.includes('[') ||
           pathname.startsWith('/_') ||
-          (pathname !== '/' && pathname.endsWith('/')) ||
-          (fsChecker.hasLegacyStaticDir && pathname.startsWith('/static/')) ||
           staticAssetIndex?.has(pathname) ||
           staticRoutes?.has(pathname)
         ) {
@@ -1399,6 +1434,22 @@ export async function initialize(opts: {
           return false
         }
 
+        if (
+          staticAssetIndex !== undefined &&
+          (unsafeStaticAssetKeys === undefined ||
+            !unsafeStaticAssetKeys.has(rawUrl))
+        ) {
+          const directAsset = staticAssetIndex.get(rawUrl)
+          if (directAsset !== undefined) {
+            return serveStaticAssetFast(
+              req,
+              res,
+              directAsset,
+              staticAssetDeliveryOptions
+            )
+          }
+        }
+
         const directAppMatch = directStaticAppRoutes.get(rawUrl)
         if (directAppMatch !== undefined) {
           const { headers } = req
@@ -1417,6 +1468,31 @@ export async function initialize(opts: {
             directAppMatch,
             undefined
           )
+        }
+
+        if (
+          staticRoutes !== undefined &&
+          (unsafeStaticRouteKeys === undefined ||
+            !unsafeStaticRouteKeys.has(rawUrl))
+        ) {
+          const directPrerender = staticRoutes.get(rawUrl)
+          if (directPrerender !== undefined) {
+            const staticFile = resolveStaticRouteFile(
+              req,
+              directPrerender,
+              undefined,
+              staticRouteResolveOpts
+            )
+            if (staticFile) {
+              return serveStaticRouteFast(
+                req,
+                res,
+                staticFile,
+                staticRouteDeliveryOptions
+              )
+            }
+            return false
+          }
         }
 
         if (
@@ -1448,7 +1524,7 @@ export async function initialize(opts: {
             req,
             res,
             asset,
-            deliveryOptions(req, res, staticAssetIndex, pathname)
+            staticAssetDeliveryOptions
           )
         }
         if (pathname.startsWith('/_') || pathname.includes('%')) {
@@ -1468,7 +1544,7 @@ export async function initialize(opts: {
               req,
               res,
               staticFile,
-              deliveryOptions(req, res, staticRoutes, pathname)
+              staticRouteDeliveryOptions
             )
           }
           // Fall through on a static route mismatch (e.g. RSC 307 redirect,
