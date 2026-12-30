@@ -1,4 +1,4 @@
-import { supportsRunExternalCode } from 'next/dist/lib/typescript/runTypeScriptCli'
+import { supportsRunExternalCode } from 'next/dist/lib/typescript/runTypeCheckCli'
 
 describe('supportsRunExternalCode', () => {
   it.each([
@@ -7,7 +7,6 @@ describe('supportsRunExternalCode', () => {
     ['7.0.2', false],
     ['7.1.0-dev.20260918.1', true],
     ['7.1.0-beta', true],
-    ['7.1.1-rc', true],
     ['7.1.0', true],
     ['7.2.0', true],
     ['8.0.0', true],

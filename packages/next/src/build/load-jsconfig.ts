@@ -97,7 +97,6 @@ export default async function loadJsConfig(
         baseDir: dir,
         tsConfigPath,
         tscPath: typeScriptPath!,
-        typescriptVersion: typeScriptPackage!.version,
       })
       const configOrigins = loadTsConfigOptions(tsConfigPath)
       jsConfig = {

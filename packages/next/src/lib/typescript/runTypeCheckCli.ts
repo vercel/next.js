@@ -1,9 +1,11 @@
 import path from 'node:path'
 
+import semver from 'next/dist/compiled/semver'
+
 import { CompileError } from '../compile-error'
 import { loadTsConfigOptions } from './loadTsConfig'
 import type { TypeCheckResult } from './runTypeCheck'
-import { runTypeScriptCli, supportsRunExternalCode } from './runTypeScriptCli'
+import { runTypeScriptCli } from './runTypeScriptCli'
 
 function isIncremental(tsConfigPath: string): boolean {
   try {
@@ -15,6 +17,15 @@ function isIncremental(tsConfigPath: string): boolean {
     // The config is invalid, which `tsc` reports when it checks the types.
     return false
   }
+}
+
+/**
+ * Whether `tsc` accepts `--runExternalCode`. TypeScript 7.1 added the flag;
+ * earlier versions refuse to start when they see it.
+ */
+export function supportsRunExternalCode(typescriptVersion: string): boolean {
+  // `7.1.0-0` sorts before every 7.1 prerelease, so betas and nightlies count.
+  return semver.gte(typescriptVersion, '7.1.0-0')
 }
 
 export async function runTypeCheckCli({
