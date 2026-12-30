@@ -103,16 +103,13 @@ export function getLinkForCurrentNavigation(): LinkInstance | null {
 
 // Use a WeakMap to associate a Link instance with its DOM element. This is
 // used by the IntersectionObserver to track the link's visibility.
-const prefetchable:
-  | WeakMap<Element, PrefetchableInstance>
-  | Map<Element, PrefetchableInstance> =
-  typeof WeakMap === 'function' ? new WeakMap() : new Map()
+const prefetchable = new WeakMap<Element, PrefetchableInstance>()
 
 // A Set of the currently visible links. We re-prefetch visible links after a
 // cache invalidation, or when the current URL changes. It's a separate data
 // structure from the WeakMap above because only the visible links need to
 // be enumerated.
-const prefetchableAndVisible: Set<PrefetchableInstance> = new Set()
+const prefetchableAndVisible = new Set<PrefetchableInstance>()
 
 // A single IntersectionObserver instance shared by all <Link> components.
 const observer: IntersectionObserver | null =
@@ -123,43 +120,26 @@ const observer: IntersectionObserver | null =
     : null
 
 function observeVisibility(element: Element, instance: PrefetchableInstance) {
-  const existingInstance = prefetchable.get(element)
-  if (existingInstance !== undefined) {
-    // This shouldn't happen because each <Link> component should have its own
-    // anchor tag instance, but it's defensive coding to avoid a memory leak in
-    // case there's a logical error somewhere else.
+  if (prefetchable.has(element)) {
     unmountPrefetchableInstance(element)
   }
-  // Only track prefetchable links that have a valid prefetch URL
   prefetchable.set(element, instance)
-  if (observer !== null) {
-    observer.observe(element)
-  }
+  observer?.observe(element)
 }
 
 function coercePrefetchableUrl(href: string): URL | null {
-  if (typeof window !== 'undefined') {
-    const { createPrefetchURL } =
-      // TODO(browser-variant): migrate to a .ts/.browser.ts split so the browser bundle drops the server branch; see scripts/generate-browser-variant-aliases.mjs
-      // ast-grep-ignore: no-typeof-window-require
-      require('./app-router-utils') as typeof import('./app-router-utils')
+  if (typeof window === 'undefined') return null
+  const { createPrefetchURL } =
+    // TODO(browser-variant): migrate to a .ts/.browser.ts split so the browser bundle drops the server branch; see scripts/generate-browser-variant-aliases.mjs
+    // ast-grep-ignore: no-typeof-window-require
+    require('./app-router-utils') as typeof import('./app-router-utils')
 
-    try {
-      return createPrefetchURL(href)
-    } catch {
-      // createPrefetchURL sometimes throws an error if an invalid URL is
-      // provided, though I'm not sure if it's actually necessary.
-      // TODO: Consider removing the throw from the inner function, or change it
-      // to reportError. Or maybe the error isn't even necessary for automatic
-      // prefetches, just navigations.
-      const reportErrorFn =
-        typeof reportError === 'function' ? reportError : console.error
-      reportErrorFn(
-        `Cannot prefetch '${href}' because it cannot be converted to a URL.`
-      )
-      return null
-    }
-  } else {
+  try {
+    return createPrefetchURL(href)
+  } catch {
+    reportError(
+      `Cannot prefetch '${href}' because it cannot be converted to a URL.`
+    )
     return null
   }
 }
@@ -173,34 +153,20 @@ export function mountLinkInstance(
   setOptimisticLinkStatus: (status: { pending: boolean }) => void,
   ownerStack: string | null | undefined
 ): LinkInstance {
-  if (prefetchEnabled) {
-    const prefetchURL = coercePrefetchableUrl(href)
-    if (prefetchURL !== null) {
-      const instance: PrefetchableLinkInstance = {
-        router,
-        prefetchStage,
-        isVisible: false,
-        prefetchTask: null,
-        prefetchHref: prefetchURL.href,
-        setOptimisticLinkStatus,
-        ownerStack,
-      }
-      // We only observe the link's visibility if it's prefetchable. For
-      // example, this excludes links to external URLs.
-      observeVisibility(element, instance)
-      return instance
-    }
-  }
-  // If the link is not prefetchable, we still create an instance so we can
-  // track its optimistic state (i.e. useLinkStatus).
-  const instance: NonPrefetchableLinkInstance = {
+  const prefetchHref = prefetchEnabled
+    ? (coercePrefetchableUrl(href)?.href ?? null)
+    : null
+  const instance = {
     router,
     prefetchStage,
     isVisible: false,
     prefetchTask: null,
-    prefetchHref: null,
+    prefetchHref,
     setOptimisticLinkStatus,
     ownerStack,
+  } as LinkInstance
+  if (prefetchHref !== null) {
+    observeVisibility(element, instance as PrefetchableLinkInstance)
   }
   return instance
 }
@@ -212,22 +178,15 @@ export function mountFormInstance(
   prefetchStage: AppStage
 ): void {
   const prefetchURL = coercePrefetchableUrl(href)
-  if (prefetchURL === null) {
-    // This href is not prefetchable, so we don't track it.
-    // TODO: We currently observe/unobserve a form every time its href changes.
-    // For Links, this isn't a big deal because the href doesn't usually change,
-    // but for forms it's extremely common. We should optimize this.
-    return
-  }
-  const instance: FormInstance = {
+  if (prefetchURL === null) return
+  observeVisibility(element, {
     router,
     prefetchStage,
     isVisible: false,
     prefetchTask: null,
     prefetchHref: prefetchURL.href,
     setOptimisticLinkStatus: null,
-  }
-  observeVisibility(element, instance)
+  })
 }
 
 export function unmountPrefetchableInstance(element: Element) {
@@ -235,54 +194,31 @@ export function unmountPrefetchableInstance(element: Element) {
   if (instance !== undefined) {
     prefetchable.delete(element)
     prefetchableAndVisible.delete(instance)
-    const prefetchTask = instance.prefetchTask
-    if (prefetchTask !== null) {
-      cancelPrefetchTask(prefetchTask)
+    if (instance.prefetchTask !== null) {
+      cancelPrefetchTask(instance.prefetchTask)
     }
   }
-  if (observer !== null) {
-    observer.unobserve(element)
-  }
+  observer?.unobserve(element)
 }
 
 function handleIntersect(entries: Array<IntersectionObserverEntry>) {
-  // Process the entries in reverse order. The prefetch scheduler assigns the
-  // highest priority to the most recently scheduled task, so whichever link we
-  // schedule *last* wins. When multiple links enter the viewport at once (e.g.
-  // on initial load), the observer reports them in document order, so iterating
-  // in reverse means the link nearest the top of the document is scheduled last
-  // and therefore prioritized. The topmost link isn't guaranteed to be the most
-  // important, but as a default heuristic it's more reasonable than prioritizing
-  // whichever link happens to be lowest in the document.
   for (let i = entries.length - 1; i >= 0; i--) {
     const entry = entries[i]
-    // Some extremely old browsers or polyfills don't reliably support
-    // isIntersecting so we check intersectionRatio instead. (Do we care? Not
-    // really. But whatever this is fine.)
-    const isVisible = entry.intersectionRatio > 0
-    onLinkVisibilityChanged(entry.target as HTMLAnchorElement, isVisible)
+    onLinkVisibilityChanged(
+      entry.target as HTMLAnchorElement,
+      entry.intersectionRatio > 0
+    )
   }
 }
 
 export function onLinkVisibilityChanged(element: Element, isVisible: boolean) {
-  if (process.env.NODE_ENV !== 'production') {
-    // Prefetching on viewport is disabled in development for performance
-    // reasons, because it requires compiling the target page.
-    // TODO: Investigate re-enabling this.
-    return
-  }
+  if (process.env.NODE_ENV !== 'production') return
 
   const instance = prefetchable.get(element)
-  if (instance === undefined) {
-    return
-  }
+  if (instance === undefined) return
 
   instance.isVisible = isVisible
-  if (isVisible) {
-    prefetchableAndVisible.add(instance)
-  } else {
-    prefetchableAndVisible.delete(instance)
-  }
+  prefetchableAndVisible[isVisible ? 'add' : 'delete'](instance)
   rescheduleLinkPrefetch(instance, PrefetchPriority.Default)
 }
 
@@ -291,20 +227,14 @@ export function onNavigationIntent(
   unstable_upgradeToDynamicPrefetch: boolean
 ) {
   const instance = prefetchable.get(element)
-  if (instance === undefined) {
-    return
+  if (instance === undefined) return
+  if (
+    process.env.__NEXT_DYNAMIC_ON_HOVER &&
+    unstable_upgradeToDynamicPrefetch
+  ) {
+    instance.prefetchStage = AppStage.Navigation
   }
-  // Prefetch the link on hover/touchstart.
-  if (instance !== undefined) {
-    if (
-      process.env.__NEXT_DYNAMIC_ON_HOVER &&
-      unstable_upgradeToDynamicPrefetch
-    ) {
-      // Switch to a full prefetch
-      instance.prefetchStage = AppStage.Navigation
-    }
-    rescheduleLinkPrefetch(instance, PrefetchPriority.Intent)
-  }
+  rescheduleLinkPrefetch(instance, PrefetchPriority.Intent)
 }
 
 function rescheduleLinkPrefetch(

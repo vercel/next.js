@@ -21,7 +21,7 @@ import type {
   NavigateOptions,
 } from '../../shared/lib/app-router-context.shared-runtime'
 import type { GlobalErrorComponent } from './builtin/global-error'
-import { isJavaScriptURLString } from '../lib/javascript-url'
+import { assertNotJavaScriptURL } from '../lib/javascript-url'
 import { push, replace, prepare, refresh, hmrRefresh } from './navigator'
 import { prefetchRoute } from './prefetch'
 
@@ -246,8 +246,9 @@ export function createMutableActionQueue(
     // it around everywhere via props/context.
     if (globalActionQueue !== null) {
       throw new Error(
-        'Internal Next.js Error: createMutableActionQueue was called more ' +
-          'than once'
+        process.env.NODE_ENV !== 'production'
+          ? 'Internal Next.js Error: createMutableActionQueue was called more than once'
+          : ''
       )
     }
     globalActionQueue = actionQueue
@@ -272,11 +273,7 @@ function gesturePush(href: string, options?: NavigateOptions): void {
   if (process.env.__NEXT_GESTURE_TRANSITION) {
     // TODO: Trigger a prefetch so the cache starts populating if there isn't
     // already a prefetch for this route.
-    if (isJavaScriptURLString(href)) {
-      throw new Error(
-        'Next.js has blocked a javascript: URL as a security precaution.'
-      )
-    }
+    assertNotJavaScriptURL(href)
 
     const state = getCurrentAppRouterState()
     if (state === null) {

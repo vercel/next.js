@@ -6,6 +6,7 @@ const MODERN_BROWSERSLIST_TARGET = require('./src/shared/lib/modern-browserslist
 const path = require('path')
 
 const transform = require('@swc/core').transform
+const { inlineConstEnums } = require('./taskfile-const-enum')
 
 module.exports = function (task) {
   task.plugin(
@@ -135,7 +136,7 @@ module.exports = function (task) {
         ...swcOptions,
       }
 
-      const source = file.data.toString('utf-8')
+      const source = inlineConstEnums(file.data.toString('utf-8'), fullFilePath)
       const output = yield transform(source, options)
       const ext = path.extname(file.base)
 

@@ -1,3 +1,5 @@
+'use turbopack: no side effects'
+
 import { isPlainObject } from '../shared/lib/is-plain-object'
 
 // We allow some additional attached properties for Next.js errors

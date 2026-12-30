@@ -1,3 +1,5 @@
+'use turbopack: no side effects'
+
 import type { ServerRuntime } from '../types'
 
 export const TEXT_PLAIN_CONTENT_TYPE_HEADER = 'text/plain'
@@ -19,10 +21,10 @@ export const NEXT_DATA_SUFFIX = '.json'
 export const NEXT_META_SUFFIX = '.meta'
 export const NEXT_BODY_SUFFIX = '.body'
 
-export const NEXT_NAV_DEPLOYMENT_ID_HEADER = 'x-nextjs-deployment-id'
+export { NEXT_NAV_DEPLOYMENT_ID_HEADER } from '../client/components/app-router-headers'
 
 // Distributed tracing headers must not affect fetch caching or deduplication.
-export const FETCH_CACHE_KEY_EXCLUDED_HEADERS = new Set([
+export const FETCH_CACHE_KEY_EXCLUDED_HEADERS = /*#__PURE__*/ new Set([
   'traceparent',
   'tracestate',
 ])

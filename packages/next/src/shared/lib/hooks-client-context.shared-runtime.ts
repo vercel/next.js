@@ -1,12 +1,16 @@
 'use client'
+'use turbopack: no side effects'
 
 import { createContext } from 'react'
 import type { Params } from '../../server/request/params'
 import { ReadonlyURLSearchParams } from '../../client/components/readonly-url-search-params'
 
-export const SearchParamsContext = createContext<URLSearchParams | null>(null)
-export const PathnameContext = createContext<string | null>(null)
-export const PathParamsContext = createContext<Params | null>(null)
+export const SearchParamsContext =
+  /*#__PURE__*/ createContext<URLSearchParams | null>(null)
+export const PathnameContext = /*#__PURE__*/ createContext<string | null>(null)
+export const PathParamsContext = /*#__PURE__*/ createContext<Params | null>(
+  null
+)
 
 // Dev-only context for Suspense DevTools instrumentation
 // These promises are used to track navigation hook usage in React DevTools
@@ -29,7 +33,7 @@ export type NavigationPromises = {
 }
 
 export const NavigationPromisesContext =
-  createContext<NavigationPromises | null>(null)
+  /*#__PURE__*/ createContext<NavigationPromises | null>(null)
 
 // Creates an instrumented promise for Suspense DevTools
 // These promises are always fulfilled and exist purely for

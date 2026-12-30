@@ -1,4 +1,5 @@
 'use client'
+'use turbopack: no side effects'
 
 import type { RouteTree } from '../../client/components/segment-cache/cache'
 
@@ -123,8 +124,9 @@ export interface AppRouterInstance {
   bfcacheId: string
 }
 
-export const AppRouterContext = createContext<AppRouterInstance | null>(null)
-export const LayoutRouterContext = createContext<{
+export const AppRouterContext =
+  /*#__PURE__*/ createContext<AppRouterInstance | null>(null)
+export const LayoutRouterContext = /*#__PURE__*/ createContext<{
   parentTree: FlightRouterState
   parentRenderTree: RouteTree<CacheNode>
   parentSegmentPath: FlightSegmentPath | null
@@ -135,7 +137,7 @@ export const LayoutRouterContext = createContext<{
   isActive: boolean
 } | null>(null)
 
-export const GlobalLayoutRouterContext = createContext<{
+export const GlobalLayoutRouterContext = /*#__PURE__*/ createContext<{
   tree: FlightRouterState
   scrollRef: ScrollHandlerRef
   nextUrl: string | null
@@ -144,7 +146,8 @@ export const GlobalLayoutRouterContext = createContext<{
   // eslint-disable-next-line @next/internal/no-as-any
 }>(null as any)
 
-export const TemplateContext = createContext<React.ReactNode>(null)
+export const TemplateContext =
+  /*#__PURE__*/ createContext<React.ReactNode>(null)
 
 if (process.env.NODE_ENV !== 'production') {
   AppRouterContext.displayName = 'AppRouterContext'
@@ -153,4 +156,6 @@ if (process.env.NODE_ENV !== 'production') {
   TemplateContext.displayName = 'TemplateContext'
 }
 
-export const MissingSlotContext = createContext<Set<string>>(new Set())
+export const MissingSlotContext = /*#__PURE__*/ createContext<Set<string>>(
+  /*#__PURE__*/ new Set()
+)

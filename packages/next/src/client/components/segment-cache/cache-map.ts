@@ -143,19 +143,23 @@ export const Fallback = {} as FallbackType
 // an implementation detail that shouldn't leak outside of this module.
 const Revalidation = {}
 
-export function createCacheMap<V extends MapValue>(): CacheMap<V> {
-  const cacheMap: MapEntry<V> = {
-    parent: null,
-    key: null,
+function createMapEntry<V extends MapValue>(
+  parent: MapEntry<V> | null,
+  key: unknown
+): MapEntry<V> {
+  return {
+    parent,
+    key,
     value: null,
     map: null,
-
-    // LRU-related fields
     prev: null,
     next: null,
     size: 0,
   }
-  return cacheMap
+}
+
+export function createCacheMap<V extends MapValue>(): CacheMap<V> {
+  return createMapEntry<V>(null, null)
 }
 
 function getOrInitialize<V extends MapValue>(
@@ -208,17 +212,7 @@ function getOrInitialize<V extends MapValue>(
       entry.map = map
     }
     // No entry exists yet at this level. Create a new one.
-    const newEntry: MapEntry<V> = {
-      parent: entry,
-      key,
-      value: null,
-      map: null,
-
-      // LRU-related fields
-      prev: null,
-      next: null,
-      size: 0,
-    }
+    const newEntry = createMapEntry(entry, key)
     map.set(key, newEntry)
     entry = newEntry
   }
@@ -377,15 +371,9 @@ export function setInCacheMap<V extends MapValue>(
   value: V,
   isRevalidation: boolean
 ): void {
-  // Add a value to the map at the given keypath. If the value is already
-  // part of the map, it's removed from its previous keypath. (NOTE: This is
-  // unlike a regular JS map, but the behavior is intentional.)
   const entry = getOrInitialize(cacheMap, keys, isRevalidation)
   setMapEntryValue(entry, value)
-
-  // This is an LRU access. Move the entry to the front of the list.
   lruPut(entry)
-  updateLruSize(entry, value.size)
 }
 
 function setMapEntryValue(entry: UnknownMapEntry, value: MapValue): void {

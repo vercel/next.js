@@ -2634,26 +2634,7 @@ function pingFullSegmentRevalidation(
 // -----------------------------------------------------------------------------
 
 function compareQueuePriority(a: PrefetchTask, b: PrefetchTask) {
-  // Since the queue is a MinHeap, this should return a positive number if b is
-  // higher priority than a, and a negative number if a is higher priority
-  // than b.
-
-  // `priority` is an integer, where higher numbers are higher priority.
-  const priorityDiff = b.priority - a.priority
-  if (priorityDiff !== 0) {
-    return priorityDiff
-  }
-
-  // If the priority is the same, check which phase the prefetch is in — is it
-  // prefetching the route tree, or the segments? Route trees are prioritized.
-  const phaseDiff = b.phase - a.phase
-  if (phaseDiff !== 0) {
-    return phaseDiff
-  }
-
-  // Finally, check the insertion order. `sortId` is an incrementing counter
-  // assigned to prefetches. We want to process the newest prefetches first.
-  return b.sortId - a.sortId
+  return b.priority - a.priority || b.phase - a.phase || b.sortId - a.sortId
 }
 
 function heapPush(heap: Array<PrefetchTask>, node: PrefetchTask): void {
@@ -2668,119 +2649,75 @@ function heapPeek(heap: Array<PrefetchTask>): PrefetchTask | null {
 }
 
 function heapPop(heap: Array<PrefetchTask>): PrefetchTask | null {
-  if (heap.length === 0) {
-    return null
-  }
+  if (heap.length === 0) return null
   const first = heap[0]
-  first._heapIndex = -1
-  const last = heap.pop() as PrefetchTask
-  if (last !== first) {
-    heap[0] = last
-    last._heapIndex = 0
-    heapSiftDown(heap, last, 0)
-  }
+  heapDelete(heap, first)
   return first
 }
 
 function heapDelete(heap: Array<PrefetchTask>, node: PrefetchTask): void {
   const index = node._heapIndex
-  if (index !== -1) {
-    node._heapIndex = -1
-    if (heap.length !== 0) {
-      const last = heap.pop() as PrefetchTask
-      if (last !== node) {
-        heap[index] = last
-        last._heapIndex = index
-        heapSiftDown(heap, last, index)
-      }
+  if (index === -1) return
+  node._heapIndex = -1
+  if (heap.length !== 0) {
+    const last = heap.pop() as PrefetchTask
+    if (last !== node) {
+      heap[index] = last
+      last._heapIndex = index
+      heapSiftDown(heap, last, index)
     }
   }
 }
 
 function heapResift(heap: Array<PrefetchTask>, node: PrefetchTask): void {
   const index = node._heapIndex
-  if (index !== -1) {
-    if (index === 0) {
-      heapSiftDown(heap, node, 0)
-    } else {
-      const parentIndex = (index - 1) >>> 1
-      const parent = heap[parentIndex]
-      if (compareQueuePriority(parent, node) > 0) {
-        // The parent is larger. Sift up.
-        heapSiftUp(heap, node, index)
-      } else {
-        // The parent is smaller (or equal). Sift down.
-        heapSiftDown(heap, node, index)
-      }
-    }
+  if (index === -1) return
+  if (index > 0 && compareQueuePriority(heap[(index - 1) >>> 1], node) > 0) {
+    heapSiftUp(heap, node, index)
+  } else {
+    heapSiftDown(heap, node, index)
   }
 }
 
 function heapSiftUp(
   heap: Array<PrefetchTask>,
   node: PrefetchTask,
-  i: number
+  index: number
 ): void {
-  let index = i
   while (index > 0) {
     const parentIndex = (index - 1) >>> 1
     const parent = heap[parentIndex]
-    if (compareQueuePriority(parent, node) > 0) {
-      // The parent is larger. Swap positions.
-      heap[parentIndex] = node
-      node._heapIndex = parentIndex
-      heap[index] = parent
-      parent._heapIndex = index
-
-      index = parentIndex
-    } else {
-      // The parent is smaller. Exit.
-      return
-    }
+    if (compareQueuePriority(parent, node) <= 0) return
+    heap[parentIndex] = node
+    node._heapIndex = parentIndex
+    heap[index] = parent
+    parent._heapIndex = index
+    index = parentIndex
   }
 }
 
 function heapSiftDown(
   heap: Array<PrefetchTask>,
   node: PrefetchTask,
-  i: number
+  index: number
 ): void {
-  let index = i
   const length = heap.length
   const halfLength = length >>> 1
   while (index < halfLength) {
-    const leftIndex = (index + 1) * 2 - 1
-    const left = heap[leftIndex]
-    const rightIndex = leftIndex + 1
-    const right = heap[rightIndex]
-
-    // If the left or right node is smaller, swap with the smaller of those.
-    if (compareQueuePriority(left, node) < 0) {
-      if (rightIndex < length && compareQueuePriority(right, left) < 0) {
-        heap[index] = right
-        right._heapIndex = index
-        heap[rightIndex] = node
-        node._heapIndex = rightIndex
-
-        index = rightIndex
-      } else {
-        heap[index] = left
-        left._heapIndex = index
-        heap[leftIndex] = node
-        node._heapIndex = leftIndex
-
-        index = leftIndex
-      }
-    } else if (rightIndex < length && compareQueuePriority(right, node) < 0) {
-      heap[index] = right
-      right._heapIndex = index
-      heap[rightIndex] = node
-      node._heapIndex = rightIndex
-
-      index = rightIndex
-    } else {
-      // Neither child is smaller. Exit.
-      return
+    let bestIndex = (index << 1) + 1
+    const rightIndex = bestIndex + 1
+    if (
+      rightIndex < length &&
+      compareQueuePriority(heap[rightIndex], heap[bestIndex]) < 0
+    ) {
+      bestIndex = rightIndex
     }
+    const best = heap[bestIndex]
+    if (compareQueuePriority(best, node) >= 0) return
+    heap[index] = best
+    best._heapIndex = index
+    heap[bestIndex] = node
+    node._heapIndex = bestIndex
+    index = bestIndex
   }
 }

@@ -1,3 +1,5 @@
+'use turbopack: no side effects'
+
 import { useEffect } from 'react'
 import { createHrefFromUrl } from './router-reducer/create-href-from-url'
 

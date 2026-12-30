@@ -28,14 +28,17 @@ import type {
   NavigateOptions,
   PreparedNavigation,
 } from '../../shared/lib/app-router-context.shared-runtime'
-import { dispatchAppRouterAction } from './use-action-queue'
+import {
+  dispatchAppRouterAction,
+  throwUninitializedRouterError,
+} from './use-action-queue'
 import { getCurrentAppRouterState } from './app-router-instance'
 import { setLinkForCurrentNavigation, type LinkInstance } from './links'
 import type { RouterTransitionPrefetchIntent } from '../router-transition-types'
 import { startRouterTransition } from './router-transition'
 import { addBasePath } from '../add-base-path'
 import { isExternalURL } from './app-router-utils'
-import { isJavaScriptURLString } from '../lib/javascript-url'
+import { assertNotJavaScriptURL } from '../lib/javascript-url'
 import { resetKnownRoutes } from './segment-cache/optimistic-routes'
 import { navigate as navigateAppRouterState } from './app-router-state'
 import { FreshnessPolicy } from './render-tree'
@@ -44,9 +47,7 @@ import { getBFCacheVersion } from './segment-cache/bfcache'
 function getRequiredAppRouterState(): AppRouterState {
   const state = getCurrentAppRouterState()
   if (state === null) {
-    throw new Error(
-      'Internal Next.js error: Router action dispatched before initialization.'
-    )
+    throwUninitializedRouterError()
   }
   return state
 }
@@ -81,11 +82,7 @@ function dispatchNavigation(
   // `prepare`.
   preparation: PreparedNavigationRecord | null
 ): void {
-  if (isJavaScriptURLString(href)) {
-    throw new Error(
-      'Next.js has blocked a javascript: URL as a security precaution.'
-    )
-  }
+  assertNotJavaScriptURL(href)
 
   startTransition(() => {
     // TODO: This stuff could just go into the reducer. Leaving as-is for now
@@ -186,11 +183,7 @@ export function prepare(href: string): PreparedNavigation {
     )
   }
 
-  if (isJavaScriptURLString(href)) {
-    throw new Error(
-      'Next.js has blocked a javascript: URL as a security precaution.'
-    )
-  }
+  assertNotJavaScriptURL(href)
 
   const preparation: PreparedNavigationRecord = {
     preparedAt: Date.now(),

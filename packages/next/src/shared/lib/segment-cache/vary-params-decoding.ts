@@ -107,34 +107,21 @@ export function decodeVaryParams(
   iterable: VaryParamsIterable | null | undefined,
   rootIterable: VaryParamsIterable | null | undefined
 ): VaryParams | null {
-  if (
-    iterable === null ||
-    iterable === undefined ||
-    rootIterable === null ||
-    rootIterable === undefined
-  ) {
-    return null
-  }
+  if (iterable == null || rootIterable == null) return null
   const total: Set<VaryParamId> = new Set()
   drainVaryParams(iterable, total)
   drainVaryParams(rootIterable, total)
   return createVaryParams(total)
 }
 
-/**
- * Wraps an already-known set as a vary params source. Shaped like a settled
- * Flight promise so readVaryParams can read it off the thenable's status.
- */
 export function createVaryParams(total: Set<VaryParamId>): VaryParams {
-  // TODO: Don't need to use a native promise. Just inline a thenable that
-  // immediately calls its listener.
-  const settled = Promise.resolve(total) as Promise<Set<VaryParamId>> & {
-    status: 'fulfilled'
-    value: Set<VaryParamId>
-  }
-  settled.status = 'fulfilled'
-  settled.value = total
-  return settled
+  return {
+    status: 'fulfilled',
+    value: total,
+    then(onFulfilled) {
+      return Promise.resolve(onFulfilled ? onFulfilled(total) : total)
+    },
+  } as VaryParams
 }
 
 /**

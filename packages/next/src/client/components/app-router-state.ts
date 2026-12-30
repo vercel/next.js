@@ -45,7 +45,10 @@ import type {
 } from './router-reducer/router-reducer-types'
 import { ScrollBehavior } from './router-reducer/router-reducer-types'
 import { computeChangedPath } from './router-reducer/compute-changed-path'
-import { isJavaScriptURLString } from '../lib/javascript-url'
+import {
+  BLOCKED_JAVASCRIPT_URL_ERROR,
+  isJavaScriptURLString,
+} from '../lib/javascript-url'
 import {
   UnknownDynamicStaleTime,
   computeDynamicStaleAt,
@@ -500,25 +503,12 @@ async function navigateToUnknownRoute(
   // tree. So it's the same flow as the "happy path" (prefetch, then
   // navigation), except we use a single server response for both stages.
 
-  let dynamicRequestTree: FlightRouterState
-  switch (freshnessPolicy) {
-    case FreshnessPolicy.Default:
-    case FreshnessPolicy.Prepare:
-    case FreshnessPolicy.CommitPrepared:
-    case FreshnessPolicy.HistoryTraversal:
-    case FreshnessPolicy.Gesture:
-      dynamicRequestTree = currentFlightRouterState
-      break
-    case FreshnessPolicy.Hydration: // <- shouldn't happen during client nav
-    case FreshnessPolicy.RefreshAll:
-    case FreshnessPolicy.HMRRefresh:
-      dynamicRequestTree = DynamicRequestTreeForEntireRoute
-      break
-    default:
-      freshnessPolicy satisfies never
-      dynamicRequestTree = currentFlightRouterState
-      break
-  }
+  const dynamicRequestTree =
+    freshnessPolicy === FreshnessPolicy.Hydration ||
+    freshnessPolicy === FreshnessPolicy.RefreshAll ||
+    freshnessPolicy === FreshnessPolicy.HMRRefresh
+      ? DynamicRequestTreeForEntireRoute
+      : currentFlightRouterState
 
   if (
     process.env.__NEXT_PREPARE_NAVIGATION &&
@@ -773,9 +763,7 @@ export function completeHardNavigation(
   navigateType: 'push' | 'replace'
 ): AppRouterState {
   if (isJavaScriptURLString(url.href)) {
-    console.error(
-      'Next.js has blocked a javascript: URL as a security precaution.'
-    )
+    console.error(BLOCKED_JAVASCRIPT_URL_ERROR)
     return state
   }
   const newState: AppRouterState = {

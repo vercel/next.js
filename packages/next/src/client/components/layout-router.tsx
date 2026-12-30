@@ -22,8 +22,6 @@ import {
   useLayoutEffect,
   useRef,
   type FragmentInstance,
-  type JSX,
-  type ActivityProps,
 } from 'react'
 import { Fragment } from 'react/jsx-runtime'
 import {
@@ -129,49 +127,26 @@ function isRenderedHashTarget(el: Element): boolean {
   return el.getClientRects().length > 0
 }
 
-/**
- * Find the rendered DOM node for a hash fragment.
- * If `top` the page has to scroll to the top of the page. This mirrors the browser's behavior.
- * If the hash fragment is an id, the page has to scroll to the first rendered element with that id.
- * If the hash fragment is a name, the page has to scroll to the first rendered element with that name.
- */
-function getHashFragmentDomNode(hashFragment: string): Element | null {
-  // If the hash fragment is `top` the page has to scroll to the top of the page.
-  if (hashFragment === 'top') {
-    return document.body
+function findRendered(list: NodeListOf<Element>): Element | null {
+  for (let i = 0; i < list.length; i++) {
+    if (isRenderedHashTarget(list[i])) return list[i]
   }
+  return null
+}
 
-  // If the hash fragment is an id, scroll to the first rendered element with
-  // that id. Start with the O(1) getElementById fast path; only fall back to
-  // scanning all matching ids if the first match is hidden (e.g. an outgoing
-  // segment inside a hidden <Activity> that shares the same id).
+function getHashFragmentDomNode(hashFragment: string): Element | null {
+  if (hashFragment === 'top') return document.body
+
   const byId = document.getElementById(hashFragment)
   if (byId !== null) {
-    if (isRenderedHashTarget(byId)) {
-      return byId
-    }
-    if (typeof CSS !== 'undefined' && typeof CSS.escape === 'function') {
-      const matches = document.querySelectorAll(`#${CSS.escape(hashFragment)}`)
-      for (let i = 0; i < matches.length; i++) {
-        const match = matches[i]
-        if (isRenderedHashTarget(match)) {
-          return match
-        }
-      }
-    }
+    if (isRenderedHashTarget(byId)) return byId
+    const found = findRendered(
+      document.querySelectorAll(`#${CSS.escape(hashFragment)}`)
+    )
+    if (found) return found
   }
 
-  // If the hash fragment is a name, scroll to the first rendered element with
-  // that name.
-  const byName = document.getElementsByName(hashFragment)
-  for (let i = 0; i < byName.length; i++) {
-    const match = byName[i]
-    if (isRenderedHashTarget(match)) {
-      return match
-    }
-  }
-
-  return null
+  return findRendered(document.getElementsByName(hashFragment))
 }
 interface ScrollHandlerProps {
   scrollRef: ScrollHandlerRef
@@ -208,39 +183,22 @@ function InnerScrollHandler(props: ScrollHandlerProps) {
 
       if (hashFragment) {
         const hashTarget = getHashFragmentDomNode(hashFragment)
-        if (hashTarget !== null) {
-          disableSmoothScrollDuringRouteTransition(
-            () => {
-              hashTarget.scrollIntoView()
-            },
-            {
-              dontForceLayout: true,
-              onlyHashChange: scrollHandlerRef.onlyHashChange,
-            }
-          )
+        if (hashTarget !== null || renderTree.slots === null) {
+          if (hashTarget !== null) {
+            disableSmoothScrollDuringRouteTransition(
+              () => hashTarget.scrollIntoView(),
+              {
+                dontForceLayout: true,
+                onlyHashChange: scrollHandlerRef.onlyHashChange,
+              }
+            )
+          }
           scrollRef.current = false
           scrollRef.hashFragment = null
           scrollHandlerRef.onlyHashChange = false
           return
         }
 
-        const isLeafSegment = renderTree.slots === null
-        if (isLeafSegment) {
-          // No rendered hash target was found at the leaf segment. Drop the
-          // scroll intent rather than falling back to the route Fragment.
-          // TODO: When `loading.tsx` is a sibling of `page.tsx`, this handler
-          // wraps that LoadingBoundary, so it can run while the page is still
-          // suspended and drop a hash target that hasn't mounted yet.
-          scrollRef.current = false
-          scrollRef.hashFragment = null
-          scrollHandlerRef.onlyHashChange = false
-          return
-        }
-
-        // The hash target may be inside a descendant that hasn't mounted
-        // yet. Scroll the route into view as if there were no hash, and
-        // leave the hash pending on the shared ref until a descendant mounts
-        // it (even if the user scrolls the fallback in the meantime).
         if (!isRouteScrollPending) return
       }
 
@@ -341,6 +299,18 @@ function InnerScrollHandler(props: ScrollHandlerProps) {
   return <Fragment ref={childrenRef}>{props.children}</Fragment>
 }
 
+function useGlobalLayoutRouterContext() {
+  const context = useContext(GlobalLayoutRouterContext)
+  if (!context) {
+    throw new Error(
+      process.env.NODE_ENV !== 'production'
+        ? 'invariant global layout router not mounted'
+        : ''
+    )
+  }
+  return context
+}
+
 function ScrollHandler({
   children,
   renderTree,
@@ -348,10 +318,7 @@ function ScrollHandler({
   children: React.ReactNode
   renderTree: RouteTree<CacheNode>
 }) {
-  const context = useContext(GlobalLayoutRouterContext)
-  if (!context) {
-    throw new Error('invariant global layout router not mounted')
-  }
+  const context = useGlobalLayoutRouterContext()
 
   return (
     <InnerScrollHandler scrollRef={context.scrollRef} renderTree={renderTree}>
@@ -380,12 +347,12 @@ function InnerLayoutRouter({
   url: string
   isActive: boolean
 }) {
-  const context = useContext(GlobalLayoutRouterContext)
-  const parentNavPromises = useContext(NavigationPromisesContext)
-
-  if (!context) {
-    throw new Error('invariant global layout router not mounted')
-  }
+  useGlobalLayoutRouterContext()
+  const parentNavPromises =
+    process.env.NODE_ENV !== 'production'
+      ? // eslint-disable-next-line react-hooks/rules-of-hooks
+        useContext(NavigationPromisesContext)
+      : null
 
   // `rsc` represents the renderable node for this segment.
 
@@ -443,7 +410,7 @@ function InnerLayoutRouter({
 
   let children = resolvedRsc
 
-  if (navigationPromises) {
+  if (process.env.NODE_ENV !== 'production' && navigationPromises) {
     children = (
       <NavigationPromisesContext.Provider value={navigationPromises}>
         {resolvedRsc}
@@ -506,61 +473,11 @@ export function LoadingBoundaryProvider({
   // All values except for parentLoadingData are the same as the parent context.
   return (
     <LayoutRouterContext.Provider
-      value={{
-        parentTree: parentContext.parentTree,
-        parentRenderTree: parentContext.parentRenderTree,
-        parentSegmentPath: parentContext.parentSegmentPath,
-        parentParams: parentContext.parentParams,
-        parentLoadingData: loading,
-        debugNameContext: parentContext.debugNameContext,
-        url: parentContext.url,
-        isActive: parentContext.isActive,
-      }}
+      value={{ ...parentContext, parentLoadingData: loading }}
     >
       {children}
     </LayoutRouterContext.Provider>
   )
-}
-
-/**
- * Renders suspense boundary with the provided "loading" property as the fallback.
- * If no loading property is provided it renders the children without a suspense boundary.
- */
-function LoadingBoundary({
-  name,
-  loading,
-  children,
-}: {
-  name: ActivityProps['name']
-  loading: LoadingModuleData | null
-  children: React.ReactNode
-}): JSX.Element {
-  // TODO: For LoadingBoundary, and the other built-in boundary types, don't
-  // wrap in an extra function component if no user-defined boundary is
-  // provided. In other words, inline this conditional wrapping logic into
-  // the parent component. More efficient and keeps unnecessary junk out of
-  // the component stack.
-  if (loading !== null) {
-    const loadingRsc = loading[0]
-    const loadingStyles = loading[1]
-    const loadingScripts = loading[2]
-    return (
-      <Suspense
-        name={name}
-        fallback={
-          <>
-            {loadingStyles}
-            {loadingScripts}
-            {loadingRsc}
-          </>
-        }
-      >
-        {children}
-      </Suspense>
-    )
-  }
-
-  return <>{children}</>
 }
 
 /**
@@ -594,7 +511,11 @@ export default function OuterLayoutRouter({
 }) {
   const context = useContext(LayoutRouterContext)
   if (!context) {
-    throw new Error('invariant expected layout router to be mounted')
+    throw new Error(
+      process.env.NODE_ENV !== 'production'
+        ? 'invariant expected layout router to be mounted'
+        : ''
+    )
   }
 
   const {
@@ -710,11 +631,17 @@ export default function OuterLayoutRouter({
       }
     }
 
-    const debugName = getBoundaryDebugNameFromSegment(segment)
+    const debugName =
+      process.env.NODE_ENV !== 'production'
+        ? getBoundaryDebugNameFromSegment(segment)
+        : undefined
     // `debugNameContext` represents the nearest non-"virtual" parent segment.
     // `getBoundaryDebugNameFromSegment` returns undefined for virtual segments.
     // So if `debugName` is undefined, the context is passed through unchanged.
-    const childDebugNameContext = debugName ?? debugNameContext
+    const childDebugNameContext =
+      process.env.NODE_ENV !== 'production'
+        ? (debugName ?? debugNameContext)
+        : ''
 
     // In practical terms, clicking this name in the Suspense DevTools
     // should select the child slots of that layout.
@@ -724,8 +651,31 @@ export default function OuterLayoutRouter({
     //
     // We skip over "virtual" parents, i.e. ones inserted by Next.js that
     // don't correspond to application-defined code.
-    const isVirtual = debugName === undefined
-    const debugNameToDisplay = isVirtual ? undefined : debugNameContext
+    const debugNameToDisplay =
+      process.env.NODE_ENV !== 'production' && debugName !== undefined
+        ? debugNameContext
+        : undefined
+
+    const innerBoundary = (
+      <HTTPAccessFallbackBoundary
+        notFound={notFound}
+        forbidden={forbidden}
+        unauthorized={unauthorized}
+      >
+        <RedirectBoundary isActive={isActive && stateKey === activeStateKey}>
+          <InnerLayoutRouter
+            url={url}
+            tree={tree}
+            params={params}
+            renderTree={renderTree}
+            segmentPath={segmentPath}
+            debugNameContext={childDebugNameContext}
+            isActive={isActive && stateKey === activeStateKey}
+          />
+          {segmentBoundaryTriggerNode}
+        </RedirectBoundary>
+      </HTTPAccessFallbackBoundary>
+    )
 
     let templateValue = (
       <ScrollHandler renderTree={renderTree}>
@@ -734,41 +684,22 @@ export default function OuterLayoutRouter({
           errorStyles={errorStyles}
           errorScripts={errorScripts}
         >
-          <LoadingBoundary
-            name={debugNameToDisplay}
-            // TODO: The loading module data for a segment is stored on the
-            // parent, then applied to each of that parent segment's
-            // parallel route slots. In the simple case where there's only
-            // one parallel route (the `children` slot), this is no
-            // different from if the loading module data were stored on the
-            // child directly. But I'm not sure this actually makes sense
-            // when there are multiple parallel routes. It's not a huge
-            // issue because you always have the option to define a narrower
-            // loading boundary for a particular slot. But this sort of
-            // smells like an implementation accident to me.
-            loading={parentLoadingData}
-          >
-            <HTTPAccessFallbackBoundary
-              notFound={notFound}
-              forbidden={forbidden}
-              unauthorized={unauthorized}
+          {parentLoadingData !== null ? (
+            <Suspense
+              name={debugNameToDisplay}
+              fallback={
+                <>
+                  {parentLoadingData[1]}
+                  {parentLoadingData[2]}
+                  {parentLoadingData[0]}
+                </>
+              }
             >
-              <RedirectBoundary
-                isActive={isActive && stateKey === activeStateKey}
-              >
-                <InnerLayoutRouter
-                  url={url}
-                  tree={tree}
-                  params={params}
-                  renderTree={renderTree}
-                  segmentPath={segmentPath}
-                  debugNameContext={childDebugNameContext}
-                  isActive={isActive && stateKey === activeStateKey}
-                />
-                {segmentBoundaryTriggerNode}
-              </RedirectBoundary>
-            </HTTPAccessFallbackBoundary>
-          </LoadingBoundary>
+              {innerBoundary}
+            </Suspense>
+          ) : (
+            innerBoundary
+          )}
         </ErrorBoundary>
         {segmentViewStateNode}
       </ScrollHandler>

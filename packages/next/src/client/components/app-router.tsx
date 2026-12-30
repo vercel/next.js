@@ -44,8 +44,11 @@ import {
   type GlobalErrorState,
 } from './app-router-instance'
 import { restore, traverse } from './navigator'
-import { getRedirectTypeFromError, getURLFromRedirectError } from './redirect'
-import { isRedirectError } from './redirect-error'
+import {
+  getRedirectTypeFromError,
+  getURLFromRedirectError,
+  isRedirectError,
+} from './redirect-error'
 import { pingVisibleLinks } from './links'
 import RootErrorBoundary from './errors/root-error-boundary'
 import DefaultGlobalError from './builtin/global-error'
@@ -215,8 +218,8 @@ function Router({
 }: {
   actionQueue: AppRouterActionQueue
   globalError: GlobalErrorState
-  webSocket: WebSocket | undefined
-  staticIndicatorState: StaticIndicatorState | undefined
+  webSocket?: WebSocket
+  staticIndicatorState?: StaticIndicatorState
 }) {
   const state = useActionQueue(actionQueue)
   const { canonicalUrl } = state
@@ -263,165 +266,64 @@ function Router({
     }
   }, [state.tree])
 
+  // When mpaNavigation flag is set do a hard navigation to the new url.
+  const { pushRef } = state
+  if (pushRef.mpaNavigation) {
+    if (globalMutable.pendingMpaPath !== canonicalUrl) {
+      window.location[pushRef.pendingPush ? 'assign' : 'replace'](canonicalUrl)
+      globalMutable.pendingMpaPath = canonicalUrl
+    }
+    throw unresolvedThenable
+  }
+
   useEffect(() => {
-    // If the app is restored from bfcache, it's possible that
-    // pushRef.mpaNavigation is true, which would mean that any re-render of this component
-    // would trigger the mpa navigation logic again from the lines below.
-    // This will restore the router to the initial state in the event that the app is restored from bfcache.
     function handlePageShow(event: PageTransitionEvent) {
-      if (
-        !event.persisted ||
-        !window.history.state?.__PRIVATE_NEXTJS_INTERNALS_TREE
-      ) {
-        return
-      }
-
-      // Clear the pendingMpaPath value so that a subsequent MPA navigation to the same URL can be triggered.
-      // This is necessary because if the browser restored from bfcache, the pendingMpaPath would still be set to the value
-      // of the last MPA navigation.
+      const historyTree = window.history.state?.__PRIVATE_NEXTJS_INTERNALS_TREE
+      if (!event.persisted || !historyTree) return
       globalMutable.pendingMpaPath = undefined
-
-      restore(
-        new URL(window.location.href),
-        window.history.state.__PRIVATE_NEXTJS_INTERNALS_TREE
-      )
+      restore(new URL(window.location.href), historyTree)
     }
 
-    window.addEventListener('pageshow', handlePageShow)
-
-    return () => {
-      window.removeEventListener('pageshow', handlePageShow)
-    }
-  }, [])
-
-  useEffect(() => {
-    // Ensure that any redirect errors that bubble up outside of the RedirectBoundary
-    // are caught and handled by the router.
     function handleUnhandledRedirect(
       event: ErrorEvent | PromiseRejectionEvent
     ) {
       const error = 'reason' in event ? event.reason : event.error
       if (isRedirectError(error)) {
         event.preventDefault()
-        const url = getURLFromRedirectError(error)
-        const redirectType = getRedirectTypeFromError(error)
-        // TODO: This should access the router methods directly, rather than
-        // go through the public interface.
-        if (redirectType === 'push') {
-          publicAppRouterInstance.push(url, {})
-        } else {
-          publicAppRouterInstance.replace(url, {})
-        }
+        publicAppRouterInstance[
+          getRedirectTypeFromError(error) === 'push' ? 'push' : 'replace'
+        ](getURLFromRedirectError(error), {})
       }
     }
-    window.addEventListener('error', handleUnhandledRedirect)
-    window.addEventListener('unhandledrejection', handleUnhandledRedirect)
 
-    return () => {
-      window.removeEventListener('error', handleUnhandledRedirect)
-      window.removeEventListener('unhandledrejection', handleUnhandledRedirect)
-    }
-  }, [])
-
-  // When mpaNavigation flag is set do a hard navigation to the new url.
-  // Infinitely suspend because we don't actually want to rerender any child
-  // components with the new URL and any entangled state updates shouldn't
-  // commit either (eg: useTransition isPending should stay true until the page
-  // unloads).
-  //
-  // This is a side effect in render. Don't try this at home, kids. It's
-  // probably safe because we know this is a singleton component and it's never
-  // in <Offscreen>. At least I hope so. (It will run twice in dev strict mode,
-  // but that's... fine?)
-  const { pushRef } = state
-  if (pushRef.mpaNavigation) {
-    // if there's a re-render, we don't want to trigger another redirect if one is already in flight to the same URL
-    if (globalMutable.pendingMpaPath !== canonicalUrl) {
-      const location = window.location
-      if (pushRef.pendingPush) {
-        location.assign(canonicalUrl)
-      } else {
-        location.replace(canonicalUrl)
-      }
-
-      globalMutable.pendingMpaPath = canonicalUrl
-    }
-    // TODO-APP: Should we listen to navigateerror here to catch failed
-    // navigations somehow? And should we call window.stop() if a SPA navigation
-    // should interrupt an MPA one?
-    // NOTE: This is intentionally using `throw` instead of `use` because we're
-    // inside an externally mutable condition (pushRef.mpaNavigation), which
-    // violates the rules of hooks.
-    throw unresolvedThenable
-  }
-
-  useEffect(() => {
     const originalPushState = window.history.pushState.bind(window.history)
     const originalReplaceState = window.history.replaceState.bind(
       window.history
     )
 
-    // Ensure the canonical URL in the Next.js Router is updated when the URL is changed so that `usePathname` and `useSearchParams` hold the pushed values.
-    const applyUrlFromHistoryPushReplace = (
-      url: string | URL | null | undefined
-    ) => {
-      const href = window.location.href
-      const appHistoryState: AppHistoryState | undefined =
-        window.history.state?.__PRIVATE_NEXTJS_INTERNALS_TREE
-
-      restore(new URL(url ?? href, href), appHistoryState)
-    }
-
-    /**
-     * Patch pushState to ensure external changes to the history are reflected in the Next.js Router.
-     * Ensures Next.js internal history state is copied to the new history entry.
-     * Ensures usePathname and useSearchParams hold the newly provided url.
-     */
-    window.history.pushState = function pushState(
-      data: any,
-      _unused: string,
-      url?: string | URL | null
-    ): void {
-      // TODO: Warn when Navigation API is available (navigation.navigate() should be used)
-      // Avoid a loop when Next.js internals trigger pushState/replaceState
-      if (data?.__NA || data?._N) {
-        return originalPushState(data, _unused, url)
+    const wrapHistory = (orig: History['pushState']): History['pushState'] =>
+      function (data, _unused, url) {
+        if (!data?.__NA && !data?._N) {
+          data = copyNextJsInternalHistoryState(data)
+          if (url) {
+            const href = window.location.href
+            restore(
+              new URL(url, href),
+              window.history.state?.__PRIVATE_NEXTJS_INTERNALS_TREE
+            )
+          }
+        }
+        return orig(data, _unused, url)
       }
 
-      data = copyNextJsInternalHistoryState(data)
-
-      if (url) {
-        applyUrlFromHistoryPushReplace(url)
-      }
-
-      return originalPushState(data, _unused, url)
-    }
-
-    /**
-     * Patch replaceState to ensure external changes to the history are reflected in the Next.js Router.
-     * Ensures Next.js internal history state is copied to the new history entry.
-     * Ensures usePathname and useSearchParams hold the newly provided url.
-     */
-    window.history.replaceState = function replaceState(
-      data: any,
-      _unused: string,
-      url?: string | URL | null
-    ): void {
-      // TODO: Warn when Navigation API is available (navigation.navigate() should be used)
-      // Avoid a loop when Next.js internals trigger pushState/replaceState
-      if (data?.__NA || data?._N) {
-        return originalReplaceState(data, _unused, url)
-      }
-      data = copyNextJsInternalHistoryState(data)
-
-      if (url) {
-        applyUrlFromHistoryPushReplace(url)
-      }
-      return originalReplaceState(data, _unused, url)
-    }
+    window.history.pushState = wrapHistory(originalPushState)
+    window.history.replaceState = wrapHistory(originalReplaceState)
 
     const onPopState = (event: PopStateEvent) => handlePopState(event.state)
 
+    window.addEventListener('pageshow', handlePageShow)
+    window.addEventListener('error', handleUnhandledRedirect)
+    window.addEventListener('unhandledrejection', handleUnhandledRedirect)
     window.addEventListener('popstate', onPopState)
 
     if (!checkedMissedTraversalBeforeReplay) {
@@ -434,6 +336,9 @@ function Router({
     return () => {
       window.history.pushState = originalPushState
       window.history.replaceState = originalReplaceState
+      window.removeEventListener('pageshow', handlePageShow)
+      window.removeEventListener('error', handleUnhandledRedirect)
+      window.removeEventListener('unhandledrejection', handleUnhandledRedirect)
       window.removeEventListener('popstate', onPopState)
     }
   }, [])
@@ -470,7 +375,7 @@ function Router({
       parentLoadingData: null,
       // This is the <Activity> "name" that shows up in the Suspense DevTools.
       // It represents the root of the app.
-      debugNameContext: '/',
+      debugNameContext: process.env.NODE_ENV !== 'production' ? '/' : '',
       // Root node always has `url`
       // Provided in AppTreeContext to ensure it can be overwritten in layout-router
       url: canonicalUrl,
@@ -560,34 +465,35 @@ function Router({
     content = <OfflineProvider>{content}</OfflineProvider>
   }
 
+  const providers = (
+    <PathParamsContext.Provider value={pathParams}>
+      <PathnameContext.Provider value={pathname}>
+        <SearchParamsContext.Provider value={searchParams}>
+          <GlobalLayoutRouterContext.Provider value={globalLayoutRouterContext}>
+            <AppRouterContext.Provider value={publicAppRouterInstance}>
+              <LayoutRouterContext.Provider value={layoutRouterContext}>
+                {content}
+              </LayoutRouterContext.Provider>
+            </AppRouterContext.Provider>
+          </GlobalLayoutRouterContext.Provider>
+        </SearchParamsContext.Provider>
+      </PathnameContext.Provider>
+    </PathParamsContext.Provider>
+  )
+
   return (
     <>
       <HistoryUpdater appRouterState={state} />
       {process.env.TURBOPACK ? null : <RuntimeStylesForWebpack />}
-      <NavigationPromisesContext.Provider
-        value={instrumentedNavigationPromises}
-      >
-        <PathParamsContext.Provider value={pathParams}>
-          <PathnameContext.Provider value={pathname}>
-            <SearchParamsContext.Provider value={searchParams}>
-              <GlobalLayoutRouterContext.Provider
-                value={globalLayoutRouterContext}
-              >
-                {/* TODO: We should be able to remove this context. useRouter
-                    should import from app-router-instance instead. It's only
-                    necessary because useRouter is shared between Pages and
-                    App Router. We should fork that module, then remove this
-                    context provider. */}
-                <AppRouterContext.Provider value={publicAppRouterInstance}>
-                  <LayoutRouterContext.Provider value={layoutRouterContext}>
-                    {content}
-                  </LayoutRouterContext.Provider>
-                </AppRouterContext.Provider>
-              </GlobalLayoutRouterContext.Provider>
-            </SearchParamsContext.Provider>
-          </PathnameContext.Provider>
-        </PathParamsContext.Provider>
-      </NavigationPromisesContext.Provider>
+      {process.env.NODE_ENV !== 'production' ? (
+        <NavigationPromisesContext.Provider
+          value={instrumentedNavigationPromises}
+        >
+          {providers}
+        </NavigationPromisesContext.Provider>
+      ) : (
+        providers
+      )}
     </>
   )
 }
@@ -603,15 +509,20 @@ export default function AppRouter({
   webSocket?: WebSocket
   staticIndicatorState?: StaticIndicatorState
 }) {
-  useNavFailureHandler()
+  if (process.env.__NEXT_APP_NAV_FAIL_HANDLING) {
+    // eslint-disable-next-line react-hooks/rules-of-hooks
+    useNavFailureHandler()
+  }
 
-  const router = (
+  const router = process.env.__NEXT_DEV_SERVER ? (
     <Router
       actionQueue={actionQueue}
       globalError={globalErrorState}
       webSocket={webSocket}
       staticIndicatorState={staticIndicatorState}
     />
+  ) : (
+    <Router actionQueue={actionQueue} globalError={globalErrorState} />
   )
 
   // At the very top level, use the default GlobalError component as the final fallback.

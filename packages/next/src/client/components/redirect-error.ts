@@ -1,4 +1,4 @@
-import { RedirectStatusCode } from './redirect-status-code'
+import type { RedirectStatusCode } from './redirect-status-code'
 
 export const REDIRECT_ERROR_CODE = 'NEXT_REDIRECT'
 
@@ -27,16 +27,31 @@ export function isRedirectError(error: unknown): error is RedirectError {
 
   const digest = error.digest.split(';')
   const [errorCode, type] = digest
-  const destination = digest.slice(2, -2).join(';')
-  const status = digest.at(-2)
-
-  const statusCode = Number(status)
+  const statusCode = Number(digest[digest.length - 2])
 
   return (
     errorCode === REDIRECT_ERROR_CODE &&
     (type === 'replace' || type === 'push') &&
-    typeof destination === 'string' &&
-    !isNaN(statusCode) &&
-    statusCode in RedirectStatusCode
+    (statusCode === 303 || statusCode === 307 || statusCode === 308)
   )
+}
+
+export function getURLFromRedirectError(error: RedirectError): string
+export function getURLFromRedirectError(error: unknown): string | null {
+  if (!isRedirectError(error)) return null
+  return error.digest.split(';').slice(2, -2).join(';')
+}
+
+export function getRedirectTypeFromError(error: RedirectError): RedirectType {
+  if (!isRedirectError(error)) {
+    throw new Error('Not a redirect error')
+  }
+  return error.digest.split(';', 2)[1] as RedirectType
+}
+
+export function getRedirectStatusCodeFromError(error: RedirectError): number {
+  if (!isRedirectError(error)) {
+    throw new Error('Not a redirect error')
+  }
+  return Number(error.digest.split(';').at(-2))
 }

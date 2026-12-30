@@ -38,6 +38,7 @@ export const FLIGHT_HEADERS = [
   NEXT_ROUTER_SEGMENT_PREFETCH_HEADER,
 ] as const
 
+export const NEXT_NAV_DEPLOYMENT_ID_HEADER = 'x-nextjs-deployment-id'
 export const NEXT_RSC_UNION_QUERY = '_rsc' as const
 
 export const NEXT_ROUTER_STALE_TIME_HEADER = 'x-nextjs-stale-time' as const

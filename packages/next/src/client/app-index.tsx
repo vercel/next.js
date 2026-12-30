@@ -1,5 +1,9 @@
 import './app-globals'
-import { createRoot, hydrateRoot, type RootOptions } from 'react-dom/client'
+import {
+  createRoot,
+  hydrateRoot,
+  type HydrationOptions,
+} from 'react-dom/client'
 import type React from 'react'
 import { startTransition, StrictMode, useEffect } from 'react'
 import { Fragment } from 'react/jsx-runtime'
@@ -45,13 +49,13 @@ const appElement: HTMLElement | Document = document
 // this is the fetch promise for the static RSC payload (set by an injected
 // <script> tag in the static shell HTML).
 const instantTestStaticFetch: Promise<Response> | undefined =
-  self.__next_instant_test
+  process.env.__NEXT_EXPOSE_TESTING_API && self.__next_instant_test
     ? (self.__next_instant_test as unknown as Promise<Response>)
     : undefined
 
 const encoder = new TextEncoder()
 
-let initialServerDataBuffer: (string | Uint8Array)[] | undefined = undefined
+let initialServerDataBuffer: Uint8Array[] | undefined = undefined
 let initialServerDataWriter: ReadableStreamDefaultController | undefined =
   undefined
 let initialServerDataLoaded = false
@@ -95,13 +99,25 @@ declare global {
 }
 
 function nextServerDataCallback(seg: FlightSegment): void {
-  if (seg[0] === 0) {
+  const tag = seg[0]
+  if (tag === 0) {
     initialServerDataBuffer = []
-  } else if (seg[0] === 1) {
+  } else if (tag === 2) {
+    initialFormStateData = seg[1]
+  } else if (tag === 1 || tag === 3) {
     if (!initialServerDataBuffer)
       throw new Error('Unexpected server data: missing bootstrap script.')
 
-    const chunk = encoder.encode(seg[1])
+    let chunk: Uint8Array
+    if (tag === 1) {
+      chunk = encoder.encode(seg[1])
+    } else {
+      const binaryString = atob(seg[1])
+      chunk = new Uint8Array(binaryString.length)
+      for (let i = 0; i < binaryString.length; i++) {
+        chunk[i] = binaryString.charCodeAt(i)
+      }
+    }
     if (initialServerDataChunks !== null) {
       initialServerDataChunks.push(chunk)
     }
@@ -109,27 +125,6 @@ function nextServerDataCallback(seg: FlightSegment): void {
       initialServerDataWriter.enqueue(chunk)
     } else {
       initialServerDataBuffer.push(chunk)
-    }
-  } else if (seg[0] === 2) {
-    initialFormStateData = seg[1]
-  } else if (seg[0] === 3) {
-    if (!initialServerDataBuffer)
-      throw new Error('Unexpected server data: missing bootstrap script.')
-
-    // Decode the base64 string back to binary data.
-    const binaryString = atob(seg[1])
-    const decodedChunk = new Uint8Array(binaryString.length)
-    for (var i = 0; i < binaryString.length; i++) {
-      decodedChunk[i] = binaryString.charCodeAt(i)
-    }
-    if (initialServerDataChunks !== null) {
-      initialServerDataChunks.push(decodedChunk)
-    }
-
-    if (initialServerDataWriter) {
-      initialServerDataWriter.enqueue(decodedChunk)
-    } else {
-      initialServerDataBuffer.push(decodedChunk)
     }
   }
 }
@@ -149,9 +144,9 @@ function isStreamErrorOrUnfinished(ctr: ReadableStreamDefaultController) {
 // `initialServerDataBuffer` will be cleared in the right time.
 function nextServerDataRegisterWriter(ctr: ReadableStreamDefaultController) {
   if (initialServerDataBuffer) {
-    initialServerDataBuffer.forEach((val) => {
-      ctr.enqueue(typeof val === 'string' ? encoder.encode(val) : val)
-    })
+    for (const val of initialServerDataBuffer) {
+      ctr.enqueue(val)
+    }
     if (initialServerDataLoaded && !initialServerDataFlushed) {
       // Instant Navigation Testing API: don't close or error the inline
       // Flight stream. The static shell has no inline Flight data, so the
@@ -314,16 +309,25 @@ if (
   debugChannel = createDebugChannel(undefined)
 }
 
+const flightOptions = process.env.__NEXT_DEV_SERVER
+  ? {
+      callServer,
+      findSourceMapURL,
+      debugChannel,
+    }
+  : {
+      callServer,
+      findSourceMapURL: undefined,
+    }
+
 let initialServerResponse: Promise<InitialRSCPayload>
-if (instantTestStaticFetch) {
+if (process.env.__NEXT_EXPOSE_TESTING_API && instantTestStaticFetch) {
   // Instant Navigation Testing API: hydrate from the static RSC payload
   // fetch kicked off by an injected <script> tag, instead of the inline
   // Flight data (which is not present in the static shell).
   initialServerResponse = Promise.resolve(
     createFromFetch<InitialRSCPayload>(instantTestStaticFetch, {
-      callServer,
-      findSourceMapURL,
-      debugChannel,
+      ...flightOptions,
       // The static fetch response is a partial stream (static-only Flight
       // data with no dynamic content). Allow it to close without error so
       // React treats dynamic holes as still-suspended rather than
@@ -344,11 +348,7 @@ if (instantTestStaticFetch) {
     // @ts-expect-error
     window.__NEXT_CLIENT_RESUME
   initialServerResponse = Promise.resolve(
-    createFromFetch<InitialRSCPayload>(clientResumeFetch, {
-      callServer,
-      findSourceMapURL,
-      debugChannel,
-    })
+    createFromFetch<InitialRSCPayload>(clientResumeFetch, flightOptions)
   ).then(async (fallbackInitialRSCPayload) =>
     createInitialRSCPayloadFromFallbackPrerender(
       await clientResumeFetch,
@@ -358,12 +358,9 @@ if (instantTestStaticFetch) {
 } else {
   initialServerResponse = createFromReadableStream<InitialRSCPayload>(
     readable,
-    {
-      callServer,
-      findSourceMapURL,
-      debugChannel,
-      startTime: 0,
-    }
+    process.env.__NEXT_DEV_SERVER
+      ? { ...flightOptions, startTime: 0 }
+      : { callServer, findSourceMapURL: undefined, startTime: 0 }
   )
 }
 
@@ -375,15 +372,20 @@ function ServerRoot({
 }: {
   initialRSCPayload: InitialRSCPayload
   actionQueue: AppRouterActionQueue
-  webSocket: WebSocket | undefined
-  staticIndicatorState: StaticIndicatorState | undefined
+  webSocket?: WebSocket
+  staticIndicatorState?: StaticIndicatorState
 }): React.ReactNode {
-  const router = (
+  const router = process.env.__NEXT_DEV_SERVER ? (
     <AppRouter
       actionQueue={actionQueue}
       globalErrorState={initialRSCPayload.G}
       webSocket={webSocket}
       staticIndicatorState={staticIndicatorState}
+    />
+  ) : (
+    <AppRouter
+      actionQueue={actionQueue}
+      globalErrorState={initialRSCPayload.G}
     />
   )
 
@@ -417,17 +419,11 @@ function Root({ children }: React.PropsWithChildren<{}>) {
   return children
 }
 
-const enableTransitionIndicator = process.env.__NEXT_TRANSITION_INDICATOR
-
-function noDefaultTransitionIndicator() {
-  return () => {}
-}
-
-const reactRootOptions: RootOptions = {
-  onDefaultTransitionIndicator: enableTransitionIndicator
+const reactRootOptions: HydrationOptions = {
+  onDefaultTransitionIndicator: process.env.__NEXT_TRANSITION_INDICATOR
     ? // TODO: Compose default with user-configureable (e.g. nprogress)
       undefined
-    : noDefaultTransitionIndicator,
+    : () => () => {},
   onRecoverableError,
   onCaughtError,
   onUncaughtError,
@@ -456,37 +452,40 @@ export async function hydrate(
 
   // setNavigationBuildId should be called only once, during JS initialization
   // and before any components have hydrated.
-  if (initialRSCPayload.b) {
-    setNavigationBuildId(initialRSCPayload.b!)
-  } else {
-    setNavigationBuildId(getDeploymentId()!)
-  }
+  setNavigationBuildId(initialRSCPayload.b || getDeploymentId()!)
 
   initializeRouterTransitionModules(instrumentationModules)
 
-  const initialTimestamp = Date.now()
   const initialRSCPayloadChunks = initialServerDataChunksForHydration
   initialServerDataChunksForHydration = null
   const actionQueue: AppRouterActionQueue = createMutableActionQueue(
     createInitialRouterState({
-      navigatedAt: initialTimestamp,
+      navigatedAt: Date.now(),
       initialRSCPayload,
       initialRSCPayloadChunks,
       location: window.location,
     })
   )
 
+  const inner =
+    process.env.NODE_ENV === 'development' || process.env.__NEXT_DEV_SERVER ? (
+      <ServerRoot
+        initialRSCPayload={initialRSCPayload}
+        actionQueue={actionQueue}
+        webSocket={webSocket}
+        staticIndicatorState={staticIndicatorState}
+      />
+    ) : (
+      <AppRouter
+        actionQueue={actionQueue}
+        globalErrorState={initialRSCPayload.G}
+      />
+    )
+
   const reactEl = (
     <StrictModeIfEnabled>
       <HeadManagerContext.Provider value={{ appDir: true }}>
-        <Root>
-          <ServerRoot
-            initialRSCPayload={initialRSCPayload}
-            actionQueue={actionQueue}
-            webSocket={webSocket}
-            staticIndicatorState={staticIndicatorState}
-          />
-        </Root>
+        {process.env.__NEXT_TEST_MODE ? <Root>{inner}</Root> : inner}
       </HeadManagerContext.Provider>
     </StrictModeIfEnabled>
   )
@@ -507,10 +506,8 @@ export async function hydrate(
     createRoot(appElement, reactRootOptions).render(element)
   } else {
     startTransition(() => {
-      hydrateRoot(appElement, reactEl, {
-        ...reactRootOptions,
-        formState: initialFormStateData,
-      })
+      reactRootOptions.formState = initialFormStateData
+      hydrateRoot(appElement, reactEl, reactRootOptions)
     })
   }
 

@@ -48,23 +48,17 @@ export function createInitialRSCPayloadFromFallbackPrerender(
   const canonicalUrl = createHrefFromUrl(new URL(location.href))
   const fallbackTransportData = fallbackInitialRSCPayload.t
   const payload: InitialRSCPayload = {
+    ...fallbackInitialRSCPayload,
     c: canonicalUrl.split('/'),
     q: renderedSearch,
-    i: fallbackInitialRSCPayload.i,
     t: {
       t: fillInFallbackTransportTree(
         fallbackTransportData.t,
-        renderedPathname.split('/').filter((part) => part !== ''),
+        renderedPathname.split('/').filter(Boolean),
         0
       ),
       h: fallbackTransportData.h,
     },
-    m: fallbackInitialRSCPayload.m,
-    G: fallbackInitialRSCPayload.G,
-    S: fallbackInitialRSCPayload.S,
-  }
-  if (fallbackInitialRSCPayload.b) {
-    payload.b = fallbackInitialRSCPayload.b
   }
   return payload
 }
@@ -155,13 +149,12 @@ export function prepareFlightRouterStateForRequest(
   flightRouterState: FlightRouterState,
   isHmrRefresh?: boolean
 ): string {
-  // HMR requests need the complete, unmodified state for proper functionality
-  if (isHmrRefresh) {
-    return encodeURIComponent(JSON.stringify(flightRouterState))
-  }
-
   return encodeURIComponent(
-    JSON.stringify(stripClientOnlyDataFromFlightRouterState(flightRouterState))
+    JSON.stringify(
+      isHmrRefresh
+        ? flightRouterState
+        : stripClientOnlyDataFromFlightRouterState(flightRouterState)
+    )
   )
 }
 

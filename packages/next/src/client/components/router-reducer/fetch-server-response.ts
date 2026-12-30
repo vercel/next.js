@@ -38,7 +38,7 @@ import { urlToUrlWithoutFlightMarker } from '../../route-params'
 import type { NormalizedSearch } from '../segment-cache/cache-key'
 import { getDeploymentId } from '../../../shared/lib/deployment-id'
 import { getNavigationBuildId } from '../../navigation-build-id'
-import { NEXT_NAV_DEPLOYMENT_ID_HEADER } from '../../../lib/constants'
+import { NEXT_NAV_DEPLOYMENT_ID_HEADER } from '../app-router-headers'
 import { UnknownDynamicStaleTime } from '../segment-cache/bfcache'
 
 const createFromReadableStream =
@@ -302,7 +302,10 @@ export async function fetchServerResponse(
       isResponsePartial: res.isPartial,
       flightResponse,
       responseChunks: res.isPartial ? null : responseChunks,
-      debugInfo: flightResponsePromise._debugInfo ?? null,
+      debugInfo:
+        process.env.NODE_ENV !== 'production'
+          ? (flightResponsePromise._debugInfo ?? null)
+          : null,
       revealAfter: flightResponse._revealAfter ?? null,
     }
   } catch (err) {
@@ -730,7 +733,9 @@ export async function createFetch(
   if (process.env.__NEXT_CACHE_COMPONENTS) {
     if (!body) {
       throw new InvariantError(
-        'Expected RSC navigation response to have a body'
+        process.env.NODE_ENV !== 'production'
+          ? 'Expected RSC navigation response to have a body'
+          : ''
       )
     }
     const stripped = await stripIsPartialByte(body)
@@ -766,10 +771,20 @@ export function createFromNextReadableStream<T>(
   requestHeaders: RequestHeaders | undefined,
   options?: { allowPartialStream?: boolean }
 ): Promise<T> {
-  return createFromReadableStream(flightStream, {
-    callServer,
-    findSourceMapURL,
-    debugChannel: createDebugChannel && createDebugChannel(requestHeaders),
-    unstable_allowPartialStream: options?.allowPartialStream,
-  })
+  return createFromReadableStream(
+    flightStream,
+    process.env.__NEXT_DEV_SERVER
+      ? {
+          callServer,
+          findSourceMapURL,
+          debugChannel:
+            createDebugChannel && createDebugChannel(requestHeaders),
+          unstable_allowPartialStream: options?.allowPartialStream,
+        }
+      : {
+          callServer,
+          findSourceMapURL: undefined,
+          unstable_allowPartialStream: options?.allowPartialStream,
+        }
+  )
 }
