@@ -56,30 +56,27 @@ export function preloadServerActionReducer(): void {
 async function loadServerActionReducer(): Promise<
   typeof import('./reducers/server-action-reducer')
 > {
-  if (typeof window !== 'undefined') {
-    if (process.env.__NEXT_USE_OFFLINE) {
-      const { checkOfflineError, getOffline, waitForConnection } =
-        require('../offline') as typeof import('../offline')
-      const offline = getOffline()
-      if (offline !== null) {
-        await waitForConnection(offline)
-      }
-      try {
-        return await importServerActionReducer()
-      } catch (err) {
-        if (checkOfflineError(err)) {
-          const offlineAfterError = getOffline()
-          if (offlineAfterError !== null) {
-            await waitForConnection(offlineAfterError)
-          }
-          return await importServerActionReducer()
-        }
-        throw err
-      }
+  if (process.env.__NEXT_USE_OFFLINE) {
+    const { checkOfflineError, getOffline, waitForConnection } =
+      require('../offline') as typeof import('../offline')
+    const offline = getOffline()
+    if (offline !== null) {
+      await waitForConnection(offline)
     }
-    return importServerActionReducer()
+    try {
+      return await importServerActionReducer()
+    } catch (err) {
+      if (checkOfflineError(err)) {
+        const offlineAfterError = getOffline()
+        if (offlineAfterError !== null) {
+          await waitForConnection(offlineAfterError)
+        }
+        return await importServerActionReducer()
+      }
+      throw err
+    }
   }
-  throw new Error('serverActionReducer cannot be called on the server')
+  return importServerActionReducer()
 }
 
 /**
