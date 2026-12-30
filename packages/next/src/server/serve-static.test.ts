@@ -1610,4 +1610,133 @@ describe('production static file delivery', () => {
       registry.indexes.delete(index)
     }
   })
+
+  it('skips applyCompression on 304 Not Modified while preserving compression on 200 and forwarding pathname to onErrorFallback', async () => {
+    const bodyText = 'console.log("' + 'x'.repeat(2048) + '");\n'
+    fs.writeFileSync(
+      path.join(nextStaticDir, 'chunks', 'main.js'),
+      bodyText,
+      'utf8'
+    )
+    const asset = (
+      await readAssets({
+        publicDir,
+        nextStaticDir,
+        generateEtags: true,
+        basePath: '',
+      })
+    ).get('/_next/static/chunks/main.js')!
+    const page = indexStaticPage(true)
+
+    const compress = compression()
+    let applyCount = 0
+    const fallbackPathnames: Array<string | undefined> = []
+    const sharedOpts = {
+      applyCompression: (
+        req: http.IncomingMessage,
+        res: http.ServerResponse
+      ) => {
+        applyCount++
+        // @ts-expect-error compression expects express-style req/res
+        compress(req, res, () => {})
+      },
+      onErrorFallback: async (
+        _req: http.IncomingMessage,
+        res: http.ServerResponse,
+        pathname?: string
+      ) => {
+        fallbackPathnames.push(pathname)
+        res.statusCode = 299
+        res.end('fallback')
+      },
+    }
+
+    server = http.createServer(async (req, res) => {
+      if (req.url === '/asset') {
+        await serveStaticAssetFast(req, res, asset, sharedOpts)
+      } else if (req.url === '/page') {
+        await serveStaticRouteFast(req, res, page, sharedOpts)
+      } else if (req.url === '/send') {
+        // @ts-expect-error compression expects express-style req/res
+        compress(req, res, () => {})
+        await serveStatic(req, res, '/chunks/main.js', {
+          root: nextStaticDir,
+          etag: true,
+        })
+      } else {
+        // @ts-expect-error compression expects express-style req/res
+        compress(req, res, () => {})
+        res.setHeader('X-Nextjs-Cache', 'HIT')
+        await sendRenderResult({
+          req,
+          res,
+          result: RenderResult.fromStatic(html, HTML_CONTENT_TYPE_HEADER),
+          generateEtags: true,
+          poweredByHeader: true,
+          cacheControl: { revalidate: false, expire: undefined },
+        })
+      }
+    })
+    const url = await listen(server)
+
+    // 1. 304 on immutable static asset skips applyCompression and matches send.
+    applyCount = 0
+    const [asset304, send304] = await Promise.all([
+      request(url + '/asset', 'GET', {
+        'if-none-match': asset.etag!,
+        'accept-encoding': 'gzip',
+      }),
+      request(url + '/send', 'GET', {
+        'if-none-match': asset.etag!,
+        'accept-encoding': 'gzip',
+      }),
+    ])
+    expect(applyCount).toBe(0)
+    expect(asset304.status).toBe(304)
+    expect(asset304.body.length).toBe(0)
+    expect(asset304.headers.etag).toBe(send304.headers.etag)
+    expect(asset304.headers.vary).toBe(send304.headers.vary)
+    expect(asset304.headers['content-encoding']).toBeUndefined()
+
+    // 2. 304 on prerendered static route skips applyCompression and matches sendRenderResult.
+    applyCount = 0
+    const [page304, render304] = await Promise.all([
+      request(url + '/page', 'GET', {
+        'if-none-match': page.etag!,
+        'accept-encoding': 'gzip',
+      }),
+      request(url + '/render', 'GET', {
+        'if-none-match': page.etag!,
+        'accept-encoding': 'gzip',
+      }),
+    ])
+    expect(applyCount).toBe(0)
+    expect(page304).toEqual(render304)
+
+    // 3. 200 GET still applies compression and gzips the payload.
+    applyCount = 0
+    const asset200 = await request(url + '/asset', 'GET', {
+      'accept-encoding': 'gzip',
+    })
+    expect(applyCount).toBe(1)
+    expect(asset200.status).toBe(200)
+    expect(asset200.headers['content-encoding']).toBe('gzip')
+
+    applyCount = 0
+    const page200 = await request(url + '/page', 'GET', {
+      'accept-encoding': 'gzip',
+    })
+    expect(applyCount).toBe(1)
+    expect(page200.status).toBe(200)
+    expect(page200.headers['content-encoding']).toBe('gzip')
+
+    // 4. Missing file forwards pathname to static onErrorFallback.
+    fs.unlinkSync(asset.fsPath)
+    fs.unlinkSync(page.fsPath)
+    const missingAsset = await request(url + '/asset', 'GET', {})
+    const missingPage = await request(url + '/page', 'GET', {})
+    expect(missingAsset.status).toBe(299)
+    expect(missingPage.status).toBe(299)
+    expect(fallbackPathnames).toEqual(['/_next/static/chunks/main.js', '/page'])
+  })
 })
