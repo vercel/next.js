@@ -148,6 +148,14 @@ shared: {
 
 A non-eager consumer initializes the configured remotes in its scope before selecting a version. It normally picks the highest matching version. With `singleton: true`, it picks the highest registered version for that key, then checks the requirement if `strictVersion: true`. If it cannot use a registered version, it loads the configured local `import` (the request by default). Set `import: false` to disable that fallback and fail if there is no usable provider. An application can also use a local shared fallback without configuring any remotes or exposes.
 
+### Match versions and share subpaths
+
+`requiredVersion` accepts exact versions, caret and tilde ranges, wildcards, comparator sets, `||` alternatives, and hyphen ranges. If you omit it, Turbopack can infer a version range from the matching dependency in `package.json`. Use `packageName` when the import name differs from the dependency name, or `requiredVersion: false` to disable the requirement. Registry version ranges are inferred; file, workspace, and URL dependency specifiers are not.
+
+A request ending in `/` matches subpaths. For example, `'formatters/': { import: './formatters/', shareKey: 'formatters/' }` maps `formatters/date` to the `formatters/date` share key with a local fallback from `./formatters/date`. A prefix does not publish every file as a provider. Register the individual provider requests you want to offer.
+
+An eager consumer with a configured local import uses that fallback without waiting for remote initialization. Use a non-eager consumer to negotiate a version with remotes before selecting a fallback.
+
 ## External scripts and fallback
 
 If a matching script is already loading in the page, Turbopack watches it instead of adding a duplicate. It does not remove page-owned scripts to retry a load. If the container is not available and the loader did not observe a completed script event, it can wait up to 30 seconds before trying the next configured candidate.
