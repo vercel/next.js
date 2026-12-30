@@ -146,6 +146,19 @@ let cachedInstallProcessErrorHandlers:
 let cachedNodeFs: typeof import('../lib/node-fs-methods').nodeFs | undefined
 let cachedNodePath: typeof import('node:path') | undefined
 
+function installNodeProcessErrorHandlers(removeListeners: boolean): void {
+  if (process.env.NEXT_RUNTIME === 'edge') {
+    return
+  } else {
+    if (!cachedInstallProcessErrorHandlers) {
+      cachedInstallProcessErrorHandlers = (
+        require('../node-environment-extensions/process-error-handlers') as typeof import('../node-environment-extensions/process-error-handlers')
+      ).installProcessErrorHandlers
+    }
+    cachedInstallProcessErrorHandlers(removeListeners)
+  }
+}
+
 const NO_ON_DEMAND_REVALIDATE = Object.freeze({
   isOnDemandRevalidate: false,
   revalidateOnlyGenerated: false,
@@ -1400,17 +1413,11 @@ export abstract class RouteModule<
       !getRequestMeta(req, 'locale') &&
       !getRequestMeta(req, 'defaultLocale')
     ) {
-      if (process.env.NEXT_RUNTIME !== 'edge') {
-        const removeListeners = Boolean(
+      installNodeProcessErrorHandlers(
+        Boolean(
           nextConfig.experimental.removeUncaughtErrorAndRejectionListeners
         )
-        if (!cachedInstallProcessErrorHandlers) {
-          cachedInstallProcessErrorHandlers = (
-            require('../node-environment-extensions/process-error-handlers') as typeof import('../node-environment-extensions/process-error-handlers')
-          ).installProcessErrorHandlers
-        }
-        cachedInstallProcessErrorHandlers(removeListeners)
-      }
+      )
       addRequestMeta(req, 'initQuery', {})
       const cached = this.cachedStaticAppRoutePrepare
       if (
@@ -1881,17 +1888,9 @@ export abstract class RouteModule<
       throw new Error("Invariant: nextConfig couldn't be loaded")
     }
 
-    if (process.env.NEXT_RUNTIME !== 'edge') {
-      const removeListeners = Boolean(
-        nextConfig.experimental.removeUncaughtErrorAndRejectionListeners
-      )
-      if (!cachedInstallProcessErrorHandlers) {
-        cachedInstallProcessErrorHandlers = (
-          require('../node-environment-extensions/process-error-handlers') as typeof import('../node-environment-extensions/process-error-handlers')
-        ).installProcessErrorHandlers
-      }
-      cachedInstallProcessErrorHandlers(removeListeners)
-    }
+    installNodeProcessErrorHandlers(
+      Boolean(nextConfig.experimental.removeUncaughtErrorAndRejectionListeners)
+    )
 
     let resolvedPathname: string
     let encodedResolvedPathname: string
