@@ -28,7 +28,6 @@ import {
   serveStaticRouteFast,
   STATIC_ROUTE_INVALIDATOR_SYMBOL,
   type ResolveStaticRouteOptions,
-  type StaticAssetMeta,
   type StaticRouteInvalidator,
   type StaticRouteMeta,
 } from '../serve-static'
@@ -1297,11 +1296,11 @@ export async function initialize(opts: {
         (pathname === '/' || !pathname.endsWith('/')) &&
         !(fsChecker.hasLegacyStaticDir && pathname.startsWith('/static/'))
 
-      const directStaticAssets = new Map<string, StaticAssetMeta>()
+      let unsafeStaticAssetKeys: Set<string> | undefined
       if (staticAssetIndex) {
-        for (const [pathname, asset] of staticAssetIndex) {
-          if (isCleanDirectPathname(pathname)) {
-            directStaticAssets.set(pathname, asset)
+        for (const pathname of staticAssetIndex.keys()) {
+          if (!isCleanDirectPathname(pathname)) {
+            ;(unsafeStaticAssetKeys ??= new Set()).add(pathname)
           }
         }
       }
@@ -1329,7 +1328,6 @@ export async function initialize(opts: {
         ) => {
           if (pathname !== undefined) {
             staticAssetIndex?.delete(pathname)
-            directStaticAssets.delete(pathname)
           }
           return requestHandlerInner(req, res)
         },
@@ -1436,14 +1434,20 @@ export async function initialize(opts: {
           return false
         }
 
-        const directAsset = directStaticAssets.get(rawUrl)
-        if (directAsset !== undefined) {
-          return serveStaticAssetFast(
-            req,
-            res,
-            directAsset,
-            staticAssetDeliveryOptions
-          )
+        if (
+          staticAssetIndex !== undefined &&
+          (unsafeStaticAssetKeys === undefined ||
+            !unsafeStaticAssetKeys.has(rawUrl))
+        ) {
+          const directAsset = staticAssetIndex.get(rawUrl)
+          if (directAsset !== undefined) {
+            return serveStaticAssetFast(
+              req,
+              res,
+              directAsset,
+              staticAssetDeliveryOptions
+            )
+          }
         }
 
         const directAppMatch = directStaticAppRoutes.get(rawUrl)
