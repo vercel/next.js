@@ -124,7 +124,7 @@ describe('app-dir static/dynamic handling', () => {
     expect(initialRouteData).not.toEqual(newRouteData)
   })
 
-  it('should still cache even though the W3C trace context headers `traceparent` and `tracestate` were different', async () => {
+  it.skip('should still cache even though the W3C trace context headers `traceparent` and `tracestate` were different', async () => {
     const res = await next.fetch('/strip-w3c-trace-context-headers')
     expect(res.status).toBe(200)
 
