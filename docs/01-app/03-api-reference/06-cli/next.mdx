@@ -129,6 +129,9 @@ The following options are available for the `next start` command:
 | `--keepAliveTimeout <keepAliveTimeout>` | Specify the maximum amount of milliseconds to wait before closing the inactive connections.                     |
 | `--experimental-cpu-prof`               | Enables CPU profiling using V8's inspector. Profiles are saved to `.next-profiles/` on exit.                    |
 | `--experimental-new-server`             | Uses the experimental Switchyard server. Requires a Switchyard binary.                                          |
+| `--experimental-https`                  | Starts the server with HTTPS. Requires `--experimental-https-key` and `--experimental-https-cert`.              |
+| `--experimental-https-key <path>`       | Path to a HTTPS key file.                                                                                       |
+| `--experimental-https-cert <path>`      | Path to a HTTPS certificate file.                                                                               |
 
 To use Switchyard with `output: 'standalone'`, run `node .next/standalone/server.js --experimental-new-server`. Build on the same operating system and CPU architecture as the deployment target. Next.js copies only the build machine's Switchyard binary, if available, into the standalone output. The default Node.js server doesn't require this binary.
 
@@ -412,6 +415,24 @@ next dev --experimental-https --experimental-https-key ./certificates/localhost-
 ```
 
 `next dev --experimental-https` is only intended for development and creates a locally trusted certificate with [`mkcert`](https://github.com/FiloSottile/mkcert). In production, use properly issued certificates from trusted authorities.
+
+### Using HTTPS with `next start`
+
+`next start` can serve the production build over HTTPS with the `--experimental-https` flag. Unlike `next dev`, `next start` does not generate a certificate, so you must provide a key and certificate with `--experimental-https-key` and `--experimental-https-cert`.
+
+```bash filename="Terminal"
+next start --experimental-https --experimental-https-key ./certificates/key.pem --experimental-https-cert ./certificates/cert.pem
+```
+
+`next start` exits with an error if `--experimental-https` is set and the key or certificate is missing, a file does not exist, or a file cannot be parsed. It also exits with an error if you provide `--experimental-https-key` or `--experimental-https-cert` without `--experimental-https`.
+
+To trust a private certificate authority for outgoing requests from the server, set `NODE_EXTRA_CA_CERTS` before starting the Node.js process. Include intermediate certificates in the file passed to `--experimental-https-cert` as a full certificate chain.
+
+The certificate files are read once when the server starts. Restart the server after renewing a certificate.
+
+These options apply only to `next start`. The generated `server.js` entrypoint for `output: 'standalone'` does not accept them. The built-in HTTPS listener uses HTTP/1.1 and does not support Switchyard.
+
+`next start` does not provide CLI options for TLS cipher suites or protocol version limits.
 
 ### Configuring a timeout for downstream proxies
 

@@ -7,6 +7,9 @@ if (!process.env.NEXT_PRIVATE_START_TIME) {
   process.env.NEXT_PRIVATE_START_TIME = Date.now().toString()
 }
 
+import fs from 'fs'
+import path from 'path'
+import { createSecureContext } from 'tls'
 import '../server/lib/cpu-profile'
 import { saveCpuProfile } from '../server/lib/cpu-profile'
 import { startServer } from '../server/lib/start-server'
@@ -25,12 +28,30 @@ import {
 } from '../lib/helpers/get-reserved-port'
 import * as Log from '../build/output/log'
 
+function readHttpsFile(filename: string): Buffer {
+  try {
+    return fs.readFileSync(filename)
+  } catch (error) {
+    const fileError = error as NodeJS.ErrnoException
+    if (fileError.code === 'ENOENT') {
+      return printAndExit(`> HTTPS file not found: ${filename}`, 1)
+    }
+    return printAndExit(
+      `> Unable to read HTTPS file ${filename}: ${fileError.message}`,
+      1
+    )
+  }
+}
+
 export type NextStartOptions = {
   port: number
   hostname?: string
   // Commander is not putting `--inspect` through the arg parser
   inspect?: DebugAddress | true
   keepAliveTimeout?: number
+  experimentalHttps?: boolean
+  experimentalHttpsKey?: string
+  experimentalHttpsCert?: string
   experimentalNextConfigStripTypes?: boolean
   experimentalCpuProf?: boolean
   experimentalNewServer?: boolean
@@ -85,16 +106,71 @@ const nextStart = async (options: NextStartOptions, directory?: string) => {
     process.on('SIGINT', () => saveCpuProfile())
   }
 
-  const start =
-    options.experimentalNewServer || isSwitchyardEnabled()
-      ? startSwitchyard
-      : startServer
+  const useSwitchyard = options.experimentalNewServer || isSwitchyardEnabled()
+  let certificate: { key: Buffer; cert: Buffer } | undefined
+
+  if (
+    !options.experimentalHttps &&
+    (options.experimentalHttpsKey || options.experimentalHttpsCert)
+  ) {
+    printAndExit(
+      '> `--experimental-https-key` and `--experimental-https-cert` require `--experimental-https` in `next start`.',
+      1
+    )
+    return
+  }
+
+  if (!!options.experimentalHttps) {
+    const key = options.experimentalHttpsKey
+    const cert = options.experimentalHttpsCert
+
+    if (useSwitchyard) {
+      printAndExit(
+        '> `--experimental-https` in `next start` is not supported with Switchyard.',
+        1
+      )
+      return
+    }
+
+    if (!key || !cert) {
+      printAndExit(
+        '> `--experimental-https` in `next start` requires `--experimental-https-key` and `--experimental-https-cert`.',
+        1
+      )
+      return
+    }
+
+    const keyBuffer = readHttpsFile(path.resolve(key))
+    const certBuffer = readHttpsFile(path.resolve(cert))
+
+    try {
+      createSecureContext({
+        key: keyBuffer,
+        cert: certBuffer,
+      })
+    } catch (err) {
+      printAndExit(
+        `> Invalid HTTPS key or certificate: ${(err as Error).message}`,
+        1
+      )
+      return
+    }
+
+    certificate = { key: keyBuffer, cert: certBuffer }
+
+    Log.warn(
+      'HTTPS in `next start` is an experimental feature, use with caution.'
+    )
+  }
+
+  const start = useSwitchyard ? startSwitchyard : startServer
   await start({
     dir,
     isDev: false,
     hostname,
     port,
     keepAliveTimeout,
+    selfSignedCertificate: certificate,
   })
 }
 

@@ -18,6 +18,7 @@ import path from 'path'
 import http from 'http'
 import https from 'https'
 import os from 'os'
+import { X509Certificate } from 'crypto'
 import { exec } from 'child_process'
 import * as Log from '../../build/output/log'
 import setupDebug from 'next/dist/compiled/debug'
@@ -146,8 +147,10 @@ export interface StartServerOptions {
   customServer?: boolean
   minimalMode?: boolean
   keepAliveTimeout?: number
-  // this is dev-server only
-  selfSignedCertificate?: SelfSignedCertificate
+  // HTTPS certificate: generated or user-provided in dev, user-provided in start
+  selfSignedCertificate?:
+    | SelfSignedCertificate
+    | { key: Buffer; cert: Buffer; rootCA?: never }
   serverFastRefresh?: boolean
   /**
    * Set when another process owns the public port and forwards to this
@@ -320,12 +323,6 @@ export async function startServer(
   let devMemoryThresholdRestart = true
 
   // setup server listener as fast as possible
-  if (selfSignedCertificate && !isDev) {
-    throw new Error(
-      'Using a self signed certificate is only supported with `next dev`.'
-    )
-  }
-
   async function requestListener(req: IncomingMessage, res: ServerResponse) {
     try {
       if (
@@ -366,14 +363,21 @@ export async function startServer(
     }
   }
 
-  const server = selfSignedCertificate
-    ? https.createServer(
-        {
-          key: fs.readFileSync(selfSignedCertificate.key),
-          cert: fs.readFileSync(selfSignedCertificate.cert),
-        },
-        requestListener
-      )
+  const tlsOptions = selfSignedCertificate
+    ? {
+        key:
+          typeof selfSignedCertificate.key === 'string'
+            ? fs.readFileSync(selfSignedCertificate.key)
+            : selfSignedCertificate.key,
+        cert:
+          typeof selfSignedCertificate.cert === 'string'
+            ? fs.readFileSync(selfSignedCertificate.cert)
+            : selfSignedCertificate.cert,
+      }
+    : undefined
+
+  const server = tlsOptions
+    ? https.createServer(tlsOptions, requestListener)
     : http.createServer(
         {
           maxHeaderSize: switchyardToken
@@ -528,6 +532,16 @@ export async function startServer(
       process.env.PORT = port + ''
 
       process.env.__NEXT_PRIVATE_ORIGIN = publicServer ? privateAppUrl : appUrl
+      if (tlsOptions && !isDev) {
+        // Self-fetches connect to the private origin, which may use a hostname
+        // that is absent from the public certificate. Pin the loaded leaf so
+        // only this server's certificate can satisfy those requests.
+        process.env.__NEXT_PRIVATE_ORIGIN_CERT_SHA256 = new X509Certificate(
+          tlsOptions.cert
+        ).fingerprint256
+      } else {
+        delete process.env.__NEXT_PRIVATE_ORIGIN_CERT_SHA256
+      }
 
       // Set experimental HTTPS flag for metadata resolution
       if (selfSignedCertificate) {
