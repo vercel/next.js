@@ -96,7 +96,7 @@ async fn child(generation: u32, index: u32, depth: u32) -> Result<Vc<()>> {
 /// Emits the collectibles of the current generation through new child tasks.
 #[turbo_tasks::function(operation, root)]
 async fn emitter(generation: ResolvedVc<Generation>) -> Result<Vc<()>> {
-    let generation = *generation.await?.state.get();
+    let generation = generation.await?.state.get();
     for index in 0..EMITTED {
         child(generation, index, DEPTH).await?;
     }
@@ -110,7 +110,7 @@ struct ReaderResult((u32, Vec<RcStr>));
 /// without waiting for it, so the read races with the collectibles change of the same round.
 #[turbo_tasks::function]
 async fn reader(generation: ResolvedVc<Generation>, _index: u32) -> Result<Vc<ReaderResult>> {
-    let generation_value = *generation.await?.state.get();
+    let generation_value = generation.await?.state.get();
     let mut names = Vec::new();
     for collectible in emitter(generation).peek_collectibles::<Box<dyn ValueToString>>() {
         names.push((*collectible.to_string().await?).clone());

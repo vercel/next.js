@@ -194,6 +194,9 @@ pub struct DirectoryTree {
     pub subdirectories: BTreeMap<RcStr, ResolvedVc<DirectoryTree>>,
     pub modules: AppDirModules,
     pub has_source_files: bool,
+    /// The matched convention extension for `not-found.*` in this directory (e.g. `"tsx"` or
+    /// `"page.js"`), preserved even when `modules.not_found` resolves through a symlink.
+    pub not_found_extension: Option<RcStr>,
 }
 
 #[turbo_tasks::value]
@@ -399,6 +402,7 @@ async fn get_directory_tree_internal(
             subdirectories: Default::default(),
             modules: AppDirModules::default(),
             has_source_files: false,
+            not_found_extension: None,
         }
         .cell());
     };
@@ -407,6 +411,7 @@ async fn get_directory_tree_internal(
     let mut subdirectories = BTreeMap::new();
     let mut modules = AppDirModules::default();
     let mut has_source_files = false;
+    let mut not_found_extension = None;
     let mut module_extension_priorities = BTreeMap::new();
 
     let mut metadata_icon = Vec::new();
@@ -472,7 +477,10 @@ async fn get_directory_tree_internal(
                             "template" => modules.template = Some(file.clone()),
                             "forbidden" => modules.forbidden = Some(file.clone()),
                             "unauthorized" => modules.unauthorized = Some(file.clone()),
-                            "not-found" => modules.not_found = Some(file.clone()),
+                            "not-found" => {
+                                modules.not_found = Some(file.clone());
+                                not_found_extension = Some(ext.into());
+                            }
                             "default" => modules.default = Some(file.clone()),
                             "route" => modules.route = Some(file.clone()),
                             _ => {}
@@ -571,6 +579,7 @@ async fn get_directory_tree_internal(
         subdirectories,
         modules,
         has_source_files,
+        not_found_extension,
     }
     .cell())
 }
@@ -2503,6 +2512,53 @@ async fn directory_tree_to_entrypoints_internal_untraced(
 
         let mut modules = directory_tree.modules.clone();
 
+        // Determine if we enable the global not-found feature.
+        let is_global_not_found_enabled = *is_global_not_found_enabled.await?;
+        let use_global_not_found =
+            is_global_not_found_enabled || modules.global_not_found.is_some();
+
+        if modules.layout.is_none()
+            && !use_global_not_found
+            && let Some(not_found_file) = &modules.not_found
+        {
+            let (detected_not_found, global_not_found) =
+                if let Some(ext) = &directory_tree.not_found_extension {
+                    (
+                        app_dir.join(&format!("not-found.{ext}"))?,
+                        app_dir.join(&format!("global-not-found.{ext}"))?,
+                    )
+                } else {
+                    let not_found_ext = not_found_file
+                        .file_name()
+                        .strip_prefix("not-found")
+                        .unwrap_or_default();
+                    (
+                        not_found_file.clone(),
+                        app_dir.join(&format!("global-not-found{not_found_ext}"))?,
+                    )
+                };
+            DirectoryTreeIssue {
+                severity: IssueSeverity::Warning,
+                app_dir: detected_not_found.clone(),
+                message: StyledString::Line(vec![
+                    StyledString::Text(rcstr!("Detected ")),
+                    StyledString::Code(detected_not_found.path),
+                    StyledString::Text(rcstr!(" without a root layout in ")),
+                    StyledString::Code(app_dir.path.clone()),
+                    StyledString::Text(rcstr!(
+                        ". Next.js wraps unmatched 404 responses in a minimal built-in "
+                    )),
+                    StyledString::Code(rcstr!("<html><body>")),
+                    StyledString::Text(rcstr!(" layout without lang/dir attributes. Use ")),
+                    StyledString::Code(global_not_found.path),
+                    StyledString::Text(rcstr!(" instead to customize the root 404 document.")),
+                ])
+                .resolved_cell(),
+            }
+            .resolved_cell()
+            .emit();
+        }
+
         // fill in the default modules for the not-found entrypoint
         if modules.layout.is_none() {
             modules.layout = Some(
@@ -2543,11 +2599,6 @@ async fn directory_tree_to_entrypoints_internal_untraced(
 
         // Next.js has this logic in "collect-app-paths", where the root not-found page
         // is considered as its own entry point.
-
-        // Determine if we enable the global not-found feature.
-        let is_global_not_found_enabled = *is_global_not_found_enabled.await?;
-        let use_global_not_found =
-            is_global_not_found_enabled || modules.global_not_found.is_some();
 
         let not_found_root_modules = modules.without_leaves();
         let not_found_tree = AppPageLoaderTree {

@@ -38,6 +38,17 @@ export async function recordFrameworkVersion(version: string): Promise<void> {
   )
 }
 
+async function readJsonFileOrEmpty<T extends object>(
+  filePath: string
+): Promise<T> {
+  try {
+    return JSON.parse(await readFile(filePath, 'utf8')) as T
+  } catch {
+    // Missing or truncated file (e.g. from an interrupted previous build).
+    return {} as T
+  }
+}
+
 /**
  * Saves build diagnostics information to a file. This method can be called
  * multiple times during a build to save additional information that can help
@@ -51,9 +62,8 @@ export async function updateBuildDiagnostics(
   const diagnosticsDir = await getDiagnosticsDir()
   const diagnosticsFile = join(diagnosticsDir, DIAGNOSTICS_FILE)
 
-  const existingDiagnostics: BuildDiagnostics = JSON.parse(
-    await readFile(diagnosticsFile, 'utf8').catch(() => '{}')
-  ) as BuildDiagnostics
+  const existingDiagnostics =
+    await readJsonFileOrEmpty<BuildDiagnostics>(diagnosticsFile)
   const updatedBuildOptions = {
     ...(existingDiagnostics.buildOptions ?? {}),
     ...(diagnostics.buildOptions ?? {}),
@@ -104,9 +114,8 @@ export async function updateIncrementalBuildMetrics(
   const diagnosticsDir = await getDiagnosticsDir()
   const diagnosticsFile = join(diagnosticsDir, INCREMENTAL_BUILDS_FILE)
 
-  const existingDiagnostics: IncrementalBuildDiagnostics = JSON.parse(
-    await readFile(diagnosticsFile, 'utf8').catch(() => '{}')
-  ) as IncrementalBuildDiagnostics
+  const existingDiagnostics =
+    await readJsonFileOrEmpty<IncrementalBuildDiagnostics>(diagnosticsFile)
 
   const updatedDiagnostics = {
     ...existingDiagnostics,

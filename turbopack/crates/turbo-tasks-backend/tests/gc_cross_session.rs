@@ -248,7 +248,7 @@ async fn gc_collect_scrubs_disk_only_forward_dep_target() {
 
 #[turbo_tasks::function]
 async fn shared_target(constant: ResolvedVc<Constant>) -> Result<Vc<u32>> {
-    Ok(Vc::cell(*constant.await?.get() + 41))
+    Ok(Vc::cell(constant.await?.get() + 41))
 }
 
 /// Reads the shared target via an already-resolved `Vc`: a forward cell-dependency, no child edge.
@@ -275,7 +275,7 @@ async fn select_owning(
 ) -> Result<Vc<u32>> {
     // Pass the subtree's `Vc` through unchanged rather than re-celling it, so resolving this op
     // names `shared_target` itself -- that is the task the borrowing side must depend on.
-    if !*selector.await?.get() {
+    if !selector.await?.get() {
         Ok(owning_subtree(*constant))
     } else {
         Ok(Vc::cell(0))
@@ -361,7 +361,7 @@ async fn shared_cell_target_collected_before_its_second_reader() {
 /// `other` is a second, unrelated dependency that can invalidate it.
 #[turbo_tasks::function]
 async fn stale_reader(target: ResolvedVc<u32>, other: ResolvedVc<Constant>) -> Result<Vc<u32>> {
-    let other = *other.await?.get();
+    let other = other.await?.get();
     Ok(Vc::cell(other + *target.await?))
 }
 
@@ -436,7 +436,7 @@ async fn reading_a_collected_task_is_an_error() {
 /// The operation the connect tests hand out; [`select_owned_op`] is its only parent.
 #[turbo_tasks::function(operation)]
 async fn owned_op(constant: ResolvedVc<Constant>) -> Result<Vc<u32>> {
-    Ok(Vc::cell(*constant.await?.get() + 7))
+    Ok(Vc::cell(constant.await?.get() + 7))
 }
 
 #[turbo_tasks::value(transparent)]
@@ -448,7 +448,7 @@ async fn select_owned_op(
     selector: ResolvedVc<Selector>,
     constant: ResolvedVc<Constant>,
 ) -> Result<Vc<OptionOp>> {
-    if !*selector.await?.get() {
+    if !selector.await?.get() {
         let op = owned_op(constant);
         op.connect().await?;
         Ok(Vc::cell(Some(op)))
@@ -461,7 +461,7 @@ async fn select_owned_op(
 /// not the operation's parent when the operation is collected.
 #[turbo_tasks::function(operation, root)]
 async fn lazy_connector_root(op: OperationVc<u32>, other: ResolvedVc<Constant>) -> Result<Vc<u32>> {
-    if *other.await?.get() == 0 {
+    if other.await?.get() == 0 {
         return Ok(Vc::cell(0));
     }
     Ok(Vc::cell(*op.connect().await?))
@@ -734,7 +734,7 @@ async fn root_holder(n: u32) -> Result<Vc<u32>> {
 /// Selector-gated parent of [`root_holder`]: flipping the selector disconnects the holder.
 #[turbo_tasks::function(operation, root)]
 async fn select_root_holder(selector: ResolvedVc<Selector>, n: u32) -> Result<Vc<u32>> {
-    if !*selector.await?.get() {
+    if !selector.await?.get() {
         Ok(root_holder(n))
     } else {
         Ok(Vc::cell(0))

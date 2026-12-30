@@ -23,15 +23,24 @@ import { isThenable } from '../../../shared/lib/is-thenable'
 const NEXT_OTEL_PERFORMANCE_PREFIX = process.env.NEXT_OTEL_PERFORMANCE_PREFIX
 
 function getLocalSpanRecorder(): LocalSpanRecorder | undefined {
-  if (process.env.__NEXT_DEV_SERVER) {
-    return getRegisteredLocalSpanRecorder()
-  } else {
-    return undefined
+  const recorder = getRegisteredLocalSpanRecorder()
+  if (recorder !== undefined && process.env.__NEXT_DEV_SERVER) {
+    return recorder
   }
+  return undefined
 }
 
 const { context, propagation, trace, SpanStatusCode, SpanKind, ROOT_CONTEXT } =
   api
+
+// Bundlers such as Turbopack can minify `NoopTracerProvider` to an anonymous
+// class expression (`b.NoopTracerProvider = class { ... }`), clearing
+// `constructor.name`. Capture the local API's default no-op delegate once so
+// `isOpenTelemetryEnabled()` stays accurate after minification.
+const DEFAULT_NOOP_TRACER_PROVIDER =
+  typeof api.ProxyTracerProvider === 'function'
+    ? new api.ProxyTracerProvider().getDelegate()
+    : undefined
 
 export class BubbledError extends Error {
   constructor(
@@ -179,6 +188,7 @@ interface NextTracer {
    * recording span is active.
    */
   isOpenTelemetryEnabled(): boolean
+  isTracingActive(): boolean
 
   /**
    * Whether the currently active context has a valid span context: an active
@@ -250,6 +260,13 @@ const clientTraceDataSetter: TextMapSetter<ClientTraceDataEntry[]> = {
 }
 
 class NextTracerImpl implements NextTracer {
+  public isTracingActive(): boolean {
+    if (NEXT_OTEL_PERFORMANCE_PREFIX) return true
+    const localRecorder = getLocalSpanRecorder()
+    if (localRecorder?.isLocalSpanRecordingEnabled()) return true
+    return this.isOpenTelemetryEnabled()
+  }
+
   public isOpenTelemetryEnabled(): boolean {
     const activeSpan = trace.getSpan(context.active())
     if (activeSpan?.isRecording()) {
@@ -264,8 +281,11 @@ class NextTracerImpl implements NextTracer {
       return true
     }
 
+    const delegate = tracerProvider.getDelegate?.()
     return (
-      tracerProvider.getDelegate?.()?.constructor?.name !== 'NoopTracerProvider'
+      (DEFAULT_NOOP_TRACER_PROVIDER === undefined ||
+        delegate !== DEFAULT_NOOP_TRACER_PROVIDER) &&
+      delegate?.constructor?.name !== 'NoopTracerProvider'
     )
   }
 

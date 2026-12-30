@@ -1,5 +1,6 @@
 {
   "name": "react-dom-builtin",
+  "version": "19.3.0-canary-a1612768-20261130",
   "main": "index.js",
   "exports": {
     ".": {

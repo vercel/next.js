@@ -65,6 +65,11 @@ export const run = async (
       // doesn't survive being copied into the isolated test directory.
       // Clear the variable to mirror CI behavior across environments.
       npm_config_user_agent: undefined,
+      // Give real `npm install` calls extra fetch retries so transient registry
+      // `ECONNRESET` aborts on CI don't fail the suite immediately.
+      npm_config_fetch_retries: '5',
+      npm_config_fetch_retry_mintimeout: '2000',
+      npm_config_fetch_retry_maxtimeout: '15000',
       // Forward all packed workspace tarballs so CNA can install siblings
       // (`next-rspack`, `eslint-config-next`, ...) from their own tarballs
       // when running tests directly (without `run-tests.js`).

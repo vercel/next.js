@@ -859,7 +859,7 @@ export class NextInstance {
         }
       })
 
-      child.on('exit', (code, exitSignal) => {
+      child.on('close', (code, exitSignal) => {
         if (signal) signal.removeEventListener('abort', onAbort)
         const result = {
           exitCode: exitSignal ?? code,

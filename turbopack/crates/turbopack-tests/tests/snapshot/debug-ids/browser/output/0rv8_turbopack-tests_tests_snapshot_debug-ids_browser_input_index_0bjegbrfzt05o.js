@@ -1,4 +1,4 @@
-;!function(){try { var e="undefined"!=typeof globalThis?globalThis:"undefined"!=typeof global?global:"undefined"!=typeof window?window:"undefined"!=typeof self?self:{},n=(new e.Error).stack;n&&((e._debugIds|| (e._debugIds={}))[n]="e14f55b0-eb72-6fd8-1ce3-df157ea960c9")}catch(e){}}();
+;!function(){try { var e="undefined"!=typeof globalThis?globalThis:"undefined"!=typeof global?global:"undefined"!=typeof window?window:"undefined"!=typeof self?self:{},n=(new e.Error).stack;n&&((e._debugIds|| (e._debugIds={}))[n]="cc15269c-256d-4fbb-1569-2b357c71e12a")}catch(e){}}();
 (globalThis["TURBOPACK"] || (globalThis["TURBOPACK"] = [])).push([
     "output/0rv8_turbopack-tests_tests_snapshot_debug-ids_browser_input_index_0bjegbrfzt05o.js",
     {"otherChunks":["output/0_9x_turbopack-tests_tests_snapshot_debug-ids_browser_input_index_03ibyvsq4xsbk.js"],"runtimeModuleIds":["[project]/turbopack/crates/turbopack-tests/tests/snapshot/debug-ids/browser/input/index.js [test] (ecmascript)"]}
@@ -15,6 +15,7 @@ var CHUNK_BASE_PATH = "";
 var RELATIVE_ROOT_PATH = "../../../../../../..";
 var RUNTIME_PUBLIC_PATH = "";
 const SUPPORT_COMPONENT_CHUNKS = false;
+const SUPPORT_MODULE_FEDERATION = false;
 globalThis["TURBOPACK_CHUNK_UPDATE_LISTENERS"] ||= [];
 var CHUNK_UPDATE_LISTENERS = {
     push: (registration) => globalThis["TURBOPACK_CHUNK_UPDATE_LISTENERS"].push(registration),
@@ -485,13 +486,18 @@ function createNS(raw) {
         return Object.create(null);
     }
 }
+// Initialized only by the federation-enabled browser runtime. Keep provenance
+// out of the namespace itself so normal import() results are unchanged.
+let federationCommonJsValues;
 function esmImport(id) {
     const module = getOrInstantiateModuleFromParent(id, this.m);
     // any ES module has to have `module.namespaceObject` defined.
     if (module.namespaceObject) return module.namespaceObject;
     // only ESM can be an async module, so we don't need to worry about exports being a promise here.
     const raw = module.exports;
-    return module.namespaceObject = interopEsm(raw, createNS(raw), raw && raw.__esModule);
+    const namespace = interopEsm(raw, createNS(raw), raw && raw.__esModule);
+    federationCommonJsValues?.set(namespace, raw);
+    return module.namespaceObject = namespace;
 }
 contextPrototype.i = esmImport;
 function asyncLoader(moduleId) {
@@ -2344,7 +2350,7 @@ function registerChunk(registration) {
 function getAssetSuffixFromScriptSrc() {
     // TURBOPACK_ASSET_SUFFIX is set in web workers
     if (self.TURBOPACK_ASSET_SUFFIX != null) return self.TURBOPACK_ASSET_SUFFIX;
-    const src = document?.currentScript?.getAttribute?.('src') ?? '';
+    const src = typeof document === 'undefined' ? '' : document.currentScript?.getAttribute?.('src') ?? '';
     const qi = src.indexOf('?');
     return qi >= 0 ? src.slice(qi) : '';
 }
@@ -2404,6 +2410,17 @@ function getAssetSuffixFromScriptSrc() {
  */ function findChunkStylesheets(url) {
     return findChunkLinks(url, true);
 }
+function importChunkInWorker(chunkUrl) {
+    const urls = self.TURBOPACK_NEXT_CHUNK_URLS;
+    const depth = urls.length;
+    urls.push(chunkUrl);
+    try {
+        importScripts(chunkUrl);
+    } finally{
+        // Failed loads and scripts that don't register leave the entry in place.
+        if (urls.length > depth) urls.length = depth;
+    }
+}
 let BACKEND;
 /**
  * Maps chunk paths to the corresponding resolver.
@@ -2416,7 +2433,7 @@ let BACKEND;
             if (chunk != null) {
                 chunkPath = getPathFromScript(chunk);
                 const resolver = getOrCreateResolver(getUrlFromScript(chunk));
-                resolver.resolve();
+                markChunkRegistered(resolver);
             }
             if (params == null) {
                 return;
@@ -2438,33 +2455,36 @@ let BACKEND;
         /**
      * Loads the given chunk, and returns a promise that resolves once the chunk
      * has been loaded.
-     */ loadChunkCached (sourceType, chunkUrl) {
-            return doLoadChunk(sourceType, chunkUrl);
+     */ loadChunkCached (sourceType, chunkUrl, resolveOnLoad = false) {
+            return doLoadChunk(sourceType, chunkUrl, resolveOnLoad);
         }
     };
     function getOrCreateResolver(chunkUrl) {
         let resolver = chunkResolvers.get(chunkUrl);
         if (!resolver) {
-            let resolve;
-            let reject;
-            const promise = new Promise((innerResolve, innerReject)=>{
-                resolve = innerResolve;
-                reject = innerReject;
-            });
             resolver = {
-                resolved: false,
+                registered: false,
                 loadingStarted: false,
-                retryAttempts: 0,
-                promise,
-                resolve: ()=>{
-                    resolver.resolved = true;
-                    resolve();
-                },
-                reject: reject
+                retryAttempts: 0
             };
             chunkResolvers.set(chunkUrl, resolver);
         }
         return resolver;
+    }
+    function getOrCreatePromise(state, completed) {
+        // The whole-chunk runtime caches instrumentation by promise identity.
+        return state.promise ||= completed ? Promise.resolve() : new Promise((resolve, reject)=>{
+            state.resolve = resolve;
+            state.reject = reject;
+        });
+    }
+    function getResolverPromise(resolver, resolveOnLoad) {
+        return SUPPORT_MODULE_FEDERATION && resolveOnLoad ? getOrCreatePromise(resolver.load ??= {}, resolver.loaded === true) : getOrCreatePromise(resolver, resolver.registered);
+    }
+    function markChunkRegistered(resolver) {
+        resolver.registered = true;
+        if (SUPPORT_MODULE_FEDERATION) markExternalScriptLoaded(resolver);
+        resolver.resolve?.();
     }
     /**
    * Rejects a chunk resolver and drops it from the cache.
@@ -2474,7 +2494,8 @@ let BACKEND;
         if (chunkResolvers.get(chunkUrl) === resolver) {
             chunkResolvers.delete(chunkUrl);
         }
-        resolver.reject(error);
+        if (SUPPORT_MODULE_FEDERATION) rejectExternalScriptLoad(resolver, error);
+        resolver.reject?.(error);
     }
     function getChunkLoadRetryDelayMs() {
         const jitter = Math.floor(Math.random() * (CHUNK_LOAD_RETRY_MAX_JITTER_MS + 1));
@@ -2486,7 +2507,10 @@ let BACKEND;
     /**
    * Handles a failed chunk load: retries the load once after a short delay.
    */ function onChunkLoadError(sourceType, chunkUrl, resolver, error, reload) {
-        if (!isRetryableChunkLoadError(error) || resolver.retryAttempts >= CHUNK_LOAD_RETRY_MAX_ATTEMPTS || chunkResolvers.get(chunkUrl) !== resolver) {
+        if (resolver.registered || chunkResolvers.get(chunkUrl) !== resolver) {
+            return;
+        }
+        if (!isRetryableChunkLoadError(error) || resolver.retryAttempts >= CHUNK_LOAD_RETRY_MAX_ATTEMPTS) {
             rejectChunkResolver(chunkUrl, resolver, error);
             return;
         }
@@ -2495,7 +2519,7 @@ let BACKEND;
             // if this chunk is being fetched multiple times, and one of those
             // attempts succeeds. or, if this chunk has another resolver
             // mapped to it - it's safe to skip retrying.
-            if (resolver.resolved || chunkResolvers.get(chunkUrl) !== resolver) {
+            if (resolver.registered || chunkResolvers.get(chunkUrl) !== resolver) {
                 return;
             }
             if (reload) {
@@ -2509,10 +2533,11 @@ let BACKEND;
     /**
    * Loads the given chunk, and returns a promise that resolves once the chunk
    * has been loaded.
-   */ function doLoadChunk(sourceType, chunkUrl) {
+   */ function doLoadChunk(sourceType, chunkUrl, resolveOnLoad = false) {
         const resolver = getOrCreateResolver(chunkUrl);
-        if (resolver.loadingStarted) {
-            return resolver.promise;
+        const promise = getResolverPromise(resolver, resolveOnLoad);
+        if (resolver.loadingStarted || (SUPPORT_MODULE_FEDERATION && resolveOnLoad ? resolver.loaded : resolver.registered)) {
+            return promise;
         }
         if (sourceType === SourceType.Runtime) {
             // We don't need to load chunks references from runtime code, as they're already
@@ -2521,34 +2546,48 @@ let BACKEND;
             if (isCss(chunkUrl)) {
                 // CSS chunks do not register themselves, and as such must be marked as
                 // loaded instantly.
-                resolver.resolve();
+                markChunkRegistered(resolver);
             }
             // We need to wait for JS chunks to register themselves within `registerChunk`
             // before we can start instantiating runtime modules, hence the absence of
-            // `resolver.resolve()` in this branch.
-            return resolver.promise;
+            // `markChunkRegistered()` in this branch.
+            return promise;
+        }
+        resolver.loadingStarted = true;
+        try {
+            startChunkLoad(sourceType, chunkUrl, resolver, resolveOnLoad);
+        } catch (error) {
+            // Synchronous failures must settle the promise and allow another attempt.
+            rejectChunkResolver(chunkUrl, resolver, error);
+        }
+        return promise;
+    }
+    function startChunkLoad(sourceType, chunkUrl, resolver, resolveOnLoad) {
+        if (SUPPORT_MODULE_FEDERATION && resolveOnLoad) {
+            startExternalScriptLoad(chunkUrl, resolver, (error)=>rejectChunkResolver(chunkUrl, resolver, error));
+            return;
         }
         if (typeof importScripts === 'function') {
-            // We're in a web worker
-            if (isCss(chunkUrl)) {
-            // ignore
-            } else if (isJs(chunkUrl)) {
-                self.TURBOPACK_NEXT_CHUNK_URLS.push(chunkUrl);
+            // We're in a classic web worker.
+            if (isJs(chunkUrl)) {
                 try {
-                    importScripts(chunkUrl);
+                    importChunkInWorker(chunkUrl);
+                    if (SUPPORT_MODULE_FEDERATION) markExternalScriptLoaded(resolver);
                 } catch (error) {
                     onChunkLoadError(sourceType, chunkUrl, resolver, error);
                 }
+            } else if (isCss(chunkUrl)) {
+            // ignore
             } else {
                 throw new Error(`can't infer type of chunk from URL ${chunkUrl} in worker`);
             }
-        } else {
+        } else if (typeof document !== 'undefined') {
             if (isCss(chunkUrl)) {
                 const previousLinks = findChunkStylesheets(chunkUrl);
                 if (previousLinks.length > 0) {
                     // CSS chunks do not register themselves, and as such must be marked as
                     // loaded instantly.
-                    resolver.resolve();
+                    markChunkRegistered(resolver);
                 } else {
                     const createLink = ()=>{
                         const link = document.createElement('link');
@@ -2565,7 +2604,7 @@ let BACKEND;
                         link.onload = ()=>{
                             // CSS chunks do not register themselves, and as such must be marked as
                             // loaded instantly.
-                            resolver.resolve();
+                            markChunkRegistered(resolver);
                         };
                         return link;
                     };
@@ -2576,6 +2615,11 @@ let BACKEND;
                 const previousScripts = findChunkScripts(chunkUrl);
                 if (previousScripts.length > 0) {
                     for (const script of previousScripts){
+                        if (SUPPORT_MODULE_FEDERATION) {
+                            script.addEventListener('load', ()=>markExternalScriptLoaded(resolver), {
+                                once: true
+                            });
+                        }
                         script.addEventListener('error', ()=>{
                             // Drop the failed tag so a retry can re-add it cleanly.
                             script.remove();
@@ -2588,9 +2632,9 @@ let BACKEND;
                     const script = document.createElement('script');
                     script.crossOrigin = CROSS_ORIGIN;
                     script.src = chunkUrl;
-                    // We'll only mark the chunk as loaded once the script has been executed,
-                    // which happens in `registerChunk`. Hence the absence of `resolve()` in
-                    // this branch.
+                    if (SUPPORT_MODULE_FEDERATION) {
+                        script.onload = ()=>markExternalScriptLoaded(resolver);
+                    }
                     script.onerror = ()=>{
                         // Drop the failed tag so a retry can re-add it cleanly.
                         script.remove();
@@ -2602,9 +2646,9 @@ let BACKEND;
             } else {
                 throw new Error(`can't infer type of chunk from URL ${chunkUrl}`);
             }
+        } else {
+            throw new Error('chunk loading is not supported in module workers');
         }
-        resolver.loadingStarted = true;
-        return resolver.promise;
     }
 })();
 /**
@@ -2724,5 +2768,5 @@ chunkListsToRegister.forEach(registerChunkList);
 })();
 
 
-//# debugId=e14f55b0-eb72-6fd8-1ce3-df157ea960c9
+//# debugId=cc15269c-256d-4fbb-1569-2b357c71e12a
 //# sourceMappingURL=0_9x_turbopack-tests_tests_snapshot_debug-ids_browser_input_index_0bjegbrfzt05o.js.map

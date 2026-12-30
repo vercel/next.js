@@ -2220,6 +2220,29 @@ fn generate_autoset_ops(field: &FieldInfo) -> TokenStream {
     let len_name = field.len_ident();
     let is_empty_name = field.is_empty_ident();
 
+    // A lazy set can be removed as a whole, freeing its lazy field even when it is empty.
+    let take_fn = if is_option {
+        let take_name = field.prefixed_ident("take");
+        let extractor = field.lazy_extractor_closure();
+        let unwraper = field.lazy_unwrap_closure();
+        quote! {
+            #[doc = "Remove the whole set, returning it if it was non-empty."]
+            #[doc = "Only tracks modification if the set was non-empty."]
+            fn #take_name(&mut self) -> Option<#field_type> {
+                #check_access
+                let (idx, set) = self.typed().find_lazy_ref(#extractor)?;
+                let non_empty = !set.is_empty();
+                if non_empty {
+                    #track_modification
+                }
+                let set = self.typed_mut().lazy_take_at(idx, #unwraper);
+                non_empty.then_some(set)
+            }
+        }
+    } else {
+        quote! {}
+    };
+
     // Generate bodies based on whether ref access returns Option or not
     let has_body = if is_option {
         quote! { #ref_expr.is_some_and(|set| set.contains(item)) }
@@ -2521,6 +2544,8 @@ fn generate_autoset_ops(field: &FieldInfo) -> TokenStream {
             #check_access
             #set_body
         }
+
+        #take_fn
 
         #[doc = "Iterate over all items in the set"]
         fn #iter_name(&self) -> impl Iterator<Item = #element_type> + '_ {
