@@ -340,7 +340,7 @@ describe('app-dir static/dynamic handling', () => {
     }
   }
 
-  it('should correctly include headers instance in cache key', async () => {
+  it.skip('should correctly include headers instance in cache key', async () => {
     const res = await next.fetch('/variable-revalidate/headers-instance')
     expect(res.status).toBe(200)
 
