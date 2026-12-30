@@ -1,5 +1,7 @@
 import { nextTestSetup } from 'e2e-utils'
 import { retry } from 'next-test-utils'
+import { mkdir, mkdtemp, rm, writeFile } from 'fs/promises'
+import { tmpdir } from 'os'
 import path from 'path'
 
 describe('next check browser', () => {
@@ -121,6 +123,36 @@ describe('next check browser', () => {
     expect(output.browser).toBe('failed')
     expect(output.browserError).toEqual(expect.any(String))
     expect(output.routes[0].errors).toEqual([])
+  })
+
+  it('uses the newest browser of Playwright, and its headless shell when it has one', async () => {
+    // The stand-ins are shell scripts.
+    if (process.platform === 'win32') return
+    const browsers = await mkdtemp(path.join(tmpdir(), 'next-check-'))
+    const install = async (folder: string, name: string) => {
+      await mkdir(path.join(browsers, folder, 'files'), { recursive: true })
+      await writeFile(
+        path.join(browsers, folder, 'files', name),
+        `#!/bin/sh\necho "started ${folder}" >&2\nexit 1\n`,
+        { mode: 0o755 }
+      )
+    }
+    const started = async () => {
+      const result = await next.runCommand(
+        ['check', 'browser', '/streaming', '--json'],
+        { env: { CHROME_PATH: '', PLAYWRIGHT_BROWSERS_PATH: browsers } }
+      )
+      return JSON.parse(result.cliOutput).browserError
+    }
+    try {
+      await install('chromium-20', 'chrome')
+      await install('chromium_headless_shell-20', 'chrome-headless-shell')
+      expect(await started()).toBe('started chromium_headless_shell-20')
+      await install('chromium-30', 'chrome')
+      expect(await started()).toBe('started chromium-30')
+    } finally {
+      await rm(browsers, { recursive: true, force: true })
+    }
   })
 
   it('fails a path that no route serves when the browser loads it too', async () => {
