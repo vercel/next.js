@@ -5388,7 +5388,7 @@ export default async function build(
         (await getAgentName()) !== null
       ) {
         console.log(
-          'Still changing code? next experimental-check <path> checks a page on next dev, and your browser tests run there too. Build again only after an edit, and once your edits are done.\n'
+          'A build does not show hydration errors, browser console errors, content that moves while a page loads, or slow requests. To find them, run next experimental-check <path>. It runs on next dev and needs no build, and your browser tests can run there too. Build again once, after your last edit.\n'
         )
       }
 
