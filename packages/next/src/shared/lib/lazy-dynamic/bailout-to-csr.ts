@@ -12,9 +12,5 @@ export class BailoutToCSRError extends Error {
 
 /** Checks if a passed argument is an error that is thrown if we want to bail out to client-side rendering. */
 export function isBailoutToCSRError(err: unknown): err is BailoutToCSRError {
-  if (typeof err !== 'object' || err === null || !('digest' in err)) {
-    return false
-  }
-
-  return err.digest === BAILOUT_TO_CSR
+  return (err as { digest?: unknown } | null)?.digest === BAILOUT_TO_CSR
 }

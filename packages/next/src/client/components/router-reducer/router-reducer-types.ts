@@ -5,12 +5,14 @@ import type { NavigationSeed } from '../segment-cache/decode-server-response'
 import type { FetchServerResponseResult } from './fetch-server-response'
 import type { FreshnessPolicy } from '../render-tree'
 
-export const ACTION_REFRESH = 'refresh'
-export const ACTION_NAVIGATE = 'navigate'
-export const ACTION_RESTORE = 'restore'
-export const ACTION_SERVER_PATCH = 'server-patch'
-export const ACTION_HMR_REFRESH = 'hmr-refresh'
-export const ACTION_SERVER_ACTION = 'server-action'
+export const enum RouterActionType {
+  Refresh = 0,
+  Navigate = 1,
+  Restore = 2,
+  ServerPatch = 3,
+  HmrRefresh = 4,
+  ServerAction = 5,
+}
 
 export type RouterChangeByServerResponse = ({
   navigatedAt,
@@ -28,7 +30,7 @@ export type RouterChangeByServerResponse = ({
  * - The router state is updated at the root.
  */
 export interface RefreshAction {
-  type: typeof ACTION_REFRESH
+  type: RouterActionType.Refresh
   /**
    * Bypass invalidating the segment cache. Used by the Instant Navigation
    * Testing API to preserve prefetched data when refreshing after an MPA
@@ -38,7 +40,7 @@ export interface RefreshAction {
 }
 
 export interface HmrRefreshAction {
-  type: typeof ACTION_HMR_REFRESH
+  type: RouterActionType.HmrRefresh
   signal?: AbortSignal
 }
 
@@ -50,7 +52,7 @@ export type ServerActionDispatcher = (
 ) => void
 
 export interface ServerActionAction {
-  type: typeof ACTION_SERVER_ACTION
+  type: RouterActionType.ServerAction
   actionId: string
   actionArgs: any[]
   resolve: (value: any) => void
@@ -89,7 +91,7 @@ export interface ServerActionAction {
  * - `optimistic` (explicit no prefetch) - Creates a new cache and kicks off the data fetch in the reducer. The data fetch is awaited in the layout-router.
  */
 export interface NavigateAction {
-  type: typeof ACTION_NAVIGATE
+  type: RouterActionType.Navigate
   url: URL
   isExternalUrl: boolean
   locationSearch: Location['search']
@@ -142,7 +144,7 @@ export type PreparedNavigationRecord = {
  * - If existing cache nodes match these are used.
  */
 export interface RestoreAction {
-  type: typeof ACTION_RESTORE
+  type: RouterActionType.Restore
   url: URL
   historyState: AppHistoryState | undefined
 }
@@ -156,7 +158,7 @@ export type AppHistoryState = {
  * Server-patch applies the provided Flight data to the cache and router tree.
  */
 export interface ServerPatchAction {
-  type: typeof ACTION_SERVER_PATCH
+  type: RouterActionType.ServerPatch
   previousTree: FlightRouterState
   url: URL
   nextUrl: string | null

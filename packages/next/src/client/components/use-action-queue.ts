@@ -10,8 +10,7 @@ import {
 import { isThenable } from '../../shared/lib/is-thenable'
 import type { AppRouterActionQueue } from './app-router-instance'
 import {
-  ACTION_HMR_REFRESH,
-  ACTION_REFRESH,
+  RouterActionType,
   type AppRouterState,
   type HmrRefreshAction,
   type ReducerActions,
@@ -29,7 +28,10 @@ let dispatch: Dispatch<ReducerActions> | null = null
 export function refreshOnInstantNavigationUnlock() {
   if (process.env.__NEXT_EXPOSE_TESTING_API) {
     if (dispatch !== null) {
-      dispatch({ type: ACTION_REFRESH, bypassCacheInvalidation: true })
+      dispatch({
+        type: RouterActionType.Refresh,
+        bypassCacheInvalidation: true,
+      })
     } else {
       window.location.reload()
     }
@@ -41,7 +43,7 @@ let pendingHmrRefresh: HmrRefreshAction | null = null
 export function dispatchAppRouterAction(action: ReducerActions) {
   if (
     process.env.NODE_ENV !== 'production' &&
-    action.type === ACTION_HMR_REFRESH
+    action.type === RouterActionType.HmrRefresh
   ) {
     if (dispatch === null) {
       pendingHmrRefresh = action

@@ -4,16 +4,17 @@
 // eagerly bundle the full navigation and prefetching engine.
 
 import type { CacheNode } from '../../shared/lib/app-router-types'
+import { createInitialRSCPayloadFromFallbackPrerender } from '../flight-data-helpers'
 import { reducer } from './router-reducer/router-reducer'
 import {
   navigate,
   push,
   replace,
-  prepare,
+  prepare as prepareQueue,
   traverse,
   restore,
   refresh,
-  hmrRefresh,
+  hmrRefresh as hmrRefreshQueue,
 } from './sequential-router-queue'
 import { prefetchRoute } from './prefetch'
 import {
@@ -84,7 +85,17 @@ if (typeof window !== 'undefined') {
   })
 }
 
+const prepare = process.env.__NEXT_PREPARE_NAVIGATION
+  ? prepareQueue
+  : (undefined as unknown as typeof prepareQueue)
+
+const hmrRefresh =
+  process.env.NODE_ENV === 'development'
+    ? hmrRefreshQueue
+    : (undefined as unknown as typeof hmrRefreshQueue)
+
 export {
+  createInitialRSCPayloadFromFallbackPrerender,
   reducer,
   navigate,
   push,

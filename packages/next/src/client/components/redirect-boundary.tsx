@@ -29,7 +29,7 @@ function HandleRedirect({
   useEffect(() => {
     if (!router) return
     startTransition(() => {
-      router[redirectType === 'push' ? 'push' : 'replace'](redirect, {})
+      router[redirectType](redirect, {})
       reset()
     })
   }, [redirect, redirectType, reset, router])
@@ -59,19 +59,14 @@ export class RedirectErrorBoundary extends Component<
 
   static getDerivedStateFromError(error: unknown) {
     if (isRedirectError(error)) {
-      const url = getURLFromRedirectError(error)
-      const redirectType = getRedirectTypeFromError(error)
       if ('handled' in error) {
-        // A Server Action's redirect, which the reducer has already navigated
-        // to. It only reaches a boundary because the action's rejection is
-        // stored in the caller's state and thrown again on every render.
-        // Remounting the subtree is the only way to clear it.
         return { redirect: null, redirectType: null, handledRedirect: true }
       }
-
-      return { redirect: url, redirectType }
+      return {
+        redirect: getURLFromRedirectError(error),
+        redirectType: getRedirectTypeFromError(error),
+      }
     }
-    // Re-throw if error is not for redirect
     throw error
   }
 
@@ -79,16 +74,14 @@ export class RedirectErrorBoundary extends Component<
     props: RedirectBoundaryProps,
     state: RedirectBoundaryState
   ): Partial<RedirectBoundaryState> | null {
-    if (state.handledRedirect && props.isActive) {
-      // Render the children again, which remounts them.
-      return { handledRedirect: false }
-    }
-    return null
+    return state.handledRedirect && props.isActive
+      ? { handledRedirect: false }
+      : null
   }
 
   // Explicit type is needed to avoid the generated `.d.ts` having a wide return type that could be specific to the `@types/react` version.
   render(): React.ReactNode {
-    const { redirect, redirectType } = this.state
+    const { redirect, redirectType, handledRedirect } = this.state
     if (redirect !== null && redirectType !== null) {
       return (
         <HandleRedirect
@@ -99,11 +92,7 @@ export class RedirectErrorBoundary extends Component<
       )
     }
 
-    if (this.state.handledRedirect) {
-      // The segment is hidden, so it doesn't remount yet. Remounting now would
-      // rebuild it from the data it had before the action. Nothing from this
-      // render commits, so the rejection is thrown again when the segment is
-      // shown, and the remount happens then, with current data.
+    if (handledRedirect) {
       return <SuspendForever />
     }
 
@@ -111,16 +100,4 @@ export class RedirectErrorBoundary extends Component<
   }
 }
 
-export function RedirectBoundary({
-  isActive,
-  children,
-}: {
-  isActive: boolean
-  children: React.ReactNode
-}) {
-  return (
-    <RedirectErrorBoundary isActive={isActive}>
-      {children}
-    </RedirectErrorBoundary>
-  )
-}
+export { RedirectErrorBoundary as RedirectBoundary }

@@ -4,7 +4,6 @@ import type { ParsedUrlQuery } from 'querystring'
 import type { Params } from '../../server/request/params'
 import { LayoutRouterContext } from '../../shared/lib/app-router-context.shared-runtime'
 import { use } from 'react'
-import { urlSearchParamsToParsedUrlQuery } from '../route-params'
 import { SearchParamsContext } from '../../shared/lib/hooks-client-context.shared-runtime'
 import {
   createClientParams,
@@ -36,22 +35,20 @@ export function ClientPageRoot({
     searchParams = serverProvidedParams.searchParams
     params = serverProvidedParams.params
   } else {
-    // When Cache Components is enabled, the server does not pass the params as
-    // props; they are parsed on the client and passed via context.
-    const layoutRouterContext = use(LayoutRouterContext)
-    params =
-      layoutRouterContext !== null ? layoutRouterContext.parentParams : {}
-
-    // This is an intentional behavior change: when Cache Components is enabled,
-    // client segments receive the "canonical" search params, not the
-    // rewritten ones. Users should either call useSearchParams directly or pass
-    // the rewritten ones in from a Server Component.
-    // TODO: Log a deprecation error when this object is accessed
-    searchParams = urlSearchParamsToParsedUrlQuery(use(SearchParamsContext)!)
+    params = use(LayoutRouterContext)?.parentParams ?? {}
+    searchParams = {}
+    for (const [key, value] of use(SearchParamsContext)!.entries()) {
+      const existing = searchParams[key]
+      if (existing === undefined) searchParams[key] = value
+      else if (Array.isArray(existing)) existing.push(value)
+      else searchParams[key] = [existing, value]
+    }
   }
 
-  const clientSearchParams = createClientSearchParams(searchParams)
-  const clientParams = createClientParams(params)
-
-  return <Component params={clientParams} searchParams={clientSearchParams} />
+  return (
+    <Component
+      params={createClientParams(params)}
+      searchParams={createClientSearchParams(searchParams)}
+    />
+  )
 }

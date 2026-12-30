@@ -70,37 +70,14 @@ export class ErrorBoundaryHandler extends Component<
   static getDerivedStateFromProps(
     props: ErrorBoundaryHandlerProps,
     state: ErrorBoundaryHandlerState
-  ): ErrorBoundaryHandlerState | null {
-    const { error } = state
-
-    // if we encounter an error while
-    // a navigation is pending we shouldn't render
-    // the error boundary and instead should fallback
-    // to a hard navigation to attempt recovering
-    if (process.env.__NEXT_APP_NAV_FAIL_HANDLING) {
-      if (error && handleHardNavError(error.thrownValue)) {
-        // clear error so we don't render anything
-        return {
-          error: null,
-          previousPathname: props.pathname,
-        }
-      }
-    }
-
-    /**
-     * Handles reset of the error boundary when a navigation happens.
-     * Ensures the error boundary does not stay enabled when navigating to a new page.
-     * Approach of setState in render is safe as it checks the previous pathname and then overrides
-     * it as outlined in https://react.dev/reference/react/useState#storing-information-from-previous-renders
-     */
-    if (props.pathname !== state.previousPathname && state.error) {
-      return {
-        error: null,
-        previousPathname: props.pathname,
-      }
-    }
+  ): ErrorBoundaryHandlerState {
+    const clearError =
+      (process.env.__NEXT_APP_NAV_FAIL_HANDLING &&
+        state.error &&
+        handleHardNavError(state.error.thrownValue)) ||
+      props.pathname !== state.previousPathname
     return {
-      error: state.error,
+      error: clearError ? null : state.error,
       previousPathname: props.pathname,
     }
   }

@@ -1,6 +1,6 @@
 import { createHrefFromUrl } from '../create-href-from-url'
 import {
-  ACTION_REFRESH,
+  RouterActionType,
   type ServerPatchAction,
   type ReducerState,
   type ReadonlyReducerState,
@@ -37,7 +37,7 @@ export function serverPatchReducer(
     // There was another, more recent navigation since the once that
     // mismatched. We can abort the retry, but we still need to refresh the
     // page to evict any stale dynamic data.
-    return refreshReducer(state, { type: ACTION_REFRESH })
+    return refreshReducer(state, { type: RouterActionType.Refresh })
   }
   // There have been no new navigations since the mismatched one. Refresh,
   // using the tree we just received from the server.

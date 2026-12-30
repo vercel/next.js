@@ -2,7 +2,6 @@ import type { InitialRSCPayload } from '../../../shared/lib/app-router-types'
 import { createHrefFromUrl } from './create-href-from-url'
 import { extractPathFromFlightRouterState } from './compute-changed-path'
 import type { AppRouterState } from './router-reducer-types'
-import { transportNodeToFlightRouterState } from '../../../shared/lib/rsc-transport'
 import { hydrateInitialTransportData } from '../initial-render-tree'
 import { setPendingInitialHydrationSeed } from '../client-runtime-hooks'
 import type { NormalizedSearch } from '../segment-cache/cache-key'
@@ -35,19 +34,14 @@ export function createInitialRouterState({
   } = initialRSCPayload
 
   const renderedSearch = initialRenderedSearch as NormalizedSearch
-  const initialTree = transportNodeToFlightRouterState(
-    initialTransportData.t,
-    initialRenderedSearch
-  )
-
   const canonicalUrl = location
     ? createHrefFromUrl(location)
     : initialCanonicalUrlParts.join('/')
-
   const hydrated = hydrateInitialTransportData(
     initialTransportData,
     renderedSearch
   )
+  const initialTree = hydrated.tree
 
   if (location !== null) {
     setPendingInitialHydrationSeed({

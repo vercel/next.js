@@ -224,27 +224,51 @@ export function getFromCacheMap<V extends MapValue>(
   rootEntry: CacheMap<V>,
   keys: VaryPathNode,
   isRevalidation: boolean,
-  // When true, terminal entries whose status is not Fulfilled are skipped, so
-  // the lookup falls through to a less-specific Fallback entry. Use this
-  // during a navigation to prefer a Fulfilled shell entry over a more-specific
-  // Pending entry that may still be in-flight. Callers that want to also
-  // accept non-Fulfilled entries should perform a second lookup with this set
-  // to false.
   onlyMatchFulfilled: boolean
 ): V | null {
-  const entry = getEntryWithFallbackImpl(
-    now,
-    currentCacheVersion,
-    rootEntry,
-    keys,
-    isRevalidation,
-    0,
-    onlyMatchFulfilled
-  )
+  function lookup(
+    entry: MapEntry<V>,
+    remaining: VaryPathNode | null,
+    previousKey: unknown | null
+  ): MapEntry<V> | null {
+    let key: unknown
+    let nextKeys: VaryPathNode | null
+    if (remaining !== null) {
+      key = remaining.value
+      nextKeys = remaining.parent
+    } else if (isRevalidation && previousKey !== Revalidation) {
+      key = Revalidation
+      nextKeys = null
+    } else {
+      const value = entry.value
+      if (value === null) return entry
+      if (isValueExpired(now, currentCacheVersion, value)) {
+        deleteMapEntry(entry)
+        return null
+      }
+      return onlyMatchFulfilled && value.status !== EntryStatus.Fulfilled
+        ? null
+        : entry
+    }
+    const map = entry.map
+    if (map !== null) {
+      const exact = map.get(key)
+      if (exact !== undefined) {
+        const result = lookup(exact, nextKeys, key)
+        if (result !== null) return result
+      }
+      const fallback = map.get(Fallback)
+      if (fallback !== undefined) {
+        return lookup(fallback, nextKeys, key)
+      }
+    }
+    return null
+  }
+
+  const entry = lookup(rootEntry, keys, 0)
   if (entry === null || entry.value === null) {
     return null
   }
-  // This is an LRU access. Move the entry to the front of the list.
   lruPut(entry)
   return entry.value
 }
@@ -255,112 +279,6 @@ export function isValueExpired(
   value: MapValue
 ): boolean {
   return value.staleAt <= now || value.version < currentCacheVersion
-}
-
-function lazilyEvictIfNeeded<V extends MapValue>(
-  now: number,
-  currentCacheVersion: number,
-  entry: MapEntry<V>,
-  onlyMatchFulfilled: boolean
-) {
-  // We have a matching entry, but before we can return it, we need to check if
-  // it's still fresh. Otherwise it should be treated the same as a cache miss.
-
-  if (entry.value === null) {
-    // This entry has no value, so there's nothing to evict.
-    return entry
-  }
-
-  const value = entry.value
-  if (isValueExpired(now, currentCacheVersion, value)) {
-    // The value expired. Lazily evict it from the cache, and return null. This
-    // is conceptually the same as a cache miss.
-    deleteMapEntry(entry)
-    return null
-  }
-
-  if (onlyMatchFulfilled && value.status !== EntryStatus.Fulfilled) {
-    // The entry is fresh but is not Fulfilled. Treat as a non-match so the
-    // recursion can continue and try a Fallback entry.
-    return null
-  }
-
-  // The matched entry has not expired. Return it.
-  return entry
-}
-
-function getEntryWithFallbackImpl<V extends MapValue>(
-  now: number,
-  currentCacheVersion: number,
-  entry: MapEntry<V>,
-  keys: VaryPathNode | null,
-  isRevalidation: boolean,
-  previousKey: unknown | null,
-  onlyMatchFulfilled: boolean
-): MapEntry<V> | null {
-  // This is similar to getExactEntry, but if an exact match is not found for
-  // a key, it will return the fallback entry instead. This is recursive at
-  // every level, e.g. an entry with keypath [a, Fallback, c, Fallback] is
-  // valid match for [a, b, c, d].
-  //
-  // It will return the most specific match available.
-  //
-  // When `onlyMatchFulfilled` is true, terminal entries that aren't Fulfilled
-  // are treated as non-matches, so the recursion will continue searching for
-  // a Fallback match. See getFromCacheMap for the rationale.
-  let key
-  let remainingKeys: VaryPathNode | null
-  if (keys !== null) {
-    key = keys.value
-    remainingKeys = keys.parent
-  } else if (isRevalidation && previousKey !== Revalidation) {
-    // During a revalidation, we append an internal "Revalidation" key to
-    // the end of the keypath.
-    key = Revalidation
-    remainingKeys = null
-  } else {
-    // There are no more keys. This is the terminal entry.
-    return lazilyEvictIfNeeded(
-      now,
-      currentCacheVersion,
-      entry,
-      onlyMatchFulfilled
-    )
-  }
-  const map = entry.map
-  if (map !== null) {
-    const existingEntry = map.get(key)
-    if (existingEntry !== undefined) {
-      // Found an exact match for this key. Keep searching.
-      const result = getEntryWithFallbackImpl(
-        now,
-        currentCacheVersion,
-        existingEntry,
-        remainingKeys,
-        isRevalidation,
-        key,
-        onlyMatchFulfilled
-      )
-      if (result !== null) {
-        return result
-      }
-    }
-    // No match found for this key. Check if there's a fallback.
-    const fallbackEntry = map.get(Fallback)
-    if (fallbackEntry !== undefined) {
-      // Found a fallback for this key. Keep searching.
-      return getEntryWithFallbackImpl(
-        now,
-        currentCacheVersion,
-        fallbackEntry,
-        remainingKeys,
-        isRevalidation,
-        key,
-        onlyMatchFulfilled
-      )
-    }
-  }
-  return null
 }
 
 export function setInCacheMap<V extends MapValue>(
@@ -376,51 +294,25 @@ export function setInCacheMap<V extends MapValue>(
 
 function setMapEntryValue(entry: UnknownMapEntry, value: MapValue): void {
   if (entry.value !== null) {
-    // There's already a value at the given keypath. Disconnect the old value
-    // from the map. We're not calling `deleteMapEntry` here because the
-    // entry itself is still in the map. We just want to overwrite its value.
-    dropRef(entry.value)
-    entry.value = null
+    entry.value.ref = null
   }
 
-  // This value may already be in the map at a different keypath.
-  // Grab a reference before we overwrite it.
   const oldEntry = value.ref
-
   entry.value = value
   value.ref = entry
-
   updateLruSize(entry, value.size)
 
   if (oldEntry !== null && oldEntry !== entry && oldEntry.value === value) {
-    // This value is already in the map at a different keypath in the map.
-    // Values only exist at a single keypath at a time. Remove it from the
-    // previous keypath.
-    //
-    // Note that only the internal map entry is garbage collected; we don't
-    // call `dropRef` here because it's still in the map, just
-    // at a new keypath (the one we just set, above).
     deleteMapEntry(oldEntry)
   }
 }
 
 export function deleteFromCacheMap(value: MapValue): void {
   const entry = value.ref
-  if (entry === null) {
-    // This value is not a member of any map.
-    return
+  if (entry !== null) {
+    value.ref = null
+    deleteMapEntry(entry)
   }
-
-  dropRef(value)
-  deleteMapEntry(entry)
-}
-
-function dropRef(value: MapValue): void {
-  // Drop the value from the map by setting its `ref` backpointer to
-  // null. This is a separate operation from `deleteMapEntry` because when
-  // re-keying a value we need to be able to delete the old, internal map
-  // entry without garbage collecting the value itself.
-  value.ref = null
 }
 
 export function deleteMapEntry(entry: UnknownMapEntry): void {

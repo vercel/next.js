@@ -48,6 +48,24 @@ function normalizeSegments(segments: string[]): string {
   return out || '/'
 }
 
+function visitParallelRoutes<T>(
+  parallelRoutes: Record<string, FlightRouterState> | undefined,
+  visit: (child: FlightRouterState) => T | undefined
+): T | undefined {
+  if (!parallelRoutes) return undefined
+  if (parallelRoutes.children) {
+    const res = visit(parallelRoutes.children)
+    if (res !== undefined) return res
+  }
+  for (const key in parallelRoutes) {
+    if (key !== 'children') {
+      const res = visit(parallelRoutes[key])
+      if (res !== undefined) return res
+    }
+  }
+  return undefined
+}
+
 export function extractPathFromFlightRouterState(
   flightRouterState: FlightRouterState
 ): string | undefined {
@@ -64,19 +82,20 @@ export function extractPathFromFlightRouterState(
   if (segment === PAGE_SEGMENT_KEY) return ''
 
   const segments = [segmentToPathname(segment)]
-  const parallelRoutes = flightRouterState[1] ?? {}
+  const parallelRoutes = flightRouterState[1]
 
-  const childrenPath = parallelRoutes.children
+  const childrenPath = parallelRoutes?.children
     ? extractPathFromFlightRouterState(parallelRoutes.children)
     : undefined
 
   if (childrenPath !== undefined) {
     segments.push(childrenPath)
   } else {
-    for (const [key, value] of Object.entries(parallelRoutes)) {
-      if (key === 'children') continue
-      const childPath = extractPathFromFlightRouterState(value)
-      if (childPath !== undefined) segments.push(childPath)
+    for (const key in parallelRoutes) {
+      if (key !== 'children') {
+        const childPath = extractPathFromFlightRouterState(parallelRoutes[key])
+        if (childPath !== undefined) segments.push(childPath)
+      }
     }
   }
 
@@ -90,22 +109,15 @@ function extractSourcePageSegmentsFromFlightRouterState(
   if (segment === DEFAULT_SEGMENT_KEY) return undefined
   if (segment === 'page') return [segment]
 
-  const parallelRoutes = flightRouterState[1] ?? {}
-  const prepend = (childPath: string[]) =>
-    segment === '' ? childPath : [removeLeadingSlash(segment), ...childPath]
-
-  const childrenPath = parallelRoutes.children
-    ? extractSourcePageSegmentsFromFlightRouterState(parallelRoutes.children)
-    : undefined
-  if (childrenPath !== undefined) return prepend(childrenPath)
-
-  for (const [key, value] of Object.entries(parallelRoutes)) {
-    if (key === 'children') continue
-    const childPath = extractSourcePageSegmentsFromFlightRouterState(value)
-    if (childPath !== undefined) return prepend(childPath)
-  }
-
-  return undefined
+  const childPath = visitParallelRoutes(
+    flightRouterState[1],
+    extractSourcePageSegmentsFromFlightRouterState
+  )
+  return childPath === undefined
+    ? undefined
+    : segment === ''
+      ? childPath
+      : [removeLeadingSlash(segment), ...childPath]
 }
 
 export function extractSourcePageFromFlightRouterState(

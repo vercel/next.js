@@ -1,15 +1,8 @@
 import {
-  ACTION_NAVIGATE,
-  ACTION_SERVER_PATCH,
-  ACTION_RESTORE,
-  ACTION_REFRESH,
-  ACTION_HMR_REFRESH,
-  ACTION_SERVER_ACTION,
-} from './router-reducer-types'
-import type {
-  ReducerActions,
-  ReducerState,
-  ReadonlyReducerState,
+  RouterActionType,
+  type ReducerActions,
+  type ReducerState,
+  type ReadonlyReducerState,
 } from './router-reducer-types'
 import { navigateReducer } from './reducers/navigate-reducer'
 import { serverPatchReducer } from './reducers/server-patch-reducer'
@@ -26,25 +19,20 @@ let serverActionReducerPromise: Promise<
 function importServerActionReducer(): Promise<
   typeof import('./reducers/server-action-reducer')
 > {
-  if (process.env.NODE_ENV === 'production' && typeof window !== 'undefined') {
-    if (serverActionReducerPromise === null) {
-      serverActionReducerPromise =
-        import('./reducers/server-action-reducer').then(
-          (mod) => {
-            cachedServerActionReducer = mod.serverActionReducer
-            return mod
-          },
-          (err) => {
-            serverActionReducerPromise = null
-            throw err
-          }
-        )
-    }
-    return serverActionReducerPromise
+  if (serverActionReducerPromise === null) {
+    serverActionReducerPromise =
+      import('./reducers/server-action-reducer').then(
+        (mod) => {
+          cachedServerActionReducer = mod.serverActionReducer
+          return mod
+        },
+        (err) => {
+          serverActionReducerPromise = null
+          throw err
+        }
+      )
   }
-  return Promise.reject(
-    new Error('serverActionReducer cannot be called on the server')
-  )
+  return serverActionReducerPromise
 }
 
 export function preloadServerActionReducer(): void {
@@ -91,19 +79,19 @@ function clientReducer(
   action: ReducerActions
 ): ReducerState {
   switch (action.type) {
-    case ACTION_NAVIGATE: {
+    case RouterActionType.Navigate: {
       return navigateReducer(state, action)
     }
-    case ACTION_SERVER_PATCH: {
+    case RouterActionType.ServerPatch: {
       return serverPatchReducer(state, action)
     }
-    case ACTION_RESTORE: {
+    case RouterActionType.Restore: {
       return restoreReducer(state, action)
     }
-    case ACTION_REFRESH: {
+    case RouterActionType.Refresh: {
       return refreshReducer(state, action)
     }
-    case ACTION_HMR_REFRESH: {
+    case RouterActionType.HmrRefresh: {
       if (process.env.NODE_ENV === 'development') {
         const { hmrRefreshReducer } =
           require('./reducers/hmr-refresh-reducer') as typeof import('./reducers/hmr-refresh-reducer')
@@ -111,7 +99,7 @@ function clientReducer(
       }
       return state
     }
-    case ACTION_SERVER_ACTION: {
+    case RouterActionType.ServerAction: {
       if (process.env.NODE_ENV !== 'production') {
         const { serverActionReducer } =
           require('./reducers/server-action-reducer') as typeof import('./reducers/server-action-reducer')

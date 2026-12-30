@@ -137,10 +137,8 @@ function coercePrefetchableUrl(href: string): URL | null {
 
   try {
     return createPrefetchURL(href)
-  } catch {
-    reportError(
-      `Cannot prefetch '${href}' because it cannot be converted to a URL.`
-    )
+  } catch (err) {
+    reportError((err as Error).message)
     return null
   }
 }
@@ -238,6 +236,23 @@ export function onNavigationIntent(
   rescheduleLinkPrefetch(instance, PrefetchPriority.Intent)
 }
 
+function scheduleInstancePrefetch(
+  nav: NonNullable<ReturnType<typeof getLoadedNavigationRuntime>>,
+  instance: PrefetchableInstance,
+  nextUrl: string | null,
+  root: RootRouteTree<CacheNode>,
+  priority: PrefetchPriority.Default | PrefetchPriority.Intent
+) {
+  instance.prefetchTask = nav.schedulePrefetchTask(
+    createCacheKey(instance.prefetchHref, nextUrl),
+    root,
+    instance.prefetchStage,
+    priority,
+    null,
+    null
+  )
+}
+
 function rescheduleLinkPrefetch(
   instance: PrefetchableInstance,
   priority: PrefetchPriority.Default | PrefetchPriority.Intent
@@ -276,15 +291,12 @@ function rescheduleLinkPrefetch(
     const appRouterState = getCurrentAppRouterState()
     if (appRouterState !== null) {
       if (existingPrefetchTask === null) {
-        const nextUrl = appRouterState.nextUrl
-        const cacheKey = createCacheKey(instance.prefetchHref, nextUrl)
-        instance.prefetchTask = nav.schedulePrefetchTask(
-          cacheKey,
+        scheduleInstancePrefetch(
+          nav,
+          instance,
+          appRouterState.nextUrl,
           appRouterState.root,
-          instance.prefetchStage,
-          priority,
-          null,
-          null
+          priority
         )
       } else {
         nav.reschedulePrefetchTask(
@@ -313,14 +325,12 @@ export function pingVisibleLinks(
     if (task !== null) {
       nav.cancelPrefetchTask(task)
     }
-    const cacheKey = createCacheKey(instance.prefetchHref, nextUrl)
-    instance.prefetchTask = nav.schedulePrefetchTask(
-      cacheKey,
+    scheduleInstancePrefetch(
+      nav,
+      instance,
+      nextUrl,
       root,
-      instance.prefetchStage,
-      PrefetchPriority.Default,
-      null,
-      null
+      PrefetchPriority.Default
     )
   }
 }

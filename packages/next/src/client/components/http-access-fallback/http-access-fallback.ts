@@ -20,20 +20,12 @@ export type HTTPAccessFallbackError = Error & {
 export function isHTTPAccessFallbackError(
   error: unknown
 ): error is HTTPAccessFallbackError {
-  if (
-    typeof error !== 'object' ||
-    error === null ||
-    !('digest' in error) ||
-    typeof error.digest !== 'string'
-  ) {
-    return false
-  }
-  const [prefix, httpStatus] = error.digest.split(';')
-  const code = Number(httpStatus)
-
+  const digest = (error as { digest?: unknown } | null)?.digest
+  if (typeof digest !== 'string') return false
+  const [prefix, httpStatus] = digest.split(';')
   return (
     prefix === HTTP_ERROR_FALLBACK_ERROR_CODE &&
-    (code === 404 || code === 403 || code === 401)
+    (httpStatus === '404' || httpStatus === '403' || httpStatus === '401')
   )
 }
 

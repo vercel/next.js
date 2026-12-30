@@ -70,7 +70,6 @@ import {
 } from '../../../../shared/lib/action-revalidation-kind'
 import { isExternalURL } from '../../app-router-utils'
 import { FreshnessPolicy, getCurrentNavigationLock } from '../../render-tree'
-import { InvariantError } from '../../../../shared/lib/invariant-error'
 import {
   invalidateBfCache,
   UnknownDynamicStaleTime,
@@ -151,31 +150,26 @@ async function fetchServerAction(
   }
 
   let res: Response
-  try {
-    res = await fetch(state.canonicalUrl, { method: 'POST', headers, body })
-    // If the fetch succeeds while we're in the offline state, notify the
-    // offline module so it can short-circuit the polling loop.
-    if (process.env.__NEXT_USE_OFFLINE) {
+  if (process.env.__NEXT_USE_OFFLINE) {
+    try {
+      res = await fetch(state.canonicalUrl, { method: 'POST', headers, body })
       const { notifyOnline } =
         require('../../offline') as typeof import('../../offline')
       notifyOnline()
-    }
-  } catch (err) {
-    if (process.env.__NEXT_USE_OFFLINE) {
+    } catch (err) {
       const { checkOfflineError, getOffline, waitForConnection } =
         require('../../offline') as typeof import('../../offline')
       if (checkOfflineError(err)) {
-        // It's safe to replay the action because the fetch rejection
-        // means the request never reached the server — there are no
-        // side effects to duplicate.
         const offline = getOffline()
         if (offline !== null) {
           await waitForConnection(offline)
         }
         return fetchServerAction(state, nextUrl, action)
       }
+      throw err
     }
-    throw err
+  } else {
+    res = await fetch(state.canonicalUrl, { method: 'POST', headers, body })
   }
 
   // Handle server actions that the server didn't recognize.
@@ -188,17 +182,10 @@ async function fetchServerAction(
 
   const redirectHeader = res.headers.get('x-action-redirect')
   const [location, _redirectType] = redirectHeader?.split(';') || []
-  let redirectType: RedirectType | undefined
-  switch (_redirectType) {
-    case 'push':
-      redirectType = 'push'
-      break
-    case 'replace':
-      redirectType = 'replace'
-      break
-    default:
-      redirectType = undefined
-  }
+  const redirectType: RedirectType | undefined =
+    _redirectType === 'push' || _redirectType === 'replace'
+      ? _redirectType
+      : undefined
 
   const isPrerender = !!res.headers.get(NEXT_IS_PRERENDER_HEADER)
 
@@ -260,9 +247,14 @@ async function fetchServerAction(
       // target, which may be prerendered with a completeness marker byte
       // prepended. Strip it before passing to Flight.
       if (!res.body) {
-        throw new InvariantError(
-          'Expected RSC navigation response to have a body'
-        )
+        if (process.env.NODE_ENV !== 'production') {
+          const { InvariantError } =
+            require('../../../../shared/lib/invariant-error') as typeof import('../../../../shared/lib/invariant-error')
+          throw new InvariantError(
+            'Expected RSC navigation response to have a body'
+          )
+        }
+        throw new Error('')
       }
       const { stream } = await stripIsPartialByte(res.body)
       response = await createFromReadableStream<ActionFlightResponse>(
@@ -339,15 +331,10 @@ export function serverActionReducer(
   // If the route has been intercepted, the action should be as well.
   // Otherwise the server action might be intercepted with the wrong action id
   // (ie, one that corresponds with the intercepted route)
+  const prevOrNextUrl = state.previousNextUrl || state.nextUrl
   const nextUrl =
-    // We always send the last next-url, not the current when
-    // performing a dynamic request. This is because we update
-    // the next-url after a navigation, but we want the same
-    // interception route to be matched that used the last
-    // next-url.
-    (state.previousNextUrl || state.nextUrl) &&
-    hasInterceptionRouteInCurrentTree(state.tree)
-      ? state.previousNextUrl || state.nextUrl
+    prevOrNextUrl && hasInterceptionRouteInCurrentTree(state.tree)
+      ? prevOrNextUrl
       : null
 
   return fetchServerAction(state, nextUrl, action).then(
@@ -391,39 +378,21 @@ export function serverActionReducer(
       const navigateType = redirectType || 'push'
 
       if (redirectLocation !== undefined) {
-        // If the action triggered a redirect, the reducer navigates here, and the
-        // action's promise rejects with a redirect error. There's no result to
-        // resolve it with, and rejecting stops code that awaited the action.
-        // The rejection is stored in the caller's state (e.g. `useActionState`)
-        // and thrown again on every render, so the nearest RedirectBoundary has
-        // to remount that subtree to clear it, which also resets a form that
-        // submitted the action. The status code doesn't matter here as the
-        // action handler will have already sent a response with the correct
-        // status code.
-
-        if (isExternalURL(redirectLocation)) {
-          // External redirect. Triggers an MPA navigation.
-          const redirectHref = redirectLocation.href
-          const redirectError = createRedirectErrorForAction(
-            redirectHref,
-            navigateType
-          )
-          reject(redirectError)
-          return completeHardNavigation(state, redirectLocation, navigateType)
+        const external = isExternalURL(redirectLocation)
+        let redirectHref: string
+        if (external) {
+          redirectHref = redirectLocation.href
         } else {
-          // Internal redirect. Triggers an SPA navigation.
-          // Unlike the canonical URL stored in the route cache, this is the
-          // destination we navigate to, so we preserve the hash, as the
-          // external branch above does.
           const redirectWithBasepath = createHrefFromUrl(redirectLocation)
-          const redirectHref = hasBasePath(redirectWithBasepath)
-            ? removeBasePath(redirectWithBasepath)
+          redirectHref = process.env.__NEXT_ROUTER_BASEPATH
+            ? hasBasePath(redirectWithBasepath)
+              ? removeBasePath(redirectWithBasepath)
+              : redirectWithBasepath
             : redirectWithBasepath
-          const redirectError = createRedirectErrorForAction(
-            redirectHref,
-            navigateType
-          )
-          reject(redirectError)
+        }
+        reject(createRedirectErrorForAction(redirectHref, navigateType))
+        if (external) {
+          return completeHardNavigation(state, redirectLocation, navigateType)
         }
       } else {
         // If there's no redirect, resolve the action with the result.

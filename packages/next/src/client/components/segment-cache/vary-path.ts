@@ -71,7 +71,7 @@ function createNode(
 export function getRouteVaryPath(
   pathname: NormalizedPathname,
   search: NormalizedSearch,
-  nextUrl: NormalizedNextUrl | null
+  nextUrl: NormalizedNextUrl | null | FallbackType
 ): RouteVaryPath {
   return createNode(
     null,
@@ -92,17 +92,11 @@ export function getFulfilledRouteVaryPath(
   nextUrl: NormalizedNextUrl | null,
   couldBeIntercepted: boolean
 ): RouteVaryPath {
-  return createNode(
-    null,
+  return getRouteVaryPath(
     pathname,
-    false,
-    createNode(
-      SEARCH_PARAMS_VARY_ID,
-      search,
-      false,
-      createNode(null, couldBeIntercepted ? nextUrl : Fallback, false, null)
-    )
-  ) as RouteVaryPath
+    search,
+    couldBeIntercepted ? nextUrl : Fallback
+  )
 }
 
 export function appendLayoutVaryPath(

@@ -42,7 +42,11 @@ export function getRenderedSearch(
 
 function stripBasePath(pathname: string): NormalizedPathname {
   return (
-    hasBasePath(pathname) ? removeBasePath(pathname) : pathname
+    process.env.__NEXT_ROUTER_BASEPATH
+      ? hasBasePath(pathname)
+        ? removeBasePath(pathname)
+        : pathname
+      : pathname
   ) as NormalizedPathname
 }
 

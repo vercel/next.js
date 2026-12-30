@@ -16,7 +16,6 @@ import { Component, useContext } from 'react'
 import { useUntrackedPathname } from '../navigation-untracked'
 import {
   getAccessFallbackHTTPStatus,
-  getAccessFallbackErrorTypeByStatus,
   isHTTPAccessFallbackError,
 } from './http-access-fallback'
 import { MissingSlotContext } from '../../../shared/lib/app-router-context.shared-runtime'
@@ -91,21 +90,12 @@ class HTTPAccessFallbackErrorBoundary extends Component<
   static getDerivedStateFromProps(
     props: HTTPAccessFallbackErrorBoundaryProps,
     state: HTTPAccessBoundaryState
-  ): HTTPAccessBoundaryState | null {
-    /**
-     * Handles reset of the error boundary when a navigation happens.
-     * Ensures the error boundary does not stay enabled when navigating to a new page.
-     * Approach of setState in render is safe as it checks the previous pathname and then overrides
-     * it as outlined in https://react.dev/reference/react/useState#storing-information-from-previous-renders
-     */
-    if (props.pathname !== state.previousPathname && state.triggeredStatus) {
-      return {
-        triggeredStatus: undefined,
-        previousPathname: props.pathname,
-      }
-    }
+  ): HTTPAccessBoundaryState {
     return {
-      triggeredStatus: state.triggeredStatus,
+      triggeredStatus:
+        props.pathname !== state.previousPathname
+          ? undefined
+          : state.triggeredStatus,
       previousPathname: props.pathname,
     }
   }
@@ -129,15 +119,26 @@ class HTTPAccessFallbackErrorBoundary extends Component<
         return children
       }
 
-      return (
+      return process.env.NODE_ENV === 'development' ? (
         <>
           <meta name="robots" content="noindex" />
-          {process.env.NODE_ENV === 'development' && (
-            <meta
-              name="boundary-next-error"
-              content={getAccessFallbackErrorTypeByStatus(triggeredStatus)}
-            />
-          )}
+          <meta
+            name="boundary-next-error"
+            content={
+              triggeredStatus === 401
+                ? 'unauthorized'
+                : triggeredStatus === 403
+                  ? 'forbidden'
+                  : triggeredStatus === 404
+                    ? 'not-found'
+                    : undefined
+            }
+          />
+          {fallback}
+        </>
+      ) : (
+        <>
+          <meta name="robots" content="noindex" />
           {fallback}
         </>
       )
@@ -171,12 +172,14 @@ export function HTTPAccessFallbackBoundary({
         notFound={notFound}
         forbidden={forbidden}
         unauthorized={unauthorized}
-        missingSlots={missingSlots}
+        {...(process.env.NODE_ENV === 'development'
+          ? { missingSlots }
+          : undefined)}
       >
         {children}
       </HTTPAccessFallbackErrorBoundary>
     )
   }
 
-  return <>{children}</>
+  return children
 }

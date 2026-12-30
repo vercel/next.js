@@ -6,7 +6,8 @@ import { HTML_LIMITED_BOT_UA_RE } from './html-bots'
 // This regex specifically matches "Googlebot" but NOT "Mediapartners-Google", "AdsBot-Google", etc.
 const HEADLESS_BROWSER_BOT_UA_RE = /Googlebot(?!-)|Googlebot$/i
 
-export const HTML_LIMITED_BOT_UA_RE_STRING = HTML_LIMITED_BOT_UA_RE.source
+export const HTML_LIMITED_BOT_UA_RE_STRING = /*#__PURE__*/ (() =>
+  HTML_LIMITED_BOT_UA_RE.source)()
 
 export { HTML_LIMITED_BOT_UA_RE }
 
