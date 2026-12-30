@@ -1,4 +1,4 @@
-declare module 'preloadedCatalog/message' {
+declare module 'preloadedCatalog/standalone-message' {
   export const message: string
 }
 
@@ -11,7 +11,7 @@ declare module 'catalog/alias-message' {
   export const localValue: string
 }
 
-declare module 'stalledCatalog/message' {
+declare module 'stalledCatalog/standalone-message' {
   export const message: string
 }
 

@@ -6,6 +6,7 @@ const nextConfig = {
       filename: 'nested/nextRemote.js',
       exposes: {
         './message': './lib/message.js',
+        './component': './lib/component.js',
       },
       shared: {
         'producer-class-eager': {
@@ -26,8 +27,20 @@ const nextConfig = {
           import: './lib/async-provider.js',
           version: '1.0.0',
         },
+        react: { singleton: true, eager: true, requiredVersion: false },
+        'shared-value': {
+          import: './lib/shared-value.js',
+          eager: true,
+          singleton: true,
+          version: '1.0.0',
+          requiredVersion: false,
+        },
         'producer-share': {
           import: './lib/shared-provider.js',
+          version: '1.0.0',
+        },
+        'producer-commonjs': {
+          import: './lib/shared-provider.cjs',
           version: '1.0.0',
         },
       },

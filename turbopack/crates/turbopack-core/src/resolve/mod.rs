@@ -3098,6 +3098,65 @@ async fn resolve_module_request(
     Ok(module_result)
 }
 
+/// Resolve an export such as `./runtime` in an already selected package directory.
+/// Unlike a bare package request, this cannot fall back to another package with the same name
+/// or to a file outside the package's exports map when the export does not resolve.
+#[turbo_tasks::function]
+pub async fn resolve_package_export(
+    package_path: FileSystemPath,
+    subpath: RcStr,
+    options: ResolvedVc<ResolveOptions>,
+) -> Result<Vc<ResolveResult>> {
+    Ok(try_resolve_package_export(
+        &package_path,
+        subpath.into(),
+        rcstr!(""),
+        rcstr!(""),
+        options,
+    )
+    .await?
+    .unwrap_or_else(|| ResolveResult::unresolvable().cell()))
+}
+
+async fn try_resolve_package_export(
+    package_path: &FileSystemPath,
+    export_request: Pattern,
+    query: RcStr,
+    fragment: RcStr,
+    options: ResolvedVc<ResolveOptions>,
+) -> Result<Option<Vc<ResolveResult>>> {
+    for resolution in options.await?.into_package.iter() {
+        if let ResolveIntoPackage::ExportsField {
+            conditions,
+            unspecified_conditions,
+        } = resolution
+        {
+            let package_json_path = package_path.join("package.json")?;
+            let ExportsFieldResult::Some(exports_field) =
+                &*exports_field(Vc::upcast(FileSource::new(package_json_path.clone()))).await?
+            else {
+                continue;
+            };
+            return Ok(Some(
+                handle_exports_imports_field(
+                    package_path.clone(),
+                    package_json_path,
+                    *options,
+                    exports_field,
+                    export_request,
+                    conditions,
+                    unspecified_conditions,
+                    query,
+                    fragment,
+                    ExportImport::Export,
+                )
+                .await?,
+            ));
+        }
+    }
+    Ok(None)
+}
+
 #[turbo_tasks::function]
 async fn resolve_into_package(
     path: Pattern,
@@ -3106,47 +3165,21 @@ async fn resolve_into_package(
     fragment: RcStr,
     options: ResolvedVc<ResolveOptions>,
 ) -> Result<Vc<ResolveResult>> {
-    let options_value = options.await?;
     let mut results = Vec::new();
 
     let mut export_path_request = path.clone();
     export_path_request.push_front(rcstr!(".").into());
-    for resolve_into_package in options_value.into_package.iter() {
-        match resolve_into_package {
-            // handled by the `resolve_into_folder` call below
-            ResolveIntoPackage::MainField { .. } => {}
-            ResolveIntoPackage::ExportsField {
-                conditions,
-                unspecified_conditions,
-            } => {
-                let package_json_path = package_path.join("package.json")?;
-                let ExportsFieldResult::Some(exports_field) =
-                    &*exports_field(Vc::upcast(FileSource::new(package_json_path.clone()))).await?
-                else {
-                    continue;
-                };
-
-                results.push(
-                    handle_exports_imports_field(
-                        package_path.clone(),
-                        package_json_path,
-                        *options,
-                        exports_field,
-                        export_path_request.clone(),
-                        conditions,
-                        unspecified_conditions,
-                        query,
-                        fragment,
-                        ExportImport::Export,
-                    )
-                    .await?,
-                );
-
-                // other options do not apply anymore when an exports
-                // field exist
-                return Ok(merge_results(results));
-            }
-        }
+    if let Some(result) = try_resolve_package_export(
+        &package_path,
+        export_path_request,
+        query.clone(),
+        fragment.clone(),
+        options,
+    )
+    .await?
+    {
+        // Other options do not apply once the package has an exports field.
+        return Ok(result);
     }
 
     // Apply main field(s) or fall back to index.js for each matching package root.

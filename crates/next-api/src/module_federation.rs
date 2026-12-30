@@ -49,7 +49,7 @@ impl ModuleFederationEndpoint {
         let config = self
             .project
             .next_config()
-            .turbopack_module_federation(project_path.clone())
+            .turbopack_module_federation_for_client(project_path.clone(), true)
             .await?;
         let source: Vc<Box<dyn Source>> = *module_federation_container_source(
             project_path,
@@ -143,7 +143,7 @@ impl ModuleFederationEndpoint {
             .asset_root_path(federation_chunk_root.join("media")?)
             .shared_runtime(false)
             .shared_runtime_chunk(false)
-            .support_module_federation(!config.remotes.is_empty() || !config.shared.is_empty())
+            .support_module_federation(config.is_enabled())
             .chunk_loading_global(format!("TURBOPACK_{name}").into());
         if let Some(binding_usage_info) = binding_usage_info {
             federation_chunking_context = federation_chunking_context
