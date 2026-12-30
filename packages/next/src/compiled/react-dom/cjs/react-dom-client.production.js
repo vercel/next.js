@@ -7593,21 +7593,13 @@ function getBodyParent(p) {
 function insertOrAppendImpl(node, before, parent, parentFragmentInstances, isContainer) {
   var tag = node.tag;
   if (5 === tag || 6 === tag) {
-    var inst = node.stateNode;
-    if (isContainer) {
-      if (before) {
-        if (8 === parent.nodeType) parent.parentNode.insertBefore(inst, before);
-        else parent.insertBefore(inst, before);
-      } else if (8 === parent.nodeType) {
-        var pn = parent.parentNode;
-        pn.insertBefore(inst, parent);
-        null != parent._reactRootContainer || null !== pn.onclick || (pn.onclick = noop$1);
-      } else {
-        var bp = getBodyParent(parent);
-        bp.appendChild(inst);
-        null != parent._reactRootContainer || null !== bp.onclick || (bp.onclick = noop$1);
-      }
-    } else before ? parent.insertBefore(inst, before) : parent.appendChild(inst);
+    var inst = node.stateNode,
+      bp = isContainer ? getBodyParent(parent) : parent;
+    if (before) bp.insertBefore(inst, before);
+    else {
+      bp.appendChild(inst);
+      isContainer && (null != parent._reactRootContainer || null !== bp.onclick || (bp.onclick = noop$1));
+    }
     commitNewChildToFragmentInstances(node, parentFragmentInstances);
     viewTransitionMutationContext = !0;
   } else if (4 !== tag) {
@@ -12652,7 +12644,7 @@ function shouldAttemptEagerTransition() {
 }
 var scheduleTimeout = setTimeout,
   cancelTimeout = clearTimeout,
-  localRequestAnimationFrame = requestAnimationFrame,
+  localRequestAnimationFrame = "function" === typeof requestAnimationFrame ? requestAnimationFrame : setTimeout,
   scheduleMicrotask = queueMicrotask;
 function handleErrorInNextTick(error) {
   setTimeout(() =>{
