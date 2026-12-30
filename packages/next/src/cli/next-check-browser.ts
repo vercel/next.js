@@ -211,7 +211,6 @@ export function launchBrowser(executable: string) {
 
         const open = new Set<string>()
         let lastRequest = Date.now()
-        let documentRequest: string | undefined
         listeners.set(sessionId, (method, params) => {
           if (method === 'Network.requestWillBeSent') open.add(params.requestId)
           else if (
@@ -276,27 +275,13 @@ export function launchBrowser(executable: string) {
             command('Page.addScriptToEvaluateOnNewDocument', { source }),
           async navigate(url: URL) {
             const before = [...open]
-            const { errorText, loaderId } = await command<{
-              errorText?: string
-              loaderId?: string
-            }>('Page.navigate', { url: url.href })
+            const { errorText } = await command<{ errorText?: string }>(
+              'Page.navigate',
+              { url: url.href }
+            )
             if (errorText) throw new Error(errorText)
             // What the last page still waited for, whose end is not told.
             for (const requestId of before) open.delete(requestId)
-            // The request for a document has the name of its loader.
-            documentRequest = loaderId
-          },
-          /** Waits until the whole document has been sent. */
-          async received(timeout = SETTLE_TIMEOUT_MS) {
-            const deadline = Date.now() + timeout
-            while (
-              documentRequest !== undefined &&
-              open.has(documentRequest) &&
-              Date.now() < deadline
-            ) {
-              if (failure) throw failure
-              await sleep(20)
-            }
           },
           /** What is on screen as a PNG, without the dev tools. */
           async screenshot(): Promise<Buffer> {

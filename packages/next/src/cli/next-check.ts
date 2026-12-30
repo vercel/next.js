@@ -765,17 +765,6 @@ async function checkRoutes(
   }
   const watchLayout = async () => {
     if (!browser || !runs(only, 'layout')) return
-    // Requests for one path at the same time share a response in development,
-    // and only one of the pages then gets what was held back.
-    const turns = new Map<string, Promise<void>>()
-    const inTurn = (url: URL, open: () => Promise<void>) => {
-      const turn = (turns.get(url.pathname) ?? Promise.resolve()).then(open)
-      turns.set(
-        url.pathname,
-        turn.catch(() => {})
-      )
-      return turn
-    }
     const visits = toOpen
       // The not-found page takes the place of the whole page.
       .filter((result) => !notFoundPages.has(result))
@@ -797,8 +786,7 @@ async function checkRoutes(
           url,
           width,
           app.cacheComponents,
-          distDir,
-          (open) => inTurn(url, open)
+          distDir
         )
         seen.set(visit, moved)
         if (!settled) (result.layoutUnsettled ??= []).push(width)

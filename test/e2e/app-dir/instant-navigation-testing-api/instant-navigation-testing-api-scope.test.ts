@@ -246,6 +246,41 @@ describe('instant-navigation-testing-api', () => {
     }
   })
 
+  it('shows the content of a page after another browser context loaded the same page', async () => {
+    const page = await openPage(next, '/')
+    const browser = page.context().browser()
+    if (!browser) {
+      throw new Error('expected a browser instance')
+    }
+    const otherContext = await browser.newContext()
+    const otherPage = await otherContext.newPage()
+    try {
+      await instant(
+        otherPage,
+        async () => {
+          await instant(page, async () => {
+            for (const each of [page, otherPage]) {
+              await each.goto(next.url + '/target-page')
+              await each
+                .locator('[data-testid="loading-shell"]')
+                .waitFor({ state: 'visible' })
+            }
+          })
+
+          await page
+            .locator('[data-testid="dynamic-content"]')
+            .waitFor({ state: 'visible' })
+          expect(
+            await otherPage.locator('[data-testid="dynamic-content"]').count()
+          ).toBe(0)
+        },
+        { baseURL: next.url }
+      )
+    } finally {
+      await otherContext.close()
+    }
+  })
+
   it('subsequent navigations after instant scope are not locked', async () => {
     const page = await openPage(next, '/')
 
