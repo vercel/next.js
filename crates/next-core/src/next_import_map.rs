@@ -84,16 +84,17 @@ async fn insert_module_federation_server_aliases(
     let config = next_config
         .turbopack_module_federation(project_path.clone())
         .await?;
-    if config.remotes.is_empty() {
+    let can_defer_to_browser = matches!(
+        ty,
+        ServerContextType::AppSSR { .. } | ServerContextType::Pages { .. }
+    );
+    if config.remotes.is_empty() && (!can_defer_to_browser || config.shared.is_empty()) {
         return Ok(());
     }
 
     static MESSAGE: RcStr =
         rcstr!("Module Federation remotes are only supported in browser client code");
-    let mapping = if matches!(
-        ty,
-        ServerContextType::AppSSR { .. } | ServerContextType::Pages { .. }
-    ) {
+    let mapping = if can_defer_to_browser {
         // The SSR graph rejects synchronous edges to this module. A deferred
         // import can still resolve here, but must not run on the server.
         let ident = AssetIdent::from_path(
@@ -133,6 +134,32 @@ async fn insert_module_federation_server_aliases(
         ))
     }
     .resolved_cell();
+    if can_defer_to_browser {
+        // The SSR graph compiles imports from client components, but it must
+        // never negotiate with a remote. Resolve only the local fallback, or
+        // keep the browser-only stub for an import with no fallback.
+        for shared in &config.shared {
+            let is_prefix = shared.request.ends_with('/');
+            let fallback_mapping = match &shared.import {
+                Some(import) if *import == shared.request => continue,
+                Some(import) => ImportMapping::PrimaryAlternative(
+                    if is_prefix {
+                        format!("{import}*").into()
+                    } else {
+                        import.clone()
+                    },
+                    Some(project_path.clone()),
+                )
+                .resolved_cell(),
+                None => mapping,
+            };
+            if is_prefix {
+                import_map.insert_wildcard_alias(shared.request.clone(), fallback_mapping);
+            } else {
+                import_map.insert_exact_alias(shared.request.clone(), fallback_mapping);
+            }
+        }
+    }
     for remote in &config.remotes {
         import_map.insert_exact_alias(remote.request.clone(), mapping);
         import_map.insert_wildcard_alias(format!("{}/", remote.request), mapping);

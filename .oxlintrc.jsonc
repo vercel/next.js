@@ -722,5 +722,13 @@
         "_": "readonly",
       },
     },
+    {
+      "files": [
+        "test/e2e/app-dir/turbopack-module-federation-webpack-remote/remote/versions.js",
+      ],
+      "globals": {
+        "__webpack_share_scopes__": "readonly",
+      },
+    },
   ],
 }

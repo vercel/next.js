@@ -192,9 +192,13 @@ const zTurbopackModuleFederationSharedConfig = z.union([
   z.strictObject({
     eager: z.boolean().optional(),
     import: z.union([z.string(), z.literal(false)]).optional(),
+    packageName: z.string().optional(),
+    requiredVersion: z.union([z.string(), z.literal(false)]).optional(),
     shareKey: z.string().optional(),
     shareScope: z.string().optional(),
-    version: z.string().optional(),
+    singleton: z.boolean().optional(),
+    strictVersion: z.boolean().optional(),
+    version: z.union([z.string(), z.literal(false)]).optional(),
   }),
 ])
 

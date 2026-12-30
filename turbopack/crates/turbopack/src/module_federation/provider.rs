@@ -43,7 +43,15 @@ pub async fn infer_provider_version(
         return Ok(rcstr!("0"));
     }
     let result = resolve_provider_import(project_path, import, resolve_options).await?;
-    let Some(source) = result.await?.first_source() else {
+    let result = result.await?;
+    resolved_provider_version(project_path, &result).await
+}
+
+pub async fn resolved_provider_version(
+    project_path: &FileSystemPath,
+    result: &ResolveResult,
+) -> Result<RcStr> {
+    let Some(source) = result.first_source() else {
         return Ok(rcstr!("0"));
     };
     let source_path = &source.ident().await?.path;
