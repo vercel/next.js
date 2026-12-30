@@ -24,8 +24,16 @@ export function useUntrackedPathname(): string | null {
       case 'validation-client':
         if (workUnitStore.fallbackRouteParams?.size) return null
         break
-      default:
+      case 'prerender-runtime':
+      case 'prerender-legacy':
+      case 'request':
+      case 'cache':
+      case 'private-cache':
+      case 'unstable-cache':
+      case 'build-time-generator':
         break
+      default:
+        workUnitStore satisfies never
     }
   }
 

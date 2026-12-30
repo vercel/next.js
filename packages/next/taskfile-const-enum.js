@@ -457,6 +457,12 @@ function inlineConstEnums(source, fullFilePath) {
     }
   }
 
+  // Scope primitive `export const` inlining to browser client code (`src/client/`)
+  // so server/build files retain their import structure for `@vercel/nft` file tracing.
+  const allowConstInlining =
+    fullFilePath.includes(`${path.sep}src${path.sep}client${path.sep}`) ||
+    fullFilePath.includes('/src/client/')
+
   const fileDir = path.dirname(fullFilePath)
   for (const stmt of sf.statements) {
     if (
@@ -477,9 +483,11 @@ function inlineConstEnums(source, fullFilePath) {
           inScopeEnums.set(spec.name.text, members)
           continue
         }
-        const constVal = lookupExportedConst(target, exportedName)
-        if (constVal !== undefined) {
-          inScopeConsts.set(spec.name.text, constVal)
+        if (allowConstInlining) {
+          const constVal = lookupExportedConst(target, exportedName)
+          if (constVal !== undefined) {
+            inScopeConsts.set(spec.name.text, constVal)
+          }
         }
       }
     }
