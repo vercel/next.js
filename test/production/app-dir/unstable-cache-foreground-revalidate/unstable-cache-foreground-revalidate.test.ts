@@ -1,4 +1,5 @@
 import { nextTestSetup } from 'e2e-utils'
+import { retry } from 'next-test-utils'
 
 describe('unstable-cache-foreground-revalidate', () => {
   const { next, isNextDev } = nextTestSetup({
@@ -107,5 +108,26 @@ describe('unstable-cache-foreground-revalidate', () => {
     const cacheDataFrom = parseInt(lastCompletion[1])
 
     expect(Math.abs(cacheExecutedAt - cacheDataFrom)).toBeLessThan(1000)
+  })
+
+  it('should return fresh data when a tag is revalidated between two reads in one render', async () => {
+    const initialLogLength = next.cliOutput.length
+    const page = next.render$('/purge-between-reads/1')
+
+    await retry(() => {
+      expect(next.cliOutput.slice(initialLogLength)).toContain(
+        '[PURGE TEST] first read done'
+      )
+    })
+    await next.fetch('/api/purge', { method: 'POST' })
+    await next.fetch('/api/resume', { method: 'POST' })
+
+    const $ = await page
+    const first = JSON.parse($('#first').text())
+    const second = $('#second').text()
+
+    expect(second).not.toBe('undefined')
+    expect(JSON.parse(second).id).toBe('1')
+    expect(JSON.parse(second).generatedAt).toBeGreaterThan(first.generatedAt)
   })
 })
