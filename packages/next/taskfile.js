@@ -13,6 +13,10 @@ const {
   createDocLinkRewriter,
 } = require('./taskfile-doc-links')
 const { docIndexEntry, renderDocIndex } = require('./taskfile-doc-index')
+const {
+  compactReactDom,
+  compactReactDomClient,
+} = require('./taskfile-compact-react-dom')
 
 export async function next__polyfill_nomodule(task, opts) {
   await task
@@ -1626,6 +1630,14 @@ export async function copy_vendor_react(task_) {
           const source = file.data.toString()
           // We replace the module/chunk loading code with our own implementation in Next.js.
           let newSource = aliasVendoredReactPackages(source)
+
+          if (channel === 'builtin') {
+            if (file.base === 'react-dom-client.production.js') {
+              newSource = compactReactDomClient(newSource)
+            } else if (file.base === 'react-dom.production.js') {
+              newSource = compactReactDom(newSource)
+            }
+          }
 
           file.data = newSource
 
