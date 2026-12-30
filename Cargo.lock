@@ -4294,7 +4294,7 @@ dependencies = [
  "qstring",
  "react_remove_properties",
  "regex",
- "regress 0.11.1",
+ "regress",
  "remove_console",
  "rustc-hash 2.1.5",
  "serde",
@@ -5865,16 +5865,6 @@ checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
 name = "regress"
-version = "0.11.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "158a764437582235e3501f683b93a0a6f8d825d04a789dbe5ed30b8799b8908a"
-dependencies = [
- "hashbrown 0.16.1",
- "memchr",
-]
-
-[[package]]
-name = "regress"
 version = "0.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32eef8b209c3c1c15dbad02c1f30f9539f00dc7253e0cbcdaae442a50a09d7c1"
@@ -7068,7 +7058,7 @@ dependencies = [
  "indexmap 2.15.0",
  "once_cell",
  "regex",
- "regress 0.12.0",
+ "regress",
  "rustc-hash 2.1.5",
  "serde",
  "serde_json",
@@ -9355,7 +9345,7 @@ dependencies = [
  "anyhow",
  "bincode",
  "regex",
- "regress 0.11.1",
+ "regress",
  "turbo-tasks",
 ]
 
