@@ -392,6 +392,11 @@ pub struct EndpointOutput {
     /// production builds. `None` for endpoints that don't render a page, and outside of production
     /// builds.
     pub first_load_chunks: Option<FirstLoadChunks>,
+    /// The graphs of the service workers the output compiled, which are separate from the
+    /// endpoint's graphs. Builds trace the issues of the service workers' modules in them. `None`
+    /// for endpoints that don't compile service workers (all but App Router pages and Pages Router
+    /// HTML pages).
+    pub service_worker_module_graphs: Option<ResolvedVc<ModuleGraphs>>,
 }
 
 /// The already computed values the chunks a page loads on first load are derived from. See

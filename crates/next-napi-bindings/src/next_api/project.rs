@@ -1737,9 +1737,12 @@ async fn get_all_written_entrypoints_with_issues_operation(
     let (entrypoints, issues, effects) = strongly_consistent_catch_collectables(
         entrypoints_operation,
         &filter,
-        container
-            .project()
-            .whole_app_module_graphs_for_import_traces(),
+        build_module_graphs_for_import_traces(
+            entrypoints_operation,
+            *container,
+            app_dir_only,
+            vec![write_phase],
+        ),
     )
     .await?;
     Ok(AllWrittenEntrypointsWithIssues {
@@ -1838,12 +1841,23 @@ async fn emit_all_output_assets_once_with_issues_operation(
                 has_deferred_entrypoints,
             ));
         let filter = container.project().issue_filter().await?;
+        let write_phases = if has_deferred_entrypoints {
+            vec![
+                EntrypointsWritePhase::NonDeferred,
+                EntrypointsWritePhase::Deferred,
+            ]
+        } else {
+            vec![EntrypointsWritePhase::All]
+        };
         let (_, issues, effects) = strongly_consistent_catch_collectables(
             entrypoints_operation,
             &filter,
-            container
-                .project()
-                .whole_app_module_graphs_for_import_traces(),
+            build_module_graphs_for_import_traces(
+                entrypoints_operation,
+                *container,
+                app_dir_only,
+                write_phases,
+            ),
         )
         .await?;
         Ok(OperationResult { issues, effects }.cell())
@@ -1885,12 +1899,70 @@ async fn start_next_server_nft_early(
     Ok(())
 }
 
+/// The graphs for the import traces of the issues of `build`, a build that computed the outputs of
+/// `write_phases`: the whole-app graph, and the graphs of the service workers those endpoint
+/// outputs compiled.
+///
+/// The [`compiled_output_operation`]s are only read when `build` completed, so they have been
+/// computed. Otherwise the service workers' issues are reported without import traces.
+#[turbo_tasks::function]
+async fn build_module_graphs_for_import_traces(
+    build: OperationVc<EntrypointsOperation>,
+    container: ResolvedVc<ProjectContainer>,
+    app_dir_only: bool,
+    write_phases: Vec<EntrypointsWritePhase>,
+) -> Result<Vc<ModuleGraphs>> {
+    let mut graphs = container
+        .project()
+        .whole_app_module_graphs_for_import_traces()
+        .owned()
+        .await?
+        .into_iter()
+        .collect::<FxIndexSet<_>>();
+    if build.connect().await.is_err() {
+        return Ok(Vc::cell(graphs.into_iter().collect()));
+    }
+    for write_phase in write_phases {
+        if let Ok(output) = compiled_output_operation(container, app_dir_only, write_phase)
+            .connect()
+            .await
+            && let Ok(service_worker_module_graphs) = output.service_worker_module_graphs.await
+        {
+            graphs.extend(service_worker_module_graphs.iter().copied());
+        }
+    }
+    Ok(Vc::cell(graphs.into_iter().collect()))
+}
+
 #[turbo_tasks::function(operation)]
 async fn output_assets_operation(
     container: ResolvedVc<ProjectContainer>,
     app_dir_only: bool,
     write_phase: EntrypointsWritePhase,
 ) -> Result<Vc<OutputAssets>> {
+    Ok(
+        *compiled_output_operation(container, app_dir_only, write_phase)
+            .connect()
+            .await?
+            .output_assets,
+    )
+}
+
+/// The output of [`compiled_output_operation`].
+#[turbo_tasks::value]
+struct CompiledOutput {
+    output_assets: ResolvedVc<OutputAssets>,
+    /// The graphs of the service workers that the endpoint outputs compiled. See
+    /// [`next_api::route::EndpointOutput::service_worker_module_graphs`].
+    service_worker_module_graphs: ResolvedVc<ModuleGraphs>,
+}
+
+#[turbo_tasks::function(operation)]
+async fn compiled_output_operation(
+    container: ResolvedVc<ProjectContainer>,
+    app_dir_only: bool,
+    write_phase: EntrypointsWritePhase,
+) -> Result<Vc<CompiledOutput>> {
     let project = container.project();
     let deferred_entries = project.deferred_entries().owned().await?;
     let app_route_filter =
@@ -1912,26 +1984,47 @@ async fn output_assets_operation(
         })
         .collect::<Vec<_>>();
 
-    let endpoint_assets = endpoints
+    let endpoint_outputs = endpoints
         .iter()
-        .map(async |endpoint| endpoint.output().await?.output_assets.await)
+        .map(async |endpoint| endpoint.output().await)
         .try_join();
     // Start the whole-app style groups while the endpoints are being chunked, rather than when
     // the first endpoint's CSS chunking asks for them. Likewise for the server NFTs, which would
     // otherwise only be traced when they are emitted.
-    let (endpoint_assets, (), ()) = futures_util::try_join!(
-        endpoint_assets,
+    let (endpoint_outputs, (), ()) = futures_util::try_join!(
+        endpoint_outputs,
         compute_whole_app_client_style_groups_early(project),
         start_next_server_nft_early(project, write_phase)
     )?;
 
+    let endpoint_assets = endpoint_outputs
+        .iter()
+        .map(async |output| output.output_assets.await)
+        .try_join()
+        .await?;
     let output_assets: FxIndexSet<ResolvedVc<Box<dyn OutputAsset>>> = endpoint_assets
         .iter()
         .flat_map(|assets| assets.iter().copied())
         .collect();
 
+    let mut service_worker_module_graphs = FxIndexSet::default();
+    for output in &endpoint_outputs {
+        if let Some(graphs) = output.service_worker_module_graphs {
+            service_worker_module_graphs.extend(graphs.await?.iter().copied());
+        }
+    }
+    let compiled_output = |output_assets: Vec<ResolvedVc<Box<dyn OutputAsset>>>| {
+        CompiledOutput {
+            output_assets: ResolvedVc::cell(output_assets),
+            service_worker_module_graphs: ResolvedVc::cell(
+                service_worker_module_graphs.iter().copied().collect(),
+            ),
+        }
+        .cell()
+    };
+
     if write_phase == EntrypointsWritePhase::NonDeferred {
-        return Ok(Vc::cell(output_assets.into_iter().collect()));
+        return Ok(compiled_output(output_assets.into_iter().collect()));
     }
 
     let whole_app_module_graphs = project.whole_app_module_graphs();
@@ -1944,7 +2037,7 @@ async fn output_assets_operation(
         immutable_hashes_manifest_asset_if_enabled(project).await?;
     let route_bundle_stats = route_bundle_stats_asset_if_enabled(project, app_dir_only).await?;
 
-    Ok(Vc::cell(
+    Ok(compiled_output(
         output_assets
             .into_iter()
             .chain(nft.iter().copied())
