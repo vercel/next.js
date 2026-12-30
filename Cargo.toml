@@ -203,15 +203,6 @@ opt-level = "s"
 [profile.release.package.tokio-rustls]
 opt-level = "s"
 
-[profile.release.package.turbopack-analyze]
-opt-level = "s"
-
-[profile.release.package.turbopack-go]
-opt-level = "s"
-
-[profile.release.package.turbopack-image]
-opt-level = "s"
-
 # The vendored napi glue for lightningcss; size-optimized like `lightningcss` itself.
 [profile.release.package.turbopack-lightningcss-napi]
 opt-level = "s"
