@@ -53,9 +53,7 @@ export async function checkLayout(
   url: URL,
   width: number,
   hold: boolean,
-  distDir: string,
-  /** Waits for its turn to request the page. */
-  inTurn: (open: () => Promise<void>) => Promise<void>
+  distDir: string
 ): Promise<{ moved: Moved[]; settled: boolean }> {
   const page = await browser.openPage({
     width,
@@ -64,10 +62,7 @@ export async function checkLayout(
   try {
     await page.addScript(`(${trackMovement})()`)
     if (hold) await page.hold(url.hostname)
-    await inTurn(async () => {
-      await page.navigate(url)
-      await page.received()
-    })
+    await page.navigate(url)
     let settled = await page.settled()
     if (hold) {
       await page.evaluate('window.__nextCheckLayout.hold()')
