@@ -34,9 +34,10 @@ export function launchBrowser(executable: string) {
       '--no-first-run',
       '--no-default-browser-check',
       '--disable-gpu',
-      // While a computer's display is off, some versions of Chromium stop
-      // drawing after one frame: nothing would be seen to move.
-      '--disable-frame-rate-limit',
+      // While a Mac's display is off, some versions of Chromium stop drawing
+      // after one frame: nothing would be seen to move. Elsewhere this only
+      // takes the processor from the dev server.
+      ...(process.platform === 'darwin' ? ['--disable-frame-rate-limit'] : []),
       '--use-mock-keychain',
       '--password-store=basic',
       '--user-data-dir=' + profile,
@@ -210,6 +211,7 @@ export function launchBrowser(executable: string) {
 
         const open = new Set<string>()
         let lastRequest = Date.now()
+        let documentRequest: string | undefined
         listeners.set(sessionId, (method, params) => {
           if (method === 'Network.requestWillBeSent') open.add(params.requestId)
           else if (
@@ -273,11 +275,25 @@ export function launchBrowser(executable: string) {
           addScript: (source: string) =>
             command('Page.addScriptToEvaluateOnNewDocument', { source }),
           async navigate(url: URL) {
-            const { errorText } = await command<{ errorText?: string }>(
-              'Page.navigate',
-              { url: url.href }
-            )
+            const { errorText, loaderId } = await command<{
+              errorText?: string
+              loaderId?: string
+            }>('Page.navigate', { url: url.href })
             if (errorText) throw new Error(errorText)
+            // The request for a document has the name of its loader.
+            documentRequest = loaderId
+          },
+          /** Waits until the whole document has been sent. */
+          async received(timeout = SETTLE_TIMEOUT_MS) {
+            const deadline = Date.now() + timeout
+            while (
+              documentRequest !== undefined &&
+              open.has(documentRequest) &&
+              Date.now() < deadline
+            ) {
+              if (failure) throw failure
+              await sleep(20)
+            }
           },
           /**
            * Holds back everything that is not prefetched, on this page and in

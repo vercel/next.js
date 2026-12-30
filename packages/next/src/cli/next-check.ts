@@ -731,8 +731,8 @@ async function checkRoutes(
     if (!browser || !runs(only, 'layout')) return
     // Requests for one path at the same time share a response in development,
     // and only one of the pages then gets what was held back.
-    const turns = new Map<string, Promise<unknown>>()
-    const inTurn = (url: URL, open: () => Promise<boolean>) => {
+    const turns = new Map<string, Promise<void>>()
+    const inTurn = (url: URL, open: () => Promise<void>) => {
       const turn = (turns.get(url.pathname) ?? Promise.resolve()).then(open)
       turns.set(
         url.pathname,
