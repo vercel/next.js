@@ -180,7 +180,7 @@ async fn stylesheet_to_css(
 
 /// Multiple [ModuleReference]s
 #[turbo_tasks::value(transparent)]
-pub struct UnresolvedUrlReferences(pub Vec<(String, ResolvedVc<UrlAssetReference>)>);
+pub struct UnresolvedUrlReferences(pub Vec<(RcStr, ResolvedVc<UrlAssetReference>)>);
 
 #[turbo_tasks::value(shared, serialization = "skip", eq = "manual", cell = "new")]
 #[allow(clippy::large_enum_variant)] // This is a turbo-tasks value
@@ -325,9 +325,7 @@ pub async fn finalize_css(
                 .iter()
                 .map(async |(src, reference)| {
                     let resolved = resolve_url_reference(**reference, chunking_context).await?;
-                    Ok(resolved
-                        .as_ref()
-                        .map(|url| (RcStr::from(src.as_str()), url.clone())))
+                    Ok(resolved.as_ref().map(|url| (src.clone(), url.clone())))
                 })
                 .try_flat_join()
                 .await?
