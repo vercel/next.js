@@ -28,6 +28,7 @@ thread_local! {
     ///
     /// The table is boxed because `CompressTable` is 64-byte aligned, and macOS only aligns
     /// thread-local storage to 16 bytes. Storing it inline would be undefined behavior there.
+    /// See https://github.com/rust-lang/rust/issues/90959.
     static LZ4_COMPRESS_TABLE: RefCell<Box<CompressTable>> =
         RefCell::new(Box::new(CompressTable::large()));
 
