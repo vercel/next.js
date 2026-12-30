@@ -57,7 +57,6 @@ import {
 import type {
   RouteTree,
   RootRouteTree,
-  RSCSegmentData,
   FulfilledRouteCacheEntry,
 } from './cache'
 import {
@@ -239,7 +238,7 @@ export function discoverKnownRoute(
   search: NormalizedSearch,
   nextUrl: string | null,
   pendingEntry: PendingRouteCacheEntry | null,
-  root: RootRouteTree<RSCSegmentData | null>,
+  root: RootRouteTree<unknown>,
   couldBeIntercepted: boolean,
   canonicalUrl: string,
   renderedSearch: NormalizedSearch,
@@ -324,7 +323,7 @@ function handleMismatchDueToRewrite(
   pathname: string,
   search: NormalizedSearch,
   nextUrl: string | null,
-  root: RootRouteTree<RSCSegmentData | null>,
+  root: RootRouteTree<unknown>,
   couldBeIntercepted: boolean,
   canonicalUrl: string,
   renderedSearch: NormalizedSearch,
@@ -387,7 +386,7 @@ function discoverDynamicChild(
  */
 function discoverKnownRoutePart(
   parentKnownRoutePart: KnownRoutePart,
-  routeTree: RouteTree<RSCSegmentData | null>,
+  routeTree: RouteTree<unknown>,
   pathnameParts: readonly string[],
   partIndex: number,
   existingEntry: FulfilledRouteCacheEntry | null,
@@ -396,7 +395,7 @@ function discoverKnownRoutePart(
   pathname: string,
   search: NormalizedSearch,
   nextUrl: string | null,
-  root: RootRouteTree<RSCSegmentData | null>,
+  root: RootRouteTree<unknown>,
   couldBeIntercepted: boolean,
   canonicalUrl: string,
   renderedSearch: NormalizedSearch,

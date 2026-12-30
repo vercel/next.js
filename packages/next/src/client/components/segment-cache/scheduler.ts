@@ -46,19 +46,9 @@ import {
 import type { CacheMap } from './cache-map'
 import type { NavigationLockPrefetch } from './navigation-testing-lock'
 import type { SegmentRequestKey } from '../../../shared/lib/segment-cache/segment-value-encoding'
-import { cleanup } from './lru'
+import { cleanup, setLruCleanupScheduler } from './lru'
 
-const scheduleMicrotask =
-  typeof queueMicrotask === 'function'
-    ? queueMicrotask
-    : (fn: () => unknown) =>
-        Promise.resolve()
-          .then(fn)
-          .catch((error) =>
-            setTimeout(() => {
-              throw error
-            })
-          )
+const scheduleMicrotask = queueMicrotask
 
 export type PrefetchTask = {
   key: RouteCacheKey
@@ -471,6 +461,8 @@ export function pingPrefetchScheduler() {
   didScheduleMicrotask = true
   scheduleMicrotask(processQueueInMicrotask)
 }
+
+setLruCleanupScheduler(pingPrefetchScheduler)
 
 /**
  * Checks if we've exceeded the maximum number of concurrent prefetch requests,

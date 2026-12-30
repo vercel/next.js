@@ -1,10 +1,15 @@
 import { deleteMapEntry } from './cache-map'
 import type { UnknownMapEntry } from './cache-map'
-import { pingPrefetchScheduler } from './scheduler'
 
 let head: UnknownMapEntry | null = null
 let lruSize = 0
 const maxLruSize = 50 * 1024 * 1024 // 50 MB
+
+let scheduleCleanup: (() => void) | null = null
+
+export function setLruCleanupScheduler(fn: () => void): void {
+  scheduleCleanup = fn
+}
 
 export function lruPut(node: UnknownMapEntry) {
   if (head === node) return
@@ -12,7 +17,7 @@ export function lruPut(node: UnknownMapEntry) {
   const { prev, next } = node
   if (next === null || prev === null) {
     lruSize += node.size
-    if (lruSize > maxLruSize) pingPrefetchScheduler()
+    if (lruSize > maxLruSize) scheduleCleanup?.()
   } else {
     prev.next = next
     next.prev = prev
@@ -35,7 +40,7 @@ export function updateLruSize(node: UnknownMapEntry, newNodeSize: number) {
   node.size = newNodeSize
   if (node.next !== null) {
     lruSize += diff
-    if (lruSize > maxLruSize) pingPrefetchScheduler()
+    if (lruSize > maxLruSize) scheduleCleanup?.()
   }
 }
 

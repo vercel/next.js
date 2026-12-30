@@ -1,15 +1,15 @@
-import type { RootRouteTree } from './segment-cache/cache'
+import type { RootRouteTree } from './segment-cache/route-tree'
 import type { CacheNode } from '../../shared/lib/app-router-types'
 import type { AppRouterInstance } from '../../shared/lib/app-router-context.shared-runtime'
 import { AppStage, PrefetchPriority } from './segment-cache/types'
 import { createCacheKey } from './segment-cache/cache-key'
+import type { PrefetchTask } from './segment-cache/scheduler'
 import {
-  type PrefetchTask,
-  schedulePrefetchTask as scheduleSegmentPrefetchTask,
-  cancelPrefetchTask,
-  reschedulePrefetchTask,
-  isPrefetchTaskDirty,
-} from './segment-cache/scheduler'
+  getLoadedNavigationRuntime,
+  loadNavigationRuntime,
+  preloadNavigationRuntime,
+} from './lazy-navigation-runtime'
+import { registerVisibleLinksPinger } from './client-runtime-hooks'
 import { startTransition } from 'react'
 
 type LinkElement = HTMLAnchorElement | SVGAElement
@@ -125,6 +125,7 @@ function observeVisibility(element: Element, instance: PrefetchableInstance) {
   }
   prefetchable.set(element, instance)
   observer?.observe(element)
+  preloadNavigationRuntime()
 }
 
 function coercePrefetchableUrl(href: string): URL | null {
@@ -195,7 +196,7 @@ export function unmountPrefetchableInstance(element: Element) {
     prefetchable.delete(element)
     prefetchableAndVisible.delete(instance)
     if (instance.prefetchTask !== null) {
-      cancelPrefetchTask(instance.prefetchTask)
+      getLoadedNavigationRuntime()?.cancelPrefetchTask(instance.prefetchTask)
     }
   }
   observer?.unobserve(element)
@@ -243,18 +244,27 @@ function rescheduleLinkPrefetch(
 ) {
   // Ensures that app-router-instance is not compiled in the server bundle
   if (typeof window !== 'undefined') {
+    const nav = getLoadedNavigationRuntime()
+    if (nav === null) {
+      if (instance.isVisible) {
+        loadNavigationRuntime().then(
+          () => {
+            if (instance.isVisible) {
+              rescheduleLinkPrefetch(instance, priority)
+            }
+          },
+          () => {}
+        )
+      }
+      return
+    }
+
     const existingPrefetchTask = instance.prefetchTask
 
     if (!instance.isVisible) {
-      // Cancel any in-progress prefetch task. (If it already finished then this
-      // is a no-op.)
       if (existingPrefetchTask !== null) {
-        cancelPrefetchTask(existingPrefetchTask)
+        nav.cancelPrefetchTask(existingPrefetchTask)
       }
-      // We don't need to reset the prefetchTask to null upon cancellation; an
-      // old task object can be rescheduled with reschedulePrefetchTask. This is a
-      // micro-optimization but also makes the code simpler (don't need to
-      // worry about whether an old task object is stale).
       return
     }
 
@@ -266,21 +276,18 @@ function rescheduleLinkPrefetch(
     const appRouterState = getCurrentAppRouterState()
     if (appRouterState !== null) {
       if (existingPrefetchTask === null) {
-        // Initiate a prefetch task.
         const nextUrl = appRouterState.nextUrl
         const cacheKey = createCacheKey(instance.prefetchHref, nextUrl)
-        instance.prefetchTask = scheduleSegmentPrefetchTask(
+        instance.prefetchTask = nav.schedulePrefetchTask(
           cacheKey,
           appRouterState.root,
           instance.prefetchStage,
           priority,
           null,
-          null // navigationLockPrefetch
+          null
         )
       } else {
-        // We already have an old task object that we can reschedule. This is
-        // effectively the same as canceling the old task and creating a new one.
-        reschedulePrefetchTask(
+        nav.reschedulePrefetchTask(
           existingPrefetchTask,
           appRouterState.root,
           instance.prefetchStage,
@@ -295,33 +302,27 @@ export function pingVisibleLinks(
   nextUrl: string | null,
   root: RootRouteTree<CacheNode>
 ) {
-  // For each currently visible link, cancel the existing prefetch task (if it
-  // exists) and schedule a new one. This is effectively the same as if all the
-  // visible links left and then re-entered the viewport.
-  //
-  // This is called when the Next-Url or the active cache tree changes, since those
-  // may affect the result of a prefetch task. It's also called after a
-  // cache invalidation.
+  const nav = getLoadedNavigationRuntime()
+  if (nav === null) return
+
   for (const instance of prefetchableAndVisible) {
     const task = instance.prefetchTask
-    if (task !== null && !isPrefetchTaskDirty(task, nextUrl, root)) {
-      // The cache has not been invalidated, and none of the inputs have
-      // changed. Bail out.
+    if (task !== null && !nav.isPrefetchTaskDirty(task, nextUrl, root)) {
       continue
     }
-    // Something changed. Cancel the existing prefetch task and schedule a
-    // new one.
     if (task !== null) {
-      cancelPrefetchTask(task)
+      nav.cancelPrefetchTask(task)
     }
     const cacheKey = createCacheKey(instance.prefetchHref, nextUrl)
-    instance.prefetchTask = scheduleSegmentPrefetchTask(
+    instance.prefetchTask = nav.schedulePrefetchTask(
       cacheKey,
       root,
       instance.prefetchStage,
       PrefetchPriority.Default,
       null,
-      null // navigationLockPrefetch
+      null
     )
   }
 }
+
+registerVisibleLinksPinger(pingVisibleLinks)

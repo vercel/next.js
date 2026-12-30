@@ -50,7 +50,7 @@ import {
 } from '../../shared/lib/hooks-client-context.shared-runtime'
 import { getParamValueFromCacheKey } from '../route-params'
 import type { Params } from '../../server/request/params'
-import { isDeferredRsc } from './render-tree'
+import { isDeferredRsc } from './initial-render-tree'
 
 const enum ScrollTargetState {
   NoClientRects,

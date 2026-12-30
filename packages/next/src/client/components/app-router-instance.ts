@@ -8,22 +8,26 @@ import {
   ACTION_RESTORE,
   ScrollBehavior,
 } from './router-reducer/router-reducer-types'
-import { reducer } from './router-reducer/router-reducer'
+import {
+  getLoadedNavigationRuntime,
+  lazyReducer,
+  loadNavigationRuntime,
+} from './lazy-navigation-runtime'
 import { startTransition } from 'react'
 import { isThenable } from '../../shared/lib/is-thenable'
-import { navigate } from './app-router-state'
-import { dispatchGestureState } from './use-action-queue'
-import { FreshnessPolicy } from './render-tree'
+import {
+  dispatchGestureState,
+  throwUninitializedRouterError,
+} from './use-action-queue'
 import { addBasePath } from '../add-base-path'
-import { isExternalURL } from './app-router-utils'
 import type {
   AppRouterInstance,
   NavigateOptions,
+  PrefetchOptions,
 } from '../../shared/lib/app-router-context.shared-runtime'
 import type { GlobalErrorComponent } from './builtin/global-error'
 import { assertNotJavaScriptURL } from '../lib/javascript-url'
 import { push, replace, prepare, refresh, hmrRefresh } from './navigator'
-import { prefetchRoute } from './prefetch'
 
 export type DispatchStatePromise = React.Dispatch<ReducerState>
 
@@ -235,7 +239,7 @@ export function createMutableActionQueue(
     state: initialState,
     dispatch: (payload: ReducerActions, setState: DispatchStatePromise) =>
       dispatchAction(actionQueue, payload, setState),
-    action: reducer,
+    action: lazyReducer,
     pending: null,
     last: null,
   }
@@ -271,8 +275,6 @@ export function getCurrentAppRouterState(): AppRouterState | null {
  */
 function gesturePush(href: string, options?: NavigateOptions): void {
   if (process.env.__NEXT_GESTURE_TRANSITION) {
-    // TODO: Trigger a prefetch so the cache starts populating if there isn't
-    // already a prefetch for this route.
     assertNotJavaScriptURL(href)
 
     const state = getCurrentAppRouterState()
@@ -280,23 +282,19 @@ function gesturePush(href: string, options?: NavigateOptions): void {
       return
     }
     const url = new URL(addBasePath(href), location.href)
-    if (isExternalURL(url)) {
+    if (url.origin !== window.location.origin) {
       return
     }
 
-    // Fork the router state for the duration of the gesture transition.
+    const { navigate } =
+      require('./app-router-state') as typeof import('./app-router-state')
+    const { FreshnessPolicy } =
+      require('./render-tree') as typeof import('./render-tree')
     const currentUrl = new URL(state.canonicalUrl, location.href)
     const scrollBehavior =
       options?.scroll === false
         ? ScrollBehavior.NoScroll
         : ScrollBehavior.Default
-    // This is a special freshness policy that prevents dynamic requests from
-    // being spawned. During the gesture, we should only show the cached
-    // prefetched UI, not dynamic data.
-    // TODO: In the case of navigations to an unknown route, this will still
-    // end up performing a dynamic request. The plan is to do prefetch instead.
-    // There's a separate TODO for this.
-    const freshnessPolicy = FreshnessPolicy.Gesture
     const forkedGestureState = navigate(
       state,
       url,
@@ -305,14 +303,29 @@ function gesturePush(href: string, options?: NavigateOptions): void {
       state.root,
       state.tree,
       state.nextUrl,
-      freshnessPolicy,
+      FreshnessPolicy.Gesture,
       scrollBehavior,
       'push',
-      // Not part of a prepared navigation.
       null
     )
     dispatchGestureState(forkedGestureState)
   }
+}
+
+function prefetch(href: string, options?: PrefetchOptions): void {
+  const sync = getLoadedNavigationRuntime()
+  if (sync !== null) {
+    sync.prefetchRoute(href, options)
+    return
+  }
+  assertNotJavaScriptURL(href)
+  if (getCurrentAppRouterState() === null) {
+    throwUninitializedRouterError()
+  }
+  loadNavigationRuntime().then(
+    (nav) => nav.prefetchRoute(href, options),
+    () => {}
+  )
 }
 
 /**
@@ -323,7 +336,7 @@ function gesturePush(href: string, options?: NavigateOptions): void {
 export const publicAppRouterInstance: AppRouterInstance = {
   back: () => window.history.back(),
   forward: () => window.history.forward(),
-  prefetch: prefetchRoute,
+  prefetch,
   replace: replace,
   push: push,
   refresh: refresh,
