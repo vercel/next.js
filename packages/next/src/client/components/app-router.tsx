@@ -266,16 +266,6 @@ function Router({
     }
   }, [state.tree])
 
-  // When mpaNavigation flag is set do a hard navigation to the new url.
-  const { pushRef } = state
-  if (pushRef.mpaNavigation) {
-    if (globalMutable.pendingMpaPath !== canonicalUrl) {
-      window.location[pushRef.pendingPush ? 'assign' : 'replace'](canonicalUrl)
-      globalMutable.pendingMpaPath = canonicalUrl
-    }
-    throw unresolvedThenable
-  }
-
   useEffect(() => {
     function handlePageShow(event: PageTransitionEvent) {
       const historyTree = window.history.state?.__PRIVATE_NEXTJS_INTERNALS_TREE
@@ -342,6 +332,16 @@ function Router({
       window.removeEventListener('popstate', onPopState)
     }
   }, [])
+
+  // When mpaNavigation flag is set do a hard navigation to the new url.
+  const { pushRef } = state
+  if (pushRef.mpaNavigation) {
+    if (globalMutable.pendingMpaPath !== canonicalUrl) {
+      window.location[pushRef.pendingPush ? 'assign' : 'replace'](canonicalUrl)
+      globalMutable.pendingMpaPath = canonicalUrl
+    }
+    throw unresolvedThenable
+  }
 
   const { root, tree, nextUrl, scrollRef, previousNextUrl } = state
 
