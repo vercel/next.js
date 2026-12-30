@@ -2,7 +2,10 @@ import {
   type AppRouterState,
   type ReducerActions,
   type ReducerState,
-  RouterActionType,
+  ACTION_REFRESH,
+  ACTION_SERVER_ACTION,
+  ACTION_NAVIGATE,
+  ACTION_RESTORE,
   ScrollBehavior,
 } from './router-reducer/router-reducer-types'
 import {
@@ -64,7 +67,11 @@ function runRemainingActions(
   if (actionQueue.pending === settledAction) {
     actionQueue.pending = settledAction.next
     if (actionQueue.pending !== null) {
-      runAction(actionQueue, actionQueue.pending, setState)
+      runAction({
+        actionQueue,
+        action: actionQueue.pending,
+        setState,
+      })
       return
     }
   }
@@ -72,23 +79,34 @@ function runRemainingActions(
   if (actionQueue.pending === null) {
     if (actionQueue.wasPreempted) {
       actionQueue.wasPreempted = false
+      // When an action is preempted, later actions can update the queue's state without React rendering it.
+      // Once the queue is empty, publish the final state so the UI catches up.
       startTransition(() => setState(actionQueue.state))
     }
 
     if (actionQueue.needsRefresh) {
+      // The queue is idle; flush the refresh requested by a discarded server
+      // action that revalidated data.
       actionQueue.needsRefresh = false
-      actionQueue.dispatch({ type: RouterActionType.Refresh }, setState)
+      actionQueue.dispatch({ type: ACTION_REFRESH }, setState)
     }
   }
 }
 
-function runAction(
-  actionQueue: AppRouterActionQueue,
-  action: ActionQueueNode,
+function runAction({
+  actionQueue,
+  action,
+  setState,
+}: {
+  actionQueue: AppRouterActionQueue
+  action: ActionQueueNode
   setState: DispatchStatePromise
-) {
+}) {
   const prevState = actionQueue.state
+
   actionQueue.pending = action
+
+  const payload = action.payload
 
   function handleError(err: Error) {
     runRemainingActions(actionQueue, action, setState)
@@ -96,13 +114,19 @@ function runAction(
   }
 
   function handleResult(nextState: AppRouterState) {
+    // if we discarded this action, the state should also be discarded
     if (action.discarded) {
+      // Check if the discarded server action revalidated data
       if (
-        action.payload.type === RouterActionType.ServerAction &&
+        action.payload.type === ACTION_SERVER_ACTION &&
         action.payload.didRevalidate
       ) {
+        // The server action was discarded but it revalidated data,
+        // mark that we need to refresh after all actions complete
         actionQueue.needsRefresh = true
       }
+      // This can't advance the queue (this action is no longer its head), but
+      // if the queue has already drained, it flushes the refresh now.
       runRemainingActions(actionQueue, action, setState)
       return
     }
@@ -115,12 +139,13 @@ function runAction(
 
   let actionResult: ReducerState
   try {
-    actionResult = actionQueue.action(prevState, action.payload)
+    actionResult = actionQueue.action(prevState, payload)
   } catch (err) {
     handleError(err as Error)
     return
   }
 
+  // if the action is a promise, set up a callback to resolve it
   if (isThenable(actionResult)) {
     actionResult.then(handleResult, handleError)
   } else {
@@ -142,7 +167,7 @@ function dispatchAction(
   // it's important that restore is handled quickly since it's fired on the popstate event
   // and we don't want to add any delay on a back/forward nav
   // this only creates a promise for the async actions
-  if (payload.type !== RouterActionType.Restore) {
+  if (payload.type !== ACTION_RESTORE) {
     // Create the promise and assign the resolvers to the object.
     const deferredPromise = new Promise<AppRouterState>((resolve, reject) => {
       resolvers = { resolve, reject }
@@ -168,10 +193,14 @@ function dispatchAction(
     // Mark this action as the last in the queue
     actionQueue.last = newAction
 
-    runAction(actionQueue, newAction, setState)
+    runAction({
+      actionQueue,
+      action: newAction,
+      setState,
+    })
   } else if (
-    payload.type === RouterActionType.Navigate ||
-    payload.type === RouterActionType.Restore
+    payload.type === ACTION_NAVIGATE ||
+    payload.type === ACTION_RESTORE
   ) {
     // Navigations (including back/forward) take priority over any pending actions.
     // Mark the pending action as discarded (so the state is never applied) and start the navigation action immediately.
@@ -186,7 +215,11 @@ function dispatchAction(
       actionQueue.last = newAction
     }
 
-    runAction(actionQueue, newAction, setState)
+    runAction({
+      actionQueue,
+      action: newAction,
+      setState,
+    })
   } else {
     // The queue is not empty, so add the action to the end of the queue
     // It will be started by runRemainingActions after the previous action finishes
