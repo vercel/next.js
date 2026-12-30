@@ -34,7 +34,14 @@ pub(crate) async fn module_federation_runtime_source(
 
     let mut remotes = Vec::new();
     for remote in &config.remotes {
-        if let Some(external) = remote.external.first() {
+        if let Some(manifest) = &remote.manifest {
+            remotes.push(format!(
+                "{{name:{},entry:{},shareScope:{}}}",
+                StringifyJs(&remote.request),
+                StringifyJs(manifest),
+                StringifyJs(&remote.share_scope),
+            ));
+        } else if let Some(external) = remote.external.first() {
             remotes.push(format!(
                 "{{name:{},entry:{},entryGlobalName:{},type:'var',shareScope:{}}}",
                 StringifyJs(&remote.request),
@@ -101,7 +108,7 @@ import {{ init }} from {runtime_request};
 {plugin_imports}{helper_import}
 const recoveredLoads = new WeakSet();
 const remotes = [{remotes}];
-const generatedScriptRemotes = new WeakSet(remotes);
+const generatedScriptRemotes = new WeakSet(remotes.filter((remote) => 'entryGlobalName' in remote));
 
 function getContainer(globalName) {{
   return Object.prototype.hasOwnProperty.call(globalThis, globalName) ? globalThis[globalName] : undefined;
@@ -149,12 +156,38 @@ const workerPlugin = {{
     return getContainer(remoteInfo.entryGlobalName);
   }}
 }};
+// SDK 2.9 calls beforeLoadShare after initializing remotes, but before selecting a provider.
+// Track this boundary per call: a selected provider can fail to load a manifest of its own.
+const initializingShares = new WeakSet();
+const manifestSharePlugin = {{
+  name: 'turbopack-manifest-share-fallback',
+  beforeLoadShare(args) {{
+    initializingShares.delete(args.loadContext);
+    return args;
+  }}
+}};
+
+export async function loadShareWithManifestFallback(key, options) {{
+  const context = {{}};
+  initializingShares.add(context);
+  try {{
+    return await instance.loadShare(key, {{ ...options, context }});
+  }} catch (cause) {{
+    // The SDK exposes RUNTIME-003 in the message, not as a separate error code.
+    if (initializingShares.has(context) && typeof cause?.message === 'string' &&
+        cause.message.split('\n', 1)[0].endsWith(' #RUNTIME-003')) return false;
+    throw cause;
+  }} finally {{
+    initializingShares.delete(context);
+  }}
+}}
+
 export const instance = init({{
   name: {name},
   remotes,
   shared: {{{shared}}},
   shareStrategy: {share_strategy},
-  plugins: [workerPlugin, generatedScriptPlugin, {plugins}]
+  plugins: [workerPlugin, generatedScriptPlugin, manifestSharePlugin, {plugins}]
 }});
 
 // Only generated script imports use this path. The SDK may return either a factory or a
