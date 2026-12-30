@@ -17,7 +17,8 @@ export function getLoadedNavigationRuntime(): ClientNavigationRuntime | null {
     process.env.__NEXT_USE_OFFLINE ||
     process.env.__NEXT_CONCURRENT_ROUTER_QUEUE ||
     process.env.__NEXT_GESTURE_TRANSITION ||
-    process.env.__NEXT_PREPARE_NAVIGATION
+    process.env.__NEXT_PREPARE_NAVIGATION ||
+    process.env.__NEXT_INSTRUMENTATION_CLIENT_ROUTER_TRANSITION_EVENTS
   ) {
     return (
       cachedRuntime ??
@@ -35,7 +36,10 @@ export function loadNavigationRuntime(): Promise<ClientNavigationRuntime> {
   if (typeof window !== 'undefined') {
     if (runtimePromise === null) {
       runtimePromise = import('./client-navigation-runtime').then(
-        (mod) => {
+        async (mod) => {
+          if (mod.initialHydrationReady !== null) {
+            await mod.initialHydrationReady
+          }
           cachedRuntime = mod
           return mod
         },
@@ -59,6 +63,7 @@ export function preloadNavigationRuntime(): void {
     !process.env.__NEXT_CONCURRENT_ROUTER_QUEUE &&
     !process.env.__NEXT_GESTURE_TRANSITION &&
     !process.env.__NEXT_PREPARE_NAVIGATION &&
+    !process.env.__NEXT_INSTRUMENTATION_CLIENT_ROUTER_TRANSITION_EVENTS &&
     typeof window !== 'undefined' &&
     cachedRuntime === null
   ) {

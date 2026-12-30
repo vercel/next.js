@@ -27,6 +27,7 @@ import type {
 } from '../../shared/lib/app-router-context.shared-runtime'
 import type { GlobalErrorComponent } from './builtin/global-error'
 import { assertNotJavaScriptURL } from '../lib/javascript-url'
+import { isBotUserAgent } from './error-boundary'
 import { push, replace, prepare, refresh, hmrRefresh } from './navigator'
 
 export type DispatchStatePromise = React.Dispatch<ReducerState>
@@ -321,6 +322,17 @@ function prefetch(href: string, options?: PrefetchOptions): void {
   assertNotJavaScriptURL(href)
   if (getCurrentAppRouterState() === null) {
     throwUninitializedRouterError()
+  }
+  if (isBotUserAgent) return
+  try {
+    new URL(
+      process.env.__NEXT_ROUTER_BASEPATH ? addBasePath(href) : href,
+      window.location.href
+    )
+  } catch {
+    throw new Error(
+      `Cannot prefetch '${href}' because it cannot be converted to a URL.`
+    )
   }
   loadNavigationRuntime().then(
     (nav) => nav.prefetchRoute(href, options),

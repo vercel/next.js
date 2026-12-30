@@ -29,7 +29,9 @@ describe('bundle-size', () => {
       to: '/app/b',
       fromInitialJs: BASE_SIZES.app,
       toInitialJs: BASE_SIZES.app,
-      softNavJs: process.env.IS_TURBOPACK_TEST ? 0 : 1000,
+      // Nav links use prefetch={false}, so the first soft navigation lazily loads
+      // the deferred App Router navigation runtime once.
+      softNavJs: process.env.IS_TURBOPACK_TEST ? 25_000 : 25_000,
     },
     {
       title: 'App Router: adding a client component',
@@ -37,7 +39,7 @@ describe('bundle-size', () => {
       to: '/app/client-b',
       fromInitialJs: BASE_SIZES.app,
       toInitialJs: BASE_SIZES.appClient,
-      softNavJs: process.env.IS_TURBOPACK_TEST ? 8_000 : 5_000,
+      softNavJs: process.env.IS_TURBOPACK_TEST ? 33_000 : 30_000,
     },
     {
       title: 'App Router: between identical pages with a client component',
@@ -45,7 +47,7 @@ describe('bundle-size', () => {
       to: '/app/client-b',
       fromInitialJs: BASE_SIZES.appClient,
       toInitialJs: BASE_SIZES.appClient,
-      softNavJs: process.env.IS_TURBOPACK_TEST ? 0 : 0,
+      softNavJs: process.env.IS_TURBOPACK_TEST ? 25_000 : 25_000,
     },
   ])(
     'should not load too much: $title',
