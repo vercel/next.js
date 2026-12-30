@@ -812,8 +812,8 @@ async function checkRoutes(
     if (!browser || !runs(only, 'layout')) return
     // Requests for one path at the same time share a response in development,
     // and only one of the pages then gets what was held back.
-    const turns = new Map<string, Promise<unknown>>()
-    const inTurn = (url: URL, open: () => Promise<boolean>) => {
+    const turns = new Map<string, Promise<void>>()
+    const inTurn = (url: URL, open: () => Promise<void>) => {
       const turn = (turns.get(url.pathname) ?? Promise.resolve()).then(open)
       turns.set(
         url.pathname,
@@ -1508,7 +1508,8 @@ function findBrowser(projectDir: string): string | undefined {
       const executable = require(
         require.resolve(name, { paths: [projectDir] })
       ).chromium.executablePath()
-      if (executable && existsSync(executable)) return executable
+      if (executable && existsSync(executable))
+        return headlessShellOf(executable) ?? executable
     } catch {}
   }
   return (
@@ -1533,9 +1534,42 @@ const BROWSER_EXECUTABLES = new Set(
   ].flatMap((name) => [name, `${name}.exe`])
 )
 
+function executableIn(dir: string, depth: number): string | undefined {
+  let entries
+  try {
+    entries = readdirSync(dir, { withFileTypes: true })
+  } catch {
+    return undefined
+  }
+  const file = entries.find(
+    (e) => e.isFile() && BROWSER_EXECUTABLES.has(e.name)
+  )
+  if (file) return path.join(dir, file.name)
+  if (depth === 0) return undefined
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue
+    const found = executableIn(path.join(dir, entry.name), depth - 1)
+    if (found) return found
+  }
+  return undefined
+}
+
 /**
- * The Chromium builds `playwright install` downloaded, newest first, a full
- * browser before a headless shell. Read from Playwright's browser folder, so
+ * The headless shell `playwright install` puts beside a full Chromium. It is
+ * what Playwright runs headless tests in: the same engine without the browser
+ * around it, which starts several times faster on a machine with few cores.
+ */
+function headlessShellOf(executable: string): string | undefined {
+  const [, folder, revision] =
+    /^(.*[\\/])chromium-(\d+)[\\/]/.exec(executable) ?? []
+  return revision
+    ? executableIn(folder + 'chromium_headless_shell-' + revision, 5)
+    : undefined
+}
+
+/**
+ * The Chromium builds `playwright install` downloaded, newest first, and of
+ * the same version the headless shell. Read from Playwright's browser folder, so
  * it does not depend on the version of Playwright the project has.
  */
 function playwrightBrowser(): string | undefined {
@@ -1548,25 +1582,6 @@ function playwrightBrowser(): string | undefined {
       path.join(process.env.LOCALAPPDATA, 'ms-playwright'),
     '/ms-playwright',
   ]
-  const executableIn = (dir: string, depth: number): string | undefined => {
-    let entries
-    try {
-      entries = readdirSync(dir, { withFileTypes: true })
-    } catch {
-      return undefined
-    }
-    const file = entries.find(
-      (e) => e.isFile() && BROWSER_EXECUTABLES.has(e.name)
-    )
-    if (file) return path.join(dir, file.name)
-    if (depth === 0) return undefined
-    for (const entry of entries) {
-      if (!entry.isDirectory()) continue
-      const found = executableIn(path.join(dir, entry.name), depth - 1)
-      if (found) return found
-    }
-    return undefined
-  }
   const revision = (name: string) => Number(name.split('-').pop()) || 0
   for (const folder of folders) {
     if (!folder) continue
@@ -1576,13 +1591,16 @@ function playwrightBrowser(): string | undefined {
     } catch {
       continue
     }
-    for (const prefix of ['chromium-', 'chromium_headless_shell-']) {
-      for (const name of names
-        .filter((n) => n.startsWith(prefix))
-        .sort((x, y) => revision(y) - revision(x))) {
-        const executable = executableIn(path.join(folder, name), 5)
-        if (executable) return executable
-      }
+    const isShell = (name: string) =>
+      name.startsWith('chromium_headless_shell-')
+    for (const name of names
+      .filter((n) => n.startsWith('chromium-') || isShell(n))
+      .sort(
+        (x, y) =>
+          revision(y) - revision(x) || Number(isShell(y)) - Number(isShell(x))
+      )) {
+      const executable = executableIn(path.join(folder, name), 5)
+      if (executable) return executable
     }
   }
 }
