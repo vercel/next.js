@@ -17,7 +17,11 @@ const nextDistPath = new RegExp(
 )
 
 const nextDistEsmClientFiles = new RegExp(
-  `${escapeStringRegexp(nextDirname)}[\\/]dist[\\/]client[\\/](?:flight-client-decoder|components[\\/]router-reducer[\\/]load-server-action-reducer)\\.js$`
+  `${escapeStringRegexp(nextDirname)}[\\/]dist[\\/]client[\\/]flight-client-decoder\\.js$`
+)
+
+const nextDistPreserveDynamicImportFiles = new RegExp(
+  `${escapeStringRegexp(nextDirname)}[\\/]dist[\\/]client[\\/]components[\\/]router-reducer[\\/]router-reducer\\.js$`
 )
 
 const nodeModulesPath = /[\\/]node_modules[\\/]/
@@ -524,6 +528,9 @@ export function getLoaderSWCOptions({
     ? {
         module: {
           type: 'commonjs',
+          ...(nextDistPreserveDynamicImportFiles.test(filename)
+            ? { ignoreDynamic: true }
+            : {}),
         },
       }
     : {}

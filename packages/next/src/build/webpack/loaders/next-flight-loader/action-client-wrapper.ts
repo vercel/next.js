@@ -10,8 +10,7 @@ export { findSourceMapURL } from '../../../../client/app-find-source-map-url'
 // preload the lazy server-action-reducer chunk on pages that import a Server
 // Action, avoiding an extra network round-trip on the first action invocation.
 // See also: https://github.com/facebook/react/pull/26632
-// oxlint-disable-next-line import-js/no-extraneous-dependencies
-import { createServerReference as createFlightServerReference } from 'react-server-dom-webpack/client'
+import { createServerReference as createFlightServerReference } from '../../../../client/flight-client-decoder'
 import { preloadServerActionReducer } from '../../../../client/components/router-reducer/router-reducer'
 
 export const createServerReference: typeof createFlightServerReference = (
