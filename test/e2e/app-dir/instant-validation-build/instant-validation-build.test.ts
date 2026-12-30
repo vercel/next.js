@@ -300,5 +300,25 @@ runInstantValidationBuildTests(({ prerender }) => {
       expectNoBuildValidationErrors(result)
       expect(result.cliOutput).not.toContain('AssertionError')
     })
+
+    it('valid - headers are correctly read from samples inside "use cache: private"', async () => {
+      const result = await prerender(
+        '/(default)/headers/valid-headers-in-private-cache'
+      )
+      expectNoBuildValidationErrors(result)
+      expect(result.cliOutput).not.toContain('AssertionError')
+    })
+
+    it('error - .get() of header not present in samples inside "use cache: private"', async () => {
+      const result = await prerender(
+        '/(default)/headers/invalid-undeclared-header-in-private-cache'
+      )
+      expect(extractBuildValidationError(result.cliOutput)).toContain(
+        'Route "/headers/invalid-undeclared-header-in-private-cache" accessed header "undeclaredheader" which is not defined in the `unstable_samples` of `instant`.'
+      )
+      expect(result.cliOutput).not.toContain('InvariantError')
+      expect(result.cliOutput).not.toContain('AssertionError')
+      expect(result.exitCode).toBe(1)
+    })
   })
 })
