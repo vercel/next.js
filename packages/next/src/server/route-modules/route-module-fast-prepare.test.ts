@@ -10,6 +10,7 @@ import type { WorkUnitStore } from '../app-render/work-unit-async-storage.extern
 import { RouteModule } from './route-module'
 import { AppRouteRouteModule } from './app-route/module'
 import { RouteKind } from '../route-kind'
+import type { RouteDefinition } from '../route-definitions/route-definition'
 import { addRequestMeta, type RequestMeta } from '../request-meta'
 import { createWorkStore } from '../async-storage/work-store'
 import { CloseController } from '../web/web-on-close'
@@ -36,7 +37,7 @@ class TestAppRouteModule extends RouteModule<any, any> {
         pathname,
         filename: 'route.js',
         bundlePath: `app${pathname}/route`,
-      },
+      } satisfies RouteDefinition,
       userland: {},
       distDir: '.next',
       relativeProjectDir: '.',
@@ -267,7 +268,7 @@ describe('RouteModule fast preparation & AppRoute lifecycle regressions', () => 
         pathname: '/api/late-reval',
         filename: 'route.js',
         bundlePath: 'app/api/late-reval/route',
-      },
+      } satisfies RouteDefinition,
       userland: async () => ({
         generateStaticParams: undefined,
         GET() {
@@ -398,7 +399,7 @@ describe('RouteModule fast preparation & AppRoute lifecycle regressions', () => 
           pathname: '/api/thenable',
           filename: 'route.js',
           bundlePath: 'app/api/thenable/route',
-        },
+        } satisfies RouteDefinition,
         userland: () => ({
           generateStaticParams: undefined,
           GET: GET as () => Response | Promise<Response>,
@@ -579,7 +580,7 @@ describe('RouteModule fast preparation & AppRoute lifecycle regressions', () => 
         pathname: '/api/cold-tla',
         filename: 'route.js',
         bundlePath: 'app/api/cold-tla/route',
-      },
+      } satisfies RouteDefinition,
       userland: async () => ({
         generateStaticParams: undefined,
         GET: () => new Response('ok'),
@@ -601,7 +602,7 @@ describe('RouteModule fast preparation & AppRoute lifecycle regressions', () => 
         pathname: '/api/cold-tla-fail',
         filename: 'route.js',
         bundlePath: 'app/api/cold-tla-fail/route',
-      },
+      } satisfies RouteDefinition,
       userland: async () => {
         throw new Error('load failed')
       },
@@ -702,7 +703,7 @@ describe('RouteModule fast preparation & AppRoute lifecycle regressions', () => 
             pathname: '/api/paths',
             filename: 'route.js',
             bundlePath: 'app/api/paths/route',
-          },
+          } satisfies RouteDefinition,
           userland: {},
           distDir: '.next',
           relativeProjectDir: '.',
@@ -946,16 +947,17 @@ describe('RouteModule fast preparation & AppRoute lifecycle regressions', () => 
       .mockResolvedValue(routeEntry)
 
     const server = http.createServer(async (req, res) => {
+      const definition = {
+        kind: RouteKind.APP_ROUTE,
+        page: '/api/items/[id]/route',
+        pathname: '/api/items/[id]',
+        filename: 'fake-app-route.js',
+        bundlePath: '',
+      } satisfies RouteDefinition
       const requestMeta: RequestMeta = {
         invokePath: '/api/items/42',
         match: {
-          definition: {
-            kind: RouteKind.APP_ROUTE,
-            page: '/api/items/[id]/route',
-            pathname: '/api/items/[id]',
-            filename: 'fake-app-route.js',
-            bundlePath: '',
-          },
+          definition,
           params: { id: '42' },
         },
       }
@@ -1187,16 +1189,17 @@ describe('RouteModule fast preparation & AppRoute lifecycle regressions', () => 
     let uninstrumentedHeaderNames: string[] | undefined
     const server = http.createServer(async (req, res) => {
       activeRes = res
+      const definition = {
+        kind: RouteKind.APP_ROUTE,
+        page: '/api/late-close/route',
+        pathname: '/api/late-close',
+        filename: 'late-close.js',
+        bundlePath: '',
+      } satisfies RouteDefinition
       const requestMeta: RequestMeta = {
         invokePath: '/api/late-close',
         match: {
-          definition: {
-            kind: RouteKind.APP_ROUTE,
-            page: '/api/late-close/route',
-            pathname: '/api/late-close',
-            filename: 'late-close.js',
-            bundlePath: '',
-          },
+          definition,
           params: {},
         },
       }
