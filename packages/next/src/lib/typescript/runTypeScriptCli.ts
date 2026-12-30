@@ -1,5 +1,7 @@
-import { existsSync, readFileSync } from 'node:fs'
+import fs, { existsSync, readFileSync } from 'node:fs'
+import module from 'node:module'
 import path from 'node:path'
+import url from 'node:url'
 import { spawnSync } from 'node:child_process'
 
 import spawn from 'next/dist/compiled/cross-spawn'
@@ -90,6 +92,37 @@ export interface TypeScriptCliResult {
   stderr: string
 }
 
+/**
+ * TypeScript 7's `tsc` is a Node.js wrapper that only locates and runs a native
+ * executable. Locate it the same way the wrapper does, so that we can run it
+ * without starting another Node.js process.
+ *
+ * `getExePath.js` is internal to TypeScript, so this is only an optimization:
+ * whenever it doesn't give us an existing file, we return undefined and the
+ * caller runs the wrapper. That is also the case for TypeScript 6 and older,
+ * which have no native executable, and for Node.js versions without
+ * `require(esm)`.
+ */
+function getNativeTscPath(tscPath: string): string | undefined {
+  const getExePathModule = path.join(path.dirname(tscPath), 'getExePath.js')
+  if (!existsSync(getExePathModule)) {
+    return undefined
+  }
+
+  try {
+    const { default: getExePath } = require(getExePathModule) as {
+      default: (modules: object) => unknown
+    }
+    // TypeScript 7.0 ignores the argument, later versions require it.
+    const exePath = getExePath({ fs, module, path, url })
+    return typeof exePath === 'string' && existsSync(exePath)
+      ? exePath
+      : undefined
+  } catch {
+    return undefined
+  }
+}
+
 const terminationSignals: NodeJS.Signals[] = ['SIGINT', 'SIGTERM', 'SIGHUP']
 
 export function runTypeScriptCli({
@@ -114,13 +147,18 @@ export function runTypeScriptCli({
   onFirstOutput?: () => void
 }): Promise<TypeScriptCliResult> {
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [tscPath, ...args], {
+    const nativeTscPath = getNativeTscPath(tscPath)
+    const [command, commandArgs] = nativeTscPath
+      ? [nativeTscPath, args]
+      : [process.execPath, [tscPath, ...args]]
+    const child = spawn(command, commandArgs, {
       cwd,
       // TypeScript 7's Node wrapper starts the native compiler synchronously
       // on older Node.js releases. A separate process group lets termination
       // reach both processes instead of orphaning the native compiler.
       detached: process.platform !== 'win32',
       shell: false,
+      windowsHide: true,
       stdio: ['ignore', 'pipe', 'pipe'],
       env: {
         ...process.env,

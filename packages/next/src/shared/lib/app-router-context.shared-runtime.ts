@@ -10,7 +10,8 @@ import type {
   CacheNode,
   LoadingModuleData,
 } from './app-router-types'
-import React from 'react'
+import type React from 'react'
+import { createContext } from 'react'
 
 export interface NavigateOptions {
   scroll?: boolean
@@ -122,10 +123,8 @@ export interface AppRouterInstance {
   bfcacheId: string
 }
 
-export const AppRouterContext = React.createContext<AppRouterInstance | null>(
-  null
-)
-export const LayoutRouterContext = React.createContext<{
+export const AppRouterContext = createContext<AppRouterInstance | null>(null)
+export const LayoutRouterContext = createContext<{
   parentTree: FlightRouterState
   parentRenderTree: RouteTree<CacheNode>
   parentSegmentPath: FlightSegmentPath | null
@@ -136,7 +135,7 @@ export const LayoutRouterContext = React.createContext<{
   isActive: boolean
 } | null>(null)
 
-export const GlobalLayoutRouterContext = React.createContext<{
+export const GlobalLayoutRouterContext = createContext<{
   tree: FlightRouterState
   scrollRef: ScrollHandlerRef
   nextUrl: string | null
@@ -145,7 +144,7 @@ export const GlobalLayoutRouterContext = React.createContext<{
   // eslint-disable-next-line @next/internal/no-as-any
 }>(null as any)
 
-export const TemplateContext = React.createContext<React.ReactNode>(null)
+export const TemplateContext = createContext<React.ReactNode>(null)
 
 if (process.env.NODE_ENV !== 'production') {
   AppRouterContext.displayName = 'AppRouterContext'
@@ -154,4 +153,4 @@ if (process.env.NODE_ENV !== 'production') {
   TemplateContext.displayName = 'TemplateContext'
 }
 
-export const MissingSlotContext = React.createContext<Set<string>>(new Set())
+export const MissingSlotContext = createContext<Set<string>>(new Set())

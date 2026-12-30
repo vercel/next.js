@@ -29,6 +29,10 @@ describe('TypeScript CLI backend', () => {
     afterEach(async () => {
       await next.patchFile('next.config.js', defaultConfig)
       await next.patchFile('tsconfig.build.json', originalTsConfig)
+      await next.deleteFile('next.config.ts')
+      await next.deleteFile('tsconfig.json')
+      await next.deleteFile('tsconfig.build')
+      await next.deleteFile('extended')
       await next.deleteFile('src/type-error.ts').catch(() => {})
       await next.deleteFile('src/type-error.test.ts').catch(() => {})
       await next.deleteFile('.next/cache/.tsbuildinfo').catch(() => {})
@@ -45,6 +49,47 @@ describe('TypeScript CLI backend', () => {
       expect(result.cliOutput).not.toContain('"inputFilesCount"')
       expect(result.cliOutput).not.toContain('"totalFilesCount"')
       expect(await next.hasFile('typescript-cli.test.ts')).toBe(true)
+      expect(await next.hasFile('.next/cache/.tsbuildinfo')).toBe(true)
+    })
+
+    it('loads next.config.ts and type checks with unusual extended configs', async () => {
+      await next.deleteFile('next.config.js')
+      // Importing through the alias checks that `paths` is inherited.
+      await next.patchFile(
+        'next.config.ts',
+        `import { message } from '@fixture/message'
+
+export default { env: { MESSAGE: message } }
+`
+      )
+      // There is also a directory with this name.
+      await next.patchFile(
+        'tsconfig.json',
+        JSON.stringify({ extends: './tsconfig.build' })
+      )
+      await next.patchFile('tsconfig.build/file.txt', '')
+      await next.patchFile(
+        'tsconfig.build.json',
+        JSON.stringify({
+          ...JSON.parse(originalTsConfig),
+          extends: [
+            './config/tsconfig.paths.json',
+            './extended/empty.json',
+            './extended/comments.json',
+          ],
+          compilerOptions: {
+            incremental: true,
+            // Turbopack doesn't read `paths` from an array of extended configs.
+            paths: { '@fixture/*': ['./src/*'] },
+          },
+        })
+      )
+      await next.patchFile('extended/empty.json', '')
+      await next.patchFile('extended/comments.json', '// Only a comment\n')
+
+      const result = await next.build()
+
+      expect(result.exitCode).toBe(0)
       expect(await next.hasFile('.next/cache/.tsbuildinfo')).toBe(true)
     })
 
@@ -71,6 +116,21 @@ describe('TypeScript CLI backend', () => {
 
       expect(result.exitCode).toBe(0)
       expect(await next.hasFile('.next/cache/.tsbuildinfo')).toBe(false)
+    })
+
+    it('reports a composite project that disables incremental', async () => {
+      await next.patchFile(
+        'tsconfig.build.json',
+        originalTsConfig.replace(
+          '"incremental": true',
+          '"incremental": false, "composite": true'
+        )
+      )
+
+      const result = await next.build()
+
+      expect(result.exitCode).toBe(1)
+      expect(result.cliOutput).toContain('error TS6379')
     })
 
     it('honors typescript.ignoreBuildErrors', async () => {

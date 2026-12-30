@@ -1617,4 +1617,165 @@ describe('sendResponse', () => {
       )
     ).toBe(false)
   })
+
+  it('skips deferred compression for small compressible buffered responses and installs it for large, streamed, HEAD, and custom-header responses', async () => {
+    const nodeHttp = require('node:http') as typeof import('node:http')
+    const nodeZlib = require('node:zlib') as typeof import('node:zlib')
+    const createCompression =
+      require('next/dist/compiled/compression') as typeof import('next/dist/compiled/compression')
+    const compress = createCompression()
+    const baseVary =
+      'rsc, next-router-state-tree, next-router-prefetch, next-router-segment-prefetch'
+    let compressionInstalledCount = 0
+    const applyCompression = (
+      req: import('node:http').IncomingMessage,
+      res: import('node:http').ServerResponse
+    ) => {
+      compressionInstalledCount++
+      // @ts-expect-error compression middleware uses express-style req/res
+      compress(req, res, () => {})
+    }
+
+    const testServer = nodeHttp.createServer((req, res) => {
+      const nodeReq = new NodeNextRequest(req)
+      const nodeRes = new NodeNextResponse(res)
+      let response: Response
+      if (req.url === '/small') {
+        response = NextResponse.json({ ok: true })
+      } else if (req.url === '/large') {
+        response = NextResponse.json({ data: 'a'.repeat(2048) })
+      } else if (req.url === '/no-transform') {
+        response = NextResponse.json(
+          { ok: true },
+          { headers: { 'cache-control': 'no-transform' } }
+        )
+      } else if (req.url === '/non-compressible') {
+        response = new NextResponse('png-bytes', {
+          headers: { 'content-type': 'image/png' },
+        })
+      } else if (req.url === '/stream') {
+        const stream = new ReadableStream({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode('s'.repeat(2048)))
+            controller.close()
+          },
+        })
+        response = new Response(stream, {
+          headers: { 'content-type': 'text/plain; charset=utf-8' },
+        })
+      } else {
+        response = NextResponse.json({ ok: true })
+      }
+      const result = sendResponseSyncOrAsync(
+        nodeReq,
+        nodeRes,
+        response,
+        undefined,
+        true,
+        baseVary,
+        0,
+        applyCompression,
+        true
+      )
+      if (result instanceof Promise) {
+        result.catch((err) => {
+          res.statusCode = 500
+          res.end(String(err))
+        })
+      }
+    })
+
+    await new Promise<void>((resolve) =>
+      testServer.listen(0, '127.0.0.1', resolve)
+    )
+    const { port } = testServer.address() as import('node:net').AddressInfo
+
+    const rawRequest = (
+      reqPath: string,
+      method = 'GET',
+      headers: Record<string, string> = { 'accept-encoding': 'gzip' }
+    ) =>
+      new Promise<{
+        status: number | undefined
+        headers: import('node:http').IncomingHttpHeaders
+        body: Buffer
+      }>((resolve, reject) => {
+        const req = nodeHttp.request(
+          { hostname: '127.0.0.1', port, path: reqPath, method, headers },
+          (res) => {
+            const chunks: Buffer[] = []
+            res.on('data', (c: Buffer) => chunks.push(c))
+            res.on('end', () =>
+              resolve({
+                status: res.statusCode,
+                headers: res.headers,
+                body: Buffer.concat(chunks),
+              })
+            )
+            res.on('error', reject)
+          }
+        )
+        req.on('error', reject)
+        req.end()
+      })
+
+    try {
+      // 1. Small (<1024 B) JSON skips compression middleware but preserves exact Vary: Accept-Encoding.
+      compressionInstalledCount = 0
+      const small = await rawRequest('/small')
+      expect(compressionInstalledCount).toBe(0)
+      expect(small.status).toBe(200)
+      expect(small.headers['content-encoding']).toBeUndefined()
+      expect(small.headers['content-type']).toBe('application/json')
+      expect(small.headers.vary).toBe(`${baseVary}, Accept-Encoding`)
+      expect(JSON.parse(small.body.toString('utf8'))).toEqual({ ok: true })
+
+      // 2. Large (>=1024 B) JSON installs compression and gzips the payload.
+      compressionInstalledCount = 0
+      const large = await rawRequest('/large')
+      expect(compressionInstalledCount).toBe(1)
+      expect(large.status).toBe(200)
+      expect(large.headers['content-encoding']).toBe('gzip')
+      expect(large.headers.vary).toBe(`${baseVary}, Accept-Encoding`)
+      expect(
+        JSON.parse(nodeZlib.gunzipSync(large.body).toString('utf8'))
+      ).toEqual({
+        data: 'a'.repeat(2048),
+      })
+
+      // 3. Cache-Control: no-transform delegates to compression (no Accept-Encoding added to Vary).
+      compressionInstalledCount = 0
+      const noTransform = await rawRequest('/no-transform')
+      expect(compressionInstalledCount).toBe(1)
+      expect(noTransform.headers['content-encoding']).toBeUndefined()
+      expect(noTransform.headers.vary).toBe(baseVary)
+
+      // 4. Non-compressible custom content-type delegates to compression (no Accept-Encoding added).
+      compressionInstalledCount = 0
+      const nonComp = await rawRequest('/non-compressible')
+      expect(compressionInstalledCount).toBe(1)
+      expect(nonComp.headers['content-encoding']).toBeUndefined()
+      expect(nonComp.headers['content-type']).toBe('image/png')
+      expect(nonComp.headers.vary).toBe(baseVary)
+
+      // 5. Streaming response installs compression and gzips.
+      compressionInstalledCount = 0
+      const streamed = await rawRequest('/stream')
+      expect(compressionInstalledCount).toBe(1)
+      expect(streamed.headers['content-encoding']).toBe('gzip')
+      expect(nodeZlib.gunzipSync(streamed.body).toString('utf8')).toBe(
+        's'.repeat(2048)
+      )
+
+      // 6. HEAD delegates to compression and sends no body.
+      compressionInstalledCount = 0
+      const head = await rawRequest('/small', 'HEAD')
+      expect(compressionInstalledCount).toBe(1)
+      expect(head.status).toBe(200)
+      expect(head.body.length).toBe(0)
+    } finally {
+      testServer.closeAllConnections()
+      await new Promise<void>((resolve) => testServer.close(() => resolve()))
+    }
+  })
 })

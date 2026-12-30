@@ -1,6 +1,6 @@
 import type { Params } from '../../server/request/params'
 
-import React, { useContext, useMemo, use } from 'react'
+import { useContext, useMemo, use } from 'react'
 import {
   AppRouterContext,
   LayoutRouterContext,
@@ -81,7 +81,7 @@ export function useSearchParams(): ReadonlyURLSearchParams {
   }
 
   // Instrument with Suspense DevTools (dev-only)
-  if (process.env.NODE_ENV !== 'production' && 'use' in React) {
+  if (process.env.NODE_ENV !== 'production' && typeof use === 'function') {
     const navigationPromises = use(NavigationPromisesContext)
     if (navigationPromises) {
       return use(navigationPromises.searchParams)
@@ -128,7 +128,7 @@ export function usePathname(): string {
   }
 
   // Instrument with Suspense DevTools (dev-only)
-  if (process.env.NODE_ENV !== 'production' && 'use' in React) {
+  if (process.env.NODE_ENV !== 'production' && typeof use === 'function') {
     const navigationPromises = use(NavigationPromisesContext)
     if (navigationPromises) {
       return use(navigationPromises.pathname)
@@ -229,7 +229,7 @@ export function useParams<T extends Params = Params>(): T {
   }
 
   // Instrument with Suspense DevTools (dev-only)
-  if (process.env.NODE_ENV !== 'production' && 'use' in React) {
+  if (process.env.NODE_ENV !== 'production' && typeof use === 'function') {
     const navigationPromises = use(NavigationPromisesContext)
     if (navigationPromises) {
       return use(navigationPromises.params) as T
@@ -285,7 +285,7 @@ export function useSelectedLayoutSegments(
   }
 
   // Instrument with Suspense DevTools (dev-only)
-  if (process.env.NODE_ENV !== 'production' && 'use' in React) {
+  if (process.env.NODE_ENV !== 'production' && typeof use === 'function') {
     const navigationPromises = use(NavigationPromisesContext)
     if (navigationPromises) {
       const promise =
@@ -337,7 +337,7 @@ export function useSelectedLayoutSegment(
   if (
     process.env.NODE_ENV !== 'production' &&
     navigationPromises &&
-    'use' in React
+    typeof use === 'function'
   ) {
     const promise =
       navigationPromises.selectedLayoutSegmentPromises?.get(parallelRouteKey)
