@@ -75,7 +75,7 @@ module.exports = {
 
 ## Load a remote in the browser
 
-Remote imports are not supported in server-rendered code. Dynamically import the **remote specifier itself** inside browser-only code such as `useEffect`. To render an exposed component, use `next/dynamic` with `ssr: false`. If a local component statically imports a remote, load that local component with the same `next/dynamic` option. Importing a local wrapper in `useEffect` is not an SSR opt-out.
+Remote imports are not supported in Server Components, Route Handlers, or Edge code. They also cannot enter the server-rendering graph through another import. In production, the self-contained Edge runtime does not load external remote scripts. Dynamically import the **remote specifier itself** inside browser-only code such as `useEffect`. To render an exposed component, use `next/dynamic` with `ssr: false`. If a local component statically imports a remote, load that local component with the same `next/dynamic` option. Importing a local wrapper in `useEffect` is not an SSR opt-out.
 
 <AppOnly>
 
@@ -159,3 +159,7 @@ An eager consumer with a configured local import uses that fallback without wait
 ## External scripts and fallback
 
 If a matching script is already loading in the page, Turbopack watches it instead of adding a duplicate. It does not remove page-owned scripts to retry a load. If the container is not available and the loader did not observe a completed script event, it can wait up to 30 seconds before trying the next configured candidate.
+
+## Refresh a remote during development
+
+Rebuild and serve the remote, then reload the host page to see the new code. Updates to an independently built remote are not propagated to the host through Fast Refresh or hot module replacement.
