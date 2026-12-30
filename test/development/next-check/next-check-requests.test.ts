@@ -3,7 +3,7 @@ import type { AddressInfo } from 'net'
 import { nextTestSetup } from 'e2e-utils'
 import { retry } from 'next-test-utils'
 
-describe('next check requests', () => {
+describe('next experimental-check requests', () => {
   const api = createServer((req, res) => {
     setTimeout(() => res.end('{}'), 50)
   })
@@ -54,7 +54,7 @@ describe('next check requests', () => {
 
   it('says when a page fetches nothing', async () => {
     const { code, cliOutput } = await next.runCommand([
-      'check',
+      'experimental-check',
       'requests',
       '/',
     ])
@@ -67,7 +67,7 @@ describe('next check requests', () => {
 
   it('says what a page fetches, in which order, and what a second visit fetches again', async () => {
     const { code, cliOutput } = await next.runCommand([
-      'check',
+      'experimental-check',
       'requests',
       '/orders',
     ])
@@ -89,13 +89,13 @@ describe('next check requests', () => {
     )
 
     // It is one more render of the page, so not in the check of everything.
-    const all = await next.runCommand(['check', '/orders'])
+    const all = await next.runCommand(['experimental-check', '/orders'])
     expect(all.cliOutput).toMatch(
       /requests +3 fetches while it rendered, \d+\S* m?s\.\n/
     )
 
     const json = await next.runCommand([
-      'check',
+      'experimental-check',
       'requests',
       '/orders',
       '--json',

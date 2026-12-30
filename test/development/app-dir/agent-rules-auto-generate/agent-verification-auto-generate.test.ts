@@ -27,7 +27,7 @@ describe('agent-verification auto-generate on next dev (enabled)', () => {
     expect(content).toContain(AGENT_RULES_MARKER)
     expect(content).toContain(AGENT_VERIFICATION_MARKER)
     expect(content).toContain(
-      'After a change, run `next check` with the paths it affects, such as `next check /dashboard /settings`.'
+      'After a change, run `next experimental-check` with the paths it affects, such as `next experimental-check /dashboard /settings`.'
     )
     // When to build, and nothing about `next start`: naming a command makes
     // it more likely to be run.
@@ -55,6 +55,6 @@ describe('agent-verification auto-generate on next dev (default)', () => {
     )
     expect(content).toContain(AGENT_RULES_MARKER)
     expect(content).not.toContain(AGENT_VERIFICATION_MARKER)
-    expect(content).not.toContain('next check')
+    expect(content).not.toContain('next experimental-check')
   })
 })

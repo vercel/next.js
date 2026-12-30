@@ -1969,7 +1969,7 @@ function assignDefaultsAndValidate(
     result.distDir = join(result.distDir, 'dev')
     result.experimental.durableUseCacheEntries = false
 
-    // `next check` reads what a page fetches from Request Insights.
+    // `next experimental-check` reads what a page fetches from Request Insights.
     if (
       result.experimental.agentVerification === true &&
       userConfig.experimental?.requestInsights === undefined

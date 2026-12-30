@@ -1,6 +1,6 @@
 /**
  * Sends its visitor to the same server under another origin, and answers there
- * in place of what `next check` added to the page.
+ * in place of what `next experimental-check` added to the page.
  */
 function leave() {
   if (location.hostname !== '127.0.0.1') {

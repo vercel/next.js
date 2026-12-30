@@ -48,9 +48,9 @@ ${AGENT_RULES_END_MARKER}`
 function buildAgentVerificationBlock(): string {
   return `${AGENT_VERIFICATION_START_MARKER}
 
-## Check changes with \`next check\`
+## Check changes with \`next experimental-check\`
 
-After a change, run \`next check\` with the paths it affects, such as \`next check /dashboard /settings\`. \`next check --help\` lists what it can check.
+After a change, run \`next experimental-check\` with the paths it affects, such as \`next experimental-check /dashboard /settings\`. \`next experimental-check --help\` lists what it can check.
 
 Do not run \`next build\` while you are still editing, whether to see if a change works or to run your own browser tests. Run those on the dev server. Build once, after your last edit.
 
@@ -230,7 +230,7 @@ export function writeAgentFeedbackFiles(projectDir: string): AgentFilesResult {
 }
 
 /**
- * Write the opt-in block that tells an agent to verify with `next check`.
+ * Write the opt-in block that tells an agent to verify with `next experimental-check`.
  */
 export function writeAgentVerificationFiles(
   projectDir: string
