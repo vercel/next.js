@@ -12,15 +12,12 @@ import path from 'path'
 import type { IncomingMessage, ServerResponse } from 'http'
 import type { PrerenderManifest } from '../../build'
 import { loadManifest } from '../load-manifest.external'
+import type { RouteMatch } from '../route-matches/route-match'
 import { RouteKind } from '../route-kind'
 import { denormalizePagePath } from '../../shared/lib/page-path/denormalize-page-path'
 import { getResponseCacheOwner, isRouteCacheOwner } from './route-cache-key'
 import { formatHostname } from './format-hostname'
 import { createProductionRouteMatcher } from './router-utils/production-route-matcher'
-import {
-  getServerRequestOrigin,
-  setForwardedHeaders,
-} from './router-utils/request-origin'
 import loadConfig, { type ConfiguredExperimentalFeature } from '../config'
 import { finalizeBundlerFromConfig, getBundlerFromEnv } from '../../lib/bundler'
 import {
@@ -1220,6 +1217,17 @@ export async function initialize(opts: {
       const hostname = handlers.server.hostname || opts.hostname || 'localhost'
       const fetchHostname = formatHostname(hostname)
       const allowTestHeaders = Boolean(process.env.NEXT_PRIVATE_TEST_HEADERS)
+      const tracer = getTracer()
+      const trustHostHeader = config.experimental.trustHostHeader
+      const defaultPortStr = opts.port ? String(opts.port) : undefined
+      const httpInitOrigin =
+        fetchHostname && opts.port
+          ? `http://${fetchHostname}:${opts.port}`
+          : undefined
+      const httpsInitOrigin =
+        fetchHostname && opts.port
+          ? `https://${fetchHostname}:${opts.port}`
+          : undefined
 
       const deploymentId = config.experimental.runtimeServerDeploymentId
         ? process.env.NEXT_DEPLOYMENT_ID
@@ -1294,10 +1302,125 @@ export async function initialize(opts: {
         }
       }
 
+      const directStaticAppRoutes = new Map<string, RouteMatch>()
+      for (const pathname of fsChecker.appFiles) {
+        if (
+          !pathname.startsWith('/') ||
+          pathname === '/index' ||
+          pathname.includes('..') ||
+          pathname.includes('/.') ||
+          pathname.includes('\\') ||
+          pathname.includes('#') ||
+          pathname.includes('\0') ||
+          pathname.includes('?') ||
+          pathname.includes('//') ||
+          pathname.includes('%') ||
+          pathname.includes('[') ||
+          pathname.startsWith('/_') ||
+          (pathname !== '/' && pathname.endsWith('/')) ||
+          (fsChecker.hasLegacyStaticDir && pathname.startsWith('/static/')) ||
+          staticAssetIndex?.has(pathname) ||
+          staticRoutes?.has(pathname)
+        ) {
+          continue
+        }
+        const match = matchRoute(pathname)
+        if (!match || match.params !== undefined) continue
+        const { definition } = match
+        if (
+          definition.kind !== RouteKind.APP_ROUTE ||
+          !definition.filename.endsWith('.js') ||
+          fsChecker.edgeFunctions.has(definition.page) ||
+          fsChecker.edgeFunctions.has(definition.pathname) ||
+          prerenderManifest.routes[pathname] ||
+          prerenderManifest.routes[definition.pathname] ||
+          prerenderManifest.dynamicRoutes[definition.pathname]
+        ) {
+          continue
+        }
+        directStaticAppRoutes.set(pathname, match)
+      }
+
+      const invokeDirectAppRoute = (
+        req: IncomingMessage,
+        res: ServerResponse,
+        pathname: string,
+        match: RouteMatch,
+        params: RouteMatch['params']
+      ) => {
+        const { headers } = req
+        if (!allowTestHeaders) filterInternalHeaders(headers)
+        const forwardedProto = headers['x-forwarded-proto']
+        const isHttps = forwardedProto
+          ? forwardedProto === 'https'
+          : Boolean(
+              (req.socket as { encrypted?: boolean } | undefined)?.encrypted
+            )
+        if (headers['x-forwarded-host'] === undefined) {
+          headers['x-forwarded-host'] = headers.host ?? hostname
+        }
+        if (headers['x-forwarded-port'] === undefined) {
+          headers['x-forwarded-port'] =
+            defaultPortStr ?? (isHttps ? '443' : '80')
+        }
+        if (forwardedProto === undefined) {
+          headers['x-forwarded-proto'] = isHttps ? 'https' : 'http'
+        }
+        if (headers['x-forwarded-for'] === undefined) {
+          headers['x-forwarded-for'] = req.socket?.remoteAddress
+        }
+        const initProtocol = headers['x-forwarded-proto']?.includes('https')
+          ? 'https'
+          : 'http'
+        const initOrigin =
+          initProtocol === 'https' ? httpsInitOrigin : httpInitOrigin
+        const initURL = initOrigin
+          ? `${initOrigin}${req.url}`
+          : trustHostHeader
+            ? `https://${headers.host || 'localhost'}${req.url}`
+            : req.url || ''
+        // `distDir` must be passed like `NextNodeServer` does so relocated
+        // build outputs (e.g. Nx `outputPath`) resolve manifests from runtime.
+        return invokeRouteModule(match.definition.filename, req, res, {
+          relativeProjectDir,
+          distDir,
+          initProtocol,
+          initURL,
+          invokePath: pathname,
+          match,
+          params,
+          applyCompression: compress ? applyCompression : undefined,
+        })
+      }
+
       tryServeProductionRequest = (req, res) => {
         const rawUrl = req.url
+        if (!rawUrl || tracer.isTracingActive()) {
+          return false
+        }
+
+        const directAppMatch = directStaticAppRoutes.get(rawUrl)
+        if (directAppMatch !== undefined) {
+          const { headers } = req
+          if (
+            headers['x-nextjs-data'] !== undefined ||
+            headers.rsc !== undefined ||
+            headers['next-action'] !== undefined ||
+            headers['x-middleware-subrequest'] !== undefined
+          ) {
+            return false
+          }
+          return invokeDirectAppRoute(
+            req,
+            res,
+            rawUrl,
+            directAppMatch,
+            undefined
+          )
+        }
+
         if (
-          !rawUrl?.startsWith('/') ||
+          !rawUrl.startsWith('/') ||
           rawUrl.includes('..') ||
           rawUrl.includes('/.') ||
           rawUrl.includes('\\') ||
@@ -1315,13 +1438,6 @@ export async function initialize(opts: {
           pathname.includes('//') ||
           (pathname !== '/' && pathname.endsWith('/')) ||
           (fsChecker.hasLegacyStaticDir && pathname.startsWith('/static/'))
-        ) {
-          return false
-        }
-
-        if (
-          process.env.NEXT_OTEL_PERFORMANCE_PREFIX ||
-          getTracer().isOpenTelemetryEnabled()
         ) {
           return false
         }
@@ -1389,24 +1505,7 @@ export async function initialize(opts: {
           return false
         }
 
-        if (!allowTestHeaders) filterInternalHeaders(headers)
-        applyCompression(req, res)
-        setForwardedHeaders(headers, req, hostname, opts.port)
-        const origin = getServerRequestOrigin(
-          req,
-          { fetchHostname, port: opts.port },
-          config.experimental.trustHostHeader
-        )
-        // `distDir` must be passed like `NextNodeServer` does so relocated
-        // build outputs (e.g. Nx `outputPath`) resolve manifests from runtime.
-        return invokeRouteModule(definition.filename, req, res, {
-          relativeProjectDir,
-          distDir,
-          ...origin,
-          invokePath: pathname,
-          match,
-          params,
-        })
+        return invokeDirectAppRoute(req, res, pathname, match, params)
       }
     } catch (error) {
       debug('Unable to initialize direct routing, using resolveRoutes', error)

@@ -326,7 +326,38 @@ export async function startServer(
     )
   }
 
-  async function requestListener(req: IncomingMessage, res: ServerResponse) {
+  function handleRequestError(
+    req: IncomingMessage,
+    res: ServerResponse,
+    err: unknown
+  ) {
+    res.statusCode = 500
+    res.end('Internal Server Error')
+    Log.error(`Failed to handle request for ${req.url}`)
+    console.error(err)
+  }
+
+  function checkDevMemoryThreshold() {
+    const memoryRestartStats = getMemoryRestartStats(
+      isDev,
+      devMemoryThresholdRestart,
+      v8.getHeapStatistics
+    )
+    if (memoryRestartStats) {
+      Log.warn(`Server is approaching the used memory threshold, restarting...`)
+      trace('server-restart-close-to-memory-threshold', undefined, {
+        'memory.heapSizeLimit': String(memoryRestartStats.heap_size_limit),
+        'memory.heapUsed': String(memoryRestartStats.used_heap_size),
+      }).stop()
+      flushAllTraces()
+      process.exit(RESTART_EXIT_CODE)
+    }
+  }
+
+  async function requestListenerSlow(
+    req: IncomingMessage,
+    res: ServerResponse
+  ) {
     try {
       if (
         switchyardToken &&
@@ -342,27 +373,24 @@ export async function startServer(
       }
       await requestHandler(req, res)
     } catch (err) {
-      res.statusCode = 500
-      res.end('Internal Server Error')
-      Log.error(`Failed to handle request for ${req.url}`)
-      console.error(err)
+      handleRequestError(req, res, err)
     } finally {
-      const memoryRestartStats = getMemoryRestartStats(
-        isDev,
-        devMemoryThresholdRestart,
-        v8.getHeapStatistics
-      )
-      if (memoryRestartStats) {
-        Log.warn(
-          `Server is approaching the used memory threshold, restarting...`
-        )
-        trace('server-restart-close-to-memory-threshold', undefined, {
-          'memory.heapSizeLimit': String(memoryRestartStats.heap_size_limit),
-          'memory.heapUsed': String(memoryRestartStats.used_heap_size),
-        }).stop()
-        flushAllTraces()
-        process.exit(RESTART_EXIT_CODE)
+      checkDevMemoryThreshold()
+    }
+  }
+
+  function requestListener(req: IncomingMessage, res: ServerResponse) {
+    if (isDev || switchyardToken || handlersPromise) {
+      void requestListenerSlow(req, res)
+      return
+    }
+    try {
+      const result = requestHandler(req, res)
+      if (result instanceof Promise) {
+        result.catch((err) => handleRequestError(req, res, err))
       }
+    } catch (err) {
+      handleRequestError(req, res, err)
     }
   }
 

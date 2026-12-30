@@ -142,10 +142,25 @@ function consumeDefaultVaryHeader(req: IncomingMessage): string | undefined {
   return vary
 }
 
+function consumeApplyCompression(
+  req: IncomingMessage
+): ((req: IncomingMessage, res: ServerResponse) => void) | undefined {
+  const meta = (req as NextIncomingMessage)[NEXT_REQUEST_META]
+  const fn = meta?.applyCompression
+  if (fn !== undefined) {
+    meta!.applyCompression = undefined
+  }
+  return fn
+}
+
 function flushDefaultVaryHeader(
   req: IncomingMessage,
   res: ServerResponse
 ): void {
+  const applyCompression = consumeApplyCompression(req)
+  if (applyCompression !== undefined) {
+    applyCompression(req, res)
+  }
   const vary = consumeDefaultVaryHeader(req)
   if (vary !== undefined && !res.headersSent) {
     res.appendHeader('vary', vary)
@@ -438,9 +453,14 @@ export function handler(
       tracer
     )
   } catch (err) {
-    // Flush any deferred Vary header before propagating pre-commit exceptions
-    // (e.g. synchronous throws from prepareSync) to the outer 500 handler.
+    // Flush any deferred compression/Vary header before propagating pre-commit
+    // exceptions (e.g. synchronous throws from prepareSync) to the outer 500 handler.
     flushDefaultVaryHeader(req, res)
+    if (ctx.requestMeta?.applyCompression !== undefined) {
+      const fn = ctx.requestMeta.applyCompression
+      ctx.requestMeta.applyCompression = undefined
+      fn(req, res)
+    }
     if (ctx.requestMeta?.defaultVaryHeader !== undefined) {
       const vary = ctx.requestMeta.defaultVaryHeader
       ctx.requestMeta.defaultVaryHeader = undefined
@@ -532,14 +552,19 @@ function executeNonIsrSyncOrAsync(
       ctx.waitUntil(pendingWaitUntil)
       pendingWaitUntil = undefined
     }
+    const detached = Boolean(
+      routerServerContext?.isWrappedByNextServer && !isMinimalMode
+    )
     return sendResponseSyncOrAsync(
       nodeNextReq,
       nodeNextRes,
       response,
       pendingWaitUntil,
-      false,
+      detached,
       consumeDefaultVaryHeader(req),
-      context.renderOpts.internalCloseListeners
+      context.renderOpts.internalCloseListeners,
+      consumeApplyCompression(req),
+      true
     )
   }
 
