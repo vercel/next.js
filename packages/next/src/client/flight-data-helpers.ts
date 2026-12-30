@@ -48,9 +48,9 @@ export function createInitialRSCPayloadFromFallbackPrerender(
   const canonicalUrl = createHrefFromUrl(new URL(location.href))
   const fallbackTransportData = fallbackInitialRSCPayload.t
   const payload: InitialRSCPayload = {
-    ...fallbackInitialRSCPayload,
     c: canonicalUrl.split('/'),
     q: renderedSearch,
+    i: fallbackInitialRSCPayload.i,
     t: {
       t: fillInFallbackTransportTree(
         fallbackTransportData.t,
@@ -59,6 +59,12 @@ export function createInitialRSCPayloadFromFallbackPrerender(
       ),
       h: fallbackTransportData.h,
     },
+    m: fallbackInitialRSCPayload.m,
+    G: fallbackInitialRSCPayload.G,
+    S: fallbackInitialRSCPayload.S,
+  }
+  if (fallbackInitialRSCPayload.b) {
+    payload.b = fallbackInitialRSCPayload.b
   }
   return payload
 }

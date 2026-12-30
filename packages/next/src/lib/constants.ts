@@ -21,7 +21,7 @@ export const NEXT_DATA_SUFFIX = '.json'
 export const NEXT_META_SUFFIX = '.meta'
 export const NEXT_BODY_SUFFIX = '.body'
 
-export { NEXT_NAV_DEPLOYMENT_ID_HEADER } from '../client/components/app-router-headers'
+export const NEXT_NAV_DEPLOYMENT_ID_HEADER = 'x-nextjs-deployment-id'
 
 // Distributed tracing headers must not affect fetch caching or deduplication.
 export const FETCH_CACHE_KEY_EXCLUDED_HEADERS = /*#__PURE__*/ new Set([

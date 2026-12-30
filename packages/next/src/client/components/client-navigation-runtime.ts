@@ -48,6 +48,8 @@ function seedBFCacheSubtree(
   }
 }
 
+export let initialHydrationReady: Promise<void> | null = null
+
 if (typeof window !== 'undefined') {
   registerInstrumentationInitializer(initializeRouterTransitionModules)
   registerInitialHydrationSeedHandler((seed) => {
@@ -72,7 +74,7 @@ if (typeof window !== 'undefined') {
       seed.supportsPerSegmentPrefetching,
       false
     )
-    bufferAndWriteNavigationResponse(
+    initialHydrationReady = bufferAndWriteNavigationResponse(
       now,
       seed.payloadForCacheWrite,
       seed.isPartial,
