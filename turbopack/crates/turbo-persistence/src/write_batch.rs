@@ -543,23 +543,21 @@ impl<'db, K: StoreKey + Send + Sync, S: ParallelScheduler, const FAMILIES: usize
 
     #[tracing::instrument(level = "trace", skip(self, entries), fields(family_name = self.family_configs[usize_from_u32(family)].name))]
     /// Writes sorted entries that can span multiple shards into one SST file per shard.
+    ///
+    /// The files are written in parallel. This matters most for small databases: their collectors
+    /// never fill up, so all entries of a family end up in a single call.
     fn create_sst_files(
         &self,
         family: u32,
         entries: &[CollectorEntry<K>],
     ) -> Result<SmallVec<[NewFile; 1]>> {
         let shard_bits = self.shard_bits[usize_from_u32(family)];
-        let mut files = SmallVec::new();
-        let mut rest = entries;
-        while let Some(first) = rest.first() {
-            // Entries are sorted by key hash, so each shard is a contiguous range.
-            let shard = shard_bits.shard_of(first.key.hash);
-            let len = rest.partition_point(|e| shard_bits.shard_of(e.key.hash) == shard);
-            let (chunk, remaining) = rest.split_at(len);
-            files.push(self.create_sst_file(family, chunk)?);
-            rest = remaining;
-        }
-        Ok(files)
+        // Entries are sorted by key hash, so each shard is a contiguous range.
+        let shards = entries
+            .chunk_by(|a, b| shard_bits.shard_of(a.key.hash) == shard_bits.shard_of(b.key.hash))
+            .collect::<SmallVec<[_; 8]>>();
+        self.parallel_scheduler
+            .parallel_map_collect(&shards, |shard| self.create_sst_file(family, shard))
     }
 
     /// Creates a new SST file with the given collector data.
