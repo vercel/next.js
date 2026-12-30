@@ -96,7 +96,7 @@ class NextRootCommand extends Command {
       const defaultEnv =
         commandName === 'dev' ||
         // It reads the development config and checks a dev server.
-        commandName === 'check' ||
+        commandName === 'experimental-check' ||
         commandName === 'experimental-request-insights' ||
         (commandName === 'internal' &&
           actionCommand.name() === 'browser-warnings')
@@ -667,10 +667,10 @@ program
   )
   .usage('[directory] [options]')
 
-// `next check [what] <paths...>`: a path starts with a slash and the name of a
+// `next experimental-check [what] <paths...>`: a path starts with a slash and the name of a
 // check does not, so one command takes both.
 program
-  .command('check')
+  .command('experimental-check')
   .description(
     'Checks pages on the development server and reports what Next.js knows about them. Give it the paths your change affects.'
   )
@@ -710,7 +710,7 @@ program
     ) => {
       const { nextCheck, isCheckName, CHECKS } =
         await import('../cli/next-check.js')
-      // `next check /dashboard errors` means the same as `next check errors
+      // `next experimental-check /dashboard errors` means the same as `next experimental-check errors
       // /dashboard`: the name of a check never starts with a slash.
       const given = first === undefined ? rest : [first, ...rest]
       const named = [...new Set(given.filter(isCheckName))]
@@ -722,7 +722,7 @@ program
       }
       const only = named[0]
       const args = given.filter((arg) => !isCheckName(arg))
-      // `next check /a /b ./app-dir`: an argument that is not a path of the
+      // `next experimental-check /a /b ./app-dir`: an argument that is not a path of the
       // app is the directory of the application. An absolute directory starts
       // with a slash too: it is the one that holds a project. Not the one the
       // command runs in, though: from `/app`, `/app` names the route.
@@ -745,7 +745,7 @@ program
       )
       if (unknown.length > 0) {
         console.error(
-          `${unknown.join(', ')} ${unknown.length > 1 ? 'are' : 'is'} not a check, a path or the directory of the application.\nChecks: ${Object.keys(CHECKS).join(', ')}. A path starts with a slash: next check /${unknown[0].replace(/^\.?\/*/, '')}`
+          `${unknown.join(', ')} ${unknown.length > 1 ? 'are' : 'is'} not a check, a path or the directory of the application.\nChecks: ${Object.keys(CHECKS).join(', ')}. A path starts with a slash: next experimental-check /${unknown[0].replace(/^\.?\/*/, '')}`
         )
         // 2 is a mistake in the command, 1 is errors found in the application.
         process.exit(2)
@@ -762,10 +762,10 @@ Checks:
   rendering  Whether the page is static, partially prerendered or dynamic.
 
 Examples:
-  next check /dashboard
-  next check /dashboard "/search?q=shoes"
-  next check rendering /dashboard
-  next check /account --cookie "session=<value>"`
+  next experimental-check /dashboard
+  next experimental-check /dashboard "/search?q=shoes"
+  next experimental-check rendering /dashboard
+  next experimental-check /account --cookie "session=<value>"`
   )
   // An unknown option is a mistake in the command too.
   .exitOverride((err) => process.exit(err.exitCode === 0 ? 0 : 2))

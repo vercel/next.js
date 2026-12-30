@@ -15,7 +15,7 @@ describe('agent build reminder', () => {
       env: { AI_AGENT: 'test', CI: '', GITHUB_ACTIONS: '' },
     })
     expect(cliOutput).toContain(
-      'Still changing code? next check <path> checks a page on next dev'
+      'Still changing code? next experimental-check <path> checks a page on next dev'
     )
   })
 
