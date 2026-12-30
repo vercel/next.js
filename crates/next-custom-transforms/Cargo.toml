@@ -32,7 +32,6 @@ swc_core = { workspace = true, features = [
   "ecma_codegen",
   "ecma_loader_lru",
   "ecma_loader_node",
-  "ecma_minifier",
   "ecma_parser",
   "ecma_parser_typescript",
   "ecma_preset_env",
@@ -59,6 +58,12 @@ preset_env_base = { workspace = true }
 
 [dev-dependencies]
 testing = { workspace = true }
-swc_core = { workspace = true, features = ["testing_transform", "__plugin_transform_host", "__plugin_transform_host_schema_v1"] }
+# `tests/full.rs` minifies its fixture output with `jsc.minify`.
+swc_core = { workspace = true, features = [
+  "ecma_minifier",
+  "testing_transform",
+  "__plugin_transform_host",
+  "__plugin_transform_host_schema_v1",
+] }
 swc_plugin_backend_wasmtime = { workspace = true }
 turbopack-ecmascript-plugins = { workspace = true }
