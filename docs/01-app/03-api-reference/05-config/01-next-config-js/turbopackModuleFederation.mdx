@@ -279,6 +279,38 @@ You can also register a manifest URL as `entry` in `registerRemotes()` without `
 
 Rebuild and serve the remote, then reload the host page to see the new code. Updates to an independently built remote are not propagated to the host through Fast Refresh or hot module replacement.
 
+## Publish TypeScript declarations
+
+A producer can opt in to generating declarations for its exposed modules. Install the optional build-time package in the producing app:
+
+```bash
+pnpm add @module-federation/dts-plugin@^2.9.0
+```
+
+```ts filename="next.config.ts"
+import type { NextConfig } from 'next'
+
+const nextConfig: NextConfig = {
+  experimental: {
+    turbopackModuleFederation: {
+      name: 'catalog',
+      exposes: { './Product': './app/product.tsx' },
+      dts: {
+        generateTypes: {
+          tsConfigPath: './tsconfig.json',
+        },
+      },
+    },
+  },
+}
+
+export default nextConfig
+```
+
+Use `dts: { generateTypes: true }` for the default configuration, which fails the build if declaration generation fails. The object form also supports `abortOnError: false`, `extractThirdParty`, and `extractRemoteTypes`. `tsConfigPath` must resolve inside the producer project. Host-only configs, custom output paths or names, and `consumeTypes` are not supported.
+
+The producer serves `/_next/static/@mf-types.zip` with the exposed module declarations and `/_next/static/@mf-types.d.ts` with the remote API keys. The manifest lists the artifacts under `metaData.types`. In development, changes to exposed TypeScript source regenerate the artifacts. The option only publishes declarations: hosts must fetch and configure them separately. Turbopack does not automatically download or resolve a remote's types in the host.
+
 ## Rspack interoperability
 
 The classic global-container setup is also tested with Rspack 2. A Next.js Turbopack host can consume JavaScript and React exposes from a Rspack script remote and use shared packages. The interoperability tests also cover classic workers with a worker-compatible remote build. In the other direction, a Rspack host using the enhanced Module Federation plugin can consume a script expose served by a Next.js Turbopack producer.

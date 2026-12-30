@@ -1,10 +1,16 @@
 use anyhow::Result;
 use turbo_tasks::{
-    Completion, Completions, ResolvedVc, TryJoinIterExt, Vc,
+    Completion, Completions, FixintU64, ResolvedVc, TryFlatJoinIterExt, TryJoinIterExt, Vc,
     graph::{AdjacencyMap, GraphTraversal},
 };
+use turbo_tasks_hash::{HashAlgorithm, hash_xxh3_hash64};
 
-use crate::{asset::Asset, module::Module, reference::referenced_modules_and_affecting_sources};
+use crate::{
+    asset::{Asset, no_hash_salt},
+    module::Module,
+    reference::referenced_modules_and_affecting_sources,
+    source::Source,
+};
 
 async fn get_referenced_modules_and_affecting_sources(
     parent: ResolvedVc<Box<dyn Module>>,
@@ -37,6 +43,33 @@ pub async fn any_source_content_changed_of_module(
         .await?;
 
     Ok(Vc::<Completions>::cell(completions).completed())
+}
+
+/// A stable version of the source file paths and contents in a module graph.
+#[turbo_tasks::function]
+pub async fn source_graph_version(root: ResolvedVc<Box<dyn Module>>) -> Result<Vc<FixintU64>> {
+    let mut sources = AdjacencyMap::new()
+        .visit([root], get_referenced_modules_and_affecting_sources)
+        .await
+        .completed()?
+        .into_postorder_topological()
+        .map(async |module| {
+            let Some(source) = *module.source().await? else {
+                return Ok(None);
+            };
+            let path = source.ident().await?.path.path.clone();
+            let hash = source
+                .content()
+                .content_hash(no_hash_salt(), HashAlgorithm::default())
+                .owned()
+                .await?;
+            anyhow::Ok(Some((path, hash)))
+        })
+        .try_flat_join()
+        .await?;
+    sources.sort_unstable();
+    sources.dedup();
+    Ok(Vc::cell(hash_xxh3_hash64(sources)))
 }
 
 /// Returns a completion that changes when the content of the given asset
