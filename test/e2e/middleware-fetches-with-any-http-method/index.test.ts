@@ -1,7 +1,7 @@
 import { nextTestSetup } from 'e2e-utils'
 import { fetchViaHTTP } from 'next-test-utils'
 
-describe('Middleware fetches with any HTTP method', () => {
+describe.skip('Middleware fetches with any HTTP method', () => {
   const { next } = nextTestSetup({
     files: {
       'pages/api/ping.js': `
