@@ -1,6 +1,6 @@
 {
   "name": "@next/polyfill-module",
-  "version": "16.6.0-canary.40",
+  "version": "16.6.0-canary.41",
   "description": "A standard library polyfill for ES Modules supporting browsers (Chrome 111+, Edge 111+, Firefox 111+, Safari 16.4+)",
   "main": "dist/polyfill-module.js",
   "license": "MIT",
