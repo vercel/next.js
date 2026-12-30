@@ -148,6 +148,23 @@ pub async fn next_server_nft_assets(project: Vc<Project>) -> Result<Vc<OutputAss
     }
 }
 
+/// Starts tracing the server NFTs, so that this runs alongside chunking the endpoints instead of
+/// after it, when the assets are emitted.
+///
+/// The trace doesn't depend on the endpoints or on the whole-app module graph. It still waits for
+/// that graph, because everything else is blocked on it and the trace would compete with it for
+/// CPU time.
+///
+/// This doesn't wait for the trace to finish, so a slow trace doesn't delay emitting the other
+/// assets. Errors are reported when the assets are emitted, which reads the same tasks.
+pub async fn start_next_server_nft_early(project: Vc<Project>) -> Result<()> {
+    project.whole_app_module_graphs().as_side_effect().await?;
+    for asset in next_server_nft_assets(project).await? {
+        let _ = asset.content();
+    }
+    Ok(())
+}
+
 #[turbo_tasks::value]
 pub struct ServerNftJsonAsset {
     project: ResolvedVc<Project>,

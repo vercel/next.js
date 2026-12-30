@@ -24,7 +24,7 @@ use next_api::{
         reset_server_hmr_state,
     },
     entrypoints::Entrypoints,
-    next_server_nft::next_server_nft_assets,
+    next_server_nft::{next_server_nft_assets, start_next_server_nft_early},
     operation::{
         EntrypointsOperation, InstrumentationOperation, MiddlewareOperation, OptionEndpoint,
         RouteOperation,
@@ -1866,10 +1866,17 @@ async fn output_assets_operation(
         .map(async |endpoint| endpoint.output().await?.output_assets.await)
         .try_join();
     // Start the whole-app style groups while the endpoints are being chunked, rather than when
-    // the first endpoint's CSS chunking asks for them.
-    let (endpoint_assets, ()) = futures_util::try_join!(
+    // the first endpoint's CSS chunking asks for them. Likewise for the server NFTs, which would
+    // otherwise only be traced when they are emitted. The non-deferred phase doesn't emit them.
+    let (endpoint_assets, (), ()) = futures_util::try_join!(
         endpoint_assets,
-        compute_whole_app_client_style_groups_early(project)
+        compute_whole_app_client_style_groups_early(project),
+        async {
+            if write_phase == EntrypointsWritePhase::NonDeferred {
+                return Ok(());
+            }
+            start_next_server_nft_early(project).await
+        }
     )?;
 
     let output_assets: FxIndexSet<ResolvedVc<Box<dyn OutputAsset>>> = endpoint_assets
