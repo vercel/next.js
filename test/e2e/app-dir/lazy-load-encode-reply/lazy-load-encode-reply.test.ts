@@ -2,7 +2,7 @@ import { nextTestSetup } from 'e2e-utils'
 import { retry } from 'next-test-utils'
 
 describe('lazy-load-encode-reply', () => {
-  const { next } = nextTestSetup({
+  const { next, isNextDev } = nextTestSetup({
     files: __dirname,
   })
 
@@ -26,21 +26,23 @@ describe('lazy-load-encode-reply', () => {
     return contents
   }
 
-  it('should not bundle Flight encodeReply or server-action-reducer in initial chunks for /', async () => {
-    const scripts = await getInitialScriptContents('/')
-    for (const { text } of scripts) {
-      expect(text).not.toContain('The reply ended.')
-      expect(text).not.toContain('was not found on the server.')
-    }
-  })
+  if (!isNextDev) {
+    it('should not bundle Flight encodeReply or server-action-reducer in initial chunks for /', async () => {
+      const scripts = await getInitialScriptContents('/')
+      for (const { text } of scripts) {
+        expect(text).not.toContain('The reply ended.')
+        expect(text).not.toContain('was not found on the server.')
+      }
+    })
 
-  it('should not bundle Flight encodeReply or server-action-reducer in initial chunks on a page importing a Server Action', async () => {
-    const scripts = await getInitialScriptContents('/with-action')
-    for (const { text } of scripts) {
-      expect(text).not.toContain('The reply ended.')
-      expect(text).not.toContain('was not found on the server.')
-    }
-  })
+    it('should not bundle Flight encodeReply or server-action-reducer in initial chunks on a page importing a Server Action', async () => {
+      const scripts = await getInitialScriptContents('/with-action')
+      for (const { text } of scripts) {
+        expect(text).not.toContain('The reply ended.')
+        expect(text).not.toContain('was not found on the server.')
+      }
+    })
+  }
 
   it('should lazily load server-action-reducer and encodeReply when invoking Server Actions, including bound references', async () => {
     const browser = await next.browser('/with-action')
