@@ -15,10 +15,7 @@ import { navigateReducer } from './reducers/navigate-reducer'
 import { serverPatchReducer } from './reducers/server-patch-reducer'
 import { restoreReducer } from './reducers/restore-reducer'
 import { refreshReducer } from './reducers/refresh-reducer'
-import {
-  getCachedServerActionReducer,
-  loadServerActionReducer,
-} from './load-server-action-reducer'
+import { serverActionReducer } from './reducers/server-action-reducer'
 
 /**
  * Reducer that handles the app-router state updates.
@@ -52,20 +49,7 @@ function clientReducer(
       }
     }
     case ACTION_SERVER_ACTION: {
-      if (typeof window !== 'undefined') {
-        const cached = getCachedServerActionReducer()
-        if (cached !== null) {
-          return cached(state, action)
-        }
-        return loadServerActionReducer().then(
-          (serverActionReducer) => serverActionReducer(state, action),
-          (err) => {
-            action.reject(err)
-            return state
-          }
-        )
-      }
-      return state
+      return serverActionReducer(state, action)
     }
     // This case should never be hit as dispatch is strongly typed.
     default:
