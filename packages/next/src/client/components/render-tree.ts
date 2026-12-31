@@ -5,14 +5,13 @@ import { PrefetchHint } from '../../shared/lib/app-router-types'
 import {
   DEFAULT_SEGMENT_KEY,
   NOT_FOUND_SEGMENT_KEY,
-  PAGE_SEGMENT_KEY,
 } from '../../shared/lib/segment'
 import { HEAD_REQUEST_KEY } from '../../shared/lib/segment-cache/segment-value-encoding'
 import { createHrefFromUrl } from './router-reducer/create-href-from-url'
 import { fetchServerResponse } from './router-reducer/fetch-server-response'
 import { dispatchAppRouterAction } from './use-action-queue'
 import {
-  ACTION_SERVER_PATCH,
+  RouterActionType,
   type ServerPatchAction,
 } from './router-reducer/router-reducer-types'
 import { isNavigatingToNewRootLayout } from './router-reducer/is-navigating-to-new-root-layout'
@@ -43,7 +42,6 @@ import { Completeness } from './segment-cache/types'
 import type { NormalizedSearch } from './segment-cache/cache-key'
 import type { CacheMap } from './segment-cache/cache-map'
 import {
-  getRenderedSearchFromVaryPath,
   compareParams,
   ParamsChange,
   didReadChangedParam,
@@ -61,6 +59,9 @@ import type { VaryParams } from '../../shared/lib/segment-cache/vary-params-deco
 import {
   DEFERRED,
   isDeferredRsc,
+  createCacheNode,
+  createRenderTree,
+  createRouterStateForSegment,
   type PendingDeferredRsc,
   type FulfilledDeferredRsc,
   type RejectedDeferredRsc,
@@ -190,71 +191,22 @@ export function createInitialRenderTreeForHydration(
   initialRoot: RootRouteTree<RSCSegmentData | null>,
   seedDynamicStaleAt: number
 ): RootNavigationTask {
-  // Create the initial cache node tree, using the data embedded into the
-  // HTML document.
-  const accumulation: NavigationRequestAccumulation = {
-    separateRefreshUrls: null,
-    scrollRef: null,
-  }
-  const parentNeedsDynamicRequest = false
-  const restrictToShell = false
-  const preparedAt = null
-  // Hydration is bound to the shared map.
-  const map = segmentCacheMap
-  const tree = createRenderTreeOnNavigation(
+  return buildNavigationRenderTree(
     navigatedAt,
-    initialRoot.tree,
+    null,
+    '',
+    null,
+    initialRoot,
     FreshnessPolicy.Hydration,
     seedDynamicStaleAt,
-    parentNeedsDynamicRequest,
-    accumulation,
-    map,
-    restrictToShell,
-    preparedAt
-  )
-  const head = createRenderTreeOnNavigation(
-    navigatedAt,
-    initialRoot.head,
-    FreshnessPolicy.Hydration,
-    seedDynamicStaleAt,
-    parentNeedsDynamicRequest,
-    accumulation,
-    map,
-    restrictToShell,
-    preparedAt
-  )
-  return createRootNavigationTask(tree, head)
+    false,
+    { separateRefreshUrls: null, scrollRef: null },
+    segmentCacheMap,
+    false,
+    null
+  )!
 }
 
-// Creates a new Cache Node tree (i.e. copy-on-write) that represents the
-// optimistic result of a navigation, using both the current Cache Node tree and
-// data that was prefetched prior to navigation.
-//
-// At the moment we call this function, we haven't yet received the navigation
-// response from the server. It could send back something completely different
-// from the tree that was prefetched — due to rewrites, default routes, parallel
-// routes, etc.
-//
-// But in most cases, it will return the same tree that we prefetched, just with
-// the dynamic holes filled in. So we optimistically assume this will happen,
-// and accept that the real result could be arbitrarily different.
-//
-// We'll reuse anything that was already in the previous tree, since that's what
-// the server does.
-//
-// New segments (ones that don't appear in the old tree) are assigned an
-// unresolved promise. The data for these promises will be fulfilled later, when
-// the navigation response is received.
-//
-// The tree can be rendered immediately after it is created (that's why this is
-// a synchronous function). Any new trees that do not have prefetch data will
-// suspend during rendering, until the dynamic data streams in.
-//
-// Returns the tasks for the route tree and the head, each containing both the
-// updated Cache Node and a path to the pending subtrees that need to be
-// resolved by the navigation response.
-//
-// A return value of `null` means a full-page (MPA) navigation is required.
 export function startPPRNavigation(
   navigatedAt: number,
   oldUrl: URL,
@@ -265,61 +217,241 @@ export function startPPRNavigation(
   seedDynamicStaleAt: number,
   isSamePageNavigation: boolean,
   accumulation: NavigationRequestAccumulation,
-  // The segment cache map this navigation is bound to: a locked navigation's
-  // driving-task map, or the shared map. See `segmentCacheMap` in cache.ts.
   map: CacheMap<SegmentCacheEntry>,
-  // Instant Navigation Testing API only — restricts segment reads to shell
-  // entries. Always false outside the testing API. See navigation-testing-lock.
   restrictToShell: boolean,
-  // When freshness is CommitPrepared, the time the prepare phase started.
-  // Null for all other navigations.
   preparedAt: number | null
 ): RootNavigationTask | null {
-  const parentNeedsDynamicRequest = false
-  const parentRefreshState = null
-  const oldRootRefreshState: RefreshState = {
-    canonicalUrl: createHrefFromUrl(oldUrl),
-    renderedSearch: oldRenderedSearch as NormalizedSearch,
-  }
-  const tree = updateRenderTreeOnNavigation(
+  return buildNavigationRenderTree(
     navigatedAt,
-    oldRoot.tree,
-    newRoot.tree,
+    oldUrl,
+    oldRenderedSearch,
+    oldRoot,
+    newRoot,
     freshness,
     seedDynamicStaleAt,
     isSamePageNavigation,
-    parentNeedsDynamicRequest,
-    oldRootRefreshState,
-    parentRefreshState,
     accumulation,
     map,
     restrictToShell,
     preparedAt
   )
-  if (tree === null) {
-    // The route tree changed at or above the root layout. Perform a full-page
-    // navigation.
-    return null
+}
+
+function buildNavigationRenderTree(
+  navigatedAt: number,
+  oldUrl: URL | null,
+  oldRenderedSearch: string,
+  oldRoot: RootRouteTree<CacheNode> | null,
+  newRoot: RootRouteTree<RSCSegmentData | null>,
+  freshness: FreshnessPolicy,
+  seedDynamicStaleAt: number,
+  isSamePageNavigation: boolean,
+  accumulation: NavigationRequestAccumulation,
+  map: CacheMap<SegmentCacheEntry>,
+  restrictToShell: boolean,
+  preparedAt: number | null
+): RootNavigationTask | null {
+  const oldRootRefreshState: RefreshState | null =
+    oldUrl !== null
+      ? {
+          canonicalUrl: createHrefFromUrl(oldUrl),
+          renderedSearch: oldRenderedSearch as NormalizedSearch,
+        }
+      : null
+  const shouldRefreshDynamicData =
+    freshness === FreshnessPolicy.RefreshAll ||
+    freshness === FreshnessPolicy.HMRRefresh
+
+  function walk(
+    oldRenderTree: RouteTree<CacheNode> | null,
+    newRouteTree: RouteTree<RSCSegmentData | null>,
+    parentNeedsDynamicRequest: boolean,
+    parentRefreshState: RefreshState | null
+  ): NavigationTask | null {
+    if (
+      oldRenderTree !== null &&
+      !doesRouteStructureMatch(oldRenderTree, newRouteTree)
+    ) {
+      const newSegment = newRouteTree.segment
+      if (
+        ((newRouteTree.prefetchHints & PrefetchHint.IsRootLayoutOrAbove) !==
+          0 &&
+          isNavigatingToNewRootLayout(oldRenderTree, newRouteTree)) ||
+        newSegment === NOT_FOUND_SEGMENT_KEY ||
+        oldRenderTree.segment === NOT_FOUND_SEGMENT_KEY
+      ) {
+        return null
+      }
+      oldRenderTree = null
+      parentRefreshState = null
+    }
+
+    const newSlots = newRouteTree.slots
+    const isLeafSegment = newSlots === null
+    let newRenderTree: RouteTree<CacheNode>
+    let needsDynamicRequest: boolean
+    let paramsChange = ParamsChange.None
+    let refreshState: RefreshState | null = null
+
+    const makeSegment = (id: number) =>
+      createRenderTreeForSegment(
+        navigatedAt,
+        newRouteTree,
+        freshness,
+        seedDynamicStaleAt,
+        id,
+        map,
+        restrictToShell,
+        preparedAt
+      )
+
+    if (oldRenderTree === null) {
+      ;[newRenderTree, needsDynamicRequest] = makeSegment(
+        generateBFCacheId(freshness)
+      )
+      accumulateScrollRef(freshness, newRenderTree.data, accumulation)
+    } else {
+      paramsChange = compareParams(
+        oldRenderTree.varyPath,
+        newRouteTree.varyPath
+      )
+      if (paramsChange !== ParamsChange.None) {
+        const bfcacheId =
+          paramsChange === ParamsChange.PathParam
+            ? generateBFCacheId(freshness)
+            : oldRenderTree.data.bfcacheId
+        const oldCacheNode = oldRenderTree.data
+        const canReuseOnParamChange =
+          (freshness === FreshnessPolicy.Default ||
+            freshness === FreshnessPolicy.Prepare ||
+            freshness === FreshnessPolicy.CommitPrepared ||
+            freshness === FreshnessPolicy.Gesture) &&
+          !didReadChangedParam(
+            oldRenderTree.varyPath,
+            newRouteTree.varyPath,
+            oldCacheNode.varyParams
+          )
+        if (canReuseOnParamChange) {
+          const cacheNode = createCacheNode(
+            oldCacheNode.rsc,
+            oldCacheNode.prefetchRsc,
+            oldCacheNode.varyParams,
+            bfcacheId
+          )
+          if (freshness !== FreshnessPolicy.Gesture) {
+            writeToBFCache(
+              navigatedAt,
+              newRouteTree.varyPath,
+              cacheNode,
+              seedDynamicStaleAt
+            )
+          }
+          newRenderTree = createRenderTree(newRouteTree, cacheNode)
+          needsDynamicRequest = false
+        } else {
+          ;[newRenderTree, needsDynamicRequest] = makeSegment(bfcacheId)
+        }
+        if (isLeafSegment || paramsChange === ParamsChange.PathParam) {
+          accumulateScrollRef(freshness, newRenderTree.data, accumulation)
+        }
+      } else if (
+        shouldRefreshDynamicData ||
+        (isLeafSegment && isSamePageNavigation)
+      ) {
+        ;[newRenderTree, needsDynamicRequest] = makeSegment(
+          oldRenderTree.data.bfcacheId
+        )
+        newRenderTree.data.scrollRef = oldRenderTree.data.scrollRef
+      } else {
+        newRenderTree = createRenderTree(newRouteTree, oldRenderTree.data)
+        needsDynamicRequest = false
+      }
+
+      refreshState = newRouteTree.refreshState ?? parentRefreshState
+      newRenderTree.refreshState = refreshState
+      if (needsDynamicRequest && refreshState !== null) {
+        accumulateRefreshUrl(accumulation, refreshState)
+      }
+    }
+
+    const patchedRouterStateChildren: Record<string, FlightRouterState> = {}
+    const dynamicRequestTreeChildren: Record<string, FlightRouterState> = {}
+    let taskChildren: Map<string, NavigationTask> | null = null
+    let childNeedsDynamicRequest = false
+
+    if (newSlots !== null) {
+      const oldRenderTreeSlots = oldRenderTree?.slots ?? null
+      const newRenderTreeSlots = new Map<string, RouteTree<CacheNode>>()
+      newRenderTree.slots = newRenderTreeSlots
+      taskChildren = new Map()
+      for (let [parallelRouteKey, newRouteTreeChild] of newSlots) {
+        let oldRenderTreeChild: RouteTree<CacheNode> | null = null
+        if (oldRenderTree !== null) {
+          const found = oldRenderTreeSlots?.get(parallelRouteKey)
+          if (found === undefined) return null
+          oldRenderTreeChild = found
+          if (
+            freshness !== FreshnessPolicy.HistoryTraversal &&
+            newRouteTreeChild.segment === DEFAULT_SEGMENT_KEY &&
+            oldRenderTreeChild.segment !== DEFAULT_SEGMENT_KEY &&
+            paramsChange !== ParamsChange.PathParam
+          ) {
+            newRouteTreeChild = reuseActiveSegmentInDefaultSlot(
+              oldRootRefreshState!,
+              oldRenderTreeChild
+            )
+          }
+        }
+
+        const taskChild = walk(
+          oldRenderTreeChild,
+          newRouteTreeChild,
+          parentNeedsDynamicRequest || needsDynamicRequest,
+          refreshState
+        )
+        if (taskChild === null) return null
+
+        taskChildren.set(parallelRouteKey, taskChild)
+        newRenderTreeSlots.set(parallelRouteKey, taskChild.node)
+        const taskChildRoute = taskChild.route
+        patchedRouterStateChildren[parallelRouteKey] = taskChildRoute
+        if (taskChild.dynamicRequestTree !== null) {
+          childNeedsDynamicRequest = true
+          dynamicRequestTreeChildren[parallelRouteKey] =
+            taskChild.dynamicRequestTree
+        } else {
+          dynamicRequestTreeChildren[parallelRouteKey] = taskChildRoute
+        }
+      }
+    }
+
+    const newFlightRouterState = createRouterStateForSegment(
+      newRouteTree,
+      patchedRouterStateChildren,
+      refreshState
+    )
+
+    return createNavigationTask(
+      needsDynamicRequest
+        ? NavigationTaskStatus.Pending
+        : NavigationTaskStatus.Fulfilled,
+      newFlightRouterState,
+      newRenderTree,
+      createDynamicRequestTree(
+        newFlightRouterState,
+        dynamicRequestTreeChildren,
+        needsDynamicRequest,
+        childNeedsDynamicRequest,
+        parentNeedsDynamicRequest
+      ),
+      taskChildren
+    )
   }
-  const head = updateRenderTreeOnNavigation(
-    navigatedAt,
-    oldRoot.head,
-    newRoot.head,
-    freshness,
-    seedDynamicStaleAt,
-    isSamePageNavigation,
-    parentNeedsDynamicRequest,
-    oldRootRefreshState,
-    parentRefreshState,
-    accumulation,
-    map,
-    restrictToShell,
-    preparedAt
-  )
-  if (head === null) {
-    // Unreachable: a one-node tree has no root layout to change and no slots.
-    return null
-  }
+
+  const tree = walk(oldRoot?.tree ?? null, newRoot.tree, false, null)
+  if (tree === null) return null
+  const head = walk(oldRoot?.head ?? null, newRoot.head, false, null)
+  if (head === null) return null
   return createRootNavigationTask(tree, head)
 }
 
@@ -340,392 +472,6 @@ function createNavigationTask(
   }
 }
 
-function updateRenderTreeOnNavigation(
-  navigatedAt: number,
-  oldRenderTree: RouteTree<CacheNode>,
-  newRouteTree: RouteTree<RSCSegmentData | null>,
-  freshness: FreshnessPolicy,
-  seedDynamicStaleAt: number,
-  isSamePageNavigation: boolean,
-  parentNeedsDynamicRequest: boolean,
-  oldRootRefreshState: RefreshState,
-  parentRefreshState: RefreshState | null,
-  accumulation: NavigationRequestAccumulation,
-  map: CacheMap<SegmentCacheEntry>,
-  // Instant Navigation Testing API only — restricts segment reads to shell
-  // entries. Always false outside the testing API. See navigation-testing-lock.
-  restrictToShell: boolean,
-  // When freshness is CommitPrepared, the time the prepare phase started.
-  // Null for all other navigations.
-  preparedAt: number | null
-): NavigationTask | null {
-  // Check if the route structure changed. If only the params changed, that's
-  // handled further down.
-  const newSegment = newRouteTree.segment
-  if (!doesRouteStructureMatch(oldRenderTree, newRouteTree)) {
-    // This segment does not match the previous route. We're now entering the
-    // new part of the target route. Switch to the "create" path.
-    if (
-      // Check if the route tree changed before we reached a layout. (The
-      // highest-level layout in a route tree is referred to as the "root"
-      // layout.) This could mean that we're navigating between two different
-      // root layouts. When this happens, we perform a full-page (MPA-style)
-      // navigation.
-      //
-      // However, the algorithm for deciding where to start rendering a route
-      // (i.e. the one performed in order to reach this function) is stricter
-      // than the one used to detect a change in the root layout. So just
-      // because we're re-rendering a segment outside of the root layout does
-      // not mean we should trigger a full-page navigation.
-      //
-      // Specifically, we handle dynamic parameters differently: two segments
-      // are considered the same even if their parameter values are different.
-      //
-      // Refer to isNavigatingToNewRootLayout for details.
-      //
-      // Note that we only have to perform this extra traversal if this changed
-      // segment is still at or above the root layout (IsRootLayoutOrAbove);
-      // once we've descended past the root layout, a segment change can't alter
-      // the root layout. We also only need to compare the subtree that is not
-      // shared. In the common case, this branch is skipped completely.
-      ((newRouteTree.prefetchHints & PrefetchHint.IsRootLayoutOrAbove) !== 0 &&
-        isNavigatingToNewRootLayout(oldRenderTree, newRouteTree)) ||
-      // The global Not Found route (app/global-not-found.tsx) is a special
-      // case, because it acts like a root layout, but in the router tree, it
-      // is rendered in the same position as app/layout.tsx.
-      //
-      // Any navigation to or from the global Not Found route should trigger a
-      // full-page navigation.
-      //
-      // TODO: We should probably model this by changing the key of the root
-      // segment when this happens. Then the root layout check would work
-      // as expected, without a special case.
-      newSegment === NOT_FOUND_SEGMENT_KEY ||
-      oldRenderTree.segment === NOT_FOUND_SEGMENT_KEY
-    ) {
-      return null
-    }
-    return createRenderTreeOnNavigation(
-      navigatedAt,
-      newRouteTree,
-      freshness,
-      seedDynamicStaleAt,
-      parentNeedsDynamicRequest,
-      accumulation,
-      map,
-      restrictToShell,
-      preparedAt
-    )
-  }
-
-  const newSlots = newRouteTree.slots
-
-  const shouldRefreshDynamicData =
-    freshness === FreshnessPolicy.RefreshAll ||
-    freshness === FreshnessPolicy.HMRRefresh
-
-  const isLeafSegment = newSlots === null
-
-  // Get the data for this segment. Since it was part of the previous route,
-  // usually we just reuse the data from the old render tree. If the params
-  // changed, or during a refresh or revalidation, consult the prefetch cache
-  // or response seed instead.
-  let newRenderTree: RouteTree<CacheNode>
-  let needsDynamicRequest: boolean
-  const paramsChange = compareParams(
-    oldRenderTree.varyPath,
-    newRouteTree.varyPath
-  )
-  if (paramsChange !== ParamsChange.None) {
-    // Path params are part of LayoutRouter's React key, so changing one
-    // remounts this segment and everything below it. Generate a new bfcacheId
-    // to match. Search params aren't part of the key, so a page whose search
-    // params changed keeps its existing id.
-    let bfcacheId: number
-    if (paramsChange === ParamsChange.PathParam) {
-      bfcacheId = generateBFCacheId(freshness)
-    } else {
-      bfcacheId = oldRenderTree.data.bfcacheId
-    }
-    switch (freshness) {
-      case FreshnessPolicy.Default:
-      case FreshnessPolicy.Prepare:
-      case FreshnessPolicy.CommitPrepared:
-      case FreshnessPolicy.Gesture: {
-        // If the existing data didn't read any of the params that changed, we
-        // can keep using it. Refreshes always fetch new data, and back/forward
-        // navigations restore the entry from the BFCache instead.
-        const oldCacheNode = oldRenderTree.data
-        if (
-          !didReadChangedParam(
-            oldRenderTree.varyPath,
-            newRouteTree.varyPath,
-            oldCacheNode.varyParams
-          )
-        ) {
-          const cacheNode = createCacheNode(
-            oldCacheNode.rsc,
-            oldCacheNode.prefetchRsc,
-            oldCacheNode.varyParams,
-            bfcacheId
-          )
-          if (freshness !== FreshnessPolicy.Gesture) {
-            writeToBFCache(
-              navigatedAt,
-              newRouteTree.varyPath,
-              cacheNode,
-              seedDynamicStaleAt
-            )
-          }
-          newRenderTree = createRenderTree(newRouteTree, cacheNode)
-          needsDynamicRequest = false
-          break
-        }
-        // Intentional fallthrough
-      }
-      case FreshnessPolicy.Hydration:
-      case FreshnessPolicy.HistoryTraversal:
-      case FreshnessPolicy.RefreshAll:
-      case FreshnessPolicy.HMRRefresh: {
-        const result = createRenderTreeForSegment(
-          navigatedAt,
-          newRouteTree,
-          freshness,
-          seedDynamicStaleAt,
-          bfcacheId,
-          map,
-          restrictToShell,
-          preparedAt
-        )
-        newRenderTree = result.node
-        needsDynamicRequest = result.needsDynamicRequest
-        break
-      }
-    }
-
-    // A param change mostly acts the same as a refresh, except it does
-    // trigger a scroll. A path param change remounts the segment, so it's a
-    // scroll target even if it's not a leaf. A search param change only
-    // affects the page.
-    if (isLeafSegment || paramsChange === ParamsChange.PathParam) {
-      accumulateScrollRef(freshness, newRenderTree.data, accumulation)
-    }
-  } else if (
-    shouldRefreshDynamicData ||
-    // During a same-page navigation, we always refetch the page segments
-    (isLeafSegment && isSamePageNavigation)
-  ) {
-    // This is a refresh of an existing segment. Ignore the existing render
-    // tree and create a new one.
-    const result = createRenderTreeForSegment(
-      navigatedAt,
-      newRouteTree,
-      freshness,
-      seedDynamicStaleAt,
-      // Refreshing data preserves the identity of the active segment.
-      oldRenderTree.data.bfcacheId,
-      map,
-      restrictToShell,
-      preparedAt
-    )
-    newRenderTree = result.node
-    needsDynamicRequest = result.needsDynamicRequest
-
-    // Carry forward the old node's scrollRef. This preserves scroll intent
-    // when a prior navigation's render tree is replaced by a refresh before
-    // the scroll handler has had a chance to fire — e.g. when router.push()
-    // and router.refresh() are called in the same startTransition batch.
-    newRenderTree.data.scrollRef = oldRenderTree.data.scrollRef
-  } else {
-    // This segment appears in both the old and new routes. Reuse the existing
-    // data without triggering a request.
-    // TODO: Consider adding a fast path where if this segment is unchanged and
-    // all of its children are unchanged, we return the exact same RenderTree
-    // object. Reusing the exact previous object gives React more of a chance to
-    // bail out of rendering.
-    newRenderTree = createRenderTree(newRouteTree, oldRenderTree.data)
-    needsDynamicRequest = false
-  }
-
-  // During a refresh navigation, there's a special case that happens when
-  // entering a "default" slot. The default slot may not be part of the
-  // current route; it may have been reused from an older route. If so,
-  // we need to fetch its data from the old route's URL rather than current
-  // route's URL. Keep track of this as we traverse the tree.
-  const maybeRefreshState = newRouteTree.refreshState
-  const refreshState =
-    maybeRefreshState !== undefined && maybeRefreshState !== null
-      ? // This segment is not present in the current route. Track its
-        // refresh URL as we continue traversing the tree.
-        maybeRefreshState
-      : // Inherit the refresh URL from the parent.
-        parentRefreshState
-  newRenderTree.refreshState = refreshState
-
-  // If this segment itself needs to fetch new data from the server, then by
-  // definition it is being refreshed. Track its refresh URL so we know which
-  // URL to request the data from.
-  if (needsDynamicRequest && refreshState !== null) {
-    accumulateRefreshUrl(accumulation, refreshState)
-  }
-
-  // As we diff the trees, we may sometimes modify (copy-on-write, not mutate)
-  // the Route Tree that was returned by the server — for example, in the case
-  // of default parallel routes, we preserve the currently active segment. To
-  // avoid mutating the original tree, we clone the router state children along
-  // the return path.
-  let patchedRouterStateChildren: {
-    [parallelRouteKey: string]: FlightRouterState
-  } = {}
-  let taskChildren = null
-
-  // Most navigations require a request to fetch additional data from the
-  // server, either because the data was not already prefetched, or because the
-  // target route contains dynamic data that cannot be prefetched.
-  //
-  // However, if the target route is fully static, and it's already completely
-  // loaded into the segment cache, then we can skip the server request.
-  //
-  // This starts off as `false`, and is set to `true` if any of the child
-  // routes requires a dynamic request.
-  let childNeedsDynamicRequest = false
-  // As we traverse the children, we'll construct a FlightRouterState that can
-  // be sent to the server to request the dynamic data. If it turns out that
-  // nothing in the subtree is dynamic (i.e. childNeedsDynamicRequest is false
-  // at the end), then this will be discarded.
-  // TODO: We can probably optimize the format of this data structure to only
-  // include paths that are dynamic. Instead of reusing the
-  // FlightRouterState type.
-  let dynamicRequestTreeChildren: {
-    [parallelRouteKey: string]: FlightRouterState
-  } = {}
-
-  if (newSlots !== null) {
-    const oldRenderTreeSlots = oldRenderTree.slots
-
-    const newRenderTreeSlots = new Map<string, RouteTree<CacheNode>>()
-    newRenderTree.slots = newRenderTreeSlots
-    taskChildren = new Map()
-    for (let [parallelRouteKey, newRouteTreeChild] of newSlots) {
-      const oldRenderTreeChild = oldRenderTreeSlots?.get(parallelRouteKey)
-      if (oldRenderTreeChild === undefined) {
-        // This should never happen, but if it does, it suggests a malformed
-        // server response. Trigger a full-page navigation.
-        return null
-      }
-
-      const oldSegmentChild = oldRenderTreeChild.segment
-      const newSegmentChild = newRouteTreeChild.segment
-      if (
-        // Skip this branch during a history traversal. We restore the tree that
-        // was stashed in the history entry as-is.
-        freshness !== FreshnessPolicy.HistoryTraversal &&
-        newSegmentChild === DEFAULT_SEGMENT_KEY &&
-        oldSegmentChild !== DEFAULT_SEGMENT_KEY &&
-        // The active segment was rendered with this layout's params. If a
-        // path param changed, we can't keep it. Use the default segment from
-        // the server instead.
-        paramsChange !== ParamsChange.PathParam
-      ) {
-        // This is a "default" segment. These are never sent by the server during
-        // a soft navigation; instead, the client reuses whatever segment was
-        // already active in that slot on the previous route.
-        newRouteTreeChild = reuseActiveSegmentInDefaultSlot(
-          oldRootRefreshState,
-          oldRenderTreeChild
-        )
-      }
-
-      const taskChild = updateRenderTreeOnNavigation(
-        navigatedAt,
-        oldRenderTreeChild,
-        newRouteTreeChild,
-        freshness,
-        seedDynamicStaleAt,
-        isSamePageNavigation,
-        parentNeedsDynamicRequest || needsDynamicRequest,
-        oldRootRefreshState,
-        refreshState,
-        accumulation,
-        map,
-        restrictToShell,
-        preparedAt
-      )
-
-      if (taskChild === null) {
-        // One of the child tasks discovered a change to the root layout.
-        // Immediately unwind from this recursive traversal. This will trigger a
-        // full-page navigation.
-        return null
-      }
-
-      // Recursively propagate up the child tasks.
-      taskChildren.set(parallelRouteKey, taskChild)
-      newRenderTreeSlots.set(parallelRouteKey, taskChild.node)
-
-      // The child tree's route state may be different from the prefetched
-      // route sent by the server. We need to clone it as we traverse back up
-      // the tree.
-      const taskChildRoute = taskChild.route
-      patchedRouterStateChildren[parallelRouteKey] = taskChildRoute
-
-      const dynamicRequestTreeChild = taskChild.dynamicRequestTree
-      if (dynamicRequestTreeChild !== null) {
-        // Something in the child tree is dynamic.
-        childNeedsDynamicRequest = true
-        dynamicRequestTreeChildren[parallelRouteKey] = dynamicRequestTreeChild
-      } else {
-        dynamicRequestTreeChildren[parallelRouteKey] = taskChildRoute
-      }
-    }
-  }
-
-  const newFlightRouterState = createRouterStateForSegment(
-    newRouteTree,
-    patchedRouterStateChildren,
-    refreshState
-  )
-
-  return createNavigationTask(
-    needsDynamicRequest
-      ? NavigationTaskStatus.Pending
-      : NavigationTaskStatus.Fulfilled,
-    newFlightRouterState,
-    newRenderTree,
-    createDynamicRequestTree(
-      newFlightRouterState,
-      dynamicRequestTreeChildren,
-      needsDynamicRequest,
-      childNeedsDynamicRequest,
-      parentNeedsDynamicRequest
-    ),
-    taskChildren
-  )
-}
-
-/**
- * Assigns a ScrollRef to a new CacheNode so the scroll handler knows to
- * scroll to it after navigation. All new segments in the same navigation
- * share the same ScrollRef — the first segment to scroll consumes it,
- * preventing others from also scrolling.
- *
- * Scroll handlers fire in layout effect order (children first), so when the
- * whole route commits at once, the page wins. When a loading boundary
- * suspends the page, the page's handler hasn't mounted yet; the nearest new
- * ancestor scrolls instead, bringing the loading fallback into view. The
- * topmost new segment's handler always renders outside the loading boundary
- * that wraps it, so some handler can always scroll immediately.
- *
- * Called for newly entered segments, for segments whose path params changed,
- * and for pages whose search params changed (even if their data was
- * reused). Refreshes keep the existing scroll ref.
- *
- * Skipped during hydration (initial render should not scroll) and
- * history traversal (scroll restoration is handled separately).
- *
- * The head passes through here as a leaf too; its `scrollRef` is never read
- * (only LayoutRouter reads one), and the page leaf sets the same shared ref.
- */
 function accumulateScrollRef(
   freshness: FreshnessPolicy,
   cacheNode: CacheNode,
@@ -744,164 +490,12 @@ function accumulateScrollRef(
   }
 }
 
-function createRenderTreeOnNavigation(
-  navigatedAt: number,
-  newRouteTree: RouteTree<RSCSegmentData | null>,
-  freshness: FreshnessPolicy,
-  seedDynamicStaleAt: number,
-  parentNeedsDynamicRequest: boolean,
-  accumulation: NavigationRequestAccumulation,
-  map: CacheMap<SegmentCacheEntry>,
-  // Instant Navigation Testing API only — restricts segment reads to shell
-  // entries. Always false outside the testing API. See navigation-testing-lock.
-  restrictToShell: boolean,
-  // When freshness is CommitPrepared, the time the prepare phase started.
-  // Null for all other navigations.
-  preparedAt: number | null
-): NavigationTask {
-  // Same traversal as updateRenderTreeOnNavigation, but simpler. We switch to this
-  // path once we reach the part of the tree that was not in the previous route.
-  // We don't need to diff against the old tree, we just need to create a new
-  // one. We also don't need to worry about any refresh-related logic.
-  //
-  // For the most part, this is a subset of updateRenderTreeOnNavigation, so any
-  // change that happens in this function likely needs to be applied to that
-  // one, too. However there are some places where the behavior intentionally
-  // diverges, which is why we keep them separate.
-
-  const newSlots = newRouteTree.slots
-
-  const result = createRenderTreeForSegment(
-    navigatedAt,
-    newRouteTree,
-    freshness,
-    seedDynamicStaleAt,
-    // This segment was not part of the previous route, so mint a fresh
-    // bfcacheId.
-    generateBFCacheId(freshness),
-    map,
-    restrictToShell,
-    preparedAt
-  )
-  const newRenderTree = result.node
-  const needsDynamicRequest = result.needsDynamicRequest
-
-  accumulateScrollRef(freshness, newRenderTree.data, accumulation)
-
-  let patchedRouterStateChildren: {
-    [parallelRouteKey: string]: FlightRouterState
-  } = {}
-  let taskChildren = null
-
-  let childNeedsDynamicRequest = false
-  let dynamicRequestTreeChildren: {
-    [parallelRouteKey: string]: FlightRouterState
-  } = {}
-
-  if (newSlots !== null) {
-    const newRenderTreeSlots = new Map<string, RouteTree<CacheNode>>()
-    newRenderTree.slots = newRenderTreeSlots
-    taskChildren = new Map()
-    for (const [parallelRouteKey, newRouteTreeChild] of newSlots) {
-      const taskChild = createRenderTreeOnNavigation(
-        navigatedAt,
-        newRouteTreeChild,
-        freshness,
-        seedDynamicStaleAt,
-        parentNeedsDynamicRequest || needsDynamicRequest,
-        accumulation,
-        map,
-        restrictToShell,
-        preparedAt
-      )
-
-      taskChildren.set(parallelRouteKey, taskChild)
-      newRenderTreeSlots.set(parallelRouteKey, taskChild.node)
-
-      const taskChildRoute = taskChild.route
-      patchedRouterStateChildren[parallelRouteKey] = taskChildRoute
-
-      const dynamicRequestTreeChild = taskChild.dynamicRequestTree
-      if (dynamicRequestTreeChild !== null) {
-        childNeedsDynamicRequest = true
-        dynamicRequestTreeChildren[parallelRouteKey] = dynamicRequestTreeChild
-      } else {
-        dynamicRequestTreeChildren[parallelRouteKey] = taskChildRoute
-      }
-    }
-  }
-
-  // This route is not part of the current tree, so there's no reason to
-  // track the refresh URL.
-  const refreshState = null
-  const newFlightRouterState = createRouterStateForSegment(
-    newRouteTree,
-    patchedRouterStateChildren,
-    refreshState
-  )
-
-  return createNavigationTask(
-    needsDynamicRequest
-      ? NavigationTaskStatus.Pending
-      : NavigationTaskStatus.Fulfilled,
-    newFlightRouterState,
-    newRenderTree,
-    createDynamicRequestTree(
-      newFlightRouterState,
-      dynamicRequestTreeChildren,
-      needsDynamicRequest,
-      childNeedsDynamicRequest,
-      parentNeedsDynamicRequest
-    ),
-    taskChildren
-  )
-}
-
-// Converts a route tree node into the router state the client sends back to
-// the server. Page nodes carry their rendered search in its own slot.
-function createRouterStateForSegment(
-  routeTree: RouteTree<RSCSegmentData | null>,
-  children: { [parallelRouteKey: string]: FlightRouterState },
-  refreshState: RefreshState | null
-): FlightRouterState {
-  const routerState: FlightRouterState = [
-    routeTree.segment,
-    children,
-    refreshState !== null
-      ? [refreshState.canonicalUrl, refreshState.renderedSearch]
-      : null,
-    null,
-    routeTree.prefetchHints,
-  ]
-  if (routeTree.segment === PAGE_SEGMENT_KEY) {
-    const renderedSearch = getRenderedSearchFromVaryPath(routeTree.varyPath)
-    if (renderedSearch !== null) {
-      routerState[5] = renderedSearch
-    }
-  }
-  return routerState
-}
-
 function patchRouterStateWithNewChildren(
   baseRouterState: FlightRouterState,
   newChildren: { [parallelRouteKey: string]: FlightRouterState }
 ): FlightRouterState {
-  const clone: FlightRouterState = [baseRouterState[0], newChildren]
-  // Based on equivalent logic in apply-router-state-patch-to-tree, but should
-  // confirm whether we need to copy all of these fields. Not sure the server
-  // ever sends, e.g. the refetch marker.
-  if (2 in baseRouterState) {
-    clone[2] = baseRouterState[2]
-  }
-  if (3 in baseRouterState) {
-    clone[3] = baseRouterState[3]
-  }
-  if (4 in baseRouterState) {
-    clone[4] = baseRouterState[4]
-  }
-  if (5 in baseRouterState) {
-    clone[5] = baseRouterState[5]
-  }
+  const clone = baseRouterState.slice() as FlightRouterState
+  clone[1] = newChildren
   return clone
 }
 
@@ -912,31 +506,15 @@ function createDynamicRequestTree(
   childNeedsDynamicRequest: boolean,
   parentNeedsDynamicRequest: boolean
 ): FlightRouterState | null {
-  // Create a FlightRouterState that instructs the server how to render the
-  // requested segment.
-  //
-  // Or, if neither this segment nor any of the children require a new data,
-  // then we return `null` to skip the request.
-  let dynamicRequestTree: FlightRouterState | null = null
-  if (needsDynamicRequest) {
-    dynamicRequestTree = patchRouterStateWithNewChildren(
-      newRouterState,
-      dynamicRequestTreeChildren
-    )
-    // The "refetch" marker is set on the top-most segment that requires new
-    // data. We can omit it if a parent was already marked.
-    if (!parentNeedsDynamicRequest) {
-      dynamicRequestTree[3] = 'refetch'
-    }
-  } else if (childNeedsDynamicRequest) {
-    // This segment does not request new data, but at least one of its
-    // children does.
-    dynamicRequestTree = patchRouterStateWithNewChildren(
-      newRouterState,
-      dynamicRequestTreeChildren
-    )
-  } else {
-    dynamicRequestTree = null
+  if (!needsDynamicRequest && !childNeedsDynamicRequest) {
+    return null
+  }
+  const dynamicRequestTree = patchRouterStateWithNewChildren(
+    newRouterState,
+    dynamicRequestTreeChildren
+  )
+  if (needsDynamicRequest && !parentNeedsDynamicRequest) {
+    dynamicRequestTree[3] = 'refetch'
   }
   return dynamicRequestTree
 }
@@ -945,22 +523,11 @@ function accumulateRefreshUrl(
   accumulation: NavigationRequestAccumulation,
   refreshState: RefreshState
 ) {
-  // This is a refresh navigation, and we're inside a "default" slot that's
-  // not part of the current route; it was reused from an older route. In
-  // order to get fresh data for this reused route, we need to issue a
-  // separate request using the old route's URL.
-  //
-  // Track these extra URLs in the accumulated result. Later, we'll construct
-  // an appropriate request for each unique URL in the final set. The reason
-  // we don't do it immediately here is so we can deduplicate multiple
-  // instances of the same URL into a single request. See
-  // listenForDynamicRequest for more details.
   const refreshUrl = refreshState.canonicalUrl
-  const separateRefreshUrls = accumulation.separateRefreshUrls
-  if (separateRefreshUrls === null) {
+  if (accumulation.separateRefreshUrls === null) {
     accumulation.separateRefreshUrls = new Set([refreshUrl])
   } else {
-    separateRefreshUrls.add(refreshUrl)
+    accumulation.separateRefreshUrls.add(refreshUrl)
   }
 }
 
@@ -968,50 +535,13 @@ function reuseActiveSegmentInDefaultSlot(
   oldRootRefreshState: RefreshState,
   oldRenderTree: RouteTree<CacheNode>
 ): RouteTree<RSCSegmentData | null> {
-  // This is a "default" segment. These are never sent by the server during a
-  // soft navigation; instead, the client reuses whatever segment was already
-  // active in that slot on the previous route. This means if we later need to
-  // refresh the segment, it will have to be refetched from the previous route's
-  // URL. We store the refresh context on the active render tree.
-
-  let reusedUrl: string
-  let reusedRenderedSearch: NormalizedSearch
-  const oldRefreshState = oldRenderTree.refreshState
-  if (oldRefreshState !== null) {
-    // This segment was already reused from an even older route. Keep its
-    // existing URL and refresh state.
-    reusedUrl = oldRefreshState.canonicalUrl
-    reusedRenderedSearch = oldRefreshState.renderedSearch
-  } else {
-    // Since this route didn't already have a refresh state, it must have been
-    // reachable from the root of the old route. So we use the refresh state
-    // that represents the old route.
-    reusedUrl = oldRootRefreshState.canonicalUrl
-    reusedRenderedSearch = oldRootRefreshState.renderedSearch
-  }
-
+  const source = oldRenderTree.refreshState ?? oldRootRefreshState
   const reusedRouteTree = rebaseInactiveRouteTree(oldRenderTree)
   reusedRouteTree.refreshState = {
-    canonicalUrl: reusedUrl,
-    renderedSearch: reusedRenderedSearch,
+    canonicalUrl: source.canonicalUrl,
+    renderedSearch: source.renderedSearch,
   }
   return reusedRouteTree
-}
-
-function createRenderTree(
-  routeTree: RouteTree<RSCSegmentData | null>,
-  cacheNode: CacheNode
-): RouteTree<CacheNode> {
-  return {
-    requestKey: routeTree.requestKey,
-    segment: routeTree.segment,
-    shellVaryPath: routeTree.shellVaryPath,
-    refreshState: null,
-    data: cacheNode,
-    varyPath: routeTree.varyPath,
-    slots: null,
-    prefetchHints: routeTree.prefetchHints,
-  }
 }
 
 function createRenderTreeForSegment(
@@ -1029,34 +559,17 @@ function createRenderTreeForSegment(
   // When freshness is CommitPrepared, the time the prepare phase started.
   // Null for all other navigations.
   preparedAt: number | null
-): { node: RouteTree<CacheNode>; needsDynamicRequest: boolean } {
-  // Construct an owned render tree using data from the BFCache, the client's
-  // Segment Cache, or seeded from a server response.
-  //
-  // If there's a cache miss, or if we only have a partial hit, we'll render
-  // the partial state immediately, and spawn a request to the server to fill
-  // in the missing data.
-  //
-  // If the segment is fully cached on the client already, we can omit this
-  // segment from the server request.
-  //
-  // If we already have a dynamic data response associated with this navigation,
-  // as in the case of a Server Action-initiated redirect or refresh, we may
-  // also be able to use that data without spawning a new request. (This is
-  // referred to as the "seed" data.)
-
+): [RouteTree<CacheNode>, boolean] {
   const seedData = tree.data
   const seedRsc = seedData !== null ? seedData.rsc : null
   const seedVaryParams = seedData !== null ? seedData.varyParams : null
 
-  // During certain kinds of navigations, we may be able to render from
-  // the BFCache.
   const makeBFCacheHit = (
     entry: BFCacheEntry,
     id: number,
     dropIfResolved: boolean
-  ) => ({
-    node: createRenderTree(
+  ): [RouteTree<CacheNode>, boolean] => [
+    createRenderTree(
       tree,
       createCacheNode(
         entry.rsc,
@@ -1067,8 +580,8 @@ function createRenderTreeForSegment(
         id
       )
     ),
-    needsDynamicRequest: false,
-  })
+    false,
+  ]
 
   if (freshness === FreshnessPolicy.Hydration) {
     // This is not related to the BFCache but it is a special case.
@@ -1089,10 +602,7 @@ function createRenderTreeForSegment(
     // case in updateRenderTreeOnNavigation.
     const cacheNode = createCacheNode(seedRsc, null, seedVaryParams, bfcacheId)
     writeToBFCache(now, tree.varyPath, cacheNode, dynamicStaleAt)
-    return {
-      node: createRenderTree(tree, cacheNode),
-      needsDynamicRequest: false,
-    }
+    return [createRenderTree(tree, cacheNode), false]
   }
 
   if (freshness === FreshnessPolicy.HistoryTraversal) {
@@ -1219,103 +729,26 @@ function createRenderTreeForSegment(
   // Now combine the cached data with the seed data to determine what we can
   // render immediately, versus what needs to stream in later.
 
-  // A partial state to show immediately while we wait for the final data to
-  // arrive. If `rsc` is already a complete value (not partial), or if we
-  // don't have any useful partial state, this will be `null`.
-  let prefetchRsc: React.ReactNode | null
-  // The final, resolved segment data. If the data is missing, this will be a
-  // promise that resolves to the eventual data. A resolved value of `null`
-  // means the data failed to load; the LayoutRouter will suspend indefinitely
-  // until the router updates again (refer to finishNavigationTask).
-  let rsc: React.ReactNode | null
-  // The source of the params `rsc` depends on. A server response or a
-  // fulfilled segment cache entry carries one; a deferred `rsc` gets its
-  // source when the response arrives (finishPendingCacheNode).
-  let varyParams: VaryParams | null
-  let doesSegmentNeedDynamicRequest: boolean
+  const prefetchRsc = isCachedRscPartial ? cachedRsc : null
+  const rsc = isCachedRscPartial ? (seedRsc ?? createDeferredRsc()) : cachedRsc
+  const varyParams = isCachedRscPartial
+    ? seedRsc !== null
+      ? seedVaryParams
+      : null
+    : cachedVaryParams
+  const doesSegmentNeedDynamicRequest = seedRsc === null && isCachedRscPartial
 
-  if (seedRsc !== null) {
-    // We already have a dynamic server response for this segment.
-    if (isCachedRscPartial) {
-      // The seed data may still be streaming in, so it's worth showing the
-      // partial cached state in the meantime.
-      prefetchRsc = cachedRsc
-      rsc = seedRsc
-      varyParams = seedVaryParams
-    } else {
-      // We already have a completely cached segment. Ignore the seed data,
-      // which may still be streaming in. This shouldn't happen in the normal
-      // case because the client will inform the server which segments are
-      // already fully cached, and the server will skip rendering them.
-      prefetchRsc = null
-      rsc = cachedRsc
-      varyParams = cachedVaryParams
-    }
-    doesSegmentNeedDynamicRequest = false
-  } else {
-    if (isCachedRscPartial) {
-      // The cached data contains dynamic holes, or it's missing entirely. We'll
-      // show the partial state immediately (if available), and stream in the
-      // final data.
-      //
-      // Create a pending promise that we can later write to when the
-      // data arrives from the server.
-      prefetchRsc = cachedRsc
-      rsc = createDeferredRsc()
-      varyParams = null
-    } else {
-      // The data is fully cached.
-      prefetchRsc = null
-      rsc = cachedRsc
-      varyParams = cachedVaryParams
-    }
-    doesSegmentNeedDynamicRequest = isCachedRscPartial
-  }
-
-  // Now that we're creating a new segment, write its data to the BFCache. A
-  // subsequent back/forward navigation will reuse this same data, until or
-  // unless it's cleared by a refresh/revalidation.
-  //
-  // Skip BFCache writes for optimistic navigations since they are transient
-  // and will be replaced by the canonical navigation.
   const cacheNode = createCacheNode(rsc, prefetchRsc, varyParams, bfcacheId)
   if (freshness !== FreshnessPolicy.Gesture) {
     writeToBFCache(now, tree.varyPath, cacheNode, dynamicStaleAt)
   }
 
-  return {
-    node: createRenderTree(tree, cacheNode),
-    // TODO: We should store this field on the CacheNode itself. I think we can
-    // probably unify NavigationTask, CacheNode, and DeferredRsc into a
-    // single type. Or at least CacheNode and DeferredRsc.
-    needsDynamicRequest: doesSegmentNeedDynamicRequest,
-  }
+  return [createRenderTree(tree, cacheNode), doesSegmentNeedDynamicRequest]
 }
 
-// Whether the dynamic response for a BFCache entry was received. Technically,
-// this doesn't mean all the dynamic data has fully streamed in, only that
-// _some_ of it was received. But as a heuristic, we assume the rest will stream
-// in quickly, so it's better to skip the prefetch state than to flash back to
-// it.
 function didBFCacheEntryRscResolve(entry: BFCacheEntry): boolean {
   const rsc = entry.rsc
   return !isDeferredRsc(rsc) || rsc.status !== 'pending'
-}
-
-function createCacheNode(
-  rsc: React.ReactNode | null,
-  prefetchRsc: React.ReactNode | null,
-  varyParams: VaryParams | null,
-  bfcacheId: number,
-  scrollRef: ScrollRef | null = null
-): CacheNode {
-  return {
-    rsc,
-    prefetchRsc,
-    varyParams,
-    scrollRef,
-    bfcacheId,
-  }
 }
 
 // Globally-unique counter for fresh bfcacheIds. Incremented every time a new
@@ -1545,86 +978,24 @@ async function finishNavigationTask(
     return
   }
 
-  switch (exitStatus) {
-    case NavigationTaskExitStatus.Canceled: {
-      // This navigation was superseded and its request aborted. Its cache nodes
-      // may already be reused by the newer navigation, so leave them untouched
-      // for the newer request to fulfill. If the tree was abandoned entirely,
-      // it can be garbage collected along with its unresolved promises. We do
-      // not retry or hard-navigate.
-      return
-    }
-    case NavigationTaskExitStatus.Done: {
-      // The task has completely finished. There's no missing data. Exit.
-      previousNavigationDidMismatch = false
-      return
-    }
-    case NavigationTaskExitStatus.SoftRetry: {
-      // Some data failed to finish loading. Trigger a soft retry that re-fetches
-      // the tree's dynamic data.
-      // TODO: As an extra precaution against soft retry loops, consider
-      // tracking whether a navigation was itself triggered by a retry. If two
-      // happen in a row, fall back to a hard retry.
-      const isHardRetry = false
-      const primaryRequestResult = await primaryRequestPromise
-      dispatchRetryDueToTreeMismatch(
-        isHardRetry,
-        primaryRequestResult.url,
-        nextUrl,
-        primaryRequestResult.seed,
-        navigation,
-        routeCacheEntry,
-        navigateType,
-        FreshnessPolicy.RefreshAll
-      )
-      return
-    }
-    case NavigationTaskExitStatus.RedirectRetry: {
-      // The route matched, but the request was redirected, so we committed the
-      // wrong canonical URL. Re-resolve the route to invalidate the now-stale
-      // route cache and correct the URL — but reuse the data we already received
-      // (HistoryTraversal) instead of re-fetching it. See issue #95195.
-      const isHardRetry = false
-      const primaryRequestResult = await primaryRequestPromise
-      dispatchRetryDueToTreeMismatch(
-        isHardRetry,
-        primaryRequestResult.url,
-        nextUrl,
-        primaryRequestResult.seed,
-        navigation,
-        routeCacheEntry,
-        navigateType,
-        FreshnessPolicy.HistoryTraversal
-      )
-      return
-    }
-    case NavigationTaskExitStatus.HardRetry: {
-      // Some data failed to finish loading in a non-recoverable way, such as a
-      // network error. Trigger an MPA navigation.
-      //
-      // Hard navigating/refreshing is how we prevent an infinite retry loop
-      // caused by a network error — when the network fails, we fall back to the
-      // browser behavior for offline navigations. In the future, Next.js may
-      // introduce its own custom handling of offline navigations, but that
-      // doesn't exist yet.
-      const isHardRetry = true
-      const primaryRequestResult = await primaryRequestPromise
-      dispatchRetryDueToTreeMismatch(
-        isHardRetry,
-        primaryRequestResult.url,
-        nextUrl,
-        primaryRequestResult.seed,
-        navigation,
-        routeCacheEntry,
-        navigateType,
-        FreshnessPolicy.RefreshAll
-      )
-      return
-    }
-    default: {
-      return exitStatus satisfies never
-    }
+  if (exitStatus === NavigationTaskExitStatus.Canceled) return
+  if (exitStatus === NavigationTaskExitStatus.Done) {
+    previousNavigationDidMismatch = false
+    return
   }
+  const [, primaryUrl, primarySeed] = await primaryRequestPromise
+  dispatchRetryDueToTreeMismatch(
+    exitStatus === NavigationTaskExitStatus.HardRetry,
+    primaryUrl,
+    nextUrl,
+    primarySeed,
+    navigation,
+    routeCacheEntry,
+    navigateType,
+    exitStatus === NavigationTaskExitStatus.RedirectRetry
+      ? FreshnessPolicy.HistoryTraversal
+      : FreshnessPolicy.RefreshAll
+  )
 }
 
 function waitForRequestsToFinish(
@@ -1633,45 +1004,20 @@ function waitForRequestsToFinish(
     ReturnType<typeof fetchMissingDynamicData>
   > | null
 ) {
-  // Custom async combinator logic. This could be replaced by Promise.any but
-  // we don't assume that's available.
-  //
-  // Each promise resolves once the server responsds and the data is written
-  // into the render tree. Resolve the combined promise once all the
-  // requests finish.
-  //
-  // Or, resolve as soon as one of the requests fails, without waiting for the
-  // others to finish.
   return new Promise<NavigationTaskExitStatus>((resolve) => {
-    const onFulfill = (result: { exitStatus: NavigationTaskExitStatus }) => {
-      if (result.exitStatus === NavigationTaskExitStatus.Done) {
-        remainingCount--
-        if (remainingCount === 0) {
-          // All the requests finished successfully.
-          resolve(NavigationTaskExitStatus.Done)
-        }
+    const onFulfill = ([status]: [NavigationTaskExitStatus, URL, unknown]) => {
+      if (status === NavigationTaskExitStatus.Done) {
+        if (--remainingCount === 0) resolve(NavigationTaskExitStatus.Done)
       } else {
-        // One of the requests failed. Exit with a failing status.
-        // NOTE: It's possible for one of the requests to fail with SoftRetry
-        // and a later one to fail with HardRetry. In this case, we choose to
-        // retry immediately, rather than delay the retry until all the requests
-        // finish. If it fails again, we will hard retry on the next
-        // attempt, anyway.
-        resolve(result.exitStatus)
+        resolve(status)
       }
     }
-    // onReject shouldn't ever be called because fetchMissingDynamicData's
-    // entire body is wrapped in a try/catch. This is just defensive.
     const onReject = () => resolve(NavigationTaskExitStatus.HardRetry)
-
-    // Attach the listeners to the promises.
     let remainingCount = 1
     primaryRequestPromise.then(onFulfill, onReject)
     if (refreshRequestPromises !== null) {
       remainingCount += refreshRequestPromises.length
-      refreshRequestPromises.forEach((refreshRequestPromise) =>
-        refreshRequestPromise.then(onFulfill, onReject)
-      )
+      refreshRequestPromises.forEach((p) => p.then(onFulfill, onReject))
     }
   })
 }
@@ -1762,7 +1108,7 @@ function dispatchRetryDueToTreeMismatch(
       : 'replace'
 
   const retryAction: ServerPatchAction = {
-    type: ACTION_SERVER_PATCH,
+    type: RouterActionType.ServerPatch,
     previousTree: baseTree,
     url: retryUrl,
     nextUrl: retryNextUrl,
@@ -1785,11 +1131,7 @@ async function fetchMissingDynamicData(
   navigationLock: NavigationLock | null,
   map: CacheMap<SegmentCacheEntry>,
   signal: AbortSignal | undefined
-): Promise<{
-  exitStatus: NavigationTaskExitStatus
-  url: URL
-  seed: NavigationSeed | null
-}> {
+): Promise<[NavigationTaskExitStatus, URL, NavigationSeed | null]> {
   try {
     const result = await fetchServerResponse(url, {
       flightRouterState: dynamicRequestTree,
@@ -1798,37 +1140,25 @@ async function fetchMissingDynamicData(
       signal,
     })
     if (typeof result === 'string') {
-      // fetchServerResponse will return an href to indicate that the SPA
-      // navigation failed. For example, if the server triggered a hard
-      // redirect, or the fetch request errored. Initiate an MPA navigation
-      // to the given href.
-      return {
-        exitStatus: NavigationTaskExitStatus.HardRetry,
-        url: new URL(result, location.origin),
-        seed: null,
-      }
+      return [
+        NavigationTaskExitStatus.HardRetry,
+        new URL(result, location.origin),
+        null,
+      ]
     }
     const now = Date.now()
-
     const seed = createNavigationSeed(
       now,
       tree.route,
       result.transportData,
-      // Navigation responses stream in incrementally, so their vary params
-      // can't be drained here; they decode as null.
       null,
       result.isResponsePartial,
-      // Navigation responses always include the param values in the tree, so
-      // there's no pathname to parse them from (nor a need to).
       null,
       result.renderedSearch,
       null,
       result.dynamicStaleTime
     )
 
-    // If the navigation lock is active, wait for it to be released before
-    // writing the dynamic data. This allows tests to assert on the prefetched
-    // UI state.
     if (process.env.__NEXT_EXPOSE_TESTING_API && navigationLock !== null) {
       await navigationLock
     }
@@ -1842,16 +1172,10 @@ async function fetchMissingDynamicData(
         dynamicRequestTree,
         result.renderedSearch,
         map
-      ).catch(() => {
-        // The cache write failed. Not fatal — the navigation completed
-        // normally, we just won't write into the cache.
-      })
+      ).catch(() => {})
     }
 
-    // result.dynamicStaleTime is in seconds (from the server's `d` field).
-    // Convert to an absolute timestamp using the centralized helper.
     const dynamicStaleAt = computeDynamicStaleAt(now, result.dynamicStaleTime)
-
     const didReceiveUnknownParallelRoute = writeDynamicDataIntoNavigationTask(
       tree,
       seed.root.tree,
@@ -1871,22 +1195,6 @@ async function fetchMissingDynamicData(
     }
 
     const resolvedUrl = new URL(result.canonicalUrl, location.origin)
-
-    // Decide whether the navigation needs to be retried.
-    //
-    // - A tree mismatch (unknown parallel route) means the data is incomplete,
-    //   so we soft-retry and re-fetch the whole tree.
-    // - Otherwise, the navigation committed the canonical URL from the route
-    //   cache entry it used (a prediction or prefetch). If the request resolved
-    //   to a *different* canonical URL — e.g. a middleware/proxy redirect the
-    //   prediction didn't account for — then the committed URL is wrong and the
-    //   route cache it came from is no longer reliable (the redirect implies a
-    //   server change the prediction couldn't know about, like logging in or
-    //   out). We re-resolve the route to invalidate the stale cache and correct
-    //   the browser URL, reusing the data we just received rather than
-    //   re-fetching it. When the entry already reflects the redirect (e.g. a
-    //   prefetch that followed it), the committed URL matches and no retry is
-    //   needed. See issue #95195.
     let didCommitWrongUrl = false
     if (routeCacheEntry !== null) {
       const committedUrl = new URL(
@@ -1898,37 +1206,23 @@ async function fetchMissingDynamicData(
         committedUrl.search !== resolvedUrl.search
     }
 
-    const exitStatus = didReceiveUnknownParallelRoute
-      ? NavigationTaskExitStatus.SoftRetry
-      : didCommitWrongUrl
-        ? NavigationTaskExitStatus.RedirectRetry
-        : NavigationTaskExitStatus.Done
-
-    return {
-      exitStatus,
-      url: resolvedUrl,
+    return [
+      didReceiveUnknownParallelRoute
+        ? NavigationTaskExitStatus.SoftRetry
+        : didCommitWrongUrl
+          ? NavigationTaskExitStatus.RedirectRetry
+          : NavigationTaskExitStatus.Done,
+      resolvedUrl,
       seed,
-    }
+    ]
   } catch {
-    if (signal?.aborted) {
-      // A newer HMR refresh superseded this one and aborted its request. Treat
-      // it as canceled rather than a failure, so we don't retry or
-      // hard-navigate.
-      return {
-        exitStatus: NavigationTaskExitStatus.Canceled,
-        url,
-        seed: null,
-      }
-    }
-
-    // This shouldn't happen because fetchServerResponse's entire body is
-    // wrapped in a try/catch. If it does, though, it implies the server failed
-    // to respond with any tree at all. So we must fall back to a hard retry.
-    return {
-      exitStatus: NavigationTaskExitStatus.HardRetry,
-      url: url,
-      seed: null,
-    }
+    return [
+      signal?.aborted
+        ? NavigationTaskExitStatus.Canceled
+        : NavigationTaskExitStatus.HardRetry,
+      url,
+      null,
+    ]
   }
 }
 
@@ -1968,54 +1262,26 @@ function writeDynamicDataIntoNavigationTask(
   // doesn't know about.
   let didReceiveUnknownParallelRoute = false
 
-  if (taskChildren !== null) {
-    if (serverChildren !== null) {
-      for (const [parallelRouteKey, serverRouteTreeChild] of serverChildren) {
-        const taskChild = taskChildren.get(parallelRouteKey)
-        if (taskChild === undefined) {
-          // The server sent a child segment that the client doesn't know about.
-          //
-          // When we receive an unknown parallel route, we must consider it a
-          // mismatch. This is unlike the case where the segment itself
-          // mismatches, because multiple routes can be active simultaneously.
-          // But a given layout should never have a mismatching set of
-          // child slots.
-          //
-          // Theoretically, this should only happen in development during an HMR
-          // refresh, because the set of parallel routes for a layout does not
-          // change over the lifetime of a build/deployment. In production, we
-          // should have already mismatched on either the build id or the segment
-          // path. But as an extra precaution, we validate in prod, too.
-          didReceiveUnknownParallelRoute = true
-        } else {
-          // Check that the response is for the route we expected: same route
-          // structure and same params, including the page's search params.
-          if (
-            doesRouteStructureMatch(taskChild.node, serverRouteTreeChild) &&
-            serverRouteTreeChild.data !== null &&
-            compareParams(
-              taskChild.node.varyPath,
-              serverRouteTreeChild.varyPath
-            ) === ParamsChange.None
-          ) {
-            // Found a match for this task. Keep traversing down the task tree.
-            const childDidReceiveUnknownParallelRoute =
-              writeDynamicDataIntoNavigationTask(
-                taskChild,
-                serverRouteTreeChild,
-                dynamicStaleAt,
-                debugInfo,
-                revealAfter
-              )
-            if (childDidReceiveUnknownParallelRoute) {
-              didReceiveUnknownParallelRoute = true
-            }
-          }
-        }
-      }
-    } else {
-      if (serverChildren !== null) {
-        // The server sent a child segment that the client doesn't know about.
+  if (taskChildren !== null && serverChildren !== null) {
+    for (const [parallelRouteKey, serverRouteTreeChild] of serverChildren) {
+      const taskChild = taskChildren.get(parallelRouteKey)
+      if (taskChild === undefined) {
+        didReceiveUnknownParallelRoute = true
+      } else if (
+        doesRouteStructureMatch(taskChild.node, serverRouteTreeChild) &&
+        serverRouteTreeChild.data !== null &&
+        compareParams(
+          taskChild.node.varyPath,
+          serverRouteTreeChild.varyPath
+        ) === ParamsChange.None &&
+        writeDynamicDataIntoNavigationTask(
+          taskChild,
+          serverRouteTreeChild,
+          dynamicStaleAt,
+          debugInfo,
+          revealAfter
+        )
+      ) {
         didReceiveUnknownParallelRoute = true
       }
     }
@@ -2073,11 +1339,8 @@ function finishPendingCacheNode(
     // a premature fallback). Outside that render `revealAfter` is null and we
     // resolve immediately.
     cacheNode.varyParams = dynamicData.varyParams
-    if (revealAfter !== null) {
+    if (process.env.NODE_ENV !== 'production' && revealAfter !== null) {
       const resolveRsc = () => rsc.resolve(dynamicSegmentData, debugInfo)
-      // Use the same callback for both outcomes: we don't expect `revealAfter`
-      // to reject, but if it ever did (e.g. a connection drop mid-stream) we'd
-      // still want to resolve the RSC.
       revealAfter.then(resolveRsc, resolveRsc)
     } else {
       rsc.resolve(dynamicSegmentData, debugInfo)

@@ -118,7 +118,7 @@ function createNode(
 export function getRouteVaryPath(
   pathname: NormalizedPathname,
   search: NormalizedSearch,
-  nextUrl: NormalizedNextUrl | null
+  nextUrl: NormalizedNextUrl | null | FallbackType
 ): RouteVaryPath {
   // requestKey -> searchParams -> nextUrl
   return createNode(
@@ -143,17 +143,11 @@ export function getFulfilledRouteVaryPath(
   // This is called when a route's data is fulfilled. The cache entry will be
   // re-keyed based on which inputs the response varies by.
   // requestKey -> searchParams -> nextUrl
-  return createNode(
-    null,
+  return getRouteVaryPath(
     pathname,
-    false,
-    createNode(
-      SEARCH_PARAMS_VARY_ID,
-      search,
-      false,
-      createNode(null, couldBeIntercepted ? nextUrl : Fallback, false, null)
-    )
-  ) as RouteVaryPath
+    search,
+    couldBeIntercepted ? nextUrl : Fallback
+  )
 }
 
 export function appendLayoutVaryPath(

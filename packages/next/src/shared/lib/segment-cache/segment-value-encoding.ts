@@ -56,7 +56,7 @@ export function appendSegmentRequestKeyPart(
 let utf8Encoder: TextEncoder | undefined
 
 function encodeToFilesystemAndURLSafeString(value: string) {
-  if (/^[a-zA-Z0-9\-_@]+$/.test(value)) {
+  if (/^[\w\-@]+$/.test(value)) {
     return value
   }
   // If there are any unsafe characters, base64url-encode the entire value.
@@ -71,8 +71,8 @@ function encodeToFilesystemAndURLSafeString(value: string) {
   if (!isLatin1) {
     const bytes = (utf8Encoder ??= new TextEncoder()).encode(value)
     binary = ''
-    for (let i = 0; i < bytes.length; i++) {
-      binary += String.fromCharCode(bytes[i])
+    for (const byte of bytes) {
+      binary += String.fromCharCode(byte)
     }
   }
   const base64url = btoa(binary)
