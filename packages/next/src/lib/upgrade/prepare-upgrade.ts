@@ -131,13 +131,10 @@ export async function getUpgradeAssessment(
   }
   // Prerelease version ordering does not establish which security fixes it
   // contains, but stable promotion targets still need advisory validation.
-  let snapshot: { ranges: string[]; reference: string } | null = null
+  let snapshot: AdvisorySnapshot | null = null
   if (channel !== 'canary') {
     try {
-      snapshot = {
-        ranges: await readNpmAdvisories([installedVersion]),
-        reference: NPM_ADVISORIES,
-      }
+      snapshot = await readAdvisorySnapshot(installedVersion)
     } catch {
       return {
         affected: null,
@@ -149,13 +146,25 @@ export async function getUpgradeAssessment(
       }
     }
   }
-  const affected =
-    snapshot && !channel
-      ? snapshot.ranges.some((range) =>
-          semver.satisfies(installedVersion, range)
-        )
-      : null
-  const assessment = { affected, reference: snapshot?.reference ?? null }
+  const npmAffected =
+    !channel &&
+    (snapshot?.npmRanges?.some((range) =>
+      semver.satisfies(installedVersion, range)
+    ) ??
+      false)
+  const nextAffected =
+    !channel &&
+    (snapshot?.nextRanges?.some((range) =>
+      semver.satisfies(installedVersion, range)
+    ) ??
+      false)
+  const affected = snapshot && !channel ? npmAffected || nextAffected : null
+  const reference = nextAffected
+    ? NEXT_ADVISORIES
+    : npmAffected
+      ? NPM_ADVISORIES
+      : (snapshot?.references[0] ?? null)
+  const assessment = { affected, reference }
 
   // A dismissed release reminder still checks advisories, but does not need
   // target metadata unless an advisory applies.
@@ -177,14 +186,13 @@ export async function getUpgradeAssessment(
       const registryURL = `${NPM_REGISTRY}next`
       const registry = (await fetchJSON(registryURL)).value
       const releases = parseReleases(registry)
-      references = [snapshot.reference, registryURL]
+      references = [...snapshot.references, registryURL]
       const candidates = securityCandidates(installedVersion, releases)
-      const ranges = [
-        ...snapshot.ranges,
-        ...(candidates.length
+      const candidateNpmRanges =
+        candidates.length && snapshot.npmRanges !== null
           ? await readNpmAdvisories(candidates.map(({ version }) => version))
-          : []),
-      ]
+          : []
+      const ranges = unionRanges(snapshot.ranges, candidateNpmRanges)
       try {
         targetVersion = selectSecurityTarget(
           installedVersion,
@@ -225,10 +233,15 @@ export async function getUpgradeAssessment(
         }
       }
 
-      const targetRanges =
-        snapshot && targetVersion !== installedVersion
+      const targetNpmRanges =
+        snapshot &&
+        snapshot.npmRanges !== null &&
+        targetVersion !== installedVersion
           ? await readNpmAdvisories([targetVersion])
-          : snapshot?.ranges
+          : snapshot?.npmRanges
+      const targetRanges = snapshot
+        ? unionRanges(targetNpmRanges, snapshot.nextRanges)
+        : undefined
       if (
         targetRanges?.some((range) => semver.satisfies(targetVersion, range))
       ) {
@@ -274,8 +287,16 @@ type PackageRelease = {
   version: string
 }
 
+type AdvisorySnapshot = {
+  npmRanges: string[] | null
+  nextRanges: string[] | null
+  ranges: string[]
+  references: string[]
+}
+
 const NPM_REGISTRY = 'https://registry.npmjs.org/'
 const NPM_ADVISORIES = `${NPM_REGISTRY}-/npm/v1/security/advisories/bulk`
+const NEXT_ADVISORIES = 'https://nextjs.org/security-advisories.json'
 
 async function fetchJSON(
   url: string,
@@ -393,6 +414,57 @@ async function fetchLatestRelease(installedVersion: string): Promise<{
   return { version: release.version, reference }
 }
 
+function unionRanges(
+  ...rangeSets: Array<readonly string[] | null | undefined>
+): string[] {
+  const ranges = new Set<string>()
+  for (const rangeSet of rangeSets) {
+    if (!rangeSet) {
+      continue
+    }
+    for (const range of rangeSet) {
+      ranges.add(range)
+    }
+  }
+  return [...ranges]
+}
+
+// Query both npm and nextjs.org in parallel so newly published Next.js
+// advisories take effect immediately without waiting on npm curation, while
+// staying resilient if either endpoint is temporarily unavailable.
+async function readAdvisorySnapshot(
+  installedVersion: string
+): Promise<AdvisorySnapshot> {
+  const [npmResult, nextResult] = await Promise.allSettled([
+    readNpmAdvisories([installedVersion]),
+    readNextAdvisories(),
+  ])
+
+  if (npmResult.status === 'rejected' && nextResult.status === 'rejected') {
+    throw new Error('Could not check for security updates. Please try again.', {
+      cause: [npmResult.reason, nextResult.reason],
+    })
+  }
+
+  const npmRanges = npmResult.status === 'fulfilled' ? npmResult.value : null
+  const nextRanges = nextResult.status === 'fulfilled' ? nextResult.value : null
+
+  const references: string[] = []
+  if (npmRanges !== null) {
+    references.push(NPM_ADVISORIES)
+  }
+  if (nextRanges !== null) {
+    references.push(NEXT_ADVISORIES)
+  }
+
+  return {
+    npmRanges,
+    nextRanges,
+    ranges: unionRanges(npmRanges, nextRanges),
+    references,
+  }
+}
+
 // TODO: Record whether each advisory lookup succeeded or failed in upgrade telemetry.
 async function readNpmAdvisories(versions: string[]): Promise<string[]> {
   let value: unknown
@@ -443,6 +515,62 @@ async function readNpmAdvisories(versions: string[]): Promise<string[]> {
     }
     return range
   })
+}
+
+async function readNextAdvisories(): Promise<string[]> {
+  let value: unknown
+  try {
+    value = (await fetchJSON(NEXT_ADVISORIES)).value
+  } catch (error) {
+    throw new Error('Could not check for security updates. Please try again.', {
+      cause: error,
+    })
+  }
+
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new Error('Could not check for security updates.')
+  }
+
+  const data = value as Record<string, unknown>
+  if (data.version !== 1 || !Array.isArray(data.advisories)) {
+    throw new Error('Could not check for security updates.')
+  }
+
+  const ranges = new Set<string>()
+  for (const advisory of data.advisories) {
+    if (!advisory || typeof advisory !== 'object' || Array.isArray(advisory)) {
+      throw new Error('Could not check for security updates.')
+    }
+
+    const vulnerabilities = (advisory as Record<string, unknown>)
+      .vulnerabilities
+    if (!Array.isArray(vulnerabilities)) {
+      throw new Error('Could not check for security updates.')
+    }
+
+    for (const finding of vulnerabilities) {
+      if (!finding || typeof finding !== 'object' || Array.isArray(finding)) {
+        throw new Error('Could not check for security updates.')
+      }
+
+      const vulnerableVersions = (finding as Record<string, unknown>)
+        .vulnerableVersions
+      if (
+        typeof vulnerableVersions !== 'string' ||
+        !vulnerableVersions.trim()
+      ) {
+        throw new Error('Could not check for security updates.')
+      }
+
+      const range = vulnerableVersions.replace(/,\s*/g, ' ')
+      if (!semver.validRange(range)) {
+        throw new Error('Could not check for security updates.')
+      }
+      ranges.add(range)
+    }
+  }
+
+  return [...ranges]
 }
 
 function securityCandidates(

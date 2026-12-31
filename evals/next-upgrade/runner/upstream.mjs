@@ -39,6 +39,32 @@ globalThis.fetch = async (input, init) => {
     value = scenario.range
       ? { next: [{ vulnerable_versions: scenario.range }] }
       : {}
+  } else if (url === 'https://nextjs.org/security-advisories.json') {
+    value = {
+      version: 1,
+      source: 'https://github.com/vercel/next.js/security/advisories',
+      generatedAt: '2026-01-01T00:00:00.000Z',
+      advisories: scenario.range
+        ? [
+            {
+              ghsaId: 'GHSA-upgrade-eval-fixture',
+              cveId: null,
+              url: 'https://github.com/advisories/GHSA-upgrade-eval-fixture',
+              summary: 'Eval fixture security advisory',
+              severity: scenario.severity,
+              publishedAt: '2026-01-01T00:00:00.000Z',
+              updatedAt: null,
+              vulnerabilities: [
+                {
+                  vulnerableVersions: scenario.range,
+                  patchedVersions: null,
+                },
+              ],
+            },
+          ]
+        : [],
+      skipped: [],
+    }
   } else if (url === 'https://registry.npmjs.org/next/latest') {
     value = { version: scenario.target, engines: { node: '>=20.9.0' } }
   } else {
