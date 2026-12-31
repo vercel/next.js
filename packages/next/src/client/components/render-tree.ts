@@ -58,6 +58,14 @@ import {
   type BFCacheEntry,
 } from './segment-cache/bfcache'
 import type { VaryParams } from '../../shared/lib/segment-cache/vary-params-decoding'
+import {
+  DEFERRED,
+  isDeferredRsc,
+  type PendingDeferredRsc,
+  type FulfilledDeferredRsc,
+  type RejectedDeferredRsc,
+} from './initial-render-tree'
+export { isDeferredRsc }
 
 // This is yet another tree type that is used to track pending promises that
 // need to be fulfilled once the dynamic data is received. The terminal nodes of
@@ -2157,47 +2165,6 @@ function abortPendingCacheNode(
       rsc.reject(error, debugInfo)
     }
   }
-}
-
-const DEFERRED = Symbol()
-
-type PendingDeferredRsc<T> = Promise<T> & {
-  status: 'pending'
-  resolve: (value: T, debugInfo: Array<any> | null) => void
-  reject: (error: any, debugInfo: Array<any> | null) => void
-  tag: Symbol
-  _debugInfo: Array<any>
-}
-
-type FulfilledDeferredRsc<T> = Promise<T> & {
-  status: 'fulfilled'
-  value: T
-  resolve: (value: T, debugInfo: Array<any> | null) => void
-  reject: (error: any, debugInfo: Array<any> | null) => void
-  tag: Symbol
-  _debugInfo: Array<any>
-}
-
-type RejectedDeferredRsc<T> = Promise<T> & {
-  status: 'rejected'
-  reason: any
-  resolve: (value: T, debugInfo: Array<any> | null) => void
-  reject: (error: any, debugInfo: Array<any> | null) => void
-  tag: Symbol
-  _debugInfo: Array<any>
-}
-
-type DeferredRsc<T extends React.ReactNode = React.ReactNode> =
-  | PendingDeferredRsc<T>
-  | FulfilledDeferredRsc<T>
-  | RejectedDeferredRsc<T>
-
-// This type exists to distinguish a DeferredRsc from a Flight promise. It's a
-// compromise to avoid adding an extra field on every Cache Node, which would be
-// awkward because the pre-PPR parts of codebase would need to account for it,
-// too. We can remove it once type Cache Node type is more settled.
-export function isDeferredRsc(value: any): value is DeferredRsc {
-  return value && typeof value === 'object' && value.tag === DEFERRED
 }
 
 function createDeferredRsc<
