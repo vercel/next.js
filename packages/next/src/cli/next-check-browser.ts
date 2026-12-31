@@ -343,6 +343,14 @@ export function launchBrowser(executable: string) {
                 path: '/',
               },
             ]),
+          /**
+           * Whether an error is there in place of the page: what the server
+           * answered with, or what the page turned into.
+           */
+          failed: () =>
+            evaluate<'answered' | 'became' | false>(
+              `performance.getEntriesByType('navigation')[0]?.responseStatus >= 500 ? 'answered' : document.documentElement.id === '__next_error__' && 'became'`
+            ),
           async release() {
             // The page writes the cookie again as it loads, which can land
             // after it was removed here.

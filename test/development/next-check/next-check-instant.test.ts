@@ -126,6 +126,31 @@ describe('next experimental-check instant', () => {
     expect(waits.instant.blocking).toBe('opted out')
   }, 240_000)
 
+  it('loads a page of which nothing is prerendered', async () => {
+    const page = '/unprerendered'
+    const result = await check(page, '--from', page, '--json')
+    const { routes, otherErrors } = JSON.parse(result.cliOutput)
+
+    expect(routes[0].instant).toMatchObject({
+      from: null,
+      shell: '',
+      blocking: 'opted out',
+    })
+    expect(routes[0].instant).not.toHaveProperty('screenshot')
+    // Holding the load is what fails there, and the page does not.
+    expect(routes[0].errors).toEqual([])
+    expect(otherErrors).toEqual([])
+    expect(result.code).toBe(0)
+  }, 240_000)
+
+  it('does not judge an error that takes the place of the page', async () => {
+    const { cliOutput } = await check('/fails', '--from', '/')
+    expect(cliOutput).toContain(
+      '/fails (no link found): not checked, the page shows an error instead of its content.'
+    )
+    expect(cliOutput).not.toContain('Screenshot')
+  }, 240_000)
+
   it('takes instant = false of a layout for opening it, not for its tabs', async () => {
     const between = await check('/tabs/b', '--from', '/tabs/a', '--json')
     const into = await check('/tabs/b', '--from', '/', '--json')

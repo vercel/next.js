@@ -32,8 +32,11 @@ export type Instant = {
   changed: boolean
   /** The text of the shell: what is on screen before anything that waits. */
   shell: string
-  /** A picture of the shell, relative to the working directory. */
-  screenshot: string
+  /**
+   * A picture of the shell, relative to the working directory. Absent when
+   * there is no shell to take one of.
+   */
+  screenshot?: string
   waiting: Waiting[]
   /**
    * The URL data that keeps what comes after it out of what a link prefetches.
@@ -56,6 +59,8 @@ export type Instant = {
    * about this page.
    */
   ended?: string
+  /** Set when the page showed an error instead of its content. */
+  failed?: true
   /** `false` when the page never stopped changing: more can come later. */
   settled?: false
 }
@@ -164,12 +169,35 @@ export async function checkInstant(
       }
       await page.settled()
     }
-    const text = await shell()
+    let failed = await page.failed()
+    // A document with nothing prerendered cannot be held: the dev server
+    // answers with an error. What a visitor gets is what loads without the hold,
+    // and none of it is there at first.
+    const unheld = failed === 'answered'
+    if (unheld) {
+      navigates = false
+      before = undefined
+      await page.release()
+      await page.navigate(url)
+      await page.settled()
+      failed = await page.failed()
+    }
+    const failure = (): Instant => ({
+      from: navigates && from ? from.pathname + from.search : null,
+      link: navigates && link,
+      changed: false,
+      shell: '',
+      waiting: [],
+      failed: true,
+    })
+    if (failed) return failure()
+    const text = unheld ? '' : await shell()
     if (text === null) return undefined
     const changed = text !== before
     const blank =
-      text === '' &&
-      !(await page.evaluate<boolean>('window.__nextCheckInstant.painted()'))
+      unheld ||
+      (text === '' &&
+        !(await page.evaluate<boolean>('window.__nextCheckInstant.painted()')))
     const usable = () =>
       page.evaluate<number>('window.__nextCheckInstant.usable()')
     const usableAtOnce = await usable()
@@ -177,10 +205,16 @@ export async function checkInstant(
       screenshotDir,
       `${(url.pathname + url.search).replace(/[^\w-]+/g, '-').replace(/^-|-$/g, '') || 'index'}.png`
     )
-    await mkdir(screenshotDir, { recursive: true })
-    await writeFile(file, await page.screenshot())
+    if (!unheld) {
+      await mkdir(screenshotDir, { recursive: true })
+      await writeFile(file, await page.screenshot())
+    }
+    const screenshot = !unheld && {
+      screenshot: path.relative(process.cwd(), file),
+    }
     await page.release()
     const settled = await page.settled()
+    if (await page.failed()) return failure()
     const at = new URL(await page.evaluate<string>('location.href'))
     // A page can add to its own search params. When only those were to change,
     // it has to have left the ones it came from.
@@ -197,7 +231,7 @@ export async function checkInstant(
         link: navigates && link,
         changed,
         shell: text,
-        screenshot: path.relative(process.cwd(), file),
+        ...screenshot,
         waiting: [],
         ended: at.origin === url.origin ? at.pathname + at.search : at.origin,
       }
@@ -251,7 +285,7 @@ export async function checkInstant(
       link: navigates && link,
       changed: changed || end === text,
       shell: text,
-      screenshot: path.relative(process.cwd(), file),
+      ...screenshot,
       ...(blocks && {
         blocking: optedOut ? ('opted out' as const) : ('blocks' as const),
       }),
@@ -344,6 +378,7 @@ export function describeInstant(
     notPrefetched: urlData = [],
     blocking,
     ended,
+    failed,
     settled,
   }: Instant,
   to: string
@@ -356,6 +391,12 @@ export function describeInstant(
   if (ended !== undefined) {
     return {
       summary: `${navigation}: not checked, the browser ended on ${ended}.`,
+      lines: [],
+    }
+  }
+  if (failed) {
+    return {
+      summary: `${navigation}: not checked, the page shows an error instead of its content.`,
       lines: [],
     }
   }

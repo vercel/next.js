@@ -1,6 +1,12 @@
 import { NextResponse, type NextRequest } from 'next/server'
 
 export function proxy(request: NextRequest) {
+  // As an app does that serves variants of its pages from a segment of its own.
+  if (request.nextUrl.pathname.startsWith('/by-proxy/')) {
+    const to = request.nextUrl.clone()
+    to.pathname = to.pathname.slice('/by-proxy'.length)
+    return NextResponse.rewrite(to)
+  }
   if (request.nextUrl.pathname === '/account') {
     if (request.nextUrl.searchParams.get('team') === 'unknown') {
       return NextResponse.redirect(
@@ -22,4 +28,6 @@ export function proxy(request: NextRequest) {
   return NextResponse.next({ request: { headers } })
 }
 
-export const config = { matcher: ['/streaming', '/account'] }
+export const config = {
+  matcher: ['/streaming', '/account', '/by-proxy/:path*'],
+}
