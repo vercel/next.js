@@ -335,7 +335,9 @@ if (process.env.__NEXT_EXPOSE_TESTING_API && instantTestStaticFetch) {
     })
   ).then(async (initialRSCPayload) => {
     const { createInitialRSCPayloadFromFallbackPrerender } =
-      await import('./flight-data-helpers')
+      process.env.NODE_ENV === 'production'
+        ? await import('./flight-data-helpers')
+        : (require('./flight-data-helpers') as typeof import('./flight-data-helpers'))
     return createInitialRSCPayloadFromFallbackPrerender(
       await instantTestStaticFetch,
       initialRSCPayload
@@ -352,7 +354,9 @@ if (process.env.__NEXT_EXPOSE_TESTING_API && instantTestStaticFetch) {
     createFromFetch<InitialRSCPayload>(clientResumeFetch, flightOptions)
   ).then(async (fallbackInitialRSCPayload) => {
     const { createInitialRSCPayloadFromFallbackPrerender } =
-      await import('./flight-data-helpers')
+      process.env.NODE_ENV === 'production'
+        ? await import('./flight-data-helpers')
+        : (require('./flight-data-helpers') as typeof import('./flight-data-helpers'))
     return createInitialRSCPayloadFromFallbackPrerender(
       await clientResumeFetch,
       fallbackInitialRSCPayload

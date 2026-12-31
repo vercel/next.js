@@ -37,7 +37,7 @@ export function loadNavigationRuntime(): Promise<ClientNavigationRuntime> {
   const sync = getLoadedNavigationRuntime()
   if (sync !== null) return Promise.resolve(sync)
 
-  if (typeof window !== 'undefined') {
+  if (process.env.NODE_ENV === 'production' && typeof window !== 'undefined') {
     if (runtimePromise === null) {
       runtimePromise = import('./client-navigation-runtime').then(
         async (mod) => {
