@@ -30,6 +30,13 @@ export const segmentToSourcePagePathname = (segment: Segment): string => {
   }
 
   const [paramName, , dynamicParamType] = segment
+  // Maps DynamicParamTypesShort to its source App Router folder syntax:
+  //   'oc'          -> `[[...${paramName}]]`          (optional catch-all)
+  //   'd'           -> `[${paramName}]`               (dynamic)
+  //   'c'           -> `[...${paramName}]`            (catch-all)
+  //   'di(<marker>)' -> `(<marker>)[${paramName}]`    (intercepted dynamic: (.), (..), (..)(..), (...))
+  //   'ci(<marker>)' -> `(<marker>)[...${paramName}]` (intercepted catch-all: (.), (..), (..)(..), (...))
+  // For non-'oc' types, `slice(2)` is '' for 'd'/'c' and the interception marker for 'di*'/'ci*'.
   if (dynamicParamType === 'oc') {
     return `[[...${paramName}]]`
   }
