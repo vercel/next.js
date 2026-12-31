@@ -3,8 +3,8 @@ use turbo_frozenmap::FrozenMap;
 use turbo_tasks::{ResolvedVc, Vc};
 use turbopack_core::{
     chunk::{
-        AsyncModuleInfo, ChunkableModule, ChunkingContext, MergeableModule, MergeableModules,
-        MergeableModulesExposed,
+        AsyncModuleInfo, ChunkableModule, ChunkingContext, Mergeability, MergeableModule,
+        MergeableModules, MergeableModulesExposed,
     },
     ident::AssetIdent,
     module::{ExportBindings, Module, ModuleSideEffects},
@@ -246,8 +246,8 @@ impl MergeableModule for EcmascriptModuleLocalsModule {
     /// The locals module contains the code of the original module, so it is mergeable exactly
     /// when the original module is (e.g. not when it contains a direct `eval`).
     #[turbo_tasks::function]
-    fn is_mergeable(&self) -> Vc<bool> {
-        self.module.is_mergeable()
+    fn mergeability(&self) -> Vc<Mergeability> {
+        self.module.mergeability()
     }
 
     #[turbo_tasks::function]

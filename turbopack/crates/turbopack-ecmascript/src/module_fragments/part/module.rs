@@ -3,8 +3,8 @@ use turbo_rcstr::RcStr;
 use turbo_tasks::{ResolvedVc, Vc};
 use turbopack_core::{
     chunk::{
-        AsyncModuleInfo, ChunkableModule, ChunkingContext, EvaluatableAsset, MergeableModule,
-        MergeableModules, MergeableModulesExposed,
+        AsyncModuleInfo, ChunkableModule, ChunkingContext, EvaluatableAsset, Mergeability,
+        MergeableModule, MergeableModules, MergeableModulesExposed,
     },
     ident::AssetIdent,
     module::{ExportBindings, Module, ModuleSideEffects},
@@ -409,16 +409,21 @@ impl ChunkableModule for EcmascriptModulePartAsset {
 #[turbo_tasks::value_impl]
 impl MergeableModule for EcmascriptModulePartAsset {
     #[turbo_tasks::function]
-    async fn is_mergeable(self: ResolvedVc<Self>) -> Result<Vc<bool>> {
+    async fn mergeability(self: ResolvedVc<Self>) -> Result<Vc<Mergeability>> {
         if !matches!(
             &*self.get_exports().await?,
             EcmascriptExports::EsmExports(_)
         ) {
-            return Ok(Vc::cell(false));
+            return Ok(Mergeability::NotMergeable.cell());
         }
 
         // Direct eval observes binding names that scope hoisting can rename.
-        Ok(Vc::cell(!self.analyze().await?.has_direct_eval))
+        Ok(if self.analyze().await?.has_direct_eval {
+            Mergeability::NotMergeable
+        } else {
+            Mergeability::Mergeable
+        }
+        .cell())
     }
 
     #[turbo_tasks::function]
