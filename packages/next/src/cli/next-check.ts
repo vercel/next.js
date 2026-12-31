@@ -2355,7 +2355,7 @@ function printResult(
   const left: string[] = []
   if ((only === undefined || only === 'browser') && opened.length > 0) {
     left.push(
-      'In-browser behavior: clicks, forms and flows across pages. Try your change in a browser, or run its end-to-end tests.'
+      "Clicks, forms and flows across pages. Those need a browser or the app's end-to-end tests."
     )
   }
   if (only === undefined && cacheComponents && clickable.length > 0) {
@@ -2367,7 +2367,13 @@ function printResult(
     )
   }
   if (left.length > 0) {
-    print(`\nNot checked by this command:`)
+    // What the browser was used for, so that it is neither scripted again nor
+    // taken for a try of the app.
+    print(
+      result.routes.some((r) => r.browser)
+        ? `\nThe browser only loaded pages, to catch errors${only === undefined ? ' and layout shifts' : ''}. Not checked:`
+        : '\nNot checked by this command:'
+    )
     for (const text of left) print(`- ${text}`, 2)
   }
   // What to act on, in one place: a long result is often read from its end.
