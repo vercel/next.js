@@ -671,8 +671,21 @@ program
 // check does not, so one command takes both.
 program
   .command('experimental-check')
+  .summary(
+    'Checks pages on the development server and reports what Next.js knows about them.'
+  )
   .description(
-    'Checks pages on the development server and reports what Next.js knows about them. Give it the paths your change affects.'
+    `Checks pages on the development server and reports what Next.js knows about them.
+
+  1. After an edit, check the paths it affects: next experimental-check /dashboard
+     It opens each page in a browser for you, to catch errors and layout shifts.
+  2. Fix what it finds. Each finding prints the command that checks it again.
+  3. See what a click on a link to the page shows before its data is there:
+     next experimental-check instant /dashboard --from /
+  4. Use the app in a browser, or run its end-to-end tests: clicks, forms, flows
+     across pages, and whether a change shows everywhere it should.
+  5. Build once, when you are done. Only a production build shows links prefetching
+     as it happens, and load times. What a link prefetches is in step 3.`
   )
   .argument(
     '[check]',
@@ -791,10 +804,6 @@ Checks:
   requests   What the page fetches on the server, how long it takes and what starts
              after what. When named, also what a second visit fetches again.
              Needs experimental.agentVerification or requestInsights in next.config.
-
-The browser only loads pages, to catch errors and layout shifts, so that needs no
-script of your own. Clicks, forms and flows across pages still need a browser or the
-app's end-to-end tests.
 
 Examples:
   next experimental-check /dashboard
