@@ -103,6 +103,9 @@ describe('typescript-plugin', () => {
     expect(documentation.slice(1).join(' ')).toContain(
       'Read more about the "dynamic" option'
     )
+    expect(documentation.slice(1).join(' ')).toContain(
+      'https://nextjs.org/docs/app/guides/caching-without-cache-components#dynamic'
+    )
   })
 
   it('documents Cache Components availability on the dynamicParams config name', () => {

@@ -39,7 +39,7 @@ const API_DOCS: Record<
       '"force-static"':
         'This forces caching of all fetches and returns empty values from `cookies`, `headers` and `useSearchParams`.',
     } satisfies DocsOptionsObject<FullAppSegmentConfig['dynamic']>,
-    link: 'https://nextjs.org/docs/app/api-reference/file-conventions/route-segment-config#dynamic',
+    link: 'https://nextjs.org/docs/app/guides/caching-without-cache-components#dynamic',
   },
   fetchCache: {
     description:
@@ -60,7 +60,7 @@ const API_DOCS: Record<
       '"force-cache"':
         "This lets you intentionally opt-in to all caching of data. This option forces all fetches to be cache even if the `cache: 'no-store'` option is passed to `fetch()`.",
     } satisfies DocsOptionsObject<FullAppSegmentConfig['fetchCache']>,
-    link: 'https://nextjs.org/docs/app/api-reference/file-conventions/route-segment-config#fetchcache',
+    link: 'https://nextjs.org/docs/app/guides/caching-without-cache-components#fetchcache',
   },
   preferredRegion: {
     description:
@@ -71,7 +71,7 @@ const API_DOCS: Record<
       '"global"': '@deprecated\\n\\nPrefer deploying globally.',
       '"home"': '@deprecated\\n\\nPrefer deploying to the Home region.',
     },
-    link: 'https://nextjs.org/docs/app/api-reference/file-conventions/route-segment-config#preferredregion',
+    link: 'https://nextjs.org/docs/app/api-reference/file-conventions/route-segment-config/preferredRegion',
     isValid: (value: string) => {
       try {
         const parsed = JSON.parse(value)
@@ -101,7 +101,7 @@ const API_DOCS: Record<
       0: 'Specifying `0` implies that this layout or page should never be static.',
       30: 'Set the revalidation time to `30` seconds. The value can be `0` or any positive number.',
     },
-    link: 'https://nextjs.org/docs/app/api-reference/file-conventions/route-segment-config#revalidate',
+    link: 'https://nextjs.org/docs/app/guides/caching-without-cache-components#route-segment-config-revalidate',
     isValid: (value: string) => {
       return value === 'false' || Number(value.replace(/_/g, '')) >= 0
     },
@@ -132,7 +132,7 @@ const API_DOCS: Record<
     } satisfies DocsOptionsObject<
       FullAppSegmentConfig['runtime'] | 'experimental-edge'
     >,
-    link: 'https://nextjs.org/docs/app/api-reference/file-conventions/route-segment-config#runtime',
+    link: 'https://nextjs.org/docs/app/api-reference/file-conventions/route-segment-config/runtime',
   },
   metadata: {
     description: 'Next.js Metadata configurations',
@@ -147,7 +147,7 @@ const API_DOCS: Record<
   maxDuration: {
     description:
       '`maxDuration` allows you to set max default execution time for your function. If it is not specified, the default value is dependent on your deployment platform and plan.',
-    link: 'https://nextjs.org/docs/app/api-reference/file-conventions/route-segment-config#maxduration',
+    link: 'https://nextjs.org/docs/app/api-reference/file-conventions/route-segment-config/maxDuration',
   },
   instant: {
     description: `Enables instant navigation validation for this segment.`,
