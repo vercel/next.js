@@ -12,7 +12,10 @@ import {
 } from '../../app-router-state'
 import { segmentCacheMap } from '../../segment-cache/cache'
 import { refreshReducer } from './refresh-reducer'
-import { getCurrentNavigationLock } from '../../render-tree'
+import {
+  getCurrentNavigationLock,
+  resetPreviousNavigationDidMismatch,
+} from '../../render-tree'
 
 export function serverPatchReducer(
   state: ReadonlyReducerState,
@@ -34,6 +37,14 @@ export function serverPatchReducer(
   const currentUrl = new URL(state.canonicalUrl, location.origin)
   const currentRenderedSearch = state.renderedSearch
   if (action.previousTree !== state.tree) {
+    // Reset only if this retry has moved to a different requested URL. The
+    // retry URL may instead be a redirect target, which says nothing about a
+    // newer navigation. Preserve same-URL retries for the mismatch fallback.
+    if (
+      createHrefFromUrl(currentUrl) !== createHrefFromUrl(action.requestedUrl)
+    ) {
+      resetPreviousNavigationDidMismatch()
+    }
     // There was another, more recent navigation since the once that
     // mismatched. We can abort the retry, but we still need to refresh the
     // page to evict any stale dynamic data.

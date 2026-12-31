@@ -159,6 +159,8 @@ export interface ServerPatchAction {
   type: typeof ACTION_SERVER_PATCH
   previousTree: FlightRouterState
   url: URL
+  // The original requested URL. Differs from `url` if the server redirected.
+  requestedUrl: URL
   nextUrl: string | null
   seed: NavigationSeed | null
   mpa: boolean
