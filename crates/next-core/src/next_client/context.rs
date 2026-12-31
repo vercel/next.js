@@ -18,7 +18,6 @@ use turbopack_core::{
         SourceMapSourceType, UnusedReferences, UrlBehavior, chunk_id_strategy::ModuleIdStrategy,
     },
     compile_time_info::{CompileTimeDefines, CompileTimeInfo, FreeVarReference, FreeVarReferences},
-    condition::ContextCondition,
     emitted_output::EmittedFilesLocation,
     environment::{BrowserEnvironment, Environment, ExecutionEnvironment},
     free_var_references,
@@ -57,7 +56,7 @@ use crate::{
     },
     next_import_map::{
         get_next_client_fallback_import_map, get_next_client_import_map,
-        get_next_client_resolved_map, get_next_package,
+        get_next_client_resolved_map,
     },
     next_shared::{
         resolve::NextSharedRuntimeResolvePlugin,
@@ -510,42 +509,6 @@ pub async fn get_client_module_options_context(
         ..module_options_context.clone()
     };
 
-    let mut context_rules = Vec::new();
-    if !next_mode.is_development() {
-        let next_package = get_next_package(project_path.clone()).await?;
-        // Flight client manifests (`client_reference_manifest.rs`) filter chunk URLs to `.js`
-        // only, so `__turbopack_load_by_url__` calls inside `react-server-dom-turbopack` never
-        // load CSS; all other `__turbopack_load_by_url__` callers conservatively retain the CSS
-        // chunk loader.
-        let flight_client_context = ModuleOptionsContext {
-            ecmascript: EcmascriptOptionsContext {
-                load_by_url_is_js_only: true,
-                ..foreign_codes_options_context.ecmascript.clone()
-            },
-            ..foreign_codes_options_context.clone()
-        };
-        let flight_client_condition = ContextCondition::any(vec![
-            ContextCondition::InPath(
-                next_package.join("dist/compiled/react-server-dom-turbopack/cjs")?,
-            ),
-            ContextCondition::InPath(
-                next_package.join("dist/compiled/react-server-dom-turbopack-experimental/cjs")?,
-            ),
-        ]);
-        context_rules.push((
-            flight_client_condition,
-            flight_client_context.resolved_cell(),
-        ));
-    }
-    context_rules.push((
-        foreign_code_context_condition(next_config, project_path).await?,
-        foreign_codes_options_context.resolved_cell(),
-    ));
-    context_rules.push((
-        internal_assets_conditions().await?,
-        internal_context.resolved_cell(),
-    ));
-
     let module_options_context = ModuleOptionsContext {
         // We don't need to resolve React Refresh for each module. Instead,
         // we try resolve it once at the root and pass down a context to all
@@ -560,7 +523,16 @@ pub async fn get_client_module_options_context(
         },
         enable_webpack_loaders,
         enable_mdx_rs,
-        rules: context_rules,
+        rules: vec![
+            (
+                foreign_code_context_condition(next_config, project_path).await?,
+                foreign_codes_options_context.resolved_cell(),
+            ),
+            (
+                internal_assets_conditions().await?,
+                internal_context.resolved_cell(),
+            ),
+        ],
         module_rules: next_client_rules,
         ..module_options_context
     }

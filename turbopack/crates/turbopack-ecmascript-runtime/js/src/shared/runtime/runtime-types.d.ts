@@ -60,30 +60,11 @@ type GetChunkRelativeURL = (
  */
 type GetLoadedJsChunkPaths = () => ChunkPath[]
 
-type ReexportedObjects = Record<PropertyKey, unknown>[]
-type ModuleContextMap = Record<ModuleId, ModuleContextEntry>
-type ModuleContextIds = Array<string | ModuleId | undefined | (() => any)>
-interface ModuleContextEntry {
-  id: () => ModuleId
-  module: () => any
-}
-interface ModuleContext {
-  // require call
-  (moduleId: string): Exports | EsmNamespaceObject
-
-  // async import call
-  import(moduleId: string): Promise<Exports | EsmNamespaceObject>
-
-  keys(): ModuleId[]
-
-  resolve(moduleId: string): ModuleId
-}
-
 type CommonJsRequire = (moduleId: ModuleId) => Exports
 type RuntimeRequire = (request: string) => Exports
 type ModuleContextFactory = (
   ids: ModuleContextIds,
-  mode?: number
+  mode?: ModuleContextMode
 ) => ModuleContext
 type EsmImport = (
   moduleId: ModuleId,

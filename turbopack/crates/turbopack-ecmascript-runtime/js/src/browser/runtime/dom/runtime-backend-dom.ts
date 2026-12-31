@@ -11,8 +11,7 @@
 
 function getAssetSuffixFromScriptSrc() {
   // TURBOPACK_ASSET_SUFFIX is set in web workers
-  if (SUPPORT_WORKER_RUNTIME && self.TURBOPACK_ASSET_SUFFIX != null)
-    return self.TURBOPACK_ASSET_SUFFIX
+  if (self.TURBOPACK_ASSET_SUFFIX != null) return self.TURBOPACK_ASSET_SUFFIX
   const src =
     typeof document === 'undefined'
       ? ''
@@ -68,6 +67,39 @@ function findChunkScripts(url: string): HTMLScriptElement[] {
     }
   }
   return result
+}
+
+/**
+ * Returns all `<link>` elements in `<head>` whose `href` refers to `url`.
+ * With `stylesheetsOnly`, only links whose `rel` is exactly `stylesheet`
+ * (ASCII case-insensitive) are returned.
+ */
+function findChunkLinks(
+  url: string,
+  stylesheetsOnly: boolean = false
+): HTMLLinkElement[] {
+  const decodedUrl = decodeURI(url)
+  const links = document.head.getElementsByTagName('link')
+  const result: HTMLLinkElement[] = []
+  for (let i = 0; i < links.length; i++) {
+    const link = links[i]
+    if (
+      (!stylesheetsOnly ||
+        link.getAttribute('rel')?.toLowerCase() === 'stylesheet') &&
+      matchesChunkUrl(link.getAttribute('href'), url, decodedUrl)
+    ) {
+      result.push(link)
+    }
+  }
+  return result
+}
+
+/**
+ * Returns all `<link rel=stylesheet>` elements in `<head>` whose `href`
+ * refers to `url`.
+ */
+function findChunkStylesheets(url: string): HTMLLinkElement[] {
+  return findChunkLinks(url, true)
 }
 
 type LazyChunkPromise = {
@@ -324,7 +356,7 @@ const chunkResolvers: Map<ChunkUrl, ChunkResolver> = new Map()
       )
       return
     }
-    if (SUPPORT_WORKER_RUNTIME && typeof importScripts === 'function') {
+    if (typeof importScripts === 'function') {
       // We're in a classic web worker.
       if (isJs(chunkUrl)) {
         try {
@@ -341,14 +373,37 @@ const chunkResolvers: Map<ChunkUrl, ChunkResolver> = new Map()
         )
       }
     } else if (typeof document !== 'undefined') {
-      if (SUPPORT_CSS_CHUNK_LOADER && isCss(chunkUrl)) {
-        startCssChunkLoad(
-          sourceType,
-          chunkUrl,
-          resolver,
-          markChunkRegistered,
-          onChunkLoadError
-        )
+      if (isCss(chunkUrl)) {
+        const previousLinks = findChunkStylesheets(chunkUrl)
+        if (previousLinks.length > 0) {
+          // CSS chunks do not register themselves, and as such must be marked as
+          // loaded instantly.
+          markChunkRegistered(resolver)
+        } else {
+          const createLink = () => {
+            const link = document.createElement('link')
+            link.rel = 'stylesheet'
+            link.crossOrigin = CROSS_ORIGIN
+            link.href = chunkUrl
+            link.onerror = () => {
+              // Re-insert a fresh tag at the same position on retry to preserve
+              // cascade order.
+              const anchor = document.createComment('')
+              link.replaceWith(anchor)
+              onChunkLoadError(sourceType, chunkUrl, resolver, undefined, () =>
+                anchor.replaceWith(createLink())
+              )
+            }
+            link.onload = () => {
+              // CSS chunks do not register themselves, and as such must be marked as
+              // loaded instantly.
+              markChunkRegistered(resolver)
+            }
+            return link
+          }
+          // Append to the `head` for webpack compatibility.
+          document.head.appendChild(createLink())
+        }
       } else if (isJs(chunkUrl)) {
         const previousScripts = findChunkScripts(chunkUrl)
         if (previousScripts.length > 0) {
