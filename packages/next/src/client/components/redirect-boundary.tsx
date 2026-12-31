@@ -1,14 +1,16 @@
 'use client'
 import type React from 'react'
-import { Component, startTransition, use, useEffect } from 'react'
-import type { AppRouterInstance } from '../../shared/lib/app-router-context.shared-runtime'
-import { useRouter } from './navigation'
-import { getRedirectTypeFromError, getURLFromRedirectError } from './redirect'
-import { type RedirectType, isRedirectError } from './redirect-error'
+import { Component, startTransition, use, useContext, useEffect } from 'react'
+import { AppRouterContext } from '../../shared/lib/app-router-context.shared-runtime'
+import {
+  type RedirectType,
+  isRedirectError,
+  getRedirectTypeFromError,
+  getURLFromRedirectError,
+} from './redirect-error'
 import { unresolvedThenable } from './unresolved-thenable'
 
 interface RedirectBoundaryProps {
-  router: AppRouterInstance
   isActive: boolean
   children: React.ReactNode
 }
@@ -22,15 +24,14 @@ function HandleRedirect({
   redirectType: RedirectType
   reset: () => void
 }) {
-  const router = useRouter()
+  const router = useContext(AppRouterContext)
 
   useEffect(() => {
+    if (!router) {
+      return
+    }
     startTransition(() => {
-      if (redirectType === 'push') {
-        router.push(redirect, {})
-      } else {
-        router.replace(redirect, {})
-      }
+      router[redirectType === 'push' ? 'push' : 'replace'](redirect, {})
       reset()
     })
   }, [redirect, redirectType, reset, router])
@@ -119,9 +120,8 @@ export function RedirectBoundary({
   isActive: boolean
   children: React.ReactNode
 }) {
-  const router = useRouter()
   return (
-    <RedirectErrorBoundary router={router} isActive={isActive}>
+    <RedirectErrorBoundary isActive={isActive}>
       {children}
     </RedirectErrorBoundary>
   )

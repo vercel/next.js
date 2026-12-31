@@ -44,8 +44,11 @@ import {
   type GlobalErrorState,
 } from './app-router-instance'
 import { restore, traverse } from './navigator'
-import { getRedirectTypeFromError, getURLFromRedirectError } from './redirect'
-import { isRedirectError } from './redirect-error'
+import {
+  getRedirectTypeFromError,
+  getURLFromRedirectError,
+  isRedirectError,
+} from './redirect-error'
 import { pingVisibleLinks } from './links'
 import RootErrorBoundary from './errors/root-error-boundary'
 import DefaultGlobalError from './builtin/global-error'

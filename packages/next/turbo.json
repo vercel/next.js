@@ -25,6 +25,7 @@
         "src/compiled/**",
         "src/shared/**",
         "src/lib/constants.ts",
+        "src/client/components/app-router-headers.ts",
         "src/server/app-render/segment-explorer-path.ts",
         "src/server/lib/parse-stack.ts",
         "src/build/webpack/loaders/devtool/**"

@@ -1,3 +1,5 @@
+'use turbopack: no side effects'
+
 /**
  * ReadonlyURLSearchParams implementation shared between client and server.
  * This file is intentionally not marked as 'use client' or 'use server'

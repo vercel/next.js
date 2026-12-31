@@ -365,7 +365,7 @@ describe(`Terminal Logging (${bundlerName})`, () => {
                  <LoadingBoundary name="hydration-..." loading={null}>
                    <HTTPAccessFallbackBoundary notFound={undefined} forbidden={undefined} unauthorized={undefined}>
                      <RedirectBoundary isActive={true}>
-                       <RedirectErrorBoundary router={{...}} isActive={true}>
+                       <RedirectErrorBoundary isActive={true}>
                          <InnerLayoutRouter url="/hydration..." tree={[...]} params={{}} renderTree={{...}} segmentPath={[...]} ...>
                            <SegmentViewNode type="page" pagePath="hydration-...">
                              <SegmentTrieNode>

@@ -4,29 +4,19 @@ import { workUnitAsyncStorage } from './server-async-storage'
 // function crashes so we can maintain our previous cache
 // instead of caching the error page
 export function handleISRError({ error }: { error: any }) {
-  if (!workUnitAsyncStorage) {
+  if (typeof window !== 'undefined' || !workUnitAsyncStorage) {
     return
   }
 
-  const store = workUnitAsyncStorage.getStore()
-  switch (store?.type) {
-    case 'prerender':
-    case 'prerender-client':
-    case 'prerender-legacy':
-      if (error) {
-        console.error(error)
-      }
-      throw error
-    case 'request':
-    case 'prerender-runtime':
-    case 'validation-client':
-    case 'cache':
-    case 'private-cache':
-    case 'unstable-cache':
-    case 'build-time-generator':
-    case undefined:
-      return
-    default:
-      store satisfies never
+  const type = workUnitAsyncStorage.getStore()?.type
+  if (
+    type === 'prerender' ||
+    type === 'prerender-client' ||
+    type === 'prerender-legacy'
+  ) {
+    if (error) {
+      console.error(error)
+    }
+    throw error
   }
 }

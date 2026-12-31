@@ -324,7 +324,11 @@ export function useSelectedLayoutSegment(
   parallelRouteKey: string = 'children'
 ): string | null {
   useDynamicRouteParams?.('useSelectedLayoutSegment()')
-  const navigationPromises = useContext(NavigationPromisesContext)
+  const navigationPromises =
+    process.env.NODE_ENV !== 'production'
+      ? // eslint-disable-next-line react-hooks/rules-of-hooks
+        useContext(NavigationPromisesContext)
+      : null
   const selectedLayoutSegments = useSelectedLayoutSegments(parallelRouteKey)
 
   // During build-time instant validation, error if fallback params exist
