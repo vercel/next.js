@@ -8,7 +8,10 @@ import type {
   FlightRouterState,
   CacheNode,
 } from '../../../shared/lib/app-router-types'
-import { PrefetchHint } from '../../../shared/lib/app-router-types'
+import {
+  PrefetchHint,
+  StaticPrefetchDisabled,
+} from '../../../shared/lib/app-router-types'
 import {
   readOrCreateRouteCacheEntry,
   readRouteCacheEntry,
@@ -573,53 +576,108 @@ function processQueueInMicrotask() {
   // once and pass it as an argument wherever it's needed.
   const now = Date.now()
 
-  let task = taskHeap[0] ?? null
+  // Process the task queue until we run out of network bandwidth.
+  let task = heapPeek(taskHeap)
   while (task !== null && hasNetworkBandwidth(task)) {
     task.routeCacheVersion = getCurrentRouteCacheVersion()
     task.segmentCacheVersion = getCurrentSegmentCacheVersion()
 
     const exitStatus = pingRoute(now, task)
 
+    // These fields are only valid for a single "pass" — one pingRoute
+    // invocation for a task, which is what the comments here also call an
+    // attempt or an iteration. Reset them after each iteration of the
+    // task queue.
     const hasBackgroundWork = task.hasBackgroundWork
     task.hasBackgroundWork = false
     task.hasPendingResponses = false
     task.spawnedRuntimePrefetches = null
 
-    if (exitStatus === PrefetchTaskExitStatus.InProgress) {
-      return
+    switch (exitStatus) {
+      case PrefetchTaskExitStatus.InProgress:
+        // The task yielded because there are too many requests in progress.
+        // Stop processing tasks until we have more bandwidth.
+        return
+      case PrefetchTaskExitStatus.Blocked:
+        // The task is blocked. It needs more data before it can proceed.
+        // Keep the task out of the queue until the server responds.
+        heapPop(taskHeap)
+        // Continue to the next task
+        task = heapPeek(taskHeap)
+        continue
+      case PrefetchTaskExitStatus.Done:
+        if (task.phase === PrefetchPhase.RouteTree) {
+          // Finished prefetching the route tree. The two-phase (Shell then
+          // Speculative) flow only applies to routes that have opted into
+          // Partial Prefetching — either globally via the `partialPrefetching`
+          // config or per segment (`prefetch: 'partial'`), both surfaced as the
+          // `SubtreeHasPartialPrefetching` hint on the route tree. Every other
+          // route skips the Shell phase and goes straight to Speculative.
+          //
+          // The route entry is fulfilled at this point (the RouteTree phase
+          // just completed), so its prefetch hints are available.
+          const route = readRouteCacheEntry(now, task.key)
+          const routeHasPartialPrefetching =
+            route !== null &&
+            route.status === EntryStatus.Fulfilled &&
+            (route.root.tree.prefetchHints &
+              PrefetchHint.SubtreeHasPartialPrefetching) !==
+              0
+          task.phase = routeHasPartialPrefetching
+            ? PrefetchPhase.Shell
+            : PrefetchPhase.Speculative
+          heapResift(taskHeap, task)
+        } else if (task.phase === PrefetchPhase.Shell) {
+          // Shell phase complete — a Done exit means the pass observed every
+          // response it cares about (otherwise it would have exited Blocked;
+          // see hasPendingResponses). Always advance to Speculative regardless
+          // of whether Shell-phase work fired — Speculative is responsible
+          // for the per-link concrete work and runs even on routes whose
+          // shell phase was a no-op.
+          task.phase = PrefetchPhase.Speculative
+          heapResift(taskHeap, task)
+        } else if (hasBackgroundWork) {
+          // The task spawned additional background work. Reschedule the task
+          // at background priority.
+          task.priority = PrefetchPriority.Background
+          heapResift(taskHeap, task)
+        } else {
+          // The prefetch is complete. Continue to the next task.
+          //
+          // Completion is terminal in the normal flow: a task only completes
+          // after a full pass observed every response it cares about. In rare
+          // cases, though, a task can complete while still registered on an
+          // entry from an earlier pass whose subtree the final pass no longer
+          // reached; when that entry later settles, it re-pings the completed
+          // task. The re-run is a harmless idempotent no-op, but any
+          // per-completion side effect added here must be idempotent or
+          // once-guarded — in particular, the navigation-lock release below
+          // must not fire twice (hence the nulling).
+          if (
+            process.env.__NEXT_EXPOSE_TESTING_API &&
+            task._navigationLockPrefetch != null
+          ) {
+            // This locked-navigation prefetch is complete: the final pass
+            // observed every segment response it cares about, so the data the
+            // navigation will read has settled. Resolve the prefetch's
+            // promise (awaited by `ensurePrefetchThenNavigate`) so the
+            // navigation proceeds against present data rather than a
+            // still-in-flight entry.
+            const { resolveNavigationLockPrefetch } =
+              require('./navigation-testing-lock') as typeof import('./navigation-testing-lock')
+            resolveNavigationLockPrefetch(task._navigationLockPrefetch)
+            // Release at most once per task: a stale registration from an
+            // earlier pass can re-ping a completed task (see above), so it can
+            // pass through here again.
+            task._navigationLockPrefetch = null
+          }
+          heapPop(taskHeap)
+        }
+        task = heapPeek(taskHeap)
+        continue
+      default:
+        exitStatus satisfies never
     }
-    if (exitStatus === PrefetchTaskExitStatus.Blocked) {
-      heapDelete(taskHeap, task)
-    } else if (task.phase === PrefetchPhase.RouteTree) {
-      const route = readRouteCacheEntry(now, task.key)
-      task.phase =
-        route !== null &&
-        route.status === EntryStatus.Fulfilled &&
-        (route.root.tree.prefetchHints &
-          PrefetchHint.SubtreeHasPartialPrefetching) !==
-          0
-          ? PrefetchPhase.Shell
-          : PrefetchPhase.Speculative
-      heapResift(taskHeap, task)
-    } else if (task.phase === PrefetchPhase.Shell) {
-      task.phase = PrefetchPhase.Speculative
-      heapResift(taskHeap, task)
-    } else if (hasBackgroundWork) {
-      task.priority = PrefetchPriority.Background
-      heapResift(taskHeap, task)
-    } else {
-      if (
-        process.env.__NEXT_EXPOSE_TESTING_API &&
-        task._navigationLockPrefetch != null
-      ) {
-        const { resolveNavigationLockPrefetch } =
-          require('./navigation-testing-lock') as typeof import('./navigation-testing-lock')
-        resolveNavigationLockPrefetch(task._navigationLockPrefetch)
-        task._navigationLockPrefetch = null
-      }
-      heapDelete(taskHeap, task)
-    }
-    task = taskHeap[0] ?? null
   }
 
   // Run LRU cleanup only when the scheduler is fully idle: no queued tasks and
@@ -1085,11 +1143,18 @@ function shouldSegmentAttemptStaticRequest(
   walkStage: AppStage,
   tree: RouteTree<any>
 ): boolean {
-  return (
-    (tree.prefetchHints &
-      (PrefetchHint.ShouldAttemptStaticShell << walkStage)) !==
-    0
-  )
+  const { prefetchHints } = tree
+  switch (walkStage) {
+    case AppStage.Shell:
+      return (prefetchHints & PrefetchHint.ShouldAttemptStaticShell) !== 0
+    case AppStage.Prefetch:
+      return (prefetchHints & PrefetchHint.ShouldAttemptStaticPrefetch) !== 0
+    case AppStage.Navigation:
+      return (prefetchHints & PrefetchHint.ShouldAttemptStaticNavigation) !== 0
+    default:
+      walkStage satisfies never
+      return false
+  }
 }
 
 /**
@@ -1214,12 +1279,28 @@ function pingSharedPartOfCacheComponentsTree(
   currentTree: RouteTree<CacheNode>,
   newTree: RouteTree<null>,
   parentBundle: SegmentBundle | null,
+  // The stage this pass prefetches up to (see pingRootRouteTree).
   walkStage: AppStage
 ): PrefetchTaskExitStatus.InProgress | PrefetchTaskExitStatus.Done {
+  if (!doesRouteStructureMatch(currentTree, newTree)) {
+    // We're entering the part of the target route that doesn't exist on the
+    // current page.
+    return pingNewPartOfCacheComponentsTree(
+      now,
+      task,
+      route,
+      newTree,
+      walkStage === AppStage.Shell ? null : parentBundle,
+      walkStage
+    )
+  }
   if (
-    !doesRouteStructureMatch(currentTree, newTree) ||
     compareParams(currentTree.varyPath, newTree.varyPath) !== ParamsChange.None
   ) {
+    // A param changed. The navigation replaces only the data that read it and
+    // decides each descendant on its own (see updateRenderTreeOnNavigation in
+    // render-tree.ts); this walk doesn't know what each segment read, so it
+    // prefetches the whole subtree.
     return pingNewPartOfCacheComponentsTree(
       now,
       task,
@@ -1244,7 +1325,7 @@ function pingSharedPartOfCacheComponentsTree(
     parentBundle,
     AppStage.Prefetch,
     true
-  )[0]
+  ).bundle
 
   // Recursively ping the children, continuing in lockstep with the current
   // page wherever it has a child in the same slot.
@@ -1330,7 +1411,7 @@ function pingNewPartOfCacheComponentsTree(
   if (accumulation === null) {
     return PrefetchTaskExitStatus.Done
   }
-  const bundleInProgress = accumulation[0]
+  const bundleInProgress = accumulation.bundle
 
   // Recursively ping the children.
   const treeChildren = tree.slots
@@ -1408,14 +1489,25 @@ function pingSegmentInCacheComponentsTree(
   parentBundle: SegmentBundle | null,
   // The stage this pass prefetches up to (see pingRootRouteTree).
   walkStage: AppStage
-): [SegmentBundle | null, boolean] | null {
+): { bundle: SegmentBundle | null; needsRuntimeRequest: boolean } | null {
+  // Constant for the whole pass; recomputed here only because the walk is
+  // recursive and the check is cheap.
   const canUseRuntimeRequests = walkCanUseRuntimeRequests(route)
+
+  // A force-disabled segment deliberately does NOT deopt here: disabling
+  // prefetch is passive. It never initiates a request — its accumulation
+  // below contributes nothing — and must never be the reason a runtime
+  // prefetch spawns, though it may ride along in a runtime response issued
+  // on another segment's behalf.
 
   if (
     canUseRuntimeRequests &&
     !shouldSegmentAttemptStaticRequest(walkStage, tree)
   ) {
+    // Deopt directly to a runtime prefetch, without a static attempt.
     addSpawnedRuntimePrefetch(task, tree.requestKey)
+    // If there's a pending static bundle from a parent, we need to finish
+    // prefetching it before bailing out to runtime prefetching.
     if (parentBundle !== null) {
       finishStaticBundleOnRuntimeBailout(
         now,
@@ -1429,6 +1521,8 @@ function pingSegmentInCacheComponentsTree(
     return null
   }
 
+  // Prefetch this segment and its subtree statically, using the normal
+  // static bundling walk.
   const accumulation = accumulateSegmentBundle(
     now,
     task,
@@ -1439,29 +1533,19 @@ function pingSegmentInCacheComponentsTree(
     true
   )
 
-  if (canUseRuntimeRequests && accumulation[1]) {
+  if (canUseRuntimeRequests && accumulation.needsRuntimeRequest) {
+    // The static attempt for this segment was insufficient. Stop the walk
+    // and deopt — the runtime prefetch covers the whole subtree. (Unlike the
+    // direct deopt above, any open bundle is dropped rather than finished: a
+    // fulfilled InlinedIntoChild node can report a true signal while its
+    // chain is still open. That's safe — nothing in an un-pinged chain was
+    // upgraded to Pending, so no entry is stranded blocking the task, and
+    // Empty entries in the dropped chain are re-fetched by a later pass.)
     addSpawnedRuntimePrefetch(task, tree.requestKey)
     return null
   }
 
   return accumulation
-}
-
-function makeRequestTree(
-  tree: RouteTree<null>,
-  children: Record<string, FlightRouterState>,
-  refetchMarker: 'refetch' | 'inside-shared-layout' | null = null
-): FlightRouterState {
-  const requestTree: FlightRouterState = [
-    tree.segment,
-    children,
-    null,
-    refetchMarker,
-  ]
-  if (tree.prefetchHints !== 0) {
-    requestTree[4] = tree.prefetchHints
-  }
-  return requestTree
 }
 
 function diffRouteTreeAgainstCurrent(
@@ -1471,24 +1555,47 @@ function diffRouteTreeAgainstCurrent(
   oldTree: RouteTree<CacheNode>,
   newTree: RouteTree<null>,
   spawnedEntries: Map<SegmentRequestKey, PendingSegmentCacheEntry>,
+  // The legacy dynamic prefetch's stage: Shell for the loading-boundary
+  // prefetch, Navigation for the legacy full prefetch.
   legacyStage: AppStage.Shell | AppStage.Navigation
 ): FlightRouterState {
+  // This is a single recursive traversal that does multiple things:
+  // - Finds the segments that differ from the current route, comparing each
+  //   segment the same way the navigation will (see
+  //   updateRenderTreeOnNavigation in render-tree.ts): its route position,
+  //   then whether any of its param values changed.
+  // - Constructs a request tree (FlightRouterState) that describes which
+  //   segments need to be prefetched and which ones are already cached.
+  // - Creates a set of pending cache entries for the segments that need to
+  //   be prefetched, so that a subsequent prefetch task does not request the
+  //   same segments again.
   const oldSlots = oldTree.slots
-  const requestTreeChildren: Record<string, FlightRouterState> = {}
-  if (newTree.slots !== null) {
-    for (const [parallelRouteKey, newTreeChild] of newTree.slots) {
+  const newTreeChildren = newTree.slots
+  let requestTreeChildren: Record<string, FlightRouterState> = {}
+  if (newTreeChildren !== null) {
+    for (const [parallelRouteKey, newTreeChild] of newTreeChildren) {
+      const oldTreeChild = oldSlots?.get(parallelRouteKey)
       requestTreeChildren[parallelRouteKey] = diffSegmentAgainstCurrent(
         now,
         task,
         route,
-        oldSlots?.get(parallelRouteKey),
+        oldTreeChild,
         newTreeChild,
         spawnedEntries,
         legacyStage
       )
     }
   }
-  return makeRequestTree(newTree, requestTreeChildren)
+  const requestTree: FlightRouterState = [
+    newTree.segment,
+    requestTreeChildren,
+    null,
+    null,
+  ]
+  if (newTree.prefetchHints !== 0) {
+    requestTree[4] = newTree.prefetchHints
+  }
+  return requestTree
 }
 
 /**
@@ -1716,7 +1823,16 @@ function pingPPRDisabledRouteTreeUpToLoadingBoundary(
       }
     }
   }
-  return makeRequestTree(tree, requestTreeChildren, refetchMarker)
+  const requestTree: FlightRouterState = [
+    tree.segment,
+    requestTreeChildren,
+    null,
+    refetchMarker,
+  ]
+  if (tree.prefetchHints !== 0) {
+    requestTree[4] = tree.prefetchHints
+  }
+  return requestTree
 }
 
 /**
@@ -1903,11 +2019,20 @@ function pingRouteTreeAndIncludeDynamicData(
     spawnedEntries.set(tree.requestKey, spawnedSegment)
   }
 
-  return makeRequestTree(
-    tree,
-    requestTreeChildren,
+  // Don't bother to add a refetch marker if one is already present in a parent.
+  const refetchMarker =
     !isInsideRefetchingParent && spawnedSegment !== null ? 'refetch' : null
-  )
+
+  const requestTree: FlightRouterState = [
+    tree.segment,
+    requestTreeChildren,
+    null,
+    refetchMarker,
+  ]
+  if (tree.prefetchHints !== 0) {
+    requestTree[4] = tree.prefetchHints
+  }
+  return requestTree
 }
 
 function pingRuntimePrefetches(
@@ -1917,9 +2042,17 @@ function pingRuntimePrefetches(
   tree: RouteTree<null>,
   spawnedRuntimePrefetches: Set<SegmentRequestKey>,
   spawnedEntries: Map<SegmentRequestKey, PendingSegmentCacheEntry>,
+  // The walk's stage, which the runtime request runs at.
   stage: AppStage
 ): FlightRouterState {
+  // Construct a request tree (FlightRouterState) for a runtime prefetch. If
+  // a segment is part of the runtime prefetch, the tree is constructed by
+  // diffing against what's already in the prefetch cache. Otherwise, we send
+  // a regular FlightRouterState with no special markers.
+  //
+  // See pingRouteTreeAndIncludeDynamicData for details.
   if (spawnedRuntimePrefetches.has(tree.requestKey)) {
+    // This segment needs a runtime prefetch.
     return pingRouteTreeAndIncludeDynamicData(
       now,
       task,
@@ -1931,9 +2064,10 @@ function pingRuntimePrefetches(
       Completeness.CacheComplete
     )
   }
-  const requestTreeChildren: Record<string, FlightRouterState> = {}
-  if (tree.slots !== null) {
-    for (const [parallelRouteKey, childTree] of tree.slots) {
+  let requestTreeChildren: Record<string, FlightRouterState> = {}
+  const slots = tree.slots
+  if (slots !== null) {
+    for (const [parallelRouteKey, childTree] of slots) {
       requestTreeChildren[parallelRouteKey] = pingRuntimePrefetches(
         now,
         task,
@@ -1945,9 +2079,32 @@ function pingRuntimePrefetches(
       )
     }
   }
-  return makeRequestTree(tree, requestTreeChildren)
+
+  // This segment is not part of the runtime prefetch. Clone the base tree.
+  const requestTree: FlightRouterState = [
+    tree.segment,
+    requestTreeChildren,
+    null,
+    null,
+  ]
+  if (tree.prefetchHints !== 0) {
+    requestTree[4] = tree.prefetchHints
+  }
+  return requestTree
 }
 
+/**
+ * Walk a SegmentBundle, apply status-based logic to each entry, and if any
+ * entries need data, spawn a single fetch request for the whole bundle.
+ *
+ * Returns true if an entry in the bundle doesn't have what this prefetch
+ * needs, and needs a runtime request. The callers pass this up to
+ * pingSegmentInCacheComponentsTree, which uses it to decide whether to fall
+ * back to a runtime prefetch. There's one exception: if a cache-complete
+ * shell-stage entry's segment has the static-attempt hint, we try a static
+ * request first, and return false for now (see the Pending and Fulfilled
+ * case).
+ */
 function pingSegmentBundle(
   now: number,
   task: PrefetchTask,
@@ -1955,119 +2112,245 @@ function pingSegmentBundle(
   routeKey: RouteCacheKey,
   tree: RouteTree<null>,
   segments: SegmentBundle,
+  // The stage this pass prefetches up to (see pingRootRouteTree).
   walkStage: AppStage,
+  // False when finishing an open bundle chain on a runtime-prefetch bailout
+  // (finishStaticBundleOnRuntimeBailout). The finish exists only to fetch
+  // data the batched runtime request won't cover — Empty entries in the
+  // chain — so it must not spawn revalidations over entries that are
+  // already settled or in flight: the chain's terminal segments are inside
+  // the deopted subtree, and re-fetching their static bundle would at best
+  // duplicate the runtime request and at worst replace a runtime-complete
+  // entry (e.g. a runtime shell entry) with a less complete static
+  // fallback response.
   spawnRevalidations: boolean
 ): boolean {
+  // What we expect the bundle's static request to return. During the Shell
+  // phase that's the shell. Otherwise it's the whole prerender, which goes
+  // through the navigation stage.
   const requestStage =
     walkStage === AppStage.Shell ? AppStage.Shell : AppStage.Navigation
   const requestCompleteness = getStaticRequestCompleteness(route.root.tree)
+  // What each segment needs before this walk is done with it.
   const walkCompleteness = getWalkCompleteness(route)
-  const canUseRuntime = walkCanUseRuntimeRequests(route)
   let needsRuntimeRequest = false
+  // The pending entries this task owns — Empty entries upgraded here, plus
+  // any revalidations spawned here — keyed by segment request key. If any
+  // accumulate, a single fetch is spawned for the whole bundle, and the
+  // response fulfills them.
   let spawnedEntries: Map<SegmentRequestKey, PendingSegmentCacheEntry> | null =
     null
-
-  const spawn = (
-    nodeTree: RouteTree<null>,
-    entry: SegmentCacheEntry & { status: EntryStatus.Empty }
-  ) => {
-    const pendingEntry = upgradeToPendingSegment(
-      entry,
-      requestStage,
-      requestCompleteness
-    )
-    ;(spawnedEntries ??= new Map()).set(nodeTree.requestKey, pendingEntry)
-    blockTaskOnPendingResponse(task, pendingEntry)
-  }
-
-  const trySpawnRevalidation = (
-    nodeTree: RouteTree<null>,
-    blockIfPending: boolean
-  ) => {
-    const revalidatingEntry = readOrCreateRevalidatingSegmentEntry(
-      now,
-      task.segmentCacheMap,
-      getSegmentVaryPathForRequest(requestStage, nodeTree),
-      getStaticSegmentVaryPathForRequest(requestStage, nodeTree)
-    )
-    if (revalidatingEntry.status === EntryStatus.Empty) {
-      spawn(nodeTree, revalidatingEntry)
-    } else if (
-      blockIfPending &&
-      revalidatingEntry.status === EntryStatus.Pending
-    ) {
-      blockTaskOnPendingResponse(task, revalidatingEntry)
+  let node: SegmentBundle | null = segments
+  while (node !== null) {
+    const nodeEntry = node.entry
+    const nodeTree = node.tree
+    if (nodeEntry === null || nodeTree === null) {
+      node = node.parent
+      continue
     }
-  }
-
-  for (
-    let node: SegmentBundle | null = segments;
-    node !== null;
-    node = node.parent
-  ) {
-    const { entry: nodeEntry, tree: nodeTree } = node
-    if (nodeEntry === null || nodeTree === null) continue
-
-    if (nodeEntry.status === EntryStatus.Empty) {
-      spawn(nodeTree, nodeEntry)
-    } else if (nodeEntry.status === EntryStatus.Rejected) {
-      if (
-        canUseRuntime &&
-        walkStage !== AppStage.Shell &&
-        nodeEntry.completeness === Completeness.NeedsRuntime
-      ) {
-        needsRuntimeRequest = true
-      } else if (
-        spawnRevalidations &&
-        walkStage !== AppStage.Shell &&
-        !doesEntrySatisfyPrefetch(nodeEntry, walkStage, walkCompleteness)
-      ) {
-        trySpawnRevalidation(nodeTree, false)
+    switch (nodeEntry.status) {
+      case EntryStatus.Empty: {
+        const pendingEntry = upgradeToPendingSegment(
+          nodeEntry,
+          requestStage,
+          requestCompleteness
+        )
+        if (spawnedEntries === null) {
+          spawnedEntries = new Map()
+        }
+        spawnedEntries.set(nodeTree.requestKey, pendingEntry)
+        // The pass blocks on every request it spawns, not just requests it
+        // finds already in flight.
+        blockTaskOnPendingResponse(task, pendingEntry)
+        break
       }
-    } else {
-      const isUpgradeableISRFallbackRetry =
-        walkStage !== AppStage.Shell &&
-        nodeEntry.isUpgradeableISRFallback &&
-        (task.fallbackRetryStatus === EntryStatus.Empty ||
-          task.fallbackRetryStatus === EntryStatus.Fulfilled)
-      const satisfied = doesEntrySatisfyPrefetch(
-        nodeEntry,
-        walkStage,
-        walkCompleteness
-      )
-      if (canUseRuntime) {
-        if (satisfied) {
-          if (nodeEntry.status === EntryStatus.Pending) {
-            blockTaskOnPendingResponse(task, nodeEntry)
-            continue
-          }
-          if (!isUpgradeableISRFallbackRetry) continue
-        } else if (
-          nodeEntry.completeness === Completeness.NeedsRuntime ||
-          !isShellEntryEligibleForStaticAttempt(
+      case EntryStatus.Rejected:
+        if (
+          walkCanUseRuntimeRequests(route) &&
+          walkStage !== AppStage.Shell &&
+          nodeEntry.completeness === Completeness.NeedsRuntime
+        ) {
+          // Like a fulfilled entry that needs runtime data, this gets a
+          // runtime request. Retrying the static request wouldn't help.
+          needsRuntimeRequest = true
+          break
+        }
+        if (
+          spawnRevalidations &&
+          // During a static shell attempt, a rejected entry is skipped
+          // outright: no retry revalidation, and — deliberately — no runtime
+          // fallback either (per-segment rejection semantics; the entry's
+          // staleAt governs when it may be retried). A response with no shell
+          // is recorded as a rejection, so these segments get no shell
+          // prefetch.
+          walkStage !== AppStage.Shell &&
+          // A rejected entry keeps what its request was expected to return.
+          // Only retry if that wouldn't have been enough for this prefetch.
+          !doesEntrySatisfyPrefetch(nodeEntry, walkStage, walkCompleteness)
+        ) {
+          const revalidatingEntry = readOrCreateRevalidatingSegmentEntry(
             now,
             task.segmentCacheMap,
-            nodeEntry,
-            nodeTree,
-            walkStage
+            getSegmentVaryPathForRequest(requestStage, nodeTree),
+            getStaticSegmentVaryPathForRequest(requestStage, nodeTree)
           )
-        ) {
-          needsRuntimeRequest = true
-          continue
+          if (revalidatingEntry.status === EntryStatus.Empty) {
+            const pendingEntry = upgradeToPendingSegment(
+              revalidatingEntry,
+              requestStage,
+              requestCompleteness
+            )
+            if (spawnedEntries === null) {
+              spawnedEntries = new Map()
+            }
+            spawnedEntries.set(nodeTree.requestKey, pendingEntry)
+            // Block on the retry revalidation we just spawned, like any
+            // other pending response. If the retry succeeds, its upsert
+            // evicts the rejected entry (see evictShadowingSegmentEntries
+            // in cache.ts) and the re-run pass reads the healed data. If it
+            // rejects too, the re-run observes a settled revalidation and
+            // moves on.
+            blockTaskOnPendingResponse(task, pendingEntry)
+          }
         }
-      } else {
-        if (nodeEntry.status === EntryStatus.Pending) {
-          blockTaskOnPendingResponse(task, nodeEntry)
-        }
-        if (satisfied && !isUpgradeableISRFallbackRetry) continue
-      }
+        // The segment failed to load, or the server intentionally omitted it
+        // from a response (both are encoded as Rejected). Skip it and keep
+        // prefetching the rest of the bundle; the entry's staleAt governs
+        // when it may be retried. Don't register the task on the rejected
+        // entry itself — nothing ever pings a Rejected entry.
+        break
+      case EntryStatus.Pending:
+      case EntryStatus.Fulfilled: {
+        // For a pending entry, we check what we expect its request to
+        // return.
+        //
+        // If this is the speculative phase (not the shell phase), check if we
+        // should attempt to upgrade a fallback ISR response to a concrete
+        // version. (Only a fulfilled entry can be one.)
+        const isUpgradeableISRFallbackRetry =
+          walkStage !== AppStage.Shell &&
+          nodeEntry.isUpgradeableISRFallback &&
+          // If the status is empty, then we haven't yet attempted to upgrade
+          // the fallback.
+          //
+          // If the status is fulfilled, then the fallback was
+          // successfully upgraded to a concrete version.
+          //
+          // Do not attempt to upgrade if the status is Pending or Rejected.
+          (task.fallbackRetryStatus === EntryStatus.Empty ||
+            task.fallbackRetryStatus === EntryStatus.Fulfilled)
 
-      if (spawnRevalidations) {
-        trySpawnRevalidation(nodeTree, true)
+        if (walkCanUseRuntimeRequests(route)) {
+          // With Partial Prefetching, we're only done with this segment once
+          // its entry is cache complete up to this pass's stage.
+          if (
+            doesEntrySatisfyPrefetch(nodeEntry, walkStage, walkCompleteness)
+          ) {
+            if (nodeEntry.status === EntryStatus.Pending) {
+              // The in-flight response will have what we need. Wait for it
+              // before the phase can complete.
+              blockTaskOnPendingResponse(task, nodeEntry)
+              break
+            }
+            // Nothing to fill, unless it's an ISR fallback to upgrade.
+            if (!isUpgradeableISRFallbackRetry) {
+              break
+            }
+          } else if (
+            // An entry that needs runtime data gets a runtime request,
+            // whatever the hints say, because if the shell read runtime data,
+            // later stages do too. A cache-complete entry at an earlier stage
+            // gets one too, unless we can try a static request first.
+            nodeEntry.completeness === Completeness.NeedsRuntime ||
+            !isShellEntryEligibleForStaticAttempt(
+              now,
+              task.segmentCacheMap,
+              nodeEntry,
+              nodeTree,
+              walkStage
+            )
+          ) {
+            // Return it, so the caller can switch this subtree to a runtime
+            // prefetch. The runtime request covers this segment, so a static
+            // request would at best duplicate it, and at worst replace runtime
+            // content with static content. We don't wait for an in-flight
+            // entry. The runtime request goes out in parallel.
+            needsRuntimeRequest = true
+            break
+          } else {
+            // For this shell-stage entry, we try a static request (the
+            // revalidation below) before falling back to a runtime request
+            // (see isShellEntryEligibleForStaticAttempt). So we don't ask for
+            // a runtime request on this pass. The static request blocks the
+            // task, and the next pass reads its result. It won't happen
+            // twice: its response is recorded at the navigation stage, so
+            // the entry isn't at the shell stage anymore. And if it finished
+            // without improving the entry, the entry isn't eligible anymore,
+            // so we send the runtime request after all.
+          }
+        } else {
+          // Without Partial Prefetching, a static request is the only kind we
+          // can make. Upgrade any entry that doesn't have what we need right
+          // now, without putting it off, because the whole point of the
+          // Speculative phase is to bring the cache up to the link's stage.
+          if (nodeEntry.status === EntryStatus.Pending) {
+            // The pass depends on the in-flight response. Wait for it before
+            // the phase can complete.
+            blockTaskOnPendingResponse(task, nodeEntry)
+          }
+          if (
+            doesEntrySatisfyPrefetch(nodeEntry, walkStage, walkCompleteness) &&
+            !isUpgradeableISRFallbackRetry
+          ) {
+            break
+          }
+        }
+
+        if (spawnRevalidations) {
+          const revalidatingEntry = readOrCreateRevalidatingSegmentEntry(
+            now,
+            task.segmentCacheMap,
+            getSegmentVaryPathForRequest(requestStage, nodeTree),
+            getStaticSegmentVaryPathForRequest(requestStage, nodeTree)
+          )
+          if (revalidatingEntry.status === EntryStatus.Empty) {
+            const pendingEntry = upgradeToPendingSegment(
+              revalidatingEntry,
+              requestStage,
+              requestCompleteness
+            )
+            if (spawnedEntries === null) {
+              spawnedEntries = new Map()
+            }
+            spawnedEntries.set(nodeTree.requestKey, pendingEntry)
+            // The pass blocks on every request it spawns, including
+            // revalidations of an already-fulfilled entry.
+            blockTaskOnPendingResponse(task, pendingEntry)
+          } else {
+            // A non-empty revalidating entry means a request is already in
+            // flight (or recently settled), so we dedupe and don't issue a
+            // competing one — including for ISR-fallback upgrades, which then
+            // share the same revalidation across tasks.
+            if (revalidatingEntry.status === EntryStatus.Pending) {
+              // The deduped-against revalidation is still in flight, and this
+              // pass depends on its response. Wait for it before the phase
+              // can complete. (A settled revalidation we chose not to use
+              // needs no waiting and is not a prefetch failure. It can't leave
+              // an eligible shell-stage entry stuck either, because
+              // isShellEntryEligibleForStaticAttempt reads the slot. Once the
+              // static request finishes, the entry isn't eligible anymore,
+              // and we send the runtime request above.)
+              blockTaskOnPendingResponse(task, revalidatingEntry)
+            }
+          }
+        }
+        break
       }
+      default:
+        nodeEntry satisfies never
     }
+    node = node.parent
   }
-
   if (spawnedEntries !== null) {
     spawnPrefetchSubtask(
       fetchSegmentPrefetchesUsingStaticRequest(
@@ -2080,7 +2363,6 @@ function pingSegmentBundle(
       )
     )
   }
-
   return needsRuntimeRequest
 }
 
@@ -2104,9 +2386,20 @@ function accumulateSegmentBundle(
   // False when finishing a chain on a runtime-prefetch bailout; see
   // pingSegmentBundle.
   spawnRevalidations: boolean
-): [SegmentBundle | null, boolean] {
-  if (tree.prefetchHints & PrefetchHint.PrefetchDisabled) {
-    return [{ tree: null, entry: null, parent: parentBundle }, false]
+): { bundle: SegmentBundle | null; needsRuntimeRequest: boolean } {
+  // Prefetching is disabled for this segment (prefetch: 'force-disabled'):
+  // the server emits identity only for its response node, and it
+  // participates in the bundle chain with null tree/entry — no cache entry
+  // is created for it.
+  // (Partial Prefetching segments are NOT in this mask — the server emits
+  // static data for them unconditionally.) Intentionally not gated by the
+  // prefetch inlining flag: we never statically prefetch unprefetchable
+  // segments.
+  if (tree.prefetchHints & StaticPrefetchDisabled) {
+    return {
+      bundle: { tree: null, entry: null, parent: parentBundle },
+      needsRuntimeRequest: false,
+    }
   }
 
   const segment = readOrCreateSegmentCacheEntry(
@@ -2122,6 +2415,8 @@ function accumulateSegmentBundle(
   ) {
     if (
       segment.status === EntryStatus.Pending &&
+      // With Partial Prefetching, we only wait on an in-flight response that
+      // will have what we need, like in pingSegmentBundle.
       (!walkCanUseRuntimeRequests(route) ||
         doesEntrySatisfyPrefetch(
           segment,
@@ -2129,12 +2424,28 @@ function accumulateSegmentBundle(
           getWalkCompleteness(route)
         ))
     ) {
+      // The chain this entry joins may be dropped before it's ever pinged
+      // (see the drop sites in pingSegmentInCacheComponentsTree), and only
+      // the ping blocks on Pending entries. Register on the in-flight
+      // response at read time instead, so the pass observes it before the
+      // phase can complete even if the chain is dropped. When the chain does
+      // get pinged, the ping's own registration dedupes against this one.
       blockTaskOnPendingResponse(task, segment)
     }
-    return [
-      { tree, entry: segment, parent: parentBundle },
-      (segment.status === EntryStatus.Pending ||
-        segment.status === EntryStatus.Fulfilled) &&
+    return {
+      bundle: { tree, entry: segment, parent: parentBundle },
+      // We don't ping the bundle here, but this node's own entry might
+      // already not have what we need. Report that directly. The bundle ping
+      // only reports back to the segment at the end of the chain, and if that
+      // segment decides for its own subtree, the ancestor above this node
+      // would never find out. The same exception applies as in
+      // pingSegmentBundle: for an eligible shell-stage entry, we don't ask
+      // for a runtime request yet, because the bundle ping will try a static
+      // request for this node first. The caller only uses this with Partial
+      // Prefetching.
+      needsRuntimeRequest:
+        (segment.status === EntryStatus.Pending ||
+          segment.status === EntryStatus.Fulfilled) &&
         !doesEntrySatisfyPrefetch(
           segment,
           walkStage,
@@ -2148,9 +2459,12 @@ function accumulateSegmentBundle(
             tree,
             walkStage
           )),
-    ]
+    }
   }
 
+  // Not bundled. Build a single-node bundle and ping it. If this page
+  // accepts the head (HeadInlinedIntoSelf), prepend the head's cache entry
+  // to the bundle.
   let effectiveParent: SegmentBundle | null = parentBundle
   if (
     process.env.__NEXT_PREFETCH_INLINING &&
@@ -2168,19 +2482,23 @@ function accumulateSegmentBundle(
     }
   }
 
-  return [
-    null,
-    pingSegmentBundle(
-      now,
-      task,
-      route,
-      task.key,
-      tree,
-      { tree, entry: segment, parent: effectiveParent },
-      walkStage,
-      spawnRevalidations
-    ),
-  ]
+  const segments: SegmentBundle = {
+    tree,
+    entry: segment,
+    parent: effectiveParent,
+  }
+
+  const needsRuntimeRequest = pingSegmentBundle(
+    now,
+    task,
+    route,
+    task.key,
+    tree,
+    segments,
+    walkStage,
+    spawnRevalidations
+  )
+  return { bundle: null, needsRuntimeRequest }
 }
 
 function finishStaticBundleOnRuntimeBailout(
@@ -2189,6 +2507,9 @@ function finishStaticBundleOnRuntimeBailout(
   route: FulfilledRouteCacheEntry,
   tree: RouteTree<null>,
   parentBundle: SegmentBundle,
+  // The same walk stage the parent bundle was accumulated with.
+  // Any needs-runtime signal from finishing the bundle is dropped: the
+  // caller is already deopting this subtree to a runtime prefetch.
   walkStage: AppStage
 ): void {
   const bundle = accumulateSegmentBundle(
@@ -2198,8 +2519,11 @@ function finishStaticBundleOnRuntimeBailout(
     tree,
     parentBundle,
     walkStage,
+    // The batched runtime request covers the deopted subtree; only fetch
+    // Empty entries the chain would otherwise strand — never spawn
+    // revalidations over settled or in-flight ones. See pingSegmentBundle.
     false
-  )[0]
+  ).bundle
   if (bundle === null) {
     return
   }
@@ -2224,34 +2548,82 @@ function pingFullSegmentRevalidation(
   now: number,
   task: PrefetchTask,
   tree: RouteTree<null>,
+  // What the request is expected to deliver.
   stage: AppStage,
   completeness: Completeness
 ): PendingSegmentCacheEntry | null {
   const varyPath = getSegmentVaryPathForRequest(stage, tree)
-  let seg = readOrCreateRevalidatingSegmentEntry(
+  const revalidatingSegment = readOrCreateRevalidatingSegmentEntry(
     now,
     task.segmentCacheMap,
     varyPath,
     varyPath
   )
-  if (
-    seg.status !== EntryStatus.Empty &&
-    !doesEntrySatisfyPrefetch(seg, stage, completeness)
-  ) {
-    seg = overwriteRevalidatingSegmentCacheEntry(
-      now,
-      task.segmentCacheMap,
-      varyPath
+  if (revalidatingSegment.status === EntryStatus.Empty) {
+    // During a runtime or legacy full prefetch, a single request is made for
+    // all the segments that we need. So we don't initiate a request here
+    // directly. By returning a pending entry from this function, it signals
+    // to the caller that this segment should be included in the request
+    // that's sent to the server.
+    const pendingSegment = upgradeToPendingSegment(
+      revalidatingSegment,
+      stage,
+      completeness
     )
+    // The upsert is handled by writeSegmentDataIntoCache
+    // when the runtime request's response is written into the cache.
+    return pendingSegment
+  } else {
+    // There's already a revalidation in progress.
+    const nonEmptyRevalidatingSegment = revalidatingSegment
+    if (
+      !doesEntrySatisfyPrefetch(
+        nonEmptyRevalidatingSegment,
+        stage,
+        completeness
+      )
+    ) {
+      // The existing revalidation wouldn't satisfy this request. Reset it and
+      // start a new revalidation.
+      const emptySegment = overwriteRevalidatingSegmentCacheEntry(
+        now,
+        task.segmentCacheMap,
+        varyPath
+      )
+      const pendingSegment = upgradeToPendingSegment(
+        emptySegment,
+        stage,
+        completeness
+      )
+      // The upsert is handled by writeSegmentDataIntoCache
+      // when the runtime request's response is written into the cache.
+      return pendingSegment
+    }
+    switch (nonEmptyRevalidatingSegment.status) {
+      case EntryStatus.Pending:
+        // There's already an in-progress prefetch that includes this segment.
+        // The pass needs the contents of that response, too. Wait for it
+        // before the phase can complete.
+        blockTaskOnPendingResponse(task, nonEmptyRevalidatingSegment)
+        return null
+      case EntryStatus.Fulfilled:
+      case EntryStatus.Rejected:
+        // A previous revalidation attempt finished, but we chose not to replace
+        // the existing entry in the cache. Don't try again until or unless the
+        // revalidation entry expires.
+        return null
+      default:
+        nonEmptyRevalidatingSegment satisfies never
+        return null
+    }
   }
-  if (seg.status === EntryStatus.Empty) {
-    return upgradeToPendingSegment(seg, stage, completeness)
-  }
-  if (seg.status === EntryStatus.Pending) {
-    blockTaskOnPendingResponse(task, seg)
-  }
-  return null
 }
+
+// -----------------------------------------------------------------------------
+// The remainder of the module is a MinHeap implementation. Try not to put any
+// logic below here unless it's related to the heap algorithm. We can extract
+// this to a separate module if/when we need multiple kinds of heaps.
+// -----------------------------------------------------------------------------
 
 function compareQueuePriority(a: PrefetchTask, b: PrefetchTask) {
   // Since the queue is a MinHeap, this should return a positive number if b is
@@ -2271,6 +2643,17 @@ function heapPush(heap: Array<PrefetchTask>, node: PrefetchTask): void {
   heap.push(node)
   node._heapIndex = index
   heapSiftUp(heap, node, index)
+}
+
+function heapPeek(heap: Array<PrefetchTask>): PrefetchTask | null {
+  return heap.length === 0 ? null : heap[0]
+}
+
+function heapPop(heap: Array<PrefetchTask>): PrefetchTask | null {
+  if (heap.length === 0) return null
+  const first = heap[0]
+  heapDelete(heap, first)
+  return first
 }
 
 function heapDelete(heap: Array<PrefetchTask>, node: PrefetchTask): void {
