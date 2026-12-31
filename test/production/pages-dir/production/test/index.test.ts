@@ -25,7 +25,7 @@ import { setupProductionPages } from './fixture'
 const glob = promisify(globOriginal)
 
 describe('Production Usage', () => {
-  const { next } = setupProductionPages()
+  const { next, isTurbopack } = setupProductionPages()
 
   it('should not show target deprecation warning', () => {
     expect(next.cliOutput).not.toContain(
@@ -629,13 +629,18 @@ describe('Production Usage', () => {
       expect(body).toEqual('API hello works')
     })
 
-    // Today, `__dirname` usage fails because Next.js moves the source file
-    // to .next/server/pages/api but it doesn't move the asset file.
-    // In the future, it would be nice to make `__dirname` work too.
-    it('does not work with pages/api/readfile-dirname.js', async () => {
+    // With webpack, `__dirname` usage fails because Next.js moves the source
+    // file to .next/server/pages/api but it doesn't move the asset file.
+    // Turbopack resolves `__dirname` to the source location at runtime.
+    it('should work with pages/api/readfile-dirname.js with Turbopack only', async () => {
       const url = `http://localhost:${next.appPort}`
       const res = await fetchViaHTTP(url, `/api/readfile-dirname`)
-      expect(res.status).toBe(500)
+      if (isTurbopack) {
+        expect(res.status).toBe(200)
+        expect(await res.text()).toBe('item')
+      } else {
+        expect(res.status).toBe(500)
+      }
     })
 
     it('should work with pages/api/readfile-processcwd.js', async () => {
