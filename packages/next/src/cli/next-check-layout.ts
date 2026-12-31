@@ -47,6 +47,8 @@ const ELEMENTS_SHOWN = 3
  *
  * `settled` is false when the page was still changing when this stopped looking,
  * or what was held back never came: what moves after that is not in the result.
+ *
+ * `failed` is true when what loaded is an error in place of the page.
  */
 export async function checkLayout(
   browser: Browser,
@@ -54,7 +56,7 @@ export async function checkLayout(
   width: number,
   hold: boolean,
   distDir: string
-): Promise<{ moved: Moved[]; settled: boolean }> {
+): Promise<{ moved: Moved[]; settled: boolean; failed: boolean }> {
   const page = await browser.openPage({
     width,
     height: width < 768 ? 844 : 800,
@@ -64,6 +66,15 @@ export async function checkLayout(
     if (hold) await page.hold(url.hostname)
     await page.navigate(url)
     let settled = await page.settled()
+    // A page with nothing prerendered has nothing to be held at: the dev server
+    // answers with an error. Without the hold, it loads as it does for a visitor.
+    if (hold && (await page.failed())) {
+      hold = false
+      await page.release()
+      await page.navigate(url)
+      settled = await page.settled()
+    }
+    if (await page.failed()) return { moved: [], settled, failed: true }
     if (hold) {
       await page.evaluate('window.__nextCheckLayout.hold()')
       await page.release()
@@ -95,7 +106,7 @@ export async function checkLayout(
         elements,
       }))
     )
-    return { moved, settled }
+    return { moved, settled, failed: !!(await page.failed()) }
   } finally {
     await page.dispose()
   }

@@ -169,6 +169,8 @@ type RouteResult = {
   requests?: PageRequests
   /** The window widths at which the page had not finished loading. */
   layoutUnsettled?: number[]
+  /** Set when the page showed an error instead of its content. */
+  layoutFailed?: true
 }
 
 export type CheckResult = {
@@ -512,12 +514,21 @@ async function checkRoutes(
         const document = (response.headers.get('content-type') ?? '').includes(
           'text/html'
         )
+        const to = response.headers.get('x-middleware-rewrite')
+        const sentTo = to === null ? undefined : new URL(to, url)
         return {
           status: response.status,
           location,
           complete,
           document,
           notFound: notFound && document && response.ok,
+          /** The path the proxy answered this one with. */
+          rewritten:
+            sentTo?.origin === url.origin
+              ? (sentTo.pathname + '/').startsWith(basePath + '/')
+                ? sentTo.pathname.slice(basePath.length) || '/'
+                : sentTo.pathname
+              : undefined,
         }
       },
       () => null
@@ -589,6 +600,7 @@ async function checkRoutes(
     result: RouteResult
     started: number
     requestId: string
+    rewritten: string | undefined
   }[] = []
   // Errors read between batches, by key.
   const collected = new Map<string, ServerError>()
@@ -682,6 +694,9 @@ async function checkRoutes(
         ) &&
         // A rewrite sent this path to a route: the 404 is that route's own
         // answer.
+        (response.rewritten === undefined ||
+          routeServing(unlocalized(response.rewritten), allRoutes) ===
+            undefined) &&
         !app.rewrites.some((rewrite) => {
           const sentTo = rewrittenTo(
             rewrite,
@@ -703,7 +718,12 @@ async function checkRoutes(
         noPage.set(result, absent)
       }
       results[index] = result
-      requests.push({ result, started, requestId })
+      requests.push({
+        result,
+        started,
+        requestId,
+        rewritten: response?.rewritten,
+      })
     },
     (route) => {
       const pathname = pathnameOf(route)
@@ -826,7 +846,7 @@ async function checkRoutes(
         devServerUrl
       )
       try {
-        const { moved, settled } = await checkLayout(
+        const { moved, settled, failed } = await checkLayout(
           browser,
           url,
           width,
@@ -834,14 +854,16 @@ async function checkRoutes(
           distDir
         )
         seen.set(visit, moved)
-        if (!settled) (result.layoutUnsettled ??= []).push(width)
+        if (failed) result.layoutFailed = true
+        else if (!settled) (result.layoutUnsettled ??= []).push(width)
       } catch (error) {
         if (!browser.failure) throw error
         browserState.error = browser.failure.message
       }
     })
     for (const visit of visits) {
-      if (seen.has(visit)) visit.result.layout?.push(...seen.get(visit)!)
+      if (seen.has(visit) && !visit.result.layoutFailed)
+        visit.result.layout?.push(...seen.get(visit)!)
       else delete visit.result.layout
     }
     for (const { layoutUnsettled } of toOpen)
@@ -933,6 +955,9 @@ async function checkRoutes(
   for (const error of serverErrors) {
     if (before.has(errorKey(error))) continue
     if (discoveryIds.has(error.requestId ?? '')) continue
+    // The answer to a load that this check held, not an error of the page.
+    if (error.message.startsWith('This route has no static shell to display'))
+      continue
     const entry = {
       name: error.name,
       message: error.message,
@@ -963,7 +988,7 @@ async function checkRoutes(
     const ofRoute = requests.filter((r) => {
       // A path given with a query or a final slash: the error carries the
       // route alone.
-      const asked = pathnameOf(r.result.path ?? r.result.route)
+      const asked = pathnameOf(r.rewritten ?? r.result.path ?? r.result.route)
       // A path that is a route of its own is not a path of the dynamic route
       // beside it: `/blog/new` does not take an error of `/blog/[slug]`.
       if (known.has(asked)) return error.route === asked
@@ -1085,6 +1110,17 @@ async function checkRoutes(
         }
       }
     }
+  }
+
+  // The proxy can answer a path with any route, also one with its own.
+  for (const { result, rewritten } of requests) {
+    if (rewritten === undefined || result.redirect !== undefined) continue
+    const route = routeServing(unlocalized(rewritten), appRoutes)
+    if (
+      route !== undefined &&
+      route !== routeServing(pathnameOf(unlocalized(result.route)), appRoutes)
+    )
+      result.servedBy = route
   }
 
   // A path that is no route of its own and that a rewrite sends to a route was
@@ -2217,6 +2253,14 @@ function printResult(
       if (found.length > 0) again('browser', [opened])
     }
 
+    if (r.layoutFailed) {
+      row(
+        'INFO',
+        'layout',
+        'Not checked: the page shows an error instead of its content.',
+        r.route
+      )
+    }
     if (r.layout) {
       const moved = describeMoved(r.layout)
       row(
@@ -2251,7 +2295,8 @@ function printResult(
         r.instant.blocking === 'blocks' ||
         (!r.instant.changed &&
           r.instant.blocking === undefined &&
-          r.instant.ended === undefined)
+          r.instant.ended === undefined &&
+          !r.instant.failed)
           ? 'WARNING'
           : 'INFO'
       row(status, 'instant', summary, r.route)

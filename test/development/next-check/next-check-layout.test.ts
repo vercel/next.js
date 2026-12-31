@@ -116,6 +116,29 @@ describe('next experimental-check layout', () => {
     ])
   }, 240_000)
 
+  it('loads a page of which nothing is prerendered', async () => {
+    const result = await check('/unprerendered', '--width', '390', '--json')
+    const { routes, otherErrors } = JSON.parse(result.cliOutput)
+
+    expect(routes[0].layout).toEqual([
+      expect.objectContaining({
+        elements: [expect.objectContaining({ down: 40 })],
+      }),
+    ])
+    // Holding the load is what fails there, and the page does not.
+    expect(routes[0].errors).toEqual([])
+    expect(otherErrors).toEqual([])
+  }, 240_000)
+
+  it('does not say that nothing moves when an error takes the place of the page', async () => {
+    const result = await check('/fails', '--width', '390')
+
+    expect(result.cliOutput).toMatch(
+      /INFO +layout +Not checked: the page shows an error instead of its content\./
+    )
+    expect(result.cliOutput).not.toContain('Nothing move')
+  }, 240_000)
+
   it('reports what moves and comes back', async () => {
     const result = await check('/returns', '--width', '390')
 
