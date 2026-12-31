@@ -168,6 +168,7 @@ describe.each([
           // Legacy builds use their installed bindings, independent of local
           // overrides.
           delete buildEnv.NEXT_TEST_NATIVE_DIR
+          buildEnv.NEXT_TEST_NATIVE_IGNORE_LOCAL_INSTALL = 'true'
         }
         const { stderr } = await execFileAsync(
           process.execPath,
