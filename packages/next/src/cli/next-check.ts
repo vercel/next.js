@@ -148,6 +148,8 @@ type RouteResult = {
   layout?: Moved[]
   /** The window widths at which the page had not finished loading. */
   layoutUnsettled?: number[]
+  /** Set when the page showed an error instead of its content. */
+  layoutFailed?: true
 }
 
 export type CheckResult = {
@@ -763,7 +765,7 @@ async function checkRoutes(
         devServerUrl
       )
       try {
-        const { moved, settled } = await checkLayout(
+        const { moved, settled, failed } = await checkLayout(
           browser,
           url,
           width,
@@ -771,14 +773,16 @@ async function checkRoutes(
           distDir
         )
         seen.set(visit, moved)
-        if (!settled) (result.layoutUnsettled ??= []).push(width)
+        if (failed) result.layoutFailed = true
+        else if (!settled) (result.layoutUnsettled ??= []).push(width)
       } catch (error) {
         if (!browser.failure) throw error
         browserState.error = browser.failure.message
       }
     })
     for (const visit of visits) {
-      if (seen.has(visit)) visit.result.layout?.push(...seen.get(visit)!)
+      if (seen.has(visit) && !visit.result.layoutFailed)
+        visit.result.layout?.push(...seen.get(visit)!)
       else delete visit.result.layout
     }
     for (const { layoutUnsettled } of toOpen)
@@ -835,6 +839,9 @@ async function checkRoutes(
   for (const error of serverErrors) {
     if (before.has(errorKey(error))) continue
     if (discoveryIds.has(error.requestId ?? '')) continue
+    // The answer to a load that this check held, not an error of the page.
+    if (error.message.startsWith('This route has no static shell to display'))
+      continue
     const entry = {
       name: error.name,
       message: error.message,
@@ -2090,6 +2097,14 @@ function printResult(
       if (found.length > 0) again('browser', [opened])
     }
 
+    if (r.layoutFailed) {
+      row(
+        'INFO',
+        'layout',
+        'Not checked: the page shows an error instead of its content.',
+        r.route
+      )
+    }
     if (r.layout) {
       const moved = describeMoved(r.layout)
       row(
