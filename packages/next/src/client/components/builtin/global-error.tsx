@@ -21,7 +21,7 @@ function DefaultGlobalError({ error }: { error: any }) {
         <style dangerouslySetInnerHTML={{ __html: errorThemeCss }} />
       </head>
       <body>
-        <div className="ne">
+        <div className="next-error-container">
           <div>
             <WarningIcon />
             <h1>This page couldn&#x2019;t load</h1>
@@ -30,14 +30,14 @@ function DefaultGlobalError({ error }: { error: any }) {
                 ? 'A server error occurred. Reload to try again.'
                 : 'Reload to try again, or go back.'}
             </p>
-            <div className="ne-g">
+            <div className="next-error-actions">
               <form>
                 <button type="submit">Reload</button>
               </form>
               {!digest && (
                 <button
                   type="button"
-                  className="ne-s"
+                  className="next-error-secondary"
                   onClick={() => {
                     if (history.length > 1) {
                       history.back()
@@ -52,7 +52,7 @@ function DefaultGlobalError({ error }: { error: any }) {
             </div>
           </div>
         </div>
-        {digest && <p className="ne-d">ERROR {digest}</p>}
+        {digest && <p className="next-error-digest">ERROR {digest}</p>}
       </body>
     </html>
   )
