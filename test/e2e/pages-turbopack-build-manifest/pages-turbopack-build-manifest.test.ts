@@ -7,6 +7,21 @@ describe('pages-turbopack-build-manifest', () => {
     files: __dirname,
   })
 
+  // The shared runtime bootstrap is only emitted in production. Development
+  // also needs a different policy for hot reloading.
+  // @force-gate prod
+  it('hydrates a static page when CSP blocks inline scripts', async () => {
+    const path = '/?csp=1'
+    const response = await next.fetch(path)
+    expect(response.headers.get('content-security-policy')).toBe(
+      "script-src 'self'"
+    )
+
+    const browser = await next.browser(path)
+    await browser.elementById('show-link-b').click()
+    await browser.waitForElementByCss('#to-b')
+  })
+
   // Webpack's client build manifest lists every chunk of every route, and the
   // per-route chunk lists only get deduplicated in Turbopack production builds.
   // @force-gate turbopack && prod
