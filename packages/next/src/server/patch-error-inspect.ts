@@ -1,7 +1,10 @@
 import * as path from 'path'
 import * as url from 'url'
 import type * as util from 'util'
-import { SourceMapConsumer as SyncSourceMapConsumer } from 'next/dist/compiled/source-map'
+import {
+  createSourceMapConsumer,
+  type SourceMapConsumer,
+} from './lib/source-map-consumer'
 import {
   type ModernSourceMapPayload,
   devirtualizeReactServerURL,
@@ -90,34 +93,29 @@ function getOriginalCodeFrame(
 
 type SourceMapCache = Map<
   string,
-  null | { map: SyncSourceMapConsumer; payload: ModernSourceMapPayload }
+  null | { map: SourceMapConsumer; payload: ModernSourceMapPayload }
 >
 
-// Constructing a consumer indexes the whole payload — expensive for large
-// chunk maps and previously paid per frame — so consumers are shared across
-// all frames and errors whose lookups returned the same payload. The inner
-// key is the URL the consumer resolves relative `sources` against.
+// Decoding a consumer's mappings (done on its first lookup) is expensive for
+// large chunk maps and was previously paid per frame, so consumers are shared
+// across all frames and errors whose lookups returned the same payload. The
+// inner key is the URL the consumer resolves relative `sources` against.
 const sourceMapConsumers = new WeakMap<
   ModernSourceMapPayload,
-  Map<string, SyncSourceMapConsumer>
+  Map<string, SourceMapConsumer>
 >()
 
 function getOrCreateSourceMapConsumer(
   payload: ModernSourceMapPayload,
   sourceMapURL: string
-): SyncSourceMapConsumer {
+): SourceMapConsumer {
   let consumersByURL = sourceMapConsumers.get(payload)
   let consumer = consumersByURL?.get(sourceMapURL)
   if (consumer === undefined) {
-    consumer = new SyncSourceMapConsumer(
-      payload,
-      // @ts-expect-error: our typings don't include this parameter but it is here.
-      sourceMapURL
-    )
+    // Throws for structurally invalid source maps; the caller reports them.
+    consumer = createSourceMapConsumer(payload, sourceMapURL)
     if (consumersByURL === undefined) {
       consumersByURL = new Map()
-      // Throws for payloads that aren't objects; those are invalid source
-      // maps anyway, and the caller reports them.
       sourceMapConsumers.set(payload, consumersByURL)
     }
     consumersByURL.set(sourceMapURL, consumer)
@@ -290,7 +288,7 @@ function getSourcemappedFrameIfPossible(
   code: string | null
 } {
   const sourceMapCacheEntry = sourceMapCache.get(frame.file)
-  let sourceMapConsumer: SyncSourceMapConsumer
+  let sourceMapConsumer: SourceMapConsumer
   let sourceMapPayload: ModernSourceMapPayload
   if (sourceMapCacheEntry === undefined) {
     // Fake frame scripts (`about://React/Server/file:///path/to/chunk.js?42`)
@@ -462,11 +460,9 @@ function getSourcemappedFrameIfPossible(
     stack: originalFrame,
     get code() {
       if (codeFrame === undefined) {
-        const sourceContent: string | null =
-          sourceMapConsumer.sourceContentFor(
-            sourcePosition.source,
-            /* returnNullOnMissing */ true
-          ) ?? null
+        const sourceContent = sourceMapConsumer.sourceContentFor(
+          sourcePosition.source
+        )
         codeFrame = getOriginalCodeFrame(
           originalFrame,
           sourceContent,

@@ -6,7 +6,7 @@ import {
 } from '../../../../server/dev/middleware-webpack'
 import isInternal from '../../../../shared/lib/is-internal'
 import type { webpack } from 'next/dist/compiled/webpack/webpack'
-import type { RawSourceMap } from 'next/dist/compiled/source-map08'
+import type { BasicSourceMapPayload } from '../../../../server/lib/source-maps'
 
 // Based on https://github.com/webpack/webpack/blob/fcdd04a833943394bbb0a9eeb54a962a24cc7e41/lib/stats/DefaultStatsFactoryPlugin.js#L422-L431
 /*
@@ -49,7 +49,7 @@ function getModuleTrace(input: any, compilation: any) {
 }
 
 function sourceMapIgnoreListsEverything(
-  sourceMap: RawSourceMap & { ignoreList?: number[] }
+  sourceMap: BasicSourceMapPayload
 ): boolean {
   return sourceMap.sources.length === sourceMap.ignoreList?.length
 }

@@ -14,7 +14,7 @@ import {
   RuntimeGlobals,
   SourceMapDevToolModuleOptionsPlugin,
 } from 'next/dist/compiled/webpack/webpack'
-import type { RawSourceMap } from 'next/dist/compiled/source-map'
+import type { BasicSourceMapPayload } from '../../../server/lib/source-maps'
 
 const cache = new WeakMap<webpack.sources.Source, webpack.sources.Source>()
 
@@ -28,8 +28,7 @@ const devtoolWarningMessage = `/*
  */
 `
 
-// @ts-expect-error -- can't compare `string` with `number` in `version`Ï
-interface SourceMap extends RawSourceMap {
+interface SourceMap extends BasicSourceMapPayload {
   ignoreList?: number[]
   version: number
 }

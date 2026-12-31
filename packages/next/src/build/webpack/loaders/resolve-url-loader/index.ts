@@ -22,7 +22,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
-import { SourceMapConsumer } from 'next/dist/compiled/source-map'
+import { createSourceMapConsumer } from '../../../../server/lib/source-map-consumer'
 import valueProcessor from './lib/value-processor'
 import { defaultJoin } from './lib/join-function'
 import process from './lib/postcss'
@@ -52,7 +52,7 @@ export default async function resolveUrlLoader(
 
   let sourceMapConsumer
   if (sourceMap) {
-    sourceMapConsumer = new SourceMapConsumer(sourceMap)
+    sourceMapConsumer = createSourceMapConsumer(sourceMap)
   }
 
   const callback = this.async()

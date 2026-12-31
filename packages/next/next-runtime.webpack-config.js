@@ -337,7 +337,7 @@ module.exports = ({ dev, bundleType, experimental, ...rest }) => {
     ;(async () => {
       if (
         request.match(
-          /next[/\\]dist[/\\]compiled[/\\](babel|webpack|source-map|semver|stacktrace-parser)/
+          /next[/\\]dist[/\\]compiled[/\\](babel|webpack|source-map|@jridgewell[/\\]trace-mapping|semver|stacktrace-parser)/
         )
       ) {
         callback(null, 'commonjs ' + request)

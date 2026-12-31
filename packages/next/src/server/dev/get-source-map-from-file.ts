@@ -1,7 +1,7 @@
 import fs from 'fs/promises'
 import path from 'path'
 import url from 'url'
-import type { RawSourceMap } from 'next/dist/compiled/source-map08'
+import type { BasicSourceMapPayload } from '../lib/source-maps'
 import dataUriToBuffer from 'next/dist/compiled/data-uri-to-buffer'
 
 function getSourceMapUrl(fileContents: string): string | null {
@@ -22,7 +22,7 @@ function getSourceMapUrl(fileContents: string): string | null {
 
 export async function getSourceMapFromFile(
   filename: string
-): Promise<RawSourceMap | undefined> {
+): Promise<BasicSourceMapPayload | undefined> {
   filename = filename.startsWith('file://')
     ? url.fileURLToPath(filename)
     : filename
