@@ -273,7 +273,9 @@ function Router({
     // This will restore the router to the initial state in the event that the app is restored from bfcache.
     function handlePageShow(event: PageTransitionEvent) {
       const historyTree = window.history.state?.__PRIVATE_NEXTJS_INTERNALS_TREE
-      if (!event.persisted || !historyTree) return
+      if (!event.persisted || !historyTree) {
+        return
+      }
       // Clear the pendingMpaPath value so that a subsequent MPA navigation to the same URL can be triggered.
       // This is necessary because if the browser restored from bfcache, the pendingMpaPath would still be set to the value
       // of the last MPA navigation.

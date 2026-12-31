@@ -107,7 +107,9 @@ export function decodeVaryParams(
   iterable: VaryParamsIterable | null | undefined,
   rootIterable: VaryParamsIterable | null | undefined
 ): VaryParams | null {
-  if (iterable == null || rootIterable == null) return null
+  if (iterable == null || rootIterable == null) {
+    return null
+  }
   const total: Set<VaryParamId> = new Set()
   drainVaryParams(iterable, total)
   drainVaryParams(rootIterable, total)

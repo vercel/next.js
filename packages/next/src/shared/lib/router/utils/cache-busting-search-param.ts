@@ -53,7 +53,9 @@ export async function computeCacheBustingSearchParam(
     stateTreeHeader,
     nextUrlHeader
   )
-  if (input === null) return ''
+  if (input === null) {
+    return ''
+  }
 
   // Truncate SHA-256 to 96 bits to keep `_rsc` compact
   const digest = await globalThis.crypto.subtle.digest(

@@ -349,7 +349,9 @@ export function didReadChangedParam(
           return true
         }
       }
-      if (total.has(current.id)) return true
+      if (total.has(current.id)) {
+        return true
+      }
     }
     current = current.parent
     next = next.parent
