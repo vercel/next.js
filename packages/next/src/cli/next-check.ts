@@ -188,6 +188,8 @@ export type CheckResult = {
    */
   browser: 'checked' | 'skipped' | 'not found' | 'failed' | 'no page'
   browserError?: string
+  /** Set when Chromium could not start its sandbox and runs without it. */
+  browserSandbox?: false
   /**
    * How many errors and warnings the browser pass returned, when it ran.
    * The overlay shows server errors too, so this is an upper bound on what
@@ -287,6 +289,11 @@ export async function nextCheck(
   if (options.json) {
     console.log(JSON.stringify(result, null, 2))
   } else {
+    if (result.browserSandbox === false) {
+      console.warn(
+        'Chromium could not start its sandbox here, so pages were opened without it.'
+      )
+    }
     const command = (check: CheckName | undefined, paths: string[]) =>
       [
         'next experimental-check',
@@ -1220,6 +1227,7 @@ async function checkRoutes(
     ...(browserState.error !== undefined && {
       browserError: browserState.error,
     }),
+    ...(browser?.sandboxed === false && { browserSandbox: false as const }),
     ...(browser &&
       pages.length > 0 &&
       runs(only, 'browser') &&
