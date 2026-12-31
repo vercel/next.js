@@ -35,7 +35,6 @@ mod tests {
 #[turbo_tasks::value(shared, task_input)]
 #[derive(Debug, Clone, Hash)]
 pub struct BrowserRuntimeOptions {
-    pub include_async_module_runtime: bool,
     pub support_component_chunks: bool,
     pub support_module_federation: bool,
     pub bootstrap_metadata_attribute: Option<RcStr>,
@@ -58,40 +57,41 @@ pub async fn get_browser_runtime_code(
     options: BrowserRuntimeOptions,
 ) -> Result<Vc<Code>> {
     let BrowserRuntimeOptions {
-        include_async_module_runtime,
         support_component_chunks,
         support_module_federation,
         bootstrap_metadata_attribute,
         capabilities,
     } = options;
     let support_hmr = matches!(runtime_type, RuntimeType::Development);
+    let capabilities = if support_hmr {
+        EcmascriptRuntimeCapabilities::all()
+    } else {
+        capabilities
+    };
     let support_dynamic_export =
-        support_hmr || capabilities.contains(EcmascriptRuntimeCapabilities::DYNAMIC_EXPORT);
+        capabilities.contains(EcmascriptRuntimeCapabilities::DYNAMIC_EXPORT);
     let support_module_context =
-        support_hmr || capabilities.contains(EcmascriptRuntimeCapabilities::MODULE_CONTEXT);
-    let support_relative_url =
-        support_hmr || capabilities.contains(EcmascriptRuntimeCapabilities::RELATIVE_URL);
-    let support_async_loader = support_hmr
-        || support_module_context
+        capabilities.contains(EcmascriptRuntimeCapabilities::MODULE_CONTEXT);
+    let support_relative_url = capabilities.contains(EcmascriptRuntimeCapabilities::RELATIVE_URL);
+    let support_async_loader = support_module_context
         || capabilities.contains(EcmascriptRuntimeCapabilities::ASYNC_LOADER);
     let support_runtime_require =
-        support_hmr || capabilities.contains(EcmascriptRuntimeCapabilities::RUNTIME_REQUIRE);
-    let support_require_stub =
-        support_hmr || capabilities.contains(EcmascriptRuntimeCapabilities::REQUIRE_STUB);
-    let support_load_chunk =
-        support_hmr || capabilities.contains(EcmascriptRuntimeCapabilities::LOAD_CHUNK);
+        capabilities.contains(EcmascriptRuntimeCapabilities::RUNTIME_REQUIRE);
+    let support_require_stub = capabilities.contains(EcmascriptRuntimeCapabilities::REQUIRE_STUB);
+    let support_load_chunk = capabilities.contains(EcmascriptRuntimeCapabilities::LOAD_CHUNK);
     let support_resolve_module_id_path =
-        support_hmr || capabilities.contains(EcmascriptRuntimeCapabilities::RESOLVE_MODULE_ID_PATH);
+        capabilities.contains(EcmascriptRuntimeCapabilities::RESOLVE_MODULE_ID_PATH);
     let support_resolve_absolute_path =
-        support_hmr || capabilities.contains(EcmascriptRuntimeCapabilities::RESOLVE_ABSOLUTE_PATH);
+        capabilities.contains(EcmascriptRuntimeCapabilities::RESOLVE_ABSOLUTE_PATH);
     let support_resolve_file_url =
-        support_hmr || capabilities.contains(EcmascriptRuntimeCapabilities::RESOLVE_FILE_URL);
-    let support_export_url =
-        support_hmr || capabilities.contains(EcmascriptRuntimeCapabilities::EXPORT_URL);
+        capabilities.contains(EcmascriptRuntimeCapabilities::RESOLVE_FILE_URL);
+    let support_export_url = capabilities.contains(EcmascriptRuntimeCapabilities::EXPORT_URL);
     let support_css_chunk_loader =
-        support_hmr || capabilities.contains(EcmascriptRuntimeCapabilities::CSS_CHUNK_LOADER);
+        capabilities.contains(EcmascriptRuntimeCapabilities::CSS_CHUNK_LOADER);
     let support_worker_runtime =
-        support_hmr || capabilities.contains(EcmascriptRuntimeCapabilities::WORKER_RUNTIME);
+        capabilities.contains(EcmascriptRuntimeCapabilities::WORKER_RUNTIME);
+    let include_async_module_runtime =
+        capabilities.contains(EcmascriptRuntimeCapabilities::ASYNC_MODULE);
     let asset_context = *asset_context;
     let environment = asset_context.compile_time_info().environment();
 
@@ -179,49 +179,34 @@ pub async fn get_browser_runtime_code(
     writedoc!(
         code,
         r#"
-            var chunksToRegister = globalThis[{}];
+            var chunksToRegister = globalThis[{chunk_loading_global}];
             if (chunksToRegister === undefined) {{
                 chunksToRegister = [];
             }} else if (!Array.isArray(chunksToRegister)) {{
                 return;
             }}
 
-            var CHUNK_BASE_PATH = {};
-            var RELATIVE_ROOT_PATH = {};
-            var RUNTIME_PUBLIC_PATH = {};
-            const SUPPORT_COMPONENT_CHUNKS = {};
-            const SUPPORT_MODULE_FEDERATION = {};
-            const SUPPORT_HMR = {};
-            const SUPPORT_MODULE_WITH_DIRECTION = {};
-            const SUPPORT_ASYNC_LOADER = {};
-            const SUPPORT_RUNTIME_REQUIRE = {};
-            const SUPPORT_REQUIRE_STUB = {};
-            const SUPPORT_LOAD_CHUNK = {};
-            const SUPPORT_RESOLVE_MODULE_ID_PATH = {};
-            const SUPPORT_RESOLVE_ABSOLUTE_PATH = {};
-            const SUPPORT_RESOLVE_FILE_URL = {};
-            const SUPPORT_EXPORT_URL = {};
-            const SUPPORT_CSS_CHUNK_LOADER = {};
-            const SUPPORT_WORKER_RUNTIME = {};
+            var CHUNK_BASE_PATH = {chunk_base_path};
+            var RELATIVE_ROOT_PATH = {relative_root_path};
+            var RUNTIME_PUBLIC_PATH = {chunk_base_path};
+            const SUPPORT_COMPONENT_CHUNKS = {support_component_chunks};
+            const SUPPORT_MODULE_FEDERATION = {support_module_federation};
+            const SUPPORT_HMR = {support_hmr};
+            const SUPPORT_MODULE_WITH_DIRECTION = {support_hmr};
+            const SUPPORT_ASYNC_LOADER = {support_async_loader};
+            const SUPPORT_RUNTIME_REQUIRE = {support_runtime_require};
+            const SUPPORT_REQUIRE_STUB = {support_require_stub};
+            const SUPPORT_LOAD_CHUNK = {support_load_chunk};
+            const SUPPORT_RESOLVE_MODULE_ID_PATH = {support_resolve_module_id_path};
+            const SUPPORT_RESOLVE_ABSOLUTE_PATH = {support_resolve_absolute_path};
+            const SUPPORT_RESOLVE_FILE_URL = {support_resolve_file_url};
+            const SUPPORT_EXPORT_URL = {support_export_url};
+            const SUPPORT_CSS_CHUNK_LOADER = {support_css_chunk_loader};
+            const SUPPORT_WORKER_RUNTIME = {support_worker_runtime};
         "#,
-        StringifyJs(&chunk_loading_global),
-        StringifyJs(chunk_base_path),
-        StringifyJs(relative_root_path.as_str()),
-        StringifyJs(chunk_base_path),
-        support_component_chunks,
-        support_module_federation,
-        support_hmr,
-        support_hmr,
-        support_async_loader,
-        support_runtime_require,
-        support_require_stub,
-        support_load_chunk,
-        support_resolve_module_id_path,
-        support_resolve_absolute_path,
-        support_resolve_file_url,
-        support_export_url,
-        support_css_chunk_loader,
-        support_worker_runtime,
+        chunk_loading_global = StringifyJs(&chunk_loading_global),
+        chunk_base_path = StringifyJs(chunk_base_path),
+        relative_root_path = StringifyJs(relative_root_path.as_str()),
     )?;
 
     if matches!(runtime_type, RuntimeType::Development) {

@@ -29,6 +29,7 @@ use crate::{
         async_module::{AsyncModule, OptionAsyncModule},
         esm::{EsmExport, EsmExports, base::EsmAssetReferences, export::esm_export_bindings},
     },
+    runtime_functions::EcmascriptRuntimeCapabilities,
     side_effect_optimization::reference::EcmascriptModulePartReference,
 };
 
@@ -189,6 +190,17 @@ impl EcmascriptAnalyzable for EcmascriptModuleFacadeModule {
     }
 
     #[turbo_tasks::function]
+    fn is_browser_module(&self) -> Vc<Option<bool>> {
+        if let Some(analyzable) =
+            ResolvedVc::try_sidecast::<Box<dyn EcmascriptAnalyzable>>(self.module)
+        {
+            analyzable.is_browser_module()
+        } else {
+            Vc::cell(None)
+        }
+    }
+
+    #[turbo_tasks::function]
     fn module_content_without_analysis(&self) -> Result<Vc<EcmascriptModuleContent>> {
         bail!("EcmascriptModuleFacadeModule::module_content_without_analysis shouldn't be called");
     }
@@ -229,10 +241,10 @@ impl EcmascriptAnalyzable for EcmascriptModuleFacadeModule {
 #[turbo_tasks::value_impl]
 impl EcmascriptChunkPlaceable for EcmascriptModuleFacadeModule {
     #[turbo_tasks::function]
-    async fn runtime_capabilities(
-        self: Vc<Self>,
-    ) -> Result<Vc<crate::runtime_functions::EcmascriptRuntimeCapabilities>> {
-        let mut caps = crate::runtime_functions::EcmascriptRuntimeCapabilities::empty();
+    async fn runtime_capabilities(self: Vc<Self>) -> Result<Vc<EcmascriptRuntimeCapabilities>> {
+        let mut caps = EcmascriptRuntimeCapabilities::empty();
+        // TODO: pass export usage info into `runtime_capabilities` so unused dynamic star-export
+        // edges can be dropped instead of conservatively expanding all exports.
         if let EcmascriptExports::EsmExports(esm_exports) = *self.get_exports().await?
             && !esm_exports.await?.star_exports.is_empty()
             && !esm_exports
@@ -243,14 +255,9 @@ impl EcmascriptChunkPlaceable for EcmascriptModuleFacadeModule {
                 .dynamic_exports
                 .is_empty()
         {
-            caps.insert(crate::runtime_functions::EcmascriptRuntimeCapabilities::DYNAMIC_EXPORT);
+            caps.insert(EcmascriptRuntimeCapabilities::DYNAMIC_EXPORT);
         }
         Ok(caps.cell())
-    }
-
-    #[turbo_tasks::function]
-    fn is_browser_module(&self) -> Vc<Option<bool>> {
-        self.module.is_browser_module()
     }
 
     #[turbo_tasks::function]

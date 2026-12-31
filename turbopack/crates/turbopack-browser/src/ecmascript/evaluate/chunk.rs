@@ -24,6 +24,7 @@ use turbopack_ecmascript::{
     chunk::{EcmascriptChunkData, EcmascriptChunkPlaceable},
     emit_options::EcmascriptEmitOptions,
     minify::minify,
+    runtime_functions::EcmascriptRuntimeCapabilities,
     utils::StringifyJs,
 };
 use turbopack_ecmascript_runtime::RuntimeType;
@@ -191,22 +192,17 @@ impl EcmascriptBrowserEvaluateChunk {
             let asset_context =
                 turbopack::get_runtime_asset_context(environment, source_map_generation_options);
             let runtime_type = *this.chunking_context.runtime_type().await?;
-            // Detect async modules and runtime capabilities from the whole-app graph in
-            // production. In development the graph is per-page, so always include all helpers.
-            let include_async_module_runtime = if matches!(runtime_type, RuntimeType::Production) {
-                *this.module_graph.has_async_modules().await?
-            } else {
-                true
-            };
+            // Detect runtime capabilities (including async module support) from the whole-app
+            // graph in production. In development the graph is per-page, so always include all
+            // helpers.
             let capabilities = if matches!(runtime_type, RuntimeType::Production) {
                 *crate::chunking_context::compute_browser_runtime_capabilities(
-                    *this.chunking_context,
                     *this.module_graph,
                     environment,
                 )
                 .await?
             } else {
-                turbopack_ecmascript::runtime_functions::EcmascriptRuntimeCapabilities::all()
+                EcmascriptRuntimeCapabilities::all()
             };
             match runtime_type {
                 RuntimeType::Production | RuntimeType::Development => {
@@ -222,7 +218,6 @@ impl EcmascriptBrowserEvaluateChunk {
                         this.chunking_context.chunk_load_retry(),
                         this.chunking_context.chunk_loading(),
                         turbopack_ecmascript_runtime::BrowserRuntimeOptions {
-                            include_async_module_runtime,
                             support_component_chunks: *this
                                 .chunking_context
                                 .generate_component_chunks()

@@ -30,6 +30,9 @@ pub async fn get_nodejs_runtime_code(
         embed_static_code(asset_context, rcstr!("nodejs/runtime/runtime-base.ts"));
 
     let mut code = CodeBuilder::new(false, source_map_generation_options);
+    // Server-side runtimes keep all shared helpers unconditionally enabled: Node.js bundles are
+    // not constrained by browser transfer size (and `nodejs/runtime/build-base.ts` still relies on
+    // `ModuleWithDirection`), so capability gating is scoped to the browser runtime.
     code += "const SUPPORT_HMR = true;\nconst SUPPORT_MODULE_WITH_DIRECTION = true;\nconst \
              SUPPORT_ASYNC_LOADER = true;\nconst SUPPORT_RUNTIME_REQUIRE = true;\nconst \
              SUPPORT_REQUIRE_STUB = true;\n";

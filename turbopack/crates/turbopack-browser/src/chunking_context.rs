@@ -26,7 +26,7 @@ use turbopack_core::{
     environment::{ChunkLoading, Environment, ExecutionEnvironment},
     ident::AssetIdent,
     issue::{Issue, IssueExt, IssueSeverity, IssueStage, StyledString},
-    module::Module,
+    module::{Module, StyleModule},
     module_graph::{
         GraphTraversalAction, ModuleGraph,
         binding_usage_info::{BindingUsageInfo, ModuleExportUsage},
@@ -36,6 +36,7 @@ use turbopack_core::{
     source_map::{OptionSourceMapType, SourceMapGenerationOptions, SourceMapType},
 };
 use turbopack_ecmascript::{
+    EcmascriptAnalyzable,
     async_chunk::module::AsyncLoaderModule,
     chunk::{
         EcmascriptChunk, EcmascriptChunkContent, EcmascriptChunkPlaceable, EcmascriptChunkType,
@@ -532,8 +533,7 @@ impl BrowserChunkingContext {
     /// The shared browser runtime chunk for this chunking context.
     ///
     /// Returns the same asset every time: [`EcmascriptBrowserRuntimeChunk::new`] is a
-    /// `#[turbo_tasks::function]` memoized on `(chunking_context, include_async_module_runtime,
-    /// capabilities)`.
+    /// `#[turbo_tasks::function]` memoized on `(chunking_context, capabilities)`.
     pub(crate) async fn generate_runtime_chunk(
         self: Vc<Self>,
         module_graph: Vc<ModuleGraph>,
@@ -543,18 +543,12 @@ impl BrowserChunkingContext {
         // without async modules would otherwise strip a helper another page's chunks call.
         let this = self.await?;
         let is_dev = matches!(this.runtime_type, RuntimeType::Development);
-        let include_async_module_runtime =
-            this.shared_runtime_chunk || is_dev || *module_graph.has_async_modules().await?;
         let capabilities = if this.shared_runtime_chunk || is_dev {
             EcmascriptRuntimeCapabilities::all()
         } else {
-            *compute_browser_runtime_capabilities(self, module_graph, *this.environment).await?
+            *compute_browser_runtime_capabilities(module_graph, *this.environment).await?
         };
-        Ok(EcmascriptBrowserRuntimeChunk::new(
-            self,
-            include_async_module_runtime,
-            capabilities,
-        ))
+        Ok(EcmascriptBrowserRuntimeChunk::new(self, capabilities))
     }
 
     fn generate_chunk_list_register_chunk(
@@ -1533,7 +1527,6 @@ impl Issue for SingleChunkAsyncLoaderIssue {
 /// multi-environment graph cannot pull unused helpers into the browser runtime chunk.
 #[turbo_tasks::function]
 pub(crate) async fn compute_browser_runtime_capabilities(
-    chunking_context: ResolvedVc<BrowserChunkingContext>,
     module_graph: ResolvedVc<ModuleGraph>,
     environment: ResolvedVc<Environment>,
 ) -> Result<Vc<EcmascriptRuntimeCapabilities>> {
@@ -1541,8 +1534,8 @@ pub(crate) async fn compute_browser_runtime_capabilities(
 
     let env = environment.await?;
     let ExecutionEnvironment::Browser(browser_env) = env.execution() else {
-        // Non-browser targets using BrowserChunkingContext (e.g. EdgeWorker)
-        // keep the full runtime rather than browser-only capability gating.
+        // Non-browser targets also use `BrowserChunkingContext` (for example EdgeWorker); keep the
+        // full runtime rather than applying browser-only pruning.
         return Ok(EcmascriptRuntimeCapabilities::all().cell());
     };
     let browser_env = browser_env.await?;
@@ -1550,14 +1543,18 @@ pub(crate) async fn compute_browser_runtime_capabilities(
         caps.insert(EcmascriptRuntimeCapabilities::WORKER_RUNTIME);
     }
 
+    if *module_graph.has_async_modules().await? {
+        caps.insert(EcmascriptRuntimeCapabilities::ASYNC_MODULE);
+    }
+
     let graph = module_graph.await?;
     let classified = graph
         .iter_reachable_modules()?
         .map(async |node| {
-            let is_browser = if let Some(placeable) =
-                ResolvedVc::try_sidecast::<Box<dyn EcmascriptChunkPlaceable>>(node)
+            let is_browser = if let Some(analyzable) =
+                ResolvedVc::try_sidecast::<Box<dyn EcmascriptAnalyzable>>(node)
             {
-                *placeable.is_browser_module().await?
+                *analyzable.is_browser_module().await?
             } else {
                 None
             };
@@ -1608,7 +1605,7 @@ pub(crate) async fn compute_browser_runtime_capabilities(
         false,
     )?;
 
-    let mut non_ecmascript_chunkables = Vec::new();
+    let mut has_style_module = false;
     let per_node = browser_nodes
         .into_iter()
         .filter_map(|node| {
@@ -1617,40 +1614,22 @@ pub(crate) async fn compute_browser_runtime_capabilities(
             {
                 Some(placeable)
             } else {
-                if let Some(chunkable) = ResolvedVc::try_sidecast::<Box<dyn ChunkableModule>>(node)
-                {
-                    non_ecmascript_chunkables.push(chunkable);
+                if ResolvedVc::try_sidecast::<Box<dyn StyleModule>>(node).is_some() {
+                    has_style_module = true;
                 }
                 None
             }
         })
-        .map(async |placeable| Ok(*placeable.runtime_capabilities().await?))
+        .map(|placeable| placeable.runtime_capabilities())
         .try_join()
         .await?;
 
     for node_caps in per_node {
-        caps |= node_caps;
+        caps |= *node_caps;
     }
 
-    if caps.contains(EcmascriptRuntimeCapabilities::LOAD_CHUNK)
-        && !non_ecmascript_chunkables.is_empty()
-    {
-        let chunking_context_vc: Vc<Box<dyn ChunkingContext>> = Vc::upcast(*chunking_context);
-        let style_flags = non_ecmascript_chunkables
-            .into_iter()
-            .map(async |chunkable| {
-                Ok(*chunkable
-                    .as_chunk_item(*module_graph, chunking_context_vc)
-                    .ty()
-                    .await?
-                    .is_style()
-                    .await?)
-            })
-            .try_join()
-            .await?;
-        if style_flags.into_iter().any(|is_style| is_style) {
-            caps.insert(EcmascriptRuntimeCapabilities::CSS_CHUNK_LOADER);
-        }
+    if has_style_module && caps.contains(EcmascriptRuntimeCapabilities::LOAD_CHUNK) {
+        caps.insert(EcmascriptRuntimeCapabilities::CSS_CHUNK_LOADER);
     }
 
     Ok(caps.cell())

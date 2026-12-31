@@ -26,8 +26,8 @@ use crate::{
     ast_path_trie::{AstPathId, AstPathTrie},
     code_gen::{CodeGen, CodeGeneration},
     create_visitor,
-    references::pattern_mapping::{PatternMapping, ResolveType},
-    runtime_functions::{TURBOPACK_EXPORT_VALUE, TURBOPACK_REQUIRE},
+    references::pattern_mapping::{PatternMapping, ResolveType, pattern_mapping_uses_module_context},
+    runtime_functions::{EcmascriptRuntimeCapabilities, TURBOPACK_EXPORT_VALUE, TURBOPACK_REQUIRE},
 };
 
 #[turbo_tasks::value]
@@ -132,9 +132,7 @@ impl AmdDefineWithDependenciesCodeGen {
         }
     }
 
-    pub async fn runtime_capabilities(
-        &self,
-    ) -> Result<crate::runtime_functions::EcmascriptRuntimeCapabilities> {
+    pub async fn runtime_capabilities(&self) -> Result<EcmascriptRuntimeCapabilities> {
         for element in &self.dependencies_requests {
             if let AmdDefineDependencyElement::Request { request, .. } = element {
                 let resolve_result = cjs_resolve(
@@ -144,20 +142,14 @@ impl AmdDefineWithDependenciesCodeGen {
                     Some(self.issue_source),
                     self.error_mode,
                 );
-                if crate::references::pattern_mapping::pattern_mapping_uses_module_context(
-                    **request,
-                    resolve_result,
-                )
-                .await?
-                {
-                    return Ok(
-                        crate::runtime_functions::EcmascriptRuntimeCapabilities::MODULE_CONTEXT
-                            | crate::runtime_functions::EcmascriptRuntimeCapabilities::ASYNC_LOADER,
-                    );
+                if pattern_mapping_uses_module_context(**request, resolve_result).await? {
+                    // `moduleContextFactory` references `asyncLoader` directly.
+                    return Ok(EcmascriptRuntimeCapabilities::MODULE_CONTEXT
+                        | EcmascriptRuntimeCapabilities::ASYNC_LOADER);
                 }
             }
         }
-        Ok(crate::runtime_functions::EcmascriptRuntimeCapabilities::empty())
+        Ok(EcmascriptRuntimeCapabilities::empty())
     }
 
     pub async fn code_generation(

@@ -29,7 +29,6 @@ use crate::BrowserChunkingContext;
 #[value_to_string("Ecmascript Browser Runtime Chunk")]
 pub struct EcmascriptBrowserRuntimeChunk {
     chunking_context: ResolvedVc<BrowserChunkingContext>,
-    include_async_module_runtime: bool,
     capabilities: EcmascriptRuntimeCapabilities,
 }
 
@@ -38,12 +37,10 @@ impl EcmascriptBrowserRuntimeChunk {
     #[turbo_tasks::function]
     pub fn new(
         chunking_context: ResolvedVc<BrowserChunkingContext>,
-        include_async_module_runtime: bool,
         capabilities: EcmascriptRuntimeCapabilities,
     ) -> Vc<Self> {
         EcmascriptBrowserRuntimeChunk {
             chunking_context,
-            include_async_module_runtime,
             capabilities,
         }
         .cell()
@@ -81,7 +78,6 @@ impl EcmascriptBrowserRuntimeChunk {
                     chunking_context.chunk_load_retry(),
                     chunking_context.chunk_loading(),
                     turbopack_ecmascript_runtime::BrowserRuntimeOptions {
-                        include_async_module_runtime: this.include_async_module_runtime,
                         support_component_chunks: *chunking_context
                             .generate_component_chunks()
                             .await?,

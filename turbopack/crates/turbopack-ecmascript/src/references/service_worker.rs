@@ -32,6 +32,7 @@ use crate::{
     },
     code_gen::{CodeGen, CodeGeneration, IntoCodeGenReference},
     create_visitor,
+    runtime_functions::EcmascriptRuntimeCapabilities,
 };
 
 /// The root-served file name for a service worker registered at `scope`. One worker is supported
@@ -109,8 +110,8 @@ impl ChunkableModule for ServiceWorkerEntryModule {
 #[turbo_tasks::value_impl]
 impl EcmascriptChunkPlaceable for ServiceWorkerEntryModule {
     #[turbo_tasks::function]
-    fn runtime_capabilities(&self) -> Vc<crate::runtime_functions::EcmascriptRuntimeCapabilities> {
-        crate::runtime_functions::EcmascriptRuntimeCapabilities::WORKER_RUNTIME.cell()
+    fn runtime_capabilities(&self) -> Vc<EcmascriptRuntimeCapabilities> {
+        EcmascriptRuntimeCapabilities::WORKER_RUNTIME.cell()
     }
 
     #[turbo_tasks::function]

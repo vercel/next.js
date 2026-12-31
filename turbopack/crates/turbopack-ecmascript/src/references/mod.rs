@@ -2374,6 +2374,8 @@ async fn handle_dynamic_import_with_linked_args(
         analysis.add_runtime_capabilities(
             EcmascriptRuntimeCapabilities::ASYNC_LOADER | EcmascriptRuntimeCapabilities::LOAD_CHUNK,
         );
+        // Conservative check: a dynamic pattern that resolves to zero matches will not emit a
+        // `PatternMapping::Map`, but retaining `MODULE_CONTEXT` here avoids delaying detection.
         if pat.has_dynamic_parts() {
             analysis.add_runtime_capabilities(EcmascriptRuntimeCapabilities::MODULE_CONTEXT);
         }
@@ -2890,6 +2892,8 @@ where
                     None
                 };
 
+                // Conservative when a dynamic pattern resolves to nothing; also includes
+                // `ASYNC_LOADER` because `moduleContextFactory` references `asyncLoader` directly.
                 if pat.has_dynamic_parts() {
                     analysis.add_runtime_capabilities(
                         EcmascriptRuntimeCapabilities::MODULE_CONTEXT
@@ -2955,6 +2959,8 @@ where
                     .await?,
                 );
 
+                // Conservative when a dynamic pattern resolves to nothing; also includes
+                // `ASYNC_LOADER` because `moduleContextFactory` references `asyncLoader` directly.
                 if pat.has_dynamic_parts() {
                     analysis.add_runtime_capabilities(
                         EcmascriptRuntimeCapabilities::MODULE_CONTEXT
@@ -3033,6 +3039,8 @@ where
                     None
                 };
 
+                // Conservative when a dynamic pattern resolves to nothing; also includes
+                // `ASYNC_LOADER` because `moduleContextFactory` references `asyncLoader` directly.
                 if pat.has_dynamic_parts() {
                     analysis.add_runtime_capabilities(
                         EcmascriptRuntimeCapabilities::MODULE_CONTEXT
@@ -3139,6 +3147,7 @@ where
                 return Ok(());
             }
 
+            // `moduleContextFactory` in `module-context.ts` references `asyncLoader` directly.
             analysis.add_runtime_capabilities(
                 EcmascriptRuntimeCapabilities::MODULE_CONTEXT
                     | EcmascriptRuntimeCapabilities::ASYNC_LOADER,

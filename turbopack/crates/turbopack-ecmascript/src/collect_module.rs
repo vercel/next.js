@@ -25,7 +25,7 @@ use crate::{
     references::esm::{
         EsmExport, EsmExports, Liveness, export::LocalBinding, mangle::generated_export_key,
     },
-    runtime_functions::{TURBOPACK_ESM, TURBOPACK_IMPORT},
+    runtime_functions::{EcmascriptRuntimeCapabilities, TURBOPACK_ESM, TURBOPACK_IMPORT},
     utils::StringifyJs,
 };
 
@@ -172,8 +172,8 @@ impl ChunkableModule for EcmascriptCollectModuleWithChunkGroup {
 #[turbo_tasks::value_impl]
 impl EcmascriptChunkPlaceable for EcmascriptCollectModuleWithChunkGroup {
     #[turbo_tasks::function]
-    fn runtime_capabilities(&self) -> Vc<crate::runtime_functions::EcmascriptRuntimeCapabilities> {
-        crate::runtime_functions::EcmascriptRuntimeCapabilities::empty().cell()
+    fn runtime_capabilities(&self) -> Vc<EcmascriptRuntimeCapabilities> {
+        Vc::default()
     }
 
     #[turbo_tasks::function]

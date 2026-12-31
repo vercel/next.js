@@ -24,7 +24,7 @@ use crate::{
         EcmascriptExports, data::EcmascriptChunkData, ecmascript_chunk_item,
     },
     embed_js::embed_fs,
-    runtime_functions::TURBOPACK_EXPORT_VALUE,
+    runtime_functions::{EcmascriptRuntimeCapabilities, TURBOPACK_EXPORT_VALUE},
     utils::StringifyJs,
 };
 
@@ -331,8 +331,8 @@ impl ChunkableModule for WorkerLoaderModule {
 #[turbo_tasks::value_impl]
 impl EcmascriptChunkPlaceable for WorkerLoaderModule {
     #[turbo_tasks::function]
-    fn runtime_capabilities(&self) -> Vc<crate::runtime_functions::EcmascriptRuntimeCapabilities> {
-        crate::runtime_functions::EcmascriptRuntimeCapabilities::WORKER_RUNTIME.cell()
+    fn runtime_capabilities(&self) -> Vc<EcmascriptRuntimeCapabilities> {
+        EcmascriptRuntimeCapabilities::WORKER_RUNTIME.cell()
     }
 
     #[turbo_tasks::function]

@@ -8,6 +8,7 @@ use swc_core::{
     ecma::ast::{Expr, MemberExpr, MemberProp},
 };
 use turbo_rcstr::rcstr;
+use turbo_tasks::{ValueDefault, Vc};
 use turbopack_core::compile_time_info::FreeVarReference;
 
 /// Bitmask of optional runtime helpers and backend features referenced by bundled modules.
@@ -34,13 +35,14 @@ impl EcmascriptRuntimeCapabilities {
     pub const EXPORT_URL: Self = Self(1 << 10);
     pub const CSS_CHUNK_LOADER: Self = Self(1 << 11);
     pub const WORKER_RUNTIME: Self = Self(1 << 12);
+    pub const ASYNC_MODULE: Self = Self(1 << 13);
 
     pub const fn empty() -> Self {
         Self::EMPTY
     }
 
     pub const fn all() -> Self {
-        Self((1 << 13) - 1)
+        Self((1 << 14) - 1)
     }
 
     pub const fn contains(self, other: Self) -> bool {
@@ -82,6 +84,14 @@ impl BitOr for EcmascriptRuntimeCapabilities {
 impl BitOrAssign for EcmascriptRuntimeCapabilities {
     fn bitor_assign(&mut self, rhs: Self) {
         self.0 |= rhs.0;
+    }
+}
+
+#[turbo_tasks::value_impl]
+impl ValueDefault for EcmascriptRuntimeCapabilities {
+    #[turbo_tasks::function]
+    fn value_default() -> Vc<Self> {
+        Self::default().cell()
     }
 }
 

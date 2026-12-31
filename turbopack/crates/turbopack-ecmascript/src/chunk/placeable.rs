@@ -39,17 +39,8 @@ pub trait EcmascriptChunkPlaceable: ChunkableModule + Module {
     }
 
     /// Optional runtime helpers required by this module's generated code.
-    /// Defaults conservatively to all capabilities so unknown module types cannot break.
     #[turbo_tasks::function]
-    fn runtime_capabilities(self: Vc<Self>) -> Vc<EcmascriptRuntimeCapabilities> {
-        EcmascriptRuntimeCapabilities::all().cell()
-    }
-
-    /// Returns whether this module targets a browser execution environment, if known.
-    #[turbo_tasks::function]
-    fn is_browser_module(self: Vc<Self>) -> Vc<Option<bool>> {
-        Vc::cell(None)
-    }
+    fn runtime_capabilities(self: Vc<Self>) -> Vc<EcmascriptRuntimeCapabilities>;
 
     /// Generate chunk item content directly on the module.
     /// This replaces the need for separate ChunkItem wrapper structs.

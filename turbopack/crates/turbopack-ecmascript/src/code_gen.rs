@@ -42,6 +42,7 @@ use crate::{
         service_worker::ServiceWorkerAssetReferenceCodeGen,
         worker::{WorkerAssetReferenceCodeGen, WorkerGlobalsReplacementCodeGen},
     },
+    runtime_functions::EcmascriptRuntimeCapabilities,
     swc_comments::MutableComments,
 };
 
@@ -255,9 +256,7 @@ pub enum CodeGen {
 }
 
 impl CodeGen {
-    pub async fn runtime_capabilities(
-        &self,
-    ) -> Result<crate::runtime_functions::EcmascriptRuntimeCapabilities> {
+    pub async fn runtime_capabilities(&self) -> Result<EcmascriptRuntimeCapabilities> {
         match self {
             Self::AmdDefineWithDependenciesCodeGen(v) => v.runtime_capabilities().await,
             Self::CollectReferenceCodeGen(v) => v.runtime_capabilities().await,
@@ -265,7 +264,7 @@ impl CodeGen {
             Self::CjsRequireResolveAssetReferenceCodeGen(v) => v.runtime_capabilities().await,
             Self::EsmAsyncAssetReferenceCodeGen(v) => v.runtime_capabilities().await,
             Self::WorkerAssetReferenceCodeGen(v) => v.runtime_capabilities().await,
-            _ => Ok(crate::runtime_functions::EcmascriptRuntimeCapabilities::empty()),
+            _ => Ok(EcmascriptRuntimeCapabilities::empty()),
         }
     }
 

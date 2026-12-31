@@ -21,7 +21,7 @@ use crate::{
         EcmascriptChunkItemContent, EcmascriptChunkPlaceable, EcmascriptExports,
         data::EcmascriptChunkData, ecmascript_chunk_item,
     },
-    runtime_functions::TURBOPACK_EXPORT_VALUE,
+    runtime_functions::{EcmascriptRuntimeCapabilities, TURBOPACK_EXPORT_VALUE},
     utils::StringifyJs,
 };
 
@@ -239,8 +239,8 @@ impl ChunkableModule for ManifestAsyncModule {
 #[turbo_tasks::value_impl]
 impl EcmascriptChunkPlaceable for ManifestAsyncModule {
     #[turbo_tasks::function]
-    fn runtime_capabilities(&self) -> Vc<crate::runtime_functions::EcmascriptRuntimeCapabilities> {
-        crate::runtime_functions::EcmascriptRuntimeCapabilities::LOAD_CHUNK.cell()
+    fn runtime_capabilities(&self) -> Vc<EcmascriptRuntimeCapabilities> {
+        EcmascriptRuntimeCapabilities::LOAD_CHUNK.cell()
     }
 
     #[turbo_tasks::function]

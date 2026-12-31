@@ -16,7 +16,7 @@ use turbopack_ecmascript::{
         EcmascriptChunkItemContent, EcmascriptChunkPlaceable, EcmascriptExports,
         ecmascript_chunk_item,
     },
-    runtime_functions::TURBOPACK_EXPORT_URL,
+    runtime_functions::{EcmascriptRuntimeCapabilities, TURBOPACK_EXPORT_URL},
     utils::StringifyJs,
 };
 
@@ -90,10 +90,8 @@ impl ChunkableModule for RawWebAssemblyModuleAsset {
 #[turbo_tasks::value_impl]
 impl EcmascriptChunkPlaceable for RawWebAssemblyModuleAsset {
     #[turbo_tasks::function]
-    fn runtime_capabilities(
-        &self,
-    ) -> Vc<turbopack_ecmascript::runtime_functions::EcmascriptRuntimeCapabilities> {
-        turbopack_ecmascript::runtime_functions::EcmascriptRuntimeCapabilities::EXPORT_URL.cell()
+    fn runtime_capabilities(&self) -> Vc<EcmascriptRuntimeCapabilities> {
+        EcmascriptRuntimeCapabilities::EXPORT_URL.cell()
     }
 
     #[turbo_tasks::function]

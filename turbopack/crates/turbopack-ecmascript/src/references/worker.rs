@@ -34,10 +34,10 @@ use crate::{
     create_visitor,
     references::{
         esm::generated_export_key,
-        pattern_mapping::{PatternMapping, ResolveType},
+        pattern_mapping::{PatternMapping, ResolveType, pattern_mapping_uses_module_context},
         raw::resolve_static_files,
     },
-    runtime_functions::TURBOPACK_REQUIRE,
+    runtime_functions::{EcmascriptRuntimeCapabilities, TURBOPACK_REQUIRE},
     utils::module_id_to_lit,
     worker_chunk::module::create_worker_module,
 };
@@ -348,23 +348,19 @@ pub struct WorkerAssetReferenceCodeGen {
 }
 
 impl WorkerAssetReferenceCodeGen {
-    pub async fn runtime_capabilities(
-        &self,
-    ) -> Result<crate::runtime_functions::EcmascriptRuntimeCapabilities> {
+    pub async fn runtime_capabilities(&self) -> Result<EcmascriptRuntimeCapabilities> {
         let reference = self.reference.await?;
         let request = match &reference.request {
             WorkerRequest::Url(request) => **request,
             WorkerRequest::Pattern { path, .. } => Request::parse(path.owned().await?),
         };
-        let mut caps = crate::runtime_functions::EcmascriptRuntimeCapabilities::WORKER_RUNTIME;
-        if crate::references::pattern_mapping::pattern_mapping_uses_module_context(
-            request,
-            self.reference.resolve_reference().await?,
-        )
-        .await?
+        let mut caps = EcmascriptRuntimeCapabilities::WORKER_RUNTIME;
+        if pattern_mapping_uses_module_context(request, self.reference.resolve_reference().await?)
+            .await?
         {
-            caps |= crate::runtime_functions::EcmascriptRuntimeCapabilities::MODULE_CONTEXT
-                | crate::runtime_functions::EcmascriptRuntimeCapabilities::ASYNC_LOADER;
+            // `moduleContextFactory` references `asyncLoader` directly.
+            caps |= EcmascriptRuntimeCapabilities::MODULE_CONTEXT
+                | EcmascriptRuntimeCapabilities::ASYNC_LOADER;
         }
         Ok(caps)
     }
