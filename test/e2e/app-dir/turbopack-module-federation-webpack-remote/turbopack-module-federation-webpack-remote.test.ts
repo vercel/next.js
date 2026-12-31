@@ -72,6 +72,8 @@ async function buildRemote(
                 requiredVersion: '^2.0.0',
               },
               'relative-share': { import: false, requiredVersion: '1.0.0' },
+              // This fixture tests the host's React instance, not the remote's fallback.
+              react: { singleton: true, import: false, requiredVersion: false },
               ...Object.fromEntries(
                 [
                   'federation-shared-class',
@@ -156,9 +158,6 @@ describe('turbopack module federation with a webpack remote', () => {
     }
   })
 
-  // Under React 18 the App Router page never renders the remote modules, so
-  // these assertions time out.
-  // @force-gate !react18
   it('loads a module exposed by webpack', async () => {
     const browser = await next.browser('/')
     // Hydration can finish before dev has compiled the remote's lazy providers.
@@ -192,7 +191,6 @@ describe('turbopack module federation with a webpack remote', () => {
     })
   })
 
-  // @force-gate !react18
   it('preserves the CommonJS value for a webpack share consumer', async () => {
     const browser = await next.browser('/')
     await retry(async () => {
