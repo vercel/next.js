@@ -245,7 +245,7 @@ next experimental-check errors /dashboard
 
 `next experimental-check` exits with `1` when it finds an error in the application, and with `2` when the command itself is wrong, such as an unknown option. Everything else it prints is for you to look at and does not fail the check.
 
-`next experimental-check` opens pages and does not use them. Clicks, forms and flows across pages still need a browser or [end-to-end tests](/docs/app/guides/testing/playwright). The result ends with what it did not check.
+The browser only loads pages, to catch errors and layout shifts, so that needs no script of your own. Clicks, forms and flows across pages still need a browser or [end-to-end tests](/docs/app/guides/testing/playwright). The result ends with what it did not check.
 
 #### JSON output
 
