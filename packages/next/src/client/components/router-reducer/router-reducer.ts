@@ -19,20 +19,25 @@ let serverActionReducerPromise: Promise<
 function importServerActionReducer(): Promise<
   typeof import('./reducers/server-action-reducer')
 > {
-  if (serverActionReducerPromise === null) {
-    serverActionReducerPromise =
-      import('./reducers/server-action-reducer').then(
-        (mod) => {
-          cachedServerActionReducer = mod.serverActionReducer
-          return mod
-        },
-        (err) => {
-          serverActionReducerPromise = null
-          throw err
-        }
-      )
+  if (process.env.NODE_ENV === 'production' && typeof window !== 'undefined') {
+    if (serverActionReducerPromise === null) {
+      serverActionReducerPromise =
+        import('./reducers/server-action-reducer').then(
+          (mod) => {
+            cachedServerActionReducer = mod.serverActionReducer
+            return mod
+          },
+          (err) => {
+            serverActionReducerPromise = null
+            throw err
+          }
+        )
+    }
+    return serverActionReducerPromise
   }
-  return serverActionReducerPromise
+  return Promise.reject(
+    new Error('serverActionReducer cannot be called on the server')
+  )
 }
 
 export function preloadServerActionReducer(): void {
