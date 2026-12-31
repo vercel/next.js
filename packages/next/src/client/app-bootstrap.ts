@@ -18,31 +18,23 @@ if (process.env.__NEXT_DEV_SERVER) {
   // resumed response emits that bootstrap after the runtime has loaded.
 }
 
-const version = process.env.__NEXT_VERSION
-
 window.next = {
-  version,
+  version: process.env.__NEXT_VERSION,
   appDir: true,
 }
 
-function loadScriptsInSequence(
+async function loadScriptsInSequence(
   scripts: [src: string, props: { [prop: string]: any }][],
   hydrate: () => void
 ) {
-  if (!scripts || !scripts.length) {
-    return hydrate()
-  }
-
-  return scripts
-    .reduce((promise, [src, props]) => {
-      return promise.then(() => {
-        return new Promise<void>((resolve, reject) => {
+  if (scripts?.length) {
+    try {
+      for (const [src, props] of scripts) {
+        await new Promise<void>((resolve, reject) => {
           const el = document.createElement('script')
-
           if (props) {
             setAttributesFromProps(el, props)
           }
-
           if (src) {
             el.src = src
             el.onload = () => resolve()
@@ -51,18 +43,15 @@ function loadScriptsInSequence(
             el.innerHTML = props.children
             setTimeout(resolve)
           }
-
           document.head.appendChild(el)
         })
-      })
-    }, Promise.resolve())
-    .catch((err: Error) => {
+      }
+    } catch (err) {
       console.error(err)
       // Still try to hydrate even if there's an error.
-    })
-    .then(() => {
-      hydrate()
-    })
+    }
+  }
+  hydrate()
 }
 
 export function appBootstrap(hydrate: () => void) {

@@ -14,8 +14,12 @@ import type {
   NormalizedSearch,
 } from './components/segment-cache/cache-key'
 import type { RSCResponse } from './components/router-reducer/fetch-server-response'
-import type { ParsedUrlQuery } from 'querystring'
-import { getRenderedSearch as getRenderedSearchFromQuery } from '../shared/lib/router/utils/querystring'
+import {
+  getRenderedSearch as getRenderedSearchFromQuery,
+  searchParamsToUrlQuery,
+} from '../shared/lib/router/utils/querystring'
+
+export { searchParamsToUrlQuery as urlSearchParamsToParsedUrlQuery }
 
 export type RouteParamValue = string | Array<string> | null
 
@@ -24,8 +28,9 @@ export function normalizeRenderedSearch(search: string): NormalizedSearch {
   // from the URL, a rewrite header, or the response (e.g. '+' vs '%20'). Only
   // used for the rendered search. Request URLs keep their original form,
   // since middleware and rewrites may depend on it.
-  const query = urlSearchParamsToParsedUrlQuery(new URLSearchParams(search))
-  return getRenderedSearchFromQuery(query) as NormalizedSearch
+  return getRenderedSearchFromQuery(
+    searchParamsToUrlQuery(new URLSearchParams(search))
+  ) as NormalizedSearch
 }
 
 export function getRenderedSearch(
@@ -34,15 +39,18 @@ export function getRenderedSearch(
   // If the server performed a rewrite, the search params used to render the
   // page will be different from the params in the request URL. In this case,
   // the response will include a header that gives the rewritten search query.
-  const rewrittenQuery = response.headers.get(NEXT_REWRITTEN_QUERY_HEADER)
-  if (rewrittenQuery !== null) {
-    return normalizeRenderedSearch(rewrittenQuery)
-  }
   // If the header is not present, there was no rewrite, so we use the search
   // query of the response URL.
+  const rewrittenQuery = response.headers.get(NEXT_REWRITTEN_QUERY_HEADER)
   return normalizeRenderedSearch(
-    urlToUrlWithoutFlightMarker(new URL(response.url)).search
+    rewrittenQuery ?? urlToUrlWithoutFlightMarker(new URL(response.url)).search
   )
+}
+
+function stripBasePath(pathname: string): NormalizedPathname {
+  return (
+    hasBasePath(pathname) ? removeBasePath(pathname) : pathname
+  ) as NormalizedPathname
 }
 
 export function getRenderedPathname(
@@ -51,15 +59,12 @@ export function getRenderedPathname(
   // If the server performed a rewrite, the pathname used to render the
   // page will be different from the pathname in the request URL. In this case,
   // the response will include a header that gives the rewritten pathname.
-  const rewrittenPath = response.headers.get(NEXT_REWRITTEN_PATH_HEADER)
-  if (rewrittenPath !== null) {
-    return rewrittenPath as NormalizedPathname
-  }
-
-  const pathname = urlToUrlWithoutFlightMarker(new URL(response.url)).pathname
   return (
-    hasBasePath(pathname) ? removeBasePath(pathname) : pathname
-  ) as NormalizedPathname
+    (response.headers.get(
+      NEXT_REWRITTEN_PATH_HEADER
+    ) as NormalizedPathname | null) ??
+    stripBasePath(urlToUrlWithoutFlightMarker(new URL(response.url)).pathname)
+  )
 }
 
 /**
@@ -69,10 +74,7 @@ export function getRenderedPathname(
  * exist, so the request pathname is always the rendered pathname.
  */
 export function getPathnameFromRequestURL(url: URL): NormalizedPathname {
-  const pathname = url.pathname
-  return (
-    hasBasePath(pathname) ? removeBasePath(pathname) : pathname
-  ) as NormalizedPathname
+  return stripBasePath(url.pathname)
 }
 
 // Pathname parts come from `URL.pathname.split('/')`, so they are already
@@ -98,88 +100,40 @@ export function parseDynamicParamFromURLPart(
   pathnameParts: Array<string>,
   partIndex: number
 ): RouteParamValue {
-  // This needs to match the behavior in get-dynamic-param.ts.
-  switch (paramType) {
-    // Catchalls
-    case 'c': {
-      // Catchalls receive all the remaining URL parts. If there are no
-      // remaining pathname parts, return an empty array.
-      return partIndex < pathnameParts.length
-        ? pathnameParts.slice(partIndex).map((s) => canonicalizeURLPart(s))
-        : []
-    }
-    // Catchall intercepted
-    case 'ci(..)(..)':
-    case 'ci(.)':
-    case 'ci(..)':
-    case 'ci(...)': {
-      const prefix = paramType.length - 2
-      return partIndex < pathnameParts.length
-        ? pathnameParts.slice(partIndex).map((s, i) => {
-            if (i === 0) {
-              return canonicalizeURLPart(s.slice(prefix))
-            }
-
-            return canonicalizeURLPart(s)
-          })
-        : []
-    }
-    // Optional catchalls
-    case 'oc': {
-      // Optional catchalls receive all the remaining URL parts, unless this is
-      // the end of the pathname, in which case they return null.
-      return partIndex < pathnameParts.length
-        ? pathnameParts.slice(partIndex).map((s) => canonicalizeURLPart(s))
-        : null
-    }
-    // Dynamic
-    case 'd': {
-      if (partIndex >= pathnameParts.length) {
-        // The route tree expected there to be more parts in the URL than there
-        // actually are. This could happen if the x-nextjs-rewritten-path header
-        // is incorrectly set, or potentially due to bug in Next.js. TODO:
-        // Should this be a hard error? During a prefetch, we can just abort.
-        // During a client navigation, we could trigger a hard refresh. But if
-        // it happens during initial render, we don't really have any
-        // recovery options.
-        return ''
-      }
-      return canonicalizeURLPart(pathnameParts[partIndex])
-    }
-    // Dynamic intercepted
-    case 'di(..)(..)':
-    case 'di(.)':
-    case 'di(..)':
-    case 'di(...)': {
-      const prefix = paramType.length - 2
-      if (partIndex >= pathnameParts.length) {
-        // The route tree expected there to be more parts in the URL than there
-        // actually are. This could happen if the x-nextjs-rewritten-path header
-        // is incorrectly set, or potentially due to bug in Next.js. TODO:
-        // Should this be a hard error? During a prefetch, we can just abort.
-        // During a client navigation, we could trigger a hard refresh. But if
-        // it happens during initial render, we don't really have any
-        // recovery options.
-        return ''
-      }
-
-      return canonicalizeURLPart(pathnameParts[partIndex].slice(prefix))
-    }
-    default:
-      paramType satisfies never
-      return ''
+  // This needs to match the behavior in get-dynamic-param.ts:
+  // - 'c' / 'ci*': catchall — remaining parts as array (or [] if none); intercepted
+  //   variants strip the interception marker prefix (`paramType.length - 2`) from part 0.
+  // - 'oc': optional catchall — remaining parts as array, or null if none.
+  // - 'd' / 'di*': dynamic — single part (or '' if missing, e.g. mismatched
+  //   x-nextjs-rewritten-path); intercepted variants strip `paramType.length - 2`.
+  const isCatchall = paramType[0] === 'c' || paramType === 'oc'
+  if (partIndex >= pathnameParts.length) {
+    // For dynamic params ('d' / 'di*'), the route tree expected more parts than
+    // the URL had (e.g. bad x-nextjs-rewritten-path header). TODO: Consider
+    // aborting during prefetch or triggering a hard refresh on client nav.
+    return paramType === 'oc' ? null : isCatchall ? [] : ''
   }
+  const prefix = paramType.length > 2 ? paramType.length - 2 : 0
+  if (isCatchall) {
+    return pathnameParts
+      .slice(partIndex)
+      .map((s, i) =>
+        canonicalizeURLPart(i === 0 && prefix ? s.slice(prefix) : s)
+      )
+  }
+  const part = pathnameParts[partIndex]
+  return canonicalizeURLPart(prefix ? part.slice(prefix) : part)
 }
 
 export function doesStaticSegmentAppearInURL(segment: string): boolean {
   // This is not a parameterized segment; however, we need to determine
-  // whether or not this segment appears in the URL. For example, this route
+  // whether or not this segment appears in the URL. For example, route
   // groups do not appear in the URL, so they should be skipped. Any other
   // special cases must be handled here.
   // TODO: Consider encoding this directly into the router tree instead of
   // inferring it on the client based on the segment type. Something like
   // a `doesAppearInURL` flag in FlightRouterState.
-  if (
+  return !(
     segment === ROOT_SEGMENT_REQUEST_KEY ||
     // For some reason, the loader tree sometimes includes extra __PAGE__
     // "layouts" when part of a parallel route. But it's not a leaf node.
@@ -191,12 +145,7 @@ export function doesStaticSegmentAppearInURL(segment: string): boolean {
     (segment[0] === '(' && segment.endsWith(')')) ||
     segment === DEFAULT_SEGMENT_KEY ||
     segment === '/_not-found'
-  ) {
-    return false
-  } else {
-    // All other segment types appear in the URL
-    return true
-  }
+  )
 }
 
 export function getCacheKeyForDynamicParam(
@@ -205,36 +154,31 @@ export function getCacheKeyForDynamicParam(
   // This needs to match the logic in get-dynamic-param.ts, until we're able to
   // unify the various implementations so that these are always computed on
   // the client.
-  if (typeof paramValue === 'string') {
-    return paramValue
-  } else if (paramValue === null) {
-    return ''
-  } else {
-    return paramValue.join('/')
-  }
+  return typeof paramValue === 'string'
+    ? paramValue
+    : paramValue === null
+      ? ''
+      : paramValue.join('/')
 }
 
 export function urlToUrlWithoutFlightMarker(url: URL): URL {
-  const urlWithoutFlightParameters = new URL(url)
-  urlWithoutFlightParameters.searchParams.delete(NEXT_RSC_UNION_QUERY)
-  if (process.env.NODE_ENV === 'production') {
-    if (
-      process.env.__NEXT_CONFIG_OUTPUT === 'export' &&
-      urlWithoutFlightParameters.pathname.endsWith('.txt')
-    ) {
-      const { pathname } = urlWithoutFlightParameters
-      // Undo the marker appended in `fetchServerResponse`, which is keyed on
-      // whether the requested pathname ended with a slash: `index.txt` for
-      // `/foo/`, `.txt` for `/foo`. Slicing off only `index.txt` keeps that
-      // slash, then `normalizePathTrailingSlash` applies the configured
-      // policy so we don't hand-roll a second one here.
-      const length = pathname.endsWith('/index.txt') ? 9 : 4
-      urlWithoutFlightParameters.pathname = normalizePathTrailingSlash(
-        pathname.slice(0, -length)
-      )
-    }
+  const clean = new URL(url)
+  clean.searchParams.delete(NEXT_RSC_UNION_QUERY)
+  if (
+    process.env.NODE_ENV === 'production' &&
+    process.env.__NEXT_CONFIG_OUTPUT === 'export' &&
+    clean.pathname.endsWith('.txt')
+  ) {
+    const { pathname } = clean
+    // Undo the marker appended in `fetchServerResponse`, which is keyed on
+    // whether the requested pathname ended with a slash: `index.txt` for
+    // `/foo/`, `.txt` for `/foo`. Slicing off only `index.txt` keeps that
+    // slash, then `normalizePathTrailingSlash` applies the configured
+    // policy so we don't hand-roll a second one here.
+    const length = pathname.endsWith('/index.txt') ? 9 : 4
+    clean.pathname = normalizePathTrailingSlash(pathname.slice(0, -length))
   }
-  return urlWithoutFlightParameters
+  return clean
 }
 
 export function getParamValueFromCacheKey(
@@ -243,34 +187,11 @@ export function getParamValueFromCacheKey(
 ) {
   // Turn the cache key string sent by the server (as part of FlightRouterState)
   // into a value that can be passed to `useParams` and client components.
-  const isCatchAll = paramType === 'c' || paramType === 'oc'
-  if (isCatchAll) {
-    // Catch-all param keys are a concatenation of the path segments.
-    // See equivalent logic in `getSelectedParams`.
-    // TODO: We should just pass the array directly, rather than concatenate
-    // it to a string and then split it back to an array. It needs to be an
-    // array in some places, like when passing a key React, but we can convert
-    // it at runtime in those places.
-    return paramCacheKey.split('/')
-  }
-  return paramCacheKey
-}
-
-export function urlSearchParamsToParsedUrlQuery(
-  searchParams: URLSearchParams
-): ParsedUrlQuery {
-  // Converts a URLSearchParams object to the same type used by the server when
-  // creating search params props, i.e. the type returned by Node's
-  // "querystring" module.
-  const result: ParsedUrlQuery = {}
-  for (const [key, value] of searchParams.entries()) {
-    if (result[key] === undefined) {
-      result[key] = value
-    } else if (Array.isArray(result[key])) {
-      result[key].push(value)
-    } else {
-      result[key] = [result[key], value]
-    }
-  }
-  return result
+  // Catch-all param keys are a concatenation of the path segments (see
+  // `getSelectedParams`).
+  // TODO: We should just pass the array directly, rather than concatenate
+  // it to a string and then split it back to an array.
+  return paramType === 'c' || paramType === 'oc'
+    ? paramCacheKey.split('/')
+    : paramCacheKey
 }

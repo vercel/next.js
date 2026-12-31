@@ -7,31 +7,25 @@ export type SegmentRequestKeyPart = Opaque<'SegmentRequestKeyPart', string>
 export type SegmentRequestKey = Opaque<'SegmentRequestKey', string>
 
 export const ROOT_SEGMENT_REQUEST_KEY = '' as SegmentRequestKey
-
 export const HEAD_REQUEST_KEY = '/_head' as SegmentRequestKey
 
 export function createSegmentRequestKeyPart(
   segment: FlightRouterStateSegment
 ): SegmentRequestKeyPart {
   if (typeof segment === 'string') {
-    const safeName =
-      // TODO: FlightRouterState encodes Not Found routes as "/_not-found".
-      // But params typically don't include the leading slash. We should use
-      // a different encoding to avoid this special case.
+    // Since this is not a dynamic segment, it's fully encoded. It does not
+    // need to be "hydrated" with a param value.
+    // TODO: FlightRouterState encodes Not Found routes as "/_not-found".
+    // But params typically don't include the leading slash. We should use
+    // a different encoding to avoid this special case.
+    return (
       segment === '/_not-found'
         ? '_not-found'
         : encodeToFilesystemAndURLSafeString(segment)
-    // Since this is not a dynamic segment, it's fully encoded. It does not
-    // need to be "hydrated" with a param value.
-    return safeName as SegmentRequestKeyPart
+    ) as SegmentRequestKeyPart
   }
 
-  const name = segment[0]
-  const paramType = segment[2]
-  const safeName = encodeToFilesystemAndURLSafeString(name)
-
-  const encodedName = '$' + paramType + '$' + safeName
-  return encodedName as SegmentRequestKeyPart
+  return `$${segment[2]}$${encodeToFilesystemAndURLSafeString(segment[0])}` as SegmentRequestKeyPart
 }
 
 export function appendSegmentRequestKeyPart(
@@ -51,7 +45,7 @@ export function appendSegmentRequestKeyPart(
     parallelRouteKey === 'children'
       ? childRequestKeyPart
       : `@${encodeToFilesystemAndURLSafeString(parallelRouteKey)}/${childRequestKeyPart}`
-  return (parentRequestKey + '/' + slotKey) as SegmentRequestKey
+  return `${parentRequestKey}/${slotKey}` as SegmentRequestKey
 }
 
 // Matches the most common characters found in a route param (`[a-zA-Z0-9\-_@]+`).
@@ -62,29 +56,7 @@ export function appendSegmentRequestKeyPart(
 let utf8Encoder: TextEncoder | undefined
 
 function encodeToFilesystemAndURLSafeString(value: string) {
-  let isSimple = value.length > 0
-  let isLatin1 = true
-  for (let i = 0; i < value.length; i++) {
-    const code = value.charCodeAt(i)
-    if (code > 0xff) {
-      isSimple = false
-      isLatin1 = false
-      break
-    }
-    if (
-      isSimple &&
-      !(
-        (code >= 0x30 && code <= 0x39) || // 0-9
-        (code >= 0x40 && code <= 0x5a) || // @, A-Z
-        (code >= 0x61 && code <= 0x7a) || // a-z
-        code === 0x2d || // -
-        code === 0x5f // _
-      )
-    ) {
-      isSimple = false
-    }
-  }
-  if (isSimple) {
+  if (/^[a-zA-Z0-9\-_@]+$/.test(value)) {
     return value
   }
   // If there are any unsafe characters, base64url-encode the entire value.
@@ -94,6 +66,7 @@ function encodeToFilesystemAndURLSafeString(value: string) {
   // Strings containing non-Latin-1 characters (> 0xFF) are UTF-8 encoded first
   // because `btoa` throws outside Latin-1, and use a `!!` prefix so they can
   // never collide with any Latin-1 base64url output.
+  const isLatin1 = !/[\u0100-\uffff]/.test(value)
   let binary = value
   if (!isLatin1) {
     const bytes = (utf8Encoder ??= new TextEncoder()).encode(value)

@@ -10,71 +10,51 @@ import {
   PAGE_SEGMENT_KEY,
 } from '../../../shared/lib/segment'
 
-const removeLeadingSlash = (segment: string): string => {
-  return segment[0] === '/' ? segment.slice(1) : segment
-}
+const removeLeadingSlash = (segment: string): string =>
+  segment[0] === '/' ? segment.slice(1) : segment
 
-const segmentToPathname = (segment: Segment): string => {
-  if (typeof segment === 'string') {
-    // 'children' is not a valid path -- it's technically a parallel route that corresponds with the current segment's page
-    // if we don't skip it, then the computed pathname might be something like `/children` which doesn't make sense.
-    if (segment === 'children') return ''
-
-    return segment
-  }
-
-  return segment[1]
-}
+const segmentToPathname = (segment: Segment): string =>
+  typeof segment === 'string'
+    ? // 'children' is not a valid path -- it's technically a parallel route that corresponds with the current segment's page
+      // if we don't skip it, then the computed pathname might be something like `/children` which doesn't make sense.
+      segment === 'children'
+      ? ''
+      : segment
+    : segment[1]
 
 export const segmentToSourcePagePathname = (segment: Segment): string => {
   if (typeof segment === 'string') {
-    if (segment === 'children') return ''
-    if (segment === PAGE_SEGMENT_KEY) return 'page'
-    return segment
+    return segment === 'children'
+      ? ''
+      : segment === PAGE_SEGMENT_KEY
+        ? 'page'
+        : segment
   }
 
   const [paramName, , dynamicParamType] = segment
-
-  switch (dynamicParamType) {
-    case 'c':
-      return `[...${paramName}]`
-    case 'ci(..)(..)':
-      return `(..)(..)[...${paramName}]`
-    case 'ci(.)':
-      return `(.)[...${paramName}]`
-    case 'ci(..)':
-      return `(..)[...${paramName}]`
-    case 'ci(...)':
-      return `(...)[...${paramName}]`
-    case 'oc':
-      return `[[...${paramName}]]`
-    case 'd':
-      return `[${paramName}]`
-    case 'di(..)(..)':
-      return `(..)(..)[${paramName}]`
-    case 'di(.)':
-      return `(.)[${paramName}]`
-    case 'di(..)':
-      return `(..)[${paramName}]`
-    case 'di(...)':
-      return `(...)[${paramName}]`
-    default:
-      dynamicParamType satisfies never
-      return `[${paramName}]`
+  // Maps DynamicParamTypesShort to its source App Router folder syntax:
+  //   'oc'          -> `[[...${paramName}]]`          (optional catch-all)
+  //   'd'           -> `[${paramName}]`               (dynamic)
+  //   'c'           -> `[...${paramName}]`            (catch-all)
+  //   'di(<marker>)' -> `(<marker>)[${paramName}]`    (intercepted dynamic: (.), (..), (..)(..), (...))
+  //   'ci(<marker>)' -> `(<marker>)[...${paramName}]` (intercepted catch-all: (.), (..), (..)(..), (...))
+  // For non-'oc' types, `slice(2)` is '' for 'd'/'c' and the interception marker for 'di*'/'ci*'.
+  if (dynamicParamType === 'oc') {
+    return `[[...${paramName}]]`
   }
+  const prefix = dynamicParamType.slice(2)
+  return `${prefix}[${dynamicParamType[0] === 'c' ? '...' : ''}${paramName}]`
 }
 
 function normalizeSegments(segments: string[]): string {
-  return (
-    segments.reduce((acc, segment) => {
-      segment = removeLeadingSlash(segment)
-      if (segment === '' || isGroupSegment(segment)) {
-        return acc
-      }
-
-      return `${acc}/${segment}`
-    }, '') || '/'
-  )
+  let out = ''
+  for (let s of segments) {
+    s = removeLeadingSlash(s)
+    if (s && !isGroupSegment(s)) {
+      out += '/' + s
+    }
+  }
+  return out || '/'
 }
 
 export function extractPathFromFlightRouterState(
@@ -87,9 +67,9 @@ export function extractPathFromFlightRouterState(
   if (
     segment === DEFAULT_SEGMENT_KEY ||
     INTERCEPTION_ROUTE_MARKERS.some((m) => segment.startsWith(m))
-  )
+  ) {
     return undefined
-
+  }
   if (segment === PAGE_SEGMENT_KEY) return ''
 
   const segments = [segmentToPathname(segment)]
@@ -104,9 +84,7 @@ export function extractPathFromFlightRouterState(
   } else {
     for (const [key, value] of Object.entries(parallelRoutes)) {
       if (key === 'children') continue
-
       const childPath = extractPathFromFlightRouterState(value)
-
       if (childPath !== undefined) {
         segments.push(childPath)
       }
@@ -120,36 +98,29 @@ function extractSourcePageSegmentsFromFlightRouterState(
   flightRouterState: FlightRouterState
 ): string[] | undefined {
   const segment = segmentToSourcePagePathname(flightRouterState[0])
-
   if (segment === DEFAULT_SEGMENT_KEY) {
     return undefined
   }
-
   if (segment === 'page') {
     return [segment]
   }
 
   const parallelRoutes = flightRouterState[1] ?? {}
+  const prepend = (childPath: string[]) =>
+    segment === '' ? childPath : [removeLeadingSlash(segment), ...childPath]
 
   const childrenPath = parallelRoutes.children
     ? extractSourcePageSegmentsFromFlightRouterState(parallelRoutes.children)
     : undefined
-
   if (childrenPath !== undefined) {
-    return segment === ''
-      ? childrenPath
-      : [removeLeadingSlash(segment), ...childrenPath]
+    return prepend(childrenPath)
   }
 
   for (const [key, value] of Object.entries(parallelRoutes)) {
     if (key === 'children') continue
-
     const childPath = extractSourcePageSegmentsFromFlightRouterState(value)
-
     if (childPath !== undefined) {
-      return segment === ''
-        ? childPath
-        : [removeLeadingSlash(segment), ...childPath]
+      return prepend(childPath)
     }
   }
 
@@ -159,10 +130,9 @@ function extractSourcePageSegmentsFromFlightRouterState(
 export function extractSourcePageFromFlightRouterState(
   flightRouterState: FlightRouterState
 ): string | undefined {
-  const sourcePageSegments =
+  const segments =
     extractSourcePageSegmentsFromFlightRouterState(flightRouterState)
-
-  return sourcePageSegments ? `/${sourcePageSegments.join('/')}` : undefined
+  return segments ? `/${segments.join('/')}` : undefined
 }
 
 function computeChangedPathImpl(
@@ -204,14 +174,14 @@ function computeChangedPathImpl(
     return extractPathFromFlightRouterState(treeB) ?? ''
   }
 
-  for (const parallelRouterKey in parallelRoutesA) {
-    if (parallelRoutesB[parallelRouterKey]) {
+  for (const key in parallelRoutesA) {
+    if (parallelRoutesB[key]) {
       const changedPath = computeChangedPathImpl(
-        parallelRoutesA[parallelRouterKey],
-        parallelRoutesB[parallelRouterKey]
+        parallelRoutesA[key],
+        parallelRoutesB[key]
       )
       if (changedPath !== null) {
-        return `${segmentToPathname(segmentB)}/${changedPath}`
+        return `${normalizedSegmentB}/${changedPath}`
       }
     }
   }
@@ -224,13 +194,10 @@ export function computeChangedPath(
   treeB: FlightRouterState
 ): string | null {
   const changedPath = computeChangedPathImpl(treeA, treeB)
-
-  if (changedPath == null || changedPath === '/') {
-    return changedPath
-  }
-
   // lightweight normalization to remove route groups
-  return normalizeSegments(changedPath.split('/'))
+  return changedPath == null || changedPath === '/'
+    ? changedPath
+    : normalizeSegments(changedPath.split('/'))
 }
 
 /**
@@ -240,22 +207,18 @@ export function getSelectedParams(
   currentTree: FlightRouterState,
   params: Params = {}
 ): Params {
-  const parallelRoutes = currentTree[1]
-
-  for (const parallelRoute of Object.values(parallelRoutes)) {
+  for (const parallelRoute of Object.values(currentTree[1])) {
     const segment = parallelRoute[0]
-    const isDynamicParameter = Array.isArray(segment)
-    const segmentValue = isDynamicParameter ? segment[1] : segment
+    const isDynamic = Array.isArray(segment)
+    const segmentValue = isDynamic ? segment[1] : segment
     if (!segmentValue || segmentValue === PAGE_SEGMENT_KEY) continue
 
-    // Ensure catchAll and optional catchall are turned into an array
-    const isCatchAll =
-      isDynamicParameter && (segment[2] === 'c' || segment[2] === 'oc')
-
-    if (isCatchAll) {
-      params[segment[0]] = segment[1].split('/')
-    } else if (isDynamicParameter) {
-      params[segment[0]] = segment[1]
+    if (isDynamic) {
+      // Ensure catchAll and optional catchall are turned into an array
+      params[segment[0]] =
+        segment[2] === 'c' || segment[2] === 'oc'
+          ? segment[1].split('/')
+          : segment[1]
     }
 
     params = getSelectedParams(parallelRoute, params)

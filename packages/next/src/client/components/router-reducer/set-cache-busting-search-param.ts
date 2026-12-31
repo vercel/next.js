@@ -13,26 +13,6 @@ import {
 } from '../app-router-headers'
 import type { RequestHeaders } from './fetch-server-response'
 
-async function computeClientCacheBustingSearchParam(
-  headers: RequestHeaders
-): Promise<string> {
-  if (typeof globalThis.crypto?.subtle?.digest === 'function') {
-    return computeCacheBustingSearchParam(
-      headers[NEXT_ROUTER_PREFETCH_HEADER],
-      headers[NEXT_ROUTER_SEGMENT_PREFETCH_HEADER],
-      headers[NEXT_ROUTER_STATE_TREE_HEADER],
-      headers[NEXT_URL]
-    )
-  }
-
-  return computeLegacyCacheBustingSearchParam(
-    headers[NEXT_ROUTER_PREFETCH_HEADER],
-    headers[NEXT_ROUTER_SEGMENT_PREFETCH_HEADER],
-    headers[NEXT_ROUTER_STATE_TREE_HEADER],
-    headers[NEXT_URL]
-  )
-}
-
 /**
  * Mutates the provided URL by adding a cache-busting search parameter for CDNs that don't
  * support custom headers. This helps avoid caching conflicts by making each request unique.
@@ -54,8 +34,19 @@ export const setCacheBustingSearchParam = async (
   url: URL,
   headers: RequestHeaders
 ): Promise<void> => {
-  const uniqueCacheKey = await computeClientCacheBustingSearchParam(headers)
-  setCacheBustingSearchParamWithHash(url, uniqueCacheKey)
+  const fn =
+    typeof globalThis.crypto?.subtle?.digest === 'function'
+      ? computeCacheBustingSearchParam
+      : computeLegacyCacheBustingSearchParam
+  setCacheBustingSearchParamWithHash(
+    url,
+    await fn(
+      headers[NEXT_ROUTER_PREFETCH_HEADER],
+      headers[NEXT_ROUTER_SEGMENT_PREFETCH_HEADER],
+      headers[NEXT_ROUTER_STATE_TREE_HEADER],
+      headers[NEXT_URL]
+    )
+  )
 }
 
 /**
@@ -89,21 +80,14 @@ export const setCacheBustingSearchParamWithHash = (
    * we want to preserve the %20 as %20 if that's what the user passed in, hence the custom
    * logic below.
    */
-  const existingSearch = url.search
-  const rawQuery = existingSearch.startsWith('?')
-    ? existingSearch.slice(1)
-    : existingSearch
-
+  const s = url.search
+  const prefix = `${NEXT_RSC_UNION_QUERY}=`
   // Always remove any existing cache busting param and add a fresh one to ensure
   // we have the correct value based on current request headers
-  const pairs = rawQuery
+  const pairs = (s.startsWith('?') ? s.slice(1) : s)
     .split('&')
-    .filter((pair) => pair && !pair.startsWith(`${NEXT_RSC_UNION_QUERY}=`))
+    .filter((pair) => pair && !pair.startsWith(prefix))
 
-  if (hash.length > 0) {
-    pairs.push(`${NEXT_RSC_UNION_QUERY}=${hash}`)
-  } else {
-    pairs.push(`${NEXT_RSC_UNION_QUERY}`)
-  }
-  url.search = pairs.length ? `?${pairs.join('&')}` : ''
+  pairs.push(hash ? `${prefix}${hash}` : NEXT_RSC_UNION_QUERY)
+  url.search = `?${pairs.join('&')}`
 }

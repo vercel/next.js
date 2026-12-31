@@ -2,40 +2,17 @@
 
 import { Component, createRef, type ReactNode } from 'react'
 
-interface ErrorBoundaryProps {
-  children: ReactNode
-}
-
-interface ErrorBoundaryState {
-  hasError: boolean
-}
-
-function getDomNodeAttributes(node: HTMLElement): Record<string, string> {
-  const result: Record<string, string> = {}
-  for (let i = 0; i < node.attributes.length; i++) {
-    const attr = node.attributes[i]
-    result[attr.name] = attr.value
-  }
-  return result
-}
-
 export class GracefulDegradeBoundary extends Component<
-  ErrorBoundaryProps,
-  ErrorBoundaryState
+  { children: ReactNode },
+  { hasError: boolean }
 > {
-  private rootHtml: string
-  private htmlAttributes: Record<string, string>
-  private htmlRef: React.RefObject<HTMLHtmlElement | null>
+  private rootHtml = ''
+  private htmlAttributes: [string, string][] = []
+  private htmlRef = createRef<HTMLHtmlElement>()
 
-  constructor(props: ErrorBoundaryProps) {
-    super(props)
-    this.state = { hasError: false }
-    this.rootHtml = ''
-    this.htmlAttributes = {}
-    this.htmlRef = createRef<HTMLHtmlElement>()
-  }
+  state = { hasError: false }
 
-  static getDerivedStateFromError(_: unknown): ErrorBoundaryState {
+  static getDerivedStateFromError() {
     return { hasError: true }
   }
 
@@ -43,29 +20,30 @@ export class GracefulDegradeBoundary extends Component<
     const htmlNode = this.htmlRef.current
     if (this.state.hasError && htmlNode) {
       // Reapply the cached HTML attributes to the root element
-      Object.entries(this.htmlAttributes).forEach(([key, value]) => {
+      for (const [key, value] of this.htmlAttributes) {
         htmlNode.setAttribute(key, value)
-      })
+      }
     }
   }
 
   render() {
-    const { hasError } = this.state
     // Cache the root HTML content on the first render
     if (typeof window !== 'undefined' && !this.rootHtml) {
-      this.rootHtml = document.documentElement.innerHTML
-      this.htmlAttributes = getDomNodeAttributes(document.documentElement)
+      const root = document.documentElement
+      this.rootHtml = root.innerHTML
+      this.htmlAttributes = Array.from(root.attributes, (a) => [
+        a.name,
+        a.value,
+      ])
     }
 
-    if (hasError) {
+    if (this.state.hasError) {
       // Render the current HTML content without hydration
       return (
         <html
           ref={this.htmlRef}
           suppressHydrationWarning
-          dangerouslySetInnerHTML={{
-            __html: this.rootHtml,
-          }}
+          dangerouslySetInnerHTML={{ __html: this.rootHtml }}
         />
       )
     }

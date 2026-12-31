@@ -192,8 +192,9 @@ export function createNavigationSeed(
   } else {
     if (currentTree === null) {
       throw new InvariantError(
-        'Cannot convert a server response with no transport data and no ' +
-          'base tree.'
+        process.env.NODE_ENV !== 'production'
+          ? 'Cannot convert a server response with no transport data and no base tree.'
+          : ''
       )
     }
     routeTree = convertRootFlightRouterStateToRouteTree(
@@ -209,8 +210,9 @@ export function createNavigationSeed(
       // Every route renders a page, so a rendered tree always has a node to
       // key the head under.
       throw new InvariantError(
-        'Cannot key the head of a server response: its tree has no page ' +
-          'segment.'
+        process.env.NODE_ENV !== 'production'
+          ? 'Cannot key the head of a server response: its tree has no page segment.'
+          : ''
       )
     }
   }
@@ -385,8 +387,9 @@ function resolveTransportSegment(
   }
   if (pathnameParts === null) {
     throw new InvariantError(
-      'Cannot resolve a dynamic segment that has no param value: the ' +
-        'response provides no rendered pathname to parse it from.'
+      process.env.NODE_ENV !== 'production'
+        ? 'Cannot resolve a dynamic segment that has no param value: the response provides no rendered pathname to parse it from.'
+        : ''
     )
   }
   const paramValue = parseDynamicParamFromURLPart(

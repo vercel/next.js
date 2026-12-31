@@ -4,8 +4,6 @@ export const HTTPAccessErrorStatus = {
   UNAUTHORIZED: 401,
 }
 
-const ALLOWED_CODES = new Set(Object.values(HTTPAccessErrorStatus))
-
 export const HTTP_ERROR_FALLBACK_ERROR_CODE = 'NEXT_HTTP_ERROR_FALLBACK'
 
 export type HTTPAccessFallbackError = Error & {
@@ -31,31 +29,28 @@ export function isHTTPAccessFallbackError(
     return false
   }
   const [prefix, httpStatus] = error.digest.split(';')
+  const code = Number(httpStatus)
 
   return (
     prefix === HTTP_ERROR_FALLBACK_ERROR_CODE &&
-    ALLOWED_CODES.has(Number(httpStatus))
+    (code === 404 || code === 403 || code === 401)
   )
 }
 
 export function getAccessFallbackHTTPStatus(
   error: HTTPAccessFallbackError
 ): number {
-  const httpStatus = error.digest.split(';')[1]
-  return Number(httpStatus)
+  return Number(error.digest.split(';')[1])
 }
 
 export function getAccessFallbackErrorTypeByStatus(
   status: number
 ): 'not-found' | 'forbidden' | 'unauthorized' | undefined {
-  switch (status) {
-    case 401:
-      return 'unauthorized'
-    case 403:
-      return 'forbidden'
-    case 404:
-      return 'not-found'
-    default:
-      return
-  }
+  return status === 401
+    ? 'unauthorized'
+    : status === 403
+      ? 'forbidden'
+      : status === 404
+        ? 'not-found'
+        : undefined
 }

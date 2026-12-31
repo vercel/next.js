@@ -2,6 +2,14 @@ import { DYNAMIC_STALETIME_MS } from '../router-reducer/reducers/navigate-reduce
 import type { CacheNode } from '../../../shared/lib/app-router-types'
 import type { VaryParams } from '../../../shared/lib/segment-cache/vary-params-decoding'
 import type { VaryPath } from './vary-path'
+import {
+  setInCacheMap,
+  getFromCacheMap,
+  EntryStatus,
+  type UnknownMapEntry,
+  type CacheMap,
+  createCacheMap,
+} from './cache-map'
 
 /**
  * Sentinel value indicating that no per-page dynamic stale time was provided.
@@ -18,18 +26,13 @@ export function computeDynamicStaleAt(
   now: number,
   dynamicStaleTimeSeconds: number
 ): number {
-  return dynamicStaleTimeSeconds !== UnknownDynamicStaleTime
-    ? now + dynamicStaleTimeSeconds * 1000
-    : now + DYNAMIC_STALETIME_MS
+  return (
+    now +
+    (dynamicStaleTimeSeconds !== UnknownDynamicStaleTime
+      ? dynamicStaleTimeSeconds * 1000
+      : DYNAMIC_STALETIME_MS)
+  )
 }
-import {
-  setInCacheMap,
-  getFromCacheMap,
-  EntryStatus,
-  type UnknownMapEntry,
-  type CacheMap,
-  createCacheMap,
-} from './cache-map'
 
 export type BFCacheEntry = {
   rsc: React.ReactNode | null
@@ -62,7 +65,6 @@ export type BFCacheEntry = {
 }
 
 const bfcacheMap: CacheMap<BFCacheEntry> = createCacheMap()
-
 let currentBfCacheVersion = 0
 
 export function getBFCacheVersion(): number {
@@ -70,10 +72,9 @@ export function getBFCacheVersion(): number {
 }
 
 export function invalidateBfCache(): void {
-  if (typeof window === 'undefined') {
-    return
+  if (typeof window !== 'undefined') {
+    currentBfCacheVersion++
   }
-  currentBfCacheVersion++
 }
 
 export function writeToBFCache(
@@ -86,33 +87,44 @@ export function writeToBFCache(
     return
   }
 
-  const entry: BFCacheEntry = {
-    rsc: cacheNode.rsc,
-    prefetchRsc: cacheNode.prefetchRsc,
+  setInCacheMap(
+    bfcacheMap,
+    varyPath,
+    {
+      rsc: cacheNode.rsc,
+      prefetchRsc: cacheNode.prefetchRsc,
+      varyParams: cacheNode.varyParams,
+      bfcacheId: cacheNode.bfcacheId,
+      ref: null,
+      // TODO: This is just a heuristic. Getting the actual size of the segment
+      // isn't feasible because it's part of a larger streaming response. The
+      // LRU will still evict it, we just won't have a fully accurate total
+      // LRU size. However, we'll probably remove the size tracking from the LRU
+      // entirely and use memory pressure events instead.
+      size: 100,
+      navigatedAt: now,
+      // A back/forward navigation will disregard the stale time. This field is
+      // only relevant when staleTimes.dynamic is enabled or unstable_dynamicStaleTime
+      // is exported by a page.
+      staleAt: dynamicStaleAt,
+      version: currentBfCacheVersion,
+      status: EntryStatus.Fulfilled,
+    },
+    false
+  )
+}
 
-    varyParams: cacheNode.varyParams,
-
-    bfcacheId: cacheNode.bfcacheId,
-
-    ref: null,
-    // TODO: This is just a heuristic. Getting the actual size of the segment
-    // isn't feasible because it's part of a larger streaming response. The
-    // LRU will still evict it, we just won't have a fully accurate total
-    // LRU size. However, we'll probably remove the size tracking from the LRU
-    // entirely and use memory pressure events instead.
-    size: 100,
-
-    navigatedAt: now,
-
-    // A back/forward navigation will disregard the stale time. This field is
-    // only relevant when staleTimes.dynamic is enabled or unstable_dynamicStaleTime
-    // is exported by a page.
-    staleAt: dynamicStaleAt,
-    version: currentBfCacheVersion,
-    status: EntryStatus.Fulfilled,
-  }
-  const isRevalidation = false
-  setInCacheMap(bfcacheMap, varyPath, entry, isRevalidation)
+function getBFCache(now: number, varyPath: VaryPath): BFCacheEntry | null {
+  return typeof window === 'undefined'
+    ? null
+    : getFromCacheMap(
+        now,
+        currentBfCacheVersion,
+        bfcacheMap,
+        varyPath,
+        false,
+        false
+      )
 }
 
 /**
@@ -138,19 +150,8 @@ export function updateBFCacheEntryFromDynamicResponse(
   cacheNode: CacheNode,
   newStaleAt: number
 ): void {
-  if (typeof window === 'undefined') {
-    return
-  }
-  const isRevalidation = false
   // Read with staleness bypass (-1) so we can update even stale entries
-  const entry = getFromCacheMap(
-    -1,
-    currentBfCacheVersion,
-    bfcacheMap,
-    varyPath,
-    isRevalidation,
-    false
-  )
+  const entry = getBFCache(-1, varyPath)
   if (entry !== null && entry.rsc === cacheNode.rsc) {
     entry.staleAt = newStaleAt
     entry.varyParams = cacheNode.varyParams
@@ -158,21 +159,10 @@ export function updateBFCacheEntryFromDynamicResponse(
 }
 
 export function readFromBFCache(varyPath: VaryPath): BFCacheEntry | null {
-  if (typeof window === 'undefined') {
-    return null
-  }
-  const isRevalidation = false
-  return getFromCacheMap(
-    // During a back/forward navigation, it doesn't matter how stale the data
-    // might be. Pass -1 instead of the actual current time to bypass
-    // staleness checks.
-    -1,
-    currentBfCacheVersion,
-    bfcacheMap,
-    varyPath,
-    isRevalidation,
-    false
-  )
+  // During a back/forward navigation, it doesn't matter how stale the data
+  // might be. Pass -1 instead of the actual current time to bypass
+  // staleness checks.
+  return getBFCache(-1, varyPath)
 }
 
 /**
@@ -185,7 +175,7 @@ export function readFromBFCacheSincePreparedAt(
   preparedAt: number,
   varyPath: VaryPath
 ): BFCacheEntry | null {
-  const entry = readFromBFCache(varyPath)
+  const entry = getBFCache(-1, varyPath)
   return entry !== null && entry.navigatedAt >= preparedAt ? entry : null
 }
 
@@ -193,16 +183,5 @@ export function readFromBFCacheDuringRegularNavigation(
   now: number,
   varyPath: VaryPath
 ): BFCacheEntry | null {
-  if (typeof window === 'undefined') {
-    return null
-  }
-  const isRevalidation = false
-  return getFromCacheMap(
-    now,
-    currentBfCacheVersion,
-    bfcacheMap,
-    varyPath,
-    isRevalidation,
-    false
-  )
+  return getBFCache(now, varyPath)
 }

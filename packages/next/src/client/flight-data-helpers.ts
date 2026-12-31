@@ -54,7 +54,7 @@ export function createInitialRSCPayloadFromFallbackPrerender(
     t: {
       t: fillInFallbackTransportTree(
         fallbackTransportData.t,
-        renderedPathname.split('/').filter((part) => part !== ''),
+        renderedPathname.split('/').filter(Boolean),
         0
       ),
       h: fallbackTransportData.h,
@@ -156,12 +156,12 @@ export function prepareFlightRouterStateForRequest(
   isHmrRefresh?: boolean
 ): string {
   // HMR requests need the complete, unmodified state for proper functionality
-  if (isHmrRefresh) {
-    return encodeURIComponent(JSON.stringify(flightRouterState))
-  }
-
   return encodeURIComponent(
-    JSON.stringify(stripClientOnlyDataFromFlightRouterState(flightRouterState))
+    JSON.stringify(
+      isHmrRefresh
+        ? flightRouterState
+        : stripClientOnlyDataFromFlightRouterState(flightRouterState)
+    )
   )
 }
 
