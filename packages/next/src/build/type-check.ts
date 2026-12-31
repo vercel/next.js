@@ -1,3 +1,5 @@
+import os from 'node:os'
+
 import type { NextConfigComplete } from '../server/config-shared'
 import type { Telemetry } from '../telemetry/storage'
 import type { Span } from '../trace'
@@ -33,6 +35,7 @@ function verifyAndRunTypeScript(
   pagesDir: string | undefined,
   debugBuildPaths: { app: string[]; pages: string[] } | undefined,
   useTypeScriptCli: boolean,
+  onCliStart?: () => void,
   onFirstCliOutput?: () => void
 ) {
   let impl: typeof import('../lib/verify-typescript-setup').verifyAndRunTypeScript
@@ -76,6 +79,7 @@ function verifyAndRunTypeScript(
     pagesDir,
     debugBuildPaths,
     useTypeScriptCli,
+    onCliStart,
     onFirstCliOutput,
   })
     .then(async (result) => {
@@ -90,6 +94,30 @@ function verifyAndRunTypeScript(
     })
 }
 
+/** Rough memory use of a static worker while it collects page data. */
+const STATIC_WORKER_MEMORY_ESTIMATE = 128 * 1024 * 1024
+
+/**
+ * Whether there is enough memory to run static workers while `tsc` is still
+ * running. Only meaningful after Turbopack compiled in this process.
+ *
+ * How much memory `tsc` needs isn't known upfront. It reads the same sources as
+ * Turbopack, so the peak memory of this process is used as the estimate.
+ */
+export function hasMemoryForStaticWorkersDuringTypeCheck(
+  numberOfWorkers: number
+): boolean {
+  // Not available in all supported Node.js versions. `freemem()` can be a lot
+  // lower on macOS, which only means that the build waits for `tsc`.
+  const availableMemory = process.availableMemory?.() ?? os.freemem()
+  // `maxRSS` is in kilobytes.
+  const typeCheckEstimate = process.resourceUsage().maxRSS * 1024
+  return (
+    availableMemory >=
+    typeCheckEstimate + numberOfWorkers * STATIC_WORKER_MEMORY_ESTIMATE
+  )
+}
+
 export async function startTypeChecking({
   cacheDir,
   config,
@@ -99,6 +127,7 @@ export async function startTypeChecking({
   telemetry,
   appDir,
   debugBuildPaths,
+  onCliStart,
 }: {
   cacheDir: string
   config: NextConfigComplete
@@ -108,6 +137,8 @@ export async function startTypeChecking({
   telemetry: Telemetry
   appDir?: string
   debugBuildPaths: { app: string[]; pages: string[] } | undefined
+  /** Called when only the TypeScript CLI process is left to wait for. */
+  onCliStart?: () => void
 }) {
   const ignoreTypeScriptErrors = Boolean(config.typescript.ignoreBuildErrors)
   const useTypeScriptCli = Boolean(config.experimental.useTypeScriptCli)
@@ -148,6 +179,7 @@ export async function startTypeChecking({
         pagesDir,
         debugBuildPaths,
         useTypeScriptCli,
+        useTypeScriptCli ? onCliStart : undefined,
         // Stop the spinner before as soon as the subprocess reports output.
         useTypeScriptCli && typeCheckingSpinner
           ? () => typeCheckingSpinner.stop()

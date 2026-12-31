@@ -66,6 +66,7 @@ export async function verifyAndRunTypeScript({
   pagesDir,
   debugBuildPaths,
   useTypeScriptCli = false,
+  onCliStart,
   onFirstCliOutput,
 }: {
   dir: string
@@ -82,6 +83,12 @@ export async function verifyAndRunTypeScript({
   pagesDir?: string
   debugBuildPaths?: { app?: string[]; pages?: string[] }
   useTypeScriptCli?: boolean
+  /**
+   * Called once all setup is done (e.g. installing missing packages and writing
+   * `tsconfig.json`), right before the CLI checker is spawned. Only used on the
+   * in-process CLI path.
+   */
+  onCliStart?: () => void
   /**
    * Called once when the CLI checker first produces output, so the caller can
    * stop the build spinner. Only used on the in-process CLI path.
@@ -261,6 +268,7 @@ export async function verifyAndRunTypeScript({
 
         const { runTypeCheckCli } =
           require('./typescript/runTypeCheckCli') as typeof import('./typescript/runTypeCheckCli')
+        onCliStart?.()
         result = await runTypeCheckCli({
           baseDir: dir,
           tsConfigPath: resolvedTsConfigPath,
