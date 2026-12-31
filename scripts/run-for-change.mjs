@@ -43,6 +43,8 @@ const CHANGE_ITEM_GROUPS = {
     'packages/create-next-app/README.md',
     'packages/font/README.md',
     'packages/next-env/README.md',
+    'packages/adapter-vercel/README.md',
+    'packages/adapter-vercel/AGENTS.md',
     'packages/next/src/client/components/react-dev-overlay/README.md',
   ],
   'bundled-docs': [

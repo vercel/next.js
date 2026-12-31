@@ -26,7 +26,10 @@ const fs = require('fs/promises')
 const path = require('path')
 const execa = require('execa')
 const semver = require('semver')
-const { readReleaseVersion } = require('./release-version')
+const {
+  INDEPENDENTLY_VERSIONED_PACKAGES,
+  readReleaseVersion,
+} = require('./release-version')
 
 const repoRoot = path.join(__dirname, '..')
 const packagesDir = path.join(repoRoot, 'packages')
@@ -139,6 +142,9 @@ async function writeVersionToPackages(nextVersion) {
     }
 
     const manifest = JSON.parse(raw)
+    if (INDEPENDENTLY_VERSIONED_PACKAGES.has(manifest.name)) {
+      continue
+    }
     manifest.version = nextVersion
 
     await fs.writeFile(

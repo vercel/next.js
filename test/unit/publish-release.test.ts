@@ -5,6 +5,7 @@ import path from 'node:path'
 
 const repoRoot = path.join(__dirname, '../..')
 const version = '16.6.0-canary.1'
+const independentlyVersioned = ['@next-community/adapter-vercel']
 
 type Outcome = {
   exitCode: number
@@ -171,7 +172,11 @@ describeUnix('scripts/publish-release.js workspace publish', () => {
     expect(result.output).toContain(
       `Skipping @next/env@${version}: already published or staged`
     )
-    expect(result.excluded).toEqual([[], [], ['@next/env']])
+    expect(result.excluded).toEqual([
+      [...independentlyVersioned],
+      [...independentlyVersioned],
+      [...independentlyVersioned, '@next/env'],
+    ])
     expect(result.summary).toEqual(['@next/env', '@next/mdx', 'next'])
     expect(result.status).toBe(0)
   })
@@ -182,14 +187,22 @@ describeUnix('scripts/publish-release.js workspace publish', () => {
       { exitCode: 0, published: ['@next/mdx', 'next'] },
     ])
 
-    expect(result.excluded).toEqual([[], ['@next/env']])
+    expect(result.excluded).toEqual([
+      [...independentlyVersioned],
+      [...independentlyVersioned, '@next/env'],
+    ])
     expect(result.status).toBe(0)
   })
 
   it('fails after four attempts on other errors', () => {
     const result = runPublishRelease([{ exitCode: 1, stderr: provenanceError }])
 
-    expect(result.excluded).toEqual([[], [], [], []])
+    expect(result.excluded).toEqual([
+      [...independentlyVersioned],
+      [...independentlyVersioned],
+      [...independentlyVersioned],
+      [...independentlyVersioned],
+    ])
     expect(result.status).toBe(1)
   })
 
@@ -198,7 +211,12 @@ describeUnix('scripts/publish-release.js workspace publish', () => {
       { exitCode: 1, stderr: stagedError('@next/env', '16.6.0-canary.0') },
     ])
 
-    expect(result.excluded).toEqual([[], [], [], []])
+    expect(result.excluded).toEqual([
+      [...independentlyVersioned],
+      [...independentlyVersioned],
+      [...independentlyVersioned],
+      [...independentlyVersioned],
+    ])
     expect(result.status).toBe(1)
   })
 
@@ -208,11 +226,11 @@ describeUnix('scripts/publish-release.js workspace publish', () => {
     ])
 
     expect(result.excluded).toEqual([
-      [],
-      ['@next/env'],
-      ['@next/env'],
-      ['@next/env'],
-      ['@next/env'],
+      [...independentlyVersioned],
+      [...independentlyVersioned, '@next/env'],
+      [...independentlyVersioned, '@next/env'],
+      [...independentlyVersioned, '@next/env'],
+      [...independentlyVersioned, '@next/env'],
     ])
     expect(result.status).toBe(1)
   })

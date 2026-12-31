@@ -83,6 +83,7 @@
     "packages/next-codemod/transforms/__testfixtures__/**/*",
     "packages/next-codemod/transforms/__tests__/**/*",
     "packages/next-codemod/bin/__testfixtures__/**/*",
+    "packages/adapter-vercel/test/fixtures/**/*",
     "packages/next-codemod/**/*.js",
     "packages/next-codemod/**/*.d.ts",
     "packages/next-env/**/*.d.ts",
@@ -473,6 +474,18 @@
           "error",
           {
             "devDependencies": false,
+          },
+        ],
+      },
+    },
+    {
+      // adapter-vercel bundles its dependencies from devDependencies via esbuild.
+      "files": ["packages/adapter-vercel/**"],
+      "rules": {
+        "import-js/no-extraneous-dependencies": [
+          "error",
+          {
+            "devDependencies": true,
           },
         ],
       },

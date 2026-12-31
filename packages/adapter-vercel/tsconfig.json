@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json.schemastore.org/tsconfig",
+  "compilerOptions": {
+    "composite": false,
+    "declaration": true,
+    "declarationMap": true,
+    "esModuleInterop": true,
+    "forceConsistentCasingInFileNames": true,
+    "sourceMap": true,
+    "inlineSources": false,
+    "isolatedModules": true,
+    "noUnusedLocals": false,
+    "noUnusedParameters": false,
+    "preserveWatchOutput": true,
+    "skipLibCheck": true,
+    "lib": ["es2022", "dom"],
+    "strict": true,
+    "outDir": "dist",
+    "target": "es2022",
+    "module": "es2022",
+    "moduleResolution": "bundler",
+    "types": ["node"]
+  },
+  "include": ["src", "build.mts"],
+  "exclude": ["node_modules", "**/*.test.ts"]
+}

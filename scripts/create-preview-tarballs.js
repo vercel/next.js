@@ -3,6 +3,7 @@ const execa = require('execa')
 const fs = require('node:fs/promises')
 const os = require('node:os')
 const path = require('node:path')
+const { INDEPENDENTLY_VERSIONED_PACKAGES } = require('./release-version')
 
 async function main() {
   const [
@@ -161,7 +162,14 @@ async function main() {
       continue
     }
 
-    manifest.version = version
+    if (INDEPENDENTLY_VERSIONED_PACKAGES.has(manifest.name)) {
+      const dashIndex = version.indexOf('-')
+      const previewSuffix = dashIndex >= 0 ? version.slice(dashIndex) : ''
+      const baseVersion = manifest.version.split('-')[0]
+      manifest.version = `${baseVersion}${previewSuffix}`
+    } else {
+      manifest.version = version
+    }
 
     if (packageInfo.name === 'next') {
       manifest.optionalDependencies ??= {}

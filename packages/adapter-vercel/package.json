@@ -1,0 +1,50 @@
+{
+  "name": "@next-community/adapter-vercel",
+  "version": "0.1.0-beta.49",
+  "license": "MIT",
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/vercel/next.js",
+    "directory": "packages/adapter-vercel"
+  },
+  "files": [
+    "dist"
+  ],
+  "type": "commonjs",
+  "main": "dist/index.js",
+  "scripts": {
+    "build": "node ../../scripts/rm.mjs dist && tsx build.mts",
+    "typescript": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run",
+    "ci:test": "vitest run"
+  },
+  "devDependencies": {
+    "@types/bytes": "3.1.1",
+    "@types/convert-source-map": "1.5.2",
+    "@types/fs-extra": "8.0.0",
+    "@types/node": "20.17.7",
+    "@types/picomatch": "2.3.3",
+    "@types/webpack-sources": "3.2.0",
+    "@vercel/build-utils": "15.14.0",
+    "@vercel/routing-utils": "6.6.2",
+    "async-sema": "3.1.1",
+    "bytes": "3.1.2",
+    "convert-source-map": "1.8.0",
+    "esbuild": "0.25.9",
+    "fs-extra": "11.2.0",
+    "next": "workspace:*",
+    "next-legacy": "npm:next@16.5.0-canary.40",
+    "picomatch": "4.0.1",
+    "source-map": "0.7.4",
+    "tsx": "4.19.2",
+    "typescript": "7.0.2",
+    "vitest": "3.2.7",
+    "webpack-sources": "3.2.3"
+  },
+  "engines": {
+    "node": ">=20.9.0"
+  }
+}

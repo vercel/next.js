@@ -6,3 +6,5 @@ AGENTS.md
 packages/next/dist/docs/
 REVIEW.md
 review/
+.changeset/
+packages/adapter-vercel/CHANGELOG.md

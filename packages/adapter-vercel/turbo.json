@@ -1,0 +1,29 @@
+{
+  "$schema": "https://turborepo.org/schema.json",
+  "extends": ["//"],
+  "tasks": {
+    "build": {
+      "dependsOn": ["next#prune:code"],
+      "outputs": ["dist/**"],
+      "tags": ["ci", "ci:cpus:4"]
+    },
+    "typescript": {
+      "dependsOn": ["next#prune:code", "^type-inputs"],
+      "tags": ["$TURBO_EXTENDS$"]
+    },
+    "test": {
+      "dependsOn": ["next#prune:code"],
+      "inputs": ["$TURBO_DEFAULT$", "!README.md", "!AGENTS.md", "!CHANGELOG.md"]
+    },
+    "ci:test": {
+      "dependsOn": ["build", "next#prune:code", "@next/swc#ci:build-native"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "!README.md",
+        "!AGENTS.md",
+        "!CHANGELOG.md"
+      ],
+      "tags": ["ci", "ci:cpus:8", "ci:os:ubuntu"]
+    }
+  }
+}

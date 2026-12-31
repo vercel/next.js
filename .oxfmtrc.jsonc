@@ -52,6 +52,7 @@
     "*.toml",
 
     // Build artifacts and generated files
+    ".changeset/",
     ".next/",
     ".turbo/",
     ".vercel-ci-cache/",

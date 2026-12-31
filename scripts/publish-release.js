@@ -6,7 +6,10 @@ const execa = require('execa')
 const semver = require('semver')
 const { Sema } = require('async-sema')
 const fs = require('fs/promises')
-const { readReleaseVersion } = require('./release-version')
+const {
+  INDEPENDENTLY_VERSIONED_PACKAGES,
+  readReleaseVersion,
+} = require('./release-version')
 
 const cwd = process.cwd()
 const dryRun = process.argv.includes('--dry-run')
@@ -247,7 +250,7 @@ const mergePublishSummary = async (publishedPackages, output) => {
    */
   const publishWorkspace = async () => {
     /** @type {Set<string>} */
-    const excludedPackages = new Set()
+    const excludedPackages = new Set(INDEPENDENTLY_VERSIONED_PACKAGES)
     /** @type {Map<string, { name: string, version: string }>} */
     const publishedPackages = new Map()
     // Start from a clean summary so only packages published by this run are
@@ -506,12 +509,19 @@ const mergePublishSummary = async (publishedPackages, output) => {
     const workspacePackages = JSON.parse(pnpmListJson.stdout)
     const publishedPackageNames = new Set(
       workspacePackages
-        .filter((workspacePackage) => !workspacePackage.private)
+        .filter(
+          (workspacePackage) =>
+            !workspacePackage.private &&
+            !INDEPENDENTLY_VERSIONED_PACKAGES.has(workspacePackage.name)
+        )
         .map((workspacePackage) => workspacePackage.name)
     )
 
     for (const workspacePackage of workspacePackages) {
-      if (workspacePackage.private) {
+      if (
+        workspacePackage.private ||
+        INDEPENDENTLY_VERSIONED_PACKAGES.has(workspacePackage.name)
+      ) {
         continue
       }
 

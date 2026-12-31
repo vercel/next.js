@@ -1,0 +1,43 @@
+name: adapter-vercel-changeset
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - 'packages/adapter-vercel/**'
+
+permissions:
+  contents: read
+
+jobs:
+  enforce-changeset:
+    name: Enforce adapter-vercel changeset
+    runs-on: ubuntu-latest
+    # The changesets bot suffixes the title in pre-release mode ("chore(adapter-vercel): version packages (beta)"),
+    # so match on the prefix rather than the exact title.
+    if: "${{ !startsWith(github.event.pull_request.title, 'chore(adapter-vercel): version packages') }}"
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+
+      - name: Setup pnpm
+        run: |
+          npm i -g corepack@0.34.7
+          corepack enable
+
+      - name: Install dependencies
+        env:
+          NEXT_SKIP_NATIVE_POSTINSTALL: '1'
+          NEXT_TELEMETRY_DISABLED: '1'
+          BASELINE_BROWSER_MAPPING_IGNORE_OLD_DATA: '1'
+        run: pnpm install --frozen-lockfile
+
+      - name: Check changeset status
+        run: pnpm exec changeset status --since=origin/canary

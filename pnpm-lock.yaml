@@ -255,6 +255,12 @@ importers:
       '@babel/preset-react':
         specifier: 7.26.3
         version: 7.26.3(@babel/core@7.26.10(supports-color@8.1.1))(supports-color@8.1.1)
+      '@changesets/changelog-github':
+        specifier: 0.5.2
+        version: 0.5.2(encoding@0.1.13)
+      '@changesets/cli':
+        specifier: 2.29.8
+        version: 2.29.8(@types/node@20.17.7(patch_hash=fe6957869a9b616ec526ededb72bbe846b863bd2349204218772df5c1e62d6ab))
       '@cnc-tools/storm-sdk':
         specifier: 0.1.0
         version: 0.1.0(@playwright/test@1.61.0)(jest@29.7.0(@types/node@20.17.7(patch_hash=fe6957869a9b616ec526ededb72bbe846b863bd2349204218772df5c1e62d6ab))(babel-plugin-macros@3.1.0)(supports-color@8.1.1))(vitest@3.2.7(@edge-runtime/vm@5.0.0)(@types/debug@4.1.13)(@types/node@20.17.7(patch_hash=fe6957869a9b616ec526ededb72bbe846b863bd2349204218772df5c1e62d6ab))(jiti@2.6.1)(jsdom@20.0.3(supports-color@8.1.1))(lightningcss@1.30.1)(sass@1.54.0)(supports-color@8.1.1)(terser@5.39.0)(tsx@4.19.2)(yaml@2.9.1))
@@ -950,6 +956,22 @@ importers:
         specifier: 7.0.2
         version: 7.0.2(patch_hash=f788e0fa58d15c86e14cc5c77eabd9a004126275dbfde2662a5b22c4f82bd44c)
 
+  bench/adapter-vercel:
+    dependencies:
+      next:
+        specifier: workspace:*
+        version: link:../../packages/next
+      react:
+        specifier: 19.3.0-canary-a1612768-20261130
+        version: 19.3.0-canary-a1612768-20261130
+      react-dom:
+        specifier: 19.3.0-canary-a1612768-20261130
+        version: 19.3.0-canary-a1612768-20261130(react@19.3.0-canary-a1612768-20261130)
+    devDependencies:
+      '@next-community/adapter-vercel':
+        specifier: workspace:*
+        version: link:../../packages/adapter-vercel
+
   bench/app-router-server:
     dependencies:
       next:
@@ -1154,6 +1176,72 @@ importers:
       next:
         specifier: workspace:*
         version: link:../../../packages/next
+
+  packages/adapter-vercel:
+    devDependencies:
+      '@types/bytes':
+        specifier: 3.1.1
+        version: 3.1.1
+      '@types/convert-source-map':
+        specifier: 1.5.2
+        version: 1.5.2
+      '@types/fs-extra':
+        specifier: 8.0.0
+        version: 8.0.0
+      '@types/node':
+        specifier: 20.17.7
+        version: 20.17.7(patch_hash=fe6957869a9b616ec526ededb72bbe846b863bd2349204218772df5c1e62d6ab)
+      '@types/picomatch':
+        specifier: 2.3.3
+        version: 2.3.3
+      '@types/webpack-sources':
+        specifier: 3.2.0
+        version: 3.2.0
+      '@vercel/build-utils':
+        specifier: 15.14.0
+        version: 15.14.0
+      '@vercel/routing-utils':
+        specifier: 6.6.2
+        version: 6.6.2
+      async-sema:
+        specifier: 3.1.1
+        version: 3.1.1
+      bytes:
+        specifier: 3.1.2
+        version: 3.1.2
+      convert-source-map:
+        specifier: 1.8.0
+        version: 1.8.0
+      esbuild:
+        specifier: 0.25.9
+        version: 0.25.9
+      fs-extra:
+        specifier: 11.2.0
+        version: 11.2.0
+      next:
+        specifier: workspace:*
+        version: link:../next
+      next-legacy:
+        specifier: npm:next@16.5.0-canary.40
+        version: next@16.5.0-canary.40(@babel/core@7.26.10(supports-color@9.4.0))(@opentelemetry/api@1.4.1)(@playwright/test@1.61.0)(@types/node@20.17.7(patch_hash=fe6957869a9b616ec526ededb72bbe846b863bd2349204218772df5c1e62d6ab))(babel-plugin-macros@3.1.0)(babel-plugin-react-compiler@0.0.0-experimental-1371fcb-20260227)(react-dom@19.3.0-canary-a1612768-20261130(react@19.3.0-canary-a1612768-20261130))(react@19.3.0-canary-a1612768-20261130)(sass@1.54.0)
+      picomatch:
+        specifier: 4.0.1
+        version: 4.0.1
+      source-map:
+        specifier: 0.7.4
+        version: 0.7.4
+      tsx:
+        specifier: 4.19.2
+        version: 4.19.2
+      typescript:
+        specifier: 7.0.2
+        version: 7.0.2(patch_hash=f788e0fa58d15c86e14cc5c77eabd9a004126275dbfde2662a5b22c4f82bd44c)
+      vitest:
+        specifier: 3.2.7
+        version: 3.2.7(@edge-runtime/vm@5.0.0)(@types/debug@4.1.13)(@types/node@20.17.7(patch_hash=fe6957869a9b616ec526ededb72bbe846b863bd2349204218772df5c1e62d6ab))(jiti@2.6.1)(jsdom@20.0.3(supports-color@9.4.0))(lightningcss@1.30.1)(sass@1.54.0)(supports-color@9.4.0)(terser@5.39.0)(tsx@4.19.2)(yaml@2.9.1)
+      webpack-sources:
+        specifier: 3.2.3
+        version: 3.2.3(patch_hash=26afc15966a3fc37a3d1d366312a95ce66723513f6a3a720e4166a37147da8bd)
 
   packages/create-next-app:
     devDependencies:
@@ -1447,31 +1535,31 @@ importers:
         version: 1.6.7(patch_hash=4cf28ea116b0e27c7c80b09035905f9d16a7b18d1f2b7d312fc80d42cd57068d)(@swc/helpers@0.5.24)
       '@storybook/addon-a11y':
         specifier: 8.6.0
-        version: 8.6.0(storybook@8.6.0(prettier@3.6.2)(supports-color@9.4.0))
+        version: 8.6.0(storybook@8.6.0(prettier@2.8.8)(supports-color@9.4.0))
       '@storybook/addon-essentials':
         specifier: 8.6.0
-        version: 8.6.0(@types/react@19.2.18)(storybook@8.6.0(prettier@3.6.2)(supports-color@9.4.0))
+        version: 8.6.0(@types/react@19.2.18)(storybook@8.6.0(prettier@2.8.8)(supports-color@9.4.0))
       '@storybook/addon-interactions':
         specifier: 8.6.0
-        version: 8.6.0(storybook@8.6.0(prettier@3.6.2)(supports-color@9.4.0))
+        version: 8.6.0(storybook@8.6.0(prettier@2.8.8)(supports-color@9.4.0))
       '@storybook/addon-webpack5-compiler-swc':
         specifier: 3.0.0
         version: 3.0.0(@swc/helpers@0.5.24)(webpack@5.98.0(@swc/core@1.11.24(@swc/helpers@0.5.24))(esbuild@0.25.9)(uglify-js@3.17.4))
       '@storybook/blocks':
         specifier: 8.6.0
-        version: 8.6.0(react-dom@19.3.0-canary-a1612768-20261130(react@19.3.0-canary-a1612768-20261130))(react@19.3.0-canary-a1612768-20261130)(storybook@8.6.0(prettier@3.6.2)(supports-color@9.4.0))
+        version: 8.6.0(react-dom@19.3.0-canary-a1612768-20261130(react@19.3.0-canary-a1612768-20261130))(react@19.3.0-canary-a1612768-20261130)(storybook@8.6.0(prettier@2.8.8)(supports-color@9.4.0))
       '@storybook/react':
         specifier: 8.6.0
-        version: 8.6.0(@storybook/test@8.6.0(storybook@8.6.0(prettier@3.6.2)(supports-color@9.4.0)))(@typescript/typescript6@6.0.2)(react-dom@19.3.0-canary-a1612768-20261130(react@19.3.0-canary-a1612768-20261130))(react@19.3.0-canary-a1612768-20261130)(storybook@8.6.0(prettier@3.6.2)(supports-color@9.4.0))
+        version: 8.6.0(@storybook/test@8.6.0(storybook@8.6.0(prettier@2.8.8)(supports-color@9.4.0)))(@typescript/typescript6@6.0.2)(react-dom@19.3.0-canary-a1612768-20261130(react@19.3.0-canary-a1612768-20261130))(react@19.3.0-canary-a1612768-20261130)(storybook@8.6.0(prettier@2.8.8)(supports-color@9.4.0))
       '@storybook/react-webpack5':
         specifier: 8.6.0
-        version: 8.6.0(@rspack/core@1.6.7(patch_hash=4cf28ea116b0e27c7c80b09035905f9d16a7b18d1f2b7d312fc80d42cd57068d)(@swc/helpers@0.5.24))(@storybook/test@8.6.0(storybook@8.6.0(prettier@3.6.2)(supports-color@9.4.0)))(@swc/core@1.11.24(@swc/helpers@0.5.24))(@typescript/typescript6@6.0.2)(esbuild@0.25.9)(react-dom@19.3.0-canary-a1612768-20261130(react@19.3.0-canary-a1612768-20261130))(react@19.3.0-canary-a1612768-20261130)(storybook@8.6.0(prettier@3.6.2)(supports-color@9.4.0))(supports-color@9.4.0)(uglify-js@3.17.4)
+        version: 8.6.0(@rspack/core@1.6.7(patch_hash=4cf28ea116b0e27c7c80b09035905f9d16a7b18d1f2b7d312fc80d42cd57068d)(@swc/helpers@0.5.24))(@storybook/test@8.6.0(storybook@8.6.0(prettier@2.8.8)(supports-color@9.4.0)))(@swc/core@1.11.24(@swc/helpers@0.5.24))(@typescript/typescript6@6.0.2)(esbuild@0.25.9)(react-dom@19.3.0-canary-a1612768-20261130(react@19.3.0-canary-a1612768-20261130))(react@19.3.0-canary-a1612768-20261130)(storybook@8.6.0(prettier@2.8.8)(supports-color@9.4.0))(supports-color@9.4.0)(uglify-js@3.17.4)
       '@storybook/test':
         specifier: 8.6.0
-        version: 8.6.0(storybook@8.6.0(prettier@3.6.2)(supports-color@9.4.0))
+        version: 8.6.0(storybook@8.6.0(prettier@2.8.8)(supports-color@9.4.0))
       '@storybook/test-runner':
         specifier: 0.21.0
-        version: 0.21.0(@swc/helpers@0.5.24)(@types/node@20.17.7(patch_hash=fe6957869a9b616ec526ededb72bbe846b863bd2349204218772df5c1e62d6ab))(babel-plugin-macros@3.1.0)(debug@4.1.1(supports-color@9.4.0))(storybook@8.6.0(prettier@3.6.2)(supports-color@9.4.0))(supports-color@9.4.0)
+        version: 0.21.0(@swc/helpers@0.5.24)(@types/node@20.17.7(patch_hash=fe6957869a9b616ec526ededb72bbe846b863bd2349204218772df5c1e62d6ab))(babel-plugin-macros@3.1.0)(debug@4.1.1(supports-color@9.4.0))(storybook@8.6.0(prettier@2.8.8)(supports-color@9.4.0))(supports-color@9.4.0)
       '@swc/core':
         specifier: 1.11.24
         version: 1.11.24(@swc/helpers@0.5.24)
@@ -1906,7 +1994,7 @@ importers:
         version: 0.1.10(patch_hash=ff70befa8ec032ce77713d8cf9b1cef70ccb047d635eddb4072bc72a6c744522)
       storybook:
         specifier: 8.6.0
-        version: 8.6.0(prettier@3.6.2)(supports-color@9.4.0)
+        version: 8.6.0(prettier@2.8.8)(supports-color@9.4.0)
       stream-browserify:
         specifier: 3.0.0
         version: 3.0.0
@@ -3149,6 +3237,67 @@ packages:
 
   '@capsizecss/metrics@4.5.0':
     resolution: {integrity: sha512-BD0pz1JksZXEX9RLNtUCYYD72sQIVzOPIjaCAXPSz18lWdtPGmNbj6AVL2Q3n0trOLPOjZ9fnvtuAmSPv7yO1g==}
+
+  '@changesets/apply-release-plan@7.1.1':
+    resolution: {integrity: sha512-9qPCm/rLx/xoOFXIHGB229+4GOL76S4MC+7tyOuTsR6+1jYlfFDQORdvwR5hDA6y4FL2BPt3qpbcQIS+dW85LA==}
+
+  '@changesets/assemble-release-plan@6.0.10':
+    resolution: {integrity: sha512-rSDcqdJ9KbVyjpBIuCidhvZNIiVt1XaIYp73ycVQRIA5n/j6wQaEk0ChRLMUQ1vkxZe51PTQ9OIhbg6HQMW45A==}
+
+  '@changesets/changelog-git@0.2.1':
+    resolution: {integrity: sha512-x/xEleCFLH28c3bQeQIyeZf8lFXyDFVn1SgcBiR2Tw/r4IAWlk1fzxCEZ6NxQAjF2Nwtczoen3OA2qR+UawQ8Q==}
+
+  '@changesets/changelog-github@0.5.2':
+    resolution: {integrity: sha512-HeGeDl8HaIGj9fQHo/tv5XKQ2SNEi9+9yl1Bss1jttPqeiASRXhfi0A2wv8yFKCp07kR1gpOI5ge6+CWNm1jPw==}
+
+  '@changesets/cli@2.29.8':
+    resolution: {integrity: sha512-1weuGZpP63YWUYjay/E84qqwcnt5yJMM0tep10Up7Q5cS/DGe2IZ0Uj3HNMxGhCINZuR7aO9WBMdKnPit5ZDPA==}
+    hasBin: true
+
+  '@changesets/config@3.1.4':
+    resolution: {integrity: sha512-pf0bvD/v6WI2cRlZ6hzpjtZdSlXDXMAJ+Iz7xfFzV4ZxJ8OGGAON+1qYc99ZPrijnt4xp3VGG7eNvAOGS24V1Q==}
+
+  '@changesets/errors@0.2.0':
+    resolution: {integrity: sha512-6BLOQUscTpZeGljvyQXlWOItQyU71kCdGz7Pi8H8zdw6BI0g3m43iL4xKUVPWtG+qrrL9DTjpdn8eYuCQSRpow==}
+
+  '@changesets/get-dependents-graph@2.1.4':
+    resolution: {integrity: sha512-ZsS00x6WvmHq3sQv8oCMwL0f/z3wbXCVuSVTJwCnnmbC/iBdNJGFx1EcbMG4PC6sXRyH69liM4A2WKXzn/kRPg==}
+
+  '@changesets/get-github-info@0.7.0':
+    resolution: {integrity: sha512-+i67Bmhfj9V4KfDeS1+Tz3iF32btKZB2AAx+cYMqDSRFP7r3/ZdGbjCo+c6qkyViN9ygDuBjzageuPGJtKGe5A==}
+
+  '@changesets/get-release-plan@4.0.16':
+    resolution: {integrity: sha512-2K5Om6CrMPm45rtvckfzWo7e9jOVCKLCnXia5eUPaURH7/LWzri7pK1TycdzAuAtehLkW7VPbWLCSExTHmiI6g==}
+
+  '@changesets/get-version-range-type@0.4.0':
+    resolution: {integrity: sha512-hwawtob9DryoGTpixy1D3ZXbGgJu1Rhr+ySH2PvTLHvkZuQ7sRT4oQwMh0hbqZH1weAooedEjRsbrWcGLCeyVQ==}
+
+  '@changesets/git@3.0.4':
+    resolution: {integrity: sha512-BXANzRFkX+XcC1q/d27NKvlJ1yf7PSAgi8JG6dt8EfbHFHi4neau7mufcSca5zRhwOL8j9s6EqsxmT+s+/E6Sw==}
+
+  '@changesets/logger@0.1.1':
+    resolution: {integrity: sha512-OQtR36ZlnuTxKqoW4Sv6x5YIhOmClRd5pWsjZsddYxpWs517R0HkyiefQPIytCVh4ZcC5x9XaG8KTdd5iRQUfg==}
+
+  '@changesets/parse@0.4.3':
+    resolution: {integrity: sha512-ZDmNc53+dXdWEv7fqIUSgRQOLYoUom5Z40gmLgmATmYR9NbL6FJJHwakcCpzaeCy+1D0m0n7mT4jj2B/MQPl7A==}
+
+  '@changesets/pre@2.0.2':
+    resolution: {integrity: sha512-HaL/gEyFVvkf9KFg6484wR9s0qjAXlZ8qWPDkTyKF6+zqjBe/I2mygg3MbpZ++hdi0ToqNUF8cjj7fBy0dg8Ug==}
+
+  '@changesets/read@0.6.7':
+    resolution: {integrity: sha512-D1G4AUYGrBEk8vj8MGwf75k9GpN6XL3wg8i42P2jZZwFLXnlr2Pn7r9yuQNbaMCarP7ZQWNJbV6XLeysAIMhTA==}
+
+  '@changesets/should-skip-package@0.1.2':
+    resolution: {integrity: sha512-qAK/WrqWLNCP22UDdBTMPH5f41elVDlsNyat180A33dWxuUDyNpg6fPi/FyTZwRriVjg0L8gnjJn2F9XAoF0qw==}
+
+  '@changesets/types@4.1.0':
+    resolution: {integrity: sha512-LDQvVDv5Kb50ny2s25Fhm3d9QSZimsoUGBsUioj6MC3qbMUCuC8GPIvk/M6IvXx3lYhAs0lwWUQLb+VIEUCECw==}
+
+  '@changesets/types@6.1.0':
+    resolution: {integrity: sha512-rKQcJ+o1nKNgeoYRHKOS07tAMNd3YSN0uHaJOZYjBAgxfV7TUE7JE+z4BzZdQwb5hKaYbayKN5KrYV7ODb2rAA==}
+
+  '@changesets/write@0.4.0':
+    resolution: {integrity: sha512-CdTLvIOPiCNuH71pyDu3rA+Q0n65cmAbXnwWH84rKGiFumFzkmHNT8KHTMEchcxN+Kl8I54xGUhJ7l3E7X396Q==}
 
   '@cnc-tools/storm-sdk@0.1.0':
     resolution: {integrity: sha512-dMl8oXPONCajCIt0cHbFKLpvcafal52nY9ZxgPo9dwn78UUY9WeXee5CfhZmHhxNy35OH7cI3KzMBYf6Bm3DbQ==}
@@ -5068,6 +5217,12 @@ packages:
     peerDependencies:
       react: 19.3.0-canary-a1612768-20261130
 
+  '@manypkg/find-root@1.1.0':
+    resolution: {integrity: sha512-mki5uBvhHzO8kYYix/WRy2WX8S3B5wdVSc9D6KcU5lQNglP2yt58/VfLuAK49glRXChosY8ap2oJ1qgma3GUVA==}
+
+  '@manypkg/get-packages@1.1.3':
+    resolution: {integrity: sha512-fo+QhuU3qE/2TQMQmbVMqaQ6EWbMhi4ABWP+O4AM1NqPBuy0OrApV5LO6BrrgnhtAHS2NH6RrVk9OL181tTi8A==}
+
   '@mapbox/node-pre-gyp@2.0.3':
     resolution: {integrity: sha512-uwPAhccfFJlsfCxMYTwOdVfOz3xqyj8xYL3zJj8f0pb30tLohnnFPhLuqp4/qoEz8sNxe4SESZedcBojRefIzg==}
     engines: {node: '>=18'}
@@ -5519,6 +5674,9 @@ packages:
   '@next/env@16.4.0-canary.31':
     resolution: {integrity: sha512-qPi5aocrx1GOCHBeCirmmM3TmnRYuEQKQdmmaBydTqME7YrU0O48bFecv3yv+r1DAMeSgBhPj3nNll5psqEO9A==}
 
+  '@next/env@16.5.0-canary.40':
+    resolution: {integrity: sha512-4ZoUdwAqHQ2eoV0IpKFdl8z8PI3ympKBESZFfw/gMaL/QotnT66Zr8o2giEqqIHcQBS9N488D9wIIVgX/p32vw==}
+
   '@next/rspack-binding-android-arm-eabi@1.0.3':
     resolution: {integrity: sha512-iyl9QipZl7osUbhi9GNRbZbzTQB//wvRXk6uwMSmRTYGdbSP8lKkZBjso9S5ijAubN1ulRIhe55kl8BzrmhlBA==}
     cpu: [arm]
@@ -5662,14 +5820,33 @@ packages:
     cpu: [arm64]
     os: [darwin]
 
+  '@next/swc-darwin-arm64@16.5.0-canary.40':
+    resolution: {integrity: sha512-m9AYZkh4zELHEoQEV4uVhtoimm24UX+VLZtom7iscLUSoGBEF3zXyThdKnHVhMQ5+0p7UEeoaTnVrPl9cVaa7g==}
+    engines: {node: '>= 10'}
+    cpu: [arm64]
+    os: [darwin]
+
   '@next/swc-darwin-x64@16.4.0-canary.31':
     resolution: {integrity: sha512-A40snseubzDWJ+9oIEwJvRkMhWqf4EOJzqbVLa6GetqR7LBFQMVdhpD5f68fWwApw8HDxcSuLTUcqx+opcCE0g==}
     engines: {node: '>= 10'}
     cpu: [x64]
     os: [darwin]
 
+  '@next/swc-darwin-x64@16.5.0-canary.40':
+    resolution: {integrity: sha512-T7fE6HDXLmKJ31KOcGXYTh1qTTGGlvX9bjFwp8vzVi75dgIVyNz2guDPDoQ5Dl3RWOsi0rgX79idiMMtsvWHIQ==}
+    engines: {node: '>= 10'}
+    cpu: [x64]
+    os: [darwin]
+
   '@next/swc-linux-arm64-gnu@16.4.0-canary.31':
     resolution: {integrity: sha512-Nxf2Tal308Df6juhetN043O9Rl876dhufE+KwojzZVHftdwQeM7qPs6QGXs+/yTBofoqfThr2/m54VMXHrnTzg==}
+    engines: {node: '>= 10'}
+    cpu: [arm64]
+    os: [linux]
+    libc: [glibc]
+
+  '@next/swc-linux-arm64-gnu@16.5.0-canary.40':
+    resolution: {integrity: sha512-EODRtL77di05O8WsCdCviDMkEy83J+RgQrkW2vMgmTpGJ5tNrdQ+pDArfAb3HwjbPOiJu06sDuckX8z0lbyULQ==}
     engines: {node: '>= 10'}
     cpu: [arm64]
     os: [linux]
@@ -5682,8 +5859,22 @@ packages:
     os: [linux]
     libc: [musl]
 
+  '@next/swc-linux-arm64-musl@16.5.0-canary.40':
+    resolution: {integrity: sha512-H3TVrxZluJURDCtdnSBNetpueBjbrmMmkvIjDfYD/JHs/8EXTncDLJjBudZQv7y5RooyvJgC/Dm/ouJHYwDwpQ==}
+    engines: {node: '>= 10'}
+    cpu: [arm64]
+    os: [linux]
+    libc: [musl]
+
   '@next/swc-linux-x64-gnu@16.4.0-canary.31':
     resolution: {integrity: sha512-EQoxKFR9T/+IdEbqtn573Ve5pIV0FDurLzb6FHF2eJkL1yYWlOtUrLAcdKPkvfR3ukfEUGrUmvilSZ+FpEPzYA==}
+    engines: {node: '>= 10'}
+    cpu: [x64]
+    os: [linux]
+    libc: [glibc]
+
+  '@next/swc-linux-x64-gnu@16.5.0-canary.40':
+    resolution: {integrity: sha512-9/4mBzV9vlbHyZTSs1u4WC1kusHKDReJFzlIC3uVICoYbvd1hCaTHINiMgecpJ2RsWtICqVkvA/KYL3Sp/h3Jg==}
     engines: {node: '>= 10'}
     cpu: [x64]
     os: [linux]
@@ -5696,14 +5887,33 @@ packages:
     os: [linux]
     libc: [musl]
 
+  '@next/swc-linux-x64-musl@16.5.0-canary.40':
+    resolution: {integrity: sha512-Fu634Gkg3S048L3nBj6a1E6OPSL6r549pTmbIXh07gn6YvbYzrpHKcTOcu1setlgng8uDQdapCeBXTr1/GNQAw==}
+    engines: {node: '>= 10'}
+    cpu: [x64]
+    os: [linux]
+    libc: [musl]
+
   '@next/swc-win32-arm64-msvc@16.4.0-canary.31':
     resolution: {integrity: sha512-bwA2KuMNL34CWsgz2r+EzGQfkwrU3HegwwATypulN+oSzZtg6VTaWE4d8KQJu3oWer7UOR3JvkQqn4FCac8WVw==}
     engines: {node: '>= 10'}
     cpu: [arm64]
     os: [win32]
 
+  '@next/swc-win32-arm64-msvc@16.5.0-canary.40':
+    resolution: {integrity: sha512-RnwPfcGcoOJ+8vW/kHCWIst7Yxn9zRUPkU5oy5dLFjbOOpnP320T3NaHuDZKxi65+z/0dgzUwaslKRhF5EShcw==}
+    engines: {node: '>= 10'}
+    cpu: [arm64]
+    os: [win32]
+
   '@next/swc-win32-x64-msvc@16.4.0-canary.31':
     resolution: {integrity: sha512-Cr0Hzwg7E+J/FMcXZAB727ORJ4BvOb+0ADBejtgYUILTlkHHC8Suj7s4UGZ9rW9iuueLgI3bSI9BEOQV5M7VkQ==}
+    engines: {node: '>= 10'}
+    cpu: [x64]
+    os: [win32]
+
+  '@next/swc-win32-x64-msvc@16.5.0-canary.40':
+    resolution: {integrity: sha512-7F22FhkJF4v+zzzdBd+kz7S01v7YaggMVWftXhi0wDmJ37+GN5VnQnj8EpNdLDkYIR9HgYNNapqlf46gpowUWg==}
     engines: {node: '>= 10'}
     cpu: [x64]
     os: [win32]
@@ -7939,6 +8149,9 @@ packages:
   '@types/content-type@1.1.3':
     resolution: {integrity: sha512-pv8VcFrZ3fN93L4rTNIbbUzdkzjEyVMp5mPVjsFfOYTDOZMZiZ8P1dhu+kEv3faYyKzZgLlSvnyQNFg+p/v5ug==}
 
+  '@types/convert-source-map@1.5.2':
+    resolution: {integrity: sha512-tHs++ZeXer40kCF2JpE51Hg7t4HPa18B1b1Dzy96S0eCw8QKECNMYMfwa1edK/x8yCN0r4e6ewvLcc5CsVGkdg==}
+
   '@types/cookie@0.3.3':
     resolution: {integrity: sha512-LKVP3cgXBT9RYj+t+9FDKwS5tdI+rPBXaNSkma7hvqy35lc7mAokC2zsqWJH0LaqIt3B962nuYI77hsJoT1gow==}
 
@@ -8014,6 +8227,9 @@ packages:
 
   '@types/fresh@0.5.0':
     resolution: {integrity: sha512-eGPzuyc6wZM3sSHJdF7NM2jW6B/xsB014Rqg/iDa6xY02mlfy1w/TE2sYhR8vbHxkzJOXiGo6NuIk3xk35vsgQ==}
+
+  '@types/fs-extra@8.0.0':
+    resolution: {integrity: sha512-bCtL5v9zdbQW86yexOlXWTEGvLNqWxMFyi7gQA7Gcthbezr2cPSOb8SkESVKA937QD5cIwOFLDFt0MQoXOEr9Q==}
 
   '@types/fs-extra@8.1.0':
     resolution: {integrity: sha512-UoOfVEzAUpeSPmjm7h1uk5MH6KZma2z2O7a75onTGjnNvAvMVrPzPL/vBbT65iIGHWj6rokwfmYcmxmlSf2uwg==}
@@ -8213,6 +8429,9 @@ packages:
   '@types/sockjs@0.3.36':
     resolution: {integrity: sha512-MK9V6NzAS1+Ud7JV9lJLFqW85VbC9dq3LmwZCuBe4wBDgKC0Kj/jd8Xl+nSviU+Qc3+m7umHHyHg//2KSa0a0Q==}
 
+  '@types/source-list-map@0.1.6':
+    resolution: {integrity: sha512-5JcVt1u5HDmlXkwOD2nslZVllBBc7HDuOICfiZah2Z0is8M8g+ddAEawbmd3VjedfDHBzxCaXLs07QEmb7y54g==}
+
   '@types/stack-utils@2.0.1':
     resolution: {integrity: sha512-Hl219/BT5fLAaz6NDkSuhzasy49dwQS/DSdu4MdggFB8zcXv7vflBI3xp7FEmkmdDkBUI2bPUNeMttp2knYdxw==}
 
@@ -8254,6 +8473,9 @@ packages:
 
   '@types/wait-on@5.3.4':
     resolution: {integrity: sha512-EBsPjFMrFlMbbUFf9D1Fp+PAB2TwmUn7a3YtHyD9RLuTIk1jDd8SxXVAoez2Ciy+8Jsceo2MYEYZzJ/DvorOKw==}
+
+  '@types/webpack-sources@3.2.0':
+    resolution: {integrity: sha512-Ft7YH3lEVRQ6ls8k4Ff1oB4jN6oy/XmU6tQISKdhfh+1mR+viZFphS6WL0IrtDOzvefmJg5a0s7ZQoRXwqTEFg==}
 
   '@types/wrap-ansi@3.0.0':
     resolution: {integrity: sha512-ltIpx+kM7g/MLRZfkbL7EsCEjfzCcScLpkg37eXEtx5kmrAKBkTJwd1GIAjDSL8wTpM6Hzn5YO4pSb91BEwu1g==}
@@ -8661,6 +8883,9 @@ packages:
     resolution: {integrity: sha512-FjlTJ5ffGj0RssrU0dJ90Zgr83AdhpIs2y9f3x386w+q9sM0P8m8Ouxsm3fqsjr4IyqTTo7Ioc2PJqxxOKNhjA==}
     engines: {node: '>=20.0.0'}
 
+  '@vercel/build-utils@15.14.0':
+    resolution: {integrity: sha512-16PhWgyJfcz2I27JGqwpG7Q72SEAZuILopPlSFJYk+IuYkh0vYmiyQv7JS9fv1AGZ5ZaQRJvG2Q5uEz6V7/HXQ==}
+
   '@vercel/detect-agent@1.2.3':
     resolution: {integrity: sha512-VYNCgUc0nOmC4WJmWw9GkrKdfr8Zl4/rxhC5SvgacBgxiW9W/9NRttUoHHXV8xdII3MaRgkZZVX8Ikzc/Jmjag==}
     engines: {node: '>=14'}
@@ -8693,6 +8918,9 @@ packages:
 
   '@vercel/routing-utils@5.2.0':
     resolution: {integrity: sha512-XBexLmd746XkSFa459tJpHd0NtxYEGswBe1o99BmpC4w4/8hoz6/BhlY+XWJh8jakPTP4hcKiE4w3TjOwuUxfw==}
+
+  '@vercel/routing-utils@6.6.2':
+    resolution: {integrity: sha512-1oc/cxtSf8v/LXxvHhdMGCqSXSBLhkyCxd2fXNoGYJ/nk9VRtyQvfFkREYdUU+C4Dyi5rgcx6+Kznv6ooGndZg==}
 
   '@vercel/sandbox@1.8.0':
     resolution: {integrity: sha512-SbXkg8Fmp8i+I9IdyD4PAAVtxM/KS4ULV4eiEfY/9tab1AF1MPvmEA8/ebvCn7QTWQQ7twwtpJNSPlUVmOBp3w==}
@@ -9437,6 +9665,10 @@ packages:
     resolution: {integrity: sha512-aVNobHnJqLiUelTaHat9DZ1qM2w0C0Eym4LPI/3JxOnSokGVdsl1T1kN7TFvsEAD8G47A6VKQ0TVHqbBnYMJlQ==}
     engines: {node: '>=12.0.0'}
 
+  better-path-resolve@1.0.0:
+    resolution: {integrity: sha512-pbnl5XzGBdrFU/wT4jqmJVPn2B6UHPBOhzMQkY/SPUPB6QtUXtmBHBIwCbXJol93mOpGMnQyP/+BB19q04xj7g==}
+    engines: {node: '>=4'}
+
   big.js@5.2.2:
     resolution: {integrity: sha512-vyL2OymJxmarO8gxMr0mhChsO9QGwhynfuu4+MHTAW6czfq9humCB7rKpUjDd9YUiDPU4mzpyupFSvOClAwbmQ==}
 
@@ -9846,6 +10078,9 @@ packages:
   cjs-module-lexer@1.2.2:
     resolution: {integrity: sha512-cOU9usZw8/dXIXKtwa8pM0OTJQuJkxMN6w30csNRUerHfeQ5R6U3kkU/FtJeIf3M202OHfY2U8ccInBG7/xogA==}
 
+  cjs-module-lexer@1.2.3:
+    resolution: {integrity: sha512-0TNiGstbQmCFwt4akjjBg5pLRTSyj/PkWQ1ZoO2zntmg9yLqSRxwEa4iCfQLGjqhiqBfOJa7W/E8wfGrTDmlZQ==}
+
   cjs-module-lexer@1.4.1:
     resolution: {integrity: sha512-cuSVIHi9/9E/+821Qjdvngor+xpnlwnuwIyZOaLmHBVdXL+gP+I6QQB9VkO7RI77YIcTV+S1W9AreJ5eN63JBA==}
 
@@ -10134,6 +10369,9 @@ packages:
   convert-hrtime@3.0.0:
     resolution: {integrity: sha512-7V+KqSvMiHp8yWDuwfww06XleMWVVB9b9tURBx+G7UTADuo5hYPuowKloz4OzOqbPezxgo+fdQ1522WzPG4OeA==}
     engines: {node: '>=8'}
+
+  convert-source-map@1.8.0:
+    resolution: {integrity: sha512-+OQdjP49zViI/6i7nIJpA8rAl4sV/JdPfU9nZs3VqOwGIgizICvuN2ru6fMd+4llL0tar18UYJXfZ/TWtmhUjA==}
 
   convert-source-map@1.9.0:
     resolution: {integrity: sha512-ASFBup0Mz1uyiIjANan1jzLQami9z1PoYSZCiiYW2FczPbenXc45FZdBZLzOT+r6+iciuEModtmCti+hjaAk0A==}
@@ -10668,6 +10906,9 @@ packages:
     resolution: {integrity: sha512-BS8PfmtDGnrgYdOonGZQdLZslWIeCGFP9tpan0hi1Co2Zr2NKADsvGYA8XxuG/4UWgJ6Cjtv+YJnB6MM69QGlQ==}
     engines: {node: '>= 0.4'}
 
+  dataloader@1.4.0:
+    resolution: {integrity: sha512-68s5jYdlvasItOJnCuI2Q9s4q98g0pCyL3HrcKJu8KNugUl8ahgmZYg38ysLTgQjjXX3H8CJLkAvWrclWfcalw==}
+
   dayjs@1.11.11:
     resolution: {integrity: sha512-okzr3f11N6WuqYtZSvm+F776mB41wRZMhKP+hc34YdW+KmtYYK9iqvHSwo2k9FEH3fhGXvOPV6yz2IcSrfRUDg==}
 
@@ -10871,6 +11112,10 @@ packages:
     resolution: {integrity: sha512-2sJGJTaXIIaR1w4iJSNoN0hnMY7Gpc/n8D4qSCJw8QqFWXf7cuAgnEHxBpweaVcPevC2l3KpjYCx3NypQQgaJg==}
     engines: {node: '>= 0.8', npm: 1.2.8000 || >= 1.4.16}
 
+  detect-indent@6.1.0:
+    resolution: {integrity: sha512-reYkTUJAZb9gUuZ2RvVCNhVHdg62RHnJ7WJl8ftMi4diZ6NWlciOzQN88pUhSELEwflJht4oQDv0F0BMlwaYtA==}
+    engines: {node: '>=8'}
+
   detect-libc@2.1.0:
     resolution: {integrity: sha512-vEtk+OcP7VBRtQZ1EJ3bdgzSfBjgnEalLTp5zjJrS+2Z1w2KZly4SBdac/WDU3hhsNAZ9E8SC96ME4Ey8MZ7cg==}
     engines: {node: '>=8'}
@@ -11073,6 +11318,10 @@ packages:
     resolution: {integrity: sha512-47qPchRCykZC03FhkYAhrvwU4xDBFIj1QPqaarj6mdM/hgUzfPHcpkHJOn3mJAufFeeAxAzeGsr5X0M4k6fLZQ==}
     engines: {node: '>=12'}
 
+  dotenv@8.6.0:
+    resolution: {integrity: sha512-IrPdXQsk2BbzvCBGBOTmmSH5SodmqZNt4ERAZDmW4CT+tL8VtvinqywuANaFu4bOMWki16nqf0e4oC0QIaDr/g==}
+    engines: {node: '>=10'}
+
   downsample-lttb@0.0.1:
     resolution: {integrity: sha512-Olebo5gyh44OAXTd2BKdcbN5VaZOIKFzoeo9JUFwxDlGt6Sd8fUo6SKaLcafy8aP2UrsKmWDpsscsFEghMjeZA==}
 
@@ -11241,6 +11490,9 @@ packages:
   es-iterator-helpers@1.2.1:
     resolution: {integrity: sha512-uDn+FE1yrDzyC0pCo961B2IHbdM8y/ACZsKD4dG6WqrjV53BADjwa7D+1aom2rsNVfLyDgU/eigvlJGJ08OQ4w==}
     engines: {node: '>= 0.4'}
+
+  es-module-lexer@1.5.0:
+    resolution: {integrity: sha512-pqrTKmwEIgafsYZAGw9kszYzmagcE/n4dbgwGWLEXg7J4QFJVQRBld8j3Q3GNez79jzxZshq0bcT962QHOghjw==}
 
   es-module-lexer@1.6.0:
     resolution: {integrity: sha512-qqnD1yMU6tk/jnaMosogGySTZP8YtUgAffA9nMN+E/rjxcfRQ6IEk7IiozUjgxKoFHBGjTLnrHB/YC45r/59EQ==}
@@ -11770,6 +12022,9 @@ packages:
   extend@3.0.2:
     resolution: {integrity: sha512-fjquC59cD7CyW6urNXK0FBufkZcoiGG80wTuPujX590cB5Ttln20E2UB4S/WARVqhXffZl2LNgS+gQdPIIim/g==}
 
+  extendable-error@0.1.7:
+    resolution: {integrity: sha512-UOiS2in6/Q0FK0R0q6UY9vYpQ21mr/Qn1KOnte7vsACuNJf514WvCCUHSRCPcgjPT2bAhNIJdlE6bVap1GKmeg==}
+
   external-editor@3.1.0:
     resolution: {integrity: sha512-hMQ4CX1p1izmuLYyZqLMO/qGNw10wSv9QDCPfzXfyFrOaCSSoRfqE1Kf1s5an66J5JZC62NewG+mK49jOCtQew==}
     engines: {node: '>=4'}
@@ -12058,6 +12313,14 @@ packages:
   fs-extra@10.0.0:
     resolution: {integrity: sha512-C5owb14u9eJwizKGdchcDUQeFtlSHHthBk8pbX9Vc1PFZrLombudjDnNns88aYslCyF6IY5SUw3Roz6xShcEIQ==}
     engines: {node: '>=12'}
+
+  fs-extra@11.2.0:
+    resolution: {integrity: sha512-PmDi3uwK5nFuXh7XDTlVnS17xJS7vW36is2+w3xcv8SVxiB4NyATf4ctkVY5bkSjX0Y4nbvZCq1/EjtEyr9ktw==}
+    engines: {node: '>=14.14'}
+
+  fs-extra@7.0.1:
+    resolution: {integrity: sha512-YJDaCJZEnBmcbw13fvdAM9AwNOJwOzrE4pqMqBq5nFiEqXUqHwlK4B+3pUw6JNvfSPtX05xFHtYy/1ni01eGCw==}
+    engines: {node: '>=6 <7 || >=8'}
 
   fs-extra@8.1.0:
     resolution: {integrity: sha512-yhlQgA6mnOJUKOsRUFsgJdQCvkKhcz8tlZG5HBQfReYZy46OwLcY+Zia0mtdHsOo9y/hP+CxMN0TU9QxoOtG4g==}
@@ -12598,6 +12861,10 @@ packages:
   httpxy@0.5.5:
     resolution: {integrity: sha512-uDjmnPyp1q4Sgzf3w+J/Fc6UqcCEj0x4Wjp7OqK5dGhNeDgpyrAmnS6ey8QWrX3SWDon2DMKf9sBa5X9+CVyMA==}
 
+  human-id@4.2.2:
+    resolution: {integrity: sha512-Z+8unD6em/MJwyrkWQ2M3wygRGI1+MztbutiNwk1DCuEPXOZRWGjtcMPZYP1exY9iNZMhd7ZOSMQSo9WYtiQRw==}
+    hasBin: true
+
   human-signals@1.1.1:
     resolution: {integrity: sha512-SEQu7vl8KjNL2eoGBLF3+wAjpsNfA9XMlXAYj/3EdaNfAlxKthD1xjEQfGOUhllCGGJVNY34bRr6lPINhNjyZw==}
     engines: {node: '>=8.12.0'}
@@ -13130,6 +13397,10 @@ packages:
   is-string@1.1.1:
     resolution: {integrity: sha512-BtEeSsoaQjlSPBemMQIrY1MY0uM6vnS1g5fmufYOtnxLGUZM2178PKbhsk7Ffv58IX+ZtcvoGwccYsh0PglkAA==}
     engines: {node: '>= 0.4'}
+
+  is-subdir@1.2.0:
+    resolution: {integrity: sha512-2AT6j+gXe/1ueqbW6fLZJiIw3F8iXGJtt0yDrZaBhAZEG1raiTxKWU+IPqMCzQAXOUCKdA4UDMgacKH25XG2Cw==}
+    engines: {node: '>=4'}
 
   is-svg@3.0.0:
     resolution: {integrity: sha512-gi4iHK53LR2ujhLVVj+37Ykh9GLqYHX6JOVXbLAucaG/Cqw9xwdFOjDM2qeifLs1sF1npXXFvDu0r5HNgCMrzQ==}
@@ -14043,6 +14314,9 @@ packages:
   lodash.sortby@4.7.0:
     resolution: {integrity: sha512-HDWXG8isMntAyRF5vZ7xKuEvOhT4AhlRt/3czTSjvGUxjYCBVRQY48ViDHyfYz9VIoBkW4TMGQNapx+l3RUwdA==}
 
+  lodash.startcase@4.4.0:
+    resolution: {integrity: sha512-+WKqsK294HMSc2jEbNgpHpd0JfIBhp7rEV4aqXWqFr6AlXov+SlcgB1Fv01y2kGe3Gc8nMW7VA0SrGuSkRfIEg==}
+
   lodash.truncate@4.4.2:
     resolution: {integrity: sha512-jttmRe7bRse52OsWIMDLaXxWqRAmtIUccAQ3garviCqJjafXOfNMO0yMfNpdD6zbGaTU0P5Nz7e7gAT6cKmJRw==}
 
@@ -14892,6 +15166,27 @@ packages:
       sass:
         optional: true
 
+  next@16.5.0-canary.40:
+    resolution: {integrity: sha512-Fk+I5a5yWf+tKXAWCLcJR9Z5CGOZuPTOaiiSkNSVGK4cc61k1Y8YwkHVg8Zen0WWGluxFHclKUfXhGCCFRYAvQ==}
+    engines: {node: '>=20.9.0'}
+    hasBin: true
+    peerDependencies:
+      '@opentelemetry/api': ^1.1.0
+      '@playwright/test': ^1.51.1
+      babel-plugin-react-compiler: '*'
+      react: 19.3.0-canary-a1612768-20261130
+      react-dom: 19.3.0-canary-a1612768-20261130
+      sass: ^1.3.0
+    peerDependenciesMeta:
+      '@opentelemetry/api':
+        optional: true
+      '@playwright/test':
+        optional: true
+      babel-plugin-react-compiler:
+        optional: true
+      sass:
+        optional: true
+
   nice-try@1.0.5:
     resolution: {integrity: sha512-1nh45deeb5olNY7eX82BkPO7SSxR5SSYJiPTrTdFUVYwAl8CKMA5N9PjTYkHiRjisVcxcQ1HXdLhx2qxxJzLNQ==}
 
@@ -15209,6 +15504,9 @@ packages:
     resolution: {integrity: sha512-0CWcCECdMVc2Rw3U5w9ZjqX6ga6ubk1xDVKxtBQPK7wis/0F2r9T6k4ydGYhecl7YUBxBVxhL5oisPsNxAPe2g==}
     deprecated: This package is no longer supported.
 
+  outdent@0.5.0:
+    resolution: {integrity: sha512-/jHxFIzoMXdqPzTaCpFzAAWhpkSjZPF4Vsn6jAfNpmbH/ymsmd7Qc6VE9BGn0L6YMj6uwpQLxCECpus4ukKS9Q==}
+
   outdent@0.8.0:
     resolution: {integrity: sha512-KiOAIsdpUTcAXuykya5fnVVT+/5uS0Q1mrkRHcF89tpieSmY33O/tmc54CqwA+bfhbtEfZUNLHaPUiB9X3jt1A==}
 
@@ -15263,6 +15561,10 @@ packages:
     resolution: {integrity: sha512-s73XxOZ4zpt1edZYZzvhqFa6uvQc1vwUa0K0BdtIZgQMAJj9IbebH+JkgKZc9h+B05PKHLOTl4ajG1BmNrVZlw==}
     engines: {node: '>=6'}
 
+  p-filter@2.1.0:
+    resolution: {integrity: sha512-ZBxxZ5sL2HghephhpGAQdoskxplTwr7ICaehZwLIlfL6acuVgZPm8yBNuRAFBGEqtD/hmUeq9eqLg2ys9Xr/yw==}
+    engines: {node: '>=8'}
+
   p-finally@1.0.0:
     resolution: {integrity: sha512-LICb2p9CB7FS+0eR1oqWnHhp0FljGLZCWBE9aix0Uye9W8LTQPwMTYVGWQWIw9RdQiDg4+epXQODwIYJtSJaow==}
     engines: {node: '>=4'}
@@ -15294,6 +15596,10 @@ packages:
   p-locate@5.0.0:
     resolution: {integrity: sha512-LaNjtRWUBY++zB5nE/NwcaoMylSPk+S+ZHNB1TzdbMJMny6dynpAGt7X/tl/QYq3TIeE6nxHppbo2LGymrG5Pw==}
     engines: {node: '>=10'}
+
+  p-map@2.1.0:
+    resolution: {integrity: sha512-y3b8Kpd8OAN444hxfBbFfj1FY/RjtTd8tzYwhUqNYXx0fXx2iX4maP4Qr6qhIKbQXI02wTLAda4fYUbDagTUFw==}
+    engines: {node: '>=6'}
 
   p-map@3.0.0:
     resolution: {integrity: sha512-d3qXVTF/s+W+CdJ5A29wywV2n8CQQYahlgz2bFiA+4eVNJbHJodPZ+/gXwPGh0bOqA+j8S+6+ckmvLGPk1QpxQ==}
@@ -15345,6 +15651,9 @@ packages:
   package-json@6.5.0:
     resolution: {integrity: sha512-k3bdm2n25tkyxcjSKzB5x8kfVxlMdgsbPr0GkZcwHsLpba6cBjqCt1KlcChKEvxHIcTB1FVMuwoijZ26xex5MQ==}
     engines: {node: '>=8'}
+
+  package-manager-detector@0.2.11:
+    resolution: {integrity: sha512-BEnLolu+yuz22S56CU1SUKq3XC3PkwD5wv4ikR4MfGvnRVcmzXR9DwSlW2fEamyTPyXHomBJRzgapeuBvRNzJQ==}
 
   pako@0.2.9:
     resolution: {integrity: sha512-NUcwaKxUxWrZLpDG+z/xZaCgQITkA/Dv4V/T6bw7VON6l1Xz/VnrBqrYjZQ12TamKHzITTfOEIYUj48y2KXImA==}
@@ -16216,9 +16525,9 @@ packages:
     resolution: {integrity: sha512-ravE6m9Atw9Z/jjttRUZ+clIXogdghyZAuWJ3qEzjT+jI/dL1ifAqhZeC5VHzQp1MSt1+jxKkFNemj/iO7tVUA==}
     engines: {node: '>=4'}
 
-  prettier@3.6.2:
-    resolution: {integrity: sha512-I7AIg5boAr5R0FFtJ6rCfD+LFsWHp81dolrFD8S79U9tb8Az2nGrJncnMSnys+bpQJfRUzqs9hnA81OAA3hCuQ==}
-    engines: {node: '>=14'}
+  prettier@2.8.8:
+    resolution: {integrity: sha512-tdN8qQGvNjw4CHbY+XXk0JgCXn9QiF21a55rBe5LJAU+kDyC4WQn4+awm2Xfk2lQMk5fKup9XgzTZtGkjBdP9Q==}
+    engines: {node: '>=10.13.0'}
     hasBin: true
 
   pretty-bytes@3.0.1:
@@ -16413,6 +16722,9 @@ packages:
   qs@6.7.0:
     resolution: {integrity: sha512-VCdBRNFTX1fyE7Nb6FYoURo/SPe62QCaAyzJvUjwRaIsc+NePBEniHlvxFmmX56+HZphIGtV0XeCirBtpDrTyQ==}
     engines: {node: '>=0.6'}
+
+  quansync@0.2.11:
+    resolution: {integrity: sha512-AifT7QEbW9Nri4tAwR5M/uzpBuqfZf+zwaEM/QkzEjj7NBuFD2rBuy0K3dE+8wltbezDV7JMA0WfnCPYRSYbXA==}
 
   querystring-es3@0.2.1:
     resolution: {integrity: sha512-773xhDQnZBMFobEiztv8LIl70ch5MSF/jUQVlhwFyBILqq96anmoctVIYz+ZRp0qbCKATTn6ev02M3r7Ga5vqA==}
@@ -16670,6 +16982,10 @@ packages:
   read-pkg@5.2.0:
     resolution: {integrity: sha512-Ug69mNOpfvKDAc2Q8DRpMjjzdtrnv9HcSMX+4VsZxD1aZ6ZzrIE7rlzXBtWTyhULSMKg076AW6WR5iZpD0JiOg==}
     engines: {node: '>=8'}
+
+  read-yaml-file@1.1.0:
+    resolution: {integrity: sha512-VIMnQi/Z4HT2Fxuwg5KrY174U1VdUIASQVWXXyqtNRtxSr9IYkn1rsI6Tb6HsrHCmB7gVpNwX6JxPTHcH6IoTA==}
+    engines: {node: '>=6'}
 
   readable-stream@1.0.34:
     resolution: {integrity: sha512-ok1qVCJuRkNmvebYikljxJA/UEsKwLl2nI1OmaqAu4/UE+h0wKCHok4XkL/gvi39OacXvw59RJUOFUkDib2rHg==}
@@ -17522,6 +17838,9 @@ packages:
 
   spawnd@5.0.0:
     resolution: {integrity: sha512-28+AJr82moMVWolQvlAIv3JcYDkjkFTEmfDc503wxrF5l2rQ3dFz6DpbXp3kD4zmgGGldfM4xM4v1sFj/ZaIOA==}
+
+  spawndamnit@3.0.1:
+    resolution: {integrity: sha512-MmnduQUuHCoFckZoWnXsTg7JaiLBJrKFj9UI2MbRPGaJeVpsLcVBu6P/IGZovziM/YBsellCmsprgNA+w0CzVg==}
 
   spdx-correct@3.1.0:
     resolution: {integrity: sha512-lr2EZCctC2BNR7j7WzJ2FpDznxky1sjfxvvYEyzxNyb6lZXHODmEoJeFu4JupYlkfha1KZpJyoqiJ7pgA1qq8Q==}
@@ -20674,6 +20993,166 @@ snapshots:
 
   '@capsizecss/metrics@4.5.0': {}
 
+  '@changesets/apply-release-plan@7.1.1':
+    dependencies:
+      '@changesets/config': 3.1.4
+      '@changesets/get-version-range-type': 0.4.0
+      '@changesets/git': 3.0.4
+      '@changesets/should-skip-package': 0.1.2
+      '@changesets/types': 6.1.0
+      '@manypkg/get-packages': 1.1.3
+      detect-indent: 6.1.0
+      fs-extra: 7.0.1
+      lodash.startcase: 4.4.0
+      outdent: 0.5.0
+      prettier: 2.8.8
+      resolve-from: 5.0.0
+      semver: 7.8.6
+
+  '@changesets/assemble-release-plan@6.0.10':
+    dependencies:
+      '@changesets/errors': 0.2.0
+      '@changesets/get-dependents-graph': 2.1.4
+      '@changesets/should-skip-package': 0.1.2
+      '@changesets/types': 6.1.0
+      '@manypkg/get-packages': 1.1.3
+      semver: 7.8.6
+
+  '@changesets/changelog-git@0.2.1':
+    dependencies:
+      '@changesets/types': 6.1.0
+
+  '@changesets/changelog-github@0.5.2(encoding@0.1.13)':
+    dependencies:
+      '@changesets/get-github-info': 0.7.0(encoding@0.1.13)
+      '@changesets/types': 6.1.0
+      dotenv: 8.6.0
+    transitivePeerDependencies:
+      - encoding
+
+  '@changesets/cli@2.29.8(@types/node@20.17.7(patch_hash=fe6957869a9b616ec526ededb72bbe846b863bd2349204218772df5c1e62d6ab))':
+    dependencies:
+      '@changesets/apply-release-plan': 7.1.1
+      '@changesets/assemble-release-plan': 6.0.10
+      '@changesets/changelog-git': 0.2.1
+      '@changesets/config': 3.1.4
+      '@changesets/errors': 0.2.0
+      '@changesets/get-dependents-graph': 2.1.4
+      '@changesets/get-release-plan': 4.0.16
+      '@changesets/git': 3.0.4
+      '@changesets/logger': 0.1.1
+      '@changesets/pre': 2.0.2
+      '@changesets/read': 0.6.7
+      '@changesets/should-skip-package': 0.1.2
+      '@changesets/types': 6.1.0
+      '@changesets/write': 0.4.0
+      '@inquirer/external-editor': 1.0.3(@types/node@20.17.7(patch_hash=fe6957869a9b616ec526ededb72bbe846b863bd2349204218772df5c1e62d6ab))
+      '@manypkg/get-packages': 1.1.3
+      ansi-colors: 4.1.3
+      ci-info: 3.8.0
+      enquirer: 2.4.1
+      fs-extra: 7.0.1
+      mri: 1.2.0
+      p-limit: 2.3.0
+      package-manager-detector: 0.2.11
+      picocolors: 1.1.1
+      resolve-from: 5.0.0
+      semver: 7.8.6
+      spawndamnit: 3.0.1
+      term-size: 2.2.1
+    transitivePeerDependencies:
+      - '@types/node'
+
+  '@changesets/config@3.1.4':
+    dependencies:
+      '@changesets/errors': 0.2.0
+      '@changesets/get-dependents-graph': 2.1.4
+      '@changesets/logger': 0.1.1
+      '@changesets/should-skip-package': 0.1.2
+      '@changesets/types': 6.1.0
+      '@manypkg/get-packages': 1.1.3
+      fs-extra: 7.0.1
+      micromatch: 4.0.8
+
+  '@changesets/errors@0.2.0':
+    dependencies:
+      extendable-error: 0.1.7
+
+  '@changesets/get-dependents-graph@2.1.4':
+    dependencies:
+      '@changesets/types': 6.1.0
+      '@manypkg/get-packages': 1.1.3
+      picocolors: 1.1.1
+      semver: 7.8.6
+
+  '@changesets/get-github-info@0.7.0(encoding@0.1.13)':
+    dependencies:
+      dataloader: 1.4.0
+      node-fetch: 2.6.7(encoding@0.1.13)
+    transitivePeerDependencies:
+      - encoding
+
+  '@changesets/get-release-plan@4.0.16':
+    dependencies:
+      '@changesets/assemble-release-plan': 6.0.10
+      '@changesets/config': 3.1.4
+      '@changesets/pre': 2.0.2
+      '@changesets/read': 0.6.7
+      '@changesets/types': 6.1.0
+      '@manypkg/get-packages': 1.1.3
+
+  '@changesets/get-version-range-type@0.4.0': {}
+
+  '@changesets/git@3.0.4':
+    dependencies:
+      '@changesets/errors': 0.2.0
+      '@manypkg/get-packages': 1.1.3
+      is-subdir: 1.2.0
+      micromatch: 4.0.8
+      spawndamnit: 3.0.1
+
+  '@changesets/logger@0.1.1':
+    dependencies:
+      picocolors: 1.1.1
+
+  '@changesets/parse@0.4.3':
+    dependencies:
+      '@changesets/types': 6.1.0
+      js-yaml: 4.2.0
+
+  '@changesets/pre@2.0.2':
+    dependencies:
+      '@changesets/errors': 0.2.0
+      '@changesets/types': 6.1.0
+      '@manypkg/get-packages': 1.1.3
+      fs-extra: 7.0.1
+
+  '@changesets/read@0.6.7':
+    dependencies:
+      '@changesets/git': 3.0.4
+      '@changesets/logger': 0.1.1
+      '@changesets/parse': 0.4.3
+      '@changesets/types': 6.1.0
+      fs-extra: 7.0.1
+      p-filter: 2.1.0
+      picocolors: 1.1.1
+
+  '@changesets/should-skip-package@0.1.2':
+    dependencies:
+      '@changesets/types': 6.1.0
+      '@manypkg/get-packages': 1.1.3
+
+  '@changesets/types@4.1.0': {}
+
+  '@changesets/types@6.1.0': {}
+
+  '@changesets/write@0.4.0':
+    dependencies:
+      '@changesets/types': 6.1.0
+      fs-extra: 7.0.1
+      human-id: 4.2.2
+      prettier: 2.8.8
+
   '@cnc-tools/storm-sdk@0.1.0(@playwright/test@1.61.0)(jest@29.7.0(@types/node@20.17.7(patch_hash=fe6957869a9b616ec526ededb72bbe846b863bd2349204218772df5c1e62d6ab))(babel-plugin-macros@3.1.0)(supports-color@8.1.1))(vitest@3.2.7(@edge-runtime/vm@5.0.0)(@types/debug@4.1.13)(@types/node@20.17.7(patch_hash=fe6957869a9b616ec526ededb72bbe846b863bd2349204218772df5c1e62d6ab))(jiti@2.6.1)(jsdom@20.0.3(supports-color@8.1.1))(lightningcss@1.30.1)(sass@1.54.0)(supports-color@8.1.1)(terser@5.39.0)(tsx@4.19.2)(yaml@2.9.1))':
     optionalDependencies:
       '@playwright/test': 1.61.0
@@ -22599,6 +23078,22 @@ snapshots:
     dependencies:
       react: 19.3.0-canary-a1612768-20261130
 
+  '@manypkg/find-root@1.1.0':
+    dependencies:
+      '@babel/runtime': 7.27.6
+      '@types/node': 20.17.7(patch_hash=fe6957869a9b616ec526ededb72bbe846b863bd2349204218772df5c1e62d6ab)
+      find-up: 4.1.0
+      fs-extra: 8.1.0
+
+  '@manypkg/get-packages@1.1.3':
+    dependencies:
+      '@babel/runtime': 7.27.6
+      '@changesets/types': 4.1.0
+      '@manypkg/find-root': 1.1.0
+      fs-extra: 8.1.0
+      globby: 11.1.0
+      read-yaml-file: 1.1.0
+
   '@mapbox/node-pre-gyp@2.0.3(encoding@0.1.13)(supports-color@9.4.0)':
     dependencies:
       consola: 3.4.2
@@ -23071,6 +23566,8 @@ snapshots:
 
   '@next/env@16.4.0-canary.31': {}
 
+  '@next/env@16.5.0-canary.40': {}
+
   '@next/rspack-binding-android-arm-eabi@1.0.3':
     optional: true
 
@@ -23180,25 +23677,49 @@ snapshots:
   '@next/swc-darwin-arm64@16.4.0-canary.31':
     optional: true
 
+  '@next/swc-darwin-arm64@16.5.0-canary.40':
+    optional: true
+
   '@next/swc-darwin-x64@16.4.0-canary.31':
+    optional: true
+
+  '@next/swc-darwin-x64@16.5.0-canary.40':
     optional: true
 
   '@next/swc-linux-arm64-gnu@16.4.0-canary.31':
     optional: true
 
+  '@next/swc-linux-arm64-gnu@16.5.0-canary.40':
+    optional: true
+
   '@next/swc-linux-arm64-musl@16.4.0-canary.31':
+    optional: true
+
+  '@next/swc-linux-arm64-musl@16.5.0-canary.40':
     optional: true
 
   '@next/swc-linux-x64-gnu@16.4.0-canary.31':
     optional: true
 
+  '@next/swc-linux-x64-gnu@16.5.0-canary.40':
+    optional: true
+
   '@next/swc-linux-x64-musl@16.4.0-canary.31':
+    optional: true
+
+  '@next/swc-linux-x64-musl@16.5.0-canary.40':
     optional: true
 
   '@next/swc-win32-arm64-msvc@16.4.0-canary.31':
     optional: true
 
+  '@next/swc-win32-arm64-msvc@16.5.0-canary.40':
+    optional: true
+
   '@next/swc-win32-x64-msvc@16.4.0-canary.31':
+    optional: true
+
+  '@next/swc-win32-x64-msvc@16.5.0-canary.40':
     optional: true
 
   '@nicolo-ribaudo/eslint-scope-5-internals@5.1.1-v1':
@@ -24619,99 +25140,99 @@ snapshots:
 
   '@standard-schema/spec@1.1.0': {}
 
-  '@storybook/addon-a11y@8.6.0(storybook@8.6.0(prettier@3.6.2)(supports-color@9.4.0))':
+  '@storybook/addon-a11y@8.6.0(storybook@8.6.0(prettier@2.8.8)(supports-color@9.4.0))':
     dependencies:
-      '@storybook/addon-highlight': 8.6.0(storybook@8.6.0(prettier@3.6.2)(supports-color@9.4.0))
-      '@storybook/test': 8.6.0(storybook@8.6.0(prettier@3.6.2)(supports-color@9.4.0))
+      '@storybook/addon-highlight': 8.6.0(storybook@8.6.0(prettier@2.8.8)(supports-color@9.4.0))
+      '@storybook/test': 8.6.0(storybook@8.6.0(prettier@2.8.8)(supports-color@9.4.0))
       axe-core: 4.10.0
-      storybook: 8.6.0(prettier@3.6.2)(supports-color@9.4.0)
+      storybook: 8.6.0(prettier@2.8.8)(supports-color@9.4.0)
 
-  '@storybook/addon-actions@8.6.0(storybook@8.6.0(prettier@3.6.2)(supports-color@9.4.0))':
+  '@storybook/addon-actions@8.6.0(storybook@8.6.0(prettier@2.8.8)(supports-color@9.4.0))':
     dependencies:
       '@storybook/global': 5.0.0
       '@types/uuid': 9.0.8
       dequal: 2.0.3
       polished: 4.3.1
-      storybook: 8.6.0(prettier@3.6.2)(supports-color@9.4.0)
+      storybook: 8.6.0(prettier@2.8.8)(supports-color@9.4.0)
       uuid: 9.0.1
 
-  '@storybook/addon-backgrounds@8.6.0(storybook@8.6.0(prettier@3.6.2)(supports-color@9.4.0))':
+  '@storybook/addon-backgrounds@8.6.0(storybook@8.6.0(prettier@2.8.8)(supports-color@9.4.0))':
     dependencies:
       '@storybook/global': 5.0.0
       memoizerific: 1.11.3
-      storybook: 8.6.0(prettier@3.6.2)(supports-color@9.4.0)
+      storybook: 8.6.0(prettier@2.8.8)(supports-color@9.4.0)
       ts-dedent: 2.2.0
 
-  '@storybook/addon-controls@8.6.0(storybook@8.6.0(prettier@3.6.2)(supports-color@9.4.0))':
+  '@storybook/addon-controls@8.6.0(storybook@8.6.0(prettier@2.8.8)(supports-color@9.4.0))':
     dependencies:
       '@storybook/global': 5.0.0
       dequal: 2.0.3
-      storybook: 8.6.0(prettier@3.6.2)(supports-color@9.4.0)
+      storybook: 8.6.0(prettier@2.8.8)(supports-color@9.4.0)
       ts-dedent: 2.2.0
 
-  '@storybook/addon-docs@8.6.0(@types/react@19.2.18)(storybook@8.6.0(prettier@3.6.2)(supports-color@9.4.0))':
+  '@storybook/addon-docs@8.6.0(@types/react@19.2.18)(storybook@8.6.0(prettier@2.8.8)(supports-color@9.4.0))':
     dependencies:
       '@mdx-js/react': 3.1.0(@types/react@19.2.18)(react@19.3.0-canary-a1612768-20261130)
-      '@storybook/blocks': 8.6.0(react-dom@19.3.0-canary-a1612768-20261130(react@19.3.0-canary-a1612768-20261130))(react@19.3.0-canary-a1612768-20261130)(storybook@8.6.0(prettier@3.6.2)(supports-color@9.4.0))
-      '@storybook/csf-plugin': 8.6.0(storybook@8.6.0(prettier@3.6.2)(supports-color@9.4.0))
-      '@storybook/react-dom-shim': 8.6.0(react-dom@19.3.0-canary-a1612768-20261130(react@19.3.0-canary-a1612768-20261130))(react@19.3.0-canary-a1612768-20261130)(storybook@8.6.0(prettier@3.6.2)(supports-color@9.4.0))
+      '@storybook/blocks': 8.6.0(react-dom@19.3.0-canary-a1612768-20261130(react@19.3.0-canary-a1612768-20261130))(react@19.3.0-canary-a1612768-20261130)(storybook@8.6.0(prettier@2.8.8)(supports-color@9.4.0))
+      '@storybook/csf-plugin': 8.6.0(storybook@8.6.0(prettier@2.8.8)(supports-color@9.4.0))
+      '@storybook/react-dom-shim': 8.6.0(react-dom@19.3.0-canary-a1612768-20261130(react@19.3.0-canary-a1612768-20261130))(react@19.3.0-canary-a1612768-20261130)(storybook@8.6.0(prettier@2.8.8)(supports-color@9.4.0))
       react: 19.3.0-canary-a1612768-20261130
       react-dom: 19.3.0-canary-a1612768-20261130(react@19.3.0-canary-a1612768-20261130)
-      storybook: 8.6.0(prettier@3.6.2)(supports-color@9.4.0)
+      storybook: 8.6.0(prettier@2.8.8)(supports-color@9.4.0)
       ts-dedent: 2.2.0
     transitivePeerDependencies:
       - '@types/react'
 
-  '@storybook/addon-essentials@8.6.0(@types/react@19.2.18)(storybook@8.6.0(prettier@3.6.2)(supports-color@9.4.0))':
+  '@storybook/addon-essentials@8.6.0(@types/react@19.2.18)(storybook@8.6.0(prettier@2.8.8)(supports-color@9.4.0))':
     dependencies:
-      '@storybook/addon-actions': 8.6.0(storybook@8.6.0(prettier@3.6.2)(supports-color@9.4.0))
-      '@storybook/addon-backgrounds': 8.6.0(storybook@8.6.0(prettier@3.6.2)(supports-color@9.4.0))
-      '@storybook/addon-controls': 8.6.0(storybook@8.6.0(prettier@3.6.2)(supports-color@9.4.0))
-      '@storybook/addon-docs': 8.6.0(@types/react@19.2.18)(storybook@8.6.0(prettier@3.6.2)(supports-color@9.4.0))
-      '@storybook/addon-highlight': 8.6.0(storybook@8.6.0(prettier@3.6.2)(supports-color@9.4.0))
-      '@storybook/addon-measure': 8.6.0(storybook@8.6.0(prettier@3.6.2)(supports-color@9.4.0))
-      '@storybook/addon-outline': 8.6.0(storybook@8.6.0(prettier@3.6.2)(supports-color@9.4.0))
-      '@storybook/addon-toolbars': 8.6.0(storybook@8.6.0(prettier@3.6.2)(supports-color@9.4.0))
-      '@storybook/addon-viewport': 8.6.0(storybook@8.6.0(prettier@3.6.2)(supports-color@9.4.0))
-      storybook: 8.6.0(prettier@3.6.2)(supports-color@9.4.0)
+      '@storybook/addon-actions': 8.6.0(storybook@8.6.0(prettier@2.8.8)(supports-color@9.4.0))
+      '@storybook/addon-backgrounds': 8.6.0(storybook@8.6.0(prettier@2.8.8)(supports-color@9.4.0))
+      '@storybook/addon-controls': 8.6.0(storybook@8.6.0(prettier@2.8.8)(supports-color@9.4.0))
+      '@storybook/addon-docs': 8.6.0(@types/react@19.2.18)(storybook@8.6.0(prettier@2.8.8)(supports-color@9.4.0))
+      '@storybook/addon-highlight': 8.6.0(storybook@8.6.0(prettier@2.8.8)(supports-color@9.4.0))
+      '@storybook/addon-measure': 8.6.0(storybook@8.6.0(prettier@2.8.8)(supports-color@9.4.0))
+      '@storybook/addon-outline': 8.6.0(storybook@8.6.0(prettier@2.8.8)(supports-color@9.4.0))
+      '@storybook/addon-toolbars': 8.6.0(storybook@8.6.0(prettier@2.8.8)(supports-color@9.4.0))
+      '@storybook/addon-viewport': 8.6.0(storybook@8.6.0(prettier@2.8.8)(supports-color@9.4.0))
+      storybook: 8.6.0(prettier@2.8.8)(supports-color@9.4.0)
       ts-dedent: 2.2.0
     transitivePeerDependencies:
       - '@types/react'
 
-  '@storybook/addon-highlight@8.6.0(storybook@8.6.0(prettier@3.6.2)(supports-color@9.4.0))':
+  '@storybook/addon-highlight@8.6.0(storybook@8.6.0(prettier@2.8.8)(supports-color@9.4.0))':
     dependencies:
       '@storybook/global': 5.0.0
-      storybook: 8.6.0(prettier@3.6.2)(supports-color@9.4.0)
+      storybook: 8.6.0(prettier@2.8.8)(supports-color@9.4.0)
 
-  '@storybook/addon-interactions@8.6.0(storybook@8.6.0(prettier@3.6.2)(supports-color@9.4.0))':
+  '@storybook/addon-interactions@8.6.0(storybook@8.6.0(prettier@2.8.8)(supports-color@9.4.0))':
     dependencies:
       '@storybook/global': 5.0.0
-      '@storybook/instrumenter': 8.6.0(storybook@8.6.0(prettier@3.6.2)(supports-color@9.4.0))
-      '@storybook/test': 8.6.0(storybook@8.6.0(prettier@3.6.2)(supports-color@9.4.0))
+      '@storybook/instrumenter': 8.6.0(storybook@8.6.0(prettier@2.8.8)(supports-color@9.4.0))
+      '@storybook/test': 8.6.0(storybook@8.6.0(prettier@2.8.8)(supports-color@9.4.0))
       polished: 4.3.1
-      storybook: 8.6.0(prettier@3.6.2)(supports-color@9.4.0)
+      storybook: 8.6.0(prettier@2.8.8)(supports-color@9.4.0)
       ts-dedent: 2.2.0
 
-  '@storybook/addon-measure@8.6.0(storybook@8.6.0(prettier@3.6.2)(supports-color@9.4.0))':
+  '@storybook/addon-measure@8.6.0(storybook@8.6.0(prettier@2.8.8)(supports-color@9.4.0))':
     dependencies:
       '@storybook/global': 5.0.0
-      storybook: 8.6.0(prettier@3.6.2)(supports-color@9.4.0)
+      storybook: 8.6.0(prettier@2.8.8)(supports-color@9.4.0)
       tiny-invariant: 1.3.3
 
-  '@storybook/addon-outline@8.6.0(storybook@8.6.0(prettier@3.6.2)(supports-color@9.4.0))':
+  '@storybook/addon-outline@8.6.0(storybook@8.6.0(prettier@2.8.8)(supports-color@9.4.0))':
     dependencies:
       '@storybook/global': 5.0.0
-      storybook: 8.6.0(prettier@3.6.2)(supports-color@9.4.0)
+      storybook: 8.6.0(prettier@2.8.8)(supports-color@9.4.0)
       ts-dedent: 2.2.0
 
-  '@storybook/addon-toolbars@8.6.0(storybook@8.6.0(prettier@3.6.2)(supports-color@9.4.0))':
+  '@storybook/addon-toolbars@8.6.0(storybook@8.6.0(prettier@2.8.8)(supports-color@9.4.0))':
     dependencies:
-      storybook: 8.6.0(prettier@3.6.2)(supports-color@9.4.0)
+      storybook: 8.6.0(prettier@2.8.8)(supports-color@9.4.0)
 
-  '@storybook/addon-viewport@8.6.0(storybook@8.6.0(prettier@3.6.2)(supports-color@9.4.0))':
+  '@storybook/addon-viewport@8.6.0(storybook@8.6.0(prettier@2.8.8)(supports-color@9.4.0))':
     dependencies:
       memoizerific: 1.11.3
-      storybook: 8.6.0(prettier@3.6.2)(supports-color@9.4.0)
+      storybook: 8.6.0(prettier@2.8.8)(supports-color@9.4.0)
 
   '@storybook/addon-webpack5-compiler-swc@3.0.0(@swc/helpers@0.5.24)(webpack@5.98.0(@swc/core@1.11.24(@swc/helpers@0.5.24))(esbuild@0.25.9)(uglify-js@3.17.4))':
     dependencies:
@@ -24721,18 +25242,18 @@ snapshots:
       - '@swc/helpers'
       - webpack
 
-  '@storybook/blocks@8.6.0(react-dom@19.3.0-canary-a1612768-20261130(react@19.3.0-canary-a1612768-20261130))(react@19.3.0-canary-a1612768-20261130)(storybook@8.6.0(prettier@3.6.2)(supports-color@9.4.0))':
+  '@storybook/blocks@8.6.0(react-dom@19.3.0-canary-a1612768-20261130(react@19.3.0-canary-a1612768-20261130))(react@19.3.0-canary-a1612768-20261130)(storybook@8.6.0(prettier@2.8.8)(supports-color@9.4.0))':
     dependencies:
       '@storybook/icons': 1.3.0(react-dom@19.3.0-canary-a1612768-20261130(react@19.3.0-canary-a1612768-20261130))(react@19.3.0-canary-a1612768-20261130)
-      storybook: 8.6.0(prettier@3.6.2)(supports-color@9.4.0)
+      storybook: 8.6.0(prettier@2.8.8)(supports-color@9.4.0)
       ts-dedent: 2.2.0
     optionalDependencies:
       react: 19.3.0-canary-a1612768-20261130
       react-dom: 19.3.0-canary-a1612768-20261130(react@19.3.0-canary-a1612768-20261130)
 
-  '@storybook/builder-webpack5@8.6.0(@rspack/core@1.6.7(patch_hash=4cf28ea116b0e27c7c80b09035905f9d16a7b18d1f2b7d312fc80d42cd57068d)(@swc/helpers@0.5.24))(@swc/core@1.11.24(@swc/helpers@0.5.24))(@typescript/typescript6@6.0.2)(esbuild@0.25.9)(storybook@8.6.0(prettier@3.6.2)(supports-color@9.4.0))(uglify-js@3.17.4)':
+  '@storybook/builder-webpack5@8.6.0(@rspack/core@1.6.7(patch_hash=4cf28ea116b0e27c7c80b09035905f9d16a7b18d1f2b7d312fc80d42cd57068d)(@swc/helpers@0.5.24))(@swc/core@1.11.24(@swc/helpers@0.5.24))(@typescript/typescript6@6.0.2)(esbuild@0.25.9)(storybook@8.6.0(prettier@2.8.8)(supports-color@9.4.0))(uglify-js@3.17.4)':
     dependencies:
-      '@storybook/core-webpack': 8.6.0(storybook@8.6.0(prettier@3.6.2)(supports-color@9.4.0))
+      '@storybook/core-webpack': 8.6.0(storybook@8.6.0(prettier@2.8.8)(supports-color@9.4.0))
       '@types/semver': 7.5.6
       browser-assert: 1.2.1
       case-sensitive-paths-webpack-plugin: 2.4.0
@@ -24746,7 +25267,7 @@ snapshots:
       path-browserify: 1.0.1
       process: 0.11.10
       semver: 7.6.3
-      storybook: 8.6.0(prettier@3.6.2)(supports-color@9.4.0)
+      storybook: 8.6.0(prettier@2.8.8)(supports-color@9.4.0)
       style-loader: 3.3.4(webpack@5.98.0(@swc/core@1.11.24(@swc/helpers@0.5.24))(esbuild@0.25.9)(uglify-js@3.17.4))
       terser-webpack-plugin: 5.3.9(@swc/core@1.11.24(@swc/helpers@0.5.24))(esbuild@0.25.9)(uglify-js@3.17.4)(webpack@5.98.0(@swc/core@1.11.24(@swc/helpers@0.5.24))(esbuild@0.25.9)(uglify-js@3.17.4))
       ts-dedent: 2.2.0
@@ -24766,18 +25287,18 @@ snapshots:
       - uglify-js
       - webpack-cli
 
-  '@storybook/components@8.6.0(storybook@8.6.0(prettier@3.6.2)(supports-color@9.4.0))':
+  '@storybook/components@8.6.0(storybook@8.6.0(prettier@2.8.8)(supports-color@9.4.0))':
     dependencies:
-      storybook: 8.6.0(prettier@3.6.2)(supports-color@9.4.0)
+      storybook: 8.6.0(prettier@2.8.8)(supports-color@9.4.0)
 
-  '@storybook/core-webpack@8.6.0(storybook@8.6.0(prettier@3.6.2)(supports-color@9.4.0))':
+  '@storybook/core-webpack@8.6.0(storybook@8.6.0(prettier@2.8.8)(supports-color@9.4.0))':
     dependencies:
-      storybook: 8.6.0(prettier@3.6.2)(supports-color@9.4.0)
+      storybook: 8.6.0(prettier@2.8.8)(supports-color@9.4.0)
       ts-dedent: 2.2.0
 
-  '@storybook/core@8.6.0(prettier@3.6.2)(storybook@8.6.0(prettier@3.6.2)(supports-color@9.4.0))(supports-color@9.4.0)':
+  '@storybook/core@8.6.0(prettier@2.8.8)(storybook@8.6.0(prettier@2.8.8)(supports-color@9.4.0))(supports-color@9.4.0)':
     dependencies:
-      '@storybook/theming': 8.6.0(storybook@8.6.0(prettier@3.6.2)(supports-color@9.4.0))
+      '@storybook/theming': 8.6.0(storybook@8.6.0(prettier@2.8.8)(supports-color@9.4.0))
       better-opn: 3.0.2
       browser-assert: 1.2.1
       esbuild: 0.25.9
@@ -24789,16 +25310,16 @@ snapshots:
       util: 0.12.5
       ws: 8.2.3
     optionalDependencies:
-      prettier: 3.6.2
+      prettier: 2.8.8
     transitivePeerDependencies:
       - bufferutil
       - storybook
       - supports-color
       - utf-8-validate
 
-  '@storybook/csf-plugin@8.6.0(storybook@8.6.0(prettier@3.6.2)(supports-color@9.4.0))':
+  '@storybook/csf-plugin@8.6.0(storybook@8.6.0(prettier@2.8.8)(supports-color@9.4.0))':
     dependencies:
-      storybook: 8.6.0(prettier@3.6.2)(supports-color@9.4.0)
+      storybook: 8.6.0(prettier@2.8.8)(supports-color@9.4.0)
       unplugin: 1.16.0
 
   '@storybook/csf@0.1.12':
@@ -24812,20 +25333,20 @@ snapshots:
       react: 19.3.0-canary-a1612768-20261130
       react-dom: 19.3.0-canary-a1612768-20261130(react@19.3.0-canary-a1612768-20261130)
 
-  '@storybook/instrumenter@8.6.0(storybook@8.6.0(prettier@3.6.2)(supports-color@9.4.0))':
+  '@storybook/instrumenter@8.6.0(storybook@8.6.0(prettier@2.8.8)(supports-color@9.4.0))':
     dependencies:
       '@storybook/global': 5.0.0
       '@vitest/utils': 2.1.8
-      storybook: 8.6.0(prettier@3.6.2)(supports-color@9.4.0)
+      storybook: 8.6.0(prettier@2.8.8)(supports-color@9.4.0)
 
-  '@storybook/manager-api@8.6.0(storybook@8.6.0(prettier@3.6.2)(supports-color@9.4.0))':
+  '@storybook/manager-api@8.6.0(storybook@8.6.0(prettier@2.8.8)(supports-color@9.4.0))':
     dependencies:
-      storybook: 8.6.0(prettier@3.6.2)(supports-color@9.4.0)
+      storybook: 8.6.0(prettier@2.8.8)(supports-color@9.4.0)
 
-  '@storybook/preset-react-webpack@8.6.0(@storybook/test@8.6.0(storybook@8.6.0(prettier@3.6.2)(supports-color@9.4.0)))(@swc/core@1.11.24(@swc/helpers@0.5.24))(@typescript/typescript6@6.0.2)(esbuild@0.25.9)(react-dom@19.3.0-canary-a1612768-20261130(react@19.3.0-canary-a1612768-20261130))(react@19.3.0-canary-a1612768-20261130)(storybook@8.6.0(prettier@3.6.2)(supports-color@9.4.0))(supports-color@9.4.0)(uglify-js@3.17.4)':
+  '@storybook/preset-react-webpack@8.6.0(@storybook/test@8.6.0(storybook@8.6.0(prettier@2.8.8)(supports-color@9.4.0)))(@swc/core@1.11.24(@swc/helpers@0.5.24))(@typescript/typescript6@6.0.2)(esbuild@0.25.9)(react-dom@19.3.0-canary-a1612768-20261130(react@19.3.0-canary-a1612768-20261130))(react@19.3.0-canary-a1612768-20261130)(storybook@8.6.0(prettier@2.8.8)(supports-color@9.4.0))(supports-color@9.4.0)(uglify-js@3.17.4)':
     dependencies:
-      '@storybook/core-webpack': 8.6.0(storybook@8.6.0(prettier@3.6.2)(supports-color@9.4.0))
-      '@storybook/react': 8.6.0(@storybook/test@8.6.0(storybook@8.6.0(prettier@3.6.2)(supports-color@9.4.0)))(@typescript/typescript6@6.0.2)(react-dom@19.3.0-canary-a1612768-20261130(react@19.3.0-canary-a1612768-20261130))(react@19.3.0-canary-a1612768-20261130)(storybook@8.6.0(prettier@3.6.2)(supports-color@9.4.0))
+      '@storybook/core-webpack': 8.6.0(storybook@8.6.0(prettier@2.8.8)(supports-color@9.4.0))
+      '@storybook/react': 8.6.0(@storybook/test@8.6.0(storybook@8.6.0(prettier@2.8.8)(supports-color@9.4.0)))(@typescript/typescript6@6.0.2)(react-dom@19.3.0-canary-a1612768-20261130(react@19.3.0-canary-a1612768-20261130))(react@19.3.0-canary-a1612768-20261130)(storybook@8.6.0(prettier@2.8.8)(supports-color@9.4.0))
       '@storybook/react-docgen-typescript-plugin': 1.0.6--canary.9.0c3f3b7.0(@typescript/typescript6@6.0.2)(supports-color@9.4.0)(webpack@5.98.0(@swc/core@1.11.24(@swc/helpers@0.5.24))(esbuild@0.25.9)(uglify-js@3.17.4))
       '@types/semver': 7.5.6
       find-up: 5.0.0
@@ -24835,7 +25356,7 @@ snapshots:
       react-dom: 19.3.0-canary-a1612768-20261130(react@19.3.0-canary-a1612768-20261130)
       resolve: 1.22.10
       semver: 7.6.3
-      storybook: 8.6.0(prettier@3.6.2)(supports-color@9.4.0)
+      storybook: 8.6.0(prettier@2.8.8)(supports-color@9.4.0)
       tsconfig-paths: 4.2.0
       webpack: 5.98.0(@swc/core@1.11.24(@swc/helpers@0.5.24))(esbuild@0.25.9)(uglify-js@3.17.4)
     optionalDependencies:
@@ -24848,9 +25369,9 @@ snapshots:
       - uglify-js
       - webpack-cli
 
-  '@storybook/preview-api@8.6.0(storybook@8.6.0(prettier@3.6.2)(supports-color@9.4.0))':
+  '@storybook/preview-api@8.6.0(storybook@8.6.0(prettier@2.8.8)(supports-color@9.4.0))':
     dependencies:
-      storybook: 8.6.0(prettier@3.6.2)(supports-color@9.4.0)
+      storybook: 8.6.0(prettier@2.8.8)(supports-color@9.4.0)
 
   '@storybook/react-docgen-typescript-plugin@1.0.6--canary.9.0c3f3b7.0(@typescript/typescript6@6.0.2)(supports-color@9.4.0)(webpack@5.98.0(@swc/core@1.11.24(@swc/helpers@0.5.24))(esbuild@0.25.9)(uglify-js@3.17.4))':
     dependencies:
@@ -24866,20 +25387,20 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  '@storybook/react-dom-shim@8.6.0(react-dom@19.3.0-canary-a1612768-20261130(react@19.3.0-canary-a1612768-20261130))(react@19.3.0-canary-a1612768-20261130)(storybook@8.6.0(prettier@3.6.2)(supports-color@9.4.0))':
+  '@storybook/react-dom-shim@8.6.0(react-dom@19.3.0-canary-a1612768-20261130(react@19.3.0-canary-a1612768-20261130))(react@19.3.0-canary-a1612768-20261130)(storybook@8.6.0(prettier@2.8.8)(supports-color@9.4.0))':
     dependencies:
       react: 19.3.0-canary-a1612768-20261130
       react-dom: 19.3.0-canary-a1612768-20261130(react@19.3.0-canary-a1612768-20261130)
-      storybook: 8.6.0(prettier@3.6.2)(supports-color@9.4.0)
+      storybook: 8.6.0(prettier@2.8.8)(supports-color@9.4.0)
 
-  '@storybook/react-webpack5@8.6.0(@rspack/core@1.6.7(patch_hash=4cf28ea116b0e27c7c80b09035905f9d16a7b18d1f2b7d312fc80d42cd57068d)(@swc/helpers@0.5.24))(@storybook/test@8.6.0(storybook@8.6.0(prettier@3.6.2)(supports-color@9.4.0)))(@swc/core@1.11.24(@swc/helpers@0.5.24))(@typescript/typescript6@6.0.2)(esbuild@0.25.9)(react-dom@19.3.0-canary-a1612768-20261130(react@19.3.0-canary-a1612768-20261130))(react@19.3.0-canary-a1612768-20261130)(storybook@8.6.0(prettier@3.6.2)(supports-color@9.4.0))(supports-color@9.4.0)(uglify-js@3.17.4)':
+  '@storybook/react-webpack5@8.6.0(@rspack/core@1.6.7(patch_hash=4cf28ea116b0e27c7c80b09035905f9d16a7b18d1f2b7d312fc80d42cd57068d)(@swc/helpers@0.5.24))(@storybook/test@8.6.0(storybook@8.6.0(prettier@2.8.8)(supports-color@9.4.0)))(@swc/core@1.11.24(@swc/helpers@0.5.24))(@typescript/typescript6@6.0.2)(esbuild@0.25.9)(react-dom@19.3.0-canary-a1612768-20261130(react@19.3.0-canary-a1612768-20261130))(react@19.3.0-canary-a1612768-20261130)(storybook@8.6.0(prettier@2.8.8)(supports-color@9.4.0))(supports-color@9.4.0)(uglify-js@3.17.4)':
     dependencies:
-      '@storybook/builder-webpack5': 8.6.0(@rspack/core@1.6.7(patch_hash=4cf28ea116b0e27c7c80b09035905f9d16a7b18d1f2b7d312fc80d42cd57068d)(@swc/helpers@0.5.24))(@swc/core@1.11.24(@swc/helpers@0.5.24))(@typescript/typescript6@6.0.2)(esbuild@0.25.9)(storybook@8.6.0(prettier@3.6.2)(supports-color@9.4.0))(uglify-js@3.17.4)
-      '@storybook/preset-react-webpack': 8.6.0(@storybook/test@8.6.0(storybook@8.6.0(prettier@3.6.2)(supports-color@9.4.0)))(@swc/core@1.11.24(@swc/helpers@0.5.24))(@typescript/typescript6@6.0.2)(esbuild@0.25.9)(react-dom@19.3.0-canary-a1612768-20261130(react@19.3.0-canary-a1612768-20261130))(react@19.3.0-canary-a1612768-20261130)(storybook@8.6.0(prettier@3.6.2)(supports-color@9.4.0))(supports-color@9.4.0)(uglify-js@3.17.4)
-      '@storybook/react': 8.6.0(@storybook/test@8.6.0(storybook@8.6.0(prettier@3.6.2)(supports-color@9.4.0)))(@typescript/typescript6@6.0.2)(react-dom@19.3.0-canary-a1612768-20261130(react@19.3.0-canary-a1612768-20261130))(react@19.3.0-canary-a1612768-20261130)(storybook@8.6.0(prettier@3.6.2)(supports-color@9.4.0))
+      '@storybook/builder-webpack5': 8.6.0(@rspack/core@1.6.7(patch_hash=4cf28ea116b0e27c7c80b09035905f9d16a7b18d1f2b7d312fc80d42cd57068d)(@swc/helpers@0.5.24))(@swc/core@1.11.24(@swc/helpers@0.5.24))(@typescript/typescript6@6.0.2)(esbuild@0.25.9)(storybook@8.6.0(prettier@2.8.8)(supports-color@9.4.0))(uglify-js@3.17.4)
+      '@storybook/preset-react-webpack': 8.6.0(@storybook/test@8.6.0(storybook@8.6.0(prettier@2.8.8)(supports-color@9.4.0)))(@swc/core@1.11.24(@swc/helpers@0.5.24))(@typescript/typescript6@6.0.2)(esbuild@0.25.9)(react-dom@19.3.0-canary-a1612768-20261130(react@19.3.0-canary-a1612768-20261130))(react@19.3.0-canary-a1612768-20261130)(storybook@8.6.0(prettier@2.8.8)(supports-color@9.4.0))(supports-color@9.4.0)(uglify-js@3.17.4)
+      '@storybook/react': 8.6.0(@storybook/test@8.6.0(storybook@8.6.0(prettier@2.8.8)(supports-color@9.4.0)))(@typescript/typescript6@6.0.2)(react-dom@19.3.0-canary-a1612768-20261130(react@19.3.0-canary-a1612768-20261130))(react@19.3.0-canary-a1612768-20261130)(storybook@8.6.0(prettier@2.8.8)(supports-color@9.4.0))
       react: 19.3.0-canary-a1612768-20261130
       react-dom: 19.3.0-canary-a1612768-20261130(react@19.3.0-canary-a1612768-20261130)
-      storybook: 8.6.0(prettier@3.6.2)(supports-color@9.4.0)
+      storybook: 8.6.0(prettier@2.8.8)(supports-color@9.4.0)
     optionalDependencies:
       typescript: '@typescript/typescript6@6.0.2'
     transitivePeerDependencies:
@@ -24891,22 +25412,22 @@ snapshots:
       - uglify-js
       - webpack-cli
 
-  '@storybook/react@8.6.0(@storybook/test@8.6.0(storybook@8.6.0(prettier@3.6.2)(supports-color@9.4.0)))(@typescript/typescript6@6.0.2)(react-dom@19.3.0-canary-a1612768-20261130(react@19.3.0-canary-a1612768-20261130))(react@19.3.0-canary-a1612768-20261130)(storybook@8.6.0(prettier@3.6.2)(supports-color@9.4.0))':
+  '@storybook/react@8.6.0(@storybook/test@8.6.0(storybook@8.6.0(prettier@2.8.8)(supports-color@9.4.0)))(@typescript/typescript6@6.0.2)(react-dom@19.3.0-canary-a1612768-20261130(react@19.3.0-canary-a1612768-20261130))(react@19.3.0-canary-a1612768-20261130)(storybook@8.6.0(prettier@2.8.8)(supports-color@9.4.0))':
     dependencies:
-      '@storybook/components': 8.6.0(storybook@8.6.0(prettier@3.6.2)(supports-color@9.4.0))
+      '@storybook/components': 8.6.0(storybook@8.6.0(prettier@2.8.8)(supports-color@9.4.0))
       '@storybook/global': 5.0.0
-      '@storybook/manager-api': 8.6.0(storybook@8.6.0(prettier@3.6.2)(supports-color@9.4.0))
-      '@storybook/preview-api': 8.6.0(storybook@8.6.0(prettier@3.6.2)(supports-color@9.4.0))
-      '@storybook/react-dom-shim': 8.6.0(react-dom@19.3.0-canary-a1612768-20261130(react@19.3.0-canary-a1612768-20261130))(react@19.3.0-canary-a1612768-20261130)(storybook@8.6.0(prettier@3.6.2)(supports-color@9.4.0))
-      '@storybook/theming': 8.6.0(storybook@8.6.0(prettier@3.6.2)(supports-color@9.4.0))
+      '@storybook/manager-api': 8.6.0(storybook@8.6.0(prettier@2.8.8)(supports-color@9.4.0))
+      '@storybook/preview-api': 8.6.0(storybook@8.6.0(prettier@2.8.8)(supports-color@9.4.0))
+      '@storybook/react-dom-shim': 8.6.0(react-dom@19.3.0-canary-a1612768-20261130(react@19.3.0-canary-a1612768-20261130))(react@19.3.0-canary-a1612768-20261130)(storybook@8.6.0(prettier@2.8.8)(supports-color@9.4.0))
+      '@storybook/theming': 8.6.0(storybook@8.6.0(prettier@2.8.8)(supports-color@9.4.0))
       react: 19.3.0-canary-a1612768-20261130
       react-dom: 19.3.0-canary-a1612768-20261130(react@19.3.0-canary-a1612768-20261130)
-      storybook: 8.6.0(prettier@3.6.2)(supports-color@9.4.0)
+      storybook: 8.6.0(prettier@2.8.8)(supports-color@9.4.0)
     optionalDependencies:
-      '@storybook/test': 8.6.0(storybook@8.6.0(prettier@3.6.2)(supports-color@9.4.0))
+      '@storybook/test': 8.6.0(storybook@8.6.0(prettier@2.8.8)(supports-color@9.4.0))
       typescript: '@typescript/typescript6@6.0.2'
 
-  '@storybook/test-runner@0.21.0(@swc/helpers@0.5.24)(@types/node@20.17.7(patch_hash=fe6957869a9b616ec526ededb72bbe846b863bd2349204218772df5c1e62d6ab))(babel-plugin-macros@3.1.0)(debug@4.1.1(supports-color@9.4.0))(storybook@8.6.0(prettier@3.6.2)(supports-color@9.4.0))(supports-color@9.4.0)':
+  '@storybook/test-runner@0.21.0(@swc/helpers@0.5.24)(@types/node@20.17.7(patch_hash=fe6957869a9b616ec526ededb72bbe846b863bd2349204218772df5c1e62d6ab))(babel-plugin-macros@3.1.0)(debug@4.1.1(supports-color@9.4.0))(storybook@8.6.0(prettier@2.8.8)(supports-color@9.4.0))(supports-color@9.4.0)':
     dependencies:
       '@babel/core': 7.26.10(supports-color@9.4.0)
       '@babel/generator': 7.27.0
@@ -24927,7 +25448,7 @@ snapshots:
       jest-watch-typeahead: 2.2.2(jest@29.7.0(@types/node@20.17.7(patch_hash=fe6957869a9b616ec526ededb72bbe846b863bd2349204218772df5c1e62d6ab))(babel-plugin-macros@3.1.0)(supports-color@9.4.0))
       nyc: 15.1.0(supports-color@9.4.0)
       playwright: 1.61.0
-      storybook: 8.6.0(prettier@3.6.2)(supports-color@9.4.0)
+      storybook: 8.6.0(prettier@2.8.8)(supports-color@9.4.0)
     transitivePeerDependencies:
       - '@swc/helpers'
       - '@types/node'
@@ -24937,20 +25458,20 @@ snapshots:
       - supports-color
       - ts-node
 
-  '@storybook/test@8.6.0(storybook@8.6.0(prettier@3.6.2)(supports-color@9.4.0))':
+  '@storybook/test@8.6.0(storybook@8.6.0(prettier@2.8.8)(supports-color@9.4.0))':
     dependencies:
       '@storybook/global': 5.0.0
-      '@storybook/instrumenter': 8.6.0(storybook@8.6.0(prettier@3.6.2)(supports-color@9.4.0))
+      '@storybook/instrumenter': 8.6.0(storybook@8.6.0(prettier@2.8.8)(supports-color@9.4.0))
       '@testing-library/dom': 10.4.0
       '@testing-library/jest-dom': 6.5.0
       '@testing-library/user-event': 14.5.2(@testing-library/dom@10.4.0)
       '@vitest/expect': 2.0.5
       '@vitest/spy': 2.0.5
-      storybook: 8.6.0(prettier@3.6.2)(supports-color@9.4.0)
+      storybook: 8.6.0(prettier@2.8.8)(supports-color@9.4.0)
 
-  '@storybook/theming@8.6.0(storybook@8.6.0(prettier@3.6.2)(supports-color@9.4.0))':
+  '@storybook/theming@8.6.0(storybook@8.6.0(prettier@2.8.8)(supports-color@9.4.0))':
     dependencies:
-      storybook: 8.6.0(prettier@3.6.2)(supports-color@9.4.0)
+      storybook: 8.6.0(prettier@2.8.8)(supports-color@9.4.0)
 
   '@surma/rollup-plugin-off-main-thread@2.2.3':
     dependencies:
@@ -25311,6 +25832,8 @@ snapshots:
 
   '@types/content-type@1.1.3': {}
 
+  '@types/convert-source-map@1.5.2': {}
+
   '@types/cookie@0.3.3': {}
 
   '@types/cookie@0.6.0': {}
@@ -25396,6 +25919,10 @@ snapshots:
       '@types/node': 20.17.7(patch_hash=fe6957869a9b616ec526ededb72bbe846b863bd2349204218772df5c1e62d6ab)
 
   '@types/fresh@0.5.0': {}
+
+  '@types/fs-extra@8.0.0':
+    dependencies:
+      '@types/node': 20.17.7(patch_hash=fe6957869a9b616ec526ededb72bbe846b863bd2349204218772df5c1e62d6ab)
 
   '@types/fs-extra@8.1.0':
     dependencies:
@@ -25613,6 +26140,8 @@ snapshots:
     dependencies:
       '@types/node': 20.17.7(patch_hash=fe6957869a9b616ec526ededb72bbe846b863bd2349204218772df5c1e62d6ab)
 
+  '@types/source-list-map@0.1.6': {}
+
   '@types/stack-utils@2.0.1': {}
 
   '@types/statuses@2.0.5': {}
@@ -25644,6 +26173,12 @@ snapshots:
   '@types/wait-on@5.3.4':
     dependencies:
       '@types/node': 20.17.7(patch_hash=fe6957869a9b616ec526ededb72bbe846b863bd2349204218772df5c1e62d6ab)
+
+  '@types/webpack-sources@3.2.0':
+    dependencies:
+      '@types/node': 20.17.7(patch_hash=fe6957869a9b616ec526ededb72bbe846b863bd2349204218772df5c1e62d6ab)
+      '@types/source-list-map': 0.1.6
+      source-map: 0.7.4
 
   '@types/wrap-ansi@3.0.0': {}
 
@@ -26087,6 +26622,11 @@ snapshots:
       throttleit: 2.1.0
       undici: 6.24.1
 
+  '@vercel/build-utils@15.14.0':
+    dependencies:
+      cjs-module-lexer: 1.2.3
+      es-module-lexer: 1.5.0
+
   '@vercel/detect-agent@1.2.3': {}
 
   '@vercel/kv@3.0.0':
@@ -26128,6 +26668,13 @@ snapshots:
   '@vercel/oidc@3.2.0': {}
 
   '@vercel/routing-utils@5.2.0':
+    dependencies:
+      path-to-regexp: 6.1.0
+      path-to-regexp-updated: path-to-regexp@6.3.0
+    optionalDependencies:
+      ajv: 6.12.6
+
+  '@vercel/routing-utils@6.6.2':
     dependencies:
       path-to-regexp: 6.1.0
       path-to-regexp-updated: path-to-regexp@6.3.0
@@ -27050,6 +27597,10 @@ snapshots:
     dependencies:
       open: 8.4.0
 
+  better-path-resolve@1.0.0:
+    dependencies:
+      is-windows: 1.0.2
+
   big.js@5.2.2: {}
 
   big.js@6.2.1: {}
@@ -27564,6 +28115,8 @@ snapshots:
 
   cjs-module-lexer@1.2.2: {}
 
+  cjs-module-lexer@1.2.3: {}
+
   cjs-module-lexer@1.4.1: {}
 
   clap@1.2.3:
@@ -27875,6 +28428,10 @@ snapshots:
   content-type@2.0.0: {}
 
   convert-hrtime@3.0.0: {}
+
+  convert-source-map@1.8.0:
+    dependencies:
+      safe-buffer: 5.1.2
 
   convert-source-map@1.9.0: {}
 
@@ -28566,6 +29123,8 @@ snapshots:
       es-errors: 1.3.0
       is-data-view: 1.0.2
 
+  dataloader@1.4.0: {}
+
   dayjs@1.11.11: {}
 
   dd-trace@4.12.0:
@@ -28800,6 +29359,8 @@ snapshots:
 
   destroy@1.2.0: {}
 
+  detect-indent@6.1.0: {}
+
   detect-libc@2.1.0: {}
 
   detect-libc@2.1.2: {}
@@ -29012,6 +29573,8 @@ snapshots:
   dotenv@16.3.1: {}
 
   dotenv@16.4.7: {}
+
+  dotenv@8.6.0: {}
 
   downsample-lttb@0.0.1: {}
 
@@ -29282,6 +29845,8 @@ snapshots:
       internal-slot: 1.1.0
       iterator.prototype: 1.1.5
       safe-array-concat: 1.1.3
+
+  es-module-lexer@1.5.0: {}
 
   es-module-lexer@1.6.0: {}
 
@@ -30298,6 +30863,8 @@ snapshots:
 
   extend@3.0.2: {}
 
+  extendable-error@0.1.7: {}
+
   external-editor@3.1.0:
     dependencies:
       chardet: 0.7.0
@@ -30650,6 +31217,18 @@ snapshots:
       jsonfile: 6.0.1
       universalify: 2.0.0
 
+  fs-extra@11.2.0:
+    dependencies:
+      graceful-fs: 4.2.11
+      jsonfile: 6.0.1
+      universalify: 2.0.0
+
+  fs-extra@7.0.1:
+    dependencies:
+      graceful-fs: 4.2.11
+      jsonfile: 4.0.0
+      universalify: 0.1.2
+
   fs-extra@8.1.0:
     dependencies:
       graceful-fs: 4.2.11
@@ -30886,7 +31465,7 @@ snapshots:
     dependencies:
       array-union: 2.1.0
       dir-glob: 3.0.1
-      fast-glob: 3.3.1
+      fast-glob: 3.3.3
       ignore: 5.3.2
       merge2: 1.4.1
       slash: 3.0.0
@@ -31379,6 +31958,8 @@ snapshots:
 
   httpxy@0.5.5: {}
 
+  human-id@4.2.2: {}
+
   human-signals@1.1.1: {}
 
   human-signals@2.1.0: {}
@@ -31845,6 +32426,10 @@ snapshots:
     dependencies:
       call-bound: 1.0.4
       has-tostringtag: 1.0.2
+
+  is-subdir@1.2.0:
+    dependencies:
+      better-path-resolve: 1.0.0
 
   is-svg@3.0.0:
     dependencies:
@@ -32856,6 +33441,40 @@ snapshots:
       - supports-color
       - utf-8-validate
 
+  jsdom@20.0.3(supports-color@9.4.0):
+    dependencies:
+      abab: 2.0.6
+      acorn: 8.14.0
+      acorn-globals: 7.0.1
+      cssom: 0.5.0
+      cssstyle: 2.3.0
+      data-urls: 3.0.2
+      decimal.js: 10.4.3
+      domexception: 4.0.0
+      escodegen: 2.0.0
+      form-data: 4.0.0
+      html-encoding-sniffer: 3.0.0
+      http-proxy-agent: 5.0.0(supports-color@9.4.0)
+      https-proxy-agent: 5.0.1(supports-color@9.4.0)
+      is-potential-custom-element-name: 1.0.1
+      nwsapi: 2.2.7
+      parse5: 7.1.2
+      saxes: 6.0.0
+      symbol-tree: 3.2.4
+      tough-cookie: 4.1.3
+      w3c-xmlserializer: 4.0.0
+      webidl-conversions: 7.0.0
+      whatwg-encoding: 2.0.0
+      whatwg-mimetype: 3.0.0
+      whatwg-url: 11.0.0
+      ws: 8.14.2
+      xml-name-validator: 4.0.0
+    transitivePeerDependencies:
+      - bufferutil
+      - supports-color
+      - utf-8-validate
+    optional: true
+
   jsesc@2.5.2: {}
 
   jsesc@3.0.2: {}
@@ -33287,6 +33906,8 @@ snapshots:
   lodash.some@4.6.0: {}
 
   lodash.sortby@4.7.0: {}
+
+  lodash.startcase@4.4.0: {}
 
   lodash.truncate@4.4.2: {}
 
@@ -34896,6 +35517,35 @@ snapshots:
       - '@types/node'
       - babel-plugin-macros
 
+  next@16.5.0-canary.40(@babel/core@7.26.10(supports-color@9.4.0))(@opentelemetry/api@1.4.1)(@playwright/test@1.61.0)(@types/node@20.17.7(patch_hash=fe6957869a9b616ec526ededb72bbe846b863bd2349204218772df5c1e62d6ab))(babel-plugin-macros@3.1.0)(babel-plugin-react-compiler@0.0.0-experimental-1371fcb-20260227)(react-dom@19.3.0-canary-a1612768-20261130(react@19.3.0-canary-a1612768-20261130))(react@19.3.0-canary-a1612768-20261130)(sass@1.54.0):
+    dependencies:
+      '@next/env': 16.5.0-canary.40
+      '@swc/helpers': 0.5.23
+      baseline-browser-mapping: 2.9.19
+      caniuse-lite: 1.0.30001746
+      postcss: 8.5.23
+      react: 19.3.0-canary-a1612768-20261130
+      react-dom: 19.3.0-canary-a1612768-20261130(react@19.3.0-canary-a1612768-20261130)
+      styled-jsx: 5.1.6(@babel/core@7.26.10(supports-color@9.4.0))(babel-plugin-macros@3.1.0)(react@19.3.0-canary-a1612768-20261130)
+    optionalDependencies:
+      '@next/swc-darwin-arm64': 16.5.0-canary.40
+      '@next/swc-darwin-x64': 16.5.0-canary.40
+      '@next/swc-linux-arm64-gnu': 16.5.0-canary.40
+      '@next/swc-linux-arm64-musl': 16.5.0-canary.40
+      '@next/swc-linux-x64-gnu': 16.5.0-canary.40
+      '@next/swc-linux-x64-musl': 16.5.0-canary.40
+      '@next/swc-win32-arm64-msvc': 16.5.0-canary.40
+      '@next/swc-win32-x64-msvc': 16.5.0-canary.40
+      '@opentelemetry/api': 1.4.1
+      '@playwright/test': 1.61.0
+      babel-plugin-react-compiler: 0.0.0-experimental-1371fcb-20260227
+      sass: 1.54.0
+      sharp: 0.35.6(@types/node@20.17.7(patch_hash=fe6957869a9b616ec526ededb72bbe846b863bd2349204218772df5c1e62d6ab))
+    transitivePeerDependencies:
+      - '@babel/core'
+      - '@types/node'
+      - babel-plugin-macros
+
   nice-try@1.0.5: {}
 
   nlcst-is-literal@1.2.2:
@@ -35281,6 +35931,8 @@ snapshots:
       os-homedir: 1.0.2
       os-tmpdir: 1.0.2
 
+  outdent@0.5.0: {}
+
   outdent@0.8.0: {}
 
   outvariant@1.4.2: {}
@@ -35353,6 +36005,10 @@ snapshots:
 
   p-cancelable@1.1.0: {}
 
+  p-filter@2.1.0:
+    dependencies:
+      p-map: 2.1.0
+
   p-finally@1.0.0: {}
 
   p-finally@2.0.1: {}
@@ -35380,6 +36036,8 @@ snapshots:
   p-locate@5.0.0:
     dependencies:
       p-limit: 3.1.0
+
+  p-map@2.1.0: {}
 
   p-map@3.0.0:
     dependencies:
@@ -35438,6 +36096,10 @@ snapshots:
       registry-auth-token: 4.2.1
       registry-url: 5.1.0
       semver: 6.3.1
+
+  package-manager-detector@0.2.11:
+    dependencies:
+      quansync: 0.2.11
 
   pako@0.2.9: {}
 
@@ -36349,8 +37011,7 @@ snapshots:
 
   prepend-http@2.0.0: {}
 
-  prettier@3.6.2:
-    optional: true
+  prettier@2.8.8: {}
 
   pretty-bytes@3.0.1:
     dependencies:
@@ -36576,6 +37237,8 @@ snapshots:
   qs@6.5.2: {}
 
   qs@6.7.0: {}
+
+  quansync@0.2.11: {}
 
   querystring-es3@0.2.1: {}
 
@@ -36855,6 +37518,13 @@ snapshots:
       normalize-package-data: 2.5.0
       parse-json: 5.2.0
       type-fest: 0.6.0
+
+  read-yaml-file@1.1.0:
+    dependencies:
+      graceful-fs: 4.2.11
+      js-yaml: 3.14.1
+      pify: 4.0.1
+      strip-bom: 3.0.0
 
   readable-stream@1.0.34:
     dependencies:
@@ -38102,6 +38772,11 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
+  spawndamnit@3.0.1:
+    dependencies:
+      cross-spawn: 7.0.6
+      signal-exit: 4.1.0
+
   spdx-correct@3.1.0:
     dependencies:
       spdx-expression-parse: 3.0.1
@@ -38210,11 +38885,11 @@ snapshots:
       es-errors: 1.3.0
       internal-slot: 1.1.0
 
-  storybook@8.6.0(prettier@3.6.2)(supports-color@9.4.0):
+  storybook@8.6.0(prettier@2.8.8)(supports-color@9.4.0):
     dependencies:
-      '@storybook/core': 8.6.0(prettier@3.6.2)(storybook@8.6.0(prettier@3.6.2)(supports-color@9.4.0))(supports-color@9.4.0)
+      '@storybook/core': 8.6.0(prettier@2.8.8)(storybook@8.6.0(prettier@2.8.8)(supports-color@9.4.0))(supports-color@9.4.0)
     optionalDependencies:
-      prettier: 3.6.2
+      prettier: 2.8.8
     transitivePeerDependencies:
       - bufferutil
       - supports-color
@@ -39722,6 +40397,27 @@ snapshots:
       - tsx
       - yaml
 
+  vite-node@3.2.4(@types/node@20.17.7(patch_hash=fe6957869a9b616ec526ededb72bbe846b863bd2349204218772df5c1e62d6ab))(jiti@2.6.1)(lightningcss@1.30.1)(sass@1.54.0)(supports-color@9.4.0)(terser@5.39.0)(tsx@4.19.2)(yaml@2.9.1):
+    dependencies:
+      cac: 6.7.14
+      debug: 4.4.3(supports-color@9.4.0)
+      es-module-lexer: 1.7.0
+      pathe: 2.0.3
+      vite: 7.3.7(@types/node@20.17.7(patch_hash=fe6957869a9b616ec526ededb72bbe846b863bd2349204218772df5c1e62d6ab))(jiti@2.6.1)(lightningcss@1.30.1)(sass@1.54.0)(terser@5.39.0)(tsx@4.19.2)(yaml@2.9.1)
+    transitivePeerDependencies:
+      - '@types/node'
+      - jiti
+      - less
+      - lightningcss
+      - sass
+      - sass-embedded
+      - stylus
+      - sugarss
+      - supports-color
+      - terser
+      - tsx
+      - yaml
+
   vite@7.3.7(@types/node@20.17.7(patch_hash=fe6957869a9b616ec526ededb72bbe846b863bd2349204218772df5c1e62d6ab))(jiti@2.6.1)(lightningcss@1.30.1)(sass@1.54.0)(terser@5.39.0)(tsx@4.19.2)(yaml@2.9.1):
     dependencies:
       esbuild: 0.28.2
@@ -39770,6 +40466,50 @@ snapshots:
       '@types/debug': 4.1.13
       '@types/node': 20.17.7(patch_hash=fe6957869a9b616ec526ededb72bbe846b863bd2349204218772df5c1e62d6ab)
       jsdom: 20.0.3(supports-color@8.1.1)
+    transitivePeerDependencies:
+      - jiti
+      - less
+      - lightningcss
+      - msw
+      - sass
+      - sass-embedded
+      - stylus
+      - sugarss
+      - supports-color
+      - terser
+      - tsx
+      - yaml
+
+  vitest@3.2.7(@edge-runtime/vm@5.0.0)(@types/debug@4.1.13)(@types/node@20.17.7(patch_hash=fe6957869a9b616ec526ededb72bbe846b863bd2349204218772df5c1e62d6ab))(jiti@2.6.1)(jsdom@20.0.3(supports-color@9.4.0))(lightningcss@1.30.1)(sass@1.54.0)(supports-color@9.4.0)(terser@5.39.0)(tsx@4.19.2)(yaml@2.9.1):
+    dependencies:
+      '@types/chai': 5.2.3
+      '@vitest/expect': 3.2.7
+      '@vitest/mocker': 3.2.7(vite@7.3.7(@types/node@20.17.7(patch_hash=fe6957869a9b616ec526ededb72bbe846b863bd2349204218772df5c1e62d6ab))(jiti@2.6.1)(lightningcss@1.30.1)(sass@1.54.0)(terser@5.39.0)(tsx@4.19.2)(yaml@2.9.1))
+      '@vitest/pretty-format': 3.2.7
+      '@vitest/runner': 3.2.7
+      '@vitest/snapshot': 3.2.7
+      '@vitest/spy': 3.2.7
+      '@vitest/utils': 3.2.7
+      chai: 5.3.3
+      debug: 4.4.3(supports-color@9.4.0)
+      expect-type: 1.4.0
+      magic-string: 0.30.19
+      pathe: 2.0.3
+      picomatch: 4.0.3
+      std-env: 3.10.0
+      tinybench: 2.9.0
+      tinyexec: 0.3.2
+      tinyglobby: 0.2.15
+      tinypool: 1.1.1
+      tinyrainbow: 2.0.0
+      vite: 7.3.7(@types/node@20.17.7(patch_hash=fe6957869a9b616ec526ededb72bbe846b863bd2349204218772df5c1e62d6ab))(jiti@2.6.1)(lightningcss@1.30.1)(sass@1.54.0)(terser@5.39.0)(tsx@4.19.2)(yaml@2.9.1)
+      vite-node: 3.2.4(@types/node@20.17.7(patch_hash=fe6957869a9b616ec526ededb72bbe846b863bd2349204218772df5c1e62d6ab))(jiti@2.6.1)(lightningcss@1.30.1)(sass@1.54.0)(supports-color@9.4.0)(terser@5.39.0)(tsx@4.19.2)(yaml@2.9.1)
+      why-is-node-running: 2.3.0
+    optionalDependencies:
+      '@edge-runtime/vm': 5.0.0
+      '@types/debug': 4.1.13
+      '@types/node': 20.17.7(patch_hash=fe6957869a9b616ec526ededb72bbe846b863bd2349204218772df5c1e62d6ab)
+      jsdom: 20.0.3(supports-color@9.4.0)
     transitivePeerDependencies:
       - jiti
       - less
