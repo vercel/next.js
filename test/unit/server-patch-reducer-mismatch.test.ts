@@ -16,6 +16,9 @@ import { serverPatchReducer } from '../../packages/next/src/client/components/ro
 import { ACTION_SERVER_PATCH } from '../../packages/next/src/client/components/router-reducer/router-reducer-types'
 
 jest.mock('../../packages/next/src/client/components/render-tree', () => ({
+  didPreviousNavigationMismatch: jest.fn(
+    (requestedUrl: URL) => requestedUrl.href === url.href
+  ),
   resetPreviousNavigationDidMismatch: jest.fn(),
   getCurrentNavigationLock: jest.fn(() => null),
 }))
@@ -165,10 +168,12 @@ describe('server-patch consecutive same-URL mismatches', () => {
     expect(resetPreviousNavigationDidMismatch).toHaveBeenCalledTimes(1)
   })
 
-  it('resets the guard if the superseded retry moved to another URL', async () => {
-    const pendingState = createState('https://example.com/?v=next', ['', {}])
+  it('retains the same-request guard when current and requested URLs match', async () => {
+    const pendingState = createState(url.href, ['', {}])
     await serverPatchReducer(pendingState, createPatch(originalTree))
-    expect(resetPreviousNavigationDidMismatch).toHaveBeenCalledTimes(1)
+    // Comparing the current URL to the requested URL would incorrectly clear
+    // the guard here. The identity of the previous request must decide.
+    expect(resetPreviousNavigationDidMismatch).not.toHaveBeenCalled()
   })
 
   it('does not reset the guard for an unsuperseded retry', async () => {

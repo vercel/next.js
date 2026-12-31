@@ -53,6 +53,7 @@ describe('native history during a refresh', () => {
     let trackingRequests = false
     const sameUrlRequests: string[] = []
     const documentNavigations: string[] = []
+    const originalLayout = await next.readFile('app/layout.tsx')
     const browser = await next.browser('/?v=guard', {
       beforePageLoad(p: Playwright.Page) {
         page = p
@@ -84,44 +85,53 @@ describe('native history during a refresh', () => {
     await browser.elementByCss('#guard-increment').click()
     expect(await browser.elementByCss('#guard-count').text()).toBe('count:1')
 
-    await act(async () => {
-      await next.patchFile('app/layout.tsx', (content) =>
-        content
-          .replace(
-            'Root({ children }: { children: ReactNode }',
-            'Root({\n  children,\n  guard,\n}: { children: ReactNode; guard: ReactNode }'
-          )
-          .replace(
-            '{children}',
-            '<div id="guard-layout">Guard Layout</div>\n        {children}\n        {guard}'
-          )
-      )
-    })
-    await browser.waitForElementByCss('#guard-layout')
-    expect(await browser.elementByCss('#guard-count').text()).toBe('count:1')
+    // Always restore the real fixture, including when the fallback assertion
+    // fails, so the temporary route cannot leak into subsequent tests.
+    try {
+      await act(async () => {
+        await next.patchFile('app/layout.tsx', (content) =>
+          content
+            .replace(
+              'Root({ children }: { children: ReactNode }',
+              'Root({\n  children,\n  guard,\n}: { children: ReactNode; guard: ReactNode }'
+            )
+            .replace(
+              '{children}',
+              '<div id="guard-layout">Guard Layout</div>\n        {children}\n        {guard}'
+            )
+        )
+      })
+      await browser.waitForElementByCss('#guard-layout')
+      expect(await browser.elementByCss('#guard-count').text()).toBe('count:1')
 
-    // Count only the requests triggered by adding the unknown slot, not the
-    // ordinary Fast Refresh above.
-    sameUrlRequests.length = 0
-    trackingRequests = true
-    // Start the unknown parallel-slot HMR response. The route mismatch must
-    // escape into a document navigation rather than leaving a retry loop.
-    // The reducer test covers preserving mismatch tracking across an abandoned
-    // same-URL retry; this HMR scenario verifies the fallback itself.
-    await act(async () => {
-      await next.patchFile(
-        'app/@guard/default.tsx',
-        'export default function Guard() { return <p id="guard">Guard</p> }'
-      )
-    })
+      // Count only the requests triggered by adding the unknown slot, not the
+      // ordinary Fast Refresh above.
+      sameUrlRequests.length = 0
+      trackingRequests = true
+      // Start the unknown parallel-slot HMR response. The route mismatch must
+      // escape into a document navigation rather than leaving a retry loop.
+      // The reducer test covers preserving mismatch tracking across an abandoned
+      // same-URL retry; this HMR scenario verifies the fallback itself.
+      await act(async () => {
+        await next.patchFile(
+          'app/@guard/default.tsx',
+          'export default function Guard() { return <p id="guard">Guard</p> }'
+        )
+      })
 
-    await retry(async () => {
-      expect(sameUrlRequests.length).toBeGreaterThan(0)
-      expect(documentNavigations).toHaveLength(1)
-      expect(await browser.elementByCss('#guard-count').text()).toBe('count:0')
-    })
-    expect(await browser.elementByCss('#guard').text()).toBe('Guard')
-    expect(new URL(await browser.url()).search).toBe('?v=guard')
+      await retry(async () => {
+        expect(sameUrlRequests.length).toBeGreaterThan(0)
+        expect(documentNavigations).toHaveLength(1)
+        expect(await browser.elementByCss('#guard-count').text()).toBe(
+          'count:0'
+        )
+      })
+      expect(await browser.elementByCss('#guard').text()).toBe('Guard')
+      expect(new URL(await browser.url()).search).toBe('?v=guard')
+    } finally {
+      await next.patchFile('app/layout.tsx', () => originalLayout)
+      await next.deleteFile('app/@guard/default.tsx')
+    }
   })
 
   it('preserves client state when Back runs during refresh', async () => {

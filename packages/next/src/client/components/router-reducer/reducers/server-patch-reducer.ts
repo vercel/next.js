@@ -13,6 +13,7 @@ import {
 import { segmentCacheMap } from '../../segment-cache/cache'
 import { refreshReducer } from './refresh-reducer'
 import {
+  didPreviousNavigationMismatch,
   getCurrentNavigationLock,
   resetPreviousNavigationDidMismatch,
 } from '../../render-tree'
@@ -37,12 +38,10 @@ export function serverPatchReducer(
   const currentUrl = new URL(state.canonicalUrl, location.origin)
   const currentRenderedSearch = state.renderedSearch
   if (action.previousTree !== state.tree) {
-    // Reset only if this retry has moved to a different requested URL. The
-    // retry URL may instead be a redirect target, which says nothing about a
-    // newer navigation. Preserve same-URL retries for the mismatch fallback.
-    if (
-      createHrefFromUrl(currentUrl) !== createHrefFromUrl(action.requestedUrl)
-    ) {
+    // Reset only when a newer request differs from the one that actually
+    // mismatched. A canonical URL may have changed after a redirect; neither
+    // it nor the current URL is the mismatch identity here.
+    if (!didPreviousNavigationMismatch(action.requestedUrl)) {
       resetPreviousNavigationDidMismatch()
     }
     // There was another, more recent navigation since the once that
