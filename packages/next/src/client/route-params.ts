@@ -1,5 +1,3 @@
-'use turbopack: no side effects'
-
 import type { DynamicParamTypesShort } from '../shared/lib/app-router-types'
 import { DEFAULT_SEGMENT_KEY, PAGE_SEGMENT_KEY } from '../shared/lib/segment'
 import { ROOT_SEGMENT_REQUEST_KEY } from '../shared/lib/segment-cache/segment-value-encoding'

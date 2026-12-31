@@ -30,10 +30,11 @@ import type { InitialRSCPayload } from '../shared/lib/app-router-types'
 import { createInitialRouterState } from './components/router-reducer/create-initial-router-state'
 import { MissingSlotContext } from '../shared/lib/app-router-context.shared-runtime'
 import type { StaticIndicatorState } from './dev/hot-reloader/app/hot-reloader-app'
+import { createInitialRSCPayloadFromFallbackPrerender } from './flight-data-helpers'
 import { getDeploymentId } from '../shared/lib/deployment-id'
 import { setNavigationBuildId } from './navigation-build-id'
 import type { ClientInstrumentationModules } from './router-transition-types'
-import { setPendingInstrumentationModules } from './components/client-runtime-hooks'
+import { initializeRouterTransitionModules } from './components/router-transition'
 
 /// <reference types="react-dom/experimental" />
 
@@ -334,10 +335,6 @@ if (process.env.__NEXT_EXPOSE_TESTING_API && instantTestStaticFetch) {
       unstable_allowPartialStream: true,
     })
   ).then(async (initialRSCPayload) => {
-    const { createInitialRSCPayloadFromFallbackPrerender } =
-      process.env.NODE_ENV === 'production'
-        ? await import('./flight-data-helpers')
-        : (require('./flight-data-helpers') as typeof import('./flight-data-helpers'))
     return createInitialRSCPayloadFromFallbackPrerender(
       await instantTestStaticFetch,
       initialRSCPayload
@@ -352,16 +349,12 @@ if (process.env.__NEXT_EXPOSE_TESTING_API && instantTestStaticFetch) {
     window.__NEXT_CLIENT_RESUME
   initialServerResponse = Promise.resolve(
     createFromFetch<InitialRSCPayload>(clientResumeFetch, flightOptions)
-  ).then(async (fallbackInitialRSCPayload) => {
-    const { createInitialRSCPayloadFromFallbackPrerender } =
-      process.env.NODE_ENV === 'production'
-        ? await import('./flight-data-helpers')
-        : (require('./flight-data-helpers') as typeof import('./flight-data-helpers'))
-    return createInitialRSCPayloadFromFallbackPrerender(
+  ).then(async (fallbackInitialRSCPayload) =>
+    createInitialRSCPayloadFromFallbackPrerender(
       await clientResumeFetch,
       fallbackInitialRSCPayload
     )
-  })
+  )
 } else {
   initialServerResponse = createFromReadableStream<InitialRSCPayload>(
     readable,
@@ -461,7 +454,7 @@ export async function hydrate(
   // and before any components have hydrated.
   setNavigationBuildId(initialRSCPayload.b || getDeploymentId()!)
 
-  setPendingInstrumentationModules(instrumentationModules)
+  initializeRouterTransitionModules(instrumentationModules)
 
   const initialRSCPayloadChunks = initialServerDataChunksForHydration
   initialServerDataChunksForHydration = null

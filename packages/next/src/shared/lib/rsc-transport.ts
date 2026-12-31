@@ -1,5 +1,3 @@
-'use turbopack: no side effects'
-
 import { PAGE_SEGMENT_KEY } from './segment'
 /**
  * The transport format for RSC responses.

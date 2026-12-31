@@ -1,6 +1,5 @@
-import { Fallback, type FallbackType, type VaryPathNode } from './vary-path'
+import type { VaryPathNode } from './vary-path'
 import { lruPut, updateLruSize, deleteFromLru } from './lru'
-export { Fallback, type FallbackType }
 
 /**
  * A specialized data type for storing multi-key cache entries.
@@ -136,6 +135,9 @@ export type UnknownMapEntry = {
 
 // The CacheMap type is just the root entry of the map.
 export type CacheMap<V extends MapValue> = MapEntry<V>
+
+export type FallbackType = { __brand: 'Fallback' }
+export const Fallback = {} as FallbackType
 
 // This is a special internal key that is used for "revalidation" entries. It's
 // an implementation detail that shouldn't leak outside of this module.

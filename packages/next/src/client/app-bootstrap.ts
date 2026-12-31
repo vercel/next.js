@@ -5,6 +5,8 @@
  * - next/script with `beforeInteractive` strategy
  */
 
+import { setAttributesFromProps } from './set-attributes-from-props'
+
 if (process.env.__NEXT_DEV_SERVER) {
   // Capture the asset prefix for the dev server's WebSocket while
   // `document.currentScript` still is the entry script.
@@ -22,10 +24,6 @@ async function loadScriptsInSequence(
 ) {
   if (scripts?.length) {
     try {
-      const { setAttributesFromProps } =
-        process.env.NODE_ENV === 'production'
-          ? await import('./set-attributes-from-props')
-          : (require('./set-attributes-from-props') as typeof import('./set-attributes-from-props'))
       for (const [src, props] of scripts) {
         await new Promise<void>((resolve, reject) => {
           const el = document.createElement('script')

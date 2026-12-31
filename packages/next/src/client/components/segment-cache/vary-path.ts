@@ -1,12 +1,11 @@
-'use turbopack: no side effects'
-
 import { AppStage } from './types'
 import type {
   NormalizedPathname,
   NormalizedSearch,
   NormalizedNextUrl,
 } from './cache-key'
-import type { RouteTree } from './route-tree'
+import type { RouteTree } from './cache'
+import { Fallback, type FallbackType } from './cache-map'
 import type { SegmentRequestKey } from '../../../shared/lib/segment-cache/segment-value-encoding'
 import {
   readVaryParams,
@@ -14,9 +13,6 @@ import {
   type VaryParamId,
   type VaryParams,
 } from '../../../shared/lib/segment-cache/vary-params-decoding'
-
-export type FallbackType = { __brand: 'Fallback' }
-export const Fallback = {} as FallbackType
 
 type Opaque<T, K> = T & { __brand: K }
 
