@@ -1,9 +1,6 @@
-import type { CacheNode, Segment } from '../../../shared/lib/app-router-types'
+import type { CacheNode } from '../../../shared/lib/app-router-types'
 import type React from 'react'
-import {
-  PrefetchHint,
-  StaticAttemptHints,
-} from '../../../shared/lib/app-router-types'
+import { PrefetchHint } from '../../../shared/lib/app-router-types'
 import {
   createVaryParams,
   readVaryParams,
@@ -44,7 +41,6 @@ import {
 import {
   type RouteVaryPath,
   type VaryPath,
-  type PartialVaryPath,
   getRouteVaryPath,
   getFulfilledRouteVaryPath,
   getFulfilledSegmentVaryPath,
@@ -52,7 +48,6 @@ import {
   getStaticSegmentVaryPathForRequest,
   getShellSegmentVaryPath,
   cloneVaryPathWithNewSearchParams,
-  getPartialVaryPath,
 } from './vary-path'
 import { createHrefFromUrl } from '../router-reducer/create-href-from-url'
 import type {
@@ -81,9 +76,7 @@ import {
 } from './cache-map'
 export { EntryStatus } from './cache-map'
 import {
-  appendSegmentRequestKeyPart,
   convertSegmentPathToStaticExportFilename,
-  createSegmentRequestKeyPart,
   HEAD_REQUEST_KEY,
   ROOT_SEGMENT_REQUEST_KEY,
   type SegmentRequestKey,
@@ -96,8 +89,22 @@ import type {
   PrefetchFlightResponse,
 } from '../../../shared/lib/app-router-types'
 import { prepareFlightRouterStateForRequest } from '../../flight-data-helpers'
-import { STATIC_STALETIME_MS } from '../router-reducer/reducers/navigate-reducer'
-import { pingVisibleLinks } from '../links'
+import { STATIC_STALETIME_MS, getStaleTimeMs } from './staletimes'
+import {
+  type RSCSegmentData,
+  type RouteTree,
+  type RefreshState,
+  type RootRouteTree,
+  type RouteTreeAccumulator,
+  createRootRouteTree,
+  getHeadRequestKey,
+  createMetadataRouteTree,
+  convertRootFlightRouterStateToRouteTree,
+  rebaseInactiveRouteTree,
+  convertFlightRouterStateToRouteTree,
+  convertRouteTreeToFlightRouterState,
+} from './route-tree'
+import { pingVisibleLinksIfLoaded } from '../client-runtime-hooks'
 import { AppStage, Completeness } from './types'
 import { createPromiseWithResolvers } from '../../../shared/lib/promise-with-resolvers'
 import { readFromBFCache, UnknownDynamicStaleTime } from './bfcache'
@@ -109,19 +116,26 @@ import {
 import {
   createNavigationSeed,
   decodeTransportTreeIntoRouteTree,
-  createRouteTreeNode,
   readFulfilledStaleTimeSeconds,
 } from './decode-server-response'
 import { getNavigationBuildId } from '../../navigation-build-id'
 import { reportGlobalError } from '../../react-client-callbacks/report-global-error'
 import { NEXT_NAV_DEPLOYMENT_ID_HEADER } from '../app-router-headers'
 
-/**
- * Ensures a minimum stale time of 30s to avoid issues where the server sends a too
- * short-lived stale time, which would prevent anything from being prefetched.
- */
-export function getStaleTimeMs(staleTimeSeconds: number): number {
-  return Math.max(staleTimeSeconds, 30) * 1000
+export {
+  getStaleTimeMs,
+  type RSCSegmentData,
+  type RouteTree,
+  type RefreshState,
+  type RootRouteTree,
+  type RouteTreeAccumulator,
+  createRootRouteTree,
+  getHeadRequestKey,
+  createMetadataRouteTree,
+  convertRootFlightRouterStateToRouteTree,
+  rebaseInactiveRouteTree,
+  convertFlightRouterStateToRouteTree,
+  convertRouteTreeToFlightRouterState,
 }
 
 // How long a rejected cache entry blocks re-fetching before it may be
@@ -177,80 +191,6 @@ function getPrefetchErrorStaleAt(error: unknown): number {
  * distinct from the RouteTree node's `data` slot being null, which means
  * the response carried no information about the segment at all.
  */
-export type RSCSegmentData = {
-  rsc: React.ReactNode
-  /**
-   * Whether anything in the segment's output is not fully resolved:
-   * dynamic holes, runtime holes, anything suspended.
-   * Resolved at the decode boundary from whichever signal is authoritative
-   * for the response's wire form: the staged per-node encoding of
-   * per-segment prefetch responses, or the response-level partiality for
-   * boolean-form responses (see the `isPartial` derivation in
-   * decodeTransportNode).
-   *
-   * A cache write converts it to the entry's completeness (see
-   * writeSegmentDataIntoCache).
-   */
-  isPartial: boolean
-  /**
-   * The source of the params this segment's output depends on (root params
-   * included). Null means unknown — tracking wasn't enabled, or the decode
-   * had no root params to union in — so consumers key on all params.
-   */
-  varyParams: VaryParams | null
-  /**
-   * The segment's own staleTime in seconds, when the response carries one
-   * (per-segment prefetch responses only — see TransportSegmentData['s']).
-   * Null means the response-level staleness governs this segment.
-   */
-  staleTimeSeconds: number | null
-}
-
-export type RouteTree<TData> = {
-  requestKey: SegmentRequestKey
-  segment: Segment
-  varyPath: VaryPath
-  // The vary path used for shell-scoped keying of this segment: the
-  // segment's vary path with every non-root param replaced with Fallback
-  // (see getShellSegmentVaryPath), so one shell-stage entry serves all param
-  // values below the root. Precomputed once during tree construction so we
-  // don't have to recompute it on every shell request.
-  shellVaryPath: VaryPath
-  refreshState: RefreshState | null
-  data: TData
-  // Keyed by parallel route slot name. Stored as a Map rather than a plain
-  // object because slot names are app-defined; with a plain object, every
-  // distinct combination of slot names creates a different hidden class,
-  // making keyed access to the slots megamorphic.
-  slots: null | Map<string, RouteTree<TData>>
-  // Bitmask of PrefetchHint flags. Encodes route structure metadata:
-  // root layout, loading boundaries, instant configs, and runtime prefetch
-  // hints.
-  prefetchHints: number
-}
-
-export type RefreshState = {
-  canonicalUrl: string
-  renderedSearch: NormalizedSearch
-}
-
-// A route's complete render structure. The head is fetched, cached, and
-// rendered like a page segment, but it has no position in the route tree, so
-// it sits beside the tree as its own one-node tree (see
-// createMetadataRouteTree). This is the shape a server response decodes to,
-// the router state holds, and a navigation produces.
-export type RootRouteTree<TData> = {
-  tree: RouteTree<TData>
-  head: RouteTree<TData>
-}
-
-export function createRootRouteTree<TData>(
-  tree: RouteTree<TData>,
-  head: RouteTree<TData>
-): RootRouteTree<TData> {
-  return { tree, head }
-}
-
 export function doesRouteStructureMatch<TCurrent, TNext>(
   currentTree: RouteTree<TCurrent>,
   nextTree: RouteTree<TNext>
@@ -474,7 +414,7 @@ export function invalidateEntirePrefetchCache(
   currentRouteCacheVersion++
   currentSegmentCacheVersion++
 
-  pingVisibleLinks(nextUrl, root)
+  pingVisibleLinksIfLoaded(nextUrl, root)
   pingInvalidationListeners(nextUrl, root)
 }
 
@@ -491,7 +431,7 @@ export function invalidateRouteCacheEntries(
 ): void {
   currentRouteCacheVersion++
 
-  pingVisibleLinks(nextUrl, root)
+  pingVisibleLinksIfLoaded(nextUrl, root)
   pingInvalidationListeners(nextUrl, root)
 }
 
@@ -508,7 +448,7 @@ export function invalidateSegmentCacheEntries(
 ): void {
   currentSegmentCacheVersion++
 
-  pingVisibleLinks(nextUrl, root)
+  pingVisibleLinksIfLoaded(nextUrl, root)
   pingInvalidationListeners(nextUrl, root)
 }
 
@@ -1445,47 +1385,6 @@ function pingBlockedTasks(entry: {
  * differ in route groups and slot names, so any of them works as long as it
  * is always the same one.
  */
-export function getHeadRequestKey(
-  pageRequestKey: SegmentRequestKey
-): SegmentRequestKey {
-  return (pageRequestKey + HEAD_REQUEST_KEY) as SegmentRequestKey
-}
-
-export function createMetadataRouteTree<TData>(
-  metadataVaryPath: VaryPath,
-  // The route root's prefetch hints. The head has no node of its own on the
-  // wire, so the route-level hint that applies to it is copied from the root.
-  rootPrefetchHints: number,
-  // The head's payload, with the same lifetimes as a segment node's `data`
-  // (see RouteTree): null in the route cache, the response's decoded
-  // head on a navigation seed, a CacheNode on the router state.
-  data: TData
-): RouteTree<TData> {
-  // The head is a one-node tree beside the route tree (see RootRouteTree). It
-  // has no position in the route tree, but it's fetched, cached, compared, and
-  // rendered like a segment, so it is a RouteTree node like any other.
-  const metadata: RouteTree<TData> = {
-    // The first entry of the head's vary path (see getHeadRequestKey). The
-    // server knows nothing of this key; it is always asked for
-    // HEAD_REQUEST_KEY, which is why the segment stays the bare marker.
-    requestKey: metadataVaryPath.value,
-    segment: HEAD_REQUEST_KEY,
-    shellVaryPath: getShellSegmentVaryPath(metadataVaryPath),
-    refreshState: null,
-    data,
-    varyPath: metadataVaryPath,
-    slots: null,
-    // Only the static-attempt bits apply to the head: it's a route-level
-    // fact ("static per-segment responses may exist for this route"), and
-    // it's what lets a shell-stage cached head attempt a static head fetch
-    // before deopting to a runtime request (see the shell-stage eligibility
-    // check in pingSegmentBundle). The other bits describe tree structure
-    // the head doesn't participate in.
-    prefetchHints: rootPrefetchHints & StaticAttemptHints,
-  }
-  return metadata
-}
-
 /**
  * Returns an equivalent tree with `data: null` at every node, cloning only
  * the subtrees that carry data. Called when a tree is stored in the route
@@ -1493,9 +1392,7 @@ export function createMetadataRouteTree<TData>(
  * there would pin RSC payloads in memory outside the segment cache's eviction
  * control. See the lifecycle note on RouteTree.
  */
-function stripDataFromRouteTree(
-  tree: RouteTree<RSCSegmentData | null>
-): RouteTree<null> {
+function stripDataFromRouteTree(tree: RouteTree<unknown>): RouteTree<null> {
   let clonedSlots: Map<string, RouteTree<null>> | null = null
   const slots = tree.slots
   if (slots !== null) {
@@ -1539,7 +1436,7 @@ function stripDataFromRouteTree(
 export function fulfillRouteCacheEntry(
   now: number,
   entry: PendingRouteCacheEntry,
-  root: RootRouteTree<RSCSegmentData | null>,
+  root: RootRouteTree<unknown>,
   couldBeIntercepted: boolean,
   canonicalUrl: string,
   renderedSearch: NormalizedSearch,
@@ -1582,7 +1479,7 @@ export function writeRouteIntoCache(
   pathname: NormalizedPathname,
   search: NormalizedSearch,
   nextUrl: string | null,
-  root: RootRouteTree<RSCSegmentData | null>,
+  root: RootRouteTree<unknown>,
   couldBeIntercepted: boolean,
   canonicalUrl: string,
   renderedSearch: NormalizedSearch,
@@ -1683,153 +1580,6 @@ function rejectSegmentCacheEntry(
     entry.promise = null
   }
   pingBlockedTasks(entry)
-}
-
-export type RouteTreeAccumulator = {
-  metadataVaryPath: VaryPath | null
-  // Whether the decoded tree's segment identities diverged from the base
-  // tree it was overlaid onto. See NavigationSeed.treeDivergedFromBase.
-  treeDivergedFromBase: boolean
-}
-
-export function convertRootFlightRouterStateToRouteTree(
-  flightRouterState: FlightRouterState,
-  renderedSearch: NormalizedSearch,
-  acc: RouteTreeAccumulator
-): RouteTree<null> {
-  return convertFlightRouterStateToRouteTree(
-    flightRouterState,
-    ROOT_SEGMENT_REQUEST_KEY,
-    null,
-    renderedSearch,
-    acc
-  )
-}
-
-export function rebaseInactiveRouteTree<TData>(
-  treeToRebase: RouteTree<TData>
-): RouteTree<null> {
-  // A parallel route slot that the target route doesn't provide keeps the
-  // slot already active on the current route, under the new parent. The slot
-  // sits at the same route position, so its request keys and vary paths are
-  // unchanged: copy the structure and drop the payloads, which belong to the
-  // previous render and are reused separately by render-tree.
-  let slots: Map<string, RouteTree<null>> | null = null
-  if (treeToRebase.slots !== null) {
-    slots = new Map()
-    for (const [parallelRouteKey, child] of treeToRebase.slots) {
-      slots.set(parallelRouteKey, rebaseInactiveRouteTree(child))
-    }
-  }
-  return {
-    requestKey: treeToRebase.requestKey,
-    segment: treeToRebase.segment,
-    varyPath: treeToRebase.varyPath,
-    shellVaryPath: treeToRebase.shellVaryPath,
-    refreshState: treeToRebase.refreshState,
-    data: null,
-    slots,
-    prefetchHints: treeToRebase.prefetchHints,
-  }
-}
-
-export function convertFlightRouterStateToRouteTree(
-  flightRouterState: FlightRouterState,
-  requestKey: SegmentRequestKey,
-  parentPartialVaryPath: PartialVaryPath | null,
-  parentRenderedSearch: NormalizedSearch,
-  acc: RouteTreeAccumulator
-): RouteTree<null> {
-  const originalSegment = flightRouterState[0]
-
-  // This segment's param (if any) is a root param iff the segment is at or
-  // above the root layout, which the server marks directly.
-  const isRootParam =
-    ((flightRouterState[4] ?? 0) & PrefetchHint.IsRootLayoutOrAbove) !== 0
-
-  // If the FlightRouterState has a refresh state, then this segment is part of
-  // an inactive parallel route. It has a different rendered search query than
-  // the outer parent route. In order to construct the inactive route correctly,
-  // we must restore the query that was originally used to render it.
-  const compressedRefreshState = flightRouterState[2] ?? null
-  const refreshState =
-    compressedRefreshState !== null
-      ? {
-          canonicalUrl: compressedRefreshState[0] as string,
-          renderedSearch: compressedRefreshState[1] as NormalizedSearch,
-        }
-      : null
-  // Use the incoming search params, even if the response has no new data for
-  // this segment. The base tree may still have the previous URL's. History
-  // restores pass in their saved search params instead.
-  const renderedSearch =
-    refreshState !== null ? refreshState.renderedSearch : parentRenderedSearch
-
-  const tree = createRouteTreeNode<null>(
-    originalSegment,
-    isRootParam,
-    requestKey,
-    parentPartialVaryPath,
-    renderedSearch,
-    refreshState,
-    acc
-  )
-  const partialVaryPath = getPartialVaryPath(tree.varyPath)
-
-  let slots: Map<string, RouteTree<null>> | null = null
-
-  const parallelRoutes = flightRouterState[1]
-  for (let parallelRouteKey in parallelRoutes) {
-    const childRouterState = parallelRoutes[parallelRouteKey]
-    const childSegment = childRouterState[0]
-    // TODO: Eventually, the param values will not be included in the response
-    // from the server. We'll instead fill them in on the client by parsing
-    // the URL. This is where we'll do that.
-    const childRequestKeyPart = createSegmentRequestKeyPart(childSegment)
-    const childRequestKey = appendSegmentRequestKeyPart(
-      requestKey,
-      parallelRouteKey,
-      childRequestKeyPart
-    )
-    const childTree = convertFlightRouterStateToRouteTree(
-      childRouterState,
-      childRequestKey,
-      partialVaryPath,
-      renderedSearch,
-      acc
-    )
-    if (slots === null) {
-      slots = new Map()
-    }
-    slots.set(parallelRouteKey, childTree)
-  }
-
-  tree.slots = slots
-  tree.prefetchHints = flightRouterState[4] ?? 0
-  return tree
-}
-
-export function convertRouteTreeToFlightRouterState<TData>(
-  routeTree: RouteTree<TData>
-): FlightRouterState {
-  const parallelRoutes: Record<string, FlightRouterState> = {}
-  const slots = routeTree.slots
-  if (slots !== null) {
-    for (const [parallelRouteKey, childTree] of slots) {
-      parallelRoutes[parallelRouteKey] =
-        convertRouteTreeToFlightRouterState(childTree)
-    }
-  }
-  const flightRouterState: FlightRouterState = [
-    routeTree.segment,
-    parallelRoutes,
-    null,
-    null,
-  ]
-  if (routeTree.prefetchHints !== 0) {
-    flightRouterState[4] = routeTree.prefetchHints
-  }
-  return flightRouterState
 }
 
 function rejectRouteWithBackoff(entry: PendingRouteCacheEntry): null {
