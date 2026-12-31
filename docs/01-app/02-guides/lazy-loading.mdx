@@ -84,7 +84,38 @@ export default function ClientComponentExample() {
 }
 ```
 
-> **Note:** When a Server Component dynamically imports a Client Component, automatic [code splitting](https://developer.mozilla.org/docs/Glossary/Code_splitting) is currently **not** supported.
+> **Note:** When a Server Component dynamically imports a Client Component, automatic [code splitting](https://developer.mozilla.org/docs/Glossary/Code_splitting) is currently **not** supported. See [Lazy loading from a Server Component](#lazy-loading-from-a-server-component).
+
+### Lazy loading from a Server Component
+
+Call `dynamic()` in a Client Component. In a Server Component, it does not split the code of the Client Components it loads. Their code is bundled with the other Client Components of the route, so the browser can download a component that never renders.
+
+To choose on the server whether to render a lazy loaded component, wrap it in a Client Component and pass the result as a prop:
+
+```jsx filename="components/lazy-chart.js"
+'use client'
+
+import dynamic from 'next/dynamic'
+
+const Chart = dynamic(() => import('./chart'))
+
+export function LazyChart({ show }) {
+  return show ? <Chart /> : null
+}
+```
+
+```jsx filename="app/page.js"
+import { LazyChart } from '../components/lazy-chart'
+import { getFlags } from '../lib/flags'
+
+export default async function Page() {
+  const flags = await getFlags()
+
+  return <LazyChart show={flags.chart} />
+}
+```
+
+The browser downloads the code for `Chart` only when `show` is `true`.
 
 ### Skipping SSR
 
@@ -102,8 +133,9 @@ To render a component only in the browser without lazy loading its code, see [Re
 
 ### Importing Server Components
 
-If you dynamically import a Server Component, only the Client Components that are children of the Server Component will be lazy-loaded - not the Server Component itself.
-It will also help preload the static assets such as CSS when you're using it in Server Components.
+If you dynamically import a Server Component, the code of the Client Components it renders is not split from the rest of the route. To lazy load them, see [Lazy loading from a Server Component](#lazy-loading-from-a-server-component).
+
+Dynamically importing a Server Component helps preload static assets such as CSS.
 
 ```jsx filename="app/page.js"
 import dynamic from 'next/dynamic'
@@ -301,6 +333,8 @@ export function Hello() {
 ```
 
 ```jsx filename="app/page.js"
+'use client'
+
 import dynamic from 'next/dynamic'
 
 const ClientComponent = dynamic(() =>
