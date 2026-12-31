@@ -133,9 +133,7 @@ export function launchBrowser(executable: string) {
     })
     child.once('close', () => {
       if (canRetry() && sandboxFailed && !closing) {
-        console.warn(
-          'Chromium could not start its sandbox here, so pages are opened without it.'
-        )
+        sandboxed = false
         start(false)
         for (const { message } of pending.values()) input.write(message)
         return
@@ -145,6 +143,7 @@ export function launchBrowser(executable: string) {
     })
   }
   let closing = false
+  let sandboxed = true
   start(true)
 
   function send<T = { browserContextId: string }>(
@@ -195,6 +194,10 @@ export function launchBrowser(executable: string) {
   return {
     get failure() {
       return failure
+    },
+    /** False when it runs without a sandbox, which could not start here. */
+    get sandboxed() {
+      return sandboxed
     },
     /** Opens every page from now on with these cookies, a `cookie` header. */
     useCookies(origin: string, header: string) {
