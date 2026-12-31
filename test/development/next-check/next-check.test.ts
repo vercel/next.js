@@ -666,13 +666,13 @@ describe('next experimental-check', () => {
   it('says that using the app is left to a browser, also when nothing is wrong', async () => {
     const all = await next.runCommand(['experimental-check', '/'])
     expect(all.cliOutput).toContain(
-      'The browser only loaded pages, to catch errors and layout shifts. Not checked:'
+      'The pages were opened in a browser, to catch errors and layout shifts. Still to do:'
     )
-    expect(all.cliOutput).toContain('- Using the app: clicks, forms,')
+    expect(all.cliOutput).toContain('- Use the app in a browser')
 
     // One check, to iterate on a finding, does not repeat it.
     const one = await next.runCommand(['experimental-check', 'layout', '/'])
-    expect(one.cliOutput).not.toContain('Using the app')
+    expect(one.cliOutput).not.toContain('Use the app')
   })
 
   it('names the command that checks one finding again, as a shell takes it', async () => {

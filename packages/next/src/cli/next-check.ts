@@ -2237,12 +2237,12 @@ function printResult(
   const left: string[] = []
   if ((only === undefined || only === 'browser') && opened.length > 0) {
     left.push(
-      `${bold('Using the app')}: clicks, forms, flows across pages, and whether a change shows everywhere it should. That needs a browser or the app's end-to-end tests.`
+      `${bold('Use the app')} in a browser, or run its end-to-end tests: clicks, forms, flows across pages, and whether a change shows everywhere it should.`
     )
   }
   if (only === undefined && cacheComponents && clickable.length > 0) {
     left.push(
-      `${bold('Instant navigations')}: what a click on a link to the page shows before its data is there. Add --from <page> to choose where it starts. Run: ${command(
+      `${bold('See what a click shows')} on a link to the page, before its data is there. Add --from <page> to choose where it starts. Run: ${command(
         'instant',
         clickable.slice(0, ROUTES_SHOWN).map((r) => r.path ?? r.route)
       )}`
@@ -2253,8 +2253,8 @@ function printResult(
     // taken for a try of the app.
     print(
       result.routes.some((r) => r.browser)
-        ? `\nThe browser only loaded pages, to catch errors${only === undefined ? ' and layout shifts' : ''}. Not checked:`
-        : '\nNot checked by this command:'
+        ? `\nThe pages were opened in a browser, to catch errors${only === undefined ? ' and layout shifts' : ''}. Still to do:`
+        : '\nStill to do:'
     )
     for (const text of left) print(`- ${text}`, 2)
   }
