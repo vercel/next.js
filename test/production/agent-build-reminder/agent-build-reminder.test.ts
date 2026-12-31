@@ -14,16 +14,14 @@ describe('agent build reminder', () => {
     const { cliOutput } = await next.build({
       env: { AI_AGENT: 'test', CI: '', GITHUB_ACTIONS: '' },
     })
-    expect(cliOutput).toContain(
-      'Still changing code? next experimental-check <path> checks a page on next dev'
-    )
+    expect(cliOutput).toContain('A build does not show hydration errors')
   })
 
   it('says nothing to an agent in CI', async () => {
     const { cliOutput } = await next.build({
       env: { AI_AGENT: 'test', CI: '1' },
     })
-    expect(cliOutput).not.toContain('Still changing code?')
+    expect(cliOutput).not.toContain('A build does not show hydration errors')
   })
 
   it('says nothing when no agent runs the build', async () => {
@@ -31,6 +29,6 @@ describe('agent build reminder', () => {
     const { cliOutput } = await next.build({
       env: { ...NO_AGENT_ENV, CI: '', GITHUB_ACTIONS: '' },
     })
-    expect(cliOutput).not.toContain('Still changing code?')
+    expect(cliOutput).not.toContain('A build does not show hydration errors')
   })
 })
