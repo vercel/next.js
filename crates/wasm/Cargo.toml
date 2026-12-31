@@ -21,6 +21,7 @@ getrandom2 = { package="getrandom", version = "0.2", default-features = false, f
 getrandom3 = { package="getrandom", version = "0.3", default-features = false, features = ["wasm_js"] }
 js-sys = "0.3.59"
 next-custom-transforms = { workspace = true }
+next-minify = { workspace = true }
 next-taskless = { workspace = true }
 next-code-frame = { workspace = true }
 rustc-hash = { workspace = true }
@@ -35,7 +36,6 @@ swc_core = { workspace = true, features = [
   "binding_macro_wasm",
   "ecma_ast_serde",
   "ecma_codegen",
-  "ecma_minifier",
   "ecma_transforms",
   "ecma_transforms_typescript",
   "ecma_transforms_optimization",

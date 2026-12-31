@@ -17,12 +17,13 @@ use turbopack_core::{
         FreeVarReferences,
     },
     condition::ContextCondition,
+    environment::Environment,
     issue::IssueSeverity,
     source::Source,
     virtual_source::VirtualSource,
 };
 use turbopack_css::emit_options::CssEmitOptions;
-use turbopack_ecmascript::emit_options::EcmascriptEmitOptions;
+use turbopack_ecmascript::emit_options::{DEFAULT_COMPRESS_TARGET, EcmascriptEmitOptions};
 
 use crate::{
     embed_js::next_js_fs, next_config::NextConfig, next_import_map::get_next_package,
@@ -572,32 +573,47 @@ pub fn relativize_glob<'a>(
 /// enabled (i.e. `no_mangling` is `false`):
 /// - `true`  → `preset_minify_deterministic` (stable names, used for SSR)
 /// - `false` → `preset_minify_optimal_size`  (smallest output, used for client)
+///
+/// The JS compression target follows the runtime versions of `environment`, see
+/// [`compress_target`].
 pub async fn minify_emit_options(
     minify: Vc<bool>,
     no_mangling: Vc<bool>,
     deterministic_mangle: bool,
+    environment: Vc<Environment>,
 ) -> Result<SmallVec<[ResolvedVc<Box<dyn EmitOption>>; 2]>> {
     if !*minify.await? {
         return Ok(SmallVec::new());
     }
 
     let ecma_opts = if *no_mangling.await? {
-        EcmascriptEmitOptions::builder()
-            .preset_minify_no_mangle()
-            .build()
+        EcmascriptEmitOptions::builder().preset_minify_no_mangle()
     } else if deterministic_mangle {
-        EcmascriptEmitOptions::builder()
-            .preset_minify_deterministic()
-            .build()
+        EcmascriptEmitOptions::builder().preset_minify_deterministic()
     } else {
-        EcmascriptEmitOptions::builder()
-            .preset_minify_optimal_size()
-            .build()
-    };
+        EcmascriptEmitOptions::builder().preset_minify_optimal_size()
+    }
+    .compress_target(compress_target(environment).await?)
+    .build();
     let css_opts = CssEmitOptions::builder().preset_minify().build();
 
     Ok(smallvec![
         ResolvedVc::upcast(ecma_opts.resolved_cell()),
         ResolvedVc::upcast(css_opts.resolved_cell()),
     ])
+}
+
+/// The newest ECMAScript edition that JS compression may introduce syntax of in `environment`:
+/// ES2015 when all its runtimes support arrow functions and block scoping (`let`/`const`), and
+/// ES5 otherwise.
+async fn compress_target(environment: Vc<Environment>) -> Result<u16> {
+    let versions = environment.runtime_versions();
+    Ok(
+        if *versions.supports_arrow_functions().await? && *versions.supports_block_scoping().await?
+        {
+            2015
+        } else {
+            DEFAULT_COMPRESS_TARGET
+        },
+    )
 }

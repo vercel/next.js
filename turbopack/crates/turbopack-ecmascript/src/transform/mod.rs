@@ -281,6 +281,7 @@ impl EcmascriptInputTransform {
                         source_map.clone(),
                         Some(&comments),
                         config,
+                        None,
                         top_level_mark,
                         unresolved_mark,
                     ),

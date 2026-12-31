@@ -271,7 +271,7 @@ pub async fn get_edge_chunking_context_with_client_assets(
     .nested_async_availability(*nested_async_chunking.await?)
     .worker_forwarded_globals(worker_forwarded_globals())
     // React needs deterministic function names to work correctly.
-    .emit_options(minify_emit_options(turbo_minify, no_mangling, true).await?);
+    .emit_options(minify_emit_options(turbo_minify, no_mangling, true, environment).await?);
 
     if !next_mode.is_development() {
         // The sizes are of chunk items minified one by one before chunking, which are a few times
@@ -396,7 +396,7 @@ pub async fn get_edge_chunking_context(
     .hash_salt(hash_salt)
     .nested_async_availability(*nested_async_chunking.await?)
     .worker_forwarded_globals(worker_forwarded_globals())
-    .emit_options(minify_emit_options(turbo_minify, no_mangling, false).await?);
+    .emit_options(minify_emit_options(turbo_minify, no_mangling, false, environment).await?);
 
     if !next_mode.is_development() {
         // The sizes are of chunk items minified one by one before chunking, which are a few times

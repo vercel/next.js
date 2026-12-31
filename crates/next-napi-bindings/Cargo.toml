@@ -44,6 +44,7 @@ napi = { workspace = true }
 napi-derive = { workspace = true }
 next-code-frame = { workspace = true  }
 next-custom-transforms = { workspace = true }
+next-minify = { workspace = true }
 next-taskless = { workspace = true }
 rand = { workspace = true }
 rustc-hash = { workspace = true }
@@ -69,7 +70,6 @@ swc_core = { workspace = true, features = [
     "ecma_helpers_inline",
     "ecma_loader_lru",
     "ecma_loader_node",
-    "ecma_minifier",
     "ecma_parser",
     "ecma_parser_typescript",
     "ecma_transforms",

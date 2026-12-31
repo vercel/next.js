@@ -7,7 +7,8 @@ it('keeps the behavior of code minified before chunking', () => {
 
 it('minifies each module on its own', () => {
   const helper = moduleCode('helper.js')
-  expect(helper).toMatch(/return 2\*\w+/)
+  // The local is collapsed into the return. The operand order depends on the minifier.
+  expect(helper).toMatch(/return (2\*\w+|\w+\*2)\b/)
   expect(helper).not.toContain('doubled')
   const main = moduleCode('main.js')
   expect(main).not.toContain('unusedInEntry')
