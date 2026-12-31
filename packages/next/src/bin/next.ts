@@ -790,8 +790,12 @@ Checks:
              To keep it as a test, use instant() from @next/playwright.
 
 The browser only loads pages, to catch errors and layout shifts, so that needs no
-script of your own. Clicks, forms and flows across pages still need a browser or the
-app's end-to-end tests.
+script of your own. Using the app still needs a browser or its end-to-end tests:
+clicks, forms, flows across pages, and whether a change shows everywhere it should.
+
+Only a production build shows links prefetching as it happens, and load times. What a
+link prefetches is in the instant check, without a build. How long cached data is
+kept at runtime also depends on where the app is deployed.
 
 Examples:
   next experimental-check /dashboard

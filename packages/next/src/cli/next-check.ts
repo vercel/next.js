@@ -2237,12 +2237,12 @@ function printResult(
   const left: string[] = []
   if ((only === undefined || only === 'browser') && opened.length > 0) {
     left.push(
-      "Clicks, forms and flows across pages. Those need a browser or the app's end-to-end tests."
+      `${bold('Using the app')}: clicks, forms, flows across pages, and whether a change shows everywhere it should. That needs a browser or the app's end-to-end tests.`
     )
   }
   if (only === undefined && cacheComponents && clickable.length > 0) {
     left.push(
-      `Instant navigations: what a click on a link to the page shows before its data is there. Add --from <page> to choose where it starts. Run: ${command(
+      `${bold('Instant navigations')}: what a click on a link to the page shows before its data is there. Add --from <page> to choose where it starts. Run: ${command(
         'instant',
         clickable.slice(0, ROUTES_SHOWN).map((r) => r.path ?? r.route)
       )}`

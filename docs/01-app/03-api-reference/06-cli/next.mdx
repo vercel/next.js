@@ -245,7 +245,7 @@ next experimental-check errors /dashboard
 
 `next experimental-check` exits with `1` when it finds an error in the application, and with `2` when the command itself is wrong, such as an unknown option. Everything else it prints is for you to look at and does not fail the check.
 
-The browser only loads pages, to catch errors and layout shifts, so that needs no script of your own. Clicks, forms and flows across pages still need a browser or [end-to-end tests](/docs/app/guides/testing/playwright). The result ends with what it did not check.
+The browser only loads pages, to catch errors and layout shifts, so that needs no script of your own. Using the app still needs a browser or [end-to-end tests](/docs/app/guides/testing/playwright): clicks, forms, flows across pages, and whether a change shows everywhere it should. The result ends with what it did not check.
 
 #### JSON output
 
@@ -310,6 +310,7 @@ Most of what you verify while changing a route works on the development server, 
 | Load time, bundle size and the final CSS order                                                 | `next build`, then `next start`             | Development is not minified and compiles on demand, and CSS can be ordered differently.                                                                                             |
 | Production error pages and the response headers of a prerendered page                          | `next build`, then `next start`             | Development keeps the original error for debugging and renders every request on demand.                                                                                             |
 | Caching of pages without Cache Components                                                      | `next build`, then `next start`             | In development those pages are always rendered on demand.                                                                                                                           |
+| How long entries cached at runtime are kept                                                    | A deployment                                | By default they are in the memory of one instance, which [serverless platforms do not keep](/docs/app/api-reference/directives/use-cache#runtime-caching-considerations).           |
 
 > **Good to know**:
 >
