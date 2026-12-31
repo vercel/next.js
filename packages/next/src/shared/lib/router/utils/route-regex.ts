@@ -90,6 +90,19 @@ type GetRouteRegexOptions = {
   excludeOptionalTrailingSlash?: boolean
 }
 
+/**
+ * Removes the slash a parameter pattern starts with, for when `includePrefix`
+ * has already added it in front of the prefix. Optional parameters put the
+ * slash inside a group (`(?:/...)?`), so it is not always the first character.
+ */
+function removeParamLeadingSlash(pattern: string): string {
+  if (pattern.startsWith('(?:/')) {
+    return `(?:${pattern.slice(4)}`
+  }
+
+  return pattern.startsWith('/') ? pattern.slice(1) : pattern
+}
+
 function getParametrizedRoute(
   route: string,
   includeSuffix: boolean,
@@ -121,7 +134,7 @@ function getParametrizedRoute(
 
       // Remove the leading slash if includePrefix already added it.
       if (includePrefix && paramMatches[1]) {
-        s = s.substring(1)
+        s = removeParamLeadingSlash(s)
       }
 
       segments.push(s)
@@ -339,7 +352,7 @@ function getNamedParametrizedRoute(
       // Remove the leading slash if includePrefix already added it.
       let s = pattern
       if (includePrefix && paramMatches[1]) {
-        s = s.substring(1)
+        s = removeParamLeadingSlash(s)
       }
 
       segments.push(s)
