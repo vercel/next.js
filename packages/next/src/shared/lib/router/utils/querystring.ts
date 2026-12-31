@@ -1,5 +1,3 @@
-'use turbopack: no side effects'
-
 import type { ParsedUrlQuery } from 'querystring'
 
 export function getRenderedSearch(query: ParsedUrlQuery): string {

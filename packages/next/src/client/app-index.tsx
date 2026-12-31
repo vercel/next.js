@@ -34,7 +34,6 @@ import { getDeploymentId } from '../shared/lib/deployment-id'
 import { setNavigationBuildId } from './navigation-build-id'
 import type { ClientInstrumentationModules } from './router-transition-types'
 import { setPendingInstrumentationModules } from './components/client-runtime-hooks'
-import { loadNavigationRuntime } from './components/lazy-navigation-runtime'
 
 /// <reference types="react-dom/experimental" />
 
@@ -180,10 +179,7 @@ let stopFlightTemplateCollector: (() => void) | null = null
 const DOMContentLoaded = function () {
   // Must run before the writer is closed, otherwise a payload the observer has
   // not delivered yet would be dropped.
-  if (
-    process.env.__NEXT_EXTERNAL_BROWSER_RUNTIME &&
-    stopFlightTemplateCollector !== null
-  ) {
+  if (stopFlightTemplateCollector !== null) {
     stopFlightTemplateCollector()
     stopFlightTemplateCollector = null
   }
@@ -339,7 +335,9 @@ if (process.env.__NEXT_EXPOSE_TESTING_API && instantTestStaticFetch) {
     })
   ).then(async (initialRSCPayload) => {
     const { createInitialRSCPayloadFromFallbackPrerender } =
-      await loadNavigationRuntime()
+      process.env.NODE_ENV === 'production'
+        ? await import('./flight-data-helpers')
+        : (require('./flight-data-helpers') as typeof import('./flight-data-helpers'))
     return createInitialRSCPayloadFromFallbackPrerender(
       await instantTestStaticFetch,
       initialRSCPayload
@@ -356,7 +354,9 @@ if (process.env.__NEXT_EXPOSE_TESTING_API && instantTestStaticFetch) {
     createFromFetch<InitialRSCPayload>(clientResumeFetch, flightOptions)
   ).then(async (fallbackInitialRSCPayload) => {
     const { createInitialRSCPayloadFromFallbackPrerender } =
-      await loadNavigationRuntime()
+      process.env.NODE_ENV === 'production'
+        ? await import('./flight-data-helpers')
+        : (require('./flight-data-helpers') as typeof import('./flight-data-helpers'))
     return createInitialRSCPayloadFromFallbackPrerender(
       await clientResumeFetch,
       fallbackInitialRSCPayload

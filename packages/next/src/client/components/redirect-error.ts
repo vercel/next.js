@@ -16,11 +16,19 @@ export type RedirectError = Error & {
  * @returns true if the error is a redirect error
  */
 export function isRedirectError(error: unknown): error is RedirectError {
-  const raw = (error as { digest?: unknown } | null)?.digest
-  if (typeof raw !== 'string') return false
-  const parts = raw.split(';')
-  const [errorCode, type] = parts
-  const statusCode = +parts[parts.length - 2]
+  if (
+    typeof error !== 'object' ||
+    error === null ||
+    !('digest' in error) ||
+    typeof error.digest !== 'string'
+  ) {
+    return false
+  }
+
+  const digest = error.digest.split(';')
+  const [errorCode, type] = digest
+  const statusCode = Number(digest[digest.length - 2])
+
   return (
     errorCode === REDIRECT_ERROR_CODE &&
     (type === 'replace' || type === 'push') &&

@@ -56,7 +56,9 @@ import { RootLayoutBoundary } from '../../lib/framework/boundary-components'
 import type { StaticIndicatorState } from '../dev/hot-reloader/app/hot-reloader-app'
 import { getAssetTokenQuery } from '../../shared/lib/deployment-id'
 
-let pendingMpaPath: string | undefined
+const globalMutable: {
+  pendingMpaPath?: string
+} = {}
 
 // A Back/Forward press before the router's popstate listener exists moves the
 // browser to a different history entry than the one the document was activated
@@ -65,13 +67,17 @@ let pendingMpaPath: string | undefined
 // replaceState, so until the listener is installed a key mismatch means a
 // traversal went unobserved.
 function hasMissedTraversal(): boolean {
-  const nav = window.navigation
-  const activationEntry = nav?.activation?.entry
-  const currentEntry = nav?.currentEntry
+  if (typeof window.navigation === 'undefined') {
+    return false
+  }
+  const activationEntry = window.navigation.activation?.entry
+  const currentEntry = window.navigation.currentEntry
   return (
     activationEntry != null &&
     currentEntry != null &&
     activationEntry.key !== currentEntry.key &&
+    // Only entries written by the app router can be restored; on any other
+    // entry the traversal is left unhandled, as before.
     window.history.state?.__NA === true
   )
 }
@@ -124,25 +130,32 @@ function HistoryUpdater({
       }
     }
 
+    const appHistoryState: AppHistoryState = {
+      tree,
+      renderedSearch,
+    }
+
+    // TODO: Use Navigation API if available
     const historyState = {
       ...(pushRef.preserveCustomHistoryState ? window.history.state : {}),
+      // Identifier is shortened intentionally.
+      // __NA is used to identify if the history entry can be handled by the app-router.
+      // __N is used to identify if the history entry can be handled by the old router.
       __NA: true,
-      __PRIVATE_NEXTJS_INTERNALS_TREE: {
-        tree,
-        renderedSearch,
-      } satisfies AppHistoryState,
+      __PRIVATE_NEXTJS_INTERNALS_TREE: appHistoryState,
     }
-    const shouldPush =
+    if (
       pushRef.pendingPush &&
+      // Skip pushing an additional history entry if the canonicalUrl is the same as the current url.
+      // This mirrors the browser behavior for normal navigation.
       createHrefFromUrl(new URL(window.location.href)) !== canonicalUrl
-    if (shouldPush) {
+    ) {
+      // This intentionally mutates React state, pushRef is overwritten to ensure additional push/replace calls do not trigger an additional history entry.
       pushRef.pendingPush = false
+      window.history.pushState(historyState, '', canonicalUrl)
+    } else {
+      window.history.replaceState(historyState, '', canonicalUrl)
     }
-    window.history[shouldPush ? 'pushState' : 'replaceState'](
-      historyState,
-      '',
-      canonicalUrl
-    )
 
     setLastCommittedTree(tree)
   }, [appRouterState])
@@ -159,15 +172,18 @@ function HistoryUpdater({
 }
 
 function copyNextJsInternalHistoryState(data: any) {
-  data ??= {}
+  if (data == null) data = {}
   const currentState = window.history.state
-  if (currentState?.__NA) {
-    data.__NA = currentState.__NA
+  const __NA = currentState?.__NA
+  if (__NA) {
+    data.__NA = __NA
   }
-  if (currentState?.__PRIVATE_NEXTJS_INTERNALS_TREE) {
-    data.__PRIVATE_NEXTJS_INTERNALS_TREE =
-      currentState.__PRIVATE_NEXTJS_INTERNALS_TREE
+  const __PRIVATE_NEXTJS_INTERNALS_TREE =
+    currentState?.__PRIVATE_NEXTJS_INTERNALS_TREE
+  if (__PRIVATE_NEXTJS_INTERNALS_TREE) {
+    data.__PRIVATE_NEXTJS_INTERNALS_TREE = __PRIVATE_NEXTJS_INTERNALS_TREE
   }
+
   return data
 }
 
@@ -176,8 +192,19 @@ function Head({
 }: {
   headRenderTree: RouteTree<CacheNode>
 }): React.ReactNode {
-  const { rsc, prefetchRsc } = headRenderTree.data
-  return useDeferredValue(rsc, prefetchRsc ?? rsc)
+  // If the head has a `prefetchRsc`, it's the statically prefetched data. We
+  // should use that on initial render instead of `rsc`. Then we'll switch to
+  // `rsc` when the dynamic response streams in.
+  const head = headRenderTree.data.rsc
+  const prefetchHead = headRenderTree.data.prefetchRsc
+
+  // If no prefetch data is available, then we go straight to rendering `head`.
+  const resolvedPrefetchRsc = prefetchHead !== null ? prefetchHead : head
+
+  // We use `useDeferredValue` to handle switching between the prefetched and
+  // final values. The second argument is returned on initial render, then it
+  // re-renders with the first argument.
+  return useDeferredValue(head, resolvedPrefetchRsc)
 }
 
 /**
@@ -206,10 +233,8 @@ function Router({
     return {
       // This is turned into a readonly class in `useSearchParams`
       searchParams: url.searchParams,
-      pathname: process.env.__NEXT_ROUTER_BASEPATH
-        ? hasBasePath(url.pathname)
-          ? removeBasePath(url.pathname)
-          : url.pathname
+      pathname: hasBasePath(url.pathname)
+        ? removeBasePath(url.pathname)
         : url.pathname,
     }
   }, [canonicalUrl])
@@ -245,7 +270,7 @@ function Router({
     function handlePageShow(event: PageTransitionEvent) {
       const historyTree = window.history.state?.__PRIVATE_NEXTJS_INTERNALS_TREE
       if (!event.persisted || !historyTree) return
-      pendingMpaPath = undefined
+      globalMutable.pendingMpaPath = undefined
       restore(new URL(window.location.href), historyTree)
     }
 
@@ -255,10 +280,9 @@ function Router({
       const error = 'reason' in event ? event.reason : event.error
       if (isRedirectError(error)) {
         event.preventDefault()
-        publicAppRouterInstance[getRedirectTypeFromError(error)](
-          getURLFromRedirectError(error),
-          {}
-        )
+        publicAppRouterInstance[
+          getRedirectTypeFromError(error) === 'push' ? 'push' : 'replace'
+        ](getURLFromRedirectError(error), {})
       }
     }
 
@@ -286,15 +310,11 @@ function Router({
     window.history.replaceState = wrapHistory(originalReplaceState)
 
     const onPopState = (event: PopStateEvent) => handlePopState(event.state)
-    const listeners = [
-      ['pageshow', handlePageShow],
-      ['error', handleUnhandledRedirect],
-      ['unhandledrejection', handleUnhandledRedirect],
-      ['popstate', onPopState],
-    ] as const
-    for (const [type, fn] of listeners) {
-      window.addEventListener(type, fn as EventListener)
-    }
+
+    window.addEventListener('pageshow', handlePageShow)
+    window.addEventListener('error', handleUnhandledRedirect)
+    window.addEventListener('unhandledrejection', handleUnhandledRedirect)
+    window.addEventListener('popstate', onPopState)
 
     if (!checkedMissedTraversalBeforeReplay) {
       checkedMissedTraversalBeforeReplay = true
@@ -306,18 +326,19 @@ function Router({
     return () => {
       window.history.pushState = originalPushState
       window.history.replaceState = originalReplaceState
-      for (const [type, fn] of listeners) {
-        window.removeEventListener(type, fn as EventListener)
-      }
+      window.removeEventListener('pageshow', handlePageShow)
+      window.removeEventListener('error', handleUnhandledRedirect)
+      window.removeEventListener('unhandledrejection', handleUnhandledRedirect)
+      window.removeEventListener('popstate', onPopState)
     }
   }, [])
 
   // When mpaNavigation flag is set do a hard navigation to the new url.
   const { pushRef } = state
   if (pushRef.mpaNavigation) {
-    if (pendingMpaPath !== canonicalUrl) {
+    if (globalMutable.pendingMpaPath !== canonicalUrl) {
       window.location[pushRef.pendingPush ? 'assign' : 'replace'](canonicalUrl)
-      pendingMpaPath = canonicalUrl
+      globalMutable.pendingMpaPath = canonicalUrl
     }
     throw unresolvedThenable
   }

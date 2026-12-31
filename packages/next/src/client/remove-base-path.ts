@@ -1,5 +1,3 @@
-'use turbopack: no side effects'
-
 import { hasBasePath } from './has-base-path'
 
 export function removeBasePath(path: string): string {
