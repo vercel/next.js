@@ -1,6 +1,4 @@
 import { fork } from 'child_process'
-import { existsSync, readFileSync } from 'fs'
-import path from 'path'
 import { resolveFrom } from '../lib/resolve-from'
 
 export type LintFinding = {
@@ -20,8 +18,8 @@ type Findings = {
 
 export type Lint =
   | ({ status: 'checked' } & Findings)
-  /** `other`: the project has a lint script, and it is not ESLint. */
-  | { status: 'none' | 'other' }
+  /** No ESLint was found. The project can still have another linter. */
+  | { status: 'none' }
   | { status: 'failed'; message: string }
 
 export type LintWorkerMessage = Findings | { failed: string }
@@ -37,9 +35,7 @@ export async function checkLint(
   projectDir: string,
   distDir: string
 ): Promise<Lint> {
-  if (!resolveFrom(projectDir, 'eslint', true)) {
-    return { status: hasLintScript(projectDir) ? 'other' : 'none' }
-  }
+  if (!resolveFrom(projectDir, 'eslint', true)) return { status: 'none' }
   const message = await new Promise<LintWorkerMessage>((resolve) => {
     const worker = fork(
       require.resolve('./next-check-lint-worker'),
@@ -67,27 +63,13 @@ export async function checkLint(
     : { status: 'failed', message: message.failed }
 }
 
-function hasLintScript(projectDir: string): boolean {
-  const file = path.join(projectDir, 'package.json')
-  try {
-    return (
-      existsSync(file) &&
-      JSON.parse(readFileSync(file, 'utf8')).scripts?.lint !== undefined
-    )
-  } catch {
-    return false
-  }
-}
-
 export function describeLint(lint: Lint): { summary: string; lines: string[] } {
   if (lint.status !== 'checked') {
     return {
       summary:
         lint.status === 'failed'
           ? `ESLint did not run: ${lint.message.trim().split('\n')[0]}`
-          : lint.status === 'other'
-            ? "Not checked: the project does not use ESLint. Run the project's lint script."
-            : 'Not checked: no linter is set up in this project.',
+          : "Not checked: no ESLint setup was found. Run the project's own linter, if it has one.",
       lines: [],
     }
   }

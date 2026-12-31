@@ -93,7 +93,7 @@ describe('next experimental-check lint', () => {
   })
 })
 
-describe('next experimental-check lint without a linter', () => {
+describe('next experimental-check lint without ESLint', () => {
   const { next } = nextTestSetup({
     files: {
       'app/layout.js': layout,
@@ -102,14 +102,14 @@ describe('next experimental-check lint without a linter', () => {
     skipStart: true,
   })
 
-  it('says that none is set up', async () => {
+  it('says that no ESLint was found, and not that there is no linter', async () => {
     const { code, cliOutput } = await next.runCommand([
       'experimental-check',
       'lint',
     ])
 
     expect(cliOutput).toContain(
-      'Not checked: no linter is set up in this project.'
+      "Not checked: no ESLint setup was found. Run the project's own linter, if it has one."
     )
     expect(code).toBe(0)
   })
