@@ -1,4 +1,4 @@
-import { DYNAMIC_STALETIME_MS } from './staletimes'
+import { DYNAMIC_STALETIME_MS } from '../router-reducer/reducers/navigate-reducer'
 import type { CacheNode } from '../../../shared/lib/app-router-types'
 import type { VaryParams } from '../../../shared/lib/segment-cache/vary-params-decoding'
 import type { VaryPath } from './vary-path'

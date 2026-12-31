@@ -1,5 +1,3 @@
-'use turbopack: no side effects'
-
 import type {
   FlightRouterState,
   Segment,
