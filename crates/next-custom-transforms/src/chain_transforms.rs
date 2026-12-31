@@ -121,6 +121,9 @@ pub struct TransformOptions {
 
     #[serde(default)]
     pub track_dynamic_imports: bool,
+
+    #[serde(default)]
+    pub use_worker: Option<crate::transforms::use_worker::Config>,
 }
 
 pub fn custom_before_pass<'a, C>(
@@ -225,7 +228,31 @@ where
         }
     });
 
+    // This comes first: it replaces functions, or all of the module, before the other transforms
+    // look at them.
+    let use_worker = match &opts.use_worker {
+        // Nearly no module uses the directive.
+        Some(config) if file.src.contains("use worker") => {
+            let file_name = match &*file.name {
+                FileName::Real(path) => path
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned()),
+                _ => None,
+            };
+            file_name.map(|file_name| {
+                crate::transforms::use_worker::use_worker(
+                    config.clone(),
+                    &file_name,
+                    &format!("{:x}", file.src_hash()),
+                    unresolved_mark,
+                )
+            })
+        }
+        _ => None,
+    };
+
     (
+        use_worker,
         (
             crate::transforms::disallow_re_export_all_in_page::disallow_re_export_all_in_page(
                 opts.is_page_file,

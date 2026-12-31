@@ -14,8 +14,8 @@ use crate::{
         debug_fn_name::get_debug_fn_name_rule, emotion::get_emotion_transform_rule,
         get_next_dynamic_transform_rule, get_next_font_transform_rule, get_next_image_rule,
         get_next_lint_transform_rule, get_next_modularize_imports_rule,
-        get_next_pages_transforms_rule, get_server_actions_transform_rule,
-        next_cjs_optimizer::get_next_cjs_optimizer_rule,
+        get_next_pages_transforms_rule, get_next_use_worker_transform_rule,
+        get_server_actions_transform_rule, next_cjs_optimizer::get_next_cjs_optimizer_rule,
         next_disallow_re_export_all_in_page::get_next_disallow_export_all_in_page_rule,
         next_pure::get_next_pure_rule,
         react_remove_properties::get_react_remove_properties_transform_rule,
@@ -42,6 +42,9 @@ pub async fn get_next_client_transforms_rules(
 
     let modularize_imports_config = next_config.modularize_imports();
     let enable_mdx_rs = next_config.mdx_rs().await?.is_some();
+    let is_development = mode.await?.is_development();
+
+    rules.push(get_next_use_worker_transform_rule(enable_mdx_rs, true, is_development).await?);
 
     if !foreign_code {
         rules.push(get_next_lint_transform_rule(enable_mdx_rs).await?);
@@ -75,7 +78,6 @@ pub async fn get_next_client_transforms_rules(
         rules.push(get_next_image_rule().await?);
     }
 
-    let is_development = mode.await?.is_development();
     if is_development {
         rules.push(get_debug_fn_name_rule(enable_mdx_rs).await?);
     }

@@ -8,6 +8,7 @@ use next_custom_transforms::transforms::{
     react_server_components::server_components,
     server_actions::{self, ServerActionsMode, server_actions},
     strip_page_exports::{ExportFilter, next_transform_strip_page_exports},
+    use_worker::{self, use_worker},
 };
 use rustc_hash::FxHashSet;
 use swc_core::{
@@ -333,6 +334,38 @@ fn use_cache_not_allowed(input: PathBuf) {
                     tr.cm.clone(),
                     Default::default(),
                     ServerActionsMode::Webpack,
+                ),
+            )
+        },
+        &input,
+        &output,
+        FixtureTestConfig {
+            allow_error: true,
+            module: Some(true),
+            ..Default::default()
+        },
+    );
+}
+
+#[fixture("tests/errors/use-worker/**/input.js")]
+fn use_worker_errors(input: PathBuf) {
+    let output = input.parent().unwrap().join("output.js");
+    test_fixture(
+        syntax(),
+        &|_tr| {
+            let unresolved_mark = Mark::new();
+            let top_level_mark = Mark::new();
+            (
+                resolver(unresolved_mark, top_level_mark, false),
+                use_worker(
+                    use_worker::Config {
+                        is_client: true,
+                        is_development: false,
+                        resource_query: String::new(),
+                    },
+                    "input.js",
+                    "content-hash",
+                    unresolved_mark,
                 ),
             )
         },
