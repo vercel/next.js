@@ -2634,6 +2634,15 @@ function pingFullSegmentRevalidation(
 // -----------------------------------------------------------------------------
 
 function compareQueuePriority(a: PrefetchTask, b: PrefetchTask) {
+  // Since the queue is a MinHeap, this should return a positive number if b is
+  // higher priority than a, and a negative number if a is higher priority
+  // than b.
+  //
+  // 1. `priority` is an integer, where higher numbers are higher priority.
+  // 2. If the priority is the same, check which phase the prefetch is in —
+  //    route trees are prioritized over segments.
+  // 3. Finally, check insertion order (`sortId` is an incrementing counter;
+  //    newest prefetches are processed first).
   return b.priority - a.priority || b.phase - a.phase || b.sortId - a.sortId
 }
 
@@ -2673,8 +2682,10 @@ function heapResift(heap: Array<PrefetchTask>, node: PrefetchTask): void {
   const index = node._heapIndex
   if (index === -1) return
   if (index > 0 && compareQueuePriority(heap[(index - 1) >>> 1], node) > 0) {
+    // The parent is larger. Sift up.
     heapSiftUp(heap, node, index)
   } else {
+    // The parent is smaller (or equal), or node is at root. Sift down.
     heapSiftDown(heap, node, index)
   }
 }
@@ -2687,7 +2698,9 @@ function heapSiftUp(
   while (index > 0) {
     const parentIndex = (index - 1) >>> 1
     const parent = heap[parentIndex]
+    // The parent is smaller (or equal). Exit.
     if (compareQueuePriority(parent, node) <= 0) return
+    // The parent is larger. Swap positions.
     heap[parentIndex] = node
     node._heapIndex = parentIndex
     heap[index] = parent
@@ -2704,6 +2717,7 @@ function heapSiftDown(
   const length = heap.length
   const halfLength = length >>> 1
   while (index < halfLength) {
+    // Pick the smaller of the left and right children.
     let bestIndex = (index << 1) + 1
     const rightIndex = bestIndex + 1
     if (
@@ -2713,6 +2727,7 @@ function heapSiftDown(
       bestIndex = rightIndex
     }
     const best = heap[bestIndex]
+    // Neither child is smaller. Exit.
     if (compareQueuePriority(best, node) >= 0) return
     heap[index] = best
     best._heapIndex = index

@@ -114,6 +114,10 @@ export function decodeVaryParams(
   return createVaryParams(total)
 }
 
+/**
+ * Wraps an already-known set as a vary params source. Shaped like a settled
+ * Flight promise so readVaryParams can read it off the thenable's status.
+ */
 export function createVaryParams(total: Set<VaryParamId>): VaryParams {
   return {
     status: 'fulfilled',

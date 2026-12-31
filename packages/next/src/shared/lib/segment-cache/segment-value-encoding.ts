@@ -1,5 +1,6 @@
 import type { Segment as FlightRouterStateSegment } from '../app-router-types'
 
+// TypeScript trick to simulate opaque types, like in Flow.
 type Opaque<K, T> = T & { __brand: K }
 
 export type SegmentRequestKeyPart = Opaque<'SegmentRequestKeyPart', string>
@@ -12,6 +13,11 @@ export function createSegmentRequestKeyPart(
   segment: FlightRouterStateSegment
 ): SegmentRequestKeyPart {
   if (typeof segment === 'string') {
+    // Since this is not a dynamic segment, it's fully encoded. It does not
+    // need to be "hydrated" with a param value.
+    // TODO: FlightRouterState encodes Not Found routes as "/_not-found".
+    // But params typically don't include the leading slash. We should use
+    // a different encoding to avoid this special case.
     return (
       segment === '/_not-found'
         ? '_not-found'
@@ -27,6 +33,14 @@ export function appendSegmentRequestKeyPart(
   parallelRouteKey: string,
   childRequestKeyPart: SegmentRequestKeyPart
 ): SegmentRequestKey {
+  // Aside from being filesystem safe, segment keys are also designed so that
+  // each segment and parallel route creates its own subdirectory. Roughly in
+  // the same shape as the source app directory. This is mostly just for easier
+  // debugging (you can open up the build folder and navigate the output); if
+  // we wanted to do we could just use a flat structure.
+
+  // Omit the parallel route key for children, since this is the most
+  // common case. Saves some bytes (and it's what the app directory does).
   const slotKey =
     parallelRouteKey === 'children'
       ? childRequestKeyPart
@@ -34,12 +48,24 @@ export function appendSegmentRequestKeyPart(
   return `${parentRequestKey}/${slotKey}` as SegmentRequestKey
 }
 
+// Matches the most common characters found in a route param (`[a-zA-Z0-9\-_@]+`).
+// It excludes anything that might not be cross-platform filesystem compatible,
+// like `|`. It does not need to be precise because the fallback is to
+// base64url-encode the whole parameter, which is fine; we just don't do it by
+// default for compactness, and for easier debugging.
 let utf8Encoder: TextEncoder | undefined
 
 function encodeToFilesystemAndURLSafeString(value: string) {
   if (/^[a-zA-Z0-9\-_@]+$/.test(value)) {
     return value
   }
+  // If there are any unsafe characters, base64url-encode the entire value.
+  // Latin-1 strings (code points <= 0xFF) go straight to `btoa` with a single
+  // `!` prefix, preserving exact base output and byte length (avoiding UTF-8
+  // expansion hitting filesystem name limits on long Latin-1 segments).
+  // Strings containing non-Latin-1 characters (> 0xFF) are UTF-8 encoded first
+  // because `btoa` throws outside Latin-1, and use a `!!` prefix so they can
+  // never collide with any Latin-1 base64url output.
   const isLatin1 = !/[\u0100-\uffff]/.test(value)
   let binary = value
   if (!isLatin1) {
@@ -50,9 +76,9 @@ function encodeToFilesystemAndURLSafeString(value: string) {
     }
   }
   const base64url = btoa(binary)
-    .replace(/\+/g, '-')
-    .replace(/\//g, '_')
-    .replace(/=+$/, '')
+    .replace(/\+/g, '-') // Replace '+' with '-'
+    .replace(/\//g, '_') // Replace '/' with '_'
+    .replace(/=+$/, '') // Remove trailing '='
   return (isLatin1 ? '!' : '!!') + base64url
 }
 

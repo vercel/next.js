@@ -12,6 +12,12 @@ export function getRenderedSearch(query: ParsedUrlQuery): string {
       pairs.push(`${encKey}=${encodeURIComponent(String(v))}`)
     }
   }
+  // The result should match the format of a web URL's `search` property, since
+  // this is the format that's stored in the App Router state.
+  // TODO: We're a bit inconsistent about this. The x-nextjs-rewritten-query
+  // header omits the leading question mark. Should refactor to always do
+  // that instead.
+  // If the search string is empty, return an empty string; otherwise prepend '?'.
   return pairs.length ? '?' + pairs.join('&') : ''
 }
 
