@@ -10,7 +10,7 @@ function AppError() {
         <style dangerouslySetInnerHTML={{ __html: errorThemeCss }} />
       </head>
       <body>
-        <div className="ne">
+        <div className="next-error-container">
           <div>
             <WarningIcon />
             <h1>This page couldn&#x2019;t load</h1>
