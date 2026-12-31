@@ -55,6 +55,24 @@ describe('app-dir - esm js extension', () => {
     expect(leaked.attr('data-leaked-client-navigation')).toBe('')
   })
 
+  it('should resolve next/navigation.js to the react-server entry in the react-server layer', async () => {
+    const $ = await next.render$('/app/api-exports')
+    const leaked = $('[data-leaked-client-navigation-ext]')
+
+    expect(leaked.length).toBe(1)
+    expect(leaked.attr('data-leaked-client-navigation-ext')).toBe('')
+  })
+
+  it('should support notFound() from next/navigation in a route handler', async () => {
+    const res = await next.fetch('/app/route-not-found')
+    expect(res.status).toBe(404)
+  })
+
+  it('should support notFound() from next/navigation.js in a route handler', async () => {
+    const res = await next.fetch('/app/route-not-found-ext')
+    expect(res.status).toBe(404)
+  })
+
   it('should preserve Pages Router API exports for ESM and CommonJS imports', async () => {
     const shapes = await getApiExportShapes('/api-exports')
 
