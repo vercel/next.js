@@ -682,9 +682,11 @@ program
   2. Fix what it finds. Each finding prints the command that checks it again.
   3. See what a click on a link to the page shows before its data is there:
      next experimental-check instant /dashboard --from /
-  4. Use the app in a browser, or run its end-to-end tests: clicks, forms, flows
+  4. Check the caching: what a second visit to the page fetches again.
+     next experimental-check requests /dashboard
+  5. Use the app in a browser, or run its end-to-end tests: clicks, forms, flows
      across pages, and whether a change shows everywhere it should.
-  5. Build once, when you are done. Only a production build shows links prefetching
+  6. Build once, when you are done. Only a production build shows links prefetching
      as it happens, and load times. What a link prefetches is in step 3.`
   )
   .argument(

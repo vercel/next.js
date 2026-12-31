@@ -2303,6 +2303,15 @@ function printResult(
       )}`
     )
   }
+  const fetching = opened.filter((r) => r.requests && r.requests.fetches.length)
+  if (only === undefined && fetching.length > 0) {
+    left.push(
+      `${bold('Check the caching')}: what a second visit fetches again. Run: ${command(
+        'requests',
+        fetching.slice(0, ROUTES_SHOWN).map((r) => r.path ?? r.route)
+      )}`
+    )
+  }
   if (left.length > 0) {
     // What the browser was used for, so that it is neither scripted again nor
     // taken for a try of the app.
