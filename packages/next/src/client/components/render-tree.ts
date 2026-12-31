@@ -189,6 +189,7 @@ export function createInitialRenderTreeForHydration(
     scrollRef: null,
   }
   const parentNeedsDynamicRequest = false
+  const parentRefreshState = null
   const restrictToShell = false
   const preparedAt = null
   // Hydration is bound to the shared map.
@@ -199,6 +200,7 @@ export function createInitialRenderTreeForHydration(
     FreshnessPolicy.Hydration,
     seedDynamicStaleAt,
     parentNeedsDynamicRequest,
+    parentRefreshState,
     accumulation,
     map,
     restrictToShell,
@@ -210,6 +212,7 @@ export function createInitialRenderTreeForHydration(
     FreshnessPolicy.Hydration,
     seedDynamicStaleAt,
     parentNeedsDynamicRequest,
+    parentRefreshState,
     accumulation,
     map,
     restrictToShell,
@@ -403,6 +406,7 @@ function updateRenderTreeOnNavigation(
       freshness,
       seedDynamicStaleAt,
       parentNeedsDynamicRequest,
+      parentRefreshState,
       accumulation,
       map,
       restrictToShell,
@@ -768,6 +772,7 @@ function createRenderTreeOnNavigation(
   freshness: FreshnessPolicy,
   seedDynamicStaleAt: number,
   parentNeedsDynamicRequest: boolean,
+  parentRefreshState: RefreshState | null,
   accumulation: NavigationRequestAccumulation,
   map: CacheMap<SegmentCacheEntry>,
   // Instant Navigation Testing API only — restricts segment reads to shell
@@ -780,7 +785,7 @@ function createRenderTreeOnNavigation(
   // Same traversal as updateRenderTreeOnNavigation, but simpler. We switch to this
   // path once we reach the part of the tree that was not in the previous route.
   // We don't need to diff against the old tree, we just need to create a new
-  // one. We also don't need to worry about any refresh-related logic.
+  // one.
   //
   // For the most part, this is a subset of updateRenderTreeOnNavigation, so any
   // change that happens in this function likely needs to be applied to that
@@ -806,6 +811,21 @@ function createRenderTreeOnNavigation(
 
   accumulateScrollRef(freshness, newRenderTree.data, accumulation)
 
+  // During a history traversal across a layout boundary, the restored route
+  // tree may contain inactive parallel route slots that carry a refreshState
+  // from an earlier route. Propagate and accumulate their refresh URLs just
+  // like updateRenderTreeOnNavigation so spawnDynamicRequests fetches them.
+  const maybeRefreshState = newRouteTree.refreshState
+  const refreshState =
+    maybeRefreshState !== undefined && maybeRefreshState !== null
+      ? maybeRefreshState
+      : parentRefreshState
+  newRenderTree.refreshState = refreshState
+
+  if (needsDynamicRequest && refreshState !== null) {
+    accumulateRefreshUrl(accumulation, refreshState)
+  }
+
   let patchedRouterStateChildren: {
     [parallelRouteKey: string]: FlightRouterState
   } = {}
@@ -827,6 +847,7 @@ function createRenderTreeOnNavigation(
         freshness,
         seedDynamicStaleAt,
         parentNeedsDynamicRequest || needsDynamicRequest,
+        refreshState,
         accumulation,
         map,
         restrictToShell,
@@ -849,9 +870,6 @@ function createRenderTreeOnNavigation(
     }
   }
 
-  // This route is not part of the current tree, so there's no reason to
-  // track the refresh URL.
-  const refreshState = null
   const newFlightRouterState = createRouterStateForSegment(
     newRouteTree,
     patchedRouterStateChildren,
