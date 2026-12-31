@@ -15,7 +15,12 @@ module.exports = function (task) {
     function* (
       file,
       serverOrClient,
-      { stripExtension, interopClientDefaultExport = false, esm = false } = {}
+      {
+        stripExtension,
+        interopClientDefaultExport = false,
+        esm = false,
+        dev = false,
+      } = {}
     ) {
       // Don't compile .d.ts
       if (
@@ -136,7 +141,11 @@ module.exports = function (task) {
         ...swcOptions,
       }
 
-      const source = inlineConstEnums(file.data.toString('utf-8'), fullFilePath)
+      const rawSource = file.data.toString('utf-8')
+      // Skip cross-file const enum inlining in Taskr watch mode (`dev: true`),
+      // since directory watchers rebuild independently and editing a shared
+      // `const enum` declaration would not recompile consumers in other directories.
+      const source = dev ? rawSource : inlineConstEnums(rawSource, fullFilePath)
       const output = yield transform(source, options)
       const ext = path.extname(file.base)
 
