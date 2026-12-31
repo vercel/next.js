@@ -1,4 +1,4 @@
-import type { ServerResponse } from 'node:http'
+import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { BaseNextRequest, BaseNextResponse } from './base-http'
 import { isNodeNextResponse } from './base-http/helpers'
 
@@ -134,15 +134,15 @@ function tryBuildFastRawHeaders(
   originalResponse?: ServerResponse,
   defaultVaryHeader?: string,
   checkNativeWriteHead = true,
-  expectedInternalCloseListeners = 0
+  expectedInternalCloseListeners = 0,
+  requireEmptyExistingHeaders = false
 ): string[] | undefined {
-  const rawHeaders: string[] = []
-  let existingValueIndex: Map<string, number> | undefined
-  let varyValueIndex = -1
-  let hasContentType = false
-
+  let existingNames: string[] | undefined
   if (originalResponse !== undefined) {
-    const existingNames = originalResponse.getHeaderNames()
+    existingNames = originalResponse.getHeaderNames()
+    if (requireEmptyExistingHeaders && existingNames.length > 0) {
+      return undefined
+    }
     // Instrumentation wrapping writeHead/end/setHeader/appendHeader, attaching
     // prefinish/finish/close listeners, or subscribing to http.server
     // diagnostics channels reads outgoing headers from `getHeader()` /
@@ -165,58 +165,99 @@ function tryBuildFastRawHeaders(
     ) {
       return undefined
     }
-    if (existingNames.length > 0) {
+    // Common case for NextResponse.json() / Response.json() with no custom
+    // headers and no preset Node headers: construct the flat array directly.
+    if (existingNames.length === 0 && headersInit === undefined) {
+      if (defaultVaryHeader !== undefined) {
+        if (defaultContentType) {
+          return contentLength !== undefined
+            ? [
+                'vary',
+                defaultVaryHeader,
+                'content-type',
+                defaultContentType,
+                'content-length',
+                String(contentLength),
+              ]
+            : ['vary', defaultVaryHeader, 'content-type', defaultContentType]
+        }
+        return contentLength !== undefined
+          ? ['vary', defaultVaryHeader, 'content-length', String(contentLength)]
+          : ['vary', defaultVaryHeader]
+      }
+      if (defaultContentType) {
+        return contentLength !== undefined
+          ? [
+              'content-type',
+              defaultContentType,
+              'content-length',
+              String(contentLength),
+            ]
+          : ['content-type', defaultContentType]
+      }
+      return contentLength !== undefined
+        ? ['content-length', String(contentLength)]
+        : []
+    }
+  }
+
+  const rawHeaders: string[] = []
+  let existingValueIndex: Map<string, number> | undefined
+  let varyValueIndex = -1
+  let hasContentType = false
+
+  if (
+    originalResponse !== undefined &&
+    existingNames !== undefined &&
+    existingNames.length > 0
+  ) {
+    if (defaultVaryHeader !== undefined && originalResponse.hasHeader('vary')) {
+      return undefined
+    }
+    for (let i = 0; i < existingNames.length; i++) {
+      const lower = existingNames[i].toLowerCase()
       if (
-        defaultVaryHeader !== undefined &&
-        originalResponse.hasHeader('vary')
+        lower === 'set-cookie' ||
+        lower === 'trailer' ||
+        FORBIDDEN_HEADERS.has(lower)
       ) {
         return undefined
       }
-      for (let i = 0; i < existingNames.length; i++) {
-        const lower = existingNames[i].toLowerCase()
+      const val = originalResponse.getHeader(lower)
+      let combined: string
+      if (typeof val === 'string') {
+        if (!isValidFastHeaderValue(val)) return undefined
+        combined = val
+      } else if (Array.isArray(val)) {
         if (
-          lower === 'set-cookie' ||
-          lower === 'trailer' ||
-          FORBIDDEN_HEADERS.has(lower)
+          val.length === 0 ||
+          !HEADERS_WITH_MULTIPLE_VALUES_ALLOWED.has(lower)
         ) {
           return undefined
         }
-        const val = originalResponse.getHeader(lower)
-        let combined: string
-        if (typeof val === 'string') {
-          if (!isValidFastHeaderValue(val)) return undefined
-          combined = val
-        } else if (Array.isArray(val)) {
-          if (
-            val.length === 0 ||
-            !HEADERS_WITH_MULTIPLE_VALUES_ALLOWED.has(lower)
-          ) {
+        let joined = ''
+        for (let j = 0; j < val.length; j++) {
+          const item = String(val[j])
+          if (item.length === 0 || !isValidFastHeaderValue(item)) {
             return undefined
           }
-          let joined = ''
-          for (let j = 0; j < val.length; j++) {
-            const item = String(val[j])
-            if (item.length === 0 || !isValidFastHeaderValue(item)) {
-              return undefined
-            }
-            joined = j === 0 ? item : `${joined}, ${item}`
-          }
-          combined = joined
-        } else if (typeof val === 'number') {
-          combined = String(val)
-        } else {
-          return undefined
+          joined = j === 0 ? item : `${joined}, ${item}`
         }
-        if (headersInit !== undefined) {
-          ;(existingValueIndex ??= new Map<string, number>()).set(
-            lower,
-            rawHeaders.length + 1
-          )
-        }
-        rawHeaders.push(lower, combined)
-        if (lower === 'content-type') {
-          hasContentType = true
-        }
+        combined = joined
+      } else if (typeof val === 'number') {
+        combined = String(val)
+      } else {
+        return undefined
+      }
+      if (headersInit !== undefined) {
+        ;(existingValueIndex ??= new Map<string, number>()).set(
+          lower,
+          rawHeaders.length + 1
+        )
+      }
+      rawHeaders.push(lower, combined)
+      if (lower === 'content-type') {
+        hasContentType = true
       }
     }
   }
@@ -359,6 +400,60 @@ function awaitResponseFinish(
   })
 }
 
+const COMPRESSION_THRESHOLD_BYTES = 1024
+
+function canSkipDeferredCompression(
+  fast: FastSendPayload,
+  byteLen: number
+): boolean {
+  if (
+    byteLen >= COMPRESSION_THRESHOLD_BYTES ||
+    fast.status === 204 ||
+    fast.status === 304 ||
+    fast.status === 101
+  ) {
+    return false
+  }
+  const ct = fast.defaultContentType
+  if (ct !== 'application/json' && ct !== 'text/plain;charset=UTF-8') {
+    return false
+  }
+  if (fast.headersInit !== undefined) {
+    for (const name in fast.headersInit) {
+      const lower = name.toLowerCase()
+      if (
+        lower === 'cache-control' ||
+        lower === 'content-encoding' ||
+        lower === 'content-type' ||
+        lower === 'vary'
+      ) {
+        return false
+      }
+    }
+  }
+  return true
+}
+
+let lastVaryWithoutAcceptEncoding: string | undefined
+let lastVaryWithAcceptEncoding = ''
+
+function appendVaryAcceptEncoding(vary: string | undefined): string {
+  if (vary === undefined || vary.length === 0) {
+    return 'Accept-Encoding'
+  }
+  if (vary === lastVaryWithoutAcceptEncoding) {
+    return lastVaryWithAcceptEncoding
+  }
+  const result = vary.toLowerCase().includes('accept-encoding')
+    ? vary
+    : `${vary}, Accept-Encoding`
+  lastVaryWithoutAcceptEncoding = vary
+  lastVaryWithAcceptEncoding = result
+  return result
+}
+
+type DeferredCompressionFn = (req: IncomingMessage, res: ServerResponse) => void
+
 /**
  * Attempts the single-writeHead + end() buffered fast path for unmaterialized
  * `FastResponse` / `NextResponse` payloads (including when `originalResponse`
@@ -375,7 +470,9 @@ function trySendFastBuffered(
   detached: boolean,
   guardTracingActive: boolean,
   defaultVaryHeader?: string,
-  expectedInternalCloseListeners = 0
+  expectedInternalCloseListeners = 0,
+  applyCompression?: DeferredCompressionFn,
+  skipTracingCheck = false
 ): typeof FAST_HANDLED | Promise<void> | undefined {
   if (
     fast.rawStream !== undefined ||
@@ -394,6 +491,14 @@ function trySendFastBuffered(
       : typeof rawBody === 'string'
         ? Buffer.byteLength(rawBody)
         : rawBody.byteLength
+  let effectiveVary = defaultVaryHeader
+  const hasDeferredCompression = applyCompression !== undefined
+  if (hasDeferredCompression) {
+    if (!canSkipDeferredCompression(fast, byteLen)) {
+      return undefined
+    }
+    effectiveVary = appendVaryAcceptEncoding(defaultVaryHeader)
+  }
   const rawHeaders = tryBuildFastRawHeaders(
     fast.headersInit,
     fast.defaultContentType,
@@ -401,9 +506,10 @@ function trySendFastBuffered(
       ? undefined
       : byteLen,
     originalResponse,
-    defaultVaryHeader,
+    effectiveVary,
     true,
-    expectedInternalCloseListeners
+    expectedInternalCloseListeners,
+    hasDeferredCompression
   )
   if (rawHeaders === undefined) {
     return undefined
@@ -416,7 +522,7 @@ function trySendFastBuffered(
     return FAST_HANDLED
   }
   fast.markUsed()
-  if (byteLen > 0) {
+  if (byteLen > 0 && !skipTracingCheck) {
     const tracer = getTracer()
     if (!guardTracingActive || tracer.isTracingActive()) {
       tracer.trace(
@@ -464,14 +570,21 @@ export function sendResponseSyncOrAsync(
   waitUntil?: Promise<unknown>,
   detached = false,
   defaultVaryHeader?: string,
-  expectedInternalCloseListeners = 0
+  expectedInternalCloseListeners = 0,
+  applyCompression?: DeferredCompressionFn,
+  skipTracingCheck = false
 ): void | Promise<void> {
   if (process.env.NEXT_RUNTIME !== 'edge' && isNodeNextResponse(res)) {
     const { originalResponse } = res
+    const originalRequest = (req as { originalRequest?: IncomingMessage })
+      .originalRequest
     let fast: FastSendPayload | undefined
     try {
       fast = response[NEXT_RESPONSE_FAST_SEND]?.()
     } catch (err) {
+      if (applyCompression !== undefined && originalRequest) {
+        applyCompression(originalRequest, originalResponse)
+      }
       if (defaultVaryHeader !== undefined && !originalResponse.headersSent) {
         res.appendHeader('vary', defaultVaryHeader)
       }
@@ -491,10 +604,24 @@ export function sendResponseSyncOrAsync(
         detached,
         true,
         defaultVaryHeader,
-        expectedInternalCloseListeners
+        expectedInternalCloseListeners,
+        applyCompression,
+        skipTracingCheck
       )
       if (bufferedResult === FAST_HANDLED) return
       if (bufferedResult !== undefined) return bufferedResult
+
+      if (applyCompression !== undefined && originalRequest) {
+        applyCompression(originalRequest, originalResponse)
+        return sendResponse(
+          req,
+          res,
+          response,
+          waitUntil,
+          defaultVaryHeader,
+          expectedInternalCloseListeners
+        )
+      }
 
       // Ultra-fast streaming path (new Response(readableStream, { headers }))
       if (
@@ -557,6 +684,17 @@ export function sendResponseSyncOrAsync(
           )
         }
       }
+    }
+  }
+  if (
+    applyCompression !== undefined &&
+    process.env.NEXT_RUNTIME !== 'edge' &&
+    isNodeNextResponse(res)
+  ) {
+    const originalRequest = (req as { originalRequest?: IncomingMessage })
+      .originalRequest
+    if (originalRequest) {
+      applyCompression(originalRequest, res.originalResponse)
     }
   }
   return sendResponse(

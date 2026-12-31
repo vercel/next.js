@@ -141,6 +141,9 @@ case "$SUITE" in
     export VERCEL_CI_NEED_GO=1
     # Go's race detector needs a C compiler to build.
     export VERCEL_CI_NEED_BUILD_TOOLS=1
+    if [ "$1" = "3/4" ] || [ "$1" = "4/4" ]; then
+      export VERCEL_CI_WARM_GO_CACHE=1
+    fi
     exec bash scripts/vercel-ci/run-chromium-ubuntu.sh "$NODE_VER" bash scripts/vercel-ci/run-switchyard-prod.sh "$1"
     ;;
   cache-components-dev)

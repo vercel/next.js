@@ -1,6 +1,6 @@
 'use client'
 
-import React from 'react'
+import type React from 'react'
 import { handleISRError } from '../handle-isr-error'
 import { errorStyles, errorThemeCss, WarningIcon } from './error-styles'
 

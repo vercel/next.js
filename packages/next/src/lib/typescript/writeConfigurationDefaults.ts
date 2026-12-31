@@ -237,6 +237,10 @@ export async function writeConfigurationDefaults(
     isFirstTimeSetup = true
   }
 
+  // Track whether the user explicitly set `strict: false` before we apply
+  // suggested defaults (which fill in `strict: false` when omitted).
+  const hasExplicitStrictFalse = userTsConfig.compilerOptions.strict === false
+
   const desiredCompilerOptions = getDesiredCompilerOptions(
     typescriptVersion,
     userTsConfig
@@ -376,11 +380,14 @@ export async function writeConfigurationDefaults(
       )
     }
 
-    // If `strict` is set to `false` and `strictNullChecks` is set to `false`,
-    // then set `strictNullChecks` to `true`.
+    // Only suggest `strictNullChecks: true` when `strict` was not explicitly
+    // disabled (`"strict": false`) and `strictNullChecks` is unset, so adding
+    // `app/` to an existing non-strict Pages project does not introduce
+    // unexpected null-check errors across legacy files.
     if (
       hasPagesDir &&
       hasAppDir &&
+      !hasExplicitStrictFalse &&
       !userTsConfig?.compilerOptions?.strict &&
       !('strictNullChecks' in userTsConfig?.compilerOptions)
     ) {

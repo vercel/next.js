@@ -75,6 +75,7 @@ use turbo_tasks_malloc::TurboMalloc;
 use turbo_unix_path::{get_relative_path_to, unix_to_sys};
 use turbopack_core::{
     PROJECT_FILESYSTEM_NAME, SOURCE_URL_PROTOCOL,
+    asset::Asset,
     issue::PlainIssue,
     output::{OutputAsset, OutputAssets},
     source_map::{SourceMap, Token},
@@ -1221,8 +1222,14 @@ pub struct NapiDebugBuildPaths {
 #[turbo_tasks::task_input]
 #[derive(Clone, Copy, Debug, Eq, Hash, OperationValue, PartialEq, Encode, Decode)]
 enum EntrypointsWritePhase {
+    /// The only phase of a build without deferred entries (`experimental.deferredEntries`). Writes
+    /// all endpoints and the build-wide assets, e.g. the server NFTs.
     All,
+    /// The first of two phases of a build with deferred entries, before `onBeforeDeferredEntries`
+    /// is called. Writes only the endpoints that aren't deferred, and no build-wide assets.
     NonDeferred,
+    /// The second of two phases of a build with deferred entries, after `onBeforeDeferredEntries`
+    /// was called. Writes the deferred endpoints and the build-wide assets.
     Deferred,
 }
 
@@ -1834,6 +1841,32 @@ async fn emit_all_output_assets_once_with_issues_operation(
     result
 }
 
+/// Starts tracing the server NFTs, so that this runs alongside chunking the endpoints instead of
+/// after it, when the assets are emitted.
+///
+/// The trace doesn't depend on the endpoints or on the whole-app module graph. It still waits for
+/// that graph, because everything else is blocked on it and the trace would compete with it for
+/// CPU time.
+///
+/// This doesn't wait for the trace to finish, so a slow trace doesn't delay emitting the other
+/// assets. Errors are reported when the assets are emitted, which reads the same tasks.
+async fn start_next_server_nft_early(
+    project: Vc<Project>,
+    write_phase: EntrypointsWritePhase,
+) -> Result<()> {
+    if write_phase == EntrypointsWritePhase::NonDeferred {
+        // The server NFTs are emitted in the deferred phase. Starting them here would make this
+        // phase, and so the `onBeforeDeferredEntries` callback, wait for them.
+        return Ok(());
+    }
+
+    project.whole_app_module_graphs().as_side_effect().await?;
+    for asset in next_server_nft_assets(project).await? {
+        let _ = asset.content();
+    }
+    Ok(())
+}
+
 #[turbo_tasks::function(operation)]
 async fn output_assets_operation(
     container: ResolvedVc<ProjectContainer>,
@@ -1866,10 +1899,12 @@ async fn output_assets_operation(
         .map(async |endpoint| endpoint.output().await?.output_assets.await)
         .try_join();
     // Start the whole-app style groups while the endpoints are being chunked, rather than when
-    // the first endpoint's CSS chunking asks for them.
-    let (endpoint_assets, ()) = futures_util::try_join!(
+    // the first endpoint's CSS chunking asks for them. Likewise for the server NFTs, which would
+    // otherwise only be traced when they are emitted.
+    let (endpoint_assets, (), ()) = futures_util::try_join!(
         endpoint_assets,
-        compute_whole_app_client_style_groups_early(project)
+        compute_whole_app_client_style_groups_early(project),
+        start_next_server_nft_early(project, write_phase)
     )?;
 
     let output_assets: FxIndexSet<ResolvedVc<Box<dyn OutputAsset>>> = endpoint_assets
