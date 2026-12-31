@@ -792,8 +792,9 @@ Checks:
              after what. When named, also what a second visit fetches again.
              Needs experimental.agentVerification or requestInsights in next.config.
 
-It opens pages and does not use them. Clicks, forms and flows across pages still need
-a browser or the app's end-to-end tests.
+The browser only loads pages, to catch errors and layout shifts, so that needs no
+script of your own. Clicks, forms and flows across pages still need a browser or the
+app's end-to-end tests.
 
 Examples:
   next experimental-check /dashboard
