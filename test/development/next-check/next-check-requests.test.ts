@@ -93,6 +93,10 @@ describe('next experimental-check requests', () => {
     expect(all.cliOutput).toMatch(
       /requests +3 fetches while it rendered, \d+\S* m?s\.\n/
     )
+    // What the check of everything leaves out is named at the end.
+    expect(all.cliOutput).toMatch(
+      /- Check the caching: .* Run: next experimental-check requests \/orders/
+    )
 
     const json = await next.runCommand([
       'experimental-check',
