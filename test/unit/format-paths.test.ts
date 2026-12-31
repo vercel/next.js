@@ -3,6 +3,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from 'node:fs'
@@ -34,7 +35,7 @@ describe('formatter path selection', () => {
   }
 
   beforeEach(() => {
-    cwd = mkdtempSync(join(tmpdir(), 'next-format-'))
+    cwd = realpathSync(mkdtempSync(join(tmpdir(), 'next-format-')))
     execFileSync('git', ['init', '-q'], { cwd })
     write('.oxfmtrc.jsonc', '{}')
   })
