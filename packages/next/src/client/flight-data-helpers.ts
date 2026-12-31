@@ -155,6 +155,7 @@ export function prepareFlightRouterStateForRequest(
   flightRouterState: FlightRouterState,
   isHmrRefresh?: boolean
 ): string {
+  // HMR requests need the complete, unmodified state for proper functionality
   return encodeURIComponent(
     JSON.stringify(
       isHmrRefresh

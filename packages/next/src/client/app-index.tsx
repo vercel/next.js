@@ -112,6 +112,7 @@ function nextServerDataCallback(seg: FlightSegment): void {
     if (tag === 1) {
       chunk = encoder.encode(seg[1])
     } else {
+      // Decode the base64 string back to binary data.
       const binaryString = atob(seg[1])
       chunk = new Uint8Array(binaryString.length)
       for (let i = 0; i < binaryString.length; i++) {
