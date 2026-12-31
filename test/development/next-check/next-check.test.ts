@@ -357,6 +357,48 @@ describe('next experimental-check', () => {
     expect(result.cliOutput).not.toContain('/blog/[slug],')
   })
 
+  it('says which route a path that the proxy rewrites renders', async () => {
+    const result = await next.runCommand([
+      'experimental-check',
+      'errors',
+      '/by-proxy/blog/hello',
+      '/by-proxy/throws',
+      '/by-proxy/absent',
+      '--json',
+    ])
+
+    const output = JSON.parse(
+      result.cliOutput.slice(result.cliOutput.indexOf('{'))
+    )
+    expect(output.otherErrors).toEqual([])
+    expect(output.otherRequests).toEqual([])
+    expect(output.routes).toEqual([
+      expect.objectContaining({
+        route: '/by-proxy/blog/hello',
+        outcome: 'passed',
+        servedBy: '/blog/[slug]',
+      }),
+      expect.objectContaining({
+        route: '/by-proxy/throws',
+        outcome: 'failed',
+        servedBy: '/throws',
+        errors: [
+          expect.objectContaining({ message: 'Thrown while rendering' }),
+        ],
+      }),
+      expect.objectContaining({
+        route: '/by-proxy/absent',
+        outcome: 'failed',
+        status: 404,
+        errors: [
+          expect.objectContaining({
+            message: 'The app has no page at this path.',
+          }),
+        ],
+      }),
+    ])
+  })
+
   it('checks a pattern with the path it generates now, not one it generated before', async () => {
     const page = 'app/blog/[slug]/page.tsx'
     const before = await next.runCommand([
