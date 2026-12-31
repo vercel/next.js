@@ -54,7 +54,7 @@ jobs:
       - name: Create Release Pull Request or Publish
         uses: changesets/action@8e7ff653316c02f4d48119ea3c54515d9625d65a # v2.2.0
         with:
-          publish-script: pnpm exec changeset publish
+          publish-script: node scripts/publish-adapter-vercel.js
           pr-title: 'chore(adapter-vercel): version packages'
           commit-message: 'chore(adapter-vercel): version packages'
           create-github-releases: false

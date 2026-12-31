@@ -381,7 +381,7 @@ describe('hosted Go route outputs', () => {
         pageExtensions: ['ts'],
         usesSrcDir: await usesSrcDirectory(projectDir),
       })
-    ).toBe('app/api/hello/route.ts')
+    ).toBe(path.join('app', 'api', 'hello', 'route.ts'))
   })
 
   it('normalizes home region preferences when no function override exists', async () => {

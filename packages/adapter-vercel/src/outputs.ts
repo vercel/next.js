@@ -18,6 +18,10 @@ import { getHandlerSource } from './node-handler'
 import type { VercelConfig } from './types'
 import { sha256 } from './utils'
 
+function relativePosixPath(from: string, to: string): string {
+  return path.relative(from, to).split(path.sep).join('/')
+}
+
 /**
  * Type guard to check if a prerender fallback has a filePath.
  * The fallback can be one of two types:
@@ -272,11 +276,13 @@ export async function handleStaticOutputs(
   )
 
   await fs.writeFile(
-    path.posix.join(
+    path.join(
       vercelOutputDir,
       'static',
       config.basePath || '',
-      '_next/static/not-found.txt'
+      '_next',
+      'static',
+      'not-found.txt'
     ),
     'Not Found'
   )
@@ -291,7 +297,7 @@ export async function handleStaticOutputs(
   }
   if (hasImmutableFiles) {
     await fs.writeFile(
-      path.posix.join(vercelOutputDir, 'immutable.json'),
+      path.join(vercelOutputDir, 'immutable.json'),
       JSON.stringify({ version: 1, hashes: immutableFiles })
     )
   }
@@ -508,7 +514,7 @@ export async function handleNodeOutputs(
   const fsSema = new Sema(16, { capacity: nodeOutputs.length })
   const ensureDir = createEnsureDir()
   const functionsDir = path.join(vercelOutputDir, 'functions')
-  const handlerRelativeDir = path.posix.relative(repoRoot, projectDir)
+  const handlerRelativeDir = relativePosixPath(repoRoot, projectDir)
 
   let pages404Output: undefined | FuncOutputs[0]
   let pagesErrorOutput: undefined | FuncOutputs[0]
@@ -532,7 +538,7 @@ export async function handleNodeOutputs(
     await writeDeterministicRoutesManifest(distDir)
 
   const routesManifestRelativePath = path.posix.join(
-    path.posix.relative(repoRoot, distDir),
+    relativePosixPath(repoRoot, distDir),
     'routes-manifest.json'
   )
   const envFiles = await getProjectEnvFiles(projectDir)
@@ -545,7 +551,7 @@ export async function handleNodeOutputs(
     // The hash must be keyed like the file map, or the file has no hash
     // whenever the project is not at the repo root.
     const envFileKey = path.posix.join(handlerRelativeDir, envFile)
-    envFilePathMap[envFileKey] = path.posix.relative(
+    envFilePathMap[envFileKey] = relativePosixPath(
       repoRoot,
       path.join(projectDir, envFile)
     )
@@ -563,12 +569,12 @@ export async function handleNodeOutputs(
     }
 
     const nextEnvLoaderPath = resolveNextEnvLoaderPath(projectDir)
-    envFilePathMap[path.posix.relative(repoRoot, nextEnvLoaderPath)] =
-      path.posix.relative(repoRoot, nextEnvLoaderPath)
-    envFileHashes[path.posix.relative(repoRoot, nextEnvLoaderPath)] = sha256(
+    const nextEnvLoaderRelPath = relativePosixPath(repoRoot, nextEnvLoaderPath)
+    envFilePathMap[nextEnvLoaderRelPath] = nextEnvLoaderRelPath
+    envFileHashes[nextEnvLoaderRelPath] = sha256(
       await fs.readFile(nextEnvLoaderPath)
     )
-    nextEnvLoaderPathRelativeToProjectDir = path.posix.relative(
+    nextEnvLoaderPathRelativeToProjectDir = relativePosixPath(
       projectDir,
       nextEnvLoaderPath
     )
@@ -578,7 +584,7 @@ export async function handleNodeOutputs(
 
   // the launcher is the same for every function so only generate it once
   const handlerSource = getHandlerSource({
-    projectRelativeDistDir: path.posix.relative(projectDir, distDir),
+    projectRelativeDistDir: relativePosixPath(projectDir, distDir),
     prerenderFallbackFalseMap,
     isMiddleware,
     nextConfig: config,
@@ -595,7 +601,7 @@ export async function handleNodeOutputs(
   const relativeToRepoRoot = (fsPath: string) => {
     let relPath = relativeToRepoRootCache.get(fsPath)
     if (relPath === undefined) {
-      relPath = path.posix.relative(repoRoot, fsPath)
+      relPath = relativePosixPath(repoRoot, fsPath)
       relativeToRepoRootCache.set(fsPath, relPath)
     }
     return relPath
@@ -617,8 +623,8 @@ export async function handleNodeOutputs(
       for (const [relPath, fsPath] of Object.entries(output.assets)) {
         files[relPath] = relativeToRepoRoot(fsPath)
       }
-      files[path.posix.relative(repoRoot, output.filePath)] =
-        path.posix.relative(repoRoot, output.filePath)
+      const outputFileRelPath = relativePosixPath(repoRoot, output.filePath)
+      files[outputFileRelPath] = outputFileRelPath
       if (hasProjectEnvFiles) {
         Object.assign(files, envFilePathMap)
         if (filesHashes) {
@@ -640,7 +646,7 @@ export async function handleNodeOutputs(
               filesHashes[relPath] = notFoundOutput.assetsHashes?.[relPath]
             }
           }
-          const relPath = path.posix.relative(repoRoot, notFoundOutput.filePath)
+          const relPath = relativePosixPath(repoRoot, notFoundOutput.filePath)
           files[relPath] = relPath
           if (filesHashes) {
             filesHashes[relPath] = notFoundOutput.assetsHashes?.[relPath]
@@ -648,7 +654,7 @@ export async function handleNodeOutputs(
         }
       }
 
-      files[routesManifestRelativePath] = path.posix.relative(
+      files[routesManifestRelativePath] = relativePosixPath(
         repoRoot,
         routesManifestPath
       )
@@ -943,7 +949,7 @@ export async function handlePrerenderOutputs(
             initialStatus: output.fallback?.initialStatus,
 
             fallback: prerenderFallbackPath
-              ? path.posix.relative(
+              ? relativePosixPath(
                   path.dirname(prerenderConfigPath),
                   prerenderFallbackPath
                 )
@@ -1014,7 +1020,7 @@ export async function handleEdgeOutputs(
   const fsSema = new Sema(16, { capacity: edgeOutputs.length })
   const ensureDir = createEnsureDir()
   const functionsDir = path.join(vercelOutputDir, 'functions')
-  const handlerRelativeDir = path.posix.relative(repoRoot, projectDir)
+  const handlerRelativeDir = relativePosixPath(repoRoot, projectDir)
 
   await Promise.all(
     edgeOutputs.map(async (output) => {
@@ -1032,9 +1038,9 @@ export async function handleEdgeOutputs(
 
       for (const [relPath, fsPath] of Object.entries(output.assets)) {
         if (jsRegex.test(fsPath)) {
-          files[relPath] = path.posix.relative(repoRoot, fsPath)
+          files[relPath] = relativePosixPath(repoRoot, fsPath)
         } else {
-          files[`assets/${relPath}`] = path.posix.relative(repoRoot, fsPath)
+          files[`assets/${relPath}`] = relativePosixPath(repoRoot, fsPath)
           nonJsAssetFiles.push({
             name: relPath,
             path: `assets/${relPath}`,
@@ -1042,18 +1048,20 @@ export async function handleEdgeOutputs(
         }
       }
       for (const [name, fsPath] of Object.entries(output.wasmAssets || {})) {
-        files[`wasm/${name}.wasm`] = path.posix.relative(repoRoot, fsPath)
+        files[`wasm/${name}.wasm`] = relativePosixPath(repoRoot, fsPath)
       }
-      files[path.posix.relative(projectDir, output.filePath)] =
-        path.posix.relative(repoRoot, output.filePath)
+      files[relativePosixPath(projectDir, output.filePath)] = relativePosixPath(
+        repoRoot,
+        output.filePath
+      )
 
       // Get file paths for the edge function source generation
 
       const filePaths = [
         ...Object.values(output.assets)
-          .map((item) => path.posix.relative(projectDir, item))
+          .map((item) => relativePosixPath(projectDir, item))
           .filter((item) => jsRegex.test(item)),
-        path.posix.relative(projectDir, output.filePath),
+        relativePosixPath(projectDir, output.filePath),
       ]
 
       // Create Next.js parameters for the edge function
