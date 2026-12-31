@@ -303,6 +303,10 @@ When the boundary shows its fallback, React reveals the component with its next 
 
 To keep the current UI on screen instead of a fallback, set neither option and render the component from a [transition](https://react.dev/reference/react/useTransition). See [Loading on interaction](/docs/app/guides/lazy-loading#loading-on-interaction).
 
+### Server Components
+
+Call `dynamic()` in a [Client Component](/docs/app/api-reference/directives/use-client) to split the component's code from the route. In a Server Component, `dynamic()` does not split the code of Client Components, whether it imports one directly or imports a Server Component that renders one. See [Lazy loading from a Server Component](/docs/app/guides/lazy-loading#lazy-loading-from-a-server-component).
+
 ### Prerendering
 
 With the default options, Next.js prerenders the component into the HTML and preloads its JavaScript, so the browser starts the download before hydration. `React.lazy` without `next/dynamic` does not add the preload.
@@ -360,6 +364,8 @@ export function Hello() {
 ```
 
 ```tsx filename="app/page.tsx" switcher
+'use client'
+
 import dynamic from 'next/dynamic'
 
 const Hello = dynamic(() =>
@@ -368,6 +374,8 @@ const Hello = dynamic(() =>
 ```
 
 ```jsx filename="app/page.js" switcher
+'use client'
+
 import dynamic from 'next/dynamic'
 
 const Hello = dynamic(() =>
