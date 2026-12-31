@@ -102,7 +102,7 @@ async function getTraceId() {
 
 #### Alternative: `await connection()`
 
-Use [`await connection()`](/docs/app/api-reference/functions/connection) to wait for an incoming request under the same parent `<Suspense>` boundary.
+Use [`await connection()`](/docs/app/api-reference/functions/connection) under the same parent `<Suspense>` boundary when the read must never be cached. It throws if the component ends up inside `"use cache"`, where `io()` resolves immediately and the value is cached.
 
 ```jsx filename="app/dashboard/request-trace.js"
 import { connection } from 'next/server'

@@ -353,7 +353,7 @@ export default function Page() {
 }
 ```
 
-If the code must wait for a real user request, use [`connection()`](/docs/app/api-reference/functions/connection) instead. See [how `io()` differs from `connection()`](/docs/app/api-reference/functions/io#how-io-differs-from-connection).
+If the code must never be cached, use [`connection()`](/docs/app/api-reference/functions/connection) instead. It throws when called inside `use cache`, where `io()` resolves immediately and the value is cached. See [how `io()` differs from `connection()`](/docs/app/api-reference/functions/io#how-io-differs-from-connection).
 
 Alternatively, you can **cache the result** so all users see the same value until revalidation:
 
@@ -415,7 +415,7 @@ export default async function Page() {
 }
 ```
 
-> **Good to know:** This includes queries to embedded databases with synchronous APIs, such as `better-sqlite3` or Node.js's built-in [`node:sqlite`](https://nodejs.org/api/sqlite.html). If you need per-request data from a synchronous source, call [`await io()`](/docs/app/api-reference/functions/io) before the query, or [`connection()`](/docs/app/api-reference/functions/connection) if the query must wait for a real user request.
+> **Good to know:** This includes queries to embedded databases with synchronous APIs, such as `better-sqlite3` or Node.js's built-in [`node:sqlite`](https://nodejs.org/api/sqlite.html). If you need per-request data from a synchronous source, call [`await io()`](/docs/app/api-reference/functions/io) before the query, or [`connection()`](/docs/app/api-reference/functions/connection) if the query must never be cached.
 
 Some asynchronous APIs read local resources that don't depend on the incoming request, such as fonts or configuration files. When those resources are expected to be the same for every request, read them once at module scope instead of during rendering
 
