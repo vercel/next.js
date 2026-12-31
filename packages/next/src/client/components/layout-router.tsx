@@ -129,7 +129,9 @@ function isRenderedHashTarget(el: Element): boolean {
 
 function findRendered(list: NodeListOf<Element>): Element | null {
   for (let i = 0; i < list.length; i++) {
-    if (isRenderedHashTarget(list[i])) return list[i]
+    if (isRenderedHashTarget(list[i])) {
+      return list[i]
+    }
   }
   return null
 }
@@ -142,7 +144,9 @@ function findRendered(list: NodeListOf<Element>): Element | null {
  */
 function getHashFragmentDomNode(hashFragment: string): Element | null {
   // If the hash fragment is `top` the page has to scroll to the top of the page.
-  if (hashFragment === 'top') return document.body
+  if (hashFragment === 'top') {
+    return document.body
+  }
 
   // If the hash fragment is an id, scroll to the first rendered element with
   // that id. Start with the O(1) getElementById fast path; only fall back to
@@ -150,11 +154,15 @@ function getHashFragmentDomNode(hashFragment: string): Element | null {
   // segment inside a hidden <Activity> that shares the same id).
   const byId = document.getElementById(hashFragment)
   if (byId !== null) {
-    if (isRenderedHashTarget(byId)) return byId
+    if (isRenderedHashTarget(byId)) {
+      return byId
+    }
     const found = findRendered(
       document.querySelectorAll(`#${CSS.escape(hashFragment)}`)
     )
-    if (found) return found
+    if (found) {
+      return found
+    }
   }
 
   // If the hash fragment is a name, scroll to the first rendered element with

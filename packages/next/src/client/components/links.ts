@@ -11,6 +11,7 @@ import {
   isPrefetchTaskDirty,
 } from './segment-cache/scheduler'
 import { startTransition } from 'react'
+import { reportGlobalError } from '../react-client-callbacks/report-global-error'
 
 type LinkElement = HTMLAnchorElement | SVGAElement
 
@@ -132,7 +133,9 @@ function observeVisibility(element: Element, instance: PrefetchableInstance) {
 }
 
 function coercePrefetchableUrl(href: string): URL | null {
-  if (typeof window === 'undefined') return null
+  if (typeof window === 'undefined') {
+    return null
+  }
   const { createPrefetchURL } =
     // TODO(browser-variant): migrate to a .ts/.browser.ts split so the browser bundle drops the server branch; see scripts/generate-browser-variant-aliases.mjs
     // ast-grep-ignore: no-typeof-window-require
@@ -146,7 +149,7 @@ function coercePrefetchableUrl(href: string): URL | null {
     // TODO: Consider removing the throw from the inner function, or change it
     // to reportError. Or maybe the error isn't even necessary for automatic
     // prefetches, just navigations.
-    reportError(
+    reportGlobalError(
       `Cannot prefetch '${href}' because it cannot be converted to a URL.`
     )
     return null
@@ -250,7 +253,9 @@ export function onLinkVisibilityChanged(element: Element, isVisible: boolean) {
   }
 
   const instance = prefetchable.get(element)
-  if (instance === undefined) return
+  if (instance === undefined) {
+    return
+  }
 
   instance.isVisible = isVisible
   prefetchableAndVisible[isVisible ? 'add' : 'delete'](instance)
@@ -262,7 +267,9 @@ export function onNavigationIntent(
   unstable_upgradeToDynamicPrefetch: boolean
 ) {
   const instance = prefetchable.get(element)
-  if (instance === undefined) return
+  if (instance === undefined) {
+    return
+  }
   // Prefetch the link on hover/touchstart.
   if (
     process.env.__NEXT_DYNAMIC_ON_HOVER &&

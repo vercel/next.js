@@ -27,7 +27,9 @@ function HandleRedirect({
   const router = useContext(AppRouterContext)
 
   useEffect(() => {
-    if (!router) return
+    if (!router) {
+      return
+    }
     startTransition(() => {
       router[redirectType === 'push' ? 'push' : 'replace'](redirect, {})
       reset()

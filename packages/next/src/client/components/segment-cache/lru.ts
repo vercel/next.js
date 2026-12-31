@@ -13,8 +13,10 @@ let lruSize = 0
 const maxLruSize = 50 * 1024 * 1024 // 50 MB
 
 export function lruPut(node: UnknownMapEntry) {
-  // Already at the head
-  if (head === node) return
+  if (head === node) {
+    // Already at the head
+    return
+  }
 
   const { prev, next } = node
   if (next === null || prev === null) {
@@ -23,7 +25,9 @@ export function lruPut(node: UnknownMapEntry) {
     // Whenever we add an entry, check if we've exceeded the max size. We don't
     // evict entries immediately; ping the prefetch scheduler so it runs
     // cleanup() once queued tasks and in-progress requests finish.
-    if (lruSize > maxLruSize) pingPrefetchScheduler()
+    if (lruSize > maxLruSize) {
+      pingPrefetchScheduler()
+    }
   } else {
     // This is a move. Remove from its current position.
     prev.next = next
@@ -39,7 +43,9 @@ export function lruPut(node: UnknownMapEntry) {
     const tail = head.prev
     node.prev = tail
     // In practice, this is never null, but that isn't encoded in the type
-    if (tail !== null) tail.next = node
+    if (tail !== null) {
+      tail.next = node
+    }
     node.next = head
     head.prev = node
   }
@@ -54,14 +60,18 @@ export function updateLruSize(node: UnknownMapEntry, newNodeSize: number) {
   if (node.next !== null) {
     // Update the total LRU size and schedule cleanup if over budget.
     lruSize += diff
-    if (lruSize > maxLruSize) pingPrefetchScheduler()
+    if (lruSize > maxLruSize) {
+      pingPrefetchScheduler()
+    }
   }
 }
 
 export function deleteFromLru(deleted: UnknownMapEntry) {
   const { prev, next } = deleted
-  // Already deleted
-  if (next === null || prev === null) return
+  if (next === null || prev === null) {
+    // Already deleted
+    return
+  }
 
   lruSize -= deleted.size
   deleted.next = deleted.prev = null
@@ -71,14 +81,18 @@ export function deleteFromLru(deleted: UnknownMapEntry) {
     // This was the last entry
     head = null
   } else {
-    if (head === deleted) head = next
+    if (head === deleted) {
+      head = next
+    }
     prev.next = next
     next.prev = prev
   }
 }
 
 export function cleanup() {
-  if (lruSize <= maxLruSize) return
+  if (lruSize <= maxLruSize) {
+    return
+  }
 
   // Evict entries until we're at 90% capacity. We can assume this won't
   // infinite loop because even if `maxLruSize` were 0, eventually
@@ -88,6 +102,8 @@ export function cleanup() {
     const tail = head.prev
     // In practice, this is never null, but that isn't encoded in the type.
     // Delete the entry from the map. In turn, this will remove it from the LRU.
-    if (tail !== null) deleteMapEntry(tail)
+    if (tail !== null) {
+      deleteMapEntry(tail)
+    }
   }
 }
