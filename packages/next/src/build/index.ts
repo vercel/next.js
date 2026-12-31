@@ -5382,9 +5382,12 @@ export default async function build(
 
       // An agent that tests each change on the production server pays for a
       // build per edit. Said here because this is where that loop passes.
+      // An interactive terminal is taken as a person's, even when the
+      // environment looks like an agent's.
       if (
         config.experimental.agentVerification === true &&
         !ciEnvironment.isCI &&
+        !process.stdout.isTTY &&
         (await getAgentName()) !== null
       ) {
         console.log(
