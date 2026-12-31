@@ -11,6 +11,8 @@ describe('agent build reminder without experimental.agentVerification', () => {
     const { cliOutput } = await next.build({
       env: { AI_AGENT: 'test', CI: '', GITHUB_ACTIONS: '' },
     })
-    expect(cliOutput).not.toContain('A build does not show hydration errors')
+    expect(cliOutput).not.toContain(
+      "Still editing? Don't rebuild the whole app."
+    )
   })
 })
