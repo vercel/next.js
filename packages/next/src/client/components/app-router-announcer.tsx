@@ -7,7 +7,9 @@ const ANNOUNCER_TYPE = 'next-route-announcer'
 function getAnnouncerNode() {
   const existing = document.getElementsByName(ANNOUNCER_TYPE)[0]?.shadowRoot
     ?.childNodes[0] as HTMLElement | undefined
-  if (existing) return existing
+  if (existing) {
+    return existing
+  }
 
   const container = document.createElement(ANNOUNCER_TYPE)
   container.style.cssText = 'position:absolute'

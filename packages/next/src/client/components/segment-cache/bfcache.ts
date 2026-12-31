@@ -83,7 +83,9 @@ export function writeToBFCache(
   cacheNode: CacheNode,
   dynamicStaleAt: number
 ): void {
-  if (typeof window === 'undefined') return
+  if (typeof window === 'undefined') {
+    return
+  }
 
   setInCacheMap(
     bfcacheMap,

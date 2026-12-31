@@ -2650,7 +2650,9 @@ function heapPeek(heap: Array<PrefetchTask>): PrefetchTask | null {
 }
 
 function heapPop(heap: Array<PrefetchTask>): PrefetchTask | null {
-  if (heap.length === 0) return null
+  if (heap.length === 0) {
+    return null
+  }
   const first = heap[0]
   heapDelete(heap, first)
   return first
@@ -2658,7 +2660,9 @@ function heapPop(heap: Array<PrefetchTask>): PrefetchTask | null {
 
 function heapDelete(heap: Array<PrefetchTask>, node: PrefetchTask): void {
   const index = node._heapIndex
-  if (index === -1) return
+  if (index === -1) {
+    return
+  }
   node._heapIndex = -1
   if (heap.length !== 0) {
     const last = heap.pop() as PrefetchTask
@@ -2672,7 +2676,9 @@ function heapDelete(heap: Array<PrefetchTask>, node: PrefetchTask): void {
 
 function heapResift(heap: Array<PrefetchTask>, node: PrefetchTask): void {
   const index = node._heapIndex
-  if (index === -1) return
+  if (index === -1) {
+    return
+  }
   if (index > 0 && compareQueuePriority(heap[(index - 1) >>> 1], node) > 0) {
     // The parent is larger. Sift up.
     heapSiftUp(heap, node, index)
@@ -2690,8 +2696,10 @@ function heapSiftUp(
   while (index > 0) {
     const parentIndex = (index - 1) >>> 1
     const parent = heap[parentIndex]
-    // The parent is smaller (or equal). Exit.
-    if (compareQueuePriority(parent, node) <= 0) return
+    if (compareQueuePriority(parent, node) <= 0) {
+      // The parent is smaller (or equal). Exit.
+      return
+    }
     // The parent is larger. Swap positions.
     heap[parentIndex] = node
     node._heapIndex = parentIndex
@@ -2719,8 +2727,10 @@ function heapSiftDown(
       bestIndex = rightIndex
     }
     const best = heap[bestIndex]
-    // Neither child is smaller. Exit.
-    if (compareQueuePriority(best, node) >= 0) return
+    if (compareQueuePriority(best, node) >= 0) {
+      // Neither child is smaller. Exit.
+      return
+    }
     heap[index] = best
     best._heapIndex = index
     heap[bestIndex] = node

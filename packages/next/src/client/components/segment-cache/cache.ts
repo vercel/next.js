@@ -119,6 +119,7 @@ import {
   readFulfilledStaleTimeSeconds,
 } from './decode-server-response'
 import { getNavigationBuildId } from '../../navigation-build-id'
+import { reportGlobalError } from '../../react-client-callbacks/report-global-error'
 import { NEXT_NAV_DEPLOYMENT_ID_HEADER } from '../app-router-headers'
 
 export {
@@ -477,7 +478,7 @@ function notifyInvalidationListener(task: PrefetchTask): void {
     try {
       onInvalidate()
     } catch (error) {
-      reportError(error)
+      reportGlobalError(error)
     }
   }
 }
@@ -2090,7 +2091,9 @@ async function fetchAndWritePerSegmentPrefetchResponse(
       ? readFulfilledValue(serverResponse.a, undefined)
       : undefined
   const decodePrefix = async (len: number | undefined) => {
-    if (len === undefined) return null
+    if (len === undefined) {
+      return null
+    }
     try {
       return await decodeBufferedResponse<PrefetchFlightResponse>(
         buffer.subarray(0, len),

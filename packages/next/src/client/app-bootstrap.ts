@@ -34,7 +34,9 @@ async function loadScriptsInSequence(
       for (const [src, props] of scripts) {
         await new Promise<void>((resolve, reject) => {
           const el = document.createElement('script')
-          if (props) setAttributesFromProps(el, props)
+          if (props) {
+            setAttributesFromProps(el, props)
+          }
           if (src) {
             el.src = src
             el.onload = () => resolve()
