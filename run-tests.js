@@ -7,6 +7,7 @@ const fs = require('fs')
 const fsp = require('fs/promises')
 const { createClient } = require('@vercel/kv')
 const { promisify } = require('util')
+const { createHash } = require('node:crypto')
 const { gunzipSync } = require('node:zlib')
 const { Sema } = require('async-sema')
 const { spawn, exec: execOrig } = require('child_process')
@@ -19,6 +20,10 @@ const core = require('@actions/core')
 const { getTestFilter } = require('./test/get-test-filter')
 const { buildTestReport } = require('./scripts/test-report')
 const { passedTestKey, TestProfile } = require('./test/lib/test-result-cache')
+const {
+  getCheckpointKey,
+  TestCheckpoints,
+} = require('./test/lib/test-checkpoints')
 const { resolveWorkerCpuPlan } = require('./test/lib/test-worker-affinity')
 
 const { getDefaultTestDependencies } = require('./test/lib/default-test-deps')
@@ -818,11 +823,24 @@ async function main() {
     process.env.NEXT_TEST_MODE
   )
 
+  // Vercel CI suites opt in to resuming from checkpoints. Leave out runs whose
+  // purpose is something other than finding out whether each file passes.
+  const useCheckpoints = !!(
+    process.env.NEXT_TEST_CHECKPOINTS &&
+    process.env.NEXT_TEST_PASSED_FILE &&
+    process.env.TURBO_HASH &&
+    !process.env.NEXT_TEST_EMIT_ALL_OUTPUT &&
+    !externalTestsFilter &&
+    !options.dry &&
+    !options.printTests &&
+    !options.writeTimings
+  )
   const profile = new TestProfile({
     group: String(options.group || ''),
     type: String(options.type || ''),
     testPattern: String(options.testPattern || ''),
     runCount: options.runCount,
+    useCheckpoints,
   })
   profile.log()
 
@@ -1131,6 +1149,45 @@ ${ENDGROUP}`)
 
   if (options.printTests || tests.length === 0) {
     await cleanUpAndExit(0)
+  }
+
+  /** @type {InstanceType<typeof TestCheckpoints> | undefined} */
+  let checkpoints
+  if (useCheckpoints && profile.cachingEnabled) {
+    checkpoints = new TestCheckpoints({
+      repoDir: __dirname,
+      key: getCheckpointKey(
+        /** @type {string} */ (process.env.TURBO_HASH),
+        profile.entries
+      ),
+      passedFile: /** @type {string} */ (process.env.NEXT_TEST_PASSED_FILE),
+      loadPassed: () => profile.loadPassedTests(),
+    })
+    // Restore after sharding, so that passes don't change which shard a file
+    // belongs to, and before the setup below, which may not be needed.
+    if (!(await checkpoints.restore())) {
+      checkpoints = undefined
+      profile.cachingEnabled = false
+    }
+
+    const assigned = tests.map((test) => test.file)
+    const passed = profile.loadPassedTests()
+    tests = tests.filter((test) => {
+      if (!passed.has(passedTestKey(test.file))) return true
+      console.log(`${test.file} already passed (checkpoint) — skipping`)
+      return false
+    })
+    // Attempts are only comparable if they were assigned the same files.
+    const assignedHash = createHash('sha256')
+      .update([...assigned].sort().join('\n'))
+      .digest('hex')
+      .slice(0, 16)
+    console.log(
+      `Test checkpoints: assigned ${assigned.length} (${assignedHash}), restored ${passed.size}, skipped ${assigned.length - tests.length}, running ${tests.length}`
+    )
+    if (tests.length === 0) {
+      return false
+    }
   }
 
   if (
@@ -1490,9 +1547,10 @@ ${ENDGROUP}`)
   // Load tests that already passed (either on this attempt — restored
   // from cache by the workflow — or after a timeout/cancel of an earlier
   // attempt). The workflow's `actions/cache/restore` step lands the file
-  // at the path `loadPassedTests` reads.
+  // at the path `loadPassedTests` reads. With checkpoints, passed tests were
+  // already removed from `tests` above.
   let cachedPassedTests = new Set()
-  if (process.env.CI) {
+  if (process.env.CI && !checkpoints) {
     cachedPassedTests = await profile.loadPassedTests()
     if (cachedPassedTests.size > 0) {
       console.log(
@@ -1664,6 +1722,8 @@ ${ENDGROUP}`)
     }
   }
 
+  checkpoints?.start()
+
   const results = await Promise.allSettled(
     testRuns.map(async (testRun) => {
       // TODO: Use explicit resource management instead of this acquire/release
@@ -1694,6 +1754,7 @@ ${ENDGROUP}`)
       fs.closeSync(passedTestsFd)
     } catch {}
   }
+  await checkpoints?.stop()
 
   if (cachedPassedTests.size > 0) {
     const skipped = tests.filter((t) =>

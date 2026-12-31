@@ -132,6 +132,7 @@
     "ci:test-switchyard-prod:3": "bash scripts/vercel-ci/run-test.sh switchyard-prod 24 3/4",
     "ci:test-switchyard-prod:4": "bash scripts/vercel-ci/run-test.sh switchyard-prod 24 4/4",
     "ci:fetch-test-timings": "bash scripts/vercel-ci/fetch-test-timings.sh",
+    "ci:test-checkpoint": "node scripts/vercel-ci/test-checkpoint.mjs",
     "ci:prepare-chromium-toolchains:linux-x64": "bash scripts/vercel-ci/prepare-chromium-toolchains.sh linux-x64",
     "ci:test-cache-components-dev:1": "bash scripts/vercel-ci/run-test.sh cache-components-dev 20.9.0 1/6",
     "ci:test-cache-components-dev:2": "bash scripts/vercel-ci/run-test.sh cache-components-dev 20.9.0 2/6",

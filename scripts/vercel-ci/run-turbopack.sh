@@ -42,6 +42,10 @@ case "$MODE" in
     if [ ! -d packages/next/dist/docs ]; then
       pnpm turbo run next#build:docs
     fi
+    # Save passed test files while the shard runs, so that a rerun after a
+    # failure or timeout only runs the rest. See test/lib/test-checkpoints.js.
+    export NEXT_TEST_CHECKPOINTS=1
+    export NEXT_TEST_PASSED_FILE="$REPO_ROOT/.vercel-ci-cache/passed-tests.txt"
     exec node run-tests.js \
       --test-pattern '^(test\/(development|e2e))/.*\.test\.(js|jsx|ts|tsx)$' \
       --timings \

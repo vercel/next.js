@@ -2,8 +2,10 @@
 
 const fs = require('fs')
 
-// --- Test profile and result caching via actions cache ---
-// On CI retry attempts, skip tests that already passed on this commit.
+// --- Test profile and result caching ---
+// On CI retry attempts, skip tests that already passed. The passed-tests file is
+// restored by the actions cache on GitHub Actions, and from checkpoints on
+// Vercel CI (see `test-checkpoints.js`).
 // A job can run the same file in multiple modes, browsers, or emulated
 // devices. Only reuse a passing result in the variant that recorded it.
 /**
@@ -38,24 +40,33 @@ class TestProfile {
     'NEXT_E2E_TEST_TIMEOUT',
     'NEXT_TURBOPACK_IO_CONCURRENCY',
     'NEXT_TEST_PASSED_FILE',
+    'NEXT_TEST_CHECKPOINTS',
+    'NEXT_TEST_CHECKPOINT_INTERVAL_MS',
     'NEXT_TEST_BROWSER_WS_ENDPOINT',
     'NEXT_TEST_SKIP_SHARED_BROWSER',
     'TURBO_TASKS_AVAILABLE_PARALLELISM',
   ])
 
   // All key=value pairs identifying this test profile, sorted by key.
-  // Used for the diagnostic `log()` output. Computed once at construction
-  // from a snapshot of process.env. The actual cache key for the workflow
-  // is `input_step_key` (see `.github/workflows/build_reusable.yml`).
+  // Used for the diagnostic `log()` output and as part of the checkpoint key.
+  // Computed once at construction from a snapshot of process.env. The actual
+  // cache key for the GitHub workflow is `input_step_key` (see
+  // `.github/workflows/build_reusable.yml`).
   entries
   // NEXT_*/__NEXT* vars that matched the pattern but were ignored.
   ignoredVars
   cachingEnabled
 
-  constructor({ group = '', type = '', testPattern = '', runCount = 1 } = {}) {
+  constructor({
+    group = '',
+    type = '',
+    testPattern = '',
+    runCount = 1,
+    useCheckpoints = false,
+  } = {}) {
     this.cachingEnabled = !!(
       process.env.CI &&
-      process.env.GITHUB_SHA &&
+      (process.env.GITHUB_SHA || useCheckpoints) &&
       !process.env.NEXT_FLAKE_DETECTION &&
       !process.env.NEXT_TEST_SKIP_RESULT_CACHE &&
       runCount === 1
@@ -124,8 +135,9 @@ class TestProfile {
   }
 
   // Read the passed-tests file (restored from cache by the workflow
-  // before this script runs). Returns a Set of passedTestKey keys. Empty
-  // Set on miss / parse error — best-effort by design.
+  // before this script runs, or from checkpoints). Returns a Set of
+  // passedTestKey keys. Empty Set on miss / parse error — best-effort by
+  // design.
   loadPassedTests() {
     if (!this.cachingEnabled) return new Set()
     const file = process.env.NEXT_TEST_PASSED_FILE
@@ -138,11 +150,9 @@ class TestProfile {
       if (data === '') {
         return new Set()
       }
-      // Tolerate a partial trailing line from a hard kill mid-append by
-      // requiring an explicit '\0' terminator. Lines without it are
-      // dropped.
-      const lines = data.split('\0')
-      return new Set(data.endsWith('\0') ? lines : lines.slice(0, -1))
+      // Every entry ends with '\0', so what follows the last one is either
+      // empty or a partial entry from a hard kill mid-append. Drop it.
+      return new Set(data.split('\0').slice(0, -1))
     } catch (err) {
       // ENOENT is the normal "no prior attempt" path — silent.
       if (err && err.code !== 'ENOENT') {
