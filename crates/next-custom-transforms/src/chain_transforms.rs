@@ -406,9 +406,6 @@ impl TransformOptions {
                 || fm.src.contains("__esModule"))
             && module.as_ref().is_some_and(contains_cjs);
 
-        // Importing an external helper turns the file into an ES module, and
-        // webpack does not treat `define` in an ES module as an AMD definition:
-        // https://github.com/swc-project/swc/issues/7334
         if (fm.src.contains("define(") || fm.src.contains("define.amd"))
             && module.as_ref().is_some_and(contains_amd)
         {
