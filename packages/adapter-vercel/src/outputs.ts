@@ -786,6 +786,7 @@ export async function handlePrerenderOutputs(
             config
           )}.prerender-config.json`
         )
+        const postponedState = output.fallback?.postponedState
         const prerenderFallbackPath = fallbackHasFilePath(output.fallback)
           ? path.join(
               functionsDir,
@@ -797,7 +798,7 @@ export async function handlePrerenderOutputs(
           : // Use the fallback value for the RSC route if the route doesn't
             // vary based on the route parameters and there's an actual postponed
             // state to fallback to.
-            output.fallback?.postponedState &&
+            postponedState &&
               output.config.allowQuery &&
               output.config.allowQuery.length === 0
             ? path.join(
@@ -882,18 +883,15 @@ export async function handlePrerenderOutputs(
             originContentType
           )
         } else if (
-          output.fallback?.postponedState &&
+          postponedState &&
           !fallbackHasFilePath(output.fallback) &&
           prerenderFallbackPath
         ) {
           // When there's postponedState but no filePath (e.g. RSC routes),
           // write the postponed state directly as the fallback
-          await writeIfNotExists(
-            prerenderFallbackPath,
-            output.fallback.postponedState
-          )
+          await writeIfNotExists(prerenderFallbackPath, postponedState)
           initialHeaders['content-type'] = getPostponedStateContentType(
-            output.fallback.postponedState,
+            postponedState,
             rscContentType
           )
         }
@@ -1187,7 +1185,12 @@ function isDirectory(dirPath: string) {
     )
   } catch (error) {
     // Generated metadata routes can have a file as a parent (favicon.ico/route).
-    if (error instanceof Error && 'code' in error && error.code === 'ENOTDIR') {
+    if (
+      typeof error === 'object' &&
+      error !== null &&
+      'code' in error &&
+      error.code === 'ENOTDIR'
+    ) {
       return false
     }
     throw error

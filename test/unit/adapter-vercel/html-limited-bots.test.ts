@@ -5,12 +5,16 @@ import path from 'node:path'
 import { promisify } from 'node:util'
 import { build as bundle } from 'esbuild'
 import type { NextAdapter } from 'next'
-import { afterEach, describe, expect, it } from 'vitest'
-import type { VercelConfig } from './types'
+import type { VercelConfig } from '../../../packages/adapter-vercel/src/types'
 
 type BuildContext = Parameters<NonNullable<NextAdapter['onBuildComplete']>>[0]
 type Capabilities = ReturnType<NonNullable<NextAdapter['getCapabilities']>>
 const workspaceRoot = path.resolve(__dirname, '../../..')
+const adapterPackageDir = path.join(workspaceRoot, 'packages/adapter-vercel')
+const adapterRequire = createRequire(
+  path.join(adapterPackageDir, 'package.json')
+)
+const dirSymlinkType = process.platform === 'win32' ? 'junction' : 'dir'
 const execFileAsync = promisify(execFile)
 const cases = [
   {
@@ -60,7 +64,9 @@ describe.each([
 ])(
   'HTML-limited bot builds ($name)',
   ({ packageName, supportsCapabilities }) => {
-    const nextPackageJson = require.resolve(`${packageName}/package.json`)
+    const nextPackageJson = adapterRequire.resolve(
+      `${packageName}/package.json`
+    )
     const nextDirectory = path.dirname(nextPackageJson)
     const nextRequire = createRequire(nextPackageJson)
     const { HTML_LIMITED_BOT_UA_RE_STRING } = nextRequire(
@@ -85,7 +91,7 @@ describe.each([
         )
         directories.push(projectDir)
         await fs.cp(
-          path.join(__dirname, '../test/fixtures/html-limited-bots'),
+          path.join(__dirname, 'fixtures/html-limited-bots'),
           projectDir,
           { recursive: true }
         )
@@ -100,15 +106,17 @@ describe.each([
             name === 'next'
               ? nextDirectory
               : path.dirname(nextRequire.resolve(`${name}/package.json`))
-          await fs.symlink(directory, path.join(modules, name), 'dir')
+          await fs.symlink(directory, path.join(modules, name), dirSymlinkType)
         }
         await fs.symlink(
-          path.dirname(require.resolve('@vercel/build-utils/package.json')),
+          path.dirname(
+            adapterRequire.resolve('@vercel/build-utils/package.json')
+          ),
           path.join(modules, '@vercel/build-utils'),
-          'dir'
+          dirSymlinkType
         )
         await bundle({
-          entryPoints: [path.join(__dirname, 'index.ts')],
+          entryPoints: [path.join(adapterPackageDir, 'src/index.ts')],
           outfile: path.join(projectDir, 'adapter.cjs'),
           platform: 'node',
           bundle: true,
@@ -116,13 +124,13 @@ describe.each([
           external: ['./node-handler', '@vercel/build-utils', 'next', 'next/*'],
         })
         await bundle({
-          entryPoints: [path.join(__dirname, 'node-handler.ts')],
+          entryPoints: [path.join(adapterPackageDir, 'src/node-handler.ts')],
           outfile: path.join(projectDir, 'node-handler.js'),
           platform: 'node',
           format: 'cjs',
         })
         await fs.copyFile(
-          require.resolve('source-map/lib/mappings.wasm'),
+          adapterRequire.resolve('source-map/lib/mappings.wasm'),
           path.join(projectDir, 'mappings.wasm')
         )
         await fs.writeFile(

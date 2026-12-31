@@ -1,11 +1,7 @@
 import fs from 'node:fs/promises'
-import { createRequire } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
-import { getHandlerSource } from './node-handler'
-
-const require = createRequire(import.meta.url)
+import { getHandlerSource } from '../../../packages/adapter-vercel/src/node-handler'
 
 type Invocation = {
   url: string
@@ -30,6 +26,15 @@ type LauncherModule = (
   internalMetadata: Record<string, unknown>
 ) => Promise<void>
 
+function restoreNodeEnv(originalNodeEnv: string | undefined) {
+  const env: Record<string, string | undefined> = process.env
+  if (originalNodeEnv === undefined) {
+    delete env.NODE_ENV
+  } else {
+    env.NODE_ENV = originalNodeEnv
+  }
+}
+
 describe('node handler route captures', () => {
   const originalCwd = process.cwd()
   const originalNodeEnv = process.env.NODE_ENV
@@ -37,12 +42,7 @@ describe('node handler route captures', () => {
 
   afterEach(async () => {
     process.chdir(originalCwd)
-
-    if (originalNodeEnv === undefined) {
-      delete process.env.NODE_ENV
-    } else {
-      process.env.NODE_ENV = originalNodeEnv
-    }
+    restoreNodeEnv(originalNodeEnv)
 
     await Promise.all(
       projectDirs
@@ -326,12 +326,7 @@ describe('node handler proxy loading', () => {
   afterEach(async () => {
     process.chdir(originalCwd)
     delete (globalThis as { __proxyLoads?: number }).__proxyLoads
-
-    if (originalNodeEnv === undefined) {
-      delete process.env.NODE_ENV
-    } else {
-      process.env.NODE_ENV = originalNodeEnv
-    }
+    restoreNodeEnv(originalNodeEnv)
 
     await Promise.all(
       projectDirs
@@ -428,12 +423,7 @@ describe('node handler basePath without x-matched-path', () => {
 
   afterEach(async () => {
     process.chdir(originalCwd)
-
-    if (originalNodeEnv === undefined) {
-      delete process.env.NODE_ENV
-    } else {
-      process.env.NODE_ENV = originalNodeEnv
-    }
+    restoreNodeEnv(originalNodeEnv)
 
     await Promise.all(
       projectDirs

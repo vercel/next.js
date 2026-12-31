@@ -1,17 +1,45 @@
 import fs from 'node:fs/promises'
+import { createRequire } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
-import fse from 'fs-extra'
 import type { AdapterOutput } from 'next'
 import { AdapterOutputType } from 'next/constants'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   type FuncOutputs,
   getSourceFilePathFromPage,
   handleNodeOutputs,
   handlePrerenderOutputs,
   handleStaticOutputs,
-} from './outputs'
+} from '../../../packages/adapter-vercel/src/outputs'
+
+const adapterRequire = createRequire(
+  path.resolve(__dirname, '../../../packages/adapter-vercel/package.json')
+)
+const fse = adapterRequire('fs-extra') as typeof import('fs-extra')
+
+const stubbedEnvs = new Map<string, string | undefined>()
+
+function stubEnv(key: string, value: string | undefined) {
+  if (!stubbedEnvs.has(key)) {
+    stubbedEnvs.set(key, process.env[key])
+  }
+  if (value === undefined) {
+    delete process.env[key]
+  } else {
+    process.env[key] = value
+  }
+}
+
+function unstubAllEnvs() {
+  for (const [key, original] of stubbedEnvs) {
+    if (original === undefined) {
+      delete process.env[key]
+    } else {
+      process.env[key] = original
+    }
+  }
+  stubbedEnvs.clear()
+}
 
 describe('getSourceFilePathFromPage', () => {
   let projectDir: string
@@ -58,7 +86,7 @@ describe('getSourceFilePathFromPage', () => {
     const error = Object.assign(new Error('permission denied'), {
       code: 'EACCES',
     })
-    const lstat = vi.spyOn(fse, 'lstatSync').mockImplementationOnce(() => {
+    const lstat = jest.spyOn(fse, 'lstatSync').mockImplementationOnce(() => {
       throw error
     })
 
@@ -92,7 +120,7 @@ describe('handleNodeOutputs automatic fetch instrumentation', () => {
   })
 
   afterEach(async () => {
-    vi.unstubAllEnvs()
+    unstubAllEnvs()
     await fs.rm(projectDir, { recursive: true, force: true })
   })
 
@@ -122,10 +150,7 @@ describe('handleNodeOutputs automatic fetch instrumentation', () => {
       ['true', false],
       ['1', true],
     ] as const) {
-      vi.stubEnv(
-        'VERCEL_TRACING_DISABLE_AUTOMATIC_FETCH_INSTRUMENTATION',
-        value
-      )
+      stubEnv('VERCEL_TRACING_DISABLE_AUTOMATIC_FETCH_INSTRUMENTATION', value)
       const vercelOutputDir = await fs.mkdtemp(path.join(projectDir, 'output-'))
 
       await handleNodeOutputs([output], {
@@ -158,7 +183,7 @@ describe('handleNodeOutputs automatic fetch instrumentation', () => {
   })
 
   it('disables automatic fetch instrumentation when default tracing was injected', async () => {
-    vi.stubEnv('VERCEL_TRACING_DISABLE_AUTOMATIC_FETCH_INSTRUMENTATION', '')
+    stubEnv('VERCEL_TRACING_DISABLE_AUTOMATIC_FETCH_INSTRUMENTATION', '')
     const output = {
       id: 'node-output',
       type: AdapterOutputType.APP_ROUTE,
@@ -293,7 +318,10 @@ const cannotLink = (code: string) =>
   Object.assign(new Error(`link failed with ${code}`), { code })
 
 async function isSameFile(a: string, b: string) {
-  return (await fs.stat(a)).ino === (await fs.stat(b)).ino
+  return (
+    (await fs.stat(a, { bigint: true })).ino ===
+    (await fs.stat(b, { bigint: true })).ino
+  )
 }
 
 describe('handleStaticOutputs', () => {
@@ -310,7 +338,7 @@ describe('handleStaticOutputs', () => {
   })
 
   afterEach(async () => {
-    vi.restoreAllMocks()
+    jest.restoreAllMocks()
     await fs.rm(projectDir, { recursive: true, force: true })
   })
 
@@ -330,6 +358,7 @@ describe('handleStaticOutputs', () => {
       type: AdapterOutputType.STATIC_FILE,
       pathname,
       filePath,
+      immutableHash: undefined,
     }
   }
 
@@ -375,7 +404,7 @@ describe('handleStaticOutputs', () => {
   )
 
   it('accepts the same destination twice when files cannot be linked', async () => {
-    vi.spyOn(fs, 'link').mockRejectedValue(cannotLink('EPERM'))
+    jest.spyOn(fs, 'link').mockRejectedValue(cannotLink('EPERM'))
     const filePath = await writeBuildFile(
       'server/pages/en/404.html',
       '<html>404</html>'
@@ -429,7 +458,7 @@ describe('handleStaticOutputs', () => {
   })
 
   it('copies a file that cannot be linked', async () => {
-    vi.spyOn(fs, 'link').mockRejectedValueOnce(cannotLink('EXDEV'))
+    jest.spyOn(fs, 'link').mockRejectedValueOnce(cannotLink('EXDEV'))
     const filePath = await writeBuildFile('static/chunks/main.js', 'main')
     const destination = inOutput('_next/static/chunks/main.js')
 
@@ -619,12 +648,13 @@ describe('handlePrerenderOutputs', () => {
     })
 
     afterEach(() => {
-      vi.restoreAllMocks()
+      jest.restoreAllMocks()
     })
 
     const blog = () =>
       makePrerenderOutput({
         filePath,
+        postponedState: undefined,
         initialHeaders: { 'content-type': HTML_CONTENT_TYPE },
       })
 
@@ -650,7 +680,7 @@ describe('handlePrerenderOutputs', () => {
     })
 
     it('is a copy when the file cannot be linked', async () => {
-      vi.spyOn(fs, 'link').mockRejectedValueOnce(cannotLink('EXDEV'))
+      jest.spyOn(fs, 'link').mockRejectedValueOnce(cannotLink('EXDEV'))
 
       await writeFallbacks([blog()])
 

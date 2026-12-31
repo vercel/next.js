@@ -1,14 +1,29 @@
 import { createHash } from 'node:crypto'
 import fs from 'node:fs/promises'
+import { createRequire } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
-import { normalizeRoutes, type RouteWithSrc } from '@vercel/routing-utils'
 import type { NextAdapter } from 'next'
 import { PHASE_PRODUCTION_BUILD } from 'next/constants'
 import loadConfig from 'next/dist/server/config'
-import { afterEach, describe, expect, it } from 'vitest'
-import type { GoRouteOutput } from './go-outputs'
-import adapter from './index'
+import type { GoRouteOutput } from '../../../packages/adapter-vercel/src/go-outputs'
+import adapter from '../../../packages/adapter-vercel/src/index'
+
+type RouteEntry = {
+  src?: string
+  dest?: string
+  handle?: string
+  has?: unknown[]
+  missing?: unknown[]
+  [key: string]: unknown
+}
+
+const adapterRequire = createRequire(
+  path.resolve(__dirname, '../../../packages/adapter-vercel/package.json')
+)
+const { normalizeRoutes } = adapterRequire('@vercel/routing-utils') as {
+  normalizeRoutes: (routes: RouteEntry[]) => { error: unknown }
+}
 
 type BuildContext = Parameters<NonNullable<NextAdapter['onBuildComplete']>>[0]
 type DynamicRoute = BuildContext['routing']['dynamicRoutes'][number]
@@ -333,7 +348,7 @@ exports.prepareGoFunction = async ({ userServerPath, type }) => {
       await adapter.onBuildComplete(context)
       const generated = JSON.parse(
         await fs.readFile(path.join(distDir, 'output/config.json'), 'utf8')
-      ) as { routes: RouteWithSrc[] }
+      ) as { routes: RouteEntry[] }
       expect(normalizeRoutes(generated.routes).error).toBeNull()
       const rewriteIndex = generated.routes.findIndex(
         (route) => 'handle' in route && route.handle === 'rewrite'

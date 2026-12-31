@@ -2,9 +2,35 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { PHASE_PRODUCTION_BUILD } from 'next/constants'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import adapter from './index'
-import { defaultTracingWasInjected, injectDefaultTracing } from './tracing'
+import adapter from '../../../packages/adapter-vercel/src/index'
+import {
+  defaultTracingWasInjected,
+  injectDefaultTracing,
+} from '../../../packages/adapter-vercel/src/tracing'
+
+const stubbedEnvs = new Map<string, string | undefined>()
+
+function stubEnv(key: string, value: string | undefined) {
+  if (!stubbedEnvs.has(key)) {
+    stubbedEnvs.set(key, process.env[key])
+  }
+  if (value === undefined) {
+    delete process.env[key]
+  } else {
+    process.env[key] = value
+  }
+}
+
+function unstubAllEnvs() {
+  for (const [key, original] of stubbedEnvs) {
+    if (original === undefined) {
+      delete process.env[key]
+    } else {
+      process.env[key] = original
+    }
+  }
+  stubbedEnvs.clear()
+}
 
 const INJECT_ENTRY =
   './.vercel/otel/node_modules/@vercel/default-tracing/instrumentation.mjs'
@@ -19,7 +45,7 @@ describe('injectDefaultTracing', () => {
   const dirs: string[] = []
 
   afterEach(async () => {
-    vi.unstubAllEnvs()
+    unstubAllEnvs()
     await Promise.all(
       dirs.splice(0).map((dir) => fs.rm(dir, { recursive: true, force: true }))
     )
@@ -51,7 +77,7 @@ describe('injectDefaultTracing', () => {
   // Lays out .vercel/otel/ and names the entry the way the Vercel builder
   // prepares them before `next build`.
   async function prepareTree(projectDir: string): Promise<void> {
-    vi.stubEnv('VERCEL_DEFAULT_NEXT_TRACING_ENTRY', INJECT_ENTRY)
+    stubEnv('VERCEL_DEFAULT_NEXT_TRACING_ENTRY', INJECT_ENTRY)
     const modules = path.join(otelRoot(projectDir), 'node_modules')
     await writePackage(
       path.join(modules, '@vercel', 'otel'),
@@ -103,7 +129,9 @@ describe('injectDefaultTracing', () => {
   // Runs the adapter's real modifyConfig.
   async function modifyConfig(
     projectDir: string,
-    phase: string = PHASE_PRODUCTION_BUILD
+    phase: Parameters<
+      NonNullable<typeof adapter.modifyConfig>
+    >[1]['phase'] = PHASE_PRODUCTION_BUILD
   ): Promise<TracingConfig> {
     const nextConfig = {
       ...config(),
@@ -178,7 +206,7 @@ describe('injectDefaultTracing', () => {
           'export async function register() {}\n'
         )
       }
-      vi.stubEnv('VERCEL_DEFAULT_NEXT_TRACING_ENTRY', entry)
+      stubEnv('VERCEL_DEFAULT_NEXT_TRACING_ENTRY', entry)
 
       const tracingConfig = await inject(projectDir)
       const viaModifyConfig = await modifyConfig(projectDir)
@@ -198,7 +226,7 @@ describe('injectDefaultTracing', () => {
       path.join(projectDir, entry),
       'export async function register() {}\n'
     )
-    vi.stubEnv('VERCEL_DEFAULT_NEXT_TRACING_ENTRY', entry)
+    stubEnv('VERCEL_DEFAULT_NEXT_TRACING_ENTRY', entry)
 
     const tracingConfig = await inject(projectDir)
 
@@ -268,7 +296,7 @@ describe('injectDefaultTracing', () => {
   // tracing, so the adapter doesn't read the flag itself.
   it('injects through modifyConfig whenever the builder prepared the tree', async () => {
     const projectDir = await readyProject()
-    vi.stubEnv('VERCEL_DEFAULT_TRACING_ENABLED', undefined)
+    stubEnv('VERCEL_DEFAULT_TRACING_ENABLED', undefined)
 
     const tracingConfig = await modifyConfig(projectDir)
 
@@ -315,8 +343,8 @@ describe('injectDefaultTracing', () => {
   })
 
   it('does not log a skip unless builder debug is on', async () => {
-    const log = vi.spyOn(console, 'log').mockImplementation(() => {})
-    const info = vi.spyOn(console, 'info').mockImplementation(() => {})
+    const log = jest.spyOn(console, 'log').mockImplementation(() => {})
+    const info = jest.spyOn(console, 'info').mockImplementation(() => {})
     try {
       const projectDir = await readyProject()
       await fs.writeFile(
@@ -324,13 +352,13 @@ describe('injectDefaultTracing', () => {
         'export function register() {}\n'
       )
 
-      vi.stubEnv('VERCEL_BUILDER_DEBUG', undefined)
+      stubEnv('VERCEL_BUILDER_DEBUG', undefined)
       await inject(projectDir)
       expect([...log.mock.calls, ...info.mock.calls].flat()).not.toContain(
         'Skipping Vercel tracing inject: project has an instrumentation file'
       )
 
-      vi.stubEnv('VERCEL_BUILDER_DEBUG', '1')
+      stubEnv('VERCEL_BUILDER_DEBUG', '1')
       await inject(projectDir)
       expect(log).toHaveBeenCalledWith(
         'Skipping Vercel tracing inject: project has an instrumentation file'
@@ -344,11 +372,11 @@ describe('injectDefaultTracing', () => {
 
 describe('defaultTracingWasInjected', () => {
   beforeEach(() => {
-    vi.stubEnv('VERCEL_DEFAULT_NEXT_TRACING_ENTRY', INJECT_ENTRY)
+    stubEnv('VERCEL_DEFAULT_NEXT_TRACING_ENTRY', INJECT_ENTRY)
   })
 
   afterEach(() => {
-    vi.unstubAllEnvs()
+    unstubAllEnvs()
   })
 
   it('is true when the config has the prepared entry', () => {
@@ -365,7 +393,7 @@ describe('defaultTracingWasInjected', () => {
   })
 
   it('is false when the builder named no entry', () => {
-    vi.stubEnv('VERCEL_DEFAULT_NEXT_TRACING_ENTRY', '')
+    stubEnv('VERCEL_DEFAULT_NEXT_TRACING_ENTRY', '')
     expect(
       defaultTracingWasInjected({ instrumentationInject: [INJECT_ENTRY] })
     ).toBe(false)

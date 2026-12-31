@@ -475,20 +475,14 @@ async function writeTestTimings(
 const testFilters = {
   development: new RegExp('^(test/(development|e2e))'),
   production: new RegExp('^(test/(production|e2e))'),
-  unit: new RegExp(
-    '^(test/unit|packages/(?!adapter-vercel/).*/src|packages/next-codemod)'
-  ),
+  unit: new RegExp('^(test/unit|packages/.*/src|packages/next-codemod)'),
   e2e: 'test/e2e/',
 }
 
 // which types we have configured to run separate
-// `examples/` and `packages/adapter-vercel/` additionally exclude test files
-// that run with their own jest/vitest setup instead of this runner.
-const configuredTestTypes = [
-  ...Object.values(testFilters),
-  'examples/',
-  'packages/adapter-vercel/',
-]
+// `examples/` additionally excludes test files inside example apps, which run
+// with each example's own jest/vitest setup instead of this runner.
+const configuredTestTypes = [...Object.values(testFilters), 'examples/']
 // The run ID prevents a passing run from clearing another run's failure.
 /** @type {Map<string, { file: string, output: string, failedCases: string[] }>} */
 const errorsPerTests = new Map()

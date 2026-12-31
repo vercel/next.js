@@ -3,19 +3,34 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { AdapterOutputType } from 'next/constants'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   collectGoRouteOutputs,
   type GoMiddlewareOutput,
   type GoRouteOutput,
   handleGoOutputs,
-} from './go-outputs'
-import * as outputUtils from './outputs'
+} from '../../../packages/adapter-vercel/src/go-outputs'
 import {
   getSourceFilePathFromPage,
   handleMiddleware,
   usesSrcDirectory,
-} from './outputs'
+} from '../../../packages/adapter-vercel/src/outputs'
+
+jest.mock('../../../packages/adapter-vercel/src/outputs', () => {
+  const actual = jest.requireActual<
+    typeof import('../../../packages/adapter-vercel/src/outputs')
+  >('../../../packages/adapter-vercel/src/outputs')
+  return {
+    ...actual,
+    getSourceFilePathFromPage: jest.fn(actual.getSourceFilePathFromPage),
+  }
+})
+
+const mockGetSourceFilePathFromPage =
+  getSourceFilePathFromPage as jest.MockedFunction<
+    typeof getSourceFilePathFromPage
+  >
+
+const dirSymlinkType = process.platform === 'win32' ? 'junction' : 'dir'
 
 describe('hosted Go route outputs', () => {
   let root: string
@@ -58,7 +73,8 @@ describe('hosted Go route outputs', () => {
   })
 
   afterEach(async () => {
-    vi.restoreAllMocks()
+    jest.restoreAllMocks()
+    mockGetSourceFilePathFromPage.mockClear()
     for (const [key, value] of Object.entries({
       NEXT_ADAPTER_VERCEL_GO_PACKAGER_PATH: savedEnv.packager,
       NEXT_ADAPTER_VERCEL_CONFIG: savedEnv.config,
@@ -116,7 +132,9 @@ describe('hosted Go route outputs', () => {
   }
 
   async function collect(outputs: ReturnType<typeof collections>) {
-    return collectGoRouteOutputs(outputs)
+    return collectGoRouteOutputs(
+      outputs as unknown as Parameters<typeof collectGoRouteOutputs>[0]
+    )
   }
 
   function handle(outputs: GoRouteOutput[], config = {}) {
@@ -295,7 +313,7 @@ describe('hosted Go route outputs', () => {
   )
 
   it('normalizes Windows source paths for function overrides', async () => {
-    vi.spyOn(outputUtils, 'getSourceFilePathFromPage').mockResolvedValue(
+    mockGetSourceFilePathFromPage.mockResolvedValueOnce(
       'src\\app\\api\\hello\\route.go'
     )
     process.env.NEXT_ADAPTER_VERCEL_CONFIG = JSON.stringify({
@@ -482,10 +500,12 @@ describe('hosted Go route outputs', () => {
       expect(
         await fs.readFile(path.join(functionDir, 'user-server'), 'utf8')
       ).toBe('precompiled application')
-      for (const file of ['executable', 'user-server']) {
-        expect((await fs.stat(path.join(functionDir, file))).mode & 0o777).toBe(
-          0o755
-        )
+      if (process.platform !== 'win32') {
+        for (const file of ['executable', 'user-server']) {
+          expect(
+            (await fs.stat(path.join(functionDir, file))).mode & 0o777
+          ).toBe(0o755)
+        }
       }
       for (const [destination, sourcePath] of Object.entries(
         middleware.assets
@@ -809,13 +829,13 @@ describe('hosted Go route outputs', () => {
     await writePackager('', true)
     const copy = fs.cp
     let copied = false
-    vi.spyOn(fs, 'cp').mockImplementation(
-      async (source, destination, options) => {
+    jest
+      .spyOn(fs, 'cp')
+      .mockImplementation(async (source, destination, options) => {
         await copy(source, destination, options)
         copied = true
         throw new Error('layout copy failed')
-      }
-    )
+      })
     await expect(handle([output()])).rejects.toThrow('layout copy failed')
     expect(copied).toBe(true)
     const functionDir = path.join(vercelOutputDir, 'functions/api/hello.func')
@@ -843,7 +863,7 @@ describe('hosted Go route outputs', () => {
     await fs.writeFile(path.join(target, 'keep'), 'untouched')
     const functionDir = path.join(vercelOutputDir, 'functions/api/hello.func')
     await fs.mkdir(path.dirname(functionDir), { recursive: true })
-    await fs.symlink(target, functionDir, 'dir')
+    await fs.symlink(target, functionDir, dirSymlinkType)
     await expect(handle([output()])).rejects.toMatchObject({ code: 'EEXIST' })
     expect(await fs.readdir(target)).toEqual(['keep'])
     expect((await fs.lstat(functionDir)).isSymbolicLink()).toBe(true)
@@ -854,7 +874,7 @@ describe('hosted Go route outputs', () => {
     await fs.mkdir(target)
     const functionsDir = path.join(vercelOutputDir, 'functions')
     await fs.mkdir(functionsDir, { recursive: true })
-    await fs.symlink(target, path.join(functionsDir, 'api'), 'dir')
+    await fs.symlink(target, path.join(functionsDir, 'api'), dirSymlinkType)
     await expect(handle([output()])).rejects.toMatchObject({ code: 'EEXIST' })
     expect(await fs.readdir(target)).toEqual([])
   })
@@ -953,9 +973,11 @@ describe('hosted Go route outputs', () => {
     expect(
       await fs.readFile(path.join(functionDir, 'data/message.txt'), 'utf8')
     ).toBe('hello asset')
-    expect(
-      (await fs.stat(path.join(functionDir, 'data/message.txt'))).mode & 0o777
-    ).toBe(0o640)
+    if (process.platform !== 'win32') {
+      expect(
+        (await fs.stat(path.join(functionDir, 'data/message.txt'))).mode & 0o777
+      ).toBe(0o640)
+    }
     expect(await calls()).toEqual([
       { prepare: binaryPath, type: 'route' },
       { close: true },
@@ -1197,7 +1219,7 @@ describe('hosted Go route outputs', () => {
       };
     `)
     const packager = require(packagerPath)
-    const close = vi.spyOn(packager, 'close')
+    const close = jest.spyOn(packager, 'close')
     const result = handle([
       output(),
       output({

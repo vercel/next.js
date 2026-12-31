@@ -17,9 +17,7 @@
   "main": "dist/index.js",
   "scripts": {
     "build": "node ../../scripts/rm.mjs dist && tsx build.mts",
-    "typescript": "tsc --noEmit -p tsconfig.json",
-    "test": "vitest run",
-    "ci:test": "vitest run"
+    "typescript": "tsc --noEmit -p tsconfig.json"
   },
   "devDependencies": {
     "@types/bytes": "3.1.1",
@@ -41,7 +39,6 @@
     "source-map": "0.7.4",
     "tsx": "4.19.2",
     "typescript": "7.0.2",
-    "vitest": "3.2.7",
     "webpack-sources": "3.2.3"
   },
   "engines": {
