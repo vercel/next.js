@@ -235,11 +235,12 @@ Every check runs by default. A finding is printed with the command to run after 
 next experimental-check errors /dashboard
 ```
 
-| Check       | Reports                                                                                                                                                                                                                                                             |
-| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `errors`    | The response status and the errors recorded while the page rendered on the server, with source-mapped stacks. With Cache Components, also the result of the [validation that runs in development](/docs/app/guides/instant-navigation#validate-instant-navigation). |
-| `rendering` | How the page rendered, with the labels of the route table of `next build`: `○ Static`, `◐ Partial Prerender` (with Cache Components) or `ƒ Dynamic`.                                                                                                                |
-| `browser`   | Hydration errors, client errors and console warnings from loading the page in headless Chromium.                                                                                                                                                                    |
+| Check            | Reports                                                                                                                                                                                                                                                             |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `errors`         | The response status and the errors recorded while the page rendered on the server, with source-mapped stacks. With Cache Components, also the result of the [validation that runs in development](/docs/app/guides/instant-navigation#validate-instant-navigation). |
+| `rendering`      | How the page rendered, with the labels of the route table of `next build`: `○ Static`, `◐ Partial Prerender` (with Cache Components) or `ƒ Dynamic`.                                                                                                                |
+| `browser`        | Hydration errors, client errors and console warnings from loading the page in headless Chromium.                                                                                                                                                                    |
+| `browserSandbox` | `false` when Chromium could not start its sandbox and opened the pages without it.                                                                                                                                                                                  |
 
 A page that redirects, that answers `405`, or that has no path to open it with is not checked, and the last lines say how many of the pages were. To check a page behind a sign-in, pass its session with `--cookie`.
 

@@ -125,6 +125,41 @@ describe('next experimental-check browser', () => {
     expect(output.routes[0].errors).toEqual([])
   })
 
+  it('says in the result when Chromium runs without its sandbox', async () => {
+    // Only Linux retries without the sandbox.
+    if (process.platform !== 'linux') return
+    const folder = await mkdtemp(path.join(tmpdir(), 'next-check-'))
+    try {
+      const browser = path.join(folder, 'chrome')
+      await writeFile(
+        browser,
+        `#!/bin/sh
+case "$*" in
+  *--no-sandbox*) exec "$REAL_CHROME" "$@" ;;
+esac
+echo "No usable sandbox!" >&2
+exit 1
+`,
+        { mode: 0o755 }
+      )
+      const result = await next.runCommand(
+        ['experimental-check', 'browser', '/streaming', '--json'],
+        {
+          env: {
+            CHROME_PATH: browser,
+            REAL_CHROME: require('playwright').chromium.executablePath(),
+          },
+        }
+      )
+      const output = JSON.parse(result.cliOutput)
+
+      expect(output.browser).toBe('checked')
+      expect(output.browserSandbox).toBe(false)
+    } finally {
+      await rm(folder, { recursive: true, force: true })
+    }
+  })
+
   it('uses the newest browser of Playwright, and its headless shell when it has one', async () => {
     // The stand-ins are shell scripts.
     if (process.platform === 'win32') return
