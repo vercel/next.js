@@ -1,5 +1,5 @@
 import type { Readable, Writable } from 'stream'
-import { spawn } from 'child_process'
+import { spawn, type ChildProcess } from 'child_process'
 import { mkdtempSync, rmSync } from 'fs'
 import { rm } from 'fs/promises'
 import os from 'os'
@@ -27,36 +27,11 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 // Playwright's headless shell. No listening port or Playwright dependency.
 export function launchBrowser(executable: string) {
   const profile = mkdtempSync(path.join(os.tmpdir(), 'next-check-'))
-  const child = spawn(
-    executable,
-    [
-      '--headless',
-      '--no-first-run',
-      '--no-default-browser-check',
-      '--disable-gpu',
-      // While a Mac's display is off, some versions of Chromium stop drawing
-      // after one frame: nothing would be seen to move. Elsewhere this only
-      // takes the processor from the dev server.
-      ...(process.platform === 'darwin' ? ['--disable-frame-rate-limit'] : []),
-      '--use-mock-keychain',
-      '--password-store=basic',
-      '--user-data-dir=' + profile,
-      '--remote-debugging-pipe',
-      ...(process.platform === 'linux' ? ['--no-sandbox'] : []),
-      'about:blank',
-    ],
-    { stdio: ['ignore', 'ignore', 'pipe', 'pipe', 'pipe'] }
-  )
-
-  const input = child.stdio[3] as Writable
-  const output = child.stdio[4] as Readable
+  let child: ChildProcess
+  let input: Writable
   let stderr = ''
-  child.stderr?.on('data', (chunk) => {
-    stderr = (stderr + chunk).slice(-2000)
-  })
-  const exited = new Promise<void>((resolve) =>
-    child.once('close', () => resolve())
-  )
+  let markExited: () => void
+  const exited = new Promise<void>((resolve) => (markExited = resolve))
   const stop = () => {
     child.kill()
     try {
@@ -72,6 +47,7 @@ export function launchBrowser(executable: string) {
     {
       resolve: (result: any) => void
       reject: (error: Error) => void
+      message: string
     }
   >()
   const listeners = new Map<
@@ -83,18 +59,10 @@ export function launchBrowser(executable: string) {
     for (const request of pending.values()) request.reject(error)
     pending.clear()
   }
-  child.once('error', fail)
-  child.once('exit', () =>
-    fail(new Error(stderr.trim().split('\n').pop() || 'Chromium exited'))
-  )
-  input?.on('error', fail)
-  output?.on('error', fail)
-
   // Messages are NUL-delimited JSON. A chunk can contain any part of
   // several responses, and concurrent contexts can reply out of order.
   let buffer = ''
-  output?.setEncoding('utf8')
-  output?.on('data', (chunk) => {
+  function receive(chunk: string) {
     const messages = (buffer + chunk).split('\0')
     buffer = messages.pop()!
     for (const message of messages) {
@@ -111,7 +79,70 @@ export function launchBrowser(executable: string) {
         fail(new Error('Invalid response from Chromium'))
       }
     }
-  })
+  }
+
+  // Containers and root users often cannot start Chromium's sandbox, and it
+  // exits before it opens a page. Only then is it started again without one.
+  function start(sandbox: boolean) {
+    child = spawn(
+      executable,
+      [
+        '--headless',
+        '--no-first-run',
+        '--no-default-browser-check',
+        '--disable-gpu',
+        // While a Mac's display is off, some versions of Chromium stop drawing
+        // after one frame: nothing would be seen to move. Elsewhere this only
+        // takes the processor from the dev server.
+        ...(process.platform === 'darwin'
+          ? ['--disable-frame-rate-limit']
+          : []),
+        '--use-mock-keychain',
+        '--password-store=basic',
+        '--user-data-dir=' + profile,
+        '--remote-debugging-pipe',
+        ...(sandbox ? [] : ['--no-sandbox']),
+        'about:blank',
+      ],
+      { stdio: ['ignore', 'ignore', 'pipe', 'pipe', 'pipe'] }
+    )
+    input = child.stdio[3] as Writable
+    const output = child.stdio[4] as Readable
+    let answered = false
+    let sandboxFailed = false
+    stderr = ''
+    child.stderr?.on('data', (chunk) => {
+      stderr += chunk
+      sandboxFailed ||= /no usable sandbox|no-sandbox|SUID sandbox/i.test(
+        stderr
+      )
+      stderr = stderr.slice(-2000)
+    })
+    const canRetry = () => sandbox && process.platform === 'linux' && !answered
+    const lost = (error: Error) => {
+      // The pipe can break before the process reports why it exited.
+      if (!canRetry()) fail(error)
+    }
+    child.once('error', fail)
+    input?.on('error', lost)
+    output?.on('error', lost)
+    output?.setEncoding('utf8')
+    output?.on('data', (chunk) => {
+      answered = true
+      receive(chunk)
+    })
+    child.once('close', () => {
+      if (canRetry() && sandboxFailed && !closing) {
+        start(false)
+        for (const { message } of pending.values()) input.write(message)
+        return
+      }
+      fail(new Error(stderr.trim().split('\n').pop() || 'Chromium exited'))
+      markExited()
+    })
+  }
+  let closing = false
+  start(true)
 
   function send<T = { browserContextId: string }>(
     method: string,
@@ -125,7 +156,9 @@ export function launchBrowser(executable: string) {
         pending.delete(id)
         reject(new Error('Chromium timed out: ' + method))
       }, 20_000)
+      const message = JSON.stringify({ id, method, params, sessionId }) + '\0'
       pending.set(id, {
+        message,
         resolve(result) {
           clearTimeout(timeout)
           resolve(result)
@@ -135,7 +168,7 @@ export function launchBrowser(executable: string) {
           reject(error)
         },
       })
-      input.write(JSON.stringify({ id, method, params, sessionId }) + '\0')
+      input.write(message)
     })
   }
 
@@ -370,6 +403,7 @@ export function launchBrowser(executable: string) {
       }
     },
     async close() {
+      closing = true
       child.kill()
       const force = setTimeout(() => child.kill('SIGKILL'), 2000)
       await exited
