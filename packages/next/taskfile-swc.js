@@ -6,6 +6,7 @@ const MODERN_BROWSERSLIST_TARGET = require('./src/shared/lib/modern-browserslist
 const path = require('path')
 
 const transform = require('@swc/core').transform
+const { inlineConstEnums } = require('./taskfile-const-enum')
 
 module.exports = function (task) {
   task.plugin(
@@ -14,7 +15,12 @@ module.exports = function (task) {
     function* (
       file,
       serverOrClient,
-      { stripExtension, interopClientDefaultExport = false, esm = false } = {}
+      {
+        stripExtension,
+        interopClientDefaultExport = false,
+        esm = false,
+        dev = false,
+      } = {}
     ) {
       // Don't compile .d.ts
       if (
@@ -135,7 +141,14 @@ module.exports = function (task) {
         ...swcOptions,
       }
 
-      const source = file.data.toString('utf-8')
+      const rawSource = file.data.toString('utf-8')
+      // Only inline const enums for non-watch client/shared builds (`isClient && !dev`):
+      // - Watch mode (`dev: true`) rebuilds directories independently, so inlining
+      //   across directories would leave stale values when editing a shared enum.
+      // - Server/build files (`!isClient`) do not ship to browser bundles and keep
+      //   identical module traces across both `pnpm build` and `pnpm dev`.
+      const source =
+        isClient && !dev ? inlineConstEnums(rawSource, fullFilePath) : rawSource
       const output = yield transform(source, options)
       const ext = path.extname(file.base)
 
