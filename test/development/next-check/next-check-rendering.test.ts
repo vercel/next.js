@@ -23,6 +23,7 @@ describe('next experimental-check rendering', () => {
       '/streaming',
       '/throws',
       '/blocking-allowed',
+      '/by-proxy/blog/hello',
       '--json',
     ])
 
@@ -35,6 +36,12 @@ describe('next experimental-check rendering', () => {
       { route: '/throws', status: 500 },
       // No static shell at all, which the page allows with `instant = false`.
       { route: '/blocking-allowed', rendering: 'dynamic' },
+      // The proxy answers the path with another one's page.
+      {
+        route: '/by-proxy/blog/hello',
+        servedBy: '/blog/[slug]',
+        rendering: 'static',
+      },
     ])
     expect(JSON.parse(result.stdout).routes[2].rendering).toBeUndefined()
   })
