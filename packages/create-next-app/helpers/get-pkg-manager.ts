@@ -23,9 +23,6 @@ export function getPkgManager(): PackageManager {
 /**
  * Get the full version string for the given package manager.
  * Returns null if unable to determine the version.
- *
- * First tries to parse from npm_config_user_agent (e.g., "pnpm/9.13.2 npm/? ..."),
- * then falls back to spawning `<packageManager> --version`.
  */
 export function getPackageManagerVersion(
   packageManager: PackageManager
@@ -34,7 +31,9 @@ export function getPackageManagerVersion(
   const userAgentMatch = userAgent.match(
     new RegExp(`${packageManager}/([\\d.]+[\\w.-]*)`)
   )
-  if (userAgentMatch) {
+  // pnpm workspace settings must match the executable used by install(),
+  // which can differ from the dlx launcher in the user agent.
+  if (packageManager !== 'pnpm' && userAgentMatch) {
     return userAgentMatch[1]
   }
 
@@ -50,16 +49,5 @@ export function getPackageManagerVersion(
     // package manager not available or failed to run
   }
 
-  return null
-}
-
-/**
- * Get the major version of pnpm being used.
- * Returns null if unable to determine the version.
- */
-export function getPnpmMajorVersion(): number | null {
-  const version = getPackageManagerVersion('pnpm')
-  if (!version) return null
-  const major = parseInt(version.split('.')[0], 10)
-  return Number.isNaN(major) ? null : major
+  return userAgentMatch?.[1] ?? null
 }
