@@ -186,6 +186,27 @@ function createStackFrame(
 }
 
 /**
+ * Consumers per source map payload. Node.js keeps returning the same payload
+ * for a module, and decoding its source map for every frame of a stack can
+ * block the dev server for seconds.
+ */
+const payloadConsumers = new WeakMap<
+  ModernSourceMapPayload,
+  SourceMapConsumer
+>()
+
+function getSourceMapConsumer(
+  payload: ModernSourceMapPayload
+): SourceMapConsumer {
+  let consumer = payloadConsumers.get(payload)
+  if (consumer === undefined) {
+    consumer = createSourceMapConsumer(payload)
+    payloadConsumers.set(payload, consumer)
+  }
+  return consumer
+}
+
+/**
  * @returns 1-based lines and 1-based columns
  */
 async function nativeTraceSource(
@@ -205,7 +226,7 @@ async function nativeTraceSource(
   if (sourceMapPayload !== undefined) {
     let consumer: SourceMapConsumer
     try {
-      consumer = createSourceMapConsumer(sourceMapPayload)
+      consumer = getSourceMapConsumer(sourceMapPayload)
     } catch (cause) {
       throw new Error(
         `${sourceURL}: Invalid source map. Only conformant source maps can be used to find the original code.`,
