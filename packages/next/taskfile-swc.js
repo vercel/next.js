@@ -142,10 +142,13 @@ module.exports = function (task) {
       }
 
       const rawSource = file.data.toString('utf-8')
-      // Skip cross-file const enum inlining in Taskr watch mode (`dev: true`),
-      // since directory watchers rebuild independently and editing a shared
-      // `const enum` declaration would not recompile consumers in other directories.
-      const source = dev ? rawSource : inlineConstEnums(rawSource, fullFilePath)
+      // Only inline const enums for non-watch client/shared builds (`isClient && !dev`):
+      // - Watch mode (`dev: true`) rebuilds directories independently, so inlining
+      //   across directories would leave stale values when editing a shared enum.
+      // - Server/build files (`!isClient`) do not ship to browser bundles and keep
+      //   identical module traces across both `pnpm build` and `pnpm dev`.
+      const source =
+        isClient && !dev ? inlineConstEnums(rawSource, fullFilePath) : rawSource
       const output = yield transform(source, options)
       const ext = path.extname(file.base)
 
