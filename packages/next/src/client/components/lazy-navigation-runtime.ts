@@ -7,17 +7,7 @@ import type {
 export type ClientNavigationRuntime =
   typeof import('./client-navigation-runtime')
 
-let cachedRuntime: ClientNavigationRuntime | null =
-  (process.env.NODE_ENV !== 'production' ||
-    process.env.__NEXT_EXPOSE_TESTING_API ||
-    process.env.__NEXT_USE_OFFLINE ||
-    process.env.__NEXT_CONCURRENT_ROUTER_QUEUE ||
-    process.env.__NEXT_GESTURE_TRANSITION ||
-    process.env.__NEXT_PREPARE_NAVIGATION ||
-    process.env.__NEXT_INSTRUMENTATION_CLIENT_ROUTER_TRANSITION_EVENTS) &&
-  typeof window !== 'undefined'
-    ? (require('./client-navigation-runtime') as typeof import('./client-navigation-runtime'))
-    : null
+let cachedRuntime: ClientNavigationRuntime | null = null
 let runtimePromise: Promise<ClientNavigationRuntime> | null = null
 
 export function getLoadedNavigationRuntime(): ClientNavigationRuntime | null {
@@ -37,6 +27,10 @@ export function getLoadedNavigationRuntime(): ClientNavigationRuntime | null {
     )
   }
   return cachedRuntime
+}
+
+if (typeof window !== 'undefined') {
+  getLoadedNavigationRuntime()
 }
 
 export function loadNavigationRuntime(): Promise<ClientNavigationRuntime> {
