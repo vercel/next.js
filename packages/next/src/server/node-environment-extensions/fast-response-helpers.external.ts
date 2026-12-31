@@ -4,6 +4,9 @@
 
 export const NATIVE_RESPONSE_KEY = Symbol.for('next.nativeResponse')
 export const FAST_SEND_KEY = Symbol.for('next.response.fastSend')
+export const NO_MIDDLEWARE_HEADERS_KEY = Symbol.for(
+  'next.response.noMiddlewareHeaders'
+)
 export const FAST_RESPONSE_INTEROP_KEY = Symbol.for('next.response.fastInterop')
 export const NATIVE_RESPONSE_PROTO_PATCHED_KEY = Symbol.for(
   'next.response.nativeProtoPatched'

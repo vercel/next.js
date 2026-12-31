@@ -83,7 +83,16 @@ function isSimpleRelativeRequestUrl(reqUrl: string): boolean {
   return true
 }
 
+let lastSimpleOrigin = ''
+let lastSimpleOriginSlash = ''
+
 function extractSimpleHttpOrigin(base: string): string | null {
+  if (
+    lastSimpleOriginSlash.length > 0 &&
+    base.startsWith(lastSimpleOriginSlash)
+  ) {
+    return lastSimpleOrigin
+  }
   let schemeLen: number
   let defaultPort: string
   if (base.startsWith('http://')) {
@@ -117,6 +126,10 @@ function extractSimpleHttpOrigin(base: string): string | null {
   if (end === schemeLen) return null
   const origin = base.slice(0, end)
   if (origin.endsWith(defaultPort)) return null
+  if (end < base.length) {
+    lastSimpleOrigin = origin
+    lastSimpleOriginSlash = `${origin}/`
+  }
   return origin
 }
 
@@ -163,14 +176,22 @@ export class NextRequestAdapter {
         const origin = isSimpleRelativeRequestUrl(reqUrl)
           ? extractSimpleHttpOrigin(base)
           : null
-        url = origin ? `${origin}${reqUrl}` : new URL(reqUrl, base).href
+        url = origin
+          ? base.length === origin.length + reqUrl.length &&
+            base.endsWith(reqUrl)
+            ? base
+            : `${origin}${reqUrl}`
+          : new URL(reqUrl, base).href
       }
     }
 
     const method = request.method
-    const upperMethod = method.toUpperCase()
     const body =
-      upperMethod !== 'GET' && upperMethod !== 'HEAD' && request.body
+      method !== 'GET' &&
+      method !== 'HEAD' &&
+      method.toUpperCase() !== 'GET' &&
+      method.toUpperCase() !== 'HEAD' &&
+      request.body
         ? (request.body as unknown as IncomingMessage | ReadableStream)
         : null
 

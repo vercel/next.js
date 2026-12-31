@@ -21,7 +21,7 @@ use smallvec::smallvec;
 use swc_core::base::sourcemap::SourceMapBuilder;
 use tracing::Instrument;
 use turbo_rcstr::{RcStr, rcstr};
-use turbo_tasks::{FxIndexMap, ResolvedVc, ValueToString, Vc};
+use turbo_tasks::{FxIndexMap, ResolvedVc, TryFlatJoinIterExt, ValueToString, Vc};
 use turbo_tasks_fs::{FileContent, FileSystemPath};
 use turbopack_core::{
     SOURCE_URL_PROTOCOL,
@@ -180,7 +180,7 @@ async fn stylesheet_to_css(
 
 /// Multiple [ModuleReference]s
 #[turbo_tasks::value(transparent)]
-pub struct UnresolvedUrlReferences(pub Vec<(String, ResolvedVc<UrlAssetReference>)>);
+pub struct UnresolvedUrlReferences(pub Vec<(RcStr, ResolvedVc<UrlAssetReference>)>);
 
 #[turbo_tasks::value(shared, serialization = "skip", eq = "manual", cell = "new")]
 #[allow(clippy::large_enum_variant)] // This is a turbo-tasks value
@@ -317,14 +317,20 @@ pub async fn finalize_css(
 
             let url_references = *url_references;
 
-            let mut url_map = FxHashMap::default();
-
-            for (src, reference) in (*url_references.await?).iter() {
-                let resolved = resolve_url_reference(**reference, chunking_context).await?;
-                if let Some(v) = resolved.as_ref().cloned() {
-                    url_map.insert(RcStr::from(src.as_str()), v);
-                }
-            }
+            // Resolving a reference needs the content of the referenced asset to compute its hashed
+            // path. Do that concurrently, as getting the content can be slow, e.g. when it needs to
+            // be downloaded.
+            let url_map: FxHashMap<RcStr, RcStr> = url_references
+                .await?
+                .iter()
+                .map(async |(src, reference)| {
+                    let resolved = resolve_url_reference(**reference, chunking_context).await?;
+                    Ok(resolved.as_ref().map(|url| (src.clone(), url.clone())))
+                })
+                .try_flat_join()
+                .await?
+                .into_iter()
+                .collect();
 
             replace_url_references(&mut stylesheet, &url_map);
 

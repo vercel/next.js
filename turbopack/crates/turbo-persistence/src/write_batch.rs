@@ -152,21 +152,43 @@ impl<'db, K: StoreKey + Send + Sync, S: ParallelScheduler, const FAMILIES: usize
         unsafe { &mut *cell.get() }
     }
 
-    /// Returns the collector for a family for the current thread.
-    fn thread_local_collector_mut<'l>(
+    /// Returns the thread local state for the current thread, after making sure that its collector
+    /// for `family` is not full.
+    ///
+    /// Flushing a full collector can write SST files in parallel. While the [`ParallelScheduler`]
+    /// waits for that work, it may run unrelated jobs on this thread, which can access the thread
+    /// local state too. So the collector is taken out of the state, and no reference into the state
+    /// is held while flushing. For the same reason, callers must not run parallel work while they
+    /// hold the returned reference.
+    #[allow(clippy::mut_from_ref)]
+    fn thread_local_state_with_space(
+        &self,
+        family: u32,
+    ) -> Result<&mut ThreadLocalState<K, FAMILIES>> {
+        let family_usize = usize_from_u32(family);
+        let state = self.thread_local_state();
+        let Some(mut collector) =
+            state.collectors[family_usize].take_if(|collector| collector.is_full())
+        else {
+            return Ok(state);
+        };
+        self.flush_thread_local_collector(family, &mut collector)?;
+        let state = self.thread_local_state();
+        // Reuse the drained collector, unless another job added one in the meantime.
+        state.collectors[family_usize].get_or_insert(collector);
+        Ok(state)
+    }
+
+    /// Returns the collector for a family from the thread local state.
+    fn collector_mut<'l>(
         &self,
         state: &'l mut ThreadLocalState<K, FAMILIES>,
         family: u32,
-    ) -> Result<&'l mut Collector<K, THREAD_LOCAL_SIZE_SHIFT>> {
+    ) -> &'l mut Collector<K, THREAD_LOCAL_SIZE_SHIFT> {
         debug_assert!(usize_from_u32(family) < FAMILIES);
         let family_usize = usize_from_u32(family);
         let key_hash = self.family_configs[family_usize].key_hash;
-        let collector =
-            state.collectors[family_usize].get_or_insert_with(|| Collector::new(key_hash));
-        if collector.is_full() {
-            self.flush_thread_local_collector(family, collector)?;
-        }
-        Ok(collector)
+        state.collectors[family_usize].get_or_insert_with(|| Collector::new(key_hash))
     }
 
     #[tracing::instrument(level = "trace", skip(self, collector), fields(family_name = self.family_configs[usize_from_u32(family)].name))]
@@ -256,8 +278,8 @@ impl<'db, K: StoreKey + Send + Sync, S: ParallelScheduler, const FAMILIES: usize
 
     /// Puts a key-value pair into the write batch.
     pub fn put(&self, family: u32, key: K, value: ValueBuffer<'_>) -> Result<()> {
-        let state = self.thread_local_state();
-        let collector = self.thread_local_collector_mut(state, family)?;
+        let state = self.thread_local_state_with_space(family)?;
+        let collector = self.collector_mut(state, family);
         if value.len() <= MAX_MEDIUM_VALUE_SIZE {
             collector.put(key, value);
         } else {
@@ -274,8 +296,8 @@ impl<'db, K: StoreKey + Send + Sync, S: ParallelScheduler, const FAMILIES: usize
     /// supported**: which one wins is undefined, and callers are expected to resolve the intent
     /// themselves before writing.
     pub fn delete(&self, family: u32, key: K) -> Result<()> {
-        let state = self.thread_local_state();
-        let collector = self.thread_local_collector_mut(state, family)?;
+        let state = self.thread_local_state_with_space(family)?;
+        let collector = self.collector_mut(state, family);
         collector.delete(key);
         Ok(())
     }
@@ -307,8 +329,8 @@ impl<'db, K: StoreKey + Send + Sync, S: ParallelScheduler, const FAMILIES: usize
                 value.len()
             );
         }
-        let state = self.thread_local_state();
-        let collector = self.thread_local_collector_mut(state, family)?;
+        let state = self.thread_local_state_with_space(family)?;
+        let collector = self.collector_mut(state, family);
         collector.delete_value(key, &value);
         Ok(())
     }
@@ -543,23 +565,21 @@ impl<'db, K: StoreKey + Send + Sync, S: ParallelScheduler, const FAMILIES: usize
 
     #[tracing::instrument(level = "trace", skip(self, entries), fields(family_name = self.family_configs[usize_from_u32(family)].name))]
     /// Writes sorted entries that can span multiple shards into one SST file per shard.
+    ///
+    /// The files are written in parallel. This matters most for small databases: their collectors
+    /// never fill up, so all entries of a family end up in a single call.
     fn create_sst_files(
         &self,
         family: u32,
         entries: &[CollectorEntry<K>],
     ) -> Result<SmallVec<[NewFile; 1]>> {
         let shard_bits = self.shard_bits[usize_from_u32(family)];
-        let mut files = SmallVec::new();
-        let mut rest = entries;
-        while let Some(first) = rest.first() {
-            // Entries are sorted by key hash, so each shard is a contiguous range.
-            let shard = shard_bits.shard_of(first.key.hash);
-            let len = rest.partition_point(|e| shard_bits.shard_of(e.key.hash) == shard);
-            let (chunk, remaining) = rest.split_at(len);
-            files.push(self.create_sst_file(family, chunk)?);
-            rest = remaining;
-        }
-        Ok(files)
+        // Entries are sorted by key hash, so each shard is a contiguous range.
+        let shards = entries
+            .chunk_by(|a, b| shard_bits.shard_of(a.key.hash) == shard_bits.shard_of(b.key.hash))
+            .collect::<SmallVec<[_; 8]>>();
+        self.parallel_scheduler
+            .parallel_map_collect(&shards, |shard| self.create_sst_file(family, shard))
     }
 
     /// Creates a new SST file with the given collector data.
