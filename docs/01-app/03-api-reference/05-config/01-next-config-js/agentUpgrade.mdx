@@ -38,7 +38,7 @@ The option accepts these values:
 
 | Value                 | Behavior                                                                                                                                   |
 | --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| `false`               | Disables upgrade reminders.                                                                                                                |
+| `false`               | Disables upgrade reminders and the Vulnerability Insight in Next.js DevTools.                                                              |
 | `security` (default)  | Checks stable installations for security advisories and recommends a safe upgrade when one is available.                                   |
 | `latest`              | Recommends a newer major or minor release on the app's current stable or canary channel.                                                   |
 | `experimental-future` | Uses the `latest` policy and also recommends applicable [Future Defaults](/docs/app/guides/upgrading/agent-upgrade#adopt-future-defaults). |
@@ -74,6 +74,8 @@ Setting `experimental.agentUpgrade: false` removes this block on the next `next 
 Reminders require the installed Next.js version to support `experimental.agentUpgrade`. Running the current canary upgrade CLI does not add reminders to an older installation.
 
 During `next dev`, Next.js DevTools can also show a **Vulnerability Insight** when the installed version is affected by a known security vulnerability. The insight provides a copyable prompt for starting a `security` upgrade with a coding agent.
+
+> **Good to know:** Setting `experimental.agentUpgrade: false` also disables the Vulnerability Insight, because `next dev` then skips the security advisory check. To keep checking your dependencies for known vulnerabilities, run a tool such as `npm audit`.
 
 ## Version History
 
