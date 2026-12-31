@@ -19,6 +19,7 @@ export class GracefulDegradeBoundary extends Component<
   componentDidMount() {
     const htmlNode = this.htmlRef.current
     if (this.state.hasError && htmlNode) {
+      // Reapply the cached HTML attributes to the root element
       for (const [key, value] of this.htmlAttributes) {
         htmlNode.setAttribute(key, value)
       }
@@ -26,6 +27,7 @@ export class GracefulDegradeBoundary extends Component<
   }
 
   render() {
+    // Cache the root HTML content on the first render
     if (typeof window !== 'undefined' && !this.rootHtml) {
       const root = document.documentElement
       this.rootHtml = root.innerHTML
@@ -36,6 +38,7 @@ export class GracefulDegradeBoundary extends Component<
     }
 
     if (this.state.hasError) {
+      // Render the current HTML content without hydration
       return (
         <html
           ref={this.htmlRef}

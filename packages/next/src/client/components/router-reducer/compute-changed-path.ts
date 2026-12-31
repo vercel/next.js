@@ -17,7 +17,9 @@ const removeLeadingSlash = (segment: string): string =>
 
 const segmentToPathname = (segment: Segment): string =>
   typeof segment === 'string'
-    ? segment === 'children'
+    ? // 'children' is not a valid path -- it's technically a parallel route that corresponds with the current segment's page
+      // if we don't skip it, then the computed pathname might be something like `/children` which doesn't make sense.
+      segment === 'children'
       ? ''
       : segment
     : segment[1]
@@ -142,14 +144,23 @@ function computeChangedPathImpl(
     return ''
   }
 
+  // Param types and static sibling hints don't affect the resulting pathname,
+  // so only compare the segment name and param value.
+  // TODO: computeChangedPath is only used to compute the Next-Url header.
+  // We should refactor this data structure to be lower cardinality. For example
+  // it doesn't need to include any of the concrete param values, just the
+  // route structure.
   const didPathChange =
     typeof segmentA === 'string' || typeof segmentB === 'string'
       ? segmentA !== segmentB
       : segmentA[0] !== segmentB[0] || segmentA[1] !== segmentB[1]
   if (
     didPathChange ||
+    // A change to the page's search params counts, too. (They used to be part
+    // of the page segment string.)
     (segmentA === PAGE_SEGMENT_KEY && treeA[5] !== treeB[5])
   ) {
+    // once we find where the tree changed, we compute the rest of the path by traversing the tree
     return extractPathFromFlightRouterState(treeB) ?? ''
   }
 
@@ -173,6 +184,7 @@ export function computeChangedPath(
   treeB: FlightRouterState
 ): string | null {
   const changedPath = computeChangedPathImpl(treeA, treeB)
+  // lightweight normalization to remove route groups
   return changedPath == null || changedPath === '/'
     ? changedPath
     : normalizeSegments(changedPath.split('/'))
@@ -192,6 +204,7 @@ export function getSelectedParams(
     if (!segmentValue || segmentValue === PAGE_SEGMENT_KEY) continue
 
     if (isDynamic) {
+      // Ensure catchAll and optional catchall are turned into an array
       params[segment[0]] =
         segment[2] === 'c' || segment[2] === 'oc'
           ? segment[1].split('/')

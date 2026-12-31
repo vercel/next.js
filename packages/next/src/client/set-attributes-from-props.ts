@@ -19,6 +19,7 @@ const ignoreProps = new Set([
 export function setAttributesFromProps(el: HTMLElement, props: object) {
   const isScript = el.tagName === 'SCRIPT'
   for (const [p, value] of Object.entries(props)) {
+    // we don't render undefined props to the DOM
     if (value === undefined || ignoreProps.has(p)) continue
 
     const attr = DOMAttributeNames[p] || p.toLowerCase()

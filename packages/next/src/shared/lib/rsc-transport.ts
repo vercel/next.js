@@ -241,7 +241,9 @@ export function readFulfilledValue<T, TFallback>(
     status?: string
     value?: T
   }
+  // Force Flight to unwrap a received-but-not-yet-settled row.
   thenable.then(noop, noop)
+  // If status is undefined, the row is still pending or absent from this decode.
   return thenable.status === 'fulfilled'
     ? (thenable.value as T)
     : thenable.status === 'rejected'

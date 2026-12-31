@@ -731,6 +731,8 @@ function accumulateScrollRef(
   cacheNode: CacheNode,
   accumulation: NavigationRequestAccumulation
 ): void {
+  // Hydration (initial render — no scroll) and HistoryTraversal (back/forward
+  // — scroll restoration is handled separately) do not attach a scrollRef.
   if (
     freshness !== FreshnessPolicy.Hydration &&
     freshness !== FreshnessPolicy.HistoryTraversal
@@ -1069,6 +1071,22 @@ function createRenderTreeForSegment(
   })
 
   if (freshness === FreshnessPolicy.Hydration) {
+    // This is not related to the BFCache but it is a special case.
+    //
+    // We should never spawn network requests during hydration. We must treat
+    // the initial payload as authoritative, because the initial page load is
+    // used as a last-ditch mechanism for recovering the app.
+    //
+    // This is also an important safety check because if this leaks into the
+    // server rendering path (which theoretically it never should because the
+    // server payload should be consistent), the server would hang because these
+    // promises would never resolve.
+    //
+    // TODO: There is an existing case where the global "not found" boundary
+    // triggers this path. But it does render correctly despite that. That's an
+    // unusual render path so it's not surprising, but we should look into
+    // modeling it in a more consistent way. See also the /_notFound special
+    // case in updateRenderTreeOnNavigation.
     const cacheNode = createCacheNode(seedRsc, null, seedVaryParams, bfcacheId)
     writeToBFCache(now, tree.varyPath, cacheNode, dynamicStaleAt)
     return {
@@ -1079,7 +1097,15 @@ function createRenderTreeForSegment(
 
   if (freshness === FreshnessPolicy.HistoryTraversal) {
     const entry = readFromBFCache(tree.varyPath)
-    if (entry !== null) return makeBFCacheHit(entry, entry.bfcacheId, true)
+    if (entry !== null) {
+      // Only show prefetched data if the dynamic data is still pending. This
+      // avoids a flash back to the prefetch state in a case where it's highly
+      // likely to have already streamed in.
+      // Restore the bfcacheId from the cached entry so that back/forward
+      // navigations preserve the original id, regardless of whether
+      // `cacheComponents` Activity preservation is enabled.
+      return makeBFCacheHit(entry, entry.bfcacheId, true)
+    }
   } else if (
     freshness === FreshnessPolicy.CommitPrepared ||
     freshness === FreshnessPolicy.Default ||
@@ -1090,22 +1116,42 @@ function createRenderTreeForSegment(
       freshness === FreshnessPolicy.CommitPrepared &&
       preparedAt !== null
     ) {
+      // Reuse the data seeded by the prepare phase, even if it's stale,
+      // including any segments whose dynamic data is still streaming in.
+      // TODO: This accepts entries written by any navigation in the same
+      // millisecond as the prepare phase started. Track an epoch on BFCache
+      // entries instead, similar to how the prefetch cache works.
       const preparedEntry = readFromBFCacheSincePreparedAt(
         preparedAt,
         tree.varyPath
       )
       if (preparedEntry !== null) {
+        // As with a back/forward navigation, skip the prefetched state if
+        // the dynamic data has already started arriving. Unlike a
+        // back/forward navigation, this is a fresh navigation, so we use
+        // the caller-supplied bfcacheId.
         return makeBFCacheHit(preparedEntry, bfcacheId, true)
       }
+      // Nothing was seeded by the prepare phase. Proceed like a regular
+      // navigation.
     }
+    // Check BFCache during regular navigations. The entry's staleAt
+    // determines whether it's still fresh. This is used when
+    // staleTimes.dynamic is configured globally or when a page exports
+    // unstable_dynamicStaleTime for per-page control.
     const bfcacheEntry = readFromBFCacheDuringRegularNavigation(
       now,
       tree.varyPath
     )
     if (bfcacheEntry !== null) {
+      // A regular navigation that happens to read cached data is still a
+      // fresh navigation, so we use the caller-supplied bfcacheId — the
+      // BFCacheEntry's id is only restored on history-traversal
+      // navigations.
       return makeBFCacheHit(bfcacheEntry, bfcacheId, false)
     }
   }
+  // RefreshAll, HMRRefresh, and Gesture do not consult the BFCache.
 
   let cachedRsc: React.ReactNode | null = null
   let isCachedRscPartial = true
@@ -1119,14 +1165,29 @@ function createRenderTreeForSegment(
   )
   if (segmentEntry !== null) {
     if (segmentEntry.status === EntryStatus.Fulfilled) {
+      // Happy path: a cache hit
       cachedRsc = segmentEntry.rsc
       isCachedRscPartial =
         segmentEntry.completeness !== Completeness.FullyComplete
       cachedVaryParams = segmentEntry.varyParams
     } else if (segmentEntry.status === EntryStatus.Pending) {
+      // We haven't received data for this segment yet, but there's already
+      // an in-progress request. Since it's extremely likely to arrive
+      // before the dynamic data response, we might as well use it.
       cachedRsc = waitForSegmentCacheEntry(segmentEntry).then((entry) =>
         entry !== null ? entry.rsc : null
       )
+      // The entry's data hasn't arrived, and neither has the source of the
+      // params it depends on; `cachedVaryParams` stays null.
+      // Because the request is still pending, we typically don't know yet
+      // whether the response will be partial. We shouldn't skip this segment
+      // during the dynamic navigation request. Otherwise, we might need to
+      // do yet another request to fill in the remaining data, creating
+      // a waterfall.
+      //
+      // The exception is a request we expect to return the segment fully
+      // complete, like a legacy prefetch. If so, we can assume the response
+      // will have nothing left to request.
       isCachedRscPartial =
         segmentEntry.completeness !== Completeness.FullyComplete
     }

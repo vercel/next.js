@@ -1666,6 +1666,11 @@ export async function fetchRouteOnCacheMiss(
         method: 'HEAD',
       })
       if (headResponse.status < 200 || headResponse.status >= 400) {
+        // The target page responded w/o a successful status code
+        // Could be a WAF serving a 403, or a 5xx from a backend
+        //
+        // Note that we can't use headResponse.ok here, because
+        // Response#ok returns `false` with 3xx responses.
         return rejectRouteWithBackoff(entry)
       }
 
@@ -1688,9 +1693,24 @@ export async function fetchRouteOnCacheMiss(
     }
 
     if (!response || !response.ok || !response.body) {
+      // Server responded with an error, or with a miss. We should still cache
+      // the response, but we can try again after 10 seconds.
       return rejectRouteWithBackoff(entry)
     }
 
+    // TODO: The canonical URL is the href without the origin. I think
+    // historically the reason for this is because the initial canonical URL
+    // gets passed as a prop to the top-level React component, which means it
+    // needs to be computed during SSR. If it were to include the origin, it
+    // would need to always be same as location.origin on the client, to prevent
+    // a hydration mismatch. To sidestep this complexity, we omit the origin.
+    //
+    // However, since this is neither a native URL object nor a fully qualified
+    // URL string, we need to be careful about how we use it. To prevent subtle
+    // mistakes, we should create a special type for it, instead of just string.
+    // Or, we should just use a (readonly) URL object instead. The type of the
+    // prop that we pass to seed the initial state does not need to be the same
+    // type as the state itself.
     const canonicalUrl = createHrefFromUrl(urlAfterRedirects)
 
     // Check whether the response varies based on the Next-Url header.
@@ -1698,8 +1718,19 @@ export async function fetchRouteOnCacheMiss(
       .get('vary')
       ?.includes(NEXT_URL)
 
+    // Note this doesn't imply PPR is enabled for the route: fully static
+    // routes serve from the per-segment cache too. What it does tell us is
+    // that per-segment prefetching is supported, which is what the route
+    // entry records below.
     const supportsPerSegmentPrefetching = wasServedFromPerSegmentCache(response)
 
+    // Decode the response. Routes that support per-segment prefetching
+    // respond from static storage; other routes respond with a live render
+    // (see the isRouteTreePrefetchRequest branch in
+    // walk-tree-with-flight-router-state). Both are
+    // NavigationFlightResponses carrying a buildId and a structure-only
+    // transport tree — which is all this flow reads — so one decode path
+    // serves both.
     const buffer = await bufferPrefetchResponseBody(response.body)
     setSizeInCacheMap(entry, buffer.byteLength)
     const serverData = await decodeBufferedResponse<NavigationFlightResponse>(
@@ -1711,11 +1742,16 @@ export async function fetchRouteOnCacheMiss(
       (response.headers.get(NEXT_NAV_DEPLOYMENT_ID_HEADER) ?? serverData.b) !==
       getNavigationBuildId()
     ) {
+      // The server build does not match the client. Treat as a 404. During
+      // an actual navigation, the router will trigger an MPA navigation.
+      // TODO: We should cache the fact that this is an MPA navigation.
       return rejectRouteWithBackoff(entry)
     }
 
     const transportData = serverData.t
     if (transportData === undefined || serverData.n !== undefined) {
+      // The response carries no route tree (e.g. it's an MPA navigation), so
+      // there's nothing to cache.
       return rejectRouteWithBackoff(entry)
     }
 
@@ -1795,6 +1831,10 @@ export async function fetchRouteOnCacheMiss(
       const isRevalidation = false
       setInCacheMap(routeCacheMap, fulfilledVaryPath, entry, isRevalidation)
     }
+    // Return a promise that resolves when the network connection closes, so
+    // the scheduler can track the number of concurrent network connections.
+    // Since prefetch responses are already buffered above, it resolves immediately.
+    // TODO: Consider removing the `closed` plumbing for buffered prefetch paths.
     return { value: null, closed: Promise.resolve() }
   } catch (error) {
     // Either the connection itself failed, or something bad happened while
@@ -2057,9 +2097,14 @@ async function fetchAndWritePerSegmentPrefetchResponse(
         headers
       )
     } catch {
+      // The truncated prefix couldn't be decoded. Treat it as if absent; the
+      // full payload is still usable. (For shell bundles, its entries are
+      // rejected, and the scheduler skips them instead of sending a runtime
+      // request. See writeResponsePayloadsIntoCache.)
       return null
     }
   }
+  // When `stageByteLengths` is empty, the shell ends at the end of the response.
   const shellResponse =
     stageByteLengths === undefined
       ? null
@@ -2067,6 +2112,10 @@ async function fetchAndWritePerSegmentPrefetchResponse(
         ? serverResponse
         : await decodePrefix(stageByteLengths[AppStage.Shell])
 
+  // If the response lists where the prefetch stage ends, decode the bytes up
+  // to there, just to read `u`. That tells us whether anything up to the end
+  // of the prefetch stage read runtime data. If the prefix can't be decoded,
+  // we only use the full payload's `u`, as if no offset was listed.
   const prefetchStageNeedsRuntimeRequest = (
     await decodePrefix(stageByteLengths?.[AppStage.Prefetch])
   )?.u
@@ -2351,7 +2400,12 @@ export async function fetchSegmentPrefetchesUsingRuntimeRequest(
   }
   if (completeness === Completeness.FullyComplete) {
     if (stage === AppStage.Shell) {
+      // The legacy loading-boundary prefetch.
       headers[NEXT_ROUTER_PREFETCH_HEADER] = NEXT_ROUTER_PREFETCH_STATIC
+    } else {
+      // We omit the prefetch header from a legacy full prefetch because it's
+      // essentially just a navigation request that happens ahead of time —
+      // it should include all the same data in the response.
     }
   } else {
     headers[NEXT_ROUTER_PREFETCH_HEADER] = (
@@ -2366,11 +2420,20 @@ export async function fetchSegmentPrefetchesUsingRuntimeRequest(
   try {
     const response = await fetchPrefetchResponse(url, headers)
     if (!response || !response.ok || !response.body) {
+      // Server responded with an error, or with a miss. We should still cache
+      // the response, but we can try again after 10 seconds.
       return rejectPendingWithBackoff(spawnedEntries)
     }
 
     const renderedSearch = getRenderedSearch(response)
     if (renderedSearch !== route.renderedSearch) {
+      // The search params that were used to render the target page are
+      // different from the search params in the request URL. This only happens
+      // when there's a dynamic rewrite in between the tree prefetch and the
+      // data prefetch.
+      // TODO: For now, since this is an edge case, we reject the prefetch, but
+      // the proper way to handle this is to evict the stale route tree entry
+      // then fill the cache with the new response.
       return rejectPendingWithBackoff(spawnedEntries)
     }
 
@@ -2638,6 +2701,9 @@ function writeResponsePayloadsIntoCache(
   // writeServerResponseIntoCache.
   map: CacheMap<SegmentCacheEntry>
 ): Array<FulfilledSegmentCacheEntry> | null {
+  // The stage the full payload reached. A static prerender (the payload has
+  // `u`) renders through the navigation stage. A live render reaches the
+  // stage it was asked for.
   const fullStage =
     fullPayload.u !== undefined ? AppStage.Navigation : expectedStage
 
@@ -2668,6 +2734,15 @@ function writeResponsePayloadsIntoCache(
 
   let fulfilledEntries: Array<FulfilledSegmentCacheEntry> | null
   if (shellPayload === null && expectedStage === AppStage.Shell) {
+    // We asked for a shell, but got a response without one. Either it
+    // didn't list where its stages end (a bug in Next.js), or the shell
+    // prefix couldn't be decoded. The full payload is still useful, so we
+    // write it, but we reject the spawned entries so the task isn't stuck
+    // waiting on them. They're keyed where a shell goes, so the full
+    // payload can't fulfill them. They back off like any other failed
+    // request. (After a static shell request, the scheduler skips a
+    // rejected segment instead of sending a runtime request. See the
+    // Rejected case in pingSegmentBundle.)
     write(
       fullStage,
       fullPayload,
@@ -2684,6 +2759,11 @@ function writeResponsePayloadsIntoCache(
     }
     return null
   } else if (shellPayload === null || shellPayload === fullPayload) {
+    // Either the response has no shell (and we didn't ask for one), or the
+    // shell is the whole response (the page has nothing past its shell). Write
+    // it once as the full payload so it's keyed by the params the server said
+    // it depends on and fulfills the spawned entries. (See
+    // writeSegmentDataIntoCache.)
     fulfilledEntries = write(
       fullStage,
       fullPayload,
@@ -2693,6 +2773,18 @@ function writeResponsePayloadsIntoCache(
       spawnedEntries
     )
   } else {
+    // The shell is a strict prefix of the response. Write both payloads.
+    // The one that matches the stage the spawned entries asked for fulfills
+    // them, and the other is just upserted. If we fulfilled a shell entry
+    // with the full payload, we'd store content that doesn't match the
+    // entry's shell vary path. Every later read at that key would get the
+    // wrong content, and so could a navigation that's already rendering the
+    // pending entry.
+    //
+    // The full payload is written first, so the shell write's precedence
+    // checks and shadow eviction compare against the fresh concrete entry
+    // rather than whatever stale entry preceded it. (Fulfillment pings only
+    // enqueue scheduler work that runs after this synchronous block.)
     const isShellExpected = expectedStage === AppStage.Shell
     const fullFulfilledEntries = write(
       fullStage,
@@ -2706,7 +2798,15 @@ function writeResponsePayloadsIntoCache(
       AppStage.Shell,
       shellPayload,
       undefined,
+      // The shell payload carries its own staleness, independent of the
+      // full payload's. Shell decodes are fully buffered, so it's read
+      // synchronously; when absent (per-segment responses carry staleTime
+      // per node instead) this falls back to the same static stale time the
+      // per-segment writes use as their response-level fallback.
       readFulfilledStaleAt(now, shellPayload.s),
+      // A shell payload is a strict subset of the full response, so it does
+      // not represent the entire UI of the target page — it's partial
+      // by construction.
       true,
       isShellExpected ? spawnedEntries : null
     )
@@ -2934,7 +3034,10 @@ function writeServerResponseIntoCache(
     }
   }
 
-  // Write every rendered segment plus the one-node metadata tree into the cache.
+  // The route tree carries the render output of every segment the response
+  // included, and the head is a one-node tree following the same stale-time
+  // and partiality rules (resolved during createNavigationSeed), so traversing
+  // both writes everything into the cache.
   const writtenEntries: Array<FulfilledSegmentCacheEntry> = []
   for (const rootTree of [navigationSeed.root.tree, navigationSeed.root.head]) {
     writeTreeDataIntoCache(

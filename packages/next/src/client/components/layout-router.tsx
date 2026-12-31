@@ -134,9 +134,20 @@ function findRendered(list: NodeListOf<Element>): Element | null {
   return null
 }
 
+/**
+ * Find the rendered DOM node for a hash fragment.
+ * If `top` the page has to scroll to the top of the page. This mirrors the browser's behavior.
+ * If the hash fragment is an id, the page has to scroll to the first rendered element with that id.
+ * If the hash fragment is a name, the page has to scroll to the first rendered element with that name.
+ */
 function getHashFragmentDomNode(hashFragment: string): Element | null {
+  // If the hash fragment is `top` the page has to scroll to the top of the page.
   if (hashFragment === 'top') return document.body
 
+  // If the hash fragment is an id, scroll to the first rendered element with
+  // that id. Start with the O(1) getElementById fast path; only fall back to
+  // scanning all matching ids if the first match is hidden (e.g. an outgoing
+  // segment inside a hidden <Activity> that shares the same id).
   const byId = document.getElementById(hashFragment)
   if (byId !== null) {
     if (isRenderedHashTarget(byId)) return byId
@@ -146,6 +157,8 @@ function getHashFragmentDomNode(hashFragment: string): Element | null {
     if (found) return found
   }
 
+  // If the hash fragment is a name, scroll to the first rendered element with
+  // that name.
   return findRendered(document.getElementsByName(hashFragment))
 }
 interface ScrollHandlerProps {
@@ -193,12 +206,22 @@ function InnerScrollHandler(props: ScrollHandlerProps) {
               }
             )
           }
+          // If no rendered hash target was found at the leaf segment
+          // (`renderTree.slots === null`), drop the scroll intent rather than
+          // falling back to the route Fragment.
+          // TODO: When `loading.tsx` is a sibling of `page.tsx`, this handler
+          // wraps that Suspense boundary, so it can run while the page is still
+          // suspended and drop a hash target that hasn't mounted yet.
           scrollRef.current = false
           scrollRef.hashFragment = null
           scrollHandlerRef.onlyHashChange = false
           return
         }
 
+        // The hash target may be inside a descendant that hasn't mounted
+        // yet. Scroll the route into view as if there were no hash, and
+        // leave the hash pending on the shared ref until a descendant mounts
+        // it (even if the user scrolls the fallback in the meantime).
         if (!isRouteScrollPending) return
       }
 
@@ -684,6 +707,16 @@ export default function OuterLayoutRouter({
           errorStyles={errorStyles}
           errorScripts={errorScripts}
         >
+          {/* TODO: The loading module data for a segment is stored on the
+              parent, then applied to each of that parent segment's parallel
+              route slots. In the simple case where there's only one parallel
+              route (the `children` slot), this is no different from if the
+              loading module data were stored on the child directly. But I'm
+              not sure this actually makes sense when there are multiple
+              parallel routes. It's not a huge issue because you always have
+              the option to define a narrower loading boundary for a particular
+              slot. But this sort of smells like an implementation accident to
+              me. */}
           {parentLoadingData !== null ? (
             <Suspense
               name={debugNameToDisplay}

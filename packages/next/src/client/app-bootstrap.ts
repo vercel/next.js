@@ -9,6 +9,11 @@ if (process.env.__NEXT_DEV_SERVER) {
   // Capture the asset prefix for the dev server's WebSocket while
   // `document.currentScript` still is the entry script.
   require('./dev/hot-reloader/app/asset-prefix') as typeof import('./dev/hot-reloader/app/asset-prefix')
+} else {
+  // Only the dev server needs the asset prefix. In production,
+  // `document.currentScript` isn't reliable: the Turbopack shared runtime can
+  // run this module from the inline chunk-group bootstrap script, e.g. when a
+  // resumed response emits that bootstrap after the runtime has loaded.
 }
 
 window.next = {

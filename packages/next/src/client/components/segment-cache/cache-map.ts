@@ -150,6 +150,8 @@ function createMapEntry<V extends MapValue>(
     key,
     value: null,
     map: null,
+
+    // LRU-related fields
     prev: null,
     next: null,
     size: 0,
@@ -369,8 +371,13 @@ export function setInCacheMap<V extends MapValue>(
   value: V,
   isRevalidation: boolean
 ): void {
+  // Add a value to the map at the given keypath. If the value is already
+  // part of the map, it's removed from its previous keypath. (NOTE: This is
+  // unlike a regular JS map, but the behavior is intentional.)
   const entry = getOrInitialize(cacheMap, keys, isRevalidation)
   setMapEntryValue(entry, value)
+
+  // This is an LRU access. Move the entry to the front of the list.
   lruPut(entry)
 }
 
