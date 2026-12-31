@@ -432,12 +432,21 @@ async function checkRoutes(
         const document = (response.headers.get('content-type') ?? '').includes(
           'text/html'
         )
+        const to = response.headers.get('x-middleware-rewrite')
+        const sentTo = to === null ? undefined : new URL(to, url)
         return {
           status: response.status,
           location,
           complete,
           document,
           notFound: notFound && document && response.ok,
+          /** The path the proxy answered this one with. */
+          rewritten:
+            sentTo?.origin === url.origin
+              ? (sentTo.pathname + '/').startsWith(basePath + '/')
+                ? sentTo.pathname.slice(basePath.length) || '/'
+                : sentTo.pathname
+              : undefined,
         }
       },
       () => null
@@ -508,6 +517,7 @@ async function checkRoutes(
     result: RouteResult
     started: number
     requestId: string
+    rewritten: string | undefined
   }[] = []
   // Errors read between batches, by key.
   const collected = new Map<string, ServerError>()
@@ -601,6 +611,9 @@ async function checkRoutes(
         ) &&
         // A rewrite sent this path to a route: the 404 is that route's own
         // answer.
+        (response.rewritten === undefined ||
+          routeServing(unlocalized(response.rewritten), allRoutes) ===
+            undefined) &&
         !app.rewrites.some((rewrite) => {
           const sentTo = rewrittenTo(
             rewrite,
@@ -622,7 +635,12 @@ async function checkRoutes(
         noPage.set(result, absent)
       }
       results[index] = result
-      requests.push({ result, started, requestId })
+      requests.push({
+        result,
+        started,
+        requestId,
+        rewritten: response?.rewritten,
+      })
     },
     (route) => {
       const pathname = pathnameOf(route)
@@ -847,7 +865,7 @@ async function checkRoutes(
     const ofRoute = requests.filter((r) => {
       // A path given with a query or a final slash: the error carries the
       // route alone.
-      const asked = pathnameOf(r.result.path ?? r.result.route)
+      const asked = pathnameOf(r.rewritten ?? r.result.path ?? r.result.route)
       // A path that is a route of its own is not a path of the dynamic route
       // beside it: `/blog/new` does not take an error of `/blog/[slug]`.
       if (known.has(asked)) return error.route === asked
@@ -938,6 +956,17 @@ async function checkRoutes(
         }
       }
     }
+  }
+
+  // The proxy can answer a path with any route, also one with its own.
+  for (const { result, rewritten } of requests) {
+    if (rewritten === undefined || result.redirect !== undefined) continue
+    const route = routeServing(unlocalized(rewritten), appRoutes)
+    if (
+      route !== undefined &&
+      route !== routeServing(pathnameOf(unlocalized(result.route)), appRoutes)
+    )
+      result.servedBy = route
   }
 
   // A path that is no route of its own and that a rewrite sends to a route was
