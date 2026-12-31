@@ -8,6 +8,7 @@ use turbo_tasks_fs::{FileContent, FileSystemPath};
 use turbopack_core::{
     asset::AssetContent,
     ident::AssetIdent,
+    issue::{IssueExt, IssueSeverity, resolve::ResolvingIssue},
     resolve::{
         ResolveResult,
         options::{
@@ -24,7 +25,7 @@ use turbopack_ecmascript::utils::StringifyJs;
 
 use crate::module_federation::{
     config::{ModuleFederationConfig, ModuleFederationRemote, ModuleFederationShared},
-    provider::infer_provider_version,
+    provider::{infer_provider_version, resolve_provider_import},
 };
 
 fn encode_segment(name: &str) -> String {
@@ -78,12 +79,14 @@ async fn provider_registrations(
     shared: &[ModuleFederationShared],
     host_name: &str,
     share_scope: &str,
+    init_namespace: &str,
     resolve_options: ResolvedVc<ResolveOptions>,
 ) -> Result<String> {
     let mut registrations = Vec::new();
-    for shared in shared
+    for (index, shared) in shared
         .iter()
-        .filter(|shared| shared.share_scope == share_scope)
+        .enumerate()
+        .filter(|(_, shared)| shared.share_scope == share_scope)
     {
         let Some(import) = &shared.import else {
             continue;
@@ -92,16 +95,21 @@ async fn provider_registrations(
             Some(version) => version.clone(),
             None => infer_provider_version(project_path, import.clone(), resolve_options).await?,
         };
+        let key = StringifyJs(&shared.share_key);
+        let request = provider_factory_request(init_namespace, index);
+        let request = StringifyJs(&request);
+        let getter = if shared.eager {
+            format!("() => requireEagerProvider(require({request}), {key})")
+        } else {
+            format!("() => import({request}).then((wrapper) => wrapper.default)")
+        };
         registrations.push(formatdoc!(
             "(scope[{key}] ||= Object.create(null))[{version}] ||= {{
-                get: () => import({import}).then((module) => () => \
-             __turbopack_federation_shared_value__(module)),
+                get: {getter},
                 from: {host_name},
                 eager: {eager},
             }};",
-            key = StringifyJs(&shared.share_key),
             version = StringifyJs(&version),
-            import = StringifyJs(import),
             host_name = StringifyJs(host_name),
             eager = shared.eager,
         ));
@@ -115,7 +123,14 @@ fn remote_init_namespace(config: &ModuleFederationConfig) -> String {
     let first_segments = config
         .remotes
         .iter()
-        .map(|remote| remote.request.split('/').next().unwrap_or_default())
+        .map(|remote| &remote.request)
+        .chain(
+            config
+                .shared
+                .iter()
+                .filter_map(|shared| shared.import.as_ref()),
+        )
+        .map(|request| request.split('/').next().unwrap_or_default())
         .collect::<HashSet<_>>();
     while first_segments.contains(namespace.as_str()) {
         namespace.push('_');
@@ -125,6 +140,10 @@ fn remote_init_namespace(config: &ModuleFederationConfig) -> String {
 
 fn remote_init_request(namespace: &str, request: &str) -> RcStr {
     format!("{namespace}/{}", encode_segment(request)).into()
+}
+
+fn provider_factory_request(namespace: &str, index: usize) -> RcStr {
+    format!("{namespace}/provider/{index}").into()
 }
 
 /// Adds configured remote scopes to a Turbopack import map.
@@ -149,6 +168,43 @@ pub async fn apply_module_federation_import_map(
         init_namespace.as_str(),
         ImportMapping::Direct(ResolveResult::source(helper_source).resolved_cell()).resolved_cell(),
     );
+    for (index, shared) in config.shared.iter().enumerate() {
+        let Some(import) = &shared.import else {
+            continue;
+        };
+        let factory_request = provider_factory_request(&init_namespace, index);
+        let target_request: RcStr = format!("{factory_request}/target").into();
+        let target = ModuleFederationProviderTarget {
+            project_path: project_path.clone(),
+            import: import.clone(),
+            provider_resolve_options,
+        }
+        .resolved_cell();
+        import_map.insert_exact_alias(
+            target_request.clone(),
+            ImportMapping::Dynamic(ResolvedVc::upcast(target)).resolved_cell(),
+        );
+        // A static ESM dependency propagates async evaluation to the factory
+        // module. Reading the same target through require gives unwrapped CJS
+        // exports without altering normal interop or choosing require conditions.
+        let source = federation_source(
+            &project_path,
+            format!(".turbopack-module-federation/provider/{index}.js"),
+            formatdoc!(
+                "
+                import * as provider from {target_request};
+                export default () => \
+                 __turbopack_federation_shared_value__(require({target_request}), provider);
+                ",
+                target_request = StringifyJs(&target_request),
+            ),
+        )
+        .await?;
+        import_map.insert_exact_alias(
+            factory_request,
+            ImportMapping::Direct(ResolveResult::source(source).resolved_cell()).resolved_cell(),
+        );
+    }
     for remote in &config.remotes {
         let init_request = remote_init_request(&init_namespace, &remote.request);
         let init_replacer = ModuleFederationRemoteInitReplacer {
@@ -197,6 +253,58 @@ struct ModuleFederationRemoteReplacer {
     init_request: RcStr,
 }
 
+#[turbo_tasks::value]
+#[derive(Clone)]
+struct ModuleFederationProviderTarget {
+    project_path: FileSystemPath,
+    import: RcStr,
+    provider_resolve_options: ResolvedVc<ResolveOptions>,
+}
+
+#[turbo_tasks::value_impl]
+impl ImportMappingReplacement for ModuleFederationProviderTarget {
+    #[turbo_tasks::function]
+    fn replace(self: ResolvedVc<Self>, _capture: Vc<Pattern>) -> Vc<ReplacedImportMapping> {
+        ReplacedImportMapping::Dynamic(ResolvedVc::upcast(self)).cell()
+    }
+
+    #[turbo_tasks::function]
+    async fn result(
+        &self,
+        _lookup_path: FileSystemPath,
+        _request: Vc<Request>,
+    ) -> Result<Vc<ImportMapResult>> {
+        let result = resolve_provider_import(
+            &self.project_path,
+            self.import.clone(),
+            self.provider_resolve_options,
+        )
+        .await?;
+        if result.await?.is_unresolvable() {
+            // The generated import and require refer to an internal alias. Add
+            // the actual configured request to the resolver's diagnostics.
+            ResolvingIssue {
+                severity: IssueSeverity::Error,
+                request_type: "Module Federation shared provider".to_owned(),
+                request: Request::parse_string(self.import.clone())
+                    .to_resolved()
+                    .await?,
+                file_path: self.project_path.join(".turbopack-module-federation.js")?,
+                resolve_options: self.provider_resolve_options,
+                error_message: Some(
+                    "Could not resolve the configured Module Federation shared provider."
+                        .to_owned(),
+                ),
+                source: None,
+                hint: None,
+            }
+            .resolved_cell()
+            .emit();
+        }
+        Ok(ImportMapResult::Result(result).cell())
+    }
+}
+
 #[turbo_tasks::value_impl]
 impl ImportMappingReplacement for ModuleFederationRemoteInitReplacer {
     #[turbo_tasks::function]
@@ -221,12 +329,13 @@ impl ImportMappingReplacement for ModuleFederationRemoteInitReplacer {
             &self.shared,
             &self.host_name,
             &self.remote.share_scope,
+            &self.helper_request,
             self.provider_resolve_options,
         )
         .await?;
         let code = formatdoc!(
             "
-            import {{ createRemoteGetter }} from {helper_request};
+            import {{ createRemoteGetter, requireEagerProvider }} from {helper_request};
             export const get = createRemoteGetter(
                 __turbopack_module_federation__, {share_scope}, {remote_key}, {candidates},
                 (url) => __turbopack_load_by_url__(url, true),
