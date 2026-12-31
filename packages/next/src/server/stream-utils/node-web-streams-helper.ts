@@ -36,6 +36,12 @@ function voidCatch() {
 // when handling streaming data
 const encoder = new TextEncoder()
 
+function allocBytes(length: number): Uint8Array {
+  return typeof Buffer !== 'undefined'
+    ? Buffer.allocUnsafe(length)
+    : new Uint8Array(length)
+}
+
 /** Encode only when a consumer requires bytes; retain binary views as-is. */
 export function encodeTextChunk(chunk: string | Uint8Array): Uint8Array {
   return typeof chunk === 'string' ? encoder.encode(chunk) : chunk
@@ -303,14 +309,23 @@ export function createBufferedTransformStream(
 
   const flush = (controller: TransformStreamDefaultController) => {
     try {
-      if (bufferedChunks.length === 0) {
+      const count = bufferedChunks.length
+      if (count === 0) {
         return
       }
 
-      const chunk = new Uint8Array(bufferByteLength)
+      if (count === 1) {
+        const single = bufferedChunks[0]
+        bufferedChunks.length = 0
+        bufferByteLength = 0
+        controller.enqueue(single)
+        return
+      }
+
+      const chunk = allocBytes(bufferByteLength)
       let copiedBytes = 0
 
-      for (let i = 0; i < bufferedChunks.length; i++) {
+      for (let i = 0; i < count; i++) {
         const bufferedChunk = bufferedChunks[i]
         chunk.set(bufferedChunk, copiedBytes)
         copiedBytes += bufferedChunk.byteLength
@@ -415,97 +430,81 @@ export function createMetadataTransformStream(
   let chunkIndex = -1
   let isMarkRemoved = false
 
+  function spliceInsertion(
+    chunk: Uint8Array,
+    iconMarkIndex: number,
+    iconMarkLength: number,
+    insertion: string
+  ): Uint8Array {
+    const encodedInsertion = encoder.encode(insertion)
+    const insertionLength = encodedInsertion.length
+    const replaced = allocBytes(chunk.length - iconMarkLength + insertionLength)
+    replaced.set(chunk.subarray(0, iconMarkIndex))
+    replaced.set(encodedInsertion, iconMarkIndex)
+    replaced.set(
+      chunk.subarray(iconMarkIndex + iconMarkLength),
+      iconMarkIndex + insertionLength
+    )
+    return replaced
+  }
+
   return new TransformStream({
-    async transform(chunk, controller) {
-      let iconMarkIndex = -1
-      let closedHeadIndex = -1
+    transform(chunk, controller) {
       chunkIndex++
 
       if (isMarkRemoved) {
         controller.enqueue(chunk)
         return
       }
-      let iconMarkLength = 0
-      // Only search for the closed head tag once
+
+      const iconMarkIndex = indexOfUint8Array(
+        chunk,
+        ENCODED_TAGS.META.ICON_MARK
+      )
       if (iconMarkIndex === -1) {
-        iconMarkIndex = indexOfUint8Array(chunk, ENCODED_TAGS.META.ICON_MARK)
-        if (iconMarkIndex === -1) {
-          controller.enqueue(chunk)
-          return
-        } else {
-          // When we found the `<meta name="«nxt-icon»"` tag prefix, we will remove it from the chunk.
-          // Its close tag could either be `/>` or `>`, checking the next char to ensure we cover both cases.
-          iconMarkLength = ENCODED_TAGS.META.ICON_MARK.length
-          // Check if next char is /, this is for xml mode.
-          if (chunk[iconMarkIndex + iconMarkLength] === 47) {
-            iconMarkLength += 2
-          } else {
-            // The last char is `>`
-            iconMarkLength++
-          }
-        }
+        controller.enqueue(chunk)
+        return
+      }
+
+      // When we found the `<meta name="«nxt-icon»"` tag prefix, we will remove it from the chunk.
+      // Its close tag could either be `/>` or `>`, checking the next char to ensure we cover both cases.
+      let iconMarkLength = ENCODED_TAGS.META.ICON_MARK.length
+      if (chunk[iconMarkIndex + iconMarkLength] === 47) {
+        iconMarkLength += 2
+      } else {
+        iconMarkLength++
       }
 
       // Check if icon mark is inside <head> tag in the first chunk.
-      if (chunkIndex === 0) {
-        closedHeadIndex = indexOfUint8Array(chunk, ENCODED_TAGS.CLOSED.HEAD)
-        if (iconMarkIndex !== -1) {
-          // The mark icon is located in the 1st chunk before the head tag.
-          // We do not need to insert the script tag in this case because it's in the head.
-          // Just remove the icon mark from the chunk.
-          if (iconMarkIndex < closedHeadIndex) {
-            const replaced = new Uint8Array(chunk.length - iconMarkLength)
-
-            // Remove the icon mark from the chunk.
-            replaced.set(chunk.subarray(0, iconMarkIndex))
-            replaced.set(
-              chunk.subarray(iconMarkIndex + iconMarkLength),
-              iconMarkIndex
-            )
-            chunk = replaced
-          } else {
-            // The icon mark is after the head tag, replace and insert the script tag at that position.
-            const insertion = await insert()
-            const encodedInsertion = encoder.encode(insertion)
-            const insertionLength = encodedInsertion.length
-            const replaced = new Uint8Array(
-              chunk.length - iconMarkLength + insertionLength
-            )
-            replaced.set(chunk.subarray(0, iconMarkIndex))
-            replaced.set(encodedInsertion, iconMarkIndex)
-            replaced.set(
-              chunk.subarray(iconMarkIndex + iconMarkLength),
-              iconMarkIndex + insertionLength
-            )
-            chunk = replaced
-          }
-          isMarkRemoved = true
-        }
-        // If there's no icon mark located, it will be handled later when if present in the following chunks.
-      } else {
-        // When it's appeared in the following chunks, we'll need to
-        // remove the mark and then insert the script tag at that position.
-        const insertion = await insert()
-        const encodedInsertion = encoder.encode(insertion)
-        const insertionLength = encodedInsertion.length
-        // Replace the icon mark with the hoist script or empty string.
-        const replaced = new Uint8Array(
-          chunk.length - iconMarkLength + insertionLength
-        )
-        // Set the first part of the chunk, before the icon mark.
+      if (
+        chunkIndex === 0 &&
+        iconMarkIndex < indexOfUint8Array(chunk, ENCODED_TAGS.CLOSED.HEAD)
+      ) {
+        const replaced = allocBytes(chunk.length - iconMarkLength)
         replaced.set(chunk.subarray(0, iconMarkIndex))
-        // Set the insertion after the icon mark.
-        replaced.set(encodedInsertion, iconMarkIndex)
-
-        // Set the rest of the chunk after the icon mark.
         replaced.set(
           chunk.subarray(iconMarkIndex + iconMarkLength),
-          iconMarkIndex + insertionLength
+          iconMarkIndex
         )
-        chunk = replaced
         isMarkRemoved = true
+        controller.enqueue(replaced)
+        return
       }
-      controller.enqueue(chunk)
+
+      isMarkRemoved = true
+      const insertion = insert()
+      if (typeof insertion === 'string') {
+        controller.enqueue(
+          spliceInsertion(chunk, iconMarkIndex, iconMarkLength, insertion)
+        )
+        return
+      }
+
+      return insertion.then((resolved) => {
+        controller.enqueue(
+          spliceInsertion(chunk, iconMarkIndex, iconMarkLength, resolved)
+        )
+      })
     },
   })
 }
@@ -543,16 +542,16 @@ export function createHeadInsertionTransformStream(
             // chunk = <head><meta charset="utf-8"></head>
             // insertion = <script>...</script>
             // output = <head><meta charset="utf-8"> [ <script>...</script> ] </head>
-            const insertedHeadContent = new Uint8Array(
+            const insertedHeadContent = allocBytes(
               chunk.length + encodedInsertion.length
             )
             // Append the first part of the chunk, before the head tag
-            insertedHeadContent.set(chunk.slice(0, index))
+            insertedHeadContent.set(chunk.subarray(0, index))
             // Append the server inserted content
             insertedHeadContent.set(encodedInsertion, index)
             // Append the rest of the chunk
             insertedHeadContent.set(
-              chunk.slice(index),
+              chunk.subarray(index),
               index + encodedInsertion.length
             )
             controller.enqueue(insertedHeadContent)
@@ -630,16 +629,16 @@ async function createClientResumeScriptInsertionTransformStream(
       // chunk = <head><meta charset="utf-8"></head>
       // insertion = <script>...</script>
       // output = <head><meta charset="utf-8"> [ <script>...</script> ] </head>
-      const insertedHeadContent = new Uint8Array(
+      const insertedHeadContent = allocBytes(
         chunk.length + encodedInsertion.length
       )
       // Append the first part of the chunk, before the head tag
-      insertedHeadContent.set(chunk.slice(0, headClosingTagIndex))
+      insertedHeadContent.set(chunk.subarray(0, headClosingTagIndex))
       // Append the server inserted content
       insertedHeadContent.set(encodedInsertion, headClosingTagIndex)
       // Append the rest of the chunk
       insertedHeadContent.set(
-        chunk.slice(headClosingTagIndex),
+        chunk.subarray(headClosingTagIndex),
         headClosingTagIndex + encodedInsertion.length
       )
 
@@ -806,14 +805,14 @@ export function createMoveSuffixStream(): TransformStream<
         }
 
         // Write out the part before the suffix.
-        const before = chunk.slice(0, index)
+        const before = chunk.subarray(0, index)
         controller.enqueue(before)
 
         // In the case where the suffix is in the middle of the chunk, we need
         // to split the chunk into two parts.
         if (chunk.length > ENCODED_TAGS.CLOSED.BODY_AND_HTML.length + index) {
           // Write out the part after the suffix.
-          const after = chunk.slice(
+          const after = chunk.subarray(
             index + ENCODED_TAGS.CLOSED.BODY_AND_HTML.length
           )
           controller.enqueue(after)
@@ -883,9 +882,7 @@ export function createHtmlDataDplIdTransformStream(
       const insertionPoint = htmlTagIndex + ENCODED_TAGS.OPENING.HTML.length
       const attribute = ` data-dpl-id="${dplId}"`
       const encodedAttribute = encoder.encode(attribute)
-      const modifiedChunk = new Uint8Array(
-        chunk.length + encodedAttribute.length
-      )
+      const modifiedChunk = allocBytes(chunk.length + encodedAttribute.length)
 
       // Copy everything before the insertion point
       modifiedChunk.set(chunk.subarray(0, insertionPoint))
@@ -1264,7 +1261,7 @@ export function createRuntimePrefetchTransformStream(
         controller.enqueue(replace)
         // If there are bytes in the currentChunk after the match enqueue them
         if (currentIndex + searchLen < currentChunk.length) {
-          controller.enqueue(currentChunk.slice(currentIndex + searchLen))
+          controller.enqueue(currentChunk.subarray(currentIndex + searchLen))
         }
         // If we have a next chunk we enqueue it now
         if (nextChunk) {

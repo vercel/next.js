@@ -608,4 +608,43 @@ describe('FastResponse', () => {
     )
     expect(seenParent).toBe(lazyReq.headers)
   })
+
+  it('implements NEXT_RESPONSE_NO_MIDDLEWARE_HEADERS on FastResponse without materializing headers', () => {
+    const NO_MW_HEADERS = Symbol.for('next.response.noMiddlewareHeaders')
+    const FAST_SEND = Symbol.for('next.response.fastSend')
+
+    const plain = Response.json({ ok: true })
+    expect(
+      (plain as unknown as Record<symbol, () => boolean>)[NO_MW_HEADERS]()
+    ).toBe(true)
+    // Calling the symbol check must not materialize headers on fastSend.
+    const fastPayload = (
+      plain as unknown as Record<symbol, () => { headers?: Headers }>
+    )[FAST_SEND]()
+    expect(fastPayload.headers).toBeUndefined()
+
+    // Accessing headers or supplying custom headers disables the shortcut.
+    void plain.headers
+    expect(
+      (plain as unknown as Record<symbol, () => boolean>)[NO_MW_HEADERS]()
+    ).toBe(false)
+
+    const withHeaders = Response.json(
+      { ok: true },
+      { headers: { 'x-custom': '1' } }
+    )
+    expect(
+      (withHeaders as unknown as Record<symbol, () => boolean>)[NO_MW_HEADERS]()
+    ).toBe(false)
+
+    const withOwnHeaders = Response.json({ ok: true })
+    Object.defineProperty(withOwnHeaders, 'headers', {
+      value: new Headers({ 'x-middleware-next': '1' }),
+    })
+    expect(
+      (withOwnHeaders as unknown as Record<symbol, () => boolean>)[
+        NO_MW_HEADERS
+      ]()
+    ).toBe(false)
+  })
 })

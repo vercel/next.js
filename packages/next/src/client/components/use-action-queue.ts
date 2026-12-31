@@ -1,10 +1,11 @@
 import type { Dispatch } from 'react'
-import React, {
+import {
   startTransition,
   use,
   useEffect,
   useMemo,
   useOptimistic,
+  useState,
 } from 'react'
 import { isThenable } from '../../shared/lib/is-thenable'
 import type { AppRouterActionQueue } from './app-router-instance'
@@ -92,9 +93,7 @@ const promisesWithDebugInfo: WeakMap<
 export function useActionQueue(
   actionQueue: AppRouterActionQueue
 ): AppRouterState {
-  const [canonicalState, setState] = React.useState<ReducerState>(
-    actionQueue.state
-  )
+  const [canonicalState, setState] = useState<ReducerState>(actionQueue.state)
 
   // Wrap the canonical state in useOptimistic to support
   // experimental_gesturePush. During a gesture transition, this returns a fork

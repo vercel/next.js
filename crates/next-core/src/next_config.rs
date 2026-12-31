@@ -2276,8 +2276,12 @@ impl NextConfig {
     }
 
     #[turbo_tasks::function]
-    pub fn turbopack_module_federation_enabled(&self) -> Vc<bool> {
-        Vc::cell(self.experimental.turbopack_module_federation.is_some())
+    pub async fn turbopack_module_federation_has_remotes(
+        self: Vc<Self>,
+        project_path: FileSystemPath,
+    ) -> Result<Vc<bool>> {
+        let config = self.turbopack_module_federation(project_path).await?;
+        Ok(Vc::cell(!config.remotes.is_empty()))
     }
 
     #[turbo_tasks::function]
