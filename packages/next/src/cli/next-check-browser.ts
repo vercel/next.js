@@ -133,6 +133,9 @@ export function launchBrowser(executable: string) {
     })
     child.once('close', () => {
       if (canRetry() && sandboxFailed && !closing) {
+        console.warn(
+          'Chromium could not start its sandbox here, so pages are opened without it.'
+        )
         start(false)
         for (const { message } of pending.values()) input.write(message)
         return
