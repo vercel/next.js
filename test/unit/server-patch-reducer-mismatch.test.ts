@@ -168,8 +168,11 @@ describe('server-patch consecutive same-URL mismatches', () => {
     expect(resetPreviousNavigationDidMismatch).toHaveBeenCalledTimes(1)
   })
 
-  it('retains the same-request guard when current and requested URLs match', async () => {
-    const pendingState = createState(url.href, ['', {}])
+  it('retains the same-request guard across a redirect to another URL', async () => {
+    const pendingState = createState('https://example.com/redirected?v=guard', [
+      '',
+      {},
+    ])
     await serverPatchReducer(pendingState, createPatch(originalTree))
     // Comparing the current URL to the requested URL would incorrectly clear
     // the guard here. The identity of the previous request must decide.
