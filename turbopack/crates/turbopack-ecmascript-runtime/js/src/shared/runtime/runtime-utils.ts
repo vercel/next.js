@@ -553,6 +553,11 @@ function dynamicExport(
 }
 contextPrototype.j = dynamicExport
 
+/**
+ * Exports a single value, like `export default value`: `require()` returns the value itself (for
+ * async modules, a promise resolving to it) and the ESM namespace has the value as `default`
+ * (regardless of `__esModule`), plus its properties as named exports.
+ */
 function exportValue(
   this: TurbopackBaseContext<Module>,
   value: any,
@@ -564,7 +569,14 @@ function exportValue(
   } else {
     module = this.m
   }
+  // Assigned first: creating the namespace can run user code (e.g. `Proxy` traps) that requires this
+  // module again.
   module.exports = value
+  const namespace = interopEsm(value, createNS(value))
+  federationCommonJsValues?.set(namespace, value)
+  // Assigned last: in async modules both properties set the payload ESM imports resolve to, which
+  // must be the namespace (`require()` resolves to the value assigned to `module.exports`).
+  module.namespaceObject = namespace
 }
 contextPrototype.v = exportValue
 
@@ -738,7 +750,6 @@ function moduleContextFactory(
   mode: ModuleContextMode = ModuleContextMode.Require
 ): ModuleContext {
   const context = this
-  const parentModule = this.m
   const map: ModuleContextMap = {}
   for (let i = 0; i < ids.length; i += 2) {
     const entry = ids[i + 1]
@@ -753,11 +764,9 @@ function moduleContextFactory(
     } else {
       id = () => entry as ModuleId
       if (mode === ModuleContextMode.Require) {
-        // inlined require implementation, which gives an ignored module empty exports
-        module = () =>
-          entry === undefined
-            ? {}
-            : getOrInstantiateModuleFromParent(entry, parentModule).exports
+        // Like `require()`, which has a different implementation when there are async modules. An
+        // ignored module has empty exports.
+        module = () => (entry === undefined ? {} : context.r(entry))
       } else if (entry === undefined) {
         module = () => Promise.resolve({})
       } else if (mode === ModuleContextMode.Import) {

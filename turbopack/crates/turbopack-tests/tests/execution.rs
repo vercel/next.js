@@ -559,6 +559,11 @@ async fn test_asset_context(
         ImportMapping::External(None, ExternalType::Global, ExternalTraced::Untraced)
             .resolved_cell(),
     );
+    import_map.insert_exact_alias(
+        rcstr!("testGlobalExternalEsModule"),
+        ImportMapping::External(None, ExternalType::Global, ExternalTraced::Untraced)
+            .resolved_cell(),
+    );
 
     let side_effect_free_packages = if options.side_effect_free_packages.is_empty() {
         None
