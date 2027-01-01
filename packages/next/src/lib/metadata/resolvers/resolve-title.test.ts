@@ -6,6 +6,15 @@ describe('resolveTitle', () => {
     expect(resolveTitle(null, null)).toEqual({ absolute: '', template: null })
   })
 
+  it.each(['Restaurants ($$)', '$&', '$`', "$'"])(
+    'should preserve literal dollar signs in the title "%s"',
+    (title) => {
+      expect(resolveTitle(title, '[%s] | %s').absolute).toBe(
+        `[${title}] | ${title}`
+      )
+    }
+  )
+
   it('should resolve title with template', () => {
     // returned template should equal the input title's template
     expect(resolveTitle('title', 'dash %s')).toEqual({
