@@ -27,8 +27,8 @@ use turbopack_core::{
 };
 
 use crate::{
-    ast_path_trie::{AstPathId, AstPathTrie, AstPathTrieBuilder},
-    code_gen::{CodeGen, CodeGeneration, IntoCodeGenReference},
+    ast_path_trie::{AstPathId, AstPathTrie},
+    code_gen::{CodeGen, CodeGeneration},
     create_visitor,
     references::synthetic_source::SyntheticSource,
     runtime_functions::TURBOPACK_REQUIRE,
@@ -234,20 +234,22 @@ impl RequireContextAssetReference {
         include_subdirs: bool,
         filter: Vc<EsRegex>,
         issue_source: Option<IssueSource>,
-    ) -> Result<Self> {
+    ) -> Result<ResolvedVc<Self>> {
         Ok(RequireContextAssetReference {
             origin,
             dir,
             include_subdirs,
             filter: filter.to_resolved().await?,
             issue_source,
-        })
+        }
+        .resolved_cell())
     }
 }
 
-/// Every argument of the `require.context()` call is part of the ident, so that two
-/// calls only share a synthetic module when they match the same files.
-fn modifier(dir: &RcStr, include_subdirs: bool, filter: &EsRegex) -> RcStr {
+/// Identifies the synthetic module of a `require.context()` call within the calling
+/// module. Every argument is part of it, so that two calls only share a synthetic
+/// module when they match the same files.
+pub(crate) fn modifier(dir: &RcStr, include_subdirs: bool, filter: &EsRegex) -> RcStr {
     format!(
         "require.context {}/{} /{}/{}",
         dir,
@@ -292,16 +294,17 @@ impl RequireContextAssetReference {
         code.push_str("]);\n");
 
         // Issues in the synthetic module are reported at the call, so the calling module
-        // is part of the ident too. As a nested asset, it also leaves the synthetic module
-        // out of import traces.
+        // is part of the ident too, including its query. As a nested asset, it also leaves
+        // the synthetic module out of import traces.
+        let calling_module = match self.issue_source {
+            Some(call_site) => call_site.source().ident(),
+            None => AssetIdent::from_path(origin_path).into_vc(),
+        };
         let ident = AssetIdent::from_path(context_dir.join(".require-context.cjs")?)
             .with_modifier(modifier(&self.dir, self.include_subdirs, &filter))
             .with_asset(
                 rcstr!("calling module"),
-                AssetIdent::from_path(origin_path)
-                    .into_vc()
-                    .to_resolved()
-                    .await?,
+                calling_module.to_resolved().await?,
             )
             .into_vc()
             .to_resolved()
@@ -345,34 +348,23 @@ impl ModuleReference for RequireContextAssetReference {
     }
 }
 
-impl IntoCodeGenReference for RequireContextAssetReference {
-    fn into_reference(self) -> ResolvedVc<Box<dyn ModuleReference>> {
-        ResolvedVc::upcast(self.resolved_cell())
-    }
-
-    fn into_code_gen_reference(
-        self,
-        _trie: &AstPathTrieBuilder,
-        path: AstPathId,
-    ) -> (ResolvedVc<Box<dyn ModuleReference>>, CodeGen) {
-        let reference = self.resolved_cell();
-        (
-            ResolvedVc::upcast(reference),
-            CodeGen::RequireContextAssetReferenceCodeGen(RequireContextAssetReferenceCodeGen {
-                reference,
-                path,
-            }),
-        )
-    }
-}
-
 #[derive(PartialEq, Eq, ValueDebugFormat, NonLocalValue, Hash, Debug, Encode, Decode)]
 pub struct RequireContextAssetReferenceCodeGen {
     path: AstPathId,
     reference: ResolvedVc<RequireContextAssetReference>,
 }
 
+impl From<RequireContextAssetReferenceCodeGen> for CodeGen {
+    fn from(code_gen: RequireContextAssetReferenceCodeGen) -> Self {
+        CodeGen::RequireContextAssetReferenceCodeGen(code_gen)
+    }
+}
+
 impl RequireContextAssetReferenceCodeGen {
+    pub fn new(reference: ResolvedVc<RequireContextAssetReference>, path: AstPathId) -> Self {
+        RequireContextAssetReferenceCodeGen { path, reference }
+    }
+
     pub async fn code_generation(
         &self,
         trie: &AstPathTrie,
