@@ -94,6 +94,7 @@ export const getExtension: (contentType: string) => string | null =
 const MAX_FAST_STATIC_FILE_SIZE = 2 * 1024 * 1024
 
 export interface StaticAssetMeta {
+  pathname?: string
   fsPath: string
   size: number
   mtimeMs: number
@@ -244,6 +245,7 @@ function indexStaticFiles(
       generateEtags: config.generateEtags,
     }
     index.set(pathname, {
+      pathname,
       ...metadata,
       ...buildStaticAssetRawHeaders(metadata),
     })
@@ -272,7 +274,12 @@ type StaticFile = StaticAssetMeta | StaticRouteFile
 interface StaticFileOptions {
   hasCompression?: boolean
   beforeDeliver?: () => void
-  onErrorFallback?: () => Promise<unknown>
+  applyCompression?: (req: IncomingMessage, res: ServerResponse) => void
+  onErrorFallback?: (
+    req: IncomingMessage,
+    res: ServerResponse,
+    pathname?: string
+  ) => Promise<unknown>
   preserveExistingHeaders?: boolean
 }
 
@@ -302,6 +309,7 @@ function isNotModified(req: IncomingMessage, file: StaticFile): boolean {
 }
 
 function finishStaticResponse(
+  req: IncomingMessage,
   res: ServerResponse,
   file: StaticFile,
   status: 200 | 304,
@@ -310,6 +318,12 @@ function finishStaticResponse(
 ): void {
   if (res.destroyed || res.writableEnded) return
   opts?.beforeDeliver?.()
+  // 304 responses have no body and omit Content-Type from rawHeaders304, so
+  // compression middleware would filter them out without modifying headers.
+  const applyComp = status !== 304 ? opts?.applyCompression : undefined
+  if (applyComp !== undefined) {
+    applyComp(req, res)
+  }
 
   let headers = status === 304 ? file.rawHeaders304 : file.rawHeaders200
   if (body && body.byteLength !== file.size) {
@@ -318,9 +332,11 @@ function finishStaticResponse(
     headers[headers.length - 1] = String(body.byteLength)
   }
 
+  const compressionActive =
+    Boolean(opts?.hasCompression) || applyComp !== undefined
   const existingNames = res.getHeaderNames()
   if (
-    !opts?.hasCompression &&
+    !compressionActive &&
     !opts?.preserveExistingHeaders &&
     res.writeHead === ServerResponse.prototype.writeHead &&
     existingNames.length === 0
@@ -347,10 +363,13 @@ function finishStaticResponse(
 
 async function handleStaticFileError(
   error: Error,
+  req: IncomingMessage,
+  res: ServerResponse,
+  file: StaticFile,
   opts?: StaticFileOptions
 ): Promise<void> {
   if (!opts?.onErrorFallback) throw error
-  await opts.onErrorFallback()
+  await opts.onErrorFallback(req, res, file.pathname)
 }
 
 function sendStaticFile(
@@ -361,7 +380,7 @@ function sendStaticFile(
 ): Promise<void> {
   const notModified = isNotModified(req, file)
   if (notModified || req.method === 'HEAD') {
-    finishStaticResponse(res, file, notModified ? 304 : 200, opts)
+    finishStaticResponse(req, res, file, notModified ? 304 : 200, opts)
     return RESOLVED_VOID
   }
 
@@ -370,11 +389,11 @@ function sendStaticFile(
   return new Promise<void>((resolve, reject) => {
     fs.readFile(file.fsPath, (error, body) => {
       if (error) {
-        resolve(handleStaticFileError(error, opts))
+        resolve(handleStaticFileError(error, req, res, file, opts))
         return
       }
       try {
-        finishStaticResponse(res, file, 200, opts, body)
+        finishStaticResponse(req, res, file, 200, opts, body)
         resolve()
       } catch (deliveryError) {
         reject(deliveryError)
@@ -412,6 +431,9 @@ export function serveStaticAssetFast(
         resolve(
           handleStaticFileError(
             error ?? new Error('Static asset is no longer eligible'),
+            req,
+            res,
+            asset,
             opts
           )
         )
@@ -449,6 +471,7 @@ export interface StaticRouteInvalidator {
 }
 
 export interface StaticRscFileMeta {
+  pathname?: string
   fsPath: string
   size: number
   etag: undefined
@@ -983,6 +1006,7 @@ export function buildProductionStaticRouteIndex(opts: {
               contentLength: rscStat.size,
             })
             rsc = {
+              pathname,
               fsPath: rscFsPath,
               size: rscStat.size,
               etag: undefined,
@@ -1150,6 +1174,7 @@ function resolveStaticSegmentFile(
   }
 
   const entry: StaticRscFileMeta = {
+    pathname: route.pathname,
     fsPath,
     size: stat.size,
     etag: undefined,

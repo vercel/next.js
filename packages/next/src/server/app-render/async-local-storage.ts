@@ -1,4 +1,4 @@
-import type { AsyncLocalStorage } from 'async_hooks'
+import type { AsyncLocalStorage, AsyncResource } from 'async_hooks'
 
 const sharedAsyncLocalStorageNotAvailableError = new Error(
   'Invariant: AsyncLocalStorage accessed in runtime where it is not available'
@@ -90,29 +90,53 @@ type CombinedRequestFrame = {
   'work-unit-async-storage'?: unknown
 }
 
+type CombinedSlotsState = {
+  slots: Map<keyof CombinedRequestFrame, SlottedAsyncLocalStorage<any>>
+  anyDisabled: boolean
+}
+
+let cachedCombinedAls: AsyncLocalStorage<CombinedRequestFrame> | undefined
+let cachedCombinedSlotsState: CombinedSlotsState | undefined
+
 function getOrCreateCombinedAls(): AsyncLocalStorage<CombinedRequestFrame> {
+  if (cachedCombinedAls !== undefined) {
+    return cachedCombinedAls
+  }
   const key = Symbol.for(
     `@next/combined-request-als@${process.env.__NEXT_VERSION}`
   )
   const globalStore = globalThis as typeof globalThis & {
     [key: symbol]: AsyncLocalStorage<CombinedRequestFrame> | undefined
   }
-  return (globalStore[key] ??= createAsyncLocalStorage<CombinedRequestFrame>())
+  return (cachedCombinedAls = globalStore[key] ??=
+    createAsyncLocalStorage<CombinedRequestFrame>())
 }
 
-function getOrCreateCombinedSlots(): Map<
-  keyof CombinedRequestFrame,
-  SlottedAsyncLocalStorage<any>
-> {
+function getOrCreateCombinedSlotsState(): CombinedSlotsState {
+  if (cachedCombinedSlotsState !== undefined) {
+    return cachedCombinedSlotsState
+  }
   const key = Symbol.for(
     `@next/combined-request-als-slots@${process.env.__NEXT_VERSION}`
   )
   const globalStore = globalThis as typeof globalThis & {
     [key: symbol]:
       | Map<keyof CombinedRequestFrame, SlottedAsyncLocalStorage<any>>
+      | CombinedSlotsState
       | undefined
   }
-  return (globalStore[key] ??= new Map())
+  const existing = globalStore[key]
+  if (existing) {
+    if (existing instanceof Map) {
+      const state: CombinedSlotsState = { slots: existing, anyDisabled: true }
+      globalStore[key] = state
+      return (cachedCombinedSlotsState = state)
+    }
+    return (cachedCombinedSlotsState = existing)
+  }
+  const state: CombinedSlotsState = { slots: new Map(), anyDisabled: false }
+  globalStore[key] = state
+  return (cachedCombinedSlotsState = state)
 }
 
 class SlottedAsyncLocalStorage<
@@ -122,7 +146,8 @@ class SlottedAsyncLocalStorage<
 
   constructor(
     private readonly backing: AsyncLocalStorage<CombinedRequestFrame>,
-    private readonly slot: keyof CombinedRequestFrame
+    private readonly slot: keyof CombinedRequestFrame,
+    private readonly state: CombinedSlotsState
   ) {}
 
   enable(): void {
@@ -131,6 +156,7 @@ class SlottedAsyncLocalStorage<
 
   disable(): void {
     this.disabled = true
+    this.state.anyDisabled = true
   }
 
   getStore(): Store | undefined {
@@ -181,8 +207,12 @@ export function runWithRequestStores<R>(
   workStore: unknown,
   callback: () => R
 ): R {
-  for (const slotted of getOrCreateCombinedSlots().values()) {
-    slotted.enable()
+  const slotsState = getOrCreateCombinedSlotsState()
+  if (slotsState.anyDisabled) {
+    for (const slotted of slotsState.slots.values()) {
+      slotted.enable()
+    }
+    slotsState.anyDisabled = false
   }
   const backing = getOrCreateCombinedAls()
   return backing.run(
@@ -210,16 +240,73 @@ export function getOrCreateGlobalAsyncLocalStorage<Store extends {}>(
 
   if (COMBINED_SLOT_NAMES.has(name)) {
     const slotName = name as keyof CombinedRequestFrame
+    const slotsState = getOrCreateCombinedSlotsState()
     const slotted = new SlottedAsyncLocalStorage<Store>(
       getOrCreateCombinedAls(),
-      slotName
+      slotName,
+      slotsState
     )
-    getOrCreateCombinedSlots().set(slotName, slotted)
+    slotsState.slots.set(slotName, slotted)
     globalStore[key] = slotted
     return slotted
   }
 
   return (globalStore[key] = createAsyncLocalStorage<Store>())
+}
+
+const NODE_ASYNC_HOOKS_SYMBOL = Symbol.for('@next/node-async-hooks')
+
+type NodeAsyncHooksEntry = {
+  AsyncLocalStorage: typeof AsyncLocalStorage
+  AsyncResource: typeof AsyncResource
+}
+
+let cachedNodeAsyncHooksEntry: NodeAsyncHooksEntry | undefined
+
+// Reuse Node's AsyncResource directly when node-environment-baseline registered
+// it for the active AsyncLocalStorage, avoiding AsyncResource.bind()'s
+// per-call Object.defineProperties overhead and Node 20–24 accessor retention.
+function getFastAsyncResource(
+  GlobalAsyncLocalStorage: typeof AsyncLocalStorage
+): typeof AsyncResource | undefined {
+  const entry =
+    cachedNodeAsyncHooksEntry ??
+    (cachedNodeAsyncHooksEntry = (
+      globalThis as typeof globalThis & {
+        [NODE_ASYNC_HOOKS_SYMBOL]?: NodeAsyncHooksEntry
+      }
+    )[NODE_ASYNC_HOOKS_SYMBOL])
+  return entry && entry.AsyncLocalStorage === GlobalAsyncLocalStorage
+    ? entry.AsyncResource
+    : undefined
+}
+
+export type CapturedAsyncContext =
+  | AsyncResource
+  | (<R, TArgs extends any[]>(fn: (...args: TArgs) => R, ...args: TArgs) => R)
+
+export function captureAsyncContext(): CapturedAsyncContext {
+  const GlobalAsyncLocalStorage = getGlobalAsyncLocalStorage()
+  if (GlobalAsyncLocalStorage) {
+    const FastAsyncResource = getFastAsyncResource(GlobalAsyncLocalStorage)
+    if (FastAsyncResource) {
+      return new FastAsyncResource('bound-anonymous-fn')
+    }
+    return GlobalAsyncLocalStorage.snapshot()
+  }
+  return function (fn: any, ...args: any[]) {
+    return fn(...args)
+  }
+}
+
+export function runInCapturedAsyncContext<R>(
+  captured: CapturedAsyncContext,
+  fn: () => R
+): R {
+  if (typeof captured === 'function') {
+    return captured(fn)
+  }
+  return captured.runInAsyncScope(fn)
 }
 
 export function bindSnapshot<T extends (...args: any[]) => any>(
@@ -228,6 +315,15 @@ export function bindSnapshot<T extends (...args: any[]) => any>(
 ): T {
   const GlobalAsyncLocalStorage = getGlobalAsyncLocalStorage()
   if (GlobalAsyncLocalStorage) {
+    if (typeof fn === 'function') {
+      const FastAsyncResource = getFastAsyncResource(GlobalAsyncLocalStorage)
+      if (FastAsyncResource) {
+        const resource = new FastAsyncResource(fn.name || 'bound-anonymous-fn')
+        return function (this: unknown, ...args: unknown[]) {
+          return resource.runInAsyncScope(fn, this, ...args)
+        } as T
+      }
+    }
     return GlobalAsyncLocalStorage.bind(fn)
   }
   return FakeAsyncLocalStorage.bind(fn)
@@ -239,6 +335,16 @@ export function createSnapshot(): <R, TArgs extends any[]>(
 ) => R {
   const GlobalAsyncLocalStorage = getGlobalAsyncLocalStorage()
   if (GlobalAsyncLocalStorage) {
+    const FastAsyncResource = getFastAsyncResource(GlobalAsyncLocalStorage)
+    if (FastAsyncResource) {
+      const resource = new FastAsyncResource('bound-anonymous-fn')
+      return function <R, TArgs extends any[]>(
+        fn: (...args: TArgs) => R,
+        ...args: TArgs
+      ): R {
+        return resource.runInAsyncScope(fn, undefined, ...args)
+      }
+    }
     return GlobalAsyncLocalStorage.snapshot()
   }
   return function (fn: any, ...args: any[]) {

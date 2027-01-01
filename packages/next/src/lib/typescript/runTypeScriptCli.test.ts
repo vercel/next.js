@@ -206,6 +206,60 @@ describe('runTypeScriptCli', () => {
     expectListenersRestored()
   })
 
+  it.each([
+    {
+      name: 'runs the native executable directly when TypeScript provides one',
+      getExePath: (libDir: string) =>
+        `exports.default = () => ${JSON.stringify(path.join(libDir, 'tsc'))}`,
+      native: true,
+    },
+    {
+      name: 'runs the wrapper when the located executable does not exist',
+      getExePath: (libDir: string) =>
+        `exports.default = () => ${JSON.stringify(path.join(libDir, 'missing'))}`,
+      native: false,
+    },
+    {
+      name: 'runs the wrapper when the lookup has a different API',
+      getExePath: () => `exports.getExePath = () => __filename`,
+      native: false,
+    },
+    {
+      name: 'runs the wrapper when the native executable cannot be located',
+      getExePath: () =>
+        `exports.default = () => { throw new Error('unsupported platform') }`,
+      native: false,
+    },
+  ])('$name', async ({ getExePath, native }) => {
+    const { baseDir, packageDir } = createTypeScriptFixture({
+      packageJson: { version: '7.1.0' },
+      files: ['lib/tsc.js', 'lib/tsc'],
+    })
+    const tscPath = path.join(packageDir, 'lib', 'tsc.js')
+    const libDir = path.join(packageDir, 'lib')
+    writeFileSync(path.join(libDir, 'getExePath.js'), getExePath(libDir))
+
+    try {
+      const resultPromise = runTypeScriptCli({
+        cwd: baseDir,
+        tscPath,
+        args: ['--noEmit'],
+      })
+
+      expect(mockSpawn).toHaveBeenCalledWith(
+        native ? path.join(libDir, 'tsc') : process.execPath,
+        native ? ['--noEmit'] : [tscPath, '--noEmit'],
+        expect.anything()
+      )
+
+      child.emit('close', 0, null)
+      await resultPromise
+    } finally {
+      removeTypeScriptFixture(baseDir)
+    }
+    expectListenersRestored()
+  })
+
   it('forwards output as it arrives, preserving stdout/stderr interleaving, and stops the spinner on the first byte', async () => {
     const stdoutWrite = jest
       .spyOn(process.stdout, 'write')

@@ -4,6 +4,7 @@
  */
 import type { AddressInfo } from 'node:net'
 
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { EventEmitter } from 'node:events'
 import http from 'node:http'
 import zlib from 'node:zlib'
@@ -13,6 +14,7 @@ import setupCompression from 'next/dist/compiled/compression'
 
 import {
   pipeNodeReadableToNodeResponse,
+  pipeToNodeResponse,
   streamToNodeResponse,
 } from './pipe-readable'
 import { ClientComponentLoadTracker } from './client-component-renderer-logger'
@@ -133,6 +135,14 @@ describe.each([
   {
     name: 'pipeNodeReadableToNodeResponse',
     pipe: pipeNodeReadableToNodeResponse,
+  },
+  {
+    name: 'pipeToNodeResponse',
+    pipe: (readable: Readable, res: http.ServerResponse) =>
+      pipeToNodeResponse(
+        Readable.toWeb(readable) as ReadableStream<Uint8Array>,
+        res
+      ),
   },
   {
     name: 'streamToNodeResponse',
@@ -556,4 +566,338 @@ describe('client component loading measurement at first write', () => {
       )
     }
   )
+
+  it('preserves producer AsyncLocalStorage context for startResponse when tracing is active', async () => {
+    const als = new AsyncLocalStorage<string>()
+    let observedStore: string | undefined
+
+    const readable = als.run(
+      'render-span-ctx',
+      () =>
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            setImmediate(() => {
+              controller.enqueue(new TextEncoder().encode('chunk'))
+              controller.close()
+            })
+          },
+        })
+    )
+
+    const res = Object.assign(new EventEmitter(), {
+      errored: null,
+      destroyed: false,
+      writableFinished: false,
+      flushHeaders() {
+        observedStore = als.getStore()
+      },
+      write: jest.fn(() => true),
+      end() {
+        ;(res as unknown as { writableFinished: boolean }).writableFinished =
+          true
+        res.emit('finish')
+      },
+      destroy: jest.fn(),
+    }) as unknown as http.ServerResponse
+
+    await als.run('outer-request-ctx', () =>
+      pipe.pipeToNodeResponse(readable, res)
+    )
+    expect(observedStore).toBe('render-span-ctx')
+  })
+
+  it('settles cleanly when the response closes without emitting finish during end() with tracing active', async () => {
+    const readable = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('chunk'))
+        controller.close()
+      },
+    })
+
+    const res = Object.assign(new EventEmitter(), {
+      errored: null,
+      destroyed: false,
+      writableFinished: false,
+      flushHeaders: jest.fn(),
+      write: jest.fn(() => true),
+      end() {
+        // Simulate a client disconnect during response finalization (e.g.
+        // compressed flush) where `close` fires without `finish`.
+        setImmediate(() => {
+          ;(res as unknown as { destroyed: boolean }).destroyed = true
+          res.emit('close')
+        })
+      },
+      destroy: jest.fn(),
+    }) as unknown as http.ServerResponse
+
+    const outcome = await Promise.race([
+      pipe.pipeToNodeResponse(readable, res).then(() => 'settled'),
+      new Promise<string>((resolve) => setTimeout(() => resolve('hung'), 1000)),
+    ])
+
+    expect(outcome).toBe('settled')
+    expect(readable.locked).toBe(false)
+    expect(res.listenerCount('drain')).toBe(0)
+    expect(res.listenerCount('close')).toBe(0)
+    expect(res.listenerCount('finish')).toBe(0)
+  })
+})
+
+describe('pipeToNodeResponse lifecycle', () => {
+  let server: http.Server | undefined
+
+  afterEach(async () => {
+    if (server) {
+      server.closeAllConnections()
+      await new Promise<void>((resolve) => server!.close(() => resolve()))
+      server = undefined
+    }
+  })
+
+  it('returns early without locking readable or attaching listeners when response is already errored or destroyed', async () => {
+    for (const flags of [
+      { errored: new Error('already errored'), destroyed: false },
+      { errored: null, destroyed: true },
+    ]) {
+      const readable = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('hello'))
+          controller.close()
+        },
+      })
+      const res = Object.assign(new EventEmitter(), {
+        ...flags,
+        writableFinished: false,
+        flushHeaders: jest.fn(),
+        write: jest.fn(),
+        end: jest.fn(),
+        destroy: jest.fn(),
+      }) as unknown as http.ServerResponse
+
+      await expect(pipeToNodeResponse(readable, res)).resolves.toBeUndefined()
+      expect(readable.locked).toBe(false)
+      expect(res.listenerCount('drain')).toBe(0)
+      expect(res.listenerCount('close')).toBe(0)
+      expect(res.listenerCount('finish')).toBe(0)
+      await readable.cancel()
+    }
+  })
+
+  it('handles synchronous drain emitted inside res.write() without deadlocking and cleans up all listeners', async () => {
+    const readable = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('a'))
+        controller.enqueue(new TextEncoder().encode('b'))
+        controller.close()
+      },
+    })
+    const written: string[] = []
+    const res = Object.assign(new EventEmitter(), {
+      errored: null,
+      destroyed: false,
+      writableFinished: false,
+      flushHeaders: jest.fn(),
+      write(chunk: Uint8Array) {
+        written.push(Buffer.from(chunk).toString('utf8'))
+        // Emit drain synchronously before returning false.
+        res.emit('drain')
+        return false
+      },
+      end() {
+        ;(res as unknown as { writableFinished: boolean }).writableFinished =
+          true
+        res.emit('finish')
+      },
+      destroy: jest.fn(),
+    }) as unknown as http.ServerResponse
+
+    await pipeToNodeResponse(readable, res)
+    expect(written).toEqual(['a', 'b'])
+    expect(readable.locked).toBe(false)
+    expect(res.listenerCount('drain')).toBe(0)
+    expect(res.listenerCount('close')).toBe(0)
+    expect(res.listenerCount('finish')).toBe(0)
+  })
+
+  it('cancels upstream readable and cleans up listeners when both res.write() and res.end() throw synchronously', async () => {
+    const writeError = new Error('write boom')
+    const endError = new Error('end boom')
+    const cancel = jest.fn()
+    const readable = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('chunk'))
+      },
+      cancel,
+    })
+    const res = Object.assign(new EventEmitter(), {
+      errored: null,
+      destroyed: false,
+      writableFinished: false,
+      flushHeaders: jest.fn(),
+      write() {
+        throw writeError
+      },
+      end() {
+        throw endError
+      },
+      destroy: jest.fn(),
+    }) as unknown as http.ServerResponse
+
+    await expect(pipeToNodeResponse(readable, res)).rejects.toMatchObject({
+      message: 'failed to pipe response',
+      cause: endError,
+    })
+    expect(cancel).toHaveBeenCalledWith(endError)
+    expect(readable.locked).toBe(false)
+    expect(res.listenerCount('drain')).toBe(0)
+    expect(res.listenerCount('close')).toBe(0)
+    expect(res.listenerCount('finish')).toBe(0)
+  })
+
+  it('propagates non-abort source.cancel() rejection on premature close without unhandledRejection', async () => {
+    const cancelFailure = new Error('cancel boom')
+    const readable = new ReadableStream<Uint8Array>({
+      pull() {
+        return new Promise(() => {})
+      },
+      cancel() {
+        return Promise.reject(cancelFailure)
+      },
+    })
+    const res = Object.assign(new EventEmitter(), {
+      errored: null,
+      destroyed: false,
+      writableFinished: false,
+      flushHeaders: jest.fn(),
+      write: jest.fn(() => true),
+      end: jest.fn(),
+      destroy: jest.fn(() => {
+        ;(res as unknown as { destroyed: boolean }).destroyed = true
+      }),
+    }) as unknown as http.ServerResponse
+
+    const pipePromise = pipeToNodeResponse(readable, res)
+    await new Promise((r) => setImmediate(r))
+    res.emit('close')
+
+    await expect(pipePromise).rejects.toMatchObject({
+      message: 'failed to pipe response',
+      cause: cancelFailure,
+    })
+    expect(readable.locked).toBe(false)
+    expect(res.listenerCount('drain')).toBe(0)
+    expect(res.listenerCount('close')).toBe(0)
+    expect(res.listenerCount('finish')).toBe(0)
+  })
+
+  it('handles premature close during backpressure and cancels the producer on real TCP abort', async () => {
+    let onCancel!: (reason: unknown) => void
+    const cancelled = new Promise<unknown>((resolve) => {
+      onCancel = resolve
+    })
+    const readable = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('first'))
+      },
+      cancel(reason) {
+        onCancel(reason)
+      },
+    })
+
+    let pipeDone!: Promise<void>
+    server = http.createServer((_req, res) => {
+      pipeDone = pipeToNodeResponse(readable, res)
+    })
+    const url = await listen(server)
+
+    await new Promise<void>((resolve, reject) => {
+      http
+        .get(url, (res) => {
+          res.once('data', () => {
+            res.destroy()
+            resolve()
+          })
+          res.on('error', () => {})
+        })
+        .on('error', reject)
+    })
+
+    expect(await cancelled).toMatchObject({ name: 'ResponseAborted' })
+    await expect(pipeDone).resolves.toBeUndefined()
+    expect(readable.locked).toBe(false)
+  })
+
+  it('awaits waitUntilForEnd before res.end() and wakes cleanly on premature close during backpressure', async () => {
+    let resolveWait!: () => void
+    const waitUntil = new Promise<void>((resolve) => {
+      resolveWait = resolve
+    })
+    const events: string[] = []
+    const readable = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('ok'))
+        controller.close()
+      },
+    })
+    const res = Object.assign(new EventEmitter(), {
+      errored: null,
+      destroyed: false,
+      writableFinished: false,
+      flushHeaders: jest.fn(),
+      write() {
+        events.push('write')
+        return true
+      },
+      end() {
+        events.push('end')
+        ;(res as unknown as { writableFinished: boolean }).writableFinished =
+          true
+        res.emit('finish')
+      },
+      destroy: jest.fn(),
+    }) as unknown as http.ServerResponse
+
+    const promise = pipeToNodeResponse(readable, res, waitUntil)
+    await new Promise((r) => setImmediate(r))
+    expect(events).toEqual(['write'])
+    resolveWait()
+    await promise
+    expect(events).toEqual(['write', 'end'])
+    expect(res.listenerCount('drain')).toBe(0)
+    expect(res.listenerCount('close')).toBe(0)
+    expect(res.listenerCount('finish')).toBe(0)
+
+    // Backpressure aborted by premature close before drain fires.
+    const cancelBp = jest.fn()
+    const bpStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('blocked'))
+      },
+      cancel: cancelBp,
+    })
+    const bpRes = Object.assign(new EventEmitter(), {
+      errored: null,
+      destroyed: false,
+      writableFinished: false,
+      flushHeaders: jest.fn(),
+      write: jest.fn(() => false),
+      end: jest.fn(),
+      destroy: jest.fn(() => {
+        ;(bpRes as unknown as { destroyed: boolean }).destroyed = true
+      }),
+    }) as unknown as http.ServerResponse
+
+    const bpPromise = pipeToNodeResponse(bpStream, bpRes)
+    await new Promise((r) => setImmediate(r))
+    bpRes.emit('close')
+    await expect(bpPromise).resolves.toBeUndefined()
+    expect(cancelBp).toHaveBeenCalledWith(
+      expect.objectContaining({ name: 'ResponseAborted' })
+    )
+    expect(bpStream.locked).toBe(false)
+    expect(bpRes.listenerCount('drain')).toBe(0)
+    expect(bpRes.listenerCount('close')).toBe(0)
+    expect(bpRes.listenerCount('finish')).toBe(0)
+  })
 })
