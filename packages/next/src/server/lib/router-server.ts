@@ -41,6 +41,7 @@ import { DecodeError } from '../../shared/lib/utils'
 import { InvalidGoProxyRequestError } from './native-proxy-matcher'
 import { deobfuscateText } from '../../shared/lib/magic-identifier'
 import { findPagesDir } from '../../lib/find-pages-dir'
+import { clearStaleRouteCache } from './clear-stale-route-cache'
 import { setupFsCheck } from './router-utils/filesystem'
 import { proxyRequest } from './router-utils/proxy-request'
 import { isAbortError, streamToNodeResponse } from '../pipe-readable'
@@ -260,6 +261,17 @@ export async function initialize(opts: {
     config,
     minimalMode: opts.minimalMode,
   })
+
+  // Before anything reads the cache. Adapter builds store their prerendered
+  // files in the same directory, so it isn't cleared for them.
+  if (!opts.dev && !opts.minimalMode && !config.adapterPath) {
+    await clearStaleRouteCache(
+      path.join(opts.dir, config.distDir),
+      config.experimental.runtimeServerDeploymentId
+        ? process.env.NEXT_DEPLOYMENT_ID
+        : config.deploymentId
+    )
+  }
 
   const { staticAssetIndex } = fsChecker
   const renderServer: LazyRenderServerInstance = {}
