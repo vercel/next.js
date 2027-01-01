@@ -1,5 +1,3 @@
-use std::collections::BTreeMap;
-
 use anyhow::{Result, bail};
 use turbo_rcstr::{RcStr, rcstr};
 use turbo_tasks::{ResolvedVc, Vc};
@@ -23,6 +21,7 @@ use crate::module_federation::{
     config::{ModuleFederationConfig, ModuleFederationShared, shared_dependency_range},
     provider::{infer_provider_version, resolve_provider_import, resolved_provider_version},
     remote::encode_segment,
+    runtime::FEDERATION_RUNTIME_REQUEST,
 };
 
 fn shared_module_path(project_path: &FileSystemPath, request: &str) -> Result<FileSystemPath> {
@@ -65,8 +64,8 @@ pub(crate) async fn resolve_shared_provider(
         return Ok(None);
     }
 
-    // Resolve the original import once, before shared consumer aliases are installed.
-    // The generated factory then imports this exact result through an internal alias.
+    // Resolve once before installing the consumer aliases, then use that same
+    // result both to infer a version and to compile the provider's factory.
     let resolved = resolve_provider_import(project_path, import.clone(), options).await?;
     let version = if let Some(version) = &shared.version {
         version.clone()
@@ -103,7 +102,9 @@ async fn shared_fallback_location(
     let node_modules_path = loop {
         let node_modules = current.join("node_modules")?;
         let candidate = node_modules.join(&package_name)?;
-        if *candidate.get_type().await? == FileSystemEntryType::Directory {
+        if let Ok(real_path) = candidate.realpath().await?
+            && *real_path.get_type().await? == FileSystemEntryType::Directory
+        {
             break node_modules;
         }
         let parent = current.parent();
@@ -136,20 +137,19 @@ pub(crate) async fn resolved_fallback_request(
     })
 }
 
-pub(crate) fn apply_shared_import_map(
+/// Exposed modules consume shared dependencies through their host's share scope, even when
+/// a provider is eager. Ordinary client modules retain the eager local fallback behavior.
+pub fn apply_shared_import_map(
     import_map: &mut ImportMap,
     project_path: FileSystemPath,
     config: &ModuleFederationConfig,
-    init_requests_by_scope: &BTreeMap<RcStr, Vec<RcStr>>,
+    exposed: bool,
 ) {
     for shared in &config.shared {
         let replacer = ModuleFederationSharedReplacer {
             project_path: project_path.clone(),
             shared: shared.clone(),
-            init_requests: init_requests_by_scope
-                .get(&shared.share_scope)
-                .cloned()
-                .unwrap_or_default(),
+            consume_from_share_scope: exposed,
         }
         .resolved_cell();
         let mapping = ImportMapping::Dynamic(ResolvedVc::upcast(replacer)).resolved_cell();
@@ -166,7 +166,7 @@ pub(crate) fn apply_shared_import_map(
 struct ModuleFederationSharedReplacer {
     project_path: FileSystemPath,
     shared: ModuleFederationShared,
-    init_requests: Vec<RcStr>,
+    consume_from_share_scope: bool,
 }
 
 #[turbo_tasks::value_impl]
@@ -204,20 +204,16 @@ impl ImportMappingReplacement for ModuleFederationSharedReplacer {
             .map(|import| format!("{import}{suffix}"));
 
         if this.shared.eager
+            && !this.consume_from_share_scope
             && let Some(import) = &effective_import
         {
+            // Use the provider itself in the host instead of `export *`, which drops
+            // default exports (including the default import from CommonJS React).
             let fallback_request = resolved_fallback_request(&this.project_path, import).await?;
-            let code = format!("export * from {};", StringifyJs(&fallback_request));
-            let source = VirtualSource::new(
-                shared_module_path(&this.project_path, &request)?,
-                AssetContent::file(FileContent::Content(code.into()).cell()),
-            )
-            .to_resolved()
-            .await?;
-            return Ok(ImportMapResult::Result(
-                ResolveResult::source(ResolvedVc::upcast(source)).resolved_cell(),
-            )
-            .cell());
+            let fallback = Request::parse_string(fallback_request)
+                .to_resolved()
+                .await?;
+            return Ok(ImportMapResult::Alias(fallback, Some(this.project_path.clone())).cell());
         }
 
         let inferred_required_version =
@@ -252,33 +248,11 @@ impl ImportMappingReplacement for ModuleFederationSharedReplacer {
             } else {
                 None
             };
-        let required_version_value = this
+        let required_version = this
             .shared
             .required_version
             .as_ref()
             .or(inferred_required_version.as_ref());
-        let scope = StringifyJs(&this.shared.share_scope);
-        let key = StringifyJs(&effective_key);
-        let required_version = StringifyJs(&required_version_value);
-        let initialize_remotes = if this.shared.eager {
-            String::new()
-        } else {
-            let init_loaders = this
-                .init_requests
-                .iter()
-                .map(|request| {
-                    format!(
-                        "() => import({}).then((remote) => remote.initializeAll())",
-                        StringifyJs(request)
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join(",\n  ");
-            format!(
-                "const initializeRemotes = [\n  {init_loaders}\n];\nawait \
-                 Promise.all(initializeRemotes.map((initialize) => initialize()));"
-            )
-        };
         let fallback_request = if let Some(import) = &effective_import {
             Some(resolved_fallback_request(&this.project_path, import).await?)
         } else {
@@ -291,44 +265,45 @@ impl ImportMappingReplacement for ModuleFederationSharedReplacer {
                 StringifyJs(&effective_key)
             ),
         };
-        // Provider factories pass raw CommonJS exports to support other bundlers.
-        // Restore the import namespace only for Turbopack consumers of that share.
-        let selected_load = if this.shared.eager {
-            r#"
-  const factory = versions[selected].get();
-  if (factory && typeof factory.then === "function") {
-    throw new Error("Eager shared module provider returned a promise");
-  }
-  sharedModule = federation.toNamespace(factory());"#
-                .to_string()
-        } else {
-            r#"
-  const factory = await versions[selected].get();
-  sharedModule = federation.toNamespace(factory());"#
-                .to_string()
-        };
         let code = format!(
             r#"
-{initialize_remotes}
-const federation = __turbopack_module_federation__;
-const scope = federation.shareScopes[{scope}] ||= Object.create(null);
-const versions = scope[{key}] || Object.create(null);
-const requiredVersion = {required_version};
-
-const {{ compareSharedVersionStrings, satisfiesSharedVersion }} = {share_versions};
-
-const available = Object.keys(versions).sort((a, b) => compareSharedVersionStrings(b, a));
-const satisfying = available.filter((version) => satisfiesSharedVersion(version, requiredVersion));
-const selected = {singleton} ? available[0] : satisfying[0];
+if (typeof window === 'undefined' && typeof importScripts === 'undefined') {{
+  throw new Error('Shared Module Federation consumption is only supported in browser client code');
+}}
+const {{ instance }} = await import({runtime_request});
+let factory;
+try {{
+  factory = await instance.loadShare({key}, {{
+    customShareInfo: {{
+      scope: [{scope}],
+      shareConfig: {{requiredVersion: {required_version}, singleton: {singleton}, strictVersion: {strict_version}}}
+    }}
+  }});
+}} catch (cause) {{
+  // The runtime returns false for a missing provider. A rejection may instead
+  // come from the selected provider's getter; never substitute a fallback for it.
+  if (!{strict_version}) throw cause;
+  throw new Error(`No satisfying shared module for ${{{key}}}: ${{cause?.message || cause}}`, {{ cause }});
+}}
 let sharedModule;
-if (selected && (!{strict_version} || satisfiesSharedVersion(selected, requiredVersion))) {{{selected_load}
+if (factory) {{
+  sharedModule = __turbopack_federation_namespace__(factory());
 }} else {{
   {fallback}
 }}
-__turbopack_export_namespace__({{ ...sharedModule }});
+// CommonJS providers export the entire module as their default. Keep this source free of
+// static export declarations so Turbopack treats its runtime namespace as dynamic.
+const sharedDefault = Object.prototype.hasOwnProperty.call(sharedModule, 'default')
+  ? sharedModule.default : sharedModule;
+__turbopack_export_namespace__({{ ...sharedModule, default: sharedDefault }});
 "#,
-            // Drop the standalone script's defensive semicolon when inlining its expression.
-            share_versions = include_str!("share-versions.js").trim_start_matches(';'),
+            runtime_request = StringifyJs(FEDERATION_RUNTIME_REQUEST),
+            key = StringifyJs(&effective_key),
+            scope = StringifyJs(&this.shared.share_scope),
+            // The enhanced runtime uses false, not null, for an unconstrained share.
+            required_version = required_version
+                .map(|range| StringifyJs(range).to_string())
+                .unwrap_or_else(|| "false".to_string()),
             singleton = this.shared.singleton,
             strict_version = this.shared.strict_version,
         );

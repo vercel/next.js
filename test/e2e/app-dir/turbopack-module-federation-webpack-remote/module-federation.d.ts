@@ -56,3 +56,31 @@ declare module 'range-hyphen' {
 declare module 'range-v1' {
   export const value: string
 }
+
+declare module 'factoryCatalog/*' {
+  export const message: string
+}
+
+declare module 'sameGlobalAvailable/fallback-only' {
+  export const message: string
+}
+
+declare module 'sameGlobalGuarded/fallback-only' {
+  export const message: string
+}
+
+declare module 'sameGlobalContinues/fallback-only' {
+  export const message: string
+}
+
+declare module '__turbopack_remote_4_1/primary-only' {
+  export const message: string
+}
+
+declare module 'factory-share-getter' {
+  export const value: string
+}
+
+declare module 'factory-share-factory' {
+  export const value: string
+}

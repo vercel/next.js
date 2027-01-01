@@ -1,6 +1,6 @@
 import type { ChildProcess } from 'child_process'
 import type { Server } from 'http'
-import { symlink, writeFile } from 'fs/promises'
+import { writeFile } from 'fs/promises'
 import { join } from 'path'
 import execa from 'execa'
 import type { Page as PlaywrightPage } from 'playwright'
@@ -72,6 +72,7 @@ const describeTurbopack =
 describeTurbopack('turbopack module federation between Next.js apps', () => {
   const { next, isNextDev } = nextTestSetup({
     files: __dirname,
+    dependencies: { '@module-federation/runtime-tools': '2.9.0' },
     skipStart: true,
     // A second local Next.js server is not reachable from a deployed fixture.
     skipDeployment: true,
@@ -85,10 +86,8 @@ describeTurbopack('turbopack module federation between Next.js apps', () => {
     const remotePort = await findPort()
     remoteOrigin = `http://localhost:${remotePort}`
     const remoteDir = join(next.testDir, 'remote')
-    await symlink(
-      join(next.testDir, 'node_modules'),
-      join(remoteDir, 'node_modules')
-    )
+    // Deliberately resolve Next, React, and the optional federation peer from the parent
+    // workspace instead of installing a node_modules directory in this nested app.
     if (isNextDev) {
       remoteServer = await launchApp(remoteDir, remotePort)
     } else {
@@ -97,6 +96,7 @@ describeTurbopack('turbopack module federation between Next.js apps', () => {
         [join(next.testDir, 'node_modules/next/dist/bin/next'), 'build'],
         {
           cwd: remoteDir,
+          stdio: 'inherit',
           env: {
             ...process.env,
             NEXT_TEST_MODE: undefined,
@@ -133,10 +133,12 @@ describeTurbopack('turbopack module federation between Next.js apps', () => {
   })
 
   afterAll(async () => {
-    await new Promise<void>((resolve, reject) => {
-      webpackHostServer.close((error) => (error ? reject(error) : resolve()))
-    })
-    await killApp(remoteServer)
+    if (webpackHostServer) {
+      await new Promise<void>((resolve, reject) => {
+        webpackHostServer.close((error) => (error ? reject(error) : resolve()))
+      })
+    }
+    if (remoteServer) await killApp(remoteServer)
     delete process.env.MF_REMOTE_URL
   })
 
@@ -153,6 +155,10 @@ describeTurbopack('turbopack module federation between Next.js apps', () => {
       await page.evaluate(async () => {
         type Provider = { get(): (() => unknown) | Promise<() => unknown> }
         type ShareScope = Record<string, Record<string, Provider>>
+        type SharedConstructor = {
+          new (): { message: string }
+          self(): SharedConstructor
+        }
         const scope: ShareScope = {}
         const container: { init(scope: ShareScope): void | Promise<void> } =
           Reflect.get(globalThis, 'nextRemote')
@@ -162,6 +168,9 @@ describeTurbopack('turbopack module federation between Next.js apps', () => {
         const eager = get('producer-class-eager')
         const lazy = await get('producer-class-lazy')
         const ProviderClass = lazy() as new () => { message(): string }
+        const SharedClass = (
+          await get('producer-commonjs')
+        )() as SharedConstructor
         let eagerAsyncError: string | undefined
         try {
           void get('producer-async-eager')
@@ -183,6 +192,13 @@ describeTurbopack('turbopack module federation between Next.js apps', () => {
               ? new ProviderClass().message()
               : null,
           eagerAsyncError,
+          commonJsMessage:
+            typeof SharedClass === 'function'
+              ? new SharedClass().message
+              : null,
+          commonJsIdentity:
+            typeof SharedClass === 'function' &&
+            SharedClass === SharedClass.self(),
           bindings: [before, esm.message],
         }
       })
@@ -191,6 +207,8 @@ describeTurbopack('turbopack module federation between Next.js apps', () => {
       syncFactory: true,
       sameClass: true,
       classMessage: 'original CommonJS class',
+      commonJsMessage: 'CommonJS shared by the expose-only producer',
+      commonJsIdentity: true,
       eagerAsyncError: expect.stringMatching(
         /shared provider 'producer-async-eager'.*Set eager: false/
       ),
@@ -241,6 +259,106 @@ describeTurbopack('turbopack module federation between Next.js apps', () => {
     }
   })
 
+  it('accepts named share scopes and concurrent enhanced initialization', async () => {
+    const browser = await next.browser('/')
+    await retry(async () => {
+      expect(await browser.elementByCss('#remote-message').text()).toBe(
+        'hello from Next.js'
+      )
+    }, 15_000)
+    const result = await browser.eval(`(async () => {
+      const container = globalThis.nextRemote;
+      const feature = Object.create(null);
+      const secondary = Object.create(null);
+      const options = {
+        shareScopeKeys: ['feature', 'secondary'],
+        shareScopeMap: { feature, secondary },
+        version: '2.9.0'
+      };
+      const initScope = [];
+      await Promise.all([
+        container.init(feature, initScope, options),
+        container.init(feature, initScope, options)
+      ]);
+      const factory = await container.get('./message', initScope);
+      const sparse = { sparse: Object.create(null) };
+      await container.init(sparse.sparse, [], { shareScopeKeys: ['sparse', 'missing'], shareScopeMap: sparse });
+      let rejectedDifferentScope = false;
+      try {
+        await container.init(Object.create(null), [], { shareScopeKeys: 'feature' });
+      } catch (error) {
+        rejectedDifferentScope = error.message.includes('different share scope');
+      }
+      return { message: factory().message, rejectedDifferentScope, createdMissingScope: !!sparse.missing && sparse.missing !== sparse.sparse };
+    })()`)
+    expect(result).toEqual({
+      message: 'hello from Next.js',
+      rejectedDifferentScope: true,
+      createdMissingScope: true,
+    })
+  })
+
+  it.each(['explicit', 'omitted'])(
+    'does not wait on its own cyclic initialization with an %s init scope',
+    async (tokenMode) => {
+      const browser = await next.browser('/')
+      await retry(async () => {
+        expect(await browser.elementByCss('#remote-message').text()).toBe(
+          'hello from Next.js'
+        )
+      }, 15_000)
+      await browser.eval(`(() => {
+        const container = globalThis.nextRemote;
+        const instance = globalThis.__FEDERATION__.__INSTANCES__.find((item) => item.name === 'nextRemote');
+        const scope = Object.create(null);
+        const initOptions = { shareScopeKeys: 'cyclic' };
+        const suppliedToken = ${tokenMode === 'explicit' ? '[]' : 'undefined'};
+        const state = globalThis.__cyclicInitState = {
+          reentry: 'pending', outer: 'pending', waiter: 'pending', preservedToken: false
+        };
+        const gate = new Promise((resolve) => { globalThis.__releaseCyclicInit = resolve; });
+        const original = instance.initializeSharing;
+        function observe(key, promise) {
+          return Promise.resolve(promise).then(
+            () => { state[key] = 'resolved'; },
+            (error) => { state[key] = String(error); throw error; }
+          );
+        }
+        instance.initializeSharing = function (name, options) {
+          instance.initializeSharing = original;
+          state.preservedToken = !!options.initScope && (!suppliedToken || options.initScope === suppliedToken);
+          return [
+            ...original.call(this, name, options),
+            observe('reentry', container.init(scope, options.initScope, initOptions)),
+            gate
+          ];
+        };
+        void observe('outer', container.init(scope, suppliedToken, initOptions)).catch(() => {});
+        void observe('waiter', container.init(scope, undefined, initOptions)).catch(() => {});
+      })()`)
+      try {
+        await retry(async () => {
+          expect(await browser.eval('globalThis.__cyclicInitState')).toEqual({
+            reentry: 'resolved',
+            outer: 'pending',
+            waiter: 'pending',
+            preservedToken: true,
+          })
+        }, 10_000)
+      } finally {
+        await browser.eval('globalThis.__releaseCyclicInit()')
+      }
+      await retry(async () => {
+        expect(await browser.eval('globalThis.__cyclicInitState')).toEqual({
+          reentry: 'resolved',
+          outer: 'resolved',
+          waiter: 'resolved',
+          preservedToken: true,
+        })
+      }, 10_000)
+    }
+  )
+
   it('exposes the module to a webpack host', async () => {
     const browser = await next.browser('/', { baseUrl: webpackHostOrigin })
     await retry(async () => {
@@ -257,6 +375,7 @@ const describeInvalidProducer =
 
 describeInvalidProducer('Pages-only Module Federation producer', () => {
   const { next, isNextDev } = nextTestSetup({
+    dependencies: { '@module-federation/runtime-tools': '2.9.0' },
     files: {
       'pages/index.tsx': new FileRef(join(__dirname, 'remote/app/page.tsx')),
     },

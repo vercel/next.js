@@ -32,6 +32,7 @@ declare const SUPPORT_COMPONENT_CHUNKS: boolean
 declare const SUPPORT_MODULE_FEDERATION: boolean
 
 interface TurbopackBrowserBaseContext<M> extends TurbopackBaseContext<M> {
+  B: (value: unknown) => unknown
   R: ResolvePathFromModule
 }
 

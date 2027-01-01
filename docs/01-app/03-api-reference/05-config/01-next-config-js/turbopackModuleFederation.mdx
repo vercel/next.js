@@ -11,6 +11,16 @@ related:
 
 Use `experimental.turbopackModuleFederation` to load modules from an independently built application in the browser. The application that loads modules is the **host**. The application that publishes modules is a **remote**. It serves exposed modules through a container. With Turbopack, a Next.js application can be a host, a remote, or both.
 
+## Install the runtime
+
+Turbopack uses the [Module Federation enhanced runtime](https://module-federation.io/guide/basic/runtime/runtime-api). Install it in each Next.js app that enables Module Federation:
+
+```bash
+pnpm add @module-federation/runtime-tools@^2.9.0
+```
+
+Apps that don't enable federation do not need this dependency. A host can omit `name` if its `package.json` has a non-empty `name`. A producer must specify a name. Use distinct app names when several federated apps share a page.
+
 ## Configure a host
 
 ```js filename="next.config.js"
@@ -119,7 +129,7 @@ With `eager: true`, a provider that evaluates synchronously can supply a synchro
 
 ### Share React with a webpack remote
 
-For example, to offer React without also intercepting the host's ordinary imports, register it under a separate request with the same share key: `shared: { 'host-react': { import: 'react', shareKey: 'react' } }`. In the webpack remote's `ModuleFederationPlugin`, configure `react` as a singleton consumer:
+Configure the Next.js host with `shared: { react: { singleton: true, eager: true } }`. The App Router resolves the default `react` share to the same vendored React module its renderer uses. In the webpack remote's `ModuleFederationPlugin`, configure `react` as a singleton consumer:
 
 ```js
 shared: {
@@ -146,7 +156,7 @@ shared: {
 }
 ```
 
-A non-eager consumer initializes the configured remotes in its scope before selecting a version. It normally picks the highest matching version. With `singleton: true`, it picks the highest registered version for that key, then checks the requirement if `strictVersion: true`. If it cannot use a registered version, it loads the configured local `import` (the request by default). Set `import: false` to disable that fallback and fail if there is no usable provider. An application can also use a local shared fallback without configuring any remotes or exposes.
+The enhanced runtime selects versions. The default `shareStrategy: 'version-first'` initializes remotes in the share scope before selection. Choose `shareStrategy: 'loaded-first'` to prefer already-loaded providers; that reduces early remote requests but makes load order relevant. Without `singleton`, the requirement is used to select a compatible version. With `singleton: true`, set `strictVersion: true` to reject an incompatible singleton. If there is no usable provider, the host can use the configured local `import` (the request by default). Set `import: false` to disable that fallback. An error from loading or evaluating a selected provider is reported to the importer instead of switching to the local fallback. You can configure local sharing without any remotes or exposes.
 
 ### Match versions and share subpaths
 
@@ -156,9 +166,71 @@ A request ending in `/` matches subpaths. For example, `'formatters/': { import:
 
 An eager consumer with a configured local import uses that fallback without waiting for remote initialization. Use a non-eager consumer to negotiate a version with remotes before selecting a fallback.
 
+Non-eager consumption runs only in the browser. If a component statically imports a non-eager share, load that component with `next/dynamic` and `ssr: false`. An eager share with a local import can use that import during prerendering; it does not consume a remote provider on the server.
+
 ## External scripts and fallback
 
 If a matching script is already loading in the page, Turbopack watches it instead of adding a duplicate. It does not remove page-owned scripts to retry a load. If the container is not available and the loader did not observe a completed script event, it can wait up to 30 seconds before trying the next configured candidate.
+
+Generated imports try candidates in order until they get a factory or a runtime plugin supplies a recovery value. A factory execution error is reported to the importer; it does not try another candidate. Use different container globals for entries that may both load. A fallback cannot replace an active container from another entry under the same global.
+
+If a runtime plugin supplies a `loadEntry` or `createScript` hook, the enhanced runtime retains control of script loading so the hook can customize it. Remotes added through the runtime API also use upstream loading behavior rather than Turbopack's script loader.
+
+## Configure the enhanced runtime
+
+Set `runtimePlugins` to an ordered array of local paths, package specifiers, or `[specifier, JSON-serializable options]` tuples. The browser runtime calls each module's default export with the supplied options. For example:
+
+```js filename="next.config.js"
+module.exports = {
+  experimental: {
+    turbopackModuleFederation: {
+      remotes: {
+        catalog: 'catalog@https://catalog.example.com/remoteEntry.js',
+      },
+      shareStrategy: 'loaded-first',
+      runtimePlugins: [['./federation-plugin.js', { label: 'storefront' }]],
+    },
+  },
+}
+```
+
+```js filename="federation-plugin.js"
+module.exports = ({ label }) => ({
+  name: 'storefront-observer',
+  beforeRequest(args) {
+    console.log(label, args.id)
+    return args
+  },
+})
+```
+
+Use `implementation` to select a compatible package or project-relative directory instead of the default runtime package. It must expose `./runtime` and `./webpack-bundler-runtime`. A directory must also declare a non-empty name in its `package.json`. Turbopack resolves the runtime export with client resolution conditions.
+
+### Register a remote at runtime
+
+Use the runtime API from browser-only code after the Next.js client starts. It accesses the same instance as Turbopack's generated imports:
+
+```js
+import { getInstance } from '@module-federation/runtime-tools/runtime'
+
+export async function loadCatalog(url) {
+  const instance = getInstance()
+  if (!instance) throw new Error('Federation is not initialized yet')
+  instance.registerRemotes([
+    {
+      name: 'optionalCatalog',
+      entry: url,
+      entryGlobalName: 'catalog',
+      type: 'var',
+    },
+  ])
+  return instance.loadRemote('optionalCatalog/Product')
+}
+```
+
+When several federated apps share a page, use `getInstance((instance) => instance.name === 'storefront')` to select the intended instance. If you configured `implementation`, import the API from that implementation's `/runtime` entry. Script entries work with `registerRemotes()` and `loadRemote()`, but the upstream `preloadRemote()` API requires a manifest.
+
+For generated imports the `onLoad` hook receives `exposeModuleFactory` rather than `exposeModule`. The caller executes the selected factory outside the runtime load call, so a factory execution error does not invoke `errorLoadRemote`. Direct runtime API calls keep the upstream defaults.
 
 ## Refresh a remote during development
 
@@ -168,4 +240,4 @@ Rebuild and serve the remote, then reload the host page to see the new code. Upd
 
 The classic global-container setup is also tested with Rspack 2. A Next.js Turbopack host can consume JavaScript and React exposes from a Rspack script remote and use shared packages. The interoperability tests also cover classic workers with a worker-compatible remote build. In the other direction, a Rspack host using the enhanced Module Federation plugin can consume a script expose served by a Next.js Turbopack producer.
 
-These cases use `globalName@url` script entries. They do not require an enhanced runtime configuration on the Turbopack side.
+These cases use `globalName@url` script entries. They do not require a different transport or runtime configuration for Rspack remotes.
