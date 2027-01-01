@@ -75,7 +75,12 @@ export function createDeferredCloseAwaiter(options?: {
  * that second promise will also be awaited.
  */
 export class AwaiterMulti {
-  private promises: Set<Promise<unknown>> = new Set()
+  // We count the pending promises instead of storing them. A promise that never
+  // settles would stay here until the server closes, and it retains the async
+  // context of its caller, which usually includes the request.
+  private pending = 0
+  private settledResolve: (() => void) | undefined
+  private settledPromise: Promise<void> | undefined
   private onError: (error: unknown) => void
 
   constructor({ onError }: { onError?: (error: unknown) => void } = {}) {
@@ -83,25 +88,28 @@ export class AwaiterMulti {
   }
 
   public waitUntil = (promise: Promise<unknown>): void => {
-    // if a promise settles before we await it, we should drop it --
-    // storing them indefinitely could result in a memory leak.
-    const cleanup = () => {
-      this.promises.delete(promise)
+    const settled = () => {
+      this.pending--
+      if (this.pending === 0 && this.settledResolve !== undefined) {
+        const resolve = this.settledResolve
+        this.settledResolve = undefined
+        this.settledPromise = undefined
+        resolve()
+      }
     }
 
-    promise.then(cleanup, (err) => {
-      cleanup()
+    this.pending++
+    promise.then(settled, (err) => {
+      settled()
       this.onError(err)
     })
-
-    this.promises.add(promise)
   }
 
   public async awaiting(): Promise<void> {
-    while (this.promises.size > 0) {
-      const promises = Array.from(this.promises)
-      this.promises.clear()
-      await Promise.allSettled(promises)
+    while (this.pending > 0) {
+      await (this.settledPromise ??= new Promise<void>((resolve) => {
+        this.settledResolve = resolve
+      }))
     }
   }
 }

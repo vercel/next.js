@@ -1,5 +1,15 @@
+/**
+ * @jest-environment node
+ */
+
+import { AsyncLocalStorage } from 'async_hooks'
+import { runInNewContext } from 'node:vm'
+import { setFlagsFromString } from 'node:v8'
 import { InvariantError } from '../../shared/lib/invariant-error'
 import { AwaiterMulti, AwaiterOnce } from './awaiter'
+
+setFlagsFromString('--expose-gc')
+const forceGarbageCollection = runInNewContext('gc') as () => void
 
 describe('AwaiterOnce/AwaiterMulti', () => {
   describe.each([
@@ -47,6 +57,25 @@ describe('AwaiterOnce/AwaiterMulti', () => {
 
       expect(onError).toHaveBeenCalledWith('error 1')
       expect(onError).toHaveBeenCalledWith('error 2')
+    })
+
+    it('does not retain the async context of a promise that never settles', async () => {
+      const awaiter = new AwaiterImpl({ onError: () => {} })
+      const requestStorage = new AsyncLocalStorage<object>()
+
+      const runRequest = () =>
+        requestStorage.run({}, () => {
+          awaiter.waitUntil(new Promise<void>(() => {}))
+          return new WeakRef(requestStorage.getStore()!)
+        })
+
+      const requestStoreRef = runRequest()
+      for (let attempt = 0; attempt < 10; attempt++) {
+        forceGarbageCollection()
+        await new Promise<void>((resolve) => setImmediate(resolve))
+      }
+
+      expect(requestStoreRef.deref()).toBeUndefined()
     })
   })
 })
