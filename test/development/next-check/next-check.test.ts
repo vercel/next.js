@@ -711,6 +711,9 @@ describe('next experimental-check', () => {
       'The pages were opened in a browser, to catch errors and layout shifts. Still to do:'
     )
     expect(all.cliOutput).toContain('- Use the app in a browser')
+    expect(all.cliOutput).toContain(
+      '- Check the pages signed in, if the app has a sign-in: they were opened signed out. Run: next experimental-check '
+    )
 
     // One check, to iterate on a finding, does not repeat it.
     const one = await next.runCommand(['experimental-check', 'layout', '/'])
