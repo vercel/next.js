@@ -88,7 +88,13 @@ export class AwaiterMulti {
   }
 
   public waitUntil = (promise: Promise<unknown>): void => {
+    let isSettled = false
     const settled = () => {
+      // A thenable might call back more than once.
+      if (isSettled) {
+        return
+      }
+      isSettled = true
       this.pending--
       if (this.pending === 0 && this.settledResolve !== undefined) {
         const resolve = this.settledResolve
@@ -98,11 +104,12 @@ export class AwaiterMulti {
       }
     }
 
-    this.pending++
     promise.then(settled, (err) => {
       settled()
       this.onError(err)
     })
+    // Count it after `then`, so a thenable that throws is not counted.
+    this.pending++
   }
 
   public async awaiting(): Promise<void> {

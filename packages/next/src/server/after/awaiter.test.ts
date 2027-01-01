@@ -59,6 +59,29 @@ describe('AwaiterOnce/AwaiterMulti', () => {
       expect(onError).toHaveBeenCalledWith('error 2')
     })
 
+    it('keeps waiting when a thenable calls back more than once', async () => {
+      const awaiter = new AwaiterImpl()
+
+      let isDone = false
+      awaiter.waitUntil(
+        sleep(100).then(() => {
+          isDone = true
+        })
+      )
+      awaiter.waitUntil({
+        then(onFulfilled: () => void) {
+          queueMicrotask(() => {
+            onFulfilled()
+            onFulfilled()
+          })
+        },
+      } as unknown as Promise<void>)
+
+      await awaiter.awaiting()
+
+      expect(isDone).toBe(true)
+    })
+
     it('does not retain the async context of a promise that never settles', async () => {
       const awaiter = new AwaiterImpl({ onError: () => {} })
       const requestStorage = new AsyncLocalStorage<object>()
