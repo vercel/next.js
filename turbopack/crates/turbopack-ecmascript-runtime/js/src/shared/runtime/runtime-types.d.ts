@@ -210,7 +210,7 @@ interface TurbopackBaseContext<M> {
   m: Module
   c: ModuleCache<M>
   M: ModuleFactories
-  J: (namespace: EsmNamespaceObject) => Exports
+  J: (raw: Exports, namespace: EsmNamespaceObject) => Exports
   B: ModuleFederationRuntimeState
   R: ResolvePathFromModule
   l: LoadChunk

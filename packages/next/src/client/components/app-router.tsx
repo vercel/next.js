@@ -1,9 +1,11 @@
 import type { RouteTree } from './segment-cache/cache'
-import React, {
+import type React from 'react'
+import {
   useEffect,
   useMemo,
   useInsertionEffect,
   useDeferredValue,
+  useState,
 } from 'react'
 import {
   AppRouterContext,
@@ -641,7 +643,7 @@ if (!process.env.TURBOPACK && typeof window !== 'undefined') {
 }
 
 function RuntimeStylesForWebpack() {
-  const [, forceUpdate] = React.useState(0)
+  const [, forceUpdate] = useState(0)
   // Don't render runtime styles as part of the initial commit. They all share
   // `precedence="next"` with the route's stylesheets, and React keeps
   // same-precedence stylesheets in insertion order. A chunk's CSS that is
@@ -649,7 +651,7 @@ function RuntimeStylesForWebpack() {
   // client render) would otherwise be inserted ahead of the route's own CSS,
   // letting the route's CSS wrongly override it. Rendering them after mount
   // appends them after the route's stylesheets, like any chunk loaded later.
-  const [mounted, setMounted] = React.useState(false)
+  const [mounted, setMounted] = useState(false)
   const renderedStylesSize = mounted ? (runtimeStyles?.size ?? 0) : 0
   useEffect(() => {
     setMounted(true)

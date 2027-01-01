@@ -1,4 +1,4 @@
-import React from 'react'
+import * as React from 'react'
 import type { ImageConfigComplete } from './image-config'
 import { imageConfigDefault } from './image-config'
 
