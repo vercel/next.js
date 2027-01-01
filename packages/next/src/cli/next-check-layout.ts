@@ -78,12 +78,11 @@ export async function checkLayout(
     if (hold) {
       await page.evaluate('window.__nextCheckLayout.hold()')
       await page.release()
-      settled =
-        (await page.settled()) &&
-        // Undefined where the visitor was sent on to another page.
-        !(await page.evaluate<boolean | undefined>(
-          'window.__nextCheckLayout?.waiting()'
-        ))
+      // Undefined where the visitor was sent on to another page.
+      settled = await page.settled(
+        undefined,
+        'window.__nextCheckLayout?.waiting()'
+      )
     }
     // Movement is only recorded for what is drawn.
     settled &&= await page.evaluate<boolean>(
@@ -258,6 +257,7 @@ function trackMovement() {
   }
   type Side = 'height' | 'width'
   type Size = Record<Side, number>
+  type Place = Size & { x: number; y: number }
   // What React keeps on a fiber in development.
   type Fiber = {
     tag: number
@@ -295,7 +295,7 @@ function trackMovement() {
   const moved = new Map<Element, Found>()
   /** The furthest each was from where it started. */
   const furthest = new Map<Element, { down: number; right: number }>()
-  let sizes = new WeakMap<Element, Size>()
+  let sizes = new WeakMap<Element, Place>()
   // What had not arrived when the page was held. `undefined`: it was not.
   let boundaries: Boundary[] | undefined
 
@@ -303,8 +303,8 @@ function trackMovement() {
   function remember() {
     sizes = new WeakMap()
     for (const element of document.querySelectorAll('body *')) {
-      const { width, height } = element.getBoundingClientRect()
-      sizes.set(element, { width, height })
+      const { width, height, x, y } = element.getBoundingClientRect()
+      sizes.set(element, { width, height, x, y })
     }
   }
 
@@ -595,8 +595,13 @@ function trackMovement() {
         // The dev tools live in a shadow root of their own.
         if (!element || element.getRootNode() !== document) continue
         if (element.closest('nextjs-portal')) continue
-        const down = Math.round(currentRect.y - previousRect.y)
-        const right = Math.round(currentRect.x - previousRect.x)
+        // The browser gives an empty rectangle for where it is not in view.
+        const from = previousRect.width > 0 ? previousRect : sizes.get(element)
+        const to =
+          currentRect.width > 0 ? currentRect : element.getBoundingClientRect()
+        if (!from) continue
+        const down = Math.round(to.y - from.y)
+        const right = Math.round(to.x - from.x)
         if (down === 0 && right === 0) continue
         const found = moved.get(element)
         const at = {
@@ -611,7 +616,7 @@ function trackMovement() {
           furthest.set(element, at)
         moved.set(element, {
           element: name(element),
-          top: currentRect.y,
+          top: to.y,
           ...at,
           // What was held back comes in more than one step. What accounts for
           // the movement is known when all of it is there.

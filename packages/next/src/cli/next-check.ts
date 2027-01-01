@@ -113,6 +113,8 @@ type RouteInfoOutput = {
     rendering: RouteRendering
     /** When the dev server recorded it, as an ISO date. */
     timestamp: string
+    /** When the route last called `cookies()`, as an ISO date. */
+    cookiesReadAt?: string
   }[]
 }
 
@@ -148,6 +150,8 @@ type RouteResult = {
    * Absent when the dev server could not classify the render.
    */
   rendering?: RouteRendering
+  /** Set when rendering the page called `cookies()`. */
+  readsCookies?: true
   /** Set when the page was loaded in the browser. */
   browser?: true
   /** From the browser pass: what the page warned about in the console. */
@@ -1015,6 +1019,9 @@ async function checkRoutes(
     )
     if (entry) {
       if (runs(only, 'rendering')) result.rendering = entry.rendering
+      if (entry.cookiesReadAt && Date.parse(entry.cookiesReadAt) >= started) {
+        result.readsCookies = true
+      }
       if (
         entry.route &&
         // The not-found page is no route of the app.
@@ -2180,20 +2187,32 @@ function printResult(
     }
     if (r.layout) {
       const moved = describeMoved(r.layout)
+      const unfinished =
+        r.layoutUnsettled &&
+        `At ${r.layoutUnsettled.join(' and ')} px wide the page had not finished loading when this check stopped, so what moves later is not known.`
+      // What a signed-in user gets was not loaded.
+      const unseen = r.readsCookies && !withCookies
       row(
-        moved.length > 0 ? 'WARNING' : r.layoutUnsettled ? 'INFO' : 'OK',
+        moved.length > 0
+          ? 'WARNING'
+          : r.layoutUnsettled || unseen
+            ? 'INFO'
+            : 'OK',
         'layout',
         moved.length > 0
           ? 'Content moves while the page loads.'
           : r.layoutUnsettled
-            ? `Nothing moved while this check looked. At ${r.layoutUnsettled.join(' and ')} px wide the page had not finished loading when this check stopped, so what moves later is not known.`
-            : `Nothing moves while the page loads, at ${widths.join(' and ')} px wide.`,
+            ? `Nothing moved while this check looked. ${unfinished}`
+            : unseen
+              ? `Nothing moves while the page loads without cookies, at ${widths.join(' and ')} px wide. The page reads cookies, so what a signed-in user sees was not checked.`
+              : `Nothing moves while the page loads, at ${widths.join(' and ')} px wide.`,
         r.route
       )
       for (const { cause, lines } of moved) {
         print(cause, 4)
         for (const line of lines) print(line, 6)
       }
+      if (moved.length > 0 && unfinished) print(unfinished, 4)
       if (moved.length > 0) {
         const fallbacks = r.layout.some(({ causes }) =>
           causes.some(({ fallback }) => fallback !== undefined)
@@ -2294,11 +2313,17 @@ function printResult(
     )
   }
   if (only === undefined && !withCookies && opened.length > 0) {
+    const readers = opened.filter((r) => r.readsCookies)
+    const cookieCommand = `${command(
+      undefined,
+      (readers.length > 0 ? readers : opened)
+        .slice(0, ROUTES_SHOWN)
+        .map((r) => r.path ?? r.route)
+    )} --cookie "<name>=<value>"`
     left.push(
-      `${bold('Check the pages signed in')}, if the app has a sign-in: they were opened signed out. Run: ${command(
-        undefined,
-        opened.slice(0, ROUTES_SHOWN).map((r) => r.path ?? r.route)
-      )} --cookie "<name>=<value>"`
+      readers.length > 0
+        ? `${bold('Check what a signed-in user sees')}: these pages read cookies, and were opened without any. Sign in with a browser, copy the cookie, and run: ${cookieCommand}`
+        : `${bold('Check the pages signed in')}, if the app has a sign-in: they were opened signed out. Run: ${cookieCommand}`
     )
   }
   if (only === undefined && cacheComponents && clickable.length > 0) {
