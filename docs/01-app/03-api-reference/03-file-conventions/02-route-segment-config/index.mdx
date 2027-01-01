@@ -11,12 +11,19 @@ The Route Segment Config options allow you to configure the behavior of a [Page]
 | [`runtime`](/docs/app/api-reference/file-conventions/route-segment-config/runtime)                 | `'nodejs' \| 'edge' (deprecated)`                                 | `'nodejs'`                 |
 | [`preferredRegion`](/docs/app/api-reference/file-conventions/route-segment-config/preferredRegion) | `'auto' \| 'global' \| 'home' \| string \| string[] (deprecated)` | `'auto'`                   |
 | [`maxDuration`](/docs/app/api-reference/file-conventions/route-segment-config/maxDuration)         | `number`                                                          | Set by deployment platform |
+| [`unstable_dynamicStaleTime`](#unstable_dynamicstaletime) (unstable)                               | `number`                                                          | `staleTimes.dynamic`       |
 
 With [Cache Components](/docs/app/api-reference/config/next-config-js/cacheComponents) enabled, pages and layouts also support the following option:
 
 | Option                                                                                       | Type                                                               | Default  |
 | -------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ | -------- |
 | [`ensureStatic`](/docs/app/api-reference/file-conventions/route-segment-config/ensureStatic) | `'auto'` \| `'shell'` \| `'prefetch'` \| `'navigation'` \| `false` | `'auto'` |
+
+## `unstable_dynamicStaleTime`
+
+This unstable export is intended as a temporary per-page override for apps that already set [`experimental.staleTimes.dynamic`](/docs/app/api-reference/config/next-config-js/staleTimes) above `0`. To move to per-scope caching, see [Migrating from `staleTimes`](/docs/app/guides/migrating-to-cache-components#migrating-from-staletimes).
+
+Export a non-negative integer in seconds from a [page file](/docs/app/api-reference/file-conventions/page) to set how long the client router cache can reuse dynamic navigation data for that page. A page with this export must omit [`instant`](/docs/app/api-reference/file-conventions/route-segment-config/instant).
 
 ## Version History
 
