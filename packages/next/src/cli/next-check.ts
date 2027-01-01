@@ -303,7 +303,18 @@ export async function nextCheck(
         'next experimental-check',
         check,
         ...paths.map(shellArg),
-        directory && shellArg(directory),
+        directory &&
+          (process.platform === 'win32'
+            ? `"${directory}"`
+            : shellArg(directory)),
+        ...(options.width ?? []).map((width) => `--width ${width}`),
+        options.from && `--from ${shellArg(options.from)}`,
+        // Named without their values: the output of a check is kept in logs.
+        ...(options.cookie ?? []).map(
+          (cookie) =>
+            `--cookie "${cookie.slice(0, cookie.indexOf('='))}=<value>"`
+        ),
+        options.url && `--url ${shellArg(options.url)}`,
         // The rest is about pages, which lint does not open.
         ...(check === 'lint'
           ? []
@@ -411,8 +422,11 @@ const cookieHeader = (cookies: string[] = []): { cookie?: string } =>
 
 // A path as it can be pasted into a shell: `?`, `[` and `&` are quoted.
 function shellArg(value: string): string {
-  return /^[\w/.:=@%+,-]+$/.test(value)
-    ? value
+  if (/^[\w/.:=@%+,-]+$/.test(value)) return value
+  // Single quotes do not quote in cmd.exe. What double quotes leave active in
+  // cmd.exe or PowerShell is percent-encoded, which a path can be.
+  return process.platform === 'win32'
+    ? `"${value.replace(/[^ -~]|["$`\\]/gu, encodeURIComponent)}"`
     : `'${value.replace(/'/g, "'\\''")}'`
 }
 
