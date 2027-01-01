@@ -96,6 +96,14 @@ the ancillary files retain the cache's existing multi-file write semantics.
 Custom handlers continue to receive only opaque scoped keys and are never
 queried with the historical pathname.
 
+The built-in filesystem cache keeps the scoped entries a server writes at
+runtime under `server/route-cache/build-<hash>`, where the hash covers the
+build ID, the deployment ID and the modification time of `BUILD_ID`. A deploy that copies a new build over an
+existing `.next` leaves the entries of the old build on disk, and their HTML
+references chunks the new build doesn't have. `next start` removes the
+directories of other builds. Cache keys don't include the build, so custom
+handlers decide on their own whether entries outlive a build.
+
 ## Deployment behavior
 
 The classic and PPR HTTP suites retain deployment coverage. Vercel already

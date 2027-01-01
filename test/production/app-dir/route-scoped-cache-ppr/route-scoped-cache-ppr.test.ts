@@ -1,7 +1,6 @@
 import { nextTestSetup } from 'e2e-utils'
 import { retry } from 'next-test-utils'
 import { load } from 'cheerio'
-import { RouteKind } from 'next/dist/server/route-kind'
 
 describe('route-scoped-cache with PPR', () => {
   const { next, isNextDeploy } = nextTestSetup({ files: __dirname })
@@ -76,12 +75,7 @@ describe('route-scoped-cache with PPR', () => {
     for (const extension of extensions) {
       expect(
         await next.hasFile(
-          next.getPrerenderFilePath(pathname, extension, {
-            route: {
-              kind: RouteKind.APP_PAGE,
-              sourceRoute: '/catalog/[category]/[item]/page',
-            },
-          })
+          await next.getRuntimeCacheFilePath(metadata.routeCache.key, extension)
         )
       ).toBe(true)
     }

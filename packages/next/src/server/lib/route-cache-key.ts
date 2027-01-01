@@ -84,6 +84,17 @@ export function isRouteCacheOwner(
   )
 }
 
+export function sha256(value: string): string {
+  if (process.env.NEXT_RUNTIME === 'edge') {
+    const edgeSha256 =
+      require('next/dist/compiled/hash.js/sha256') as typeof import('next/dist/compiled/hash.js/sha256')
+    return edgeSha256().update(new TextEncoder().encode(value)).digest('hex')
+  } else {
+    const { createHash } = require('crypto') as typeof import('crypto')
+    return createHash('sha256').update(value).digest('hex')
+  }
+}
+
 /**
  * Response keys are opaque to cache handlers. Hash the source route into one
  * fixed-length directory, preserving App groups and slots without expanding
@@ -97,17 +108,6 @@ export function getRouteCacheKey(
   if (!owner) {
     throw new InvariantError('Response cache requires a source route')
   }
-  const { sourceRoute } = owner
-  let source: string
-  if (process.env.NEXT_RUNTIME === 'edge') {
-    const sha256 =
-      require('next/dist/compiled/hash.js/sha256') as typeof import('next/dist/compiled/hash.js/sha256')
-    source = sha256()
-      .update(new TextEncoder().encode(sourceRoute))
-      .digest('hex')
-  } else {
-    const { createHash } = require('crypto') as typeof import('crypto')
-    source = createHash('sha256').update(sourceRoute).digest('hex')
-  }
+  const source = sha256(owner.sourceRoute)
   return `/${ROUTE_CACHE_DIRECTORY}/${owner.kind}/${source}/$${normalizePagePath(pathname)}`
 }

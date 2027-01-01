@@ -467,6 +467,7 @@ export interface CacheFs {
   writeFileAtomic?(f: string, d: any): Promise<boolean>
   mkdir(dir: string): Promise<void | string>
   stat(f: string): Promise<{ mtime: Date }>
+  statSync(f: string): { mtimeMs: number }
 }
 
 export function stringifyError(error: Error) {

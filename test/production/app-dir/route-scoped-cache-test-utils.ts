@@ -1,5 +1,6 @@
 import { createHash } from 'crypto'
 import { join } from 'node:path'
+import { getRouteCacheKey } from 'next/dist/server/lib/route-cache-key'
 import { RouteKind } from 'next/dist/server/route-kind'
 import { nextTestSetup } from 'e2e-utils'
 import { retry } from 'next-test-utils'
@@ -73,9 +74,13 @@ export function runStorageTests(storage: 'default' | 'disk' | 'custom') {
           // The ASCII suffix avoids an unrelated Turbopack UTF-8 chunk-name
           // truncation bug while the encoded source still exceeds NAME_MAX.
           const source = `/(${'é'.repeat(40)}${'a'.repeat(80)})/source-hash/[id]/page`
-          const artifact = next.getPrerenderFilePath(pathname, '.html', {
-            route: { kind: RouteKind.APP_PAGE, sourceRoute: source },
-          })
+          const artifact = await next.getRuntimeCacheFilePath(
+            getRouteCacheKey(pathname, {
+              kind: RouteKind.APP_PAGE,
+              sourceRoute: source,
+            }),
+            '.html'
+          )
           expect(await next.readFile(artifact)).toContain(
             first.state.generation
           )
@@ -162,9 +167,10 @@ export function runStorageTests(storage: 'default' | 'disk' | 'custom') {
         )
         expect(
           await next.readFile(
-            next.getPrerenderFilePath(artifactPath, extension, {
-              route: metadata.routeCache.owner,
-            })
+            await next.getRuntimeCacheFilePath(
+              metadata.routeCache.key,
+              extension
+            )
           )
         ).toBe(seed)
       }
@@ -193,12 +199,13 @@ export function runStorageTests(storage: 'default' | 'disk' | 'custom') {
           expect(await next.readFile(legacyPath)).toBe(legacySeed)
           expect(
             await next.readFile(
-              next.getPrerenderFilePath('/en/pages-victim/known', '.html', {
-                route: {
+              await next.getRuntimeCacheFilePath(
+                getRouteCacheKey('/en/pages-victim/known', {
                   kind: RouteKind.PAGES,
                   sourceRoute: '/pages-victim/[id]',
-                },
-              })
+                }),
+                '.html'
+              )
             )
           ).toContain(after.state.generation)
         }

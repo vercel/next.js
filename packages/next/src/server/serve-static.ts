@@ -30,6 +30,10 @@ import {
 } from '../shared/lib/router/utils/cache-busting-search-param'
 import { isInterceptionRouteAppPath } from '../shared/lib/router/utils/interception-routes'
 import { ROUTE_CACHE_DIRECTORY } from './lib/route-cache-key'
+import {
+  getRouteCacheBuildDirectory,
+  getRuntimeRouteCacheKey,
+} from './lib/route-cache-build-directory'
 import { shouldServeStreamingMetadata } from './lib/streaming-metadata'
 
 // TODO: Remove this once "send" has updated the "mime", or next.js use custom version of "mime"
@@ -693,14 +697,19 @@ function isPersistedRouteCacheOverride(
 
 /**
  * Lazily indexes persisted files under
- * `.next/server/route-cache/<kind>/<sourceHash>/$/...` by `<kind>:<normalizedPath>`
+ * `.next/server/route-cache/<build>/<kind>/<sourceHash>/$/...` by `<kind>:<normalizedPath>`
  * for build artifacts whose `.meta` omits `routeCache.key`.
  */
 function collectPersistedRouteCacheEntries(
-  serverDir: string
+  serverDir: string,
+  buildDirectory: string | undefined
 ): Map<string, PersistedRouteCacheEntry[]> {
   const entriesByRoute = new Map<string, PersistedRouteCacheEntry[]>()
-  const routeCacheDir = path.join(serverDir, ROUTE_CACHE_DIRECTORY)
+  const routeCacheDir = path.join(
+    serverDir,
+    ROUTE_CACHE_DIRECTORY,
+    buildDirectory ?? ''
+  )
   if (!fs.existsSync(routeCacheDir)) return entriesByRoute
 
   const stack: Array<{
@@ -813,6 +822,7 @@ export function buildProductionStaticRouteIndex(opts: {
   deploymentId?: string
 }): Map<string, StaticRouteMeta> {
   const index = new Map<string, StaticRouteMeta>()
+  const buildDirectory = getRouteCacheBuildDirectory(opts.serverDir, fs)
   let persistedEntriesByRoute:
     | Map<string, PersistedRouteCacheEntry[]>
     | undefined
@@ -905,7 +915,10 @@ export function buildProductionStaticRouteIndex(opts: {
     if (routeCacheKey) {
       if (
         isPersistedRouteCacheOverride(
-          path.join(opts.serverDir, routeCacheKey + extension),
+          path.join(
+            opts.serverDir,
+            getRuntimeRouteCacheKey(routeCacheKey, buildDirectory) + extension
+          ),
           routeCacheKey,
           extension,
           stat,
@@ -916,7 +929,8 @@ export function buildProductionStaticRouteIndex(opts: {
       }
     } else {
       persistedEntriesByRoute ??= collectPersistedRouteCacheEntries(
-        opts.serverDir
+        opts.serverDir,
+        buildDirectory
       )
       const matchingEntries = persistedEntriesByRoute.get(
         `${routeKind}:${normalizedPath}`
