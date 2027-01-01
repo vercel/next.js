@@ -281,6 +281,12 @@ pub(crate) trait Operation: Send {
     async fn wait_or_kill(&mut self) -> Result<ExitStatus>;
 
     fn disallow_reuse(&mut self) -> ();
+
+    fn release_concurrency_permit(&mut self) {}
+
+    async fn acquire_concurrency_permit(&mut self) -> Result<()> {
+        Ok(())
+    }
 }
 
 #[turbo_tasks::value]
@@ -537,6 +543,14 @@ pub(crate) trait EvaluateContext {
         data: Self::RequestMessage,
         pool: &EvaluatePool,
     ) -> impl Future<Output = Result<Self::ResponseMessage>> + Send;
+    /// Whether to temporarily release the pool's concurrency permit while handling `request`.
+    ///
+    /// Requests that can evaluate modules on the same pool (such as webpack's `importModule`)
+    /// must release the permit while waiting for the nested evaluation so they cannot deadlock
+    /// when all concurrency permits are held by outer requests.
+    fn releases_concurrency_permit_for_request(&self, _request: &Self::RequestMessage) -> bool {
+        false
+    }
     fn finish(
         &self,
         state: Self::State,
@@ -909,10 +923,17 @@ pub(crate) async fn pull_operation<T: EvaluateContext>(
                     .await?;
             }
             EvalJavaScriptIncomingMessage::Request { id, data } => {
-                let reply = match evaluate_context
-                    .request(state, serde_json::from_value(data)?, pool)
-                    .await
-                {
+                let request: T::RequestMessage = serde_json::from_value(data)?;
+                let release_permit =
+                    evaluate_context.releases_concurrency_permit_for_request(&request);
+                if release_permit {
+                    evaluation.operation.release_concurrency_permit();
+                }
+                let request_result = evaluate_context.request(state, request, pool).await;
+                if release_permit {
+                    evaluation.operation.acquire_concurrency_permit().await?;
+                }
+                let reply = match request_result {
                     Ok(response) => EvalJavaScriptOutgoingMessage::Result {
                         id,
                         error: None,

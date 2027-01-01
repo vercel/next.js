@@ -9,7 +9,7 @@ use anyhow::{Context, Result};
 use parking_lot::Mutex;
 use tokio::{
     select,
-    sync::{OwnedSemaphorePermit, Semaphore},
+    sync::{OwnedSemaphorePermit, Semaphore, oneshot},
     time::{Instant, sleep},
 };
 
@@ -24,13 +24,121 @@ pub(crate) enum IdleWorker<T, W> {
     Wait(W),
 }
 
+struct ConcurrencyState {
+    available: usize,
+    /// Operations resuming after an external request (they already hold a worker).
+    resume_waiters: Vec<oneshot::Sender<()>>,
+    /// New operations waiting to acquire a worker.
+    acquire_waiters: Vec<oneshot::Sender<()>>,
+}
+
+#[derive(Clone, Copy)]
+enum PermitPriority {
+    Acquire,
+    Resume,
+}
+
+/// Bounds the number of actively executing operations while prioritizing resuming operations
+/// and recently queued nested acquisitions over older outer ones.
+struct ConcurrencyLimiter {
+    state: Mutex<ConcurrencyState>,
+}
+
+impl ConcurrencyLimiter {
+    fn new(concurrency: usize) -> Arc<Self> {
+        Arc::new(Self {
+            state: Mutex::new(ConcurrencyState {
+                available: concurrency,
+                resume_waiters: Vec::new(),
+                acquire_waiters: Vec::new(),
+            }),
+        })
+    }
+
+    async fn acquire(self: &Arc<Self>, priority: PermitPriority) -> ConcurrencyPermit {
+        let rx = {
+            let mut state = self.state.lock();
+            if state.available > 0 {
+                state.available -= 1;
+                return ConcurrencyPermit {
+                    limiter: Arc::clone(self),
+                };
+            }
+            let (tx, rx) = oneshot::channel();
+            match priority {
+                PermitPriority::Acquire => state.acquire_waiters.push(tx),
+                PermitPriority::Resume => state.resume_waiters.push(tx),
+            }
+            rx
+        };
+        let mut waiter = ConcurrencyWaiter {
+            rx,
+            limiter: Arc::clone(self),
+            granted: false,
+        };
+        (&mut waiter.rx)
+            .await
+            .expect("concurrency permit sender is never dropped without sending");
+        waiter.granted = true;
+        ConcurrencyPermit {
+            limiter: Arc::clone(self),
+        }
+    }
+
+    fn release(&self) {
+        let mut state = self.state.lock();
+        // Resume operations that already hold a worker first so they can finish and free it,
+        // then wake the most recent acquirer (LIFO) so nested evaluations finish before queued
+        // outer ones boot additional workers.
+        while let Some(tx) = state.resume_waiters.pop() {
+            if tx.send(()).is_ok() {
+                return;
+            }
+        }
+        while let Some(tx) = state.acquire_waiters.pop() {
+            if tx.send(()).is_ok() {
+                return;
+            }
+        }
+        state.available += 1;
+    }
+}
+
+struct ConcurrencyWaiter {
+    rx: oneshot::Receiver<()>,
+    limiter: Arc<ConcurrencyLimiter>,
+    granted: bool,
+}
+
+impl Drop for ConcurrencyWaiter {
+    fn drop(&mut self) {
+        if !self.granted {
+            // Close first so a concurrent `release` skips this waiter and tries the next one.
+            self.rx.close();
+            if self.rx.try_recv().is_ok() {
+                self.limiter.release();
+            }
+        }
+    }
+}
+
+struct ConcurrencyPermit {
+    limiter: Arc<ConcurrencyLimiter>,
+}
+
+impl Drop for ConcurrencyPermit {
+    fn drop(&mut self) {
+        self.limiter.release();
+    }
+}
+
 /// The concurrency and bootup permits of a pool's workers: limits acquiring and booting workers,
 /// and records it in the pool's stats. Clones share the same permits and stats.
 #[derive(Clone)]
 pub(crate) struct WorkerPermits {
     stats: Arc<Mutex<NodeJsPoolStats>>,
-    /// Limits the number of concurrent operations.
-    concurrency_semaphore: Arc<Semaphore>,
+    /// Limits the number of concurrently active operations.
+    concurrency: Arc<ConcurrencyLimiter>,
     /// Limits the number of workers that boot while operations wait for them.
     ///
     /// This ramps up slowly: it starts with a single permit. A boot for an operation keeps its
@@ -39,7 +147,7 @@ pub(crate) struct WorkerPermits {
     /// the worker has booted, and doesn't add one, and neither does a failed or canceled boot. So
     /// booting workers and the cold operations that boots were for are limited to one more than
     /// the boots that have succeeded for operations so far. Operations also hold a concurrency
-    /// permit, so that semaphore caps them too, but booting ahead of demand doesn't take one.
+    /// permit, so that limiter caps them too, but booting ahead of demand doesn't take one.
     bootup_semaphore: Arc<Semaphore>,
 }
 
@@ -47,7 +155,7 @@ impl WorkerPermits {
     pub(crate) fn new(stats: Arc<Mutex<NodeJsPoolStats>>, concurrency: usize) -> Self {
         Self {
             stats,
-            concurrency_semaphore: Arc::new(Semaphore::new(concurrency)),
+            concurrency: ConcurrencyLimiter::new(concurrency),
             bootup_semaphore: Arc::new(Semaphore::new(1)),
         }
     }
@@ -72,14 +180,14 @@ impl WorkerPermits {
         B: Future<Output = Result<T>>,
     {
         let queued = QueuedTask::new(self.stats.clone());
-        let concurrency_permit = self.concurrency_semaphore.clone().acquire_owned().await?;
+        let concurrency_permit = self.concurrency.acquire(PermitPriority::Acquire).await;
 
         let wait = match idle() {
             IdleWorker::Ready(worker) => {
-                let permits = AcquiredPermits::Idle {
-                    _concurrency_permit: concurrency_permit,
-                };
-                return Ok((worker, queued.start(permits)));
+                return Ok((
+                    worker,
+                    queued.start(Arc::clone(&self.concurrency), concurrency_permit, None),
+                ));
             }
             IdleWorker::Wait(wait) => wait,
         };
@@ -93,18 +201,23 @@ impl WorkerPermits {
 
         select! {
             worker = wait => {
-                let permits = AcquiredPermits::Idle { _concurrency_permit: concurrency_permit };
-                Ok((worker?, queued.start(permits)))
+                Ok((
+                    worker?,
+                    queued.start(Arc::clone(&self.concurrency), concurrency_permit, None),
+                ))
             }
             bootup_permit = bootup => {
                 let bootup_permit = bootup_permit.context("acquiring bootup permit")?;
                 let worker = boot_worker(&self.stats, boot()).await?;
                 self.bootup_semaphore.add_permits(1);
-                let permits = AcquiredPermits::Fresh {
-                    _concurrency_permit: concurrency_permit,
-                    _bootup_permit: bootup_permit,
-                };
-                Ok((worker, queued.start(permits)))
+                Ok((
+                    worker,
+                    queued.start(
+                        Arc::clone(&self.concurrency),
+                        concurrency_permit,
+                        Some(bootup_permit),
+                    ),
+                ))
             }
         }
     }
@@ -183,9 +296,18 @@ impl QueuedTask {
 
     /// The operation starts now: it remains a queued task until the returned permits are
     /// finished.
-    fn start(mut self, permits: AcquiredPermits) -> OperationPermits {
+    fn start(
+        mut self,
+        concurrency: Arc<ConcurrencyLimiter>,
+        concurrency_permit: ConcurrencyPermit,
+        bootup_permit: Option<OwnedSemaphorePermit>,
+    ) -> OperationPermits {
+        let fresh = bootup_permit.is_some();
         OperationPermits {
-            permits,
+            concurrency,
+            concurrency_permit: Some(concurrency_permit),
+            _bootup_permit: bootup_permit,
+            fresh,
             stats: self.stats.take().expect("a queued task starts only once"),
             start: Instant::now(),
             elapsed: None,
@@ -201,22 +323,13 @@ impl Drop for QueuedTask {
     }
 }
 
-enum AcquiredPermits {
-    /// The operation uses a worker that was idle.
-    Idle {
-        _concurrency_permit: OwnedSemaphorePermit,
-    },
-    /// The operation uses a worker that was booted for it.
-    Fresh {
-        _concurrency_permit: OwnedSemaphorePermit,
-        _bootup_permit: OwnedSemaphorePermit,
-    },
-}
-
 /// The permits of a running operation. Releases them when dropped, and records the operation's
 /// time in the pool's stats when the operation is finished.
 pub(crate) struct OperationPermits {
-    permits: AcquiredPermits,
+    concurrency: Arc<ConcurrencyLimiter>,
+    concurrency_permit: Option<ConcurrencyPermit>,
+    _bootup_permit: Option<OwnedSemaphorePermit>,
+    fresh: bool,
     stats: Arc<Mutex<NodeJsPoolStats>>,
     start: Instant,
     /// The recorded time, once the operation is finished.
@@ -224,6 +337,21 @@ pub(crate) struct OperationPermits {
 }
 
 impl OperationPermits {
+    /// Temporarily releases the concurrency permit while the operation awaits a Rust-side request
+    /// (such as `importModule`), allowing nested pool operations to acquire a worker.
+    pub(crate) fn release_concurrency_permit(&mut self) {
+        self.concurrency_permit.take();
+    }
+
+    /// Reacquires the concurrency permit after a Rust-side request finishes, before resuming the
+    /// Node.js worker.
+    pub(crate) async fn acquire_concurrency_permit(&mut self) {
+        if self.concurrency_permit.is_none() {
+            let permit = self.concurrency.acquire(PermitPriority::Resume).await;
+            self.concurrency_permit = Some(permit);
+        }
+    }
+
     /// Records the time since the operation started, as a cold operation if its worker was booted
     /// for it and as a warm one otherwise, and returns that time.
     ///
@@ -233,9 +361,10 @@ impl OperationPermits {
         *self.elapsed.get_or_insert_with(|| {
             let elapsed = self.start.elapsed();
             let mut stats = self.stats.lock();
-            match self.permits {
-                AcquiredPermits::Idle { .. } => stats.add_warm_process_time(elapsed),
-                AcquiredPermits::Fresh { .. } => stats.add_cold_process_time(elapsed),
+            if self.fresh {
+                stats.add_cold_process_time(elapsed);
+            } else {
+                stats.add_warm_process_time(elapsed);
             }
             elapsed
         })
@@ -544,5 +673,95 @@ mod tests {
         defaults.add_booting_worker();
         defaults.finished_booting_worker();
         assert_eq!(defaults.wait_time_before_bootup(), 200 * MS);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn releasing_concurrency_permit_allows_nested_acquisition_and_prioritizes_resume() {
+        let (worker_permits, _stats) = worker_permits(1);
+        let (_, mut outer_permits) = worker_permits
+            .acquire(
+                || IdleWorker::<_, Pending<_>>::Ready(1),
+                || boot_after(MS, 2),
+            )
+            .await
+            .unwrap();
+
+        // An unrelated outer operation waits in the acquire queue.
+        let mut queued_outer = Box::pin(worker_permits.acquire(
+            || IdleWorker::<_, Pending<_>>::Ready(3),
+            || boot_after(MS, 4),
+        ));
+        assert!(futures::poll!(queued_outer.as_mut()).is_pending());
+
+        // A more recent nested operation enters the acquire queue (LIFO) while outer holds the
+        // permit.
+        let mut nested = Box::pin(worker_permits.acquire(
+            || IdleWorker::<_, Pending<_>>::Ready(2),
+            || boot_after(MS, 5),
+        ));
+        assert!(futures::poll!(nested.as_mut()).is_pending());
+
+        // Releasing the outer concurrency permit wakes the nested acquisition (LIFO) before
+        // `queued_outer`.
+        outer_permits.release_concurrency_permit();
+        let (nested_worker, nested_permits) = timeout(MS, nested)
+            .await
+            .expect("nested acquisition should succeed once outer releases its permit")
+            .unwrap();
+        assert_eq!(nested_worker, 2);
+
+        // Outer tries to reacquire before resuming; it must wait until `nested_permits` drops.
+        let mut resume = Box::pin(outer_permits.acquire_concurrency_permit());
+        assert!(futures::poll!(resume.as_mut()).is_pending());
+        assert!(futures::poll!(queued_outer.as_mut()).is_pending());
+
+        // Dropping `nested_permits` wakes `resume` (Resume priority) before `queued_outer`.
+        drop(nested_permits);
+        timeout(MS, resume)
+            .await
+            .expect("resuming operation should be woken before queued outer acquisition");
+        assert!(futures::poll!(queued_outer.as_mut()).is_pending());
+
+        // Dropping `outer_permits` finally lets `queued_outer` proceed.
+        drop(outer_permits);
+        let (queued_worker, _) = timeout(MS, queued_outer)
+            .await
+            .expect("queued outer acquisition should succeed once outer finishes")
+            .unwrap();
+        assert_eq!(queued_worker, 3);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn dropped_concurrency_waiter_does_not_leak_permit() {
+        let (worker_permits, _stats) = worker_permits(1);
+        let (_, permits) = worker_permits
+            .acquire(
+                || IdleWorker::<_, Pending<_>>::Ready(1),
+                || boot_after(MS, 2),
+            )
+            .await
+            .unwrap();
+
+        let mut waiting = Box::pin(worker_permits.acquire(
+            || IdleWorker::<_, Pending<_>>::Ready(2),
+            || boot_after(MS, 3),
+        ));
+        assert!(futures::poll!(waiting.as_mut()).is_pending());
+
+        // Drop `permits` (which sends to `waiting`), then drop `waiting` before polling it again.
+        drop(permits);
+        drop(waiting);
+
+        let (worker, _) = timeout(
+            MS,
+            worker_permits.acquire(
+                || IdleWorker::<_, Pending<_>>::Ready(3),
+                || boot_after(MS, 4),
+            ),
+        )
+        .await
+        .expect("permit must not leak when a woken waiter is dropped")
+        .unwrap();
+        assert_eq!(worker, 3);
     }
 }

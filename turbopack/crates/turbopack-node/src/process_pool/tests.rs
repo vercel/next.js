@@ -398,6 +398,10 @@ struct TestEvaluateContext {
     fail_info: bool,
     /// `request()` notifies this, and never answers.
     hang_request: Option<Arc<Notify>>,
+    /// If `> 0`, `request()` triggers a nested evaluation with `nested_depth - 1`.
+    nested_depth: u32,
+    /// Whether `request()` releases the pool's concurrency permit while running.
+    release_permit_on_request: bool,
 }
 
 impl EvaluateContext for TestEvaluateContext {
@@ -435,15 +439,33 @@ impl EvaluateContext for TestEvaluateContext {
         Ok(())
     }
 
+    fn releases_concurrency_permit_for_request(&self, _request: &Self::RequestMessage) -> bool {
+        self.release_permit_on_request
+    }
+
     async fn request(
         &self,
         _state: &mut (),
-        _data: Self::RequestMessage,
-        _pool: &EvaluatePool,
+        data: Self::RequestMessage,
+        pool: &EvaluatePool,
     ) -> Result<Self::ResponseMessage> {
         if let Some(received) = &self.hang_request {
             received.notify_one();
             std::future::pending::<()>().await;
+        }
+        if self.nested_depth > 0 {
+            let tag = format!(
+                "{}->nested-{}",
+                data["tag"].as_str().unwrap_or(""),
+                self.nested_depth
+            );
+            Box::pin(evaluate_nested_request(
+                pool,
+                &tag,
+                self.nested_depth - 1,
+                self.release_permit_on_request,
+            ))
+            .await;
         }
         Ok(serde_json::Value::Null)
     }
@@ -451,6 +473,31 @@ impl EvaluateContext for TestEvaluateContext {
     async fn finish(&self, _state: (), _pool: &EvaluatePool) -> Result<()> {
         Ok(())
     }
+}
+
+async fn evaluate_nested_request(
+    pool: &EvaluatePool,
+    tag: &str,
+    nested_depth: u32,
+    release_permit_on_request: bool,
+) -> u32 {
+    let mut evaluation = start_test_evaluation(pool, "request", tag).await;
+    let context = TestEvaluateContext {
+        nested_depth,
+        release_permit_on_request,
+        ..Default::default()
+    };
+    let data = tokio::time::timeout(
+        Duration::from_secs(10),
+        pull_operation(&mut evaluation, pool, &context, &mut ()),
+    )
+    .await
+    .expect("nested evaluation should not deadlock")
+    .unwrap()
+    .expect("nested evaluation should end");
+    let end: serde_json::Value = serde_json::from_str(&data).unwrap();
+    assert_eq!(end["tag"], tag, "the end should belong to this evaluation");
+    end["pid"].as_u64().unwrap() as u32
 }
 
 /// Starts an evaluation in `pool_test_worker.js`, see its `evaluate` for the args.
@@ -548,6 +595,43 @@ async fn test_pool_does_not_reuse_process_after_dropped_evaluation() {
 
         evaluate_request(&pool, "next").await;
         assert_eq!(pool.stats().bootup_count, 2);
+    })
+    .await;
+}
+
+/// A nested evaluation triggered inside `request()` must not deadlock when `concurrency == 1`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_pool_nested_request_with_single_concurrency() {
+    run_once_without_cache_check(&REGISTRATION, async {
+        let pool = create_test_pool(1).await.unwrap();
+        let pid = evaluate_nested_request(&pool, "outer", 1, true).await;
+        assert!(pid > 0);
+        // Outer and inner run on separate workers while outer waits for inner, then both reuse.
+        assert_eq!(pool.stats().bootup_count, 2);
+    })
+    .await;
+}
+
+/// Concurrent outer evaluations (`N > concurrency`) that each trigger multi-level nested
+/// evaluations inside `request()` must all complete without starving the pool.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn test_pool_concurrent_nested_requests() {
+    run_once_without_cache_check(&REGISTRATION, async {
+        let pool = create_test_pool(2).await.unwrap();
+        let results = tokio::time::timeout(
+            Duration::from_secs(30),
+            futures::future::join_all((0..8).map(|i| {
+                let pool = &pool;
+                async move {
+                    let tag = format!("outer-{i}");
+                    evaluate_nested_request(pool, &tag, 2, true).await
+                }
+            })),
+        )
+        .await
+        .expect("concurrent nested evaluations should not deadlock");
+        assert_eq!(results.len(), 8);
+        assert!(results.into_iter().all(|pid| pid > 0));
     })
     .await;
 }

@@ -1342,6 +1342,10 @@ impl EvaluateContext for WebpackLoaderContext {
         true
     }
 
+    fn releases_concurrency_permit_for_request(&self, request: &Self::RequestMessage) -> bool {
+        matches!(request, RequestMessage::ImportModule { .. })
+    }
+
     fn crash_context_prefix(&self) -> Option<RcStr> {
         self.loader_chain_description()
     }
