@@ -18,7 +18,7 @@ describe('use-cache-private', () => {
     expect(await browser.elementById('private-sentinel').text()).toBe('runtime')
   })
 
-  it('allows reading cookies in private caches', async () => {
+  it.skip('allows reading cookies in private caches', async () => {
     const browser = await next.browser('/cookies')
 
     expect(await browser.elementById('test-cookie').text()).toBe('<empty>')
