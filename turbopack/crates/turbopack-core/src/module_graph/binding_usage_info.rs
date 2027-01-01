@@ -95,7 +95,7 @@ enum Resolution {
 
 /// Follows exports through re-exports to the binding that declares them, across the whole graph.
 ///
-/// This runs inside [`compute_capturable_exports`] as plain code rather than as turbo tasks, so a
+/// This runs inside `compute_capturable_exports` as plain code rather than as turbo tasks, so a
 /// cycle of re-exports is caught here rather than becoming a cycle between tasks.
 struct ExportResolver<'a> {
     export_bindings: &'a FxHashMap<ResolvedVc<Box<dyn Module>>, ReadRef<ExportBindings>>,
@@ -262,7 +262,7 @@ impl BindingUsageInfo {
         .cell())
     }
 
-    /// See [`compute_capturable_exports`].
+    /// See `compute_capturable_exports`.
     fn capturable_exports(&self) -> Vc<CapturableExportsMap> {
         compute_capturable_exports(
             *self.graph,
@@ -289,7 +289,7 @@ impl BindingUsageInfo {
 ///
 /// Everything that needs the graph without its unused references waits for this, so it should only
 /// compute what is needed for that. Data that is only needed for code generation belongs in a
-/// separate task, see [`compute_capturable_exports`].
+/// separate task, see `compute_capturable_exports`.
 #[turbo_tasks::function(operation)]
 pub async fn compute_binding_usage_info(
     graph: OperationVc<ModuleGraph>,
