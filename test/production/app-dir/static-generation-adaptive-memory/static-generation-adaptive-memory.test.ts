@@ -160,7 +160,7 @@ describe('static-generation-adaptive static export', () => {
       `export default {
         cacheComponents: false,
         output: 'export',
-        experimental: { cpus: 8, staticGenerationAdaptive: true },
+        experimental: { cpus: 8 },
       }`
     )
     await next.patchFile(

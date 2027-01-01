@@ -27,7 +27,6 @@ export const isPageStatic: typeof isPageStaticImpl = async (params) => {
 }
 
 export {
-  exportPages,
   exportPagesAdaptive,
   getStaticWorkerMemoryUsage,
 } from '../export/worker'
