@@ -1,6 +1,6 @@
 'use client'
 
-import type { ReactNode } from 'react'
+import { startTransition, useEffect, useState, type ReactNode } from 'react'
 import {
   METADATA_BOUNDARY_NAME,
   VIEWPORT_BOUNDARY_NAME,
@@ -8,11 +8,28 @@ import {
   ROOT_LAYOUT_BOUNDARY_NAME,
 } from './boundary-constants'
 
+function DeferredMetadata({ children }: { children: ReactNode }) {
+  const [renderedMetadata, setRenderedMetadata] = useState(children)
+
+  useEffect(() => {
+    // The route can commit while the metadata row is still in flight. Update
+    // metadata in its own transition so its already-revealed Suspense boundary
+    // can keep showing the previous metadata until the new tags are ready.
+    startTransition(() => setRenderedMetadata(children))
+  }, [children])
+
+  return renderedMetadata
+}
+
 // We use a namespace object to allow us to recover the name of the function
 // at runtime even when production bundling/minification is used.
 const NameSpace = {
   [METADATA_BOUNDARY_NAME]: function ({ children }: { children: ReactNode }) {
-    return children
+    return process.env.__NEXT_CACHE_COMPONENTS ? (
+      <DeferredMetadata>{children}</DeferredMetadata>
+    ) : (
+      children
+    )
   },
   [VIEWPORT_BOUNDARY_NAME]: function ({ children }: { children: ReactNode }) {
     return children
