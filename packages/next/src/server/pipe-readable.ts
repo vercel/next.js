@@ -8,7 +8,7 @@ import {
   createAbortController,
 } from './web/spec-extension/adapters/next-request'
 import { createPromiseWithResolvers } from '../shared/lib/promise-with-resolvers'
-import { getTracer } from './lib/trace/tracer'
+import { getTracer, NOOP_TRACE_FN } from './lib/trace/tracer'
 import { NextNodeServerSpan } from './lib/trace/constants'
 import type { ClientComponentLoadTracker } from './client-component-renderer-logger'
 
@@ -272,7 +272,7 @@ export function streamToNodeResponse(
           res.once('finish', onEnd)
           res.once('close', onEnd)
           res.end()
-          if (res.writableFinished || res.destroyed) {
+          if (res.writableFinished || res.destroyed || res.socket === null) {
             onEnd()
           }
           return
@@ -285,7 +285,7 @@ export function streamToNodeResponse(
             tracer.trace(
               NextNodeServerSpan.startResponse,
               { spanName: 'start response' },
-              () => undefined
+              NOOP_TRACE_FN
             )
           }
         }
@@ -407,7 +407,7 @@ async function streamToNodeResponseFull(
       getTracer().trace(
         NextNodeServerSpan.startResponse,
         { spanName: 'start response' },
-        () => undefined
+        NOOP_TRACE_FN
       )
     }
 
@@ -470,17 +470,23 @@ async function streamToNodeResponseFull(
     res.setHeader('Content-Length', finalChunk?.byteLength ?? 0)
   }
 
+  let finishResolve: (() => void) | undefined
+  const onDone = () => {
+    res.off('finish', onDone)
+    res.off('close', onDone)
+    finishResolve?.()
+  }
   const finished = new Promise<void>((resolve) => {
-    const onDone = () => {
-      res.off('finish', onDone)
-      res.off('close', onDone)
-      resolve()
-    }
-    res.once('finish', onDone)
-    res.once('close', onDone)
+    finishResolve = resolve
   })
+  res.once('finish', onDone)
+  res.once('close', onDone)
   // `compression` wraps res.end(), so don't pass a callback.
   res.end(finalChunk)
+  if (res.writableFinished || res.destroyed || res.socket === null) {
+    onDone()
+    return
+  }
   await finished
 }
 

@@ -20,9 +20,36 @@ if (process.env.NEXT_RUNTIME === 'edge') {
 
 // Shared internal backend for request tracing and deferred span reporting.
 // Resolve lazily: wrapping an operation before registration must not fix its
-// provider to the no-op implementation.
+// provider to the no-op implementation. Cache by `(provider, delegate)` so warm
+// traced requests avoid allocating a fresh ProxyTracer on every span while
+// still invalidating immediately if the global TracerProvider changes.
+let cachedProvider: unknown
+let cachedDelegate: unknown
+let cachedTracer: OpenTelemetryApi.Tracer | undefined
+
 export function getTracerInstance(): OpenTelemetryApi.Tracer {
-  return api.trace.getTracer('next.js', process.env.__NEXT_VERSION)
+  const provider = api.trace.getTracerProvider() as {
+    getDelegate?: () => OpenTelemetryApi.TracerProvider | undefined
+  }
+  const delegate =
+    typeof provider.getDelegate === 'function'
+      ? provider.getDelegate()
+      : undefined
+  if (
+    provider === cachedProvider &&
+    delegate === cachedDelegate &&
+    cachedTracer !== undefined
+  ) {
+    return cachedTracer
+  }
+  const tracer =
+    delegate !== undefined && typeof delegate.getTracer === 'function'
+      ? delegate.getTracer('next.js', process.env.__NEXT_VERSION)
+      : api.trace.getTracer('next.js', process.env.__NEXT_VERSION)
+  cachedProvider = provider
+  cachedDelegate = delegate
+  cachedTracer = tracer
+  return tracer
 }
 
 export { api }

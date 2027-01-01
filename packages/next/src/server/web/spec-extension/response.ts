@@ -14,8 +14,8 @@ import {
   FAST_RESPONSE_INTEROP_KEY,
   NATIVE_RESPONSE_KEY,
   ensureLinkedHeadersMap,
+  extractFastHeadersRecord,
   isFastNullBodyStatus,
-  isPlainFastHeadersRecord,
   isValidFastStatusText,
   linkHeaders,
   patchNativeResponsePrototype,
@@ -88,33 +88,47 @@ const NativeResponseCtor: typeof Response =
   (globalThis as Record<symbol, typeof Response>)[NATIVE_RESPONSE_KEY] ||
   Response
 
-function canUseFastInit(init: ResponseInit | undefined): boolean {
-  if (init === undefined) return true
+type ExtractedFastNextInit = {
+  status: number
+  statusText: string
+  headersInit: Record<string, string> | undefined
+}
+
+const DEFAULT_FAST_NEXT_INIT: ExtractedFastNextInit = {
+  status: 200,
+  statusText: '',
+  headersInit: undefined,
+}
+
+function tryExtractFastNextInit(
+  init: ResponseInit | undefined
+): ExtractedFastNextInit | null {
+  if (init === undefined) return DEFAULT_FAST_NEXT_INIT
   if (
     typeof init !== 'object' ||
     init === null ||
     init instanceof Response ||
     Object.getPrototypeOf(init) !== Object.prototype
   ) {
-    return false
+    return null
   }
   // Check Fetch & NextResponse init descriptors directly before any property
   // read so non-enumerable getters are never evaluated twice.
   const statusDesc = Object.getOwnPropertyDescriptor(init, 'status')
-  if (statusDesc && !('value' in statusDesc)) return false
+  if (statusDesc && !('value' in statusDesc)) return null
   const statusTextDesc = Object.getOwnPropertyDescriptor(init, 'statusText')
-  if (statusTextDesc && !('value' in statusTextDesc)) return false
+  if (statusTextDesc && !('value' in statusTextDesc)) return null
   const headersDesc = Object.getOwnPropertyDescriptor(init, 'headers')
-  if (headersDesc && !('value' in headersDesc)) return false
+  if (headersDesc && !('value' in headersDesc)) return null
   if (
     Object.getOwnPropertyDescriptor(init, 'url') ||
     Object.getOwnPropertyDescriptor(init, 'nextConfig')
   ) {
-    return false
+    return null
   }
   for (const key in init) {
     if (key !== 'status' && key !== 'statusText' && key !== 'headers') {
-      return false
+      return null
     }
   }
   const status = statusDesc ? statusDesc.value : 200
@@ -125,20 +139,25 @@ function canUseFastInit(init: ResponseInit | undefined): boolean {
     status > 599 ||
     isFastNullBodyStatus(status)
   ) {
-    return false
+    return null
   }
-  const statusText = statusTextDesc ? statusTextDesc.value : undefined
-  if (
-    statusText !== undefined &&
-    (typeof statusText !== 'string' || !isValidFastStatusText(statusText))
-  ) {
-    return false
+  const rawStatusText = statusTextDesc ? statusTextDesc.value : undefined
+  let statusText = ''
+  if (rawStatusText !== undefined) {
+    if (
+      typeof rawStatusText !== 'string' ||
+      !isValidFastStatusText(rawStatusText)
+    ) {
+      return null
+    }
+    statusText = rawStatusText
   }
   const headers = headersDesc ? headersDesc.value : undefined
-  if (!isPlainFastHeadersRecord(headers)) {
-    return false
+  const headersInit = extractFastHeadersRecord(headers)
+  if (headersInit === null) {
+    return null
   }
-  return true
+  return { status, statusText, headersInit }
 }
 
 function buildFastHeaders(fast: FastResponseState): Headers {
@@ -256,19 +275,20 @@ export class NextResponse<Body = unknown> extends Response {
     if (
       process.env.NEXT_RUNTIME !== 'edge' &&
       new.target === NextResponse &&
-      typeof body === 'string' &&
-      canUseFastInit(init)
+      typeof body === 'string'
     ) {
-      const headersInit = init.headers as Record<string, string> | undefined
-      return createFastNextResponse<Body>(
-        FastNextResponseProto,
-        body,
-        init.status ?? 200,
-        init.statusText ?? '',
-        'text/plain;charset=UTF-8',
-        headersInit ? { ...headersInit } : undefined,
-        init
-      )
+      const extracted = tryExtractFastNextInit(init)
+      if (extracted !== null) {
+        return createFastNextResponse<Body>(
+          FastNextResponseProto,
+          body,
+          extracted.status,
+          extracted.statusText,
+          'text/plain;charset=UTF-8',
+          extracted.headersInit,
+          init
+        )
+      }
     }
 
     super(body, init)
@@ -327,7 +347,10 @@ export class NextResponse<Body = unknown> extends Response {
       return false
     }
     const fast = this[INTERNALS]?.fast
-    return Boolean(fast && !fast.native && !fast.headers && !fast.headersInit)
+    // `extractFastHeadersRecord` excludes `x-middleware-rewrite` and
+    // `x-middleware-next` at construction time, so an unmaterialized fast
+    // `NextResponse` has no middleware headers even with `headersInit`.
+    return Boolean(fast && !fast.native && !fast.headers)
   }
 
   [Symbol.for('edge-runtime.inspect.custom')]() {
@@ -390,24 +413,23 @@ export class NextResponse<Body = unknown> extends Response {
     body: JsonBody,
     init?: ResponseInit
   ): NextResponse<JsonBody> {
-    if (process.env.NEXT_RUNTIME !== 'edge' && canUseFastInit(init)) {
-      const status = init?.status ?? 200
-      const statusText = init?.statusText ?? ''
-      const headersInit = init?.headers as Record<string, string> | undefined
-      const copiedHeaders = headersInit ? { ...headersInit } : undefined
-      const serialized = JSON.stringify(body)
-      if (serialized === undefined) {
-        throw new TypeError('Value is not JSON serializable')
+    if (process.env.NEXT_RUNTIME !== 'edge') {
+      const extracted = tryExtractFastNextInit(init)
+      if (extracted !== null) {
+        const serialized = JSON.stringify(body)
+        if (serialized === undefined) {
+          throw new TypeError('Value is not JSON serializable')
+        }
+        return createFastNextResponse<JsonBody>(
+          FastNextResponseProto,
+          serialized,
+          extracted.status,
+          extracted.statusText,
+          'application/json',
+          extracted.headersInit,
+          init ?? EMPTY_RESPONSE_INIT
+        )
       }
-      return createFastNextResponse<JsonBody>(
-        FastNextResponseProto,
-        serialized,
-        status,
-        statusText,
-        'application/json',
-        copiedHeaders,
-        init ?? EMPTY_RESPONSE_INIT
-      )
     }
 
     if (init !== undefined) {

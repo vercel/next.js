@@ -1078,7 +1078,7 @@ export abstract class RouteModule<
    * @internal - only called by the Next.js build templates. Kept out of the
    * published type declarations, which can't reference the tracer's types.
    */
-  public async traceRequest<T>(
+  public traceRequestSyncOrAsync<T>(
     req: IncomingMessage,
     {
       tracer,
@@ -1091,8 +1091,8 @@ export abstract class RouteModule<
       httpTarget: string | undefined
       instrumentation: RequestInstrumentation | undefined
     },
-    fn: (span: Span | undefined, rootSpan: Span | undefined) => Promise<T>
-  ): Promise<T> {
+    fn: (span: Span | undefined, rootSpan: Span | undefined) => T
+  ): T {
     if (!tracer.isTracingActive()) {
       instrumentation?.emitSpans?.()
       return fn(undefined, undefined)
@@ -1133,6 +1133,20 @@ export abstract class RouteModule<
     )
   }
 
+  /** @internal */
+  public async traceRequest<T>(
+    req: IncomingMessage,
+    options: {
+      tracer: ReturnType<typeof getTracer>
+      spanName: string
+      httpTarget: string | undefined
+      instrumentation: RequestInstrumentation | undefined
+    },
+    fn: (span: Span | undefined, rootSpan: Span | undefined) => Promise<T>
+  ): Promise<T> {
+    return this.traceRequestSyncOrAsync(req, options, fn)
+  }
+
   public prepare(
     req: IncomingMessage | BaseNextRequest,
     res: ServerResponse | null,
@@ -1154,7 +1168,7 @@ export abstract class RouteModule<
 
   /**
    * Synchronous fast path for warm requests once instrumentation is registered
-   * and tracing is inactive — avoids an async Promise/microtask hop per request.
+   * — avoids an async Promise/microtask hop per request.
    *
    * @internal
    */
@@ -1164,10 +1178,17 @@ export abstract class RouteModule<
     options: {
       srcPage: string
       multiZoneDraftMode?: boolean
-    }
+    },
+    tracingActive = false
   ) {
     const { absoluteProjectDir } = this.ensureInstrumentationSync(req)
-    return this.prepareImplBody(req, res, options, absoluteProjectDir, false)
+    return this.prepareImplBody(
+      req,
+      res,
+      options,
+      absoluteProjectDir,
+      tracingActive
+    )
   }
 
   /** @internal */

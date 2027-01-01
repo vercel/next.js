@@ -23,7 +23,10 @@ import { setManifestsSingleton } from '../../server/app-render/manifests-singlet
 import { normalizeAppPath } from '../../shared/lib/router/utils/app-paths'
 import { NodeNextRequest, NodeNextResponse } from '../../server/base-http/node'
 import { NextRequestAdapter } from '../../server/web/spec-extension/adapters/next-request'
-import { BaseServerSpan } from '../../server/lib/trace/constants'
+import {
+  BaseServerSpan,
+  RouteModuleSpan,
+} from '../../server/lib/trace/constants'
 import { getRevalidateReason } from '../../server/instrumentation/utils'
 import {
   sendResponse,
@@ -433,13 +436,38 @@ export function handler(
     const multiZoneDraftMode = MULTI_ZONE_DRAFT_MODE
 
     const tracer = getTracer()
-    if (routeModule.isInstrumentationReady() && !tracer.isTracingActive()) {
-      const result = handleRequestSyncOrAsync(
+    if (routeModule.isInstrumentationReady()) {
+      if (!tracer.isTracingActive()) {
+        const result = handleRequestSyncOrAsync(
+          req,
+          res,
+          ctx,
+          srcPage,
+          multiZoneDraftMode
+        )
+        return result === undefined ? RESOLVED_VOID : result
+      }
+
+      const result = routeModule.traceRequestSyncOrAsync(
         req,
-        res,
-        ctx,
-        srcPage,
-        multiZoneDraftMode
+        {
+          tracer,
+          spanName: `${req.method || 'GET'} ${srcPage}`,
+          httpTarget: req.url,
+          instrumentation: undefined,
+        },
+        (requestSpan, requestRootSpan) =>
+          handleRequestSyncOrAsync(
+            req,
+            res,
+            ctx,
+            srcPage,
+            multiZoneDraftMode,
+            tracer,
+            requestSpan,
+            requestRootSpan,
+            true
+          )
       )
       return result === undefined ? RESOLVED_VOID : result
     }
@@ -511,6 +539,70 @@ async function handlerWithTracing(
   )
 }
 
+function finalizeRequestSpan(
+  res: ServerResponse,
+  method: string,
+  tracer: ReturnType<typeof getTracer>,
+  currentSpan: Span | undefined,
+  requestRootSpan: Span | undefined
+): void {
+  if (!currentSpan) {
+    return
+  }
+
+  const statusCode = res.statusCode
+
+  currentSpan.setAttributes({
+    'http.status_code': statusCode,
+    'next.rsc': false,
+  })
+
+  if (statusCode && statusCode >= 500) {
+    // For 5xx status codes: SHOULD be set to 'Error' span status.
+    // x-ref: https://opentelemetry.io/docs/specs/semconv/http/http-spans/#status
+    currentSpan.setStatus({
+      code: SpanStatusCode.ERROR,
+    })
+    // For span status 'Error', SHOULD set 'error.type' attribute.
+    currentSpan.setAttribute('error.type', statusCode.toString())
+  }
+
+  const rootSpanAttributes = tracer.getRootSpanAttributes()
+  // We were unable to get attributes, probably OTEL is not enabled
+  if (!rootSpanAttributes) {
+    return
+  }
+
+  if (
+    rootSpanAttributes.get('next.span_type') !== BaseServerSpan.handleRequest
+  ) {
+    console.warn(
+      `Unexpected root span type '${rootSpanAttributes.get(
+        'next.span_type'
+      )}'. Please report this Next.js issue https://github.com/vercel/next.js`
+    )
+    return
+  }
+
+  const route = rootSpanAttributes.get('next.route') || normalizedSrcPage
+  const name = `${method} ${route}`
+
+  currentSpan.setAttributes({
+    'next.route': route,
+    'http.route': route,
+    'next.span_name': name,
+  })
+  currentSpan.updateName(name)
+
+  // Propagate http.route to the request's root span if it isn't the
+  // request span (e.g. a platform-created HTTP span in adapter
+  // deployments).
+  if (requestRootSpan && requestRootSpan !== currentSpan) {
+    requestRootSpan.setAttribute('http.route', route)
+    requestRootSpan.updateName(name)
+  }
+}
+
 function executeNonIsrSyncOrAsync(
   req: IncomingMessage,
   res: ServerResponse,
@@ -519,7 +611,11 @@ function executeNonIsrSyncOrAsync(
   eagerIncrementalCache: ReturnType<
     typeof routeModule.createIncrementalCacheSync
   > | null,
-  isMinimalMode: boolean
+  isMinimalMode: boolean,
+  tracer?: ReturnType<typeof getTracer>,
+  requestSpan?: Span,
+  requestRootSpan?: Span,
+  tracingActive = false
 ): void | Promise<void> {
   const { routerServerContext, isOnDemandRevalidate } = prepareResult
 
@@ -564,7 +660,7 @@ function executeNonIsrSyncOrAsync(
       consumeDefaultVaryHeader(req),
       context.renderOpts.internalCloseListeners,
       consumeApplyCompression(req),
-      true
+      !tracingActive
     )
   }
 
@@ -588,6 +684,16 @@ function executeNonIsrSyncOrAsync(
       )
     }
     if (res.headersSent) {
+      if (requestSpan) {
+        const error =
+          err instanceof Error ? err : new Error('Unknown app route error')
+        requestSpan.recordException(error)
+        requestSpan.setStatus({
+          code: SpanStatusCode.ERROR,
+          message: error.message,
+        })
+        requestSpan.setAttribute('error.type', error.name)
+      }
       if (!res.writableEnded && !res.destroyed) {
         res.end()
       }
@@ -600,17 +706,65 @@ function executeNonIsrSyncOrAsync(
     }
   }
 
+  if (!tracingActive) {
+    try {
+      const maybePromise = routeModule.handleSyncOrAsync(
+        nextReq,
+        context,
+        false
+      )
+      if (maybePromise instanceof Promise) {
+        return maybePromise
+          .then((response) => finishResponse(response))
+          .catch(handleError)
+      }
+      const sent = finishResponse(maybePromise)
+      return sent instanceof Promise ? sent.catch(handleError) : undefined
+    } catch (err) {
+      return handleError(err)
+    }
+  }
+
+  const method = req.method || 'GET'
+  const finalize = () => {
+    if (tracer) {
+      finalizeRequestSpan(res, method, tracer, requestSpan, requestRootSpan)
+    }
+  }
+  const handleErrorAndFinalize = (err: unknown): Promise<void> =>
+    handleError(err).then(
+      () => {
+        finalize()
+      },
+      (handleErr) => {
+        finalize()
+        throw handleErr
+      }
+    )
+
   try {
-    const maybePromise = routeModule.handleSyncOrAsync(nextReq, context, false)
+    const maybePromise = routeModule.handleSyncOrAsync(nextReq, context, true)
     if (maybePromise instanceof Promise) {
-      return maybePromise
-        .then((response) => finishResponse(response))
-        .catch(handleError)
+      return maybePromise.then((response) => {
+        try {
+          const sent = finishResponse(response)
+          if (sent instanceof Promise) {
+            return sent.then(finalize, handleErrorAndFinalize)
+          }
+          finalize()
+        } catch (err) {
+          return handleErrorAndFinalize(err)
+        }
+      }, handleErrorAndFinalize)
     }
     const sent = finishResponse(maybePromise)
-    return sent instanceof Promise ? sent.catch(handleError) : undefined
+    if (sent instanceof Promise) {
+      return sent.then(finalize, handleErrorAndFinalize)
+    }
+    finalize()
+    return
   } catch (err) {
-    return handleError(err)
+    return handleErrorAndFinalize(err)
   }
 }
 
@@ -619,12 +773,32 @@ function handleRequestSyncOrAsync(
   res: ServerResponse,
   ctx: AppRouteHandlerCtx,
   srcPage: string,
-  multiZoneDraftMode: boolean
+  multiZoneDraftMode: boolean,
+  tracer?: ReturnType<typeof getTracer>,
+  requestSpan?: Span,
+  requestRootSpan?: Span,
+  tracingActive = false
 ): void | Promise<void | null> {
-  const prepareResult = routeModule.prepareSync(req, res, {
-    srcPage,
-    multiZoneDraftMode,
-  })
+  const prepareResult =
+    tracingActive && tracer
+      ? tracer.trace(
+          RouteModuleSpan.prepare,
+          { spanName: 'prepare route module' },
+          () =>
+            routeModule.prepareSync(
+              req,
+              res,
+              {
+                srcPage,
+                multiZoneDraftMode,
+              },
+              true
+            )
+        )
+      : routeModule.prepareSync(req, res, {
+          srcPage,
+          multiZoneDraftMode,
+        })
 
   if (!prepareResult) {
     flushDefaultVaryHeader(req, res)
@@ -642,6 +816,7 @@ function handleRequestSyncOrAsync(
     resolvedPathname,
     clientReferenceManifest,
     serverActionsManifest,
+    routerServerContext,
   } = prepareResult
 
   const isPrerendered =
@@ -686,9 +861,9 @@ function handleRequestSyncOrAsync(
       ctx,
       srcPage,
       multiZoneDraftMode,
-      undefined,
-      undefined,
-      false,
+      requestSpan,
+      requestRootSpan,
+      tracingActive,
       prepareResult
     )
   }
@@ -710,13 +885,28 @@ function handleRequestSyncOrAsync(
     return
   }
 
+  // When invoked directly, the request span was started before `prepare`;
+  // record the request target as normalized by it. next-server's request span
+  // already has it.
+  if (
+    tracingActive &&
+    !routerServerContext?.isWrappedByNextServer &&
+    req.url !== undefined
+  ) {
+    requestSpan?.setAttribute('http.target', req.url)
+  }
+
   return executeNonIsrSyncOrAsync(
     req,
     res,
     ctx,
     prepareResult,
     existingIncrementalCache,
-    isMinimalMode
+    isMinimalMode,
+    tracer,
+    requestSpan,
+    requestRootSpan,
+    tracingActive
   )
 }
 
@@ -1163,64 +1353,7 @@ async function handleRequestAsync(
       }
       return
     } finally {
-      ;(() => {
-        if (!currentSpan) {
-          return
-        }
-
-        let statusCode = res.statusCode
-
-        currentSpan.setAttributes({
-          'http.status_code': statusCode,
-          'next.rsc': false,
-        })
-
-        if (statusCode && statusCode >= 500) {
-          // For 5xx status codes: SHOULD be set to 'Error' span status.
-          // x-ref: https://opentelemetry.io/docs/specs/semconv/http/http-spans/#status
-          currentSpan.setStatus({
-            code: SpanStatusCode.ERROR,
-          })
-          // For span status 'Error', SHOULD set 'error.type' attribute.
-          currentSpan.setAttribute('error.type', statusCode.toString())
-        }
-
-        const rootSpanAttributes = tracer.getRootSpanAttributes()
-        // We were unable to get attributes, probably OTEL is not enabled
-        if (!rootSpanAttributes) {
-          return
-        }
-
-        if (
-          rootSpanAttributes.get('next.span_type') !==
-          BaseServerSpan.handleRequest
-        ) {
-          console.warn(
-            `Unexpected root span type '${rootSpanAttributes.get(
-              'next.span_type'
-            )}'. Please report this Next.js issue https://github.com/vercel/next.js`
-          )
-          return
-        }
-
-        const route = rootSpanAttributes.get('next.route') || normalizedSrcPage
-        const name = `${method} ${route}`
-
-        currentSpan.setAttributes({
-          'next.route': route,
-          'http.route': route,
-          'next.span_name': name,
-        })
-        currentSpan.updateName(name)
-
-        // Propagate http.route to the request's root span if it isn't the
-        // request span (e.g. a platform-created HTTP span in adapter
-        // deployments).
-        if (requestRootSpan && requestRootSpan !== currentSpan) {
-          requestRootSpan.setAttribute('http.route', route)
-          requestRootSpan.updateName(name)
-        }
-      })()
+      finalizeRequestSpan(res, method, tracer, currentSpan, requestRootSpan)
     }
   }
 

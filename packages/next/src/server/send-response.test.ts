@@ -1778,4 +1778,123 @@ describe('sendResponse', () => {
       await new Promise<void>((resolve) => testServer.close(() => resolve()))
     }
   })
+
+  it('settles immediately on detached-socket ServerResponse for 204 fast buffered responses', async () => {
+    const nodeHttp = require('node:http') as typeof import('node:http')
+    const upgradeServer = nodeHttp.createServer()
+    let outcome: string | undefined
+
+    upgradeServer.on('upgrade', (req, socket) => {
+      const netSocket = socket as import('node:net').Socket
+      const res = new nodeHttp.ServerResponse(req)
+      res.assignSocket(netSocket)
+      res.detachSocket(netSocket)
+      netSocket.write(
+        'HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n'
+      )
+
+      const response = new Response(null, { status: 204 }) as Response & {
+        [NEXT_RESPONSE_FAST_SEND]?: () => {
+          status: number
+          statusText: string
+          rawBody: null
+          defaultContentType: undefined
+          headers: undefined
+          headersInit: undefined
+          markUsed: () => void
+        }
+      }
+      response[NEXT_RESPONSE_FAST_SEND] = () => ({
+        status: 204,
+        statusText: '',
+        rawBody: null,
+        defaultContentType: undefined,
+        headers: undefined,
+        headersInit: undefined,
+        markUsed: () => {},
+      })
+      const sent = sendResponseSyncOrAsync(
+        new NodeNextRequest(req),
+        new NodeNextResponse(res),
+        response
+      )
+      outcome = sent === undefined ? 'sync' : 'async'
+      Promise.resolve(sent).then(() => {
+        netSocket.destroy()
+      })
+    })
+
+    await new Promise<void>((resolve) =>
+      upgradeServer.listen(0, '127.0.0.1', resolve)
+    )
+    const { port } = upgradeServer.address() as import('node:net').AddressInfo
+
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(
+          () => reject(new Error('204 detached-socket response hung')),
+          2000
+        )
+        const req = nodeHttp.get({
+          hostname: '127.0.0.1',
+          port,
+          path: '/ws',
+          headers: { connection: 'Upgrade', upgrade: 'websocket' },
+        })
+        req.on('upgrade', (_res, sock) => {
+          clearTimeout(timer)
+          sock.destroy()
+          resolve()
+        })
+        req.on('error', () => {
+          clearTimeout(timer)
+          resolve()
+        })
+      })
+      expect(outcome).toBe('sync')
+    } finally {
+      upgradeServer.closeAllConnections()
+      await new Promise<void>((resolve) => upgradeServer.close(() => resolve()))
+    }
+  })
+
+  it('uses the single-writeHead buffered fast path for NextResponse.json with plain-object or Headers init', async () => {
+    const nodeHttp = require('node:http') as typeof import('node:http')
+    const seenHeaderCounts: Record<string, number> = {}
+    const testServer = nodeHttp.createServer(async (req, res) => {
+      const url = req.url || '/'
+      const response =
+        url === '/next-plain'
+          ? NextResponse.json({ ok: true }, { headers: { 'x-a': '1' } })
+          : NextResponse.json(
+              { ok: true },
+              { headers: new Headers({ 'x-a': '1' }) }
+            )
+      await sendResponseSyncOrAsync(
+        new NodeNextRequest(req),
+        new NodeNextResponse(res),
+        response
+      )
+      seenHeaderCounts[url] = res.getHeaderNames().length
+    })
+
+    await new Promise<void>((resolve) =>
+      testServer.listen(0, '127.0.0.1', resolve)
+    )
+    const { port } = testServer.address() as import('node:net').AddressInfo
+
+    try {
+      for (const routePath of ['/next-plain', '/next-headers']) {
+        const res = await fetch(`http://127.0.0.1:${port}${routePath}`)
+        expect(res.status).toBe(200)
+        expect(res.headers.get('x-a')).toBe('1')
+        expect(res.headers.get('content-type')).toBe('application/json')
+        expect(await res.json()).toEqual({ ok: true })
+        expect(seenHeaderCounts[routePath]).toBe(0)
+      }
+    } finally {
+      testServer.closeAllConnections()
+      await new Promise<void>((resolve) => testServer.close(() => resolve()))
+    }
+  })
 })

@@ -3,7 +3,7 @@ import type { BaseNextRequest, BaseNextResponse } from './base-http'
 import { isNodeNextResponse } from './base-http/helpers'
 
 import { NextNodeServerSpan } from './lib/trace/constants'
-import { getTracer } from './lib/trace/tracer'
+import { getTracer, NOOP_TRACE_FN } from './lib/trace/tracer'
 import { isAbortError, streamToNodeResponse } from './pipe-readable'
 import {
   NEXT_RESPONSE_BUFFERED_BODY,
@@ -269,6 +269,8 @@ function tryBuildFastRawHeaders(
 
   if (headersInit !== undefined) {
     let firstLower: string | undefined
+    let secondLower: string | undefined
+    let thirdLower: string | undefined
     let seen: Set<string> | undefined
     for (const name in headersInit) {
       const value = headersInit[name]
@@ -289,9 +291,21 @@ function tryBuildFastRawHeaders(
       }
       if (firstLower === undefined) {
         firstLower = lower
-      } else if (seen === undefined) {
+      } else if (secondLower === undefined) {
         if (lower === firstLower) return undefined
-        seen = new Set([firstLower, lower])
+        secondLower = lower
+      } else if (thirdLower === undefined) {
+        if (lower === firstLower || lower === secondLower) return undefined
+        thirdLower = lower
+      } else if (seen === undefined) {
+        if (
+          lower === firstLower ||
+          lower === secondLower ||
+          lower === thirdLower
+        ) {
+          return undefined
+        }
+        seen = new Set([firstLower, secondLower, thirdLower, lower])
       } else if (seen.has(lower)) {
         return undefined
       } else {
@@ -386,7 +400,11 @@ function awaitResponseFinish(
   } else {
     originalResponse.end(body)
   }
-  if (originalResponse.writableFinished || originalResponse.destroyed) {
+  if (
+    originalResponse.writableFinished ||
+    originalResponse.destroyed ||
+    originalResponse.socket === null
+  ) {
     return FAST_HANDLED
   }
   return new Promise<void>((resolve) => {
@@ -528,7 +546,7 @@ function trySendFastBuffered(
       tracer.trace(
         NextNodeServerSpan.startResponse,
         { spanName: 'start response' },
-        () => undefined
+        NOOP_TRACE_FN
       )
     }
   }
@@ -860,7 +878,7 @@ export async function sendResponse(
         getTracer().trace(
           NextNodeServerSpan.startResponse,
           { spanName: 'start response' },
-          () => undefined
+          NOOP_TRACE_FN
         )
       }
       if (observedWaitUntil) {

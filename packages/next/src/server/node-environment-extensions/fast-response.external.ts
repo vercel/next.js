@@ -20,8 +20,8 @@ import {
   NATIVE_RESPONSE_KEY,
   NO_MIDDLEWARE_HEADERS_KEY,
   ensureLinkedHeadersMap,
+  extractFastHeadersRecord,
   isFastNullBodyStatus,
-  isPlainFastHeadersRecord,
   isValidFastStatusText,
   linkHeaders,
   patchNativeResponsePrototype,
@@ -81,50 +81,72 @@ if (
     'redirected'
   )!.get!
 
-  function isFastInit(init: ResponseInit | undefined): boolean {
-    if (init === undefined) return true
+  type ExtractedFastInit = {
+    status: number
+    statusText: string
+    headersInit: Record<string, string> | undefined
+  }
+
+  const DEFAULT_FAST_INIT: ExtractedFastInit = {
+    status: 200,
+    statusText: '',
+    headersInit: undefined,
+  }
+
+  function tryExtractFastInit(
+    init: ResponseInit | undefined
+  ): ExtractedFastInit | null {
+    if (init === undefined) return DEFAULT_FAST_INIT
     if (
       typeof init !== 'object' ||
       init === null ||
       Object.getPrototypeOf(init) !== Object.prototype
     ) {
-      return false
+      return null
     }
     // Check Fetch init descriptors directly before any property read so
     // non-enumerable getters are never evaluated twice.
     const statusDesc = Object.getOwnPropertyDescriptor(init, 'status')
-    if (statusDesc && !('value' in statusDesc)) return false
+    if (statusDesc && !('value' in statusDesc)) return null
     const statusTextDesc = Object.getOwnPropertyDescriptor(init, 'statusText')
-    if (statusTextDesc && !('value' in statusTextDesc)) return false
+    if (statusTextDesc && !('value' in statusTextDesc)) return null
     const headersDesc = Object.getOwnPropertyDescriptor(init, 'headers')
-    if (headersDesc && !('value' in headersDesc)) return false
+    if (headersDesc && !('value' in headersDesc)) return null
     for (const key in init) {
       if (key !== 'status' && key !== 'statusText' && key !== 'headers') {
-        return false
+        return null
       }
     }
-    const status = statusDesc ? statusDesc.value : undefined
-    if (status !== undefined) {
+    const rawStatus = statusDesc ? statusDesc.value : undefined
+    let status = 200
+    if (rawStatus !== undefined) {
       if (
-        typeof status !== 'number' ||
-        !Number.isInteger(status) ||
-        status < 200 ||
-        status > 599
+        typeof rawStatus !== 'number' ||
+        !Number.isInteger(rawStatus) ||
+        rawStatus < 200 ||
+        rawStatus > 599
       ) {
-        return false
+        return null
       }
+      status = rawStatus
     }
-    const statusText = statusTextDesc ? statusTextDesc.value : undefined
-    if (statusText !== undefined) {
+    const rawStatusText = statusTextDesc ? statusTextDesc.value : undefined
+    let statusText = ''
+    if (rawStatusText !== undefined) {
       if (
-        typeof statusText !== 'string' ||
-        !isValidFastStatusText(statusText)
+        typeof rawStatusText !== 'string' ||
+        !isValidFastStatusText(rawStatusText)
       ) {
-        return false
+        return null
       }
+      statusText = rawStatusText
     }
     const headers = headersDesc ? headersDesc.value : undefined
-    return isPlainFastHeadersRecord(headers)
+    const headersInit = extractFastHeadersRecord(headers)
+    if (headersInit === null) {
+      return null
+    }
+    return { status, statusText, headersInit }
   }
 
   type FastBody =
@@ -267,8 +289,9 @@ if (
         ) as unknown as FastResponse
       }
 
-      if (isFastInit(init) && isFastBody(body)) {
-        const status = init?.status ?? 200
+      const extractedInit = isFastBody(body) ? tryExtractFastInit(init) : null
+      if (extractedInit !== null) {
+        const { status, statusText, headersInit } = extractedInit
         const hasBody = body !== undefined && body !== null
         if (hasBody && isFastNullBodyStatus(status)) {
           // Delegate to native Response so exact Fetch spec TypeError is thrown.
@@ -285,7 +308,6 @@ if (
           }
           return
         }
-        const headersInit = init?.headers as Record<string, string> | undefined
         // Fetch 'extract a body' copies BufferSource bytes at construction time
         // so later caller mutations or buffer detaches cannot affect the body.
         let storedBody: FastBody
@@ -309,10 +331,10 @@ if (
         this[FAST_STATE_KEY] = {
           body: storedBody,
           status,
-          statusText: init?.statusText ?? '',
+          statusText,
           defaultContentType:
             typeof body === 'string' ? 'text/plain;charset=UTF-8' : undefined,
-          headersInit: headersInit ? { ...headersInit } : undefined,
+          headersInit,
           headers: undefined,
           native: undefined,
           used: false,
@@ -351,32 +373,28 @@ if (
           }
           return res as unknown as Response
         }
-        if (isFastInit(init)) {
-          const status = init.status ?? 200
-          if (!isFastNullBodyStatus(status)) {
-            // Snapshot Fetch init fields before JSON.stringify invokes toJSON().
-            const statusText = init.statusText ?? ''
-            const headersInit = init.headers as
-              | Record<string, string>
-              | undefined
-            const copiedHeaders = headersInit ? { ...headersInit } : undefined
-            const serialized = JSON.stringify(data)
-            if (serialized === undefined) {
-              throw new TypeError('The data is not JSON serializable')
-            }
-            const res = Object.create(FastResponse.prototype) as FastResponse
-            res[FAST_STATE_KEY] = {
-              body: serialized,
-              status,
-              statusText,
-              defaultContentType: 'application/json',
-              headersInit: copiedHeaders,
-              headers: undefined,
-              native: undefined,
-              used: false,
-            }
-            return res as unknown as Response
+        // Snapshot Fetch init fields before JSON.stringify invokes toJSON().
+        const extractedInit = tryExtractFastInit(init)
+        if (
+          extractedInit !== null &&
+          !isFastNullBodyStatus(extractedInit.status)
+        ) {
+          const serialized = JSON.stringify(data)
+          if (serialized === undefined) {
+            throw new TypeError('The data is not JSON serializable')
           }
+          const res = Object.create(FastResponse.prototype) as FastResponse
+          res[FAST_STATE_KEY] = {
+            body: serialized,
+            status: extractedInit.status,
+            statusText: extractedInit.statusText,
+            defaultContentType: 'application/json',
+            headersInit: extractedInit.headersInit,
+            headers: undefined,
+            native: undefined,
+            used: false,
+          }
+          return res as unknown as Response
         }
       }
       return NativeResponse.json(data, init)
@@ -585,7 +603,10 @@ if (
         return false
       }
       const st = this[FAST_STATE_KEY]
-      return Boolean(st && !st.native && !st.headers && !st.headersInit)
+      // `extractFastHeadersRecord` excludes `x-middleware-rewrite` and
+      // `x-middleware-next` at construction time, so an unmaterialized
+      // `FastResponse` has no middleware headers even with `headersInit`.
+      return Boolean(st && !st.native && !st.headers)
     }
 
     [NODE_INSPECT_CUSTOM](

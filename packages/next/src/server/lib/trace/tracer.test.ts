@@ -43,6 +43,7 @@ import {
 } from './constants'
 import {
   BubbledError,
+  NOOP_TRACE_FN,
   recordSpanError,
   SpanKind,
   SpanStatusCode,
@@ -1336,6 +1337,89 @@ describe('isOpenTelemetryEnabled', () => {
       if (origNameDesc) {
         Object.defineProperty(defaultDelegate.constructor, 'name', origNameDesc)
       }
+    }
+  })
+
+  it('reuses root span context on child spans, records NOOP_TRACE_FN via startSpan, and invalidates cached tracer on provider swap', () => {
+    const cm = new TestContextManager()
+    const withSpy = jest.spyOn(cm, 'with')
+    context.setGlobalContextManager(cm)
+
+    const startedSpans: Array<{ name: string; ended: boolean }> = []
+    const makeProvider = (tag: string) => ({
+      getTracer: () => ({
+        startSpan(name: string) {
+          const rec = { name: `${tag}:${name}`, ended: false }
+          startedSpans.push(rec)
+          return {
+            ...sdkSpan(),
+            end() {
+              rec.ended = true
+            },
+          }
+        },
+        startActiveSpan(name: string, ...args: unknown[]) {
+          const fn = args.at(-1) as (span: Span) => unknown
+          const span = this.startSpan(name)
+          return context.with(trace.setSpan(context.active(), span), () =>
+            fn(span)
+          )
+        },
+      }),
+    })
+
+    try {
+      trace.setGlobalTracerProvider(
+        makeProvider('p1') as unknown as TracerProvider
+      )
+
+      let observedRoute: unknown
+      getTracer().trace(
+        BaseServerSpan.handleRequest,
+        { spanName: 'GET /api/test' },
+        () => {
+          const withCallsBeforeChild = withSpy.mock.calls.length
+          getTracer().trace(
+            RouteModuleSpan.prepare,
+            { spanName: 'prepare route module' },
+            () => {
+              getTracer().setRootSpanAttribute('next.route', '/api/test')
+            }
+          )
+          // Child span only enters startActiveSpan's context.with (no redundant
+          // outer context.with for rootSpanIdKey).
+          expect(withSpy.mock.calls.length - withCallsBeforeChild).toBe(1)
+
+          const withCallsBeforeInstant = withSpy.mock.calls.length
+          getTracer().trace(
+            NextNodeServerSpan.startResponse,
+            { spanName: 'start response' },
+            NOOP_TRACE_FN
+          )
+          // Instant marker span uses startSpan + end without context.with.
+          expect(withSpy.mock.calls.length - withCallsBeforeInstant).toBe(0)
+
+          observedRoute = getTracer().getRootSpanAttributes()?.get('next.route')
+        }
+      )
+
+      expect(observedRoute).toBe('/api/test')
+      expect(startedSpans).toEqual([
+        { name: 'p1:GET /api/test', ended: true },
+        { name: 'p1:prepare route module', ended: true },
+        { name: 'p1:start response', ended: true },
+      ])
+
+      // Swapping the global provider invalidates the cached tracer instance.
+      trace.disable()
+      trace.setGlobalTracerProvider(
+        makeProvider('p2') as unknown as TracerProvider
+      )
+      getTracer().trace(NodeSpan.runHandler, { spanName: 'second' }, () => {})
+      expect(startedSpans.at(-1)).toEqual({ name: 'p2:second', ended: true })
+    } finally {
+      context.disable()
+      trace.disable()
     }
   })
 })
