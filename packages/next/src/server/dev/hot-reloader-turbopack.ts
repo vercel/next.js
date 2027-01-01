@@ -154,7 +154,7 @@ import type { VersionInfo } from './parse-version-info'
 import { getMcpMiddleware } from '../mcp/get-mcp-middleware'
 import { formatCompilationIssues } from '../mcp/tools/utils/format-compilation-issues'
 import {
-  getRequestInsightsSnapshot,
+  getRequestInsightsWindowSnapshot,
   isRequestInsightsEnabled,
 } from '../lib/trace/request-insights'
 import { resolvePathToRoute } from '../mcp/tools/utils/resolve-path-to-route'
@@ -2240,7 +2240,7 @@ export async function createHotReloaderTurbopack(
             requestInsights:
               nextConfig.experimental.requestInsights ||
               isRequestInsightsEnabled()
-                ? getRequestInsightsSnapshot()
+                ? getRequestInsightsWindowSnapshot()
                 : undefined,
           }
 
