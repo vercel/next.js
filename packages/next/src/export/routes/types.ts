@@ -32,4 +32,6 @@ export type RouteMetadata = {
    * its payload instead.
    */
   routeCacheLastModified?: number
+  /** The build whose server wrote the entry. No other build may read it. */
+  routeCacheBuildId?: string
 }
