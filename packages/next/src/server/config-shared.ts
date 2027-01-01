@@ -351,7 +351,7 @@ export type TurbopackModuleFederationSharedConfig =
 export interface TurbopackModuleFederationOptions {
   /** Name used for shared providers and, when exposing modules, the container. */
   name?: string
-  /** Remote entry filename, relative to Next.js' static chunks directory. */
+  /** Remote entry filename, relative to `/_next/static`. */
   filename?: string
   /**
    * Browser script remotes. A bare `globalName@url` array entry uses `globalName`

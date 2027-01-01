@@ -290,6 +290,26 @@ impl BrowserChunkingContextBuilder {
         self
     }
 
+    pub fn output_root(
+        mut self,
+        output_root: FileSystemPath,
+        output_root_to_root_path: RcStr,
+    ) -> Self {
+        self.chunking_context.output_root = output_root;
+        self.chunking_context.output_root_to_root_path = output_root_to_root_path;
+        self
+    }
+
+    pub fn chunk_root_path(mut self, chunk_root_path: FileSystemPath) -> Self {
+        self.chunking_context.chunk_root_path = chunk_root_path;
+        self
+    }
+
+    pub fn asset_root_path(mut self, asset_root_path: FileSystemPath) -> Self {
+        self.chunking_context.asset_root_path = asset_root_path;
+        self
+    }
+
     pub fn hash_salt(mut self, salt: ResolvedVc<RcStr>) -> Self {
         self.chunking_context.hash_salt = salt;
         self
@@ -1169,18 +1189,18 @@ impl ChunkingContext for BrowserChunkingContext {
         extra_referenced_assets: Vc<OutputAssets>,
         availability_info: AvailabilityInfo,
     ) -> Result<Vc<EntryChunkGroupResult>> {
-        if !self.await?.single_chunk {
-            bail!("Browser chunking context only supports entry chunk groups in single-chunk mode");
+        let single_chunk = self.await?.single_chunk;
+        if !single_chunk && *self.chunk_loading().await? != ChunkLoading::Dom {
+            bail!("Browser entry chunk groups require single-chunk mode or a DOM chunk loader");
         }
-
         if !extra_chunks.await?.is_empty() {
-            bail!("single-chunk entry does not support extra chunks");
+            bail!("Browser entry chunk groups do not support extra chunks");
         }
 
         let span = tracing::info_span!(
             "chunking",
             name = display(path.to_string_ref().await?),
-            chunking_type = "single-chunk entry",
+            chunking_type = "browser entry",
         );
         async move {
             let chunk_group = module_graph
@@ -1202,11 +1222,20 @@ impl ChunkingContext for BrowserChunkingContext {
 
             let chunks = chunks.await?;
 
-            let ecmascript_chunk = chunks
-                .iter()
-                .find_map(|chunk| ResolvedVc::try_downcast_type::<EcmascriptChunk>(*chunk));
+            let mut ecmascript_chunks = Vec::new();
+            let mut other_assets = Vec::new();
+            for &chunk in chunks.iter() {
+                if let Some(chunk) = ResolvedVc::try_downcast_type::<EcmascriptChunk>(chunk) {
+                    ecmascript_chunks.push(chunk);
+                } else if !single_chunk {
+                    other_assets.push(
+                        ResolvedVc::try_sidecast::<Box<dyn OutputAsset>>(chunk)
+                            .context("Browser entry produced a non-emittable chunk")?,
+                    );
+                }
+            }
 
-            if chunks.len() != 1 || ecmascript_chunk.is_none() {
+            if single_chunk && (chunks.len() != 1 || ecmascript_chunks.len() != 1) {
                 SingleChunkProducedMultipleChunksIssue {
                     path: path.clone(),
                     chunk_count: chunks.len(),
@@ -1215,10 +1244,9 @@ impl ChunkingContext for BrowserChunkingContext {
                 .emit();
             }
 
-            // use a stub if chunks == 0, we already emitted an issue
-            let ecmascript_chunk = match ecmascript_chunk {
-                Some(ecmascript_chunk) => ecmascript_chunk,
-                None => {
+            // Keep the fallback output usable for an entry with a compilation issue.
+            if ecmascript_chunks.is_empty() {
+                ecmascript_chunks.push(
                     EcmascriptChunk::new(
                         Vc::upcast(*self),
                         EcmascriptChunkContent {
@@ -1229,9 +1257,12 @@ impl ChunkingContext for BrowserChunkingContext {
                         Box::default(),
                     )
                     .to_resolved()
-                    .await?
-                }
-            };
+                    .await?,
+                );
+            }
+            if single_chunk {
+                ecmascript_chunks.truncate(1);
+            }
 
             let evaluatable_assets = chunk_group
                 .entries()
@@ -1241,13 +1272,18 @@ impl ChunkingContext for BrowserChunkingContext {
                 })
                 .collect::<Result<Vec<_>>>()?;
 
+            let referenced_assets = if other_assets.is_empty() {
+                extra_referenced_assets
+            } else {
+                OutputAssets::concat(vec![extra_referenced_assets, Vc::cell(other_assets)])
+            };
             let asset = ResolvedVc::upcast(
                 EcmascriptBrowserSingleEntryChunk::new(
                     *self,
                     path,
-                    *ecmascript_chunk,
+                    ecmascript_chunks.into_iter().map(|chunk| *chunk).collect(),
                     Vc::cell(evaluatable_assets),
-                    extra_referenced_assets,
+                    referenced_assets,
                     Vc::cell(references),
                     *module_graph,
                 )

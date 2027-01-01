@@ -74,7 +74,7 @@ async fn federation_source(
     ))
 }
 
-async fn provider_registrations(
+pub(super) async fn provider_registrations(
     project_path: &FileSystemPath,
     shared: &[ModuleFederationShared],
     host_name: &str,
@@ -140,11 +140,7 @@ fn provider_factory_request(namespace: &str, index: usize) -> RcStr {
     format!("{namespace}/provider/{index}").into()
 }
 
-pub(super) fn provider_getter(
-    shared: &ModuleFederationShared,
-    namespace: &str,
-    index: usize,
-) -> String {
+fn provider_getter(shared: &ModuleFederationShared, namespace: &str, index: usize) -> String {
     let request = provider_factory_request(namespace, index);
     let request = StringifyJs(&request);
     let key = StringifyJs(&shared.share_key);

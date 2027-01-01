@@ -105,6 +105,7 @@ export const DEV_CLIENT_PAGES_MANIFEST = '_devPagesManifest.json'
 export const REQUEST_INSIGHTS_DEV_ENDPOINT =
   '/_next/development/request-insights'
 export const MIDDLEWARE_MANIFEST = 'middleware-manifest.json'
+export const MODULE_FEDERATION_ENTRY_MANIFEST = 'module-federation-entry'
 export const TURBOPACK_CLIENT_MIDDLEWARE_MANIFEST =
   '_clientMiddlewareManifest.js'
 export const TURBOPACK_CLIENT_BUILD_MANIFEST = 'client-build-manifest.json'

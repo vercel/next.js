@@ -1,18 +1,22 @@
 use anyhow::Result;
 use turbo_tasks::ResolvedVc;
 use turbo_tasks_fs::{FileContent, FileSystemPath};
-use turbopack_core::{asset::AssetContent, source::Source, virtual_source::VirtualSource};
+use turbopack_core::{
+    asset::AssetContent, resolve::options::ResolveOptions, source::Source,
+    virtual_source::VirtualSource,
+};
 use turbopack_ecmascript::utils::StringifyJs;
 
 use crate::module_federation::{
     config::ModuleFederationConfig,
-    remote::{provider_getter, remote_init_namespace},
+    remote::{provider_registrations, remote_init_namespace},
 };
 
 /// Creates the virtual entry module for a webpack-compatible global container.
 pub async fn module_federation_container_source(
     project_path: FileSystemPath,
     config: &ModuleFederationConfig,
+    provider_resolve_options: ResolvedVc<ResolveOptions>,
 ) -> Result<ResolvedVc<Box<dyn Source>>> {
     config.validate()?;
     let name = config
@@ -34,29 +38,18 @@ pub async fn module_federation_container_source(
         ));
     }
     let namespace = remote_init_namespace(config);
-    let mut registrations = Vec::new();
-    let mut needs_eager_helper = false;
-    for (index, shared) in config.shared.iter().enumerate() {
-        if shared.import.is_none() {
-            continue;
-        }
-        needs_eager_helper |= shared.eager;
-        let version = shared.version.as_deref().unwrap_or("0");
-        registrations.push(format!(
-            r#"
-  const versions_{index} = shareScope[{key}] ||= Object.create(null);
-  versions_{index}[{version}] ||= {{
-    get: {getter},
-    from: {name},
-    eager: {eager}
-  }};"#,
-            key = StringifyJs(&shared.share_key),
-            version = StringifyJs(version),
-            getter = provider_getter(shared, &namespace, index),
-            name = StringifyJs(name),
-            eager = shared.eager,
-        ));
-    }
+    let registrations = provider_registrations(
+        &project_path,
+        &config.shared,
+        name,
+        &config.share_scope,
+        &namespace,
+        provider_resolve_options,
+    )
+    .await?;
+    let needs_eager_helper = config.shared.iter().any(|shared| {
+        shared.eager && shared.import.is_some() && shared.share_scope == config.share_scope
+    });
     let eager_helper_import = if needs_eager_helper {
         format!(
             "import {{ requireEagerProvider }} from {};",
@@ -79,14 +72,14 @@ function get(request) {{
   }}
   return loader();
 }}
-function init(shareScope, initScope) {{
+function init(scope, initScope) {{
   if (initializedScope) {{
-    if (initializedScope !== shareScope) {{
+    if (initializedScope !== scope) {{
       throw new Error("Container initialization failed because it has already been initialized with a different share scope");
     }}
     return;
   }}
-  initializedScope = shareScope;
+  initializedScope = scope;
   {registrations}
 }}
 const container = {{ get, init }};
@@ -94,7 +87,6 @@ globalThis[{name_json}] = container;
 export {{ get, init }};
 "#,
         module_entries = module_entries.join(",\n  "),
-        registrations = registrations.join("\n"),
         name_json = StringifyJs(name),
     );
     Ok(ResolvedVc::upcast(

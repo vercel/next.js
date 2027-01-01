@@ -826,14 +826,22 @@ export async function handleEntrypoints({
 
   if (moduleFederation) {
     const key = getEntryKey('assets', 'client', 'module-federation')
-    const writtenEndpoint = await moduleFederation.writeToDisk()
-    dev?.hooks.handleWrittenEndpoint(key, writtenEndpoint, false)
-    processIssues(currentEntryIssues, key, writtenEndpoint, false, logErrors)
+    const writeContainer = async () => {
+      const writtenEndpoint = await moduleFederation.writeToDisk()
+      dev?.hooks.handleWrittenEndpoint(key, writtenEndpoint, false)
+      processIssues(currentEntryIssues, key, writtenEndpoint, false, logErrors)
+    }
+    await writeContainer()
     dev?.hooks.subscribeToChanges(
       key,
       /** includeIssues=*/ false,
       moduleFederation,
-      () => ({ type: HMR_MESSAGE_SENT_TO_BROWSER.CLIENT_CHANGES }),
+      async () => {
+        // Remote consumers request the static file directly, so no page request
+        // will make sure the invalidated endpoint is written again.
+        await writeContainer()
+        return { type: HMR_MESSAGE_SENT_TO_BROWSER.CLIENT_CHANGES }
+      },
       (error) => ({
         type: HMR_MESSAGE_SENT_TO_BROWSER.RELOAD_PAGE,
         data: `error in Module Federation subscription: ${error}`,

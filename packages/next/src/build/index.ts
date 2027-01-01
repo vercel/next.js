@@ -77,6 +77,7 @@ import {
   SERVER_FILES_MANIFEST,
   STATIC_STATUS_PAGES,
   MIDDLEWARE_MANIFEST,
+  MODULE_FEDERATION_ENTRY_MANIFEST,
   APP_PATHS_MANIFEST,
   APP_PATH_ROUTES_MANIFEST,
   NEXT_FONT_MANIFEST,
@@ -2534,6 +2535,18 @@ export default async function build(
               .filter(nonNullable)
               .map((file) => path.join(buildDistDir, file)),
             ignore: [] as string[],
+          }
+
+          if (bundler === Bundler.Turbopack) {
+            const federationEntryManifest = path.join(
+              SERVER_DIRECTORY,
+              MODULE_FEDERATION_ENTRY_MANIFEST
+            )
+            if (await fileExists(path.join(distDir, federationEntryManifest))) {
+              serverFilesManifest.files.push(
+                path.join(buildDistDir, federationEntryManifest)
+              )
+            }
           }
 
           if (hasInstrumentationHook) {

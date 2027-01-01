@@ -188,7 +188,11 @@ function indexStaticFiles(
   root: string,
   files: readonly string[],
   isNextStatic: boolean,
-  config: { generateEtags: boolean; basePath: string }
+  config: {
+    generateEtags: boolean
+    basePath: string
+    federationEntryPath?: string
+  }
 ) {
   const normalizedRoot = path.resolve(root)
   const directories = new Map([[normalizedRoot, true]])
@@ -223,6 +227,8 @@ function indexStaticFiles(
 
     const isServiceWorker =
       isNextStatic && itemPath.startsWith('/service-worker/')
+    const isFederationEntry =
+      isNextStatic && relativePath === config.federationEntryPath
     const mtimeMs = stat.mtime.getTime()
     const metadata = {
       fsPath,
@@ -235,13 +241,15 @@ function indexStaticFiles(
       contentType: lookupContentTypeWithCharset(fsPath),
       cacheControl: isServiceWorker
         ? 'public, max-age=0, must-revalidate'
-        : isNextStatic
-          ? 'public, max-age=31536000, immutable'
-          : 'public, max-age=0',
+        : isFederationEntry
+          ? 'no-cache, must-revalidate'
+          : isNextStatic
+            ? 'public, max-age=31536000, immutable'
+            : 'public, max-age=0',
       serviceWorkerAllowed: isServiceWorker
         ? config.basePath || '/'
         : undefined,
-      isImmutable: isNextStatic && !isServiceWorker,
+      isImmutable: isNextStatic && !isServiceWorker && !isFederationEntry,
       generateEtags: config.generateEtags,
     }
     index.set(pathname, {
@@ -257,6 +265,7 @@ export function buildProductionStaticAssetIndex(opts: {
   publicFiles: readonly string[]
   nextStaticDir: string
   nextStaticFiles: readonly string[]
+  federationEntryPath?: string
   generateEtags: boolean
   basePath: string
 }) {

@@ -49,6 +49,7 @@ import {
   BUILD_ID_FILE,
   FUNCTIONS_CONFIG_MANIFEST,
   MIDDLEWARE_MANIFEST,
+  MODULE_FEDERATION_ENTRY_MANIFEST,
   PAGES_MANIFEST,
   PREVIEW_PROPS_MANIFEST,
   ROUTES_MANIFEST,
@@ -260,6 +261,7 @@ export async function setupFsCheck(opts: {
   const publicFolderPath = path.join(opts.dir, 'public')
   const nextStaticFolderPath = path.join(distDir, 'static')
   let staticAssetIndex: Map<string, StaticAssetMeta> | undefined
+  let federationEntryPath: string | undefined
   let hasLegacyStaticDir = false
   const edgeFunctions = new Set<string>()
   const legacyStaticFolderPath = path.join(opts.dir, 'static')
@@ -366,12 +368,23 @@ export async function setupFsCheck(opts: {
       if (opts.config.output !== 'standalone') throw err
     }
 
+    try {
+      const entry = await fs.readFile(
+        path.join(distDir, 'server', MODULE_FEDERATION_ENTRY_MANIFEST),
+        'utf8'
+      )
+      federationEntryPath = `/${entry}`
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err
+    }
+
     if (!opts.minimalMode) {
       staticAssetIndex = buildProductionStaticAssetIndex({
         publicDir: publicFolderPath,
         publicFiles,
         nextStaticDir: nextStaticFolderPath,
         nextStaticFiles,
+        federationEntryPath,
         generateEtags: opts.config.generateEtags !== false,
         basePath: opts.config.basePath || '',
       })
@@ -717,6 +730,7 @@ export async function setupFsCheck(opts: {
     pageFiles,
     publicFolderItems,
     staticAssetIndex,
+    federationEntryPath,
     hasLegacyStaticDir,
     edgeFunctions,
     staticMetadataFiles,

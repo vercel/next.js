@@ -3682,7 +3682,7 @@ fn lazy_output_changed(
 }
 
 #[turbo_tasks::function]
-fn any_output_changed(
+pub(crate) fn any_output_changed(
     roots: Vc<OutputAssets>,
     path: FileSystemPath,
     server: bool,
