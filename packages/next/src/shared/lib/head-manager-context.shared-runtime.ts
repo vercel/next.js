@@ -1,4 +1,5 @@
-import React from 'react'
+import type React from 'react'
+import { createContext } from 'react'
 
 export const HeadManagerContext: React.Context<{
   updateHead?: (state: any) => void
@@ -10,7 +11,7 @@ export const HeadManagerContext: React.Context<{
   // Used in app directory, to render script tags as server components.
   appDir?: boolean
   nonce?: string
-}> = React.createContext({})
+}> = createContext({})
 
 if (process.env.NODE_ENV !== 'production') {
   HeadManagerContext.displayName = 'HeadManagerContext'

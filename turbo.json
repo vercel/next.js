@@ -586,7 +586,52 @@
       ],
       "tags": ["ci", "ci:cpus:4"]
     },
-    "//#ci:test-firefox-safari": {
+    "//#ci:test-firefox-safari:firefox": {
+      "dependsOn": [
+        "^build",
+        "next#prune:code",
+        "next#prune:devtools",
+        "@next/mcp#build",
+        "@next/third-parties#build",
+        "@next/swc#ci:build-native"
+      ],
+      "inputs": [
+        "package.json",
+        "pnpm-lock.yaml",
+        "pnpm-workspace.yaml",
+        "jest.config.js",
+        "jest.config.turbopack.js",
+        "tsconfig.json",
+        "run-tests.js",
+        "patches/**",
+        "scripts/reset-project.mjs",
+        "scripts/test-report.js",
+        "scripts/vercel-ci/run-firefox-safari.sh",
+        "scripts/vercel-ci/run-playwright.sh",
+        "scripts/vercel-ci/run-test.sh",
+        "scripts/vercel-ci/trust-ci-ca.sh",
+        "scripts/wait-for-preview-tarball.mjs",
+        "test/*.js",
+        "test/*.ts",
+        "test/*.json",
+        "test/lib/**",
+        "test/e2e/app-dir/cache-components-errors/utils*",
+        "test/e2e/app-dir/bfcache-regression/**",
+        "test/e2e/app-dir/scss/hmr-module/**",
+        "test/production/chunk-load-failure/**",
+        "test/production/pages-dir/production/**"
+      ],
+      "passThroughEnv": [
+        "VERCEL_CI_PLAYWRIGHT_IMAGE",
+        "VERCEL_CI",
+        "VERCEL_CI_APT_MIRROR",
+        "TURBO_TOKEN",
+        "TURBO_TEAM",
+        "TURBO_API"
+      ],
+      "tags": ["ci", "ci:cpus:16"]
+    },
+    "//#ci:test-firefox-safari:safari": {
       "dependsOn": [
         "^build",
         "next#prune:code",
@@ -625,11 +670,23 @@
       ],
       "passThroughEnv": [
         "VERCEL_CI_PLAYWRIGHT_IMAGE",
+        "VERCEL_CI",
+        "VERCEL_CI_APT_MIRROR",
         "TURBO_TOKEN",
         "TURBO_TEAM",
         "TURBO_API"
       ],
       "tags": ["ci", "ci:cpus:16"]
+    },
+    "//#ci:test-switchyard-go": {
+      "dependsOn": ["//#ci:prepare-chromium-toolchains:linux-x64"],
+      "inputs": [
+        "packages/next/src/server/switchyard/**",
+        "scripts/vercel-ci/chromium-toolchain-versions.sh",
+        "scripts/vercel-ci/run-switchyard-go.sh",
+        "scripts/vercel-ci/run-test.sh"
+      ],
+      "tags": ["ci", "ci:cpus:4", "ci:os:ubuntu"]
     },
     "//#ci:test-switchyard-prod:1": {
       "dependsOn": [
@@ -638,7 +695,9 @@
         "next#prune:devtools",
         "@next/mcp#build",
         "@next/third-parties#build",
-        "@next/swc#ci:build-native"
+        "@next/swc#ci:build-native",
+        "//#ci:fetch-test-timings",
+        "//#ci:prepare-chromium-toolchains:linux-x64"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -678,12 +737,13 @@
         "!turbopack/**"
       ],
       "passThroughEnv": [
-        "VERCEL_CI_PLAYWRIGHT_IMAGE",
         "TURBO_TOKEN",
         "TURBO_TEAM",
-        "TURBO_API"
+        "TURBO_API",
+        "VERCEL_CI",
+        "VERCEL_CI_APT_MIRROR"
       ],
-      "tags": ["ci", "ci:cpus:16"]
+      "tags": ["ci", "ci:cpus:16", "ci:os:ubuntu"]
     },
     "//#ci:test-switchyard-prod:2": {
       "dependsOn": [
@@ -692,7 +752,9 @@
         "next#prune:devtools",
         "@next/mcp#build",
         "@next/third-parties#build",
-        "@next/swc#ci:build-native"
+        "@next/swc#ci:build-native",
+        "//#ci:fetch-test-timings",
+        "//#ci:prepare-chromium-toolchains:linux-x64"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -732,12 +794,127 @@
         "!turbopack/**"
       ],
       "passThroughEnv": [
-        "VERCEL_CI_PLAYWRIGHT_IMAGE",
         "TURBO_TOKEN",
         "TURBO_TEAM",
-        "TURBO_API"
+        "TURBO_API",
+        "VERCEL_CI",
+        "VERCEL_CI_APT_MIRROR"
       ],
-      "tags": ["ci", "ci:cpus:16"]
+      "tags": ["ci", "ci:cpus:16", "ci:os:ubuntu"]
+    },
+    "//#ci:test-switchyard-prod:3": {
+      "dependsOn": [
+        "^build",
+        "next#prune:code",
+        "next#prune:devtools",
+        "@next/mcp#build",
+        "@next/third-parties#build",
+        "@next/swc#ci:build-native",
+        "//#ci:fetch-test-timings",
+        "//#ci:prepare-chromium-toolchains:linux-x64"
+      ],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "!.agents/**",
+        "!.claude/**",
+        "!.claude-plugin/**",
+        "!.codex/**",
+        "!.conductor/**",
+        "!.cursor/**",
+        "!.cursorindexingignore",
+        "!.devcontainer/**",
+        "!.github/**",
+        "!.vscode/**",
+        "!AGENTS.md",
+        "!CODE_OF_CONDUCT.md",
+        "!REVIEW.md",
+        "!UPGRADING.md",
+        "!bench/**",
+        "!contributing/**",
+        "!contributing.md",
+        "!crates/**",
+        "!docs/**",
+        "!errors/**",
+        "!evals/**",
+        "!examples/**",
+        "!license.md",
+        "!packages/*/README.md",
+        "!packages/*/readme.md",
+        "!packages/*/license.md",
+        "!packages/next/AGENTS.md",
+        "!readme.md",
+        "!review/**",
+        "!run-evals.js",
+        "!skills/**",
+        "!skills-lock.json",
+        "!test/unit/**",
+        "!turbopack/**"
+      ],
+      "passThroughEnv": [
+        "TURBO_TOKEN",
+        "TURBO_TEAM",
+        "TURBO_API",
+        "VERCEL_CI",
+        "VERCEL_CI_APT_MIRROR"
+      ],
+      "tags": ["ci", "ci:cpus:16", "ci:os:ubuntu"]
+    },
+    "//#ci:test-switchyard-prod:4": {
+      "dependsOn": [
+        "^build",
+        "next#prune:code",
+        "next#prune:devtools",
+        "@next/mcp#build",
+        "@next/third-parties#build",
+        "@next/swc#ci:build-native",
+        "//#ci:fetch-test-timings",
+        "//#ci:prepare-chromium-toolchains:linux-x64"
+      ],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "!.agents/**",
+        "!.claude/**",
+        "!.claude-plugin/**",
+        "!.codex/**",
+        "!.conductor/**",
+        "!.cursor/**",
+        "!.cursorindexingignore",
+        "!.devcontainer/**",
+        "!.github/**",
+        "!.vscode/**",
+        "!AGENTS.md",
+        "!CODE_OF_CONDUCT.md",
+        "!REVIEW.md",
+        "!UPGRADING.md",
+        "!bench/**",
+        "!contributing/**",
+        "!contributing.md",
+        "!crates/**",
+        "!docs/**",
+        "!errors/**",
+        "!evals/**",
+        "!examples/**",
+        "!license.md",
+        "!packages/*/README.md",
+        "!packages/*/readme.md",
+        "!packages/*/license.md",
+        "!packages/next/AGENTS.md",
+        "!readme.md",
+        "!review/**",
+        "!run-evals.js",
+        "!skills/**",
+        "!skills-lock.json",
+        "!test/unit/**",
+        "!turbopack/**"
+      ],
+      "passThroughEnv": [
+        "TURBO_TOKEN",
+        "TURBO_TEAM",
+        "TURBO_API",
+        "VERCEL_CI",
+        "VERCEL_CI_APT_MIRROR"
+      ],
+      "tags": ["ci", "ci:cpus:16", "ci:os:ubuntu"]
     },
     "//#ci:fetch-test-timings": {
       "env": ["KV_REST_API_URL", "KV_REST_API_TOKEN"],
@@ -747,6 +924,14 @@
         "packages/next/package.json"
       ],
       "outputs": ["test-timings.json"],
+      "tags": ["ci:cpus:4", "ci:os:ubuntu"]
+    },
+    "//#ci:prepare-chromium-toolchains:linux-x64": {
+      "inputs": [
+        "scripts/vercel-ci/chromium-toolchain-versions.sh",
+        "scripts/vercel-ci/prepare-chromium-toolchains.sh"
+      ],
+      "outputs": [".vercel-ci-cache/chromium-toolchains/linux-x64/**"],
       "tags": ["ci:cpus:4", "ci:os:ubuntu"]
     },
     "//#ci:test-cache-components-dev:1": {
@@ -759,7 +944,8 @@
         "@next/routing#build",
         "@next/third-parties#build",
         "@next/swc#ci:build-native",
-        "//#ci:fetch-test-timings"
+        "//#ci:fetch-test-timings",
+        "//#ci:prepare-chromium-toolchains:linux-x64"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -805,7 +991,9 @@
         "TURBO_TEAM",
         "TURBO_API",
         "KV_REST_API_URL",
-        "KV_REST_API_TOKEN"
+        "KV_REST_API_TOKEN",
+        "VERCEL_CI",
+        "VERCEL_CI_APT_MIRROR"
       ],
       "tags": ["ci", "ci:cpus:16", "ci:os:ubuntu"]
     },
@@ -819,7 +1007,8 @@
         "@next/routing#build",
         "@next/third-parties#build",
         "@next/swc#ci:build-native",
-        "//#ci:fetch-test-timings"
+        "//#ci:fetch-test-timings",
+        "//#ci:prepare-chromium-toolchains:linux-x64"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -865,7 +1054,9 @@
         "TURBO_TEAM",
         "TURBO_API",
         "KV_REST_API_URL",
-        "KV_REST_API_TOKEN"
+        "KV_REST_API_TOKEN",
+        "VERCEL_CI",
+        "VERCEL_CI_APT_MIRROR"
       ],
       "tags": ["ci", "ci:cpus:16", "ci:os:ubuntu"]
     },
@@ -879,7 +1070,8 @@
         "@next/routing#build",
         "@next/third-parties#build",
         "@next/swc#ci:build-native",
-        "//#ci:fetch-test-timings"
+        "//#ci:fetch-test-timings",
+        "//#ci:prepare-chromium-toolchains:linux-x64"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -925,7 +1117,9 @@
         "TURBO_TEAM",
         "TURBO_API",
         "KV_REST_API_URL",
-        "KV_REST_API_TOKEN"
+        "KV_REST_API_TOKEN",
+        "VERCEL_CI",
+        "VERCEL_CI_APT_MIRROR"
       ],
       "tags": ["ci", "ci:cpus:16", "ci:os:ubuntu"]
     },
@@ -939,7 +1133,8 @@
         "@next/routing#build",
         "@next/third-parties#build",
         "@next/swc#ci:build-native",
-        "//#ci:fetch-test-timings"
+        "//#ci:fetch-test-timings",
+        "//#ci:prepare-chromium-toolchains:linux-x64"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -985,7 +1180,9 @@
         "TURBO_TEAM",
         "TURBO_API",
         "KV_REST_API_URL",
-        "KV_REST_API_TOKEN"
+        "KV_REST_API_TOKEN",
+        "VERCEL_CI",
+        "VERCEL_CI_APT_MIRROR"
       ],
       "tags": ["ci", "ci:cpus:16", "ci:os:ubuntu"]
     },
@@ -999,7 +1196,8 @@
         "@next/routing#build",
         "@next/third-parties#build",
         "@next/swc#ci:build-native",
-        "//#ci:fetch-test-timings"
+        "//#ci:fetch-test-timings",
+        "//#ci:prepare-chromium-toolchains:linux-x64"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -1045,7 +1243,9 @@
         "TURBO_TEAM",
         "TURBO_API",
         "KV_REST_API_URL",
-        "KV_REST_API_TOKEN"
+        "KV_REST_API_TOKEN",
+        "VERCEL_CI",
+        "VERCEL_CI_APT_MIRROR"
       ],
       "tags": ["ci", "ci:cpus:16", "ci:os:ubuntu"]
     },
@@ -1059,7 +1259,8 @@
         "@next/routing#build",
         "@next/third-parties#build",
         "@next/swc#ci:build-native",
-        "//#ci:fetch-test-timings"
+        "//#ci:fetch-test-timings",
+        "//#ci:prepare-chromium-toolchains:linux-x64"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -1105,7 +1306,9 @@
         "TURBO_TEAM",
         "TURBO_API",
         "KV_REST_API_URL",
-        "KV_REST_API_TOKEN"
+        "KV_REST_API_TOKEN",
+        "VERCEL_CI",
+        "VERCEL_CI_APT_MIRROR"
       ],
       "tags": ["ci", "ci:cpus:16", "ci:os:ubuntu"]
     },
@@ -1119,7 +1322,8 @@
         "@next/routing#build",
         "@next/third-parties#build",
         "@next/swc#ci:build-native",
-        "//#ci:fetch-test-timings"
+        "//#ci:fetch-test-timings",
+        "//#ci:prepare-chromium-toolchains:linux-x64"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -1168,7 +1372,9 @@
         "TURBO_TEAM",
         "TURBO_API",
         "KV_REST_API_URL",
-        "KV_REST_API_TOKEN"
+        "KV_REST_API_TOKEN",
+        "VERCEL_CI",
+        "VERCEL_CI_APT_MIRROR"
       ],
       "tags": ["ci", "ci:cpus:16", "ci:os:ubuntu"]
     },
@@ -1182,7 +1388,8 @@
         "@next/routing#build",
         "@next/third-parties#build",
         "@next/swc#ci:build-native",
-        "//#ci:fetch-test-timings"
+        "//#ci:fetch-test-timings",
+        "//#ci:prepare-chromium-toolchains:linux-x64"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -1231,7 +1438,9 @@
         "TURBO_TEAM",
         "TURBO_API",
         "KV_REST_API_URL",
-        "KV_REST_API_TOKEN"
+        "KV_REST_API_TOKEN",
+        "VERCEL_CI",
+        "VERCEL_CI_APT_MIRROR"
       ],
       "tags": ["ci", "ci:cpus:16", "ci:os:ubuntu"]
     },
@@ -1245,7 +1454,8 @@
         "@next/routing#build",
         "@next/third-parties#build",
         "@next/swc#ci:build-native",
-        "//#ci:fetch-test-timings"
+        "//#ci:fetch-test-timings",
+        "//#ci:prepare-chromium-toolchains:linux-x64"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -1294,7 +1504,9 @@
         "TURBO_TEAM",
         "TURBO_API",
         "KV_REST_API_URL",
-        "KV_REST_API_TOKEN"
+        "KV_REST_API_TOKEN",
+        "VERCEL_CI",
+        "VERCEL_CI_APT_MIRROR"
       ],
       "tags": ["ci", "ci:cpus:16", "ci:os:ubuntu"]
     },
@@ -1308,7 +1520,8 @@
         "@next/routing#build",
         "@next/third-parties#build",
         "@next/swc#ci:build-native",
-        "//#ci:fetch-test-timings"
+        "//#ci:fetch-test-timings",
+        "//#ci:prepare-chromium-toolchains:linux-x64"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -1357,7 +1570,9 @@
         "TURBO_TEAM",
         "TURBO_API",
         "KV_REST_API_URL",
-        "KV_REST_API_TOKEN"
+        "KV_REST_API_TOKEN",
+        "VERCEL_CI",
+        "VERCEL_CI_APT_MIRROR"
       ],
       "tags": ["ci", "ci:cpus:16", "ci:os:ubuntu"]
     },
@@ -1371,7 +1586,8 @@
         "@next/routing#build",
         "@next/third-parties#build",
         "@next/swc#ci:build-native",
-        "//#ci:fetch-test-timings"
+        "//#ci:fetch-test-timings",
+        "//#ci:prepare-chromium-toolchains:linux-x64"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -1420,7 +1636,9 @@
         "TURBO_TEAM",
         "TURBO_API",
         "KV_REST_API_URL",
-        "KV_REST_API_TOKEN"
+        "KV_REST_API_TOKEN",
+        "VERCEL_CI",
+        "VERCEL_CI_APT_MIRROR"
       ],
       "tags": ["ci", "ci:cpus:16", "ci:os:ubuntu"]
     },
@@ -1434,7 +1652,8 @@
         "@next/routing#build",
         "@next/third-parties#build",
         "@next/swc#ci:build-native",
-        "//#ci:fetch-test-timings"
+        "//#ci:fetch-test-timings",
+        "//#ci:prepare-chromium-toolchains:linux-x64"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -1483,7 +1702,9 @@
         "TURBO_TEAM",
         "TURBO_API",
         "KV_REST_API_URL",
-        "KV_REST_API_TOKEN"
+        "KV_REST_API_TOKEN",
+        "VERCEL_CI",
+        "VERCEL_CI_APT_MIRROR"
       ],
       "tags": ["ci", "ci:cpus:16", "ci:os:ubuntu"]
     },
@@ -1497,7 +1718,8 @@
         "@next/routing#build",
         "@next/third-parties#build",
         "@next/swc#ci:build-native",
-        "//#ci:fetch-test-timings"
+        "//#ci:fetch-test-timings",
+        "//#ci:prepare-chromium-toolchains:linux-x64"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -1546,7 +1768,9 @@
         "TURBO_TEAM",
         "TURBO_API",
         "KV_REST_API_URL",
-        "KV_REST_API_TOKEN"
+        "KV_REST_API_TOKEN",
+        "VERCEL_CI",
+        "VERCEL_CI_APT_MIRROR"
       ],
       "tags": ["ci", "ci:cpus:16", "ci:os:ubuntu"]
     },
@@ -1560,7 +1784,8 @@
         "@next/routing#build",
         "@next/third-parties#build",
         "@next/swc#ci:build-native",
-        "//#ci:fetch-test-timings"
+        "//#ci:fetch-test-timings",
+        "//#ci:prepare-chromium-toolchains:linux-x64"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -1606,7 +1831,9 @@
         "TURBO_TEAM",
         "TURBO_API",
         "KV_REST_API_URL",
-        "KV_REST_API_TOKEN"
+        "KV_REST_API_TOKEN",
+        "VERCEL_CI",
+        "VERCEL_CI_APT_MIRROR"
       ],
       "tags": ["ci", "ci:cpus:16", "ci:os:ubuntu"]
     },
@@ -1620,7 +1847,8 @@
         "@next/routing#build",
         "@next/third-parties#build",
         "@next/swc#ci:build-native",
-        "//#ci:fetch-test-timings"
+        "//#ci:fetch-test-timings",
+        "//#ci:prepare-chromium-toolchains:linux-x64"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -1666,7 +1894,9 @@
         "TURBO_TEAM",
         "TURBO_API",
         "KV_REST_API_URL",
-        "KV_REST_API_TOKEN"
+        "KV_REST_API_TOKEN",
+        "VERCEL_CI",
+        "VERCEL_CI_APT_MIRROR"
       ],
       "tags": ["ci", "ci:cpus:16", "ci:os:ubuntu"]
     },
@@ -1680,7 +1910,8 @@
         "@next/routing#build",
         "@next/third-parties#build",
         "@next/swc#ci:build-native",
-        "//#ci:fetch-test-timings"
+        "//#ci:fetch-test-timings",
+        "//#ci:prepare-chromium-toolchains:linux-x64"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -1726,7 +1957,9 @@
         "TURBO_TEAM",
         "TURBO_API",
         "KV_REST_API_URL",
-        "KV_REST_API_TOKEN"
+        "KV_REST_API_TOKEN",
+        "VERCEL_CI",
+        "VERCEL_CI_APT_MIRROR"
       ],
       "tags": ["ci", "ci:cpus:16", "ci:os:ubuntu"]
     },
@@ -1740,7 +1973,8 @@
         "@next/routing#build",
         "@next/third-parties#build",
         "@next/swc#ci:build-native",
-        "//#ci:fetch-test-timings"
+        "//#ci:fetch-test-timings",
+        "//#ci:prepare-chromium-toolchains:linux-x64"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -1786,7 +2020,9 @@
         "TURBO_TEAM",
         "TURBO_API",
         "KV_REST_API_URL",
-        "KV_REST_API_TOKEN"
+        "KV_REST_API_TOKEN",
+        "VERCEL_CI",
+        "VERCEL_CI_APT_MIRROR"
       ],
       "tags": ["ci", "ci:cpus:16", "ci:os:ubuntu"]
     },
@@ -1800,7 +2036,8 @@
         "@next/routing#build",
         "@next/third-parties#build",
         "@next/swc#ci:build-native",
-        "//#ci:fetch-test-timings"
+        "//#ci:fetch-test-timings",
+        "//#ci:prepare-chromium-toolchains:linux-x64"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -1846,7 +2083,9 @@
         "TURBO_TEAM",
         "TURBO_API",
         "KV_REST_API_URL",
-        "KV_REST_API_TOKEN"
+        "KV_REST_API_TOKEN",
+        "VERCEL_CI",
+        "VERCEL_CI_APT_MIRROR"
       ],
       "tags": ["ci", "ci:cpus:16", "ci:os:ubuntu"]
     },
@@ -1860,7 +2099,8 @@
         "@next/routing#build",
         "@next/third-parties#build",
         "@next/swc#ci:build-native",
-        "//#ci:fetch-test-timings"
+        "//#ci:fetch-test-timings",
+        "//#ci:prepare-chromium-toolchains:linux-x64"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -1906,7 +2146,9 @@
         "TURBO_TEAM",
         "TURBO_API",
         "KV_REST_API_URL",
-        "KV_REST_API_TOKEN"
+        "KV_REST_API_TOKEN",
+        "VERCEL_CI",
+        "VERCEL_CI_APT_MIRROR"
       ],
       "tags": ["ci", "ci:cpus:16", "ci:os:ubuntu"]
     },
@@ -1920,7 +2162,8 @@
         "@next/routing#build",
         "@next/third-parties#build",
         "@next/swc#ci:build-native",
-        "//#ci:fetch-test-timings"
+        "//#ci:fetch-test-timings",
+        "//#ci:prepare-chromium-toolchains:linux-x64"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -1966,7 +2209,9 @@
         "TURBO_TEAM",
         "TURBO_API",
         "KV_REST_API_URL",
-        "KV_REST_API_TOKEN"
+        "KV_REST_API_TOKEN",
+        "VERCEL_CI",
+        "VERCEL_CI_APT_MIRROR"
       ],
       "tags": ["ci", "ci:cpus:16", "ci:os:ubuntu"]
     },
@@ -1980,7 +2225,8 @@
         "@next/routing#build",
         "@next/third-parties#build",
         "@next/swc#ci:build-native",
-        "//#ci:fetch-test-timings"
+        "//#ci:fetch-test-timings",
+        "//#ci:prepare-chromium-toolchains:linux-x64"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -2026,7 +2272,9 @@
         "TURBO_TEAM",
         "TURBO_API",
         "KV_REST_API_URL",
-        "KV_REST_API_TOKEN"
+        "KV_REST_API_TOKEN",
+        "VERCEL_CI",
+        "VERCEL_CI_APT_MIRROR"
       ],
       "tags": ["ci", "ci:cpus:16", "ci:os:ubuntu"]
     },
@@ -2040,7 +2288,8 @@
         "@next/routing#build",
         "@next/third-parties#build",
         "@next/swc#ci:build-native",
-        "//#ci:fetch-test-timings"
+        "//#ci:fetch-test-timings",
+        "//#ci:prepare-chromium-toolchains:linux-x64"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -2086,7 +2335,9 @@
         "TURBO_TEAM",
         "TURBO_API",
         "KV_REST_API_URL",
-        "KV_REST_API_TOKEN"
+        "KV_REST_API_TOKEN",
+        "VERCEL_CI",
+        "VERCEL_CI_APT_MIRROR"
       ],
       "tags": ["ci", "ci:cpus:16", "ci:os:ubuntu"]
     },
@@ -2100,7 +2351,8 @@
         "@next/routing#build",
         "@next/third-parties#build",
         "@next/swc#ci:build-native",
-        "//#ci:fetch-test-timings"
+        "//#ci:fetch-test-timings",
+        "//#ci:prepare-chromium-toolchains:linux-x64"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -2146,7 +2398,9 @@
         "TURBO_TEAM",
         "TURBO_API",
         "KV_REST_API_URL",
-        "KV_REST_API_TOKEN"
+        "KV_REST_API_TOKEN",
+        "VERCEL_CI",
+        "VERCEL_CI_APT_MIRROR"
       ],
       "tags": ["ci", "ci:cpus:16", "ci:os:ubuntu"]
     },
@@ -2160,7 +2414,8 @@
         "@next/routing#build",
         "@next/third-parties#build",
         "@next/swc#ci:build-native",
-        "//#ci:fetch-test-timings"
+        "//#ci:fetch-test-timings",
+        "//#ci:prepare-chromium-toolchains:linux-x64"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -2206,7 +2461,9 @@
         "TURBO_TEAM",
         "TURBO_API",
         "KV_REST_API_URL",
-        "KV_REST_API_TOKEN"
+        "KV_REST_API_TOKEN",
+        "VERCEL_CI",
+        "VERCEL_CI_APT_MIRROR"
       ],
       "tags": ["ci", "ci:cpus:16", "ci:os:ubuntu"]
     },
@@ -2220,7 +2477,8 @@
         "@next/routing#build",
         "@next/third-parties#build",
         "@next/swc#ci:build-native",
-        "//#ci:fetch-test-timings"
+        "//#ci:fetch-test-timings",
+        "//#ci:prepare-chromium-toolchains:linux-x64"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -2266,7 +2524,9 @@
         "TURBO_TEAM",
         "TURBO_API",
         "KV_REST_API_URL",
-        "KV_REST_API_TOKEN"
+        "KV_REST_API_TOKEN",
+        "VERCEL_CI",
+        "VERCEL_CI_APT_MIRROR"
       ],
       "tags": ["ci", "ci:cpus:16", "ci:os:ubuntu"]
     },
@@ -2280,7 +2540,8 @@
         "@next/routing#build",
         "@next/third-parties#build",
         "@next/swc#ci:build-native",
-        "//#ci:fetch-test-timings"
+        "//#ci:fetch-test-timings",
+        "//#ci:prepare-chromium-toolchains:linux-x64"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -2329,7 +2590,9 @@
         "TURBO_TEAM",
         "TURBO_API",
         "KV_REST_API_URL",
-        "KV_REST_API_TOKEN"
+        "KV_REST_API_TOKEN",
+        "VERCEL_CI",
+        "VERCEL_CI_APT_MIRROR"
       ],
       "tags": ["ci", "ci:cpus:16", "ci:os:ubuntu"]
     },
@@ -2343,7 +2606,8 @@
         "@next/routing#build",
         "@next/third-parties#build",
         "@next/swc#ci:build-native",
-        "//#ci:fetch-test-timings"
+        "//#ci:fetch-test-timings",
+        "//#ci:prepare-chromium-toolchains:linux-x64"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -2392,7 +2656,9 @@
         "TURBO_TEAM",
         "TURBO_API",
         "KV_REST_API_URL",
-        "KV_REST_API_TOKEN"
+        "KV_REST_API_TOKEN",
+        "VERCEL_CI",
+        "VERCEL_CI_APT_MIRROR"
       ],
       "tags": ["ci", "ci:cpus:16", "ci:os:ubuntu"]
     },
@@ -2406,7 +2672,8 @@
         "@next/routing#build",
         "@next/third-parties#build",
         "@next/swc#ci:build-native",
-        "//#ci:fetch-test-timings"
+        "//#ci:fetch-test-timings",
+        "//#ci:prepare-chromium-toolchains:linux-x64"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -2455,7 +2722,9 @@
         "TURBO_TEAM",
         "TURBO_API",
         "KV_REST_API_URL",
-        "KV_REST_API_TOKEN"
+        "KV_REST_API_TOKEN",
+        "VERCEL_CI",
+        "VERCEL_CI_APT_MIRROR"
       ],
       "tags": ["ci", "ci:cpus:16", "ci:os:ubuntu"]
     },
@@ -2469,7 +2738,8 @@
         "@next/routing#build",
         "@next/third-parties#build",
         "@next/swc#ci:build-native",
-        "//#ci:fetch-test-timings"
+        "//#ci:fetch-test-timings",
+        "//#ci:prepare-chromium-toolchains:linux-x64"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -2518,7 +2788,9 @@
         "TURBO_TEAM",
         "TURBO_API",
         "KV_REST_API_URL",
-        "KV_REST_API_TOKEN"
+        "KV_REST_API_TOKEN",
+        "VERCEL_CI",
+        "VERCEL_CI_APT_MIRROR"
       ],
       "tags": ["ci", "ci:cpus:16", "ci:os:ubuntu"]
     },
@@ -2532,7 +2804,8 @@
         "@next/routing#build",
         "@next/third-parties#build",
         "@next/swc#ci:build-native",
-        "//#ci:fetch-test-timings"
+        "//#ci:fetch-test-timings",
+        "//#ci:prepare-chromium-toolchains:linux-x64"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -2581,7 +2854,9 @@
         "TURBO_TEAM",
         "TURBO_API",
         "KV_REST_API_URL",
-        "KV_REST_API_TOKEN"
+        "KV_REST_API_TOKEN",
+        "VERCEL_CI",
+        "VERCEL_CI_APT_MIRROR"
       ],
       "tags": ["ci", "ci:cpus:16", "ci:os:ubuntu"]
     },
@@ -2595,7 +2870,8 @@
         "@next/routing#build",
         "@next/third-parties#build",
         "@next/swc#ci:build-native",
-        "//#ci:fetch-test-timings"
+        "//#ci:fetch-test-timings",
+        "//#ci:prepare-chromium-toolchains:linux-x64"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -2644,7 +2920,9 @@
         "TURBO_TEAM",
         "TURBO_API",
         "KV_REST_API_URL",
-        "KV_REST_API_TOKEN"
+        "KV_REST_API_TOKEN",
+        "VERCEL_CI",
+        "VERCEL_CI_APT_MIRROR"
       ],
       "tags": ["ci", "ci:cpus:16", "ci:os:ubuntu"]
     },
@@ -2658,7 +2936,8 @@
         "@next/routing#build",
         "@next/third-parties#build",
         "@next/swc#ci:build-native",
-        "//#ci:fetch-test-timings"
+        "//#ci:fetch-test-timings",
+        "//#ci:prepare-chromium-toolchains:linux-x64"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -2707,7 +2986,9 @@
         "TURBO_TEAM",
         "TURBO_API",
         "KV_REST_API_URL",
-        "KV_REST_API_TOKEN"
+        "KV_REST_API_TOKEN",
+        "VERCEL_CI",
+        "VERCEL_CI_APT_MIRROR"
       ],
       "tags": ["ci", "ci:cpus:16", "ci:os:ubuntu"]
     },
@@ -2721,7 +3002,8 @@
         "@next/routing#build",
         "@next/third-parties#build",
         "@next/swc#ci:build-native",
-        "//#ci:fetch-test-timings"
+        "//#ci:fetch-test-timings",
+        "//#ci:prepare-chromium-toolchains:linux-x64"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -2770,7 +3052,9 @@
         "TURBO_TEAM",
         "TURBO_API",
         "KV_REST_API_URL",
-        "KV_REST_API_TOKEN"
+        "KV_REST_API_TOKEN",
+        "VERCEL_CI",
+        "VERCEL_CI_APT_MIRROR"
       ],
       "tags": ["ci", "ci:cpus:16", "ci:os:ubuntu"]
     },
@@ -2784,7 +3068,8 @@
         "@next/routing#build",
         "@next/third-parties#build",
         "@next/swc#ci:build-native",
-        "//#ci:fetch-test-timings"
+        "//#ci:fetch-test-timings",
+        "//#ci:prepare-chromium-toolchains:linux-x64"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -2833,7 +3118,9 @@
         "TURBO_TEAM",
         "TURBO_API",
         "KV_REST_API_URL",
-        "KV_REST_API_TOKEN"
+        "KV_REST_API_TOKEN",
+        "VERCEL_CI",
+        "VERCEL_CI_APT_MIRROR"
       ],
       "tags": ["ci", "ci:cpus:16", "ci:os:ubuntu"]
     },
@@ -2847,7 +3134,8 @@
         "@next/routing#build",
         "@next/third-parties#build",
         "@next/swc#ci:build-native",
-        "//#ci:fetch-test-timings"
+        "//#ci:fetch-test-timings",
+        "//#ci:prepare-chromium-toolchains:linux-x64"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -2896,7 +3184,9 @@
         "TURBO_TEAM",
         "TURBO_API",
         "KV_REST_API_URL",
-        "KV_REST_API_TOKEN"
+        "KV_REST_API_TOKEN",
+        "VERCEL_CI",
+        "VERCEL_CI_APT_MIRROR"
       ],
       "tags": ["ci", "ci:cpus:16", "ci:os:ubuntu"]
     },
@@ -2910,7 +3200,8 @@
         "@next/routing#build",
         "@next/third-parties#build",
         "@next/swc#ci:build-native",
-        "//#ci:fetch-test-timings"
+        "//#ci:fetch-test-timings",
+        "//#ci:prepare-chromium-toolchains:linux-x64"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -2959,7 +3250,9 @@
         "TURBO_TEAM",
         "TURBO_API",
         "KV_REST_API_URL",
-        "KV_REST_API_TOKEN"
+        "KV_REST_API_TOKEN",
+        "VERCEL_CI",
+        "VERCEL_CI_APT_MIRROR"
       ],
       "tags": ["ci", "ci:cpus:16", "ci:os:ubuntu"]
     },
@@ -2973,7 +3266,8 @@
         "@next/routing#build",
         "@next/third-parties#build",
         "@next/swc#ci:build-native",
-        "//#ci:fetch-test-timings"
+        "//#ci:fetch-test-timings",
+        "//#ci:prepare-chromium-toolchains:linux-x64"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -3022,7 +3316,9 @@
         "TURBO_TEAM",
         "TURBO_API",
         "KV_REST_API_URL",
-        "KV_REST_API_TOKEN"
+        "KV_REST_API_TOKEN",
+        "VERCEL_CI",
+        "VERCEL_CI_APT_MIRROR"
       ],
       "tags": ["ci", "ci:cpus:16", "ci:os:ubuntu"]
     }

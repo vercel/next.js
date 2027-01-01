@@ -1,3 +1,5 @@
+'use turbopack: no side effects'
+
 // The entry point for Server Actions: the "action door" into the router.
 // Server Actions are deliberately not a navigator operation (navigator.ts) —
 // the action queue is semantically separate from the router state queue —

@@ -12,13 +12,15 @@ export default function Page() {
       // Leave the page-owned tag in the document, including across effect replays.
       if (
         params.has('page-owned') &&
-        !document.head.querySelector('script[data-page-owned]')
+        !document.querySelector('script[data-page-owned]')
       ) {
+        const parent =
+          params.get('page-owned') === 'body' ? document.body : document.head
         const script = document.createElement('script')
         script.async = true
         script.src = '/stalled-catalog'
         script.dataset.pageOwned = 'true'
-        document.head.appendChild(script)
+        parent.appendChild(script)
       }
       import('stalledCatalog/message').then(
         (remote) => setFallback(remote.message),
