@@ -2293,6 +2293,14 @@ function printResult(
       `${bold('Use the app')} in a browser, or run its end-to-end tests: clicks, forms, flows across pages, and whether a change shows everywhere it should.`
     )
   }
+  if (only === undefined && !withCookies && opened.length > 0) {
+    left.push(
+      `${bold('Check the pages signed in')}, if the app has a sign-in: they were opened signed out. Run: ${command(
+        undefined,
+        opened.slice(0, ROUTES_SHOWN).map((r) => r.path ?? r.route)
+      )} --cookie "<name>=<value>"`
+    )
+  }
   if (only === undefined && cacheComponents && clickable.length > 0) {
     left.push(
       `${bold('See what a click shows')} on a link to the page, before its data is there. Add --from <page> to choose where it starts. Run: ${command(
