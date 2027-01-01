@@ -2296,6 +2296,7 @@ async function pullFlightData(
   function waitForReadableOrEnd(): Promise<void> {
     if (
       output.destroyed ||
+      dataStream.destroyed ||
       dataStream.readableLength > 0 ||
       dataStream.readableEnded
     ) {
@@ -2305,6 +2306,7 @@ async function pullFlightData(
       function cleanup() {
         dataStream.removeListener('readable', onDone)
         dataStream.removeListener('end', onDone)
+        dataStream.removeListener('close', onDone)
         dataStream.removeListener('error', onError)
         output.removeListener('close', onDone)
       }
@@ -2318,6 +2320,7 @@ async function pullFlightData(
       }
       dataStream.on('readable', onDone)
       dataStream.on('end', onDone)
+      dataStream.on('close', onDone)
       dataStream.on('error', onError)
       output.once('close', onDone)
     })
@@ -2371,17 +2374,19 @@ async function pullFlightData(
     }
   }
 
-  const onOutputClose =
-    normalizedRuntimePrefetch !== undefined
-      ? () => {
-          if (!output.writableEnded) {
-            cancelRuntimePrefetchIfNeeded()
-          }
-        }
-      : undefined
-  if (onOutputClose) {
-    output.once('close', onOutputClose)
+  const destroyDataStreamIfNeeded = () => {
+    if (!dataStream.destroyed && !dataStream.readableEnded) {
+      dataStream.destroy()
+    }
   }
+
+  const onOutputClose = () => {
+    if (!output.writableEnded) {
+      destroyDataStreamIfNeeded()
+      cancelRuntimePrefetchIfNeeded()
+    }
+  }
+  output.once('close', onOutputClose)
 
   try {
     while (!output.destroyed) {
@@ -2511,6 +2516,17 @@ async function pullFlightData(
       if (dataStream.readableEnded) {
         break
       }
+      if (dataStream.errored) {
+        throw dataStream.errored
+      }
+      if (dataStream.destroyed) {
+        if (!output.destroyed) {
+          const err: NodeJS.ErrnoException = new Error('Premature close')
+          err.code = 'ERR_STREAM_PREMATURE_CLOSE'
+          throw err
+        }
+        break
+      }
 
       // Main stream is idle waiting for async chunks: start pumping runtime
       // prefetch concurrently so it can flush without waiting for main EOF.
@@ -2520,6 +2536,7 @@ async function pullFlightData(
 
     if (output.destroyed) {
       if (!output.writableEnded) {
+        destroyDataStreamIfNeeded()
         cancelRuntimePrefetchIfNeeded()
       }
     } else {
@@ -2530,16 +2547,16 @@ async function pullFlightData(
       if (!output.destroyed) {
         output.end()
       } else if (!output.writableEnded) {
+        destroyDataStreamIfNeeded()
         cancelRuntimePrefetchIfNeeded()
       }
     }
   } catch (err) {
+    destroyDataStreamIfNeeded()
     cancelRuntimePrefetchIfNeeded()
     output.destroy(err as Error)
   } finally {
-    if (onOutputClose) {
-      output.removeListener('close', onOutputClose)
-    }
+    output.removeListener('close', onOutputClose)
   }
 }
 

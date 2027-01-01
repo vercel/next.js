@@ -8,6 +8,7 @@ import {
   continueFizzStream,
   createNodeInlinedDataStream,
 } from 'next/dist/server/app-render/stream-ops.node'
+import { ReactServerResult } from 'next/dist/server/app-render/app-render-prerender-utils'
 import {
   htmlEscapeAttributeString,
   htmlEscapeJsonString,
@@ -914,6 +915,78 @@ describe('Node HTML streaming pipelines', () => {
       expect(isCancelled()).toBe(true)
       renderStream.destroy()
       flightSource.destroy()
+    }
+  })
+
+  it('destroys the Flight input stream and releases ReplayableNodeStream subscribers when inline output is cancelled', async () => {
+    // 1. Direct cancellation on createNodeInlinedDataStream without runtimePrefetch.
+    {
+      const flightOrigin = new PassThrough()
+      const reactServerResult = new ReactServerResult(flightOrigin)
+      const consumed = reactServerResult.consume() as Readable
+      const inlined = createNodeInlinedDataStream(
+        consumed,
+        undefined,
+        null,
+        false
+      ) as Readable
+
+      flightOrigin.write(Buffer.alloc(1024, 0x61))
+      await new Promise((resolve) => setImmediate(resolve))
+
+      inlined.destroy()
+      await new Promise((resolve) => setImmediate(resolve))
+      expect(consumed.destroyed).toBe(true)
+
+      // Subsequent chunks pushed by the Flight producer must not be retained
+      // in the cancelled replay subscriber.
+      for (let i = 0; i < 20; i++) {
+        flightOrigin.write(Buffer.alloc(64 * 1024, 0x62))
+      }
+      flightOrigin.end()
+      await new Promise((resolve) => setImmediate(resolve))
+      expect(consumed.readableLength).toBe(0)
+    }
+
+    // 2. Cancellation propagated through continueFizzStream + chainStreams.
+    {
+      const flightOrigin = new PassThrough()
+      const reactServerResult = new ReactServerResult(flightOrigin)
+      const consumed = reactServerResult.consume() as Readable
+      const inlined = createNodeInlinedDataStream(
+        consumed,
+        undefined,
+        null,
+        false
+      ) as Readable
+      const wrapped = chainStreams(
+        Readable.from([Buffer.from('<script>/*boot*/</script>')]),
+        inlined
+      )
+      const renderStream = new PassThrough()
+      const out = await continueFizzStream(renderStream, {
+        inlinedDataStream: wrapped,
+        waitForAllReady: false,
+        deploymentId: undefined,
+        getServerInsertedHTML: async () => '',
+        getServerInsertedMetadata: async () => '',
+        validateRootLayout: false,
+      })
+
+      flightOrigin.write(Buffer.alloc(1024, 0x61))
+      await new Promise((resolve) => setImmediate(resolve))
+
+      out.destroy()
+      await new Promise((resolve) => setImmediate(resolve))
+      expect(consumed.destroyed).toBe(true)
+
+      for (let i = 0; i < 20; i++) {
+        flightOrigin.write(Buffer.alloc(64 * 1024, 0x62))
+      }
+      flightOrigin.end()
+      renderStream.destroy()
+      await new Promise((resolve) => setImmediate(resolve))
+      expect(consumed.readableLength).toBe(0)
     }
   })
 })
