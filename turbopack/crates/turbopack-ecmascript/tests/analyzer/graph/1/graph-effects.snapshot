@@ -1,8 +1,6 @@
 [
     FreeVar {
-        var: FreeVar(
-            "require",
-        ),
+        var: "require",
         ast_path: [
             Program(
                 Module,
@@ -30,7 +28,7 @@
             Function(
                 Body,
             ),
-            BlockStmt(
+            FunctionBody(
                 Stmts(
                     0,
                 ),
@@ -55,7 +53,6 @@
             ),
         ],
         span: 54..61,
-        in_try: false,
     },
     Call {
         func: FreeVar(
@@ -69,6 +66,7 @@
                         #2,
                     ),
                 ),
+                [],
             ),
         ],
         ast_path: [
@@ -98,7 +96,7 @@
             Function(
                 Body,
             ),
-            BlockStmt(
+            FunctionBody(
                 Stmts(
                     0,
                 ),

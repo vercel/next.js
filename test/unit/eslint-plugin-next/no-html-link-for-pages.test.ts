@@ -1,6 +1,5 @@
 /* eslint-env jest */
-import { Linter as ESLintLinterV8 } from 'eslint-v8'
-import { Linter as ESLintLinterV9 } from 'eslint'
+import { Linter } from 'eslint'
 import { rules } from '@next/eslint-plugin-next'
 import assert from 'assert'
 import path from 'path'
@@ -13,38 +12,22 @@ const withoutPagesDir = path.join(__dirname, 'without-pages-dir')
 const withAppDir = path.join(__dirname, 'with-app-dir')
 
 const linters = {
-  v8: {
-    withoutPages: new ESLintLinterV8({
-      cwd: withoutPagesDir,
-    }),
-    withApp: new ESLintLinterV8({
-      cwd: withAppDir,
-    }),
-    withNestedPages: new ESLintLinterV8({
-      cwd: withNestedPagesDir,
-    }),
-    withCustomPages: new ESLintLinterV8({
-      cwd: withCustomPagesDir,
-    }),
-  },
-  v9: {
-    withoutPages: new ESLintLinterV9({
-      cwd: withoutPagesDir,
-      configType: 'eslintrc',
-    }),
-    withApp: new ESLintLinterV9({
-      cwd: withAppDir,
-      configType: 'eslintrc',
-    }),
-    withNestedPages: new ESLintLinterV9({
-      cwd: withNestedPagesDir,
-      configType: 'eslintrc',
-    }),
-    withCustomPages: new ESLintLinterV9({
-      cwd: withCustomPagesDir,
-      configType: 'eslintrc',
-    }),
-  },
+  withoutPages: new Linter({
+    cwd: withoutPagesDir,
+    configType: 'eslintrc',
+  }),
+  withApp: new Linter({
+    cwd: withAppDir,
+    configType: 'eslintrc',
+  }),
+  withNestedPages: new Linter({
+    cwd: withNestedPagesDir,
+    configType: 'eslintrc',
+  }),
+  withCustomPages: new Linter({
+    cwd: withCustomPagesDir,
+    configType: 'eslintrc',
+  }),
 }
 
 const linterConfig: any = {
@@ -90,12 +73,10 @@ const linterConfigWithNestedContentRootDirDirectory = {
   },
 }
 
-for (const version of ['v8', 'v9'] as const) {
-  for (const linter of Object.values(linters[version])) {
-    linter.defineRules({
-      'no-html-link-for-pages': NextESLintRule,
-    })
-  }
+for (const linter of Object.values(linters)) {
+  linter.defineRules({
+    'no-html-link-for-pages': NextESLintRule,
+  })
 }
 
 const validCode = `
@@ -275,264 +256,371 @@ export class Blah extends Head {
 }
 `
 describe('no-html-link-for-pages', function () {
-  for (const version of ['v8', 'v9']) {
-    it(`does not print warning when there are "pages" or "app" directories with rootDir in context settings (${version})`, function () {
-      const consoleSpy = jest.spyOn(console, 'warn').mockImplementation()
-      linters[version].withNestedPages.verify(
-        validCode,
-        linterConfigWithNestedContentRootDirDirectory,
-        { filename: 'foo.js' }
-      )
-      expect(consoleSpy).not.toHaveBeenCalled()
-      consoleSpy.mockRestore()
+  describe.each([
+    ['pages', linters.withCustomPages, linterConfigWithCustomDirectory],
+    ['app', linters.withApp, linterConfig],
+  ])('indirect hrefs with %s directory', (_name, linter, config) => {
+    it('reports the inline, constant, and mapped anchors together', () => {
+      const code = [
+        'const localHref = "/"',
+        'const navigation = [{ href: "/", label: "Home" }]',
+        'export default function Page() {',
+        '  return <>',
+        '    <a href="/">Inline</a>',
+        '    <a href={localHref}>Constant</a>',
+        '    {navigation.map(item => <a key={item.href} href={item.href}>{item.label}</a>)}',
+        '  </>',
+        '}',
+      ].join('\n')
+      const reports = linter.verify(code, config, { filename: 'foo.js' })
+      expect(reports.map(({ line }) => line)).toEqual([5, 6, 7])
+      expect(
+        reports.every(({ ruleId }) => ruleId === 'no-html-link-for-pages')
+      ).toBe(true)
     })
-    it(`prints warning when there are no "pages" or "app" directories (${version})`, function () {
-      // TODO(jiwon): unskip v8 test
-      // If this test runs standalone, it correctly calls warning,
-      // but on the second run, it doesn't. Skip the v8 test for now as
-      // there were no rule changes. Maybe related to:
-      // https://github.com/facebook/react/issues/7047#issuecomment-228614964
-      if (version === 'v8') return
 
-      const consoleSpy = jest.spyOn(console, 'warn').mockImplementation()
-      linters[version].withoutPages.verify(validCode, linterConfig, {
-        filename: 'foo.js',
+    it.each([
+      ['expression literal', 'export default () => <a href={"/"}>Home</a>'],
+      ['template literal', 'export default () => <a href={`/`}>Home</a>'],
+      [
+        'local constant',
+        'const href = "/"; export default () => <a href={href}>Home</a>',
+      ],
+      [
+        'constant object',
+        'const item = { href: "/" }; export default () => <a href={item.href}>Home</a>',
+      ],
+      [
+        'mapped object',
+        'const navigation = [{ href: "/" }]; export default () => navigation.map(item => <a href={item.href}>Home</a>)',
+      ],
+      [
+        'shadowed map receiver name',
+        'const item = [{ href: "/" }]; export default () => item.map(item => <a href={item.href}>Home</a>)',
+      ],
+      [
+        'computed mapped property',
+        'const navigation = [{ href: "/" }]; export default () => navigation.map(item => <a href={item["href"]}>Home</a>)',
+      ],
+      [
+        'mapped string',
+        'const navigation = ["/"]; export default () => navigation.map(href => <a href={href}>Home</a>)',
+      ],
+      [
+        'mixed destinations',
+        'const navigation = [{ href: "https://example.com" }, { href: "/" }, { href: "/" }]; export default () => navigation.map(item => <a href={item.href}>Home</a>)',
+      ],
+    ])('reports %s', (_description, code) => {
+      const reports = linter.verify(code, config, { filename: 'foo.js' })
+      expect(reports).toHaveLength(1)
+      expect(reports[0]).toMatchObject({
+        ruleId: 'no-html-link-for-pages',
+        nodeType: 'JSXOpeningElement',
+        message:
+          'Do not use an `<a>` element to navigate to `/`. Use `<Link />` from `next/link` instead. See: https://nextjs.org/docs/messages/no-html-link-for-pages',
       })
-      expect(consoleSpy).toHaveBeenCalledWith(
-        `Pages directory cannot be found at ${path.join(
-          withoutPagesDir,
-          'pages'
-        )} or ${path.join(
-          withoutPagesDir,
-          'src',
-          'pages'
-        )}. If using a custom path, please configure with the \`no-html-link-for-pages\` rule in your eslint config file.`
-      )
-      consoleSpy.mockRestore()
     })
-    it(`does not print warning when there is "app" directory and no "pages" directory (${version})`, function () {
-      const consoleSpy = jest.spyOn(console, 'warn').mockImplementation()
-      linters[version].withApp.verify(validCode, linterConfig, {
-        filename: 'foo.js',
-      })
-      expect(consoleSpy).not.toHaveBeenCalled()
-      consoleSpy.mockRestore()
+
+    it.each([
+      ['unknown href', 'export default ({ href }) => <a href={href}>Home</a>'],
+      [
+        'shadowed constant',
+        'const href = "/"; export default (href) => <a href={href}>Home</a>',
+      ],
+      [
+        'reassigned href',
+        'let href = "/"; href = getHref(); export default () => <a href={href}>Home</a>',
+      ],
+      [
+        'unknown map receiver',
+        'export default ({ navigation }) => navigation.map(item => <a href={item.href}>Home</a>)',
+      ],
+      [
+        'external mapped href',
+        'const navigation = [{ href: "https://example.com" }, { href: "//example.com" }]; export default () => navigation.map(item => <a href={item.href}>Home</a>)',
+      ],
+      [
+        'hash mapped href',
+        'const navigation = [{ href: "#heading" }]; export default () => navigation.map(item => <a href={item.href}>Home</a>)',
+      ],
+      [
+        'download',
+        'const href = "/"; export default () => <a href={href} download>Home</a>',
+      ],
+      [
+        'new tab',
+        'const href = "/"; export default () => <a href={href} target="_blank">Home</a>',
+      ],
+      [
+        'expression new tab',
+        'const href = "/"; export default () => <a href={href} target={"_blank"}>Home</a>',
+      ],
+      [
+        'non-string hrefs',
+        'export default () => <><a href /><a href={null} /><a href={123} /><a href={{}} /></>',
+      ],
+      [
+        'mutated map receiver',
+        'const navigation = [{ href: "/" }]; navigation.push({ href: getHref() }); export default () => navigation.map(item => <a href={item.href}>Home</a>)',
+      ],
+      [
+        'reassigned map parameter',
+        'const navigation = [{ href: "/" }]; export default () => navigation.map(item => { item = getItem(); return <a href={item.href}>Home</a> })',
+      ],
+      [
+        'mutated map parameter',
+        'const navigation = [{ href: "/" }]; export default () => navigation.map(item => { item.href = "https://example.com"; return <a href={item.href}>Home</a> })',
+      ],
+      [
+        'escaped map parameter',
+        'const navigation = [{ href: "/" }]; export default () => navigation.map(item => { update(item); return <a href={item.href}>Home</a> })',
+      ],
+      [
+        'shadowed map parameter',
+        'const navigation = [{ href: "/" }]; export default () => navigation.map(item => { return function Inner(item) { return <a href={item.href}>Home</a> } })',
+      ],
+    ])('ignores %s', (_description, code) => {
+      expect(linter.verify(code, config, { filename: 'foo.js' })).toEqual([])
     })
-    it(`valid link element (${version})`, function () {
-      const report = linters[version].withCustomPages.verify(
-        validCode,
-        linterConfigWithCustomDirectory,
-        { filename: 'foo.js' }
-      )
-      assert.deepEqual(report, [])
+  })
+
+  it('does not print warning when there are "pages" or "app" directories with rootDir in context settings', function () {
+    const consoleSpy = jest.spyOn(console, 'warn').mockImplementation()
+    linters.withNestedPages.verify(
+      validCode,
+      linterConfigWithNestedContentRootDirDirectory,
+      { filename: 'foo.js' }
+    )
+    expect(consoleSpy).not.toHaveBeenCalled()
+    consoleSpy.mockRestore()
+  })
+  it('prints warning when there are no "pages" or "app" directories', function () {
+    const consoleSpy = jest.spyOn(console, 'warn').mockImplementation()
+    linters.withoutPages.verify(validCode, linterConfig, {
+      filename: 'foo.js',
     })
-    it(`valid link element with multiple directories (${version})`, function () {
-      const report = linters[version].withCustomPages.verify(
-        validCode,
-        linterConfigWithMultipleDirectories,
-        { filename: 'foo.js' }
-      )
-      assert.deepEqual(report, [])
+    expect(consoleSpy).toHaveBeenCalledWith(
+      `Pages directory cannot be found at ${path.join(
+        withoutPagesDir,
+        'pages'
+      )} or ${path.join(
+        withoutPagesDir,
+        'src',
+        'pages'
+      )}. If using a custom path, please configure with the \`no-html-link-for-pages\` rule in your eslint config file.`
+    )
+    consoleSpy.mockRestore()
+  })
+  it('does not print warning when there is "app" directory and no "pages" directory', function () {
+    const consoleSpy = jest.spyOn(console, 'warn').mockImplementation()
+    linters.withApp.verify(validCode, linterConfig, {
+      filename: 'foo.js',
     })
-    it(`valid anchor element (${version})`, function () {
-      const report = linters[version].withCustomPages.verify(
-        validAnchorCode,
-        linterConfigWithCustomDirectory,
-        { filename: 'foo.js' }
-      )
-      assert.deepEqual(report, [])
+    expect(consoleSpy).not.toHaveBeenCalled()
+    consoleSpy.mockRestore()
+  })
+  it('valid link element', function () {
+    const report = linters.withCustomPages.verify(
+      validCode,
+      linterConfigWithCustomDirectory,
+      { filename: 'foo.js' }
+    )
+    assert.deepEqual(report, [])
+  })
+  it('valid link element with multiple directories', function () {
+    const report = linters.withCustomPages.verify(
+      validCode,
+      linterConfigWithMultipleDirectories,
+      { filename: 'foo.js' }
+    )
+    assert.deepEqual(report, [])
+  })
+  it('valid anchor element', function () {
+    const report = linters.withCustomPages.verify(
+      validAnchorCode,
+      linterConfigWithCustomDirectory,
+      { filename: 'foo.js' }
+    )
+    assert.deepEqual(report, [])
+  })
+  it('valid external link element', function () {
+    const report = linters.withCustomPages.verify(
+      validExternalLinkCode,
+      linterConfigWithCustomDirectory,
+      { filename: 'foo.js' }
+    )
+    assert.deepEqual(report, [])
+  })
+  it('valid download link element', function () {
+    const report = linters.withCustomPages.verify(
+      validDownloadLinkCode,
+      linterConfigWithCustomDirectory,
+      { filename: 'foo.js' }
+    )
+    assert.deepEqual(report, [])
+  })
+  it('valid target="_blank" link element', function () {
+    const report = linters.withCustomPages.verify(
+      validTargetBlankLinkCode,
+      linterConfigWithCustomDirectory,
+      { filename: 'foo.js' }
+    )
+    assert.deepEqual(report, [])
+  })
+  it('valid public file link element', function () {
+    const report = linters.withCustomPages.verify(
+      validPublicFile,
+      linterConfigWithCustomDirectory,
+      { filename: 'foo.js' }
+    )
+    assert.deepEqual(report, [])
+  })
+  it('invalid static route', function () {
+    const [report] = linters.withCustomPages.verify(
+      invalidStaticCode,
+      linterConfigWithCustomDirectory,
+      { filename: 'foo.js' }
+    )
+    assert.notEqual(report, undefined, 'No lint errors found.')
+    assert.equal(
+      report.message,
+      'Do not use an `<a>` element to navigate to `/`. Use `<Link />` from `next/link` instead. See: https://nextjs.org/docs/messages/no-html-link-for-pages'
+    )
+  })
+  it('invalid dynamic route', function () {
+    const [report] = linters.withCustomPages.verify(
+      invalidDynamicCode,
+      linterConfigWithCustomDirectory,
+      { filename: 'foo.js' }
+    )
+    assert.notEqual(report, undefined, 'No lint errors found.')
+    assert.equal(
+      report.message,
+      'Do not use an `<a>` element to navigate to `/list/foo/bar/`. Use `<Link />` from `next/link` instead. See: https://nextjs.org/docs/messages/no-html-link-for-pages'
+    )
+    const [secondReport] = linters.withCustomPages.verify(
+      secondInvalidDynamicCode,
+      linterConfigWithCustomDirectory,
+      { filename: 'foo.js' }
+    )
+    assert.notEqual(secondReport, undefined, 'No lint errors found.')
+    assert.equal(
+      secondReport.message,
+      'Do not use an `<a>` element to navigate to `/list/foo/`. Use `<Link />` from `next/link` instead. See: https://nextjs.org/docs/messages/no-html-link-for-pages'
+    )
+    const [thirdReport] = linters.withCustomPages.verify(
+      thirdInvalidDynamicCode,
+      linterConfigWithCustomDirectory,
+      { filename: 'foo.js' }
+    )
+    assert.notEqual(thirdReport, undefined, 'No lint errors found.')
+    assert.equal(
+      thirdReport.message,
+      'Do not use an `<a>` element to navigate to `/list/lorem-ipsum/`. Use `<Link />` from `next/link` instead. See: https://nextjs.org/docs/messages/no-html-link-for-pages'
+    )
+  })
+  it('valid link element with appDir', function () {
+    const report = linters.withApp.verify(validCode, linterConfig, {
+      filename: 'foo.js',
     })
-    it(`valid external link element (${version})`, function () {
-      const report = linters[version].withCustomPages.verify(
-        validExternalLinkCode,
-        linterConfigWithCustomDirectory,
-        { filename: 'foo.js' }
-      )
-      assert.deepEqual(report, [])
+    assert.deepEqual(report, [])
+  })
+  it('valid link element with multiple directories with appDir', function () {
+    const report = linters.withApp.verify(validCode, linterConfig, {
+      filename: 'foo.js',
     })
-    it(`valid download link element (${version})`, function () {
-      const report = linters[version].withCustomPages.verify(
-        validDownloadLinkCode,
-        linterConfigWithCustomDirectory,
-        { filename: 'foo.js' }
-      )
-      assert.deepEqual(report, [])
+    assert.deepEqual(report, [])
+  })
+  it('valid anchor element with appDir', function () {
+    const report = linters.withApp.verify(validAnchorCode, linterConfig, {
+      filename: 'foo.js',
     })
-    it(`valid target="_blank" link element (${version})`, function () {
-      const report = linters[version].withCustomPages.verify(
-        validTargetBlankLinkCode,
-        linterConfigWithCustomDirectory,
-        { filename: 'foo.js' }
-      )
-      assert.deepEqual(report, [])
+    assert.deepEqual(report, [])
+  })
+  it('valid external link element with appDir', function () {
+    const report = linters.withApp.verify(validExternalLinkCode, linterConfig, {
+      filename: 'foo.js',
     })
-    it(`valid public file link element (${version})`, function () {
-      const report = linters[version].withCustomPages.verify(
-        validPublicFile,
-        linterConfigWithCustomDirectory,
-        { filename: 'foo.js' }
-      )
-      assert.deepEqual(report, [])
+    assert.deepEqual(report, [])
+  })
+  it('valid download link element with appDir', function () {
+    const report = linters.withApp.verify(validDownloadLinkCode, linterConfig, {
+      filename: 'foo.js',
     })
-    it(`invalid static route (${version})`, function () {
-      const [report] = linters[version].withCustomPages.verify(
-        invalidStaticCode,
-        linterConfigWithCustomDirectory,
-        { filename: 'foo.js' }
-      )
-      assert.notEqual(report, undefined, 'No lint errors found.')
-      assert.equal(
-        report.message,
-        'Do not use an `<a>` element to navigate to `/`. Use `<Link />` from `next/link` instead. See: https://nextjs.org/docs/messages/no-html-link-for-pages'
-      )
+    assert.deepEqual(report, [])
+  })
+  it('valid target="_blank" link element with appDir', function () {
+    const report = linters.withApp.verify(
+      validTargetBlankLinkCode,
+      linterConfig,
+      { filename: 'foo.js' }
+    )
+    assert.deepEqual(report, [])
+  })
+  it('valid public file link element with appDir', function () {
+    const report = linters.withApp.verify(validPublicFile, linterConfig, {
+      filename: 'foo.js',
     })
-    it(`invalid dynamic route (${version})`, function () {
-      const [report] = linters[version].withCustomPages.verify(
-        invalidDynamicCode,
-        linterConfigWithCustomDirectory,
-        { filename: 'foo.js' }
-      )
-      assert.notEqual(report, undefined, 'No lint errors found.')
-      assert.equal(
-        report.message,
-        'Do not use an `<a>` element to navigate to `/list/foo/bar/`. Use `<Link />` from `next/link` instead. See: https://nextjs.org/docs/messages/no-html-link-for-pages'
-      )
-      const [secondReport] = linters[version].withCustomPages.verify(
-        secondInvalidDynamicCode,
-        linterConfigWithCustomDirectory,
-        { filename: 'foo.js' }
-      )
-      assert.notEqual(secondReport, undefined, 'No lint errors found.')
-      assert.equal(
-        secondReport.message,
-        'Do not use an `<a>` element to navigate to `/list/foo/`. Use `<Link />` from `next/link` instead. See: https://nextjs.org/docs/messages/no-html-link-for-pages'
-      )
-      const [thirdReport] = linters[version].withCustomPages.verify(
-        thirdInvalidDynamicCode,
-        linterConfigWithCustomDirectory,
-        { filename: 'foo.js' }
-      )
-      assert.notEqual(thirdReport, undefined, 'No lint errors found.')
-      assert.equal(
-        thirdReport.message,
-        'Do not use an `<a>` element to navigate to `/list/lorem-ipsum/`. Use `<Link />` from `next/link` instead. See: https://nextjs.org/docs/messages/no-html-link-for-pages'
-      )
+    assert.deepEqual(report, [])
+  })
+  it('invalid static route with appDir', function () {
+    const [report] = linters.withApp.verify(invalidStaticCode, linterConfig, {
+      filename: 'foo.js',
     })
-    it(`valid link element with appDir (${version})`, function () {
-      const report = linters[version].withApp.verify(validCode, linterConfig, {
-        filename: 'foo.js',
-      })
-      assert.deepEqual(report, [])
+    assert.notEqual(report, undefined, 'No lint errors found.')
+    assert.equal(
+      report.message,
+      'Do not use an `<a>` element to navigate to `/`. Use `<Link />` from `next/link` instead. See: https://nextjs.org/docs/messages/no-html-link-for-pages'
+    )
+  })
+  it('invalid dynamic route with appDir', function () {
+    const [report] = linters.withApp.verify(invalidDynamicCode, linterConfig, {
+      filename: 'foo.js',
     })
-    it(`valid link element with multiple directories with appDir (${version})`, function () {
-      const report = linters[version].withApp.verify(validCode, linterConfig, {
-        filename: 'foo.js',
-      })
-      assert.deepEqual(report, [])
-    })
-    it(`valid anchor element with appDir (${version})`, function () {
-      const report = linters[version].withApp.verify(
-        validAnchorCode,
-        linterConfig,
-        { filename: 'foo.js' }
-      )
-      assert.deepEqual(report, [])
-    })
-    it(`valid external link element with appDir (${version})`, function () {
-      const report = linters[version].withApp.verify(
-        validExternalLinkCode,
-        linterConfig,
-        { filename: 'foo.js' }
-      )
-      assert.deepEqual(report, [])
-    })
-    it(`valid download link element with appDir (${version})`, function () {
-      const report = linters[version].withApp.verify(
-        validDownloadLinkCode,
-        linterConfig,
-        { filename: 'foo.js' }
-      )
-      assert.deepEqual(report, [])
-    })
-    it(`valid target="_blank" link element with appDir (${version})`, function () {
-      const report = linters[version].withApp.verify(
-        validTargetBlankLinkCode,
-        linterConfig,
-        { filename: 'foo.js' }
-      )
-      assert.deepEqual(report, [])
-    })
-    it(`valid public file link element with appDir (${version})`, function () {
-      const report = linters[version].withApp.verify(
-        validPublicFile,
-        linterConfig,
-        { filename: 'foo.js' }
-      )
-      assert.deepEqual(report, [])
-    })
-    it(`invalid static route with appDir (${version})`, function () {
-      const [report] = linters[version].withApp.verify(
-        invalidStaticCode,
-        linterConfig,
-        { filename: 'foo.js' }
-      )
-      assert.notEqual(report, undefined, 'No lint errors found.')
-      assert.equal(
-        report.message,
-        'Do not use an `<a>` element to navigate to `/`. Use `<Link />` from `next/link` instead. See: https://nextjs.org/docs/messages/no-html-link-for-pages'
-      )
-    })
-    it(`invalid dynamic route with appDir (${version})`, function () {
-      const [report] = linters[version].withApp.verify(
-        invalidDynamicCode,
-        linterConfig,
-        { filename: 'foo.js' }
-      )
-      assert.notEqual(report, undefined, 'No lint errors found.')
-      assert.equal(
-        report.message,
-        'Do not use an `<a>` element to navigate to `/list/foo/bar/`. Use `<Link />` from `next/link` instead. See: https://nextjs.org/docs/messages/no-html-link-for-pages'
-      )
-      const [secondReport] = linters[version].withApp.verify(
-        secondInvalidDynamicCode,
-        linterConfig,
-        { filename: 'foo.js' }
-      )
-      assert.notEqual(secondReport, undefined, 'No lint errors found.')
-      assert.equal(
-        secondReport.message,
-        'Do not use an `<a>` element to navigate to `/list/foo/`. Use `<Link />` from `next/link` instead. See: https://nextjs.org/docs/messages/no-html-link-for-pages'
-      )
-      const [thirdReport] = linters[version].withApp.verify(
-        thirdInvalidDynamicCode,
-        linterConfig,
-        { filename: 'foo.js' }
-      )
-      assert.notEqual(thirdReport, undefined, 'No lint errors found.')
-      assert.equal(
-        thirdReport.message,
-        'Do not use an `<a>` element to navigate to `/list/lorem-ipsum/`. Use `<Link />` from `next/link` instead. See: https://nextjs.org/docs/messages/no-html-link-for-pages'
-      )
-    })
-    it(`valid intercepted route with appDir (${version})`, function () {
-      const report = linters[version].withApp.verify(
-        validInterceptedRouteCode,
-        linterConfig,
-        { filename: 'foo.js' }
-      )
-      assert.deepEqual(report, [])
-    })
-    it(`invalid intercepted route with appDir (${version})`, function () {
-      const [report] = linters[version].withApp.verify(
-        invalidInterceptedRouteCode,
-        linterConfig,
-        { filename: 'foo.js' }
-      )
-      assert.notEqual(report, undefined, 'No lint errors found.')
-      assert.equal(
-        report.message,
-        'Do not use an `<a>` element to navigate to `/photo/1/`. Use `<Link />` from `next/link` instead. See: https://nextjs.org/docs/messages/no-html-link-for-pages'
-      )
-    })
-  }
+    assert.notEqual(report, undefined, 'No lint errors found.')
+    assert.equal(
+      report.message,
+      'Do not use an `<a>` element to navigate to `/list/foo/bar/`. Use `<Link />` from `next/link` instead. See: https://nextjs.org/docs/messages/no-html-link-for-pages'
+    )
+    const [secondReport] = linters.withApp.verify(
+      secondInvalidDynamicCode,
+      linterConfig,
+      { filename: 'foo.js' }
+    )
+    assert.notEqual(secondReport, undefined, 'No lint errors found.')
+    assert.equal(
+      secondReport.message,
+      'Do not use an `<a>` element to navigate to `/list/foo/`. Use `<Link />` from `next/link` instead. See: https://nextjs.org/docs/messages/no-html-link-for-pages'
+    )
+    const [thirdReport] = linters.withApp.verify(
+      thirdInvalidDynamicCode,
+      linterConfig,
+      { filename: 'foo.js' }
+    )
+    assert.notEqual(thirdReport, undefined, 'No lint errors found.')
+    assert.equal(
+      thirdReport.message,
+      'Do not use an `<a>` element to navigate to `/list/lorem-ipsum/`. Use `<Link />` from `next/link` instead. See: https://nextjs.org/docs/messages/no-html-link-for-pages'
+    )
+  })
+  it('valid intercepted route with appDir', function () {
+    const report = linters.withApp.verify(
+      validInterceptedRouteCode,
+      linterConfig,
+      { filename: 'foo.js' }
+    )
+    assert.deepEqual(report, [])
+  })
+  it('invalid intercepted route with appDir', function () {
+    const [report] = linters.withApp.verify(
+      invalidInterceptedRouteCode,
+      linterConfig,
+      { filename: 'foo.js' }
+    )
+    assert.notEqual(report, undefined, 'No lint errors found.')
+    assert.equal(
+      report.message,
+      'Do not use an `<a>` element to navigate to `/photo/1/`. Use `<Link />` from `next/link` instead. See: https://nextjs.org/docs/messages/no-html-link-for-pages'
+    )
+  })
 })

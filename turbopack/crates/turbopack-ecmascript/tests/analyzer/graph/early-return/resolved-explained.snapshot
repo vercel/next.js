@@ -1,27 +1,71 @@
-a = (...) => (undefined | FreeVar(undefined))
+a = (...) => undefined
 
-b = (...) => (undefined | FreeVar(undefined))
+b = (...) => undefined
 
-c = (...) => (undefined | FreeVar(undefined))
+c = (...) => undefined
 
-d = (...) => (undefined | FreeVar(undefined))
+condition#28 = ???*0*
+- *0* arguments[0]
+  ⚠️  function calls are not analyzed yet
 
-e = (...) => (undefined | FreeVar(undefined))
+condition#29 = ???*0*
+- *0* arguments[0]
+  ⚠️  function calls are not analyzed yet
 
-f = (...) => (undefined | FreeVar(undefined))
+condition#32 = ???*0*
+- *0* arguments[0]
+  ⚠️  function calls are not analyzed yet
 
-g = (...) => (undefined | FreeVar(undefined))
+condition#33 = ???*0*
+- *0* arguments[0]
+  ⚠️  function calls are not analyzed yet
 
-h = (...) => (undefined | FreeVar(undefined))
+condition#34 = ???*0*
+- *0* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+condition#35 = ???*0*
+- *0* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+condition#37 = ???*0*
+- *0* arguments[0]
+  ⚠️  function calls are not analyzed yet
+
+conditionalThrow = (...) => "value"
+
+d = (...) => undefined
+
+e = (...) => undefined
+
+emptyReturn = (...) => undefined
+
+explicitUndefined = (...) => undefined
+
+f = (...) => undefined
+
+fallthrough = (...) => undefined
+
+g = (...) => undefined
+
+h = (...) => undefined
 
 i = (...) => (FreeVar(i1)() | FreeVar(i2)())
+
+inner = (...) => "inner"
 
 j#2 = (...) => (FreeVar(i1)() | FreeVar(i2)())
 
 j#25 = ???*0*
 - *0* arguments[0]
-  ⚠️  function calls are not analysed yet
+  ⚠️  function calls are not analyzed yet
 
 j#26 = ???*0*
 - *0* arguments[0]
-  ⚠️  function calls are not analysed yet
+  ⚠️  function calls are not analyzed yet
+
+nestedThrow = (...) => undefined
+
+returnOrThrow = (...) => "value"
+
+throwOrReturn = (...) => "value"

@@ -1,14 +1,12 @@
-use anyhow::Result;
-use turbo_rcstr::RcStr;
 use turbo_tasks::{ResolvedVc, ValueToString, Vc};
 use turbopack_core::{
-    chunk::ChunkableModuleReference, module::Module, reference::ModuleReference,
-    resolve::ModuleResolveResult,
+    chunk::ChunkingType, module::Module, reference::ModuleReference, resolve::ModuleResolveResult,
 };
 
 /// A reference to an internal CSS asset.
 #[turbo_tasks::value]
-#[derive(Hash, Debug)]
+#[derive(Hash, Debug, ValueToString)]
+#[value_to_string("internal css {}", self.module.ident())]
 pub struct InternalCssAssetReference {
     module: ResolvedVc<Box<dyn Module>>,
 }
@@ -24,21 +22,15 @@ impl InternalCssAssetReference {
 
 #[turbo_tasks::value_impl]
 impl ModuleReference for InternalCssAssetReference {
-    #[turbo_tasks::function]
+    #[turbo_tasks::plain_function]
     fn resolve_reference(&self) -> Vc<ModuleResolveResult> {
         *ModuleResolveResult::module(self.module)
     }
-}
 
-#[turbo_tasks::value_impl]
-impl ValueToString for InternalCssAssetReference {
-    #[turbo_tasks::function]
-    async fn to_string(&self) -> Result<Vc<RcStr>> {
-        Ok(Vc::cell(
-            format!("internal css {}", self.module.ident().to_string().await?).into(),
-        ))
+    fn chunking_type(&self) -> Option<ChunkingType> {
+        Some(ChunkingType::Parallel {
+            inherit_async: false,
+            hoisted: false,
+        })
     }
 }
-
-#[turbo_tasks::value_impl]
-impl ChunkableModuleReference for InternalCssAssetReference {}

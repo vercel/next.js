@@ -1,5 +1,6 @@
-import { webpack } from 'next/dist/compiled/webpack/webpack'
+import type { webpack } from 'next/dist/compiled/webpack/webpack'
 import type { Span } from '../trace'
+import getWebpackBundler from '../shared/lib/get-webpack-bundler'
 
 export type CompilerResult = {
   errors: webpack.StatsError[]
@@ -51,7 +52,8 @@ export function runCompiler(
   ]
 > {
   return new Promise((resolve, reject) => {
-    const compiler = webpack(config)
+    const compiler = getWebpackBundler()(config)
+
     // Ensure we use the previous inputFileSystem
     if (inputFileSystem) {
       compiler.inputFileSystem = inputFileSystem
@@ -69,6 +71,8 @@ export function runCompiler(
             if (reason) {
               return resolve([
                 {
+                  // TODO(as-any): pre-existing cast, not yet reviewed
+                  // eslint-disable-next-line @next/internal/no-as-any
                   errors: [{ message: reason, details: (err as any).details }],
                   warnings: [],
                   stats,

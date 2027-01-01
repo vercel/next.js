@@ -1,59 +1,173 @@
 import { join } from 'path'
-import { NextInstance, createNext, FileRef } from 'e2e-utils'
+import type { ChildProcess } from 'child_process'
+import { NextInstance, FileRef, nextTestSetup } from 'e2e-utils'
 import {
   fetchViaHTTP,
   findPort,
   initNextServerScript,
   killApp,
-  launchApp,
-  nextBuild,
-  nextStart,
+  retry,
   waitFor,
 } from 'next-test-utils'
 import fs from 'fs-extra'
 import glob from 'glob'
+import stripAnsi from 'strip-ansi'
 import { LONG_RUNNING_MS } from './src/pages/api/long-running'
 import { once } from 'events'
 
+const LOCAL_PORT_REGEX = /- Local:\s+https?:\/\/(?:\[[^\]]+\]|[^:\s]+):(\d+)/
+
+// This suite drives server shutdown and asserts on connection refusal.
+const fetchViaHTTPClose = (
+  appPort: string | number,
+  pathname: string
+): Promise<Response> =>
+  fetchViaHTTP(appPort, pathname, undefined, {
+    headers: { connection: 'close' },
+  })
+
 const appDir = join(__dirname, './src')
-let appPort
-let app: Awaited<ReturnType<typeof launchApp>>
+let appPort: number
+let app: ChildProcess
+let currentExit: Promise<any> | undefined
 
 function assertDefined<T>(value: T | void): asserts value is T {
   expect(value).toBeDefined()
 }
 
+async function launchChildServer(
+  next: NextInstance,
+  args: string[],
+  readyPattern: RegExp = /✓ Ready|Ready in/i
+): Promise<{ child: ChildProcess; port: number; exit: Promise<any> }> {
+  let child!: ChildProcess
+  let output = ''
+  let parsedPort: number | undefined
+  let readyMatched = false
+  let settled = false
+  let resolveReady!: () => void
+  let rejectReady!: (err: Error) => void
+
+  const readyPromise = new Promise<void>((resolve, reject) => {
+    resolveReady = () => {
+      if (!settled) {
+        settled = true
+        resolve()
+      }
+    }
+    rejectReady = (err: Error) => {
+      if (!settled) {
+        settled = true
+        reject(err)
+      }
+    }
+  })
+
+  const checkOutput = (msg: string) => {
+    output += stripAnsi(msg)
+    if (parsedPort === undefined) {
+      const m = output.match(LOCAL_PORT_REGEX)
+      if (m) parsedPort = Number(m[1])
+    }
+    if (!readyMatched && readyPattern.test(output)) {
+      readyMatched = true
+    }
+    if (readyMatched && parsedPort !== undefined) {
+      resolveReady()
+    }
+  }
+
+  const exit = next
+    .runCommand(args, {
+      onStdout: checkOutput,
+      onStderr: checkOutput,
+      instance: (p) => {
+        child = p
+      },
+    })
+    .then(
+      (res) => {
+        if (!settled) {
+          rejectReady(
+            new Error(
+              `Child server exited before becoming ready (code=${res.code}, signal=${res.signal}):\n${output}`
+            )
+          )
+        }
+        return res
+      },
+      (err) => {
+        if (!settled) {
+          rejectReady(err)
+        }
+        throw err
+      }
+    )
+
+  await readyPromise
+  return { child, port: parsedPort!, exit }
+}
+
 describe('Graceful Shutdown', () => {
   describe('development (next dev)', () => {
-    beforeEach(async () => {
-      appPort = await findPort()
-      app = await launchApp(appDir, appPort)
+    const { next } = nextTestSetup({
+      files: appDir,
+      skipStart: true,
     })
-    afterEach(() => killApp(app))
+
+    beforeEach(async () => {
+      const { child, port, exit } = await launchChildServer(next, [
+        'dev',
+        '-p',
+        '0',
+      ])
+      app = child
+      appPort = port
+      currentExit = exit
+    })
+    afterEach(async () => {
+      try {
+        await killApp(app)
+      } catch {}
+      await currentExit?.catch(() => {})
+    })
 
     runTests(true)
   })
-  ;(process.env.TURBOPACK && !process.env.TURBOPACK_BUILD
+  ;(process.env.IS_TURBOPACK_TEST && !process.env.TURBOPACK_BUILD
     ? describe.skip
     : describe)('production (next start)', () => {
+    const { next } = nextTestSetup({
+      files: appDir,
+      skipStart: true,
+    })
+
     beforeAll(async () => {
-      await nextBuild(appDir)
+      await next.build()
     })
     beforeEach(async () => {
-      appPort = await findPort()
-      app = await nextStart(appDir, appPort)
+      const { child, port, exit } = await launchChildServer(next, [
+        'start',
+        '-p',
+        '0',
+      ])
+      app = child
+      appPort = port
+      currentExit = exit
     })
-    afterEach(() => killApp(app))
+    afterEach(async () => {
+      try {
+        await killApp(app)
+      } catch {}
+      await currentExit?.catch(() => {})
+    })
 
     runTests()
   })
-  ;(process.env.TURBOPACK && !process.env.TURBOPACK_BUILD
+  ;(process.env.IS_TURBOPACK_TEST && !process.env.TURBOPACK_BUILD
     ? describe.skip
     : describe)('production (standalone mode)', () => {
-    let next: NextInstance
-    let serverFile
-
-    const projectFiles = {
+    const projectFiles: Record<string, string | FileRef> = {
       'next.config.mjs': `export default { output: 'standalone' }`,
     }
 
@@ -61,15 +175,21 @@ describe('Graceful Shutdown', () => {
       projectFiles[file] = new FileRef(join(appDir, file))
     }
 
-    beforeAll(async () => {
-      next = await createNext({
-        files: projectFiles,
-        dependencies: {
-          swr: 'latest',
-        },
-      })
+    const { next } = nextTestSetup({
+      files: projectFiles,
+      dependencies: {
+        swr: 'latest',
+      },
+      skipStart: true,
+    })
 
-      await next.stop()
+    let serverFile: string
+
+    beforeAll(async () => {
+      const { exitCode } = await next.build()
+      if (exitCode !== 0) {
+        throw new Error(`Failed to build next: ${exitCode}`)
+      }
 
       await fs.move(
         join(next.testDir, '.next/standalone'),
@@ -96,22 +216,33 @@ describe('Graceful Shutdown', () => {
     })
 
     beforeEach(async () => {
-      appPort = await findPort()
-      app = await initNextServerScript(
-        serverFile,
-        /- Local:/,
-        {
-          ...process.env,
-          NEXT_EXIT_TIMEOUT_MS: '10',
-          PORT: appPort.toString(),
+      // Standalone server.js uses `parseInt(process.env.PORT, 10) || 3000`, so
+      // `PORT=0` would fall back to 3000. Pick a free port and retry on
+      // EADDRINUSE if another parallel worker grabs it before bind().
+      await retry(
+        async () => {
+          appPort = await findPort()
+          app = await initNextServerScript(
+            serverFile,
+            /✓ Ready in/,
+            {
+              ...process.env,
+              NEXT_EXIT_TIMEOUT_MS: '10',
+              PORT: appPort.toString(),
+            },
+            /EADDRINUSE/,
+            {
+              cwd: next.testDir,
+              shouldRejectOnError: true,
+            }
+          )
         },
-        undefined,
-        { cwd: next.testDir }
+        10_000,
+        100,
+        'start standalone server on free port'
       )
     })
     afterEach(() => killApp(app))
-
-    afterAll(() => next.destroy())
 
     runTests()
   })
@@ -122,27 +253,22 @@ function runTests(dev = false) {
     it('should shut down child immediately', async () => {
       const appKilledPromise = once(app, 'exit')
 
-      // let the dev server compile the route before running the test
       await expect(
         fetchViaHTTP(appPort, '/api/long-running')
       ).resolves.toBeDefined()
 
       const resPromise = fetchViaHTTP(appPort, '/api/long-running')
 
-      // yield event loop to kick off request before killing the app
       await waitFor(20)
-      process.kill(app.pid, 'SIGTERM')
+      process.kill(app.pid!, 'SIGTERM')
       expect(app.exitCode).toBe(null)
 
-      // `next dev` should kill the child immediately
       let start = Date.now()
       await expect(resPromise).rejects.toThrow()
       expect(Date.now() - start).toBeLessThan(LONG_RUNNING_MS)
 
-      // `next dev` parent process is still running cleanup
       expect(app.exitCode).toBe(null)
 
-      // App finally shuts down
       expect(await appKilledPromise).toEqual([0, null])
       expect(app.exitCode).toBe(0)
     })
@@ -159,82 +285,96 @@ function runTests(dev = false) {
         })
         .catch(() => {})
 
-      // yield event loop to kick off request before killing the app
       await waitFor(20)
-      process.kill(app.pid, 'SIGTERM')
+      process.kill(app.pid!, 'SIGTERM')
       expect(app.exitCode).toBe(null)
 
-      // Long running response should still be running after a bit
       await waitFor(LONG_RUNNING_MS / 2)
       expect(app.exitCode).toBe(null)
       expect(responseResolved).toBe(false)
 
-      // App responds as expected without being interrupted
       const res = await resPromise
       assertDefined(res)
       expect(res.status).toBe(200)
-      expect(await res.json()).toStrictEqual({ hello: 'world' })
+      expect(await res.json()).toEqual({ hello: 'world' })
 
-      // App is still running briefly after response returns
       expect(app.exitCode).toBe(null)
       expect(responseResolved).toBe(true)
 
-      // App finally shuts down
       expect(await appKilledPromise).toEqual([0, null])
       expect(app.exitCode).toBe(0)
     })
 
     describe('should not accept new requests during shutdown cleanup', () => {
-      // TODO: investigate this is constantly failing
-      it.skip('when request is made before shutdown', async () => {
+      it('should finish pending requests but refuse new ones', async () => {
         const appKilledPromise = once(app, 'exit')
 
-        const resPromise = fetchViaHTTP(appPort, '/api/long-running')
+        // Warm-up request so the server has fully booted and registered its
+        // SIGTERM handler before we send the signal.
+        await fetchViaHTTPClose(appPort, '/api/fast')
 
-        // yield event loop to kick off request before killing the app
-        await waitFor(20)
-        process.kill(app.pid, 'SIGTERM')
+        const resPromise = fetchViaHTTPClose(appPort, '/api/long-running')
+
+        await waitFor(100)
+        process.kill(app.pid!, 'SIGTERM')
         expect(app.exitCode).toBe(null)
 
-        // Long running response should still be running after a bit
-        await waitFor(LONG_RUNNING_MS / 2)
-        expect(app.exitCode).toBe(null)
+        await waitForAppToStartRefusingConnections(
+          () => fetchViaHTTPClose(appPort, '/api/fast'),
+          5000
+        )
 
-        // Second request should be rejected
-        await expect(
-          fetchViaHTTP(appPort, '/api/long-running')
-        ).rejects.toThrow()
-
-        // Original request responds as expected without being interrupted
         await expect(resPromise).resolves.toBeDefined()
         const res = await resPromise
         expect(res.status).toBe(200)
-        expect(await res.json()).toStrictEqual({ hello: 'world' })
+        expect(await res.json()).toEqual({ hello: 'world' })
 
-        // App is still running briefly after response returns
-        expect(app.exitCode).toBe(null)
-
-        // App finally shuts down
-        expect(await appKilledPromise).toEqual([0, null])
-        expect(app.exitCode).toBe(0)
+        expect(await appKilledPromise).toEqual([143, null])
+        expect(app.exitCode).toBe(143)
       })
 
-      it('when there is no activity', async () => {
+      it('should stop accepting new requests when shutting down', async () => {
         const appKilledPromise = once(app, 'exit')
 
-        process.kill(app.pid, 'SIGTERM')
+        // Warm-up request to ensure the server has fully booted and registered
+        // its SIGTERM handler before we send the signal. Without this, CI runs
+        // can occasionally race and exit via the default signal disposition
+        // (signal=SIGTERM, code=null) instead of the graceful exit (code=143).
+        await fetchViaHTTPClose(appPort, '/api/fast')
+
+        process.kill(app.pid!, 'SIGTERM')
         expect(app.exitCode).toBe(null)
 
-        // yield event loop to allow server to start the shutdown process
-        await waitFor(20)
-        await expect(
-          fetchViaHTTP(appPort, '/api/long-running')
-        ).rejects.toThrow()
+        await waitForAppToStartRefusingConnections(
+          () => fetchViaHTTPClose(appPort, '/api/fast'),
+          5000
+        )
 
-        // App finally shuts down
-        expect(await appKilledPromise).toEqual([0, null])
-        expect(app.exitCode).toBe(0)
+        expect(await appKilledPromise).toEqual([143, null])
+        expect(app.exitCode).toBe(143)
       })
     })
   }
+}
+
+async function waitForAppToStartRefusingConnections(
+  sendRequest: () => Promise<Response>,
+  maxDuration: number
+) {
+  await retry(
+    async () => {
+      const err = await sendRequest().then(
+        () => {
+          throw new Error('Expected request to be refused')
+        },
+        (e) => e
+      )
+      // Global fetch rejects with `TypeError: fetch failed` and keeps the
+      // socket error on `cause`.
+      expect(err.cause?.code).toBe('ECONNREFUSED')
+    },
+    maxDuration,
+    100,
+    'wait for app to start rejecting connections'
+  )
 }

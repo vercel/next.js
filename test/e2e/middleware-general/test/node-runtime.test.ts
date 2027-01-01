@@ -1,3 +1,7 @@
+import { registerMiddlewareRuntimeTests } from './middleware-runtime-tests'
+
 process.env.TEST_NODE_MIDDLEWARE = 'true'
 
-require('./index.test')
+describe('Middleware Runtime', () => {
+  registerMiddlewareRuntimeTests({ i18n: true })
+})

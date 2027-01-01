@@ -1,57 +1,202 @@
-use anyhow::Result;
+use anyhow::{Context, Result, bail};
+use smallvec::SmallVec;
 use tracing::Instrument;
-use turbo_rcstr::RcStr;
+use turbo_rcstr::{RcStr, rcstr};
 use turbo_tasks::{
-    FxIndexMap, ResolvedVc, TryFlatJoinIterExt, TryJoinIterExt, Value, ValueToString, Vc,
+    FxIndexMap, FxIndexSet, OrderedAutoMap, ResolvedVc, TryFlatJoinIterExt, TryJoinIterExt,
+    ValueToString, ValueToStringRef, Vc,
 };
 use turbopack_core::{
-    chunk::{availability_info::AvailabilityInfo, ChunkingContext},
+    chunk::{ChunkGroupResult, ChunkingContext, availability_info::AvailabilityInfo},
+    ident::AssetIdent,
     module::Module,
-    module_graph::{chunk_group_info::ChunkGroup, ModuleGraph},
-    output::OutputAssets,
+    module_graph::{
+        ModuleGraph,
+        chunk_group_info::{ChunkGroupInfo, ChunkGroupKey, ChunkGroupKind},
+        module_batch::ChunkableModuleOrBatch,
+    },
+    output::{OutputAsset, OutputAssets, OutputAssetsWithReferenced},
 };
+use turbopack_ecmascript::async_chunk::proxy::activation_key_from_chunk_path;
 
 use crate::{
     next_client_reference::{
-        ecmascript_client_reference::ecmascript_client_reference_module::{
-            ECMASCRIPT_CLIENT_REFERENCE_MERGE_TAG_CLIENT, ECMASCRIPT_CLIENT_REFERENCE_MERGE_TAG_SSR,
-        },
+        CLIENT_MERGE_TAG, ClientReference, ClientReferenceType, RSC_MERGE_TAG, SSR_MERGE_TAG,
         visit_client_reference::ClientReferenceGraphResult,
-        ClientReferenceType,
     },
     next_server_component::server_component_module::NextServerComponentModule,
 };
 
-#[turbo_tasks::function]
-pub fn client_modules_modifier() -> Vc<RcStr> {
-    Vc::cell("client modules".into())
+fn is_isolated_merged_group_for_parent(
+    kind: &ChunkGroupKind,
+    parent_indices: &FxIndexSet<u32>,
+    merge_tag: &RcStr,
+) -> bool {
+    matches!(
+        kind,
+        ChunkGroupKind::IsolatedMerged {
+            parent,
+            merge_tag: group_merge_tag,
+        } if group_merge_tag == merge_tag && parent_indices.contains(&(*parent as u32))
+    )
 }
 
-#[turbo_tasks::function]
-pub fn ssr_modules_modifier() -> Vc<RcStr> {
-    Vc::cell("ssr modules".into())
+/// A client reference, the module it is reached from, and the server component that owns it (if
+/// any).
+#[derive(Clone, Copy)]
+struct ClientReferenceWithContext {
+    /// The module that is chunked for this client reference.
+    entry_module: ResolvedVc<Box<dyn Module>>,
+    /// The module the client reference is reached from.
+    source_module: ResolvedVc<Box<dyn Module>>,
+    /// The server component this client reference belongs to, if it belongs to one. Framework
+    /// references do not.
+    server_component: Option<ResolvedVc<Box<dyn Module>>>,
+}
+
+/// Returns the keys of the graph-derived isolated merged groups (tagged `merge_tag`) that chunk
+/// `references`. Chunking looks the groups up by key, so their entries come from the graph.
+async fn derived_isolated_merged_groups(
+    chunk_group_info: Vc<ChunkGroupInfo>,
+    references: &[ClientReferenceWithContext],
+    merge_tag: &RcStr,
+) -> Result<SmallVec<[ChunkGroupKey; 1]>> {
+    let mut groups = FxIndexMap::default();
+
+    for &ClientReferenceWithContext {
+        entry_module,
+        source_module,
+        server_component,
+    } in references
+    {
+        let source_groups = chunk_group_info
+            .get_chunk_groups_for_module(*source_module)
+            .await?;
+        let source_indices = source_groups
+            .iter()
+            .map(|group| group.index)
+            .collect::<FxIndexSet<_>>();
+        let parent_indices = if let Some(server_component) = server_component {
+            let groups = chunk_group_info
+                .get_chunk_groups_for_module(*server_component)
+                .await?;
+            let [group] = groups.as_slice() else {
+                bail!(
+                    "expected exactly one chunk group for server component {}, found {}",
+                    server_component.ident().to_string().await?,
+                    groups.len(),
+                );
+            };
+            let server_component_index = group.index;
+            let mut indices = FxIndexSet::default();
+            if source_indices.contains(&server_component_index) {
+                indices.insert(server_component_index);
+            }
+            // A reference may be imported both directly and through async chunks inside its server
+            // component.
+            // Follow async importer ancestry, not every group containing the shared proxy:
+            // unrelated pages' merged groups can also contain other client entries.
+            for group in source_groups.iter() {
+                if let ChunkGroupKind::Async(module) = &group.kind
+                    && chunk_group_info
+                        .get_async_loader_ancestor_chunk_groups(**module)
+                        .await?
+                        .contains(&server_component_index)
+                {
+                    indices.insert(group.index);
+                }
+            }
+            indices
+        } else {
+            // These are the framework-level references, fall back to the source module's groups.
+            source_indices
+        };
+        if parent_indices.is_empty() {
+            let error = anyhow::anyhow!("source chunk groups have no eligible parent");
+            // ast-grep-ignore: no-context-format
+            return Err(error.context(format!(
+                "could not select graph-derived isolated merged groups for {}",
+                entry_module.ident().to_string().await?,
+            )));
+        }
+
+        let mut found = false;
+        for group in chunk_group_info
+            .get_chunk_groups_for_module(*entry_module)
+            .await?
+            .iter()
+        {
+            if is_isolated_merged_group_for_parent(&group.kind, &parent_indices, merge_tag) {
+                found = true;
+                if !groups.contains_key(&group.index) {
+                    let key = group
+                        .kind
+                        .key()
+                        .context("isolated merged chunk groups always have a key")?;
+                    groups.insert(group.index, key);
+                }
+            }
+        }
+        if !found {
+            bail!(
+                "could not find a graph-derived isolated merged group for {}",
+                entry_module.ident().to_string().await?,
+            );
+        }
+    }
+
+    Ok(groups.into_values().collect())
+}
+
+fn client_references_by_server_component(
+    app_client_references: &ClientReferenceGraphResult,
+) -> FxIndexMap<ResolvedVc<NextServerComponentModule>, Vec<ClientReference>> {
+    let mut client_references_by_server_component: FxIndexMap<_, Vec<_>> = FxIndexMap::default();
+    let mut framework_references = Vec::new();
+    for &server_component in &app_client_references.server_component_entries {
+        client_references_by_server_component
+            .entry(server_component)
+            .or_default();
+    }
+    for client_reference in &app_client_references.client_references {
+        if let Some(server_component) = client_reference.server_component {
+            client_references_by_server_component
+                .entry(server_component)
+                .or_default()
+                .push(*client_reference);
+        } else {
+            framework_references.push(*client_reference);
+        }
+    }
+    // Framework components need to go into first layout segment.
+    if let Some((_, list)) = client_references_by_server_component.first_mut() {
+        list.extend(framework_references);
+    }
+    client_references_by_server_component
 }
 
 #[turbo_tasks::value]
 pub struct ClientReferencesChunks {
     pub client_component_client_chunks:
-        FxIndexMap<ClientReferenceType, (ResolvedVc<OutputAssets>, AvailabilityInfo)>,
+        OrderedAutoMap<ClientReferenceType, ResolvedVc<ChunkGroupResult>>,
     pub client_component_ssr_chunks:
-        FxIndexMap<ClientReferenceType, (ResolvedVc<OutputAssets>, AvailabilityInfo)>,
-    pub layout_segment_client_chunks:
-        FxIndexMap<ResolvedVc<NextServerComponentModule>, ResolvedVc<OutputAssets>>,
+        OrderedAutoMap<ClientReferenceType, ResolvedVc<OutputAssetsWithReferenced>>,
+    pub layout_segment_client_chunks: OrderedAutoMap<
+        ResolvedVc<NextServerComponentModule>,
+        ResolvedVc<OutputAssetsWithReferenced>,
+    >,
 }
 
 /// Computes all client references chunks.
 ///
-/// This returns a map from client reference type to the chunks that reference
+/// This returns a map from client reference type to the chunks that the reference
 /// type needs to load.
 #[turbo_tasks::function]
 pub async fn get_app_client_references_chunks(
     app_client_references: Vc<ClientReferenceGraphResult>,
     module_graph: Vc<ModuleGraph>,
     client_chunking_context: Vc<Box<dyn ChunkingContext>>,
-    client_availability_info: Value<AvailabilityInfo>,
+    client_availability_info: AvailabilityInfo,
     ssr_chunking_context: Option<Vc<Box<dyn ChunkingContext>>>,
 ) -> Result<Vc<ClientReferencesChunks>> {
     async move {
@@ -64,10 +209,9 @@ pub async fn get_app_client_references_chunks(
             //     .client_references
             //     .iter()
             //     .map(|client_reference| async move {
-            //         let client_reference_ty = client_reference.ty();
             //         Ok((
-            //             client_reference_ty,
-            //             match client_reference_ty {
+            //             client_reference.ty,
+            //             match client_reference.ty {
             //                 ClientReferenceType::EcmascriptClientReference(
             //                     ecmascript_client_reference,
             //                 ) => {
@@ -142,72 +286,59 @@ pub async fn get_app_client_references_chunks(
             //             ssr_chunks.map(|ssr_chunks| (client_reference_ty, ssr_chunks))
             //         })
             //         .collect(),
-            //     layout_segment_client_chunks: FxIndexMap::default(),
+            //     layout_segment_client_chunks: OrderedAutoMap::default(),
             // }
             // .cell())
         } else {
-            let mut client_references_by_server_component: FxIndexMap<_, Vec<_>> =
-                FxIndexMap::default();
-            let mut framework_reference_types = Vec::new();
-            for &server_component in app_client_references.server_component_entries.iter() {
-                client_references_by_server_component
-                    .entry(server_component)
-                    .or_default();
-            }
-            for client_reference in app_client_references.client_references.iter() {
-                if let Some(server_component) = client_reference.server_component() {
-                    client_references_by_server_component
-                        .entry(server_component)
-                        .or_default()
-                        .push(client_reference.ty());
-                } else {
-                    framework_reference_types.push(client_reference.ty());
-                }
-            }
-            // Framework components need to go into first layout segment
-            if let Some((_, list)) = client_references_by_server_component.first_mut() {
-                list.extend(framework_reference_types);
-            }
+            let client_references_by_server_component =
+                client_references_by_server_component(&app_client_references);
 
             let chunk_group_info = module_graph.chunk_group_info();
 
-            let mut current_client_availability_info = client_availability_info.into_value();
-            let mut current_client_chunks = OutputAssets::empty().to_resolved().await?;
-            let mut current_ssr_availability_info = AvailabilityInfo::Root;
-            let mut current_ssr_chunks = OutputAssets::empty().to_resolved().await?;
+            let mut current_client_chunk_group = ChunkGroupResult {
+                assets: ResolvedVc::cell(vec![]),
+                referenced_assets: ResolvedVc::cell(vec![]),
+                references: ResolvedVc::cell(vec![]),
+                availability_info: client_availability_info,
+                chunk_group_bootstrap_params: None,
+                async_loader_availability: vec![],
+            }
+            .resolved_cell();
+            let mut current_ssr_chunk_group = ChunkGroupResult::empty_resolved();
 
-            let mut layout_segment_client_chunks = FxIndexMap::default();
-            let mut client_component_ssr_chunks = FxIndexMap::default();
-            let mut client_component_client_chunks = FxIndexMap::default();
+            let mut layout_segment_client_chunks = OrderedAutoMap::default();
+            let mut client_component_ssr_chunks = OrderedAutoMap::default();
+            let mut client_component_client_chunks = OrderedAutoMap::default();
 
-            for (server_component, client_reference_types) in
+            for (server_component, client_references) in
                 client_references_by_server_component.into_iter()
             {
-                let parent_chunk_group = *chunk_group_info
-                    .get_index_of(ChunkGroup::Shared(ResolvedVc::upcast(
-                        server_component.await?.module,
-                    )))
-                    .await?;
+                let base_ident = server_component.ident().owned().await?;
 
-                let base_ident = server_component.ident();
+                let server_path = server_component.server_path().owned().await?;
+                let is_layout = server_path.file_stem() == Some("layout");
+                let server_component_path = server_path.to_string_ref().await?;
 
-                let server_path = server_component.server_path();
-                let is_layout = server_path.file_stem().await?.as_deref() == Some("layout");
-                let server_component_path = server_path.to_string().await?;
-
-                let ssr_modules = client_reference_types
+                let ssr_modules = client_references
                     .iter()
-                    .map(|client_reference_ty| async move {
-                        Ok(match client_reference_ty {
+                    .map(async |client_reference| {
+                        let parent_module = client_reference.parent_module;
+                        Ok(match client_reference.ty {
                             ClientReferenceType::EcmascriptClientReference(
                                 ecmascript_client_reference,
                             ) => {
                                 let ecmascript_client_reference_ref =
                                     ecmascript_client_reference.await?;
 
-                                Some(ResolvedVc::upcast(
-                                    ecmascript_client_reference_ref.ssr_module,
-                                ))
+                                Some(ClientReferenceWithContext {
+                                    entry_module: ResolvedVc::upcast(
+                                        ecmascript_client_reference_ref.ssr_module,
+                                    ),
+                                    source_module: parent_module,
+                                    server_component: client_reference
+                                        .server_component
+                                        .map(ResolvedVc::upcast),
+                                })
                             }
                             _ => None,
                         })
@@ -215,111 +346,150 @@ pub async fn get_app_client_references_chunks(
                     .try_flat_join()
                     .await?;
 
-                let ssr_chunk_group = if !ssr_modules.is_empty() {
-                    ssr_chunking_context.map(|ssr_chunking_context| {
-                        let _span = tracing::info_span!(
-                            "server side rendering",
-                            layout_segment = display(&server_component_path),
+                let ssr_chunk_group = if !ssr_modules.is_empty()
+                    && let Some(ssr_chunking_context) = ssr_chunking_context
+                {
+                    async {
+                        let groups = derived_isolated_merged_groups(
+                            chunk_group_info,
+                            &ssr_modules,
+                            &SSR_MERGE_TAG,
                         )
-                        .entered();
-
-                        ssr_chunking_context.chunk_group(
-                            base_ident.with_modifier(ssr_modules_modifier()),
-                            ChunkGroup::IsolatedMerged {
-                                parent: parent_chunk_group,
-                                merge_tag: ECMASCRIPT_CLIENT_REFERENCE_MERGE_TAG_SSR.clone(),
-                                entries: ssr_modules,
-                            },
-                            module_graph,
-                            Value::new(current_ssr_availability_info),
-                        )
-                    })
+                        .await?;
+                        // All groups of the segment are chunked together, by a single task.
+                        anyhow::Ok(if groups.is_empty() {
+                            None
+                        } else {
+                            Some(
+                                ssr_chunking_context
+                                    .chunk_group(
+                                        base_ident
+                                            .clone()
+                                            .with_modifier(rcstr!("ssr modules"))
+                                            .into_vc(),
+                                        groups,
+                                        module_graph,
+                                        current_ssr_chunk_group.await?.availability_info,
+                                    )
+                                    .to_resolved()
+                                    .await?,
+                            )
+                        })
+                    }
+                    .instrument(tracing::info_span!(
+                        "server side rendering",
+                        layout_segment = display(&server_component_path),
+                    ))
+                    .await?
                 } else {
                     None
                 };
 
-                let client_modules = client_reference_types
+                let client_modules = client_references
                     .iter()
-                    .map(|client_reference_ty| async move {
-                        Ok(match client_reference_ty {
-                            ClientReferenceType::EcmascriptClientReference(
-                                ecmascript_client_reference,
-                            ) => {
-                                ResolvedVc::upcast(ecmascript_client_reference.await?.client_module)
-                            }
-                            ClientReferenceType::CssClientReference(css_client_reference) => {
-                                ResolvedVc::upcast(*css_client_reference)
-                            }
+                    .map(async |client_reference| {
+                        let parent_module = client_reference.parent_module;
+                        Ok(ClientReferenceWithContext {
+                            entry_module: match client_reference.ty {
+                                ClientReferenceType::EcmascriptClientReference(
+                                    ecmascript_client_reference,
+                                ) => ResolvedVc::upcast(
+                                    ecmascript_client_reference.await?.client_module,
+                                ),
+                                ClientReferenceType::CssClientReference(css_client_reference) => {
+                                    ResolvedVc::upcast(css_client_reference)
+                                }
+                            },
+                            source_module: parent_module,
+                            server_component: client_reference
+                                .server_component
+                                .map(ResolvedVc::upcast),
                         })
                     })
                     .try_join()
                     .await?;
                 let client_chunk_group = if !client_modules.is_empty() {
-                    let _span = tracing::info_span!(
+                    async {
+                        let groups = derived_isolated_merged_groups(
+                            chunk_group_info,
+                            &client_modules,
+                            &CLIENT_MERGE_TAG,
+                        )
+                        .await?;
+                        // All groups of the segment are chunked together, by a single task.
+                        anyhow::Ok(if groups.is_empty() {
+                            None
+                        } else {
+                            Some(
+                                client_chunking_context
+                                    .chunk_group(
+                                        base_ident
+                                            .clone()
+                                            .with_modifier(rcstr!("client modules"))
+                                            .into_vc(),
+                                        groups,
+                                        module_graph,
+                                        current_client_chunk_group.await?.availability_info,
+                                    )
+                                    .to_resolved()
+                                    .await?,
+                            )
+                        })
+                    }
+                    .instrument(tracing::info_span!(
                         "client side rendering",
                         layout_segment = display(&server_component_path),
-                    )
-                    .entered();
-
-                    Some(client_chunking_context.chunk_group(
-                        base_ident.with_modifier(client_modules_modifier()),
-                        ChunkGroup::IsolatedMerged {
-                            parent: parent_chunk_group,
-                            merge_tag: ECMASCRIPT_CLIENT_REFERENCE_MERGE_TAG_CLIENT.clone(),
-                            entries: client_modules,
-                        },
-                        module_graph,
-                        Value::new(current_client_availability_info),
                     ))
+                    .await?
                 } else {
                     None
                 };
 
                 if let Some(client_chunk_group) = client_chunk_group {
-                    let client_chunk_group = client_chunk_group.await?;
-
-                    let client_chunks =
-                        current_client_chunks.concatenate(*client_chunk_group.assets);
-                    let client_chunks = client_chunks.to_resolved().await?;
+                    let client_chunk_group = current_client_chunk_group
+                        .concatenate(*client_chunk_group)
+                        .to_resolved()
+                        .await?;
 
                     if is_layout {
-                        current_client_availability_info = client_chunk_group.availability_info;
-                        current_client_chunks = client_chunks;
+                        current_client_chunk_group = client_chunk_group;
                     }
 
-                    layout_segment_client_chunks.insert(server_component, client_chunks);
+                    let assets = client_chunk_group
+                        .output_assets_with_referenced()
+                        .to_resolved()
+                        .await?;
+                    layout_segment_client_chunks.insert(server_component, assets);
 
-                    for &client_reference_ty in client_reference_types.iter() {
+                    for client_reference in &client_references {
                         if let ClientReferenceType::EcmascriptClientReference(_) =
-                            client_reference_ty
+                            client_reference.ty
                         {
-                            client_component_client_chunks.insert(
-                                client_reference_ty,
-                                (client_chunks, client_chunk_group.availability_info),
-                            );
+                            client_component_client_chunks
+                                .insert(client_reference.ty, client_chunk_group);
                         }
                     }
                 }
 
                 if let Some(ssr_chunk_group) = ssr_chunk_group {
-                    let ssr_chunk_group = ssr_chunk_group.await?;
-
-                    let ssr_chunks = current_ssr_chunks.concatenate(*ssr_chunk_group.assets);
-                    let ssr_chunks = ssr_chunks.to_resolved().await?;
+                    let ssr_chunk_group = current_ssr_chunk_group
+                        .concatenate(*ssr_chunk_group)
+                        .to_resolved()
+                        .await?;
 
                     if is_layout {
-                        current_ssr_availability_info = ssr_chunk_group.availability_info;
-                        current_ssr_chunks = ssr_chunks;
+                        current_ssr_chunk_group = ssr_chunk_group;
                     }
 
-                    for &client_reference_ty in client_reference_types.iter() {
+                    let assets = ssr_chunk_group
+                        .output_assets_with_referenced()
+                        .to_resolved()
+                        .await?;
+                    for client_reference in &client_references {
                         if let ClientReferenceType::EcmascriptClientReference(_) =
-                            client_reference_ty
+                            client_reference.ty
                         {
-                            client_component_ssr_chunks.insert(
-                                client_reference_ty,
-                                (ssr_chunks, ssr_chunk_group.availability_info),
-                            );
+                            client_component_ssr_chunks.insert(client_reference.ty, assets);
                         }
                     }
                 }
@@ -335,4 +505,172 @@ pub async fn get_app_client_references_chunks(
     }
     .instrument(tracing::info_span!("process client references"))
     .await
+}
+
+/// Computes the RSC chunks of the client reference proxy modules of a route.
+///
+/// The proxies of the ecmascript client references that are not already available in the RSC entry
+/// chunk group (per `rsc_entry_availability_info`, e.g. those behind a dynamic `import()` or
+/// `next/dynamic`) are chunked together as a single chunk group (using the graph-derived isolated
+/// merged chunk groups tagged `RSC_MERGE_TAG`), seeded with the availability info of the RSC entry
+/// chunk group.
+///
+/// Available proxies are skipped before deriving the groups, not only during chunking: a proxy
+/// that is shared by many pages (e.g. a framework client component) has an RSC merged group per
+/// page, and deriving its groups would chunk the groups of every page for each page.
+///
+/// A consumer that decodes a Flight payload in a server context (with `rscModuleMapping` as the
+/// server consumer manifest), without having rendered the server components that loaded the
+/// proxies (e.g. the dev validation worker, or a `use cache` hit in a process that never ran the
+/// dynamic import that loads a proxy), loads these chunks to be able to require any proxy.
+///
+/// Requires the client reference modules to be created with `rsc_chunk_group: true`.
+#[turbo_tasks::function]
+pub async fn get_app_client_references_rsc_chunks(
+    ident: Vc<AssetIdent>,
+    app_client_references: Vc<ClientReferenceGraphResult>,
+    module_graph: ResolvedVc<ModuleGraph>,
+    rsc_chunking_context: Vc<Box<dyn ChunkingContext>>,
+    rsc_entry_availability_info: AvailabilityInfo,
+) -> Result<Vc<OutputAssetsWithReferenced>> {
+    async move {
+        let app_client_references = app_client_references.await?;
+        let proxy_modules = app_client_references
+            .client_references
+            .iter()
+            .map(async |client_reference| {
+                Ok(match client_reference.ty {
+                    ClientReferenceType::EcmascriptClientReference(ecmascript_client_reference) => {
+                        let is_available = rsc_entry_availability_info
+                            .is_available(
+                                module_graph,
+                                ChunkableModuleOrBatch::Module(ResolvedVc::upcast(
+                                    ecmascript_client_reference,
+                                )),
+                            )
+                            .await?;
+                        (!is_available).then(|| ClientReferenceWithContext {
+                            entry_module: ResolvedVc::upcast(ecmascript_client_reference),
+                            source_module: client_reference.parent_module,
+                            server_component: client_reference
+                                .server_component
+                                .map(ResolvedVc::upcast),
+                        })
+                    }
+                    ClientReferenceType::CssClientReference(_) => None,
+                })
+            })
+            .try_flat_join()
+            .await?;
+        if proxy_modules.is_empty() {
+            return Ok(OutputAssetsWithReferenced::from_assets(
+                OutputAssets::empty(),
+            ));
+        }
+        let groups = derived_isolated_merged_groups(
+            module_graph.chunk_group_info(),
+            &proxy_modules,
+            &RSC_MERGE_TAG,
+        )
+        .await?;
+        if groups.is_empty() {
+            return Ok(OutputAssetsWithReferenced::from_assets(
+                OutputAssets::empty(),
+            ));
+        }
+        let chunk_group = rsc_chunking_context.chunk_group(
+            ident
+                .owned()
+                .await?
+                .with_modifier(rcstr!("client reference proxies"))
+                .into_vc(),
+            groups,
+            *module_graph,
+            rsc_entry_availability_info,
+        );
+        Ok(chunk_group.output_assets_with_referenced())
+    }
+    .instrument(tracing::info_span!("process client reference proxies"))
+    .await
+}
+
+/// Flattens all client-side output assets from `client_references_chunks` so the
+/// page's HMR chunk list can subscribe to updates for chunks built outside the
+/// entry's own module graph (each layout segment's isolated merged client
+/// reference groups are chunked separately from the entry).
+#[turbo_tasks::function]
+pub async fn get_client_references_chunks_for_hmr(
+    client_references_chunks: Vc<ClientReferencesChunks>,
+) -> Result<Vc<OutputAssets>> {
+    let client_references_chunks_ref = client_references_chunks.await?;
+    let mut extras: FxIndexSet<ResolvedVc<Box<dyn OutputAsset>>> = client_references_chunks_ref
+        .layout_segment_client_chunks
+        .values()
+        .map(async |&assets| {
+            let primary = assets.primary_assets().await?;
+            Ok(primary.iter().copied().collect::<Vec<_>>())
+        })
+        .try_flat_join()
+        .await?
+        .into_iter()
+        .collect();
+    for &chunk_group in client_references_chunks_ref
+        .client_component_client_chunks
+        .values()
+    {
+        // Use all_assets() (not primary_assets()) to also follow async loader references
+        // transitively. This ensures that dynamic imports within 'use client' pages are
+        // covered by the page's HMR subscription, not just the page module itself.
+        extras.extend(chunk_group.all_assets().await?.iter().copied());
+    }
+    // The manifest chunk of a lazily compiled import is only loaded once the import is activated,
+    // which changes it, and the import's own chunk list covers its chunks from then on. Listing it
+    // here would send an update to every page with the import when it is activated.
+    let extras = extras
+        .into_iter()
+        .map(async |asset| {
+            Ok(activation_key_from_chunk_path(&asset.path().await?.path)
+                .is_none()
+                .then_some(asset))
+        })
+        .try_flat_join()
+        .await?;
+    // client_component_ssr_chunks are intentionally excluded: they run on the server
+    // (Node.js/Edge), not in the browser, so they don't belong in the client HMR chunk list.
+    Ok(Vc::cell(extras.into_iter().collect()))
+}
+
+#[cfg(test)]
+mod tests {
+    use turbo_tasks::FxIndexSet;
+    use turbopack_core::module_graph::chunk_group_info::ChunkGroupKind;
+
+    use crate::{
+        next_app::app_client_references_chunks::is_isolated_merged_group_for_parent,
+        next_client_reference::{CLIENT_MERGE_TAG, SSR_MERGE_TAG},
+    };
+
+    #[test]
+    fn isolated_merged_groups_must_match_parent_and_tag() {
+        let group = ChunkGroupKind::IsolatedMerged {
+            parent: 7,
+            merge_tag: CLIENT_MERGE_TAG.clone(),
+        };
+
+        assert!(is_isolated_merged_group_for_parent(
+            &group,
+            &FxIndexSet::from_iter([7]),
+            &CLIENT_MERGE_TAG,
+        ));
+        assert!(!is_isolated_merged_group_for_parent(
+            &group,
+            &FxIndexSet::from_iter([8]),
+            &CLIENT_MERGE_TAG,
+        ));
+        assert!(!is_isolated_merged_group_for_parent(
+            &group,
+            &FxIndexSet::from_iter([7]),
+            &SSR_MERGE_TAG,
+        ));
+    }
 }

@@ -1,10 +1,10 @@
 import { check, retry } from 'next-test-utils'
-import { FileRef, nextTestSetup } from 'e2e-utils'
+import { FileRef, nextTestSetup, type Playwright } from 'e2e-utils'
 import path from 'path'
 import { createSandbox } from 'development-sandbox'
 import { outdent } from 'outdent'
 
-async function clickSourceFile(browser: any) {
+async function clickSourceFile(browser: Playwright) {
   await browser.waitForElementByCss(
     '[data-with-open-in-editor-link-source-file]'
   )
@@ -13,15 +13,15 @@ async function clickSourceFile(browser: any) {
     .click()
 }
 
-async function clickImportTraceFiles(browser: any) {
+async function clickImportTraceFiles(browser: Playwright) {
   await browser.waitForElementByCss(
-    '[data-with-open-in-editor-link-import-trace]'
+    '[data-with-open-in-editor-link-import-trace] button'
   )
-  const collapsedFrameworkGroups = await browser.elementsByCss(
-    '[data-with-open-in-editor-link-import-trace]'
+  const editorButtons = await browser.elementsByCss(
+    '[data-with-open-in-editor-link-import-trace] button'
   )
-  for (const collapsedFrameworkButton of collapsedFrameworkGroups) {
-    await collapsedFrameworkButton.click()
+  for (const editorButton of editorButtons) {
+    await editorButton.click()
   }
 }
 
@@ -71,19 +71,25 @@ describe('Error overlay - editor links', () => {
         return Boolean(
           [].slice
             .call(document.querySelectorAll('nextjs-portal'))
-            .find((p) =>
-              p.shadowRoot.querySelector('[data-next-mark-loading="false"]')
-            )
+            .find((p) => {
+              const badge = p.shadowRoot.querySelector('[data-next-badge]')
+              // Check if badge exists and is not showing any loading status
+              return (
+                badge &&
+                (badge.getAttribute('data-status') === 'none' ||
+                  !badge.getAttribute('data-status'))
+              )
+            })
         )
       })
       expect(loaded).toBe(true)
     })
 
-    await session.assertHasRedbox()
+    await session.waitForRedbox()
     await clickSourceFile(browser)
     await check(() => editorRequestsCount, /1/)
   })
-  ;(process.env.TURBOPACK ? describe.skip : describe)(
+  ;(process.env.IS_TURBOPACK_TEST ? describe.skip : describe)(
     'opening links in import traces',
     () => {
       it('should be possible to open import trace files on RSC parse error', async () => {
@@ -122,7 +128,7 @@ describe('Error overlay - editor links', () => {
       `
         )
 
-        await session.assertHasRedbox()
+        await session.waitForRedbox()
         await clickImportTraceFiles(browser)
         await check(() => editorRequestsCount, /4/)
       })
@@ -163,9 +169,12 @@ describe('Error overlay - editor links', () => {
       `
         )
 
-        await session.assertHasRedbox()
+        await session.waitForRedbox()
         await clickImportTraceFiles(browser)
-        await check(() => editorRequestsCount, /3/)
+        await check(
+          () => editorRequestsCount,
+          process.env.NEXT_RSPACK ? /4/ : /3/
+        )
       })
     }
   )

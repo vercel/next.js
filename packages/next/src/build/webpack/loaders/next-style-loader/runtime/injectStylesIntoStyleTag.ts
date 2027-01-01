@@ -1,3 +1,5 @@
+/// <reference types="webpack/module.d.ts" />
+
 const isOldIE = (function isOldIE() {
   let memo: any
 
@@ -30,6 +32,8 @@ const getTargetElement = (function () {
         try {
           // This will throw an exception if access to iframe is blocked
           // due to cross-origin restrictions
+          // TODO(as-any): pre-existing cast, not yet reviewed
+          // eslint-disable-next-line @next/internal/no-as-any
           styleTarget = (styleTarget as any).contentDocument.head
         } catch (e) {
           // istanbul ignore next
@@ -84,7 +88,6 @@ function modulesToDom(list: any, options: any) {
     } else {
       stylesInDom.push({
         identifier: identifier,
-        // eslint-disable-next-line @typescript-eslint/no-use-before-define
         updater: addStyle(obj, options),
         references: 1,
       })
@@ -102,7 +105,6 @@ function insertStyleElement(options: any) {
 
   if (typeof attributes.nonce === 'undefined') {
     const nonce =
-      // eslint-disable-next-line no-undef
       typeof __webpack_nonce__ !== 'undefined' ? __webpack_nonce__ : null
 
     if (nonce) {

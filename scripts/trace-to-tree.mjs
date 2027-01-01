@@ -134,6 +134,9 @@ const formatEvent = (event) => {
     case 'export-page':
       head = `${event.name} ${event.tags.path}  ${formatTimes(event)}`
       break
+    case 'export-page-worker':
+      head = `${event.name} ${event.tags?.page ?? ''}  ${formatTimes(event)}`
+      break
     default:
       if (event.name.startsWith('build-module-')) {
         const { mergedChildren, childrenTimings, packageName } = event

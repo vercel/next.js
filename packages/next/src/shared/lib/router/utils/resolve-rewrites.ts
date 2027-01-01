@@ -6,7 +6,9 @@ import { removeTrailingSlash } from './remove-trailing-slash'
 import { normalizeLocalePath } from '../../i18n/normalize-locale-path'
 import { removeBasePath } from '../../../../client/remove-base-path'
 import { parseRelativeUrl, type ParsedRelativeUrl } from './parse-relative-url'
+import type { ParsedUrl } from './parse-url'
 
+type ParsedAs = ParsedRelativeUrl | ParsedUrl
 export default function resolveRewrites(
   asPath: string,
   pages: string[],
@@ -20,14 +22,14 @@ export default function resolveRewrites(
   locales?: readonly string[]
 ): {
   matchedPage: boolean
-  parsedAs: ParsedRelativeUrl
+  parsedAs: ParsedAs
   asPath: string
   resolvedHref?: string
   externalDest?: boolean
 } {
   let matchedPage = false
   let externalDest = false
-  let parsedAs = parseRelativeUrl(asPath)
+  let parsedAs: ParsedAs = parseRelativeUrl(asPath)
   let fsPathname = removeTrailingSlash(
     normalizeLocalePath(removeBasePath(parsedAs.pathname), locales).pathname
   )
@@ -58,6 +60,8 @@ export default function resolveRewrites(
               acc[key] = value.join('=')
               return acc
             }, {}),
+          // TODO(as-any): pre-existing cast, not yet reviewed
+          // eslint-disable-next-line @next/internal/no-as-any
         } as any,
         parsedAs.query,
         rewrite.has,

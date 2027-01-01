@@ -53,15 +53,11 @@ Options:
 
   --app
 
-    Initialize as an App Router project.
+    Initialize as an App Router project (default). Use --no-app for the Pages Router.
 
   --src-dir
 
     Initialize inside a `src/` directory.
-
-  --turbopack
-
-    Enable Turbopack by default for development.
 
   --import-alias <alias-to-configure>
 
@@ -119,6 +115,8 @@ Options:
 
   -h, --help                           display help for command
 ```
+
+See the CLI reference for [creating a Pages Router project](https://nextjs.org/docs/pages/api-reference/cli/create-next-app#with-the-pages-router).
 
 ### Why use Create Next App?
 

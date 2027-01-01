@@ -1,7 +1,4 @@
 #![feature(min_specialization)]
-#![feature(box_patterns)]
-#![feature(iter_intersperse)]
-#![feature(int_roundings)]
 #![feature(arbitrary_self_types)]
 #![feature(arbitrary_self_types_pointers)]
 
@@ -9,48 +6,41 @@ mod asset;
 pub mod chunk;
 mod code_gen;
 pub mod embed;
+pub mod emit_options;
 mod lifetime_util;
 mod module_asset;
+mod module_composes;
 pub(crate) mod process;
 pub(crate) mod references;
-pub(crate) mod util;
 
-pub use asset::CssModuleAsset;
-pub use module_asset::ModuleCssAsset;
-use serde::{Deserialize, Serialize};
-use turbo_tasks::{trace::TraceRawVcs, NonLocalValue, TaskInput};
+use bincode::{Decode, Encode};
 
-pub use self::process::*;
 use crate::references::import::ImportAssetReference;
+pub use crate::{asset::CssModule, module_asset::EcmascriptCssModule, process::*};
 
-#[derive(
-    PartialOrd,
-    Ord,
-    Eq,
-    PartialEq,
-    Hash,
-    Debug,
-    Copy,
-    Clone,
-    Default,
-    Serialize,
-    Deserialize,
-    TaskInput,
-    TraceRawVcs,
-    NonLocalValue,
-)]
-pub enum CssModuleAssetType {
+#[turbo_tasks::task_input]
+#[derive(PartialOrd, Ord, Eq, PartialEq, Hash, Debug, Copy, Clone, Default, Encode, Decode)]
+pub enum CssModuleType {
     /// Default parsing mode.
     #[default]
     Default,
     /// The CSS is parsed as CSS modules.
     Module,
+    /// The CSS is already scoped by its producer (e.g. it only uses unique, hashed class names).
+    /// It is parsed like [`CssModuleType::Default`], so class names are not renamed, but it is
+    /// chunked like a CSS module ([`turbopack_core::module::StyleType::IsolatedStyle`]): it may be
+    /// placed in chunks that are also loaded by chunk groups that don't import it. The producer is
+    /// responsible for the stylesheet not affecting elements it doesn't own.
+    Isolated,
 }
 
-pub fn register() {
-    turbo_tasks::register();
-    turbo_tasks_fs::register();
-    turbopack_core::register();
-    turbopack_ecmascript::register();
-    include!(concat!(env!("OUT_DIR"), "/register.rs"));
+/// User-specified lightningcss feature flags (from `experimental.lightningCssFeatures`).
+///
+/// Both fields are raw `Features` bitmasks. `include` bits are OR-ed into the
+/// default feature set; `exclude` bits are masked off.
+#[turbo_tasks::value(shared, serialization = "auto", task_input)]
+#[derive(PartialOrd, Ord, Hash, Copy, Clone, Debug, Default)]
+pub struct LightningCssFeatureFlags {
+    pub include: u32,
+    pub exclude: u32,
 }

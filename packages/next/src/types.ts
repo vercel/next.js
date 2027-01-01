@@ -7,7 +7,6 @@
 import type { Agent as HttpAgent } from 'http'
 import type { Agent as HttpsAgent } from 'https'
 
-import type React from 'react'
 import type { ParsedUrlQuery } from 'querystring'
 import type { IncomingMessage, ServerResponse } from 'http'
 
@@ -19,6 +18,7 @@ import type {
   NextApiHandler,
 } from './shared/lib/utils'
 import type { GetStaticPathsFallback } from './lib/fallback'
+import type { ParamMatchingMode } from './build/segment-config/app/app-segments'
 
 import type { NextApiRequestCookies } from './server/api-utils'
 
@@ -30,6 +30,13 @@ export type ServerRuntime = 'nodejs' | 'experimental-edge' | 'edge' | undefined
 export { NextConfig } from './server/config'
 
 export type {
+  NextAdapter,
+  NextAdapterCapabilities,
+  PrerenderBypassCondition,
+  AdapterOutput,
+} from './build/adapter/build-complete'
+
+export type {
   Metadata,
   MetadataRoute,
   ResolvedMetadata,
@@ -39,7 +46,24 @@ export type {
   ResolvedViewport,
 } from './lib/metadata/types/metadata-interface'
 
+export type { Instant } from './build/segment-config/app/app-segment-config'
+
+/**
+ * Optional contextual typing for parameter matching exports. Use
+ * `satisfies ParamMatching` to check modes without widening the object's keys,
+ * or provide parameter names for an explicit type annotation.
+ */
+export type ParamMatching<ParamName extends string = string> = Partial<
+  Record<ParamName, ParamMatchingMode>
+>
+
 export type { Instrumentation } from './server/instrumentation/types'
+export type {
+  RouterTransitionType,
+  RouterTransitionPrefetchIntent,
+  RouterTransitionEvent,
+  RouterTransitionStartEvent,
+} from './client/router-transition-types'
 
 /**
  * Stub route type for typedRoutes before `next dev` or `next build` is run
@@ -53,19 +77,13 @@ export type { Instrumentation } from './server/instrumentation/types'
  */
 
 // `RouteInferType` is a stub here to avoid breaking `typedRoutes` when the type
-// isn't generated yet. It will be replaced when the webpack plugin runs.
+// isn't generated yet. It will be replaced when type generation runs.
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
 export type Route<RouteInferType = any> = string & {}
 
 // Extend the React types with missing properties
 declare module 'react' {
-  // <html amp=""> support
-  interface HtmlHTMLAttributes<T> extends React.HTMLAttributes<T> {
-    amp?: string
-  }
-
   // <img fetchPriority=""> support
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars -- It's actually required for module augmentation to work.
   interface ImgHTMLAttributes<T> {
     fetchPriority?: 'high' | 'low' | 'auto' | undefined
   }
@@ -112,7 +130,6 @@ export type ResponseLimit = SizeLimit | boolean
  * `Config` type, use it for export const config
  */
 export type PageConfig = {
-  amp?: boolean | 'hybrid'
   api?: {
     /**
      * Configures or disables body size limit warning. Can take a number or

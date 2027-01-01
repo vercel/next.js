@@ -39,9 +39,7 @@
         new: false,
     },
     FreeVar {
-        var: FreeVar(
-            "require",
-        ),
+        var: "require",
         ast_path: [
             Program(
                 Script,
@@ -79,7 +77,6 @@
             ),
         ],
         span: 12..19,
-        in_try: false,
     },
     Call {
         func: FreeVar(
@@ -94,6 +91,7 @@
                         ),
                     ),
                 ),
+                [],
             ),
         ],
         ast_path: [
@@ -128,9 +126,7 @@
         new: false,
     },
     FreeVar {
-        var: FreeVar(
-            "require",
-        ),
+        var: "require",
         ast_path: [
             Program(
                 Script,
@@ -168,7 +164,6 @@
             ),
         ],
         span: 41..48,
-        in_try: false,
     },
     Call {
         func: FreeVar(
@@ -183,6 +178,7 @@
                         ),
                     ),
                 ),
+                [],
             ),
         ],
         ast_path: [
@@ -226,6 +222,66 @@
         prop: FreeVar(
             "platformKey",
         ),
+        base_effects: [
+            FreeVar {
+                var: "platformKey",
+                ast_path: [
+                    Program(
+                        Script,
+                    ),
+                    Script(
+                        Body(
+                            3,
+                        ),
+                    ),
+                    Stmt(
+                        Decl,
+                    ),
+                    Decl(
+                        Fn,
+                    ),
+                    FnDecl(
+                        Function,
+                    ),
+                    Function(
+                        Body,
+                    ),
+                    FunctionBody(
+                        Stmts(
+                            2,
+                        ),
+                    ),
+                    Stmt(
+                        Expr,
+                    ),
+                    ExprStmt(
+                        Expr,
+                    ),
+                    Expr(
+                        Assign,
+                    ),
+                    AssignExpr(
+                        Right,
+                    ),
+                    Expr(
+                        Member,
+                    ),
+                    MemberExpr(
+                        Prop,
+                    ),
+                    MemberProp(
+                        Computed,
+                    ),
+                    ComputedPropName(
+                        Expr,
+                    ),
+                    Expr(
+                        Ident,
+                    ),
+                ],
+                span: 317..328,
+            },
+        ],
         ast_path: [
             Program(
                 Script,
@@ -247,7 +303,7 @@
             Function(
                 Body,
             ),
-            BlockStmt(
+            FunctionBody(
                 Stmts(
                     2,
                 ),
@@ -269,68 +325,7 @@
             ),
         ],
         span: 296..329,
-        in_try: false,
-    },
-    FreeVar {
-        var: FreeVar(
-            "platformKey",
-        ),
-        ast_path: [
-            Program(
-                Script,
-            ),
-            Script(
-                Body(
-                    3,
-                ),
-            ),
-            Stmt(
-                Decl,
-            ),
-            Decl(
-                Fn,
-            ),
-            FnDecl(
-                Function,
-            ),
-            Function(
-                Body,
-            ),
-            BlockStmt(
-                Stmts(
-                    2,
-                ),
-            ),
-            Stmt(
-                Expr,
-            ),
-            ExprStmt(
-                Expr,
-            ),
-            Expr(
-                Assign,
-            ),
-            AssignExpr(
-                Right,
-            ),
-            Expr(
-                Member,
-            ),
-            MemberExpr(
-                Prop,
-            ),
-            MemberProp(
-                Computed,
-            ),
-            ComputedPropName(
-                Expr,
-            ),
-            Expr(
-                Ident,
-            ),
-        ],
-        span: 317..328,
-        in_try: false,
+        usage: Escapes,
     },
     Unreachable {
         start_ast_path: [
@@ -354,7 +349,7 @@
             Function(
                 Body,
             ),
-            BlockStmt(
+            FunctionBody(
                 Stmts(
                     4,
                 ),
@@ -363,6 +358,48 @@
                 Return,
             ),
         ],
+    },
+    DestructuredMember {
+        obj: Call(
+            2,
+            Variable(
+                (
+                    "pkgAndSubpathForCurrentPlatform",
+                    #2,
+                ),
+            ),
+            [],
+        ),
+        prop: Constant(
+            Str(
+                Atom(
+                    "pkg",
+                ),
+            ),
+        ),
+        span: 426..429,
+        target_escapes: true,
+    },
+    DestructuredMember {
+        obj: Call(
+            2,
+            Variable(
+                (
+                    "pkgAndSubpathForCurrentPlatform",
+                    #2,
+                ),
+            ),
+            [],
+        ),
+        prop: Constant(
+            Str(
+                Atom(
+                    "subpath",
+                ),
+            ),
+        ),
+        span: 431..438,
+        target_escapes: true,
     },
     Call {
         func: Variable(
@@ -393,7 +430,7 @@
             Function(
                 Body,
             ),
-            BlockStmt(
+            FunctionBody(
                 Stmts(
                     0,
                 ),
@@ -431,6 +468,80 @@
                 ),
             ),
         ),
+        base_effects: [
+            FreeVar {
+                var: "require",
+                ast_path: [
+                    Program(
+                        Script,
+                    ),
+                    Script(
+                        Body(
+                            4,
+                        ),
+                    ),
+                    Stmt(
+                        Decl,
+                    ),
+                    Decl(
+                        Fn,
+                    ),
+                    FnDecl(
+                        Function,
+                    ),
+                    Function(
+                        Body,
+                    ),
+                    FunctionBody(
+                        Stmts(
+                            2,
+                        ),
+                    ),
+                    Stmt(
+                        Try,
+                    ),
+                    TryStmt(
+                        Block,
+                    ),
+                    BlockStmt(
+                        Stmts(
+                            0,
+                        ),
+                    ),
+                    Stmt(
+                        Expr,
+                    ),
+                    ExprStmt(
+                        Expr,
+                    ),
+                    Expr(
+                        Assign,
+                    ),
+                    AssignExpr(
+                        Right,
+                    ),
+                    Expr(
+                        Call,
+                    ),
+                    CallExpr(
+                        Callee,
+                    ),
+                    Callee(
+                        Expr,
+                    ),
+                    Expr(
+                        Member,
+                    ),
+                    MemberExpr(
+                        Obj,
+                    ),
+                    Expr(
+                        Ident,
+                    ),
+                ],
+                span: 515..522,
+            },
+        ],
         ast_path: [
             Program(
                 Script,
@@ -452,7 +563,7 @@
             Function(
                 Body,
             ),
-            BlockStmt(
+            FunctionBody(
                 Stmts(
                     2,
                 ),
@@ -494,82 +605,7 @@
             ),
         ],
         span: 515..530,
-        in_try: true,
-    },
-    FreeVar {
-        var: FreeVar(
-            "require",
-        ),
-        ast_path: [
-            Program(
-                Script,
-            ),
-            Script(
-                Body(
-                    4,
-                ),
-            ),
-            Stmt(
-                Decl,
-            ),
-            Decl(
-                Fn,
-            ),
-            FnDecl(
-                Function,
-            ),
-            Function(
-                Body,
-            ),
-            BlockStmt(
-                Stmts(
-                    2,
-                ),
-            ),
-            Stmt(
-                Try,
-            ),
-            TryStmt(
-                Block,
-            ),
-            BlockStmt(
-                Stmts(
-                    0,
-                ),
-            ),
-            Stmt(
-                Expr,
-            ),
-            ExprStmt(
-                Expr,
-            ),
-            Expr(
-                Assign,
-            ),
-            AssignExpr(
-                Right,
-            ),
-            Expr(
-                Call,
-            ),
-            CallExpr(
-                Callee,
-            ),
-            Callee(
-                Expr,
-            ),
-            Expr(
-                Member,
-            ),
-            MemberExpr(
-                Obj,
-            ),
-            Expr(
-                Ident,
-            ),
-        ],
-        span: 515..522,
-        in_try: true,
+        usage: Escapes,
     },
     MemberCall {
         obj: FreeVar(
@@ -608,6 +644,7 @@
                         ),
                     ],
                 ),
+                [],
             ),
         ],
         ast_path: [
@@ -631,7 +668,7 @@
             Function(
                 Body,
             ),
-            BlockStmt(
+            FunctionBody(
                 Stmts(
                     2,
                 ),
@@ -689,7 +726,7 @@
             Function(
                 Body,
             ),
-            BlockStmt(
+            FunctionBody(
                 Stmts(
                     3,
                 ),

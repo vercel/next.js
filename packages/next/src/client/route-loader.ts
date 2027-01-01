@@ -1,23 +1,20 @@
 import type { ComponentType } from 'react'
-import type { MiddlewareMatcher } from '../build/analysis/get-page-static-info'
+import type { ProxyMatcher } from '../build/analysis/get-page-static-info'
+import type { RequiredServerFilesManifest } from '../build'
 import getAssetPathFromRoute from '../shared/lib/router/utils/get-asset-path-from-route'
 import { __unsafeCreateTrustedScriptURL } from './trusted-types'
 import { requestIdleCallback } from './request-idle-callback'
-import { getDeploymentIdQueryOrEmptyString } from '../build/deployment-id'
+import { getAssetTokenQuery } from '../shared/lib/deployment-id'
 import { encodeURIPath } from '../shared/lib/encode-uri-path'
-
-// 3.8s was arbitrarily chosen as it's what https://web.dev/interactive
-// considers as "Good" time-to-interactive. We must assume something went
-// wrong beyond this point, and then fall-back to a full page transition to
-// show the user something of value.
-const MS_MAX_IDLE_DELAY = 3800
+import { resolvePromiseWithTimeout } from './lib/promise'
 
 declare global {
   interface Window {
     __BUILD_MANIFEST?: Record<string, string[]>
     __BUILD_MANIFEST_CB?: Function
-    __MIDDLEWARE_MATCHERS?: MiddlewareMatcher[]
-    __MIDDLEWARE_MANIFEST_CB?: Function
+    __SERVER_FILES_MANIFEST?: RequiredServerFilesManifest
+    __MIDDLEWARE_MATCHERS?: ProxyMatcher[]
+    __MIDDLEWARE_MATCHERS_CB?: Function
     __REACT_LOADABLE_MANIFEST?: any
     __DYNAMIC_CSS_MANIFEST?: any
     __RSC_MANIFEST?: any
@@ -107,6 +104,8 @@ function hasPrefetch(link?: HTMLLinkElement): boolean {
     return (
       // detect IE11 since it supports prefetch but isn't detected
       // with relList.support
+      // TODO(as-any): pre-existing cast, not yet reviewed
+      // eslint-disable-next-line @next/internal/no-as-any
       (!!window.MSInputMethodContext && !!(document as any).documentMode) ||
       link.relList.supports('prefetch')
     )
@@ -116,10 +115,6 @@ function hasPrefetch(link?: HTMLLinkElement): boolean {
 }
 
 const canPrefetch: boolean = hasPrefetch()
-
-const getAssetQueryString = () => {
-  return getDeploymentIdQueryOrEmptyString()
-}
 
 function prefetchViaDom(
   href: string,
@@ -141,6 +136,8 @@ function prefetchViaDom(
     if (as) link!.as = as
     link!.rel = `prefetch`
     link!.crossOrigin = process.env.__NEXT_CROSS_ORIGIN!
+    // TODO(as-any): pre-existing cast, not yet reviewed
+    // eslint-disable-next-line @next/internal/no-as-any
     link!.onload = resolve as any
     link!.onerror = () =>
       reject(markAssetError(new Error(`Failed to prefetch: ${href}`)))
@@ -181,47 +178,6 @@ function appendScript(
 // timeout to prevent an un-necessary hard navigation in development.
 let devBuildPromise: Promise<void> | undefined
 
-// Resolve a promise that times out after given amount of milliseconds.
-function resolvePromiseWithTimeout<T>(
-  p: Promise<T>,
-  ms: number,
-  err: Error
-): Promise<T> {
-  return new Promise((resolve, reject) => {
-    let cancelled = false
-
-    p.then((r) => {
-      // Resolved, cancel the timeout
-      cancelled = true
-      resolve(r)
-    }).catch(reject)
-
-    // We wrap these checks separately for better dead-code elimination in
-    // production bundles.
-    if (process.env.NODE_ENV === 'development') {
-      ;(devBuildPromise || Promise.resolve()).then(() => {
-        requestIdleCallback(() =>
-          setTimeout(() => {
-            if (!cancelled) {
-              reject(err)
-            }
-          }, ms)
-        )
-      })
-    }
-
-    if (process.env.NODE_ENV !== 'development') {
-      requestIdleCallback(() =>
-        setTimeout(() => {
-          if (!cancelled) {
-            reject(err)
-          }
-        }, ms)
-      )
-    }
-  })
-}
-
 // TODO: stop exporting or cache the failure
 // It'd be best to stop exporting this. It's an implementation detail. We're
 // only exporting it for backwards compatibility with the `page-loader`.
@@ -244,8 +200,8 @@ export function getClientBuildManifest() {
 
   return resolvePromiseWithTimeout(
     onBuildManifest,
-    MS_MAX_IDLE_DELAY,
-    markAssetError(new Error('Failed to load client build manifest'))
+    markAssetError(new Error('Failed to load client build manifest')),
+    devBuildPromise
   )
 }
 
@@ -262,7 +218,7 @@ function getFilesForRoute(
       assetPrefix +
       '/_next/static/chunks/pages' +
       encodeURIPath(getAssetPathFromRoute(route, '.js')) +
-      getAssetQueryString()
+      getAssetTokenQuery()
     return Promise.resolve({
       scripts: [__unsafeCreateTrustedScriptURL(scriptUrl)],
       // Styles are handled by `style-loader` in development:
@@ -279,10 +235,10 @@ function getFilesForRoute(
     return {
       scripts: allFiles
         .filter((v) => v.endsWith('.js'))
-        .map((v) => __unsafeCreateTrustedScriptURL(v) + getAssetQueryString()),
+        .map((v) => __unsafeCreateTrustedScriptURL(v) + getAssetTokenQuery()),
       css: allFiles
         .filter((v) => v.endsWith('.css'))
-        .map((v) => v + getAssetQueryString()),
+        .map((v) => v + getAssetTokenQuery()),
     }
   })
 }
@@ -403,8 +359,8 @@ export function createRouteLoader(assetPrefix: string): RouteLoader {
                 styles: res[1],
               }))
             }),
-          MS_MAX_IDLE_DELAY,
-          markAssetError(new Error(`Route did not complete loading: ${route}`))
+          markAssetError(new Error(`Route did not complete loading: ${route}`)),
+          devBuildPromise
         )
           .then(({ entrypoint, styles }) => {
             const res: RouteLoaderEntry = Object.assign<
@@ -427,6 +383,8 @@ export function createRouteLoader(assetPrefix: string): RouteLoader {
       // https://github.com/GoogleChromeLabs/quicklink/blob/453a661fa1fa940e2d2e044452398e38c67a98fb/src/index.mjs#L115-L118
       // License: Apache 2.0
       let cn
+      // TODO(as-any): pre-existing cast, not yet reviewed
+      // eslint-disable-next-line @next/internal/no-as-any
       if ((cn = (navigator as any).connection)) {
         // Don't prefetch if using 2G or if Save-Data is enabled.
         if (cn.saveData || /2g/.test(cn.effectiveType)) return Promise.resolve()

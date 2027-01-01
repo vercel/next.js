@@ -2,8 +2,15 @@ import type {
   ExportAppResult,
   ExportAppOptions,
   WorkerRenderOptsPartial,
+  ExportPagesResult,
+  ExportPathEntry,
 } from './types'
-import { createStaticWorker, type PrerenderManifest } from '../build'
+import {
+  createStaticWorker,
+  type PrerenderManifest,
+  type PreviewPropsManifest,
+  type StaticWorker,
+} from '../build'
 import type { PagesManifest } from '../build/webpack/plugins/pages-manifest-plugin'
 
 import { bold, yellow } from '../lib/picocolors'
@@ -13,8 +20,6 @@ import { existsSync, promises as fs } from 'fs'
 import '../server/require-hook'
 
 import { dirname, join, resolve, sep, relative } from 'path'
-import { formatAmpMessages } from '../build/output/index'
-import type { AmpPageStatus } from '../build/output/index'
 import * as Log from '../build/output/log'
 import {
   RSC_SEGMENT_SUFFIX,
@@ -39,9 +44,11 @@ import {
   APP_PATH_ROUTES_MANIFEST,
   ROUTES_MANIFEST,
   FUNCTIONS_CONFIG_MANIFEST,
+  PREVIEW_PROPS_MANIFEST,
 } from '../shared/lib/constants'
 import loadConfig from '../server/config'
 import type { ExportPathMap } from '../server/config-shared'
+import { parseMaxPostponedStateSize } from '../server/config-shared'
 import { eventCliSession } from '../telemetry/events'
 import { hasNextSupport } from '../server/ci-info'
 import { Telemetry } from '../telemetry/storage'
@@ -59,19 +66,154 @@ import { formatManifest } from '../build/manifests/formatter/format-manifest'
 import { TurborepoAccessTraceResult } from '../build/turborepo-access-trace'
 import { createProgress } from '../build/progress'
 import type { DeepReadonly } from '../shared/lib/deep-readonly'
-import { isInterceptionRouteRewrite } from '../lib/generate-interception-routes-rewrites'
+import { isInterceptionRouteRewrite } from '../lib/is-interception-route-rewrite'
 import type { ActionManifest } from '../build/webpack/plugins/flight-client-entry-plugin'
 import { extractInfoFromServerReferenceId } from '../shared/lib/server-reference-info'
 import { convertSegmentPathToStaticExportFilename } from '../shared/lib/segment-cache/segment-value-encoding'
+import { getParams } from './helpers/get-params'
+import { isDynamicRoute } from '../shared/lib/router/utils/is-dynamic'
+import { normalizeAppPath } from '../shared/lib/router/utils/app-paths'
+import type { Params } from '../server/request/params'
+import { Bundler } from '../lib/bundler'
+import {
+  formatLoggedExportPath,
+  getBuildDistDir,
+  getExportPathPageKey,
+} from './utils'
+import { runAdaptiveStaticGeneration } from './adaptive/orchestrator'
+import type { AdaptiveWorkerMemory } from './adaptive/types'
+import os from 'os'
+import v8 from 'v8'
+import { getStaticGenerationChunkSize } from './helpers/static-generation-chunk-size'
+import {
+  formatStaticGenerationSummary,
+  getConstrainedMemory,
+  isStaticGenerationProfileEnabled,
+  prepareStaticGenerationProfile,
+  writeStaticGenerationSummary,
+  type StaticGenerationPhase,
+} from './static-generation-profile'
+import { isStaticWorkerKillRecoveryEnabled } from '../build/static-worker-memory'
 
 export class ExportError extends Error {
   code = 'NEXT_EXPORT_ERROR'
 }
 
+/**
+ * Picks an RDC seed by matching on the params that are
+ * already known, so fallback shells use a seed that has already
+ * computed those known params.
+ */
+function buildRDCCacheByPage(
+  results: ExportPagesResult,
+  finalPhaseExportPaths: ExportPathEntry[]
+): Record<string, string> {
+  const renderResumeDataCachesByPage: Record<string, string> = {}
+  const seedCandidatesByPage = new Map<
+    string,
+    Array<{ path: string; renderResumeDataCache: string }>
+  >()
+
+  for (const { page, path, result } of results) {
+    if (!result) {
+      continue
+    }
+
+    if ('renderResumeDataCache' in result && result.renderResumeDataCache) {
+      // Collect all RDC seeds for this page so we can pick the best match
+      // for each fallback shell later (e.g. locale-specific variants).
+      const candidates = seedCandidatesByPage.get(page) ?? []
+      candidates.push({
+        path,
+        renderResumeDataCache: result.renderResumeDataCache,
+      })
+      seedCandidatesByPage.set(page, candidates)
+      // Remove the RDC string from the result so that it can be garbage
+      // collected, when there are more results for the same page.
+      result.renderResumeDataCache = undefined
+    }
+  }
+
+  const getKnownParamsKey = (
+    normalizedPage: string,
+    path: string,
+    fallbackParamNames: Set<string>
+  ): string | null => {
+    let params: Params
+    try {
+      params = getParams(normalizedPage, path)
+    } catch {
+      return null
+    }
+
+    // Only keep params that are known, then sort
+    // for a stable key so we can match a compatible seed.
+    const entries = Object.entries(params).filter(
+      ([key]) => !fallbackParamNames.has(key)
+    )
+
+    entries.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    return JSON.stringify(entries)
+  }
+
+  for (const exportPath of finalPhaseExportPaths) {
+    const { page, path, _fallbackRouteParams = [] } = exportPath
+    if (!isDynamicRoute(page)) {
+      continue
+    }
+
+    // Normalize app pages before param matching.
+    const normalizedPage = normalizeAppPath(page)
+    const pageKey = getExportPathPageKey({ page, path })
+    const fallbackParamNames = new Set(
+      _fallbackRouteParams.map((param) => param.paramName)
+    )
+    // Build a key from the known params for this fallback shell so we can
+    // select a seed from a compatible prerendered route.
+    const targetKey = getKnownParamsKey(
+      normalizedPage,
+      path,
+      fallbackParamNames
+    )
+
+    if (!targetKey) {
+      continue
+    }
+
+    const candidates = seedCandidatesByPage.get(page)
+
+    // No suitable candidates, so there's no RDC seed to select
+    if (!candidates || candidates.length === 0) {
+      continue
+    }
+
+    let selected: string | null = null
+    for (const candidate of candidates) {
+      // Pick the seed whose known params match this fallback shell.
+      const candidateKey = getKnownParamsKey(
+        normalizedPage,
+        candidate.path,
+        fallbackParamNames
+      )
+      if (candidateKey === targetKey) {
+        selected = candidate.renderResumeDataCache
+        break
+      }
+    }
+
+    if (selected) {
+      renderResumeDataCachesByPage[pageKey] = selected
+    }
+  }
+
+  return renderResumeDataCachesByPage
+}
+
 async function exportAppImpl(
   dir: string,
   options: Readonly<ExportAppOptions>,
-  span: Span
+  span: Span,
+  staticWorker?: StaticWorker
 ): Promise<ExportAppResult | null> {
   dir = resolve(dir)
 
@@ -82,22 +224,24 @@ async function exportAppImpl(
 
   const nextConfig =
     options.nextConfig ||
-    (await span
-      .traceChild('load-next-config')
-      .traceAsyncFn(() => loadConfig(PHASE_EXPORT, dir)))
+    (await span.traceChild('load-next-config').traceAsyncFn(() =>
+      loadConfig(PHASE_EXPORT, dir, {
+        debugPrerender: options.debugPrerender,
+      })
+    ))
 
-  const distDir = join(dir, nextConfig.distDir)
+  const distDir = join(dir, getBuildDistDir(nextConfig))
   const telemetry = options.buildExport ? null : new Telemetry({ distDir })
 
   if (telemetry) {
     telemetry.record(
-      eventCliSession(distDir, nextConfig, {
+      eventCliSession(nextConfig, {
         webpackVersion: null,
         cliCommand: 'export',
         isSrcDir: null,
         hasNowJson: !!(await findUp('now.json', { cwd: dir })),
         isCustomServer: null,
-        turboFlag: false,
+        turboFlag: options.bundler === Bundler.Turbopack,
         pagesDir: null,
         appDir: null,
       })
@@ -118,7 +262,7 @@ async function exportAppImpl(
     )
   }
 
-  const customRoutes = ['rewrites', 'redirects', 'headers'].filter(
+  const customRoutes = (['rewrites', 'redirects', 'headers'] as const).filter(
     (config) => typeof nextConfig[config] === 'function'
   )
 
@@ -135,6 +279,11 @@ async function exportAppImpl(
   const pagesManifest =
     !options.pages &&
     (require(join(distDir, SERVER_DIRECTORY, PAGES_MANIFEST)) as PagesManifest)
+
+  let previewProps: DeepReadonly<PreviewPropsManifest> | undefined
+  try {
+    previewProps = require(join(distDir, 'server', PREVIEW_PROPS_MANIFEST))
+  } catch {}
 
   let prerenderManifest: DeepReadonly<PrerenderManifest> | undefined
   try {
@@ -221,8 +370,10 @@ async function exportAppImpl(
     )
   }
 
-  await fs.rm(outDir, { recursive: true, force: true })
-  await fs.mkdir(join(outDir, '_next', buildId), { recursive: true })
+  if (!options.buildExport) {
+    await fs.rm(outDir, { recursive: true, force: true })
+    await fs.mkdir(join(outDir, '_next', buildId), { recursive: true })
+  }
 
   await fs.writeFile(
     join(distDir, EXPORT_DETAIL),
@@ -262,13 +413,6 @@ async function exportAppImpl(
           join(outDir, '_next', CLIENT_STATIC_FILES_PATH)
         )
       )
-  }
-
-  // Get the exportPathMap from the config file
-  if (typeof nextConfig.exportPathMap !== 'function') {
-    nextConfig.exportPathMap = async (defaultMap) => {
-      return defaultMap
-    }
   }
 
   const {
@@ -350,16 +494,15 @@ async function exportAppImpl(
 
   // Start the rendering process
   const renderOpts: WorkerRenderOptsPartial = {
-    previewProps: prerenderManifest?.preview,
-    nextExport: true,
+    previewProps,
+    isBuildTimePrerendering: true,
     assetPrefix: nextConfig.assetPrefix.replace(/\/$/, ''),
     distDir,
-    dev: false,
     basePath: nextConfig.basePath,
+    cacheComponents: nextConfig.cacheComponents ?? false,
+    partialPrefetching: nextConfig.partialPrefetching,
+    validationLevel: nextConfig.experimental.instantInsights.validationLevel,
     trailingSlash: nextConfig.trailingSlash,
-    canonicalBase: nextConfig.amp?.canonicalBase || '',
-    ampSkipValidation: nextConfig.experimental.amp?.skipValidation || false,
-    ampOptimizerConfig: nextConfig.experimental.amp?.optimizer || undefined,
     locales: i18n?.locales,
     locale: i18n?.defaultLocale,
     defaultLocale: i18n?.defaultLocale,
@@ -374,37 +517,46 @@ async function exportAppImpl(
     largePageDataBytes: nextConfig.experimental.largePageDataBytes,
     serverActions: nextConfig.experimental.serverActions,
     serverComponents: enabledDirectories.app,
-    cacheLifeProfiles: nextConfig.experimental.cacheLife,
+    cacheLifeProfiles: nextConfig.cacheLife,
+    staticPageGenerationTimeout: nextConfig.staticPageGenerationTimeout,
     nextFontManifest: require(
       join(distDir, 'server', `${NEXT_FONT_MANIFEST}.json`)
     ),
     images: nextConfig.images,
-    ...(enabledDirectories.app
-      ? {
-          serverActionsManifest,
-        }
-      : {}),
-    strictNextHead: nextConfig.experimental.strictNextHead ?? true,
-    deploymentId: nextConfig.deploymentId,
-    htmlLimitedBots: nextConfig.htmlLimitedBots.source,
     experimental: {
       clientTraceMetadata: nextConfig.experimental.clientTraceMetadata,
       expireTime: nextConfig.expireTime,
-      dynamicIO: nextConfig.experimental.dynamicIO ?? false,
-      clientSegmentCache: nextConfig.experimental.clientSegmentCache ?? false,
+      staleTimes: nextConfig.experimental.staleTimes,
+      clientParamParsingOrigins:
+        nextConfig.experimental.clientParamParsingOrigins,
+      dynamicOnHover: nextConfig.experimental.dynamicOnHover ?? false,
+      optimisticRouting: nextConfig.experimental.optimisticRouting ?? false,
+      parallelRouteMetadata:
+        nextConfig.experimental.parallelRouteMetadata ?? false,
       inlineCss: nextConfig.experimental.inlineCss ?? false,
+      prefetchInlining: nextConfig.experimental.prefetchInlining ?? false,
       authInterrupts: !!nextConfig.experimental.authInterrupts,
+      reactBrowserBailout: nextConfig.experimental.reactBrowserBailout ?? false,
+      useCacheTimeout: nextConfig.experimental.useCacheTimeout,
+      durableUseCacheEntries: Boolean(
+        nextConfig.experimental.durableUseCacheEntries
+      ),
+      maxPostponedStateSizeBytes: parseMaxPostponedStateSize(
+        nextConfig.experimental.maxPostponedStateSize
+      ),
+      disableResumeDataCacheCompression:
+        nextConfig.experimental.disableResumeDataCacheCompression ?? false,
+      exposeTestingApi:
+        nextConfig.experimental.exposeTestingApiInProductionBuild === true,
+      externalBrowserRuntime:
+        nextConfig.experimental.externalBrowserRuntime === true,
     },
     reactMaxHeadersLength: nextConfig.reactMaxHeadersLength,
   }
 
-  const { publicRuntimeConfig } = nextConfig
-
-  if (Object.keys(publicRuntimeConfig).length > 0) {
-    renderOpts.runtimeConfig = publicRuntimeConfig
-  }
-
   // We need this for server rendering the Link component.
+  // TODO(as-any): pre-existing cast, not yet reviewed
+  // eslint-disable-next-line @next/internal/no-as-any
   ;(globalThis as any).__NEXT_DATA__ = {
     nextExport: true,
   }
@@ -412,6 +564,10 @@ async function exportAppImpl(
   const exportPathMap = await span
     .traceChild('run-export-path-map')
     .traceAsyncFn(async () => {
+      if (typeof nextConfig.exportPathMap !== 'function') {
+        return defaultPathMap
+      }
+
       const exportMap = await nextConfig.exportPathMap(defaultPathMap, {
         dev: false,
         dir,
@@ -422,8 +578,15 @@ async function exportAppImpl(
       return exportMap
     })
 
+  // During static export, remove export 404/500 of pages router
+  // when only app router presents
+  if (!options.buildExport && options.appDirOnly) {
+    delete exportPathMap['/404']
+    delete exportPathMap['/500']
+  }
+
   // only add missing 404 page when `buildExport` is false
-  if (!options.buildExport) {
+  if (!options.buildExport && !options.appDirOnly) {
     // only add missing /404 if not specified in `exportPathMap`
     if (!exportPathMap['/404']) {
       exportPathMap['/404'] = { page: '/_error' }
@@ -433,56 +596,56 @@ async function exportAppImpl(
      * exports 404.html for backwards compat
      * E.g. GitHub Pages, GitLab Pages, Cloudflare Pages, Netlify
      */
-    if (!exportPathMap['/404.html']) {
+    if (!exportPathMap['/404.html'] && exportPathMap['/404']) {
       // alias /404.html to /404 to be compatible with custom 404 / _error page
       exportPathMap['/404.html'] = exportPathMap['/404']
     }
   }
 
-  // make sure to prevent duplicates
-  const exportPaths = [
-    ...new Set(
-      Object.keys(exportPathMap).map((path) =>
-        denormalizePagePath(normalizePagePath(path))
-      )
-    ),
-  ]
+  const allExportPaths: ExportPathEntry[] = []
+  const seenExportPaths = new Set<string>()
+  const fallbackEnabledPages = new Set<string>()
 
-  const filteredPaths = exportPaths.filter(
-    (route) =>
-      exportPathMap[route]._isAppDir ||
-      // Remove API routes
-      !isAPIRoute(exportPathMap[route].page)
-  )
+  for (const [path, entry] of Object.entries(exportPathMap)) {
+    // make sure to prevent duplicates
+    const normalizedPath = denormalizePagePath(normalizePagePath(path))
 
-  if (filteredPaths.length !== exportPaths.length) {
-    hasApiRoutes = true
-  }
+    if (seenExportPaths.has(normalizedPath)) {
+      continue
+    }
 
-  if (filteredPaths.length === 0) {
-    return null
-  }
+    seenExportPaths.add(normalizedPath)
 
-  if (prerenderManifest && !options.buildExport) {
-    const fallbackEnabledPages = new Set()
+    if (!entry._isAppDir && isAPIRoute(entry.page)) {
+      hasApiRoutes = true
+      continue
+    }
 
-    for (const path of Object.keys(exportPathMap)) {
-      const page = exportPathMap[path].page
-      const prerenderInfo = prerenderManifest.dynamicRoutes[page]
+    allExportPaths.push({ ...entry, path: normalizedPath })
+
+    if (prerenderManifest && !options.buildExport) {
+      const prerenderInfo = prerenderManifest.dynamicRoutes[entry.page]
 
       if (prerenderInfo && prerenderInfo.fallback !== false) {
-        fallbackEnabledPages.add(page)
+        fallbackEnabledPages.add(entry.page)
       }
     }
+  }
 
-    if (fallbackEnabledPages.size > 0) {
-      throw new ExportError(
-        `Found pages with \`fallback\` enabled:\n${[
-          ...fallbackEnabledPages,
-        ].join('\n')}\n${SSG_FALLBACK_EXPORT_ERROR}\n`
-      )
+  if (allExportPaths.length === 0) {
+    if (!prerenderManifest) {
+      return null
     }
   }
+
+  if (fallbackEnabledPages.size > 0) {
+    throw new ExportError(
+      `Found pages with \`fallback\` enabled:\n${[...fallbackEnabledPages].join(
+        '\n'
+      )}\n${SSG_FALLBACK_EXPORT_ERROR}\n`
+    )
+  }
+
   let hasMiddleware = false
 
   if (!options.buildExport) {
@@ -527,10 +690,8 @@ async function exportAppImpl(
   }
 
   const pagesDataDir = options.buildExport
-    ? outDir
+    ? join(distDir, 'server', 'pages')
     : join(outDir, '_next/data', buildId)
-
-  const ampValidations: AmpPageStatus = {}
 
   const publicDir = join(dir, CLIENT_PUBLIC_FILES_PATH)
   // Copy public directory
@@ -548,62 +709,306 @@ async function exportAppImpl(
     )
   }
 
-  const failedExportAttemptsByPage: Map<string, boolean> = new Map()
+  // Identifies this export run so workers can scope per-run state to it.
+  const sessionId = `${process.pid}-${Date.now().toString(36)}-${Math.random()
+    .toString(36)
+    .slice(2)}`
 
-  // Chunk filtered pages into smaller groups, and call the export worker on each group.
-  // We've set a default minimum of 25 pages per chunk to ensure that even setups
-  // with only a few static pages can leverage a shared incremental cache, however this
-  // value can be configured.
-  const minChunkSize =
-    nextConfig.experimental.staticGenerationMinPagesPerWorker ?? 25
-  // Calculate the number of workers needed to ensure each chunk has at least minChunkSize pages
-  const numWorkers = Math.min(
-    options.numWorkers,
-    Math.ceil(filteredPaths.length / minChunkSize)
-  )
-  // Calculate the chunk size based on the number of workers
-  const chunkSize = Math.ceil(filteredPaths.length / numWorkers)
-  const chunks = Array.from({ length: numWorkers }, (_, i) =>
-    filteredPaths.slice(i * chunkSize, (i + 1) * chunkSize)
-  )
-  // Distribute remaining pages
-  const remainingPages = filteredPaths.slice(numWorkers * chunkSize)
-  remainingPages.forEach((page, index) => {
-    chunks[index % chunks.length].push(page)
-  })
+  const exportPagesInBatches = async (
+    worker: StaticWorker,
+    exportPaths: ExportPathEntry[],
+    phase: StaticGenerationPhase,
+    renderResumeDataCachesByPage?: Record<string, string>
+  ): Promise<ExportPagesResult> => {
+    if (exportPaths.length === 0) return []
 
-  const progress = createProgress(
-    filteredPaths.length,
-    options.statusMessage || 'Exporting'
-  )
+    // The parent owns the trace writer and assigns span IDs across all slots.
+    const recordPageTraces = (results: ExportPagesResult) => {
+      for (const result of results) {
+        for (const trace of result.pageTraces ?? []) {
+          const startTime = BigInt(trace.startTime) * BigInt(1_000_000)
+          span.manualTraceChild(
+            'export-page-worker',
+            startTime,
+            startTime + BigInt(trace.duration),
+            {
+              page: result.page,
+              workerId: trace.workerId,
+              phase,
+              ...(trace.failed ? { failed: true } : undefined),
+            }
+          )
+        }
+        result.pageTraces = undefined
+      }
+    }
 
-  const worker = createStaticWorker(nextConfig, progress)
+    // Batch filtered pages into smaller batches, and call the export worker on
+    // each batch. We've set a default minimum of 25 pages per batch to ensure
+    // that even setups with only a few static pages can leverage a shared
+    // incremental cache, however this value can be configured.
+    const minPageCountPerBatch =
+      nextConfig.experimental.staticGenerationMinPagesPerWorker ?? 25
 
-  const results = (
-    await Promise.all(
-      chunks.map((paths) =>
-        worker.exportPages({
-          buildId,
-          paths,
-          exportPathMap,
-          parentSpanId: span.getId(),
-          pagesDataDir,
-          renderOpts,
-          options,
-          dir,
-          distDir,
-          outDir,
-          nextConfig,
-          cacheHandler: nextConfig.cacheHandler,
-          cacheMaxMemorySize: nextConfig.cacheMaxMemorySize,
-          fetchCache: true,
-          fetchCacheKeyPrefix: nextConfig.experimental.fetchCacheKeyPrefix,
-        })
-      )
+    // Calculate the number of workers needed to ensure each batch has at least
+    // minPageCountPerBatch pages.
+    const numWorkers = Math.min(
+      options.numWorkers,
+      Math.ceil(exportPaths.length / minPageCountPerBatch)
     )
-  ).flat()
 
-  let hadValidationError = false
+    const workerInput = {
+      buildId,
+      deploymentId: nextConfig.deploymentId,
+      clientAssetToken: nextConfig.supportsImmutableAssets
+        ? ''
+        : nextConfig.deploymentId,
+      pagesDataDir,
+      renderOpts,
+      options,
+      dir,
+      distDir,
+      outDir: options.buildExport ? join(distDir, 'server', 'pages') : outDir,
+      nextConfig,
+      cacheHandler: nextConfig.cacheHandler,
+      cacheMaxMemorySize: nextConfig.cacheMaxMemorySize,
+      fetchCache: true,
+      fetchCacheKeyPrefix: nextConfig.experimental.fetchCacheKeyPrefix,
+      profileStaticGeneration,
+    }
+
+    const exportBatch = async (batch: ExportPathEntry[]) => {
+      // Only send the seeds this batch needs. Sending the whole map to
+      // every worker can exceed the maximum IPC message size.
+      let batchRenderResumeDataCaches: Record<string, string> | undefined
+      if (renderResumeDataCachesByPage) {
+        batchRenderResumeDataCaches = {}
+        for (const exportPath of batch) {
+          const pageKey = getExportPathPageKey(exportPath)
+          if (Object.hasOwn(renderResumeDataCachesByPage, pageKey)) {
+            batchRenderResumeDataCaches[pageKey] =
+              renderResumeDataCachesByPage[pageKey]
+          }
+        }
+      }
+
+      const results = await worker.exportPages({
+        ...workerInput,
+        exportPaths: batch,
+        renderResumeDataCachesByPage: batchRenderResumeDataCaches,
+        phase,
+      })
+      recordPageTraces(results)
+      return results
+    }
+
+    if (nextConfig.experimental.staticGenerationAdaptive) {
+      // Adaptive scheduling: each worker claims a route and pulls chunks of
+      // it, helps other routes from their end once every route is owned, and
+      // picks its own concurrency from its event loop utilization and memory
+      // headroom. See `export/adaptive/orchestrator.ts`.
+      // Analysis and earlier export phases can leave memory in workers this
+      // phase doesn't use. Probe existing workers, including those still booting.
+      const samples = await worker.probeExistingWorkers<AdaptiveWorkerMemory>(
+        'getStaticWorkerMemoryUsage',
+        250
+      )
+      // A container limit can be larger than the machine's memory.
+      const machineMemoryLimit = Math.min(
+        getConstrainedMemory() ?? Infinity,
+        os.totalmem()
+      )
+      const idleSamples = [...samples].filter(([slot]) => slot >= numWorkers)
+      // Reserve one share of memory for each worker without a sample.
+      // An active slot replaces this estimate when it reports actual usage.
+      const estimatedWorkerMemory =
+        machineMemoryLimit / Math.max(1, numWorkers + idleSamples.length)
+      const workerMemory = new Map(
+        [...samples].map(([slot, sample]) => [
+          slot,
+          sample ?? { reserved: estimatedWorkerMemory },
+        ])
+      )
+      const idleMemory = { allocated: 0, rss: 0, reserved: 0 }
+      for (const [, sample] of idleSamples) {
+        if (sample) {
+          idleMemory.allocated += sample.allocated
+          idleMemory.rss += sample.rss
+        } else {
+          idleMemory.reserved += estimatedWorkerMemory
+        }
+      }
+      return runAdaptiveStaticGeneration({
+        exportPaths,
+        phase,
+        sessionId,
+        session: workerInput,
+        renderResumeDataCachesByPage,
+        getPageKey: getExportPathPageKey,
+        // Fetch deduplication is process-local, so more workers than the
+        // page-count limit allows would duplicate requests.
+        numSlots: numWorkers,
+        chunkSize: getStaticGenerationChunkSize(exportPaths.length, numWorkers),
+        maxConcurrency: nextConfig.experimental.staticGenerationMaxConcurrency,
+        machineMemoryLimit,
+        memory: nextConfig.experimental.workerThreads
+          ? {
+              mode: 'threads',
+              initialWorkers: workerMemory,
+              getRss: () => process.memoryUsage.rss(),
+              getIdleAllocated: () => idleMemory.allocated,
+              idleReservedMemory: idleMemory.reserved,
+              getParentAllocated: () => {
+                const heap = v8.getHeapStatistics()
+                return heap.used_heap_size + heap.external_memory
+              },
+            }
+          : {
+              mode: 'processes',
+              initialWorkers: workerMemory,
+              getRss: () => process.memoryUsage.rss(),
+              getIdleAllocated: () => idleMemory.allocated,
+              getIdleRss: () => idleMemory.rss,
+              idleReservedMemory: idleMemory.reserved,
+            },
+        callStep: async (_slot, input) => {
+          const result = await worker.exportPagesAdaptive(input)
+          recordPageTraces(result.results)
+          return result
+        },
+        // Free up memory after a worker was killed, possibly for running out
+        // of it (see `createStaticWorker`).
+        onWorkerKilled: isStaticWorkerKillRecoveryEnabled(
+          nextConfig.experimental
+        )
+          ? () => worker.recoverFromWorkerKill()
+          : undefined,
+        log: (message) => Log.warn(message),
+      })
+    }
+
+    // Calculate the page count per batch based on the number of workers.
+    const pageCountPerBatch = Math.ceil(exportPaths.length / numWorkers)
+
+    const batches = Array.from({ length: numWorkers }, (_, i) =>
+      exportPaths.slice(i * pageCountPerBatch, (i + 1) * pageCountPerBatch)
+    )
+
+    return (
+      await Promise.all(batches.map((batch) => exportBatch(batch)))
+    ).flat()
+  }
+
+  let initialPhaseExportPaths: ExportPathEntry[] = []
+  const finalPhaseExportPaths: ExportPathEntry[] = []
+
+  if (renderOpts.cacheComponents) {
+    // Only run instant validation once per route, even if multiple param sets from generateStaticParams exist.
+    const routesWithInstantValidation = new Set<string>()
+
+    for (const exportPath of allExportPaths) {
+      if (exportPath._allowEmptyStaticShell) {
+        finalPhaseExportPaths.push(exportPath)
+      } else {
+        initialPhaseExportPaths.push(exportPath)
+      }
+
+      // Always mark routes for potential build validation. The actual
+      // decision of whether to validate is made per-route by
+      // anySegmentNeedsInstantValidationInBuild, which checks both the
+      // default validation level and per-segment level overrides.
+      const route = exportPath.page
+      if (!routesWithInstantValidation.has(route)) {
+        exportPath._runInstantValidation = true
+        routesWithInstantValidation.add(route)
+      }
+    }
+  } else {
+    initialPhaseExportPaths = allExportPaths
+  }
+
+  const totalExportPaths =
+    initialPhaseExportPaths.length + finalPhaseExportPaths.length
+  let worker: StaticWorker | null = null
+  let results: ExportPagesResult = []
+
+  // `output: export` calls exportApp again to copy the prerendered output.
+  // Keep that pass from replacing the profile of the actual generation work.
+  // This also removes stale artifacts when profiling is disabled.
+  let profileStaticGeneration = false
+  if (options.buildExport) {
+    const profile = prepareStaticGenerationProfile(
+      distDir,
+      isStaticGenerationProfileEnabled()
+    )
+    profileStaticGeneration = profile.enabled
+    if (profile.error) {
+      // Profiling must never fail the build.
+      Log.warn(
+        `Failed to reset the static generation profile: ${profile.error}`
+      )
+    }
+  }
+
+  if (totalExportPaths > 0) {
+    const progress = createProgress(
+      totalExportPaths,
+      options.statusMessage ??
+        `Exporting using ${options.numWorkers} worker${options.numWorkers > 1 ? 's' : ''}`
+    )
+
+    if (staticWorker) {
+      // TODO: progress shouldn't rely on "activity" event sent from `exportPage`.
+      staticWorker.setOnActivity(progress.run)
+      staticWorker.setOnActivityAbort(progress.clear)
+      worker = staticWorker
+    } else {
+      worker = createStaticWorker(nextConfig, {
+        // Port offset 0: export-page workers get the first debugger port after
+        // the parent process (base + 1 + 0).
+        debuggerPortOffset: 0,
+        numberOfWorkers: options.numWorkers,
+        progress,
+        pendingShutdown: options.pendingShutdown,
+        workerKillBudget: options.workerKillBudget,
+        forkServer: options.forkServer,
+      })
+    }
+
+    results = await exportPagesInBatches(
+      worker,
+      initialPhaseExportPaths,
+      'initial'
+    )
+
+    if (finalPhaseExportPaths.length > 0) {
+      const renderResumeDataCachesByPage = buildRDCCacheByPage(
+        results,
+        finalPhaseExportPaths
+      )
+
+      const finalPhaseResults = await exportPagesInBatches(
+        worker,
+        finalPhaseExportPaths,
+        'final',
+        renderResumeDataCachesByPage
+      )
+
+      results.push(...finalPhaseResults)
+    }
+
+    if (profileStaticGeneration) {
+      try {
+        const summary = writeStaticGenerationSummary(distDir)
+        if (summary && !options.silent) {
+          Log.info(formatStaticGenerationSummary(summary))
+        }
+      } catch (err) {
+        // Profiling must never fail the build.
+        Log.warn(`Failed to write the static generation profile: ${err}`)
+      }
+    }
+  }
 
   const collector: ExportAppResult = {
     byPath: new Map(),
@@ -612,14 +1017,14 @@ async function exportAppImpl(
     turborepoAccessTraceResults: new Map(),
   }
 
-  for (const { result, path, pageKey } of results) {
+  const failedExportAttemptsByPage: Map<string, boolean> = new Map()
+
+  for (const { result, path, page, pageKey } of results) {
     if (!result) continue
     if ('error' in result) {
       failedExportAttemptsByPage.set(pageKey, true)
       continue
     }
-
-    const { page } = exportPathMap[path]
 
     if (result.turborepoAccessTraceResult) {
       collector.turborepoAccessTraceResults?.set(
@@ -628,14 +1033,6 @@ async function exportAppImpl(
           result.turborepoAccessTraceResult
         )
       )
-    }
-
-    // Capture any amp validations.
-    if (result.ampValidations) {
-      for (const validation of result.ampValidations) {
-        ampValidations[validation.page] = validation.result
-        hadValidationError ||= validation.result.errors.length > 0
-      }
     }
 
     if (options.buildExport) {
@@ -648,12 +1045,24 @@ async function exportAppImpl(
         info.metadata = result.metadata
       }
 
-      if (typeof result.hasEmptyPrelude !== 'undefined') {
-        info.hasEmptyPrelude = result.hasEmptyPrelude
+      if (typeof result.hasEmptyStaticShell !== 'undefined') {
+        info.hasEmptyStaticShell = result.hasEmptyStaticShell
       }
 
       if (typeof result.hasPostponed !== 'undefined') {
         info.hasPostponed = result.hasPostponed
+      }
+
+      if (typeof result.hasPendingUi !== 'undefined') {
+        info.hasPendingUi = result.hasPendingUi
+      }
+
+      if (typeof result.htmlSize !== 'undefined') {
+        info.htmlSize = result.htmlSize
+      }
+
+      if (typeof result.hasStaticRsc !== 'undefined') {
+        info.hasStaticRsc = result.hasStaticRsc
       }
 
       if (typeof result.fetchMetrics !== 'undefined') {
@@ -676,16 +1085,53 @@ async function exportAppImpl(
     }
   }
 
-  // Export mode provide static outputs that are not compatible with PPR mode.
-  if (!options.buildExport && nextConfig.experimental.ppr) {
-    // TODO: add message
-    throw new Error('Invariant: PPR cannot be enabled in export mode')
+  if (!options.buildExport && nextConfig.cacheComponents) {
+    throw new Error(
+      "`cacheComponents` is not yet supported with `output: 'export'`. Remove `output: 'export'`, or disable `cacheComponents` and `partialPrefetching` to generate a static export.\nRead more: https://nextjs.org/docs/app/guides/static-exports#with-cache-components"
+    )
   }
 
   // copy prerendered routes to outDir
   if (!options.buildExport && prerenderManifest) {
     await Promise.all(
       Object.keys(prerenderManifest.routes).map(async (unnormalizedRoute) => {
+        // Special handling: map app /_not-found to 404.html (and 404/index.html when trailingSlash)
+        if (unnormalizedRoute === '/_not-found') {
+          const { srcRoute } = prerenderManifest!.routes[unnormalizedRoute]
+          const appPageName = mapAppRouteToPage.get(srcRoute || '')
+          const pageName = appPageName || srcRoute || unnormalizedRoute
+          const isAppPath = Boolean(appPageName)
+          const route = normalizePagePath(unnormalizedRoute)
+
+          const pagePath = getPagePath(pageName, distDir, undefined, isAppPath)
+          const distPagesDir = join(
+            pagePath,
+            pageName
+              .slice(1)
+              .split('/')
+              .map(() => '..')
+              .join('/')
+          )
+
+          const orig = join(distPagesDir, route)
+          const htmlSrc = `${orig}.html`
+
+          // write 404.html at root
+          const htmlDest404 = join(outDir, '404.html')
+          await fs.mkdir(dirname(htmlDest404), { recursive: true })
+          await fs.copyFile(htmlSrc, htmlDest404)
+
+          // When trailingSlash, also write 404/index.html
+          if (subFolders) {
+            const htmlDest404Index = join(outDir, '404', 'index.html')
+            await fs.mkdir(dirname(htmlDest404Index), { recursive: true })
+            await fs.copyFile(htmlSrc, htmlDest404Index)
+          }
+        }
+        // Skip 500.html in static export
+        if (unnormalizedRoute === '/_global-error') {
+          return
+        }
         const { srcRoute } = prerenderManifest!.routes[unnormalizedRoute]
         const appPageName = mapAppRouteToPage.get(srcRoute || '')
         const pageName = appPageName || srcRoute || unnormalizedRoute
@@ -703,19 +1149,25 @@ async function exportAppImpl(
         // realizing the implications.
         const route = normalizePagePath(unnormalizedRoute)
 
-        const pagePath = getPagePath(pageName, distDir, undefined, isAppPath)
-        const distPagesDir = join(
-          pagePath,
-          // strip leading / and then recurse number of nested dirs
-          // to place from base folder
-          pageName
-            .slice(1)
-            .split('/')
-            .map(() => '..')
-            .join('/')
-        )
-
-        const orig = join(distPagesDir, route)
+        let orig: string
+        if (isAppPath) {
+          const pagePath = getPagePath(pageName, distDir, undefined, isAppPath)
+          const distPagesDir = join(
+            pagePath,
+            // strip leading / and then recurse number of nested dirs
+            // to place from base folder
+            pageName
+              .slice(1)
+              .split('/')
+              .map(() => '..')
+              .join('/')
+          )
+          orig = join(distPagesDir, route)
+        } else {
+          // Pages router files are written directly to server/pages/
+          // by the export worker during build, so read from there.
+          orig = join(distDir, 'server', 'pages', route)
+        }
         const handlerSrc = `${orig}.body`
         const handlerDest = join(outDir, route)
 
@@ -730,10 +1182,6 @@ async function exportAppImpl(
           `${route}${
             subFolders && route !== '/index' ? `${sep}index` : ''
           }.html`
-        )
-        const ampHtmlDest = join(
-          outDir,
-          `${route}.amp${subFolders ? `${sep}index` : ''}.html`
         )
         const jsonDest = isAppPath
           ? join(
@@ -753,12 +1201,8 @@ async function exportAppImpl(
         await fs.copyFile(htmlSrc, htmlDest)
         await fs.copyFile(jsonSrc, jsonDest)
 
-        if (existsSync(`${orig}.amp.html`)) {
-          await fs.mkdir(dirname(ampHtmlDest), { recursive: true })
-          await fs.copyFile(`${orig}.amp.html`, ampHtmlDest)
-        }
-
         const segmentsDir = `${orig}${RSC_SEGMENTS_DIR_SUFFIX}`
+
         if (isAppPath && existsSync(segmentsDir)) {
           // Output a data file for each of this page's segments
           //
@@ -790,20 +1234,12 @@ async function exportAppImpl(
     )
   }
 
-  if (Object.keys(ampValidations).length) {
-    console.log(formatAmpMessages(ampValidations))
-  }
-  if (hadValidationError) {
-    throw new ExportError(
-      `AMP Validation caused the export to fail. https://nextjs.org/docs/messages/amp-export-validation`
-    )
-  }
-
   if (failedExportAttemptsByPage.size > 0) {
     const failedPages = Array.from(failedExportAttemptsByPage.keys())
     throw new ExportError(
-      `Export encountered errors on following paths:\n\t${failedPages
+      `Export encountered errors on ${failedPages.length} ${failedPages.length === 1 ? 'path' : 'paths'}:\n\t${failedPages
         .sort()
+        .map(formatLoggedExportPath)
         .join('\n\t')}`
     )
   }
@@ -822,7 +1258,15 @@ async function exportAppImpl(
     await telemetry.flush()
   }
 
-  await worker.end()
+  // Clean up activity listeners for progress.
+  if (staticWorker) {
+    staticWorker.setOnActivity(undefined)
+    staticWorker.setOnActivityAbort(undefined)
+  }
+
+  if (!staticWorker && worker) {
+    await worker.shutdown()
+  }
 
   return collector
 }
@@ -864,11 +1308,12 @@ async function collectSegmentPathsImpl(
 export default async function exportApp(
   dir: string,
   options: ExportAppOptions,
-  span: Span
+  span: Span,
+  staticWorker?: StaticWorker
 ): Promise<ExportAppResult | null> {
   const nextExportSpan = span.traceChild('next-export')
 
   return nextExportSpan.traceAsyncFn(async () => {
-    return await exportAppImpl(dir, options, nextExportSpan)
+    return await exportAppImpl(dir, options, nextExportSpan, staticWorker)
   })
 }

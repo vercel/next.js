@@ -1,17 +1,17 @@
 use anyhow::{Context, Result};
-use serde::{Deserialize, Serialize};
-use turbo_rcstr::RcStr;
-use turbo_tasks::{
-    fxindexset, trace::TraceRawVcs, FxIndexMap, FxIndexSet, NonLocalValue, Value, Vc,
-};
+use bincode::{Decode, Encode};
+use rustc_hash::FxHashMap;
+use serde::Deserialize;
+use turbo_rcstr::{RcStr, rcstr};
+use turbo_tasks::{FxIndexSet, NonLocalValue, ReadRef, Vc, fxindexset};
 
 use super::request::{NextFontRequest, OneOrManyStrings};
 
 const ALLOWED_DISPLAY_VALUES: &[&str] = &["auto", "block", "swap", "fallback", "optional"];
 
-pub(super) type FontData = FxIndexMap<RcStr, FontDataEntry>;
+pub(super) type FontData = FxHashMap<RcStr, FontDataEntry>;
 
-#[turbo_tasks::value(serialization = "auto_for_input")]
+#[turbo_tasks::value(task_input)]
 #[derive(Clone, Debug, PartialOrd, Ord, Hash)]
 pub(super) struct NextFontGoogleOptions {
     /// Name of the requested font from Google. Contains literal spaces.
@@ -29,45 +29,40 @@ pub(super) struct NextFontGoogleOptions {
     pub subsets: Option<Vec<RcStr>>,
 }
 
-#[turbo_tasks::value_impl]
 impl NextFontGoogleOptions {
-    #[turbo_tasks::function]
-    pub fn new(options: Value<NextFontGoogleOptions>) -> Vc<NextFontGoogleOptions> {
-        Self::cell(options.into_value())
+    pub async fn font_family(self: Vc<Self>) -> Result<RcStr> {
+        Ok(self.await?.font_family.clone())
     }
 
-    #[turbo_tasks::function]
-    pub fn font_family(&self) -> Vc<RcStr> {
-        Vc::cell((*self.font_family).into())
+    pub fn new(options: NextFontGoogleOptions) -> Vc<NextFontGoogleOptions> {
+        // Share one allocation between the task input and the cell.
+        Self::new_inner(ReadRef::new_owned(options))
     }
 }
 
-#[derive(
-    Clone,
-    Debug,
-    PartialEq,
-    Eq,
-    PartialOrd,
-    Ord,
-    Hash,
-    Serialize,
-    Deserialize,
-    TraceRawVcs,
-    NonLocalValue,
-)]
+#[turbo_tasks::value_impl]
+impl NextFontGoogleOptions {
+    #[turbo_tasks::function(skip_cell_serialization)]
+    fn new_inner(options: ReadRef<NextFontGoogleOptions>) -> Vc<NextFontGoogleOptions> {
+        ReadRef::cell(options)
+    }
+}
+
+#[turbo_tasks::task_input]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize, Encode, Decode)]
 pub(super) enum FontWeights {
     Variable,
     Fixed(Vec<u16>),
 }
 
-#[derive(Debug, PartialEq, Eq, Deserialize, Serialize, TraceRawVcs, NonLocalValue)]
+#[derive(Debug, PartialEq, Eq, Deserialize, NonLocalValue, Encode, Decode)]
 pub(super) struct FontDataEntry {
     pub weights: Vec<RcStr>,
     pub styles: Vec<RcStr>,
     pub axes: Option<Vec<Axis>>,
 }
 
-#[derive(Debug, PartialEq, Deserialize, Serialize, TraceRawVcs, NonLocalValue)]
+#[derive(Debug, PartialEq, Deserialize, NonLocalValue, Encode, Decode)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Axis {
     pub tag: RcStr,
@@ -82,7 +77,7 @@ impl Eq for Axis {}
 // https://github.com/vercel/next.js/blob/28454c6ddbc310419467e5415aee26e48d079b46/packages/font/src/google/utils.ts#L22
 pub(super) fn options_from_request(
     request: &NextFontRequest,
-    data: &FxIndexMap<RcStr, FontDataEntry>,
+    data: &FontData,
 ) -> Result<NextFontGoogleOptions> {
     if request.arguments.len() > 1 {
         anyhow::bail!("Only zero or one arguments to font functions are currently supported")
@@ -155,7 +150,7 @@ pub(super) fn options_from_request(
         if font_data.styles.len() == 1 {
             styles.push(font_data.styles[0].clone());
         } else {
-            styles.push("normal".into());
+            styles.push(rcstr!("normal"));
         }
     }
 
@@ -170,7 +165,7 @@ pub(super) fn options_from_request(
         }
     }
 
-    let display = argument.display.unwrap_or_else(|| "swap".into());
+    let display = argument.display.unwrap_or_else(|| rcstr!("swap"));
 
     if !ALLOWED_DISPLAY_VALUES.contains(&display.as_str()) {
         anyhow::bail!(
@@ -181,18 +176,18 @@ pub(super) fn options_from_request(
         )
     }
 
-    if let Some(axes) = argument.axes.as_ref() {
-        if !axes.is_empty() {
-            if !supports_variable_weight {
-                anyhow::bail!("Axes can only be defined for variable fonts.")
-            }
+    if let Some(axes) = argument.axes.as_ref()
+        && !axes.is_empty()
+    {
+        if !supports_variable_weight {
+            anyhow::bail!("Axes can only be defined for variable fonts.")
+        }
 
-            if weights != FontWeights::Variable {
-                anyhow::bail!(
-                    "Axes can only be defined for variable fonts when the weight property is \
-                     nonexistent or set to `variable`."
-                )
-            }
+        if weights != FontWeights::Variable {
+            anyhow::bail!(
+                "Axes can only be defined for variable fonts when the weight property is \
+                 nonexistent or set to `variable`."
+            )
         }
     }
 
@@ -213,16 +208,15 @@ pub(super) fn options_from_request(
 #[cfg(test)]
 mod tests {
     use anyhow::Result;
-    use turbo_rcstr::RcStr;
-    use turbo_tasks::FxIndexMap;
+    use turbo_rcstr::rcstr;
     use turbo_tasks_fs::json::parse_json_with_source_context;
 
-    use super::{options_from_request, FontDataEntry, NextFontGoogleOptions};
+    use super::{FontData, NextFontGoogleOptions, options_from_request};
     use crate::next_font::google::{options::FontWeights, request::NextFontRequest};
 
     #[test]
     fn test_errors_on_unknown_font() -> Result<()> {
-        let data: FxIndexMap<RcStr, FontDataEntry> = parse_json_with_source_context(
+        let data: FontData = parse_json_with_source_context(
             r#"
             {
                 "ABeeZee": {
@@ -255,7 +249,7 @@ mod tests {
 
     #[test]
     fn test_default_values_when_no_arguments() -> Result<()> {
-        let data: FxIndexMap<RcStr, FontDataEntry> = parse_json_with_source_context(
+        let data: FontData = parse_json_with_source_context(
             r#"
             {
                 "ABeeZee": {
@@ -280,10 +274,10 @@ mod tests {
         assert_eq!(
             options_from_request(&request, &data)?,
             NextFontGoogleOptions {
-                font_family: "ABeeZee".into(),
+                font_family: rcstr!("ABeeZee"),
                 weights: FontWeights::Variable,
-                styles: vec!["normal".into()],
-                display: "swap".into(),
+                styles: vec![rcstr!("normal")],
+                display: rcstr!("swap"),
                 preload: true,
                 selected_variable_axes: None,
                 fallback: None,
@@ -297,8 +291,46 @@ mod tests {
     }
 
     #[test]
+    fn test_respects_adjust_font_fallback_false() -> Result<()> {
+        let data: FontData = parse_json_with_source_context(
+            r#"
+            {
+                "ABeeZee": {
+                    "weights": ["variable"],
+                    "styles": ["normal", "italic"]
+                }
+            }
+            "#,
+        )?;
+
+        // The swc transform serializes the options object as-is, so the key is camelCase.
+        let request: NextFontRequest = parse_json_with_source_context(
+            r#"
+            {
+                "import": "ABeeZee",
+                "path": "index.js",
+                "variableName": "abeezee",
+                "arguments": [{
+                    "fallback": ["system-ui", "Arial"],
+                    "adjustFontFallback": false
+                }]
+            }
+            "#,
+        )?;
+
+        let options = options_from_request(&request, &data)?;
+        assert!(!options.adjust_font_fallback);
+        assert_eq!(
+            options.fallback,
+            Some(vec![rcstr!("system-ui"), rcstr!("Arial")])
+        );
+
+        Ok(())
+    }
+
+    #[test]
     fn test_errors_when_no_weights_chosen_no_variable() -> Result<()> {
-        let data: FxIndexMap<RcStr, FontDataEntry> = parse_json_with_source_context(
+        let data: FontData = parse_json_with_source_context(
             r#"
             {
                 "ABeeZee": {
@@ -334,7 +366,7 @@ mod tests {
 
     #[test]
     fn test_errors_on_unnecessary_weights() -> Result<()> {
-        let data: FxIndexMap<RcStr, FontDataEntry> = parse_json_with_source_context(
+        let data: FontData = parse_json_with_source_context(
             r#"
             {
                 "ABeeZee": {
@@ -373,7 +405,7 @@ mod tests {
 
     #[test]
     fn test_errors_on_unvavailable_weights() -> Result<()> {
-        let data: FxIndexMap<RcStr, FontDataEntry> = parse_json_with_source_context(
+        let data: FontData = parse_json_with_source_context(
             r#"
             {
                 "ABeeZee": {
@@ -411,7 +443,7 @@ mod tests {
 
     #[test]
     fn test_defaults_to_only_style_when_one_available() -> Result<()> {
-        let data: FxIndexMap<RcStr, FontDataEntry> = parse_json_with_source_context(
+        let data: FontData = parse_json_with_source_context(
             r#"
             {
                 "ABeeZee": {
@@ -436,14 +468,14 @@ mod tests {
         )?;
 
         let options = options_from_request(&request, &data)?;
-        assert_eq!(options.styles, vec![RcStr::from("italic")]);
+        assert_eq!(options.styles, vec![rcstr!("italic")]);
 
         Ok(())
     }
 
     #[test]
     fn test_defaults_to_normal_style_when_multiple() -> Result<()> {
-        let data: FxIndexMap<RcStr, FontDataEntry> = parse_json_with_source_context(
+        let data: FontData = parse_json_with_source_context(
             r#"
             {
                 "ABeeZee": {
@@ -468,14 +500,14 @@ mod tests {
         )?;
 
         let options = options_from_request(&request, &data)?;
-        assert_eq!(options.styles, vec![RcStr::from("normal")]);
+        assert_eq!(options.styles, vec![rcstr!("normal")]);
 
         Ok(())
     }
 
     #[test]
     fn test_errors_on_unknown_styles() -> Result<()> {
-        let data: FxIndexMap<RcStr, FontDataEntry> = parse_json_with_source_context(
+        let data: FontData = parse_json_with_source_context(
             r#"
             {
                 "ABeeZee": {
@@ -515,7 +547,7 @@ mod tests {
 
     #[test]
     fn test_errors_on_unknown_display() -> Result<()> {
-        let data: FxIndexMap<RcStr, FontDataEntry> = parse_json_with_source_context(
+        let data: FontData = parse_json_with_source_context(
             r#"
             {
                 "ABeeZee": {
@@ -556,7 +588,7 @@ mod tests {
 
     #[test]
     fn test_errors_on_axes_without_variable_weight() -> Result<()> {
-        let data: FxIndexMap<RcStr, FontDataEntry> = parse_json_with_source_context(
+        let data: FontData = parse_json_with_source_context(
             r#"
             {
                 "ABeeZee": {
@@ -597,7 +629,7 @@ mod tests {
 
     #[test]
     fn test_errors_on_axes_without_variable_font() -> Result<()> {
-        let data: FxIndexMap<RcStr, FontDataEntry> = parse_json_with_source_context(
+        let data: FontData = parse_json_with_source_context(
             r#"
             {
                 "ABeeZee": {

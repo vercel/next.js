@@ -6,20 +6,23 @@ use std::{
 use anyhow::Result;
 use turbo_rcstr::RcStr;
 use turbo_tasks::{FxIndexMap, ResolvedVc, Vc};
-use turbo_tasks_fs::FileSystemPath;
-use turbopack::{transition::Transition, ModuleAssetContext};
+use turbo_tasks_fs::{FileContent, FileSystemPath};
+use turbo_tasks_hash::{encode_hex, hash_xxh3_hash64};
+use turbopack::{ModuleAssetContext, transition::Transition};
 use turbopack_core::{file_source::FileSource, module::Module};
 use turbopack_ecmascript::{magic_identifier, text::TextContentFileSource, utils::StringifyJs};
 
 use crate::{
     app_structure::{
-        get_metadata_route_name, AppDirModules, AppPageLoaderTree, GlobalMetadata, Metadata,
-        MetadataItem, MetadataWithAltItem,
+        AppDirModules, AppPageLoaderTree, GlobalMetadata, Metadata, MetadataItem,
+        MetadataWithAltItem, get_metadata_route_name,
     },
     base_loader_tree::{AppDirModuleType, BaseLoaderTreeBuilder},
     next_app::{
-        metadata::{get_content_type, image::dynamic_image_metadata_source},
         AppPage,
+        metadata::{
+            fill_static_metadata_segment, get_content_type, image::dynamic_image_metadata_source,
+        },
     },
     next_image::module::{BlurPlaceholderMode, StructuredImageModuleType},
 };
@@ -27,21 +30,19 @@ use crate::{
 pub struct AppPageLoaderTreeBuilder {
     base: BaseLoaderTreeBuilder,
     loader_tree_code: String,
-    pages: Vec<ResolvedVc<FileSystemPath>>,
     /// next.config.js' basePath option to construct og metadata.
     base_path: Option<RcStr>,
 }
 
 impl AppPageLoaderTreeBuilder {
     fn new(
-        module_asset_context: Vc<ModuleAssetContext>,
-        server_component_transition: Vc<Box<dyn Transition>>,
+        module_asset_context: ResolvedVc<ModuleAssetContext>,
+        server_component_transition: ResolvedVc<Box<dyn Transition>>,
         base_path: Option<RcStr>,
     ) -> Self {
         AppPageLoaderTreeBuilder {
             base: BaseLoaderTreeBuilder::new(module_asset_context, server_component_transition),
             loader_tree_code: String::new(),
-            pages: Vec::new(),
             base_path,
         }
     }
@@ -49,16 +50,13 @@ impl AppPageLoaderTreeBuilder {
     async fn write_modules_entry(
         &mut self,
         module_type: AppDirModuleType,
-        path: Option<ResolvedVc<FileSystemPath>>,
+        path: Option<FileSystemPath>,
+        depth: u32,
     ) -> Result<()> {
         if let Some(path) = path {
-            if matches!(module_type, AppDirModuleType::Page) {
-                self.pages.push(path);
-            }
-
             let tuple_code = self
                 .base
-                .create_module_tuple_code(module_type, path)
+                .create_module_tuple_code(module_type, path, depth)
                 .await?;
 
             writeln!(
@@ -75,6 +73,7 @@ impl AppPageLoaderTreeBuilder {
         app_page: &AppPage,
         metadata: &Metadata,
         global_metadata: Option<&GlobalMetadata>,
+        depth: u32,
     ) -> Result<()> {
         if metadata.is_empty()
             && global_metadata
@@ -87,7 +86,8 @@ impl AppPageLoaderTreeBuilder {
             icon,
             apple,
             twitter,
-            open_graph,
+            open_graph_image,
+            open_graph_video,
             sitemap: _,
             base_page,
         } = metadata;
@@ -96,7 +96,7 @@ impl AppPageLoaderTreeBuilder {
 
         // naively convert metadataitem -> metadatawithaltitem to iterate along with
         // other icon items
-        let icon = if let Some(favicon) = global_metadata.and_then(|m| m.favicon) {
+        let icon = if let Some(favicon) = global_metadata.and_then(|m| m.favicon.clone()) {
             let item = match favicon {
                 MetadataItem::Static { path } => MetadataWithAltItem::Static {
                     path,
@@ -105,23 +105,27 @@ impl AppPageLoaderTreeBuilder {
                 MetadataItem::Dynamic { path } => MetadataWithAltItem::Dynamic { path },
             };
             let mut item = vec![item];
-            item.extend(icon.iter());
+            item.extend(icon.iter().cloned());
             item
         } else {
             icon.clone()
         };
 
-        self.write_metadata_items(app_page, "icon", icon.iter())
+        self.write_metadata_items(app_page, "icon", icon.iter(), depth)
             .await?;
-        self.write_metadata_items(app_page, "apple", apple.iter())
+        self.write_metadata_items(app_page, "apple", apple.iter(), depth)
             .await?;
-        self.write_metadata_items(app_page, "twitter", twitter.iter())
+        self.write_metadata_items(app_page, "twitter", twitter.iter(), depth)
             .await?;
-        self.write_metadata_items(app_page, "openGraph", open_graph.iter())
+        self.write_metadata_items(app_page, "openGraphImage", open_graph_image.iter(), depth)
             .await?;
+        if let Some(open_graph_video) = open_graph_video {
+            self.write_metadata_video(app_page, "openGraphVideo", open_graph_video)
+                .await?;
+        }
 
         if let Some(global_metadata) = global_metadata {
-            self.write_metadata_manifest(global_metadata.manifest)
+            self.write_metadata_manifest(global_metadata.manifest.clone())
                 .await?;
         }
         self.loader_tree_code += "  },";
@@ -136,7 +140,7 @@ impl AppPageLoaderTreeBuilder {
         let metadata_manifest_route = get_metadata_route_name(manifest).await?;
         // prefix with base_path if it exists
         let manifest_route = if let Some(base_path) = &self.base_path {
-            format!("{}/{}", base_path, metadata_manifest_route)
+            format!("{base_path}/{metadata_manifest_route}")
         } else {
             metadata_manifest_route.to_string()
         };
@@ -150,11 +154,57 @@ impl AppPageLoaderTreeBuilder {
         Ok(())
     }
 
+    /// Writes a static metadata video item, e.g. `opengraph-video.mp4`. Unlike images, the
+    /// dimensions are not resolved, only the url (with a content hash) and the mime type.
+    ///
+    /// For webpack, refer to the `openGraphVideo` branch in `next-metadata-image-loader`.
+    async fn write_metadata_video(
+        &mut self,
+        app_page: &AppPage,
+        name: &str,
+        item: &MetadataItem,
+    ) -> Result<()> {
+        let path = item.clone().into_path();
+        let content_hash = match &*path.read().await? {
+            FileContent::Content(file) => {
+                encode_hex(hash_xxh3_hash64(file.content().content_hash()))
+            }
+            FileContent::NotFound => String::new(),
+        };
+        let pathname_prefix = match &self.base_path {
+            Some(base_path) if !base_path.is_empty() => {
+                format!("{base_path}{app_page}")
+            }
+            _ => app_page.to_string(),
+        };
+        let metadata_route = fill_static_metadata_segment(
+            &pathname_prefix,
+            &get_metadata_route_name(item.clone()).await?,
+        );
+        let url = if content_hash.is_empty() {
+            metadata_route.to_string()
+        } else {
+            format!("{metadata_route}?{content_hash}")
+        };
+        let content_type = get_content_type(path).await?;
+
+        writeln!(self.loader_tree_code, "    {name}: [")?;
+        writeln!(
+            self.loader_tree_code,
+            "      async () => [{{ url: {}, type: {} }}],",
+            StringifyJs(&url),
+            StringifyJs(&content_type),
+        )?;
+        writeln!(self.loader_tree_code, "    ],")?;
+        Ok(())
+    }
+
     async fn write_metadata_items<'a>(
         &mut self,
         app_page: &AppPage,
         name: &str,
         it: impl Iterator<Item = &'a MetadataWithAltItem>,
+        depth: u32,
     ) -> Result<()> {
         let mut it = it.peekable();
         if it.peek().is_none() {
@@ -162,7 +212,8 @@ impl AppPageLoaderTreeBuilder {
         }
         writeln!(self.loader_tree_code, "    {name}: [")?;
         for item in it {
-            self.write_metadata_item(app_page, name, item).await?;
+            self.write_metadata_item(app_page, name, item, depth)
+                .await?;
         }
         writeln!(self.loader_tree_code, "    ],")?;
         Ok(())
@@ -173,6 +224,7 @@ impl AppPageLoaderTreeBuilder {
         app_page: &AppPage,
         name: &str,
         item: &MetadataWithAltItem,
+        depth: u32,
     ) -> Result<()> {
         match item {
             MetadataWithAltItem::Static { path, alt_path } => {
@@ -180,8 +232,9 @@ impl AppPageLoaderTreeBuilder {
                     app_page,
                     name,
                     item,
-                    **path,
-                    alt_path.as_deref().copied(),
+                    path.clone(),
+                    alt_path.clone(),
+                    depth,
                 )
                 .await?;
             }
@@ -191,12 +244,11 @@ impl AppPageLoaderTreeBuilder {
                 let inner_module_id = format!("METADATA_{i}");
 
                 self.base
-                    .imports
-                    .push(format!("import {identifier} from \"{inner_module_id}\";").into());
+                    .create_module_getter_declaration(depth, &identifier, &inner_module_id);
 
                 let source = dynamic_image_metadata_source(
-                    Vc::upcast(self.base.module_asset_context),
-                    **path,
+                    *ResolvedVc::upcast(self.base.module_asset_context),
+                    path.clone(),
                     name.into(),
                     app_page.clone(),
                 );
@@ -207,7 +259,10 @@ impl AppPageLoaderTreeBuilder {
                     .insert(inner_module_id.into(), module);
 
                 let s = "      ";
-                writeln!(self.loader_tree_code, "{s}{identifier},")?;
+                writeln!(
+                    self.loader_tree_code,
+                    "{s}async (props) => interopDefault(await {identifier}())(props),"
+                )?;
             }
         }
         Ok(())
@@ -218,72 +273,33 @@ impl AppPageLoaderTreeBuilder {
         app_page: &AppPage,
         name: &str,
         item: &MetadataWithAltItem,
-        path: Vc<FileSystemPath>,
-        alt_path: Option<Vc<FileSystemPath>>,
+        path: FileSystemPath,
+        alt_path: Option<FileSystemPath>,
+        depth: u32,
     ) -> Result<()> {
         let i = self.base.unique_number();
 
         let identifier = magic_identifier::mangle(&format!("{name} #{i}"));
         let inner_module_id = format!("METADATA_{i}");
-        let helper_import: RcStr = "import { fillMetadataSegment } from \
-                                    'next/dist/lib/metadata/get-metadata-route' with { \
-                                    'turbopack-transition': 'next-server-utility' }"
-            .into();
-
-        if !self.base.imports.contains(&helper_import) {
-            self.base.imports.push(helper_import);
-        }
 
         self.base
-            .imports
-            .push(format!("import {identifier} from \"{inner_module_id}\";").into());
-        let module = Vc::upcast(StructuredImageModuleType::create_module(
-            Vc::upcast(FileSource::new(path)),
+            .create_module_getter_declaration(depth, &identifier, &inner_module_id);
+        let module = StructuredImageModuleType::create_module(
+            Vc::upcast(FileSource::new(path.clone())),
             BlurPlaceholderMode::None,
-            self.base.module_asset_context,
-        ));
+            *self.base.module_asset_context,
+        );
         let module = self.base.process_module(module).to_resolved().await?;
         self.base
             .inner_assets
             .insert(inner_module_id.into(), module);
 
-        let s = "      ";
-        writeln!(self.loader_tree_code, "{s}(async (props) => [{{")?;
-        let pathname_prefix = if let Some(base_path) = &self.base_path {
-            format!("{}/{}", base_path, app_page)
-        } else {
-            app_page.to_string()
-        };
-        let metadata_route = &*get_metadata_route_name((*item).into()).await?;
-        writeln!(
-            self.loader_tree_code,
-            "{s}  url: fillMetadataSegment({}, await props.params, {}) + \
-             `?${{{identifier}.src.split(\"/\").splice(-1)[0]}}`,",
-            StringifyJs(&pathname_prefix),
-            StringifyJs(metadata_route),
-        )?;
-
-        let numeric_sizes = name == "twitter" || name == "openGraph";
-        if numeric_sizes {
-            writeln!(self.loader_tree_code, "{s}  width: {identifier}.width,")?;
-            writeln!(self.loader_tree_code, "{s}  height: {identifier}.height,")?;
-        } else {
-            writeln!(
-                self.loader_tree_code,
-                "{s}  sizes: `${{{identifier}.width}}x${{{identifier}.height}}`,"
-            )?;
-        }
-
-        let content_type = get_content_type(path).await?;
-        writeln!(self.loader_tree_code, "{s}  type: `{content_type}`,")?;
-
-        if let Some(alt_path) = alt_path {
+        let alt = if let Some(alt_path) = alt_path {
             let identifier = magic_identifier::mangle(&format!("{name} alt text #{i}"));
             let inner_module_id = format!("METADATA_ALT_{i}");
 
             self.base
-                .imports
-                .push(format!("import {identifier} from \"{inner_module_id}\";").into());
+                .create_module_getter_declaration(depth, &identifier, &inner_module_id);
 
             let module = self
                 .base
@@ -297,15 +313,75 @@ impl AppPageLoaderTreeBuilder {
                 .inner_assets
                 .insert(inner_module_id.into(), module);
 
-            writeln!(self.loader_tree_code, "{s}  alt: {identifier},")?;
+            Some(identifier)
+        } else {
+            None
+        };
+
+        let s = "      ";
+        writeln!(self.loader_tree_code, "{s}(async () => {{")?;
+        writeln!(
+            self.loader_tree_code,
+            "{s}  const mod = interopDefault(await {identifier}());"
+        )?;
+        if let Some(alt) = &alt {
+            writeln!(
+                self.loader_tree_code,
+                "{s}  const alt = interopDefault(await {alt}());"
+            )?;
+        }
+        writeln!(self.loader_tree_code, "{s}  return [{{")?;
+        let pathname_prefix = match &self.base_path {
+            Some(base_path) if !base_path.is_empty() => {
+                format!("{base_path}{app_page}")
+            }
+            _ => app_page.to_string(),
+        };
+        let metadata_route = fill_static_metadata_segment(
+            &pathname_prefix,
+            &get_metadata_route_name(item.clone().into()).await?,
+        );
+        writeln!(
+            self.loader_tree_code,
+            "{s}    url: {} + `?${{mod.src.split(\"/\").splice(-1)[0]}}`,",
+            StringifyJs(&metadata_route),
+        )?;
+
+        let numeric_sizes = name == "twitter" || name == "openGraphImage";
+        if numeric_sizes {
+            writeln!(self.loader_tree_code, "{s}    width: mod.width,")?;
+            writeln!(self.loader_tree_code, "{s}    height: mod.height,")?;
+        } else {
+            // For SVGs, skip sizes and use "any" to let it scale automatically based on viewport,
+            // For the images doesn't provide the size properly, use "any" as well.
+            // If the size is presented, use the actual size for the image.
+            let sizes = if path.has_extension(".svg") {
+                "any"
+            } else {
+                "${mod.width}x${mod.height}"
+            };
+            writeln!(self.loader_tree_code, "{s}    sizes: `{sizes}`,")?;
         }
 
-        writeln!(self.loader_tree_code, "{s}}}]),")?;
+        let content_type = get_content_type(path).await?;
+        writeln!(self.loader_tree_code, "{s}    type: `{content_type}`,")?;
+
+        if alt.is_some() {
+            writeln!(self.loader_tree_code, "{s}    alt,")?;
+        }
+
+        writeln!(self.loader_tree_code, "{s}  }}];")?;
+        writeln!(self.loader_tree_code, "{s}}}),")?;
 
         Ok(())
     }
 
-    async fn walk_tree(&mut self, loader_tree: &AppPageLoaderTree, root: bool) -> Result<()> {
+    async fn walk_tree(
+        &mut self,
+        loader_tree: &AppPageLoaderTree,
+        root: bool,
+        depth: u32,
+    ) -> Result<()> {
         use std::fmt::Write;
 
         let AppPageLoaderTree {
@@ -314,11 +390,12 @@ impl AppPageLoaderTreeBuilder {
             parallel_routes,
             modules,
             global_metadata,
+            static_siblings,
         } = loader_tree;
 
         writeln!(
             self.loader_tree_code,
-            "[{segment}, {{",
+            "[{segment}, [",
             segment = StringifyJs(segment)
         )?;
 
@@ -329,6 +406,7 @@ impl AppPageLoaderTreeBuilder {
             default,
             error,
             global_error,
+            global_not_found,
             layout,
             loading,
             template,
@@ -346,43 +424,69 @@ impl AppPageLoaderTreeBuilder {
             app_page,
             metadata,
             if root { Some(global_metadata) } else { None },
+            depth,
         )
         .await?;
 
-        self.write_modules_entry(AppDirModuleType::Layout, *layout)
+        self.write_modules_entry(AppDirModuleType::Layout, layout.clone(), depth)
             .await?;
-        self.write_modules_entry(AppDirModuleType::Error, *error)
+        self.write_modules_entry(AppDirModuleType::Error, error.clone(), depth)
             .await?;
-        self.write_modules_entry(AppDirModuleType::Loading, *loading)
+        self.write_modules_entry(AppDirModuleType::Loading, loading.clone(), depth)
             .await?;
-        self.write_modules_entry(AppDirModuleType::Template, *template)
+        self.write_modules_entry(AppDirModuleType::Template, template.clone(), depth)
             .await?;
-        self.write_modules_entry(AppDirModuleType::NotFound, *not_found)
+        self.write_modules_entry(AppDirModuleType::NotFound, not_found.clone(), depth)
             .await?;
-        self.write_modules_entry(AppDirModuleType::Forbidden, *forbidden)
+        self.write_modules_entry(AppDirModuleType::Forbidden, forbidden.clone(), depth)
             .await?;
-        self.write_modules_entry(AppDirModuleType::Unauthorized, *unauthorized)
+        self.write_modules_entry(AppDirModuleType::Unauthorized, unauthorized.clone(), depth)
             .await?;
-        self.write_modules_entry(AppDirModuleType::Page, *page)
+        self.write_modules_entry(AppDirModuleType::Page, page.clone(), depth)
             .await?;
-        self.write_modules_entry(AppDirModuleType::DefaultPage, *default)
+        self.write_modules_entry(AppDirModuleType::DefaultPage, default.clone(), depth)
             .await?;
-        self.write_modules_entry(AppDirModuleType::GlobalError, *global_error)
+        self.write_modules_entry(AppDirModuleType::GlobalError, global_error.clone(), depth)
             .await?;
+        self.write_modules_entry(
+            AppDirModuleType::GlobalNotFound,
+            global_not_found.clone(),
+            depth,
+        )
+        .await?;
 
         let modules_code = replace(&mut self.loader_tree_code, temp_loader_tree_code);
 
-        // add parallel_routes
-        for (key, parallel_route) in parallel_routes.iter() {
-            write!(self.loader_tree_code, "{key}: ", key = StringifyJs(key))?;
-            Box::pin(self.walk_tree(parallel_route, false)).await?;
-            writeln!(self.loader_tree_code, ",")?;
+        // Parallel routes are emitted as an array of `[key, subtree]` tuples.
+        // The JS runtime requires `children` (if present) to be at index 0
+        // (see `ParallelRoutes` in `packages/next/src/server/lib/app-dir-module.ts`);
+        // the remaining slots follow in map order.
+        if let Some(children) = parallel_routes.get("children") {
+            write!(self.loader_tree_code, "[\"children\", ")?;
+            Box::pin(self.walk_tree(children, false, depth + 1)).await?;
+            writeln!(self.loader_tree_code, "],")?;
         }
-        writeln!(self.loader_tree_code, "}}, {{")?;
+        for (key, parallel_route) in parallel_routes
+            .iter()
+            .filter(|(key, _)| key.as_str() != "children")
+        {
+            write!(self.loader_tree_code, "[{key}, ", key = StringifyJs(key))?;
+            Box::pin(self.walk_tree(parallel_route, false, depth)).await?;
+            writeln!(self.loader_tree_code, "],")?;
+        }
+        writeln!(self.loader_tree_code, "], {{")?;
 
         self.loader_tree_code += &modules_code;
 
-        write!(self.loader_tree_code, "}}]")?;
+        // Add static siblings for dynamic segments. An empty array means "known
+        // to have no siblings" which is distinct from not outputting the field
+        // (unknown). Turbopack always knows all siblings since it builds the full
+        // directory tree.
+        write!(
+            self.loader_tree_code,
+            "}}, {}]",
+            StringifyJs(static_siblings)
+        )?;
         Ok(())
     }
 
@@ -393,21 +497,31 @@ impl AppPageLoaderTreeBuilder {
         let loader_tree = &*loader_tree.await?;
 
         let modules = &loader_tree.modules;
-        if let Some(global_error) = modules.global_error {
+        // load global-not-found module
+        if let Some(global_not_found) = &modules.global_not_found {
             let module = self
                 .base
-                .process_source(Vc::upcast(FileSource::new(*global_error)))
+                .process_source(Vc::upcast(FileSource::new(global_not_found.clone())))
                 .to_resolved()
                 .await?;
-            self.base.inner_assets.insert(GLOBAL_ERROR.into(), module);
+            self.base
+                .inner_assets
+                .insert(GLOBAL_NOT_FOUND.into(), module);
         };
 
-        self.walk_tree(loader_tree, true).await?;
+        self.walk_tree(loader_tree, true, 0).await?;
+        let mut imports = self.base.imports;
+        imports.sort_by_key(|(position, _)| *position);
         Ok(AppPageLoaderTreeModule {
-            imports: self.base.imports,
+            imports: std::iter::once(
+                "import { instrumentModuleGetter } from \
+                 \"next/dist/server/app-render/module-loading/instrument-module-getter\";"
+                    .into(),
+            )
+            .chain(imports.into_iter().map(|(_, import)| import))
+            .collect(),
             loader_tree_code: self.loader_tree_code.into(),
             inner_assets: self.base.inner_assets,
-            pages: self.pages,
         })
     }
 }
@@ -416,14 +530,13 @@ pub struct AppPageLoaderTreeModule {
     pub imports: Vec<RcStr>,
     pub loader_tree_code: RcStr,
     pub inner_assets: FxIndexMap<RcStr, ResolvedVc<Box<dyn Module>>>,
-    pub pages: Vec<ResolvedVc<FileSystemPath>>,
 }
 
 impl AppPageLoaderTreeModule {
     pub async fn build(
         loader_tree: Vc<AppPageLoaderTree>,
-        module_asset_context: Vc<ModuleAssetContext>,
-        server_component_transition: Vc<Box<dyn Transition>>,
+        module_asset_context: ResolvedVc<ModuleAssetContext>,
+        server_component_transition: ResolvedVc<Box<dyn Transition>>,
         base_path: Option<RcStr>,
     ) -> Result<Self> {
         AppPageLoaderTreeBuilder::new(module_asset_context, server_component_transition, base_path)
@@ -432,4 +545,4 @@ impl AppPageLoaderTreeModule {
     }
 }
 
-pub const GLOBAL_ERROR: &str = "GLOBAL_ERROR_MODULE";
+pub const GLOBAL_NOT_FOUND: &str = "GLOBAL_NOT_FOUND_MODULE";

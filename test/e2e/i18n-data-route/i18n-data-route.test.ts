@@ -12,19 +12,12 @@ function checkDataRoute(data: any, page: string) {
   expect(data.pageProps).toHaveProperty('page', page)
 }
 
+// TODO(deploy-test-completion): Verify data-route coverage in deploy mode.
+// @force-gate !deploy
 describe('i18n-data-route', () => {
-  const { next, skipped } = nextTestSetup({
+  const { next } = nextTestSetup({
     files: __dirname,
-    // This test skips deployment because env vars that are doubled underscore prefixed
-    // are not supported.
-    skipDeployment: true,
-    env: {
-      // Disable internal header stripping so we can test the invoke output.
-      __NEXT_NO_STRIP_INTERNAL_HEADERS: '1',
-    },
   })
-
-  if (skipped) return
 
   describe('with locale prefix', () => {
     describe.each(i18n.locales)('/%s', (locale) => {
@@ -54,7 +47,9 @@ describe('i18n-data-route', () => {
 
           const res = await next.fetch(url)
           expect(res.status).toBe(200)
-          expect(res.headers.get('content-type')).toBe('application/json')
+          expect(res.headers.get('content-type')).toStartWith(
+            'application/json'
+          )
           const data = await res.json()
           checkDataRoute(data, page)
         }
@@ -80,7 +75,7 @@ describe('i18n-data-route', () => {
         }
         const res = await next.fetch(url)
         expect(res.status).toBe(200)
-        expect(res.headers.get('content-type')).toBe('application/json')
+        expect(res.headers.get('content-type')).toStartWith('application/json')
         const data = await res.json()
         checkDataRoute(data, page)
       }

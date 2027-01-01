@@ -2,25 +2,16 @@
 
 import fs from 'fs-extra'
 import { join } from 'path'
-import webdriver from 'next-webdriver'
-import { createNext, FileRef } from 'e2e-utils'
-import { NextInstance } from 'e2e-utils'
-import { check, fetchViaHTTP, waitFor } from 'next-test-utils'
+import { FileRef, nextTestSetup, isNextDev, isNextStart } from 'e2e-utils'
+import { check, fetchViaHTTP, retry } from 'next-test-utils'
 
 describe('Middleware Runtime trailing slash', () => {
-  let next: NextInstance
-
-  afterAll(async () => {
-    await next.destroy()
-  })
-  beforeAll(async () => {
-    next = await createNext({
-      files: {
-        'next.config.js': new FileRef(join(__dirname, '../app/next.config.js')),
-        'middleware.js': new FileRef(join(__dirname, '../app/middleware.js')),
-        pages: new FileRef(join(__dirname, '../app/pages')),
-      },
-    })
+  const { next } = nextTestSetup({
+    files: {
+      'next.config.js': new FileRef(join(__dirname, '../app/next.config.js')),
+      'middleware.js': new FileRef(join(__dirname, '../app/middleware.js')),
+      pages: new FileRef(join(__dirname, '../app/pages')),
+    },
   })
 
   function runTests() {
@@ -80,9 +71,9 @@ describe('Middleware Runtime trailing slash', () => {
       })
     })
 
-    if ((global as any).isNextDev) {
+    if (isNextDev) {
       it('refreshes the page when middleware changes ', async () => {
-        const browser = await webdriver(next.url, `/about/`)
+        const browser = await next.browser(`/about/`)
         await browser.eval('window.didrefresh = "hello"')
         const text = await browser.elementByCss('h1').text()
         expect(text).toEqual('AboutA')
@@ -93,10 +84,11 @@ describe('Middleware Runtime trailing slash', () => {
 
         try {
           fs.writeFileSync(middlewarePath, editedContent)
-          await waitFor(1000)
-          const textb = await browser.elementByCss('h1').text()
+          await retry(async () => {
+            const textb = await browser.elementByCss('h1').text()
+            expect(textb).toEqual('AboutB')
+          })
           expect(await browser.eval('window.itdidnotrefresh')).not.toBe('hello')
-          expect(textb).toEqual('AboutB')
         } finally {
           fs.writeFileSync(middlewarePath, originalContent)
           await browser.close()
@@ -104,7 +96,7 @@ describe('Middleware Runtime trailing slash', () => {
       })
     }
 
-    if ((global as any).isNextStart) {
+    if (isNextStart) {
       it('should have valid middleware field in manifest', async () => {
         const manifest = await fs.readJSON(
           join(next.testDir, '.next/server/middleware-manifest.json')
@@ -113,19 +105,20 @@ describe('Middleware Runtime trailing slash', () => {
           ...manifest.middleware['/'],
         }
         delete middlewareWithoutEnvs.env
-        expect(middlewareWithoutEnvs).toEqual({
-          files: process.env.TURBOPACK
-            ? expect.toBeArray()
-            : expect.arrayContaining([
-                'server/edge-runtime-webpack.js',
-                'server/middleware.js',
-              ]),
+        expect(middlewareWithoutEnvs).toMatchObject({
           name: 'middleware',
           page: '/',
           matchers: [{ regexp: '^/.*$', originalSource: '/:path*' }],
           wasm: [],
-          assets: process.env.TURBOPACK ? expect.toBeArray() : [],
+          assets: [],
         })
+        expect(middlewareWithoutEnvs.files).toBeArray()
+        expect(middlewareWithoutEnvs.entrypoint).toMatch(
+          /^server\/.+\.(?:js|mjs|cjs)$/
+        )
+        expect(middlewareWithoutEnvs.files).toContain(
+          middlewareWithoutEnvs.entrypoint
+        )
       })
 
       it('should have correct files in manifest', async () => {
@@ -134,11 +127,8 @@ describe('Middleware Runtime trailing slash', () => {
         )
         for (const key of Object.keys(manifest.middleware)) {
           const middleware = manifest.middleware[key]
-          if (!process.env.TURBOPACK) {
-            expect(middleware.files).toContainEqual(
-              expect.stringContaining('server/edge-runtime-webpack')
-            )
-          }
+          expect(middleware.entrypoint).toMatch(/^server\/.+\.(?:js|mjs|cjs)$/)
+          expect(middleware.files).toContain(middleware.entrypoint)
           expect(middleware.files).not.toContainEqual(
             expect.stringContaining('static/chunks/')
           )
@@ -147,8 +137,10 @@ describe('Middleware Runtime trailing slash', () => {
 
       it('should not run middleware for on-demand revalidate', async () => {
         const bypassToken = (
-          await fs.readJSON(join(next.testDir, '.next/prerender-manifest.json'))
-        ).preview.previewModeId
+          await fs.readJSON(
+            join(next.testDir, '.next/server/preview-props.json')
+          )
+        ).previewModeId
 
         const res = await fetchViaHTTP(next.url, '/ssg/first/', undefined, {
           headers: {
@@ -178,7 +170,7 @@ describe('Middleware Runtime trailing slash', () => {
     })
 
     it('should have correct query values for rewrite to ssg page', async () => {
-      const browser = await webdriver(next.url, '/to-ssg/')
+      const browser = await next.browser('/to-ssg/')
       await browser.eval('window.beforeNav = 1')
 
       await check(() => browser.elementByCss('body').text(), /\/to-ssg/)
@@ -197,7 +189,7 @@ describe('Middleware Runtime trailing slash', () => {
     })
 
     it('should have correct dynamic route params on client-transition to dynamic route', async () => {
-      const browser = await webdriver(next.url, '/404')
+      const browser = await next.browser('/404')
       await check(
         () => browser.eval('next.router.isReady ? "yes" : "no"'),
         'yes'
@@ -239,7 +231,7 @@ describe('Middleware Runtime trailing slash', () => {
     })
 
     it('should have correct dynamic route params for middleware rewrite to dynamic route', async () => {
-      const browser = await webdriver(next.url, '/404')
+      const browser = await next.browser('/404')
       await check(
         () => browser.eval('next.router.isReady ? "yes" : "no"'),
         'yes'
@@ -266,7 +258,7 @@ describe('Middleware Runtime trailing slash', () => {
     })
 
     it('should have correct route params for chained rewrite from middleware to config rewrite', async () => {
-      const browser = await webdriver(next.url, '/404')
+      const browser = await next.browser('/404')
       await check(
         () => browser.eval('next.router.isReady ? "yes" : "no"'),
         'yes'
@@ -296,7 +288,7 @@ describe('Middleware Runtime trailing slash', () => {
     })
 
     it('should have correct route params for rewrite from config dynamic route', async () => {
-      const browser = await webdriver(next.url, '/404')
+      const browser = await next.browser('/404')
       await check(
         () => browser.eval('next.router.isReady ? "yes" : "no"'),
         'yes'
@@ -321,7 +313,7 @@ describe('Middleware Runtime trailing slash', () => {
     })
 
     it('should have correct route params for rewrite from config non-dynamic route', async () => {
-      const browser = await webdriver(next.url, '/404')
+      const browser = await next.browser('/404')
       await browser.eval('window.beforeNav = 1')
       await browser.eval('window.next.router.push("/rewrite-1")')
 
@@ -344,7 +336,7 @@ describe('Middleware Runtime trailing slash', () => {
         '/somewhere/else/'
       )
 
-      const browser = await webdriver(next.url, `/`)
+      const browser = await next.browser(`/`)
       await browser.eval(`next.router.push('/redirect-1')`)
       await check(async () => {
         const pathname = await browser.eval('location.pathname')
@@ -357,7 +349,7 @@ describe('Middleware Runtime trailing slash', () => {
       expect(res.status).toBe(200)
       expect(await res.text()).toContain('Hello World')
 
-      const browser = await webdriver(next.url, `/404`)
+      const browser = await next.browser(`/404`)
       await check(
         () => browser.eval('next.router.isReady ? "yes" : "nope"'),
         'yes'
@@ -376,7 +368,7 @@ describe('Middleware Runtime trailing slash', () => {
       expect(res.status).toBe(200)
       expect(await res.text()).toContain('AboutA')
 
-      const browser = await webdriver(next.url, `/404`)
+      const browser = await next.browser(`/404`)
       await browser.eval(`next.router.push('/rewrite-2')`)
       await check(async () => {
         const content = await browser.eval('document.documentElement.innerHTML')
@@ -388,7 +380,7 @@ describe('Middleware Runtime trailing slash', () => {
       const res = await fetchViaHTTP(next.url, `/%2/`)
       expect(res.status).toBe(400)
 
-      if ((global as any).isNextStart) {
+      if (isNextStart) {
         expect(await res.text()).toContain('Bad Request')
       }
     })
@@ -407,7 +399,7 @@ describe('Middleware Runtime trailing slash', () => {
     })
 
     it('should trigger middleware for data requests', async () => {
-      const browser = await webdriver(next.url, `/ssr-page`)
+      const browser = await next.browser(`/ssr-page`)
       const text = await browser.elementByCss('h1').text()
       expect(text).toEqual('Bye Cruel World')
       const res = await fetchViaHTTP(
@@ -465,7 +457,7 @@ describe('Middleware Runtime trailing slash', () => {
     })
 
     it('allows shallow linking with middleware', async () => {
-      const browser = await webdriver(next.url, '/sha/')
+      const browser = await next.browser('/sha/')
       const getMessageContents = () =>
         browser.elementById('message-contents').text()
       const ssrMessage = await getMessageContents()

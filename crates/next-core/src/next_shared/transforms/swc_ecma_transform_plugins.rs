@@ -1,112 +1,266 @@
 use anyhow::Result;
-#[allow(unused_imports)]
 use turbo_rcstr::RcStr;
-use turbo_tasks::{ResolvedVc, Vc};
+#[cfg(target_family = "wasm")]
+use turbo_rcstr::rcstr;
+#[cfg(not(target_family = "wasm"))]
+use turbo_tasks::ResolvedVc;
+use turbo_tasks::Vc;
 use turbo_tasks_fs::FileSystemPath;
 use turbopack::module_options::ModuleRule;
+#[cfg(not(target_family = "wasm"))]
+use turbopack_ecmascript::{CustomTransformer, TransformPlugin};
 
 use crate::next_config::NextConfig;
 
+// Everything below only backs the native implementation of `get_swc_ecma_transform_rule_impl`; on
+// wasm that function is a stub, because SWC wasm plugins need the wasmtime backend.
+#[cfg(not(target_family = "wasm"))]
+mod native_types {
+    use bincode::{Decode, Encode};
+    use serde::{Deserialize, Serialize};
+
+    /// A wrapper around a JSON value that implements [`turbo_tasks::TaskInput`]. Ordered: the
+    /// value is passed to the plugin, where key order is observable.
+    #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Encode, Decode)]
+    pub struct JsonValue(pub turbo_tasks::OrderedJsonValue);
+
+    // Manual impl because `serde_json::Value` doesn't implement `TaskInput`, but `JsonValue` can
+    // never contain any `Vc` types.
+    impl turbo_tasks::TaskInput for JsonValue {
+        const MAY_NEED_RESOLVE: bool = false;
+
+        fn is_transient(&self) -> bool {
+            false
+        }
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+pub use native_types::JsonValue;
+
 pub async fn get_swc_ecma_transform_plugin_rule(
     next_config: Vc<NextConfig>,
-    project_path: ResolvedVc<FileSystemPath>,
+    project_path: FileSystemPath,
 ) -> Result<Option<ModuleRule>> {
     let plugin_configs = next_config.experimental_swc_plugins().await?;
     if !plugin_configs.is_empty() {
-        #[cfg(feature = "plugin")]
-        {
-            let enable_mdx_rs = next_config.mdx_rs().await?.is_some();
-            get_swc_ecma_transform_rule_impl(project_path, &plugin_configs, enable_mdx_rs).await
-        }
-
-        #[cfg(not(feature = "plugin"))]
-        {
-            let _ = project_path; // To satisfiy lint
-            Ok(None)
-        }
+        let enable_mdx_rs = next_config.mdx_rs().await?.is_some();
+        // Resolved here rather than in the wasm arm so that the arm stays independent of
+        // `NextConfig`; it is only needed to point an issue at the file the user has to edit, and
+        // this branch only runs when plugins are actually configured.
+        let config_file_path = next_config
+            .config_file_path(project_path.clone())
+            .owned()
+            .await?;
+        get_swc_ecma_transform_rule_impl(
+            project_path,
+            config_file_path,
+            &plugin_configs,
+            enable_mdx_rs,
+        )
+        .await
     } else {
         Ok(None)
     }
 }
 
-#[cfg(feature = "plugin")]
+/// SWC wasm plugins are not available when Next.js itself is built for wasm: executing them needs
+/// the wasmtime backend, which cannot be hosted inside wasm. SWC skips plugin transforms on wasm32
+/// for the same reason, see <https://github.com/swc-project/swc/issues/3934>.
+///
+/// Silently dropping the transform would produce a successful build whose code was not transformed
+/// the way it was configured, so report it instead. This only runs when plugins are actually
+/// configured, so projects that don't use them are unaffected.
+#[cfg(target_family = "wasm")]
 pub async fn get_swc_ecma_transform_rule_impl(
-    project_path: ResolvedVc<FileSystemPath>,
+    _project_path: FileSystemPath,
+    config_file_path: FileSystemPath,
+    plugin_configs: &[(RcStr, serde_json::Value)],
+    _enable_mdx_rs: bool,
+) -> Result<Option<ModuleRule>> {
+    use turbopack_core::issue::IssueExt;
+
+    UnsupportedSwcPluginsIssue {
+        path: config_file_path,
+        plugin_names: plugin_configs
+            .iter()
+            .map(|(name, _)| name.clone())
+            .collect(),
+    }
+    .resolved_cell()
+    .emit();
+
+    Ok(None)
+}
+
+/// Reported when `experimental.swcPlugins` is configured on a platform that cannot execute SWC wasm
+/// plugins.
+#[cfg(target_family = "wasm")]
+#[turbo_tasks::value(shared)]
+struct UnsupportedSwcPluginsIssue {
+    path: FileSystemPath,
+    plugin_names: Vec<RcStr>,
+}
+
+#[cfg(target_family = "wasm")]
+#[async_trait::async_trait]
+#[turbo_tasks::value_impl]
+impl turbopack_core::issue::Issue for UnsupportedSwcPluginsIssue {
+    fn stage(&self) -> turbopack_core::issue::IssueStage {
+        turbopack_core::issue::IssueStage::Unsupported
+    }
+
+    fn severity(&self) -> turbopack_core::issue::IssueSeverity {
+        turbopack_core::issue::IssueSeverity::Error
+    }
+
+    async fn file_path(&self) -> Result<FileSystemPath> {
+        Ok(self.path.clone())
+    }
+
+    async fn title(&self) -> Result<turbopack_core::issue::StyledString> {
+        Ok(turbopack_core::issue::StyledString::Text(rcstr!(
+            "`experimental.swcPlugins` is not supported on this platform"
+        )))
+    }
+
+    async fn description(&self) -> Result<Option<turbopack_core::issue::StyledString>> {
+        use turbopack_core::issue::StyledString;
+
+        Ok(Some(StyledString::Line(vec![
+            StyledString::Text(rcstr!("The configured SWC plugins (")),
+            StyledString::Code(self.plugin_names.join(", ").into()),
+            StyledString::Text(rcstr!(
+                ") cannot run in this build of Next.js, because executing SWC wasm plugins \
+                 requires a native binary. Remove them from `experimental.swcPlugins`, or use a \
+                 platform with native Next.js binaries."
+            )),
+        ])))
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+pub async fn get_swc_ecma_transform_rule_impl(
+    project_path: FileSystemPath,
+    _config_file_path: FileSystemPath,
     plugin_configs: &[(RcStr, serde_json::Value)],
     enable_mdx_rs: bool,
 ) -> Result<Option<ModuleRule>> {
-    use anyhow::{bail, Context};
-    use turbo_tasks::{TryJoinIterExt, Value};
+    use anyhow::bail;
+    use turbo_tasks::TryFlatJoinIterExt;
     use turbo_tasks_fs::FileContent;
-    use turbopack::{resolve_options, resolve_options_context::ResolveOptionsContext};
     use turbopack_core::{
         asset::Asset,
+        module::Module,
         reference_type::{CommonJsReferenceSubType, ReferenceType},
-        resolve::{handle_resolve_error, parse::Request, pattern::Pattern, resolve},
+        resolve::{ResolveErrorMode, error::handle_resolve_result, parse::Request, resolve},
     };
-    use turbopack_ecmascript_plugins::transform::swc_ecma_transform_plugins::{
-        SwcEcmaTransformPluginsTransformer, SwcPluginModule,
+    use turbopack_ecmascript_plugins::transform::swc_ecma_transform_plugins::SwcPluginModule;
+    use turbopack_resolve::{
+        resolve::resolve_options, resolve_options_context::ResolveOptionsContext,
     };
 
-    use crate::next_shared::transforms::get_ecma_transform_rule;
+    use crate::next_shared::transforms::{EcmascriptTransformStage, get_ecma_transform_rule};
 
     let plugins = plugin_configs
         .iter()
-        .map(|(name, config)| async move {
-            // [TODO]: SWC's current experimental config supports
-            // two forms of plugin path,
-            // one for implicit package name resolves to node_modules,
-            // and one for explicit path to a .wasm binary.
-            // Current resolve will fail with latter.
-            let request = Request::parse(Value::new(Pattern::Constant(name.as_str().into())));
-            let resolve_options = resolve_options(
-                *project_path,
-                ResolveOptionsContext {
-                    enable_node_modules: Some(project_path.root().to_resolved().await?),
-                    enable_node_native_modules: true,
-                    ..Default::default()
-                }
-                .cell(),
-            );
+        .map(|(name, config)| {
+            let project_path = project_path.clone();
 
-            let plugin_wasm_module_resolve_result = handle_resolve_error(
-                resolve(
-                    *project_path,
-                    Value::new(ReferenceType::CommonJs(CommonJsReferenceSubType::Undefined)),
+            async move {
+                // [TODO]: SWC's current experimental config supports
+                // two forms of plugin path,
+                // one for implicit package name resolves to node_modules,
+                // and one for explicit path to a .wasm binary.
+                // Current resolve will fail with latter.
+                let request = Request::parse_string(name.clone());
+                let resolve_options = resolve_options(
+                    project_path.clone(),
+                    ResolveOptionsContext {
+                        enable_node_modules: Some(project_path.root().owned().await?),
+                        enable_node_native_modules: true,
+                        ..Default::default()
+                    }
+                    .cell(),
+                );
+
+                // A failed resolve is reported by `handle_resolve_result`, not propagated.
+                let plugin_wasm_module_resolve_result = handle_resolve_result(
+                    resolve(
+                        project_path.clone(),
+                        ReferenceType::CommonJs(CommonJsReferenceSubType::Undefined),
+                        request,
+                        resolve_options,
+                    )
+                    .await
+                    .map(|result| result.as_raw_module_result()),
+                    ReferenceType::CommonJs(CommonJsReferenceSubType::Undefined),
+                    // TODO proper error location
+                    project_path.clone(),
                     request,
                     resolve_options,
+                    ResolveErrorMode::Error,
+                    // TODO proper error location
+                    None,
                 )
-                .as_raw_module_result(),
-                Value::new(ReferenceType::CommonJs(CommonJsReferenceSubType::Undefined)),
-                *project_path,
-                request,
-                resolve_options,
-                false,
-                None,
-            )
-            .await?;
-            let plugin_module = plugin_wasm_module_resolve_result
-                .first_module()
-                .await?
-                .context("Expected to find module")?;
+                .await?;
 
-            let content = &*plugin_module.content().file_content().await?;
+                let Some(plugin_module) = plugin_wasm_module_resolve_result
+                    .await?
+                    .first_module()
+                    .await?
+                else {
+                    // Ignore unresolvable plugin modules, handle_resolve_result has already emitted
+                    // an issue.
+                    return Ok(None);
+                };
 
-            let FileContent::Content(file) = content else {
-                bail!("Expected file content for plugin module");
-            };
+                let Some(plugin_source) = &*plugin_module.source().await? else {
+                    turbo_tasks::turbobail!(
+                        "Expected source for plugin module: {}",
+                        plugin_module.ident()
+                    );
+                };
 
-            Ok((
-                SwcPluginModule::new(name, file.content().to_bytes()?.to_vec()).resolved_cell(),
-                config.clone(),
-            ))
+                let content = &*plugin_source.content().file_content().await?;
+                let FileContent::Content(file) = content else {
+                    bail!("Expected file content for plugin module");
+                };
+
+                Ok(Some((
+                    SwcPluginModule::new(name.clone(), file.content().to_bytes().to_vec())
+                        .resolved_cell(),
+                    JsonValue(config.clone().into()),
+                )))
+            }
         })
-        .try_join()
+        .try_flat_join()
         .await?;
 
     Ok(Some(get_ecma_transform_rule(
-        Box::new(SwcEcmaTransformPluginsTransformer::new(plugins)),
+        swc_ecma_transform_plugins_transform_plugin(plugins)
+            .to_resolved()
+            .await?,
         enable_mdx_rs,
-        true,
+        EcmascriptTransformStage::Main,
     )))
+}
+
+#[cfg(not(target_family = "wasm"))]
+#[turbo_tasks::function]
+fn swc_ecma_transform_plugins_transform_plugin(
+    plugins: Vec<(
+        ResolvedVc<
+            turbopack_ecmascript_plugins::transform::swc_ecma_transform_plugins::SwcPluginModule,
+        >,
+        JsonValue,
+    )>,
+) -> Vc<TransformPlugin> {
+    use turbopack_ecmascript_plugins::transform::swc_ecma_transform_plugins::SwcEcmaTransformPluginsTransformer;
+    Vc::cell(Box::new(SwcEcmaTransformPluginsTransformer::new(
+        plugins
+            .into_iter()
+            .map(|(m, v)| (m, v.0.into_inner()))
+            .collect(),
+    )) as Box<dyn CustomTransformer + Send + Sync>)
 }

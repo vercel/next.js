@@ -5,24 +5,21 @@ import type {
   DynamicParamTypesShort,
   FlightRouterState,
   FlightSegmentPath,
-} from '../app-render/types'
+} from '../../shared/lib/app-router-types'
 import type { CompilerNameValues } from '../../shared/lib/constants'
 import type { RouteDefinition } from '../route-definitions/route-definition'
-import type HotReloaderWebpack from './hot-reloader-webpack'
 
 import createDebug from 'next/dist/compiled/debug'
+import { INSTRUMENTATION_INJECT_STUB_PATH } from '../../build/next-dir-paths'
 import { EventEmitter } from 'events'
 import { findPageFile } from '../lib/find-page-file'
-import {
-  getStaticInfoIncludingLayouts,
-  runDependingOnPageType,
-} from '../../build/entries'
+import { runDependingOnPageType, isDeferredEntry } from '../../build/entries'
+import { getStaticInfoIncludingLayouts } from '../../build/get-static-info-including-layouts'
 import { join, posix } from 'path'
 import { normalizePathSep } from '../../shared/lib/page-path/normalize-path-sep'
 import { normalizePagePath } from '../../shared/lib/page-path/normalize-page-path'
 import { ensureLeadingSlash } from '../../shared/lib/page-path/ensure-leading-slash'
 import { removePagePathTail } from '../../shared/lib/page-path/remove-page-path-tail'
-import { reportTrigger } from '../../build/output'
 import getRouteFromEntrypoint from '../get-route-from-entrypoint'
 import {
   isInstrumentationHookFile,
@@ -34,17 +31,24 @@ import { PageNotFoundError, stringifyError } from '../../shared/lib/utils'
 import {
   COMPILER_INDEXES,
   COMPILER_NAMES,
-  RSC_MODULE_TYPES,
   UNDERSCORE_NOT_FOUND_ROUTE_ENTRY,
 } from '../../shared/lib/constants'
 import { PAGE_SEGMENT_KEY } from '../../shared/lib/segment'
-import { HMR_ACTIONS_SENT_TO_BROWSER } from './hot-reloader-types'
+import {
+  HMR_MESSAGE_SENT_TO_BROWSER,
+  HMR_MESSAGE_SENT_TO_SERVER,
+  type NextJsHotReloaderInterface,
+} from './hot-reloader-types'
 import { isAppPageRouteDefinition } from '../route-definitions/app-page-route-definition'
 import { scheduleOnNextTick } from '../../lib/scheduler'
 import { Batcher } from '../../lib/batcher'
 import { normalizeAppPath } from '../../shared/lib/router/utils/app-paths'
 import { PAGE_TYPES } from '../../lib/page-types'
+import { INSTRUMENTATION_HOOK_FILENAME } from '../../lib/constants'
 import { getNextFlightSegmentPath } from '../../client/flight-data-helpers'
+import { handleErrorStateResponse } from '../mcp/tools/get-errors'
+import { handlePageMetadataResponse } from '../mcp/tools/get-page-metadata'
+import { createRuntimeErrorStateHandler } from './runtime-error-state'
 
 const debug = createDebug('next:on-demand-entry-handler')
 
@@ -84,12 +88,18 @@ function convertDynamicParamTypeToSyntax(
 ) {
   switch (dynamicParamTypeShort) {
     case 'c':
-    case 'ci':
+    case 'ci(..)(..)':
+    case 'ci(.)':
+    case 'ci(..)':
+    case 'ci(...)':
       return `[...${param}]`
     case 'oc':
       return `[[...${param}]]`
     case 'd':
-    case 'di':
+    case 'di(..)(..)':
+    case 'di(.)':
+    case 'di(..)':
+    case 'di(...)':
       return `[${param}]`
     default:
       throw new Error('Unknown dynamic param type')
@@ -137,7 +147,7 @@ function getEntrypointsFromTree(
     ? convertDynamicParamTypeToSyntax(segment[2], segment[0])
     : segment
 
-  const isPageSegment = currentSegment.startsWith(PAGE_SEGMENT_KEY)
+  const isPageSegment = currentSegment === PAGE_SEGMENT_KEY
 
   const currentPath = [...parentPath, isPageSegment ? '' : currentSegment]
 
@@ -190,7 +200,6 @@ interface EntryType {
 }
 
 // Shadowing check in ESLint does not account for enum
-// eslint-disable-next-line no-shadow
 export const enum EntryTypes {
   ENTRY,
   CHILD_ENTRY,
@@ -381,31 +390,46 @@ interface PagePathData {
 /**
  * Attempts to find a page file path from the given pages absolute directory,
  * a page and allowed extensions. If the page can't be found it will throw an
- * error. It defaults the `/_error` page to Next.js internal error page.
+ * error. It defaults the `/_error` page to Next.js internal error page. When
+ * `hasInstrumentationInject` is true, the instrumentation hook is its stub,
+ * which chains the project's instrumentation file after the injected entries.
  *
  * @param rootDir Absolute path to the project root.
  * @param page The page normalized (it will be denormalized).
  * @param extensions Array of page extensions.
  * @param pagesDir Absolute path to the pages folder with trailing `/pages`.
  * @param appDir Absolute path to the app folder with trailing `/app`.
+ * @param hasInstrumentationInject Whether `instrumentationInject` has entries.
+ * @param goRoutes Whether `experimental.goRoutes` enables root `proxy.go` files.
  */
 export async function findPagePathData(
   rootDir: string,
   page: string,
   extensions: string[],
-  pagesDir?: string,
-  appDir?: string
+  pagesDir: string | undefined,
+  appDir: string | undefined,
+  isGlobalNotFoundEnabled: boolean,
+  hasInstrumentationInject = false,
+  goRoutes = false
 ): Promise<PagePathData> {
   const normalizedPagePath = tryToNormalizePagePath(page)
   let pagePath: string | null = null
 
   const isInstrumentation = isInstrumentationHookFile(normalizedPagePath)
+  if (isInstrumentation && hasInstrumentationInject) {
+    return {
+      filename: INSTRUMENTATION_INJECT_STUB_PATH,
+      bundlePath: INSTRUMENTATION_HOOK_FILENAME,
+      page: `/${INSTRUMENTATION_HOOK_FILENAME}`,
+    }
+  }
   if (isMiddlewareFile(normalizedPagePath) || isInstrumentation) {
     pagePath = await findPageFile(
       rootDir,
       normalizedPagePath,
       extensions,
-      false
+      false,
+      { goProxy: goRoutes }
     )
 
     if (!pagePath) {
@@ -414,7 +438,7 @@ export async function findPagePathData(
 
     const pageUrl = ensureLeadingSlash(
       removePagePathTail(normalizePathSep(pagePath), {
-        extensions,
+        extensions: pagePath.endsWith('.go') ? ['go'] : extensions,
       })
     )
 
@@ -436,24 +460,43 @@ export async function findPagePathData(
   // Check appDir first falling back to pagesDir
   if (appDir) {
     if (page === UNDERSCORE_NOT_FOUND_ROUTE_ENTRY) {
-      const notFoundPath = await findPageFile(
-        appDir,
-        'not-found',
-        extensions,
-        true
-      )
-      if (notFoundPath) {
-        return {
-          filename: join(appDir, notFoundPath),
-          bundlePath: `app${UNDERSCORE_NOT_FOUND_ROUTE_ENTRY}`,
-          page: UNDERSCORE_NOT_FOUND_ROUTE_ENTRY,
+      // Load `global-not-found` when global-not-found is enabled.
+      // Prefer to load it when both `global-not-found` and root `not-found` present.
+      if (isGlobalNotFoundEnabled) {
+        const globalNotFoundPath = await findPageFile(
+          appDir,
+          'global-not-found',
+          extensions,
+          true
+        )
+        if (globalNotFoundPath) {
+          return {
+            filename: join(appDir, globalNotFoundPath),
+            bundlePath: `app${UNDERSCORE_NOT_FOUND_ROUTE_ENTRY}`,
+            page: UNDERSCORE_NOT_FOUND_ROUTE_ENTRY,
+          }
+        }
+      } else {
+        // Then if global-not-found.js doesn't exist then load not-found.js
+        const notFoundPath = await findPageFile(
+          appDir,
+          'not-found',
+          extensions,
+          true
+        )
+        if (notFoundPath) {
+          return {
+            filename: join(appDir, notFoundPath),
+            bundlePath: `app${UNDERSCORE_NOT_FOUND_ROUTE_ENTRY}`,
+            page: UNDERSCORE_NOT_FOUND_ROUTE_ENTRY,
+          }
         }
       }
 
+      // If they're not presented, then fallback to global-not-found
       return {
-        filename: require.resolve(
-          'next/dist/client/components/not-found-error'
-        ),
+        filename:
+          require.resolve('next/dist/client/components/builtin/global-not-found'),
         bundlePath: `app${UNDERSCORE_NOT_FOUND_ROUTE_ENTRY}`,
         page: UNDERSCORE_NOT_FOUND_ROUTE_ENTRY,
       }
@@ -463,7 +506,7 @@ export async function findPagePathData(
       const pageUrl = ensureLeadingSlash(
         removePagePathTail(normalizePathSep(pagePath), {
           keepIndex: true,
-          extensions,
+          extensions: pagePath.endsWith('route.go') ? ['go'] : extensions,
         })
       )
 
@@ -511,6 +554,7 @@ export async function findPagePathData(
 
 export function onDemandEntryHandler({
   hotReloader,
+  reportTrigger,
   maxInactiveAge,
   multiCompiler,
   nextConfig,
@@ -518,8 +562,10 @@ export function onDemandEntryHandler({
   pagesDir,
   rootDir,
   appDir,
+  hasInstrumentationInject,
 }: {
-  hotReloader: HotReloaderWebpack
+  hotReloader: NextJsHotReloaderInterface
+  reportTrigger: (trigger: string, url?: string) => void
   maxInactiveAge: number
   multiCompiler: webpack.MultiCompiler
   nextConfig: NextConfigComplete
@@ -527,21 +573,98 @@ export function onDemandEntryHandler({
   pagesDir?: string
   rootDir: string
   appDir?: string
+  hasInstrumentationInject: boolean
 }) {
   const hasAppDir = !!appDir
   let curInvalidator: Invalidator = getInvalidator(
     multiCompiler.outputPath
+    // TODO(as-any): pre-existing cast, not yet reviewed
+    // eslint-disable-next-line @next/internal/no-as-any
   ) as any
-  const curEntries = getEntries(multiCompiler.outputPath) as any
+  const curEntries = getEntries(multiCompiler.outputPath)
 
   if (!curInvalidator) {
     curInvalidator = new Invalidator(multiCompiler)
     invalidators.set(multiCompiler.outputPath, curInvalidator)
   }
 
+  // Deferred entries state management
+  const deferredEntriesConfig = nextConfig.experimental.deferredEntries
+  const hasDeferredEntriesConfig =
+    deferredEntriesConfig && deferredEntriesConfig.length > 0
+  let onBeforeDeferredEntriesCalled = false
+  let onBeforeDeferredEntriesPromise: Promise<void> | null = null
+
+  // Function to wait for all non-deferred entries to be built
+  async function waitForNonDeferredEntries(): Promise<void> {
+    return new Promise<void>((resolve) => {
+      const checkEntries = () => {
+        // Check if there are any non-deferred entries that are still building or added
+        const hasNonDeferredEntriesBuilding = Object.entries(curEntries).some(
+          ([, entry]) => {
+            const entryData = entry as Entry | ChildEntry
+            if (entryData.type !== EntryTypes.ENTRY) return false
+
+            const isDeferred = isDeferredEntry(
+              (entryData as Entry).absolutePagePath
+                .replace(appDir || '', '')
+                .replace(pagesDir || '', '')
+                .replace(rootDir, ''),
+              deferredEntriesConfig
+            )
+
+            return (
+              !isDeferred &&
+              (entryData.status === ADDED || entryData.status === BUILDING)
+            )
+          }
+        )
+
+        if (!hasNonDeferredEntriesBuilding) {
+          resolve()
+        } else {
+          // Check again after a short delay
+          setTimeout(checkEntries, 100)
+        }
+      }
+
+      checkEntries()
+    })
+  }
+
+  // Function to handle deferred entry processing
+  async function processDeferredEntry(): Promise<void> {
+    if (!hasDeferredEntriesConfig) return
+
+    // Wait for all non-deferred entries to be built
+    await waitForNonDeferredEntries()
+
+    // Call the onBeforeDeferredEntries callback once
+    if (!onBeforeDeferredEntriesCalled) {
+      onBeforeDeferredEntriesCalled = true
+
+      if (nextConfig.experimental.onBeforeDeferredEntries) {
+        debug('calling onBeforeDeferredEntries callback')
+        if (!onBeforeDeferredEntriesPromise) {
+          onBeforeDeferredEntriesPromise =
+            nextConfig.experimental.onBeforeDeferredEntries()
+        }
+        await onBeforeDeferredEntriesPromise
+        debug('onBeforeDeferredEntries callback completed')
+      }
+    } else if (onBeforeDeferredEntriesPromise) {
+      // Wait for any in-progress callback
+      await onBeforeDeferredEntriesPromise
+    }
+  }
+
   const startBuilding = (compilation: webpack.Compilation) => {
-    const compilationName = compilation.name as any as CompilerNameValues
+    const compilationName = compilation.name as CompilerNameValues
     curInvalidator.startBuilding(compilationName)
+    // Reset deferred entries state for this compilation cycle
+    // This ensures onBeforeDeferredEntries will be called again during HMR
+    onBeforeDeferredEntriesCalled = false
+    onBeforeDeferredEntriesPromise = null
   }
   for (const compiler of multiCompiler.compilers) {
     compiler.hooks.make.tap('NextJsOnDemandEntries', startBuilding)
@@ -614,6 +737,17 @@ export function onDemandEntryHandler({
     }
 
     getInvalidator(multiCompiler.outputPath)?.doneBuilding([...COMPILER_KEYS])
+
+    // Call onBeforeDeferredEntries after compilation completes during HMR
+    // This ensures the callback is invoked even when non-deferred entries change
+    if (hasDeferredEntriesConfig && !onBeforeDeferredEntriesCalled) {
+      onBeforeDeferredEntriesCalled = true
+      if (nextConfig.experimental.onBeforeDeferredEntries) {
+        debug('calling onBeforeDeferredEntries callback after HMR')
+        onBeforeDeferredEntriesPromise =
+          nextConfig.experimental.onBeforeDeferredEntries()
+      }
+    }
   })
 
   const pingIntervalTime = Math.max(1000, Math.min(5000, maxInactiveAge))
@@ -726,11 +860,24 @@ export function onDemandEntryHandler({
           page,
           nextConfig.pageExtensions,
           pagesDir,
-          appDir
+          appDir,
+          !!nextConfig.experimental.globalNotFound,
+          hasInstrumentationInject,
+          !!nextConfig.experimental.goRoutes
         )
       }
 
       const isInsideAppDir = !!appDir && route.filename.startsWith(appDir)
+
+      // Check if this is a deferred entry and wait for non-deferred entries first
+      if (hasDeferredEntriesConfig) {
+        const isDeferred = isDeferredEntry(route.page, deferredEntriesConfig)
+        if (isDeferred) {
+          debug(`Page ${page} is a deferred entry, waiting for other entries`)
+          await processDeferredEntry()
+          debug(`Deferred entry ${page} can now be processed`)
+        }
+      }
 
       if (typeof isApp === 'boolean' && isApp !== isInsideAppDir) {
         Error.stackTraceLimit = 15
@@ -802,22 +949,15 @@ export function onDemandEntryHandler({
       })
 
       const added = new Map<CompilerNameValues, ReturnType<typeof addEntry>>()
-      const isServerComponent =
-        isInsideAppDir && staticInfo.rsc !== RSC_MODULE_TYPES.client
-
       let pageRuntime = staticInfo.runtime
-
-      if (isMiddlewareFile(page) && !nextConfig.experimental.nodeMiddleware) {
-        pageRuntime = 'edge'
-      }
 
       runDependingOnPageType({
         page: route.page,
         pageRuntime,
         pageType: pageBundleType,
         onClient: () => {
-          // Skip adding the client entry for app / Server Components.
-          if (isServerComponent || isInsideAppDir) {
+          // Skip adding the client entry for app pages.
+          if (isInsideAppDir) {
             return
           }
           added.set(COMPILER_NAMES.client, addEntry(COMPILER_NAMES.client))
@@ -865,7 +1005,11 @@ export function onDemandEntryHandler({
 
       if (hasNewEntry) {
         const routePage = isApp ? route.page : normalizeAppPath(route.page)
-        reportTrigger(routePage, url)
+        // If proxy file, remove the leading slash from "/proxy" to "proxy".
+        reportTrigger(
+          isMiddlewareFile(routePage) ? routePage.slice(1) : routePage,
+          url
+        )
       }
 
       if (entriesThatShouldBeInvalidated.length > 0) {
@@ -953,11 +1097,23 @@ export function onDemandEntryHandler({
         })
       })
     },
-    onHMR(client: ws, getHmrServerError: () => Error | null) {
+    onHMR(
+      client: ws,
+      getHmrServerError: () => Error | null,
+      htmlRequestId: string | null
+    ) {
       let bufferedHmrServerError: Error | null = null
+      const runtimeErrorStateHandler =
+        nextConfig.experimental.exposeRuntimeErrorsToHMR ||
+        Boolean(process.env.__NEXT_EXPOSE_RUNTIME_ERRORS_TO_HMR)
+          ? createRuntimeErrorStateHandler((message) =>
+              hotReloader.send({ ...message, htmlRequestId })
+            )
+          : undefined
 
       client.addEventListener('close', () => {
         bufferedHmrServerError = null
+        runtimeErrorStateHandler?.dispose()
       })
       client.addEventListener('message', ({ data }) => {
         try {
@@ -966,7 +1122,7 @@ export function onDemandEntryHandler({
           // New error occurred: buffered error is flushed and new error occurred
           if (!bufferedHmrServerError && error) {
             hotReloader.send({
-              action: HMR_ACTIONS_SENT_TO_BROWSER.SERVER_ERROR,
+              type: HMR_MESSAGE_SENT_TO_BROWSER.SERVER_ERROR,
               errorJSON: stringifyError(error),
             })
             bufferedHmrServerError = null
@@ -976,12 +1132,34 @@ export function onDemandEntryHandler({
             typeof data !== 'string' ? data.toString() : data
           )
 
-          if (parsedData.event === 'ping') {
+          if (parsedData.event === HMR_MESSAGE_SENT_TO_SERVER.PING) {
             if (parsedData.appDirRoute) {
               handleAppDirPing(parsedData.tree)
             } else {
               handlePing(parsedData.page)
             }
+          } else if (
+            parsedData.event === HMR_MESSAGE_SENT_TO_SERVER.RUNTIME_ERRORS
+          ) {
+            void runtimeErrorStateHandler?.handle(parsedData).catch(() => {})
+          } else if (
+            parsedData.event ===
+            HMR_MESSAGE_SENT_TO_SERVER.MCP_ERROR_STATE_RESPONSE
+          ) {
+            handleErrorStateResponse(
+              parsedData.requestId,
+              parsedData.errorState,
+              parsedData.url
+            )
+          } else if (
+            parsedData.event ===
+            HMR_MESSAGE_SENT_TO_SERVER.MCP_PAGE_METADATA_RESPONSE
+          ) {
+            handlePageMetadataResponse(
+              parsedData.requestId,
+              parsedData.segmentTrieData,
+              parsedData.url
+            )
           }
         } catch {}
       })

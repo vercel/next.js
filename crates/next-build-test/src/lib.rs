@@ -1,37 +1,41 @@
-#![feature(future_join)]
 #![feature(min_specialization)]
 #![feature(arbitrary_self_types)]
 #![feature(arbitrary_self_types_pointers)]
 
-use std::{str::FromStr, time::Instant};
+use std::{path::Path, str::FromStr, sync::Arc, time::Instant};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use futures_util::{StreamExt, TryStreamExt};
 use next_api::{
+    entrypoints::Entrypoints,
     project::{ProjectContainer, ProjectOptions},
-    route::{endpoint_write_to_disk, Endpoint, EndpointOutputPaths, Route},
+    route::{Endpoint, EndpointOutputPaths, Route, endpoint_write_to_disk},
+    shutdown::ShutdownHooks,
 };
-use turbo_rcstr::RcStr;
-use turbo_tasks::{get_effects, ReadConsistency, ResolvedVc, TransientInstance, TurboTasks, Vc};
-use turbo_tasks_backend::{NoopBackingStorage, TurboTasksBackend};
+use turbo_rcstr::{RcStr, rcstr};
+use turbo_tasks::{
+    Effects, ReadConsistency, ReadRef, ResolvedVc, TransientInstance, TurboTasks, Vc,
+    read_strongly_consistent_and_apply_effects, take_effects,
+};
+use turbo_tasks_backend::TurboTasksBackend;
+use turbo_tasks_fs::canonicalize_to_rcstr;
 use turbo_tasks_malloc::TurboMalloc;
 
 pub async fn main_inner(
-    tt: &TurboTasks<TurboTasksBackend<NoopBackingStorage>>,
-    strat: Strategy,
+    tt: &TurboTasks<TurboTasksBackend>,
+    strategy: Strategy,
     factor: usize,
     limit: usize,
     files: Option<Vec<String>>,
 ) -> Result<()> {
-    register();
-
     let path = std::env::current_dir()?.join("project_options.json");
     let mut file = std::fs::File::open(&path)
         .with_context(|| format!("loading file at {}", path.display()))?;
 
     let mut options: ProjectOptions = serde_json::from_reader(&mut file)?;
+    options.root_path = canonicalize_to_rcstr(Path::new(&*options.root_path))?;
 
-    if matches!(strat, Strategy::Development { .. }) {
+    if matches!(strategy, Strategy::Development { .. }) {
         options.dev = true;
         options.watch.enable = true;
     } else {
@@ -39,22 +43,60 @@ pub async fn main_inner(
         options.watch.enable = false;
     }
 
+    let shutdown = Arc::new(ShutdownHooks::default());
+    let result = run_project(
+        tt,
+        options,
+        strategy,
+        factor,
+        limit,
+        files,
+        shutdown.clone(),
+    )
+    .await;
+    tt.run_once(async move {
+        shutdown.run().await;
+        Ok(())
+    })
+    .await?;
+    result
+}
+
+async fn run_project(
+    tt: &TurboTasks<TurboTasksBackend>,
+    options: ProjectOptions,
+    strategy: Strategy,
+    factor: usize,
+    limit: usize,
+    files: Option<Vec<String>>,
+    shutdown_hooks: Arc<ShutdownHooks>,
+) -> Result<()> {
     let project = tt
-        .run_once(async {
-            let project = ProjectContainer::new("next-build-test".into(), options.dev);
-            let project = project.to_resolved().await?;
-            project.initialize(options).await?;
-            Ok(project)
+        .run(async move {
+            let container_op = ProjectContainer::new_operation(rcstr!("next.js"), options.dev);
+            ProjectContainer::initialize(container_op, options).await?;
+            let container = container_op.resolve().strongly_consistent().await?;
+            container.await?.register_shutdown_hooks(&shutdown_hooks);
+            anyhow::Ok(container)
         })
         .await?;
 
     tracing::info!("collecting endpoints");
+
+    #[turbo_tasks::function(operation, root)]
+    fn project_entrypoints_operation(project: ResolvedVc<ProjectContainer>) -> Vc<Entrypoints> {
+        project.entrypoints()
+    }
     let entrypoints = tt
-        .run_once(async move { project.entrypoints().await })
+        .run(async move {
+            project_entrypoints_operation(project)
+                .read_strongly_consistent()
+                .await
+        })
         .await?;
 
     let mut routes = if let Some(files) = files {
-        tracing::info!("builing only the files:");
+        tracing::info!("building only the files:");
         for file in &files {
             tracing::info!("  {}", file);
         }
@@ -72,12 +114,12 @@ pub async fn main_inner(
         Box::new(entrypoints.routes.clone().into_iter())
     };
 
-    if strat.randomized() {
+    if strategy.randomized() {
         routes = Box::new(shuffle(routes))
     }
 
     let start = Instant::now();
-    let count = render_routes(tt, routes, strat, factor, limit).await?;
+    let count = render_routes(tt, routes, strategy, factor, limit).await?;
     tracing::info!("rendered {} pages in {:?}", count, start.elapsed());
 
     if count == 0 {
@@ -87,16 +129,11 @@ pub async fn main_inner(
         }
     }
 
-    if matches!(strat, Strategy::Development { .. }) {
-        hmr(tt, *project).await?;
+    if matches!(strategy, Strategy::Development { .. }) {
+        hmr(tt, project).await?;
     }
 
     Ok(())
-}
-
-pub fn register() {
-    next_api::register();
-    include!(concat!(env!("OUT_DIR"), "/register.rs"));
 }
 
 #[derive(PartialEq, Copy, Clone)]
@@ -133,7 +170,7 @@ impl FromStr for Strategy {
             "parallel-randomized" => Ok(Strategy::Parallel { randomized: true }),
             "development" => Ok(Strategy::Development { randomized: false }),
             "development-randomized" => Ok(Strategy::Development { randomized: true }),
-            _ => Err(anyhow::anyhow!("invalid strategy")),
+            _ => bail!("invalid strategy"),
         }
     }
 }
@@ -150,7 +187,7 @@ impl Strategy {
 }
 
 pub fn shuffle<'a, T: 'a>(items: impl Iterator<Item = T>) -> impl Iterator<Item = T> {
-    use rand::{seq::SliceRandom, SeedableRng};
+    use rand::{SeedableRng, seq::SliceRandom};
     let mut rng = rand::rngs::SmallRng::from_seed([0; 32]);
     let mut input = items.collect::<Vec<_>>();
     input.shuffle(&mut rng);
@@ -158,14 +195,14 @@ pub fn shuffle<'a, T: 'a>(items: impl Iterator<Item = T>) -> impl Iterator<Item 
 }
 
 pub async fn render_routes(
-    tt: &TurboTasks<TurboTasksBackend<NoopBackingStorage>>,
+    tt: &TurboTasks<TurboTasksBackend>,
     routes: impl Iterator<Item = (RcStr, Route)>,
     strategy: Strategy,
     factor: usize,
     limit: usize,
 ) -> Result<usize> {
     tracing::info!(
-        "rendering routes with {} parallel and strat {}",
+        "rendering routes with {} parallel and strategy {}",
         factor,
         strategy
     );
@@ -177,7 +214,7 @@ pub async fn render_routes(
 
             let memory = TurboMalloc::memory_usage();
 
-            tt.run_once({
+            tt.run({
                 let name = name.clone();
                 async move {
                     match route {
@@ -185,21 +222,23 @@ pub async fn render_routes(
                             html_endpoint,
                             data_endpoint: _,
                         } => {
-                            endpoint_write_to_disk_with_effects(*html_endpoint).await?;
+                            endpoint_write_to_disk_with_apply(html_endpoint).await?;
                         }
                         Route::PageApi { endpoint } => {
-                            endpoint_write_to_disk_with_effects(*endpoint).await?;
+                            endpoint_write_to_disk_with_apply(endpoint).await?;
                         }
                         Route::AppPage(routes) => {
                             for route in routes {
-                                endpoint_write_to_disk_with_effects(*route.html_endpoint).await?;
+                                endpoint_write_to_disk_with_apply(route.html_endpoint).await?;
                             }
                         }
-                        Route::AppRoute {
+                        Route::AppGoRoute { endpoint, .. }
+                        | Route::AppRoute {
                             original_name: _,
                             endpoint,
+                            ..
                         } => {
-                            endpoint_write_to_disk_with_effects(*endpoint).await?;
+                            endpoint_write_to_disk_with_apply(endpoint).await?;
                         }
                         Route::Conflict => {
                             tracing::info!("WARN: conflict {}", name);
@@ -242,41 +281,72 @@ pub async fn render_routes(
     Ok(stream.len())
 }
 
-#[turbo_tasks::function]
-async fn endpoint_write_to_disk_with_effects(
+async fn endpoint_write_to_disk_with_apply(
     endpoint: ResolvedVc<Box<dyn Endpoint>>,
-) -> Result<Vc<EndpointOutputPaths>> {
-    let op = endpoint_write_to_disk_operation(endpoint);
-    let result = op.resolve_strongly_consistent().await?;
-    get_effects(op).await?.apply().await?;
-    Ok(*result)
-}
+) -> Result<ReadRef<EndpointOutputPaths>> {
+    #[turbo_tasks::function(operation, root)]
+    fn inner_operation(endpoint: ResolvedVc<Box<dyn Endpoint>>) -> Vc<EndpointOutputPaths> {
+        // we must wrap this in an operation so we can get the Effects collectibles
+        endpoint_write_to_disk(*endpoint)
+    }
 
-#[turbo_tasks::function(operation)]
-pub fn endpoint_write_to_disk_operation(
-    endpoint: ResolvedVc<Box<dyn Endpoint>>,
-) -> Vc<EndpointOutputPaths> {
-    endpoint_write_to_disk(*endpoint)
+    #[turbo_tasks::value(serialization = "skip")]
+    struct WithEffects {
+        output_paths: ReadRef<EndpointOutputPaths>,
+        effects: Effects,
+    }
+
+    #[turbo_tasks::function(operation, root)]
+    pub async fn inner_operation_with_effects(
+        endpoint: ResolvedVc<Box<dyn Endpoint>>,
+    ) -> Result<Vc<WithEffects>> {
+        let op = inner_operation(endpoint);
+        let output_paths = op.read_strongly_consistent().await?;
+        let effects = take_effects(op).await?;
+        Ok(WithEffects {
+            output_paths,
+            effects,
+        }
+        .cell())
+    }
+
+    let op = inner_operation_with_effects(endpoint);
+    let read = read_strongly_consistent_and_apply_effects(op, |v| &v.effects).await?;
+
+    Ok(read.output_paths.clone())
 }
 
 async fn hmr(
-    tt: &TurboTasks<TurboTasksBackend<NoopBackingStorage>>,
-    project: Vc<ProjectContainer>,
+    tt: &TurboTasks<TurboTasksBackend>,
+    project: ResolvedVc<ProjectContainer>,
 ) -> Result<()> {
     tracing::info!("HMR...");
     let session = TransientInstance::new(());
+
+    #[turbo_tasks::function(operation, root)]
+    fn project_hmr_chunk_names_operation(project: ResolvedVc<ProjectContainer>) -> Vc<Vec<RcStr>> {
+        project.hmr_chunk_names()
+    }
+
     let idents = tt
-        .run_once(async move { project.hmr_identifiers().await })
+        .run(async move {
+            project_hmr_chunk_names_operation(project)
+                .read_strongly_consistent()
+                .await
+        })
         .await?;
+
     let start = Instant::now();
-    for ident in idents {
+    for ident in &idents {
         if !ident.ends_with(".js") {
             continue;
         }
         let session = session.clone();
         let start = Instant::now();
+        let ident_for_task = ident.clone();
         let task = tt.spawn_root_task(move || {
             let session = session.clone();
+            let ident = ident_for_task.clone();
             async move {
                 let project = project.project();
                 let state = project.hmr_version_state(ident.clone(), session);

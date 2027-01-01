@@ -2,18 +2,13 @@ import { nextTestSetup } from 'e2e-utils'
 import { check } from 'next-test-utils'
 
 describe('app dir - emotion-js', () => {
-  const { next, skipped } = nextTestSetup({
+  const { next } = nextTestSetup({
     files: __dirname,
-    skipDeployment: true,
     dependencies: {
       '@emotion/react': 'latest',
       '@emotion/cache': 'latest',
     },
   })
-
-  if (skipped) {
-    return
-  }
 
   it('should render emotion-js css with compiler.emotion option correctly', async () => {
     const browser = await next.browser('/')
@@ -25,6 +20,16 @@ describe('app dir - emotion-js', () => {
           `window.getComputedStyle(document.querySelector('h1')).color`
         ),
       'rgb(0, 0, 255)'
+    )
+
+    const el2 = browser.elementByCss('p')
+    expect(await el2.text()).toBe('Red')
+    await check(
+      async () =>
+        await browser.eval(
+          `window.getComputedStyle(document.querySelector('p')).color`
+        ),
+      'rgb(255, 0, 0)'
     )
   })
 })

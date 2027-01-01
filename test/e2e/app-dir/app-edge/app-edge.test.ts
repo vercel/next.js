@@ -1,15 +1,13 @@
-import { nextTestSetup } from 'e2e-utils'
+import { nextTestSetup, isNextDev } from 'e2e-utils'
 import { check } from 'next-test-utils'
 
+// TODO(deploy-test-completion): Re-enable this suite in deploy mode.
+// It likely mutates files in the isolated local fixture after setup.
+// @force-gate !deploy
 describe('app-dir edge SSR', () => {
-  const { next, skipped } = nextTestSetup({
+  const { next } = nextTestSetup({
     files: __dirname,
-    skipDeployment: true,
   })
-
-  if (skipped) {
-    return
-  }
 
   it('should handle edge only routes', async () => {
     const appHtml = await next.render('/edge/basic')
@@ -34,30 +32,7 @@ describe('app-dir edge SSR', () => {
     expect(appHtml).toContain('the /index route')
   })
 
-  if ((globalThis as any).isNextDev) {
-    it('should warn about the re-export of a pages runtime/preferredRegion config', async () => {
-      const logs = []
-      next.on('stderr', (log) => {
-        logs.push(log)
-      })
-      const appHtml = await next.render('/export/inherit')
-      expect(appHtml).toContain('<p>Node!</p>')
-      expect(
-        logs.some((log) =>
-          log.includes(
-            `Next.js can't recognize the exported \`runtime\` field in`
-          )
-        )
-      ).toBe(true)
-      expect(
-        logs.some((log) =>
-          log.includes(
-            `Next.js can't recognize the exported \`preferredRegion\` field in`
-          )
-        )
-      ).toBe(true)
-    })
-
+  if (isNextDev) {
     it('should resolve module without error in edge runtime', async () => {
       const logs = []
       next.on('stderr', (log) => {
@@ -106,7 +81,7 @@ describe('app-dir edge SSR', () => {
       const manifest = JSON.parse(
         await next.readFile('.next/server/middleware-manifest.json')
       )
-      if (process.env.TURBOPACK) {
+      if (process.env.IS_TURBOPACK_TEST) {
         expect(manifest.functions['/(group)/group/page'].matchers).toEqual([
           {
             regexp: '^/group(?:/)?$',

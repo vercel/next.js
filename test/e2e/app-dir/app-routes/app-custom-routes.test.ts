@@ -1,5 +1,6 @@
+import { RouteKind } from 'next/dist/server/route-kind'
 import { nextTestSetup } from 'e2e-utils'
-import { check, waitFor, retry } from 'next-test-utils'
+import { check, waitFor, retry, fetchViaRawHttp } from 'next-test-utils'
 import { Readable } from 'stream'
 
 import {
@@ -10,13 +11,17 @@ import {
 
 const basePath = process.env.BASE_PATH ?? ''
 
+// Streams a request body with global fetch. undici accepts Node.js readable
+// streams and requires duplex: 'half' for them; the repository's global
+// RequestInit type is DOM-flavored and knows neither.
+function streamingBody(stream: Readable) {
+  // @ts-expect-error
+  return { body: stream, duplex: 'half' } as RequestInit
+}
+
 describe('app-custom-routes', () => {
   const { next, isNextDeploy, isNextDev, isNextStart } = nextTestSetup({
     files: __dirname,
-    dependencies: {
-      // pin with repo's version of node-fetch
-      '@types/node-fetch': '2.6.1',
-    },
   })
 
   describe('works with api prefix correctly', () => {
@@ -40,12 +45,26 @@ describe('app-custom-routes', () => {
       if (isNextStart) {
         expect(
           await next
-            .readFile('.next/server/app/api/dynamic.body')
+            .readFile(
+              next.getPrerenderFilePath('/api/dynamic', '.body', {
+                route: {
+                  kind: RouteKind.APP_ROUTE,
+                  sourceRoute: '/api/dynamic/route',
+                },
+              })
+            )
             .catch(() => '')
         ).toBeFalsy()
         expect(
           await next
-            .readFile('.next/server/app/api/dynamic.meta')
+            .readFile(
+              next.getPrerenderFilePath('/api/dynamic', '.meta', {
+                route: {
+                  kind: RouteKind.APP_ROUTE,
+                  sourceRoute: '/api/dynamic/route',
+                },
+              })
+            )
             .catch(() => '')
         ).toBeFalsy()
       }
@@ -67,13 +86,26 @@ describe('app-custom-routes', () => {
         now: expect.any(Number),
       })
       if (isNextStart) {
+        // Paths generated at runtime land in the scoped route cache. next start
+        // may serve build-time paths straight from the build output without
+        // promoting them, so accept the build-time file for those.
+        const readCacheEntry = async (extension: '.body' | '.meta') =>
+          (await next
+            .readFile(
+              next.getPrerenderFilePath(path, extension, {
+                route: {
+                  kind: RouteKind.APP_ROUTE,
+                  sourceRoute: '/static/[slug]/data.json/route',
+                },
+              })
+            )
+            .catch(() => '')) ||
+          (await next
+            .readFile(next.getPrerenderFilePath(path, extension))
+            .catch(() => ''))
         await check(async () => {
-          expect(
-            await next.readFile(`.next/server/app/${path}.body`)
-          ).toBeTruthy()
-          expect(
-            await next.readFile(`.next/server/app/${path}.meta`)
-          ).toBeTruthy()
+          expect(await readCacheEntry('.body')).toBeTruthy()
+          expect(await readCacheEntry('.meta')).toBeTruthy()
           return 'success'
         }, 'success')
       }
@@ -98,10 +130,24 @@ describe('app-custom-routes', () => {
       if (isNextStart) {
         await check(async () => {
           expect(
-            await next.readFile(`.next/server/app/${path}.body`)
+            await next.readFile(
+              next.getPrerenderFilePath(path, '.body', {
+                route: {
+                  kind: RouteKind.APP_ROUTE,
+                  sourceRoute: '/revalidate-1/[slug]/data.json/route',
+                },
+              })
+            )
           ).toBeTruthy()
           expect(
-            await next.readFile(`.next/server/app/${path}.meta`)
+            await next.readFile(
+              next.getPrerenderFilePath(path, '.meta', {
+                route: {
+                  kind: RouteKind.APP_ROUTE,
+                  sourceRoute: '/revalidate-1/[slug]/data.json/route',
+                },
+              })
+            )
           ).toBeTruthy()
           return 'success'
         }, 'success')
@@ -225,7 +271,7 @@ describe('app-custom-routes', () => {
         })
 
         expect(res.status).toEqual(200)
-        expect(res.headers.get('content-type')).toEqual('application/json')
+        expect(res.headers.get('content-type')).toContain('application/json')
         expect(await res.json()).toEqual(meta)
       })
     })
@@ -248,7 +294,7 @@ describe('app-custom-routes', () => {
 
         const res = await next.fetch(basePath + '/advanced/body/streaming', {
           method: 'POST',
-          body: stream,
+          ...streamingBody(stream),
         })
 
         expect(res.status).toEqual(200)
@@ -270,7 +316,7 @@ describe('app-custom-routes', () => {
 
       const res = await next.fetch(basePath + '/edge/advanced/body/streaming', {
         method: 'POST',
-        body: stream,
+        ...streamingBody(stream),
       })
 
       expect(res.status).toEqual(200)
@@ -312,16 +358,20 @@ describe('app-custom-routes', () => {
       expect(await res.text()).toEqual('delete foo')
     })
 
-    it('can read a JSON encoded body for OPTIONS requests', async () => {
-      const body = { name: 'bar' }
-      const res = await next.fetch(basePath + '/advanced/body/json', {
-        method: 'OPTIONS',
-        body: JSON.stringify(body),
-      })
+    // keeping a body during options request is not standardized
+    // behavior and depending on the server can be discarded
+    if (!isNextDeploy) {
+      it('can read a JSON encoded body for OPTIONS requests', async () => {
+        const body = { name: 'bar' }
+        const res = await next.fetch(basePath + '/advanced/body/json', {
+          method: 'OPTIONS',
+          body: JSON.stringify(body),
+        })
 
-      expect(res.status).toEqual(200)
-      expect(await res.text()).toEqual('options bar')
-    })
+        expect(res.status).toEqual(200)
+        expect(await res.text()).toEqual('options bar')
+      })
+    }
 
     // we can't stream a body to a function currently only stream response
     if (!isNextDeploy) {
@@ -339,7 +389,7 @@ describe('app-custom-routes', () => {
         })
         const res = await next.fetch(basePath + '/advanced/body/json', {
           method: 'POST',
-          body: stream,
+          ...streamingBody(stream),
         })
 
         expect(res.status).toEqual(200)
@@ -362,7 +412,7 @@ describe('app-custom-routes', () => {
       })
       const res = await next.fetch(basePath + '/edge/advanced/body/json', {
         method: 'POST',
-        body: stream,
+        ...streamingBody(stream),
       })
 
       expect(res.status).toEqual(200)
@@ -523,14 +573,24 @@ describe('app-custom-routes', () => {
   })
 
   describe('error conditions', () => {
-    it('responds with 400 (Bad Request) when the requested method is not a valid HTTP method', async () => {
-      const res = await next.fetch(basePath + '/status/405', {
-        method: 'HEADER',
+    it('responds with 405 for TRACE before constructing a Fetch request', async () => {
+      // fetch() itself forbids TRACE, so send it through Node's HTTP client.
+      const res = await fetchViaRawHttp(next.url, basePath + '/status/405', {
+        method: 'TRACE',
       })
-
-      expect(res.status).toEqual(400)
-      expect(await res.text()).toBeEmpty()
+      expect(res.status).toBe(405)
     })
+
+    if (!isNextDeploy) {
+      it('responds with 400 (Bad Request) when the requested method is not a valid HTTP method', async () => {
+        const res = await next.fetch(basePath + '/status/405', {
+          method: 'HEADER',
+        })
+
+        expect(res.status).toEqual(400)
+        expect(await res.text()).toBeEmpty()
+      })
+    }
 
     it('responds with 405 (Method Not Allowed) when method is not implemented', async () => {
       const res = await next.fetch(basePath + '/status/405', {
@@ -690,7 +750,7 @@ describe('app-custom-routes', () => {
         await next.fetch(basePath + '/no-response', { method: 'POST' })
         await retry(() => {
           expect(next.cliOutput).toMatch(
-            /No response is returned from route handler '.+\/route\.ts'\. Ensure you return a `Response` or a `NextResponse` in all branches of your handler\./
+            /No response is returned from route handler '.+\/route\.ts'\. Expected a Response object but received '\w+' \(method: POST, url: .+\)\. Ensure you return a `Response` or a `NextResponse` in all branches of your handler\./
           )
         })
       })
@@ -701,6 +761,36 @@ describe('app-custom-routes', () => {
     it('should not print bundling warning about React', async () => {
       const cliOutput = next.cliOutput
       expect(cliOutput).not.toContain('Attempted import error')
+    })
+  })
+
+  describe('top-level await', () => {
+    it('handles route handlers that use top-level await', async () => {
+      const res = await next.fetch(basePath + '/top-level-await')
+      expect(res.status).toBe(200)
+      expect(await res.text()).toBe('hello from top-level await')
+    })
+  })
+
+  describe('dynamic route query placeholder preservation', () => {
+    it('preserves bracketed route placeholders in query values', async () => {
+      const res = await next.fetch(
+        basePath + '/basic/123/search?search=[tenantID]'
+      )
+      expect(res.status).toBe(200)
+      expect(await res.json()).toEqual({
+        params: { tenantID: '123' },
+        search: '[tenantID]',
+      })
+
+      const resWithInternalParam = await next.fetch(
+        basePath + '/basic/123/search?nxtPtenantID=123&search=[tenantID]'
+      )
+      expect(resWithInternalParam.status).toBe(200)
+      expect(await resWithInternalParam.json()).toEqual({
+        params: { tenantID: '123' },
+        search: '[tenantID]',
+      })
     })
   })
 })

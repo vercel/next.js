@@ -2,16 +2,15 @@ use std::{path::PathBuf, sync::Arc};
 
 use anyhow::{Context, Result};
 use async_trait::async_trait;
-use serde::{Deserialize, Serialize};
+use bincode::{Decode, Encode};
+use serde::Deserialize;
 use swc_core::{common::FileName, ecma::ast::Program};
 use swc_relay::RelayLanguageConfig;
-use turbo_tasks::{trace::TraceRawVcs, NonLocalValue, OperationValue};
+use turbo_tasks::{NonLocalValue, OperationValue};
 use turbo_tasks_fs::FileSystemPath;
 use turbopack_ecmascript::{CustomTransformer, TransformContext};
 
-#[derive(
-    Clone, Debug, PartialEq, Serialize, Deserialize, TraceRawVcs, NonLocalValue, OperationValue,
-)]
+#[derive(Clone, Debug, PartialEq, Deserialize, NonLocalValue, OperationValue, Encode, Decode)]
 #[serde(rename_all = "camelCase")]
 pub struct RelayConfig {
     pub src: String,
@@ -19,9 +18,7 @@ pub struct RelayConfig {
     pub language: Option<RelayLanguage>,
 }
 
-#[derive(
-    Clone, Debug, PartialEq, Serialize, Deserialize, TraceRawVcs, NonLocalValue, OperationValue,
-)]
+#[derive(Clone, Debug, PartialEq, Deserialize, NonLocalValue, OperationValue, Encode, Decode)]
 #[serde(rename_all = "lowercase")]
 pub enum RelayLanguage {
     TypeScript,
@@ -66,7 +63,6 @@ impl CustomTransformer for RelayTransformer {
         let path_to_proj = PathBuf::from(
             ctx.file_path
                 .parent()
-                .await?
                 .get_relative_path_to(&self.project_path)
                 .context("Expected relative path to relay artifact")?,
         );

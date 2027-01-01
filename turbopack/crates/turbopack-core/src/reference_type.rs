@@ -1,23 +1,27 @@
 use std::fmt::Display;
 
 use anyhow::Result;
+use bincode::{Decode, Encode};
+use turbo_frozenmap::FrozenMap;
 use turbo_rcstr::RcStr;
-use turbo_tasks::{FxIndexMap, ResolvedVc, Vc};
+use turbo_tasks::{ResolvedVc, Vc};
 
-use crate::{module::Module, resolve::ModulePart};
+use crate::{loader::ResolvedWebpackLoaderItem, module::Module, resolve::ModulePart};
 
-/// Named references to inner assets. Modules can used them to allow to
+/// Named references to inner assets. Modules can use them to allow to
 /// per-module aliases of some requests to already created module assets.
 ///
 /// Name is usually in UPPER_CASE to make it clear that this is an inner asset.
+///
+/// Sorted by name, so the order a module folds them into its ident in only depends on the names.
 #[turbo_tasks::value(transparent)]
-pub struct InnerAssets(FxIndexMap<RcStr, ResolvedVc<Box<dyn Module>>>);
+pub struct InnerAssets(FrozenMap<RcStr, ResolvedVc<Box<dyn Module>>>);
 
 #[turbo_tasks::value_impl]
 impl InnerAssets {
     #[turbo_tasks::function]
     pub fn empty() -> Vc<Self> {
-        Vc::cell(FxIndexMap::default())
+        Vc::cell(Default::default())
     }
 }
 
@@ -27,26 +31,52 @@ impl InnerAssets {
 // TODO when plugins are supported, replace u8 with a trait that defines the
 // behavior.
 
-#[turbo_tasks::value(serialization = "auto_for_input")]
-#[derive(Debug, Clone, Hash)]
+#[turbo_tasks::task_input]
+#[derive(PartialEq, Eq, Debug, Default, Clone, Copy, Hash, Encode, Decode)]
 pub enum CommonJsReferenceSubType {
     Custom(u8),
+    #[default]
     Undefined,
 }
 
-#[turbo_tasks::value(serialization = "auto_for_input")]
-#[derive(Debug, Clone, Hash)]
+#[turbo_tasks::task_input]
+#[derive(PartialEq, Eq, Debug, Clone, Copy, Hash, Encode, Decode)]
 pub enum ImportWithType {
     Json,
+    Bytes,
 }
 
-#[turbo_tasks::value(serialization = "auto_for_input")]
-#[derive(Debug, Default, Clone, Hash)]
+/// The `turbopackLoader`, `turbopackAs` and `turbopackModuleType` attributes of an import.
+///
+/// The inline loader (if any) runs first, then the source is renamed according to `rename_as`,
+/// then `module_type` (if any) is applied directly, overriding the module rules that would
+/// otherwise match the source.
+#[turbo_tasks::task_input]
+#[derive(PartialEq, Eq, Debug, Clone, Hash, Encode, Decode)]
+pub struct TurbopackUseAttributes {
+    pub loader: Option<ResolvedWebpackLoaderItem>,
+    pub rename_as: Option<RcStr>,
+    pub module_type: Option<RcStr>,
+}
+
+#[turbo_tasks::task_input]
+#[derive(PartialEq, Eq, Debug, Default, Clone, Hash, Encode, Decode)]
 pub enum EcmaScriptModulesReferenceSubType {
     ImportPart(ModulePart),
     Import,
-    ImportWithType(ImportWithType),
+    /// Used for `importModule()` in webpack loaders, where a module and its
+    /// transitive dependencies are compiled and executed in a loader context.
+    ImportModule,
+    ImportWithType(RcStr),
+    /// Import with `turbopackLoader`, `turbopackAs` and/or `turbopackModuleType` attributes, see
+    /// [`TurbopackUseAttributes`].
+    ///
+    /// Boxed because the attributes are large and this variant is rare: inline, they would make
+    /// every `ReferenceType` (an argument of the resolve and process tasks) 104 bytes.
+    ImportWithTurbopackUse(Box<TurbopackUseAttributes>),
     DynamicImport,
+    LazyDynamicImport,
+    Emit,
     Custom(u8),
     #[default]
     Undefined,
@@ -90,45 +120,43 @@ impl ImportContext {
     }
 
     #[turbo_tasks::function]
-    pub async fn add_attributes(
-        self: Vc<Self>,
+    pub fn add_attributes(
+        &self,
         attr_layer: Option<RcStr>,
         attr_media: Option<RcStr>,
         attr_supports: Option<RcStr>,
-    ) -> Result<Vc<Self>> {
-        let this = &*self.await?;
-
+    ) -> Vc<Self> {
         let layers = {
-            let mut layers = this.layers.clone();
-            if let Some(attr_layer) = attr_layer {
-                if !layers.contains(&attr_layer) {
-                    layers.push(attr_layer);
-                }
+            let mut layers = self.layers.clone();
+            if let Some(attr_layer) = attr_layer
+                && !layers.contains(&attr_layer)
+            {
+                layers.push(attr_layer);
             }
             layers
         };
 
         let media = {
-            let mut media = this.media.clone();
-            if let Some(attr_media) = attr_media {
-                if !media.contains(&attr_media) {
-                    media.push(attr_media);
-                }
+            let mut media = self.media.clone();
+            if let Some(attr_media) = attr_media
+                && !media.contains(&attr_media)
+            {
+                media.push(attr_media);
             }
             media
         };
 
         let supports = {
-            let mut supports = this.supports.clone();
-            if let Some(attr_supports) = attr_supports {
-                if !supports.contains(&attr_supports) {
-                    supports.push(attr_supports);
-                }
+            let mut supports = self.supports.clone();
+            if let Some(attr_supports) = attr_supports
+                && !supports.contains(&attr_supports)
+            {
+                supports.push(attr_supports);
             }
             supports
         };
 
-        Ok(ImportContext::new(layers, media, supports))
+        ImportContext::new(layers, media, supports)
     }
 
     #[turbo_tasks::function]
@@ -140,7 +168,7 @@ impl ImportContext {
                 if i > 0 {
                     modifier.push(' ');
                 }
-                write!(modifier, "layer({})", layer)?
+                write!(modifier, "layer({layer})")?
             }
         }
         if !self.media.is_empty() {
@@ -162,74 +190,84 @@ impl ImportContext {
                 if i > 0 {
                     modifier.push(' ');
                 }
-                write!(modifier, "supports({})", supports)?
+                write!(modifier, "supports({supports})")?
             }
         }
         Ok(Vc::cell(modifier.into()))
     }
 }
 
-#[turbo_tasks::value(serialization = "auto_for_input")]
-#[derive(Debug, Clone, Hash)]
+#[turbo_tasks::task_input]
+#[derive(PartialEq, Eq, Debug, Default, Clone, Copy, Hash, Encode, Decode)]
 pub enum CssReferenceSubType {
     AtImport(Option<ResolvedVc<ImportContext>>),
-    /// Reference from ModuleCssAsset to an imported ModuleCssAsset for retrieving the composed
-    /// class name
+    /// Reference from EcmascriptCssModule to an imported EcmascriptCssModule for retrieving the
+    /// composed class name
     Compose,
-    /// Reference from ModuleCssAsset to the CssModuleAsset
-    Internal,
-    /// Used for generating the list of classes in a ModuleCssAsset
+    /// Reference from EcmascriptCssModule to the CssModule
+    Inner,
+    /// Used for generating the list of classes in a EcmascriptCssModule
     Analyze,
     Custom(u8),
+    #[default]
     Undefined,
 }
 
-#[turbo_tasks::value(serialization = "auto_for_input")]
-#[derive(Debug, Clone, Hash)]
+#[turbo_tasks::task_input]
+#[derive(PartialEq, Eq, Debug, Default, Clone, Copy, Hash, Encode, Decode)]
 pub enum UrlReferenceSubType {
     EcmaScriptNewUrl,
     CssUrl,
     Custom(u8),
+    #[default]
     Undefined,
 }
 
-#[turbo_tasks::value(serialization = "auto_for_input")]
-#[derive(Debug, Clone, Hash)]
+#[turbo_tasks::task_input]
+#[derive(PartialEq, Eq, Debug, Clone, Copy, Hash, Encode, Decode)]
 pub enum TypeScriptReferenceSubType {
     Custom(u8),
     Undefined,
 }
 
-#[turbo_tasks::value(serialization = "auto_for_input")]
-#[derive(Debug, Clone, Hash)]
+#[turbo_tasks::task_input]
+#[derive(PartialEq, Eq, Debug, Clone, Copy, Hash, Encode, Decode)]
 pub enum WorkerReferenceSubType {
     WebWorker,
     SharedWorker,
     ServiceWorker,
+    NodeWorker,
     Custom(u8),
     Undefined,
 }
 
-// TODO(sokra) this was next.js specific values. We want to solve this in a
-// different way.
-#[turbo_tasks::value(serialization = "auto_for_input")]
-#[derive(Debug, Clone, Hash)]
-pub enum EntryReferenceSubType {
-    Web,
-    Page,
-    PagesApi,
-    AppPage,
-    AppRoute,
-    AppClientComponent,
-    Middleware,
-    Instrumentation,
-    Runtime,
-    Custom(u8),
-    Undefined,
+/// Properties of a reference to an entry module.
+#[turbo_tasks::task_input]
+#[derive(PartialEq, Eq, Debug, Default, Clone, Hash, Encode, Decode)]
+pub struct EntryReferenceSubType {
+    /// The entry module isn't also reached through ordinary imports, so it is kept whole: it isn't
+    /// split into a facade or into module fragments, and its reexports aren't followed. That way
+    /// its identity doesn't depend on whether it has reexports.
+    ///
+    /// Don't set this for a module that may also be imported: the import would get a split
+    /// module, and the module would be evaluated twice.
+    pub standalone: bool,
+    /// A label for this kind of entry, defined by the embedder. Turbopack doesn't interpret it,
+    /// but module rules can match it with [`ReferenceTypeCondition::Entry`].
+    pub tag: Option<RcStr>,
 }
 
-#[turbo_tasks::value(serialization = "auto_for_input")]
-#[derive(Debug, Clone, Hash)]
+impl EntryReferenceSubType {
+    pub fn tagged(tag: RcStr) -> Self {
+        Self {
+            tag: Some(tag),
+            ..Default::default()
+        }
+    }
+}
+
+#[turbo_tasks::task_input]
+#[derive(PartialEq, Eq, Debug, Default, Clone, Hash, Encode, Decode)]
 pub enum ReferenceType {
     CommonJs(CommonJsReferenceSubType),
     EcmaScriptModules(EcmaScriptModulesReferenceSubType),
@@ -240,7 +278,9 @@ pub enum ReferenceType {
     Entry(EntryReferenceSubType),
     Runtime,
     Internal(ResolvedVc<InnerAssets>),
+    Loader,
     Custom(u8),
+    #[default]
     Undefined,
 }
 
@@ -251,6 +291,9 @@ impl Display for ReferenceType {
             ReferenceType::CommonJs(_) => "commonjs",
             ReferenceType::EcmaScriptModules(sub) => match sub {
                 EcmaScriptModulesReferenceSubType::ImportPart(_) => "EcmaScript Modules (part)",
+                EcmaScriptModulesReferenceSubType::ImportWithTurbopackUse(_) => {
+                    "EcmaScript Modules (turbopackUse)"
+                }
                 _ => "EcmaScript Modules",
             },
             ReferenceType::Css(_) => "css",
@@ -260,6 +303,7 @@ impl Display for ReferenceType {
             ReferenceType::Entry(_) => "entry",
             ReferenceType::Runtime => "runtime",
             ReferenceType::Internal(_) => "internal",
+            ReferenceType::Loader => "loader",
             ReferenceType::Custom(_) => todo!(),
             ReferenceType::Undefined => "undefined",
         };
@@ -268,61 +312,136 @@ impl Display for ReferenceType {
 }
 
 impl ReferenceType {
-    pub fn includes(&self, other: &Self) -> bool {
-        if self == other {
-            return true;
-        }
-        match self {
-            ReferenceType::CommonJs(sub_type) => {
-                matches!(other, ReferenceType::CommonJs(_))
-                    && matches!(sub_type, CommonJsReferenceSubType::Undefined)
-            }
-            ReferenceType::EcmaScriptModules(sub_type) => {
-                matches!(other, ReferenceType::EcmaScriptModules(_))
-                    && matches!(sub_type, EcmaScriptModulesReferenceSubType::Undefined)
-            }
-            ReferenceType::Css(CssReferenceSubType::AtImport(_)) => {
-                // For condition matching, treat any AtImport pair as identical.
-                matches!(other, ReferenceType::Css(CssReferenceSubType::AtImport(_)))
-            }
-            ReferenceType::Css(sub_type) => {
-                matches!(other, ReferenceType::Css(_))
-                    && matches!(sub_type, CssReferenceSubType::Undefined)
-            }
-            ReferenceType::Url(sub_type) => {
-                matches!(other, ReferenceType::Url(_))
-                    && matches!(sub_type, UrlReferenceSubType::Undefined)
-            }
-            ReferenceType::TypeScript(sub_type) => {
-                matches!(other, ReferenceType::TypeScript(_))
-                    && matches!(sub_type, TypeScriptReferenceSubType::Undefined)
-            }
-            ReferenceType::Worker(sub_type) => {
-                matches!(other, ReferenceType::Worker(_))
-                    && matches!(sub_type, WorkerReferenceSubType::Undefined)
-            }
-            ReferenceType::Entry(sub_type) => {
-                matches!(other, ReferenceType::Entry(_))
-                    && matches!(sub_type, EntryReferenceSubType::Undefined)
-            }
-            ReferenceType::Runtime => matches!(other, ReferenceType::Runtime),
-            ReferenceType::Internal(_) => matches!(other, ReferenceType::Internal(_)),
-            ReferenceType::Custom(_) => {
-                todo!()
-            }
-            ReferenceType::Undefined => true,
-        }
-    }
-
-    /// Returns true if this reference type is internal. This will be used in
-    /// combination with [`ModuleRuleCondition::Internal`] to determine if a
-    /// rule should be applied to an internal asset/reference.
+    /// Returns `true` if this reference type is internal. This is used by
+    /// `turbopack::module_options::module_rule::ModuleRule::new_internal` to determine if a rule
+    /// should be applied to an internal reference.
     pub fn is_internal(&self) -> bool {
         matches!(
             self,
-            ReferenceType::Internal(_)
-                | ReferenceType::Css(CssReferenceSubType::Internal)
-                | ReferenceType::Runtime
+            ReferenceType::Internal(_) | ReferenceType::Runtime | ReferenceType::Loader
         )
+    }
+}
+
+/// A type to match [`ReferenceType`] against. This is used in conditions to determine if a rule
+/// should be applied to a reference of a given type. It allows
+/// - to match against a ReferenceType, e.g. with `ReferenceTypeCondition::Url(None)` matching any
+///   `ReferenceType::Url(_)`, or
+/// - to match against a specific subtype, e.g. with
+///   `ReferenceTypeCondition::Url(Some(UrlReferenceSubType::EcmaScriptNewUrl))` matching
+///   `ReferenceType::Url(UrlReferenceSubType::EcmaScriptNewUrl)`
+#[turbo_tasks::task_input]
+#[derive(PartialEq, Eq, Debug, Clone, Hash, Encode, Decode)]
+pub enum ReferenceTypeCondition {
+    CommonJs(Option<CommonJsReferenceSubType>),
+    EcmaScriptModules(Option<EcmaScriptModulesReferenceSubType>),
+    Css(Option<CssReferenceSubType>),
+    Url(Option<UrlReferenceSubType>),
+    TypeScript(Option<TypeScriptReferenceSubType>),
+    Worker(Option<WorkerReferenceSubType>),
+    /// Matches entries with the given [`EntryReferenceSubType::tag`], or any entry if `None`.
+    Entry(Option<RcStr>),
+    Runtime,
+    Internal,
+    Loader,
+    Custom(u8),
+}
+
+impl ReferenceTypeCondition {
+    pub fn includes(&self, other: &ReferenceType) -> bool {
+        if matches!(
+            self,
+            ReferenceTypeCondition::EcmaScriptModules(Some(
+                EcmaScriptModulesReferenceSubType::DynamicImport
+            ))
+        ) && matches!(
+            other,
+            ReferenceType::EcmaScriptModules(EcmaScriptModulesReferenceSubType::LazyDynamicImport)
+        ) {
+            return true;
+        }
+
+        if matches!(
+            self,
+            ReferenceTypeCondition::Css(Some(CssReferenceSubType::AtImport(_)))
+        ) && matches!(other, ReferenceType::Css(CssReferenceSubType::AtImport(_)))
+        {
+            // For condition matching, treat any AtImport pair as identical.
+            return true;
+        }
+
+        if matches!(self, ReferenceTypeCondition::Custom(_)) {
+            todo!()
+        }
+
+        macro_rules! match_condition_includes {
+            (
+                $self:expr, $other:expr,
+                optional: [$($opt:ident),* $(,)?],
+                unit: [$($unit:ident),* $(,)?],
+                value: [$($val:ident),* $(,)?]
+                $(,)?
+            ) => {
+                match $self {
+                    // Only the tag is matched, so an entry's other properties don't affect which
+                    // rules apply to it.
+                    ReferenceTypeCondition::Entry(tag) => {
+                        if let ReferenceType::Entry(entry) = $other {
+                            return tag.is_none() || *tag == entry.tag;
+                        }
+                    }
+                    $(
+                        ReferenceTypeCondition::$opt(sub_type) => {
+                            if let ReferenceType::$opt(other_sub_type) = $other {
+                                return sub_type.as_ref().is_none_or(|s| s == other_sub_type);
+                            }
+                        }
+                    )*
+                    $(
+                        ReferenceTypeCondition::$unit => {
+                            return matches!($other, ReferenceType::$unit { .. });
+                        }
+                    )*
+                    $(
+                        ReferenceTypeCondition::$val(v) => {
+                            if let ReferenceType::$val(ov) = $other {
+                                return v == ov;
+                            }
+                        }
+                    )*
+                }
+            };
+        }
+        match_condition_includes!(
+            self, other,
+            optional: [CommonJs, EcmaScriptModules, Css, Url, TypeScript, Worker],
+            unit: [Runtime, Loader, Internal],
+            value: [Custom],
+        );
+
+        false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{EcmaScriptModulesReferenceSubType, ReferenceType, ReferenceTypeCondition};
+
+    #[test]
+    fn lazy_dynamic_import_matches_dynamic_import_condition() {
+        assert!(
+            ReferenceTypeCondition::EcmaScriptModules(Some(
+                EcmaScriptModulesReferenceSubType::DynamicImport
+            ))
+            .includes(&ReferenceType::EcmaScriptModules(
+                EcmaScriptModulesReferenceSubType::LazyDynamicImport
+            ))
+        );
+    }
+
+    #[test]
+    fn reference_type_stays_small() {
+        // An argument of the resolve and process tasks, which are among the most numerous tasks.
+        assert!(size_of::<ReferenceType>() <= 24);
     }
 }

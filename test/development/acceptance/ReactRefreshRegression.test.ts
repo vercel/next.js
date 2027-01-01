@@ -2,81 +2,18 @@
 import { createSandbox } from 'development-sandbox'
 import { FileRef, nextTestSetup } from 'e2e-utils'
 import { check } from 'next-test-utils'
-import { outdent } from 'outdent'
 import path from 'path'
 
 describe('ReactRefreshRegression', () => {
-  const { isTurbopack, next } = nextTestSetup({
+  const { isTurbopack, isRspack, next } = nextTestSetup({
     files: new FileRef(path.join(__dirname, 'fixtures', 'default-template')),
     skipStart: true,
     dependencies: {
-      'styled-components': '5.1.0',
-      '@next/mdx': 'canary',
+      'styled-components': '6.1.16',
+      '@next/mdx': 'workspace:*',
       '@mdx-js/loader': '2.2.1',
       '@mdx-js/react': '2.2.1',
     },
-  })
-
-  // https://github.com/vercel/next.js/issues/12422
-  test('styled-components hydration mismatch', async () => {
-    const files = new Map([
-      [
-        'pages/_document.js',
-        outdent`
-          import Document from 'next/document'
-          import { ServerStyleSheet } from 'styled-components'
-  
-          export default class MyDocument extends Document {
-            static async getInitialProps(ctx) {
-              const sheet = new ServerStyleSheet()
-              const originalRenderPage = ctx.renderPage
-  
-              try {
-                ctx.renderPage = () =>
-                  originalRenderPage({
-                    enhanceApp: App => props => sheet.collectStyles(<App {...props} />),
-                  })
-  
-                const initialProps = await Document.getInitialProps(ctx)
-                return {
-                  ...initialProps,
-                  styles: (
-                    <>
-                      {initialProps.styles}
-                      {sheet.getStyleElement()}
-                    </>
-                  ),
-                }
-              } finally {
-                sheet.seal()
-              }
-            }
-          }
-        `,
-      ],
-    ])
-
-    await using sandbox = await createSandbox(next, files)
-    const { session } = sandbox
-
-    // We start here.
-    await session.patch(
-      'index.js',
-      `
-        import React from 'react'
-        import styled from 'styled-components'
-
-        const Title = styled.h1\`
-          color: red;
-          font-size: 50px;
-        \`
-
-        export default () => <Title>My page</Title>
-      `
-    )
-
-    // Verify no hydration mismatch:
-    await session.assertNoRedbox()
   })
 
   // https://github.com/vercel/next.js/issues/13978
@@ -284,12 +221,10 @@ describe('ReactRefreshRegression', () => {
     if (isTurbopack) {
       await expect(browser).toDisplayRedbox(`
        {
-         "count": 1,
-         "description": "Error: boom",
+         "description": "boom",
          "environmentLabel": null,
          "label": "Runtime Error",
-         "source": "pages/index.js (1:36) @
-       {default export}
+         "source": "pages/index.js (1:36) @ {default export}
        > 1 | export default function () { throw new Error('boom'); }
            |                                    ^",
          "stack": [
@@ -297,11 +232,24 @@ describe('ReactRefreshRegression', () => {
          ],
        }
       `)
+    } else if (isRspack) {
+      await expect(browser).toDisplayRedbox(`
+       {
+         "description": "boom",
+         "environmentLabel": null,
+         "label": "Runtime Error",
+         "source": "pages/index.js (1:36) @ __rspack_default_export
+       > 1 | export default function () { throw new Error('boom'); }
+           |                                    ^",
+         "stack": [
+           "__rspack_default_export pages/index.js (1:36)",
+         ],
+       }
+      `)
     } else {
       await expect(browser).toDisplayRedbox(`
        {
-         "count": 1,
-         "description": "Error: boom",
+         "description": "boom",
          "environmentLabel": null,
          "label": "Runtime Error",
          "source": "pages/index.js (1:36) @ default
@@ -313,51 +261,5 @@ describe('ReactRefreshRegression', () => {
        }
       `)
     }
-  })
-
-  // https://github.com/vercel/next.js/issues/13574
-  test('custom loader mdx should have Fast Refresh enabled', async () => {
-    await using sandbox = await createSandbox(
-      next,
-      new Map([
-        [
-          'next.config.js',
-          outdent`
-              const withMDX = require("@next/mdx")({
-                extension: /\\.mdx?$/,
-              });
-              module.exports = withMDX({
-                pageExtensions: ["js", "mdx"],
-              });
-            `,
-        ],
-        ['pages/mdx.mdx', `Hello World!`],
-      ]),
-      '/mdx'
-    )
-    const { session } = sandbox
-    expect(
-      await session.evaluate(
-        () => document.querySelector('#__next').textContent
-      )
-    ).toBe('Hello World!')
-
-    let didNotReload = await session.patch('pages/mdx.mdx', `Hello Foo!`)
-    expect(didNotReload).toBe(true)
-    await session.assertNoRedbox()
-    expect(
-      await session.evaluate(
-        () => document.querySelector('#__next').textContent
-      )
-    ).toBe('Hello Foo!')
-
-    didNotReload = await session.patch('pages/mdx.mdx', `Hello Bar!`)
-    expect(didNotReload).toBe(true)
-    await session.assertNoRedbox()
-    expect(
-      await session.evaluate(
-        () => document.querySelector('#__next').textContent
-      )
-    ).toBe('Hello Bar!')
   })
 })

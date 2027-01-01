@@ -1,20 +1,15 @@
-/* eslint-disable jest/no-identical-title */
-import { createNext, FileRef } from 'e2e-utils'
-import { NextInstance } from 'e2e-utils'
-import { check, fetchViaHTTP } from 'next-test-utils'
+import { FileRef, nextTestSetup, isNextDev, isNextStart } from 'e2e-utils'
+import { fetchViaHTTP, retry } from 'next-test-utils'
 import { join } from 'path'
-import webdriver from 'next-webdriver'
+import { normalizeMiddlewareManifest } from './utils'
 
+// TODO(deploy-test-completion): Remove this suite from the deploy manifest.
+// It was excluded as a known deploy failure without a documented root cause.
 describe('Middleware can set the matcher in its config', () => {
-  let next: NextInstance
-
-  beforeAll(async () => {
-    next = await createNext({
-      files: new FileRef(join(__dirname, 'app')),
-      dependencies: {},
-    })
+  const { next } = nextTestSetup({
+    files: new FileRef(join(__dirname, 'app')),
+    dependencies: {},
   })
-  afterAll(() => next.destroy())
 
   it('does add the header for root request', async () => {
     const response = await fetchViaHTTP(next.url, '/')
@@ -95,25 +90,77 @@ describe('Middleware can set the matcher in its config', () => {
   })
 
   it('should load matches in client matchers correctly', async () => {
-    const browser = await webdriver(next.url, '/')
+    const browser = await next.browser('/')
 
-    await check(async () => {
+    await retry(async () => {
       const matchers = await browser.eval(
-        (global as any).isNextDev
+        isNextDev
           ? 'window.__DEV_MIDDLEWARE_MATCHERS'
           : 'window.__MIDDLEWARE_MATCHERS'
       )
 
-      return matchers &&
-        matchers.some((m) => m.regexp.includes('with-middleware')) &&
-        matchers.some((m) => m.regexp.includes('another-middleware'))
-        ? 'success'
-        : 'failed'
-    }, 'success')
+      expect(matchers).toSatisfyAny((m) => m.regexp.includes('with-middleware'))
+      expect(matchers).toSatisfyAny((m) =>
+        m.regexp.includes('another-middleware')
+      )
+    })
   })
 
+  if (isNextStart) {
+    it('produces the expected middleware manifest', async () => {
+      const manifest = JSON.parse(
+        await next.readFile('.next/server/middleware-manifest.json')
+      )
+
+      expect(normalizeMiddlewareManifest(manifest)).toMatchInlineSnapshot(`
+       {
+         "functions": {},
+         "middleware": {
+           "/": {
+             "assets": [],
+             "entrypoint": "<entrypoint>",
+             "env": {
+               "NEXT_SERVER_ACTIONS_ENCRYPTION_KEY": "<redacted>",
+               "__NEXT_BUILD_ID": "<redacted>",
+               "__NEXT_PREVIEW_MODE_ENCRYPTION_KEY": "<redacted>",
+               "__NEXT_PREVIEW_MODE_ID": "<redacted>",
+               "__NEXT_PREVIEW_MODE_SIGNING_KEY": "<redacted>",
+             },
+             "files": "<files>",
+             "matchers": [
+               {
+                 "originalSource": "/",
+                 "regexp": "^(?:\\/(_next\\/data\\/[^/]{1,}))?(?:\\/(\\/?index|\\/?index\\.json|\\/?index(?:\\.rsc|\\.segments\\/.+\\.segment\\.rsc)))?[\\/#\\?]?$",
+               },
+               {
+                 "originalSource": "/with-middleware/:path*",
+                 "regexp": "^(?:\\/(_next\\/data\\/[^/]{1,}))?\\/with-middleware(?:\\/((?:[^\\/#\\?]+?)(?:\\/(?:[^\\/#\\?]+?))*))?(\\.json|\\.rsc|\\.segments\\/.+\\.segment\\.rsc)?[\\/#\\?]?$",
+               },
+               {
+                 "originalSource": "/another-middleware/:path*",
+                 "regexp": "^(?:\\/(_next\\/data\\/[^/]{1,}))?\\/another-middleware(?:\\/((?:[^\\/#\\?]+?)(?:\\/(?:[^\\/#\\?]+?))*))?(\\.json|\\.rsc|\\.segments\\/.+\\.segment\\.rsc)?[\\/#\\?]?$",
+               },
+               {
+                 "originalSource": "/_sites/:path((?![^/]*\\.json$)[^/]+$)",
+                 "regexp": "^(?:\\/(_next\\/data\\/[^/]{1,}))?\\/_sites(?:\\/((?![^/]*\\.json$)[^/]+$))(\\.json|\\.rsc|\\.segments\\/.+\\.segment\\.rsc)?[\\/#\\?]?$",
+               },
+             ],
+             "name": "middleware",
+             "page": "/",
+             "wasm": [],
+           },
+         },
+         "sortedMiddleware": [
+           "/",
+         ],
+         "version": 3,
+       }
+      `)
+    })
+  }
+
   it('should navigate correctly with matchers', async () => {
-    const browser = await webdriver(next.url, '/')
+    const browser = await next.browser('/')
     await browser.eval('window.beforeNav = 1')
 
     await browser.elementByCss('#to-another-middleware').click()
@@ -136,9 +183,10 @@ describe('Middleware can set the matcher in its config', () => {
     })
 
     await browser.elementByCss('#to-blog-slug-2').click()
-    await check(
-      () => browser.eval('document.documentElement.innerHTML'),
-      /"slug":"slug-2"/
+    await retry(async () =>
+      expect(await browser.eval('document.documentElement.innerHTML')).toMatch(
+        /"slug":"slug-2"/
+      )
     )
     expect(JSON.parse(await browser.elementByCss('#props').text())).toEqual({
       message: 'Hello, magnificent world.',
@@ -150,42 +198,38 @@ describe('Middleware can set the matcher in its config', () => {
 })
 
 describe('using a single matcher', () => {
-  let next: NextInstance
-  beforeAll(async () => {
-    next = await createNext({
-      files: {
-        'pages/[...route].js': `
-          export default function Page({ message }) {
-            return <div>
-              <p>root page</p>
-              <p>{message}</p>
-            </div>
-          }
+  const { next } = nextTestSetup({
+    files: {
+      'pages/[...route].js': `
+        export default function Page({ message }) {
+          return <div>
+            <p>root page</p>
+            <p>{message}</p>
+          </div>
+        }
 
-          export const getServerSideProps = ({ params }) => {
-            return {
-              props: {
-                message: "Hello from /" + params.route.join("/")
-              }
+        export const getServerSideProps = ({ params }) => {
+          return {
+            props: {
+              message: "Hello from /" + params.route.join("/")
             }
           }
-        `,
-        'middleware.js': `
-          import { NextResponse } from 'next/server'
-          export const config = {
-            matcher: '/middleware/works'
-          };
-          export default (req) => {
-            const res = NextResponse.next();
-            res.headers.set('X-From-Middleware', 'true');
-            return res;
-          }
-        `,
-      },
-      dependencies: {},
-    })
+        }
+      `,
+      'middleware.js': `
+        import { NextResponse } from 'next/server'
+        export const config = {
+          matcher: '/middleware/works'
+        };
+        export default (req) => {
+          const res = NextResponse.next();
+          res.headers.set('X-From-Middleware', 'true');
+          return res;
+        }
+      `,
+    },
+    dependencies: {},
   })
-  afterAll(() => next.destroy())
 
   it('does not add the header for root request', async () => {
     const response = await fetchViaHTTP(next.url, '/')
@@ -244,38 +288,34 @@ describe('using a single matcher', () => {
 })
 
 describe('using root matcher', () => {
-  let next: NextInstance
-  beforeAll(async () => {
-    next = await createNext({
-      files: {
-        'pages/index.js': `
-          export function getStaticProps() {
-            return {
-              props: {
-                message: 'hello world'
-              }
+  const { next } = nextTestSetup({
+    files: {
+      'pages/index.js': `
+        export function getStaticProps() {
+          return {
+            props: {
+              message: 'hello world'
             }
           }
-          
-          export default function Home({ message }) {
-            return <div>Hi there!</div>
-          }
-        `,
-        'middleware.js': `
-          import { NextResponse } from 'next/server'
-          export default (req) => {
-            const res = NextResponse.next();
-            res.headers.set('X-From-Middleware', 'true');
-            return res;
-          }
+        }
 
-          export const config = { matcher: '/' };
-        `,
-      },
-      dependencies: {},
-    })
+        export default function Home({ message }) {
+          return <div>Hi there!</div>
+        }
+      `,
+      'middleware.js': `
+        import { NextResponse } from 'next/server'
+        export default (req) => {
+          const res = NextResponse.next();
+          res.headers.set('X-From-Middleware', 'true');
+          return res;
+        }
+
+        export const config = { matcher: '/' };
+      `,
+    },
+    dependencies: {},
   })
-  afterAll(() => next.destroy())
 
   it('adds the header to the /', async () => {
     const response = await fetchViaHTTP(next.url, '/')
@@ -320,211 +360,3 @@ describe('using root matcher', () => {
     expect(response.headers.get('X-From-Middleware')).toBe('true')
   })
 })
-
-describe.each([
-  { title: '' },
-  { title: ' and trailingSlash', trailingSlash: true },
-])('using a single matcher with i18n$title', ({ trailingSlash }) => {
-  let next: NextInstance
-  beforeAll(async () => {
-    next = await createNext({
-      files: {
-        'pages/index.js': `
-          export default function Page({ message }) {
-            return <div>
-              <p>{message}</p>
-            </div>
-          }
-          export const getServerSideProps = ({ params, locale }) => ({
-            props: { message: \`(\${locale}) Hello from /\` }
-          })
-        `,
-        'pages/[...route].js': `
-          export default function Page({ message }) {
-            return <div>
-              <p>catchall page</p>
-              <p>{message}</p>
-            </div>
-          }
-          export const getServerSideProps = ({ params, locale }) => ({
-            props: { message: \`(\${locale}) Hello from /\` + params.route.join("/") }
-          })
-        `,
-        'middleware.js': `
-          import { NextResponse } from 'next/server'
-          export const config = { matcher: '/' };
-          export default (req) => {
-            const res = NextResponse.next();
-            res.headers.set('X-From-Middleware', 'true');
-            return res;
-          }
-        `,
-        'next.config.js': `
-          module.exports = {
-            ${trailingSlash ? 'trailingSlash: true,' : ''}
-            i18n: {
-              localeDetection: false,
-              locales: ['es', 'en'],
-              defaultLocale: 'en',
-            }
-          }
-        `,
-      },
-      dependencies: {},
-    })
-  })
-  afterAll(() => next.destroy())
-
-  it(`adds the header for a matched path`, async () => {
-    const res1 = await fetchViaHTTP(next.url, `/`)
-    expect(await res1.text()).toContain(`(en) Hello from /`)
-    expect(res1.headers.get('X-From-Middleware')).toBe('true')
-    const res2 = await fetchViaHTTP(next.url, `/es`)
-    expect(await res2.text()).toContain(`(es) Hello from /`)
-    expect(res2.headers.get('X-From-Middleware')).toBe('true')
-  })
-
-  it('adds the header for a mathed root path with /index', async () => {
-    const res1 = await fetchViaHTTP(next.url, `/index`)
-    expect(await res1.text()).toContain(`(en) Hello from /`)
-    expect(res1.headers.get('X-From-Middleware')).toBe('true')
-    const res2 = await fetchViaHTTP(next.url, `/es/index`)
-    expect(await res2.text()).toContain(`(es) Hello from /`)
-    expect(res2.headers.get('X-From-Middleware')).toBe('true')
-  })
-
-  it(`adds the headers for a matched data path`, async () => {
-    const res1 = await fetchViaHTTP(
-      next.url,
-      `/_next/data/${next.buildId}/en.json`,
-      undefined,
-      { headers: { 'x-nextjs-data': '1' } }
-    )
-    expect(await res1.json()).toMatchObject({
-      pageProps: { message: `(en) Hello from /` },
-    })
-    expect(res1.headers.get('X-From-Middleware')).toBe('true')
-    const res2 = await fetchViaHTTP(
-      next.url,
-      `/_next/data/${next.buildId}/es.json`,
-      undefined
-    )
-    expect(await res2.json()).toMatchObject({
-      pageProps: { message: `(es) Hello from /` },
-    })
-    expect(res2.headers.get('X-From-Middleware')).toBe('true')
-  })
-
-  it(`does not add the header for an unmatched path`, async () => {
-    const response = await fetchViaHTTP(next.url, `/about/me`)
-    expect(await response.text()).toContain('Hello from /about/me')
-    expect(response.headers.get('X-From-Middleware')).toBeNull()
-  })
-})
-
-describe.each([
-  { title: '' },
-  { title: ' and trailingSlash', trailingSlash: true },
-])(
-  'using a single matcher with i18n and basePath$title',
-  ({ trailingSlash }) => {
-    let next: NextInstance
-    beforeAll(async () => {
-      next = await createNext({
-        files: {
-          'pages/index.js': `
-          export default function Page({ message }) {
-            return <div>
-              <p>root page</p>
-              <p>{message}</p>
-            </div>
-          }
-          export const getServerSideProps = ({ params, locale }) => ({
-            props: { message: \`(\${locale}) Hello from /\` }
-          })
-        `,
-          'pages/[...route].js': `
-          export default function Page({ message }) {
-            return <div>
-              <p>catchall page</p>
-              <p>{message}</p>
-            </div>
-          }
-          export const getServerSideProps = ({ params, locale }) => ({
-            props: { message: \`(\${locale}) Hello from /\` + params.route.join("/") }
-          })
-        `,
-          'middleware.js': `
-          import { NextResponse } from 'next/server'
-          export const config = { matcher: '/' };
-          export default (req) => {
-            const res = NextResponse.next();
-            res.headers.set('X-From-Middleware', 'true');
-            return res;
-          }
-        `,
-          'next.config.js': `
-          module.exports = {
-            ${trailingSlash ? 'trailingSlash: true,' : ''}
-            basePath: '/root',
-            i18n: {
-              localeDetection: false,
-              locales: ['es', 'en'],
-              defaultLocale: 'en',
-            }
-          }
-        `,
-        },
-        dependencies: {},
-      })
-    })
-    afterAll(() => next.destroy())
-
-    it(`adds the header for a matched path`, async () => {
-      const res1 = await fetchViaHTTP(next.url, `/root`)
-      expect(await res1.text()).toContain(`(en) Hello from /`)
-      expect(res1.headers.get('X-From-Middleware')).toBe('true')
-      const res2 = await fetchViaHTTP(next.url, `/root/es`)
-      expect(await res2.text()).toContain(`(es) Hello from /`)
-      expect(res2.headers.get('X-From-Middleware')).toBe('true')
-    })
-
-    it('adds the header for a mathed root path with /index', async () => {
-      const res1 = await fetchViaHTTP(next.url, `/root/index`)
-      expect(await res1.text()).toContain(`(en) Hello from /`)
-      expect(res1.headers.get('X-From-Middleware')).toBe('true')
-      const res2 = await fetchViaHTTP(next.url, `/root/es/index`)
-      expect(await res2.text()).toContain(`(es) Hello from /`)
-      expect(res2.headers.get('X-From-Middleware')).toBe('true')
-    })
-
-    it(`adds the headers for a matched data path`, async () => {
-      const res1 = await fetchViaHTTP(
-        next.url,
-        `/root/_next/data/${next.buildId}/en.json`,
-        undefined,
-        { headers: { 'x-nextjs-data': '1' } }
-      )
-      expect(await res1.json()).toMatchObject({
-        pageProps: { message: `(en) Hello from /` },
-      })
-      expect(res1.headers.get('X-From-Middleware')).toBe('true')
-      const res2 = await fetchViaHTTP(
-        next.url,
-        `/root/_next/data/${next.buildId}/es.json`,
-        undefined,
-        { headers: { 'x-nextjs-data': '1' } }
-      )
-      expect(await res2.json()).toMatchObject({
-        pageProps: { message: `(es) Hello from /` },
-      })
-      expect(res2.headers.get('X-From-Middleware')).toBe('true')
-    })
-
-    it(`does not add the header for an unmatched path`, async () => {
-      const response = await fetchViaHTTP(next.url, `/root/about/me`)
-      expect(await response.text()).toContain('Hello from /about/me')
-      expect(response.headers.get('X-From-Middleware')).toBeNull()
-    })
-  }
-)

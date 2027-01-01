@@ -3,7 +3,6 @@ import type { NextApiRequest, NextApiResponse } from '../../../shared/lib/utils'
 import type { PageConfig, ResponseLimit } from '../../../types'
 import type { __ApiPreviewProps } from '../.'
 import type { CookieSerializeOptions } from 'next/dist/compiled/cookie'
-import type { ServerOnInstrumentationRequestError } from '../../app-render/types'
 
 import bytes from 'next/dist/compiled/bytes'
 import { generateETag } from '../../lib/etag'
@@ -25,25 +24,22 @@ import {
 } from './../index'
 import { getCookieParser } from './../get-cookie-parser'
 import {
+  JSON_CONTENT_TYPE_HEADER,
   PRERENDER_REVALIDATE_HEADER,
   PRERENDER_REVALIDATE_ONLY_GENERATED_HEADER,
 } from '../../../lib/constants'
 import { tryGetPreviewData } from './try-get-preview-data'
 import { parseBody } from './parse-body'
-
-type RevalidateFn = (config: {
-  urlPath: string
-  revalidateHeaders: { [key: string]: string | string[] }
-  opts: { unstable_onlyGenerated?: boolean }
-}) => Promise<void>
+import type { RevalidateFn } from '../../lib/router-utils/router-server-context'
+import type { InstrumentationOnRequestError } from '../../instrumentation/types'
 
 type ApiContext = __ApiPreviewProps & {
   trustHostHeader?: boolean
   allowedRevalidateHeaderKeys?: string[]
   hostname?: string
-  revalidate?: RevalidateFn
   multiZoneDraftMode?: boolean
   dev: boolean
+  internalRevalidate?: RevalidateFn
 }
 
 function getMaxContentLength(responseLimit?: ResponseLimit) {
@@ -108,7 +104,7 @@ function sendData(req: NextApiRequest, res: NextApiResponse, body: any): void {
   }
 
   if (isJSONLike) {
-    res.setHeader('Content-Type', 'application/json; charset=utf-8')
+    res.setHeader('Content-Type', JSON_CONTENT_TYPE_HEADER)
   }
 
   res.setHeader('Content-Length', Buffer.byteLength(stringifiedBody))
@@ -122,7 +118,7 @@ function sendData(req: NextApiRequest, res: NextApiResponse, body: any): void {
  */
 function sendJson(res: NextApiResponse, jsonBody: any): void {
   // Set header to application/json
-  res.setHeader('Content-Type', 'application/json; charset=utf-8')
+  res.setHeader('Content-Type', JSON_CONTENT_TYPE_HEADER)
 
   // Use send to handle request
   res.send(JSON.stringify(jsonBody))
@@ -147,7 +143,7 @@ function setDraftMode<T>(
   // https://tools.ietf.org/html/rfc6265#section-4.1.1
   // `Max-Age: 0` is not valid, thus ignored, and the cookie is persisted.
   const { serialize } =
-    require('next/dist/compiled/cookie') as typeof import('cookie')
+    require('next/dist/compiled/cookie') as typeof import('next/dist/compiled/cookie')
   const previous = res.getHeader('Set-Cookie')
   res.setHeader(`Set-Cookie`, [
     ...(typeof previous === 'string'
@@ -184,25 +180,24 @@ function setPreviewData<T>(
     throw new Error('invariant: invalid previewModeSigningKey')
   }
 
-  const jsonwebtoken =
-    require('next/dist/compiled/jsonwebtoken') as typeof import('next/dist/compiled/jsonwebtoken')
+  const { createSigner } =
+    require('next/dist/compiled/fast-jwt') as typeof import('next/dist/compiled/fast-jwt')
   const { encryptWithSecret } =
     require('../../crypto-utils') as typeof import('../../crypto-utils')
-  const payload = jsonwebtoken.sign(
-    {
-      data: encryptWithSecret(
-        Buffer.from(options.previewModeEncryptionKey),
-        JSON.stringify(data)
-      ),
-    },
-    options.previewModeSigningKey,
-    {
-      algorithm: 'HS256',
-      ...(options.maxAge !== undefined
-        ? { expiresIn: options.maxAge }
-        : undefined),
-    }
-  )
+  const sign = createSigner({
+    key: options.previewModeSigningKey,
+    algorithm: 'HS256',
+    // Preview maxAge is in seconds, but fast-jwt expects milliseconds.
+    ...(options.maxAge !== undefined
+      ? { expiresIn: options.maxAge * 1000 }
+      : undefined),
+  })
+  const payload = sign({
+    data: encryptWithSecret(
+      Buffer.from(options.previewModeEncryptionKey),
+      JSON.stringify(data)
+    ),
+  })
 
   // limit preview mode cookie to 2KB since we shouldn't store too much
   // data here and browsers drop cookies over 4KB
@@ -213,7 +208,7 @@ function setPreviewData<T>(
   }
 
   const { serialize } =
-    require('next/dist/compiled/cookie') as typeof import('cookie')
+    require('next/dist/compiled/cookie') as typeof import('next/dist/compiled/cookie')
   const previous = res.getHeader('Set-Cookie')
   res.setHeader(`Set-Cookie`, [
     ...(typeof previous === 'string'
@@ -262,7 +257,7 @@ async function revalidate(
       `Invalid urlPath provided to revalidate(), must be a path e.g. /blog/post-1, received ${urlPath}`
     )
   }
-  const revalidateHeaders: HeadersInit = {
+  const headers: HeadersInit = {
     [PRERENDER_REVALIDATE_HEADER]: context.previewModeId,
     ...(opts.unstable_onlyGenerated
       ? {
@@ -284,15 +279,28 @@ async function revalidate(
 
   for (const key of Object.keys(req.headers)) {
     if (allowedRevalidateHeaderKeys.includes(key)) {
-      revalidateHeaders[key] = req.headers[key] as string
+      headers[key] = req.headers[key] as string
     }
   }
 
+  const internalRevalidate = context.internalRevalidate
+
   try {
+    // We use the revalidate in router-server if available.
+    // If we are operating without router-server (serverless)
+    // we must go through network layer with fetch request
+    if (internalRevalidate) {
+      return await internalRevalidate({
+        urlPath,
+        headers,
+        opts,
+      })
+    }
+
     if (context.trustHostHeader) {
       const res = await fetch(`https://${req.headers.host}${urlPath}`, {
         method: 'HEAD',
-        headers: revalidateHeaders,
+        headers,
       })
       // we use the cache header to determine successful revalidate as
       // a non-200 status code can be returned from a successful revalidate
@@ -307,15 +315,9 @@ async function revalidate(
       ) {
         throw new Error(`Invalid response ${res.status}`)
       }
-    } else if (context.revalidate) {
-      await context.revalidate({
-        urlPath,
-        revalidateHeaders,
-        opts,
-      })
     } else {
       throw new Error(
-        `Invariant: required internal revalidate method not passed to api-utils`
+        `Invariant: missing internal router-server-methods this is an internal bug`
       )
     }
   } catch (err: unknown) {
@@ -334,7 +336,7 @@ export async function apiResolver(
   propagateError: boolean,
   dev?: boolean,
   page?: string,
-  onError?: ServerOnInstrumentationRequestError
+  onError?: InstrumentationOnRequestError
 ): Promise<void> {
   const apiReq = req as NextApiRequest
   const apiRes = res as NextApiResponse
@@ -352,8 +354,14 @@ export async function apiResolver(
 
     // Parsing of cookies
     setLazyProp({ req: apiReq }, 'cookies', getCookieParser(req.headers))
-    // Parsing query string
-    apiReq.query = query
+    // Ensure req.query is a writable, enumerable property by using Object.defineProperty.
+    // This addresses Express 5.x, which defines query as a getter only (read-only).
+    Object.defineProperty(apiReq, 'query', {
+      value: { ...query },
+      writable: true,
+      enumerable: true,
+      configurable: true,
+    })
     // Parsing preview data
     setLazyProp({ req: apiReq }, 'previewData', () =>
       tryGetPreviewData(req, res, apiContext, !!apiContext.multiZoneDraftMode)
@@ -445,12 +453,20 @@ export async function apiResolver(
       }
     }
   } catch (err) {
-    onError?.(err, req, {
-      routerKind: 'Pages Router',
-      routePath: page || '',
-      routeType: 'route',
-      revalidateReason: undefined,
-    })
+    await onError?.(
+      err,
+      {
+        method: req.method || 'GET',
+        headers: req.headers,
+        path: req.url || '/',
+      },
+      {
+        routerKind: 'Pages Router',
+        routePath: page || '',
+        routeType: 'route',
+        revalidateReason: undefined,
+      }
+    )
 
     if (err instanceof ApiError) {
       sendError(apiRes, err.statusCode, err.message)

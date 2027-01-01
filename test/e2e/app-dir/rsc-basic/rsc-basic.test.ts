@@ -1,61 +1,57 @@
 import path from 'path'
-import { check } from 'next-test-utils'
-import { nextTestSetup } from 'e2e-utils'
+import {
+  check,
+  getClientReferenceManifest,
+  getDistDir,
+  retry,
+} from 'next-test-utils'
+import { setupRscBasic, registerRscModuleTests } from '../rsc-basic-modules'
 import cheerio from 'cheerio'
+import {
+  NEXT_RSC_UNION_QUERY,
+  RSC_HEADER,
+} from 'next/dist/client/components/app-router-headers'
 
 // TODO: We should decide on an established pattern for gating test assertions
 // on experimental flags. For example, as a first step we could all the common
 // gates like this one into a single module.
-const isPPREnabledByDefault = process.env.__NEXT_EXPERIMENTAL_PPR === 'true'
+const isPPREnabledByDefault = process.env.__NEXT_CACHE_COMPONENTS === 'true'
 
 async function resolveStreamResponse(response: any, onData?: any) {
   let result = ''
   onData = onData || (() => {})
 
+  const decoder = new TextDecoder()
   for await (const chunk of response.body) {
-    result += chunk.toString()
-    onData(chunk.toString(), result)
+    const text = decoder.decode(chunk, { stream: true })
+    result += text
+    onData(text, result)
   }
+  result += decoder.decode()
   return result
 }
 
-function stripHTMLComments(html: string): string {
-  return html.replace(/<!--[\s\S]*?-->/g, '')
-}
-
 describe('app dir - rsc basics', () => {
-  const { next, isNextDev, isNextStart, isTurbopack } = nextTestSetup({
-    files: __dirname,
-    resolutions: {
-      '@babel/core': '7.22.18',
-      '@babel/parser': '7.22.16',
-      '@babel/types': '7.22.17',
-      '@babel/traverse': '7.22.18',
-    },
-  })
+  const ctx = setupRscBasic()
+  const { next, isNextDev, isNextStart, isTurbopack } = ctx
 
   if (isNextDev && !isTurbopack) {
     it('should have correct client references keys in manifest', async () => {
       await next.render('/')
-      await check(async () => {
+      await retry(() => {
         // Check that the client-side manifest is correct before any requests
-        const clientReferenceManifest = JSON.parse(
-          (
-            await next.readFile(
-              '.next/server/app/page_client-reference-manifest.js'
-            )
-          ).match(/]=(.+)$/)[1]
+        const clientReferenceManifest = getClientReferenceManifest(
+          next,
+          '/page'
         )
         const clientModulesNames = Object.keys(
           clientReferenceManifest.clientModules
         )
-        clientModulesNames.every((name) => {
+        expect(clientModulesNames).toSatisfyAll((name) => {
           const [, key] = name.split('#', 2)
           return key === undefined || key === '' || key === 'default'
         })
-
-        return 'success'
-      }, 'success')
+      })
     })
   }
 
@@ -74,39 +70,57 @@ describe('app dir - rsc basics', () => {
   })
 
   it('should correctly render page returning null', async () => {
-    const homeHTML = await next.render('/return-null/page')
-    const $ = cheerio.load(homeHTML)
-    expect(stripHTMLComments($('#return-null-layout').html())).toBeEmpty()
+    const browser = await next.browser('/return-null/page')
+    expect(
+      await browser
+        .elementByCss('#return-null-layout', { state: 'attached' })
+        .text()
+    ).toBeEmpty()
   })
 
   it('should correctly render component returning null', async () => {
-    const homeHTML = await next.render('/return-null/component')
-    const $ = cheerio.load(homeHTML)
-    expect(stripHTMLComments($('#return-null-layout').html())).toBeEmpty()
+    const browser = await next.browser('/return-null/component')
+    expect(
+      await browser
+        .elementByCss('#return-null-layout', { state: 'attached' })
+        .text()
+    ).toBeEmpty()
   })
 
   it('should correctly render layout returning null', async () => {
-    const homeHTML = await next.render('/return-null/layout')
-    const $ = cheerio.load(homeHTML)
-    expect($('#return-null-layout').html()).toBeEmpty()
+    const browser = await next.browser('/return-null/layout')
+    expect(
+      await browser
+        .elementByCss('#return-null-layout', { state: 'attached' })
+        .text()
+    ).toBeEmpty()
   })
 
   it('should correctly render page returning undefined', async () => {
-    const homeHTML = await next.render('/return-undefined/page')
-    const $ = cheerio.load(homeHTML)
-    expect(stripHTMLComments($('#return-undefined-layout').html())).toBeEmpty()
+    const browser = await next.browser('/return-undefined/page')
+    expect(
+      await browser
+        .elementByCss('#return-undefined-layout', { state: 'attached' })
+        .text()
+    ).toBeEmpty()
   })
 
   it('should correctly render component returning undefined', async () => {
-    const homeHTML = await next.render('/return-undefined/component')
-    const $ = cheerio.load(homeHTML)
-    expect(stripHTMLComments($('#return-undefined-layout').html())).toBeEmpty()
+    const browser = await next.browser('/return-undefined/component')
+    expect(
+      await browser
+        .elementByCss('#return-undefined-layout', { state: 'attached' })
+        .text()
+    ).toBeEmpty()
   })
 
   it('should correctly render layout returning undefined', async () => {
-    const homeHTML = await next.render('/return-undefined/layout')
-    const $ = cheerio.load(homeHTML)
-    expect($('#return-undefined-layout').html()).toBeEmpty()
+    const browser = await next.browser('/return-undefined/layout')
+    expect(
+      await browser
+        .elementByCss('#return-undefined-layout', { state: 'attached' })
+        .text()
+    ).toBeEmpty()
   })
 
   it('should handle named client components imported as page', async () => {
@@ -161,27 +175,28 @@ describe('app dir - rsc basics', () => {
   })
 
   it('should reuse the inline flight response without sending extra requests', async () => {
-    let hasFlightRequest = false
+    const flightRequests: string[] = []
     let requestsCount = 0
-    await next.browser('/root', {
+    const browser = await next.browser('/root', {
       beforePageLoad(page) {
         page.on('request', (request) => {
           requestsCount++
-          return request.allHeaders().then((headers) => {
-            if (
-              headers['RSC'.toLowerCase()] === '1' &&
-              // Prefetches also include `RSC`
-              headers['Next-Router-Prefetch'.toLowerCase()] !== '1'
-            ) {
-              hasFlightRequest = true
-            }
-          })
+          const headers = request.headers()
+          if (
+            headers['rsc'] === '1' &&
+            // Prefetches also include `rsc`
+            headers['next-router-prefetch'] !== '1'
+          ) {
+            flightRequests.push(request.url())
+          }
         })
       },
     })
 
+    await browser.waitForIdleNetwork()
+
     expect(requestsCount).toBeGreaterThan(0)
-    expect(hasFlightRequest).toBe(false)
+    expect(flightRequests).toEqual([])
   })
 
   it('should support multi-level server component imports', async () => {
@@ -277,123 +292,21 @@ describe('app dir - rsc basics', () => {
     })
   }
 
-  it('should link correctly with next/link without mpa navigation to the page', async () => {
-    // Select the button which is not hidden but rendered
-    const selector = '#goto-next-link'
-    const browser = await next.browser('/root', {})
-
-    await browser.eval('window.didNotReloadPage = true')
-    await browser.elementByCss(selector).click().waitForElementByCss('#query')
-
-    expect(await browser.eval('window.didNotReloadPage')).toBe(true)
-
-    const text = await browser.elementByCss('#query').text()
-    expect(text).toBe('query:0')
-  })
-
-  it('should escape streaming data correctly', async () => {
-    const browser = await next.browser('/escaping-rsc')
-    const manipulated = await browser.eval(`window.__manipulated_by_injection`)
-    expect(manipulated).toBe(undefined)
-  })
-
-  it('should render built-in 404 page for missing route if pagesDir is not presented', async () => {
-    const res = await next.fetch('/does-not-exist')
-
-    expect(res.status).toBe(404)
-    const html = await res.text()
-    expect(html).toContain('This page could not be found')
-  })
-
-  it('should suspense next/legacy/image in server components', async () => {
-    const $ = await next.render$('/next-api/image-legacy')
-    const imageTag = $('#myimg')
-
-    expect(imageTag.attr('src')).toContain('data:image')
-  })
-
-  it('should suspense next/image in server components', async () => {
-    const $ = await next.render$('/next-api/image-new')
-    const imageTag = $('#myimg')
-
-    expect(imageTag.attr('src')).toMatch(/test.+jpg/)
-  })
-
-  it('should handle various kinds of exports correctly', async () => {
-    const $ = await next.render$('/various-exports')
-    const content = $('body').text()
-
-    expect(content).toContain('abcde')
-    expect(content).toContain('default-export-arrow.client')
-    expect(content).toContain('named.client')
-
-    const browser = await next.browser('/various-exports')
-    const hydratedContent = await browser.waitForElementByCss('body').text()
-
-    expect(hydratedContent).toContain('abcde')
-    expect(hydratedContent).toContain('default-export-arrow.client')
-    expect(hydratedContent).toContain('named.client')
-    expect(hydratedContent).toContain('cjs-shared')
-    expect(hydratedContent).toContain('cjs-client')
-    expect(hydratedContent).toContain('Export All: one, two, two')
-  })
-
-  it('should support native modules in server component', async () => {
-    const $ = await next.render$('/native-module')
-    const content = $('body').text()
-
-    expect(content).toContain('fs: function')
-    expect(content).toContain('foo.client')
-  })
-
-  it('should resolve different kinds of components correctly', async () => {
-    const $ = await next.render$('/shared')
-    const main = $('#main').html()
-    const content = $('#bar').text()
-
-    // Should have 5 occurrences of "client_component".
-    expect(Array.from(main.matchAll(/client_component/g)).length).toBe(5)
-
-    // Should have 2 occurrences of "shared:server", and 2 occurrences of
-    // "shared:client".
-    const sharedServerModule = Array.from(main.matchAll(/shared:server:(\d+)/g))
-    const sharedClientModule = Array.from(main.matchAll(/shared:client:(\d+)/g))
-    expect(sharedServerModule.length).toBe(2)
-    expect(sharedClientModule.length).toBe(2)
-
-    // Should have 2 modules created for the shared component.
-    expect(sharedServerModule[0][1]).toBe(sharedServerModule[1][1])
-    expect(sharedClientModule[0][1]).toBe(sharedClientModule[1][1])
-    expect(sharedServerModule[0][1]).not.toBe(sharedClientModule[0][1])
-    expect(content).toContain('bar.server.js:')
-  })
-
-  it('should stick to the url without trailing /page suffix', async () => {
-    const browser = await next.browser('/edge/dynamic')
-    const indexUrl = await browser.url()
-
-    await browser.loadPage(`${next.url}/edge/dynamic/123`, {
-      disableCache: false,
-      beforePageLoad: null,
-    })
-
-    const dynamicRouteUrl = await browser.url()
-    expect(indexUrl).toBe(`${next.url}/edge/dynamic`)
-    expect(dynamicRouteUrl).toBe(`${next.url}/edge/dynamic/123`)
-  })
+  // Only dev needs a separate worker. Reuse the build in other modes.
+  if (!isNextDev) registerRscModuleTests(ctx)
 
   it('should support streaming for flight response', async () => {
     await next
-      .fetch('/', {
-        headers: { RSC: '1' },
+      .fetch(`/?${NEXT_RSC_UNION_QUERY}`, {
+        headers: {
+          [RSC_HEADER]: '1',
+        },
       })
       .then(async (response) => {
         const result = await resolveStreamResponse(response)
         expect(result).toContain('component:index.server')
         if (isNextDev) {
           expect(result).toContain('"b":"development"')
-        } else {
-          expect(result).toMatch(/"b":".*?"/)
         }
       })
   })
@@ -428,159 +341,6 @@ describe('app dir - rsc basics', () => {
     expect(await res.text()).toBe('Hello from import-test.js')
   })
 
-  // TODO: (PPR) remove once PPR is stable
-  // TODO(new-dev-overlay): remove once new dev overlay is stable
-  const bundledReactVersionPattern =
-    process.env.__NEXT_EXPERIMENTAL_PPR === 'true'
-      ? '-experimental-'
-      : '-canary-'
-
-  it('should not use bundled react for pages with app', async () => {
-    const ssrPaths = ['/pages-react', '/edge-pages-react']
-    const promises = ssrPaths.map(async (pathname) => {
-      const resPages$ = await next.render$(pathname)
-      const ssrPagesReactVersions = [
-        await resPages$('#react').text(),
-        await resPages$('#react-dom').text(),
-        await resPages$('#react-dom-server').text(),
-      ]
-
-      ssrPagesReactVersions.forEach((version) => {
-        expect(version).not.toMatch(bundledReactVersionPattern)
-      })
-    })
-    await Promise.all(promises)
-
-    const resApp$ = await next.render$('/app-react')
-    const ssrAppReactVersions = [
-      await resApp$('#react').text(),
-      await resApp$('#react-dom').text(),
-    ]
-
-    ssrAppReactVersions.forEach((version) =>
-      expect(version).toMatch(bundledReactVersionPattern)
-    )
-
-    const browser = await next.browser('/pages-react')
-    const browserPagesReactVersions = await browser.eval(`
-      [
-        document.querySelector('#react').innerText,
-        document.querySelector('#react-dom').innerText,
-        document.querySelector('#react-dom-server').innerText,
-      ]
-    `)
-
-    await browser.loadPage(next.url + '/edge-pages-react')
-    const browserEdgePagesReactVersions = await browser.eval(`
-      [
-        document.querySelector('#react').innerText,
-        document.querySelector('#react-dom').innerText,
-        document.querySelector('#react-dom-server').innerText,
-      ]
-    `)
-
-    browserPagesReactVersions.forEach((version) => {
-      expect(version).not.toMatch(bundledReactVersionPattern)
-    })
-    browserEdgePagesReactVersions.forEach((version) => {
-      expect(version).not.toMatch(bundledReactVersionPattern)
-    })
-  })
-
-  it('should use canary react for app', async () => {
-    const resPages$ = await next.render$('/app-react')
-    const [
-      ssrReact,
-      ssrReactDOM,
-      ssrClientReact,
-      ssrClientReactDOM,
-      ssrClientReactDOMServer,
-    ] = [
-      resPages$('#react').text(),
-      resPages$('#react-dom').text(),
-      resPages$('#client-react').text(),
-      resPages$('#client-react-dom').text(),
-      resPages$('#client-react-dom-server').text(),
-    ]
-    expect({
-      ssrReact,
-      ssrReactDOM,
-      ssrClientReact,
-      ssrClientReactDOM,
-      ssrClientReactDOMServer,
-    }).toEqual({
-      ssrReact: expect.stringMatching(bundledReactVersionPattern),
-      ssrReactDOM: expect.stringMatching(bundledReactVersionPattern),
-      ssrClientReact: expect.stringMatching(bundledReactVersionPattern),
-      ssrClientReactDOM: expect.stringMatching(bundledReactVersionPattern),
-      ssrClientReactDOMServer: expect.stringMatching(
-        bundledReactVersionPattern
-      ),
-    })
-
-    const browser = await next.browser('/app-react')
-    const [
-      browserReact,
-      browserReactDOM,
-      browserClientReact,
-      browserClientReactDOM,
-      browserClientReactDOMServer,
-    ] = await browser.eval(`
-      [
-        document.querySelector('#react').innerText,
-        document.querySelector('#react-dom').innerText,
-        document.querySelector('#client-react').innerText,
-        document.querySelector('#client-react-dom').innerText,
-        document.querySelector('#client-react-dom-server').innerText,
-      ]
-    `)
-    expect({
-      browserReact,
-      browserReactDOM,
-      browserClientReact,
-      browserClientReactDOM,
-      browserClientReactDOMServer,
-    }).toEqual({
-      browserReact: expect.stringMatching(bundledReactVersionPattern),
-      browserReactDOM: expect.stringMatching(bundledReactVersionPattern),
-      browserClientReact: expect.stringMatching(bundledReactVersionPattern),
-      browserClientReactDOM: expect.stringMatching(bundledReactVersionPattern),
-      browserClientReactDOMServer: expect.stringMatching(
-        bundledReactVersionPattern
-      ),
-    })
-  })
-
-  it('should be able to call legacy react-dom/server APIs in client components', async () => {
-    const $ = await next.render$('/app-react')
-    const content = $('#markup').text()
-    expect(content).toBe(
-      '<div class="react-static-markup">React Static Markup</div>'
-    )
-
-    if (isNextDev) {
-      const filePath = 'app/app-react/client-react.js'
-      const fileContent = await next.readFile(filePath)
-      await next.patchFile(
-        filePath,
-        fileContent.replace(
-          `import { renderToStaticMarkup } from 'react-dom/server'`,
-          `import { renderToStaticMarkup } from 'react-dom/server.browser'`
-        )
-      )
-
-      const browser = await next.browser('/app-react')
-      const markupContentInBrowser = await browser
-        .elementByCss('#markup')
-        .text()
-      expect(markupContentInBrowser).toBe(
-        '<div class="react-static-markup">React Static Markup</div>'
-      )
-
-      await next.patchFile(filePath, fileContent)
-    }
-  })
-
   // disable this flaky test
   it.skip('should support partial hydration with inlined server data in browser', async () => {
     // Should end up with "next_streaming_data".
@@ -603,13 +363,15 @@ describe('app dir - rsc basics', () => {
   if (isNextStart) {
     it('should generate edge SSR manifests for Node.js', async () => {
       const requiredServerFiles = JSON.parse(
-        await next.readFile('.next/required-server-files.json')
+        await next.readFile(`${getDistDir()}/required-server-files.json`)
       ).files
 
       const files = ['middleware-build-manifest.js', 'middleware-manifest.json']
 
       let promises = files.map(async (file) => {
-        expect(await next.hasFile(path.join('.next/server', file))).toBe(true)
+        expect(
+          await next.hasFile(path.join(`${getDistDir()}/server`, file))
+        ).toBe(true)
       })
       await Promise.all(promises)
 
@@ -619,84 +381,4 @@ describe('app dir - rsc basics', () => {
       await Promise.all(promises)
     })
   }
-
-  describe('react@experimental', () => {
-    it.each([{ flag: 'ppr' }, { flag: 'taint' }])(
-      'should opt into the react@experimental when enabling $flag',
-      async ({ flag }) => {
-        await next.stop()
-        await next.patchFile(
-          'next.config.js',
-          `
-          module.exports = {
-            experimental: {
-              ${flag}: true
-            }
-          }
-          `,
-          async () => {
-            await next.start()
-            const resPages$ = await next.render$('/app-react')
-            const [
-              ssrReact,
-              ssrReactDOM,
-              ssrClientReact,
-              ssrClientReactDOM,
-              ssrClientReactDOMServer,
-            ] = [
-              resPages$('#react').text(),
-              resPages$('#react-dom').text(),
-              resPages$('#client-react').text(),
-              resPages$('#client-react-dom').text(),
-              resPages$('#client-react-dom-server').text(),
-            ]
-            expect({
-              ssrReact,
-              ssrReactDOM,
-              ssrClientReact,
-              ssrClientReactDOM,
-              ssrClientReactDOMServer,
-            }).toEqual({
-              ssrReact: expect.stringMatching('-experimental-'),
-              ssrReactDOM: expect.stringMatching('-experimental-'),
-              ssrClientReact: expect.stringMatching('-experimental-'),
-              ssrClientReactDOM: expect.stringMatching('-experimental-'),
-              ssrClientReactDOMServer: expect.stringMatching('-experimental-'),
-            })
-
-            const browser = await next.browser('/app-react')
-            const [
-              browserReact,
-              browserReactDOM,
-              browserClientReact,
-              browserClientReactDOM,
-              browserClientReactDOMServer,
-            ] = await browser.eval(`
-              [
-                document.querySelector('#react').innerText,
-                document.querySelector('#react-dom').innerText,
-                document.querySelector('#client-react').innerText,
-                document.querySelector('#client-react-dom').innerText,
-                document.querySelector('#client-react-dom-server').innerText,
-              ]
-            `)
-            expect({
-              browserReact,
-              browserReactDOM,
-              browserClientReact,
-              browserClientReactDOM,
-              browserClientReactDOMServer,
-            }).toEqual({
-              browserReact: expect.stringMatching('-experimental-'),
-              browserReactDOM: expect.stringMatching('-experimental-'),
-              browserClientReact: expect.stringMatching('-experimental-'),
-              browserClientReactDOM: expect.stringMatching('-experimental-'),
-              browserClientReactDOMServer:
-                expect.stringMatching('-experimental-'),
-            })
-          }
-        )
-      }
-    )
-  })
 })

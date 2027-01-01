@@ -1,169 +1,130 @@
-use std::{
-    any::{Any, TypeId},
-    fmt::Display,
-    hash::{Hash, Hasher},
-    mem::replace,
-    sync::{Arc, Weak},
+use std::{fmt::Display, mem::replace, sync::Arc};
+
+use bincode::{Decode, Encode};
+use indexmap::map::Entry;
+use rustc_hash::FxHashSet;
+use turbo_dyn_eq_hash::{
+    DynEq, DynHash, impl_eq_for_dyn, impl_hash_for_dyn, impl_partial_eq_for_dyn,
 };
 
-use anyhow::Result;
-use indexmap::map::Entry;
-use serde::{de::Visitor, Deserialize, Serialize};
-use tokio::runtime::Handle;
-
 use crate::{
-    magic_any::HasherMut,
-    manager::{current_task, with_turbo_tasks},
-    trace::TraceRawVcs,
+    FxIndexMap, FxIndexSet, NonLocalValue, OperationValue, TaskId, TurboTasksApi,
+    manager::{current_task_if_available, mark_invalidator, turbo_tasks},
     util::StaticOrArc,
-    FxIndexMap, FxIndexSet, TaskId, TurboTasksApi,
 };
 
 /// Get an [`Invalidator`] that can be used to invalidate the current task
 /// based on external events.
-pub fn get_invalidator() -> Invalidator {
-    let handle = Handle::current();
-    Invalidator {
-        task: current_task("turbo_tasks::get_invalidator()"),
-        turbo_tasks: with_turbo_tasks(Arc::downgrade),
-        handle,
+/// Returns `None` if called outside of a task context.
+pub fn get_invalidator() -> Option<Invalidator> {
+    if let Some(task) = current_task_if_available("turbo_tasks::get_invalidator()") {
+        mark_invalidator();
+        Some(Invalidator { task })
+    } else {
+        None
     }
 }
 
+/// Invalidates the currently executing task, so it executes again after the current execution.
+///
+/// Use this when the task learned that it might have computed its result from outdated inputs,
+/// e.g. when an external process reports a dependency only after reading it, and the dependency
+/// might have changed in between.
+///
+/// Does nothing if called outside of a task context.
+pub fn invalidate_current_task() {
+    if let Some(invalidator) = get_invalidator() {
+        invalidator.invalidate(&*turbo_tasks());
+    }
+}
+
+/// A lightweight handle to invalidate a task. Only stores the task ID.
+/// The caller must provide the `TurboTasksApi` when calling invalidation methods.
+#[derive(Clone, Copy, Hash, PartialEq, Eq, Encode, Decode, Debug)]
 pub struct Invalidator {
-    task: TaskId,
-    turbo_tasks: Weak<dyn TurboTasksApi>,
-    handle: Handle,
+    pub(crate) task: TaskId,
 }
 
 impl Invalidator {
-    pub fn invalidate(self) {
-        let Invalidator {
-            task,
-            turbo_tasks,
-            handle,
-        } = self;
-        let _guard = handle.enter();
-        if let Some(turbo_tasks) = turbo_tasks.upgrade() {
-            turbo_tasks.invalidate(task);
+    pub fn invalidate(self, turbo_tasks: &dyn TurboTasksApi) {
+        turbo_tasks.invalidate(self.task);
+    }
+
+    pub fn invalidate_with_reason<T: InvalidationReason>(
+        self,
+        turbo_tasks: &dyn TurboTasksApi,
+        reason: T,
+    ) {
+        turbo_tasks.invalidate_with_reason(
+            self.task,
+            (Arc::new(reason) as Arc<dyn InvalidationReason>).into(),
+        );
+    }
+
+    /// Invalidates all `invalidators` together, as one batch. Duplicates are fine, every task is
+    /// invalidated once. Large batches may be split into chunks that are invalidated in parallel.
+    pub fn invalidate_all(
+        invalidators: impl IntoIterator<Item = Invalidator>,
+        turbo_tasks: &dyn TurboTasksApi,
+    ) {
+        let tasks = Self::unique_tasks(invalidators);
+        if !tasks.is_empty() {
+            turbo_tasks.invalidate_many(&tasks);
         }
     }
 
-    pub fn invalidate_with_reason<T: InvalidationReason>(self, reason: T) {
-        let Invalidator {
-            task,
-            turbo_tasks,
-            handle,
-        } = self;
-        let _guard = handle.enter();
-        if let Some(turbo_tasks) = turbo_tasks.upgrade() {
-            turbo_tasks.invalidate_with_reason(
-                task,
-                (Arc::new(reason) as Arc<dyn InvalidationReason>).into(),
-            );
+    /// Like [`Invalidator::invalidate_all`], recording `reason` for the batch.
+    pub fn invalidate_all_with_reason<T: InvalidationReason>(
+        invalidators: impl IntoIterator<Item = Invalidator>,
+        turbo_tasks: &dyn TurboTasksApi,
+        reason: T,
+    ) {
+        Self::invalidate_all_with_reasons(invalidators, turbo_tasks, [reason]);
+    }
+
+    /// Like [`Invalidator::invalidate_all`], recording all `reasons` for the batch. The reasons
+    /// are not tied to individual tasks, they are only reported in the aggregated update info.
+    pub fn invalidate_all_with_reasons<T: InvalidationReason>(
+        invalidators: impl IntoIterator<Item = Invalidator>,
+        turbo_tasks: &dyn TurboTasksApi,
+        reasons: impl IntoIterator<Item = T>,
+    ) {
+        let tasks = Self::unique_tasks(invalidators);
+        if tasks.is_empty() {
+            return;
         }
+        let reasons = reasons
+            .into_iter()
+            .map(|reason| (Arc::new(reason) as Arc<dyn InvalidationReason>).into())
+            .collect();
+        turbo_tasks.invalidate_many_with_reasons(&tasks, reasons);
     }
 
-    pub fn invalidate_with_static_reason<T: InvalidationReason>(self, reason: &'static T) {
-        let Invalidator {
-            task,
-            turbo_tasks,
-            handle,
-        } = self;
-        let _guard = handle.enter();
-        if let Some(turbo_tasks) = turbo_tasks.upgrade() {
-            turbo_tasks
-                .invalidate_with_reason(task, (reason as &'static dyn InvalidationReason).into());
-        }
-    }
-}
-
-impl Hash for Invalidator {
-    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        self.task.hash(state);
-    }
-}
-
-impl PartialEq for Invalidator {
-    fn eq(&self, other: &Self) -> bool {
-        self.task == other.task
-    }
-}
-
-impl Eq for Invalidator {}
-
-impl TraceRawVcs for Invalidator {
-    fn trace_raw_vcs(&self, _context: &mut crate::trace::TraceRawVcsContext) {
-        // nothing here
-    }
-}
-
-impl Serialize for Invalidator {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        serializer.serialize_newtype_struct("Invalidator", &self.task)
-    }
-}
-
-impl<'de> Deserialize<'de> for Invalidator {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        struct V;
-
-        impl<'de> Visitor<'de> for V {
-            type Value = Invalidator;
-
-            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-                write!(f, "an Invalidator")
-            }
-
-            fn visit_newtype_struct<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
-            where
-                D: serde::Deserializer<'de>,
-            {
-                Ok(Invalidator {
-                    task: TaskId::deserialize(deserializer)?,
-                    turbo_tasks: with_turbo_tasks(Arc::downgrade),
-                    handle: tokio::runtime::Handle::current(),
-                })
+    /// The backend requires unique task ids in a batch.
+    fn unique_tasks(invalidators: impl IntoIterator<Item = Invalidator>) -> Vec<TaskId> {
+        let invalidators = invalidators.into_iter();
+        let capacity = invalidators.size_hint().0;
+        let mut seen = FxHashSet::with_capacity_and_hasher(capacity, Default::default());
+        let mut tasks = Vec::with_capacity(capacity);
+        for invalidator in invalidators {
+            if seen.insert(invalidator.task) {
+                tasks.push(invalidator.task);
             }
         }
-        deserializer.deserialize_newtype_struct("Invalidator", V)
+        tasks
     }
 }
 
-pub trait DynamicEqHash {
-    fn as_any(&self) -> &dyn Any;
-    fn dyn_eq(&self, other: &dyn Any) -> bool;
-    fn dyn_hash(&self, state: &mut dyn Hasher);
-}
-
-impl<T: Any + PartialEq + Eq + Hash> DynamicEqHash for T {
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-
-    fn dyn_eq(&self, other: &dyn Any) -> bool {
-        other
-            .downcast_ref::<Self>()
-            .map(|other| self.eq(other))
-            .unwrap_or(false)
-    }
-
-    fn dyn_hash(&self, state: &mut dyn Hasher) {
-        Hash::hash(&(TypeId::of::<Self>(), self), &mut HasherMut(state));
-    }
-}
+unsafe impl OperationValue for Invalidator {}
+// Safety: Invalidator only contains a TaskId (a NonZero<u32> wrapper) and does not contain any
+// local Vc references.
+unsafe impl NonLocalValue for Invalidator {}
 
 /// A user-facing reason why a task was invalidated. This should only be used
 /// for invalidation that were triggered by the user.
 ///
 /// Reasons are deduplicated, so this need to implement [Eq] and [Hash]
-pub trait InvalidationReason: DynamicEqHash + Display + Send + Sync + 'static {
+pub trait InvalidationReason: DynEq + DynHash + Display + Send + Sync + 'static {
     fn kind(&self) -> Option<StaticOrArc<dyn InvalidationReasonKind>> {
         None
     }
@@ -174,7 +135,7 @@ pub trait InvalidationReason: DynamicEqHash + Display + Send + Sync + 'static {
 ///
 /// Reason kinds are used a hash map key, so this need to implement [Eq] and
 /// [Hash]
-pub trait InvalidationReasonKind: DynamicEqHash + Send + Sync + 'static {
+pub trait InvalidationReasonKind: DynEq + DynHash + Send + Sync + 'static {
     /// Displays a description of multiple invalidation reasons of the same
     /// kind. It is only called with two or more reasons.
     fn fmt(
@@ -184,27 +145,13 @@ pub trait InvalidationReasonKind: DynamicEqHash + Send + Sync + 'static {
     ) -> std::fmt::Result;
 }
 
-macro_rules! impl_eq_hash {
-    ($ty:ty) => {
-        impl PartialEq for $ty {
-            fn eq(&self, other: &Self) -> bool {
-                DynamicEqHash::dyn_eq(self, other.as_any())
-            }
-        }
+impl_partial_eq_for_dyn!(dyn InvalidationReason);
+impl_eq_for_dyn!(dyn InvalidationReason);
+impl_hash_for_dyn!(dyn InvalidationReason);
 
-        impl Eq for $ty {}
-
-        impl Hash for $ty {
-            fn hash<H: Hasher>(&self, state: &mut H) {
-                self.as_any().type_id().hash(state);
-                DynamicEqHash::dyn_hash(self, state as &mut dyn Hasher)
-            }
-        }
-    };
-}
-
-impl_eq_hash!(dyn InvalidationReason);
-impl_eq_hash!(dyn InvalidationReasonKind);
+impl_partial_eq_for_dyn!(dyn InvalidationReasonKind);
+impl_eq_for_dyn!(dyn InvalidationReasonKind);
+impl_hash_for_dyn!(dyn InvalidationReasonKind);
 
 #[derive(PartialEq, Eq, Hash)]
 enum MapKey {
@@ -231,7 +178,7 @@ enum MapEntry {
 #[derive(Default)]
 pub struct InvalidationReasonSet {
     next_unique_tag: usize,
-    // We track typed and untyped entries in the same map to keep the occurence order of entries.
+    // We track typed and untyped entries in the same map to keep the occurrence order of entries.
     map: FxIndexMap<MapKey, MapEntry>,
 }
 
@@ -302,7 +249,7 @@ impl Display for InvalidationReasonSet {
             }
             match entry {
                 MapEntry::Single { reason } => {
-                    write!(f, "{}", reason)?;
+                    write!(f, "{reason}")?;
                 }
                 MapEntry::Multiple { reasons } => {
                     let MapKey::Typed { kind } = key else {

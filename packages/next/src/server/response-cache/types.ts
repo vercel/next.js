@@ -1,7 +1,9 @@
+import type { ResponseCacheOwner } from '../lib/route-cache-key'
 import type { OutgoingHttpHeaders } from 'http'
 import type RenderResult from '../render-result'
 import type { CacheControl, Revalidate } from '../lib/cache-control'
 import type { RouteKind } from '../route-kind'
+import type { PrerenderFailure } from '../render-result'
 
 export interface ResponseCacheBase {
   get(
@@ -28,7 +30,7 @@ export interface ResponseCacheBase {
        */
       isRoutePPREnabled?: boolean
     }
-  ): Promise<ResponseCacheEntry | null>
+  ): Promise<ResponseCacheResult>
 }
 
 // The server components HMR cache might store other data as well in the future,
@@ -105,6 +107,7 @@ export interface CachedImageValue {
   upstreamEtag: string
   buffer: Buffer
   extension: string
+  revalidate?: number
   isMiss?: boolean
   isStale?: boolean
 }
@@ -142,7 +145,7 @@ export interface IncrementalResponseCacheEntry {
    */
   isStale?: boolean | -1
   isMiss?: boolean
-  isFallback: boolean | undefined
+  isFallback?: boolean
   value: Exclude<IncrementalCacheValue, CachedFetchValue> | null
 }
 
@@ -178,8 +181,10 @@ export type ResponseCacheEntry = {
   value: ResponseCacheValue | null
   isStale?: boolean | -1
   isMiss?: boolean
-  isFallback: boolean | undefined
+  isFallback?: boolean
 }
+
+export type ResponseCacheResult = ResponseCacheEntry | PrerenderFailure | null
 
 /**
  * @param hasResolved whether the responseGenerator has resolved it's promise
@@ -189,7 +194,25 @@ export type ResponseGenerator = (state: {
   hasResolved: boolean
   previousCacheEntry?: IncrementalResponseCacheEntry | null
   isRevalidating?: boolean
-}) => Promise<ResponseCacheEntry | null>
+  span?: any
+
+  /**
+   * Aborts once every caller waiting on this response has aborted. `undefined`
+   * if the first caller didn't pass a signal, or the response is only filling
+   * the cache after the callers received a stale entry. Never aborts if any
+   * caller didn't pass a signal.
+   */
+  signal?: AbortSignal
+
+  /**
+   * When true, this indicates that the response generator is being called in a
+   * context where the response must be generated statically.
+   *
+   * CRITICAL: This should only currently be used when revalidating due to a
+   * dynamic RSC request.
+   */
+  forceStaticRender?: boolean
+}) => Promise<ResponseCacheResult>
 
 export const enum IncrementalCacheKind {
   APP_PAGE = 'APP_PAGE',
@@ -208,8 +231,11 @@ export interface GetIncrementalFetchCacheContext {
   softTags?: string[]
 }
 
-export interface GetIncrementalResponseCacheContext {
-  kind: Exclude<IncrementalCacheKind, IncrementalCacheKind.FETCH>
+export interface GetIncrementalResponseCacheHandlerContext {
+  kind: Exclude<
+    IncrementalCacheKind,
+    IncrementalCacheKind.FETCH | IncrementalCacheKind.IMAGE
+  >
 
   /**
    * True if the route is enabled for PPR.
@@ -222,14 +248,20 @@ export interface GetIncrementalResponseCacheContext {
   isFallback: boolean
 }
 
+export interface GetIncrementalResponseCacheContext extends GetIncrementalResponseCacheHandlerContext {
+  /** Internal ownership used before invoking the storage handler. */
+  route: ResponseCacheOwner
+}
+
 export interface SetIncrementalFetchCacheContext {
   fetchCache: true
   fetchUrl?: string
   fetchIdx?: number
   tags?: string[]
+  isImplicitBuildTimeCache?: boolean
 }
 
-export interface SetIncrementalResponseCacheContext {
+export interface SetIncrementalResponseCacheHandlerContext {
   fetchCache?: false
   cacheControl?: CacheControl
 
@@ -244,15 +276,39 @@ export interface SetIncrementalResponseCacheContext {
   isFallback?: boolean
 }
 
+export interface SetIncrementalResponseCacheContext extends SetIncrementalResponseCacheHandlerContext {
+  /** Internal ownership used before invoking the storage handler. */
+  route: ResponseCacheOwner
+}
+
+export interface GetIncrementalImageCacheContext {
+  kind: IncrementalCacheKind.IMAGE
+  route?: never
+  isFallback: false
+  isRoutePPREnabled?: false
+}
+
+export interface SetIncrementalImageCacheContext {
+  kind: IncrementalCacheKind.IMAGE
+  route?: never
+  fetchCache?: false
+  cacheControl?: CacheControl
+  /**
+   * The value is the previous entry kept after a failed revalidation, so its
+   * short retry window must not be raised to `images.minimumCacheTTL`.
+   */
+  isRetainedAfterFailure?: boolean
+}
+
 export interface IncrementalResponseCache {
   get(
     cacheKey: string,
-    ctx: GetIncrementalResponseCacheContext
+    ctx: GetIncrementalResponseCacheContext | GetIncrementalImageCacheContext
   ): Promise<IncrementalResponseCacheEntry | null>
   set(
     key: string,
     data: Exclude<IncrementalCacheValue, CachedFetchValue> | null,
-    ctx: SetIncrementalResponseCacheContext
+    ctx: SetIncrementalResponseCacheContext | SetIncrementalImageCacheContext
   ): Promise<void>
 }
 
@@ -263,7 +319,7 @@ export interface IncrementalCache extends IncrementalResponseCache {
   ): Promise<IncrementalFetchCacheEntry | null>
   get(
     cacheKey: string,
-    ctx: GetIncrementalResponseCacheContext
+    ctx: GetIncrementalResponseCacheContext | GetIncrementalImageCacheContext
   ): Promise<IncrementalResponseCacheEntry | null>
   set(
     key: string,
@@ -273,6 +329,10 @@ export interface IncrementalCache extends IncrementalResponseCache {
   set(
     key: string,
     data: Exclude<IncrementalCacheValue, CachedFetchValue> | null,
-    ctx: SetIncrementalResponseCacheContext
+    ctx: SetIncrementalResponseCacheContext | SetIncrementalImageCacheContext
+  ): Promise<void>
+  revalidateTag(
+    tags: string | string[],
+    durations?: { expire?: number }
   ): Promise<void>
 }

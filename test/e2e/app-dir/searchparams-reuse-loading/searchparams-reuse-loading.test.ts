@@ -1,6 +1,5 @@
 import { nextTestSetup } from 'e2e-utils'
 import { retry } from 'next-test-utils'
-import type { Route, Page } from 'playwright'
 
 describe('searchparams-reuse-loading', () => {
   const { next, isNextDev } = nextTestSetup({
@@ -137,102 +136,191 @@ describe('searchparams-reuse-loading', () => {
       const browser = await next.browser('/mpa-navs')
       await browser.elementByCss("[href='/pages-dir?param=1']").click()
 
-      await retry(async () => {
-        expect(await browser.elementByCss('body').text()).toContain(
-          'Hello from pages dir! 1'
-        )
-        expect(await browser.url()).toContain('/pages-dir?param=1')
-      })
+      await retry(
+        async () => {
+          expect(await browser.elementByCss('body').text()).toContain(
+            'Hello from pages dir! 1'
+          )
+          expect(await browser.url()).toContain('/pages-dir?param=1')
+        },
+        10000,
+        1000,
+        'Waiting for pages-dir?param=1 to load'
+      )
 
       await browser.loadPage(`${next.url}/mpa-navs`)
-
       await browser.elementByCss("[href='/pages-dir?param=2']").click()
-      await retry(async () => {
-        expect(await browser.elementByCss('body').text()).toContain(
-          'Hello from pages dir! 2'
-        )
-        expect(await browser.url()).toContain('/pages-dir?param=2')
-      })
+
+      await retry(
+        async () => {
+          expect(await browser.elementByCss('body').text()).toContain(
+            'Hello from pages dir! 2'
+          )
+          expect(await browser.url()).toContain('/pages-dir?param=2')
+        },
+        10000,
+        1000,
+        'Waiting for pages-dir?param=2 to load'
+      )
     })
   })
 
   // Dev doesn't perform prefetching, so this test is skipped, as it relies on intercepting
   // prefetch network requests.
   if (!isNextDev) {
+    type StalledRequest = { resolve: () => Promise<void> }
+
+    function createRscRequestTracker() {
+      const requests = new Map<string, StalledRequest>()
+      const waiters = new Map<string, (req: StalledRequest) => void>()
+
+      return {
+        has(key: string) {
+          return requests.has(key)
+        },
+        register(key: string, req: StalledRequest) {
+          if (requests.has(key)) {
+            throw new Error('Duplicate request')
+          }
+          requests.set(key, req)
+          const waiter = waiters.get(key)
+          if (waiter) {
+            waiters.delete(key)
+            waiter(req)
+          }
+        },
+        waitFor(key: string, timeoutMs = 10_000): Promise<StalledRequest> {
+          const existing = requests.get(key)
+          if (existing) {
+            return Promise.resolve(existing)
+          }
+          return new Promise<StalledRequest>((resolve, reject) => {
+            const timer = setTimeout(() => {
+              waiters.delete(key)
+              reject(
+                new Error(
+                  `Timed out waiting for dynamic RSC request for "${key}"`
+                )
+              )
+            }, timeoutMs)
+            waiters.set(key, (req) => {
+              clearTimeout(timer)
+              resolve(req)
+            })
+          })
+        },
+      }
+    }
+
     describe.each([
       { path: '/', label: 'Without Middleware' },
       { path: '/with-middleware', label: 'With Middleware' },
     ])('$label', ({ path }) => {
       it('should correctly return different RSC data for full prefetches with different searchParam values', async () => {
-        const rscRequestPromise = new Map<
-          string,
-          { resolve: () => Promise<void> }
-        >()
+        // TODO: Skipped in deploy tests when middleware is present
+        const rscRequests = createRscRequestTracker()
+
+        // Track prefetch requests to know when initial prefetching is done
+        const prefetchRequests = new Set<string>()
+        let prefetchResolve: (() => void) | undefined
+        let prefetchDelayStarted = false
+        const prefetchPromise = new Promise<void>((resolve) => {
+          prefetchResolve = resolve
+          // Fallback timeout to prevent hanging
+          setTimeout(() => resolve(), 5000)
+        })
 
         let interceptRequests = false
         const browser = await next.browser(path, {
-          beforePageLoad(page: Page) {
-            page.route('**/search-params*', async (route: Route) => {
-              if (!interceptRequests) {
-                return route.continue()
-              }
+          beforePageLoad(page) {
+            page.route(
+              (url) => {
+                return url.pathname.includes('search-params')
+              },
+              async (route) => {
+                const request = route.request()
+                const headers = request.headers()
+                const url = new URL(request.url())
 
-              const request = route.request()
-              const headers = await request.allHeaders()
-              const url = new URL(request.url())
-              const promiseKey =
-                url.pathname + '?id=' + url.searchParams.get('id')
+                // Track prefetch requests during initial load
+                if (headers['next-router-prefetch'] && !interceptRequests) {
+                  const prefetchKey = url.pathname + url.search
+                  prefetchRequests.add(prefetchKey)
+                  await route.continue()
 
-              if (headers['rsc'] === '1' && !headers['next-router-prefetch']) {
-                // Create a promise that will be resolved by the later test code
-                let resolvePromise: () => void
-                const promise = new Promise<void>((res) => {
-                  resolvePromise = res
-                })
-
-                if (rscRequestPromise.has(promiseKey)) {
-                  throw new Error('Duplicate request')
+                  // Wait for initial prefetch burst to complete
+                  // Add small delay after seeing prefetches to let any redirects complete
+                  if (prefetchRequests.size >= 2 && !prefetchDelayStarted) {
+                    prefetchDelayStarted = true
+                    setTimeout(() => prefetchResolve?.(), 500)
+                  }
+                  return
                 }
 
-                rscRequestPromise.set(promiseKey, {
-                  resolve: async () => {
-                    await route.continue()
-                    // wait a moment to ensure the response is received
-                    await new Promise((res) => setTimeout(res, 500))
-                    resolvePromise()
-                  },
-                })
+                // Normalize path to ignore differences between middleware and non-middleware cases
+                const normalizedPath = url.pathname.replace(/\/someValue$/, '')
+                const promiseKey =
+                  normalizedPath + '?id=' + url.searchParams.get('id')
 
-                // Await the promise to effectively stall the request
-                await promise
-              } else {
-                await route.continue()
+                if (!interceptRequests) {
+                  return route.continue()
+                }
+
+                if (
+                  headers['rsc'] === '1' &&
+                  !headers['next-router-prefetch']
+                ) {
+                  // Create a promise that will be resolved by the later test code
+                  let resolvePromise: () => void
+                  const promise = new Promise<void>((res) => {
+                    resolvePromise = res
+                  })
+
+                  rscRequests.register(promiseKey, {
+                    resolve: async () => {
+                      await route.continue()
+                      // wait a moment to ensure the response is received
+                      await new Promise((res) => setTimeout(res, 500))
+                      resolvePromise()
+                    },
+                  })
+
+                  // Await the promise to effectively stall the request
+                  await promise
+                } else {
+                  await route.continue()
+                }
               }
-            })
+            )
           },
         })
 
         const basePath = path === '/' ? '' : path
+        const searchParamsPagePath = `${basePath}/search-params`
 
+        // Wait for all expected prefetch requests (including full prefetches
+        // and any middleware redirects) to finish before intercepting dynamic
+        // navigation requests, otherwise an in-flight `prefetch={true}` full
+        // prefetch (which has no `next-router-prefetch` header) can be
+        // misclassified as a navigation request.
+        await prefetchPromise
         await browser.waitForIdleNetwork()
         interceptRequests = true
         // The first link we click is "auto" prefetched.
         await browser
-          .elementByCss(`[href="${basePath}/search-params?id=1"]`)
+          .elementByCss(`[href="${searchParamsPagePath}?id=1"]`)
           .click()
 
         // We expect to click it and immediately see a loading state
         expect(await browser.elementById('loading').text()).toBe('Loading...')
         // We only resolve the dynamic request after we've confirmed loading exists,
         // to avoid a race where the dynamic request handles the loading state instead.
-        let dynamicRequest = rscRequestPromise.get(
-          `${basePath}/search-params?id=1`
+        const dynamicRequest1 = await rscRequests.waitFor(
+          `${searchParamsPagePath}?id=1`
         )
-        expect(dynamicRequest).toBeDefined()
 
         // resolve the promise
-        await dynamicRequest.resolve()
-        dynamicRequest = undefined
+        await dynamicRequest1.resolve()
 
         // Confirm the params are correct
         const params = await browser.waitForElementByCss('#params').text()
@@ -243,15 +331,15 @@ describe('searchparams-reuse-loading', () => {
         // Do the exact same thing again, for another prefetch auto link, to ensure
         // loading works as expected and we get different search params
         await browser
-          .elementByCss(`[href="${basePath}/search-params?id=2"]`)
+          .elementByCss(`[href="${searchParamsPagePath}?id=2"]`)
           .click()
         expect(await browser.elementById('loading').text()).toBe('Loading...')
-        dynamicRequest = rscRequestPromise.get(`${basePath}/search-params?id=2`)
-        expect(dynamicRequest).toBeDefined()
+        const dynamicRequest2 = await rscRequests.waitFor(
+          `${searchParamsPagePath}?id=2`
+        )
 
         // resolve the promise
-        await dynamicRequest.resolve()
-        dynamicRequest = undefined
+        await dynamicRequest2.resolve()
 
         const params2 = await browser.waitForElementByCss('#params').text()
         expect(params2).toBe('{"id":"2"}')
@@ -260,11 +348,9 @@ describe('searchparams-reuse-loading', () => {
         await browser.elementByCss(`[href='${path}']`).click()
 
         await browser
-          .elementByCss(`[href="${basePath}/search-params?id=3"]`)
+          .elementByCss(`[href="${searchParamsPagePath}?id=3"]`)
           .click()
-        expect(rscRequestPromise.has(`${basePath}/search-params?id=3`)).toBe(
-          false
-        )
+        expect(rscRequests.has(`${searchParamsPagePath}?id=3`)).toBe(false)
         // no need to resolve any dynamic requests, as this is a full prefetch
         const params3 = await browser.waitForElementByCss('#params').text()
         expect(params3).toBe('{"id":"3"}')
@@ -274,21 +360,18 @@ describe('searchparams-reuse-loading', () => {
     // /search-params (full) to /search-params?id=1 (missing)
     // navigation will use loading from the full prefetch
     it('should re-use loading from "full" prefetch for param-full URL when navigating to param-less route', async () => {
-      const rscRequestPromise = new Map<
-        string,
-        { resolve: () => Promise<void> }
-      >()
+      const rscRequests = createRscRequestTracker()
 
       let interceptRequests = false
       const browser = await next.browser('/onclick-navs/version-1', {
-        beforePageLoad(page: Page) {
-          page.route('**/search-params*', async (route: Route) => {
+        beforePageLoad(page) {
+          page.route('**/search-params*', async (route) => {
             if (!interceptRequests) {
               return route.continue()
             }
 
             const request = route.request()
-            const headers = await request.allHeaders()
+            const headers = request.headers()
             const url = new URL(request.url())
             const promiseKey =
               url.pathname +
@@ -303,11 +386,7 @@ describe('searchparams-reuse-loading', () => {
                 resolvePromise = res
               })
 
-              if (rscRequestPromise.has(promiseKey)) {
-                throw new Error('Duplicate request')
-              }
-
-              rscRequestPromise.set(promiseKey, {
+              rscRequests.register(promiseKey, {
                 resolve: async () => {
                   await route.continue()
                   // wait a moment to ensure the response is received
@@ -337,12 +416,10 @@ describe('searchparams-reuse-loading', () => {
 
       // We only resolve the dynamic request after we've confirmed loading exists,
       // to avoid a race where the dynamic request handles the loading state instead.
-      let dynamicRequest = rscRequestPromise.get('/search-params')
-      expect(dynamicRequest).toBeDefined()
+      const dynamicRequest = await rscRequests.waitFor('/search-params')
 
       // resolve the promise
       await dynamicRequest.resolve()
-      dynamicRequest = undefined
 
       // Confirm the params are correct - we navigated to a page without params so we expect an empty object
       const params = await browser.waitForElementByCss('#params').text()
@@ -352,7 +429,7 @@ describe('searchparams-reuse-loading', () => {
 
       // Navigating to the prefetch: true page should not trigger a new request and should immediately render the content
       await browser.elementByCss("[href='/search-params?id=1']").click()
-      expect(rscRequestPromise.has('/search-params?id=1')).toBe(false)
+      expect(rscRequests.has('/search-params?id=1')).toBe(false)
       const params1 = await browser.waitForElementByCss('#params').text()
       expect(params1).toBe('{"id":"1"}')
     })
@@ -360,21 +437,18 @@ describe('searchparams-reuse-loading', () => {
     // /search-params?id=1 (full) to /search-params (missing)
     // navigation will use loading from the full prefetch
     it('should re-use loading from "full" prefetch for param-less URL when navigating to param-full route', async () => {
-      const rscRequestPromise = new Map<
-        string,
-        { resolve: () => Promise<void> }
-      >()
+      const rscRequests = createRscRequestTracker()
 
       let interceptRequests = false
       const browser = await next.browser('/onclick-navs/version-2', {
-        beforePageLoad(page: Page) {
-          page.route('**/search-params*', async (route: Route) => {
+        beforePageLoad(page) {
+          page.route('**/search-params*', async (route) => {
             if (!interceptRequests) {
               return route.continue()
             }
 
             const request = route.request()
-            const headers = await request.allHeaders()
+            const headers = request.headers()
             const url = new URL(request.url())
             const promiseKey =
               url.pathname +
@@ -389,11 +463,7 @@ describe('searchparams-reuse-loading', () => {
                 resolvePromise = res
               })
 
-              if (rscRequestPromise.has(promiseKey)) {
-                throw new Error('Duplicate request')
-              }
-
-              rscRequestPromise.set(promiseKey, {
+              rscRequests.register(promiseKey, {
                 resolve: async () => {
                   await route.continue()
                   // wait a moment to ensure the response is received
@@ -423,12 +493,10 @@ describe('searchparams-reuse-loading', () => {
 
       // We only resolve the dynamic request after we've confirmed loading exists,
       // to avoid a race where the dynamic request handles the loading state instead.
-      let dynamicRequest = rscRequestPromise.get('/search-params?id=1')
-      expect(dynamicRequest).toBeDefined()
+      const dynamicRequest = await rscRequests.waitFor('/search-params?id=1')
 
       // resolve the promise
       await dynamicRequest.resolve()
-      dynamicRequest = undefined
 
       // Confirm the params are correct
       const params = await browser.waitForElementByCss('#params').text()
@@ -438,7 +506,7 @@ describe('searchparams-reuse-loading', () => {
 
       // Navigating to the prefetch: true page should not trigger a new request and should immediately render the content
       await browser.elementByCss("[href='/search-params']").click()
-      expect(rscRequestPromise.has('/search-params')).toBe(false)
+      expect(rscRequests.has('/search-params')).toBe(false)
       const params1 = await browser.waitForElementByCss('#params').text()
       expect(params1).toBe('{}')
     })
@@ -446,21 +514,18 @@ describe('searchparams-reuse-loading', () => {
     // /search-params?id=1 (full) to /search-params?id=2 (missing)
     // navigation will use loading from the full prefetch
     it('should re-use loading from "full" prefetch for param-full URL when navigating to param-full route', async () => {
-      const rscRequestPromise = new Map<
-        string,
-        { resolve: () => Promise<void> }
-      >()
+      const rscRequests = createRscRequestTracker()
 
       let interceptRequests = false
       const browser = await next.browser('/onclick-navs/version-3', {
-        beforePageLoad(page: Page) {
-          page.route('**/search-params*', async (route: Route) => {
+        beforePageLoad(page) {
+          page.route('**/search-params*', async (route) => {
             if (!interceptRequests) {
               return route.continue()
             }
 
             const request = route.request()
-            const headers = await request.allHeaders()
+            const headers = request.headers()
             const url = new URL(request.url())
             const promiseKey =
               url.pathname +
@@ -475,11 +540,7 @@ describe('searchparams-reuse-loading', () => {
                 resolvePromise = res
               })
 
-              if (rscRequestPromise.has(promiseKey)) {
-                throw new Error('Duplicate request')
-              }
-
-              rscRequestPromise.set(promiseKey, {
+              rscRequests.register(promiseKey, {
                 resolve: async () => {
                   await route.continue()
                   // wait a moment to ensure the response is received
@@ -509,12 +570,10 @@ describe('searchparams-reuse-loading', () => {
 
       // We only resolve the dynamic request after we've confirmed loading exists,
       // to avoid a race where the dynamic request handles the loading state instead.
-      let dynamicRequest = rscRequestPromise.get('/search-params?id=2')
-      expect(dynamicRequest).toBeDefined()
+      const dynamicRequest = await rscRequests.waitFor('/search-params?id=2')
 
       // resolve the promise
       await dynamicRequest.resolve()
-      dynamicRequest = undefined
 
       // Confirm the params are correct
       const params = await browser.waitForElementByCss('#params').text()
@@ -524,7 +583,7 @@ describe('searchparams-reuse-loading', () => {
 
       // Navigating to the prefetch: true page should not trigger a new request and should immediately render the content
       await browser.elementByCss("[href='/search-params?id=1']").click()
-      expect(rscRequestPromise.has('/search-params?id=1')).toBe(false)
+      expect(rscRequests.has('/search-params?id=1')).toBe(false)
       const params1 = await browser.waitForElementByCss('#params').text()
       expect(params1).toBe('{"id":"1"}')
     })

@@ -1,9 +1,26 @@
 [
+    DestructuredMember {
+        obj: Argument(
+            105,
+            0,
+        ),
+        prop: Constant(
+            Str(
+                Atom(
+                    "value2",
+                ),
+            ),
+        ),
+        span: 108..114,
+        target_escapes: true,
+    },
     ImportedBinding {
         esm_reference_index: 1,
         export: Some(
             "named",
         ),
+        member: None,
+        namespace_access: None,
         ast_path: [
             Program(
                 Module,
@@ -57,7 +74,7 @@
             ),
         ],
         span: 117..122,
-        in_try: false,
+        usage: Escapes,
     },
     Unreachable {
         start_ast_path: [
@@ -92,10 +109,10 @@
             ArrowExpr(
                 Body,
             ),
-            BlockStmtOrExpr(
-                BlockStmt,
+            ArrowFunctionBody(
+                FunctionBody,
             ),
-            BlockStmt(
+            FunctionBody(
                 Stmts(
                     0,
                 ),
@@ -105,11 +122,28 @@
             ),
         ],
     },
+    DestructuredMember {
+        obj: Argument(
+            39,
+            0,
+        ),
+        prop: Constant(
+            Str(
+                Atom(
+                    "value",
+                ),
+            ),
+        ),
+        span: 54..59,
+        target_escapes: true,
+    },
     ImportedBinding {
         esm_reference_index: 1,
         export: Some(
             "named",
         ),
+        member: None,
+        namespace_access: None,
         ast_path: [
             Program(
                 Module,
@@ -158,7 +192,7 @@
             ),
         ],
         span: 62..67,
-        in_try: false,
+        usage: Escapes,
     },
     Unreachable {
         start_ast_path: [
@@ -185,7 +219,7 @@
             Function(
                 Body,
             ),
-            BlockStmt(
+            FunctionBody(
                 Stmts(
                     0,
                 ),

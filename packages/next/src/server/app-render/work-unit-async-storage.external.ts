@@ -4,26 +4,39 @@ import type { ResponseCookies } from '../web/spec-extension/cookies'
 import type { ReadonlyHeaders } from '../web/spec-extension/adapters/headers'
 import type { ReadonlyRequestCookies } from '../web/spec-extension/adapters/request-cookies'
 import type { CacheSignal } from './cache-signal'
+import type { ResponseVaryParamsAccumulator } from './vary-params'
 import type { DynamicTrackingState } from './dynamic-rendering'
+import type { OpaqueFallbackRouteParams } from '../request/fallback-params'
 
 // Share the instance module in the next-shared layer
-import { workUnitAsyncStorageInstance } from './work-unit-async-storage-instance' with { 'turbopack-transition': 'next-shared' }
+import { workUnitAsyncStorageInstance } from './work-unit-async-storage-instance' with {
+  'turbopack-transition': 'next-shared',
+}
 import type { ServerComponentsHmrCache } from '../response-cache'
-import type {
-  RenderResumeDataCache,
-  PrerenderResumeDataCache,
-} from '../resume-data-cache/resume-data-cache'
+import type { ResumeDataCache } from '../resume-data-cache/resume-data-cache'
 import type { Params } from '../request/params'
+import type { ImplicitTags } from '../lib/implicit-tags'
+import type { WorkStore } from './work-async-storage.external'
+import { InvariantError } from '../../shared/lib/invariant-error'
+import type {
+  AdvanceableRenderStage,
+  StagedRenderingController,
+} from './staged-rendering'
+import type { ValidationBoundaryTracking } from './instant-validation/boundary-tracking'
+import type { InstantValidationSampleTracking } from './instant-validation/instant-samples'
+import type { PrerenderDataTracking } from '../dynamic-rendering-utils'
+import type { EnsureStaticLevel } from './segment-config/ensure-static'
 
-type WorkUnitPhase = 'action' | 'render' | 'after'
+export type WorkUnitPhase = 'action' | 'render' | 'after'
 
-type PhasePartial = {
+export interface CommonWorkUnitStore {
   /** NOTE: Will be mutated as phases change */
   phase: WorkUnitPhase
+  readonly implicitTags: ImplicitTags
 }
 
-export type RequestStore = {
-  type: 'request'
+export interface RequestStore extends CommonWorkUnitStore {
+  readonly type: 'request'
 
   /**
    * The URL of the request. This only specifies the pathname and the search
@@ -51,19 +64,79 @@ export type RequestStore = {
   readonly draftMode: DraftModeProvider
   readonly isHmrRefresh?: boolean
   readonly serverComponentsHmrCache?: ServerComponentsHmrCache
+  readonly hmrRefreshHash?: string
 
-  readonly implicitTags: string[]
   readonly rootParams: Params
 
   /**
-   * The resume data cache for this request. This will be a immutable cache.
+   * The resume data cache for this request. Either a mutable
+   * `PrerenderResumeDataCache` (e.g. during a dev warmup that fills caches) or
+   * an immutable `RenderResumeDataCache` (e.g. when resuming from a postponed
+   * state). Narrow via `resumeDataCache.mutable` to tell them apart.
    */
-  renderResumeDataCache: RenderResumeDataCache | null
+  resumeDataCache: ResumeDataCache | null
 
-  // DEV-only
+  stale?: number
+
+  stagedRendering?: StagedRenderingController | null
+  asyncApiPromises?: AsyncApiPromises
+
+  /**
+   * DEV-only.
+   * Certain APIs have different behavior in static and runtime prerenders.
+   * - if `false`, they will follow static semantics
+   * - if `true`, they will follow runtime semantics
+   *
+   * NOTE: Whenever the stage of a promise varies on `needsRuntimeShell`,
+   * we should also call `trackIncompatibleShellContent` to signal this.
+   * Otherwise, instant validation or static shell validation might incorrectly
+   * use a render that resolves it at an inappropriate time.
+   * */
+  needsRuntimeShell?: boolean // DEV-only
+  /**
+   * DEV-only, mutable.
+   * Whether any APIs that resolve in different stages in static and
+   * runtime prerenders (i.e. whose behavior varies on `needsRuntimeShell`)
+   * were used during this render.
+   * */
+  hasIncompatibleShellContent?: boolean
+
+  cacheSignal?: CacheSignal | null
+  /**
+   * These params resolve after the static stage without replacing their
+   * concrete values.
+   */
+  stagedFallbackParams?: ReadonlySet<string> | null
+  varyParamsAccumulator?: ResponseVaryParamsAccumulator | null
+
+  // Only in build-time instant-validation or when rendering
+  // a secondary stream for static shell validation
+  // We mirror the controller/renderSignal from prerender stores to allow aborting the render
+  controller?: AbortController
+  renderSignal?: AbortSignal
+
+  // Only in build-time instant-validation
+  validationSamples?: InstantValidationSamples
+  validationSampleTracking?: InstantValidationSampleTracking | null
+
+  // DEV-only. Whether a dynamic API was used during this render.
   usedDynamic?: boolean
-  prerenderPhase?: boolean
-} & PhasePartial
+}
+
+export type InstantValidationSamples = {
+  params: Params | undefined
+  searchParams: Record<string, string | string[] | null> | undefined
+}
+
+export type AsyncApiPromises = {
+  cookies: Promise<ReadonlyRequestCookies>
+  mutableCookies: Promise<ReadonlyRequestCookies>
+  headers: Promise<ReadonlyHeaders>
+  sharedParamsParent: Promise<string>
+  sharedSearchParamsParent: Promise<string>
+  connection: Promise<undefined>
+  io: Promise<undefined>
+}
 
 /**
  * The Prerender store is for tracking information related to prerenders.
@@ -75,25 +148,112 @@ export type RequestStore = {
  * only needs to happen during the RSC prerender when we are prospectively prerendering
  * to fill all caches.
  */
-export type PrerenderStoreModern = {
-  type: 'prerender'
-  readonly implicitTags: string[]
+export type PrerenderStoreModern =
+  | PrerenderStoreModernClient
+  | PrerenderStoreModernServer
+  | PrerenderStoreModernRuntime
+  | ValidationStoreClient
+
+/** Like `PrerenderStoreModern`, but only including static prerenders (i.e. not runtime prerenders) */
+export type StaticPrerenderStoreModern = Exclude<
+  PrerenderStoreModern,
+  PrerenderStoreModernRuntime | ValidationStoreClient
+>
+
+export interface PrerenderStoreModernClient
+  extends PrerenderStoreModernCommon, StaticPrerenderStoreCommon {
+  readonly type: 'prerender-client'
+}
+
+export interface ValidationStoreClient extends PrerenderStoreModernCommon {
+  readonly type: 'validation-client'
+  readonly boundaryState: ValidationBoundaryTracking | null
+  validationSamples: InstantValidationSamples | null
+  validationSampleTracking: InstantValidationSampleTracking | null
+  fallbackRouteParams: OpaqueFallbackRouteParams | null
+}
+
+export interface PrerenderStoreModernServer
+  extends PrerenderStoreModernCommon, StaticPrerenderStoreCommon {
+  readonly type: 'prerender'
+
+  readonly stagedRendering: StagedRenderingController | null
+
+  ensureStaticLevel: EnsureStaticLevel | null
+  /*
+   * Records usages of non-static data during a prerender to determine
+   * whether it should be statically optimized.
+   * Includes:
+   * - session data (`cookies()`, `headers()`)
+   * - URL data (`params`, `searchParams`)
+   *
+   * Only intended to be used during the final prerender of a page.
+   * */
+  readonly prerenderDataTracking: PrerenderDataTracking | null
 
   /**
-   * This signal is aborted when the React render is complete. (i.e. it is the same signal passed to react)
+   * Whether a fallback shell produced by this prerender could later be
+   * upgraded to a concrete prerender (`renderOpts.isFallbackUpgradeable`:
+   * at least one fallback param is a `generateStaticParams` candidate).
+   * Used to decide whether a fallback-param access indicates that a
+   * runtime prefetch should be used.
+   */
+  readonly isFallbackUpgradeable: boolean
+}
+
+export interface PrerenderStoreModernRuntime extends PrerenderStoreModernCommon {
+  readonly type: 'prerender-runtime'
+
+  /**
+   * The staged rendering controller for this prerender. Models stage
+   * transitions (Before → Static → Runtime → Dynamic). Null for prospective
+   * renders where all stages run without sequencing.
+   */
+  readonly stagedRendering: StagedRenderingController | null
+  readonly finalStage: AdvanceableRenderStage
+
+  readonly headers: RequestStore['headers']
+  readonly cookies: RequestStore['cookies']
+  readonly draftMode: RequestStore['draftMode']
+}
+
+export interface RevalidateStore {
+  // Collected revalidate times and tags for this document during the prerender.
+  revalidate: number // in seconds. 0 means dynamic. INFINITE_CACHE and higher means never revalidate.
+  expire: number // server expiration time
+  stale: number // client expiration time
+  tags: null | string[]
+}
+
+interface PrerenderStoreModernCommon
+  extends CommonWorkUnitStore, RevalidateStore {
+  /**
+   * The render signal is aborted after React's `prerender` function is aborted
+   * (using a separate signal), which happens in two cases:
+   *
+   * 1. When all caches are filled during the prospective prerender.
+   * 2. When the final prerender is aborted immediately after the prerender was
+   *    started.
+   *
+   * It can be used to reject any pending I/O, including hanging promises. This
+   * allows React to properly track the async I/O in dev mode, which yields
+   * better owner stacks for dynamic validation errors.
    */
   readonly renderSignal: AbortSignal
+
   /**
-   * This is the AbortController which represents the boundary between Prerender and dynamic. In some renders it is
-   * the same as the controller for the renderSignal but in others it is a separate controller. It should be aborted
-   * whenever the we are no longer in the prerender phase of rendering. Typically this is after one task or when you call
-   * a sync API which requires the prerender to end immediately
+   * This is the AbortController which represents the boundary between Prerender
+   * and dynamic. In some renders it is the same as the controller for React,
+   * but in others it is a separate controller. It should be aborted whenever we
+   * are no longer in the prerender phase of rendering. Typically this is after
+   * one task, or when you call a sync API which requires the prerender to end
+   * immediately.
    */
   readonly controller: AbortController
 
   /**
-   * when not null this signal is used to track cache reads during prerendering and
-   * to await all cache reads completing before aborting the prerender.
+   * When not null, this signal is used to track cache reads during prerendering
+   * and to await all cache reads completing, before aborting the prerender.
    */
   readonly cacheSignal: null | CacheSignal
 
@@ -104,162 +264,411 @@ export type PrerenderStoreModern = {
 
   readonly rootParams: Params
 
-  // Collected revalidate times and tags for this document during the prerender.
-  revalidate: number // in seconds. 0 means dynamic. INFINITE_CACHE and higher means never revalidate.
-  expire: number // server expiration time
-  stale: number // client expiration time
-  tags: null | string[]
+  /**
+   * The resume data cache for this prerender. Either a mutable
+   * `PrerenderResumeDataCache` that fills as this prerender runs, or an
+   * immutable `RenderResumeDataCache` provided by an earlier phase when the
+   * prerender is supposed to read from prefilled caches only (e.g. when
+   * prerendering an optional fallback shell). Narrow via
+   * `resumeDataCache.mutable` to tell them apart.
+   */
+  resumeDataCache: ResumeDataCache | null
 
   /**
-   * The resume data cache for this prerender.
+   * The HMR refresh hash is only provided in dev mode. It is needed for the dev
+   * warmup render to ensure that the cache keys will be identical for the
+   * subsequent dynamic render.
    */
-  prerenderResumeDataCache: PrerenderResumeDataCache | null
-
-  // DEV ONLY
-  // When used this flag informs certain APIs to skip logging because we're
-  // not part of the primary render path and are just prerendering to produce
-  // validation results
-  validating?: boolean
-} & PhasePartial
-
-export type PrerenderStorePPR = {
-  type: 'prerender-ppr'
-  readonly rootParams: Params
-  readonly implicitTags: string[]
-  readonly dynamicTracking: null | DynamicTrackingState
-  // Collected revalidate times and tags for this document during the prerender.
-  revalidate: number // in seconds. 0 means dynamic. INFINITE_CACHE and higher means never revalidate.
-  expire: number // server expiration time
-  stale: number // client expiration time
-  tags: null | string[]
+  readonly hmrRefreshHash: string | undefined
 
   /**
-   * The resume data cache for this prerender.
+   * A mutable accumulator for per-segment vary params during prerender. Tracks
+   * which route params each segment actually accesses, allowing the client
+   * cache to re-key entries for better sharing across different param values.
    */
-  prerenderResumeDataCache: PrerenderResumeDataCache
-} & PhasePartial
+  readonly varyParamsAccumulator: ResponseVaryParamsAccumulator | null
+}
 
-export type PrerenderStoreLegacy = {
-  type: 'prerender-legacy'
+interface StaticPrerenderStoreCommon {
+  /**
+   * The set of unknown route parameters. Accessing these will be tracked as
+   * a dynamic access.
+   */
+  readonly fallbackRouteParams: OpaqueFallbackRouteParams | null
+}
+
+export interface PrerenderStoreLegacy
+  extends CommonWorkUnitStore, RevalidateStore {
+  readonly type: 'prerender-legacy'
   readonly rootParams: Params
-  readonly implicitTags: string[]
-  // Collected revalidate times and tags for this document during the prerender.
-  revalidate: number // in seconds. 0 means dynamic. INFINITE_CACHE and higher means never revalidate.
-  expire: number // server expiration time
-  stale: number // client expiration time
-  tags: null | string[]
-} & PhasePartial
+}
 
-export type PrerenderStore =
-  | PrerenderStoreLegacy
-  | PrerenderStorePPR
-  | PrerenderStoreModern
+export type PrerenderStore = PrerenderStoreLegacy | PrerenderStoreModern
 
-export type UseCacheStore = {
-  type: 'cache'
-  readonly implicitTags: string[]
-  // Collected revalidate times and tags for this cache entry during the cache render.
-  revalidate: number // implicit revalidate time from inner caches / fetches
-  expire: number // server expiration time
-  stale: number // client expiration time
+// /** Like `PrerenderStoreModern`, but only including static prerenders (i.e. not runtime prerenders) */
+export type StaticPrerenderStore = Exclude<
+  PrerenderStore,
+  PrerenderStoreModernRuntime | ValidationStoreClient
+>
+
+export interface CommonCacheStore extends Omit<
+  CommonWorkUnitStore,
+  'implicitTags'
+> {
+  /**
+   * Whether this work unit will persist the results it consumes in a server
+   * cache. This only describes the immediate consumer; it is not inherited
+   * from outer scopes.
+   */
+  readonly consumerWillServerCache: boolean
+  /**
+   * A cache work unit store might not always have an outer work unit store,
+   * from which implicit tags could be inherited.
+   */
+  readonly implicitTags: ImplicitTags | undefined
+  /**
+   * Draft mode is only available if the outer work unit store is a request
+   * store and draft mode is enabled.
+   */
+  readonly draftMode: DraftModeProvider | undefined
+}
+
+export interface CommonUseCacheStore extends CommonCacheStore, RevalidateStore {
   explicitRevalidate: undefined | number // explicit revalidate time from cacheLife() calls
   explicitExpire: undefined | number // server expiration time
   explicitStale: undefined | number // client expiration time
-  tags: null | string[]
   readonly hmrRefreshHash: string | undefined
   readonly isHmrRefresh: boolean
   readonly serverComponentsHmrCache: ServerComponentsHmrCache | undefined
   readonly forceRevalidate: boolean
-} & PhasePartial
+  readonly outerOwnerStack: string | undefined
+  /**
+   * Entry collection waits for these promises before it reads metadata from
+   * this store.
+   */
+  readonly pendingNestedCacheMetadata: Set<Promise<unknown>>
+}
 
-export type UnstableCacheStore = {
-  type: 'unstable-cache'
-} & PhasePartial
+export interface PublicUseCacheStore extends CommonUseCacheStore {
+  readonly type: 'cache'
+
+  /**
+   * The enclosing prerender when root params are unknown. Nested caches need
+   * the same root availability and render lifetime, but their fills are
+   * cancelled independently.
+   */
+  readonly fallbackRootParamsPrerender: PrerenderStoreModernServer | null
+
+  /**
+   * The root params for the current route. `undefined` when nested inside
+   * `unstable_cache`, which doesn't carry root params. Currently, `"use cache"`
+   * inside `unstable_cache` is allowed, so this case must be handled. The error
+   * message in `getRootParam` assumes this is the only scenario where
+   * `rootParams` is `undefined`.
+   */
+  readonly rootParams: Params | undefined
+  /**
+   * Tracks which root param names were read during this cache invocation.
+   */
+  readonly readRootParamNames: Set<string>
+  /**
+   * The first nested public `'use cache'` invocation with a dynamic cache life
+   * (`revalidate === 0` or `expire < MIN_PRERENDERABLE_EXPIRE`) that propagated
+   * up to this store. Used as `cause` for the nested-dynamic cache error so the
+   * redbox can point at the inner invocation site, not just the outer one.
+   */
+  dynamicNestedCacheError: Error | undefined
+}
+
+export interface PrivateUseCacheStore extends CommonUseCacheStore {
+  readonly type: 'private-cache'
+
+  readonly headers: ReadonlyHeaders
+  readonly cookies: ReadonlyRequestCookies
+
+  readonly rootParams: Params
+
+  /**
+   * Tracks which root param names were read during this cache invocation.
+   */
+  readonly readRootParamNames: Set<string>
+}
+
+export type UseCacheStore = PublicUseCacheStore | PrivateUseCacheStore
+
+export interface UnstableCacheStore extends CommonCacheStore {
+  readonly type: 'unstable-cache'
+  /**
+   * Always `undefined` for `unstable_cache` — root params are not available in
+   * this context. If a `"use cache"` function nested inside `unstable_cache`
+   * tries to access root params, it will encounter `undefined` here and throw.
+   */
+  readonly rootParams: undefined
+}
 
 /**
- * The Cache store is for tracking information inside a "use cache" or unstable_cache context.
- * Inside this context we should never expose any request or page specific information.
+ * The Cache store is for tracking information inside a "use cache" or
+ * unstable_cache context. A cache store shadows an outer request store (if
+ * present) as a work unit, so that we never accidentally expose any request or
+ * page specific information to cache functions, unless it's explicitly desired.
+ * For those exceptions, the data is copied over from the request store to the
+ * cache store, instead of generally making the request store available to cache
+ * functions.
  */
 export type CacheStore = UseCacheStore | UnstableCacheStore
 
-export type WorkUnitStore = RequestStore | CacheStore | PrerenderStore
+export type BuildTimeGeneratorName =
+  | 'generateStaticParams'
+  | 'unstable_generateParamMatching'
+
+export interface BuildTimeGeneratorStore extends CommonWorkUnitStore {
+  readonly type: 'build-time-generator'
+  /** The public export name to use in diagnostics, regardless of bundling. */
+  readonly functionName: BuildTimeGeneratorName
+  readonly rootParams: Params
+}
+
+export type WorkUnitStore =
+  | RequestStore
+  | CacheStore
+  | PrerenderStore
+  | BuildTimeGeneratorStore
+
+export function willConsumerServerCache(
+  workUnitStore: WorkUnitStore | undefined
+): boolean {
+  if (!workUnitStore) {
+    return false
+  }
+
+  switch (workUnitStore.type) {
+    case 'cache':
+    case 'private-cache':
+    case 'unstable-cache':
+      return workUnitStore.consumerWillServerCache
+    case 'prerender':
+    case 'prerender-client':
+    case 'prerender-legacy':
+      return true
+    case 'request':
+    case 'prerender-runtime':
+    case 'validation-client':
+    case 'build-time-generator':
+      return false
+    default:
+      return workUnitStore satisfies never
+  }
+}
 
 export type WorkUnitAsyncStorage = AsyncLocalStorage<WorkUnitStore>
 
 export { workUnitAsyncStorageInstance as workUnitAsyncStorage }
 
-export function getExpectedRequestStore(
-  callingExpression: string
-): RequestStore {
-  const workUnitStore = workUnitAsyncStorageInstance.getStore()
-  if (workUnitStore) {
-    if (workUnitStore.type === 'request') {
-      return workUnitStore
-    }
-    if (
-      workUnitStore.type === 'prerender' ||
-      workUnitStore.type === 'prerender-ppr' ||
-      workUnitStore.type === 'prerender-legacy'
-    ) {
-      // This should not happen because we should have checked it already.
-      throw new Error(
-        `\`${callingExpression}\` cannot be called inside a prerender. This is a bug in Next.js.`
-      )
-    }
-    if (workUnitStore.type === 'cache') {
-      throw new Error(
-        `\`${callingExpression}\` cannot be called inside "use cache". Call it outside and pass an argument instead. Read more: https://nextjs.org/docs/messages/next-request-in-use-cache`
-      )
-    } else if (workUnitStore.type === 'unstable-cache') {
-      throw new Error(
-        `\`${callingExpression}\` cannot be called inside unstable_cache. Call it outside and pass an argument instead. Read more: https://nextjs.org/docs/app/api-reference/functions/unstable_cache`
-      )
-    }
-  }
+export function throwForMissingRequestStore(callingExpression: string): never {
   throw new Error(
     `\`${callingExpression}\` was called outside a request scope. Read more: https://nextjs.org/docs/messages/next-dynamic-api-wrong-context`
   )
 }
 
-export function getPrerenderResumeDataCache(
-  workUnitStore: WorkUnitStore
-): PrerenderResumeDataCache | null {
-  if (
-    workUnitStore.type === 'prerender' ||
-    workUnitStore.type === 'prerender-ppr'
-  ) {
-    return workUnitStore.prerenderResumeDataCache
-  }
-
-  return null
+export function throwInvariantForMissingStore(): never {
+  throw new InvariantError('Expected workUnitAsyncStorage to have a store.')
 }
 
-export function getRenderResumeDataCache(
+/**
+ * Returns the resume data cache for the given work unit store, regardless of
+ * whether it is mutable (`PrerenderResumeDataCache`) or read-only
+ * (`RenderResumeDataCache`). Use `resumeDataCache.mutable` to narrow.
+ */
+export function getResumeDataCache(
   workUnitStore: WorkUnitStore
-): RenderResumeDataCache | null {
-  if (
-    workUnitStore.type !== 'prerender-legacy' &&
-    workUnitStore.type !== 'cache' &&
-    workUnitStore.type !== 'unstable-cache'
-  ) {
-    if (workUnitStore.type === 'request') {
-      return workUnitStore.renderResumeDataCache
-    }
-
-    // We return the mutable resume data cache here as an immutable version of
-    // the cache as it can also be used for reading.
-    return workUnitStore.prerenderResumeDataCache
+): ResumeDataCache | null {
+  switch (workUnitStore.type) {
+    case 'request':
+    case 'prerender':
+    case 'prerender-runtime':
+    case 'prerender-client':
+    case 'validation-client':
+      return workUnitStore.resumeDataCache
+    case 'cache':
+    case 'private-cache':
+    case 'unstable-cache':
+    case 'prerender-legacy':
+    case 'build-time-generator':
+      return null
+    default:
+      return workUnitStore satisfies never
   }
-
-  return null
 }
 
 export function getHmrRefreshHash(
   workUnitStore: WorkUnitStore
 ): string | undefined {
-  return workUnitStore.type === 'cache'
-    ? workUnitStore.hmrRefreshHash
-    : workUnitStore.type === 'request'
-      ? workUnitStore.cookies.get('__next_hmr_refresh_hash__')?.value
-      : undefined
+  if (process.env.__NEXT_DEV_SERVER) {
+    switch (workUnitStore.type) {
+      case 'cache':
+      case 'private-cache':
+      case 'prerender':
+      case 'prerender-runtime':
+      case 'request':
+        return workUnitStore.hmrRefreshHash
+      case 'prerender-client':
+      case 'validation-client':
+      case 'prerender-legacy':
+      case 'unstable-cache':
+      case 'build-time-generator':
+        break
+      default:
+        workUnitStore satisfies never
+    }
+  }
+
+  return undefined
+}
+
+export function isHmrRefresh(workUnitStore: WorkUnitStore): boolean {
+  if (process.env.__NEXT_DEV_SERVER) {
+    switch (workUnitStore.type) {
+      case 'cache':
+      case 'private-cache':
+      case 'request':
+        return workUnitStore.isHmrRefresh ?? false
+      case 'prerender':
+      case 'prerender-client':
+      case 'validation-client':
+      case 'prerender-runtime':
+      case 'prerender-legacy':
+      case 'unstable-cache':
+      case 'build-time-generator':
+        break
+      default:
+        workUnitStore satisfies never
+    }
+  }
+
+  return false
+}
+
+export function getServerComponentsHmrCache(
+  workUnitStore: WorkUnitStore
+): ServerComponentsHmrCache | undefined {
+  if (process.env.__NEXT_DEV_SERVER) {
+    switch (workUnitStore.type) {
+      case 'cache':
+      case 'private-cache':
+      case 'request':
+        return workUnitStore.serverComponentsHmrCache
+      case 'prerender':
+      case 'prerender-client':
+      case 'validation-client':
+      case 'prerender-runtime':
+      case 'prerender-legacy':
+      case 'unstable-cache':
+      case 'build-time-generator':
+        break
+      default:
+        workUnitStore satisfies never
+    }
+  }
+
+  return undefined
+}
+
+/**
+ * Returns a draft mode provider only if draft mode is enabled.
+ */
+export function getDraftModeProviderForCacheScope(
+  workStore: WorkStore,
+  workUnitStore: WorkUnitStore
+): DraftModeProvider | undefined {
+  if (workStore.isDraftMode) {
+    switch (workUnitStore.type) {
+      case 'cache':
+      case 'private-cache':
+      case 'unstable-cache':
+      case 'prerender-runtime':
+      case 'request':
+        return workUnitStore.draftMode
+      case 'prerender':
+      case 'prerender-client':
+      case 'validation-client':
+      case 'prerender-legacy':
+      case 'build-time-generator':
+        break
+      default:
+        workUnitStore satisfies never
+    }
+  }
+
+  return undefined
+}
+
+export function getStagedRenderingController(
+  workUnitStore: WorkUnitStore
+): StagedRenderingController | null {
+  switch (workUnitStore.type) {
+    case 'request':
+    case 'prerender-runtime':
+    case 'prerender':
+      return workUnitStore.stagedRendering ?? null
+    case 'prerender-client':
+    case 'validation-client':
+    case 'prerender-legacy':
+    case 'cache':
+    case 'private-cache':
+    case 'unstable-cache':
+    case 'build-time-generator':
+      return null
+    default:
+      return workUnitStore satisfies never
+  }
+}
+
+export function getCacheSignal(
+  workUnitStore: WorkUnitStore
+): CacheSignal | null {
+  switch (workUnitStore.type) {
+    case 'prerender':
+    case 'prerender-client':
+    case 'validation-client':
+    case 'prerender-runtime':
+      return workUnitStore.cacheSignal
+    case 'request': {
+      // In dev, we might fill caches even during a dynamic request.
+      if (workUnitStore.cacheSignal) {
+        return workUnitStore.cacheSignal
+      }
+      // fallthrough
+    }
+    case 'prerender-legacy':
+    case 'cache':
+    case 'private-cache':
+    case 'unstable-cache':
+    case 'build-time-generator':
+      return null
+    default:
+      return workUnitStore satisfies never
+  }
+}
+
+export function getVaryParamsAccumulator(
+  workUnitStore: WorkUnitStore
+): ResponseVaryParamsAccumulator | null {
+  switch (workUnitStore.type) {
+    case 'prerender':
+    case 'prerender-runtime':
+    case 'request': {
+      return workUnitStore.varyParamsAccumulator ?? null
+    }
+    case 'prerender-legacy':
+    case 'cache':
+    case 'private-cache':
+    case 'prerender-client':
+    case 'validation-client':
+    case 'unstable-cache':
+    case 'build-time-generator':
+      return null
+    default:
+      workUnitStore satisfies never
+      return null
+  }
 }

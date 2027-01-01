@@ -15,6 +15,8 @@ describe('next/font/local loader', () => {
           fs: {
             readFile: (_: string, cb: any) => cb(null, 'fontdata'),
           },
+          // TODO(as-any): pre-existing cast, not yet reviewed
+          // eslint-disable-next-line @next/internal/no-as-any
         } as any,
       })
 
@@ -41,6 +43,8 @@ describe('next/font/local loader', () => {
           fs: {
             readFile: (_: string, cb: any) => cb(null, 'fontdata'),
           },
+          // TODO(as-any): pre-existing cast, not yet reviewed
+          // eslint-disable-next-line @next/internal/no-as-any
         } as any,
       })
 
@@ -77,6 +81,8 @@ describe('next/font/local loader', () => {
           fs: {
             readFile: (_: string, cb: any) => cb(null, 'fontdata'),
           },
+          // TODO(as-any): pre-existing cast, not yet reviewed
+          // eslint-disable-next-line @next/internal/no-as-any
         } as any,
       })
 
@@ -129,6 +135,8 @@ describe('next/font/local loader', () => {
           fs: {
             readFile: (path: string, cb: any) => cb(null, path),
           },
+          // TODO(as-any): pre-existing cast, not yet reviewed
+          // eslint-disable-next-line @next/internal/no-as-any
         } as any,
       })
 
@@ -200,6 +208,8 @@ describe('next/font/local loader', () => {
           fs: {
             readFile: (path: string, cb: any) => cb(null, path),
           },
+          // TODO(as-any): pre-existing cast, not yet reviewed
+          // eslint-disable-next-line @next/internal/no-as-any
         } as any,
       })
 
@@ -225,6 +235,39 @@ describe('next/font/local loader', () => {
         src: url(/_next/static/media/my-font.woff2) format('woff2');
         font-display: swap;
         font-weight: 700;
+        }
+        "
+      `)
+    })
+
+    test('Custom font-family in declarations', async () => {
+      const { css } = await nextFontLocalFontLoader({
+        functionName: '',
+        data: [
+          {
+            src: './my-font.woff2',
+            declarations: [{ prop: 'font-family', value: 'Custom Font' }],
+          },
+        ],
+        emitFontFile: () => '/_next/static/media/my-font.woff2',
+        resolve: jest.fn(),
+        isDev: false,
+        isServer: true,
+        variableName: 'myFont',
+        loaderContext: {
+          fs: {
+            readFile: (_: string, cb: any) => cb(null, 'fontdata'),
+          },
+          // TODO(as-any): pre-existing cast, not yet reviewed
+          // eslint-disable-next-line @next/internal/no-as-any
+        } as any,
+      })
+
+      expect(css).toMatchInlineSnapshot(`
+        "@font-face {
+        font-family: Custom Font;
+        src: url(/_next/static/media/my-font.woff2) format('woff2');
+        font-display: swap;
         }
         "
       `)

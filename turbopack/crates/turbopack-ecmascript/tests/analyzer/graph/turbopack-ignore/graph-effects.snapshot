@@ -1,8 +1,5 @@
 [
-    Call {
-        func: FreeVar(
-            "import",
-        ),
+    DynamicImport {
         args: [
             Value(
                 Constant(
@@ -12,6 +9,7 @@
                         ),
                     ),
                 ),
+                [],
             ),
         ],
         ast_path: [
@@ -41,17 +39,21 @@
                 Init,
             ),
             Expr(
+                Await,
+            ),
+            AwaitExpr(
+                Arg,
+            ),
+            Expr(
                 Call,
             ),
         ],
-        span: 13..52,
+        span: 19..58,
         in_try: false,
-        new: false,
+        export_usage: All,
     },
     FreeVar {
-        var: FreeVar(
-            "require",
-        ),
+        var: "require",
         ast_path: [
             Program(
                 Module,
@@ -91,8 +93,7 @@
                 Ident,
             ),
         ],
-        span: 65..72,
-        in_try: false,
+        span: 71..78,
     },
     Call {
         func: FreeVar(
@@ -107,6 +108,7 @@
                         ),
                     ),
                 ),
+                [],
             ),
         ],
         ast_path: [
@@ -139,14 +141,11 @@
                 Call,
             ),
         ],
-        span: 65..108,
+        span: 71..114,
         in_try: false,
         new: false,
     },
-    Call {
-        func: FreeVar(
-            "import",
-        ),
+    DynamicImport {
         args: [
             Value(
                 Constant(
@@ -156,6 +155,7 @@
                         ),
                     ),
                 ),
+                [],
             ),
         ],
         ast_path: [
@@ -185,17 +185,21 @@
                 Init,
             ),
             Expr(
+                Await,
+            ),
+            AwaitExpr(
+                Arg,
+            ),
+            Expr(
                 Call,
             ),
         ],
-        span: 121..162,
+        span: 133..174,
         in_try: false,
-        new: false,
+        export_usage: All,
     },
     FreeVar {
-        var: FreeVar(
-            "require",
-        ),
+        var: "require",
         ast_path: [
             Program(
                 Module,
@@ -235,8 +239,7 @@
                 Ident,
             ),
         ],
-        span: 175..182,
-        in_try: false,
+        span: 187..194,
     },
     Call {
         func: FreeVar(
@@ -251,6 +254,7 @@
                         ),
                     ),
                 ),
+                [],
             ),
         ],
         ast_path: [
@@ -283,14 +287,12 @@
                 Call,
             ),
         ],
-        span: 175..220,
+        span: 187..232,
         in_try: false,
         new: false,
     },
     FreeVar {
-        var: FreeVar(
-            "require",
-        ),
+        var: "require",
         ast_path: [
             Program(
                 Module,
@@ -330,13 +332,18 @@
                 Ident,
             ),
         ],
-        span: 233..240,
-        in_try: false,
+        span: 245..252,
     },
     Call {
-        func: FreeVar(
-            "require",
-        ),
+        func: Unknown {
+            original_value: Some(
+                FreeVar(
+                    "require",
+                ),
+            ),
+            reason: "turbopackIgnore",
+            has_side_effects: true,
+        },
         args: [
             Value(
                 Constant(
@@ -346,6 +353,7 @@
                         ),
                     ),
                 ),
+                [],
             ),
         ],
         ast_path: [
@@ -378,14 +386,12 @@
                 Call,
             ),
         ],
-        span: 233..275,
+        span: 245..287,
         in_try: false,
         new: false,
     },
     FreeVar {
-        var: FreeVar(
-            "require",
-        ),
+        var: "require",
         ast_path: [
             Program(
                 Module,
@@ -425,8 +431,7 @@
                 Ident,
             ),
         ],
-        span: 288..295,
-        in_try: false,
+        span: 300..307,
     },
     Call {
         func: FreeVar(
@@ -441,6 +446,7 @@
                         ),
                     ),
                 ),
+                [],
             ),
         ],
         ast_path: [
@@ -473,14 +479,12 @@
                 Call,
             ),
         ],
-        span: 288..331,
+        span: 300..343,
         in_try: false,
         new: false,
     },
     FreeVar {
-        var: FreeVar(
-            "require",
-        ),
+        var: "require",
         ast_path: [
             Program(
                 Module,
@@ -520,13 +524,18 @@
                 Ident,
             ),
         ],
-        span: 344..351,
-        in_try: false,
+        span: 356..363,
     },
     Call {
-        func: FreeVar(
-            "require",
-        ),
+        func: Unknown {
+            original_value: Some(
+                FreeVar(
+                    "require",
+                ),
+            ),
+            reason: "turbopackIgnore",
+            has_side_effects: true,
+        },
         args: [
             Value(
                 Constant(
@@ -536,6 +545,7 @@
                         ),
                     ),
                 ),
+                [],
             ),
         ],
         ast_path: [
@@ -568,14 +578,12 @@
                 Call,
             ),
         ],
-        span: 344..388,
+        span: 356..400,
         in_try: false,
         new: false,
     },
     FreeVar {
-        var: FreeVar(
-            "require",
-        ),
+        var: "require",
         ast_path: [
             Program(
                 Module,
@@ -615,8 +623,7 @@
                 Ident,
             ),
         ],
-        span: 401..408,
-        in_try: false,
+        span: 413..420,
     },
     Call {
         func: FreeVar(
@@ -631,6 +638,7 @@
                         ),
                     ),
                 ),
+                [],
             ),
         ],
         ast_path: [
@@ -663,14 +671,12 @@
                 Call,
             ),
         ],
-        span: 401..446,
+        span: 413..458,
         in_try: false,
         new: false,
     },
     FreeVar {
-        var: FreeVar(
-            "require",
-        ),
+        var: "require",
         ast_path: [
             Program(
                 Module,
@@ -713,13 +719,18 @@
                 Ident,
             ),
         ],
-        span: 476..483,
-        in_try: false,
+        span: 488..495,
     },
     Call {
-        func: FreeVar(
-            "require",
-        ),
+        func: Unknown {
+            original_value: Some(
+                FreeVar(
+                    "require",
+                ),
+            ),
+            reason: "turbopackIgnore",
+            has_side_effects: true,
+        },
         args: [
             Value(
                 Constant(
@@ -729,6 +740,7 @@
                         ),
                     ),
                 ),
+                [],
             ),
         ],
         ast_path: [
@@ -764,7 +776,7 @@
                 Call,
             ),
         ],
-        span: 476..527,
+        span: 488..539,
         in_try: false,
         new: false,
     },

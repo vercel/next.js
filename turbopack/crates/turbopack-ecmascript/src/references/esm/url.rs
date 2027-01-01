@@ -1,34 +1,27 @@
-use anyhow::{bail, Result};
-use serde::{Deserialize, Serialize};
+use anyhow::{Result, bail};
+use bincode::{Decode, Encode};
 use swc_core::{
     ecma::ast::{Expr, ExprOrSpread, NewExpr},
     quote,
 };
-use turbo_rcstr::RcStr;
-use turbo_tasks::{
-    debug::ValueDebugFormat, trace::TraceRawVcs, NonLocalValue, ResolvedVc, TaskInput, Value,
-    ValueToString, Vc,
-};
+use turbo_tasks::{NonLocalValue, ResolvedVc, ValueToString, Vc, debug::ValueDebugFormat};
 use turbopack_core::{
-    chunk::{
-        ChunkableModuleReference, ChunkingContext, ChunkingType, ChunkingTypeOption,
-        ModuleChunkItemIdExt,
-    },
+    chunk::{ChunkingContext, ChunkingType, ModuleChunkItemIdExt},
     environment::Rendering,
     issue::IssueSource,
-    module_graph::ModuleGraph,
     reference::ModuleReference,
     reference_type::{ReferenceType, UrlReferenceSubType},
     resolve::{
-        origin::ResolveOrigin, parse::Request, url_resolve, ExternalType, ModuleResolveResult,
+        ExternalType, ModuleResolveResult, ResolveErrorMode, origin::ResolveOrigin, parse::Request,
+        url_resolve,
     },
 };
 
-use super::base::ReferencedAsset;
 use crate::{
+    ast_path_trie::{AstPathId, AstPathTrie, AstPathTrieBuilder},
     code_gen::{CodeGen, CodeGeneration, IntoCodeGenReference},
     create_visitor,
-    references::AstPath,
+    references::esm::base::ReferencedAsset,
     runtime_functions::{
         TURBOPACK_RELATIVE_URL, TURBOPACK_REQUIRE, TURBOPACK_RESOLVE_MODULE_ID_PATH,
     },
@@ -38,19 +31,8 @@ use crate::{
 /// Determines how to treat `new URL(...)` rewrites.
 /// This allows to construct url depends on the different building context,
 /// e.g. SSR, CSR, or Node.js.
-#[derive(
-    Copy,
-    Clone,
-    Debug,
-    Eq,
-    PartialEq,
-    Hash,
-    Serialize,
-    Deserialize,
-    TraceRawVcs,
-    TaskInput,
-    NonLocalValue,
-)]
+#[turbo_tasks::task_input]
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Encode, Decode)]
 pub enum UrlRewriteBehavior {
     /// Omits base, resulting in a relative URL.
     Relative,
@@ -61,17 +43,19 @@ pub enum UrlRewriteBehavior {
 }
 
 /// URL Asset References are injected during code analysis when we find a
-/// (staticly analyzable) `new URL("path", import.meta.url)`.
+/// (statically analyzable) `new URL("path", import.meta.url)`.
 ///
 /// It's responsible rewriting the `URL` constructor's arguments to allow the
 /// referenced file to be imported/fetched/etc.
 #[turbo_tasks::value]
+#[derive(ValueToString)]
+#[value_to_string("new URL({request})")]
 pub struct UrlAssetReference {
     origin: ResolvedVc<Box<dyn ResolveOrigin>>,
     request: ResolvedVc<Request>,
     rendering: Rendering,
     issue_source: IssueSource,
-    in_try: bool,
+    error_mode: ResolveErrorMode,
     url_rewrite_behavior: UrlRewriteBehavior,
 }
 
@@ -81,7 +65,7 @@ impl UrlAssetReference {
         request: ResolvedVc<Request>,
         rendering: Rendering,
         issue_source: IssueSource,
-        in_try: bool,
+        error_mode: ResolveErrorMode,
         url_rewrite_behavior: UrlRewriteBehavior,
     ) -> Self {
         UrlAssetReference {
@@ -89,52 +73,50 @@ impl UrlAssetReference {
             request,
             rendering,
             issue_source,
-            in_try,
+            error_mode,
             url_rewrite_behavior,
         }
     }
 
-    pub(crate) fn get_referenced_asset(self: Vc<Self>) -> Vc<ReferencedAsset> {
-        ReferencedAsset::from_resolve_result(self.resolve_reference())
+    pub(crate) async fn get_referenced_asset(self: Vc<Self>) -> Result<ReferencedAsset> {
+        ReferencedAsset::from_resolve_result(self.resolve_reference().await?).await
     }
 }
 
 #[turbo_tasks::value_impl]
 impl ModuleReference for UrlAssetReference {
-    #[turbo_tasks::function]
+    #[turbo_tasks::plain_function]
     fn resolve_reference(&self) -> Vc<ModuleResolveResult> {
         url_resolve(
             *self.origin,
             *self.request,
-            Value::new(ReferenceType::Url(UrlReferenceSubType::EcmaScriptNewUrl)),
-            Some(self.issue_source.clone()),
-            self.in_try,
+            ReferenceType::Url(UrlReferenceSubType::EcmaScriptNewUrl),
+            Some(self.issue_source),
+            self.error_mode,
         )
     }
-}
 
-#[turbo_tasks::value_impl]
-impl ValueToString for UrlAssetReference {
-    #[turbo_tasks::function]
-    async fn to_string(&self) -> Result<Vc<RcStr>> {
-        Ok(Vc::cell(
-            format!("new URL({})", self.request.to_string().await?,).into(),
-        ))
+    fn chunking_type(&self) -> Option<ChunkingType> {
+        Some(ChunkingType::Parallel {
+            inherit_async: false,
+            hoisted: false,
+        })
     }
-}
 
-#[turbo_tasks::value_impl]
-impl ChunkableModuleReference for UrlAssetReference {
-    #[turbo_tasks::function]
-    fn chunking_type(&self) -> Vc<ChunkingTypeOption> {
-        Vc::cell(Some(ChunkingType::Parallel))
+    fn source(&self) -> Option<IssueSource> {
+        Some(self.issue_source)
     }
 }
 
 impl IntoCodeGenReference for UrlAssetReference {
+    fn into_reference(self) -> ResolvedVc<Box<dyn ModuleReference>> {
+        ResolvedVc::upcast(self.resolved_cell())
+    }
+
     fn into_code_gen_reference(
         self,
-        path: AstPath,
+        _trie: &AstPathTrieBuilder,
+        path: AstPathId,
     ) -> (ResolvedVc<Box<dyn ModuleReference>>, CodeGen) {
         let reference = self.resolved_cell();
         (
@@ -144,10 +126,10 @@ impl IntoCodeGenReference for UrlAssetReference {
     }
 }
 
-#[derive(PartialEq, Eq, Serialize, Deserialize, TraceRawVcs, ValueDebugFormat, NonLocalValue)]
+#[derive(PartialEq, Eq, ValueDebugFormat, NonLocalValue, Hash, Debug, Encode, Decode)]
 pub struct UrlAssetReferenceCodeGen {
     reference: ResolvedVc<UrlAssetReference>,
-    path: AstPath,
+    path: AstPathId,
 }
 
 impl UrlAssetReferenceCodeGen {
@@ -170,7 +152,7 @@ impl UrlAssetReferenceCodeGen {
     */
     pub async fn code_generation(
         &self,
-        _module_graph: Vc<ModuleGraph>,
+        trie: &AstPathTrie,
         chunking_context: Vc<Box<dyn ChunkingContext>>,
     ) -> Result<CodeGeneration> {
         let mut visitors = vec![];
@@ -187,13 +169,13 @@ impl UrlAssetReferenceCodeGen {
                 // pseudo url object `__turbopack_relative_url__`
                 // which is injected by turbopack's runtime to resolve into the relative path
                 // omitting the base.
-                match &*referenced_asset {
+                match &referenced_asset {
                     ReferencedAsset::Some(asset) => {
                         // We rewrite the first `new URL()` arguments to be a require() of the chunk
                         // item, which exports the static asset path to the linked file.
-                        let id = asset.chunk_item_id(Vc::upcast(chunking_context)).await?;
+                        let id = asset.chunk_item_id(chunking_context).await?;
 
-                        visitors.push(create_visitor!(self.path, visit_mut_expr(new_expr: &mut Expr) {
+                        visitors.push(create_visitor!(trie, self.path, visit_mut_expr, |new_expr: &mut Expr| {
                             let should_rewrite_to_relative = if let Expr::New(NewExpr { args: Some(args), .. }) = new_expr {
                                 matches!(args.first(), Some(ExprOrSpread { .. }))
                             } else {
@@ -212,7 +194,7 @@ impl UrlAssetReferenceCodeGen {
                     }
                     ReferencedAsset::External(request, ExternalType::Url) => {
                         let request = request.to_string();
-                        visitors.push(create_visitor!(self.path, visit_mut_expr(new_expr: &mut Expr) {
+                        visitors.push(create_visitor!(trie, self.path, visit_mut_expr, |new_expr: &mut Expr| {
                             let should_rewrite_to_relative = if let Expr::New(NewExpr { args: Some(args), .. }) = new_expr {
                                 matches!(args.first(), Some(ExprOrSpread { .. }))
                             } else {
@@ -235,7 +217,10 @@ impl UrlAssetReferenceCodeGen {
                             request
                         )
                     }
-                    ReferencedAsset::None | ReferencedAsset::Unresolvable => {}
+                    ReferencedAsset::NonPlaceable(_)
+                    | ReferencedAsset::None
+                    | ReferencedAsset::Empty
+                    | ReferencedAsset::Unresolvable => {}
                 }
             }
             UrlRewriteBehavior::Full => {
@@ -245,25 +230,25 @@ impl UrlAssetReferenceCodeGen {
                 // be a location.origin because it allows us to access files from the root of
                 // the dev server.
                 //
-                // By default for the remaining environments, turbopack's runtime have overriden
+                // By default for the remaining environments, turbopack's runtime have overridden
                 // `import.meta.url`.
                 let rewrite_url_base = match reference.rendering {
                     Rendering::Client => Some(quote!("location.origin" as Expr)),
                     Rendering::None | Rendering::Server => None,
                 };
 
-                match &*referenced_asset {
+                match &referenced_asset {
                     ReferencedAsset::Some(asset) => {
                         // We rewrite the first `new URL()` arguments to be a require() of the
                         // chunk item, which returns the asset path as its exports.
-                        let id = asset.chunk_item_id(Vc::upcast(chunking_context)).await?;
+                        let id = asset.chunk_item_id(chunking_context).await?;
 
                         // If there's a rewrite to the base url, then the current rendering
                         // environment should able to resolve the asset path
                         // (asset_url) from the base. Wrap the module id
                         // with __turbopack_require__ which returns the asset_url.
                         //
-                        // Otherwise, the envioronment should provide an absolute path to the actual
+                        // Otherwise, the environment should provide an absolute path to the actual
                         // output asset; delegate those calculation to the
                         // runtime fn __turbopack_resolve_module_id_path__.
                         let url_segment_resolver = if rewrite_url_base.is_some() {
@@ -280,39 +265,64 @@ impl UrlAssetReferenceCodeGen {
                             )
                         };
 
-                        visitors.push(create_visitor!(self.path, visit_mut_expr(new_expr: &mut Expr) {
-                            if let Expr::New(NewExpr { args: Some(args), .. }) = new_expr {
-                                if let Some(ExprOrSpread { box expr, spread: None }) = args.get_mut(0) {
-                                    *expr = url_segment_resolver.clone();
-                                }
+                        visitors.push(create_visitor!(
+                            trie,
+                            self.path,
+                            visit_mut_expr,
+                            |new_expr: &mut Expr| {
+                                if let Expr::New(NewExpr {
+                                    args: Some(args), ..
+                                }) = new_expr
+                                {
+                                    if let Some(ExprOrSpread { expr, spread: None }) =
+                                        args.get_mut(0)
+                                    {
+                                        **expr = url_segment_resolver.clone();
+                                    }
 
-                                if let Some(ExprOrSpread { box expr, spread: None }) = args.get_mut(1) {
-                                    if let Some(rewrite) = &rewrite_url_base {
-                                        *expr = rewrite.clone();
-                                    } else {
-                                        // If rewrite for the base doesn't exists, means __turbopack_resolve_module_id_path__
-                                        // should resolve the full path correctly and there shouldn't be a base.
-                                        args.remove(1);
+                                    if let Some(ExprOrSpread { expr, spread: None }) =
+                                        args.get_mut(1)
+                                    {
+                                        if let Some(rewrite) = &rewrite_url_base {
+                                            **expr = rewrite.clone();
+                                        } else {
+                                            // If rewrite for the base doesn't exists, means
+                                            // __turbopack_resolve_module_id_path__
+                                            // should resolve the full path correctly and there
+                                            // shouldn't be a base.
+                                            args.remove(1);
+                                        }
                                     }
                                 }
                             }
-                        }));
+                        ));
                     }
                     ReferencedAsset::External(request, ExternalType::Url) => {
                         let request = request.to_string();
-                        visitors.push(create_visitor!(self.path, visit_mut_expr(new_expr: &mut Expr) {
-                            if let Expr::New(NewExpr { args: Some(args), .. }) = new_expr {
-                                if let Some(ExprOrSpread { box expr, spread: None }) = args.get_mut(0) {
-                                    *expr = request.as_str().into()
-                                }
+                        visitors.push(create_visitor!(
+                            trie,
+                            self.path,
+                            visit_mut_expr,
+                            |new_expr: &mut Expr| {
+                                if let Expr::New(NewExpr {
+                                    args: Some(args), ..
+                                }) = new_expr
+                                {
+                                    if let Some(ExprOrSpread { expr, spread: None }) =
+                                        args.get_mut(0)
+                                    {
+                                        *expr = request.as_str().into()
+                                    }
 
-                                if let Some(rewrite) = &rewrite_url_base {
-                                    if let Some(ExprOrSpread { box expr, spread: None }) = args.get_mut(1) {
-                                        *expr = rewrite.clone();
+                                    if let Some(rewrite) = &rewrite_url_base
+                                        && let Some(ExprOrSpread { expr, spread: None }) =
+                                            args.get_mut(1)
+                                    {
+                                        **expr = rewrite.clone();
                                     }
                                 }
                             }
-                        }));
+                        ));
                     }
                     ReferencedAsset::External(request, ty) => {
                         bail!(
@@ -321,7 +331,10 @@ impl UrlAssetReferenceCodeGen {
                             request
                         )
                     }
-                    ReferencedAsset::None | ReferencedAsset::Unresolvable => {}
+                    ReferencedAsset::NonPlaceable(_)
+                    | ReferencedAsset::None
+                    | ReferencedAsset::Empty
+                    | ReferencedAsset::Unresolvable => {}
                 }
             }
             UrlRewriteBehavior::None => {

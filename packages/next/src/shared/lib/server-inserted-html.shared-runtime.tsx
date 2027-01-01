@@ -1,6 +1,8 @@
 'use client'
+'use turbopack: no side effects'
 
-import React, { useContext } from 'react'
+import * as React from 'react'
+import { useContext } from 'react'
 
 export type ServerInsertedHTMLHook = (callbacks: () => React.ReactNode) => void
 
@@ -11,7 +13,7 @@ export type ServerInsertedHTMLHook = (callbacks: () => React.ReactNode) => void
 //
 // More info: https://github.com/vercel/next.js/pull/40686
 export const ServerInsertedHTMLContext =
-  React.createContext<ServerInsertedHTMLHook | null>(null as any)
+  React.createContext<ServerInsertedHTMLHook | null>(null)
 
 export function useServerInsertedHTML(callback: () => React.ReactNode): void {
   const addInsertedServerHTMLCallback = useContext(ServerInsertedHTMLContext)

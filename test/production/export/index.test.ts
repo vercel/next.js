@@ -8,17 +8,12 @@ import {
 } from 'next-test-utils'
 import { AddressInfo, Server } from 'net'
 import cheerio from 'cheerio'
-import webdriver from 'next-webdriver'
 
 describe('static export', () => {
-  const { next, skipped } = nextTestSetup({
+  const { next } = nextTestSetup({
     files: __dirname,
     skipStart: true,
   })
-
-  if (skipped) {
-    return
-  }
 
   const nextConfigPath = 'next.config.js'
   const outdir = 'out'
@@ -56,25 +51,13 @@ describe('static export', () => {
     ])
   })
 
-  it('should delete existing exported files', async () => {
-    const tmpOutDir = 'tmpOutDir'
-    const tempfile = path.join(tmpOutDir, 'temp.txt')
-    await next.patchFile(tempfile, 'test')
-    const nextConfig = await next.readFile(nextConfigPath)
-    await next.patchFile(
-      nextConfigPath,
-      nextConfig.replace(`distDir: 'out'`, `distDir: '${tmpOutDir}'`)
-    )
-    await next.build()
-    await next.patchFile(nextConfigPath, nextConfig)
-    await expect(next.readFile(tempfile)).rejects.toThrow()
-  })
-
   const fileExist = async (file: string) =>
     await next
       .readFile(file)
       .then(() => true)
       .catch(() => false)
+  const openBrowser = (url: string, baseUrl: string | number = port) =>
+    next.browser(url, { baseUrl })
 
   it('should honor trailingSlash for 404 page', async () => {
     expect(await fileExist(path.join(outdir, '404/index.html'))).toBe(true)
@@ -105,28 +88,9 @@ describe('static export', () => {
     expect(await fileExist(path.join(outdir, 'index.html'))).toBe(true)
   })
 
-  describe('Dynamic routes export', () => {
-    it('Should throw error not matched route', async () => {
-      const outdir = 'outDynamic'
-      const nextConfig = await next.readFile(nextConfigPath)
-      await next.patchFile(
-        nextConfigPath,
-        nextConfig
-          .replace('/blog/nextjs/comment/test', '/bad/path')
-          .replace(`distDir: 'out'`, `distDir: '${outdir}'`)
-      )
-      const { cliOutput } = await next.build()
-      await next.patchFile(nextConfigPath, nextConfig)
-
-      expect(cliOutput).toContain(
-        'https://nextjs.org/docs/messages/export-path-mismatch'
-      )
-    })
-  })
-
   describe('Render via browser', () => {
     it('should render the home page', async () => {
-      const browser = await webdriver(port, '/')
+      const browser = await openBrowser('/')
       const text = await browser.elementByCss('#home-page p').text()
 
       expect(text).toBe('This is the home page')
@@ -134,7 +98,7 @@ describe('static export', () => {
     })
 
     it('should add trailing slash on Link', async () => {
-      const browser = await webdriver(port, '/')
+      const browser = await openBrowser('/')
       const link = await browser
         .elementByCss('#about-via-link')
         .getAttribute('href')
@@ -143,14 +107,14 @@ describe('static export', () => {
     })
 
     it('should not add any slash on hash Link', async () => {
-      const browser = await webdriver(port, '/hash-link')
+      const browser = await openBrowser('/hash-link')
       const link = await browser.elementByCss('#hash-link').getAttribute('href')
 
       expect(link).toMatch(/\/hash-link\/#hash$/)
     })
 
     it('should preserve hash symbol on empty hash Link', async () => {
-      const browser = await webdriver(port, '/empty-hash-link')
+      const browser = await openBrowser('/empty-hash-link')
       const link = await browser
         .elementByCss('#empty-hash-link')
         .getAttribute('href')
@@ -159,7 +123,7 @@ describe('static export', () => {
     })
 
     it('should preserve question mark on empty query Link', async () => {
-      const browser = await webdriver(port, '/empty-query-link')
+      const browser = await openBrowser('/empty-query-link')
       const link = await browser
         .elementByCss('#empty-query-link')
         .getAttribute('href')
@@ -168,7 +132,7 @@ describe('static export', () => {
     })
 
     it('should not add trailing slash on Link when disabled', async () => {
-      const browser = await webdriver(portNoTrailSlash, '/')
+      const browser = await openBrowser('/', portNoTrailSlash)
       const link = await browser
         .elementByCss('#about-via-link')
         .getAttribute('href')
@@ -177,7 +141,7 @@ describe('static export', () => {
     })
 
     it('should do navigations via Link', async () => {
-      const browser = await webdriver(port, '/')
+      const browser = await openBrowser('/')
       const text = await browser
         .elementByCss('#about-via-link')
         .click()
@@ -185,12 +149,12 @@ describe('static export', () => {
         .elementByCss('#about-page p')
         .text()
 
-      expect(text).toBe('This is the About page foo')
+      expect(text).toBe('This is the About page')
       await browser.close()
     })
 
     it('should do navigations via Router', async () => {
-      const browser = await webdriver(port, '/')
+      const browser = await openBrowser('/')
       const text = await browser
         .elementByCss('#about-via-router')
         .click()
@@ -198,12 +162,12 @@ describe('static export', () => {
         .elementByCss('#about-page p')
         .text()
 
-      expect(text).toBe('This is the About page foo')
+      expect(text).toBe('This is the About page')
       await browser.close()
     })
 
     it('should do run client side javascript', async () => {
-      const browser = await webdriver(port, '/')
+      const browser = await openBrowser('/')
       const text = await browser
         .elementByCss('#counter')
         .click()
@@ -220,7 +184,7 @@ describe('static export', () => {
     })
 
     it('should render pages using getInitialProps', async () => {
-      const browser = await webdriver(port, '/')
+      const browser = await openBrowser('/')
       const text = await browser
         .elementByCss('#get-initial-props')
         .click()
@@ -233,7 +197,7 @@ describe('static export', () => {
     })
 
     it('should render dynamic pages with custom urls', async () => {
-      const browser = await webdriver(port, '/')
+      const browser = await openBrowser('/')
       const text = await browser
         .elementByCss('#dynamic-1')
         .click()
@@ -246,7 +210,7 @@ describe('static export', () => {
     })
 
     it('should support client side navigation', async () => {
-      const browser = await webdriver(port, '/')
+      const browser = await openBrowser('/')
       const text = await browser
         .elementByCss('#counter')
         .click()
@@ -277,7 +241,7 @@ describe('static export', () => {
     })
 
     it('should render dynamic import components in the client', async () => {
-      const browser = await webdriver(port, '/')
+      const browser = await openBrowser('/')
       await browser
         .elementByCss('#dynamic-imports-link')
         .click()
@@ -294,7 +258,7 @@ describe('static export', () => {
     it('should render pages with url hash correctly', async () => {
       let browser
       try {
-        browser = await webdriver(port, '/')
+        browser = await openBrowser('/')
 
         // Check for the query string content
         const text = await browser
@@ -317,7 +281,7 @@ describe('static export', () => {
     it('should render 404 when visiting a page that returns notFound from gsp', async () => {
       let browser
       try {
-        browser = await webdriver(port, '/')
+        browser = await openBrowser('/')
 
         const text = await browser
           .elementByCss('#gsp-notfound-link')
@@ -335,7 +299,7 @@ describe('static export', () => {
     })
 
     it('should navigate even if used a button inside <Link />', async () => {
-      const browser = await webdriver(port, '/button-link')
+      const browser = await openBrowser('/button-link')
 
       const text = await browser
         .elementByCss('button')
@@ -349,7 +313,7 @@ describe('static export', () => {
     })
 
     it('should update query after mount', async () => {
-      const browser = await webdriver(port, '/query-update?hello=world')
+      const browser = await openBrowser('/query-update?hello=world')
       const query = await browser.elementByCss('#query').text()
       expect(JSON.parse(query)).toEqual({ hello: 'world', a: 'blue' })
       await browser.close()
@@ -357,7 +321,7 @@ describe('static export', () => {
 
     describe('pages in the nested level: level1', () => {
       it('should render the home page', async () => {
-        const browser = await webdriver(port, '/')
+        const browser = await openBrowser('/')
 
         await browser.eval(
           'document.getElementById("level1-home-page").click()'
@@ -372,7 +336,7 @@ describe('static export', () => {
       })
 
       it('should render the about page', async () => {
-        const browser = await webdriver(port, '/')
+        const browser = await openBrowser('/')
 
         await browser.eval(
           'document.getElementById("level1-about-page").click()'
@@ -396,7 +360,7 @@ describe('static export', () => {
 
     it('should render the about page', async () => {
       const html = await renderViaHTTP(port, '/about')
-      expect(html).toMatch(/This is the About page foobar/)
+      expect(html).toMatch(/This is the About page/)
     })
 
     it('should render links correctly', async () => {
@@ -456,7 +420,7 @@ describe('static export', () => {
     it('Should serve public files', async () => {
       const html = await renderViaHTTP(port, '/about')
       const data = await renderViaHTTP(port, '/about/data.txt')
-      expect(html).toMatch(/This is the About page foobar/)
+      expect(html).toMatch(/This is the About page/)
       expect(data).toBe('data')
     })
 
@@ -464,38 +428,5 @@ describe('static export', () => {
       const html = await renderViaHTTP(port, '/blog/nextjs/comment/test')
       expect(html).toMatch(/Blog post nextjs comment test/)
     })
-  })
-
-  describe('API routes export', () => {
-    it('Should throw if a route is matched', async () => {
-      const outdir = 'outApi'
-      const nextConfig = await next.readFile(nextConfigPath)
-      await next.patchFile(
-        nextConfigPath,
-        nextConfig
-          .replace('// API route', `'/data': { page: '/api/data' },`)
-          .replace(`distDir: 'out'`, `distDir: '${outdir}'`)
-      )
-      const { cliOutput } = await next.build()
-      await next.patchFile(nextConfigPath, nextConfig)
-
-      expect(cliOutput).toContain(
-        'https://nextjs.org/docs/messages/api-routes-static-export'
-      )
-    })
-  })
-
-  it('exportTrailingSlash is not ignored', async () => {
-    const nextConfig = await next.readFile(nextConfigPath)
-    const tmpOutdir = 'exportTrailingSlash-out'
-    await next.patchFile(
-      nextConfigPath,
-      nextConfig
-        .replace(`trailingSlash: true`, `exportTrailingSlash: true`)
-        .replace(`distDir: 'out'`, `distDir: '${tmpOutdir}'`)
-    )
-    await next.build()
-    await next.patchFile(nextConfigPath, nextConfig)
-    expect(await fileExist(path.join(tmpOutdir, '404/index.html'))).toBeTrue()
   })
 })

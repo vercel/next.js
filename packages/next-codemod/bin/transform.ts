@@ -80,7 +80,7 @@ export async function runTransform(
     transformer = res.transformer
   }
 
-  if (transformer === 'next-request-geo-ip') {
+  if (transformer === 'next-request-geo-ip' && !options.nonInteractive) {
     const { isAppDeployedToVercel } = await prompts(
       {
         type: 'confirm',
@@ -113,6 +113,11 @@ export async function runTransform(
     return require(transformerPath).default(filesExpanded, options)
   }
 
+  if (transformer === 'next-lint-to-eslint-cli') {
+    // next-lint-to-eslint-cli transform doesn't use jscodeshift directly
+    return require(transformerPath).default(filesExpanded, options)
+  }
+
   let args = []
 
   const { dry, print, runInBand, jscodeshift, verbose } = options
@@ -129,12 +134,12 @@ export async function runTransform(
   if (verbose) {
     args.push('--verbose=2')
   }
-  args.push('--no-babel')
+  args.push('--parser=tsx')
 
   args.push('--ignore-pattern=**/node_modules/**')
   args.push('--ignore-pattern=**/.next/**')
 
-  args.push('--extensions=tsx,ts,jsx,js')
+  args.push('--extensions=tsx,ts,jsx,js,mjs')
 
   args = args.concat(['--transform', transformerPath])
 
@@ -149,7 +154,10 @@ export async function runTransform(
   const execaChildProcess = execa(jscodeshiftExecutable, args, {
     // include ANSI color codes
     // Note: execa merges env with existing env by default.
-    env: process.stdout.isTTY ? { FORCE_COLOR: 'true' } : {},
+    env: {
+      ...process.env,
+      ...(process.stdout.isTTY ? { FORCE_COLOR: 'true' } : {}),
+    },
   })
 
   // "\n" + "a\n" + "b\n"

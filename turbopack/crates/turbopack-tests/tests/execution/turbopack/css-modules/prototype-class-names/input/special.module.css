@@ -1,0 +1,20 @@
+.__proto__ {
+  color: red;
+}
+
+.constructor {
+  color: green;
+}
+
+.toString {
+  color: blue;
+}
+
+.plain {
+  color: black;
+}
+
+.composed {
+  composes: __proto__;
+  color: white;
+}

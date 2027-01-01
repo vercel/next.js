@@ -1,17 +1,12 @@
-#![feature(iter_intersperse)]
 #![feature(arbitrary_self_types)]
 #![feature(arbitrary_self_types_pointers)]
 
 pub(crate) mod chunking_context;
-pub(crate) mod ecmascript;
+pub mod ecmascript;
+pub mod fs;
+pub mod global_virtual_store;
 
 pub use chunking_context::{NodeJsChunkingContext, NodeJsChunkingContextBuilder};
-
-pub fn register() {
-    turbo_tasks::register();
-    turbo_tasks_fs::register();
-    turbopack_core::register();
-    turbopack_ecmascript::register();
-    turbopack_ecmascript_runtime::register();
-    include!(concat!(env!("OUT_DIR"), "/register.rs"));
-}
+pub use ecmascript::node::{
+    chunk::EcmascriptBuildNodeChunk, entry::runtime::EcmascriptBuildNodeRuntimeChunk,
+};

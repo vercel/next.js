@@ -10,7 +10,7 @@ import {
 interface CacheLifetime {}
 const CachedSearchParams = new WeakMap<CacheLifetime, Promise<SearchParams>>()
 
-export function makeUntrackedExoticSearchParamsWithDevWarnings(
+function makeUntrackedSearchParamsWithDevWarnings(
   underlyingSearchParams: SearchParams
 ): Promise<SearchParams> {
   const cachedSearchParams = CachedSearchParams.get(underlyingSearchParams)
@@ -19,18 +19,14 @@ export function makeUntrackedExoticSearchParamsWithDevWarnings(
   }
 
   const proxiedProperties = new Set<string>()
-  const unproxiedProperties: Array<string> = []
-
   const promise = Promise.resolve(underlyingSearchParams)
 
   Object.keys(underlyingSearchParams).forEach((prop) => {
     if (wellKnownProperties.has(prop)) {
       // These properties cannot be shadowed because they need to be the
       // true underlying value for Promises to work correctly at runtime
-      unproxiedProperties.push(prop)
     } else {
       proxiedProperties.add(prop)
-      ;(promise as any)[prop] = underlyingSearchParams[prop]
     }
   })
 
@@ -80,6 +76,16 @@ export function makeUntrackedExoticSearchParamsWithDevWarnings(
     },
   })
 
+  // Mark it as fulfilled the way React does once it has tracked it, so `use()`
+  // can unwrap it without suspending. This goes through the proxy, like React
+  // does, so a param named `value` isn't reported as a sync access.
+  // TODO(as-any): pre-existing cast, not yet reviewed
+  // eslint-disable-next-line @next/internal/no-as-any
+  ;(proxiedPromise as any).status = 'fulfilled'
+  // TODO(as-any): pre-existing cast, not yet reviewed
+  // eslint-disable-next-line @next/internal/no-as-any
+  ;(proxiedPromise as any).value = underlyingSearchParams
+
   CachedSearchParams.set(underlyingSearchParams, proxiedPromise)
   return proxiedPromise
 }
@@ -87,7 +93,7 @@ export function makeUntrackedExoticSearchParamsWithDevWarnings(
 function warnForSyncAccess(expression: string) {
   console.error(
     `A searchParam property was accessed directly with ${expression}. ` +
-      `\`searchParams\` should be unwrapped with \`React.use()\` before accessing its properties. ` +
+      `\`searchParams\` is a Promise and must be unwrapped with \`React.use()\` before accessing its properties. ` +
       `Learn more: https://nextjs.org/docs/messages/sync-dynamic-apis`
   )
 }
@@ -95,7 +101,13 @@ function warnForSyncAccess(expression: string) {
 function warnForSyncSpread() {
   console.error(
     `The keys of \`searchParams\` were accessed directly. ` +
-      `\`searchParams\` should be unwrapped with \`React.use()\` before accessing its properties. ` +
+      `\`searchParams\` is a Promise and must be unwrapped with \`React.use()\` before accessing its properties. ` +
       `Learn more: https://nextjs.org/docs/messages/sync-dynamic-apis`
   )
+}
+
+export function createRenderSearchParamsFromClient(
+  underlyingSearchParams: SearchParams
+): Promise<SearchParams> {
+  return makeUntrackedSearchParamsWithDevWarnings(underlyingSearchParams)
 }

@@ -1,4 +1,4 @@
-// eslint-disable-next-line import/no-extraneous-dependencies
+// oxlint-disable-next-line import-js/no-extraneous-dependencies
 const { getJestConfig } = require('@storybook/test-runner')
 
 // The default Jest configuration comes from @storybook/test-runner
@@ -13,6 +13,6 @@ module.exports = {
    *  to merge testRunnerConfig properties with your own
    * @see https://jestjs.io/docs/configuration
    */
-  rootDir: '<rootDir>/../src/client/components/react-dev-overlay/',
+  rootDir: '<rootDir>/../src/next-devtools/dev-overlay/',
   testMatch: ['**/*.stories.tsx', '**/*.test.tsx'],
 }

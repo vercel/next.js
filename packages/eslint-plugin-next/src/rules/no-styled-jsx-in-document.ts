@@ -3,7 +3,7 @@ import * as path from 'path'
 
 const url = 'https://nextjs.org/docs/messages/no-styled-jsx-in-document'
 
-export = defineRule({
+export default defineRule({
   meta: {
     docs: {
       description: 'Prevent usage of `styled-jsx` in `pages/_document.js`.',
@@ -22,12 +22,10 @@ export = defineRule({
         }
         const { name, dir } = path.parse(document)
 
-        if (
-          !(
-            name.startsWith('_document') ||
-            (dir === '/_document' && name === 'index')
-          )
-        ) {
+        if (!(
+          name.startsWith('_document') ||
+          (dir === '/_document' && name === 'index')
+        )) {
           return
         }
 

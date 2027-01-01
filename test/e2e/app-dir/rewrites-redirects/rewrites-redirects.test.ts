@@ -1,17 +1,15 @@
-import { nextTestSetup } from 'e2e-utils'
+import { nextTestSetup, isNextDeploy } from 'e2e-utils'
 
 describe('redirects and rewrites', () => {
   const { next } = nextTestSetup({
     files: __dirname,
     dependencies: {
-      typescript: 'latest',
       '@types/react': 'latest',
-      '@types/node': 'latest',
     },
   })
 
   // TODO: investigate test failures on deploy
-  if ((global as any).isNextDeploy) {
+  if (isNextDeploy) {
     it('should skip for deploy', () => {})
     return
   }
@@ -77,5 +75,27 @@ describe('redirects and rewrites', () => {
       const url = new URL(await browser.url())
       expect(url.pathname).toEndWith('-after')
     })
+  })
+
+  it('redirects to exotic url schemes preserving slashes', async () => {
+    const response = await next.fetch('/config-redirect-itms-apps-slashes', {
+      redirect: 'manual',
+    })
+
+    expect(response.headers.get('location')).toEqual(
+      'itms-apps://apps.apple.com/de/app/xcode/id497799835?l=en-GB&mt=12'
+    )
+    expect(response.status).toBe(308)
+  })
+
+  it('redirects to exotic url schemes without adding unwanted slashes', async () => {
+    const response = await next.fetch('/config-redirect-itms-apps-no-slashes', {
+      redirect: 'manual',
+    })
+
+    expect(response.headers.get('location')).toEqual(
+      'itms-apps:apps.apple.com/de/app/xcode/id497799835?l=en-GB&mt=12'
+    )
+    expect(response.status).toBe(308)
   })
 })

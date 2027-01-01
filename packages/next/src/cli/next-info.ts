@@ -8,7 +8,7 @@ import { PHASE_INFO } from '../shared/lib/constants'
 import loadConfig from '../server/config'
 import { getRegistry } from '../lib/helpers/get-registry'
 import { parseVersionInfo } from '../server/dev/parse-version-info'
-import { getStaleness } from '../client/components/react-dev-overlay/ui/components/version-staleness-info/version-staleness-info'
+import { getStaleness } from '../next-devtools/shared/version-staleness'
 import { warn } from '../build/output/log'
 
 export type NextInfoOptions = {
@@ -78,12 +78,15 @@ async function getNextConfig() {
 function getBinaryVersion(binaryName: string) {
   try {
     return childProcess
-      .execFileSync(binaryName, ['--version'])
+      .execFileSync(binaryName, ['--version'], { stdio: 'pipe' })
       .toString()
       .trim()
   } catch {
     try {
-      return childProcess.execSync(`${binaryName} --version`).toString().trim()
+      return childProcess
+        .execSync(`${binaryName} --version`, { stdio: 'pipe' })
+        .toString()
+        .trim()
     } catch {
       return 'N/A'
     }
@@ -102,7 +105,7 @@ async function printInfo() {
   let versionInfo
 
   try {
-    const registry = getRegistry()
+    const registry = await getRegistry()
     const res = await fetch(`${registry}-/package/next/dist-tags`)
     const tags = await res.json()
 
@@ -132,7 +135,18 @@ async function printInfo() {
     )
   }
 
-  const cpuCores = os.cpus().length
+  const cpuCores = os.availableParallelism()
+  let relevantPackages = `  next: ${installedRelease}${stalenessWithTitle}
+  eslint-config-next: ${getPackageVersion('eslint-config-next')}
+  react: ${getPackageVersion('react')}
+  react-dom: ${getPackageVersion('react-dom')}
+  typescript: ${getPackageVersion('typescript')}`
+
+  if (process.env.NEXT_RSPACK) {
+    relevantPackages += `
+  next-rspack: ${getPackageVersion('next-rspack')}`
+  }
+
   console.log(`
 Operating System:
   Platform: ${os.platform()}
@@ -146,11 +160,7 @@ Binaries:
   Yarn: ${getBinaryVersion('yarn')}
   pnpm: ${getBinaryVersion('pnpm')}
 Relevant Packages:
-  next: ${installedRelease}${stalenessWithTitle}
-  eslint-config-next: ${getPackageVersion('eslint-config-next')}
-  react: ${getPackageVersion('react')}
-  react-dom: ${getPackageVersion('react-dom')}
-  typescript: ${getPackageVersion('typescript')}
+${relevantPackages}
 Next.js Config:
   output: ${nextConfig.output}`)
 
@@ -172,8 +182,10 @@ async function runSharedDependencyCheck(
   skipMessage: string
 ): Promise<TaskResult> {
   const currentPlatform = os.platform()
-  const spawn = require('next/dist/compiled/cross-spawn')
-  const { getSupportedArchTriples } = require('../build/swc')
+  const spawn =
+    require('next/dist/compiled/cross-spawn') as typeof import('next/dist/compiled/cross-spawn')
+  const { getSupportedArchTriples } =
+    require('../build/swc') as typeof import('../build/swc')
   const triples = getSupportedArchTriples()[currentPlatform]?.[os.arch()] ?? []
   // First, check if system have a tool installed. We can't install these by our own.
 
@@ -217,10 +229,10 @@ async function runSharedDependencyCheck(
       outputs.push(`Running ${tool.bin} ------------- `)
       // Captures output, doesn't matter if it fails or not since we'll forward both to output.
       const procPromise = new Promise((resolve) => {
-        proc.stdout.on('data', function (data: string) {
+        proc.stdout!.on('data', function (data: string) {
           outputs.push(data)
         })
-        proc.stderr.on('data', function (data: string) {
+        proc.stderr!.on('data', function (data: string) {
           outputs.push(data)
         })
         proc.on('close', (c: any) => resolve(c))
@@ -243,7 +255,7 @@ async function runSharedDependencyCheck(
  * Collect additional diagnostics information.
  */
 async function printVerboseInfo() {
-  const fs = require('fs')
+  const fs = require('fs') as typeof import('fs')
   const currentPlatform = os.platform()
 
   if (
@@ -270,9 +282,12 @@ async function printVerboseInfo() {
         default: async () => {
           // Node.js diagnostic report contains basic information, i.e OS version, CPU architecture, etc.
           // Only collect few addtional details here.
-          const isWsl = require('next/dist/compiled/is-wsl')
-          const ciInfo = require('next/dist/compiled/ci-info')
-          const isDocker = require('next/dist/compiled/is-docker')
+          const isWsl =
+            require('next/dist/compiled/is-wsl') as typeof import('next/dist/compiled/is-wsl')
+          const ciInfo =
+            require('next/dist/compiled/ci-info') as typeof import('next/dist/compiled/ci-info')
+          const isDocker =
+            require('next/dist/compiled/is-docker') as typeof import('next/dist/compiled/is-docker')
 
           const output = `
   WSL: ${isWsl}
@@ -329,8 +344,10 @@ async function printVerboseInfo() {
             }
           }
 
-          const { header, javascriptHeap, sharedObjects } =
-            report as any as Record<string, any>
+          const { header, javascriptHeap, sharedObjects } = report as Record<
+            string,
+            any
+          >
           // Delete some fields potentially containing sensitive information.
           delete header?.cwd
           delete header?.commandLine
@@ -355,12 +372,13 @@ async function printVerboseInfo() {
       title: 'next-swc installation',
       scripts: {
         default: async () => {
-          const output = [] as any
+          const output = []
 
           // First, try to load next-swc via loadBindings.
           try {
             let nextConfig = await getNextConfig()
-            const { loadBindings } = require('../build/swc')
+            const { loadBindings } =
+              require('../build/swc') as typeof import('../build/swc')
             const bindings = await loadBindings(
               nextConfig.experimental?.useWasmBinary
             )
@@ -376,9 +394,8 @@ async function printVerboseInfo() {
             output.push(`loadBindings() failed: ${(e as Error).message}`)
           }
 
-          const {
-            platformArchTriples,
-          } = require('next/dist/compiled/@napi-rs/triples')
+          const { platformArchTriples } =
+            require('next/dist/compiled/@napi-rs/triples') as typeof import('next/dist/compiled/@napi-rs/triples')
           const triples = platformArchTriples[currentPlatform]?.[os.arch()]
 
           if (!triples || triples.length === 0) {
@@ -389,7 +406,7 @@ async function printVerboseInfo() {
           }
 
           // Trying to manually resolve corresponding target triples to see if bindings are physically located.
-          const path = require('path')
+          const path = require('path') as typeof import('path')
           let fallbackBindingsDirectory
           try {
             const nextPath = path.dirname(require.resolve('next/package.json'))

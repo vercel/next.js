@@ -10,6 +10,51 @@
                 ),
             ),
         ),
+        base_effects: [
+            FreeVar {
+                var: "global",
+                ast_path: [
+                    Program(
+                        Script,
+                    ),
+                    Script(
+                        Body(
+                            0,
+                        ),
+                    ),
+                    Stmt(
+                        Decl,
+                    ),
+                    Decl(
+                        Var,
+                    ),
+                    VarDecl(
+                        Decls(
+                            0,
+                        ),
+                    ),
+                    VarDeclarator(
+                        Init,
+                    ),
+                    Expr(
+                        Bin,
+                    ),
+                    BinExpr(
+                        Left,
+                    ),
+                    Expr(
+                        Member,
+                    ),
+                    MemberExpr(
+                        Obj,
+                    ),
+                    Expr(
+                        Ident,
+                    ),
+                ],
+                span: 16..22,
+            },
+        ],
         ast_path: [
             Program(
                 Script,
@@ -44,58 +89,10 @@
             ),
         ],
         span: 16..43,
-        in_try: false,
+        usage: Escapes,
     },
     FreeVar {
-        var: FreeVar(
-            "global",
-        ),
-        ast_path: [
-            Program(
-                Script,
-            ),
-            Script(
-                Body(
-                    0,
-                ),
-            ),
-            Stmt(
-                Decl,
-            ),
-            Decl(
-                Var,
-            ),
-            VarDecl(
-                Decls(
-                    0,
-                ),
-            ),
-            VarDeclarator(
-                Init,
-            ),
-            Expr(
-                Bin,
-            ),
-            BinExpr(
-                Left,
-            ),
-            Expr(
-                Member,
-            ),
-            MemberExpr(
-                Obj,
-            ),
-            Expr(
-                Ident,
-            ),
-        ],
-        span: 16..22,
-        in_try: false,
-    },
-    FreeVar {
-        var: FreeVar(
-            "require",
-        ),
+        var: "require",
         ast_path: [
             Program(
                 Script,
@@ -133,7 +130,6 @@
             ),
         ],
         span: 123..130,
-        in_try: false,
     },
     Call {
         func: FreeVar(
@@ -159,6 +155,7 @@
                         ),
                     ],
                 ),
+                [],
             ),
         ],
         ast_path: [
@@ -193,9 +190,7 @@
         new: false,
     },
     FreeVar {
-        var: FreeVar(
-            "require",
-        ),
+        var: "require",
         ast_path: [
             Program(
                 Script,
@@ -233,7 +228,6 @@
             ),
         ],
         span: 199..206,
-        in_try: false,
     },
     Call {
         func: FreeVar(
@@ -259,6 +253,7 @@
                         ),
                     ],
                 ),
+                [],
             ),
         ],
         ast_path: [

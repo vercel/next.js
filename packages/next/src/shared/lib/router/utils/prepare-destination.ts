@@ -4,16 +4,15 @@ import type { NextParsedUrlQuery } from '../../../../server/request-meta'
 import type { RouteHas } from '../../../../lib/load-custom-routes'
 import type { BaseNextRequest } from '../../../../server/base-http'
 
-import { compile, pathToRegexp } from 'next/dist/compiled/path-to-regexp'
 import { escapeStringRegexp } from '../../escape-regexp'
-import { parseUrl } from './parse-url'
+import { parseUrl, type ParsedUrl } from './parse-url'
 import {
   INTERCEPTION_ROUTE_MARKERS,
   isInterceptionRouteAppPath,
 } from './interception-routes'
-import { NEXT_RSC_UNION_QUERY } from '../../../../client/components/app-router-headers'
 import { getCookieParser } from '../../../../server/api-utils/get-cookie-parser'
 import type { Params } from '../../../../server/request/params'
+import { safePathToRegexp, safeCompile } from './route-match-utils'
 
 /**
  * Ensure only a-zA-Z are used for param names for proper interpolating
@@ -46,15 +45,41 @@ function unescapeSegments(str: string) {
   return str.replace(/__ESC_COLON_/gi, ':')
 }
 
+/**
+ * How `matchHas` evaluates a condition on a query key that is repeated in the
+ * request (`?a=1&a=2`, parsed as `a: ['1', '2']`).
+ *
+ * - `'last-value'`: only the last value is tested. Headers, redirects and
+ *   rewrites use this, and their destinations interpolate the capture of that
+ *   value.
+ * - `'every-value'`: a `has` condition matches when any value matches, and a
+ *   `missing` condition counts as present only when every value matches. The
+ *   Proxy matcher uses this because a route handler may read the first, the
+ *   last or all values of a repeated key: the Proxy has to run whenever any
+ *   value would require it, and may only be skipped when every value allows
+ *   it. Otherwise appending a benign duplicate, as in
+ *   `?resource=private&resource=public`, would skip a Proxy that guards
+ *   `resource=private`. Each value is tested like the value of a key that
+ *   occurs once, so an empty value never matches.
+ *
+ * `@next/routing` has the same two modes, except that its single-value mode
+ * tests the first value (`URLSearchParams.get`), a pre-existing difference
+ * between the two routers.
+ */
+export type RepeatedValueMode = 'last-value' | 'every-value'
+
 export function matchHas(
-  req: BaseNextRequest | IncomingMessage,
+  req:
+    | Pick<BaseNextRequest, 'headers' | 'cookies'>
+    | Pick<IncomingMessage, 'headers'>,
   query: Params,
   has: RouteHas[] = [],
-  missing: RouteHas[] = []
+  missing: RouteHas[] = [],
+  repeatedValues: RepeatedValueMode = 'last-value'
 ): false | Params {
   const params: Params = {}
 
-  const hasMatch = (hasItem: RouteHas) => {
+  const hasMatch = (hasItem: RouteHas, isMissing: boolean) => {
     let value
     let key = hasItem.key
 
@@ -76,6 +101,18 @@ export function matchHas(
       }
       case 'query': {
         value = query[key!]
+        if (repeatedValues === 'every-value' && Array.isArray(value)) {
+          // Each value of a repeated key is tested like the value of a key
+          // that occurs once: it has to be non-empty and match the pattern,
+          // if any. `has` needs one such value. `missing` finds the key only
+          // when every value is one, because a handler may read any of them.
+          const pattern = hasItem.value
+            ? new RegExp(`^${hasItem.value}$`)
+            : undefined
+          const passes = (v: string) =>
+            v !== '' && (pattern === undefined || pattern.test(v))
+          return isMissing ? value.every(passes) : value.some(passes)
+        }
         break
       }
       case 'host': {
@@ -116,8 +153,8 @@ export function matchHas(
   }
 
   const allMatch =
-    has.every((item) => hasMatch(item)) &&
-    !missing.some((item) => hasMatch(item))
+    has.every((item) => hasMatch(item, false)) &&
+    !missing.some((item) => hasMatch(item, true))
 
   if (allMatch) {
     return params
@@ -157,14 +194,14 @@ export function compileNonPath(value: string, params: Params): string {
 
   // the value needs to start with a forward-slash to be compiled
   // correctly
-  return compile(`/${value}`, { validate: false })(params).slice(1)
+  return safeCompile(`/${value}`, { validate: false })(params).slice(1)
 }
 
 export function parseDestination(args: {
   destination: string
   params: Readonly<Params>
   query: Readonly<NextParsedUrlQuery>
-}) {
+}): ParsedUrl {
   let escaped = args.destination
   for (const param of Object.keys({ ...args.params, ...args.query })) {
     if (!param) continue
@@ -194,12 +231,24 @@ export function parseDestination(args: {
     hash = unescapeSegments(hash)
   }
 
+  let search = parsed.search
+  if (search) {
+    search = unescapeSegments(search)
+  }
+
+  let origin = parsed.origin
+  if (origin) {
+    origin = unescapeSegments(origin)
+  }
+
   return {
     ...parsed,
     pathname,
     hostname,
     href,
     hash,
+    search,
+    origin,
   }
 }
 
@@ -209,12 +258,13 @@ export function prepareDestination(args: {
   params: Params
   query: NextParsedUrlQuery
 }) {
-  const query = Object.assign({}, args.query)
-  delete query[NEXT_RSC_UNION_QUERY]
-
   const parsedDestination = parseDestination(args)
 
-  const { hostname: destHostname, query: destQuery } = parsedDestination
+  const {
+    hostname: destHostname,
+    query: destQuery,
+    search: destSearch,
+  } = parsedDestination
 
   // The following code assumes that the pathname here includes the hash if it's
   // present.
@@ -226,20 +276,20 @@ export function prepareDestination(args: {
   const destParams: (string | number)[] = []
 
   const destPathParamKeys: Key[] = []
-  pathToRegexp(destPath, destPathParamKeys)
+  safePathToRegexp(destPath, destPathParamKeys)
   for (const key of destPathParamKeys) {
     destParams.push(key.name)
   }
 
   if (destHostname) {
     const destHostnameParamKeys: Key[] = []
-    pathToRegexp(destHostname, destHostnameParamKeys)
+    safePathToRegexp(destHostname, destHostnameParamKeys)
     for (const key of destHostnameParamKeys) {
       destParams.push(key.name)
     }
   }
 
-  const destPathCompiler = compile(
+  const destPathCompiler = safeCompile(
     destPath,
     // we don't validate while compiling the destination since we should
     // have already validated before we got to this point and validating
@@ -252,7 +302,10 @@ export function prepareDestination(args: {
 
   let destHostnameCompiler
   if (destHostname) {
-    destHostnameCompiler = compile(destHostname, { validate: false })
+    destHostnameCompiler = safeCompile(destHostname, {
+      validate: false,
+      encode: encodeURIComponent,
+    })
   }
 
   // update any params in query values
@@ -315,7 +368,9 @@ export function prepareDestination(args: {
     }
     parsedDestination.pathname = pathname
     parsedDestination.hash = `${hash ? '#' : ''}${hash || ''}`
-    delete (parsedDestination as any).search
+    parsedDestination.search = destSearch
+      ? compileNonPath(destSearch, args.params)
+      : ''
   } catch (err: any) {
     if (err.message.match(/Expected .*? to not repeat, but got an array/)) {
       throw new Error(
@@ -330,7 +385,7 @@ export function prepareDestination(args: {
   // 2. path segment values
   // 3. destination specified query values
   parsedDestination.query = {
-    ...query,
+    ...args.query,
     ...parsedDestination.query,
   }
 

@@ -4,9 +4,43 @@ use std::{cmp::min, hash::Hasher};
 pub trait KeyBase {
     /// Returns the length of the key in bytes.
     fn len(&self) -> usize;
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
     /// Hashes the key. It should not include the structure of the key, only the data. E.g. `([1,
     /// 2], [3, 4])` should hash the same as `[1, 2, 3, 4]`.
     fn hash<H: Hasher>(&self, state: &mut H);
+
+    /// If the key is exactly 4 bytes long, returns its value decoded as a little-endian `u32`.
+    fn as_u32_le(&self) -> Option<u32> {
+        if self.len() != 4 {
+            return None;
+        }
+        let mut capture = U32Capture {
+            bytes: [0; 4],
+            len: 0,
+        };
+        self.hash(&mut capture);
+        (capture.len == 4).then(|| u32::from_le_bytes(capture.bytes))
+    }
+}
+
+struct U32Capture {
+    bytes: [u8; 4],
+    len: usize,
+}
+
+impl Hasher for U32Capture {
+    fn finish(&self) -> u64 {
+        0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        let remaining = self.bytes.len().saturating_sub(self.len);
+        let to_copy = min(remaining, bytes.len());
+        self.bytes[self.len..self.len + to_copy].copy_from_slice(&bytes[..to_copy]);
+        self.len += bytes.len();
+    }
 }
 
 impl KeyBase for &'_ [u8] {
@@ -14,22 +48,36 @@ impl KeyBase for &'_ [u8] {
         <[u8]>::len(self)
     }
 
+    fn is_empty(&self) -> bool {
+        <[u8]>::is_empty(self)
+    }
+
     fn hash<H: Hasher>(&self, state: &mut H) {
-        for item in *self {
-            state.write_u8(*item);
-        }
+        state.write(self);
+    }
+
+    #[inline]
+    fn as_u32_le(&self) -> Option<u32> {
+        <[u8; 4]>::try_from(*self).ok().map(u32::from_le_bytes)
     }
 }
 
 impl<const N: usize> KeyBase for [u8; N] {
     fn len(&self) -> usize {
-        self[..].len()
+        N
+    }
+
+    fn is_empty(&self) -> bool {
+        N > 0
     }
 
     fn hash<H: Hasher>(&self, state: &mut H) {
-        for item in self {
-            state.write_u8(*item);
-        }
+        state.write(self);
+    }
+
+    #[inline]
+    fn as_u32_le(&self) -> Option<u32> {
+        <[u8; 4]>::try_from(&self[..]).ok().map(u32::from_le_bytes)
     }
 }
 
@@ -38,16 +86,48 @@ impl KeyBase for Vec<u8> {
         self.len()
     }
 
+    fn is_empty(&self) -> bool {
+        self.is_empty()
+    }
+
     fn hash<H: Hasher>(&self, state: &mut H) {
-        for item in self {
-            state.write_u8(*item);
-        }
+        state.write(self);
+    }
+
+    #[inline]
+    fn as_u32_le(&self) -> Option<u32> {
+        <[u8; 4]>::try_from(self.as_slice())
+            .ok()
+            .map(u32::from_le_bytes)
+    }
+}
+
+impl KeyBase for Box<[u8]> {
+    fn len(&self) -> usize {
+        (**self).len()
+    }
+
+    fn is_empty(&self) -> bool {
+        (**self).is_empty()
+    }
+
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        state.write(self);
+    }
+
+    #[inline]
+    fn as_u32_le(&self) -> Option<u32> {
+        <[u8; 4]>::try_from(&**self).ok().map(u32::from_le_bytes)
     }
 }
 
 impl KeyBase for u8 {
     fn len(&self) -> usize {
         1
+    }
+
+    fn is_empty(&self) -> bool {
+        false
     }
 
     fn hash<H: Hasher>(&self, state: &mut H) {
@@ -59,6 +139,11 @@ impl<A: KeyBase, B: KeyBase> KeyBase for (A, B) {
     fn len(&self) -> usize {
         let (a, b) = self;
         a.len() + b.len()
+    }
+
+    fn is_empty(&self) -> bool {
+        let (a, b) = self;
+        a.is_empty() && b.is_empty()
     }
 
     fn hash<H: Hasher>(&self, state: &mut H) {
@@ -73,8 +158,17 @@ impl<T: KeyBase> KeyBase for &'_ T {
         (*self).len()
     }
 
+    fn is_empty(&self) -> bool {
+        (*self).is_empty()
+    }
+
     fn hash<H: Hasher>(&self, state: &mut H) {
         (*self).hash(state)
+    }
+
+    #[inline]
+    fn as_u32_le(&self) -> Option<u32> {
+        (*self).as_u32_le()
     }
 }
 
@@ -82,11 +176,16 @@ impl<T: KeyBase> KeyBase for &'_ T {
 /// comparison with a byte slice (total order).
 pub trait QueryKey: KeyBase {
     fn cmp(&self, key: &[u8]) -> std::cmp::Ordering;
+    fn eq(&self, key: &[u8]) -> bool;
 }
 
 impl QueryKey for &'_ [u8] {
     fn cmp(&self, key: &[u8]) -> std::cmp::Ordering {
         Ord::cmp(self, &key)
+    }
+
+    fn eq(&self, key: &[u8]) -> bool {
+        PartialEq::eq(*self, key)
     }
 }
 
@@ -94,11 +193,26 @@ impl<const N: usize> QueryKey for [u8; N] {
     fn cmp(&self, key: &[u8]) -> std::cmp::Ordering {
         Ord::cmp(&self[..], key)
     }
+    fn eq(&self, key: &[u8]) -> bool {
+        PartialEq::eq(self, key)
+    }
 }
 
 impl QueryKey for Vec<u8> {
     fn cmp(&self, key: &[u8]) -> std::cmp::Ordering {
         Ord::cmp(&**self, key)
+    }
+    fn eq(&self, key: &[u8]) -> bool {
+        PartialEq::eq(self.as_slice(), key)
+    }
+}
+
+impl QueryKey for Box<[u8]> {
+    fn cmp(&self, key: &[u8]) -> std::cmp::Ordering {
+        Ord::cmp(&**self, key)
+    }
+    fn eq(&self, key: &[u8]) -> bool {
+        PartialEq::eq(&**self, key)
     }
 }
 
@@ -106,21 +220,25 @@ impl QueryKey for u8 {
     fn cmp(&self, key: &[u8]) -> std::cmp::Ordering {
         Ord::cmp(&[*self][..], key)
     }
+    fn eq(&self, key: &[u8]) -> bool {
+        PartialEq::eq(&[*self][..], key)
+    }
 }
 
 impl<A: QueryKey, B: QueryKey> QueryKey for (A, B) {
-    fn cmp(&self, mut key: &[u8]) -> std::cmp::Ordering {
+    fn cmp(&self, key: &[u8]) -> std::cmp::Ordering {
         let (a, b) = self;
         let len = a.len();
         let key_len = key.len();
-        let key_part = &key[..min(key_len, len)];
-        match a.cmp(key_part) {
-            std::cmp::Ordering::Equal => {
-                key = &key[len..];
-                b.cmp(key)
-            }
-            ord => ord,
-        }
+        let (key_part, value_part) = key.split_at(min(key_len, len));
+        a.cmp(key_part).then_with(|| b.cmp(value_part))
+    }
+    fn eq(&self, key: &[u8]) -> bool {
+        let (a, b) = self;
+        let len = a.len();
+        let key_len = key.len();
+        let (key_part, value_part) = &key.split_at(min(key_len, len));
+        a.eq(key_part) && b.eq(value_part)
     }
 }
 
@@ -128,53 +246,124 @@ impl<T: QueryKey> QueryKey for &'_ T {
     fn cmp(&self, key: &[u8]) -> std::cmp::Ordering {
         (*self).cmp(key)
     }
+    fn eq(&self, key: &[u8]) -> bool {
+        (*self).eq(key)
+    }
 }
 
 /// A trait for keys that can be stored in the database. They need to allow hashing and comparison.
 pub trait StoreKey: KeyBase + Ord {
-    fn write_to(&self, buf: &mut Vec<u8>);
+    /// The key's bytes.
+    fn as_slice(&self) -> &[u8];
+
+    fn write_to(&self, buf: &mut Vec<u8>) {
+        buf.extend_from_slice(self.as_slice());
+    }
 }
 
 impl<const N: usize> StoreKey for [u8; N] {
-    fn write_to(&self, buf: &mut Vec<u8>) {
-        buf.extend_from_slice(&self[..]);
+    fn as_slice(&self) -> &[u8] {
+        &self[..]
     }
 }
 
 impl StoreKey for Vec<u8> {
-    fn write_to(&self, buf: &mut Vec<u8>) {
-        buf.extend_from_slice(self);
+    fn as_slice(&self) -> &[u8] {
+        self
+    }
+}
+
+impl StoreKey for Box<[u8]> {
+    fn as_slice(&self) -> &[u8] {
+        self
     }
 }
 
 impl StoreKey for &'_ [u8] {
-    fn write_to(&self, buf: &mut Vec<u8>) {
-        buf.extend_from_slice(self);
-    }
-}
-
-impl StoreKey for u8 {
-    fn write_to(&self, buf: &mut Vec<u8>) {
-        buf.push(*self);
-    }
-}
-
-impl<A: StoreKey, B: StoreKey> StoreKey for (A, B) {
-    fn write_to(&self, buf: &mut Vec<u8>) {
-        self.0.write_to(buf);
-        self.1.write_to(buf);
+    fn as_slice(&self) -> &[u8] {
+        self
     }
 }
 
 impl<T: StoreKey> StoreKey for &'_ T {
-    fn write_to(&self, buf: &mut Vec<u8>) {
-        (*self).write_to(buf);
+    fn as_slice(&self) -> &[u8] {
+        (*self).as_slice()
+    }
+}
+
+/// Fast 64-bit SplitMix64 finalizer for chunked integer key hashing and AMQF fingerprints.
+#[inline]
+pub(crate) fn mix64(mut x: u64) -> u64 {
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    x ^ (x >> 31)
+}
+
+/// Number of low bits preserved verbatim by [`KeyHash::ChunkedLeU32`].
+///
+/// Groups of 1,024 consecutive integer keys stay adjacent in SST sort order and land in the same
+/// small value blocks, while the upper 54 bits are uniformly mixed to keep hash shards balanced.
+const CHUNKED_U32_LOCALITY_BITS: u32 = 10;
+const CHUNKED_U32_LOCALITY_MASK: u64 = (1 << CHUNKED_U32_LOCALITY_BITS) - 1;
+
+/// How keys in a family are mapped to their 64-bit sort and shard hash.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum KeyHash {
+    /// Standard `xxh3` hash of the key bytes.
+    #[default]
+    Xxh3 = 0,
+    /// Locality-preserving hash for 4-byte little-endian `u32` keys.
+    ///
+    /// Maps `key >> 10` through a 64-bit mixer into the upper 54 bits (preserving uniform shard
+    /// balance) while keeping the low 10 bits (`0..1024`) intact at the bottom so consecutive
+    /// keys stay adjacent inside SST blocks. Falls back to `Xxh3` for non-4-byte keys.
+    ChunkedLeU32 = 1,
+}
+
+impl KeyHash {
+    pub(crate) fn from_u8(value: u8) -> Option<Self> {
+        match value {
+            v if v == Self::Xxh3 as u8 => Some(Self::Xxh3),
+            v if v == Self::ChunkedLeU32 as u8 => Some(Self::ChunkedLeU32),
+            _ => None,
+        }
+    }
+
+    /// Computes the 64-bit sort/shard hash for `key` under this strategy.
+    #[inline]
+    pub fn hash_key(self, key: &impl KeyBase) -> u64 {
+        match self {
+            KeyHash::Xxh3 => hash_key(key),
+            KeyHash::ChunkedLeU32 => {
+                if let Some(value) = key.as_u32_le() {
+                    let block = (value >> CHUNKED_U32_LOCALITY_BITS) as u64;
+                    let offset = (value as u64) & CHUNKED_U32_LOCALITY_MASK;
+                    (mix64(block) & !CHUNKED_U32_LOCALITY_MASK) | offset
+                } else {
+                    hash_key(key)
+                }
+            }
+        }
+    }
+
+    /// Derives a uniformly distributed fingerprint for AMQF (quotient filter) insertion/lookup.
+    ///
+    /// For [`KeyHash::ChunkedLeU32`], consecutive keys share identical upper bits and sequential
+    /// low bits, which would cluster into long quotient-filter runs if used directly. Mixing the
+    /// sort hash restores uniform bucket distribution in ~1 ns.
+    #[inline]
+    pub(crate) fn amqf_fingerprint(self, key_hash: u64) -> u64 {
+        match self {
+            KeyHash::Xxh3 => key_hash,
+            KeyHash::ChunkedLeU32 => mix64(key_hash),
+        }
     }
 }
 
 /// Hashes a key with a fast, deterministic hash function.
 pub fn hash_key(key: &impl KeyBase) -> u64 {
-    let mut hasher = twox_hash::XxHash64::with_seed(0);
+    let mut hasher = xxhash_rust::xxh3::Xxh3Default::new();
     key.hash(&mut hasher);
     hasher.finish()
 }
@@ -183,7 +372,10 @@ pub fn hash_key(key: &impl KeyBase) -> u64 {
 mod tests {
     use std::cmp::Ordering;
 
-    use crate::{key::hash_key, QueryKey};
+    use crate::{
+        QueryKey,
+        key::{CHUNKED_U32_LOCALITY_MASK, KeyBase, KeyHash, hash_key},
+    };
 
     #[test]
     fn tuple() {
@@ -207,5 +399,55 @@ mod tests {
         let h3 = hash_key(&(vec![1, 2, 3], 4u8));
         assert_eq!(h2, h1);
         assert_eq!(h3, h1);
+    }
+
+    #[test]
+    fn chunked_le_u32_preserves_locality_and_falls_back() {
+        // Consecutive keys within the same 1,024-key chunk produce strictly adjacent sort hashes.
+        let base = 2048u32;
+        let first = KeyHash::ChunkedLeU32.hash_key(&base.to_le_bytes());
+        for offset in 1..1024u32 {
+            let h = KeyHash::ChunkedLeU32.hash_key(&(base + offset).to_le_bytes());
+            assert_eq!(h, first + offset as u64);
+        }
+
+        // Keys in a different chunk get a distinct mixed upper prefix.
+        let next_chunk = KeyHash::ChunkedLeU32.hash_key(&(base + 1024).to_le_bytes());
+        assert_ne!(
+            next_chunk & !CHUNKED_U32_LOCALITY_MASK,
+            first & !CHUNKED_U32_LOCALITY_MASK
+        );
+
+        // Non-4-byte keys fall back to standard xxh3.
+        let short_key: &[u8] = &[1, 2, 3];
+        let long_key: &[u8] = &[1, 2, 3, 4, 5];
+        assert_eq!(
+            KeyHash::ChunkedLeU32.hash_key(&short_key),
+            hash_key(&short_key)
+        );
+        assert_eq!(
+            KeyHash::ChunkedLeU32.hash_key(&long_key),
+            hash_key(&long_key)
+        );
+
+        // Default KeyBase::as_u32_le on composite keys matches the slice fast path.
+        let composite_4 = (&[1u8, 2][..], &[3u8, 4][..]);
+        let flat_4: &[u8] = &[1, 2, 3, 4];
+        assert_eq!(composite_4.as_u32_le(), flat_4.as_u32_le());
+        assert_eq!(
+            KeyHash::ChunkedLeU32.hash_key(&composite_4),
+            KeyHash::ChunkedLeU32.hash_key(&flat_4)
+        );
+        let composite_3 = (&[1u8, 2][..], 3u8);
+        assert_eq!(composite_3.as_u32_le(), None);
+
+        // AMQF fingerprint is identity for Xxh3 and mixed for ChunkedLeU32.
+        assert_eq!(KeyHash::Xxh3.amqf_fingerprint(first), first);
+        assert_ne!(
+            KeyHash::ChunkedLeU32.amqf_fingerprint(first + 1),
+            KeyHash::ChunkedLeU32
+                .amqf_fingerprint(first)
+                .wrapping_add(1)
+        );
     }
 }

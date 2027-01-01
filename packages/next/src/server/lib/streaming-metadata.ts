@@ -1,28 +1,28 @@
 import {
-  getBotType,
   HTML_LIMITED_BOT_UA_RE_STRING,
+  isOversizedUserAgent,
 } from '../../shared/lib/router/utils/is-bot'
-import type { BaseNextRequest } from '../base-http'
+
+let cachedPattern: string | undefined
+let cachedRegex: RegExp | undefined
 
 export function shouldServeStreamingMetadata(
   userAgent: string,
   htmlLimitedBots: string | undefined
 ): boolean {
-  const blockingMetadataUARegex = new RegExp(
-    htmlLimitedBots || HTML_LIMITED_BOT_UA_RE_STRING,
-    'i'
-  )
-  return (
-    // When it's static generation, userAgents are not available - do not serve streaming metadata
-    !!userAgent && !blockingMetadataUARegex.test(userAgent)
-  )
-}
-
-// When the request UA is a html-limited bot, we should do a dynamic render.
-// In this case, postpone state is not sent.
-export function isHtmlBotRequest(req: BaseNextRequest): boolean {
-  const ua = req.headers['user-agent'] || ''
-  const botType = getBotType(ua)
-
-  return botType === 'html'
+  // No real UA string exceeds this bound, so oversized UAs are not bots we need
+  // to identify; skip the (possibly user-configured) regex on them entirely.
+  if (!userAgent || isOversizedUserAgent(userAgent)) {
+    return true
+  }
+  const pattern = htmlLimitedBots || HTML_LIMITED_BOT_UA_RE_STRING
+  if (cachedPattern !== pattern) {
+    cachedPattern = pattern
+    cachedRegex = new RegExp(pattern, 'i')
+  }
+  // Only block metadata for HTML-limited bots
+  if (cachedRegex!.test(userAgent)) {
+    return false
+  }
+  return true
 }

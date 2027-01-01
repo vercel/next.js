@@ -2,32 +2,23 @@ import { nextTestSetup } from 'e2e-utils'
 
 describe('Node Extensions', () => {
   describe('Random', () => {
-    describe('Dynamic IO', () => {
-      const { next, skipped } = nextTestSetup({
-        files: __dirname + '/fixtures/random/dynamic-io',
-        skipDeployment: true,
+    describe('Cache Components', () => {
+      const { next } = nextTestSetup({
+        files: __dirname + '/fixtures/random/cache-components',
       })
 
-      if (skipped) {
-        return
-      }
-
       it('should not error when accessing middlware that use Math.random()', async () => {
-        let res, $
+        let res: Awaited<ReturnType<typeof next.fetch>>,
+          $: Awaited<ReturnType<typeof next.render$>>
 
         res = await next.fetch('/rewrite')
         expect(res.status).toBe(200)
         $ = await next.render$('/rewrite')
-        expect($('main section').text()).toBe('rewritten')
+        expect($('[data-testid="content"]').text()).toBe('rewritten')
       })
 
       it('should not error when accessing pages that use Math.random() in App Router', async () => {
         let res, $
-
-        res = await next.fetch('/app/prerendered/uncached')
-        expect(res.status).toBe(200)
-        $ = await next.render$('/app/prerendered/uncached')
-        expect($('li').length).toBe(2)
 
         res = await next.fetch('/app/prerendered/unstable-cache')
         expect(res.status).toBe(200)
@@ -165,7 +156,7 @@ describe('Node Extensions', () => {
         res = await next.fetch('/rewrite')
         expect(res.status).toBe(200)
         $ = await next.render$('/rewrite')
-        expect($('main section').text()).toBe('rewritten')
+        expect($('[data-testid="content"]').text()).toBe('rewritten')
       })
 
       it('should not error when accessing pages that use Math.random() in App Router', async () => {

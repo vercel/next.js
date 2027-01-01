@@ -1,2 +1,2 @@
-/* eslint-disable import/no-extraneous-dependencies */
-export { registerServerReference } from 'react-server-dom-webpack/server.edge'
+/* oxlint-disable import-js/no-extraneous-dependencies */
+export { registerServerReference } from 'react-server-dom-webpack/server'

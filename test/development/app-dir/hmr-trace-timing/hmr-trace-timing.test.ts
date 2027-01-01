@@ -1,0 +1,101 @@
+import { nextTestSetup } from 'e2e-utils'
+import { join } from 'path'
+import { existsSync } from 'fs'
+import { retry } from 'next-test-utils'
+import {
+  expectTraceEventContract,
+  parseTraceFile,
+} from '../../../lib/parse-trace-file'
+
+describe('render-path tracing', () => {
+  const { next, isNextDev } = nextTestSetup({
+    files: __dirname,
+    env: {
+      // Give the child time to flush response-close spans before SIGKILL.
+      NEXT_EXIT_TIMEOUT_MS: '30000',
+    },
+  })
+
+  if (!isNextDev) {
+    it('should be skipped in production', () => {})
+    return
+  }
+
+  it('records startup, compilation and backdated request spans across an edit', async () => {
+    expect((await next.render$('/'))('p').text()).toBe('hello world')
+
+    const browser = await next.browser('/')
+    await browser.eval(`
+      window.__hmrDocument = true
+      window.__NEXT_HMR_LATENCY_CB = (latency) => {
+        window.__hmrLatency = latency
+      }
+    `)
+    const editStartedAt = Date.now()
+    await next.patchFile('app/page.tsx', (content) =>
+      content.replace('hello world', 'hello after edit')
+    )
+    await retry(async () => {
+      expect(await browser.elementByCss('p').text()).toBe('hello after edit')
+      expect(await browser.eval('window.__hmrDocument')).toBe(true)
+      expect(await browser.eval('window.__hmrLatency')).toEqual(
+        expect.any(Number)
+      )
+    })
+    const editFinishedAt = Date.now()
+    const clientLatency = await browser.eval('window.__hmrLatency')
+    await browser.close()
+    expect((await next.render$('/'))('p').text()).toBe('hello after edit')
+    const slowRequestStartedAt = Date.now()
+    expect((await next.render$('/slow'))('p').text()).toBe('slow page')
+    const slowRequestFinishedAt = Date.now()
+
+    // File existence alone is not evidence of request tracing: it may already
+    // contain compilation spans. Stopping also flushes the response-close tail.
+    await next.stop('SIGTERM')
+    const { events, eventsByName } = parseTraceFile(
+      join(next.testDir, '.next/dev/trace')
+    )
+    expectTraceEventContract(events)
+    expect(existsSync(join(next.testDir, '.next/dev/trace-build'))).toBe(false)
+
+    const startup = eventsByName.get('start-dev-server') ?? []
+    expect(startup).toHaveLength(1)
+    expect(startup[0].parentId).toBeUndefined()
+    expect(eventsByName.get('compile-path')?.length).toBeGreaterThan(0)
+
+    const clientEvents = eventsByName.get('client-hmr-latency') ?? []
+    const clientEvent = clientEvents
+      .filter(
+        (event) =>
+          event.tags.page === '/' &&
+          event.startTime !== undefined &&
+          event.startTime >= editStartedAt - 10 &&
+          event.startTime <= editFinishedAt
+      )
+      .at(-1)!
+    expect(clientEvent).toBeDefined()
+    expect(clientEvent.duration).toBe(clientLatency * 1000)
+    expect(clientEvent.tags.isPageHidden).toEqual(expect.any(Boolean))
+    expect(
+      events.find((event) => event.id === clientEvent.parentId)?.name
+    ).toBe('hot-reloader')
+    expect(clientEvent.traceId).toBe(startup[0].traceId)
+
+    const slowRender = eventsByName
+      .get('render-path')
+      ?.find((event) => event.tags?.path === '/slow')
+    expect(slowRender).toBeDefined()
+    // A deliberately delayed render distinguishes microseconds from ms/ns.
+    expect(slowRender!.duration).toBeGreaterThanOrEqual(150_000)
+    expect(slowRender!.parentId).toBe(startup[0].id)
+    expect(slowRender!.traceId).toBe(startup[0].traceId)
+    // The recorded interval belongs inside the slow request, not after it.
+    expect(slowRender!.startTime).toBeGreaterThanOrEqual(
+      slowRequestStartedAt - 10
+    )
+    expect(
+      slowRender!.startTime! + slowRender!.duration / 1000
+    ).toBeLessThanOrEqual(slowRequestFinishedAt + 10)
+  })
+})

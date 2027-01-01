@@ -1,4 +1,4 @@
-/* eslint-disable import/no-extraneous-dependencies */
+/* oxlint-disable import-js/no-extraneous-dependencies */
 import retry from 'async-retry'
 import { copyFileSync, existsSync, mkdirSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
@@ -17,8 +17,10 @@ import { install } from './helpers/install'
 import { isFolderEmpty } from './helpers/is-folder-empty'
 import { getOnline } from './helpers/is-online'
 import { isWriteable } from './helpers/is-writeable'
+import { generateAgentFiles } from './helpers/generate-agent-files'
+import { runTypegen } from './helpers/typegen'
 
-import type { TemplateMode, TemplateType } from './templates'
+import type { Bundler, TemplateMode, TemplateType } from './templates'
 import { getTemplateFile, installTemplate } from './templates'
 
 export class DownloadError extends Error {}
@@ -31,14 +33,19 @@ export async function createApp({
   typescript,
   tailwind,
   eslint,
+  biome,
   app,
   srcDir,
   importAlias,
   skipInstall,
   empty,
   api,
-  turbopack,
+  bundler,
   disableGit,
+  reactCompiler,
+  cacheComponents,
+  agentsMd,
+  agentFeedback,
 }: {
   appPath: string
   packageManager: PackageManager
@@ -47,14 +54,19 @@ export async function createApp({
   typescript: boolean
   tailwind: boolean
   eslint: boolean
+  biome: boolean
   app: boolean
   srcDir: boolean
   importAlias: string
   skipInstall: boolean
   empty: boolean
   api?: boolean
-  turbopack: boolean
+  bundler: Bundler
   disableGit?: boolean
+  reactCompiler: boolean
+  cacheComponents: boolean
+  agentsMd: boolean
+  agentFeedback: boolean
 }): Promise<void> {
   let repoInfo: RepoInfo | undefined
   const mode: TemplateMode = typescript ? 'ts' : 'js'
@@ -218,6 +230,14 @@ export async function createApp({
 
       await install(packageManager, isOnline)
       console.log()
+      try {
+        console.log()
+        await runTypegen(packageManager)
+        console.log()
+      } catch (err) {
+        // Best effort: do not fail app creation if typegen fails
+        console.error('Error running typegen:', err)
+      }
     }
   } else {
     /**
@@ -233,10 +253,24 @@ export async function createApp({
       isOnline,
       tailwind,
       eslint,
+      biome,
       srcDir,
       importAlias,
       skipInstall,
-      turbopack,
+      bundler,
+      reactCompiler,
+      cacheComponents,
+      agentFeedback,
+    })
+    hasPackageJson = true
+  }
+
+  if (agentsMd) {
+    // Examples don't get `agentFeedback` written to their config.
+    generateAgentFiles(root, {
+      agentFeedback: !example && agentFeedback,
+      // Examples can override the policy; next dev will sync their block.
+      agentUpgrade: !example,
     })
   }
 

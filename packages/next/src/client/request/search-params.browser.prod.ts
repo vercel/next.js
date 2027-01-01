@@ -1,11 +1,9 @@
 import type { SearchParams } from '../../server/request/search-params'
 
-import { wellKnownProperties } from '../../shared/lib/utils/reflect-utils'
-
 interface CacheLifetime {}
 const CachedSearchParams = new WeakMap<CacheLifetime, Promise<SearchParams>>()
 
-export function makeUntrackedExoticSearchParams(
+function makeUntrackedSearchParams(
   underlyingSearchParams: SearchParams
 ): Promise<SearchParams> {
   const cachedSearchParams = CachedSearchParams.get(underlyingSearchParams)
@@ -13,20 +11,22 @@ export function makeUntrackedExoticSearchParams(
     return cachedSearchParams
   }
 
-  // We don't use makeResolvedReactPromise here because searchParams
-  // supports copying with spread and we don't want to unnecessarily
-  // instrument the promise with spreadable properties of ReactPromise.
   const promise = Promise.resolve(underlyingSearchParams)
+  // Mark it as fulfilled the way React does once it has tracked it, so `use()`
+  // can unwrap it without suspending.
+  // TODO(as-any): pre-existing cast, not yet reviewed
+  // eslint-disable-next-line @next/internal/no-as-any
+  ;(promise as any).status = 'fulfilled'
+  // TODO(as-any): pre-existing cast, not yet reviewed
+  // eslint-disable-next-line @next/internal/no-as-any
+  ;(promise as any).value = underlyingSearchParams
   CachedSearchParams.set(underlyingSearchParams, promise)
 
-  Object.keys(underlyingSearchParams).forEach((prop) => {
-    if (wellKnownProperties.has(prop)) {
-      // These properties cannot be shadowed because they need to be the
-      // true underlying value for Promises to work correctly at runtime
-    } else {
-      ;(promise as any)[prop] = underlyingSearchParams[prop]
-    }
-  })
-
   return promise
+}
+
+export function createRenderSearchParamsFromClient(
+  underlyingSearchParams: SearchParams
+): Promise<SearchParams> {
+  return makeUntrackedSearchParams(underlyingSearchParams)
 }

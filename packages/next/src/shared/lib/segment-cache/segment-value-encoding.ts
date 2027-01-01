@@ -1,27 +1,19 @@
-import { PAGE_SEGMENT_KEY } from '../segment'
-import type { Segment as FlightRouterStateSegment } from '../../../server/app-render/types'
+import type { Segment as FlightRouterStateSegment } from '../app-router-types'
 
 // TypeScript trick to simulate opaque types, like in Flow.
 type Opaque<K, T> = T & { __brand: K }
 
-export type EncodedSegment = Opaque<'EncodedSegment', string>
+export type SegmentRequestKeyPart = Opaque<'SegmentRequestKeyPart', string>
+export type SegmentRequestKey = Opaque<'SegmentRequestKey', string>
 
-export function encodeSegment(
+export const ROOT_SEGMENT_REQUEST_KEY = '' as SegmentRequestKey
+
+export const HEAD_REQUEST_KEY = '/_head' as SegmentRequestKey
+
+export function createSegmentRequestKeyPart(
   segment: FlightRouterStateSegment
-): EncodedSegment {
+): SegmentRequestKeyPart {
   if (typeof segment === 'string') {
-    if (segment.startsWith(PAGE_SEGMENT_KEY)) {
-      // The Flight Router State type sometimes includes the search params in
-      // the page segment. However, the Segment Cache tracks this as a separate
-      // key. So, we strip the search params here, and then add them back when
-      // the cache entry is turned back into a FlightRouterState. This is an
-      // unfortunate consequence of the FlightRouteState being used both as a
-      // transport type and as a cache key; we'll address this once more of the
-      // Segment Cache implementation has settled.
-      // TODO: We should hoist the search params out of the FlightRouterState
-      // type entirely, This is our plan for dynamic route params, too.
-      return PAGE_SEGMENT_KEY as EncodedSegment
-    }
     const safeName =
       // TODO: FlightRouterState encodes Not Found routes as "/_not-found".
       // But params typically don't include the leading slash. We should use
@@ -31,26 +23,22 @@ export function encodeSegment(
         : encodeToFilesystemAndURLSafeString(segment)
     // Since this is not a dynamic segment, it's fully encoded. It does not
     // need to be "hydrated" with a param value.
-    return safeName as EncodedSegment
+    return safeName as SegmentRequestKeyPart
   }
+
   const name = segment[0]
-  const paramValue = segment[1]
   const paramType = segment[2]
   const safeName = encodeToFilesystemAndURLSafeString(name)
-  const safeValue = encodeToFilesystemAndURLSafeString(paramValue)
 
-  const encodedName = '$' + paramType + '$' + safeName + '$' + safeValue
-  return encodedName as EncodedSegment
+  const encodedName = '$' + paramType + '$' + safeName
+  return encodedName as SegmentRequestKeyPart
 }
 
-export const ROOT_SEGMENT_KEY = ''
-
-export function encodeChildSegmentKey(
-  // TODO: Make segment keys an opaque type, too?
-  parentSegmentKey: string,
+export function appendSegmentRequestKeyPart(
+  parentRequestKey: SegmentRequestKey,
   parallelRouteKey: string,
-  segment: EncodedSegment
-): string {
+  childRequestKeyPart: SegmentRequestKeyPart
+): SegmentRequestKey {
   // Aside from being filesystem safe, segment keys are also designed so that
   // each segment and parallel route creates its own subdirectory. Roughly in
   // the same shape as the source app directory. This is mostly just for easier
@@ -61,30 +49,64 @@ export function encodeChildSegmentKey(
   // common case. Saves some bytes (and it's what the app directory does).
   const slotKey =
     parallelRouteKey === 'children'
-      ? segment
-      : `@${encodeToFilesystemAndURLSafeString(parallelRouteKey)}/${segment}`
-
-  return parentSegmentKey + '/' + slotKey
+      ? childRequestKeyPart
+      : `@${encodeToFilesystemAndURLSafeString(parallelRouteKey)}/${childRequestKeyPart}`
+  return (parentRequestKey + '/' + slotKey) as SegmentRequestKey
 }
 
-// Define a regex pattern to match the most common characters found in a route
-// param. It excludes anything that might not be cross-platform filesystem
-// compatible, like |. It does not need to be precise because the fallback is to
-// just base64url-encode the whole parameter, which is fine; we just don't do it
-// by default for compactness, and for easier debugging.
-const simpleParamValueRegex = /^[a-zA-Z0-9\-_@]+$/
+// Matches the most common characters found in a route param (`[a-zA-Z0-9\-_@]+`).
+// It excludes anything that might not be cross-platform filesystem compatible,
+// like `|`. It does not need to be precise because the fallback is to
+// base64url-encode the whole parameter, which is fine; we just don't do it by
+// default for compactness, and for easier debugging.
+let utf8Encoder: TextEncoder | undefined
 
 function encodeToFilesystemAndURLSafeString(value: string) {
-  if (simpleParamValueRegex.test(value)) {
+  let isSimple = value.length > 0
+  let isLatin1 = true
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i)
+    if (code > 0xff) {
+      isSimple = false
+      isLatin1 = false
+      break
+    }
+    if (
+      isSimple &&
+      !(
+        (code >= 0x30 && code <= 0x39) || // 0-9
+        (code >= 0x40 && code <= 0x5a) || // @, A-Z
+        (code >= 0x61 && code <= 0x7a) || // a-z
+        code === 0x2d || // -
+        code === 0x5f // _
+      )
+    ) {
+      isSimple = false
+    }
+  }
+  if (isSimple) {
     return value
   }
   // If there are any unsafe characters, base64url-encode the entire value.
-  // We also add a ! prefix so it doesn't collide with the simple case.
-  const base64url = btoa(value)
+  // Latin-1 strings (code points <= 0xFF) go straight to `btoa` with a single
+  // `!` prefix, preserving exact base output and byte length (avoiding UTF-8
+  // expansion hitting filesystem name limits on long Latin-1 segments).
+  // Strings containing non-Latin-1 characters (> 0xFF) are UTF-8 encoded first
+  // because `btoa` throws outside Latin-1, and use a `!!` prefix so they can
+  // never collide with any Latin-1 base64url output.
+  let binary = value
+  if (!isLatin1) {
+    const bytes = (utf8Encoder ??= new TextEncoder()).encode(value)
+    binary = ''
+    for (let i = 0; i < bytes.length; i++) {
+      binary += String.fromCharCode(bytes[i])
+    }
+  }
+  const base64url = btoa(binary)
     .replace(/\+/g, '-') // Replace '+' with '-'
     .replace(/\//g, '_') // Replace '/' with '_'
     .replace(/=+$/, '') // Remove trailing '='
-  return '!' + base64url
+  return (isLatin1 ? '!' : '!!') + base64url
 }
 
 export function convertSegmentPathToStaticExportFilename(

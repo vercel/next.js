@@ -1,8 +1,9 @@
 {
   "name": "@next/eslint-plugin-next",
-  "version": "15.2.2-canary.5",
+  "version": "16.6.0-canary.42",
   "description": "ESLint plugin for Next.js.",
   "main": "dist/index.js",
+  "types": "dist/index.d.ts",
   "license": "MIT",
   "repository": {
     "url": "vercel/next.js",
@@ -12,13 +13,18 @@
     "dist"
   ],
   "dependencies": {
+    "@eslint-community/eslint-utils": "4.9.1",
     "fast-glob": "3.3.1"
   },
   "devDependencies": {
-    "eslint": "8.56.0"
+    "@types/eslint": "9.6.1",
+    "@types/estree": "1.0.8",
+    "eslint": "9.37.0"
   },
   "scripts": {
-    "build": "swc -d dist src",
-    "prepublishOnly": "cd ../../ && turbo run build"
+    "dev": "pnpm build",
+    "build": "swc -d dist src && pnpm types",
+    "pack-for-isolated-tests": "pnpm pack --out ./packed.tgz",
+    "types": "tsc --project tsconfig.json --skipLibCheck --declaration --emitDeclarationOnly --esModuleInterop --declarationDir dist"
   }
 }

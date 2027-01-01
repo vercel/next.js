@@ -3,26 +3,34 @@ import type { BaseNextRequest } from '../base-http'
 import type { NextRequest } from '../web/exports'
 import { ACTION_HEADER } from '../../client/components/app-router-headers'
 
+export type ServerActionRequestMetadata = {
+  readonly actionId: string | null
+  readonly isURLEncodedAction: boolean
+  readonly isMultipartAction: boolean
+  readonly isFetchAction: boolean
+  readonly isPossibleServerAction: boolean
+}
+
 export function getServerActionRequestMetadata(
-  req: IncomingMessage | BaseNextRequest | NextRequest
-): {
-  actionId: string | null
-  isURLEncodedAction: boolean
-  isMultipartAction: boolean
-  isFetchAction: boolean
-  isServerAction: boolean
-} {
+  req: Pick<
+    IncomingMessage | BaseNextRequest | NextRequest,
+    'headers' | 'method'
+  >
+): ServerActionRequestMetadata {
   let actionId: string | null
   let contentType: string | null
 
   if (req.headers instanceof Headers) {
-    actionId = req.headers.get(ACTION_HEADER.toLowerCase()) ?? null
+    actionId = req.headers.get(ACTION_HEADER) ?? null
     contentType = req.headers.get('content-type')
   } else {
-    actionId = (req.headers[ACTION_HEADER.toLowerCase()] as string) ?? null
+    actionId = (req.headers[ACTION_HEADER] as string) ?? null
     contentType = req.headers['content-type'] ?? null
   }
 
+  // We don't actually support URL encoded actions, and the action handler will bail out if it sees one.
+  // But we still want it to flow through to the action handler, to prevent changes in behavior when a regular
+  // page component tries to handle a POST.
   const isURLEncodedAction = Boolean(
     req.method === 'POST' && contentType === 'application/x-www-form-urlencoded'
   )
@@ -31,11 +39,11 @@ export function getServerActionRequestMetadata(
   )
   const isFetchAction = Boolean(
     actionId !== undefined &&
-      typeof actionId === 'string' &&
-      req.method === 'POST'
+    typeof actionId === 'string' &&
+    req.method === 'POST'
   )
 
-  const isServerAction = Boolean(
+  const isPossibleServerAction = Boolean(
     isFetchAction || isURLEncodedAction || isMultipartAction
   )
 
@@ -44,12 +52,15 @@ export function getServerActionRequestMetadata(
     isURLEncodedAction,
     isMultipartAction,
     isFetchAction,
-    isServerAction,
+    isPossibleServerAction,
   }
 }
 
-export function getIsServerAction(
+export function getIsPossibleServerAction(
   req: IncomingMessage | BaseNextRequest | NextRequest
 ): boolean {
-  return getServerActionRequestMetadata(req).isServerAction
+  if (req.method !== 'POST') {
+    return false
+  }
+  return getServerActionRequestMetadata(req).isPossibleServerAction
 }

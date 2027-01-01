@@ -1,62 +1,47 @@
-import { nextBuild } from 'next-test-utils'
+import { FileRef, nextTestSetup } from 'e2e-utils'
+import { join } from 'path'
 
 describe('worker-restart', () => {
-  it('should properly exhaust all restart attempts and not fail with any worker errors', async () => {
-    const { stdout, stderr } = await nextBuild(
-      __dirname + '/fixtures/timeout',
-      [],
-      {
-        stdout: true,
-        stderr: true,
-      }
-    )
+  describe('retries', () => {
+    const { next } = nextTestSetup({
+      files: __dirname + '/fixtures/retries',
+      skipStart: true,
+    })
 
-    const output = stdout + stderr
-    expect(output).toContain(
-      'Failed to build /bad-page/page: /bad-page (attempt 1 of 3) because it took more than 10 seconds. Retrying again shortly.'
-    )
-    expect(output).toContain(
-      'Failed to build /bad-page/page: /bad-page (attempt 2 of 3) because it took more than 10 seconds. Retrying again shortly.'
-    )
-    expect(output).toContain(
-      'Failed to build /bad-page/page: /bad-page after 3 attempts'
-    )
-    expect(output).not.toContain(
-      'Error: Farm is ended, no more calls can be done to it'
-    )
+    it('should support configurable static generation retries', async () => {
+      const { cliOutput } = await next.build()
+      expect(cliOutput).toContain('This page is bad!')
+      expect(cliOutput).toContain(
+        'Failed to build /page: / (attempt 2 of 3). Retrying again shortly.'
+      )
+      expect(cliOutput).toContain('Failed to build /page: / after 3 attempts.')
+    })
   })
 
-  it('should support configurable static generation retries', async () => {
-    const { stdout, stderr } = await nextBuild(
-      __dirname + '/fixtures/retries',
-      [],
-      {
-        stdout: true,
-        stderr: true,
-      }
-    )
+  describe('with experimental.staticGenerationAdaptive', () => {
+    describe('retries', () => {
+      const { next } = nextTestSetup({
+        // The fixture's own next.config.js is replaced by `nextConfig`.
+        files: { app: new FileRef(join(__dirname, 'fixtures/retries/app')) },
+        skipStart: true,
+        nextConfig: {
+          experimental: {
+            staticGenerationRetryCount: 3,
+            staticGenerationAdaptive: true,
+          },
+        },
+      })
 
-    const output = stdout + stderr
-    expect(output).toContain('This page is bad!')
-    expect(output).toContain(
-      'Failed to build /page: / (attempt 2 of 3). Retrying again shortly.'
-    )
-    expect(output).toContain('Failed to build /page: / after 3 attempts.')
-  })
-
-  it('should fail the build if a worker process is killed', async () => {
-    const { stdout, stderr } = await nextBuild(
-      __dirname + '/fixtures/worker-kill',
-      [],
-      {
-        stdout: true,
-        stderr: true,
-      }
-    )
-
-    const output = stdout + stderr
-    expect(output).toContain(
-      'Next.js build worker exited with code: null and signal: SIGKILL'
-    )
+      it('should support configurable static generation retries', async () => {
+        const { cliOutput } = await next.build()
+        expect(cliOutput).toContain('This page is bad!')
+        expect(cliOutput).toContain(
+          'Failed to build /page: / (attempt 2 of 3). Retrying again shortly.'
+        )
+        expect(cliOutput).toContain(
+          'Failed to build /page: / after 3 attempts.'
+        )
+      })
+    })
   })
 })

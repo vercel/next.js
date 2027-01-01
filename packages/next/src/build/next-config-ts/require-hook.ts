@@ -9,7 +9,7 @@ const extensions = ['.ts', '.cts', '.mts', '.cjs', '.mjs']
 export function registerHook(swcOptions: SWCOptions) {
   // lazy require swc since it loads React before even setting NODE_ENV
   // resulting loading Development React on Production
-  const { transformSync } = require('../swc')
+  const { transformSync } = require('../swc') as typeof import('../swc')
 
   require.extensions['.js'] = function (mod: any, oldFilename) {
     try {
@@ -48,9 +48,16 @@ export function deregisterHook() {
 }
 
 export function requireFromString(code: string, filename: string) {
+  // TODO(as-any): pre-existing cast, not yet reviewed
+  // eslint-disable-next-line @next/internal/no-as-any
   const paths = (Module as any)._nodeModulePaths(dirname(filename))
+  // TODO(as-any): pre-existing cast, not yet reviewed
+  // eslint-disable-next-line @next/internal/no-as-any
   const m = new Module(filename, module.parent!) as any
   m.paths = paths
+  // Without a filename, Node.js resolves relative requires against
+  // process.cwd() instead of dirname(filename).
+  m.filename = filename
   m._compile(code, filename)
   return m.exports
 }

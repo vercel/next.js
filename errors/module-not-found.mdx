@@ -27,6 +27,7 @@ The `swr` module has to be installed using a package manager.
 
 - When using `npm`: `npm install swr`
 - When using `yarn`: `yarn add swr`
+- When using `pnpm`: `pnpm add swr`
 
 ### The module you're trying to import is in a different directory
 
@@ -114,7 +115,7 @@ export default function Home() {
 
 Example of code that would break:
 
-```js filename="lib/redis.js"
+```jsx filename="lib/redis.js"
 import Redis from 'ioredis'
 
 // Modules that hold Node.js-only code can't also export React components

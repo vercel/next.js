@@ -14,6 +14,8 @@ const babel = (code) =>
       name: 'tests',
       isDev: false,
     },
+    // TODO(as-any): pre-existing cast, not yet reviewed
+    // eslint-disable-next-line @next/internal/no-as-any
   } as any).code
 
 describe('babel plugin (next-page-config)', () => {
@@ -27,36 +29,5 @@ describe('babel plugin (next-page-config)', () => {
     const output = babel('export const config = {} as PageConfig;')
 
     expect(output).toMatch('export const config={};')
-  })
-
-  test('amp enabled', () => {
-    jest.spyOn(Date, 'now').mockReturnValue(1234)
-    const output = babel(`
-      export const config = { amp: true }
-
-      function About(props) {
-        return <h3>My AMP About Page!</h3>
-      }
-      
-      export default About`)
-
-    expect(output).toMatch(
-      'const __NEXT_DROP_CLIENT_FILE__="__NEXT_DROP_CLIENT_FILE__ 1234";'
-    )
-  })
-
-  test('amp hybrid enabled', () => {
-    const output = babel(`
-      export const config = { amp: 'hybrid' }
-
-      function About(props) {
-        return <h3>My AMP About Page!</h3>
-      }
-      
-      export default About`)
-
-    expect(output).toMatch(
-      "export const config={amp:'hybrid'};function About(props){return<h3>My AMP About Page!</h3>;}export default About;"
-    )
   })
 })

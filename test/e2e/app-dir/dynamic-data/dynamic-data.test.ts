@@ -1,17 +1,11 @@
 import { nextTestSetup } from 'e2e-utils'
-import { assertHasRedbox, getRedboxHeader } from 'next-test-utils'
 
 process.env.__TEST_SENTINEL = 'at buildtime'
 
 describe('dynamic-data', () => {
-  const { next, isNextDev, skipped } = nextTestSetup({
+  const { next, isNextDev } = nextTestSetup({
     files: __dirname + '/fixtures/main',
-    skipDeployment: true,
   })
-
-  if (skipped) {
-    return
-  }
 
   it('should render the dynamic apis dynamically when used in a top-level scope', async () => {
     const $ = await next.render$(
@@ -28,7 +22,7 @@ describe('dynamic-data', () => {
       // in dev we expect the entire page to be rendered at runtime
       expect($('#layout').text()).toBe('at runtime')
       expect($('#page').text()).toBe('at runtime')
-    } else if (process.env.__NEXT_EXPERIMENTAL_PPR) {
+    } else if (process.env.__NEXT_CACHE_COMPONENTS) {
       // in PPR we expect the shell to be rendered at build and the page to be rendered at runtime
       expect($('#layout').text()).toBe('at buildtime')
       expect($('#page').text()).toBe('at runtime')
@@ -58,7 +52,7 @@ describe('dynamic-data', () => {
       // in dev we expect the entire page to be rendered at runtime
       expect($('#layout').text()).toBe('at runtime')
       expect($('#page').text()).toBe('at runtime')
-    } else if (process.env.__NEXT_EXPERIMENTAL_PPR) {
+    } else if (process.env.__NEXT_CACHE_COMPONENTS) {
       // @TODO this should actually be build but there is a bug in how we do segment level dynamic in PPR at the moment
       // see note in create-component-tree
       expect($('#layout').text()).toBe('at runtime')
@@ -89,7 +83,7 @@ describe('dynamic-data', () => {
       // in dev we expect the entire page to be rendered at runtime
       expect($('#layout').text()).toBe('at runtime')
       expect($('#page').text()).toBe('at runtime')
-    } else if (process.env.__NEXT_EXPERIMENTAL_PPR) {
+    } else if (process.env.__NEXT_CACHE_COMPONENTS) {
       // in PPR we expect the shell to be rendered at build and the page to be rendered at runtime
       expect($('#layout').text()).toBe('at buildtime')
       expect($('#page').text()).toBe('at buildtime')
@@ -125,7 +119,7 @@ describe('dynamic-data', () => {
       expect($('#page').text()).toBe('at runtime')
       // we don't assert the state of the fallback because it can depend on the timing
       // of when streaming starts and how fast the client references resolve
-    } else if (process.env.__NEXT_EXPERIMENTAL_PPR) {
+    } else if (process.env.__NEXT_CACHE_COMPONENTS) {
       // in PPR we expect the shell to be rendered at build and the page to be rendered at runtime
       expect($('#layout').text()).toBe('at buildtime')
       expect($('#page').text()).toBe('at runtime')
@@ -177,40 +171,76 @@ describe('dynamic-data with dynamic = "error"', () => {
     it('displays redbox when `dynamic = "error"` and dynamic data is read in dev', async () => {
       let browser = await next.browser('/cookies?foo=foosearch')
       try {
-        await assertHasRedbox(browser)
-        expect(await getRedboxHeader(browser)).toMatch(
-          'Error: Route /cookies with `dynamic = "error"` couldn\'t be rendered statically because it used `cookies`'
-        )
+        await expect(browser).toDisplayRedbox(`
+         {
+           "description": "Route /cookies with \`dynamic = "error"\` couldn't be rendered statically because it used \`cookies()\`. See more info here: https://nextjs.org/docs/app/building-your-application/rendering/static-and-dynamic#dynamic-rendering",
+           "environmentLabel": "Server",
+           "label": "Runtime Error",
+           "source": "app/cookies/page.js (14:24) @ Page
+         > 14 |         {(await cookies()).getAll().map((cookie) => {
+              |                        ^",
+           "stack": [
+             "Page app/cookies/page.js (14:24)",
+           ],
+         }
+        `)
       } finally {
         await browser.close()
       }
 
       browser = await next.browser('/connection')
       try {
-        await assertHasRedbox(browser)
-        expect(await getRedboxHeader(browser)).toMatch(
-          'Error: Route /connection with `dynamic = "error"` couldn\'t be rendered statically because it used `connection`'
-        )
+        await expect(browser).toDisplayRedbox(`
+         {
+           "description": "Route /connection with \`dynamic = "error"\` couldn't be rendered statically because it used \`connection()\`. See more info here: https://nextjs.org/docs/app/building-your-application/rendering/static-and-dynamic#dynamic-rendering",
+           "environmentLabel": "Server",
+           "label": "Runtime Error",
+           "source": "app/connection/page.js (6:19) @ Page
+         > 6 |   await connection()
+             |                   ^",
+           "stack": [
+             "Page app/connection/page.js (6:19)",
+           ],
+         }
+        `)
       } finally {
         await browser.close()
       }
 
       browser = await next.browser('/headers?foo=foosearch')
       try {
-        await assertHasRedbox(browser)
-        expect(await getRedboxHeader(browser)).toMatch(
-          'Error: Route /headers with `dynamic = "error"` couldn\'t be rendered statically because it used `headers`'
-        )
+        await expect(browser).toDisplayRedbox(`
+         {
+           "description": "Route /headers with \`dynamic = "error"\` couldn't be rendered statically because it used \`headers()\`. See more info here: https://nextjs.org/docs/app/building-your-application/rendering/static-and-dynamic#dynamic-rendering",
+           "environmentLabel": "Server",
+           "label": "Runtime Error",
+           "source": "app/headers/page.js (14:35) @ Page
+         > 14 |         {Array.from((await headers()).entries()).map(([key, value]) => {
+              |                                   ^",
+           "stack": [
+             "Page app/headers/page.js (14:35)",
+           ],
+         }
+        `)
       } finally {
         await browser.close()
       }
 
       browser = await next.browser('/search?foo=foosearch')
       try {
-        await assertHasRedbox(browser)
-        expect(await getRedboxHeader(browser)).toMatch(
-          'Error: Route /search with `dynamic = "error"` couldn\'t be rendered statically because it used `searchParams.then`'
-        )
+        await expect(browser).toDisplayRedbox(`
+         {
+           "description": "Route /search with \`dynamic = "error"\` couldn't be rendered statically because it used \`searchParams.then\`. See more info here: https://nextjs.org/docs/app/building-your-application/rendering/static-and-dynamic#dynamic-rendering",
+           "environmentLabel": "Server",
+           "label": "Runtime Error",
+           "source": "app/search/page.js (12:31) @ Page
+         > 12 |         {Object.entries(await searchParams).map(([key, value]) => {
+              |                               ^",
+           "stack": [
+             "Page app/search/page.js (12:31)",
+           ],
+         }
+        `)
       } finally {
         await browser.close()
       }
@@ -224,13 +254,13 @@ describe('dynamic-data with dynamic = "error"', () => {
       }
       // Error: Page with `dynamic = "error"` couldn't be rendered statically because it used `headers`
       expect(next.cliOutput).toMatch(
-        'Error: Route /cookies with `dynamic = "error"` couldn\'t be rendered statically because it used `cookies`'
+        'Error: Route /cookies with `dynamic = "error"` couldn\'t be rendered statically because it used `cookies()`'
       )
       expect(next.cliOutput).toMatch(
-        'Error: Route /connection with `dynamic = "error"` couldn\'t be rendered statically because it used `connection`'
+        'Error: Route /connection with `dynamic = "error"` couldn\'t be rendered statically because it used `connection()`'
       )
       expect(next.cliOutput).toMatch(
-        'Error: Route /headers with `dynamic = "error"` couldn\'t be rendered statically because it used `headers`'
+        'Error: Route /headers with `dynamic = "error"` couldn\'t be rendered statically because it used `headers()`'
       )
       expect(next.cliOutput).toMatch(
         'Error: Route /search with `dynamic = "error"` couldn\'t be rendered statically because it used `await searchParams`, `searchParams.then`, or similar'
@@ -246,10 +276,12 @@ describe('dynamic-data with dynamic = "error"', () => {
 })
 
 describe('dynamic-data inside cache scope', () => {
-  const { next, isNextDev, isNextDeploy, skipped } = nextTestSetup({
-    files: __dirname + '/fixtures/cache-scoped',
-    skipStart: true,
-  })
+  const { isTurbopack, next, isNextDev, isNextDeploy, skipped } = nextTestSetup(
+    {
+      files: __dirname + '/fixtures/cache-scoped',
+      skipStart: true,
+    }
+  )
 
   if (skipped) {
     return
@@ -268,30 +300,63 @@ describe('dynamic-data inside cache scope', () => {
     it('displays redbox when accessing dynamic data inside a cache scope', async () => {
       let browser = await next.browser('/cookies')
       try {
-        await assertHasRedbox(browser)
-        expect(await getRedboxHeader(browser)).toMatch(
-          'Error: Route /cookies used "cookies" inside a function cached with "unstable_cache(...)".'
-        )
+        await expect(browser).toDisplayRedbox(`
+         {
+           "description": "Route "/cookies": \`cookies()\` can't be read inside \`unstable_cache()\`. Read it outside the cached function and pass what you need as an argument.
+         Learn more: https://nextjs.org/docs/app/api-reference/functions/unstable_cache",
+           "environmentLabel": "Server",
+           "label": "Runtime Error",
+           "source": "app/cookies/page.js (4:40) @ ${isTurbopack ? '<anonymous>' : 'eval'}
+         > 4 | const cookies = cache(() => nextCookies())
+             |                                        ^",
+           "stack": [
+             "${isTurbopack ? '<anonymous>' : 'eval'} app/cookies/page.js (4:40)",
+             "Page app/cookies/page.js (15:11)",
+           ],
+         }
+        `)
       } finally {
         await browser.close()
       }
 
       browser = await next.browser('/connection')
       try {
-        await assertHasRedbox(browser)
-        expect(await getRedboxHeader(browser)).toMatch(
-          'Error: Route /connection used "connection" inside a function cached with "unstable_cache(...)".'
-        )
+        await expect(browser).toDisplayRedbox(`
+         {
+           "description": "Route "/connection": \`connection()\` can't be called inside \`unstable_cache()\` because cached functions may run during prerendering, without an incoming request. Call it outside the cached function.
+         Learn more: https://nextjs.org/docs/app/api-reference/functions/unstable_cache",
+           "environmentLabel": "Server",
+           "label": "Runtime Error",
+           "source": "app/connection/page.js (4:54) @ ${isTurbopack ? '<anonymous>' : 'eval'}
+         > 4 | const cachedConnection = cache(async () => connection())
+             |                                                      ^",
+           "stack": [
+             "${isTurbopack ? '<anonymous>' : 'eval'} app/connection/page.js (4:54)",
+             "Page app/connection/page.js (7:3)",
+           ],
+         }
+        `)
       } finally {
         await browser.close()
       }
 
       browser = await next.browser('/headers')
       try {
-        await assertHasRedbox(browser)
-        expect(await getRedboxHeader(browser)).toMatch(
-          'Error: Route /headers used "headers" inside a function cached with "unstable_cache(...)".'
-        )
+        await expect(browser).toDisplayRedbox(`
+         {
+           "description": "Route "/headers": \`headers()\` can't be read inside \`unstable_cache()\`. Read it outside the cached function and pass what you need as an argument.
+         Learn more: https://nextjs.org/docs/app/api-reference/functions/unstable_cache",
+           "environmentLabel": "Server",
+           "label": "Runtime Error",
+           "source": "app/headers/page.js (4:40) @ ${isTurbopack ? '<anonymous>' : 'eval'}
+         > 4 | const headers = cache(() => nextHeaders())
+             |                                        ^",
+           "stack": [
+             "${isTurbopack ? '<anonymous>' : 'eval'} app/headers/page.js (4:40)",
+             "Page app/headers/page.js (15:21)",
+           ],
+         }
+        `)
       } finally {
         await browser.close()
       }
@@ -304,13 +369,13 @@ describe('dynamic-data inside cache scope', () => {
         // We expect this to fail
       }
       expect(next.cliOutput).toMatch(
-        'Error: Route /cookies used "cookies" inside a function cached with "unstable_cache(...)".'
+        'Error: Route "/cookies": `cookies()` can\'t be read inside `unstable_cache()`. Read it outside the cached function and pass what you need as an argument.'
       )
       expect(next.cliOutput).toMatch(
-        'Error: Route /connection used "connection" inside a function cached with "unstable_cache(...)".'
+        'Error: Route "/connection": `connection()` can\'t be called inside `unstable_cache()` because cached functions may run during prerendering, without an incoming request. Call it outside the cached function.'
       )
       expect(next.cliOutput).toMatch(
-        'Error: Route /headers used "headers" inside a function cached with "unstable_cache(...)".'
+        'Error: Route "/headers": `headers()` can\'t be read inside `unstable_cache()`. Read it outside the cached function and pass what you need as an argument.'
       )
     })
   }

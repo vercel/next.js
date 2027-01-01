@@ -1,21 +1,29 @@
-use anyhow::{bail, Result};
-use turbo_rcstr::RcStr;
-use turbo_tasks::{ResolvedVc, Value, Vc};
-use turbopack::{transition::Transition, ModuleAssetContext};
+use anyhow::{Result, bail};
+use turbo_tasks::{ResolvedVc, Vc};
+use turbo_tasks_fs::FileSystemPath;
+use turbopack::{ModuleAssetContext, transition::Transition};
 use turbopack_core::{
     context::ProcessResult,
     file_source::FileSource,
-    reference_type::{EcmaScriptModulesReferenceSubType, EntryReferenceSubType, ReferenceType},
+    reference_type::{EntryReferenceSubType, ReferenceType},
     source::Source,
 };
 use turbopack_ecmascript::chunk::EcmascriptChunkPlaceable;
 
-use crate::next_client_reference::ecmascript_client_reference::ecmascript_client_reference_module::EcmascriptClientReferenceModule;
+use crate::{
+    next_client_reference::ecmascript_client_reference::ecmascript_client_reference_module::EcmascriptClientReferenceModule,
+    next_shared::resolve::client_esm_counterpart,
+};
 
 #[turbo_tasks::value(shared)]
 pub struct NextEcmascriptClientReferenceTransition {
     client_transition: ResolvedVc<Box<dyn Transition>>,
     ssr_transition: ResolvedVc<Box<dyn Transition>>,
+    /// See [`EcmascriptClientReferenceModule::new`].
+    rsc_chunk_group: bool,
+    /// Pre-joined `dist` directory of the verified `next` package root, so third-party packages
+    /// with a similar suffix (e.g. `my-next/dist/...`) are never rewritten.
+    next_package_dist: FileSystemPath,
 }
 
 #[turbo_tasks::value_impl]
@@ -24,63 +32,52 @@ impl NextEcmascriptClientReferenceTransition {
     pub fn new(
         client_transition: ResolvedVc<Box<dyn Transition>>,
         ssr_transition: ResolvedVc<Box<dyn Transition>>,
-    ) -> Vc<Self> {
-        NextEcmascriptClientReferenceTransition {
+        rsc_chunk_group: bool,
+        next_package: FileSystemPath,
+    ) -> Result<Vc<Self>> {
+        Ok(NextEcmascriptClientReferenceTransition {
             client_transition,
             ssr_transition,
+            rsc_chunk_group,
+            next_package_dist: next_package.join("dist")?,
         }
-        .cell()
+        .cell())
     }
 }
 
 #[turbo_tasks::value_impl]
 impl Transition for NextEcmascriptClientReferenceTransition {
     #[turbo_tasks::function]
-    fn process_layer(self: Vc<Self>, layer: Vc<RcStr>) -> Vc<RcStr> {
-        layer
-    }
-
-    #[turbo_tasks::function]
     async fn process(
         self: Vc<Self>,
         source: Vc<Box<dyn Source>>,
         module_asset_context: Vc<ModuleAssetContext>,
-        reference_type: Value<ReferenceType>,
+        // The import part this resolution asked for is deliberately ignored: every part of the
+        // same client component maps to one client reference module, so that turbo-tasks interns
+        // it (and its generated proxy) once instead of once per part.
+        _reference_type: ReferenceType,
     ) -> Result<Vc<ProcessResult>> {
-        let part = match &*reference_type {
-            ReferenceType::EcmaScriptModules(EcmaScriptModulesReferenceSubType::ImportPart(
-                part,
-            )) => Some(part),
-            _ => None,
-        };
-
         let module_asset_context = self.process_context(module_asset_context);
 
         let this = self.await?;
 
-        let ident = match part {
-            Some(part) => source.ident().with_part(part.clone()),
-            None => source.ident(),
-        };
+        let ident = source.ident();
         let ident_ref = ident.await?;
-        let ident_path = ident_ref.path.await?;
-        let client_source = if ident_path.path.contains("next/dist/esm/") {
-            let path = ident_ref.path.root().join(
-                ident_path
-                    .path
-                    .replace("next/dist/esm/", "next/dist/")
-                    .into(),
-            );
-            Vc::upcast(FileSource::new_with_query(path, *ident_ref.query))
+        let client_source = if let Some(path) =
+            client_esm_counterpart(&this.next_package_dist, &ident_ref.path).await?
+        {
+            Vc::upcast(FileSource::new_with_query_and_fragment(
+                path,
+                ident_ref.query.clone(),
+                ident_ref.fragment.clone(),
+            ))
         } else {
             source
         };
         let client_module = this.client_transition.process(
             client_source,
             module_asset_context,
-            Value::new(ReferenceType::Entry(
-                EntryReferenceSubType::AppClientComponent,
-            )),
+            ReferenceType::Entry(EntryReferenceSubType::default()),
         );
         let ProcessResult::Module(client_module) = *client_module.await? else {
             return Ok(ProcessResult::Ignore.cell());
@@ -89,9 +86,7 @@ impl Transition for NextEcmascriptClientReferenceTransition {
         let ssr_module = this.ssr_transition.process(
             source,
             module_asset_context,
-            Value::new(ReferenceType::Entry(
-                EntryReferenceSubType::AppClientComponent,
-            )),
+            ReferenceType::Entry(EntryReferenceSubType::default()),
         );
 
         let ProcessResult::Module(ssr_module) = *ssr_module.await? else {
@@ -118,7 +113,7 @@ impl Transition for NextEcmascriptClientReferenceTransition {
             *module_asset_context.compile_time_info,
             *module_asset_context.module_options_context,
             *module_asset_context.resolve_options_context,
-            *module_asset_context.layer,
+            module_asset_context.layer.clone(),
         );
 
         Ok(ProcessResult::Module(ResolvedVc::upcast(
@@ -127,6 +122,7 @@ impl Transition for NextEcmascriptClientReferenceTransition {
                 Vc::upcast(server_context),
                 *client_module,
                 *ssr_module,
+                this.rsc_chunk_group,
             )
             .to_resolved()
             .await?,

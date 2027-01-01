@@ -1,42 +1,59 @@
 use anyhow::Result;
-use serde::{Deserialize, Serialize};
-use swc_core::ecma::{
-    ast::Stmt,
-    visit::{AstParentKind, VisitMut},
+use bincode::{Decode, Encode};
+use swc_core::{
+    common::SyntaxContext,
+    ecma::{
+        ast::{
+            BlockStmt, CallExpr, Expr, FunctionBody, Lit, MemberExpr, ModuleDecl, ModuleItem, Pat,
+            Program, Prop, SimpleAssignTarget, Stmt, Str, SwitchCase,
+        },
+        visit::AstParentKind,
+    },
 };
 use turbo_rcstr::RcStr;
-use turbo_tasks::{debug::ValueDebugFormat, trace::TraceRawVcs, NonLocalValue, ResolvedVc, Vc};
-use turbopack_core::{
-    chunk::ChunkingContext, module_graph::ModuleGraph, reference::ModuleReference,
-};
+use turbo_tasks::{NonLocalValue, ResolvedVc, Vc, debug::ValueDebugFormat};
+use turbopack_core::{chunk::ChunkingContext, reference::ModuleReference};
 
-use crate::references::{
-    amd::AmdDefineWithDependenciesCodeGen,
-    cjs::{
-        CjsRequireAssetReferenceCodeGen, CjsRequireCacheAccess,
-        CjsRequireResolveAssetReferenceCodeGen,
+use crate::{
+    ScopeHoistingContext,
+    ast_path_trie::{AstPathId, AstPathTrie, AstPathTrieBuilder},
+    chunk::{EcmascriptChunkPlaceable, EcmascriptExports},
+    references::{
+        amd::AmdDefineWithDependenciesCodeGen,
+        cjs::{
+            CjsExportsDropCodeGen, CjsRequireAssetReferenceCodeGen,
+            CjsRequireResolveAssetReferenceCodeGen,
+        },
+        constant_condition::ConstantConditionCodeGen,
+        constant_value::ConstantValueCodeGen,
+        dynamic_expression::DynamicExpression,
+        emit_collect::CollectReferenceCodeGen,
+        esm::{
+            EsmBindings, EsmModuleItem, ImportMetaBinding, ImportMetaRef,
+            dynamic::EsmAsyncAssetReferenceCodeGen, module_id::EsmModuleIdAssetReferenceCodeGen,
+            url::UrlAssetReferenceCodeGen,
+        },
+        exports_info::{ExportsInfoBinding, ExportsInfoRef},
+        hot_module::ModuleHotReferenceCodeGen,
+        ident::IdentReplacement,
+        member::MemberReplacement,
+        removal::RemovalCodeGen,
+        require_context::RequireContextAssetReferenceCodeGen,
+        service_worker::ServiceWorkerAssetReferenceCodeGen,
+        worker::{WorkerAssetReferenceCodeGen, WorkerGlobalsReplacementCodeGen},
     },
-    constant_condition::ConstantConditionCodeGen,
-    constant_value::ConstantValueCodeGen,
-    dynamic_expression::DynamicExpression,
-    esm::{
-        dynamic::EsmAsyncAssetReferenceCodeGen, module_id::EsmModuleIdAssetReferenceCodeGen,
-        url::UrlAssetReferenceCodeGen, EsmBinding, EsmModuleItem, ImportMetaBinding, ImportMetaRef,
-    },
-    ident::IdentReplacement,
-    member::MemberReplacement,
-    require_context::RequireContextAssetReferenceCodeGen,
-    unreachable::Unreachable,
-    worker::WorkerAssetReferenceCodeGen,
-    AstPath,
+    swc_comments::MutableComments,
 };
 
 #[derive(Default)]
 pub struct CodeGeneration {
     /// ast nodes matching the span will be visitor by the visitor
-    pub visitors: Vec<(Vec<AstParentKind>, Box<dyn VisitorFactory>)>,
+    pub visitors: Vec<(AstPathId, Box<dyn AstModifier>)>,
     pub hoisted_stmts: Vec<CodeGenerationHoistedStmt>,
     pub early_hoisted_stmts: Vec<CodeGenerationHoistedStmt>,
+    pub late_stmts: Vec<CodeGenerationHoistedStmt>,
+    pub early_late_stmts: Vec<CodeGenerationHoistedStmt>,
+    pub comments: Option<MutableComments>,
 }
 
 impl CodeGeneration {
@@ -47,25 +64,41 @@ impl CodeGeneration {
     }
 
     pub fn new(
-        visitors: Vec<(Vec<AstParentKind>, Box<dyn VisitorFactory>)>,
+        visitors: Vec<(AstPathId, Box<dyn AstModifier>)>,
         hoisted_stmts: Vec<CodeGenerationHoistedStmt>,
         early_hoisted_stmts: Vec<CodeGenerationHoistedStmt>,
+        late_stmts: Vec<CodeGenerationHoistedStmt>,
+        early_late_stmts: Vec<CodeGenerationHoistedStmt>,
     ) -> Self {
         CodeGeneration {
             visitors,
             hoisted_stmts,
             early_hoisted_stmts,
+            late_stmts,
+            early_late_stmts,
+            ..Default::default()
         }
     }
 
-    pub fn visitors(visitors: Vec<(Vec<AstParentKind>, Box<dyn VisitorFactory>)>) -> Self {
+    pub fn visitors_with_comments(
+        visitors: Vec<(AstPathId, Box<dyn AstModifier>)>,
+        comments: MutableComments,
+    ) -> Self {
+        CodeGeneration {
+            visitors,
+            comments: Some(comments),
+            ..Default::default()
+        }
+    }
+
+    pub fn visitors(visitors: Vec<(AstPathId, Box<dyn AstModifier>)>) -> Self {
         CodeGeneration {
             visitors,
             ..Default::default()
         }
     }
 
-    pub fn hoisted_stmt(key: RcStr, stmt: Stmt) -> Self {
+    pub fn hoisted_stmt(key: impl Into<HoistedStmtKey>, stmt: Stmt) -> Self {
         CodeGeneration {
             hoisted_stmts: vec![CodeGenerationHoistedStmt::new(key, stmt)],
             ..Default::default()
@@ -80,37 +113,135 @@ impl CodeGeneration {
     }
 }
 
+/// Identifies a hoisted statement, and what happens when a later statement has the same key.
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub enum HoistedStmtKey {
+    /// A fixed name, unique by construction (`__turbopack_esm__`, `import.meta`, …).
+    ///
+    /// A later statement with the same key is the same statement again, so it is dropped and the
+    /// first one is kept.
+    Deduplicated(RcStr),
+    /// The `const` (or, in older environments, `var`) declarations that read one imported
+    /// namespace.
+    ///
+    /// A later statement with the same key is merged into the first one: one source import is split
+    /// into a separate reference per named export, so several statements legitimately declare
+    /// different bindings against the same namespace.
+    ///
+    /// The namespace identifier is derived from the target module's chunk item id, so it names an
+    /// actual dependency and is shared by exactly the declarations that should merge.
+    MergedValueBindings {
+        namespace_ident: RcStr,
+        ctxt: Option<SyntaxContext>,
+    },
+}
+
+impl HoistedStmtKey {
+    /// Whether a later statement sharing this key is merged into the one already emitted, rather
+    /// than dropped.
+    pub fn is_mergeable(&self) -> bool {
+        match self {
+            HoistedStmtKey::Deduplicated(_) => false,
+            HoistedStmtKey::MergedValueBindings { .. } => true,
+        }
+    }
+}
+
+impl From<RcStr> for HoistedStmtKey {
+    fn from(name: RcStr) -> Self {
+        HoistedStmtKey::Deduplicated(name)
+    }
+}
+
 #[derive(Clone)]
 pub struct CodeGenerationHoistedStmt {
-    pub key: RcStr,
+    pub key: HoistedStmtKey,
     pub stmt: Stmt,
 }
 
 impl CodeGenerationHoistedStmt {
-    pub fn new(key: RcStr, stmt: Stmt) -> Self {
-        CodeGenerationHoistedStmt { key, stmt }
+    pub fn new(key: impl Into<HoistedStmtKey>, stmt: Stmt) -> Self {
+        CodeGenerationHoistedStmt {
+            key: key.into(),
+            stmt,
+        }
     }
 }
 
-pub trait VisitorFactory: Send + Sync {
-    fn create<'a>(&'a self) -> Box<dyn VisitMut + Send + Sync + 'a>;
+macro_rules! method {
+    ($name:ident, $T:ty) => {
+        fn $name(&self, _node: &mut $T) {}
+    };
 }
 
-#[derive(PartialEq, Eq, Serialize, Deserialize, TraceRawVcs, ValueDebugFormat, NonLocalValue)]
+pub trait AstModifier: Send + Sync {
+    method!(visit_mut_prop, Prop);
+    method!(visit_mut_simple_assign_target, SimpleAssignTarget);
+    method!(visit_mut_expr, Expr);
+    method!(visit_mut_member_expr, MemberExpr);
+    method!(visit_mut_pat, Pat);
+    method!(visit_mut_stmt, Stmt);
+    method!(visit_mut_module_decl, ModuleDecl);
+    method!(visit_mut_module_item, ModuleItem);
+    method!(visit_mut_call_expr, CallExpr);
+    method!(visit_mut_lit, Lit);
+    method!(visit_mut_str, Str);
+    method!(visit_mut_block_stmt, BlockStmt);
+    method!(visit_mut_function_body, FunctionBody);
+    method!(visit_mut_switch_case, SwitchCase);
+    method!(visit_mut_program, Program);
+}
+
+pub trait ModifiableAst {
+    fn modify(&mut self, modifier: &dyn AstModifier);
+}
+
+macro_rules! impl_modify {
+    ($visit_mut_name:ident, $T:ty) => {
+        impl ModifiableAst for $T {
+            fn modify(&mut self, modifier: &dyn AstModifier) {
+                modifier.$visit_mut_name(self)
+            }
+        }
+    };
+}
+
+impl_modify!(visit_mut_prop, Prop);
+impl_modify!(visit_mut_simple_assign_target, SimpleAssignTarget);
+impl_modify!(visit_mut_expr, Expr);
+impl_modify!(visit_mut_member_expr, MemberExpr);
+impl_modify!(visit_mut_pat, Pat);
+impl_modify!(visit_mut_stmt, Stmt);
+impl_modify!(visit_mut_module_decl, ModuleDecl);
+impl_modify!(visit_mut_module_item, ModuleItem);
+impl_modify!(visit_mut_call_expr, CallExpr);
+impl_modify!(visit_mut_lit, Lit);
+impl_modify!(visit_mut_str, Str);
+impl_modify!(visit_mut_block_stmt, BlockStmt);
+impl_modify!(visit_mut_function_body, FunctionBody);
+impl_modify!(visit_mut_switch_case, SwitchCase);
+impl_modify!(visit_mut_program, Program);
+
+#[derive(PartialEq, Eq, ValueDebugFormat, NonLocalValue, Hash, Debug, Encode, Decode)]
 pub enum CodeGen {
-    // AMD occurs very rarely and makes the enum much bigger
+    // Variants larger than 24 bytes are boxed so they don't inflate every `CodeGen`. Each of
+    // them is rare (AMD, `module.hot`, CJS `exports` dropping, `import.meta` bindings,
+    // compile-time constants), while modules carry many small removals and module items.
     AmdDefineWithDependenciesCodeGen(Box<AmdDefineWithDependenciesCodeGen>),
-    CjsRequireCacheAccess(CjsRequireCacheAccess),
+    CollectReferenceCodeGen(CollectReferenceCodeGen),
     ConstantConditionCodeGen(ConstantConditionCodeGen),
-    ConstantValueCodeGen(ConstantValueCodeGen),
+    ConstantValueCodeGen(Box<ConstantValueCodeGen>),
     DynamicExpression(DynamicExpression),
-    EsmBinding(EsmBinding),
+    EsmBindings(EsmBindings),
     EsmModuleItem(EsmModuleItem),
+    ExportsInfoBinding(ExportsInfoBinding),
+    ExportsInfoRef(ExportsInfoRef),
+    CjsExportsDropCodeGen(Box<CjsExportsDropCodeGen>),
     IdentReplacement(IdentReplacement),
-    ImportMetaBinding(ImportMetaBinding),
+    ImportMetaBinding(Box<ImportMetaBinding>),
     ImportMetaRef(ImportMetaRef),
     MemberReplacement(MemberReplacement),
-    Unreachable(Unreachable),
+    RemovalCodeGen(RemovalCodeGen),
     CjsRequireAssetReferenceCodeGen(CjsRequireAssetReferenceCodeGen),
     CjsRequireResolveAssetReferenceCodeGen(CjsRequireResolveAssetReferenceCodeGen),
     EsmAsyncAssetReferenceCodeGen(EsmAsyncAssetReferenceCodeGen),
@@ -118,58 +249,98 @@ pub enum CodeGen {
     RequireContextAssetReferenceCodeGen(RequireContextAssetReferenceCodeGen),
     UrlAssetReferenceCodeGen(UrlAssetReferenceCodeGen),
     WorkerAssetReferenceCodeGen(WorkerAssetReferenceCodeGen),
+    ServiceWorkerAssetReferenceCodeGen(ServiceWorkerAssetReferenceCodeGen),
+    ModuleHotReferenceCodeGen(Box<ModuleHotReferenceCodeGen>),
+    WorkerGlobalsReplacementCodeGen(WorkerGlobalsReplacementCodeGen),
 }
 
 impl CodeGen {
     pub async fn code_generation(
         &self,
-        g: Vc<ModuleGraph>,
+        trie: &AstPathTrie,
         ctx: Vc<Box<dyn ChunkingContext>>,
+        scope_hoisting_context: ScopeHoistingContext<'_>,
+        module: ResolvedVc<Box<dyn EcmascriptChunkPlaceable>>,
+        exports: ResolvedVc<EcmascriptExports>,
     ) -> Result<CodeGeneration> {
         match self {
-            Self::AmdDefineWithDependenciesCodeGen(v) => v.code_generation(g, ctx).await,
-            Self::CjsRequireCacheAccess(v) => v.code_generation(g, ctx).await,
-            Self::ConstantConditionCodeGen(v) => v.code_generation(g, ctx).await,
-            Self::ConstantValueCodeGen(v) => v.code_generation(g, ctx).await,
-            Self::DynamicExpression(v) => v.code_generation(g, ctx).await,
-            Self::EsmBinding(v) => v.code_generation(g, ctx).await,
-            Self::EsmModuleItem(v) => v.code_generation(g, ctx).await,
-            Self::IdentReplacement(v) => v.code_generation(g, ctx).await,
-            Self::ImportMetaBinding(v) => v.code_generation(g, ctx).await,
-            Self::ImportMetaRef(v) => v.code_generation(g, ctx).await,
-            Self::MemberReplacement(v) => v.code_generation(g, ctx).await,
-            Self::Unreachable(v) => v.code_generation(g, ctx).await,
-            Self::CjsRequireAssetReferenceCodeGen(v) => v.code_generation(g, ctx).await,
-            Self::CjsRequireResolveAssetReferenceCodeGen(v) => v.code_generation(g, ctx).await,
-            Self::EsmAsyncAssetReferenceCodeGen(v) => v.code_generation(g, ctx).await,
-            Self::EsmModuleIdAssetReferenceCodeGen(v) => v.code_generation(g, ctx).await,
-            Self::RequireContextAssetReferenceCodeGen(v) => v.code_generation(g, ctx).await,
-            Self::UrlAssetReferenceCodeGen(v) => v.code_generation(g, ctx).await,
-            Self::WorkerAssetReferenceCodeGen(v) => v.code_generation(g, ctx).await,
+            Self::AmdDefineWithDependenciesCodeGen(v) => v.code_generation(trie, ctx).await,
+            Self::ConstantConditionCodeGen(v) => v.code_generation(trie, ctx).await,
+            Self::CollectReferenceCodeGen(v) => v.code_generation(trie, ctx).await,
+            Self::ConstantValueCodeGen(v) => v.code_generation(trie, ctx).await,
+            Self::DynamicExpression(v) => v.code_generation(trie, ctx).await,
+            Self::EsmBindings(v) => {
+                v.code_generation(trie, ctx, scope_hoisting_context, module)
+                    .await
+            }
+            Self::EsmModuleItem(v) => v.code_generation(trie, ctx).await,
+            Self::ExportsInfoBinding(v) => v.code_generation(trie, ctx, module, exports).await,
+            Self::ExportsInfoRef(v) => v.code_generation(trie, ctx).await,
+            Self::CjsExportsDropCodeGen(v) => v.code_generation(trie, ctx, module, exports).await,
+            Self::IdentReplacement(v) => v.code_generation(trie, ctx).await,
+            Self::ImportMetaBinding(v) => v.code_generation(trie, ctx).await,
+            Self::ImportMetaRef(v) => v.code_generation(trie, ctx).await,
+            Self::MemberReplacement(v) => v.code_generation(trie, ctx).await,
+            Self::RemovalCodeGen(v) => v.code_generation(trie, ctx).await,
+            Self::CjsRequireAssetReferenceCodeGen(v) => v.code_generation(trie, ctx).await,
+            Self::CjsRequireResolveAssetReferenceCodeGen(v) => v.code_generation(trie, ctx).await,
+            Self::EsmAsyncAssetReferenceCodeGen(v) => v.code_generation(trie, ctx).await,
+            Self::EsmModuleIdAssetReferenceCodeGen(v) => v.code_generation(trie, ctx).await,
+            Self::RequireContextAssetReferenceCodeGen(v) => v.code_generation(trie, ctx).await,
+            Self::UrlAssetReferenceCodeGen(v) => v.code_generation(trie, ctx).await,
+            Self::WorkerAssetReferenceCodeGen(v) => v.code_generation(trie, ctx).await,
+            Self::ServiceWorkerAssetReferenceCodeGen(v) => v.code_generation(trie, ctx).await,
+            Self::ModuleHotReferenceCodeGen(v) => {
+                v.code_generation(trie, ctx, scope_hoisting_context).await
+            }
+            Self::WorkerGlobalsReplacementCodeGen(v) => v.code_generation(trie, ctx).await,
         }
     }
 }
 
-#[turbo_tasks::value(transparent)]
-pub struct CodeGens(Vec<CodeGen>);
+/// The code generations for a module, together with the trie their [`AstPathId`]s index into.
+///
+/// The trie is shared by every code generation here, so it is stored once alongside them
+/// rather than being cloned into each one.
+#[turbo_tasks::value(shared)]
+pub struct CodeGens {
+    pub code_gens: Box<[CodeGen]>,
+    pub ast_paths: AstPathTrie,
+}
+
+#[turbo_tasks::value_impl]
+impl CodeGens {
+    #[turbo_tasks::function]
+    pub fn empty() -> Vc<Self> {
+        CodeGens {
+            code_gens: Box::default(),
+            ast_paths: AstPathTrie::default(),
+        }
+        .cell()
+    }
+}
 
 pub trait IntoCodeGenReference {
+    fn into_reference(self) -> ResolvedVc<Box<dyn ModuleReference>>;
     fn into_code_gen_reference(
         self,
-        path: AstPath,
+        trie: &AstPathTrieBuilder,
+        path: AstPathId,
     ) -> (ResolvedVc<Box<dyn ModuleReference>>, CodeGen);
 }
 
+/// The prefix of `path` up to (excluding) its innermost element matching `f`.
+///
+/// Returns the whole path when nothing matches.
 pub fn path_to(
-    path: &[AstParentKind],
+    trie: &AstPathTrie,
+    path: AstPathId,
     f: impl FnMut(&AstParentKind) -> bool,
-) -> Vec<AstParentKind> {
-    if let Some(pos) = path.iter().rev().position(f) {
-        let index = path.len() - pos - 1;
-        path[..index].to_vec()
-    } else {
-        path.to_vec()
-    }
+) -> AstPathId {
+    // Everything from the innermost match down is dropped; with no match the path is used
+    // as-is.
+    trie.find_last(path, f)
+        .map_or(path, |found| trie.parent_or_root(found))
 }
 
 /// Creates a single-method visitor that will visit the AST nodes matching the
@@ -183,71 +354,54 @@ pub fn path_to(
 /// possible visit methods.
 #[macro_export]
 macro_rules! create_visitor {
-    // This rule needs to be first, otherwise we run into the following error:
-    // expected one of `!`, `)`, `,`, `.`, `::`, `?`, `{`, or an operator, found `:`
-    // This is a regression on nightly.
-    (visit_mut_program($arg:ident: &mut Program) $b:block) => {{
-        struct Visitor<T: Fn(&mut swc_core::ecma::ast::Program) + Send + Sync> {
-            visit_mut_program: T,
-        }
-
-        impl<T: Fn(&mut swc_core::ecma::ast::Program) + Send + Sync> $crate::code_gen::VisitorFactory
-            for Box<Visitor<T>>
-        {
-            fn create<'a>(&'a self) -> Box<dyn swc_core::ecma::visit::VisitMut + Send + Sync + 'a> {
-                Box::new(&**self)
-            }
-        }
-
-        impl<'a, T: Fn(&mut swc_core::ecma::ast::Program) + Send + Sync> swc_core::ecma::visit::VisitMut
-            for &'a Visitor<T>
-        {
-            fn visit_mut_program(&mut self, $arg: &mut swc_core::ecma::ast::Program) {
-                (self.visit_mut_program)($arg);
-            }
-        }
-
-        (
-            Vec::new(),
-            Box::new(Box::new(Visitor {
-                visit_mut_program: move |$arg: &mut swc_core::ecma::ast::Program| $b,
-            })) as Box<dyn $crate::code_gen::VisitorFactory>,
-        )
-    }};
-    (exact $ast_path:expr, $name:ident($arg:ident: &mut $ty:ident) $b:block) => {
-        $crate::create_visitor!(__ $ast_path.to_vec(), $name($arg: &mut $ty) $b)
+    // `exact` means the path already points at the node to modify, so unlike the arm below
+    // it needs no trie to find an enclosing node.
+    (exact, $trie:expr, $ast_path:expr, $name:ident, |$arg:ident: &mut $ty:ident| $b:block) => {
+        $crate::create_visitor!(__ $ast_path, $name, |$arg: &mut $ty| $b)
     };
-    ($ast_path:expr, $name:ident($arg:ident: &mut $ty:ident) $b:block) => {
-        $crate::create_visitor!(__ $crate::code_gen::path_to(&$ast_path, |n| {
+    ($trie:expr, $ast_path:expr, $name:ident, |$arg:ident: &mut $ty:ident| $b:block) => {
+        $crate::create_visitor!(__ $crate::code_gen::path_to($trie, $ast_path, |n| {
             matches!(n, swc_core::ecma::visit::AstParentKind::$ty(_))
-        }), $name($arg: &mut $ty) $b)
+        }), $name, |$arg: &mut $ty| $b)
     };
-    (__ $ast_path:expr, $name:ident($arg:ident: &mut $ty:ident) $b:block) => {{
+    (__ $ast_path:expr, $name:ident, |$arg:ident: &mut $ty:ident| $b:block) => {{
         struct Visitor<T: Fn(&mut swc_core::ecma::ast::$ty) + Send + Sync> {
             $name: T,
         }
 
-        impl<T: Fn(&mut swc_core::ecma::ast::$ty) + Send + Sync> $crate::code_gen::VisitorFactory
-            for Box<Visitor<T>>
+        impl<T: Fn(&mut swc_core::ecma::ast::$ty) + Send + Sync> $crate::code_gen::AstModifier
+            for Visitor<T>
         {
-            fn create<'a>(&'a self) -> Box<dyn swc_core::ecma::visit::VisitMut + Send + Sync + 'a> {
-                Box::new(&**self)
-            }
-        }
-
-        impl<'a, T: Fn(&mut swc_core::ecma::ast::$ty) + Send + Sync> swc_core::ecma::visit::VisitMut
-            for &'a Visitor<T>
-        {
-            fn $name(&mut self, $arg: &mut swc_core::ecma::ast::$ty) {
+            fn $name(&self, $arg: &mut swc_core::ecma::ast::$ty) {
                 (self.$name)($arg);
             }
         }
 
-        (
-            $ast_path,
-            Box::new(Box::new(Visitor {
-                $name: move |$arg: &mut swc_core::ecma::ast::$ty| $b,
-            })) as Box<dyn $crate::code_gen::VisitorFactory>,
-        )
+        {
+            #[cfg(debug_assertions)]
+            if $ast_path.is_root() {
+                unreachable!("if the path is empty, the visitor should be a root visitor");
+            }
+
+            (
+                $ast_path,
+                Box::new(Visitor {
+                    $name: move |$arg: &mut swc_core::ecma::ast::$ty| $b,
+                }) as Box<dyn $crate::code_gen::AstModifier>,
+            )
+        }
     }};
+}
+
+#[cfg(test)]
+mod tests {
+    use super::CodeGen;
+
+    // The size depends on pointer width, so only check it where it was measured.
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn code_gen_stays_small() {
+        // Modules hold many `CodeGen`s, so keep large variants boxed.
+        assert!(size_of::<CodeGen>() <= 32, "{}", size_of::<CodeGen>());
+    }
 }

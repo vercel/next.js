@@ -1,13 +1,12 @@
 import { test as base, defineConfig } from './index'
 import type { NextFixture } from './next-fixture'
-// eslint-disable-next-line import/no-extraneous-dependencies
+// oxlint-disable-next-line import-js/no-extraneous-dependencies
 import { type RequestHandler, handleRequest } from 'msw'
-// eslint-disable-next-line import/no-extraneous-dependencies
+// oxlint-disable-next-line import-js/no-extraneous-dependencies
 import { Emitter } from 'strict-event-emitter'
 
-// eslint-disable-next-line import/no-extraneous-dependencies
+// oxlint-disable-next-line import-js/no-extraneous-dependencies
 export * from 'msw'
-// eslint-disable-next-line import/no-extraneous-dependencies
 export * from '@playwright/test'
 export type { NextFixture }
 export { defineConfig }
@@ -41,6 +40,8 @@ export const test = base.extend<{
               isUnhandled = true
             },
           },
+          // TODO(as-any): pre-existing cast, not yet reviewed
+          // eslint-disable-next-line @next/internal/no-as-any
           emitter as any,
           {
             onPassthroughResponse: () => {

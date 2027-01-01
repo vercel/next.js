@@ -1,65 +1,73 @@
 use std::{
     env::current_dir,
     mem::forget,
-    path::{PathBuf, MAIN_SEPARATOR},
+    path::{MAIN_SEPARATOR, PathBuf},
     sync::Arc,
+    time::Duration,
 };
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use rustc_hash::FxHashSet;
+use tracing::Instrument;
 use turbo_rcstr::RcStr;
 use turbo_tasks::{
-    apply_effects, ReadConsistency, ResolvedVc, TransientInstance, TryJoinIterExt, TurboTasks,
-    Value, Vc,
+    Effects, OperationVc, ReadConsistency, ResolvedVc, TaskId, TransientInstance, TryJoinIterExt,
+    TurboTasks, Vc, read_strongly_consistent_and_apply_effects, take_effects,
 };
 use turbo_tasks_backend::{
-    noop_backing_storage, BackendOptions, NoopBackingStorage, TurboTasksBackend,
+    BackendOptions, BackingStorageOptions, GitVersionInfo, StartupCacheState, StorageMode,
+    TurboTasksBackend, noop_backing_storage, turbo_backing_storage,
 };
 use turbo_tasks_fs::FileSystem;
+use turbo_unix_path::join_path;
 use turbopack::global_module_ids::get_global_module_id_strategy;
-use turbopack_browser::BrowserChunkingContext;
+use turbopack_browser::{BrowserChunkingContext, CurrentChunkMethod};
 use turbopack_cli_utils::issue::{ConsoleUi, LogOptions};
 use turbopack_core::{
     asset::Asset,
     chunk::{
-        availability_info::AvailabilityInfo, ChunkGroupType, ChunkingConfig, ChunkingContext,
-        EvaluatableAsset, EvaluatableAssets, MinifyType, SourceMapsType,
+        ChunkingConfig, ChunkingContext, ChunkingContextExt, ContentHashing, EmitOption,
+        EvaluatableAsset, availability_info::AvailabilityInfo,
     },
+    context::AssetContext,
     environment::{BrowserEnvironment, Environment, ExecutionEnvironment, NodeJsEnvironment},
     ident::AssetIdent,
-    issue::{handle_issues, IssueReporter, IssueSeverity},
+    issue::{IssueReporter, IssueSeverity, handle_issues},
     module::Module,
-    module_graph::ModuleGraph,
-    output::{OutputAsset, OutputAssets},
-    reference::all_assets_from_entries,
+    module_graph::{
+        GraphEntries, ModuleGraph, ModuleGraphOptions, SingleModuleGraph,
+        binding_usage_info::compute_binding_usage_info,
+        chunk_group_info::{ChunkGroupEntry, ChunkGroupKey, EntryHeuristics},
+    },
+    output::{OutputAsset, OutputAssets, OutputAssetsWithReferenced},
     reference_type::{EntryReferenceSubType, ReferenceType},
     resolve::{
-        origin::{PlainResolveOrigin, ResolveOriginExt},
+        origin::{PlainResolveOrigin, ResolveOrigin},
         parse::Request,
     },
+    source_map::SourceMapType,
 };
+use turbopack_css::{chunk::CssChunkType, emit_options::CssEmitOptions};
+use turbopack_ecmascript::{chunk::EcmascriptChunkType, emit_options::EcmascriptEmitOptions};
 use turbopack_ecmascript_runtime::RuntimeType;
 use turbopack_env::dotenv::load_env;
-use turbopack_node::execution_context::ExecutionContext;
+use turbopack_node::{NodePoolOptions, child_process_backend, execution_context::ExecutionContext};
 use turbopack_nodejs::NodeJsChunkingContext;
+use turbopack_trace_utils::exit::ExitHandler;
 
 use crate::{
     arguments::{BuildArguments, Target},
-    contexts::{get_client_asset_context, get_client_compile_time_info, NodeEnv},
+    contexts::{NodeEnv, get_client_asset_context, get_client_compile_time_info},
+    go::{GoBuild, is_go_entry},
     util::{
-        normalize_dirs, normalize_entries, output_fs, project_fs, EntryRequest, NormalizedDirs,
+        EntryRequest, NormalizedDirs, normalize_dirs, normalize_entries, output_fs, project_fs,
+        register_shutdown,
     },
 };
 
-pub fn register() {
-    turbopack::register();
-    include!(concat!(env!("OUT_DIR"), "/register.rs"));
-}
-
-type Backend = TurboTasksBackend<NoopBackingStorage>;
+type Backend = TurboTasksBackend;
 
 pub struct TurbopackBuildBuilder {
-    turbo_tasks: Arc<TurboTasks<Backend>>,
     project_dir: RcStr,
     root_dir: RcStr,
     entry_requests: Vec<EntryRequest>,
@@ -67,15 +75,17 @@ pub struct TurbopackBuildBuilder {
     log_level: IssueSeverity,
     show_all: bool,
     log_detail: bool,
-    source_maps_type: SourceMapsType,
-    minify_type: MinifyType,
+    source_maps_type: Option<SourceMapType>,
+    minify: bool,
     target: Target,
+    scope_hoist: bool,
+    // Prepared inputs detected from .go filenames, not a separate opt-in compiler mode.
+    go_entries: Option<Arc<GoBuild>>,
 }
 
 impl TurbopackBuildBuilder {
-    pub fn new(turbo_tasks: Arc<TurboTasks<Backend>>, project_dir: RcStr, root_dir: RcStr) -> Self {
+    pub fn new(project_dir: RcStr, root_dir: RcStr) -> Self {
         TurbopackBuildBuilder {
-            turbo_tasks,
             project_dir,
             root_dir,
             entry_requests: vec![],
@@ -85,9 +95,11 @@ impl TurbopackBuildBuilder {
             log_level: IssueSeverity::Warning,
             show_all: false,
             log_detail: false,
-            source_maps_type: SourceMapsType::Full,
-            minify_type: MinifyType::Minify { mangle: true },
+            source_maps_type: Some(SourceMapType::Full),
+            minify: true,
             target: Target::Node,
+            scope_hoist: true,
+            go_entries: None,
         }
     }
 
@@ -116,13 +128,18 @@ impl TurbopackBuildBuilder {
         self
     }
 
-    pub fn source_maps_type(mut self, source_maps_type: SourceMapsType) -> Self {
+    pub fn source_maps_type(mut self, source_maps_type: Option<SourceMapType>) -> Self {
         self.source_maps_type = source_maps_type;
         self
     }
 
-    pub fn minify_type(mut self, minify_type: MinifyType) -> Self {
-        self.minify_type = minify_type;
+    pub fn minify(mut self, minify: bool) -> Self {
+        self.minify = minify;
+        self
+    }
+
+    pub fn scope_hoist(mut self, scope_hoist: bool) -> Self {
+        self.scope_hoist = scope_hoist;
         self
     }
 
@@ -131,80 +148,177 @@ impl TurbopackBuildBuilder {
         self
     }
 
-    pub async fn build(self) -> Result<()> {
-        let task = self.turbo_tasks.spawn_once_task::<(), _>(async move {
-            let build_result_op = build_internal(
-                self.project_dir.clone(),
-                self.root_dir,
-                self.entry_requests.clone(),
-                self.browserslist_query,
-                self.source_maps_type,
-                self.minify_type,
-                self.target,
-            );
+    pub fn go_entries(mut self, entries: Option<Arc<GoBuild>>) -> Self {
+        self.go_entries = entries;
+        self
+    }
 
-            // Await the result to propagate any errors.
-            build_result_op.read_strongly_consistent().await?;
+    /// The owning session keeps this root until compilation and shutdown have settled.
+    pub(crate) fn start(self, tasks: &TurboTasks<Backend>, watch: bool) -> TaskId {
+        let compilation = Arc::new(self);
+        tasks.spawn_root_task::<(), _, _>(move || {
+            let compilation = compilation.clone();
+            async move {
+                let result = compilation.run(watch).await;
+                if watch {
+                    if let Err(error) = result {
+                        eprintln!("{error:#}");
+                    }
+                } else {
+                    result?;
+                }
+                Ok(Vc::cell(()))
+            }
+        })
+    }
+    async fn run(&self, watch: bool) -> Result<()> {
+        let wrapper_op = extract_effects_operation(build_internal(
+            self.project_dir.clone(),
+            self.root_dir.clone(),
+            self.entry_requests.clone(),
+            self.browserslist_query.clone(),
+            self.source_maps_type,
+            self.minify,
+            self.target,
+            self.scope_hoist,
+            watch,
+            self.go_entries.clone(),
+        ));
 
-            apply_effects(build_result_op).await?;
+        // Cancellation is transient state, so a cached successful graph can still carry
+        // write effects after cancellation. Guard publication here, and let the graph
+        // settle without applying those effects before the owning session stops the engine.
+        tokio::select! {
+            biased;
+            _ = async {
+                match &self.go_entries {
+                    Some(build) => build.go_context.cancelled().await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                // Let the shared graph settle without applying its effects. Stopping the
+                // engine first could strand operations that still need to schedule tasks.
+                let _ = wrapper_op.resolve().strongly_consistent().await;
+                return Ok(());
+            },
+            result = read_strongly_consistent_and_apply_effects(wrapper_op, |e| e) => { result?; }
+        }
 
-            let issue_reporter: Vc<Box<dyn IssueReporter>> =
-                Vc::upcast(ConsoleUi::new(TransientInstance::new(LogOptions {
-                    project_dir: PathBuf::from(self.project_dir),
-                    current_dir: current_dir().unwrap(),
-                    show_all: self.show_all,
-                    log_detail: self.log_detail,
-                    log_level: self.log_level,
-                })));
+        let issue_reporter: Vc<Box<dyn IssueReporter>> =
+            Vc::upcast(ConsoleUi::new(TransientInstance::new(LogOptions {
+                project_dir: PathBuf::from(&*self.project_dir),
+                current_dir: current_dir().unwrap(),
+                show_all: self.show_all,
+                log_detail: self.log_detail,
+                log_level: self.log_level,
+            })));
 
-            handle_issues(
-                build_result_op,
-                issue_reporter,
-                IssueSeverity::Error.into(),
-                None,
-                None,
-            )
-            .await?;
-
-            Ok(Default::default())
-        });
-
-        self.turbo_tasks
-            .wait_task_completion(task, ReadConsistency::Strong)
-            .await?;
-
+        handle_issues(wrapper_op, issue_reporter, IssueSeverity::Error, None, None).await?;
         Ok(())
     }
 }
 
-#[turbo_tasks::function(operation)]
+#[turbo_tasks::function(operation, root)]
+async fn extract_effects_operation(op: OperationVc<()>) -> Result<Vc<Effects>> {
+    let _ = op.resolve().strongly_consistent().await?;
+    Ok(take_effects(op).await?.cell())
+}
+
+fn minify_emit_options() -> [ResolvedVc<Box<dyn EmitOption>>; 2] {
+    let ecma_opts = EcmascriptEmitOptions::builder()
+        .preset_minify_optimal_size()
+        .build();
+    let css_opts = CssEmitOptions::builder().preset_minify().build();
+    [
+        ResolvedVc::upcast(ecma_opts.resolved_cell()),
+        ResolvedVc::upcast(css_opts.resolved_cell()),
+    ]
+}
+
+#[turbo_tasks::function(operation, root)]
 async fn build_internal(
     project_dir: RcStr,
     root_dir: RcStr,
     entry_requests: Vec<EntryRequest>,
     browserslist_query: RcStr,
-    source_maps_type: SourceMapsType,
-    minify_type: MinifyType,
+    source_maps_type: Option<SourceMapType>,
+    minify: bool,
     target: Target,
-) -> Result<Vc<()>> {
+    scope_hoist: bool,
+    watch: bool,
+    go_entries: Option<Arc<GoBuild>>,
+) -> Result<()> {
+    if watch && let Some(entries) = &go_entries {
+        entries.start_watching().await?;
+    }
+    let output_root = output_fs(project_dir.clone()).root().await?.join("dist")?;
+    let js_entries = entry_requests
+        .into_iter()
+        .filter(|entry| !matches!(entry, EntryRequest::Relative(path) if is_go_entry(path)))
+        .collect();
+    let js_assets = build_assets(
+        project_dir,
+        root_dir,
+        js_entries,
+        browserslist_query,
+        source_maps_type,
+        minify,
+        target,
+        scope_hoist,
+        watch,
+    );
+    let go_assets = match go_entries {
+        Some(entries) => crate::go::output_assets(entries, output_root),
+        None => OutputAssets::empty(),
+    };
+    let all_assets = js_assets.concatenate(go_assets).await?;
+    all_assets
+        .iter()
+        .map(async |asset| asset.content().write(asset.path().owned().await?).await)
+        .try_join()
+        .await?;
+    Ok(())
+}
+
+#[turbo_tasks::function]
+async fn build_assets(
+    project_dir: RcStr,
+    root_dir: RcStr,
+    entry_requests: Vec<EntryRequest>,
+    browserslist_query: RcStr,
+    source_maps_type: Option<SourceMapType>,
+    minify: bool,
+    target: Target,
+    scope_hoist: bool,
+    watch: bool,
+) -> Result<Vc<OutputAssets>> {
+    if entry_requests.is_empty() {
+        return Ok(OutputAssets::empty());
+    }
     let output_fs = output_fs(project_dir.clone());
-    let project_fs = project_fs(root_dir.clone());
+    const OUTPUT_DIR: &str = "dist";
     let project_relative = project_dir.strip_prefix(&*root_dir).unwrap();
     let project_relative: RcStr = project_relative
         .strip_prefix(MAIN_SEPARATOR)
         .unwrap_or(project_relative)
         .replace(MAIN_SEPARATOR, "/")
         .into();
-    let root_path = project_fs.root().to_resolved().await?;
-    let project_path = root_path.join(project_relative).to_resolved().await?;
-    let build_output_root = output_fs.root().join("dist".into()).to_resolved().await?;
+    let project_fs = project_fs(
+        root_dir.clone(),
+        watch,
+        join_path(project_relative.as_str(), OUTPUT_DIR)
+            .unwrap()
+            .into(),
+    );
+    let root_path = project_fs.root().owned().await?;
+    let project_path = root_path.join(&project_relative)?;
+    let build_output_root = output_fs.root().await?.join(OUTPUT_DIR)?;
 
     let node_env = NodeEnv::Production.cell();
 
     let build_output_root_to_root_path = project_path
-        .join("dist".into())
-        .await?
-        .get_relative_path_to(&*root_path.await?)
+        .join(OUTPUT_DIR)?
+        .get_relative_path_to(&root_path)
         .context("Project path is in root path")?;
 
     let runtime_type = match *node_env.await? {
@@ -212,105 +326,144 @@ async fn build_internal(
         NodeEnv::Production => RuntimeType::Production,
     };
 
-    let compile_time_info = get_client_compile_time_info(browserslist_query.clone(), node_env);
+    let compile_time_info =
+        get_client_compile_time_info(browserslist_query.clone(), node_env, false);
+    // Stop all processes once they are idle: a build doesn't need them anymore afterwards.
+    let node_backend = child_process_backend(NodePoolOptions {
+        idle_timeout: Duration::from_secs(10),
+        min_idle: 0,
+    });
     let execution_context = ExecutionContext::new(
-        *root_path,
+        root_path.clone(),
         Vc::upcast(
             NodeJsChunkingContext::builder(
-                project_path,
-                build_output_root,
-                ResolvedVc::cell(build_output_root_to_root_path.clone()),
-                build_output_root,
-                build_output_root,
-                build_output_root,
-                Environment::new(Value::new(ExecutionEnvironment::NodeJsLambda(
+                project_path.clone(),
+                build_output_root.clone(),
+                build_output_root_to_root_path.clone(),
+                build_output_root.clone(),
+                build_output_root.clone(),
+                build_output_root.clone(),
+                Environment::new(ExecutionEnvironment::NodeJsLambda(
                     NodeJsEnvironment::default().resolved_cell(),
-                )))
+                ))
                 .to_resolved()
                 .await?,
                 runtime_type,
             )
+            // Shared by every build-time JS evaluation, each with its own module graph but all
+            // emitting the same runtime chunk.
+            .shared_runtime_chunk(true)
             .build(),
         ),
-        load_env(*root_path),
+        load_env(root_path.clone()),
+        node_backend,
     );
 
     let asset_context = get_client_asset_context(
-        *project_path,
+        project_path.clone(),
         execution_context,
         compile_time_info,
         node_env,
         source_maps_type,
     );
 
-    let entry_requests = (*entry_requests
-        .into_iter()
-        .map(|r| async move {
-            Ok(match r {
-                EntryRequest::Relative(p) => Request::relative(
-                    Value::new(p.clone().into()),
-                    Default::default(),
-                    Default::default(),
-                    false,
-                ),
-                EntryRequest::Module(m, p) => Request::module(
-                    m.clone(),
-                    Value::new(p.clone().into()),
-                    Default::default(),
-                    Default::default(),
-                ),
-            })
-        })
-        .try_join()
-        .await?)
-        .to_vec();
+    let entry_requests = entry_requests.into_iter().map(|r| match r {
+        EntryRequest::Relative(p) => Request::relative(
+            p.clone().into(),
+            Default::default(),
+            Default::default(),
+            false,
+        ),
+        EntryRequest::Module(m, p) => Request::module(
+            m.clone().into(),
+            p.clone().into(),
+            Default::default(),
+            Default::default(),
+        ),
+    });
 
-    let origin = PlainResolveOrigin::new(asset_context, project_fs.root().join("_".into()));
+    let origin =
+        PlainResolveOrigin::new(asset_context, project_fs.root().await?.join("_")?).await?;
+    let resolve_options = origin.resolve_options();
+    let asset_context = origin.asset_context();
+    let origin_path = origin.origin_path();
     let project_dir = &project_dir;
-    let entries = entry_requests
-        .into_iter()
-        .map(|request_vc| async move {
-            let ty = Value::new(ReferenceType::Entry(EntryReferenceSubType::Undefined));
-            let request = request_vc.await?;
-            origin
-                .resolve_asset(request_vc, origin.resolve_options(ty.clone()), ty)
-                .await?
-                .first_module()
-                .await?
-                .with_context(|| {
-                    format!(
-                        "Unable to resolve entry {} from directory {}.",
-                        request.request().unwrap(),
-                        project_dir
-                    )
-                })
-        })
-        .try_join()
-        .await?;
+    let entries = async move {
+        entry_requests
+            .map(|request_vc| {
+                let origin_path = origin_path.clone();
+                async move {
+                    let ty = ReferenceType::Entry(EntryReferenceSubType::default());
+                    let request = request_vc.await?;
+                    asset_context
+                        .resolve_asset(origin_path, request_vc, resolve_options, ty)
+                        .await?
+                        .await?
+                        .first_module()
+                        .await?
+                        .with_context(|| {
+                            format!(
+                                "Unable to resolve entry {} from directory {}.",
+                                request.request().unwrap(),
+                                project_dir
+                            )
+                        })
+                }
+            })
+            .try_join()
+            .await
+    }
+    .instrument(tracing::info_span!("resolve entries"))
+    .await?;
 
-    let module_graph = ModuleGraph::from_modules(Vc::cell(vec![(
-        entries.clone(),
-        match target {
-            Target::Browser => ChunkGroupType::Evaluated,
-            Target::Node => ChunkGroupType::Entry,
+    let single_graph = SingleModuleGraph::new_with_entries(
+        GraphEntries::from_chunk_groups(vec![ChunkGroupEntry::Entry {
+            modules: entries.clone(),
+            heuristics: EntryHeuristics::default(),
+        }])
+        .resolved_cell(),
+        ModuleGraphOptions {
+            include_binding_usage: true,
+            // `compute_binding_usage_info(_, true)` below runs
+            // `compute_side_effect_free_module_info`, which reads `side_effects` from
+            // the graph node.
+            include_side_effects: true,
+            // Module merging (driven by `scope_hoist` in the chunking context below) reads
+            // `is_mergeable` from the graph node and bails if absent.
+            include_mergeable: scope_hoist,
+            // `get_global_module_id_strategy` below reads each module's `ident_string` from the
+            // graph node; collect it so it doesn't fan out a `to_string()` per module.
+            include_ident_strings: true,
+            ..Default::default()
         },
-    )]));
-    let module_id_strategy = ResolvedVc::upcast(
-        get_global_module_id_strategy(module_graph)
-            .to_resolved()
-            .await?,
     );
+    let mut module_graph = ModuleGraph::from_graphs(vec![single_graph], None);
+    let binding_usage = compute_binding_usage_info(
+        module_graph,
+        /* remove_unused_imports */ true,
+        /* drop_unused_module_data */ true,
+    );
+    let unused_references = binding_usage
+        .connect()
+        .unused_references()
+        .to_resolved()
+        .await?;
+    module_graph = ModuleGraph::from_graphs(vec![single_graph], Some(binding_usage));
+    let module_graph = module_graph.connect();
+    let module_id_strategy = get_global_module_id_strategy(module_graph)
+        .to_resolved()
+        .await?;
 
     let chunking_context: Vc<Box<dyn ChunkingContext>> = match target {
         Target::Browser => {
             let mut builder = BrowserChunkingContext::builder(
                 project_path,
-                build_output_root,
-                ResolvedVc::cell(build_output_root_to_root_path),
-                build_output_root,
-                build_output_root,
-                build_output_root,
-                Environment::new(Value::new(ExecutionEnvironment::Browser(
+                build_output_root.clone(),
+                build_output_root_to_root_path,
+                build_output_root.clone(),
+                build_output_root.clone(),
+                build_output_root.clone(),
+                Environment::new(ExecutionEnvironment::Browser(
                     BrowserEnvironment {
                         dom: true,
                         web_worker: false,
@@ -318,24 +471,45 @@ async fn build_internal(
                         browserslist_query: browserslist_query.clone(),
                     }
                     .resolved_cell(),
-                )))
+                ))
                 .to_resolved()
                 .await?,
                 runtime_type,
             )
-            .source_maps(source_maps_type)
+            .emitted_source_map_type(source_maps_type)
             .module_id_strategy(module_id_strategy)
-            .minify_type(minify_type);
+            .export_usage(Some(binding_usage.connect().to_resolved().await?))
+            .unused_references(unused_references)
+            .current_chunk_method(CurrentChunkMethod::DocumentCurrentScript);
+
+            if minify {
+                builder = builder.emit_options(minify_emit_options());
+            }
 
             match *node_env.await? {
                 NodeEnv::Development => {}
                 NodeEnv::Production => {
-                    builder = builder.ecmascript_chunking_config(ChunkingConfig {
-                        min_chunk_size: 50_000,
-                        max_chunk_count_per_group: 40,
-                        max_merge_chunk_size: 200_000,
-                        ..Default::default()
-                    })
+                    builder = builder
+                        .chunking_config(
+                            Vc::<EcmascriptChunkType>::default().to_resolved().await?,
+                            ChunkingConfig {
+                                min_chunk_size: 50_000,
+                                max_chunk_count_per_group: 40,
+                                max_merge_chunk_size: 200_000,
+                                ..Default::default()
+                            },
+                        )
+                        .chunking_config(
+                            Vc::<CssChunkType>::default().to_resolved().await?,
+                            ChunkingConfig {
+                                max_merge_chunk_size: 100_000,
+                                ..Default::default()
+                            },
+                        )
+                        .chunk_content_hashing(ContentHashing::Direct { length: 13 })
+                        .asset_content_hashing(ContentHashing::Direct { length: 13 })
+                        .nested_async_availability(true)
+                        .module_merging(scope_hoist);
                 }
             }
 
@@ -344,31 +518,48 @@ async fn build_internal(
         Target::Node => {
             let mut builder = NodeJsChunkingContext::builder(
                 project_path,
-                build_output_root,
-                ResolvedVc::cell(build_output_root_to_root_path),
-                build_output_root,
-                build_output_root,
-                build_output_root,
-                Environment::new(Value::new(ExecutionEnvironment::NodeJsLambda(
+                build_output_root.clone(),
+                build_output_root_to_root_path,
+                build_output_root.clone(),
+                build_output_root.clone(),
+                build_output_root.clone(),
+                Environment::new(ExecutionEnvironment::NodeJsLambda(
                     NodeJsEnvironment::default().resolved_cell(),
-                )))
+                ))
                 .to_resolved()
                 .await?,
                 runtime_type,
             )
-            .source_maps(source_maps_type)
+            .emitted_source_map_type(source_maps_type)
             .module_id_strategy(module_id_strategy)
-            .minify_type(minify_type);
+            .export_usage(Some(binding_usage.connect().to_resolved().await?))
+            .unused_references(unused_references);
+
+            if minify {
+                builder = builder.emit_options(minify_emit_options());
+            }
 
             match *node_env.await? {
                 NodeEnv::Development => {}
                 NodeEnv::Production => {
-                    builder = builder.ecmascript_chunking_config(ChunkingConfig {
-                        min_chunk_size: 20_000,
-                        max_chunk_count_per_group: 100,
-                        max_merge_chunk_size: 100_000,
-                        ..Default::default()
-                    })
+                    builder = builder
+                        .chunking_config(
+                            Vc::<EcmascriptChunkType>::default().to_resolved().await?,
+                            ChunkingConfig {
+                                min_chunk_size: 20_000,
+                                max_chunk_count_per_group: 100,
+                                max_merge_chunk_size: 100_000,
+                                ..Default::default()
+                            },
+                        )
+                        .chunking_config(
+                            Vc::<CssChunkType>::default().to_resolved().await?,
+                            ChunkingConfig {
+                                max_merge_chunk_size: 100_000,
+                                ..Default::default()
+                            },
+                        )
+                        .module_merging(scope_hoist);
                 }
             }
 
@@ -378,117 +569,172 @@ async fn build_internal(
 
     let entry_chunk_groups = entries
         .into_iter()
-        .map(|entry_module| async move {
-            Ok(
-                if let Some(ecmascript) =
-                    ResolvedVc::try_sidecast::<Box<dyn EvaluatableAsset>>(entry_module)
-                {
-                    match target {
-                        Target::Browser => {
-                            chunking_context
-                                .evaluated_chunk_group(
-                                    AssetIdent::from_path(
-                                        build_output_root
-                                            .join(
-                                                ecmascript
-                                                    .ident()
-                                                    .path()
-                                                    .file_stem()
-                                                    .await?
-                                                    .as_deref()
-                                                    .unwrap()
-                                                    .into(),
-                                            )
-                                            .with_extension("entry.js".into()),
-                                    ),
-                                    EvaluatableAssets::one(*ResolvedVc::upcast(ecmascript)),
-                                    module_graph,
-                                    Value::new(AvailabilityInfo::Root),
-                                )
-                                .await?
-                                .assets
-                        }
-                        Target::Node => ResolvedVc::cell(vec![
-                            chunking_context
-                                .entry_chunk_group(
+        .map(|entry_module| {
+            let build_output_root = build_output_root.clone();
+
+            async move {
+                Ok(
+                    if let Some(ecmascript) =
+                        ResolvedVc::try_sidecast::<Box<dyn EvaluatableAsset>>(entry_module)
+                    {
+                        match target {
+                            Target::Browser => chunking_context.evaluated_chunk_group_assets(
+                                AssetIdent::from_path(
                                     build_output_root
-                                        .join(
-                                            ecmascript
-                                                .ident()
-                                                .path()
-                                                .file_stem()
-                                                .await?
-                                                .as_deref()
-                                                .unwrap()
-                                                .into(),
-                                        )
-                                        .with_extension("entry.js".into()),
-                                    EvaluatableAssets::one(*ResolvedVc::upcast(ecmascript)),
-                                    module_graph,
-                                    OutputAssets::empty(),
-                                    Value::new(AvailabilityInfo::Root),
+                                        .join(ecmascript.ident().await?.path.file_stem().unwrap())?
+                                        .with_extension("entry.js"),
                                 )
-                                .await?
-                                .asset,
-                        ]),
-                    }
-                } else {
-                    bail!(
-                        "Entry module is not chunkable, so it can't be used to bootstrap the \
-                         application"
-                    )
-                },
-            )
+                                .into_vc(),
+                                ChunkGroupKey::Entry(
+                                    [ResolvedVc::upcast(ecmascript)].into_iter().collect(),
+                                ),
+                                module_graph,
+                                OutputAssets::empty(),
+                                AvailabilityInfo::root(),
+                            ),
+                            Target::Node => OutputAssetsWithReferenced {
+                                assets: ResolvedVc::cell(vec![
+                                    chunking_context
+                                        .entry_chunk_group(
+                                            build_output_root
+                                                .join(
+                                                    ecmascript
+                                                        .ident()
+                                                        .await?
+                                                        .path
+                                                        .file_stem()
+                                                        .unwrap(),
+                                                )?
+                                                .with_extension("entry.js"),
+                                            ChunkGroupKey::Entry(vec![ResolvedVc::upcast(
+                                                ecmascript,
+                                            )]),
+                                            module_graph,
+                                            OutputAssets::empty(),
+                                            OutputAssets::empty(),
+                                            AvailabilityInfo::root(),
+                                        )
+                                        .await?
+                                        .asset,
+                                ]),
+                                referenced_assets: ResolvedVc::cell(vec![]),
+                                references: ResolvedVc::cell(vec![]),
+                            }
+                            .cell(),
+                        }
+                    } else {
+                        bail!(
+                            "Entry module is not chunkable, so it can't be used to bootstrap the \
+                             application"
+                        )
+                    },
+                )
+            }
         })
         .try_join()
         .await?;
 
-    let mut chunks: FxHashSet<ResolvedVc<Box<dyn OutputAsset>>> = FxHashSet::default();
-    for chunk_group in entry_chunk_groups {
-        chunks.extend(&*all_assets_from_entries(*chunk_group).await?);
+    let all_assets = async move {
+        let mut all_assets: FxHashSet<ResolvedVc<Box<dyn OutputAsset>>> = FxHashSet::default();
+        for group in entry_chunk_groups {
+            all_assets.extend(group.expand_all_assets().await?);
+        }
+        anyhow::Ok(all_assets)
     }
+    .instrument(tracing::info_span!("list chunks"))
+    .await?;
 
-    chunks
-        .iter()
-        .map(|c| c.content().write(c.path()))
-        .try_join()
-        .await?;
-
-    Ok(Default::default())
+    Ok(Vc::cell(all_assets.into_iter().collect()))
 }
 
-pub async fn build(args: &BuildArguments) -> Result<()> {
+pub async fn build(args: &BuildArguments, exit: &ExitHandler) -> Result<()> {
+    let go_entries = crate::go::prepare(&args.common).await?;
     let NormalizedDirs {
         project_dir,
         root_dir,
     } = normalize_dirs(&args.common.dir, &args.common.root)?;
 
-    let tt = TurboTasks::new(TurboTasksBackend::new(
-        BackendOptions {
-            dependency_tracking: false,
-            storage_mode: None,
-            ..Default::default()
-        },
-        noop_backing_storage(),
-    ));
+    let is_ci = std::env::var("CI").is_ok_and(|v| !v.is_empty());
+    let is_short_session = !args.watch;
 
-    let mut builder = TurbopackBuildBuilder::new(tt.clone(), project_dir, root_dir)
+    let tt = if args.common.persistent_caching {
+        let version_info = GitVersionInfo {
+            describe: env!("VERGEN_GIT_DESCRIBE"),
+            dirty: option_env!("CI").is_none_or(|v| v.is_empty())
+                && env!("VERGEN_GIT_DIRTY") == "true",
+        };
+        let cache_dir = args
+            .common
+            .cache_dir
+            .clone()
+            .unwrap_or_else(|| PathBuf::from(&*project_dir).join(".turbopack/cache"));
+        let (backing_storage, cache_state) = turbo_backing_storage(
+            &cache_dir,
+            &version_info,
+            BackingStorageOptions {
+                is_ci,
+                is_short_session,
+                skip_compaction: false,
+            },
+        )?;
+        let storage_mode = if std::env::var("TURBO_ENGINE_READ_ONLY").is_ok() {
+            StorageMode::ReadOnly
+        } else if is_ci || is_short_session {
+            StorageMode::ReadWriteOnShutdown
+        } else {
+            StorageMode::ReadWrite
+        };
+        let tt = TurboTasks::new(TurboTasksBackend::new(
+            BackendOptions {
+                // Go validates external compiler snapshots and can invalidate stale task
+                // results even in a one-shot build. Those retries need dependency links.
+                dependency_tracking: args.watch || go_entries.is_some(),
+                storage_mode: Some(storage_mode),
+                ..Default::default()
+            },
+            backing_storage,
+        ));
+        if let StartupCacheState::Invalidated { reason_code } = cache_state {
+            eprintln!(
+                "warn  - Turbopack cache was invalidated{}",
+                reason_code
+                    .as_deref()
+                    .map(|r| format!(": {r}"))
+                    .unwrap_or_default()
+            );
+        }
+        tt
+    } else {
+        TurboTasks::new(TurboTasksBackend::new(
+            BackendOptions {
+                dependency_tracking: args.watch || go_entries.is_some(),
+                storage_mode: None,
+                ..Default::default()
+            },
+            noop_backing_storage(),
+        ))
+    };
+
+    let go_entries = match go_entries {
+        Some(entries) => Some(tt.run_once(async move { entries.connect().await }).await?),
+        None => None,
+    };
+
+    let mut builder = TurbopackBuildBuilder::new(project_dir, root_dir)
+        .go_entries(go_entries.clone())
         .log_detail(args.common.log_detail)
         .log_level(
             args.common
                 .log_level
-                .map_or_else(|| IssueSeverity::Warning, |l| l.0),
+                .map_or(IssueSeverity::Warning, |l| l.0),
         )
         .source_maps_type(if args.no_sourcemap {
-            SourceMapsType::None
+            None
         } else {
-            SourceMapsType::Full
+            Some(SourceMapType::Full)
         })
-        .minify_type(if args.no_minify {
-            MinifyType::NoMinify
-        } else {
-            MinifyType::Minify { mangle: true }
-        })
+        .minify(!args.no_minify)
+        .scope_hoist(!args.no_scope_hoist)
         .target(args.common.target.unwrap_or(Target::Node))
         .show_all(args.common.show_all);
 
@@ -496,7 +742,28 @@ pub async fn build(args: &BuildArguments) -> Result<()> {
         builder = builder.entry_request(EntryRequest::Relative(entry));
     }
 
-    builder.build().await?;
+    let task = builder.start(&tt, args.watch);
+    let shutdown = register_shutdown(exit, tt.clone(), go_entries, Some(task));
+
+    let result = if args.watch {
+        std::future::pending().await
+    } else {
+        let tasks = tt.clone();
+        tt.run_once(async move {
+            tasks
+                .wait_task_completion(task, ReadConsistency::Strong)
+                .await
+        })
+        .await
+    };
+
+    shutdown.skip_persistence();
+    if result.is_ok() {
+        shutdown.cleanup().await;
+        // Persist successful one-shot builds here, while the command still owns the engine.
+        // Errors only cancel work and release watchers via the exit handler.
+        tt.stop_and_wait().await;
+    }
 
     // Intentionally leak this `Arc`. Otherwise we'll waste time during process exit performing a
     // ton of drop calls.
@@ -504,5 +771,5 @@ pub async fn build(args: &BuildArguments) -> Result<()> {
         forget(tt);
     }
 
-    Ok(())
+    result
 }

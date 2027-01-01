@@ -1,66 +1,57 @@
 import cheerio from 'cheerio'
-import { createNext, FileRef } from 'e2e-utils'
-import { NextInstance } from 'e2e-utils'
+import { FileRef, nextTestSetup, isNextDev } from 'e2e-utils'
 import { renderViaHTTP } from 'next-test-utils'
 import { join } from 'path'
-import webdriver from 'next-webdriver'
 
-const mockedGoogleFontResponses = require.resolve(
-  './google-font-mocked-responses.js'
-)
+const mockedGoogleFontResponses =
+  require.resolve('./google-font-mocked-responses.js')
 
 function getClassNameRegex(className: string): RegExp {
   return new RegExp(`${className}`)
 }
 
 function hrefMatchesFontWithSizeAdjust(href: string) {
-  if (process.env.TURBOPACK) {
+  if (process.env.IS_TURBOPACK_TEST) {
     expect(href).toMatch(
       // Turbopack includes the file hash
-      /\/_next\/static\/media\/(.*)-s\.p\.(.*)\.woff2/
+      /\/_next\/static\/(immutable\/)?media\/(.*)-s\.p\.(.*)\.woff2/
     )
   } else {
-    expect(href).toMatch(/\/_next\/static\/media\/(.*)-s\.p\.woff2/)
+    expect(href).toMatch(
+      /\/_next\/static\/(immutable\/)?media\/(.*)-s\.p\.woff2/
+    )
   }
 }
 
 function hrefMatchesFontWithoutSizeAdjust(href: string) {
-  if (process.env.TURBOPACK) {
+  if (process.env.IS_TURBOPACK_TEST) {
     expect(href).toMatch(
       // Turbopack includes the file hash
-      /\/_next\/static\/media\/(.*)\.p\.(.*)\.woff2/
+      /\/_next\/static\/(immutable\/)?media\/(.*)\.p\.(.*)\.woff2/
     )
   } else {
-    expect(href).toMatch(/\/_next\/static\/media\/(.*)\.p\.woff2/)
+    expect(href).toMatch(/\/_next\/static\/(immutable\/)?media\/(.*)\.p\.woff2/)
   }
 }
 
+// Deploy mode exclusion: This suite passes an absolute local mocked-font-response path into the build.
+// @force-gate !deploy
 describe('next/font', () => {
-  let next: NextInstance
-
-  if ((global as any).isNextDeploy) {
-    it('should skip next deploy for now', () => {})
-    return
-  }
-
-  beforeAll(async () => {
-    next = await createNext({
-      files: {
-        pages: new FileRef(join(__dirname, `app/pages`)),
-        components: new FileRef(join(__dirname, `app/components`)),
-        fonts: new FileRef(join(__dirname, `app/fonts`)),
-      },
-      dependencies: {
-        '@next/font': 'canary',
-      },
-      env: {
-        NEXT_FONT_GOOGLE_MOCKED_RESPONSES: mockedGoogleFontResponses,
-      },
-    })
+  const { next } = nextTestSetup({
+    files: {
+      pages: new FileRef(join(__dirname, `app/pages`)),
+      components: new FileRef(join(__dirname, `app/components`)),
+      fonts: new FileRef(join(__dirname, `app/fonts`)),
+    },
+    dependencies: {
+      '@next/font': 'workspace:*',
+    },
+    env: {
+      NEXT_FONT_GOOGLE_MOCKED_RESPONSES: mockedGoogleFontResponses,
+    },
   })
-  afterAll(() => next.destroy())
 
-  if ((global as any).isNextDev) {
+  if (isNextDev) {
     it('should use production cache control for fonts', async () => {
       const $ = await next.render$('/')
       const link = $('[rel="preload"][as="font"]').attr('href')
@@ -179,7 +170,7 @@ describe('next/font', () => {
 
   describe('computed styles', () => {
     test('page with fonts', async () => {
-      const browser = await webdriver(next.url, '/with-fonts')
+      const browser = await next.browser('/with-fonts')
 
       // _app.js
       expect(
@@ -260,7 +251,7 @@ describe('next/font', () => {
     })
 
     test('page using variables', async () => {
-      const browser = await webdriver(next.url, '/variables')
+      const browser = await next.browser('/variables')
 
       // Fira Code Variable
       const firaCodeRegex = /^"Fira Code", "Fira Code Fallback"$/
@@ -303,28 +294,81 @@ describe('next/font', () => {
     })
 
     test('page using fallback fonts', async () => {
-      const browser = await webdriver(next.url, '/with-fallback')
+      const browser = await next.browser('/with-fallback')
 
       // .className
       expect(
         await browser.eval(
           'getComputedStyle(document.querySelector("#with-fallback-fonts-classname")).fontFamily'
         )
-      ).toMatch(/^"Open Sans", system-ui, Arial$/)
+      ).toMatch(/^"Open Sans", .*system-ui.*, Arial$/)
 
       // .style
       expect(
         await browser.eval(
           'getComputedStyle(document.querySelector("#with-fallback-fonts-style")).fontFamily'
         )
-      ).toMatch(/^"Open Sans", system-ui, Arial$/)
+      ).toMatch(/^"Open Sans", .*system-ui.*, Arial$/)
 
       // .variable
       expect(
         await browser.eval(
           'getComputedStyle(document.querySelector("#with-fallback-fonts-variable")).fontFamily'
         )
-      ).toMatch(/^"Open Sans", system-ui, Arial$/)
+      ).toMatch(/^"Open Sans", .*system-ui.*, Arial$/)
+    })
+
+    test('google font with adjustFontFallback: false', async () => {
+      const browser = await next.browser('/without-adjust-font-fallback')
+
+      // No automatic fallback font is added to the font stack
+      expect(
+        await browser.eval(
+          'getComputedStyle(document.querySelector("#without-adjust-font-fallback")).fontFamily'
+        )
+      ).toBe('"Open Sans"')
+    })
+
+    test('page using fallback fonts together with the adjusted fallback font', async () => {
+      const browser = await next.browser('/with-fallback-adjusted')
+
+      // The size-adjusted `<family> Fallback` face is kept before the manual fallback list
+      expect(
+        await browser.eval(
+          'getComputedStyle(document.querySelector("#with-fallback-adjusted")).fontFamily'
+        )
+      ).toMatch(/^.*Open Sans.*, .*Open Sans Fallback.*, .*system-ui.*, Arial$/)
+    })
+
+    test('generates a size-adjusted fallback font for Google Sans', async () => {
+      const browser = await next.browser('/with-google-sans')
+
+      expect(
+        await browser.eval(
+          'getComputedStyle(document.querySelector("#with-google-sans")).fontFamily'
+        )
+      ).toMatch(/^"Google Sans", "Google Sans Fallback"$/)
+
+      const fallbackFontFaces: string[] = await browser.eval(`
+        [...document.styleSheets]
+          .flatMap((sheet) => [...sheet.cssRules])
+          .filter(
+            (rule) =>
+              rule instanceof CSSFontFaceRule &&
+              rule.style.getPropertyValue('font-family').includes('Google Sans Fallback')
+          )
+          .map((rule) => rule.cssText)
+      `)
+      expect(fallbackFontFaces).toHaveLength(1)
+      expect(fallbackFontFaces[0]).toContain('local("Arial")')
+      expect(fallbackFontFaces[0]).toMatch(/size-adjust: \d/)
+      expect(fallbackFontFaces[0]).toMatch(/ascent-override: \d/)
+      expect(fallbackFontFaces[0]).toMatch(/descent-override: \d/)
+      expect(fallbackFontFaces[0]).toMatch(/line-gap-override: \d/)
+
+      expect(next.cliOutput).not.toContain(
+        'Failed to find font override values for font `Google Sans`'
+      )
     })
   })
 
@@ -410,6 +454,10 @@ describe('next/font', () => {
         .sort()
 
       for (const href of hrefs) {
+        // Check that font file path is not too long for Windows systems.
+        // Windows allows up to 256 characters but we check for 100 here
+        // because if it's over 100 it's already way too much.
+        expect(href.length).toBeLessThan(100)
         hrefMatchesFontWithSizeAdjust(href)
       }
 
@@ -436,6 +484,25 @@ describe('next/font', () => {
       expect(attributes.rel).toBe('preload')
       expect(attributes.type).toBe('font/woff2')
       expect(attributes['data-next-font']).toBe('size-adjust')
+    })
+
+    test('google font with adjustFontFallback: false', async () => {
+      const html = await renderViaHTTP(
+        next.url,
+        '/without-adjust-font-fallback'
+      )
+      const $ = cheerio.load(html)
+      const links = Array.from($('link[as="font"]')).map((node) => node.attribs)
+
+      // From _app (size-adjusted) and from the page (not size-adjusted)
+      expect(links.length).toBe(2)
+      expect(links.map((link) => link['data-next-font']).sort()).toEqual([
+        '',
+        'size-adjust',
+      ])
+      const attributes = links.find((link) => link['data-next-font'] === '')
+      hrefMatchesFontWithoutSizeAdjust(attributes.href)
+      expect(attributes.href).not.toMatch(/-s\.p\./)
     })
 
     test('font without size adjust', async () => {
@@ -468,7 +535,7 @@ describe('next/font', () => {
   describe('Fallback fontfaces', () => {
     describe('local', () => {
       test('Indie flower', async () => {
-        const browser = await webdriver(next.url, '/with-local-fonts')
+        const browser = await next.browser('/with-local-fonts')
 
         const ascentOverride = await browser.eval(
           'Array.from(document.fonts.values()).find(font => font.family.includes("myFont2 Fallback")).ascentOverride'
@@ -492,7 +559,7 @@ describe('next/font', () => {
       })
 
       test('Fraunces', async () => {
-        const browser = await webdriver(next.url, '/with-local-fonts')
+        const browser = await next.browser('/with-local-fonts')
 
         const ascentOverride = await browser.eval(
           'Array.from(document.fonts.values()).find(font => font.family.includes("myFont1 Fallback")).ascentOverride'
@@ -516,7 +583,7 @@ describe('next/font', () => {
       })
 
       test('Roboto multiple weights and styles', async () => {
-        const browser = await webdriver(next.url, '/with-local-fonts')
+        const browser = await next.browser('/with-local-fonts')
 
         const ascentOverride = await browser.eval(
           'Array.from(document.fonts.values()).find(font => font.family.includes("roboto Fallback")).ascentOverride'
@@ -540,7 +607,7 @@ describe('next/font', () => {
       })
 
       test('Roboto multiple weights and styles - variable 1', async () => {
-        const browser = await webdriver(next.url, '/with-local-fonts')
+        const browser = await next.browser('/with-local-fonts')
 
         const ascentOverride = await browser.eval(
           'Array.from(document.fonts.values()).find(font => font.family.includes("robotoVar1 Fallback")).ascentOverride'
@@ -564,7 +631,7 @@ describe('next/font', () => {
       })
 
       test('Roboto multiple weights and styles - variable 2', async () => {
-        const browser = await webdriver(next.url, '/with-local-fonts')
+        const browser = await next.browser('/with-local-fonts')
 
         const ascentOverride = await browser.eval(
           'Array.from(document.fonts.values()).find(font => font.family.includes("robotoVar2 Fallback")).ascentOverride'
@@ -590,7 +657,7 @@ describe('next/font', () => {
 
     describe('google', () => {
       test('Indie flower', async () => {
-        const browser = await webdriver(next.url, '/with-google-fonts')
+        const browser = await next.browser('/with-google-fonts')
 
         const ascentOverride = await browser.eval(
           'Array.from(document.fonts.values()).find(font => font.family.includes("Indie Flower Fallback")).ascentOverride'
@@ -614,7 +681,7 @@ describe('next/font', () => {
       })
 
       test('Fraunces', async () => {
-        const browser = await webdriver(next.url, '/with-google-fonts')
+        const browser = await next.browser('/with-google-fonts')
 
         const ascentOverride = await browser.eval(
           'Array.from(document.fonts.values()).find(font => font.family.includes("Fraunces Fallback")).ascentOverride'
@@ -636,6 +703,35 @@ describe('next/font', () => {
         )
         expect(sizeAdjust).toBe('115.45%')
       })
+    })
+  })
+
+  describe('custom declarations', () => {
+    test('local font with custom declarations', async () => {
+      const browser = await next.browser('/with-local-fonts')
+
+      // Get all stylesheets
+      const stylesheets = await browser.eval(`
+        Array.from(document.styleSheets)
+          .flatMap(sheet => {
+            try {
+              return Array.from(sheet.cssRules || sheet.rules || [])
+                .map(rule => rule.cssText)
+            } catch (e) {
+              return ''
+            }
+          })
+      `)
+
+      // Check that the custom declaration is included in the CSS
+      expect(stylesheets).toContainEqual(
+        expect.stringContaining('ascent-override: 90%;')
+      )
+
+      // Check that the custom declaration is included in the CSS and overrides the default family
+      expect(stylesheets).toContainEqual(
+        expect.stringContaining('font-family: foobar;')
+      )
     })
   })
 })

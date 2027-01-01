@@ -3,12 +3,11 @@
 import React, {
   useRef,
   useEffect,
-  useCallback,
   useContext,
-  useMemo,
   useState,
+  useMemo,
   forwardRef,
-  use,
+  useLayoutEffect,
 } from 'react'
 import ReactDOM from 'react-dom'
 import Head from '../shared/lib/head'
@@ -20,23 +19,21 @@ import type {
   OnLoadingComplete,
   PlaceholderValue,
 } from '../shared/lib/get-img-props'
-import type {
-  ImageConfigComplete,
-  ImageLoaderProps,
-} from '../shared/lib/image-config'
-import { imageConfigDefault } from '../shared/lib/image-config'
-import { ImageConfigContext } from '../shared/lib/image-config-context.shared-runtime'
-import { warnOnce } from '../shared/lib/utils/warn-once'
+import type { ImageLoaderProps } from '../shared/lib/image-config'
 import { RouterContext } from '../shared/lib/router-context.shared-runtime'
+import { useImageConfig } from './use-image-config'
 
-// @ts-ignore - This is replaced by webpack alias
-import defaultLoader from 'next/dist/shared/lib/image-loader'
+// This is replaced by a bundler alias. Use a namespace import so a custom
+// loader without a default export can reach the framework's runtime validation
+// instead of failing static ESM export validation first.
+import * as defaultLoaderModule from 'next/dist/shared/lib/image-loader'
 import { useMergedRef } from './use-merged-ref'
 
-// This is replaced by webpack define plugin
-const configEnv = process.env.__NEXT_IMAGE_OPTS as any as ImageConfigComplete
+const defaultLoader = Reflect.get(defaultLoaderModule, 'default')
 
 if (typeof window === 'undefined') {
+  // TODO(as-any): pre-existing cast, not yet reviewed
+  // eslint-disable-next-line @next/internal/no-as-any
   ;(globalThis as any).__NEXT_IMAGE_IMPORTED = true
 }
 
@@ -44,7 +41,7 @@ export type { ImageLoaderProps }
 export type ImageLoader = (p: ImageLoaderProps) => string
 
 type ImgElementWithDataProp = HTMLImageElement & {
-  'data-loaded-src': string | undefined
+  'data-loaded-src'?: string | undefined
 }
 
 type ImageElementProps = ImgProps & {
@@ -54,6 +51,7 @@ type ImageElementProps = ImgProps & {
   onLoadingCompleteRef: React.MutableRefObject<OnLoadingComplete | undefined>
   setBlurComplete: (b: boolean) => void
   setShowAltText: (b: boolean) => void
+  setLoadedSrc?: (src: string) => void
   sizesInput: string | undefined
 }
 
@@ -66,8 +64,14 @@ function handleLoading(
   onLoadingCompleteRef: React.MutableRefObject<OnLoadingComplete | undefined>,
   setBlurComplete: (b: boolean) => void,
   unoptimized: boolean,
-  sizesInput: string | undefined
+  sizesInput: string | undefined,
+  setLoadedSrc?: (src: string) => void
 ) {
+  // Remember which candidate the img loaded, so that a re-render that still
+  // offers it (e.g. a `sizes` change) doesn't emit another preload.
+  if (setLoadedSrc && img?.naturalWidth && img.srcset && img.currentSrc) {
+    setLoadedSrc(img.currentSrc)
+  }
   const src = img?.src
   if (!img || img['data-loaded-src'] === src) {
     return
@@ -116,6 +120,8 @@ function handleLoading(
       onLoadingCompleteRef.current(img)
     }
     if (process.env.NODE_ENV !== 'production') {
+      const { warnOnce } =
+        require('../shared/lib/utils/warn-once') as typeof import('../shared/lib/utils/warn-once')
       const origSrc = new URL(src, 'http://n').searchParams.get('url') || src
       if (img.getAttribute('data-nimg') === 'fill') {
         if (!unoptimized && (!sizesInput || sizesInput === '100vw')) {
@@ -151,16 +157,31 @@ function handleLoading(
         }
       }
 
-      const heightModified =
-        img.height.toString() !== img.getAttribute('height')
-      const widthModified = img.width.toString() !== img.getAttribute('width')
+      // Compare the rendered box with the image's intrinsic proportions. The
+      // width and height props alone cannot tell a cropped or rounded image
+      // from a distorted one.
+      const { width, height, naturalWidth, naturalHeight } = img
       if (
-        (heightModified && !widthModified) ||
-        (!heightModified && widthModified)
+        img.getAttribute('data-nimg') !== 'fill' &&
+        width > 0 &&
+        height > 0 &&
+        naturalWidth > 0 &&
+        naturalHeight > 0 &&
+        // Other object-fit values crop or letterbox instead of distorting.
+        window.getComputedStyle(img).objectFit === 'fill'
       ) {
-        warnOnce(
-          `Image with src "${origSrc}" has either width or height modified, but not the other. If you use CSS to change the size of your image, also include the styles 'width: "auto"' or 'height: "auto"' to maintain the aspect ratio.`
-        )
+        const renderedRatio = width / height
+        const intrinsicRatio = naturalWidth / naturalHeight
+        // Rendered dimensions are rounded to whole pixels and natural
+        // dimensions are truncated after density correction, so allow for
+        // that much error in each dimension.
+        const tolerance =
+          0.5 / width + 0.5 / height + 1 / naturalWidth + 1 / naturalHeight
+        if (Math.abs(renderedRatio / intrinsicRatio - 1) > tolerance) {
+          warnOnce(
+            `Image with src "${origSrc}" is rendered with a different aspect ratio than its intrinsic dimensions. Adjust the width and height props, or use CSS 'width: "auto"' or 'height: "auto"' to preserve the aspect ratio. Read more: https://nextjs.org/docs/app/api-reference/components/image#style`
+          )
+        }
       }
     }
   })
@@ -169,7 +190,10 @@ function handleLoading(
 function getDynamicProps(
   fetchPriority?: string
 ): Record<string, string | undefined> {
-  if (Boolean(use)) {
+  // Read `use` off the default export instead of importing it by name: with
+  // React 18, which has no `use` export, a named import fails the build in
+  // bundlers that treat missing ESM exports as errors (for example Rspack).
+  if (Boolean(React.use)) {
     // In React 19.0.0 or newer, we must use camelCase
     // prop to avoid "Warning: Invalid DOM property".
     // See https://github.com/facebook/react/pull/25927
@@ -179,6 +203,15 @@ function getDynamicProps(
   // to avoid "Warning: Invalid DOM property".
   return { fetchpriority: fetchPriority }
 }
+
+/**
+ * A version of useLayoutEffect that doesn't warn during SSR.
+ * TODO: Just useLayoutEffect once support for React 18 is dropped.
+ * Do not rename this to "isomorphic layout effect". There is no such thing as
+ * an isomorphic Layout Effect since there is no Layout on the server
+ */
+const useNonWarningLayoutEffect =
+  typeof window === 'undefined' ? useEffect : useLayoutEffect
 
 const ImageElement = forwardRef<HTMLImageElement | null, ImageElementProps>(
   (
@@ -200,6 +233,7 @@ const ImageElement = forwardRef<HTMLImageElement | null, ImageElementProps>(
       onLoadingCompleteRef,
       setBlurComplete,
       setShowAltText,
+      setLoadedSrc,
       sizesInput,
       onLoad,
       onError,
@@ -207,18 +241,25 @@ const ImageElement = forwardRef<HTMLImageElement | null, ImageElementProps>(
     },
     forwardedRef
   ) => {
-    const ownRef = useCallback(
-      (img: ImgElementWithDataProp | null) => {
-        if (!img) {
-          return
-        }
+    const didInsertRef = useRef(false)
+    const insertedImgRef = useRef<HTMLImageElement>(null)
+
+    useNonWarningLayoutEffect(() => {
+      const { current: didInsert } = didInsertRef
+      const { current: img } = insertedImgRef
+
+      if (!didInsert && img !== null) {
+        // Replay events from during hydration that React doesn't replay.
         if (onError) {
           // If the image has an error before react hydrates, then the error is lost.
           // The workaround is to wait until the image is mounted which is after hydration,
           // then we set the src again to trigger the error handler (if there was an error).
+          // This doesn't just trigger the error handler but retries the whole request.
+          // TODO: Consider dispatching a synthetic event instead.
           // eslint-disable-next-line no-self-assign
           img.src = img.src
         }
+
         if (process.env.NODE_ENV !== 'production') {
           if (!src) {
             console.error(`Image is missing required "src" property:`, img)
@@ -237,25 +278,29 @@ const ImageElement = forwardRef<HTMLImageElement | null, ImageElementProps>(
             onLoadingCompleteRef,
             setBlurComplete,
             unoptimized,
-            sizesInput
+            sizesInput,
+            setLoadedSrc
           )
         }
-      },
-      [
-        src,
-        placeholder,
-        onLoadRef,
-        onLoadingCompleteRef,
-        setBlurComplete,
-        onError,
-        unoptimized,
-        sizesInput,
-      ]
-    )
+        didInsertRef.current = true
+      }
+    }, [
+      src,
+      placeholder,
+      onLoadRef,
+      onLoadingCompleteRef,
+      onError,
+      unoptimized,
+      sizesInput,
+      setLoadedSrc,
+    ])
 
-    const ref = useMergedRef(forwardedRef, ownRef)
+    const ref = useMergedRef(forwardedRef, insertedImgRef)
 
     return (
+      // If you move this element creation, also move the Layout Effect above
+      // reading from the ref. Otherwise we might run the Layout Effect when
+      // the current value isn't set to the HTMLImageElement instance.
       <img
         {...rest}
         {...getDynamicProps(fetchPriority)}
@@ -280,15 +325,16 @@ const ImageElement = forwardRef<HTMLImageElement | null, ImageElementProps>(
         src={src}
         ref={ref}
         onLoad={(event) => {
-          const img = event.currentTarget as ImgElementWithDataProp
+          const currentImage = event.currentTarget
           handleLoading(
-            img,
+            currentImage,
             placeholder,
             onLoadRef,
             onLoadingCompleteRef,
             setBlurComplete,
             unoptimized,
-            sizesInput
+            sizesInput,
+            setLoadedSrc
           )
         }}
         onError={(event) => {
@@ -307,6 +353,33 @@ const ImageElement = forwardRef<HTMLImageElement | null, ImageElementProps>(
   }
 )
 
+/**
+ * Whether `loadedSrc` (an absolute `img.currentSrc`) is one of the candidate
+ * URLs in `srcSet`. In that case the img is already showing an image from this
+ * set and selects any further candidate itself, so no new preload is emitted:
+ * a preload for a smaller candidate can be fetched without ever being used,
+ * and a larger one is fetched by the img when the update commits.
+ */
+function isLoadedCandidate(
+  loadedSrc: string | null,
+  srcSet: string | undefined
+): boolean {
+  if (!loadedSrc || !srcSet) {
+    return false
+  }
+  // `generateImgAttrs` joins `<url> <descriptor>` candidates with ', '. If a
+  // custom loader's URL doesn't split cleanly, nothing matches and the
+  // preload is emitted as before.
+  return srcSet.split(', ').some((candidate) => {
+    const url = candidate.slice(0, candidate.lastIndexOf(' '))
+    try {
+      return new URL(url, document.baseURI).href === loadedSrc
+    } catch {
+      return false
+    }
+  })
+}
+
 function ImagePreload({
   isAppRouter,
   imgAttributes,
@@ -314,7 +387,7 @@ function ImagePreload({
   isAppRouter: boolean
   imgAttributes: ImgProps
 }) {
-  const opts = {
+  const opts: ReactDOM.PreloadOptions = {
     as: 'image',
     imageSrcSet: imgAttributes.srcSet,
     imageSizes: imgAttributes.sizes,
@@ -324,12 +397,7 @@ function ImagePreload({
   }
 
   if (isAppRouter && ReactDOM.preload) {
-    // See https://github.com/facebook/react/pull/26940
-    ReactDOM.preload(
-      imgAttributes.src,
-      // @ts-expect-error TODO: upgrade to `@types/react-dom@18.3.x`
-      opts
-    )
+    ReactDOM.preload(imgAttributes.src, opts)
     return null
   }
 
@@ -366,14 +434,7 @@ export const Image = forwardRef<HTMLImageElement | null, ImageProps>(
     // We're in the app directory if there is no pages router.
     const isAppRouter = !pagesRouter
 
-    const configContext = useContext(ImageConfigContext)
-    const config = useMemo(() => {
-      const c = configEnv || configContext || imageConfigDefault
-      const allSizes = [...c.deviceSizes, ...c.imageSizes].sort((a, b) => a - b)
-      const deviceSizes = c.deviceSizes.sort((a, b) => a - b)
-      const qualities = c.qualities?.sort((a, b) => a - b)
-      return { ...c, allSizes, deviceSizes, qualities }
-    }, [configContext])
+    const config = useImageConfig()
 
     const { onLoad, onLoadingComplete } = props
     const onLoadRef = useRef(onLoad)
@@ -390,13 +451,19 @@ export const Image = forwardRef<HTMLImageElement | null, ImageProps>(
 
     const [blurComplete, setBlurComplete] = useState(false)
     const [showAltText, setShowAltText] = useState(false)
-
+    // The candidate URL the img loaded. Only set on the client, after load.
+    const [loadedSrc, setLoadedSrc] = useState<string | null>(null)
     const { props: imgAttributes, meta: imgMeta } = getImgProps(props, {
       defaultLoader,
       imgConf: config,
       blurComplete,
       showAltText,
     })
+    // Parses the srcset URLs, so only redo it when one of them changes.
+    const loadedCandidate = useMemo(
+      () => isLoadedCandidate(loadedSrc, imgAttributes.srcSet),
+      [loadedSrc, imgAttributes.srcSet]
+    )
 
     return (
       <>
@@ -410,11 +477,12 @@ export const Image = forwardRef<HTMLImageElement | null, ImageProps>(
             onLoadingCompleteRef={onLoadingCompleteRef}
             setBlurComplete={setBlurComplete}
             setShowAltText={setShowAltText}
+            setLoadedSrc={imgMeta.preload ? setLoadedSrc : undefined}
             sizesInput={props.sizes}
             ref={forwardedRef}
           />
         }
-        {imgMeta.priority ? (
+        {imgMeta.preload && !loadedCandidate ? (
           <ImagePreload
             isAppRouter={isAppRouter}
             imgAttributes={imgAttributes}

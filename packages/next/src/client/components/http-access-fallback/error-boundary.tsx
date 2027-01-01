@@ -11,7 +11,8 @@
  *
  */
 
-import React, { useContext } from 'react'
+import type React from 'react'
+import { Component, useContext } from 'react'
 import { useUntrackedPathname } from '../navigation-untracked'
 import {
   HTTPAccessErrorStatus,
@@ -19,19 +20,18 @@ import {
   getAccessFallbackErrorTypeByStatus,
   isHTTPAccessFallbackError,
 } from './http-access-fallback'
-import { warnOnce } from '../../../shared/lib/utils/warn-once'
 import { MissingSlotContext } from '../../../shared/lib/app-router-context.shared-runtime'
 
 interface HTTPAccessFallbackBoundaryProps {
   notFound?: React.ReactNode
   forbidden?: React.ReactNode
   unauthorized?: React.ReactNode
-  children: React.ReactNode
+  // TODO: Make this required once `React.createElement` understands that positional args go into children
+  children?: React.ReactNode
   missingSlots?: Set<string>
 }
 
-interface HTTPAccessFallbackErrorBoundaryProps
-  extends HTTPAccessFallbackBoundaryProps {
+interface HTTPAccessFallbackErrorBoundaryProps extends HTTPAccessFallbackBoundaryProps {
   pathname: string | null
   missingSlots?: Set<string>
 }
@@ -41,7 +41,7 @@ interface HTTPAccessBoundaryState {
   previousPathname: string | null
 }
 
-class HTTPAccessFallbackErrorBoundary extends React.Component<
+class HTTPAccessFallbackErrorBoundary extends Component<
   HTTPAccessFallbackErrorBoundaryProps,
   HTTPAccessBoundaryState
 > {
@@ -61,6 +61,8 @@ class HTTPAccessFallbackErrorBoundary extends React.Component<
       // A missing children slot is the typical not-found case, so no need to warn
       !this.props.missingSlots.has('children')
     ) {
+      const { warnOnce } =
+        require('../../../shared/lib/utils/warn-once') as typeof import('../../../shared/lib/utils/warn-once')
       let warningMessage =
         'No default component was found for a parallel route rendered on this page. Falling back to nearest NotFound boundary.\n' +
         'Learn more: https://nextjs.org/docs/app/building-your-application/routing/parallel-routes#defaultjs\n\n'
@@ -76,7 +78,7 @@ class HTTPAccessFallbackErrorBoundary extends React.Component<
     }
   }
 
-  static getDerivedStateFromError(error: any) {
+  static getDerivedStateFromError(error: unknown) {
     if (isHTTPAccessFallbackError(error)) {
       const httpStatus = getAccessFallbackHTTPStatus(error)
       return {

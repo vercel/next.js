@@ -1,26 +1,20 @@
-import { createNext, FileRef } from 'e2e-utils'
-import { NextInstance } from 'e2e-utils'
+import { FileRef, nextTestSetup } from 'e2e-utils'
 import { check } from 'next-test-utils'
 import { join } from 'path'
-import webdriver from 'next-webdriver'
 import assert from 'assert'
 
 describe('reload-scroll-back-restoration', () => {
-  let next: NextInstance
-
-  beforeAll(async () => {
-    next = await createNext({
-      files: {
-        pages: new FileRef(join(__dirname, 'pages')),
-        'next.config.js': new FileRef(join(__dirname, 'next.config.js')),
-      },
-      dependencies: {},
-    })
+  const { next } = nextTestSetup({
+    files: {
+      pages: new FileRef(join(__dirname, 'pages')),
+      'next.config.js': new FileRef(join(__dirname, 'next.config.js')),
+    },
+    dependencies: {},
   })
-  afterAll(() => next.destroy())
 
   it('should restore the scroll position on navigating back', async () => {
-    const browser = await webdriver(next.url, '/0')
+    const browser = await next.browser('/0')
+    await browser.waitForElementByCss('[data-router-ready="true"]')
     await browser.eval(() => document.querySelector('#link').scrollIntoView())
 
     // check browser restoration setting
@@ -49,10 +43,7 @@ describe('reload-scroll-back-restoration', () => {
 
     // check restore value on history index: 1
     await browser.back()
-    await check(
-      () => browser.eval(() => document.documentElement.innerHTML),
-      /routeChangeComplete/
-    )
+    await browser.waitForElementByCss('[data-completed-url="/1"]')
 
     await check(async () => {
       assert.equal(
@@ -67,18 +58,11 @@ describe('reload-scroll-back-restoration', () => {
     }, 'success')
 
     await browser.refresh()
-
-    await check(async () => {
-      const isReady = await browser.eval('next.router.isReady')
-      return isReady ? 'success' : isReady
-    }, 'success')
+    await browser.waitForElementByCss('[data-router-ready="true"]')
 
     // check restore value on history index: 0
     await browser.back()
-    await check(
-      () => browser.eval(() => document.documentElement.innerHTML),
-      /routeChangeComplete/
-    )
+    await browser.waitForElementByCss('[data-completed-url="/0"]')
 
     await check(async () => {
       assert.equal(
@@ -94,7 +78,8 @@ describe('reload-scroll-back-restoration', () => {
   })
 
   it('should restore the scroll position on navigating forward', async () => {
-    const browser = await webdriver(next.url, '/0')
+    const browser = await next.browser('/0')
+    await browser.waitForElementByCss('[data-router-ready="true"]')
     await browser.eval(() => document.querySelector('#link').scrollIntoView())
 
     // check browser restoration setting
@@ -128,12 +113,11 @@ describe('reload-scroll-back-restoration', () => {
 
     // check restore value on history index: 1
     await browser.back()
+    await browser.waitForElementByCss('[data-completed-url="/1"]')
     await browser.back()
+    await browser.waitForElementByCss('[data-completed-url="/0"]')
     await browser.forward()
-    await check(
-      () => browser.eval(() => document.documentElement.innerHTML),
-      /routeChangeComplete/
-    )
+    await browser.waitForElementByCss('[data-completed-url="/1"]')
 
     await check(async () => {
       assert.equal(
@@ -148,18 +132,11 @@ describe('reload-scroll-back-restoration', () => {
     }, 'success')
 
     await browser.refresh()
-
-    await check(async () => {
-      const isReady = await browser.eval('next.router.isReady')
-      return isReady ? 'success' : isReady
-    }, 'success')
+    await browser.waitForElementByCss('[data-router-ready="true"]')
 
     // check restore value on history index: 2
     await browser.forward()
-    await check(
-      () => browser.eval(() => document.documentElement.innerHTML),
-      /routeChangeComplete/
-    )
+    await browser.waitForElementByCss('[data-completed-url="/2"]')
 
     await check(async () => {
       assert.equal(

@@ -1,22 +1,16 @@
 {
-  // Formatting using Prettier by default for all languages
-  "editor.defaultFormatter": "esbenp.prettier-vscode",
-  // Formatting using Prettier for JavaScript, overrides VSCode default.
+  // Use oxfmt by default, including for JavaScript.
+  "editor.defaultFormatter": "oxc.oxc-vscode",
   "[javascript]": {
-    "editor.defaultFormatter": "esbenp.prettier-vscode"
+    "editor.defaultFormatter": "oxc.oxc-vscode"
   },
   // Formatting using Rust-Analyzer for Rust.
   "[rust]": {
     "editor.defaultFormatter": "rust-lang.rust-analyzer"
   },
-  // Linting using ESLint.
-  "eslint.validate": [
-    "javascript",
-    "javascriptreact",
-    "typescript",
-    "typescriptreact"
-  ],
-  "eslint.useFlatConfig": false,
+  // Oxc checks JavaScript and TypeScript. Only ESLint runs the MDX processor.
+  "eslint.validate": ["mdx"],
+  "eslint.useFlatConfig": true,
   // Set Jest runMode to on-demand as otherwise it will start running all tests the first time.
   // Equivalent to deprecated option "jest.autoRun": "off"
   "jest.runMode": "on-demand",
@@ -59,9 +53,10 @@
     // singleton modules should always use "*.external" instead of "*-instance"
     "packages/next/src/server/app-render/action-async-storage-instance.ts",
     "packages/next/src/server/app-render/after-task-async-storage-instance.ts",
-    "packages/next/src/server/app-render/clean-async-snapshot-instance.ts",
+    "packages/next/src/server/app-render/dynamic-access-async-storage-instance.ts",
     "packages/next/src/server/app-render/work-async-storage-instance.ts",
     "packages/next/src/server/app-render/work-unit-async-storage-instance.ts",
+    "packages/next/src/server/app-render/console-async-storage-instance.ts",
     "packages/next/src/client/components/segment-cache-impl/*"
   ],
   // Disable TypeScript surveys.

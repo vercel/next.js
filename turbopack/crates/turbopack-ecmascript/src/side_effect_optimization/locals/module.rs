@@ -1,31 +1,40 @@
-use std::collections::BTreeMap;
-
-use anyhow::{bail, Result};
+use anyhow::{Result, bail};
+use turbo_frozenmap::FrozenMap;
 use turbo_tasks::{ResolvedVc, Vc};
-use turbo_tasks_fs::glob::Glob;
 use turbopack_core::{
-    asset::{Asset, AssetContent},
-    chunk::{ChunkableModule, ChunkingContext},
+    chunk::{
+        AsyncModuleInfo, ChunkableModule, ChunkingContext, MergeableModule, MergeableModules,
+        MergeableModulesExposed,
+    },
     ident::AssetIdent,
-    module::Module,
+    module::{ExportBindings, Module, ModuleSideEffects},
     module_graph::ModuleGraph,
+    output::OutputAssetsWithReferenced,
     reference::ModuleReferences,
     resolve::ModulePart,
+    source::OptionSource,
 };
 
-use super::chunk_item::EcmascriptModuleLocalsChunkItem;
 use crate::{
-    chunk::{EcmascriptChunkPlaceable, EcmascriptExports},
+    AnalyzeEcmascriptModuleResult, EcmascriptAnalyzable, EcmascriptAnalyzableExt,
+    EcmascriptModuleAsset, EcmascriptModuleContent, EcmascriptModuleContentOptions,
+    EcmascriptParsable, EnvVarInfo, MergedEcmascriptModule,
+    chunk::{
+        EcmascriptChunkItemContent, EcmascriptChunkPlaceable, EcmascriptExports,
+        ecmascript_chunk_item,
+    },
+    parse::ParseResult,
     references::{
         async_module::OptionAsyncModule,
-        esm::{EsmExport, EsmExports},
+        esm::{EsmExport, EsmExports, export::esm_export_bindings},
     },
-    EcmascriptModuleAsset,
 };
 
-/// A module derived from an original ecmascript module that only contains the
-/// local declarations, but excludes all reexports. These reexports are exposed
-/// from [EcmascriptModuleFacadeModule] instead.
+/// A module derived from an original ecmascript module that only contains the local declarations,
+/// but excludes all reexports. These reexports are exposed from [`EcmascriptModuleFacadeModule`]
+/// instead.
+///
+/// [`EcmascriptModuleFacadeModule`]: crate::side_effect_optimization::facade::module::EcmascriptModuleFacadeModule
 #[turbo_tasks::value]
 pub struct EcmascriptModuleLocalsModule {
     pub module: ResolvedVc<EcmascriptModuleAsset>,
@@ -42,14 +51,23 @@ impl EcmascriptModuleLocalsModule {
 #[turbo_tasks::value_impl]
 impl Module for EcmascriptModuleLocalsModule {
     #[turbo_tasks::function]
-    fn ident(&self) -> Vc<AssetIdent> {
-        let inner = self.module.ident();
-
-        inner.with_part(ModulePart::locals())
+    async fn ident(&self) -> Result<Vc<AssetIdent>> {
+        Ok(self
+            .module
+            .ident()
+            .owned()
+            .await?
+            .with_part(ModulePart::locals())
+            .into_vc())
     }
 
     #[turbo_tasks::function]
-    async fn references(&self) -> Result<Vc<ModuleReferences>> {
+    fn source(&self) -> Vc<OptionSource> {
+        ResolvedVc::upcast::<Box<dyn Module>>(self.module).source()
+    }
+
+    #[turbo_tasks::function]
+    fn references(&self) -> Result<Vc<ModuleReferences>> {
         let result = self.module.analyze();
         Ok(result.local_references())
     }
@@ -64,13 +82,81 @@ impl Module for EcmascriptModuleLocalsModule {
             Ok(Vc::cell(false))
         }
     }
+
+    /// See `esm_export_bindings`.
+    #[turbo_tasks::function]
+    async fn export_bindings(self: Vc<Self>) -> Result<Vc<ExportBindings>> {
+        Ok(esm_export_bindings(self.get_exports()).await?.cell())
+    }
+
+    #[turbo_tasks::function]
+    fn side_effects(&self) -> Vc<ModuleSideEffects> {
+        self.module.side_effects()
+    }
 }
 
 #[turbo_tasks::value_impl]
-impl Asset for EcmascriptModuleLocalsModule {
+impl EcmascriptParsable for EcmascriptModuleLocalsModule {
     #[turbo_tasks::function]
-    fn content(&self) -> Vc<AssetContent> {
-        self.module.content()
+    fn failsafe_parse(&self) -> Vc<ParseResult> {
+        self.module.failsafe_parse()
+    }
+}
+
+#[turbo_tasks::value_impl]
+impl EcmascriptAnalyzable for EcmascriptModuleLocalsModule {
+    #[turbo_tasks::function]
+    fn analyze(&self) -> Vc<AnalyzeEcmascriptModuleResult> {
+        self.module.analyze()
+    }
+
+    #[turbo_tasks::function]
+    fn env_var_info(&self) -> Vc<EnvVarInfo> {
+        self.module.env_var_info()
+    }
+
+    #[turbo_tasks::function]
+    fn module_content_without_analysis(&self) -> Vc<EcmascriptModuleContent> {
+        self.module.module_content_without_analysis()
+    }
+
+    #[turbo_tasks::function]
+    async fn module_content_options(
+        self: ResolvedVc<Self>,
+        chunking_context: ResolvedVc<Box<dyn ChunkingContext>>,
+        async_module_info: Option<ResolvedVc<AsyncModuleInfo>>,
+    ) -> Result<Vc<EcmascriptModuleContentOptions>> {
+        let exports = self.get_exports().to_resolved().await?;
+        let original_module = self.await?.module;
+        let parsed = original_module.await?.parse().await?.to_resolved().await?;
+
+        let analyze = original_module.analyze();
+        let analyze_result = analyze.await?;
+
+        let module_type_result = original_module.determine_module_type().await?;
+        let source_map_generation_options = original_module
+            .await?
+            .options
+            .await?
+            .source_map_generation_options;
+
+        Ok(EcmascriptModuleContentOptions {
+            parsed: Some(parsed),
+            module: ResolvedVc::upcast(self),
+            specified_module_type: module_type_result.module_type,
+            chunking_context,
+            references: analyze.local_references().to_resolved().await?,
+            esm_references: Some(analyze_result.esm_local_references()),
+            part_references: vec![],
+            code_generation: analyze_result.code_generation,
+            async_module: analyze_result.async_module,
+            source_map_generation_options,
+            original_source_map: analyze_result.source_map,
+            exports,
+            export_registration_mode: None,
+            async_module_info,
+        }
+        .cell())
     }
 }
 
@@ -82,42 +168,64 @@ impl EcmascriptChunkPlaceable for EcmascriptModuleLocalsModule {
             bail!("EcmascriptModuleLocalsModule must only be used on modules with EsmExports");
         };
         let esm_exports = exports.await?;
-        let mut exports = BTreeMap::new();
+        let mut exports = Vec::new();
 
         for (name, export) in &esm_exports.exports {
             match export {
                 EsmExport::ImportedBinding(..) | EsmExport::ImportedNamespace(..) => {
                     // not included in locals module
                 }
-                EsmExport::LocalBinding(local_name, mutable) => {
-                    exports.insert(
-                        name.clone(),
-                        EsmExport::LocalBinding(local_name.clone(), *mutable),
-                    );
+                EsmExport::LocalBinding(binding) => {
+                    exports.push((name.clone(), EsmExport::LocalBinding(binding.clone())));
                 }
                 EsmExport::Error => {
-                    exports.insert(name.clone(), EsmExport::Error);
+                    exports.push((name.clone(), EsmExport::Error));
                 }
             }
         }
 
         let exports = EsmExports {
-            exports,
+            exports: FrozenMap::from_unique_sorted_box(exports.into_boxed_slice()),
             star_exports: vec![],
+            mangle_export_names: esm_exports.mangle_export_names,
         }
         .resolved_cell();
         Ok(EcmascriptExports::EsmExports(exports).cell())
     }
 
     #[turbo_tasks::function]
-    fn is_marked_as_side_effect_free(&self, side_effect_free_packages: Vc<Glob>) -> Vc<bool> {
-        self.module
-            .is_marked_as_side_effect_free(side_effect_free_packages)
+    fn get_async_module(&self) -> Vc<OptionAsyncModule> {
+        self.module.get_async_module()
     }
 
     #[turbo_tasks::function]
-    fn get_async_module(&self) -> Vc<OptionAsyncModule> {
-        self.module.get_async_module()
+    async fn chunk_item_content(
+        self: Vc<Self>,
+        chunking_context: Vc<Box<dyn ChunkingContext>>,
+        _module_graph: Vc<ModuleGraph>,
+        async_module_info: Option<Vc<AsyncModuleInfo>>,
+        _estimated: bool,
+    ) -> Result<Vc<EcmascriptChunkItemContent>> {
+        let analyze = self.await?.module.analyze().await?;
+        let async_module_options = analyze.async_module.module_options(async_module_info);
+
+        let content = self.module_content(chunking_context, async_module_info);
+
+        Ok(EcmascriptChunkItemContent::new(
+            content,
+            chunking_context,
+            async_module_options,
+        ))
+    }
+
+    #[turbo_tasks::function]
+    fn chunk_item_output_assets(
+        &self,
+        chunking_context: Vc<Box<dyn ChunkingContext>>,
+        module_graph: Vc<ModuleGraph>,
+    ) -> Vc<OutputAssetsWithReferenced> {
+        self.module
+            .chunk_item_output_assets(chunking_context, module_graph)
     }
 }
 
@@ -129,13 +237,27 @@ impl ChunkableModule for EcmascriptModuleLocalsModule {
         module_graph: ResolvedVc<ModuleGraph>,
         chunking_context: ResolvedVc<Box<dyn ChunkingContext>>,
     ) -> Vc<Box<dyn turbopack_core::chunk::ChunkItem>> {
-        Vc::upcast(
-            EcmascriptModuleLocalsChunkItem {
-                module: self,
-                module_graph,
-                chunking_context,
-            }
-            .cell(),
-        )
+        ecmascript_chunk_item(ResolvedVc::upcast(self), module_graph, chunking_context)
+    }
+}
+
+#[turbo_tasks::value_impl]
+impl MergeableModule for EcmascriptModuleLocalsModule {
+    /// The locals module contains the code of the original module, so it is mergeable exactly
+    /// when the original module is (e.g. not when it contains a direct `eval`).
+    #[turbo_tasks::function]
+    fn is_mergeable(&self) -> Vc<bool> {
+        self.module.is_mergeable()
+    }
+
+    #[turbo_tasks::function]
+    async fn merge(
+        &self,
+        modules: Vc<MergeableModulesExposed>,
+        entry_points: Vc<MergeableModules>,
+    ) -> Result<Vc<Box<dyn ChunkableModule>>> {
+        Ok(Vc::upcast(
+            *MergedEcmascriptModule::new(modules, entry_points, self.module.await?.options).await?,
+        ))
     }
 }

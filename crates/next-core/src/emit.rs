@@ -1,14 +1,18 @@
-use anyhow::Result;
-use rustc_hash::FxHashSet;
+use anyhow::{Ok, Result};
+use async_trait::async_trait;
+use smallvec::{SmallVec, smallvec};
 use tracing::Instrument;
+use turbo_rcstr::RcStr;
 use turbo_tasks::{
-    graph::{AdjacencyMap, GraphTraversal},
-    ResolvedVc, TryFlatJoinIterExt, ValueToString, Vc,
+    FxIndexMap, ResolvedVc, TryFlatJoinIterExt, TryJoinIterExt, ValueToStringRef, Vc,
 };
-use turbo_tasks_fs::{rebase, FileSystemPath};
+use turbo_tasks_fs::{FileContent, FileSystemPath};
+use turbo_tasks_hash::{encode_hex, hash_xxh3_hash64};
 use turbopack_core::{
-    asset::Asset,
-    output::{OutputAsset, OutputAssets},
+    asset::{Asset, AssetContent},
+    issue::{Issue, IssueExt, IssueSeverity, IssueStage, StyledString},
+    output::{ExpandedOutputAssets, OutputAsset, OutputAssets},
+    reference::all_assets_from_entries,
 };
 
 /// Emits all assets transitively reachable from the given chunks, that are
@@ -19,17 +23,17 @@ use turbopack_core::{
 #[turbo_tasks::function]
 pub async fn emit_all_assets(
     assets: Vc<OutputAssets>,
-    node_root: Vc<FileSystemPath>,
-    client_relative_path: Vc<FileSystemPath>,
-    client_output_path: Vc<FileSystemPath>,
+    node_root: FileSystemPath,
+    client_relative_path: FileSystemPath,
+    client_output_path: FileSystemPath,
 ) -> Result<()> {
-    let _ = emit_assets(
+    emit_assets(
         all_assets_from_entries(assets),
         node_root,
         client_relative_path,
         client_output_path,
     )
-    .resolve()
+    .as_side_effect()
     .await?;
     Ok(())
 }
@@ -41,93 +45,225 @@ pub async fn emit_all_assets(
 /// path.
 #[turbo_tasks::function]
 pub async fn emit_assets(
-    assets: Vc<OutputAssets>,
-    node_root: Vc<FileSystemPath>,
-    client_relative_path: Vc<FileSystemPath>,
-    client_output_path: Vc<FileSystemPath>,
+    assets: Vc<ExpandedOutputAssets>,
+    node_root: FileSystemPath,
+    client_relative_path: FileSystemPath,
+    client_output_path: FileSystemPath,
 ) -> Result<()> {
-    let _: Vec<Vc<()>> = assets
+    let assets = assets
         .await?
         .iter()
         .copied()
-        .map(|asset| async move {
-            let path = asset.path();
-            let span = tracing::info_span!("emit asset", name = %path.to_string().await?);
-            async move {
-                let path = path.await?;
-                Ok(if path.is_inside_ref(&*node_root.await?) {
-                    Some(emit(*asset))
-                } else if path.is_inside_ref(&*client_relative_path.await?) {
-                    // Client assets are emitted to the client output path, which is prefixed
-                    // with _next. We need to rebase them to remove that
-                    // prefix.
-                    Some(emit_rebase(
-                        *asset,
-                        client_relative_path,
-                        client_output_path,
-                    ))
-                } else {
-                    None
-                })
-            }
-            .instrument(span)
-            .await
+        .map(async |asset| {
+            let path = asset.path().owned().await?;
+            let output_path = if path.is_inside_ref(&node_root) {
+                path
+            } else if path.is_inside_ref(&client_relative_path)
+                && let Some(relative) = client_relative_path.get_path_to(&path)
+            {
+                // Client assets are prefixed with `_next`. Rebase them onto `client_output_path`
+                // so client and node assets share one conflict-checked output namespace.
+                client_output_path.join(relative)?
+            } else {
+                return Ok(None);
+            };
+            Ok(Some((output_path, asset)))
         })
         .try_flat_join()
         .await?;
-    Ok(())
-}
 
-#[turbo_tasks::function]
-async fn emit(asset: Vc<Box<dyn OutputAsset>>) -> Result<()> {
-    let _ = asset.content().write(asset.path()).resolve().await?;
-    Ok(())
-}
+    type AssetVec = SmallVec<[ResolvedVc<Box<dyn OutputAsset>>; 1]>;
+    let mut assets_by_path: FxIndexMap<FileSystemPath, AssetVec> = FxIndexMap::default();
+    for (output_path, asset) in assets {
+        assets_by_path
+            .entry(output_path)
+            .or_insert_with(|| smallvec![])
+            .push(asset);
+    }
 
-#[turbo_tasks::function]
-async fn emit_rebase(
-    asset: Vc<Box<dyn OutputAsset>>,
-    from: Vc<FileSystemPath>,
-    to: Vc<FileSystemPath>,
-) -> Result<()> {
-    let path = rebase(asset.path(), from, to);
-    let content = asset.content();
-    let _ = content
-        .resolve()
-        .await?
-        .write(path.resolve().await?)
-        .resolve()
+    /// Checks for duplicate assets at the same path. If duplicates with
+    /// different content are found, emits an `EmitConflictIssue` for each
+    /// conflict but still returns the first asset so emission can continue.
+    async fn check_duplicates(
+        path: &FileSystemPath,
+        assets: AssetVec,
+        node_root: &FileSystemPath,
+    ) -> Result<()> {
+        let mut iter = assets.into_iter();
+        let first = iter.next().unwrap();
+        let ext: RcStr = path.extension().unwrap_or_default().into();
+        let conflicts = iter
+            .map(|next| assets_diff(*next, *first, ext.clone(), node_root.clone()).owned())
+            .try_flat_join()
+            .await?;
+        if let Some(detail) = conflicts.into_iter().next() {
+            #[turbo_tasks::function]
+            fn emit_conflict_issue(path: FileSystemPath, detail: RcStr) {
+                EmitConflictIssue {
+                    asset_path: path.clone(),
+                    detail,
+                }
+                .resolved_cell()
+                .emit();
+            }
+            emit_conflict_issue(path.clone(), detail)
+                .as_side_effect()
+                .await?;
+        }
+        Ok(())
+    }
+
+    assets_by_path
+        .into_iter()
+        .map(|(path, assets)| {
+            let node_root = node_root.clone();
+
+            async move {
+                let asset = *assets.first().unwrap();
+                let span = tracing::info_span!(
+                    "emit asset",
+                    name = %path.to_string_ref().await?
+                );
+                async move {
+                    emit_to_path(*asset, path.clone()).as_side_effect().await?;
+                    // This needs to be after `emit_to_path()`, so the asset is emitted even if
+                    // this method crashes due to eventual consistency.
+                    check_duplicates(&path, assets, &node_root).await?;
+                    Ok(())
+                }
+                .instrument(span)
+                .await
+            }
+        })
+        .try_join()
         .await?;
     Ok(())
 }
 
-/// Walks the asset graph from multiple assets and collect all referenced
-/// assets.
 #[turbo_tasks::function]
-pub async fn all_assets_from_entries(entries: Vc<OutputAssets>) -> Result<Vc<OutputAssets>> {
-    Ok(Vc::cell(
-        AdjacencyMap::new()
-            .skip_duplicates()
-            .visit(entries.await?.iter().copied(), get_referenced_assets)
-            .await
-            .completed()?
-            .into_inner()
-            .into_postorder_topological()
-            .collect::<FxHashSet<_>>()
-            .into_iter()
-            .collect(),
-    ))
+async fn emit_to_path(asset: Vc<Box<dyn OutputAsset>>, path: FileSystemPath) -> Result<()> {
+    asset
+        .content()
+        .to_resolved()
+        .await?
+        .write(path)
+        .as_side_effect()
+        .await?;
+    Ok(())
 }
 
-/// Computes the list of all chunk children of a given chunk.
-async fn get_referenced_assets(
-    asset: ResolvedVc<Box<dyn OutputAsset>>,
-) -> Result<impl Iterator<Item = ResolvedVc<Box<dyn OutputAsset>>> + Send> {
-    Ok(asset
-        .references()
-        .await?
-        .iter()
-        .copied()
-        .collect::<Vec<_>>()
-        .into_iter())
+/// Compares two assets that target the same output path. If their content
+/// differs, writes both versions under `node_root` as `<hash>.<ext>` and
+/// returns a description of the difference.
+#[turbo_tasks::function]
+async fn assets_diff(
+    asset1: Vc<Box<dyn OutputAsset>>,
+    asset2: Vc<Box<dyn OutputAsset>>,
+    extension: RcStr,
+    node_root: FileSystemPath,
+) -> Result<Vc<Option<RcStr>>> {
+    let content1 = asset1.content().await?;
+    let content2 = asset2.content().await?;
+
+    let detail = match (&*content1, &*content2) {
+        (AssetContent::File(content1), AssetContent::File(content2)) => {
+            let content1 = content1.await?;
+            let content2 = content2.await?;
+
+            match (&*content1, &*content2) {
+                (FileContent::NotFound, FileContent::NotFound) => None,
+                (FileContent::Content(file1), FileContent::Content(file2)) => {
+                    if file1 == file2 {
+                        None
+                    } else {
+                        // Write both versions under node_root as <hash>.<ext> so the
+                        // user can diff them.
+                        let ext = &*extension;
+                        let hash1 = encode_hex(hash_xxh3_hash64(file1.content().content_hash()));
+                        let hash2 = encode_hex(hash_xxh3_hash64(file2.content().content_hash()));
+                        let name1 = if ext.is_empty() {
+                            hash1
+                        } else {
+                            format!("{hash1}.{ext}")
+                        };
+                        let name2 = if ext.is_empty() {
+                            hash2
+                        } else {
+                            format!("{hash2}.{ext}")
+                        };
+                        let path1 = node_root.join(&name1)?;
+                        let path2 = node_root.join(&name2)?;
+                        path1
+                            .write(FileContent::Content(file1.clone()).cell())
+                            .as_side_effect()
+                            .await?;
+                        path2
+                            .write(FileContent::Content(file2.clone()).cell())
+                            .as_side_effect()
+                            .await?;
+                        Some(format!(
+                            "file content differs, written to:\n  {}\n  {}",
+                            path1.to_string_ref().await?,
+                            path2.to_string_ref().await?,
+                        ))
+                    }
+                }
+                _ => Some(
+                    "assets at the same path have mismatched file content types (one task wants \
+                     to write the file, another wants to delete it)"
+                        .into(),
+                ),
+            }
+        }
+        (AssetContent::Redirect(content1), AssetContent::Redirect(content2)) => {
+            if content1.target == content2.target && content1.target_type == content2.target_type {
+                None
+            } else {
+                Some(format!(
+                    "assets at the same path are both redirects but disagree: {:?} ({:?}) vs {:?} \
+                     ({:?})",
+                    content1.target, content1.target_type, content2.target, content2.target_type,
+                ))
+            }
+        }
+        _ => Some(
+            "assets at the same path have different content types (one is a file, the other is a \
+             redirect)"
+                .into(),
+        ),
+    };
+
+    Ok(Vc::cell(detail.map(|d| d.into())))
+}
+
+#[turbo_tasks::value]
+struct EmitConflictIssue {
+    asset_path: FileSystemPath,
+    detail: RcStr,
+}
+
+#[async_trait]
+#[turbo_tasks::value_impl]
+impl Issue for EmitConflictIssue {
+    async fn file_path(&self) -> Result<FileSystemPath> {
+        Ok(self.asset_path.clone())
+    }
+
+    fn stage(&self) -> IssueStage {
+        IssueStage::Emit
+    }
+
+    fn severity(&self) -> IssueSeverity {
+        IssueSeverity::Error
+    }
+
+    async fn title(&self) -> Result<StyledString> {
+        Ok(StyledString::Text(
+            "Two or more assets with different content were emitted to the same output path".into(),
+        ))
+    }
+
+    async fn description(&self) -> Result<Option<StyledString>> {
+        Ok(Some(StyledString::Text(self.detail.clone())))
+    }
 }

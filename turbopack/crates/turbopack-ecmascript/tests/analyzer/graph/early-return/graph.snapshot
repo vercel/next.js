@@ -2,153 +2,174 @@
     (
         "a",
         Function(
-            4,
+            2,
             1,
-            Alternatives {
-                total_nodes: 3,
-                values: [
-                    Constant(
-                        Undefined,
-                    ),
-                    FreeVar(
-                        "undefined",
-                    ),
-                ],
-                logical_property: None,
-            },
+            Constant(
+                Undefined,
+            ),
         ),
     ),
     (
         "b",
         Function(
-            4,
+            2,
             67,
-            Alternatives {
-                total_nodes: 3,
-                values: [
-                    Constant(
-                        Undefined,
-                    ),
-                    FreeVar(
-                        "undefined",
-                    ),
-                ],
-                logical_property: None,
-            },
+            Constant(
+                Undefined,
+            ),
         ),
     ),
     (
         "c",
         Function(
-            4,
+            2,
             154,
-            Alternatives {
-                total_nodes: 3,
-                values: [
-                    Constant(
-                        Undefined,
+            Constant(
+                Undefined,
+            ),
+        ),
+    ),
+    (
+        "condition#28",
+        Argument(
+            825,
+            0,
+        ),
+    ),
+    (
+        "condition#29",
+        Argument(
+            941,
+            0,
+        ),
+    ),
+    (
+        "condition#32",
+        Argument(
+            1164,
+            0,
+        ),
+    ),
+    (
+        "condition#33",
+        Argument(
+            1378,
+            0,
+        ),
+    ),
+    (
+        "condition#34",
+        Argument(
+            1469,
+            0,
+        ),
+    ),
+    (
+        "condition#35",
+        Argument(
+            1570,
+            0,
+        ),
+    ),
+    (
+        "condition#37",
+        Argument(
+            1793,
+            0,
+        ),
+    ),
+    (
+        "conditionalThrow",
+        Function(
+            2,
+            1164,
+            Constant(
+                Str(
+                    Atom(
+                        "value",
                     ),
-                    FreeVar(
-                        "undefined",
-                    ),
-                ],
-                logical_property: None,
-            },
+                ),
+            ),
         ),
     ),
     (
         "d",
         Function(
-            4,
+            2,
             210,
-            Alternatives {
-                total_nodes: 3,
-                values: [
-                    Constant(
-                        Undefined,
-                    ),
-                    FreeVar(
-                        "undefined",
-                    ),
-                ],
-                logical_property: None,
-            },
+            Constant(
+                Undefined,
+            ),
         ),
     ),
     (
         "e",
         Function(
-            4,
+            2,
             287,
-            Alternatives {
-                total_nodes: 3,
-                values: [
-                    Constant(
-                        Undefined,
-                    ),
-                    FreeVar(
-                        "undefined",
-                    ),
-                ],
-                logical_property: None,
-            },
+            Constant(
+                Undefined,
+            ),
+        ),
+    ),
+    (
+        "emptyReturn",
+        Function(
+            2,
+            1469,
+            Constant(
+                Undefined,
+            ),
+        ),
+    ),
+    (
+        "explicitUndefined",
+        Function(
+            2,
+            1570,
+            Constant(
+                Undefined,
+            ),
         ),
     ),
     (
         "f",
         Function(
-            4,
+            2,
             365,
-            Alternatives {
-                total_nodes: 3,
-                values: [
-                    Constant(
-                        Undefined,
-                    ),
-                    FreeVar(
-                        "undefined",
-                    ),
-                ],
-                logical_property: None,
-            },
+            Constant(
+                Undefined,
+            ),
+        ),
+    ),
+    (
+        "fallthrough",
+        Function(
+            2,
+            1378,
+            Constant(
+                Undefined,
+            ),
         ),
     ),
     (
         "g",
         Function(
-            4,
+            2,
             433,
-            Alternatives {
-                total_nodes: 3,
-                values: [
-                    Constant(
-                        Undefined,
-                    ),
-                    FreeVar(
-                        "undefined",
-                    ),
-                ],
-                logical_property: None,
-            },
+            Constant(
+                Undefined,
+            ),
         ),
     ),
     (
         "h",
         Function(
-            4,
+            2,
             521,
-            Alternatives {
-                total_nodes: 3,
-                values: [
-                    Constant(
-                        Undefined,
-                    ),
-                    FreeVar(
-                        "undefined",
-                    ),
-                ],
-                logical_property: None,
-            },
+            Constant(
+                Undefined,
+            ),
         ),
     ),
     (
@@ -176,6 +197,20 @@
                 ],
                 logical_property: None,
             },
+        ),
+    ),
+    (
+        "inner",
+        Function(
+            2,
+            1793,
+            Constant(
+                Str(
+                    Atom(
+                        "inner",
+                    ),
+                ),
+            ),
         ),
     ),
     (
@@ -217,6 +252,44 @@
         Argument(
             673,
             0,
+        ),
+    ),
+    (
+        "nestedThrow",
+        Function(
+            2,
+            1766,
+            Constant(
+                Undefined,
+            ),
+        ),
+    ),
+    (
+        "returnOrThrow",
+        Function(
+            2,
+            825,
+            Constant(
+                Str(
+                    Atom(
+                        "value",
+                    ),
+                ),
+            ),
+        ),
+    ),
+    (
+        "throwOrReturn",
+        Function(
+            2,
+            941,
+            Constant(
+                Str(
+                    Atom(
+                        "value",
+                    ),
+                ),
+            ),
         ),
     ),
 ]

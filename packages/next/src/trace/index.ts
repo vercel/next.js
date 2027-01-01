@@ -5,8 +5,9 @@ import {
   getTraceEvents,
   initializeTraceState,
   recordTraceEvents,
-  Span,
+  type Span,
   SpanStatus,
+  hrtimeToEpochNanoseconds,
 } from './trace'
 import { setGlobal } from './shared'
 import type { SpanId, TraceEvent, TraceState } from './types'
@@ -16,9 +17,10 @@ export {
   exportTraceState,
   flushAllTraces,
   getTraceEvents,
+  hrtimeToEpochNanoseconds,
   initializeTraceState,
   recordTraceEvents,
-  Span,
+  type Span,
   setGlobal,
   SpanStatus,
 }

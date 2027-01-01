@@ -1,6 +1,7 @@
 import type { Group } from './route-regex'
 import { DecodeError } from '../../utils'
 import type { Params } from '../../../../server/request/params'
+import { safeRouteMatcher } from './route-match-utils'
 
 export interface RouteMatchFn {
   (pathname: string): false | Params
@@ -13,34 +14,40 @@ type RouteMatcherOptions = {
   groups: Record<string, Group>
 }
 
+function decodeParam(param: string): string {
+  if (!param.includes('%')) return param
+  try {
+    return decodeURIComponent(param)
+  } catch {
+    throw new DecodeError('failed to decode param')
+  }
+}
+
 export function getRouteMatcher({
   re,
   groups,
 }: RouteMatcherOptions): RouteMatchFn {
-  return (pathname: string) => {
+  const groupEntries = Object.entries(groups)
+  const rawMatcher = (pathname: string) => {
     const routeMatch = re.exec(pathname)
     if (!routeMatch) return false
 
-    const decode = (param: string) => {
-      try {
-        return decodeURIComponent(param)
-      } catch {
-        throw new DecodeError('failed to decode param')
-      }
-    }
-
     const params: Params = {}
-    for (const [key, group] of Object.entries(groups)) {
+    for (let i = 0; i < groupEntries.length; i++) {
+      const [key, group] = groupEntries[i]
       const match = routeMatch[group.pos]
       if (match !== undefined) {
         if (group.repeat) {
-          params[key] = match.split('/').map((entry) => decode(entry))
+          params[key] = match.split('/').map(decodeParam)
         } else {
-          params[key] = decode(match)
+          params[key] = decodeParam(match)
         }
       }
     }
 
     return params
   }
+
+  // Wrap with safe matcher to handle parameter cleaning
+  return safeRouteMatcher(rawMatcher)
 }

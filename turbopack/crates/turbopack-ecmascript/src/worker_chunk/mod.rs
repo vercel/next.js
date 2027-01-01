@@ -1,2 +1,3 @@
-pub mod chunk_item;
 pub mod module;
+
+pub use turbopack_core::chunk::worker_type::WorkerType;

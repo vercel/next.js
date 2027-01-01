@@ -1,5 +1,7 @@
+/* eslint-disable @next/internal/no-ambiguous-jsx -- Pages router doesn't use react-server */
 import type { IncomingMessage, ServerResponse } from 'http'
 import type { ParsedUrlQuery } from 'querystring'
+import type { ReactDOMServerReadableStream } from 'react-dom/server'
 import type { NextRouter } from '../shared/lib/router/router'
 import type { HtmlProps } from '../shared/lib/html-context.shared-runtime'
 import type { DomainLocale } from './config'
@@ -30,7 +32,6 @@ import type {
   SizeLimit,
 } from '../types'
 import type { UnwrapPromise } from '../lib/coalesced-function'
-import type { ReactReadableStream } from './stream-utils/node-web-streams-helper'
 import type { ClientReferenceManifest } from '../build/webpack/plugins/flight-manifest-plugin'
 import type { NextFontManifest } from '../build/webpack/plugins/next-font-manifest-plugin'
 import type { PagesModule } from './route-modules/pages/module'
@@ -51,6 +52,8 @@ import {
   SERVER_PROPS_SSG_CONFLICT,
   SSG_GET_INITIAL_PROPS_CONFLICT,
   UNSTABLE_REVALIDATE_RENAME_ERROR,
+  HTML_CONTENT_TYPE_HEADER,
+  JSON_CONTENT_TYPE_HEADER,
 } from '../lib/constants'
 import {
   NEXT_BUILTIN_DOCUMENT,
@@ -59,8 +62,6 @@ import {
   STATIC_STATUS_PAGES,
 } from '../shared/lib/constants'
 import { isSerializableProps } from '../lib/is-serializable-props'
-import { isInAmpMode } from '../shared/lib/amp-mode'
-import { AmpStateContext } from '../shared/lib/amp-context.shared-runtime'
 import { defaultHead } from '../shared/lib/head'
 import { HeadManagerContext } from '../shared/lib/head-manager-context.shared-runtime'
 import Loadable from '../shared/lib/loadable.shared-runtime'
@@ -103,7 +104,8 @@ import { ReflectAdapter } from './web/spec-extension/adapters/reflect'
 import { getCacheControlHeader } from './lib/cache-control'
 import { getErrorSource } from '../shared/lib/error-source'
 import type { DeepReadonly } from '../shared/lib/deep-readonly'
-import type { PagesDevOverlayType } from '../client/components/react-dev-overlay/pages/pages-dev-overlay'
+import type { PagesDevOverlayBridgeType } from '../next-devtools/userspace/pages/pages-dev-overlay-setup'
+import { getScriptNonceFromHeaders } from './app-render/get-script-nonce-from-header'
 
 let tryGetPreviewData: typeof import('./api-utils/node/try-get-preview-data').tryGetPreviewData
 let warn: typeof import('../build/output/log').warn
@@ -112,13 +114,18 @@ let postProcessHTML: typeof import('./post-process').postProcessHTML
 const DOCTYPE = '<!DOCTYPE html>'
 
 if (process.env.NEXT_RUNTIME !== 'edge') {
-  tryGetPreviewData =
-    require('./api-utils/node/try-get-preview-data').tryGetPreviewData
-  warn = require('../build/output/log').warn
-  postProcessHTML = require('./post-process').postProcessHTML
+  tryGetPreviewData = (
+    require('./api-utils/node/try-get-preview-data') as typeof import('./api-utils/node/try-get-preview-data')
+  ).tryGetPreviewData
+  warn = (
+    require('../build/output/log') as typeof import('../build/output/log')
+  ).warn
+  postProcessHTML = (
+    require('./post-process') as typeof import('./post-process')
+  ).postProcessHTML
 } else {
   warn = console.warn.bind(console)
-  postProcessHTML = async (_pathname: string, html: string) => html
+  postProcessHTML = async (html: string) => html
 }
 
 function noRouter() {
@@ -234,17 +241,10 @@ function renderPageTree(
 }
 
 export type RenderOptsPartial = {
-  canonicalBase: string
-  runtimeConfig?: { [key: string]: any }
   assetPrefix?: string
   err?: Error | null
-  nextExport?: boolean
-  dev?: boolean
-  ampPath?: string
-  ErrorDebug?: PagesDevOverlayType
-  ampValidator?: (html: string, pathname: string) => Promise<void>
-  ampSkipValidation?: boolean
-  ampOptimizerConfig?: { [key: string]: any }
+  isBuildTimePrerendering?: boolean
+  ErrorDebug?: PagesDevOverlayBridgeType
   isNextDataRequest?: boolean
   params?: ParsedUrlQuery
   previewProps: __ApiPreviewProps | undefined
@@ -254,10 +254,9 @@ export type RenderOptsPartial = {
   optimizeCss: any
   nextConfigOutput?: 'standalone' | 'export'
   nextScriptWorkers: any
-  assetQueryString?: string
   resolvedUrl?: string
   resolvedAsPath?: string
-  setIsrStatus?: (key: string, value: boolean | null) => void
+  setIsrStatus?: (key: string, value: boolean | undefined) => void
   clientReferenceManifest?: DeepReadonly<ClientReferenceManifest>
   nextFontManifest?: DeepReadonly<NextFontManifest>
   distDir?: string
@@ -279,10 +278,10 @@ export type RenderOptsPartial = {
   images: ImageConfigComplete
   largePageDataBytes?: number
   isOnDemandRevalidate?: boolean
-  strictNextHead: boolean
-  isServerAction?: boolean
+  isPossibleServerAction?: boolean
   isExperimentalCompile?: boolean
   isPrefetch?: boolean
+  isBot?: boolean
   expireTime?: number
   experimental: {
     clientTraceMetadata?: string[]
@@ -303,9 +302,14 @@ export type PagesSharedContext = {
   buildId: string
 
   /**
-   * The deployment ID if the user is deploying to a platform that provides one.
+   * See NextConfig.deploymentId
    */
   deploymentId: string | undefined
+
+  /**
+   * NextConfig.deploymentId if supportsImmutableAssets is not true, otherwise undefined.
+   */
+  clientAssetToken: string | undefined
 
   /**
    * True if the user is using a custom server.
@@ -418,6 +422,8 @@ export function errorToJSON(err: Error) {
     source,
     message: stripAnsi(err.message),
     stack: err.stack,
+    // TODO(as-any): pre-existing cast, not yet reviewed
+    // eslint-disable-next-line @next/internal/no-as-any
     digest: (err as any).digest,
   }
 }
@@ -440,6 +446,16 @@ function serializeError(
   }
 }
 
+function getSafariCacheBusterQueryString(req: IncomingMessage): string {
+  if (process.env.__NEXT_DEV_SERVER) {
+    const userAgent = (req.headers['user-agent'] || '').toLowerCase()
+    if (userAgent.includes('safari') && !userAgent.includes('chrome')) {
+      return `?ts=${Date.now()}`
+    }
+  }
+  return ''
+}
+
 export async function renderToHTMLImpl(
   req: IncomingMessage,
   res: ServerResponse,
@@ -451,39 +467,38 @@ export async function renderToHTMLImpl(
   renderContext: PagesRenderContext
 ): Promise<RenderResult> {
   // Adds support for reading `cookies` in `getServerSideProps` when SSR.
-  setLazyProp({ req: req as any }, 'cookies', getCookieParser(req.headers))
+  setLazyProp({ req: req }, 'cookies', getCookieParser(req.headers))
 
+  // cssCacheBuster is a workaround for a Safari bug
+  // (https://bugs.webkit.org/show_bug.cgi?id=187726) where preloaded CSS
+  // resources are cached and not re-fetched on HMR. It must only be applied
+  // to CSS and font assets — not to script tags — because the Turbopack
+  // runtime infers ASSET_SUFFIX from the executing script's query string and
+  // leaks it onto all static asset URLs (including images), causing
+  // next/image validation errors.
+  // See https://github.com/vercel/next.js/issues/92118.
+  const cssCacheBuster = getSafariCacheBusterQueryString(req)
+
+  const mutableAssetQueryString = sharedContext.deploymentId
+    ? `?dpl=${sharedContext.deploymentId}`
+    : ''
+  const assetQueryString = sharedContext.clientAssetToken
+    ? `?dpl=${sharedContext.clientAssetToken}`
+    : ''
+  // cssAssetQueryString is assetQueryString with the cacheBuster prepended.
+  // Use this for CSS and font URLs; use assetQueryString for script URLs.
+  const cssAssetQueryString =
+    cssCacheBuster +
+    (sharedContext.clientAssetToken
+      ? `${cssCacheBuster ? '&' : '?'}dpl=${sharedContext.clientAssetToken}`
+      : '')
   const metadata: PagesRenderResultMetadata = {}
-
-  metadata.assetQueryString =
-    (renderOpts.dev && renderOpts.assetQueryString) || ''
-
-  if (renderOpts.dev && !metadata.assetQueryString) {
-    const userAgent = (req.headers['user-agent'] || '').toLowerCase()
-    if (userAgent.includes('safari') && !userAgent.includes('chrome')) {
-      // In dev we invalidate the cache by appending a timestamp to the resource URL.
-      // This is a workaround to fix https://github.com/vercel/next.js/issues/5860
-      // TODO: remove this workaround when https://bugs.webkit.org/show_bug.cgi?id=187726 is fixed.
-      // Note: The workaround breaks breakpoints on reload since the script url always changes,
-      // so we only apply it to Safari.
-      metadata.assetQueryString = `?ts=${Date.now()}`
-    }
-  }
-
-  // if deploymentId is provided we append it to all asset requests
-  if (sharedContext.deploymentId) {
-    metadata.assetQueryString += `${metadata.assetQueryString ? '&' : '?'}dpl=${
-      sharedContext.deploymentId
-    }`
-  }
 
   // don't modify original query object
   query = Object.assign({}, query)
 
   const {
     err,
-    dev = false,
-    ampPath = '',
     pageConfig = {},
     buildManifest,
     reactLoadableManifest,
@@ -502,8 +517,6 @@ export async function renderToHTMLImpl(
   } = renderOpts
   const { App } = extra
 
-  const assetQueryString = metadata.assetQueryString
-
   let Document = extra.Document
 
   let Component: React.ComponentType<{}> | ((props: any) => JSX.Element) =
@@ -517,22 +530,32 @@ export async function renderToHTMLImpl(
   stripInternalQueries(query)
 
   const isSSG = !!getStaticProps
-  const isBuildTimeSSG = isSSG && renderOpts.nextExport
+  const isBuildTimeSSG = isSSG && renderOpts.isBuildTimePrerendering
   const defaultAppGetInitialProps =
+    // TODO(as-any): pre-existing cast, not yet reviewed
+    // eslint-disable-next-line @next/internal/no-as-any
     App.getInitialProps === (App as any).origGetInitialProps
 
+  // TODO(as-any): pre-existing cast, not yet reviewed
+  // eslint-disable-next-line @next/internal/no-as-any
   const hasPageGetInitialProps = !!(Component as any)?.getInitialProps
+  // TODO(as-any): pre-existing cast, not yet reviewed
+  // eslint-disable-next-line @next/internal/no-as-any
   const hasPageScripts = (Component as any)?.unstable_scriptLoader
 
   const pageIsDynamic = isDynamicRoute(pathname)
 
   const defaultErrorGetInitialProps =
     pathname === '/_error' &&
+    // TODO(as-any): pre-existing cast, not yet reviewed
+    // eslint-disable-next-line @next/internal/no-as-any
     (Component as any).getInitialProps ===
+      // TODO(as-any): pre-existing cast, not yet reviewed
+      // eslint-disable-next-line @next/internal/no-as-any
       (Component as any).origGetInitialProps
 
   if (
-    renderOpts.nextExport &&
+    renderOpts.isBuildTimePrerendering &&
     hasPageGetInitialProps &&
     !defaultErrorGetInitialProps
   ) {
@@ -554,7 +577,7 @@ export async function renderToHTMLImpl(
   // would normally be automatically statically optimized
   // ensure we set cache header so it's not rendered on-demand
   // every request
-  if (isAutoExport && !dev && isExperimentalCompile) {
+  if (isAutoExport && !process.env.__NEXT_DEV_SERVER && isExperimentalCompile) {
     res.setHeader(
       'Cache-Control',
       getCacheControlHeader({ revalidate: false, expire: expireTime })
@@ -602,8 +625,9 @@ export async function renderToHTMLImpl(
 
   let asPath: string = renderOpts.resolvedAsPath || (req.url as string)
 
-  if (dev) {
-    const { isValidElementType } = require('next/dist/compiled/react-is')
+  if (process.env.__NEXT_DEV_SERVER) {
+    const { isValidElementType } =
+      require('next/dist/compiled/react-is') as typeof import('next/dist/compiled/react-is')
     if (!isValidElementType(Component)) {
       throw new Error(
         `The default export is not a React Component in page: "${pathname}"`
@@ -624,13 +648,7 @@ export async function renderToHTMLImpl(
 
     if (isAutoExport || isFallback) {
       // remove query values except ones that will be set during export
-      query = {
-        ...(query.amp
-          ? {
-              amp: query.amp,
-            }
-          : {}),
-      }
+      query = {}
       asPath = `${pathname}${
         // ensure trailing slash is present for non-dynamic auto-export pages
         req.url!.endsWith('/') && pathname !== '/' && !pageIsDynamic ? '/' : ''
@@ -653,7 +671,7 @@ export async function renderToHTMLImpl(
     }
 
     if (renderOpts?.setIsrStatus) {
-      renderOpts.setIsrStatus(asPath, isSSG || isAutoExport ? true : null)
+      renderOpts.setIsrStatus(asPath, isSSG || isAutoExport)
     }
   }
 
@@ -662,6 +680,8 @@ export async function renderToHTMLImpl(
     'getServerSideProps',
     'getStaticPaths',
   ]) {
+    // TODO(as-any): pre-existing cast, not yet reviewed
+    // eslint-disable-next-line @next/internal/no-as-any
     if ((Component as any)?.[methodName]) {
       throw new Error(
         `page ${pathname} ${methodName} ${GSSP_COMPONENT_MEMBER_ERROR}`
@@ -720,15 +740,8 @@ export async function renderToHTMLImpl(
 
   let scriptLoader: any = {}
   const jsxStyleRegistry = createStyleRegistry()
-  const ampState = {
-    ampFirst: pageConfig.amp === true,
-    hasQuery: Boolean(query.amp),
-    hybrid: pageConfig.amp === 'hybrid',
-  }
 
-  // Disable AMP under the web environment
-  const inAmpMode = process.env.NEXT_RUNTIME !== 'edge' && isInAmpMode(ampState)
-  let head: JSX.Element[] = defaultHead(inAmpMode)
+  let head: RenderPageResult['head'] = defaultHead()
   const reactLoadableModules: string[] = []
 
   let initialScripts: any = {}
@@ -739,6 +752,8 @@ export async function renderToHTMLImpl(
       .map((script: any) => script.props)
   }
 
+  const nonce = getScriptNonceFromHeaders(req.headers)
+
   const AppContainer = ({ children }: { children: JSX.Element }) => (
     <AppRouterContext.Provider value={appRouter}>
       <SearchParamsContext.Provider value={adaptForSearchParams(router)}>
@@ -748,32 +763,29 @@ export async function renderToHTMLImpl(
         >
           <PathParamsContext.Provider value={adaptForPathParams(router)}>
             <RouterContext.Provider value={router}>
-              <AmpStateContext.Provider value={ampState}>
-                <HeadManagerContext.Provider
-                  value={{
-                    updateHead: (state) => {
-                      head = state
-                    },
-                    updateScripts: (scripts) => {
-                      scriptLoader = scripts
-                    },
-                    scripts: initialScripts,
-                    mountedInstances: new Set(),
-                  }}
+              <HeadManagerContext.Provider
+                value={{
+                  updateHead: (state) => {
+                    head = state
+                  },
+                  updateScripts: (scripts) => {
+                    scriptLoader = scripts
+                  },
+                  scripts: initialScripts,
+                  mountedInstances: new Set(),
+                  nonce,
+                }}
+              >
+                <LoadableContext.Provider
+                  value={(moduleName) => reactLoadableModules.push(moduleName)}
                 >
-                  <LoadableContext.Provider
-                    value={(moduleName) =>
-                      reactLoadableModules.push(moduleName)
-                    }
-                  >
-                    <StyleRegistry registry={jsxStyleRegistry}>
-                      <ImageConfigContext.Provider value={images}>
-                        {children}
-                      </ImageConfigContext.Provider>
-                    </StyleRegistry>
-                  </LoadableContext.Provider>
-                </HeadManagerContext.Provider>
-              </AmpStateContext.Provider>
+                  <StyleRegistry registry={jsxStyleRegistry}>
+                    <ImageConfigContext.Provider value={images}>
+                      {children}
+                    </ImageConfigContext.Provider>
+                  </StyleRegistry>
+                </LoadableContext.Provider>
+              </HeadManagerContext.Provider>
             </RouterContext.Provider>
           </PathParamsContext.Provider>
         </PathnameContextProviderAdapter>
@@ -797,15 +809,7 @@ export async function renderToHTMLImpl(
         <Noop />
         <AppContainer>
           <>
-            {/* <ReactDevOverlay/> */}
-            {dev ? (
-              <>
-                {children}
-                <Noop />
-              </>
-            ) : (
-              children
-            )}
+            {children}
             {/* <RouteAnnouncer/> */}
             <Noop />
           </>
@@ -842,7 +846,7 @@ export async function renderToHTMLImpl(
       const { html, head: renderPageHead } = await docCtx.renderPage({
         enhanceApp,
       })
-      const styles = jsxStyleRegistry.styles({ nonce: options.nonce })
+      const styles = jsxStyleRegistry.styles({ nonce: options.nonce || nonce })
       jsxStyleRegistry.flush()
       return { html, head: renderPageHead, styles }
     },
@@ -850,7 +854,9 @@ export async function renderToHTMLImpl(
   let props: any
 
   const nextExport =
-    !isSSG && (renderOpts.nextExport || (dev && (isAutoExport || isFallback)))
+    !isSSG &&
+    (renderOpts.isBuildTimePrerendering ||
+      (process.env.__NEXT_DEV_SERVER && (isAutoExport || isFallback)))
 
   const styledJsxInsertedHTML = () => {
     const styles = jsxStyleRegistry.styles()
@@ -932,7 +938,11 @@ export async function renderToHTMLImpl(
 
     if (process.env.NODE_ENV !== 'production') {
       if (
+        // TODO(as-any): pre-existing cast, not yet reviewed
+        // eslint-disable-next-line @next/internal/no-as-any
         typeof (data as any).notFound !== 'undefined' &&
+        // TODO(as-any): pre-existing cast, not yet reviewed
+        // eslint-disable-next-line @next/internal/no-as-any
         typeof (data as any).redirect !== 'undefined'
       ) {
         throw new Error(
@@ -967,19 +977,25 @@ export async function renderToHTMLImpl(
         )
       }
 
+      // TODO(as-any): pre-existing cast, not yet reviewed
+      // eslint-disable-next-line @next/internal/no-as-any
       ;(data as any).props = {
         __N_REDIRECT: data.redirect.destination,
         __N_REDIRECT_STATUS: getRedirectStatus(data.redirect),
       }
       if (typeof data.redirect.basePath !== 'undefined') {
+        // TODO(as-any): pre-existing cast, not yet reviewed
+        // eslint-disable-next-line @next/internal/no-as-any
         ;(data as any).props.__N_REDIRECT_BASE_PATH = data.redirect.basePath
       }
       metadata.isRedirect = true
     }
 
     if (
-      (dev || isBuildTimeSSG) &&
+      (process.env.__NEXT_DEV_SERVER || isBuildTimeSSG) &&
       !metadata.isNotFound &&
+      // TODO(as-any): pre-existing cast, not yet reviewed
+      // eslint-disable-next-line @next/internal/no-as-any
       !isSerializableProps(pathname, 'getStaticProps', (data as any).props)
     ) {
       // this fn should throw an error instead of ever returning `false`
@@ -1055,7 +1071,10 @@ export async function renderToHTMLImpl(
 
     // this must come after revalidate is added to renderResultMeta
     if (metadata.isNotFound) {
-      return new RenderResult(null, { metadata })
+      return new RenderResult(null, {
+        metadata,
+        contentType: null,
+      })
     }
   }
 
@@ -1140,6 +1159,8 @@ export async function renderToHTMLImpl(
       throw new Error(GSSP_NO_RETURNED_VALUE)
     }
 
+    // TODO(as-any): pre-existing cast, not yet reviewed
+    // eslint-disable-next-line @next/internal/no-as-any
     if ((data as any).props instanceof Promise) {
       deferredContent = true
     }
@@ -1148,11 +1169,15 @@ export async function renderToHTMLImpl(
       (key) => key !== 'props' && key !== 'redirect' && key !== 'notFound'
     )
 
+    // TODO(as-any): pre-existing cast, not yet reviewed
+    // eslint-disable-next-line @next/internal/no-as-any
     if ((data as any).unstable_notFound) {
       throw new Error(
         `unstable_notFound has been renamed to notFound, please update the field to continue. Page: ${pathname}`
       )
     }
+    // TODO(as-any): pre-existing cast, not yet reviewed
+    // eslint-disable-next-line @next/internal/no-as-any
     if ((data as any).unstable_redirect) {
       throw new Error(
         `unstable_redirect has been renamed to redirect, please update the field to continue. Page: ${pathname}`
@@ -1171,27 +1196,38 @@ export async function renderToHTMLImpl(
       }
 
       metadata.isNotFound = true
-      return new RenderResult(null, { metadata })
+      return new RenderResult(null, {
+        metadata,
+        contentType: null,
+      })
     }
 
     if ('redirect' in data && typeof data.redirect === 'object') {
       checkRedirectValues(data.redirect as Redirect, req, 'getServerSideProps')
+      // TODO(as-any): pre-existing cast, not yet reviewed
+      // eslint-disable-next-line @next/internal/no-as-any
       ;(data as any).props = {
         __N_REDIRECT: data.redirect.destination,
         __N_REDIRECT_STATUS: getRedirectStatus(data.redirect),
       }
       if (typeof data.redirect.basePath !== 'undefined') {
+        // TODO(as-any): pre-existing cast, not yet reviewed
+        // eslint-disable-next-line @next/internal/no-as-any
         ;(data as any).props.__N_REDIRECT_BASE_PATH = data.redirect.basePath
       }
       metadata.isRedirect = true
     }
 
     if (deferredContent) {
+      // TODO(as-any): pre-existing cast, not yet reviewed
+      // eslint-disable-next-line @next/internal/no-as-any
       ;(data as any).props = await (data as any).props
     }
 
     if (
-      (dev || isBuildTimeSSG) &&
+      (process.env.__NEXT_DEV_SERVER || isBuildTimeSSG) &&
+      // TODO(as-any): pre-existing cast, not yet reviewed
+      // eslint-disable-next-line @next/internal/no-as-any
       !isSerializableProps(pathname, 'getServerSideProps', (data as any).props)
     ) {
       // this fn should throw an error instead of ever returning `false`
@@ -1200,6 +1236,8 @@ export async function renderToHTMLImpl(
       )
     }
 
+    // TODO(as-any): pre-existing cast, not yet reviewed
+    // eslint-disable-next-line @next/internal/no-as-any
     props.pageProps = Object.assign({}, props.pageProps, (data as any).props)
     metadata.pageData = props
   }
@@ -1221,6 +1259,7 @@ export async function renderToHTMLImpl(
   if ((isNextDataRequest && !isSSG) || metadata.isRedirect) {
     return new RenderResult(JSON.stringify(props), {
       metadata,
+      contentType: JSON_CONTENT_TYPE_HEADER,
     })
   }
 
@@ -1231,7 +1270,7 @@ export async function renderToHTMLImpl(
   }
 
   // the response might be finished on the getInitialProps call
-  if (isResSent(res) && !isSSG) return new RenderResult(null, { metadata })
+  if (isResSent(res) && !isSSG) return RenderResult.EMPTY
 
   // we preload the buildManifest for auto-export dynamic pages
   // to speed up hydrating query values
@@ -1261,7 +1300,7 @@ export async function renderToHTMLImpl(
   }
 
   const Body = ({ children }: { children: JSX.Element }) => {
-    return inAmpMode ? children : <div id="__next">{children}</div>
+    return <div id="__next">{children}</div>
   }
 
   const renderDocument = async () => {
@@ -1269,9 +1308,10 @@ export async function renderToHTMLImpl(
     // 1. Using `Document.getInitialProps` in the Edge runtime.
     // 2. Using the class component `Document` with concurrent features.
 
-    const BuiltinFunctionalDocument: DocumentType | undefined = (
-      Document as any
-    )[NEXT_BUILTIN_DOCUMENT]
+    const BuiltinFunctionalDocument: DocumentType | undefined =
+      // TODO(as-any): pre-existing cast, not yet reviewed
+      // eslint-disable-next-line @next/internal/no-as-any
+      (Document as any)[NEXT_BUILTIN_DOCUMENT]
 
     if (process.env.NEXT_RUNTIME === 'edge' && Document.getInitialProps) {
       // In the Edge runtime, `Document.getInitialProps` isn't supported.
@@ -1289,7 +1329,7 @@ export async function renderToHTMLImpl(
       renderShell: (
         _App: AppType,
         _Component: NextComponentType
-      ) => Promise<ReactReadableStream>
+      ) => Promise<ReactDOMServerReadableStream>
     ) {
       const renderPage: RenderPage = async (
         options: ComponentsEnhancer = {}
@@ -1308,7 +1348,10 @@ export async function renderToHTMLImpl(
           return { html, head }
         }
 
-        if (dev && (props.router || props.Component)) {
+        if (
+          process.env.__NEXT_DEV_SERVER &&
+          (props.router || props.Component)
+        ) {
           throw new Error(
             `'router' and 'Component' can not be returned in getInitialProps from _app.js https://nextjs.org/docs/messages/cant-override-next-props`
           )
@@ -1382,33 +1425,30 @@ export async function renderToHTMLImpl(
       | {}
       | Awaited<ReturnType<typeof loadDocumentInitialProps>>
 
-    const [rawStyledJsxInsertedHTML, content] = await Promise.all([
-      renderToString(styledJsxInsertedHTML()),
-      (async () => {
-        if (hasDocumentGetInitialProps) {
-          documentInitialPropsRes = await loadDocumentInitialProps(renderShell)
-          if (documentInitialPropsRes === null) return null
-          const { docProps } = documentInitialPropsRes as any
-          return docProps.html
-        } else {
-          documentInitialPropsRes = {}
-          const stream = await renderShell(App, Component)
-          await stream.allReady
-          return streamToString(stream)
-        }
-      })(),
-    ])
-
-    if (content === null) {
-      return null
+    let content: string | null
+    if (hasDocumentGetInitialProps) {
+      documentInitialPropsRes = await loadDocumentInitialProps(renderShell)
+      if (documentInitialPropsRes === null) {
+        content = null
+      } else {
+        // TODO(as-any): pre-existing cast, not yet reviewed
+        // eslint-disable-next-line @next/internal/no-as-any
+        const { docProps } = documentInitialPropsRes as any
+        content = docProps.html
+      }
+    } else {
+      documentInitialPropsRes = {}
+      const stream = await renderShell(App, Component)
+      await stream.allReady
+      content = await streamToString(stream)
     }
 
-    const contentHTML = rawStyledJsxInsertedHTML + content
-
     // @ts-ignore: documentInitialPropsRes is set
-    const { docProps } = (documentInitialPropsRes as any) || {}
+    const { docProps } = documentInitialPropsRes || {}
     const documentElement = (htmlProps: any) => {
       if (process.env.NEXT_RUNTIME === 'edge') {
+        // TODO(as-any): pre-existing cast, not yet reviewed
+        // eslint-disable-next-line @next/internal/no-as-any
         return (Document as any)()
       } else {
         return <Document {...htmlProps} {...docProps} />
@@ -1417,12 +1457,23 @@ export async function renderToHTMLImpl(
 
     let styles
     if (hasDocumentGetInitialProps) {
-      styles = docProps.styles
-      head = docProps.head
+      styles = docProps!.styles
+      head = docProps!.head
     } else {
       styles = jsxStyleRegistry.styles()
       jsxStyleRegistry.flush()
     }
+
+    // Registry is now flushed; rawStyledJsxInsertedHTML will be empty.
+    const rawStyledJsxInsertedHTML = await renderToString(
+      styledJsxInsertedHTML()
+    )
+
+    if (content === null) {
+      return null
+    }
+
+    const contentHTML = rawStyledJsxInsertedHTML + content
 
     return {
       contentHTML,
@@ -1445,7 +1496,10 @@ export async function renderToHTMLImpl(
     async () => renderDocument()
   )
   if (!documentResult) {
-    return new RenderResult(null, { metadata })
+    return new RenderResult(null, {
+      metadata,
+      contentType: HTML_CONTENT_TYPE_HEADER,
+    })
   }
 
   const dynamicImportsIds = new Set<string | number>()
@@ -1462,7 +1516,6 @@ export async function renderToHTMLImpl(
     }
   }
 
-  const hybridAmp = ampState.hybrid
   const docComponentsRendered: DocumentProps['docComponentsRendered'] = {}
 
   const {
@@ -1472,16 +1525,17 @@ export async function renderToHTMLImpl(
     domainLocales,
     locale,
     locales,
-    runtimeConfig,
   } = renderOpts
   const htmlProps: HtmlProps = {
+    initialHmrVersion: process.env.__NEXT_DEV_SERVER
+      ? getRequestMeta(req, 'initialHmrVersion')
+      : undefined,
     __NEXT_DATA__: {
       props, // The result of getInitialProps
       page: pathname, // The rendered page
       query, // querystring parsed / passed by the user
       buildId: sharedContext.buildId,
       assetPrefix: assetPrefix === '' ? undefined : assetPrefix, // send assetPrefix to the client side when configured, otherwise don't sent in the resulting HTML
-      runtimeConfig, // runtimeConfig if provided, otherwise don't sent in the resulting HTML
       nextExport: nextExport === true ? true : undefined, // If this is a page exported by `next export`
       autoExport: isAutoExport === true ? true : undefined, // If this is an auto exported page
       isFallback,
@@ -1490,7 +1544,9 @@ export async function renderToHTMLImpl(
         dynamicImportsIds.size === 0
           ? undefined
           : Array.from(dynamicImportsIds),
-      err: renderOpts.err ? serializeError(dev, renderOpts.err) : undefined, // Error if one happened, otherwise don't sent in the resulting HTML
+      err: renderOpts.err
+        ? serializeError(!!process.env.__NEXT_DEV_SERVER, renderOpts.err)
+        : undefined, // Error if one happened, otherwise don't sent in the resulting HTML
       gsp: !!getStaticProps ? true : undefined, // whether the page is getStaticProps
       gssp: !!getServerSideProps ? true : undefined, // whether the page is getServerSideProps
       customServer: sharedContext.customServer,
@@ -1501,20 +1557,17 @@ export async function renderToHTMLImpl(
       defaultLocale,
       domainLocales,
       isPreview: isPreview === true ? true : undefined,
-      notFoundSrcPage: notFoundSrcPage && dev ? notFoundSrcPage : undefined,
+      notFoundSrcPage:
+        notFoundSrcPage && process.env.__NEXT_DEV_SERVER
+          ? notFoundSrcPage
+          : undefined,
     },
-    strictNextHead: renderOpts.strictNextHead,
+    nonce,
     buildManifest: filteredBuildManifest,
     docComponentsRendered,
     dangerousAsPath: router.asPath,
-    canonicalBase:
-      !renderOpts.ampPath && getRequestMeta(req, 'didStripLocale')
-        ? `${renderOpts.canonicalBase || ''}/${renderOpts.locale}`
-        : renderOpts.canonicalBase,
-    ampPath,
-    inAmpMode,
-    isDevelopment: !!dev,
-    hybridAmp,
+    isDevelopment: !!process.env.__NEXT_DEV_SERVER,
+    deploymentId: sharedContext.deploymentId,
     dynamicImports: Array.from(dynamicImports),
     dynamicCssManifest: new Set(renderOpts.dynamicCssManifest || []),
     assetPrefix,
@@ -1525,6 +1578,8 @@ export async function renderToHTMLImpl(
         : undefined,
     unstable_JsPreload: pageConfig.unstable_JsPreload,
     assetQueryString,
+    cssAssetQueryString,
+    mutableAssetQueryString,
     scriptLoader,
     locale,
     disableOptimizedLoading,
@@ -1543,11 +1598,9 @@ export async function renderToHTMLImpl(
   }
 
   const document = (
-    <AmpStateContext.Provider value={ampState}>
-      <HtmlContext.Provider value={htmlProps}>
-        {documentResult.documentElement(htmlProps)}
-      </HtmlContext.Provider>
-    </AmpStateContext.Provider>
+    <HtmlContext.Provider value={htmlProps}>
+      {documentResult.documentElement(htmlProps)}
+    </HtmlContext.Provider>
   )
 
   const documentHTML = await getTracer().trace(
@@ -1560,6 +1613,8 @@ export async function renderToHTMLImpl(
     const expectedDocComponents = ['Main', 'Head', 'NextScript', 'Html']
 
     for (const comp of expectedDocComponents) {
+      // TODO(as-any): pre-existing cast, not yet reviewed
+      // eslint-disable-next-line @next/internal/no-as-any
       if (!(docComponentsRendered as any)[comp]) {
         nonRenderedComponents.push(comp)
       }
@@ -1588,18 +1643,15 @@ export async function renderToHTMLImpl(
     prefix += DOCTYPE
   }
   prefix += renderTargetPrefix
-  if (inAmpMode) {
-    prefix += '<!-- __NEXT_DATA__ -->'
-  }
 
   const content = prefix + documentResult.contentHTML + renderTargetSuffix
 
-  const optimizedHtml = await postProcessHTML(pathname, content, renderOpts, {
-    inAmpMode,
-    hybridAmp,
-  })
+  const optimizedHtml = await postProcessHTML(content, renderOpts)
 
-  return new RenderResult(optimizedHtml, { metadata })
+  return new RenderResult(optimizedHtml, {
+    metadata,
+    contentType: HTML_CONTENT_TYPE_HEADER,
+  })
 }
 
 export type PagesRender = (

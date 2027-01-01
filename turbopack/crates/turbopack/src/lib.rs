@@ -1,96 +1,146 @@
-#![feature(box_patterns)]
 #![feature(trivial_bounds)]
 #![feature(min_specialization)]
-#![feature(map_try_insert)]
-#![feature(hash_set_entry)]
 #![recursion_limit = "256"]
 #![feature(arbitrary_self_types)]
 #![feature(arbitrary_self_types_pointers)]
 
 pub mod evaluate_context;
 pub mod global_module_ids;
-mod graph;
+pub mod module_federation;
 pub mod module_options;
+pub mod runtime_asset_context;
 pub mod transition;
-pub(crate) mod unsupported_sass;
 
-use anyhow::{bail, Result};
-use css::{CssModuleAsset, ModuleCssAsset};
-use ecmascript::{
-    chunk::EcmascriptChunkPlaceable,
-    references::{follow_reexports, FollowExportsResult},
-    side_effect_optimization::facade::module::EcmascriptModuleFacadeModule,
-    EcmascriptModuleAsset, EcmascriptModuleAssetType, TreeShakingMode,
+use std::mem::take;
+
+use anyhow::{Context as _, Result, bail};
+use module_options::{
+    ConfiguredModuleType, ModuleOptions, ModuleOptionsContext, ModuleRule, ModuleRuleEffect,
+    ModuleType, RuleCondition,
 };
-use graph::{aggregate, AggregatedGraph, AggregatedGraphNodeContent};
-use module_options::{ModuleOptions, ModuleOptionsContext, ModuleRuleEffect, ModuleType};
-use tracing::{field::Empty, Instrument};
-use turbo_rcstr::RcStr;
-use turbo_tasks::{ResolvedVc, Value, ValueToString, Vc};
-use turbo_tasks_fs::{glob::Glob, FileSystemPath};
+pub use runtime_asset_context::get_runtime_asset_context;
+use tracing::{Instrument, field::Empty};
+use turbo_rcstr::{RcStr, rcstr};
+use turbo_tasks::{ResolvedVc, TryJoinIterExt, ValueToString, Vc};
+use turbo_tasks_fs::{FileSystemPath, glob::Glob};
 pub use turbopack_core::condition;
 use turbopack_core::{
     asset::Asset,
-    chunk::SourceMapsType,
     compile_time_info::CompileTimeInfo,
     context::{AssetContext, ProcessResult},
-    environment::{Environment, ExecutionEnvironment, NodeJsEnvironment},
-    issue::{module::ModuleIssue, IssueExt, StyledString},
-    module::Module,
-    output::OutputAsset,
+    ident::{AssetIdent, Layer, is_redundant_rename},
+    issue::{IssueExt, IssueSource, module::ModuleIssue},
+    loader::{ResolvedWebpackLoaderItem, WebpackLoaderItem, WebpackLoaderItems},
+    module::{Module, ModuleSideEffects},
+    node_addon_module::NodeAddonModule,
+    output::{ExpandedOutputAssets, OutputAsset},
     raw_module::RawModule,
-    reference::{ModuleReference, TracedModuleReference},
     reference_type::{
-        CssReferenceSubType, EcmaScriptModulesReferenceSubType, ImportContext, ImportWithType,
-        InnerAssets, ReferenceType,
+        CssReferenceSubType, EcmaScriptModulesReferenceSubType, EntryReferenceSubType, InnerAssets,
+        ReferenceType, TurbopackUseAttributes,
     },
+    renamed_source::RenamedSource,
     resolve::{
-        options::ResolveOptions, origin::PlainResolveOrigin, parse::Request, resolve,
         ExternalTraced, ExternalType, ModulePart, ModuleResolveResult, ModuleResolveResultItem,
         ResolveResult, ResolveResultItem,
+        options::{ConditionValue, ResolveOptions},
+        origin::PlainResolveOrigin,
+        parse::Request,
+        resolve,
     },
     source::Source,
+    source_map::SourceMapGenerationOptions,
+    source_transform::SourceTransforms,
+    source_with_turbopack_module_type::SourceWithTurbopackModuleType,
 };
-pub use turbopack_css as css;
-pub use turbopack_ecmascript as ecmascript;
+use turbopack_css::{CssModule, EcmascriptCssModule};
 use turbopack_ecmascript::{
-    parse::ParseResult,
-    references::external_module::{CachedExternalModule, CachedExternalType},
-    tree_shake::asset::EcmascriptModulePartAsset,
+    AnalyzeMode, EcmascriptInputTransforms, EcmascriptModuleAsset, EcmascriptModuleAssetType,
+    async_chunk::proxy::LazyCompilationProxyModule,
+    module_canonicalization::{EcmascriptModuleCanonicalization, canonicalize_ecmascript_module},
+    references::external_module::{
+        CachedExternalModule, CachedExternalTracingMode, CachedExternalType,
+    },
 };
-use turbopack_json::JsonModuleAsset;
-pub use turbopack_resolve::{resolve::resolve_options, resolve_options_context};
-use turbopack_resolve::{resolve_options_context::ResolveOptionsContext, typescript::type_resolve};
+use turbopack_node::transforms::webpack::WebpackLoaders;
+use turbopack_resolve::{
+    resolve::resolve_options, resolve_options_context::ResolveOptionsContext,
+    typescript::type_resolve,
+};
 use turbopack_static::{css::StaticUrlCssModule, ecma::StaticUrlJsModule};
-use turbopack_wasm::{module_asset::WebAssemblyModuleAsset, source::WebAssemblySource};
+use turbopack_wasm::{module_asset::wasm_loader, source::WebAssemblySourceType};
 
-use self::transition::{Transition, TransitionOptions};
-use crate::module_options::{CssOptionsContext, CustomModuleType, EcmascriptOptionsContext};
+use crate::{
+    evaluate_context::{config_tracing_module_context, node_evaluate_asset_context},
+    module_options::{
+        CssOptionsContext, CustomModuleType, EcmascriptOptionsContext, TypescriptTransformOptions,
+        webpack_loader_import_map,
+    },
+    transition::{Transition, TransitionOptions},
+};
 
-#[turbo_tasks::function]
 async fn apply_module_type(
     source: ResolvedVc<Box<dyn Source>>,
     module_asset_context: Vc<ModuleAssetContext>,
     module_type: Vc<ModuleType>,
-    part: Option<ModulePart>,
+    reference_type: ReferenceType,
     inner_assets: Option<ResolvedVc<InnerAssets>>,
-    css_import_context: Option<Vc<ImportContext>>,
-    runtime_code: bool,
 ) -> Result<Vc<ProcessResult>> {
+    let module_options = module_asset_context.module_options_context().await?;
+    let follow_reexports = module_options.follow_reexports;
+    let module_fragments_enabled = module_options.module_fragments_enabled;
+    let part = match &reference_type {
+        ReferenceType::EcmaScriptModules(EcmaScriptModulesReferenceSubType::ImportPart(part)) => {
+            Some(part)
+        }
+        _ => None,
+    };
+    let css_import_context = match reference_type {
+        ReferenceType::Css(CssReferenceSubType::AtImport(import)) => import,
+        _ => None,
+    };
+    let is_evaluation = matches!(&part, Some(ModulePart::Evaluation));
+    // A standalone entry isn't canonicalized: nothing imports its exports, so a facade or module
+    // fragments would have nothing to tree shake, and whether the module has reexports would
+    // change the identity of the entry, which HMR can't follow when an edit adds or removes one.
+    let is_standalone_entry = matches!(
+        &reference_type,
+        ReferenceType::Entry(EntryReferenceSubType {
+            standalone: true,
+            ..
+        })
+    );
+    let is_lazy_dynamic_import = matches!(
+        &reference_type,
+        ReferenceType::EcmaScriptModules(EcmaScriptModulesReferenceSubType::LazyDynamicImport)
+    );
+
     let module_type = &*module_type.await?;
-    Ok(ProcessResult::Module(match module_type {
+    let module = match module_type {
         ModuleType::Ecmascript {
-            transforms,
+            preprocess,
+            main,
+            postprocess,
+            options,
+        }
+        | ModuleType::EcmascriptExtensionless {
+            preprocess,
+            main,
+            postprocess,
             options,
         }
         | ModuleType::Typescript {
-            transforms,
+            preprocess,
+            main,
+            postprocess,
             tsx: _,
             analyze_types: _,
             options,
         }
         | ModuleType::TypescriptDeclaration {
-            transforms,
+            preprocess,
+            main,
+            postprocess,
             options,
         } => {
             let context_for_module = match module_type {
@@ -104,19 +154,33 @@ async fn apply_module_type(
             }
             .to_resolved()
             .await?;
+            let side_effect_free_packages = module_asset_context
+                .module_options_context()
+                .await?
+                .side_effect_free_packages;
             let mut builder = EcmascriptModuleAsset::builder(
                 source,
                 ResolvedVc::upcast(context_for_module),
-                *transforms,
+                EcmascriptInputTransforms::concat(ResolvedVc::deref_vec(vec![
+                    *preprocess,
+                    *main,
+                    *postprocess,
+                ]))
+                .to_resolved()
+                .await?,
                 *options,
                 module_asset_context
                     .compile_time_info()
                     .to_resolved()
                     .await?,
+                side_effect_free_packages,
             );
             match module_type {
                 ModuleType::Ecmascript { .. } => {
                     builder = builder.with_type(EcmascriptModuleAssetType::Ecmascript)
+                }
+                ModuleType::EcmascriptExtensionless { .. } => {
+                    builder = builder.with_type(EcmascriptModuleAssetType::EcmascriptExtensionless)
                 }
                 ModuleType::Typescript {
                     tsx, analyze_types, ..
@@ -136,183 +200,148 @@ async fn apply_module_type(
                 builder = builder.with_inner_assets(inner_assets);
             }
 
-            if runtime_code {
-                ResolvedVc::upcast(builder.build().to_resolved().await?)
+            let module = builder.build().to_resolved().await?;
+            if matches!(reference_type, ReferenceType::Runtime) {
+                ResolvedVc::upcast(module)
             } else {
-                let module = builder.build().resolve().await?;
-                if matches!(
-                    &part,
-                    Some(ModulePart::Evaluation | ModulePart::InternalEvaluation(..))
-                ) {
-                    // Skip the evaluation part if the module is marked as side effect free.
-                    let side_effect_free_packages = module_asset_context
-                        .side_effect_free_packages()
-                        .resolve()
-                        .await?;
-
-                    if *module
-                        .is_marked_as_side_effect_free(side_effect_free_packages)
-                        .await?
-                    {
+                // Check side effect free on the intermediate module before following reexports
+                // This can skip the module earlier and could skip more modules than only doing it
+                // at the end. Also we avoid parsing/analyzing the module in this
+                // case, because we would need to parse/analyze it for reexports.
+                if (follow_reexports || module_fragments_enabled) && is_evaluation {
+                    // If we are tree shaking, skip the evaluation part if the module is marked as
+                    // side effect free.
+                    if *module.side_effects().await? == ModuleSideEffects::SideEffectFree {
                         return Ok(ProcessResult::Ignore.cell());
                     }
                 }
 
-                let parsed = module.parse();
-                let options = options.await?;
-                match options.tree_shaking_mode {
-                    Some(TreeShakingMode::ModuleFragments) => {
-                        Vc::upcast(EcmascriptModulePartAsset::select_part(
-                            module,
-                            part.unwrap_or(ModulePart::facade()),
-                        ))
-                    }
-                    Some(TreeShakingMode::ReexportsOnly) => {
-                        if let Some(part) = part {
-                            match part {
-                                ModulePart::Evaluation => {
-                                    if *module.get_exports().needs_facade().await? {
-                                        Vc::upcast(EcmascriptModuleFacadeModule::new(
-                                            Vc::upcast(module),
-                                            parsed,
-                                            part,
-                                        ))
-                                    } else {
-                                        Vc::upcast(module)
-                                    }
-                                }
-                                ModulePart::Export(_) => {
-                                    let side_effect_free_packages = module_asset_context
-                                        .side_effect_free_packages()
-                                        .resolve()
-                                        .await?;
+                let canonicalization = if is_standalone_entry {
+                    EcmascriptModuleCanonicalization::None
+                } else if module_fragments_enabled {
+                    EcmascriptModuleCanonicalization::ModuleFragments(
+                        part.cloned().unwrap_or_else(ModulePart::facade),
+                    )
+                } else if follow_reexports {
+                    EcmascriptModuleCanonicalization::FollowReexports(part.cloned())
+                } else {
+                    EcmascriptModuleCanonicalization::None
+                };
 
-                                    if *module.get_exports().needs_facade().await? {
-                                        apply_reexport_tree_shaking(
-                                            Vc::upcast(
-                                                EcmascriptModuleFacadeModule::new(
-                                                    Vc::upcast(module),
-                                                    parsed,
-                                                    ModulePart::exports(),
-                                                )
-                                                .resolve()
-                                                .await?,
-                                            ),
-                                            parsed,
-                                            part,
-                                            side_effect_free_packages,
-                                        )
-                                    } else {
-                                        apply_reexport_tree_shaking(
-                                            Vc::upcast(module.resolve().await?),
-                                            parsed,
-                                            part,
-                                            side_effect_free_packages,
-                                        )
-                                    }
-                                }
-                                _ => bail!(
-                                    "Invalid module part \"{}\" for reexports only tree shaking \
-                                     mode",
-                                    part
-                                ),
-                            }
-                        } else if *module.get_exports().needs_facade().await? {
-                            Vc::upcast(EcmascriptModuleFacadeModule::new(
-                                Vc::upcast(module),
-                                parsed,
-                                ModulePart::facade(),
-                            ))
-                        } else {
-                            Vc::upcast(module)
-                        }
-                    }
-                    None => Vc::upcast(module),
+                if is_lazy_dynamic_import {
+                    ResolvedVc::upcast(
+                        LazyCompilationProxyModule::new_deferred(*module, canonicalization)
+                            .to_resolved()
+                            .await?,
+                    )
+                } else {
+                    ResolvedVc::upcast(
+                        canonicalize_ecmascript_module(*module, canonicalization)
+                            .to_resolved()
+                            .await?,
+                    )
                 }
-                .to_resolved()
-                .await?
             }
         }
-        ModuleType::Json => ResolvedVc::upcast(JsonModuleAsset::new(*source).to_resolved().await?),
         ModuleType::Raw => ResolvedVc::upcast(RawModule::new(*source).to_resolved().await?),
-        ModuleType::CssModule => ResolvedVc::upcast(
-            ModuleCssAsset::new(*source, Vc::upcast(module_asset_context))
+        ModuleType::NodeAddon => {
+            ResolvedVc::upcast(NodeAddonModule::new(*source).to_resolved().await?)
+        }
+        ModuleType::CssModule {
+            source_map_generation_options,
+        } => ResolvedVc::upcast(
+            EcmascriptCssModule::new(
+                *source,
+                Vc::upcast(module_asset_context),
+                *source_map_generation_options,
+            )
+            .to_resolved()
+            .await?,
+        ),
+
+        ModuleType::Css {
+            ty,
+            source_map_generation_options,
+            environment,
+            lightningcss_features,
+            module_css_debuggable_idents,
+        } => ResolvedVc::upcast(
+            CssModule::new(
+                *source,
+                Vc::upcast(module_asset_context),
+                *source_map_generation_options,
+                *ty,
+                css_import_context.map(|c| *c),
+                environment.as_deref().copied(),
+                *lightningcss_features,
+                *module_css_debuggable_idents,
+            )
+            .to_resolved()
+            .await?,
+        ),
+        ModuleType::StaticUrlJs { tag } => ResolvedVc::upcast(
+            StaticUrlJsModule::new(*source, tag.clone())
                 .to_resolved()
                 .await?,
         ),
-
-        ModuleType::Css { ty } => ResolvedVc::upcast(
-            CssModuleAsset::new(
-                *source,
-                Vc::upcast(module_asset_context),
-                *ty,
-                module_asset_context
-                    .module_options_context()
-                    .await?
-                    .css
-                    .minify_type,
-                css_import_context,
-            )
-            .to_resolved()
-            .await?,
+        ModuleType::StaticUrlCss { tag } => ResolvedVc::upcast(
+            StaticUrlCssModule::new(*source, tag.clone())
+                .to_resolved()
+                .await?,
         ),
-        ModuleType::StaticUrlJs => {
-            ResolvedVc::upcast(StaticUrlJsModule::new(*source).to_resolved().await?)
-        }
-        ModuleType::StaticUrlCss => {
-            ResolvedVc::upcast(StaticUrlCssModule::new(*source).to_resolved().await?)
-        }
-        ModuleType::WebAssembly { source_ty } => ResolvedVc::upcast(
-            WebAssemblyModuleAsset::new(
-                WebAssemblySource::new(*source, *source_ty),
-                Vc::upcast(module_asset_context),
+        ModuleType::WebAssembly { source_ty } => {
+            return apply_webassembly_module_type(
+                source,
+                *source_ty,
+                module_asset_context,
+                reference_type,
             )
-            .to_resolved()
-            .await?,
-        ),
+            .await;
+        }
         ModuleType::Custom(custom) => {
             custom
-                .create_module(*source, module_asset_context, part)
+                .create_module(*source, module_asset_context, reference_type)
                 .to_resolved()
                 .await?
         }
-    })
-    .cell())
+    };
+
+    if (follow_reexports || module_fragments_enabled) && is_evaluation {
+        // If we are tree shaking, skip the evaluation part if the module is marked as
+        // side effect free.
+        if *module.side_effects().await? == ModuleSideEffects::SideEffectFree {
+            return Ok(ProcessResult::Ignore.cell());
+        }
+    }
+
+    Ok(ProcessResult::Module(module).cell())
 }
 
-#[turbo_tasks::function]
-async fn apply_reexport_tree_shaking(
-    module: Vc<Box<dyn EcmascriptChunkPlaceable>>,
-    parsed: Vc<ParseResult>,
-    part: ModulePart,
-    side_effect_free_packages: Vc<Glob>,
-) -> Result<Vc<Box<dyn Module>>> {
-    if let ModulePart::Export(export) = &part {
-        let FollowExportsResult {
-            module: final_module,
-            export_name: new_export,
-            ..
-        } = &*follow_reexports(module, export.clone(), side_effect_free_packages, false).await?;
-        let module = if let Some(new_export) = new_export {
-            if *new_export == *export {
-                Vc::upcast(**final_module)
-            } else {
-                Vc::upcast(EcmascriptModuleFacadeModule::new(
-                    **final_module,
-                    parsed,
-                    ModulePart::renamed_export(new_export.clone(), export.clone()),
-                ))
-            }
-        } else {
-            Vc::upcast(EcmascriptModuleFacadeModule::new(
-                **final_module,
-                parsed,
-                ModulePart::renamed_namespace(export.clone()),
-            ))
-        };
-        return Ok(module);
-    }
-    Ok(Vc::upcast(module))
+/// The module for a WebAssembly source is its generated ES loader module, see [`wasm_loader`].
+async fn apply_webassembly_module_type(
+    source: ResolvedVc<Box<dyn Source>>,
+    source_ty: WebAssemblySourceType,
+    module_asset_context: Vc<ModuleAssetContext>,
+    reference_type: ReferenceType,
+) -> Result<Vc<ProcessResult>> {
+    let loader = wasm_loader(*source, source_ty, Vc::upcast(module_asset_context)).await?;
+    // The loader keeps the path of the WebAssembly file, so the module rules would make it a
+    // WebAssembly module again. Apply the ES module type for its directory instead.
+    let esm_module_type = ModuleOptions::new(
+        loader.source.ident().await?.path.parent(),
+        module_asset_context.module_options_context(),
+        module_asset_context.resolve_options_context(),
+    )
+    .await?
+    .esm_module_type;
+    Box::pin(apply_module_type(
+        loader.source,
+        module_asset_context,
+        *esm_module_type,
+        reference_type,
+        Some(loader.inner_assets),
+    ))
+    .await
 }
 
 #[turbo_tasks::value]
@@ -322,7 +351,7 @@ pub struct ModuleAssetContext {
     pub compile_time_info: ResolvedVc<CompileTimeInfo>,
     pub module_options_context: ResolvedVc<ModuleOptionsContext>,
     pub resolve_options_context: ResolvedVc<ResolveOptionsContext>,
-    pub layer: ResolvedVc<RcStr>,
+    pub layer: Layer,
     transition: Option<ResolvedVc<Box<dyn Transition>>>,
     /// Whether to replace external resolutions with CachedExternalModules. Used with
     /// ModuleOptionsContext.enable_externals_tracing to handle transitive external dependencies.
@@ -337,7 +366,7 @@ impl ModuleAssetContext {
         compile_time_info: ResolvedVc<CompileTimeInfo>,
         module_options_context: ResolvedVc<ModuleOptionsContext>,
         resolve_options_context: ResolvedVc<ResolveOptionsContext>,
-        layer: ResolvedVc<RcStr>,
+        layer: Layer,
     ) -> Vc<Self> {
         Self::cell(ModuleAssetContext {
             transitions,
@@ -356,7 +385,7 @@ impl ModuleAssetContext {
         compile_time_info: ResolvedVc<CompileTimeInfo>,
         module_options_context: ResolvedVc<ModuleOptionsContext>,
         resolve_options_context: ResolvedVc<ResolveOptionsContext>,
-        layer: ResolvedVc<RcStr>,
+        layer: Layer,
         transition: ResolvedVc<Box<dyn Transition>>,
     ) -> Vc<Self> {
         Self::cell(ModuleAssetContext {
@@ -370,13 +399,14 @@ impl ModuleAssetContext {
         })
     }
 
+    /// Doesn't replace external resolve results with a CachedExternalModule.
     #[turbo_tasks::function]
-    fn new_without_replace_externals(
+    pub fn new_without_replace_externals(
         transitions: ResolvedVc<TransitionOptions>,
         compile_time_info: ResolvedVc<CompileTimeInfo>,
         module_options_context: ResolvedVc<ModuleOptionsContext>,
         resolve_options_context: ResolvedVc<ResolveOptionsContext>,
-        layer: ResolvedVc<RcStr>,
+        layer: Layer,
     ) -> Vc<Self> {
         Self::cell(ModuleAssetContext {
             transitions,
@@ -400,23 +430,15 @@ impl ModuleAssetContext {
     }
 
     #[turbo_tasks::function]
-    pub async fn is_types_resolving_enabled(&self) -> Result<Vc<bool>> {
-        let resolve_options_context = self.resolve_options_context.await?;
-        Ok(Vc::cell(
-            resolve_options_context.enable_types && resolve_options_context.enable_typescript,
-        ))
-    }
-
-    #[turbo_tasks::function]
     pub async fn with_types_resolving_enabled(self: Vc<Self>) -> Result<Vc<ModuleAssetContext>> {
-        if *self.is_types_resolving_enabled().await? {
+        let this = self.await?;
+        if this.is_types_resolving_enabled().await? {
             return Ok(self);
         }
-        let this = self.await?;
-        let resolve_options_context = this
+        let resolve_options_context = *this
             .resolve_options_context
             .with_types_enabled()
-            .resolve()
+            .to_resolved()
             .await?;
 
         Ok(ModuleAssetContext::new(
@@ -424,16 +446,20 @@ impl ModuleAssetContext {
             *this.compile_time_info,
             *this.module_options_context,
             resolve_options_context,
-            *this.layer,
+            this.layer.clone(),
         ))
     }
 }
 
 impl ModuleAssetContext {
+    async fn is_types_resolving_enabled(&self) -> Result<bool> {
+        let resolve_options_context = self.resolve_options_context.await?;
+        Ok(resolve_options_context.enable_types && resolve_options_context.enable_typescript)
+    }
     async fn process_with_transition_rules(
         self: Vc<Self>,
         source: ResolvedVc<Box<dyn Source>>,
-        reference_type: Value<ReferenceType>,
+        reference_type: ReferenceType,
     ) -> Result<Vc<ProcessResult>> {
         let this = self.await?;
         Ok(
@@ -453,7 +479,7 @@ impl ModuleAssetContext {
     async fn process_default(
         self: Vc<Self>,
         source: ResolvedVc<Box<dyn Source>>,
-        reference_type: Value<ReferenceType>,
+        reference_type: ReferenceType,
     ) -> Result<Vc<ProcessResult>> {
         process_default(self, source, reference_type, Vec::new()).await
     }
@@ -462,21 +488,20 @@ impl ModuleAssetContext {
 async fn process_default(
     module_asset_context: Vc<ModuleAssetContext>,
     source: ResolvedVc<Box<dyn Source>>,
-    reference_type: Value<ReferenceType>,
+    reference_type: ReferenceType,
     processed_rules: Vec<usize>,
 ) -> Result<Vc<ProcessResult>> {
     let span = tracing::info_span!(
         "process module",
         name = %source.ident().to_string().await?,
         layer = Empty,
-        reference_type = display(&*reference_type)
+        reference_type = display(&reference_type)
     );
     if !span.is_disabled() {
-        // Need to use record, otherwise future is not Send for some reason.
-        let module_asset_context_ref = module_asset_context.await?;
-        let layer = module_asset_context_ref.layer.await?;
-        span.record("layer", &**layer);
+        // You can't await multiple times in the span macro call parameters.
+        span.record("layer", module_asset_context.await?.layer.name().as_str());
     }
+
     process_default_internal(
         module_asset_context,
         source,
@@ -487,64 +512,402 @@ async fn process_default(
     .await
 }
 
+/// Apply collected transforms to a module type.
+/// For Ecmascript/Typescript variants: merge collected transforms into the module type.
+/// For Custom: call extend_ecmascript_transforms() if any transforms exist.
+/// For non-ecmascript types: warn if transforms exist, return unchanged.
+async fn apply_module_rule_transforms(
+    module_type: &mut ModuleType,
+    collected_preprocess: &mut Vec<ResolvedVc<EcmascriptInputTransforms>>,
+    collected_main: &mut Vec<ResolvedVc<EcmascriptInputTransforms>>,
+    collected_postprocess: &mut Vec<ResolvedVc<EcmascriptInputTransforms>>,
+    ident: ResolvedVc<AssetIdent>,
+    current_source: ResolvedVc<Box<dyn Source>>,
+) -> Result<()> {
+    let has_transforms = !collected_preprocess.is_empty()
+        || !collected_main.is_empty()
+        || !collected_postprocess.is_empty();
+
+    // If no transforms were collected, return early
+    if !has_transforms {
+        return Ok(());
+    }
+
+    match module_type {
+        ModuleType::Ecmascript {
+            preprocess,
+            main,
+            postprocess,
+            ..
+        }
+        | ModuleType::Typescript {
+            preprocess,
+            main,
+            postprocess,
+            ..
+        }
+        | ModuleType::TypescriptDeclaration {
+            preprocess,
+            main,
+            postprocess,
+            ..
+        }
+        | ModuleType::EcmascriptExtensionless {
+            preprocess,
+            main,
+            postprocess,
+            ..
+        } => {
+            // Apply collected preprocess/main in order, then module type's transforms
+            if !collected_preprocess.is_empty() {
+                collected_preprocess.push(*preprocess);
+                *preprocess = EcmascriptInputTransforms::concat(ResolvedVc::deref_vec(take(
+                    collected_preprocess,
+                )))
+                .to_resolved()
+                .await?;
+            }
+
+            if !collected_main.is_empty() {
+                collected_main.push(*main);
+                *main =
+                    EcmascriptInputTransforms::concat(ResolvedVc::deref_vec(take(collected_main)))
+                        .to_resolved()
+                        .await?;
+            }
+
+            // Apply module type's postprocess first, then collected postprocess
+            if !collected_postprocess.is_empty() {
+                collected_postprocess.insert(0, *postprocess);
+                *postprocess = EcmascriptInputTransforms::concat(ResolvedVc::deref_vec(take(
+                    collected_postprocess,
+                )))
+                .to_resolved()
+                .await?;
+            }
+        }
+        ModuleType::Custom(custom_module_type) => {
+            if has_transforms {
+                // Combine collected transforms into single Vcs
+                let combined_preprocess = EcmascriptInputTransforms::concat(ResolvedVc::deref_vec(
+                    take(collected_preprocess),
+                ));
+                let combined_main =
+                    EcmascriptInputTransforms::concat(ResolvedVc::deref_vec(take(collected_main)));
+                let combined_postprocess = EcmascriptInputTransforms::concat(
+                    ResolvedVc::deref_vec(take(collected_postprocess)),
+                );
+
+                match custom_module_type
+                    .extend_ecmascript_transforms(
+                        combined_preprocess,
+                        combined_main,
+                        combined_postprocess,
+                    )
+                    .to_resolved()
+                    .await
+                {
+                    Ok(new_custom_module_type) => {
+                        *custom_module_type = new_custom_module_type;
+                    }
+                    Err(_) => {
+                        ModuleIssue::new(
+                            *ident,
+                            rcstr!("Invalid module type"),
+                            rcstr!(
+                                "The custom module type didn't accept the additional Ecmascript \
+                                 transforms"
+                            ),
+                            Some(IssueSource::from_source_only(current_source)),
+                        )
+                        .to_resolved()
+                        .await?
+                        .emit();
+                    }
+                }
+            }
+        }
+        other => {
+            if has_transforms {
+                ModuleIssue::new(
+                    *ident,
+                    rcstr!("Invalid module type"),
+                    format!(
+                        "The module type must be Ecmascript or Typescript to add Ecmascript \
+                         transforms (got {})",
+                        other
+                    )
+                    .into(),
+                    Some(IssueSource::from_source_only(current_source)),
+                )
+                .to_resolved()
+                .await?
+                .emit();
+                collected_preprocess.clear();
+                collected_main.clear();
+                collected_postprocess.clear();
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Applies a `turbopackLoader` import attribute: runs the inline loader on `source` as a source
+/// transform (also applying `rename_as` to the loader output).
+async fn apply_inline_loader(
+    module_asset_context: Vc<ModuleAssetContext>,
+    module_options_context: &ModuleOptionsContext,
+    source: ResolvedVc<Box<dyn Source>>,
+    loader: &ResolvedWebpackLoaderItem,
+    rename_as: Option<RcStr>,
+) -> Result<ResolvedVc<Box<dyn Source>>> {
+    let webpack_loaders_options = module_options_context
+        .enable_webpack_loaders
+        .as_ref()
+        .context(
+            "turbopackLoader import attributes require webpack loaders to be enabled \
+             (enable_webpack_loaders)",
+        )?
+        .await?;
+    let execution_context = module_options_context
+        .execution_context
+        .context("execution_context is required for turbopackLoader import attributes")?;
+    let execution_context_value = execution_context.await?;
+
+    let resolve_options_context = module_asset_context
+        .resolve_options_context()
+        .to_resolved()
+        .await?;
+    let generate_full_source_map = module_options_context
+        .ecmascript
+        .source_map_generation_options
+        .full;
+
+    let import_map = webpack_loader_import_map(
+        webpack_loaders_options.loader_runner_package,
+        webpack_loaders_options.schema_utils_package,
+        Some(execution_context_value.project_path.clone()),
+    );
+
+    let evaluate_context = node_evaluate_asset_context(
+        *execution_context,
+        Some(import_map),
+        None,
+        Layer::new(rcstr!("webpack_loaders")),
+        false,
+    )
+    .to_resolved()
+    .await?;
+
+    let loader_request = execution_context_value
+        .project_path
+        .get_relative_request_to(&loader.loader)
+        .context("Loader path must be on project filesystem")?;
+    let webpack_loader_item = WebpackLoaderItem {
+        loader: loader_request,
+        options: loader.options.clone(),
+    };
+    let loaders_vc = WebpackLoaderItems(vec![webpack_loader_item]).cell();
+    let webpack_loaders = WebpackLoaders::new(
+        *evaluate_context,
+        *execution_context,
+        loaders_vc,
+        *webpack_loaders_options.target,
+        webpack_loaders_options.mode.clone(),
+        rename_as,
+        // The same file can also be imported without this loader, or with other loader options.
+        true,
+        *resolve_options_context,
+        generate_full_source_map,
+        config_tracing_module_context(*execution_context),
+        webpack_loaders_options.emitted_files_location.map(|l| *l),
+    )
+    .to_resolved()
+    .await?;
+
+    let transforms = Vc::<SourceTransforms>::cell(vec![ResolvedVc::upcast(webpack_loaders)]);
+    transforms
+        .transform(*source, Vc::upcast(module_asset_context))
+        .to_resolved()
+        .await
+}
+
 async fn process_default_internal(
     module_asset_context: Vc<ModuleAssetContext>,
     source: ResolvedVc<Box<dyn Source>>,
-    reference_type: Value<ReferenceType>,
+    reference_type: ReferenceType,
     processed_rules: Vec<usize>,
 ) -> Result<Vc<ProcessResult>> {
-    let ident = source.ident().resolve().await?;
-    let path_ref = ident.path().await?;
+    let ident = source.ident().to_resolved().await?;
+    let ident_ref = ident.await?;
+    let path_ref = &ident_ref.path;
     let options = ModuleOptions::new(
-        ident.path().parent(),
+        path_ref.parent(),
         module_asset_context.module_options_context(),
         module_asset_context.resolve_options_context(),
     );
 
-    let reference_type = reference_type.into_value();
-    let part: Option<ModulePart> = match &reference_type {
-        ReferenceType::EcmaScriptModules(EcmaScriptModulesReferenceSubType::ImportPart(part)) => {
-            Some(part.clone())
-        }
-        _ => None,
-    };
     let inner_assets = match &reference_type {
         ReferenceType::Internal(inner_assets) => Some(*inner_assets),
         _ => None,
     };
-
-    let mut has_type_attribute = false;
-
     let mut current_source = source;
-    let mut current_module_type = match &reference_type {
-        ReferenceType::EcmaScriptModules(EcmaScriptModulesReferenceSubType::ImportWithType(ty)) => {
-            has_type_attribute = true;
+    let mut current_module_type = None;
 
-            match ty {
-                ImportWithType::Json => Some(ModuleType::Json),
+    // Handle turbopackLoader/turbopackAs/turbopackModuleType import attributes: apply the inline
+    // loader (if any) as source transform, rename the source, then apply the module type (if any)
+    // directly, overriding the module rules.
+    if let ReferenceType::EcmaScriptModules(
+        EcmaScriptModulesReferenceSubType::ImportWithTurbopackUse(ref attributes),
+    ) = reference_type
+    {
+        let TurbopackUseAttributes {
+            loader,
+            rename_as,
+            module_type,
+        } = &**attributes;
+        let module_options_context = module_asset_context.module_options_context().await?;
+        if let Some(loader) = loader {
+            current_source = apply_inline_loader(
+                module_asset_context,
+                &module_options_context,
+                current_source,
+                loader,
+                rename_as.clone(),
+            )
+            .await?;
+        } else if let Some(rename_as) = rename_as
+            // A redundant rename keeps the original ident. Wrapping the source anyway would
+            // create a second module with the same ident as an import without the attribute.
+            && !is_redundant_rename(rename_as, &path_ref.path)
+        {
+            current_source = ResolvedVc::upcast(
+                RenamedSource::new(*current_source, rename_as.clone())
+                    .to_resolved()
+                    .await?,
+            );
+        }
+
+        // An explicit module type skips rule matching and ECMAScript input transforms,
+        // but keeps the ECMAScript options for the source's directory after any loader or rename.
+        if let Some(type_str) = module_type {
+            let empty_transforms = EcmascriptInputTransforms::empty().to_resolved().await?;
+            let module_type = ConfiguredModuleType::parse(type_str)?;
+            let path = current_source.ident().await?.path.parent();
+            let ecmascript_options = ModuleOptions::new(
+                path,
+                module_asset_context.module_options_context(),
+                module_asset_context.resolve_options_context(),
+            )
+            .await?
+            .ecmascript_options;
+            let effects = module_type
+                .into_effects(
+                    empty_transforms,
+                    empty_transforms,
+                    empty_transforms,
+                    ecmascript_options,
+                    None,
+                    module_options_context.css.source_map_generation_options,
+                    Default::default(),
+                )
+                .await?;
+            // The module differs from the one the module rules create for this file (the rules
+            // aren't applied, e.g. no loaders or PostCSS), so give it its own ident. Otherwise an
+            // import of the same file without the attribute could create a second module with the
+            // same ident.
+            current_source = ResolvedVc::upcast(
+                SourceWithTurbopackModuleType::new(*current_source, type_str.clone())
+                    .to_resolved()
+                    .await?,
+            );
+            for effect in effects {
+                match effect {
+                    ModuleRuleEffect::ModuleType(module_type) => {
+                        return apply_module_type(
+                            current_source,
+                            module_asset_context,
+                            module_type.cell(),
+                            reference_type,
+                            inner_assets,
+                        )
+                        .await;
+                    }
+                    ModuleRuleEffect::SourceTransforms(transforms) => {
+                        current_source = transforms
+                            .transform(*current_source, Vc::upcast(module_asset_context))
+                            .to_resolved()
+                            .await?;
+                    }
+                    _ => bail!("Unexpected module rule effect for turbopackModuleType"),
+                }
+            }
+            bail!("Expected a module type effect for turbopackModuleType");
+        }
+
+        // If the ident changed (e.g., due to rename_as), re-process from the
+        // beginning so the new extension is matched by the correct rules.
+        // Use a plain Import reference type to avoid re-applying the import
+        // attributes in the recursive call (which would cause an infinite loop).
+        if current_source.ident().to_resolved().await? != ident {
+            let plain_reference_type =
+                ReferenceType::EcmaScriptModules(EcmaScriptModulesReferenceSubType::Import);
+            if let Some(transition) = module_asset_context
+                .await?
+                .transitions
+                .await?
+                .get_by_rules(current_source, &plain_reference_type)
+                .await?
+            {
+                return Ok(transition.process(
+                    *current_source,
+                    module_asset_context,
+                    plain_reference_type,
+                ));
+            } else {
+                return Box::pin(process_default(
+                    module_asset_context,
+                    current_source,
+                    plain_reference_type,
+                    processed_rules,
+                ))
+                .await;
             }
         }
-        _ => None,
-    };
+    }
 
-    for (i, rule) in options.await?.rules.iter().enumerate() {
-        if has_type_attribute && current_module_type.is_some() {
-            continue;
-        }
+    // Collect transforms from ExtendEcmascriptTransforms effects.
+    // They will be applied when ModuleType is set.
+    let mut collected_preprocess: Vec<ResolvedVc<EcmascriptInputTransforms>> = Vec::new();
+    let mut collected_main: Vec<ResolvedVc<EcmascriptInputTransforms>> = Vec::new();
+    let mut collected_postprocess: Vec<ResolvedVc<EcmascriptInputTransforms>> = Vec::new();
+
+    let options_value = options.await?;
+    'outer: for (i, rule) in options_value.rules.iter().enumerate() {
         if processed_rules.contains(&i) {
             continue;
         }
-        if rule.matches(source, &path_ref, &reference_type).await? {
+        if rule.matches(source, path_ref, &reference_type).await? {
             for effect in rule.effects() {
                 match effect {
                     ModuleRuleEffect::Ignore => {
                         return Ok(ProcessResult::Ignore.cell());
                     }
                     ModuleRuleEffect::SourceTransforms(transforms) => {
-                        current_source =
-                            transforms.transform(*current_source).to_resolved().await?;
-                        if current_source.ident().resolve().await? != ident {
-                            // The ident has been changed, so we need to apply new rules.
+                        current_source = transforms
+                            .transform(*current_source, Vc::upcast(module_asset_context))
+                            .to_resolved()
+                            .await?;
+                        let transformed_ident = current_source.ident().to_resolved().await?;
+                        if transformed_ident == ident {
+                            continue;
+                        }
+                        let transformed_ident = transformed_ident.await?;
+                        // Restart only for identifier fields that module rules can match.
+                        if transformed_ident.path != ident_ref.path
+                            || transformed_ident.query != ident_ref.query
+                            || transformed_ident.content_type != ident_ref.content_type
+                        {
                             if let Some(transition) = module_asset_context
                                 .await?
                                 .transitions
@@ -555,7 +918,7 @@ async fn process_default_internal(
                                 return Ok(transition.process(
                                     *current_source,
                                     module_asset_context,
-                                    Value::new(reference_type),
+                                    reference_type,
                                 ));
                             } else {
                                 let mut processed_rules = processed_rules.clone();
@@ -563,7 +926,7 @@ async fn process_default_internal(
                                 return Box::pin(process_default(
                                     module_asset_context,
                                     current_source,
-                                    Value::new(reference_type),
+                                    reference_type,
                                     processed_rules,
                                 ))
                                 .await;
@@ -571,69 +934,31 @@ async fn process_default_internal(
                         }
                     }
                     ModuleRuleEffect::ModuleType(module) => {
-                        current_module_type = Some(*module);
+                        // Apply any collected transforms to this module type and exit rule
+                        // processing. Once a ModuleType is determined, we
+                        // stop processing further rules.
+                        let mut module = module.clone();
+                        apply_module_rule_transforms(
+                            &mut module,
+                            &mut collected_preprocess,
+                            &mut collected_main,
+                            &mut collected_postprocess,
+                            ident,
+                            current_source,
+                        )
+                        .await?;
+                        current_module_type = Some(module);
+                        break 'outer;
                     }
-                    ModuleRuleEffect::ExtendEcmascriptTransforms { prepend, append } => {
-                        current_module_type = match current_module_type {
-                            Some(ModuleType::Ecmascript {
-                                transforms,
-                                options,
-                            }) => Some(ModuleType::Ecmascript {
-                                transforms: prepend
-                                    .extend(*transforms)
-                                    .extend(**append)
-                                    .to_resolved()
-                                    .await?,
-                                options,
-                            }),
-                            Some(ModuleType::Typescript {
-                                transforms,
-                                tsx,
-                                analyze_types,
-                                options,
-                            }) => Some(ModuleType::Typescript {
-                                transforms: prepend
-                                    .extend(*transforms)
-                                    .extend(**append)
-                                    .to_resolved()
-                                    .await?,
-                                tsx,
-                                analyze_types,
-                                options,
-                            }),
-                            Some(module_type) => {
-                                ModuleIssue {
-                                    ident: ident.to_resolved().await?,
-                                    title: StyledString::Text("Invalid module type".into())
-                                        .resolved_cell(),
-                                    description: StyledString::Text(
-                                        "The module type must be Ecmascript or Typescript to add \
-                                         Ecmascript transforms"
-                                            .into(),
-                                    )
-                                    .resolved_cell(),
-                                }
-                                .resolved_cell()
-                                .emit();
-                                Some(module_type)
-                            }
-                            None => {
-                                ModuleIssue {
-                                    ident: ident.to_resolved().await?,
-                                    title: StyledString::Text("Missing module type".into())
-                                        .resolved_cell(),
-                                    description: StyledString::Text(
-                                        "The module type effect must be applied before adding \
-                                         Ecmascript transforms"
-                                            .into(),
-                                    )
-                                    .resolved_cell(),
-                                }
-                                .resolved_cell()
-                                .emit();
-                                None
-                            }
-                        };
+                    ModuleRuleEffect::ExtendEcmascriptTransforms {
+                        preprocess: extend_preprocess,
+                        main: extend_main,
+                        postprocess: extend_postprocess,
+                    } => {
+                        // Collect transforms. They will be applied when ModuleType is set.
+                        collected_preprocess.push(*extend_preprocess);
+                        collected_main.push(*extend_main);
+                        collected_postprocess.push(*extend_postprocess);
                     }
                 }
             }
@@ -644,57 +969,91 @@ async fn process_default_internal(
         return Ok(ProcessResult::Unknown(current_source).cell());
     };
 
-    Ok(apply_module_type(
-        *current_source,
+    let module = apply_module_type(
+        current_source,
         module_asset_context,
         module_type.cell(),
-        part,
-        inner_assets.map(|v| *v),
-        if let ReferenceType::Css(CssReferenceSubType::AtImport(import)) = reference_type {
-            import.map(|v| *v)
-        } else {
-            None
-        },
-        matches!(reference_type, ReferenceType::Runtime),
-    ))
-}
-
-#[turbo_tasks::function]
-async fn externals_tracing_module_context(ty: ExternalType) -> Result<Vc<ModuleAssetContext>> {
-    let env = Environment::new(Value::new(ExecutionEnvironment::NodeJsLambda(
-        NodeJsEnvironment::default().resolved_cell(),
-    )))
-    .to_resolved()
+        reference_type,
+        inner_assets,
+    )
     .await?;
 
+    Ok(module)
+}
+
+/// `prune` skips matching files as the graph is walked, rather than filtering them out of the
+/// result afterwards.
+#[turbo_tasks::function]
+pub async fn externals_tracing_module_context(
+    compile_time_info: Vc<CompileTimeInfo>,
+    resolve_typescript: bool,
+    prune: Option<(FileSystemPath, ResolvedVc<Glob>)>,
+    trace_file_references: bool,
+) -> Result<Vc<ModuleAssetContext>> {
+    let mut extensions = vec![rcstr!(".js"), rcstr!(".node"), rcstr!(".json")];
+    if resolve_typescript {
+        extensions.insert(0, rcstr!(".ts"));
+    }
+
+    let prune_rules = match prune {
+        Some((base, glob)) => vec![ModuleRule::new(
+            RuleCondition::ResourcePathGlob {
+                base,
+                glob: glob.await?,
+            },
+            vec![ModuleRuleEffect::Ignore],
+        )],
+        None => vec![],
+    };
+
     let resolve_options = ResolveOptionsContext {
-        emulate_environment: Some(env),
+        custom_extensions: Some(extensions),
+        emulate_environment: Some(compile_time_info.await?.environment),
         loose_errors: true,
-        custom_conditions: match ty {
-            ExternalType::CommonJs => vec!["require".into()],
-            ExternalType::EcmaScriptModule => vec!["import".into()],
-            ExternalType::Url => vec![],
-        },
+        collect_affecting_sources: true,
+        custom_conditions: vec![rcstr!("node")],
+        module_sync: ConditionValue::Unknown,
         ..Default::default()
     };
 
     Ok(ModuleAssetContext::new_without_replace_externals(
         Default::default(),
-        CompileTimeInfo::builder(env).cell().await?,
+        compile_time_info,
+        // This config should be kept in sync with
+        // turbopack/crates/turbopack-tracing/tests/node-file-trace.rs and
+        // turbopack/crates/turbopack-tracing/tests/unit.rs and
+        // turbopack/crates/turbopack/src/lib.rs and
+        // turbopack/crates/turbopack-nft/src/nft.rs
         ModuleOptionsContext {
             ecmascript: EcmascriptOptionsContext {
-                source_maps: SourceMapsType::None,
+                enable_typescript_transform: Some(
+                    TypescriptTransformOptions::default().resolved_cell(),
+                ),
+                // enable_types should not be enabled here. It gets set automatically when a TS file
+                // is encountered.
+                source_map_generation_options: SourceMapGenerationOptions::NONE,
                 ..Default::default()
             },
             css: CssOptionsContext {
-                source_maps: SourceMapsType::None,
+                source_map_generation_options: SourceMapGenerationOptions::NONE,
+                enable_raw_css: true,
                 ..Default::default()
             },
+            // Environment is not passed in order to avoid downleveling JS / CSS for
+            // node-file-trace.
+            environment: None,
+            analyze_mode: AnalyzeMode {
+                is_codegen: false,
+                trace_file_references,
+            },
+            module_rules: prune_rules,
+            // Disable tree shaking. Even side-effect-free imports need to be traced, as they will
+            // execute at runtime.
             ..Default::default()
         }
         .cell(),
         resolve_options.cell(),
-        Vc::cell("externals-tracing".into()),
+        Layer::new(rcstr!("externals-tracing")),
     ))
 }
 
@@ -705,16 +1064,14 @@ impl AssetContext for ModuleAssetContext {
         *self.compile_time_info
     }
 
-    #[turbo_tasks::function]
-    fn layer(&self) -> Vc<RcStr> {
-        *self.layer
+    fn layer(&self) -> Layer {
+        self.layer.clone()
     }
 
     #[turbo_tasks::function]
     async fn resolve_options(
         self: Vc<Self>,
-        origin_path: Vc<FileSystemPath>,
-        _reference_type: Value<ReferenceType>,
+        origin_path: FileSystemPath,
     ) -> Result<Vc<ResolveOptions>> {
         let this = self.await?;
         let module_asset_context = if let Some(transition) = this.transition {
@@ -723,32 +1080,40 @@ impl AssetContext for ModuleAssetContext {
             self
         };
         // TODO move `apply_commonjs/esm_resolve_options` etc. to here
-        Ok(resolve_options(
-            origin_path.parent().resolve().await?,
+        let options = resolve_options(
+            origin_path.parent(),
             *module_asset_context.await?.resolve_options_context,
-        ))
+        );
+        // Inject the turbopack-ecmascript-runtime import map so that
+        // @turbopack/* built-in modules and @vercel/turbopack-ecmascript-runtime/*
+        // paths are always resolvable.
+        let runtime_import_map = turbopack_ecmascript_runtime::turbopack_runtime_import_map()
+            .to_resolved()
+            .await?;
+        Ok(options.with_extended_import_map(*runtime_import_map))
     }
 
-    #[turbo_tasks::function]
+    #[turbo_tasks::plain_function]
     async fn resolve_asset(
         self: Vc<Self>,
-        origin_path: Vc<FileSystemPath>,
+        origin_path: FileSystemPath,
         request: Vc<Request>,
         resolve_options: Vc<ResolveOptions>,
-        reference_type: Value<ReferenceType>,
+        reference_type: ReferenceType,
     ) -> Result<Vc<ModuleResolveResult>> {
-        let context_path = origin_path.parent().resolve().await?;
+        let context_path = origin_path.parent();
 
         let result = resolve(
             context_path,
             reference_type.clone(),
             request,
             resolve_options,
-        );
+        )
+        .await?;
 
-        let mut result = self.process_resolve_result(result.resolve().await?, reference_type);
-
-        if *self.is_types_resolving_enabled().await? {
+        let mut result = self.process_resolve_result(*result.to_resolved().await?, reference_type);
+        let this = self.await?;
+        if this.is_types_resolving_enabled().await? {
             let types_result = type_resolve(
                 Vc::upcast(PlainResolveOrigin::new(Vc::upcast(self), origin_path)),
                 request,
@@ -764,20 +1129,13 @@ impl AssetContext for ModuleAssetContext {
     async fn process_resolve_result(
         self: Vc<Self>,
         result: Vc<ResolveResult>,
-        reference_type: Value<ReferenceType>,
+        reference_type: ReferenceType,
     ) -> Result<Vc<ModuleResolveResult>> {
         let this = self.await?;
 
         let replace_externals = this.replace_externals;
-        let import_externals = this
-            .module_options_context
-            .await?
-            .ecmascript
-            .import_externals;
 
         let result = result.await?;
-
-        let affecting_sources = &result.affecting_sources;
 
         let result = result
             .map_primary_items(|item| {
@@ -790,72 +1148,92 @@ impl AssetContext for ModuleAssetContext {
                                     ModuleResolveResultItem::Module(*module)
                                 }
                                 ProcessResult::Unknown(source) => {
-                                    ModuleResolveResultItem::Unknown(*source)
+                                    ModuleResolveResultItem::Unknown {
+                                        source: *source,
+                                        import: None,
+                                    }
                                 }
                                 ProcessResult::Ignore => ModuleResolveResultItem::Ignore,
                             }
                         }
-                        ResolveResultItem::External { name, ty, traced } => {
+                        ResolveResultItem::External {
+                            name,
+                            ty,
+                            traced,
+                            target,
+                        } => {
                             let replacement = if replace_externals {
-                                let additional_refs: Vec<Vc<Box<dyn ModuleReference>>> = if let (
-                                    ExternalTraced::Traced,
-                                    Some(tracing_root),
-                                ) = (
-                                    traced,
-                                    self.module_options_context()
-                                        .await?
-                                        .enable_externals_tracing,
-                                ) {
-                                    let externals_context = externals_tracing_module_context(ty);
-                                    let root_origin = tracing_root.join("_".into());
-
-                                    let external_result = externals_context
-                                        .resolve_asset(
-                                            root_origin,
-                                            Request::parse_string(name.clone()),
-                                            externals_context.resolve_options(
-                                                root_origin,
-                                                reference_type.clone(),
-                                            ),
-                                            reference_type,
-                                        )
-                                        .await?;
-
-                                    let modules = affecting_sources
-                                        .iter()
-                                        .chain(external_result.affecting_sources.iter())
-                                        .map(|s| Vc::upcast::<Box<dyn Module>>(RawModule::new(**s)))
-                                        .chain(
-                                            external_result
-                                                .primary_modules_raw_iter()
-                                                .map(|rvc| *rvc),
-                                        );
-
-                                    modules
-                                        .map(|s| {
-                                            Vc::upcast::<Box<dyn ModuleReference>>(
-                                                TracedModuleReference::new(s),
-                                            )
-                                        })
-                                        .collect()
+                                // Determine the package folder, `target` is the full path to the
+                                // resolved file.
+                                let target = if let Some(mut target) = target {
+                                    loop {
+                                        let parent = target.parent();
+                                        if parent.is_root() {
+                                            break;
+                                        }
+                                        if parent.file_name() == "node_modules" {
+                                            break;
+                                        }
+                                        if parent.file_name().starts_with("@")
+                                            && parent.parent().file_name() == "node_modules"
+                                        {
+                                            break;
+                                        }
+                                        target = parent;
+                                    }
+                                    Some(target)
                                 } else {
-                                    vec![]
+                                    None
                                 };
 
-                                replace_external(&name, ty, additional_refs, import_externals)
+                                let analyze_mode = if traced == ExternalTraced::Traced
+                                    && let Some(options) = &self
+                                        .module_options_context()
+                                        .await?
+                                        .enable_externals_tracing
+                                {
+                                    // result.affecting_sources can be ignored for tracing, as this
+                                    // request will later be resolved relative to tracing_root (or
+                                    // the .next/node_modules/lodash-1238123 symlink) anyway.
+
+                                    let options = options.await?;
+                                    let origin = PlainResolveOrigin::new(
+                                        Vc::upcast(externals_tracing_module_context(
+                                            *options.compile_time_info,
+                                            /* resolve_typescript */ false,
+                                            /* prune */ None,
+                                            /* trace_file_references */ true,
+                                        )),
+                                        // If target is specified, a symlink will be created to
+                                        // make the folder
+                                        // itself available, but we still need to trace
+                                        // resolving the individual file(s) inside the package.
+                                        target
+                                            .as_ref()
+                                            .unwrap_or(&options.tracing_root)
+                                            .join("_")?,
+                                    );
+                                    CachedExternalTracingMode::Traced {
+                                        origin: ResolvedVc::upcast(origin.to_resolved().await?),
+                                    }
+                                } else {
+                                    CachedExternalTracingMode::Untraced
+                                };
+
+                                // Only read here, so other resolve results don't depend on it.
+                                let import_externals = self
+                                    .module_options_context()
+                                    .await?
+                                    .ecmascript
+                                    .import_externals;
+                                replace_external(&name, ty, target, import_externals, analyze_mode)
                                     .await?
                             } else {
                                 None
                             };
 
-                            replacement.unwrap_or_else(|| {
-                                ModuleResolveResultItem::External {
-                                    name,
-                                    ty,
-                                    // TODO(micshnic) remove that field entirely ?
-                                    traced: None,
-                                }
-                            })
+                            replacement
+                                .unwrap_or_else(|| ModuleResolveResultItem::External { name, ty })
                         }
                         ResolveResultItem::Ignore => ModuleResolveResultItem::Ignore,
                         ResolveResultItem::Empty => ModuleResolveResultItem::Empty,
@@ -873,7 +1251,7 @@ impl AssetContext for ModuleAssetContext {
     async fn process(
         self: Vc<Self>,
         asset: ResolvedVc<Box<dyn Source>>,
-        reference_type: Value<ReferenceType>,
+        reference_type: ReferenceType,
     ) -> Result<Vc<ProcessResult>> {
         let this = self.await?;
         if let Some(transition) = this.transition {
@@ -894,7 +1272,7 @@ impl AssetContext for ModuleAssetContext {
                     *self.compile_time_info,
                     *self.module_options_context,
                     *self.resolve_options_context,
-                    *self.layer,
+                    self.layer.clone(),
                     *transition,
                 ))
             } else {
@@ -904,77 +1282,47 @@ impl AssetContext for ModuleAssetContext {
                     *self.compile_time_info,
                     *self.module_options_context,
                     *self.resolve_options_context,
-                    *self.layer,
+                    self.layer.clone(),
                 ))
             },
         )
     }
-
-    #[turbo_tasks::function]
-    async fn side_effect_free_packages(&self) -> Result<Vc<Glob>> {
-        let pkgs = &*self.module_options_context.await?.side_effect_free_packages;
-
-        let mut globs = Vec::with_capacity(pkgs.len());
-
-        for pkg in pkgs {
-            globs.push(Glob::new(format!("**/node_modules/{{{}}}/**", pkg).into()));
-        }
-
-        Ok(Glob::alternatives(globs))
-    }
 }
 
 #[turbo_tasks::function]
-pub fn emit_with_completion(asset: Vc<Box<dyn OutputAsset>>, output_dir: Vc<FileSystemPath>) {
-    let _ = emit_assets_aggregated(asset, output_dir);
-}
+pub async fn emit_asset(asset: Vc<Box<dyn OutputAsset>>) -> Result<()> {
+    asset
+        .content()
+        .write(asset.path().owned().await?)
+        .as_side_effect()
+        .await?;
 
-#[turbo_tasks::function(operation)]
-pub fn emit_with_completion_operation(
-    asset: ResolvedVc<Box<dyn OutputAsset>>,
-    output_dir: ResolvedVc<FileSystemPath>,
-) -> Vc<()> {
-    emit_with_completion(*asset, *output_dir)
-}
-
-#[turbo_tasks::function]
-fn emit_assets_aggregated(asset: Vc<Box<dyn OutputAsset>>, output_dir: Vc<FileSystemPath>) {
-    let aggregated = aggregate(asset);
-    let _ = emit_aggregated_assets(aggregated, output_dir);
+    Ok(())
 }
 
 #[turbo_tasks::function]
-async fn emit_aggregated_assets(
-    aggregated: Vc<AggregatedGraph>,
-    output_dir: Vc<FileSystemPath>,
+pub async fn emit_assets_into_dir(
+    assets: Vc<ExpandedOutputAssets>,
+    output_dir: FileSystemPath,
 ) -> Result<()> {
-    match &*aggregated.content().await? {
-        AggregatedGraphNodeContent::Asset(asset) => {
-            let _ = emit_asset_into_dir(**asset, output_dir);
-        }
-        AggregatedGraphNodeContent::Children(children) => {
-            for aggregated in children {
-                let _ = emit_aggregated_assets(**aggregated, output_dir);
-            }
+    let assets = assets.await?;
+    let paths = assets.iter().map(|&asset| asset.path()).try_join().await?;
+    for (&asset, path) in assets.iter().zip(paths.iter()) {
+        if path.is_inside_ref(&output_dir) {
+            emit_asset(*asset).as_side_effect().await?;
         }
     }
     Ok(())
 }
 
-#[turbo_tasks::function]
-pub fn emit_asset(asset: Vc<Box<dyn OutputAsset>>) {
-    let _ = asset.content().write(asset.path());
-}
-
-#[turbo_tasks::function]
-pub async fn emit_asset_into_dir(
-    asset: Vc<Box<dyn OutputAsset>>,
-    output_dir: Vc<FileSystemPath>,
+#[turbo_tasks::function(operation, root)]
+pub async fn emit_assets_into_dir_operation(
+    assets: ResolvedVc<ExpandedOutputAssets>,
+    output_dir: FileSystemPath,
 ) -> Result<()> {
-    let dir = &*output_dir.await?;
-    if asset.path().await?.is_inside_ref(dir) {
-        let _ = emit_asset(asset);
-    }
+    emit_assets_into_dir(*assets, output_dir)
+        .as_side_effect()
+        .await?;
     Ok(())
 }
 
@@ -982,8 +1330,9 @@ pub async fn emit_asset_into_dir(
 pub async fn replace_external(
     name: &RcStr,
     ty: ExternalType,
-    additional_refs: Vec<Vc<Box<dyn ModuleReference>>>,
+    target: Option<FileSystemPath>,
     import_externals: bool,
+    analyze_mode: CachedExternalTracingMode,
 ) -> Result<Option<ModuleResolveResultItem>> {
     let external_type = match ty {
         ExternalType::CommonJs => CachedExternalType::CommonJs,
@@ -994,33 +1343,19 @@ pub async fn replace_external(
                 CachedExternalType::EcmaScriptViaRequire
             }
         }
+        ExternalType::Global => CachedExternalType::Global,
+        ExternalType::Script => CachedExternalType::Script,
         ExternalType::Url => {
             // we don't want to wrap url externals.
             return Ok(None);
         }
     };
 
-    let module = CachedExternalModule::new(name.clone(), external_type, additional_refs)
+    let module = CachedExternalModule::new(name.clone(), target, external_type, analyze_mode)
         .to_resolved()
         .await?;
 
     Ok(Some(ModuleResolveResultItem::Module(ResolvedVc::upcast(
         module,
     ))))
-}
-
-pub fn register() {
-    turbo_tasks::register();
-    turbo_tasks_fs::register();
-    turbopack_core::register();
-    turbopack_css::register();
-    turbopack_ecmascript::register();
-    turbopack_node::register();
-    turbopack_env::register();
-    turbopack_mdx::register();
-    turbopack_json::register();
-    turbopack_resolve::register();
-    turbopack_static::register();
-    turbopack_wasm::register();
-    include!(concat!(env!("OUT_DIR"), "/register.rs"));
 }

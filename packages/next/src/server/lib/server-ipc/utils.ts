@@ -39,7 +39,8 @@ export const filterReqHeaders = (
 
 // These are headers that are only used internally and should
 // not be honored from the external request
-const INTERNAL_HEADERS = [
+/** Request headers Node removes from every client request. */
+export const INTERNAL_HEADERS = [
   'x-middleware-rewrite',
   'x-middleware-redirect',
   'x-middleware-set-cookie',
@@ -48,14 +49,23 @@ const INTERNAL_HEADERS = [
   'x-middleware-next',
   'x-now-route-matches',
   'x-matched-path',
+  'x-nextjs-data',
+  'x-next-internal-go-token',
+  'x-nextjs-switchyard-connection',
+  'x-next-resume-state-length',
+  'next-resume',
 ]
+
+const INTERNAL_HEADERS_SET = new Set(INTERNAL_HEADERS)
 
 export const filterInternalHeaders = (
   headers: Record<string, undefined | string | string[]>
 ) => {
-  for (const header in headers) {
-    if (INTERNAL_HEADERS.includes(header)) {
-      delete headers[header]
+  for (const key in headers) {
+    const first = key.charCodeAt(0)
+    // Every internal header starts with 'x-' (120) or 'next-' (110).
+    if ((first === 120 || first === 110) && INTERNAL_HEADERS_SET.has(key)) {
+      delete headers[key]
     }
   }
 }

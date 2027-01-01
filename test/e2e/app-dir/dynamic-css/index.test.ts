@@ -2,14 +2,9 @@ import { nextTestSetup } from 'e2e-utils'
 import { retry } from 'next-test-utils'
 
 describe('app dir - dynamic css', () => {
-  const { next, skipped } = nextTestSetup({
+  const { next } = nextTestSetup({
     files: __dirname,
-    skipDeployment: true,
   })
-
-  if (skipped) {
-    return
-  }
 
   it('should preload all chunks of dynamic component during SSR', async () => {
     const $ = await next.render$('/ssr')
@@ -19,6 +14,12 @@ describe('app dir - dynamic css', () => {
     const preloadJsChunks = $('link[rel="preload"]')
     expect(preloadJsChunks.attr('as')).toBe('script')
     expect(preloadJsChunks.attr('fetchpriority')).toContain(`low`)
+  })
+
+  it('should preload css of nested dynamic components during SSR', async () => {
+    const $ = await next.render$('/nested')
+    const cssLinks = $('link[rel="stylesheet"][data-precedence="dynamic"]')
+    expect(cssLinks.length).toBe(2)
   })
 
   it('should only apply corresponding css for page loaded that /ssr', async () => {

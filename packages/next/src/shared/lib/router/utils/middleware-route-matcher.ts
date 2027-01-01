@@ -1,5 +1,5 @@
 import type { BaseNextRequest } from '../../../../server/base-http'
-import type { MiddlewareMatcher } from '../../../../build/analysis/get-page-static-info'
+import type { ProxyMatcher } from '../../../../build/analysis/get-page-static-info'
 import type { Params } from '../../../../server/request/params'
 import { matchHas } from './prepare-destination'
 
@@ -12,7 +12,7 @@ export interface MiddlewareRouteMatch {
 }
 
 export function getMiddlewareRouteMatcher(
-  matchers: MiddlewareMatcher[]
+  matchers: ProxyMatcher[]
 ): MiddlewareRouteMatch {
   return (
     pathname: string | null | undefined,
@@ -26,7 +26,15 @@ export function getMiddlewareRouteMatcher(
       }
 
       if (matcher.has || matcher.missing) {
-        const hasParams = matchHas(req, query, matcher.has, matcher.missing)
+        // Test every value of a repeated query key so that a duplicate can't
+        // skip the Proxy for a handler that reads a different value.
+        const hasParams = matchHas(
+          req,
+          query,
+          matcher.has,
+          matcher.missing,
+          'every-value'
+        )
         if (!hasParams) {
           continue
         }
