@@ -102,6 +102,44 @@ describe('hmr-dynamic-component', () => {
     }
   })
 
+  it('should keep styles when a dynamically-imported client component is edited', async () => {
+    const browser = await next.browser('/lazy')
+    const componentPath = join('app', 'components', 'dynamic.tsx')
+    const originalContent = await next.readFile(componentPath)
+    const getColor = () =>
+      browser.eval<string>(
+        `window.getComputedStyle(document.getElementById('dynamic-component')).color`
+      )
+    try {
+      await browser.elementByCss('#load-button').click()
+      await browser.elementByCss('#dynamic-component')
+      await retry(async () => {
+        expect(await getColor()).toBe('rgb(255, 0, 0)')
+      })
+
+      const timeOrigin = await browser.eval('performance.timeOrigin')
+
+      for (const label of ['FIRST EDIT', 'SECOND EDIT']) {
+        await next.patchFile(
+          componentPath,
+          originalContent.replace('Dynamic Component', label)
+        )
+
+        await retry(async () => {
+          const div = await browser.elementByCss('#dynamic-component')
+          expect(await div.text()).toContain(label)
+        }, 10000)
+        await retry(async () => {
+          expect(await getColor()).toBe('rgb(255, 0, 0)')
+        })
+      }
+
+      expect(await browser.eval('performance.timeOrigin')).toEqual(timeOrigin)
+    } finally {
+      await next.patchFile(componentPath, originalContent)
+    }
+  })
+
   it('should update styles in a dynamically-imported client component via HMR', async () => {
     const browser = await next.browser('/')
     const cssPath = join('app', 'components', 'dynamic.module.css')

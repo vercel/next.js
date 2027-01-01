@@ -617,6 +617,22 @@ export const css: (
                 var href = linkTag.href
                 var onload = linkTag.onload
                 var onerror = linkTag.onerror
+                // HMR replaces the old tag, but React ignores a known href
+                var links = document.getElementsByTagName('link')
+                for (var i = 0; i < links.length; i++) {
+                  var oldTag = links[i]
+                  if (
+                    oldTag.rel === 'stylesheet' &&
+                    oldTag.getAttribute('href') === linkTag.getAttribute('href')
+                  ) {
+                    var precedence = oldTag.getAttribute('data-precedence')
+                    if (precedence) {
+                      linkTag.setAttribute('data-precedence', precedence)
+                    }
+                    oldTag.parentNode!.insertBefore(linkTag, oldTag.nextSibling)
+                    return
+                  }
+                }
                 _N_E_STYLE_LOAD(
                   href.indexOf(window.location.origin) === 0
                     ? new URL(href).pathname
