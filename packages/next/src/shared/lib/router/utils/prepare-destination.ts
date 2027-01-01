@@ -47,7 +47,8 @@ function unescapeSegments(str: string) {
 
 /**
  * How `matchHas` evaluates a condition on a query key that is repeated in the
- * request (`?a=1&a=2`, parsed as `a: ['1', '2']`).
+ * request (`?a=1&a=2`, parsed as `a: ['1', '2']`), or on a cookie name that
+ * appears more than once in the `Cookie` header (`a=1; a=2`).
  *
  * - `'last-value'`: only the last value is tested. Headers, redirects and
  *   rewrites use this, and their destinations interpolate the capture of that
@@ -67,6 +68,29 @@ function unescapeSegments(str: string) {
  * between the two routers.
  */
 export type RepeatedValueMode = 'last-value' | 'every-value'
+
+/**
+ * Returns the value of every copy of the cookie `name` in the request, in
+ * header order, decoded the same way as `getCookieParser`.
+ */
+function getRepeatedCookieValues(
+  headers: { [key: string]: string | string[] | null | undefined },
+  name: string
+): string[] {
+  const { cookie } = headers
+  if (!cookie) {
+    return []
+  }
+  const header = Array.isArray(cookie) ? cookie.join('; ') : cookie
+  const values: string[] = []
+  for (const pair of header.split(';')) {
+    const parsed = getCookieParser({ cookie: pair })()
+    if (Object.prototype.hasOwnProperty.call(parsed, name)) {
+      values.push(parsed[name])
+    }
+  }
+  return values
+}
 
 export function matchHas(
   req:
@@ -90,6 +114,21 @@ export function matchHas(
         break
       }
       case 'cookie': {
+        if (repeatedValues === 'every-value') {
+          // The cookie parser keeps the first copy of a repeated name, while
+          // `cookies()` and `request.cookies` keep the last. Test every copy,
+          // like a repeated query key, so that a duplicate can't skip the
+          // Proxy for a handler that reads a different copy.
+          const values = getRepeatedCookieValues(req.headers, hasItem.key)
+          if (values.length > 1) {
+            const pattern = hasItem.value
+              ? new RegExp(`^${hasItem.value}$`)
+              : undefined
+            const passes = (v: string) =>
+              v !== '' && (pattern === undefined || pattern.test(v))
+            return isMissing ? values.every(passes) : values.some(passes)
+          }
+        }
         if ('cookies' in req) {
           value = req.cookies[hasItem.key]
         } else {
