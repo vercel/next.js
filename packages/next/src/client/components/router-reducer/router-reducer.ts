@@ -15,7 +15,73 @@ import { navigateReducer } from './reducers/navigate-reducer'
 import { serverPatchReducer } from './reducers/server-patch-reducer'
 import { restoreReducer } from './reducers/restore-reducer'
 import { refreshReducer } from './reducers/refresh-reducer'
-import { serverActionReducer } from './reducers/server-action-reducer'
+
+let cachedServerActionReducer:
+  | typeof import('./reducers/server-action-reducer').serverActionReducer
+  | null = null
+let serverActionReducerPromise: Promise<
+  typeof import('./reducers/server-action-reducer')
+> | null = null
+
+function importServerActionReducer(): Promise<
+  typeof import('./reducers/server-action-reducer')
+> {
+  if (process.env.NODE_ENV === 'production' && typeof window !== 'undefined') {
+    if (serverActionReducerPromise === null) {
+      serverActionReducerPromise =
+        import('./reducers/server-action-reducer').then(
+          (mod) => {
+            cachedServerActionReducer = mod.serverActionReducer
+            return mod
+          },
+          (err) => {
+            serverActionReducerPromise = null
+            throw err
+          }
+        )
+    }
+    return serverActionReducerPromise
+  }
+  return Promise.reject(
+    new Error('serverActionReducer cannot be called on the server')
+  )
+}
+
+export function preloadServerActionReducer(): void {
+  if (
+    process.env.NODE_ENV === 'production' &&
+    typeof window !== 'undefined' &&
+    cachedServerActionReducer === null
+  ) {
+    importServerActionReducer().catch(() => {})
+  }
+}
+
+async function loadServerActionReducer(): Promise<
+  typeof import('./reducers/server-action-reducer')
+> {
+  if (process.env.__NEXT_USE_OFFLINE) {
+    const { checkOfflineError, getOffline, waitForConnection } =
+      require('../offline') as typeof import('../offline')
+    const offline = getOffline()
+    if (offline !== null) {
+      await waitForConnection(offline)
+    }
+    try {
+      return await importServerActionReducer()
+    } catch (err) {
+      if (checkOfflineError(err)) {
+        const offlineAfterError = getOffline()
+        if (offlineAfterError !== null) {
+          await waitForConnection(offlineAfterError)
+        }
+        return await importServerActionReducer()
+      }
+      throw err
+    }
+  }
+  return importServerActionReducer()
+}
 
 /**
  * Reducer that handles the app-router state updates.
@@ -49,7 +115,21 @@ function clientReducer(
       }
     }
     case ACTION_SERVER_ACTION: {
-      return serverActionReducer(state, action)
+      if (process.env.NODE_ENV !== 'production') {
+        const { serverActionReducer } =
+          require('./reducers/server-action-reducer') as typeof import('./reducers/server-action-reducer')
+        return serverActionReducer(state, action)
+      }
+      if (cachedServerActionReducer !== null) {
+        return cachedServerActionReducer(state, action)
+      }
+      return loadServerActionReducer().then(
+        ({ serverActionReducer }) => serverActionReducer(state, action),
+        (err) => {
+          action.reject(err)
+          return state
+        }
+      )
     }
     // This case should never be hit as dispatch is strongly typed.
     default:

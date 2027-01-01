@@ -1,6 +1,6 @@
 'use client'
 
-import React from 'react'
+import type React from 'react'
 import { HTTPAccessFallbackBoundary } from './http-access-fallback/error-boundary'
 
 // TODO: error on using forbidden and unauthorized in root layout

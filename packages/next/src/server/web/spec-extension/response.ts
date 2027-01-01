@@ -27,15 +27,50 @@ const INTERNALS = Symbol('internal response')
 const REDIRECTS = new Set([301, 302, 303, 307, 308])
 const EMPTY_RESPONSE_INIT: ResponseInit = Object.freeze({})
 
-type FastResponseState = {
-  rawBody: string | undefined
-  status: number
-  statusText: string
-  defaultContentType: string | undefined
-  headersInit: Record<string, string> | undefined
-  headers: Headers | undefined
-  native: Response | undefined
-  bodyUsed: boolean
+class FastNextResponseState {
+  public rawBody: string | undefined
+  public readonly rawStream = undefined
+  public status: number
+  public statusText: string
+  public defaultContentType: string | undefined
+  public headersInit: Record<string, string> | undefined
+  public headers: Headers | undefined = undefined
+  public native: Response | undefined = undefined
+  public bodyUsed = false
+
+  constructor(
+    rawBody: string,
+    status: number,
+    statusText: string,
+    defaultContentType: string | undefined,
+    headersInit: Record<string, string> | undefined
+  ) {
+    this.rawBody = rawBody
+    this.status = status
+    this.statusText = statusText
+    this.defaultContentType = defaultContentType
+    this.headersInit = headersInit
+  }
+
+  public markUsed(): void {
+    this.bodyUsed = true
+    this.rawBody = undefined
+  }
+}
+
+type FastResponseState = FastNextResponseState
+
+class FastNextResponseInternals {
+  public cookies: ResponseCookies | undefined = undefined
+  public initialCookies: ResponseCookies | undefined = undefined
+  public init: ResponseInit
+  public url: NextURL | undefined = undefined
+  public fast: FastResponseState
+
+  constructor(init: ResponseInit, fast: FastResponseState) {
+    this.init = init
+    this.fast = fast
+  }
 }
 
 export type FastSendPayload = {
@@ -155,22 +190,16 @@ function createFastNextResponse<Body>(
   init: ResponseInit
 ): NextResponse<Body> {
   const res = Object.create(proto) as NextResponse<Body>
-  res[INTERNALS] = {
-    cookies: undefined,
-    initialCookies: undefined,
+  res[INTERNALS] = new FastNextResponseInternals(
     init,
-    url: undefined,
-    fast: {
+    new FastNextResponseState(
       rawBody,
       status,
       statusText,
       defaultContentType,
-      headersInit,
-      headers: undefined,
-      native: undefined,
-      bodyUsed: false,
-    },
-  }
+      headersInit
+    )
+  )
   return res
 }
 
@@ -286,18 +315,7 @@ export class NextResponse<Body = unknown> extends Response {
     ) {
       return undefined
     }
-    return {
-      status: fast.status,
-      statusText: fast.statusText,
-      rawBody: fast.rawBody,
-      defaultContentType: fast.defaultContentType,
-      headers: fast.headers,
-      headersInit: fast.headersInit,
-      markUsed: () => {
-        fast.bodyUsed = true
-        fast.rawBody = undefined
-      },
-    }
+    return fast
   }
 
   /** @internal */
