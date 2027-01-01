@@ -18,9 +18,9 @@ use turbo_tasks_fs::{
 use turbo_tasks_hash::hash_xxh3_hash64;
 use turbopack::evaluate_context::node_evaluate_asset_context;
 use turbopack_core::{
-    asset::AssetContent,
+    asset::{Asset, AssetContent},
     context::AssetContext,
-    ident::Layer,
+    ident::{AssetIdent, Layer},
     issue::{IssueExt, IssueSeverity},
     module_graph::{ModuleGraph, ModuleGraphOptions, SingleModuleGraph},
     reference_type::{InnerAssets, ReferenceType},
@@ -30,6 +30,7 @@ use turbopack_core::{
         parse::Request,
         pattern::Pattern,
     },
+    source::Source,
     virtual_source::VirtualSource,
 };
 use turbopack_node::{
@@ -416,6 +417,56 @@ impl ImportMappingReplacement for NextFontGoogleFontFileReplacer {
             .await?
             .join(&format!("/{name}.{ext}"))?;
 
+        let font_source = GoogleFontFileSource {
+            path: font_virtual_path,
+            url: url.into(),
+            next_mode: self.next_mode,
+            fetch_client: self.fetch_client,
+        }
+        .resolved_cell();
+
+        Ok(ImportMapResult::Result(
+            ResolveResult::source(ResolvedVc::upcast(font_source)).resolved_cell(),
+        )
+        .cell())
+    }
+}
+
+/// A font file on Google Fonts.
+///
+/// The file is only downloaded when its content is requested. Resolving (and with it the module
+/// graph) doesn't need the content, so it doesn't have to wait for the download.
+///
+/// It would be better to start the download as soon as the font is resolved, without waiting for
+/// it. But calling `content()` while resolving makes the download a child of the module graph, even
+/// when it's not awaited, and strongly consistent reads of the module graph (e.g. in
+/// `compute_async_module_info`) wait for all of its children. Starting early only helps if the
+/// download is attached to a different parent, outside of the module graph.
+#[turbo_tasks::value]
+struct GoogleFontFileSource {
+    path: FileSystemPath,
+    url: RcStr,
+    next_mode: ResolvedVc<NextMode>,
+    fetch_client: ResolvedVc<FetchClientConfig>,
+}
+
+#[turbo_tasks::value_impl]
+impl Source for GoogleFontFileSource {
+    #[turbo_tasks::function]
+    fn ident(&self) -> Vc<AssetIdent> {
+        AssetIdent::from_path(self.path.clone()).into_vc()
+    }
+
+    #[turbo_tasks::function]
+    fn description(&self) -> Vc<RcStr> {
+        Vc::cell(format!("Google Fonts file {}", self.url).into())
+    }
+}
+
+#[turbo_tasks::value_impl]
+impl Asset for GoogleFontFileSource {
+    #[turbo_tasks::function]
+    async fn content(&self) -> Result<Vc<AssetContent>> {
         // Like the stylesheet fetch, a failure fails `next build` and only warns in `next dev`,
         // where an empty file lets the browser fall back to the next font in the stack.
         let severity = if matches!(*self.next_mode.await?, NextMode::Development) {
@@ -427,8 +478,8 @@ impl ImportMappingReplacement for NextFontGoogleFontFileReplacer {
         // really matter either.
         let font: File = match fetch_from_google_fonts(
             *self.fetch_client,
-            url.into(),
-            font_virtual_path.clone(),
+            self.url.clone(),
+            self.path.clone(),
             severity,
         )
         .await?
@@ -437,17 +488,7 @@ impl ImportMappingReplacement for NextFontGoogleFontFileReplacer {
             None => File::from(Vec::new()),
         };
 
-        let font_source = VirtualSource::new(
-            font_virtual_path,
-            AssetContent::file(FileContent::Content(font).cell()),
-        )
-        .to_resolved()
-        .await?;
-
-        Ok(ImportMapResult::Result(
-            ResolveResult::source(ResolvedVc::upcast(font_source)).resolved_cell(),
-        )
-        .cell())
+        Ok(AssetContent::file(FileContent::Content(font).cell()))
     }
 }
 

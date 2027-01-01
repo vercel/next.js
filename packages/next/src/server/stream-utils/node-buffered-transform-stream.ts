@@ -22,11 +22,20 @@ export function createNodeBufferedTransformStream(
   let flushScheduled = false
 
   function flushBuffered(stream: Transform): void {
-    if (bufferedChunks.length === 0) return
+    const count = bufferedChunks.length
+    if (count === 0) return
 
-    const merged = new Uint8Array(bufferByteLength)
+    if (count === 1) {
+      const single = bufferedChunks[0]
+      bufferedChunks.length = 0
+      bufferByteLength = 0
+      stream.push(single)
+      return
+    }
+
+    const merged = Buffer.allocUnsafe(bufferByteLength)
     let copiedBytes = 0
-    for (let i = 0; i < bufferedChunks.length; i++) {
+    for (let i = 0; i < count; i++) {
       const bufferedChunk = bufferedChunks[i]
       merged.set(bufferedChunk, copiedBytes)
       copiedBytes += bufferedChunk.byteLength

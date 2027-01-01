@@ -15,7 +15,8 @@ use turbopack_core::{
     reference::ModuleReference,
     reference_type::{CssReferenceSubType, ImportContext, ReferenceType},
     resolve::{
-        ModuleResolveResult, ResolveErrorMode, origin::ResolveOrigin, parse::Request, url_resolve,
+        ModuleResolveResult, ResolveErrorMode, origin::ResolveOrigin, parse::Request,
+        pattern::Pattern, url_resolve,
     },
     source::Source,
     source_pos::SourcePos,
@@ -33,7 +34,7 @@ pub(crate) mod url;
 
 pub type AnalyzedRefs = (
     Vec<ResolvedVc<Box<dyn ModuleReference>>>,
-    Vec<(String, ResolvedVc<UrlAssetReference>)>,
+    Vec<(RcStr, ResolvedVc<UrlAssetReference>)>,
 );
 
 /// Returns `(all_references, urls)`.
@@ -65,7 +66,7 @@ struct ModuleReferencesVisitor<'a> {
     // `references` and `urls` must be resolved later (in `analyze_references`), as they're
     // collected inside of a synchronous visitor
     references: &'a mut Vec<Vc<Box<dyn ModuleReference>>>,
-    urls: &'a mut Vec<(String, Vc<UrlAssetReference>)>,
+    urls: &'a mut Vec<(RcStr, Vc<UrlAssetReference>)>,
 }
 
 impl<'a> ModuleReferencesVisitor<'a> {
@@ -74,7 +75,7 @@ impl<'a> ModuleReferencesVisitor<'a> {
         origin: ResolvedVc<Box<dyn ResolveOrigin>>,
         import_context: Option<ResolvedVc<ImportContext>>,
         references: &'a mut Vec<Vc<Box<dyn ModuleReference>>>,
-        urls: &'a mut Vec<(String, Vc<UrlAssetReference>)>,
+        urls: &'a mut Vec<(RcStr, Vc<UrlAssetReference>)>,
     ) -> Self {
         Self {
             source,
@@ -133,10 +134,11 @@ impl Visitor<'_> for ModuleReferencesVisitor<'_> {
         // ignore server-relative urls like `url(/foo)`
         if !matches!(src.bytes().next(), Some(b'#') | Some(b'/')) {
             let issue_span = u.loc;
+            let src_rcstr = RcStr::from(src);
 
             let vc = UrlAssetReference::new(
                 *self.origin,
-                Request::parse(RcStr::from(src).into()),
+                Request::parse(Pattern::from(src_rcstr.clone())),
                 IssueSource::from_single_line_col(
                     self.source,
                     SourcePos {
@@ -148,7 +150,7 @@ impl Visitor<'_> for ModuleReferencesVisitor<'_> {
             );
 
             self.references.push(Vc::upcast(vc));
-            self.urls.push((u.url.to_string(), vc));
+            self.urls.push((src_rcstr, vc));
         }
 
         // This node type has no children worth visiting.
