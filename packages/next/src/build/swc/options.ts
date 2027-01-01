@@ -515,7 +515,7 @@ export function getLoaderSWCOptions({
   const isAppBrowserLayer = bundleLayer === WEBPACK_LAYERS.appPagesBrowser
   const ignoreDynamicInClient =
     !isServer &&
-    /[/\\]dist[/\\]client[/\\](?:app-bootstrap|app-index|components[/\\](?:lazy-navigation-runtime|router-reducer[/\\]router-reducer))\.js$/.test(
+    /[/\\]dist[/\\]client[/\\](?:app-bootstrap|components[/\\](?:lazy-navigation-runtime|router-reducer[/\\]router-reducer))\.js$/.test(
       filename
     )
   const moduleResolutionConfig = shouldOutputCommonJs(filename)

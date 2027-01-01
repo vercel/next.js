@@ -4,11 +4,7 @@ import { workUnitAsyncStorage } from './server-async-storage'
 // function crashes so we can maintain our previous cache
 // instead of caching the error page
 export function handleISRError({ error }: { error: any }) {
-  if (typeof window !== 'undefined' || !workUnitAsyncStorage) {
-    return
-  }
-
-  const type = workUnitAsyncStorage.getStore()?.type
+  const type = workUnitAsyncStorage?.getStore()?.type
   if (
     type === 'prerender' ||
     type === 'prerender-client' ||

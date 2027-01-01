@@ -698,22 +698,8 @@ async function navigateToUnknownRoute(
   // time React reads it, the same way the known-route path gates its deferred
   // RSCs. `revealAfter` is null outside the streaming dev render. On a cache
   // miss it resolves early, so the cold-cache fallback is still shown.
-  if (result.revealAfter !== null) {
+  if (process.env.NODE_ENV !== 'production' && result.revealAfter !== null) {
     await result.revealAfter
-  }
-
-  if (
-    process.env.__NEXT_PREPARE_NAVIGATION &&
-    preparation !== null &&
-    freshnessPolicy === FreshnessPolicy.Prepare &&
-    getBFCacheVersion() !== preparation.bfcacheVersion
-  ) {
-    // A refresh or server action invalidated the BFCache since the prepare
-    // phase started. Don't write the response into the BFCache, where the
-    // commit would reuse it. This check comes after the last await, right
-    // before the write. The result of the prepare phase is discarded, so it
-    // doesn't matter what state is returned.
-    return state
   }
 
   if (
@@ -721,7 +707,9 @@ async function navigateToUnknownRoute(
     preparation !== null &&
     freshnessPolicy === FreshnessPolicy.Prepare
   ) {
-    // Save the processed response for the commit. See completedNavigation.
+    if (getBFCacheVersion() !== preparation.bfcacheVersion) {
+      return state
+    }
     preparation.completedNavigation = {
       navigationSeed,
       canonicalUrl: createHrefFromUrl(canonicalUrl),
@@ -766,7 +754,8 @@ export function completeHardNavigation(
     console.error(BLOCKED_JAVASCRIPT_URL_ERROR)
     return state
   }
-  const newState: AppRouterState = {
+  return {
+    ...state,
     canonicalUrl:
       url.origin === location.origin ? createHrefFromUrl(url) : url.href,
     pushRef: {
@@ -774,20 +763,8 @@ export function completeHardNavigation(
       mpaNavigation: true,
       preserveCustomHistoryState: false,
     },
-    // TODO: None of the rest of these values are consistent with the incoming
-    // navigation. We rely on the fact that AppRouter will suspend and trigger
-    // a hard navigation before it accesses any of these values. But instead
-    // we should trigger the hard navigation and blocking any subsequent
-    // router updates without updating React.
-    renderedSearch: state.renderedSearch,
-    scrollRef: state.scrollRef,
-    root: state.root,
-    tree: state.tree,
-    nextUrl: state.nextUrl,
-    previousNextUrl: state.previousNextUrl,
     debugInfo: null,
   }
-  return newState
 }
 
 export function completeSoftNavigation(
@@ -847,52 +824,25 @@ export function completeSoftNavigation(
   //
   // The branches below handle special cases layered on top of this
   // default model.
-  let activeScrollRef: ScrollRef | null
-  let forceScroll: boolean
-  if (scrollBehavior === ScrollBehavior.NoScroll) {
-    // The user explicitly opted out of scrolling (e.g. scroll={false}
-    // on a Link or router.push), or this is a refresh.
-    //
-    // If this navigation created new scroll targets (scrollRef !== null)
-    // or changed the hash, neutralize them and invalidate any prior
-    // pending scroll/hash. Otherwise (e.g. a refresh), any prior scroll
-    // targets carried forward on reused cache nodes remain active.
-    if (scrollRef !== null || onlyHashChange) {
+  const prevScrollRef = oldState.scrollRef.scrollRef
+  let activeScrollRef = prevScrollRef
+  let forceScroll = false
+  if (scrollRef !== null || onlyHashChange) {
+    invalidateScrollRef(prevScrollRef)
+    if (scrollBehavior === ScrollBehavior.NoScroll) {
       invalidateScrollRef(scrollRef)
-      invalidateScrollRef(oldState.scrollRef.scrollRef)
       activeScrollRef = null
-    } else {
-      activeScrollRef = oldState.scrollRef.scrollRef
-    }
-    forceScroll = false
-  } else if (onlyHashChange) {
-    // Hash-only navigations should scroll regardless of per-node state.
-    // Create a fresh ref so the first segment to scroll consumes it.
-    //
-    // Invalidate any scroll ref from a prior navigation that hasn't
-    // been consumed yet, as well as any per-node refs accumulated during
-    // this navigation's tree construction.
-    invalidateScrollRef(oldState.scrollRef.scrollRef)
-    invalidateScrollRef(scrollRef)
-    activeScrollRef = {
-      current: true,
-      hashFragment: decodeHashFragment(url.hash),
-    }
-    forceScroll = true
-  } else {
-    // Default case. If this navigation created new scroll targets,
-    // use the accumulated scrollRef and invalidate any pending scroll
-    // (and pending hash) from a previous navigation. Otherwise (e.g. a
-    // revalidating server action on the same route), leave any prior
-    // pending scroll and hash intact.
-    if (scrollRef !== null) {
-      invalidateScrollRef(oldState.scrollRef.scrollRef)
+    } else if (onlyHashChange) {
+      invalidateScrollRef(scrollRef)
+      activeScrollRef = {
+        current: true,
+        hashFragment: decodeHashFragment(url.hash),
+      }
+      forceScroll = true
+    } else if (scrollRef !== null) {
       scrollRef.hashFragment = decodeHashFragment(url.hash)
       activeScrollRef = scrollRef
-    } else {
-      activeScrollRef = oldState.scrollRef.scrollRef
     }
-    forceScroll = false
   }
 
   const newState: AppRouterState = {

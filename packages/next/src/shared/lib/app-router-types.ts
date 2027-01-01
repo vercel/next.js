@@ -369,30 +369,21 @@ export function propagateSubtreeBits(
   parentHints: number,
   childHints: number
 ): number {
-  if (childHints & PrefetchHint.SubtreeHasPartialPrefetching) {
-    parentHints |= PrefetchHint.SubtreeHasPartialPrefetching
-  }
-  // A child with a loading boundary (directly, or anywhere in its subtree) makes
-  // this a SubtreeHasLoadingBoundary on the parent.
-  if (
-    childHints &
+  return (
+    parentHints |
+    (childHints &
+      (PrefetchHint.SubtreeHasPartialPrefetching |
+        PrefetchHint.SubtreeHasInstantFalse)) |
+    (childHints &
     (PrefetchHint.SegmentHasLoadingBoundary |
       PrefetchHint.SubtreeHasLoadingBoundary)
-  ) {
-    parentHints |= PrefetchHint.SubtreeHasLoadingBoundary
-  }
-  // And for `instant = false`. The bit is set directly on each opted-out
-  // segment, so there's no separate segment-local flag — propagate it as-is.
-  if (childHints & PrefetchHint.SubtreeHasInstantFalse) {
-    parentHints |= PrefetchHint.SubtreeHasInstantFalse
-  }
-  if (
-    childHints &
+      ? PrefetchHint.SubtreeHasLoadingBoundary
+      : 0) |
+    (childHints &
     (PrefetchHint.IsClosedParam | PrefetchHint.SubtreeHasClosedParams)
-  ) {
-    parentHints |= PrefetchHint.SubtreeHasClosedParams
-  }
-  return parentHints
+      ? PrefetchHint.SubtreeHasClosedParams
+      : 0)
+  )
 }
 
 /**

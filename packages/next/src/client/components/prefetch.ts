@@ -24,39 +24,16 @@ export function prefetchRoute(href: string, options?: PrefetchOptions): void {
   if (state === null) {
     throwUninitializedRouterError()
   }
-  const prefetchKind = options?.kind ?? 'auto'
-
-  let prefetchStage: AppStage
-  switch (prefetchKind) {
-    case 'auto':
-    case 'shell': {
-      prefetchStage = AppStage.Shell
-      break
-    }
-    case 'full':
-    case 'prefetch': {
-      prefetchStage = AppStage.Prefetch
-      break
-    }
-    case 'navigation': {
-      prefetchStage = AppStage.Navigation
-      break
-    }
-    default: {
-      prefetchKind satisfies never
-      // Despite typescript thinking that this can't happen,
-      // we might get an unexpected value from user code.
-      // We don't know what they want, but we know they want a prefetch,
-      // so use the default.
-      prefetchStage = AppStage.Shell
-    }
-  }
-
+  const kind = options?.kind
   prefetch(
     href,
     state.nextUrl,
     state.root,
-    prefetchStage,
+    kind === 'navigation'
+      ? AppStage.Navigation
+      : kind === 'full' || kind === 'prefetch'
+        ? AppStage.Prefetch
+        : AppStage.Shell,
     options?.onInvalidate ?? null
   )
 }

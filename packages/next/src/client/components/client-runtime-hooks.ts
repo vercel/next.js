@@ -29,56 +29,37 @@ export type PendingInitialHydrationSeed = {
   initialTree: FlightRouterState
 }
 
-let pendingHydrationSeed: PendingInitialHydrationSeed | null = null
-let hydrationSeedHandler: ((seed: PendingInitialHydrationSeed) => void) | null =
-  null
-
-export function setPendingInitialHydrationSeed(
-  seed: PendingInitialHydrationSeed
-): void {
-  if (hydrationSeedHandler !== null) {
-    hydrationSeedHandler(seed)
-  } else {
-    pendingHydrationSeed = seed
-  }
+function createDeferredSlot<T>(): [
+  (value: T) => void,
+  (handler: (value: T) => void) => void,
+] {
+  let pending: T | null = null
+  let handler: ((value: T) => void) | null = null
+  return [
+    (value) => {
+      if (handler !== null) handler(value)
+      else pending = value
+    },
+    (fn) => {
+      handler = fn
+      if (pending !== null) {
+        const value = pending
+        pending = null
+        fn(value)
+      }
+    },
+  ]
 }
 
-export function registerInitialHydrationSeedHandler(
-  handler: (seed: PendingInitialHydrationSeed) => void
-): void {
-  hydrationSeedHandler = handler
-  if (pendingHydrationSeed !== null) {
-    const seed = pendingHydrationSeed
-    pendingHydrationSeed = null
-    handler(seed)
-  }
-}
+export const [
+  setPendingInitialHydrationSeed,
+  registerInitialHydrationSeedHandler,
+] = createDeferredSlot<PendingInitialHydrationSeed>()
 
-let pendingInstrumentation: ClientInstrumentationModules | null = null
-let instrumentationInitializer:
-  | ((modules: ClientInstrumentationModules) => void)
-  | null = null
-
-export function setPendingInstrumentationModules(
-  modules: ClientInstrumentationModules
-): void {
-  if (instrumentationInitializer !== null) {
-    instrumentationInitializer(modules)
-  } else {
-    pendingInstrumentation = modules
-  }
-}
-
-export function registerInstrumentationInitializer(
-  init: (modules: ClientInstrumentationModules) => void
-): void {
-  instrumentationInitializer = init
-  if (pendingInstrumentation !== null) {
-    const mods = pendingInstrumentation
-    pendingInstrumentation = null
-    init(mods)
-  }
-}
+export const [
+  setPendingInstrumentationModules,
+  registerInstrumentationInitializer,
+] = createDeferredSlot<ClientInstrumentationModules>()
 
 let visibleLinksPinger:
   | ((nextUrl: string | null, root: RootRouteTree<CacheNode>) => void)

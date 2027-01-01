@@ -1,3 +1,5 @@
+'use turbopack: no side effects'
+
 import { pathHasPrefix } from '../shared/lib/router/utils/path-has-prefix'
 
 export function hasBasePath(path: string): boolean {

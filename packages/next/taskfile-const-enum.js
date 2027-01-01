@@ -1,23 +1,29 @@
-// Build-time `const enum` inliner for `packages/next/taskfile-swc.js`.
+// Build-time `const enum` and primitive `export const` inliner for
+// `packages/next/taskfile-swc.js`.
 //
 // SWC compiles single files in isolation, so TypeScript `const enum`s compile
-// to runtime IIFE objects and unmangled property accesses (`PrefetchHint.X`).
-// Inlining resolved `const enum` member accesses to their literal values before
-// SWC runs lets SWC elide the now type-only imports, lets bundlers tree-shake
-// the `/*#__PURE__*/` enum IIFEs, and unlocks constant folding on bitmasks.
+// to runtime IIFE objects and unmangled property accesses (`PrefetchHint.X`),
+// and cross-module primitive `export const`s (bitmasks, numeric sentinels,
+// short protocol/header strings) remain cross-module runtime imports.
+// Inlining resolved `const enum` member accesses and imported pure primitive
+// `export const`s before SWC runs lets SWC elide now-unused imports, lets
+// bundlers tree-shake constant-only modules, and unlocks constant folding.
 
 const fs = require('fs')
 const path = require('path')
 const ts = require('typescript')
 
 const SRC_ROOT = path.join(__dirname, 'src')
+const MAX_INLINE_STRING_LEN = 32
 
 /** @type {Map<string, Map<string, Map<string, number | string>>> | null} */
 let enumIndex = null
+/** @type {Map<string, Map<string, number | string>> | null} */
+let constIndex = null
 /** @type {Map<string, Map<string, { target: string, exportedName: string }>> | null} */
 let reExportIndex = null
 /** @type {Set<string> | null} */
-let knownEnumNames = null
+let knownNames = null
 
 function resolveTsFile(baseDir, specifier) {
   if (!specifier.startsWith('.')) return null
@@ -36,9 +42,13 @@ function resolveTsFile(baseDir, specifier) {
   return null
 }
 
-function evalConstExpr(node, members) {
-  if (ts.isParenthesizedExpression(node)) {
-    return evalConstExpr(node.expression, members)
+function evalConstExpr(node, localMembers, fileEnums, fileConsts) {
+  if (
+    ts.isParenthesizedExpression(node) ||
+    ts.isAsExpression(node) ||
+    ts.isSatisfiesExpression(node)
+  ) {
+    return evalConstExpr(node.expression, localMembers, fileEnums, fileConsts)
   }
   if (ts.isNumericLiteral(node)) {
     return Number(node.text)
@@ -47,7 +57,7 @@ function evalConstExpr(node, members) {
     return node.text
   }
   if (ts.isPrefixUnaryExpression(node)) {
-    const v = evalConstExpr(node.operand, members)
+    const v = evalConstExpr(node.operand, localMembers, fileEnums, fileConsts)
     if (typeof v !== 'number') return undefined
     switch (node.operator) {
       case ts.SyntaxKind.MinusToken:
@@ -61,8 +71,8 @@ function evalConstExpr(node, members) {
     }
   }
   if (ts.isBinaryExpression(node)) {
-    const l = evalConstExpr(node.left, members)
-    const r = evalConstExpr(node.right, members)
+    const l = evalConstExpr(node.left, localMembers, fileEnums, fileConsts)
+    const r = evalConstExpr(node.right, localMembers, fileEnums, fileConsts)
     if (typeof l !== 'number' || typeof r !== 'number') return undefined
     switch (node.operatorToken.kind) {
       case ts.SyntaxKind.BarToken:
@@ -87,15 +97,28 @@ function evalConstExpr(node, members) {
         return undefined
     }
   }
+  if (ts.isPropertyAccessExpression(node) && ts.isIdentifier(node.expression)) {
+    return fileEnums?.get(node.expression.text)?.get(node.name.text)
+  }
   if (ts.isIdentifier(node)) {
-    return members.get(node.text)
+    if (localMembers?.has(node.text)) return localMembers.get(node.text)
+    if (fileConsts?.has(node.text)) return fileConsts.get(node.text)
   }
   return undefined
 }
 
-function extractConstEnumsFromSourceFile(sf) {
+function isSafeInlineConst(val) {
+  return (
+    (typeof val === 'number' && Number.isFinite(val)) ||
+    (typeof val === 'string' && val.length <= MAX_INLINE_STRING_LEN)
+  )
+}
+
+function extractFromSourceFile(sf) {
   /** @type {Map<string, Map<string, number | string>>} */
   const enums = new Map()
+  /** @type {Map<string, number | string>} */
+  const consts = new Map()
   /** @type {Map<string, { target: string, exportedName: string }>} */
   const reExports = new Map()
 
@@ -120,7 +143,7 @@ function extractConstEnumsFromSourceFile(sf) {
           break
         }
         if (m.initializer) {
-          const val = evalConstExpr(m.initializer, members)
+          const val = evalConstExpr(m.initializer, members, enums, consts)
           if (val === undefined) {
             valid = false
             break
@@ -138,6 +161,19 @@ function extractConstEnumsFromSourceFile(sf) {
       }
       if (valid && members.size > 0) {
         enums.set(stmt.name.text, members)
+      }
+    } else if (
+      ts.isVariableStatement(stmt) &&
+      (stmt.declarationList.flags & ts.NodeFlags.Const) !== 0 &&
+      stmt.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword) &&
+      !stmt.modifiers?.some((m) => m.kind === ts.SyntaxKind.DeclareKeyword)
+    ) {
+      for (const decl of stmt.declarationList.declarations) {
+        if (!ts.isIdentifier(decl.name) || !decl.initializer) continue
+        const val = evalConstExpr(decl.initializer, null, enums, consts)
+        if (isSafeInlineConst(val)) {
+          consts.set(decl.name.text, val)
+        }
       }
     } else if (
       ts.isExportDeclaration(stmt) &&
@@ -159,13 +195,14 @@ function extractConstEnumsFromSourceFile(sf) {
       }
     }
   }
-  return { enums, reExports }
+  return { enums, consts, reExports }
 }
 
 function buildIndex() {
   enumIndex = new Map()
+  constIndex = new Map()
   reExportIndex = new Map()
-  knownEnumNames = new Set()
+  knownNames = new Set()
 
   function walk(dir) {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -181,9 +218,10 @@ function buildIndex() {
       ) {
         const text = fs.readFileSync(full, 'utf8')
         const hasConstEnum = text.includes('const enum ')
+        const hasExportConst = text.includes('export const ')
         const hasReExport =
           text.includes('export {') && text.includes('} from ')
-        if (!hasConstEnum && !hasReExport) continue
+        if (!hasConstEnum && !hasExportConst && !hasReExport) continue
         const sf = ts.createSourceFile(
           full,
           text,
@@ -191,10 +229,14 @@ function buildIndex() {
           false,
           entry.name.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS
         )
-        const { enums, reExports } = extractConstEnumsFromSourceFile(sf)
+        const { enums, consts, reExports } = extractFromSourceFile(sf)
         if (enums.size > 0) {
           enumIndex.set(full, enums)
-          for (const name of enums.keys()) knownEnumNames.add(name)
+          for (const name of enums.keys()) knownNames.add(name)
+        }
+        if (consts.size > 0) {
+          constIndex.set(full, consts)
+          for (const name of consts.keys()) knownNames.add(name)
         }
         if (reExports.size > 0) {
           reExportIndex.set(full, reExports)
@@ -215,6 +257,17 @@ function lookupExportedEnum(filePath, exportName, depth = 0) {
     return lookupExportedEnum(reExp.target, reExp.exportedName, depth + 1)
   }
   return null
+}
+
+function lookupExportedConst(filePath, exportName, depth = 0) {
+  if (depth > 5) return undefined
+  const directMap = constIndex.get(filePath)
+  if (directMap?.has(exportName)) return directMap.get(exportName)
+  const reExp = reExportIndex.get(filePath)?.get(exportName)
+  if (reExp) {
+    return lookupExportedConst(reExp.target, reExp.exportedName, depth + 1)
+  }
+  return undefined
 }
 
 function collectBindings(nameNode, set) {
@@ -270,7 +323,6 @@ function collectScopeShadowedNames(container, targetNames) {
       }
     }
   }
-  // Keep only names we care about
   const relevant = new Set()
   for (const n of shadowed) {
     if (targetNames.has(n)) relevant.add(n)
@@ -278,16 +330,15 @@ function collectScopeShadowedNames(container, targetNames) {
   return relevant
 }
 
-function formatLiteral(val, originalText) {
+function formatLiteral(val, originalText, parent) {
   let lit
   if (typeof val === 'string') {
     lit = JSON.stringify(val)
-  } else if (val < 0) {
+  } else if (val < 0 || (parent && ts.isPropertyAccessExpression(parent))) {
     lit = `(${val})`
   } else {
     lit = String(val)
   }
-  // Preserve line count if the property access spanned multiple lines
   const nlCount = (originalText.match(/\n/g) || []).length
   if (nlCount > 0) {
     lit += '\n'.repeat(nlCount)
@@ -295,9 +346,75 @@ function formatLiteral(val, originalText) {
   return lit
 }
 
+function isNonValueIdentifierPosition(node) {
+  const p = node.parent
+  if (!p) return true
+  if (ts.isPropertyAccessExpression(p) && p.name === node) return true
+  if (ts.isPropertyAssignment(p) && p.name === node) return true
+  if (
+    (ts.isMethodDeclaration(p) ||
+      ts.isPropertyDeclaration(p) ||
+      ts.isPropertySignature(p) ||
+      ts.isGetAccessorDeclaration(p) ||
+      ts.isSetAccessorDeclaration(p)) &&
+    p.name === node
+  ) {
+    return true
+  }
+  if (ts.isVariableDeclaration(p) && p.name === node) return true
+  if (ts.isParameter(p) && p.name === node) return true
+  if (
+    (ts.isFunctionDeclaration(p) ||
+      ts.isFunctionExpression(p) ||
+      ts.isClassDeclaration(p) ||
+      ts.isClassExpression(p)) &&
+    p.name === node
+  ) {
+    return true
+  }
+  if (ts.isBindingElement(p) && (p.name === node || p.propertyName === node)) {
+    return true
+  }
+  if (ts.isLabeledStatement(p) || ts.isBreakOrContinueStatement(p)) return true
+  if (
+    ts.isExportSpecifier(p) ||
+    ts.isImportSpecifier(p) ||
+    ts.isImportClause(p) ||
+    ts.isNamespaceImport(p) ||
+    ts.isMetaProperty(p)
+  ) {
+    return true
+  }
+  if (ts.isJsxAttribute(p) && p.name === node) return true
+  if (
+    (ts.isJsxOpeningElement(p) ||
+      ts.isJsxClosingElement(p) ||
+      ts.isJsxSelfClosingElement(p)) &&
+    p.tagName === node
+  ) {
+    return true
+  }
+  if (
+    ts.isBinaryExpression(p) &&
+    p.left === node &&
+    p.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
+    p.operatorToken.kind <= ts.SyntaxKind.LastAssignment
+  ) {
+    return true
+  }
+  if (
+    (ts.isPrefixUnaryExpression(p) || ts.isPostfixUnaryExpression(p)) &&
+    (p.operator === ts.SyntaxKind.PlusPlusToken ||
+      p.operator === ts.SyntaxKind.MinusMinusToken)
+  ) {
+    return true
+  }
+  return false
+}
+
 /**
- * Inline `const enum` member accesses in `source` for `fullFilePath`.
- * Returns `source` unchanged if no `const enum`s are in scope.
+ * Inline `const enum` member accesses and imported pure primitive `export const`
+ * identifiers in `source` for `fullFilePath`.
  */
 function inlineConstEnums(source, fullFilePath) {
   if (
@@ -311,18 +428,9 @@ function inlineConstEnums(source, fullFilePath) {
     buildIndex()
   }
 
-  // Fast pre-check: if the file doesn't declare a `const enum` and doesn't
-  // contain any known enum name (even as an import), skip parsing entirely.
   const declaresLocal = source.includes('const enum ')
-  if (!declaresLocal) {
-    let maybeMatch = false
-    for (const name of knownEnumNames) {
-      if (source.includes(name)) {
-        maybeMatch = true
-        break
-      }
-    }
-    if (!maybeMatch) return source
+  if (!declaresLocal && !source.includes(' from ')) {
+    return source
   }
 
   const sf = ts.createSourceFile(
@@ -334,18 +442,26 @@ function inlineConstEnums(source, fullFilePath) {
   )
 
   /** @type {Map<string, Map<string, number | string>>} */
-  const inScope = new Map()
+  const inScopeEnums = new Map()
+  /** @type {Map<string, number | string>} */
+  const inScopeConsts = new Map()
 
   if (declaresLocal) {
-    const { enums } = extractConstEnumsFromSourceFile(sf)
+    const { enums } = extractFromSourceFile(sf)
     if (enums.size > 0) {
       enumIndex.set(fullFilePath, enums)
       for (const [name, members] of enums) {
-        knownEnumNames.add(name)
-        inScope.set(name, members)
+        knownNames.add(name)
+        inScopeEnums.set(name, members)
       }
     }
   }
+
+  // Scope primitive `export const` inlining to browser client code (`src/client/`)
+  // so server/build files retain their import structure for `@vercel/nft` file tracing.
+  const allowConstInlining =
+    fullFilePath.includes(`${path.sep}src${path.sep}client${path.sep}`) ||
+    fullFilePath.includes('/src/client/')
 
   const fileDir = path.dirname(fullFilePath)
   for (const stmt of sf.statements) {
@@ -364,15 +480,22 @@ function inlineConstEnums(source, fullFilePath) {
         const exportedName = (spec.propertyName || spec.name).text
         const members = lookupExportedEnum(target, exportedName)
         if (members) {
-          inScope.set(spec.name.text, members)
+          inScopeEnums.set(spec.name.text, members)
+          continue
+        }
+        if (allowConstInlining) {
+          const constVal = lookupExportedConst(target, exportedName)
+          if (constVal !== undefined) {
+            inScopeConsts.set(spec.name.text, constVal)
+          }
         }
       }
     }
   }
 
-  if (inScope.size === 0) return source
+  if (inScopeEnums.size === 0 && inScopeConsts.size === 0) return source
 
-  const targetNames = new Set(inScope.keys())
+  const targetNames = new Set([...inScopeEnums.keys(), ...inScopeConsts.keys()])
   /** @type {Array<{ start: number, end: number, text: string }>} */
   const replacements = []
 
@@ -411,7 +534,7 @@ function inlineConstEnums(source, fullFilePath) {
       ts.isIdentifier(node.expression) &&
       !nextShadowed.has(node.expression.text)
     ) {
-      const members = inScope.get(node.expression.text)
+      const members = inScopeEnums.get(node.expression.text)
       if (members && members.has(node.name.text)) {
         const val = members.get(node.name.text)
         const start = node.getStart(sf)
@@ -419,10 +542,36 @@ function inlineConstEnums(source, fullFilePath) {
         replacements.push({
           start,
           end,
-          text: formatLiteral(val, source.slice(start, end)),
+          text: formatLiteral(val, source.slice(start, end), node.parent),
         })
         return
       }
+    }
+
+    if (
+      inScopeConsts.size > 0 &&
+      ts.isIdentifier(node) &&
+      inScopeConsts.has(node.text) &&
+      !nextShadowed.has(node.text) &&
+      !isNonValueIdentifierPosition(node)
+    ) {
+      const val = inScopeConsts.get(node.text)
+      const start = node.getStart(sf)
+      const end = node.getEnd()
+      if (ts.isShorthandPropertyAssignment(node.parent)) {
+        replacements.push({
+          start,
+          end,
+          text: `${node.text}: ${formatLiteral(val, '', null)}`,
+        })
+      } else {
+        replacements.push({
+          start,
+          end,
+          text: formatLiteral(val, source.slice(start, end), node.parent),
+        })
+      }
+      return
     }
 
     ts.forEachChild(node, (child) => visit(child, nextShadowed))
@@ -432,7 +581,6 @@ function inlineConstEnums(source, fullFilePath) {
 
   if (replacements.length === 0) return source
 
-  // Apply replacements from end to start so offsets stay valid
   replacements.sort((a, b) => b.start - a.start)
   let out = source
   for (const r of replacements) {

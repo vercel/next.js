@@ -1,4 +1,4 @@
-import { RedirectStatusCode } from './redirect-status-code'
+import type { RedirectStatusCode } from './redirect-status-code'
 import {
   type RedirectType,
   type RedirectError,
@@ -14,7 +14,7 @@ import { actionAsyncStorage } from './server-async-storage'
 export function getRedirectError(
   url: string,
   type: RedirectType,
-  statusCode: RedirectStatusCode = RedirectStatusCode.TemporaryRedirect
+  statusCode: RedirectStatusCode = 307 as RedirectStatusCode
 ): RedirectError {
   const error = new Error(REDIRECT_ERROR_CODE) as RedirectError
   error.digest = `${REDIRECT_ERROR_CODE};${type};${url};${statusCode};`
@@ -41,7 +41,7 @@ export function redirect(
 ): never {
   type ??= actionAsyncStorage?.getStore()?.isAction ? 'push' : 'replace'
 
-  throw getRedirectError(url, type, RedirectStatusCode.TemporaryRedirect)
+  throw getRedirectError(url, type, 307 as RedirectStatusCode)
 }
 
 /**
@@ -64,5 +64,5 @@ export function permanentRedirect(
 ): never {
   type ??= actionAsyncStorage?.getStore()?.isAction ? 'push' : 'replace'
 
-  throw getRedirectError(url, type, RedirectStatusCode.PermanentRedirect)
+  throw getRedirectError(url, type, 308 as RedirectStatusCode)
 }

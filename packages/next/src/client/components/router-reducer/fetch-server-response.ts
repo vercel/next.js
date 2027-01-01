@@ -4,7 +4,6 @@
 // oxlint-disable-next-line import-js/no-extraneous-dependencies
 import { createFromReadableStream as createFromReadableStreamBrowser } from 'react-server-dom-webpack/client'
 
-import { InvariantError } from '../../../shared/lib/invariant-error'
 import { fetch } from '../segment-cache/fetch'
 import type {
   DynamicNavigationFlightResponse,
@@ -25,7 +24,6 @@ import {
   RSC_HEADER,
   RSC_CONTENT_TYPE_HEADER,
   NEXT_HMR_REFRESH_HEADER,
-  NEXT_DID_POSTPONE_HEADER,
   NEXT_HTML_REQUEST_ID_HEADER,
   NEXT_REQUEST_ID_HEADER,
 } from '../app-router-headers'
@@ -67,7 +65,6 @@ type SpaFetchServerResponseResult = {
   renderedSearch: NormalizedSearch
   couldBeIntercepted: boolean
   supportsPerSegmentPrefetching: boolean
-  postponed: boolean
   dynamicStaleTime: number
   /**
    * Whether the response body was marked partial (contains unresolved
@@ -229,7 +226,6 @@ export async function fetchServerResponse(
 
     const contentType = res.headers.get('content-type') || ''
     const interception = !!res.headers.get('vary')?.includes(NEXT_URL)
-    const postponed = !!res.headers.get(NEXT_DID_POSTPONE_HEADER)
     let isFlightResponse = contentType.startsWith(RSC_CONTENT_TYPE_HEADER)
 
     if (process.env.NODE_ENV === 'production') {
@@ -293,11 +289,6 @@ export async function fetchServerResponse(
       renderedSearch: flightResponse.q as NormalizedSearch,
       couldBeIntercepted: interception,
       supportsPerSegmentPrefetching: flightResponse.S,
-      postponed,
-      // The dynamicStaleTime is only present in the response body when
-      // a page exports unstable_dynamicStaleTime and this is a dynamic render.
-      // When absent (UnknownDynamicStaleTime), the client falls back to the
-      // global DYNAMIC_STALETIME_MS. The value is in seconds.
       dynamicStaleTime: flightResponse.d ?? UnknownDynamicStaleTime,
       isResponsePartial: res.isPartial,
       flightResponse,
@@ -306,13 +297,17 @@ export async function fetchServerResponse(
         process.env.NODE_ENV !== 'production'
           ? (flightResponsePromise._debugInfo ?? null)
           : null,
-      revealAfter: flightResponse._revealAfter ?? null,
+      revealAfter:
+        process.env.NODE_ENV !== 'production'
+          ? (flightResponse._revealAfter ?? null)
+          : null,
     }
   } catch (err) {
-    if (options.signal?.aborted) {
-      // A newer HMR refresh superseded this one and aborted its request.
-      // Rethrow so the caller treats it as canceled, rather than logging a
-      // failure or falling back to an MPA navigation.
+    if (
+      process.env.__NEXT_DEV_SERVER &&
+      process.env.__NEXT_SERVER_COMPONENTS_HMR_CANCELLATION &&
+      options.signal?.aborted
+    ) {
       throw err
     }
 
@@ -395,22 +390,13 @@ export async function decodeResponsePrefix<T>(
       headers
     )
 
-    // The caller already has the full response root, but this prefix may omit
-    // rows that the root needs. Bound this optional extraction so it cannot
-    // hold up the full response. This deadline applies to the outer root, not
-    // to Client Components that continue loading through lazy references.
     return await new Promise<T | null>((resolve) => {
       const timeout = setTimeout(() => resolve(null), 0)
-      response.then(
-        (root) => {
-          clearTimeout(timeout)
-          resolve(root)
-        },
-        () => {
-          clearTimeout(timeout)
-          resolve(null)
-        }
-      )
+      const settle = (value: T | null) => {
+        clearTimeout(timeout)
+        resolve(value)
+      }
+      response.then(settle, () => settle(null))
     })
   } catch {
     return null
@@ -454,61 +440,43 @@ function decodeNavigationResponse<T>(
   responsePromise: Promise<RSCResponse>,
   headers: RequestHeaders,
   signal: AbortSignal | undefined,
-  // When not null, we also keep each chunk here as it's decoded, so we can
-  // cut a shell from them later. We skip this for partial responses, because
-  // only a complete prerender has a shell we can use.
   responseChunks: Array<Uint8Array> | null
 ): Promise<T> & { _debugInfo?: Array<any> } {
+  const canAbort = !!(
+    process.env.__NEXT_DEV_SERVER &&
+    process.env.__NEXT_SERVER_COMPONENTS_HMR_CANCELLATION &&
+    signal !== undefined
+  )
   let closed = false
   let reader: ReadableStreamDefaultReader<Uint8Array> | null = null
   let chunks: Array<Uint8Array> | null = null
   const stream = new ReadableStream<Uint8Array>({
-    start(controller) {
-      if (signal === undefined) {
-        return
-      }
-      const onAbort = () => {
-        closed = true
-        try {
-          controller.close()
-        } catch {
-          // The controller may already be closed; nothing to do.
+    ...(canAbort
+      ? {
+          start(controller: ReadableStreamDefaultController<Uint8Array>) {
+            const onAbort = () => {
+              closed = true
+              try {
+                controller.close()
+              } catch {}
+              reader?.cancel().catch(() => {})
+            }
+            if (signal!.aborted) onAbort()
+            else signal!.addEventListener('abort', onAbort, { once: true })
+          },
         }
-        if (reader !== null) {
-          reader.cancel().catch(() => {})
-        }
-      }
-      if (signal.aborted) {
-        onAbort()
-      } else {
-        signal.addEventListener('abort', onAbort, { once: true })
-      }
-    },
+      : undefined),
     async pull(controller) {
-      if (closed) {
-        return
-      }
+      if (canAbort && closed) return
       if (reader === null) {
         let response: RSCResponse
         try {
           response = await responsePromise
         } catch (err) {
-          // We don't inspect `err`. If the request was superseded, `onAbort`
-          // already ran synchronously (abort listeners fire during
-          // `signal.abort()`, before this rejection microtask), so `closed` is
-          // true and the controller is already closed — erroring it would
-          // throw, and a superseded request's failure is moot regardless of its
-          // cause. Only a genuine, non-superseded failure reaches here with
-          // `closed` still false; that is the case we surface.
-          if (!closed) {
-            controller.error(err)
-          }
+          if (!canAbort || !closed) controller.error(err)
           return
         }
-        if (closed) {
-          // Aborted while awaiting the response. The `fetch` abort tears down
-          // an in-flight request, but if it had already completed we still hold
-          // an unread body; release it so it isn't left dangling.
+        if (canAbort && closed) {
           response.body?.cancel().catch(() => {})
           return
         }
@@ -522,33 +490,21 @@ function decodeNavigationResponse<T>(
       }
       try {
         const { done, value } = await reader.read()
-        if (closed) {
-          return
-        }
+        if (canAbort && closed) return
         if (done) {
           controller.close()
         } else {
-          if (chunks !== null) {
-            chunks.push(value)
-          }
+          chunks?.push(value)
           controller.enqueue(value)
         }
       } catch (err) {
-        // Same as the fetch catch above: once superseded (`closed`) the
-        // controller is already closed and the outcome is moot, so we swallow
-        // the rejection unconditionally; only a real, non-superseded read
-        // failure (`closed` still false) is surfaced.
-        if (!closed) {
-          controller.error(err)
-        }
+        if (!canAbort || !closed) controller.error(err)
       }
     },
   })
 
-  // React attaches `_debugInfo` to the returned promise at runtime.
   return createFromNextReadableStream<T>(stream, headers, {
-    // Only a stream that closes on abort may end before the response does.
-    allowPartialStream: signal !== undefined,
+    allowPartialStream: canAbort,
   }) as Promise<T> & { _debugInfo?: Array<any> }
 }
 
@@ -650,120 +606,61 @@ export async function createFetch(
     priority: fetchPriority || undefined,
     signal,
   }
-  // `fetchUrl` is slightly different from `url` because we add a cache-busting
-  // search param to it. This should not leak outside of this function, so we
-  // track them separately.
   let fetchUrl = new URL(url)
-  await setCacheBustingSearchParam(fetchUrl, headers)
-  let browserResponse = await fetch(fetchUrl, fetchOptions)
-
-  // If the server responds with a redirect (e.g. 307), and the redirected
-  // location does not contain the cache busting search param set in the
-  // original request, the response is likely invalid — when following the
-  // redirect, the browser forwards the request headers, but since the cache
-  // busting search param is missing, the server will reject the request due to
-  // a mismatch.
-  //
-  // Ideally, we would be able to intercept the redirect response and perform it
-  // manually, instead of letting the browser automatically follow it, but this
-  // is not allowed by the fetch API.
-  //
-  // So instead, we must "replay" the redirect by fetching the new location
-  // again, but this time we'll append the cache busting search param to prevent
-  // a mismatch.
-  //
-  // TODO: We can optimize Next.js's built-in middleware APIs by returning a
-  // custom status code, to prevent the browser from automatically following it.
-  //
-  // This does not affect Server Action-based redirects; those are encoded
-  // differently, as part of the Flight body. It only affects redirects that
-  // occur in a middleware or a third-party proxy.
-
-  let redirected = browserResponse.redirected
-  if (process.env.__NEXT_CLIENT_VALIDATE_RSC_REQUEST_HEADERS) {
-    // This is to prevent a redirect loop. Same limit used by Chrome.
-    const MAX_REDIRECTS = 20
-    for (let n = 0; n < MAX_REDIRECTS; n++) {
-      if (!browserResponse.redirected) {
-        // The server did not perform a redirect.
-        break
-      }
-      const responseUrl = new URL(browserResponse.url, fetchUrl)
-      if (responseUrl.origin !== fetchUrl.origin) {
-        // The server redirected to an external URL. The rest of the logic below
-        // is not relevant, because it only applies to internal redirects.
-        break
-      }
-      if (
-        responseUrl.searchParams.get(NEXT_RSC_UNION_QUERY) ===
+  let browserResponse!: Response
+  let redirected = false
+  for (
+    let n = 0;
+    n <= (process.env.__NEXT_CLIENT_VALIDATE_RSC_REQUEST_HEADERS ? 20 : 0);
+    n++
+  ) {
+    await setCacheBustingSearchParam(fetchUrl, headers)
+    browserResponse = await fetch(fetchUrl, fetchOptions)
+    if (!browserResponse.redirected) break
+    redirected = true
+    if (!process.env.__NEXT_CLIENT_VALIDATE_RSC_REQUEST_HEADERS) break
+    const nextUrl = new URL(browserResponse.url, fetchUrl)
+    if (
+      nextUrl.origin !== fetchUrl.origin ||
+      nextUrl.searchParams.get(NEXT_RSC_UNION_QUERY) ===
         fetchUrl.searchParams.get(NEXT_RSC_UNION_QUERY)
-      ) {
-        // The redirected URL already includes the cache busting search param.
-        // This was probably intentional. Regardless, there's no reason to
-        // issue another request to this URL because it already has the param
-        // value that we would have added below.
-        break
-      }
-      // The RSC request was redirected. Assume the response is invalid.
-      //
-      // Append the cache busting search param to the redirected URL and
-      // fetch again.
-      //
-      // Cancel the body of the response we're discarding, so the browser
-      // aborts the request instead of leaving it open.
-      browserResponse.body?.cancel().catch(() => {})
-      fetchUrl = new URL(responseUrl)
-      await setCacheBustingSearchParam(fetchUrl, headers)
-      browserResponse = await fetch(fetchUrl, fetchOptions)
-      // We just performed a manual redirect, so this is now true.
-      redirected = true
+    ) {
+      break
     }
+    browserResponse.body?.cancel().catch(() => {})
+    fetchUrl = nextUrl
   }
 
-  // Remove the cache busting search param from the response URL, to prevent it
-  // from leaking outside of this function.
   const responseUrl = new URL(browserResponse.url, fetchUrl)
   responseUrl.searchParams.delete(NEXT_RSC_UNION_QUERY)
 
-  // With Cache Components, the server prepends a byte that says whether the
-  // response is partial: '~' (0x7e) for partial, '#' (0x23) for complete. It
-  // isn't Flight data, so it's stripped before anyone reads the body.
   let body: ReadableStream<Uint8Array> | null = browserResponse.body
   let isPartial = false
   if (process.env.__NEXT_CACHE_COMPONENTS) {
     if (!body) {
-      throw new InvariantError(
-        process.env.NODE_ENV !== 'production'
-          ? 'Expected RSC navigation response to have a body'
-          : ''
-      )
+      if (process.env.NODE_ENV !== 'production') {
+        const { InvariantError } =
+          require('../../../shared/lib/invariant-error') as typeof import('../../../shared/lib/invariant-error')
+        throw new InvariantError(
+          'Expected RSC navigation response to have a body'
+        )
+      }
+      throw new Error('')
     }
     const stripped = await stripIsPartialByte(body)
     body = stripped.stream
     isPartial = stripped.isPartial
   }
 
-  const rscResponse: RSCResponse = {
+  return {
     url: responseUrl.href,
-
-    // This is true if any redirects occurred, either automatically by the
-    // browser, or manually by us. So it's different from
-    // `browserResponse.redirected`, which only tells us whether the browser
-    // followed a redirect, and only for the last response in the chain.
     redirected,
-
-    // These can be copied from the last browser response we received. We
-    // intentionally only expose the subset of fields that are actually used
-    // elsewhere in the codebase.
     ok: browserResponse.ok,
     headers: browserResponse.headers,
     status: browserResponse.status,
-
     body,
     isPartial,
   }
-
-  return rscResponse
 }
 
 export function createFromNextReadableStream<T>(
@@ -781,10 +678,9 @@ export function createFromNextReadableStream<T>(
             createDebugChannel && createDebugChannel(requestHeaders),
           unstable_allowPartialStream: options?.allowPartialStream,
         }
-      : {
+      : ({
           callServer,
-          findSourceMapURL: undefined,
           unstable_allowPartialStream: options?.allowPartialStream,
-        }
+        } as Parameters<typeof createFromReadableStream>[1])
   )
 }

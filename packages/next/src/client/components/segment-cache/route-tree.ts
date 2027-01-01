@@ -100,38 +100,31 @@ export function createRouteTreeNode<TData>(
   refreshState: RefreshState | null,
   acc: RouteTreeAccumulator
 ): RouteTree<TData | null> {
-  let segment: Segment
-  let partialVaryPath: PartialVaryPath | null
-  let varyPath: VaryPath
-  if (Array.isArray(originalSegment)) {
-    partialVaryPath = appendLayoutVaryPath(
-      parentPartialVaryPath,
-      originalSegment[1],
-      originalSegment[0],
-      isRootParam
+  const isDynamic = Array.isArray(originalSegment)
+  const partialVaryPath = isDynamic
+    ? appendLayoutVaryPath(
+        parentPartialVaryPath,
+        originalSegment[1],
+        originalSegment[0],
+        isRootParam
+      )
+    : parentPartialVaryPath
+  const isPage = !isDynamic && requestKey.endsWith(PAGE_SEGMENT_KEY)
+  const varyPath = finalizeVaryPath(
+    requestKey,
+    isPage ? renderedSearch : null,
+    partialVaryPath
+  )
+  if (isPage && refreshState === null && acc.metadataVaryPath === null) {
+    acc.metadataVaryPath = finalizeVaryPath(
+      getHeadRequestKey(requestKey),
+      renderedSearch,
+      partialVaryPath
     )
-    varyPath = finalizeVaryPath(requestKey, null, partialVaryPath)
-    segment = originalSegment
-  } else {
-    partialVaryPath = parentPartialVaryPath
-    if (requestKey.endsWith(PAGE_SEGMENT_KEY)) {
-      segment = PAGE_SEGMENT_KEY
-      varyPath = finalizeVaryPath(requestKey, renderedSearch, partialVaryPath)
-      if (refreshState === null && acc.metadataVaryPath === null) {
-        acc.metadataVaryPath = finalizeVaryPath(
-          getHeadRequestKey(requestKey),
-          renderedSearch,
-          partialVaryPath
-        )
-      }
-    } else {
-      segment = originalSegment
-      varyPath = finalizeVaryPath(requestKey, null, partialVaryPath)
-    }
   }
   return {
     requestKey,
-    segment,
+    segment: isPage ? PAGE_SEGMENT_KEY : originalSegment,
     shellVaryPath: getShellSegmentVaryPath(varyPath),
     refreshState,
     data: null,
@@ -165,16 +158,7 @@ export function rebaseInactiveRouteTree<TData>(
       slots.set(parallelRouteKey, rebaseInactiveRouteTree(child))
     }
   }
-  return {
-    requestKey: treeToRebase.requestKey,
-    segment: treeToRebase.segment,
-    varyPath: treeToRebase.varyPath,
-    shellVaryPath: treeToRebase.shellVaryPath,
-    refreshState: treeToRebase.refreshState,
-    data: null,
-    slots,
-    prefetchHints: treeToRebase.prefetchHints,
-  }
+  return { ...treeToRebase, data: null, slots }
 }
 
 export function convertFlightRouterStateToRouteTree(

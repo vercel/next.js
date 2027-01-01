@@ -9,7 +9,6 @@ import {
   SubtreePrefetchHints,
   propagateSubtreeBits,
 } from '../../shared/lib/app-router-types'
-import { InvariantError } from '../../shared/lib/invariant-error'
 import type {
   FullTransportData,
   FullTransportNode,
@@ -98,14 +97,10 @@ export function createRenderTree(
   cacheNode: CacheNode
 ): RouteTree<CacheNode> {
   return {
-    requestKey: routeTree.requestKey,
-    segment: routeTree.segment,
-    shellVaryPath: routeTree.shellVaryPath,
+    ...routeTree,
     refreshState: null,
     data: cacheNode,
-    varyPath: routeTree.varyPath,
     slots: null,
-    prefetchHints: routeTree.prefetchHints,
   }
 }
 
@@ -138,7 +133,7 @@ function hydrateTransportNode(
   parentPartialVaryPath: PartialVaryPath | null,
   renderedSearch: NormalizedSearch,
   acc: RouteTreeAccumulator
-): { route: FlightRouterState; node: RouteTree<CacheNode> } {
+): [FlightRouterState, RouteTree<CacheNode>] {
   let prefetchHints = node.h ?? 0
   const segment = transportSegmentToSegment(node.s)
   const tree = createRouteTreeNode<CacheNode>(
@@ -159,20 +154,19 @@ function hydrateTransportNode(
     slots = new Map()
     for (const [parallelRouteKey, childNode] of transportChildren) {
       const childSegment = transportSegmentToSegment(childNode.s)
-      const childRequestKey = appendSegmentRequestKeyPart(
-        requestKey,
-        parallelRouteKey,
-        createSegmentRequestKeyPart(childSegment)
-      )
-      const child = hydrateTransportNode(
+      const [childRoute, childTree] = hydrateTransportNode(
         childNode,
-        childRequestKey,
+        appendSegmentRequestKeyPart(
+          requestKey,
+          parallelRouteKey,
+          createSegmentRequestKeyPart(childSegment)
+        ),
         partialVaryPath,
         renderedSearch,
         acc
       )
-      slots.set(parallelRouteKey, child.node)
-      childRoutes[parallelRouteKey] = child.route
+      slots.set(parallelRouteKey, childTree)
+      childRoutes[parallelRouteKey] = childRoute
     }
   }
 
@@ -191,10 +185,10 @@ function hydrateTransportNode(
   tree.data = createCacheNode(node.d.r, null, null, 0)
   const renderNode = tree as RouteTree<CacheNode>
 
-  return {
-    route: createRouterStateForSegment(renderNode, childRoutes, null),
-    node: renderNode,
-  }
+  return [
+    createRouterStateForSegment(renderNode, childRoutes, null),
+    renderNode,
+  ]
 }
 
 export function hydrateInitialTransportData(
@@ -208,7 +202,7 @@ export function hydrateInitialTransportData(
     metadataVaryPath: null,
     treeDivergedFromBase: false,
   }
-  const hydratedTree = hydrateTransportNode(
+  const [tree, node] = hydrateTransportNode(
     transportData.t,
     ROOT_SEGMENT_REQUEST_KEY,
     null,
@@ -216,19 +210,24 @@ export function hydrateInitialTransportData(
     acc
   )
   if (acc.metadataVaryPath === null) {
-    throw new InvariantError(
-      process.env.NODE_ENV !== 'production'
-        ? 'Cannot key the head of a server response: its tree has no page segment.'
-        : ''
-    )
+    if (process.env.NODE_ENV !== 'production') {
+      const { InvariantError } =
+        require('../../shared/lib/invariant-error') as typeof import('../../shared/lib/invariant-error')
+      throw new InvariantError(
+        'Cannot key the head of a server response: its tree has no page segment.'
+      )
+    }
+    throw new Error('')
   }
-  const head = createMetadataRouteTree(
-    acc.metadataVaryPath,
-    hydratedTree.node.prefetchHints,
-    createCacheNode(transportData.h.r, null, null, 0)
-  )
   return {
-    tree: hydratedTree.route,
-    root: createRootRouteTree(hydratedTree.node, head),
+    tree,
+    root: createRootRouteTree(
+      node,
+      createMetadataRouteTree(
+        acc.metadataVaryPath,
+        node.prefetchHints,
+        createCacheNode(transportData.h.r, null, null, 0)
+      )
+    ),
   }
 }

@@ -14,10 +14,7 @@
 
 import { addTransitionType, startTransition } from 'react'
 import {
-  ACTION_HMR_REFRESH,
-  ACTION_NAVIGATE,
-  ACTION_REFRESH,
-  ACTION_RESTORE,
+  RouterActionType,
   type AppHistoryState,
   type AppRouterState,
   type NavigateAction,
@@ -108,7 +105,7 @@ function dispatchNavigation(
     )
 
     dispatchAppRouterAction({
-      type: ACTION_NAVIGATE,
+      type: RouterActionType.Navigate,
       url,
       isExternalUrl: isExternalURL(url),
       locationSearch: location.search,
@@ -285,7 +282,7 @@ export function restore(
 ): void {
   startTransition(() => {
     dispatchAppRouterAction({
-      type: ACTION_RESTORE,
+      type: RouterActionType.Restore,
       url,
       historyState,
     })
@@ -295,7 +292,7 @@ export function restore(
 export function refresh(): void {
   startTransition(() => {
     dispatchAppRouterAction({
-      type: ACTION_REFRESH,
+      type: RouterActionType.Refresh,
     })
   })
 }
@@ -325,7 +322,7 @@ export function hmrRefresh(): void {
     }
     startTransition(() => {
       dispatchAppRouterAction({
-        type: ACTION_HMR_REFRESH,
+        type: RouterActionType.HmrRefresh,
         signal,
       })
     })

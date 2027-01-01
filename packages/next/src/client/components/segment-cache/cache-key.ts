@@ -44,18 +44,5 @@ export function createCacheKey(
  * Pushing into an array literal guarantees a packed elements kind.
  */
 export function splitPathnameIntoParts(pathname: string): Array<string> {
-  const parts: Array<string> = []
-  let start = 0
-  for (let i = 0; i < pathname.length; i++) {
-    if (pathname.charCodeAt(i) === 47 /* '/' */) {
-      if (i > start) {
-        parts.push(pathname.slice(start, i))
-      }
-      start = i + 1
-    }
-  }
-  if (start < pathname.length) {
-    parts.push(pathname.slice(start))
-  }
-  return parts
+  return pathname.split('/').filter(Boolean)
 }

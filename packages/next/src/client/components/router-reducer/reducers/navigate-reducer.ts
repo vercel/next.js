@@ -21,13 +21,7 @@ export function navigateReducer(
   const { url, isExternalUrl, navigateType, scrollBehavior, preparation } =
     action
 
-  if (isExternalUrl) {
-    return completeHardNavigation(state, url, navigateType)
-  }
-
-  // Handles case where `<meta http-equiv="refresh">` tag is present,
-  // which will trigger an MPA navigation.
-  if (document.getElementById('__next-page-redirect')) {
+  if (isExternalUrl || document.getElementById('__next-page-redirect')) {
     return completeHardNavigation(state, url, navigateType)
   }
 
