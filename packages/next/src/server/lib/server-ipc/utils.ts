@@ -56,12 +56,15 @@ export const INTERNAL_HEADERS = [
   'next-resume',
 ]
 
+const INTERNAL_HEADERS_SET = new Set(INTERNAL_HEADERS)
+
 export const filterInternalHeaders = (
   headers: Record<string, undefined | string | string[]>
 ) => {
-  for (let i = 0; i < INTERNAL_HEADERS.length; i++) {
-    const key = INTERNAL_HEADERS[i]
-    if (key in headers) {
+  for (const key in headers) {
+    const first = key.charCodeAt(0)
+    // Every internal header starts with 'x-' (120) or 'next-' (110).
+    if ((first === 120 || first === 110) && INTERNAL_HEADERS_SET.has(key)) {
       delete headers[key]
     }
   }

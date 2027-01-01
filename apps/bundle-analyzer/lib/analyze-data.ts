@@ -519,8 +519,13 @@ export class AnalyzeData {
 
   isPolyfillModule(index: SourceIndex): boolean {
     const fullSourcePath = this.getFullSourcePath(index)
-    return fullSourcePath.endsWith(
-      'node_modules/next/dist/build/polyfills/polyfill-module.js'
+    return (
+      fullSourcePath.endsWith(
+        'node_modules/next/dist/build/polyfills/polyfill-module.js'
+      ) ||
+      fullSourcePath.endsWith(
+        'node_modules/next/dist/esm/build/polyfills/polyfill-module.js'
+      )
     )
   }
 
