@@ -12,9 +12,16 @@ describe('node-worker-threads', () => {
     },
   })
 
+  it('should handle worker with new URL(..., import.meta.url)', async () => {
+    const res = await next.fetch('/api/url-worker-test')
+    const data = await res.json()
+    expect(res.status).toBe(200)
+    expect(data.success).toBe(true)
+    expect(data.message).toBe('pong from url worker')
+  })
+
   // These tests are Turbopack-specific since they rely on Turbopack's worker bundling
   if (!isTurbopack) {
-    it.skip('webpack doesnt support bundling worker-threads', () => {})
     return
   }
 
@@ -24,14 +31,6 @@ describe('node-worker-threads', () => {
     expect(res.status).toBe(200)
     expect(data.success).toBe(true)
     expect(data.message).toBe('pong from simple worker')
-  })
-
-  it('should handle worker with new URL(..., import.meta.url)', async () => {
-    const res = await next.fetch('/api/url-worker-test')
-    const data = await res.json()
-    expect(res.status).toBe(200)
-    expect(data.success).toBe(true)
-    expect(data.message).toBe('pong from url worker')
   })
 
   it('should handle self-referencing worker with __filename', async () => {
