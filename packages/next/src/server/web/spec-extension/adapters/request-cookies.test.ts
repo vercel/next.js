@@ -166,3 +166,112 @@ describe('wrapWithMutableAccessCheck', () => {
     })
   })
 })
+
+describe('MutableRequestCookiesAdapter revalidation behavior', () => {
+  let workAsyncStorage: typeof import('../../../app-render/work-async-storage.external').workAsyncStorage
+  let ActionDidRevalidateStaticAndDynamic: typeof import('../../../../shared/lib/action-revalidation-kind').ActionDidRevalidateStaticAndDynamic
+  let MutableRequestCookiesAdapterFresh: typeof import('./request-cookies').MutableRequestCookiesAdapter
+
+  beforeAll(() => {
+    // Polyfill AsyncLocalStorage for Jest environment if missing
+    // eslint-disable-next-line @next/internal/no-as-any
+    ;(globalThis as any).AsyncLocalStorage ??= (
+      require('node:async_hooks') as typeof import('node:async_hooks')
+    ).AsyncLocalStorage
+    jest.resetModules()
+    workAsyncStorage = (
+      require('../../../app-render/work-async-storage.external') as typeof import('../../../app-render/work-async-storage.external')
+    ).workAsyncStorage
+    ActionDidRevalidateStaticAndDynamic = (
+      require('../../../../shared/lib/action-revalidation-kind') as typeof import('../../../../shared/lib/action-revalidation-kind')
+    ).ActionDidRevalidateStaticAndDynamic
+    MutableRequestCookiesAdapterFresh = (
+      require('./request-cookies') as typeof import('./request-cookies')
+    ).MutableRequestCookiesAdapter
+  })
+
+  type WorkStore =
+    import('../../../app-render/work-async-storage.external').WorkStore
+
+  const runWithWorkStore = (
+    initialCookies: Record<string, string>,
+    fn: (
+      wrapped: ResponseCookies,
+      workStore: Pick<WorkStore, 'pathWasRevalidated'>,
+      onUpdateCookies: jest.Mock
+    ) => void
+  ) => {
+    const underlyingCookies = new RequestCookies(new Headers())
+    for (const [key, value] of Object.entries(initialCookies)) {
+      underlyingCookies.set(key, value)
+    }
+    const onUpdateCookies = jest.fn<void, [string[]]>()
+    const wrapped = MutableRequestCookiesAdapterFresh.wrap(
+      underlyingCookies,
+      onUpdateCookies
+    )
+    const workStore = {} as WorkStore
+    workAsyncStorage.run(workStore, () => {
+      fn(wrapped, workStore, onUpdateCookies)
+    })
+  }
+
+  it('revalidates when setting a new cookie', () => {
+    runWithWorkStore({}, (wrapped, workStore, onUpdateCookies) => {
+      wrapped.set('foo', 'bar')
+      expect(workStore.pathWasRevalidated).toBe(
+        ActionDidRevalidateStaticAndDynamic
+      )
+      expect(onUpdateCookies).toHaveBeenCalledWith([
+        expect.stringContaining('foo=bar'),
+      ])
+    })
+  })
+
+  it('revalidates when changing an existing cookie value', () => {
+    runWithWorkStore({ foo: 'bar' }, (wrapped, workStore) => {
+      wrapped.set('foo', 'baz')
+      expect(workStore.pathWasRevalidated).toBe(
+        ActionDidRevalidateStaticAndDynamic
+      )
+    })
+  })
+
+  it('does not revalidate when setting an existing cookie to the same non-expiring value', () => {
+    runWithWorkStore({ foo: 'bar' }, (wrapped, workStore, onUpdateCookies) => {
+      wrapped.set('foo', 'bar', { path: '/' })
+      expect(workStore.pathWasRevalidated).toBeUndefined()
+      expect(onUpdateCookies).toHaveBeenCalledWith([
+        expect.stringContaining('foo=bar'),
+      ])
+    })
+  })
+
+  it('revalidates when expiring an existing cookie via maxAge: 0', () => {
+    runWithWorkStore({ foo: 'bar' }, (wrapped, workStore) => {
+      wrapped.set('foo', 'bar', { maxAge: 0 })
+      expect(workStore.pathWasRevalidated).toBe(
+        ActionDidRevalidateStaticAndDynamic
+      )
+    })
+  })
+
+  it('revalidates when deleting an existing cookie', () => {
+    runWithWorkStore({ foo: 'bar' }, (wrapped, workStore) => {
+      wrapped.delete('foo')
+      expect(workStore.pathWasRevalidated).toBe(
+        ActionDidRevalidateStaticAndDynamic
+      )
+    })
+  })
+
+  it('does not revalidate when deleting a non-existent cookie', () => {
+    runWithWorkStore({}, (wrapped, workStore, onUpdateCookies) => {
+      wrapped.delete('missing')
+      expect(workStore.pathWasRevalidated).toBeUndefined()
+      expect(onUpdateCookies).toHaveBeenCalledWith([
+        expect.stringContaining('missing=;'),
+      ])
+    })
+  })
+})
