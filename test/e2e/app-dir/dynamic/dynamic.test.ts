@@ -2,6 +2,9 @@ import { nextTestSetup } from 'e2e-utils'
 import { retry } from 'next-test-utils'
 import path from 'path'
 
+// This fixture uses `dynamic` route segment config and an edge-runtime page,
+// both incompatible with Cache Components. Skip the suite build there.
+// @force-gate !cacheComponents
 describe('app dir - next/dynamic', () => {
   const { next, isNextStart, isNextDev } = nextTestSetup({
     files: __dirname,
@@ -87,6 +90,57 @@ describe('app dir - next/dynamic', () => {
   it('should ignore next/dynamic in sitemap', async () => {
     const response = await next.fetch('/sitemap.xml')
     expect(await response.text()).toInclude('<changefreq>yearly</changefreq>')
+  })
+
+  it('should inherit force-static when a child explicitly sets dynamic to auto', async () => {
+    const explicitRoute = '/dynamic-auto/force-static/explicit'
+    const omittedRoute = '/dynamic-auto/force-static/omitted'
+    const renderOptions = {
+      headers: { cookie: 'dynamic-auto=should-be-ignored' },
+    }
+
+    const explicit = await next.render$(explicitRoute, {}, renderOptions)
+    const omitted = await next.render$(omittedRoute, {}, renderOptions)
+
+    expect(explicit('#cookie').text()).toBe('none')
+    expect(omitted('#cookie').text()).toBe('none')
+
+    if (isNextStart) {
+      const manifest = await next.readJSON('.next/prerender-manifest.json')
+      expect(manifest.routes[explicitRoute]).toBeDefined()
+      expect(manifest.routes[omittedRoute]).toBeDefined()
+      expect(manifest.routes[explicitRoute].initialRevalidateSeconds).toBe(
+        manifest.routes[omittedRoute].initialRevalidateSeconds
+      )
+
+      const first = await next.render$(explicitRoute)
+      const second = await next.render$(explicitRoute)
+      expect(first('#now').text()).toBe(second('#now').text())
+    }
+  })
+
+  it('should treat page-level dynamic auto the same as omitting it', async () => {
+    const explicitRoute = '/dynamic-auto/page-level/explicit'
+    const omittedRoute = '/dynamic-auto/page-level/omitted'
+
+    const explicit = await next.render$(explicitRoute)
+    const omitted = await next.render$(omittedRoute)
+
+    expect(explicit('#now').text()).toBeTruthy()
+    expect(omitted('#now').text()).toBeTruthy()
+
+    if (isNextStart) {
+      const manifest = await next.readJSON('.next/prerender-manifest.json')
+      expect(manifest.routes[explicitRoute]).toBeDefined()
+      expect(manifest.routes[omittedRoute]).toBeDefined()
+      expect(manifest.routes[explicitRoute].initialRevalidateSeconds).toBe(
+        manifest.routes[omittedRoute].initialRevalidateSeconds
+      )
+
+      const first = await next.render$(explicitRoute)
+      const second = await next.render$(explicitRoute)
+      expect(first('#now').text()).toBe(second('#now').text())
+    }
   })
 
   if (isNextDev) {

@@ -1239,7 +1239,9 @@ export function reduceAppConfig(
       config.preferredRegion = preferredRegion
     }
 
-    if (typeof dynamic !== 'undefined') {
+    // `auto` is the default and must not override dynamic config inherited
+    // from a parent segment.
+    if (typeof dynamic !== 'undefined' && dynamic !== 'auto') {
       config.dynamic = dynamic
     }
 
