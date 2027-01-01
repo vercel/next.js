@@ -42,6 +42,8 @@ ENV_ARGS=(
   --env GITHUB_STEP_SUMMARY
   --env __NEXT_NODE_NATIVE_TS_LOADER_ENABLED
   --env __NEXT_EXPERIMENTAL_STRICT_ROUTE_TYPES
+  --env VERCEL_CI
+  --env VERCEL_CI_APT_MIRROR
   --env VERCEL_CI_NEED_GO
   --env VERCEL_CI_NEED_BUILD_TOOLS
   --env "VERCEL_CI_NODE_VERSION=$NODE_VER"
@@ -97,8 +99,54 @@ exec "$DOCKER_BIN" "${DOCKER_SUBCMD[@]}" \
     APT_PID=""
     if [ ${#APT_PKGS[@]} -gt 0 ]; then
       (
-        apt-get update -qq
-        DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "${APT_PKGS[@]}" >/dev/null
+        run_apt_install() {
+          apt-get update -qq --error-on=any -o Acquire::Retries=2 -o Acquire::Languages=none || return 1
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+            -o Acquire::Retries=2 \
+            -o Dpkg::Options::=--force-unsafe-io \
+            "${APT_PKGS[@]}" >/dev/null || return 1
+          return 0
+        }
+
+        UBUNTU_SOURCES="/etc/apt/sources.list.d/ubuntu.sources"
+        APT_MIRROR=""
+        if [ -n "${VERCEL_CI_APT_MIRROR+x}" ]; then
+          APT_MIRROR="${VERCEL_CI_APT_MIRROR}"
+        elif [ -n "${VERCEL_CI:-}" ]; then
+          APT_MIRROR="http://us-east-1.ec2.archive.ubuntu.com/ubuntu/"
+        fi
+        if [ -n "$APT_MIRROR" ] && [[ ! "$APT_MIRROR" =~ ^https?://[A-Za-z0-9._:/-]+$ ]]; then
+          echo "Warning: ignoring invalid VERCEL_CI_APT_MIRROR override; using default Ubuntu mirrors" >&2
+          APT_MIRROR=""
+        fi
+
+        if [ -n "$APT_MIRROR" ] && [ -f "$UBUNTU_SOURCES" ] && grep -Eq "http://(archive|security)\.ubuntu\.com/ubuntu/?" "$UBUNTU_SOURCES"; then
+          [[ "$APT_MIRROR" == */ ]] || APT_MIRROR="${APT_MIRROR}/"
+          SOURCES_BACKUP="$(mktemp /tmp/vercel-ci-ubuntu-sources.XXXXXX)"
+          cp "$UBUNTU_SOURCES" "$SOURCES_BACKUP"
+          restore_ubuntu_sources() {
+            if [ -f "$SOURCES_BACKUP" ]; then
+              cp "$SOURCES_BACKUP" "$UBUNTU_SOURCES" 2>/dev/null || true
+              rm -f "$SOURCES_BACKUP"
+            fi
+          }
+          trap restore_ubuntu_sources EXIT
+
+          SOURCES_REWRITTEN="$(mktemp /tmp/vercel-ci-ubuntu-sources-rewritten.XXXXXX)"
+          sed -E "s#http://(archive|security)\.ubuntu\.com/ubuntu/?#${APT_MIRROR}#g" "$SOURCES_BACKUP" > "$SOURCES_REWRITTEN"
+          cp "$SOURCES_REWRITTEN" "$UBUNTU_SOURCES"
+          rm -f "$SOURCES_REWRITTEN"
+
+          if ! run_apt_install; then
+            echo "Warning: apt install via configured EC2 mirror failed; retrying with default Ubuntu mirrors" >&2
+            cp "$SOURCES_BACKUP" "$UBUNTU_SOURCES"
+            run_apt_install
+          fi
+          restore_ubuntu_sources
+          trap - EXIT
+        else
+          run_apt_install
+        fi
       ) &
       APT_PID=$!
     fi
@@ -154,7 +202,9 @@ exec "$DOCKER_BIN" "${DOCKER_SUBCMD[@]}" \
         ;;
     esac
 
-    npm install -g corepack@0.34.7 >/dev/null 2>&1
+    if [ "$(corepack --version 2>/dev/null || true)" != "0.34.7" ]; then
+      npm install -g corepack@0.34.7 >/dev/null 2>&1
+    fi
     corepack enable
 
     if [ -n "$APT_PID" ]; then

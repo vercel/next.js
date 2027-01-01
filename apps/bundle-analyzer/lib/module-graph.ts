@@ -40,7 +40,9 @@ export function computeActiveEntries(
   ]
   const potentialEntries = [
     'next/dist/client/app-next-turbopack.js',
+    'next/dist/esm/client/app-next-turbopack.js',
     'next/dist/client/next-turbopack.js',
+    'next/dist/esm/client/next-turbopack.js',
   ]
 
   const activeEntries = new Set<ModuleIndex>()

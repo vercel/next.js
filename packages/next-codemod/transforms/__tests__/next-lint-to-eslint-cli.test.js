@@ -520,8 +520,25 @@ describe('next-lint-to-eslint-cli', () => {
         "
       `)
 
-      // Run transformer (now async)
-      await transformer([testDir], { skipInstall: true })
+      const warnSpy = jest.spyOn(console, 'warn')
+      const logSpy = jest.spyOn(console, 'log')
+      try {
+        // Run transformer (now async)
+        await transformer([testDir], { skipInstall: true })
+
+        expect(warnSpy).not.toHaveBeenCalledWith(
+          expect.anything(),
+          expect.stringContaining('Manual migration required')
+        )
+        expect(logSpy).not.toHaveBeenCalledWith(
+          expect.stringContaining(
+            'Could not automatically update the existing flat config'
+          )
+        )
+      } finally {
+        warnSpy.mockRestore()
+        logSpy.mockRestore()
+      }
 
       // Check AFTER state - eslint.config.mjs was created and transformed
       const actualConfig = fs.readFileSync(
@@ -629,6 +646,50 @@ describe('next-lint-to-eslint-cli', () => {
         }
         "
       `)
+    })
+
+    it('keeps manual migration warning when non-array defineConfig only imports eslint-config-next/typescript', () => {
+      const testDir = path.join(isolatedDir, 'ts-preset-only-non-array')
+      fs.mkdirSync(testDir, { recursive: true })
+      fs.writeFileSync(
+        path.join(testDir, 'package.json'),
+        JSON.stringify(
+          {
+            name: 'test-app',
+            scripts: { lint: 'next lint' },
+            dependencies: { next: '^16', react: '^19', 'react-dom': '^19' },
+            devDependencies: {
+              eslint: '^9',
+              'eslint-config-next': '^16',
+              typescript: '^5',
+            },
+          },
+          null,
+          2
+        )
+      )
+      fs.writeFileSync(path.join(testDir, 'tsconfig.json'), '{}')
+      fs.writeFileSync(
+        path.join(testDir, 'eslint.config.mjs'),
+        `import nextTs from "eslint-config-next/typescript";\nimport { defineConfig } from "eslint/config";\n\nexport default defineConfig(nextTs);\n`
+      )
+
+      const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {})
+      const logSpy = jest.spyOn(console, 'log').mockImplementation(() => {})
+      try {
+        transformer([testDir], { skipInstall: true })
+      } finally {
+        const warned = warnSpy.mock.calls.map((c) => c.join(' ')).join('\n')
+        const logged = logSpy.mock.calls.map((c) => c.join(' ')).join('\n')
+        warnSpy.mockRestore()
+        logSpy.mockRestore()
+        expect(warned).toContain(
+          'Config does not export an array or supported pattern. Manual migration required.'
+        )
+        expect(logged).toContain(
+          'Could not automatically update the existing flat config.'
+        )
+      }
     })
   })
 })
