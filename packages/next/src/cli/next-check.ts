@@ -212,7 +212,10 @@ export async function nextCheck(
         'next experimental-check',
         check,
         ...paths.map(shellArg),
-        directory && shellArg(directory),
+        directory &&
+          (process.platform === 'win32'
+            ? `"${directory}"`
+            : shellArg(directory)),
         // Named without their values: the output of a check is kept in logs.
         ...(options.cookie ?? []).map(
           (cookie) =>
