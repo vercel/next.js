@@ -49,7 +49,7 @@ import {
   getURLFromRedirectError,
   isRedirectError,
 } from './redirect-error'
-import { pingVisibleLinks } from './links'
+import { pingVisibleLinksIfLoaded } from './client-runtime-hooks'
 import RootErrorBoundary from './errors/root-error-boundary'
 import DefaultGlobalError from './builtin/global-error'
 import { RootLayoutBoundary } from '../../lib/framework/boundary-components'
@@ -165,7 +165,7 @@ function HistoryUpdater({
     // task. Re-prefetch all visible links with the updated values. In most
     // cases, this will not result in any new network requests, only if
     // the prefetch result actually varies on one of these inputs.
-    pingVisibleLinks(appRouterState.nextUrl, appRouterState.root)
+    pingVisibleLinksIfLoaded(appRouterState.nextUrl, appRouterState.root)
   }, [appRouterState.nextUrl, appRouterState.root])
 
   return null

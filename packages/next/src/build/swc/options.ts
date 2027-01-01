@@ -513,10 +513,16 @@ export function getLoaderSWCOptions({
 
   const isNodeModules = nodeModulesPath.test(filename)
   const isAppBrowserLayer = bundleLayer === WEBPACK_LAYERS.appPagesBrowser
+  const ignoreDynamicInClient =
+    !isServer &&
+    /[/\\]dist[/\\]client[/\\](?:app-bootstrap|app-index|components[/\\](?:lazy-navigation-runtime|router-reducer[/\\]router-reducer))\.js$/.test(
+      filename
+    )
   const moduleResolutionConfig = shouldOutputCommonJs(filename)
     ? {
         module: {
           type: 'commonjs',
+          ...(ignoreDynamicInClient ? { ignoreDynamic: true } : undefined),
         },
       }
     : {}

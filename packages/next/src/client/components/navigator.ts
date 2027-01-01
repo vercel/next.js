@@ -1,35 +1,107 @@
 'use turbopack: no side effects'
 
-// This module is the router's operation interface: one function per
-// user-facing operation, called directly by the corresponding entry points
-// (Link, the public router methods, the history event handlers).
-//
-// The navigator owns the startTransition for its operations, along with the
-// centralized safety checks; callers must invoke these functions
-// synchronously within the originating event.
-//
-// Server Actions are not a navigator operation: the action queue is
-// semantically separate from the router state queue. Its entry point is
-// callServer (app-call-server.ts), which forks the same way.
-//
-// This is the seam where the experimental rewrite of the router state
-// machine forks from the existing implementation, so nothing above this
-// interface may depend on how the operations are processed. The fork happens
-// at the bundler level: by default this module re-exports the sequential
-// router queue, but when `experimental.concurrentRouterQueue` is enabled,
-// imports of this module resolve to './concurrent-router-queue' instead —
-// neither this module nor the sequential implementation is bundled at all.
-// The aliases live in create-compiler-aliases.ts (webpack/rspack) and
-// next_import_map.rs (Turbopack). The export list below is the interface;
-// both implementations expose exactly this surface.
+import { startTransition } from 'react'
+import type {
+  AppHistoryState,
+  NavigateAction,
+  ScrollBehavior,
+} from './router-reducer/router-reducer-types'
+import type {
+  NavigateOptions,
+  PreparedNavigation,
+} from '../../shared/lib/app-router-context.shared-runtime'
+import type { LinkInstance } from './links'
+import type { RouterTransitionPrefetchIntent } from '../router-transition-types'
+import { assertNotJavaScriptURL } from '../lib/javascript-url'
+import {
+  type ClientNavigationRuntime,
+  getLoadedNavigationRuntime,
+  loadNavigationRuntime,
+} from './lazy-navigation-runtime'
 
-export {
-  navigate,
-  push,
-  replace,
-  prepare,
-  traverse,
-  restore,
-  refresh,
-  hmrRefresh,
-} from './sequential-router-queue'
+function runNav(fn: (nav: ClientNavigationRuntime) => void): void {
+  const sync = getLoadedNavigationRuntime()
+  if (sync !== null) {
+    fn(sync)
+  } else {
+    startTransition(async () => fn(await loadNavigationRuntime()))
+  }
+}
+
+export function navigate(
+  href: string,
+  navigateType: NavigateAction['navigateType'],
+  scrollBehavior: ScrollBehavior,
+  linkInstanceRef: LinkInstance | null,
+  transitionTypes: string[] | undefined,
+  prefetchIntent: RouterTransitionPrefetchIntent | null
+): void {
+  const sync = getLoadedNavigationRuntime()
+  if (sync !== null) {
+    sync.navigate(
+      href,
+      navigateType,
+      scrollBehavior,
+      linkInstanceRef,
+      transitionTypes,
+      prefetchIntent
+    )
+    return
+  }
+  assertNotJavaScriptURL(href)
+  startTransition(async () =>
+    (await loadNavigationRuntime()).navigate(
+      href,
+      navigateType,
+      scrollBehavior,
+      linkInstanceRef,
+      transitionTypes,
+      prefetchIntent
+    )
+  )
+}
+
+export function push(href: string, options?: NavigateOptions): void {
+  assertNotJavaScriptURL(href)
+  runNav((nav) => nav.push(href, options))
+}
+
+export function replace(href: string, options?: NavigateOptions): void {
+  assertNotJavaScriptURL(href)
+  runNav((nav) => nav.replace(href, options))
+}
+
+export function prepare(href: string): PreparedNavigation {
+  const sync = getLoadedNavigationRuntime()
+  if (sync !== null) return sync.prepare(href)
+  throw new Error(
+    '`router.experimental_prepare()` requires `experimental.prepareNavigation`.'
+  )
+}
+
+export function traverse(
+  href: string,
+  historyState: AppHistoryState | undefined
+): void {
+  runNav((nav) => nav.traverse(href, historyState))
+}
+
+export function restore(
+  url: URL,
+  historyState: AppHistoryState | undefined
+): void {
+  runNav((nav) => nav.restore(url, historyState))
+}
+
+export function refresh(): void {
+  runNav((nav) => nav.refresh())
+}
+
+export function hmrRefresh(): void {
+  if (process.env.NODE_ENV !== 'development') {
+    throw new Error(
+      'hmrRefresh can only be used in development mode. Please use refresh instead.'
+    )
+  }
+  getLoadedNavigationRuntime()!.hmrRefresh()
+}

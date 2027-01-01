@@ -28,10 +28,7 @@ import {
   appendSegmentRequestKeyPart,
   createSegmentRequestKeyPart,
 } from '../../../shared/lib/segment-cache/segment-value-encoding'
-import {
-  DEFAULT_SEGMENT_KEY,
-  PAGE_SEGMENT_KEY,
-} from '../../../shared/lib/segment'
+import { DEFAULT_SEGMENT_KEY } from '../../../shared/lib/segment'
 import { InvariantError } from '../../../shared/lib/invariant-error'
 import {
   doesStaticSegmentAppearInURL,
@@ -41,12 +38,7 @@ import {
 import type { NormalizedSearch } from './cache-key'
 import { splitPathnameIntoParts } from './cache-key'
 import type { PartialVaryPath, VaryPath } from './vary-path'
-import {
-  appendLayoutVaryPath,
-  finalizeVaryPath,
-  getPartialVaryPath,
-  getShellSegmentVaryPath,
-} from './vary-path'
+import { getPartialVaryPath } from './vary-path'
 import {
   type RouteTree,
   type RootRouteTree,
@@ -57,8 +49,9 @@ import {
   convertRootFlightRouterStateToRouteTree,
   createMetadataRouteTree,
   createRootRouteTree,
-  getHeadRequestKey,
-} from './cache'
+  createRouteTreeNode,
+} from './route-tree'
+export { createRouteTreeNode }
 import { computeDynamicStaleAt } from './bfcache'
 
 export type NavigationSeed = {
@@ -229,73 +222,6 @@ export function createNavigationSeed(
     renderedSearch: normalizedRenderedSearch,
     dynamicStaleAt: computeDynamicStaleAt(now, dynamicStaleTimeSeconds),
     treeDivergedFromBase: acc.treeDivergedFromBase,
-  }
-}
-
-/**
- * Creates a RouteTree node for a segment, with its identity and cache-key
- * information (vary paths, the normalized segment value, the refresh state)
- * initialized, and the remaining fields set to their defaults. The caller
- * finishes initializing those in place after recursing into the children.
- * Shared by FlightRouterState conversion, transport decoding, and subtree
- * rebasing so their routing identity stays consistent.
- */
-export function createRouteTreeNode<TData>(
-  originalSegment: FlightRouterStateSegment,
-  isRootParam: boolean,
-  requestKey: SegmentRequestKey,
-  parentPartialVaryPath: PartialVaryPath | null,
-  renderedSearch: NormalizedSearch,
-  refreshState: RefreshState | null,
-  acc: RouteTreeAccumulator
-): RouteTree<TData | null> {
-  let segment: FlightRouterStateSegment
-  let partialVaryPath: PartialVaryPath | null
-  let varyPath: VaryPath
-  if (Array.isArray(originalSegment)) {
-    const paramCacheKey = originalSegment[1]
-    const paramName = originalSegment[0]
-    partialVaryPath = appendLayoutVaryPath(
-      parentPartialVaryPath,
-      paramCacheKey,
-      paramName,
-      isRootParam
-    )
-    varyPath = finalizeVaryPath(requestKey, null, partialVaryPath)
-    segment = originalSegment
-  } else {
-    // This segment does not have a param. Inherit the partial vary path of
-    // the parent.
-    partialVaryPath = parentPartialVaryPath
-    if (requestKey.endsWith(PAGE_SEGMENT_KEY)) {
-      // This is a page segment.
-      segment = PAGE_SEGMENT_KEY
-      varyPath = finalizeVaryPath(requestKey, renderedSearch, partialVaryPath)
-      // The head is keyed under the route's own first page and varies on the
-      // same params as that page (see getHeadRequestKey). A page reused from
-      // another URL carries a refresh state and never keys it.
-      if (refreshState === null && acc.metadataVaryPath === null) {
-        acc.metadataVaryPath = finalizeVaryPath(
-          getHeadRequestKey(requestKey),
-          renderedSearch,
-          partialVaryPath
-        )
-      }
-    } else {
-      // This is a layout segment.
-      segment = originalSegment
-      varyPath = finalizeVaryPath(requestKey, null, partialVaryPath)
-    }
-  }
-  return {
-    requestKey,
-    segment,
-    shellVaryPath: getShellSegmentVaryPath(varyPath),
-    refreshState,
-    data: null,
-    varyPath,
-    slots: null,
-    prefetchHints: 0,
   }
 }
 

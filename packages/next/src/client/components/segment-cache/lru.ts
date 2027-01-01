@@ -1,6 +1,5 @@
 import { deleteMapEntry } from './cache-map'
 import type { UnknownMapEntry } from './cache-map'
-import { pingPrefetchScheduler } from './scheduler'
 
 // We use an LRU for memory management. We must update this whenever we add or
 // remove a new cache entry, or when an entry changes size.
@@ -11,6 +10,12 @@ let lruSize = 0
 // on navigator.deviceMemory, or some other heuristic. We should make this
 // customizable via the Next.js config, too.
 const maxLruSize = 50 * 1024 * 1024 // 50 MB
+
+let scheduleCleanup: (() => void) | null = null
+
+export function setLruCleanupScheduler(fn: () => void): void {
+  scheduleCleanup = fn
+}
 
 export function lruPut(node: UnknownMapEntry) {
   if (head === node) {
@@ -26,7 +31,7 @@ export function lruPut(node: UnknownMapEntry) {
     // evict entries immediately; ping the prefetch scheduler so it runs
     // cleanup() once queued tasks and in-progress requests finish.
     if (lruSize > maxLruSize) {
-      pingPrefetchScheduler()
+      scheduleCleanup?.()
     }
   } else {
     // This is a move. Remove from its current position.
@@ -61,7 +66,7 @@ export function updateLruSize(node: UnknownMapEntry, newNodeSize: number) {
     // Update the total LRU size and schedule cleanup if over budget.
     lruSize += diff
     if (lruSize > maxLruSize) {
-      pingPrefetchScheduler()
+      scheduleCleanup?.()
     }
   }
 }
