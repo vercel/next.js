@@ -52,6 +52,27 @@ In development and production, the producer serves the entry at `/_next/static/<
 
 A producer can provide shared packages to the applications that consume its exposes. Shared packages require at least one remote to consume or one module to expose.
 
+### Lazy exposes and cross-origin hosting
+
+The entry loads an exposed module's chunks when a host requests that module. Keep the entry and the rest of the producer's assets deployed together. Chunk URLs resolve from the producer's asset URL, not from the host application, even when `filename` puts the entry in a nested directory. Load the entry as a classic script; the loader uses the executing script URL to locate the producer's assets.
+
+A webpack host can consume the same Next.js remote with `ModuleFederationPlugin`:
+
+```js filename="webpack.config.js"
+const { ModuleFederationPlugin } = require('webpack').container
+
+module.exports = {
+  plugins: [
+    new ModuleFederationPlugin({
+      remotes: {
+        catalog:
+          'catalog@https://catalog.example.com/_next/static/remoteEntry.js',
+      },
+    }),
+  ],
+}
+```
+
 ## Load a remote in the browser
 
 Remote imports are not supported in server-rendered code. Dynamically import the **remote specifier itself** inside browser-only code such as `useEffect`. To render an exposed component, use `next/dynamic` with `ssr: false`. If a local component statically imports a remote, load that local component with the same `next/dynamic` option. Importing a local wrapper in `useEffect` is not an SSR opt-out.
