@@ -107,7 +107,10 @@ use crate::{
         JsValueUrlKind, Modified, ModuleValue, ObjectPart, RequireContextValue, ThreadLocal,
         WellKnownFunctionKind, WellKnownObjectKind,
         builtin::{early_replace_builtin, replace_builtin},
-        graph::{ConditionalKind, Effect, EffectArg, ValueUsage, VarGraph, create_graph},
+        graph::{
+            ConditionalKind, Effect, EffectArg, ExternalReferences, ValueUsage, VarGraph,
+            create_graph,
+        },
         imports::{ImportAnnotations, ImportAttributes, ImportMap},
         linker::link,
         parse_require_context,
@@ -1017,7 +1020,11 @@ async fn analyze_ecmascript_module_internal(
         // it, and every path in the module ends up in one arena.
         analysis.adopt_ast_paths(take(&mut var_graph.ast_paths));
         analysis.code_gens.extend(take(&mut var_graph.code_gens));
-        let effects = take(&mut var_graph.effects);
+        let mut effects = take(&mut var_graph.effects);
+        let external_references = ExternalReferences::new(&var_graph);
+        if !analyze_mode.is_codegen {
+            external_references.prune_conditionals(&mut effects);
+        }
         // How each `require("…")` call's result is used, keyed by call position.
         let require_binding_usage = take(&mut var_graph.require_usage);
         // The module's static CommonJS exports, if any, for scope hoisting.
@@ -1089,6 +1096,13 @@ async fn analyze_ecmascript_module_internal(
                 Action::Effect(effect) => effect,
             };
 
+            // Whether `value` only refers to things inside of this module. Effects on such a value
+            // can be skipped, see `ExternalReferences`.
+            let is_internal_reference = |value: &JsValue<'_>| {
+                !external_references.can_reach(value)
+                    && analysis_state.fun_args_values.lock().is_empty()
+            };
+
             match effect {
                 Effect::Unreachable { start_ast_path } => {
                     debug_assert!(
@@ -1107,6 +1121,10 @@ async fn analyze_ecmascript_module_internal(
                     ast_path: condition_ast_path,
                     span: _,
                 } => {
+                    if !analyze_mode.is_codegen && kind.is_empty() {
+                        continue;
+                    }
+
                     // Don't replace condition with it's truth-y value, if it has side effects
                     // (e.g. function calls)
                     let condition_has_side_effects = condition.has_side_effects();
@@ -1269,6 +1287,12 @@ async fn analyze_ecmascript_module_internal(
                     in_try,
                     new,
                 } => {
+                    if is_internal_reference(&func) {
+                        let (_, argument_effects) = process_effect_args(args);
+                        add_argument_effects(&mut queue_stack, argument_effects);
+                        continue;
+                    }
+
                     let func = analysis_state
                         .link_value(take(&mut *func), eval_context.imports.get_attributes(span))
                         .await?;
@@ -1328,6 +1352,18 @@ async fn analyze_ecmascript_module_internal(
                     in_try,
                     new,
                 } => {
+                    // Array methods are handled for any array, when they are called with a closure.
+                    let may_be_array_method = matches!(&args[..], [EffectArg::Closure(..)])
+                        && matches!(prop.as_str(), None | Some("filter" | "forEach" | "map"));
+                    if !may_be_array_method
+                        && is_internal_reference(&obj)
+                        && is_internal_reference(&prop)
+                    {
+                        let (_, argument_effects) = process_effect_args(args);
+                        add_argument_effects(&mut queue_stack, argument_effects);
+                        continue;
+                    }
+
                     let func = analysis_state
                         .link_value(
                             JsValue::member(
@@ -1466,6 +1502,11 @@ async fn analyze_ecmascript_module_internal(
                     span,
                     usage,
                 } => {
+                    if is_internal_reference(&obj) {
+                        add_effects(&mut queue_stack, BumpVec::from(base_effects));
+                        continue;
+                    }
+
                     let prop = analysis_state
                         .link_value(take(&mut *prop), ImportAttributes::empty_ref())
                         .await?;
@@ -1491,6 +1532,10 @@ async fn analyze_ecmascript_module_internal(
                     target_escapes,
                 } => {
                     // TODO add an inlining codegen here
+
+                    if is_internal_reference(&obj) {
+                        continue;
+                    }
 
                     let prop = analysis_state
                         .link_value(take(&mut *prop), ImportAttributes::empty_ref())
