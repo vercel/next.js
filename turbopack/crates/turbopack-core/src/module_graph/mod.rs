@@ -1214,6 +1214,20 @@ pub struct ModuleGraphSnapshot {
 }
 
 impl ModuleGraphSnapshot {
+    /// The same graph, but skipping the given unused references during traversals.
+    fn with_unused_references_edges(
+        &self,
+        unused_references_edges: ReadRef<UnusedReferenceEdges>,
+    ) -> Self {
+        Self {
+            graphs: self.graphs.clone(),
+            skip_visited_module_children: self.skip_visited_module_children,
+            graph_idx_override: self.graph_idx_override,
+            unused_references_edges: Some(unused_references_edges),
+            entry_ranks: OnceLock::new(),
+        }
+    }
+
     fn get_entry(&self, entry: ResolvedVc<Box<dyn Module>>) -> Result<GraphNodeIndex> {
         if self.graph_idx_override.is_some() {
             debug_assert_eq!(self.graphs.len(), 1,);

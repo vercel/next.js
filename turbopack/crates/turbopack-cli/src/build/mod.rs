@@ -36,7 +36,7 @@ use turbopack_core::{
     module::Module,
     module_graph::{
         GraphEntries, ModuleGraph, ModuleGraphOptions, SingleModuleGraph,
-        binding_usage_info::compute_binding_usage_info,
+        binding_usage_info::{compute_binding_usage_info, drop_unused_module_data},
         chunk_group_info::{ChunkGroupEntry, ChunkGroupKey, EntryHeuristics},
     },
     output::{OutputAsset, OutputAssets, OutputAssetsWithReferenced},
@@ -438,11 +438,8 @@ async fn build_assets(
         },
     );
     let mut module_graph = ModuleGraph::from_graphs(vec![single_graph], None);
-    let binding_usage = compute_binding_usage_info(
-        module_graph,
-        /* remove_unused_imports */ true,
-        /* drop_unused_module_data */ true,
-    );
+    let binding_usage =
+        compute_binding_usage_info(module_graph, /* remove_unused_imports */ true);
     let unused_references = binding_usage
         .connect()
         .unused_references()
@@ -450,6 +447,8 @@ async fn build_assets(
         .await?;
     module_graph = ModuleGraph::from_graphs(vec![single_graph], Some(binding_usage));
     let module_graph = module_graph.connect();
+    // Not awaited, as nothing depends on it.
+    let _ = drop_unused_module_data(*binding_usage.connect().to_resolved().await?);
     let module_id_strategy = get_global_module_id_strategy(module_graph)
         .to_resolved()
         .await?;

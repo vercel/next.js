@@ -7,9 +7,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use tracing::Instrument;
 use turbo_frozenmap::FrozenMap;
 use turbo_rcstr::RcStr;
-use turbo_tasks::{
-    JoinIterExt, NonLocalValue, OperationVc, ReadRef, ResolvedVc, TryJoinIterExt, Vc,
-};
+use turbo_tasks::{NonLocalValue, OperationVc, ReadRef, ResolvedVc, TryJoinIterExt, Vc};
 
 use crate::{
     chunk::chunking_context::UnusedReferences,
@@ -67,7 +65,7 @@ pub struct CapturableExportsMap(
 );
 
 #[turbo_tasks::value]
-#[derive(Clone, Default, Debug)]
+#[derive(Clone, Debug)]
 pub struct BindingUsageInfo {
     unused_references: ResolvedVc<UnusedReferences>,
     unused_references_edges: ResolvedVc<UnusedReferenceEdges>,
@@ -75,7 +73,9 @@ pub struct BindingUsageInfo {
     used_exports: ResolvedVc<UsedExportsMap>,
     export_circuit_breakers: ResolvedVc<ExportCircuitBreakers>,
     partial_namespace_modules: ResolvedVc<PartialNamespaceModules>,
-    capturable_exports: ResolvedVc<CapturableExportsMap>,
+
+    /// The graph this was computed for, which still contains the unused references.
+    graph: ResolvedVc<ModuleGraph>,
 }
 
 /// Where each used reference leads. `None` when a reference leads to more than one module.
@@ -95,7 +95,7 @@ enum Resolution {
 
 /// Follows exports through re-exports to the binding that declares them, across the whole graph.
 ///
-/// This runs inside [`compute_binding_usage_info`] as plain code rather than as turbo tasks, so a
+/// This runs inside [`compute_capturable_exports`] as plain code rather than as turbo tasks, so a
 /// cycle of re-exports is caught here rather than becoming a cycle between tasks.
 struct ExportResolver<'a> {
     export_bindings: &'a FxHashMap<ResolvedVc<Box<dyn Module>>, ReadRef<ExportBindings>>,
@@ -248,7 +248,7 @@ impl BindingUsageInfo {
         let namespace_object_may_escape =
             self.partial_namespace_modules.contains_key(&module).await?;
         let capturable_exports = self
-            .capturable_exports
+            .capturable_exports()
             .get(&module)
             .await?
             .map(|exports| (*exports).clone())
@@ -260,6 +260,15 @@ impl BindingUsageInfo {
             capturable_exports: ResolvedVc::cell(capturable_exports),
         }
         .cell())
+    }
+
+    /// See [`compute_capturable_exports`].
+    fn capturable_exports(&self) -> Vc<CapturableExportsMap> {
+        compute_capturable_exports(
+            *self.graph,
+            *self.used_exports,
+            *self.unused_references_edges,
+        )
     }
 }
 
@@ -278,15 +287,13 @@ impl BindingUsageInfo {
 
 /// Computes which exports and references of the modules in `graph` are used.
 ///
-/// With `drop_unused_module_data`, modules that are not reachable via used references (i.e. that
-/// remove_unused_imports removes) are hinted to drop data they only retain for code generation, see
-/// [`Module::drop_code_gen_data_hint`]. Only enable this when this graph decides which modules
-/// are code generated, otherwise the data might be needed again and has to be recomputed.
+/// Everything that needs the graph without its unused references waits for this, so it should only
+/// compute what is needed for that. Data that is only needed for code generation belongs in a
+/// separate task, see [`compute_capturable_exports`].
 #[turbo_tasks::function(operation)]
 pub async fn compute_binding_usage_info(
     graph: OperationVc<ModuleGraph>,
     remove_unused_imports: bool,
-    drop_unused_module_data: bool,
 ) -> Result<Vc<BindingUsageInfo>> {
     let span_outer = tracing::info_span!(
         "compute binding usage info",
@@ -308,8 +315,6 @@ pub async fn compute_binding_usage_info(
         let mut unused_references_edges = FxHashSet::default();
         let mut unused_references =
             FxHashMap::<_, FxHashSet<ResolvedVc<Box<dyn Module>>>>::default();
-        // Recorded as the traversal goes, so re-exports can be followed below.
-        let mut reference_targets = ReferenceTargets::default();
 
         let graph = graph.connect();
         let graph_ref = graph.await?;
@@ -456,17 +461,6 @@ pub async fn compute_binding_usage_info(
                     }
                 }
 
-                match reference_targets.entry(ref_data.reference) {
-                    Entry::Vacant(entry) => {
-                        entry.insert(Some(target));
-                    }
-                    Entry::Occupied(mut entry) => {
-                        if *entry.get() != Some(target) {
-                            entry.insert(None);
-                        }
-                    }
-                }
-
                 let is_first_visit = !used_exports.contains_key(&target);
                 let changed = match &ref_data.binding_usage.export {
                     ExportUsage::Passthrough {
@@ -564,60 +558,6 @@ pub async fn compute_binding_usage_info(
         span.record("visit_count", visit_count);
         span.record("unused_reference_count", unused_references.len());
 
-        if drop_unused_module_data {
-            // The traversal visits every module that is reachable via used references (and sets
-            // its usage), so the remaining ones are unused.
-            graph_ref
-                .iter_nodes()
-                .filter(|module| !used_exports.contains_key(module))
-                .map(async |module| {
-                    module
-                        .into_trait_ref()
-                        .await?
-                        .drop_code_gen_data_hint()
-                        .await
-                })
-                .try_join()
-                .await?;
-        }
-
-        let export_bindings = used_exports
-            .iter()
-            .filter(|(_, usage)| !matches!(usage, ModuleExportUsageInfo::Evaluation))
-            .map(async |(module, _)| Ok((*module, module.export_bindings().await?)))
-            .join()
-            .await
-            .into_iter()
-            .collect::<Result<FxHashMap<_, _>>>()?;
-        let capturable_exports = {
-            let mut resolver = ExportResolver {
-                export_bindings: &export_bindings,
-                reference_targets: &reference_targets,
-                resolved: FxHashMap::default(),
-            };
-            used_exports
-                .iter()
-                .filter_map(|(module, usage)| {
-                    let names = match usage {
-                        ModuleExportUsageInfo::Evaluation => return None,
-                        ModuleExportUsageInfo::Exports(names) => names.iter().cloned().collect(),
-                        ModuleExportUsageInfo::All => resolver.exported_names(*module),
-                    };
-                    let capturable = names
-                        .into_iter()
-                        .filter_map(|name| {
-                            let Resolution::Capturable(export) = resolver.resolve(*module, &name)
-                            else {
-                                return None;
-                            };
-                            Some((name, export))
-                        })
-                        .collect::<Vec<_>>();
-                    (!capturable.is_empty()).then(|| (*module, FrozenMap::from(capturable)))
-                })
-                .collect::<FxHashMap<_, _>>()
-        };
-
         #[cfg(debug_assertions)]
         {
             use std::sync::LazyLock;
@@ -659,18 +599,121 @@ pub async fn compute_binding_usage_info(
             }
         }
 
+        let graph = graph.to_resolved().await?;
         Ok(BindingUsageInfo {
             unused_references: ResolvedVc::cell(unused_references),
             unused_references_edges: ResolvedVc::cell(unused_references_edges),
             used_exports: ResolvedVc::cell(used_exports),
             export_circuit_breakers: ResolvedVc::cell(export_circuit_breakers),
             partial_namespace_modules: ResolvedVc::cell(partial_namespace_modules),
-            capturable_exports: ResolvedVc::cell(capturable_exports),
+            graph,
         }
         .cell())
     }
     .instrument(span_outer)
     .await
+}
+
+/// Hints modules that are not reachable via used references (i.e. that removing unused imports
+/// removes) to drop data they only retain for code generation, see
+/// [`Module::drop_code_gen_data_hint`]. Only use this when the graph decides which modules are code
+/// generated, otherwise the data might be needed again and has to be recomputed.
+///
+/// Nothing depends on this, so call it without awaiting it. Don't call it from a task that is read
+/// with strong consistency while building the graph, as that read would wait for it.
+#[turbo_tasks::function]
+pub async fn drop_unused_module_data(
+    binding_usage_info: ResolvedVc<BindingUsageInfo>,
+) -> Result<()> {
+    let binding_usage_info = binding_usage_info.await?;
+    let graph = binding_usage_info.graph.await?;
+    // The usage is set for every module that is reachable via used references.
+    let used_exports = binding_usage_info.used_exports.await?;
+    graph
+        .iter_nodes()
+        .filter(|module| !used_exports.contains_key(module))
+        .map(async |module| {
+            module
+                .into_trait_ref()
+                .await?
+                .drop_code_gen_data_hint()
+                .await
+        })
+        .try_join()
+        .await?;
+    Ok(())
+}
+
+/// Finds the used exports whose value can be captured, by following re-exports across the whole
+/// graph.
+///
+/// This is separate from [`compute_binding_usage_info`], as it's only needed for code generation
+/// and reads every used module.
+#[turbo_tasks::function]
+async fn compute_capturable_exports(
+    graph: ResolvedVc<ModuleGraph>,
+    used_exports: ResolvedVc<UsedExportsMap>,
+    unused_references_edges: ResolvedVc<UnusedReferenceEdges>,
+) -> Result<Vc<CapturableExportsMap>> {
+    let used_exports = used_exports.await?;
+
+    let mut reference_targets = ReferenceTargets::default();
+    graph
+        .await?
+        .with_unused_references_edges(unused_references_edges.await?)
+        .traverse_edges_unordered(|parent, target| {
+            if let Some((_, ref_data)) = parent {
+                match reference_targets.entry(ref_data.reference) {
+                    Entry::Vacant(entry) => {
+                        entry.insert(Some(target));
+                    }
+                    Entry::Occupied(mut entry) => {
+                        if *entry.get() != Some(target) {
+                            entry.insert(None);
+                        }
+                    }
+                }
+            }
+            Ok(())
+        })?;
+
+    let export_bindings = used_exports
+        .iter()
+        .filter(|(_, usage)| !matches!(usage, ModuleExportUsageInfo::Evaluation))
+        .map(async |(module, _)| Ok((*module, module.export_bindings().await?)))
+        .try_join()
+        .await?
+        .into_iter()
+        .collect::<FxHashMap<_, _>>();
+
+    let mut resolver = ExportResolver {
+        export_bindings: &export_bindings,
+        reference_targets: &reference_targets,
+        resolved: FxHashMap::default(),
+    };
+    Ok(Vc::cell(
+        used_exports
+            .iter()
+            .filter_map(|(module, usage)| {
+                let names = match usage {
+                    ModuleExportUsageInfo::Evaluation => return None,
+                    ModuleExportUsageInfo::Exports(names) => names.iter().cloned().collect(),
+                    ModuleExportUsageInfo::All => resolver.exported_names(*module),
+                };
+                let capturable = names
+                    .into_iter()
+                    .filter_map(|name| {
+                        let Resolution::Capturable(export) = resolver.resolve(*module, &name)
+                        else {
+                            return None;
+                        };
+                        Some((name, export))
+                    })
+                    .collect::<Vec<_>>();
+                (!capturable.is_empty()).then(|| (*module, FrozenMap::from(capturable)))
+            })
+            .collect(),
+    ))
 }
 
 #[turbo_tasks::value]
@@ -961,11 +1004,10 @@ mod graph_tests {
             },
         );
         let graph = ModuleGraph::from_graphs(vec![single_graph], None);
-        let binding_usage = compute_binding_usage_info(
-            graph, /* remove_unused_imports */ false, /* drop_unused_module_data */ false,
-        )
-        .connect()
-        .await?;
+        let binding_usage =
+            compute_binding_usage_info(graph, /* remove_unused_imports */ false)
+                .connect()
+                .await?;
 
         let escapes = names
             .iter()
