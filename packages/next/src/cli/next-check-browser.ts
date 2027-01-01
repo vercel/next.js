@@ -381,8 +381,14 @@ export function launchBrowser(executable: string) {
           /**
            * Waits until the page has stopped changing. `false` when it had not
            * after `timeout`, such as a page that polls or shows a clock.
+           *
+           * A page that waits for slow data is as quiet as one that is done.
+           * `waits` is an expression that is true in the page while it does.
            */
-          async settled(timeout = SETTLE_TIMEOUT_MS): Promise<boolean> {
+          async settled(
+            timeout = SETTLE_TIMEOUT_MS,
+            waits = 'false'
+          ): Promise<boolean> {
             // Quiet from now on: what was just done, such as a release, has
             // not reached the network yet.
             lastRequest = Date.now()
@@ -397,9 +403,13 @@ export function launchBrowser(executable: string) {
               }
               // A document that is being replaced has no context to run in.
               const quiet = await evaluate<number>(
-                `document.readyState === 'complete' ? performance.now() - (window.__nextCheckChanged ?? 0) : 0`
+                `${waits} ? -1 : document.readyState === 'complete' ? performance.now() - (window.__nextCheckChanged ?? 0) : 0`
               ).catch(() => 0)
               if (quiet >= QUIET_MS) return true
+              if (quiet < 0) {
+                looks = 0
+                continue
+              }
               // Nothing more arrives, and the page still changes: an animation
               // or a counter, which waiting does not end.
               if (++looks >= RESTLESS_LOOKS) return false

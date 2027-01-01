@@ -64,3 +64,17 @@ export function recordRouteRendering(
 export function forgetRouteRendering(pathname: string): void {
   getRouteRenderings().delete(pathname)
 }
+
+const COOKIE_READS_KEY = Symbol.for('next.mcp.cookieReads')
+const _reads = globalThis as typeof globalThis & {
+  [COOKIE_READS_KEY]?: Map<string, number>
+}
+
+/** When each route last called `cookies()`. */
+export function getCookieReads(): Map<string, number> {
+  return (_reads[COOKIE_READS_KEY] ??= new Map())
+}
+
+export function recordCookieRead(route: string): void {
+  getCookieReads().set(route, Date.now())
+}
