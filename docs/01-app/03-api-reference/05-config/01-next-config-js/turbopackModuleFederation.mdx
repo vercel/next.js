@@ -9,7 +9,7 @@ related:
 
 {/* This page is shared by the App and Pages Routers. */}
 
-Use `experimental.turbopackModuleFederation` to load modules from an independently built application in the browser. The Next.js application is the **host**. The other application publishes a **remote**: a webpack-compatible container that serves exposed modules. This option does not publish a container from the Next.js application.
+Use `experimental.turbopackModuleFederation` to load modules from an independently built application in the browser. The application that loads modules is the **host**. The application that publishes modules is a **remote**. It serves exposed modules through a container. With Turbopack, a Next.js application can be a host, a remote, or both.
 
 ## Configure a host
 
@@ -28,6 +28,29 @@ module.exports = {
 ```
 
 The `remotes` key (`catalog` in this example) prefixes imports such as `import('catalog/Product')`. In a `globalName@url` value, the classic script at `url` must publish its container on the named global. Use a list of candidates to specify fallback URLs in order, or `{ external, shareScope }` to configure a remote's share scope. You can also supply `remotes` as an array of strings or objects. ESM and other non-script remote transports are not supported.
+
+## Publish a remote from Next.js
+
+Publishing a container requires an App Router directory (`app` or `src/app`). A Pages Router-only application can still consume remotes. Set a container `name` and map each public module name to at least one source request with `exposes`. Expose browser-compatible modules; server-only code cannot run in a host's browser.
+
+```js filename="next.config.js"
+/** @type {import('next').NextConfig} */
+module.exports = {
+  experimental: {
+    turbopackModuleFederation: {
+      name: 'catalog',
+      filename: 'remoteEntry.js',
+      exposes: {
+        './Product': './components/product.js',
+      },
+    },
+  },
+}
+```
+
+In development and production, the producer serves the entry at `/_next/static/<filename>`. If you omit `filename`, it defaults to `<name>.js`. Set the host's remote to `catalog@https://catalog.example.com/_next/static/remoteEntry.js`, then import `catalog/Product` using the browser-only pattern below.
+
+A producer can provide shared packages to the applications that consume its exposes. Shared packages require at least one remote to consume or one module to expose.
 
 ## Load a remote in the browser
 
@@ -71,7 +94,7 @@ Use `shared` to offer local dependencies to compatible remotes. Each entry suppo
 
 For example, `shared: { react: '^19.0.0' }` offers the resolved `react` package. The range does not enforce a version on the host. The consuming remote applies its own version requirements. Host-side shared dependency consumption and options such as `requiredVersion`, `singleton`, and `strictVersion` are not supported by this configuration.
 
-With `eager: true`, a provider that evaluates synchronously can supply a synchronous factory to a remote. Use `eager: false` (the default) if the provider uses top-level `await` or depends on a module that does. A shared configuration requires at least one remote.
+With `eager: true`, a provider that evaluates synchronously can supply a synchronous factory to a remote. Use `eager: false` (the default) if the provider uses top-level `await` or depends on a module that does.
 
 ### Share React with a webpack remote
 

@@ -96,13 +96,7 @@ async fn provider_registrations(
             None => infer_provider_version(project_path, import.clone(), resolve_options).await?,
         };
         let key = StringifyJs(&shared.share_key);
-        let request = provider_factory_request(init_namespace, index);
-        let request = StringifyJs(&request);
-        let getter = if shared.eager {
-            format!("() => requireEagerProvider(require({request}), {key})")
-        } else {
-            format!("() => import({request}).then((wrapper) => wrapper.default)")
-        };
+        let getter = provider_getter(shared, init_namespace, index);
         registrations.push(formatdoc!(
             "(scope[{key}] ||= Object.create(null))[{version}] ||= {{
                 get: {getter},
@@ -117,7 +111,7 @@ async fn provider_registrations(
     Ok(registrations.join("\n"))
 }
 
-fn remote_init_namespace(config: &ModuleFederationConfig) -> String {
+pub(super) fn remote_init_namespace(config: &ModuleFederationConfig) -> String {
     // Avoid taking over the exact or wildcard alias of a configured remote.
     let mut namespace = "__turbopack_module_federation_remote_init__".to_string();
     let first_segments = config
@@ -146,14 +140,29 @@ fn provider_factory_request(namespace: &str, index: usize) -> RcStr {
     format!("{namespace}/provider/{index}").into()
 }
 
-/// Adds configured remote scopes to a Turbopack import map.
+pub(super) fn provider_getter(
+    shared: &ModuleFederationShared,
+    namespace: &str,
+    index: usize,
+) -> String {
+    let request = provider_factory_request(namespace, index);
+    let request = StringifyJs(&request);
+    let key = StringifyJs(&shared.share_key);
+    if shared.eager {
+        format!("() => requireEagerProvider(require({request}), {key})")
+    } else {
+        format!("() => import({request}).then((wrapper) => wrapper.default)")
+    }
+}
+
+/// Adds configured remote scopes and private provider factories to a Turbopack import map.
 pub async fn apply_module_federation_import_map(
     import_map: &mut ImportMap,
     project_path: FileSystemPath,
     config: &ModuleFederationConfig,
     provider_resolve_options: ResolvedVc<ResolveOptions>,
 ) -> Result<()> {
-    if config.remotes.is_empty() {
+    if config.remotes.is_empty() && (config.exposes.is_empty() || config.shared.is_empty()) {
         return Ok(());
     }
     let host_name = config.name.clone().unwrap_or_else(|| "host".into());

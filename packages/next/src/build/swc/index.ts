@@ -514,6 +514,7 @@ function bindingToApi(
     routes: NapiRoute[]
     middleware?: NapiMiddleware
     instrumentation?: NapiInstrumentation
+    moduleFederation?: NapiEndpoint
     pagesDocumentEndpoint: NapiEndpoint
     pagesAppEndpoint: NapiEndpoint
     pagesErrorEndpoint: NapiEndpoint
@@ -1319,6 +1320,9 @@ function bindingToApi(
         routes,
         middleware,
         instrumentation,
+        moduleFederation: entrypoints.value.moduleFederation
+          ? new EndpointImpl(entrypoints.value.moduleFederation)
+          : undefined,
         pagesDocumentEndpoint: new EndpointImpl(
           entrypoints.value.pagesDocumentEndpoint
         ),

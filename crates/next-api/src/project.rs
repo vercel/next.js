@@ -31,7 +31,7 @@ use next_core::{
     },
     next_config::{
         DIST_PROFILES_DIR_NAME, ModuleIds as ModuleIdStrategyConfig, NextConfig, OutputType,
-        TurbopackPluginRuntimeStrategy,
+        TurbopackPluginRuntimeStrategy, emit_invalid_module_federation_config,
     },
     next_edge::context::EdgeChunkingContextOptions,
     next_server::{
@@ -134,6 +134,7 @@ use crate::{
     entrypoints::Entrypoints,
     instrumentation::InstrumentationEndpoint,
     middleware::MiddlewareEndpoint,
+    module_federation::ModuleFederationEndpoint,
     next_server_nft::{pages_renderer_modules, require_hook_modules},
     pages::PagesProject,
     path_utils::convention_file_base_name,
@@ -1715,6 +1716,13 @@ impl Project {
             ));
         }
 
+        if let Some(module_federation) = entrypoints.module_federation {
+            endpoint_groups.push((
+                EndpointGroupKey::ModuleFederation,
+                EndpointGroup::from(module_federation),
+            ));
+        }
+
         for (key, route) in entrypoints.routes.iter() {
             match route {
                 Route::Page {
@@ -2568,10 +2576,37 @@ impl Project {
             None
         };
 
+        let module_federation = {
+            let next_config = self.next_config();
+            let project_path = self.project_path().owned().await?;
+            let config = next_config
+                .turbopack_module_federation(project_path.clone())
+                .await?;
+            if config.exposes.is_empty() {
+                None
+            } else if let Some(app_project) = *app_project.await? {
+                Some(ResolvedVc::upcast(
+                    ModuleFederationEndpoint::new(self, *app_project)
+                        .to_resolved()
+                        .await?,
+                ))
+            } else {
+                emit_invalid_module_federation_config(
+                    next_config.config_file_path(project_path).owned().await?,
+                    rcstr!(
+                        "Module Federation exposes require an App Router directory (app or \
+                         src/app)"
+                    ),
+                );
+                None
+            }
+        };
+
         Ok(Entrypoints {
             routes: routes.into(),
             middleware,
             instrumentation,
+            module_federation,
             pages_document_endpoint,
             pages_app_endpoint,
             pages_error_endpoint,
