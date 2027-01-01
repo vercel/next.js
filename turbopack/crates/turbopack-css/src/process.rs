@@ -10,7 +10,7 @@ use lightningcss::{
     stylesheet::{
         MinifyOptions, ParserFlags, ParserOptions, PrinterOptions, StyleSheet, ToCssResult,
     },
-    targets::{BrowserslistConfig, Features, Targets},
+    targets::{Browsers, Features, Targets},
     traits::ToCss,
     values::url::Url,
     visit_types,
@@ -61,6 +61,64 @@ struct LightningCssTargets(
     pub Targets,
 );
 
+/// Resolves a comma-separated browserslist query into LightningCSS browser
+/// targets using the workspace `browserslist-rs` crate (matching
+/// `lightningcss::targets::Browsers::from_browserslist_with_config`).
+fn browsers_from_browserslist(query: &str) -> Result<Option<Browsers>> {
+    let distribs = browserslist::resolve(
+        query.split(','),
+        &browserslist::Opts {
+            ignore_unknown_versions: true,
+            ..Default::default()
+        },
+    )?;
+
+    let mut browsers = Browsers::default();
+    let mut has_any = false;
+    for distrib in distribs {
+        macro_rules! browser {
+            ($browser:ident) => {{
+                if let Some(v) = parse_browserslist_version(distrib.version()) {
+                    if browsers.$browser.is_none_or(|cur| v < cur) {
+                        browsers.$browser = Some(v);
+                        has_any = true;
+                    }
+                }
+            }};
+        }
+
+        match distrib.name() {
+            "android" => browser!(android),
+            "chrome" | "and_chr" => browser!(chrome),
+            "edge" => browser!(edge),
+            "firefox" | "and_ff" => browser!(firefox),
+            "ie" => browser!(ie),
+            "ios_saf" => browser!(ios_saf),
+            "opera" | "op_mob" => browser!(opera),
+            "safari" => browser!(safari),
+            "samsung" => browser!(samsung),
+            _ => {}
+        }
+    }
+
+    Ok(has_any.then_some(browsers))
+}
+
+fn parse_browserslist_version(version: &str) -> Option<u32> {
+    let version = version.split('-').next()?;
+    let mut parts = version.split('.');
+    let major = parts.next()?.parse::<u32>().ok()?;
+    let minor = parts
+        .next()
+        .and_then(|v| v.parse::<u32>().ok())
+        .unwrap_or(0);
+    let patch = parts
+        .next()
+        .and_then(|v| v.parse::<u32>().ok())
+        .unwrap_or(0);
+    Some(((major & 0xff) << 16) | ((minor & 0xff) << 8) | (patch & 0xff))
+}
+
 /// Returns the LightningCSS targets for the given browserslist query.
 ///
 /// `extra_include` / `extra_exclude` are raw `Features` bitmasks from user
@@ -75,14 +133,7 @@ async fn get_lightningcss_browser_targets(
     match environment {
         Some(environment) => {
             let browserslist_query = environment.browserslist_query().owned().await?;
-            let browserslist_browsers =
-                lightningcss::targets::Browsers::from_browserslist_with_config(
-                    browserslist_query.split(','),
-                    BrowserslistConfig {
-                        ignore_unknown_versions: true,
-                        ..Default::default()
-                    },
-                )?;
+            let browserslist_browsers = browsers_from_browserslist(&browserslist_query)?;
 
             let mut include = Features::MediaRangeSyntax;
             if handle_nesting {
@@ -881,7 +932,10 @@ mod tests {
         visitor::Visit,
     };
 
-    use super::{CssError, CssValidator, source_pos_for_loc, strip_bom};
+    use super::{
+        CssError, CssValidator, browsers_from_browserslist, parse_browserslist_version,
+        source_pos_for_loc, strip_bom,
+    };
 
     fn lint_lightningcss(code: &str) -> Vec<CssError> {
         let mut ss = StyleSheet::parse(
@@ -1084,5 +1138,38 @@ mod tests {
             source_pos_for_loc(&later_line, true).column,
             source_pos_for_loc(&later_line, false).column,
         );
+    }
+
+    #[test]
+    fn browsers_from_browserslist_maps_versions_ranges_and_aliases() {
+        assert_eq!(
+            parse_browserslist_version("15.2-15.3"),
+            Some((15 << 16) | (2 << 8))
+        );
+        assert_eq!(
+            parse_browserslist_version("120.1.3"),
+            Some((120 << 16) | (1 << 8) | 3)
+        );
+        assert_eq!(parse_browserslist_version("TP"), None);
+
+        // Empty query produces None (same as LightningCSS's Browsers::from_browserslist).
+        assert_eq!(browsers_from_browserslist("").unwrap(), None);
+
+        // Selects minimum version across matching entries and ignores unknown versions.
+        let targets =
+            browsers_from_browserslist("chrome 110, chrome 120, safari 15.2, chrome 999999")
+                .unwrap()
+                .expect("expected resolved browsers");
+        assert_eq!(targets.chrome, Some(110 << 16));
+        assert_eq!(targets.safari, Some((15 << 16) | (2 << 8)));
+        assert_eq!(targets.firefox, None);
+
+        // Mobile browser aliases map onto their corresponding LightningCSS fields.
+        let mobile = browsers_from_browserslist("last 1 and_chr version, last 1 and_ff version")
+            .unwrap()
+            .expect("expected resolved mobile browsers");
+        assert!(mobile.chrome.is_some());
+        assert!(mobile.firefox.is_some());
+        assert_eq!(mobile.safari, None);
     }
 }
