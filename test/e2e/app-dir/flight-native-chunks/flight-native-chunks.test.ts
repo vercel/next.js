@@ -35,4 +35,9 @@ describe('Flight native chunks', () => {
     const logs = await browser.log()
     expect(logs.filter((log) => log.source === 'error')).toEqual([])
   })
+
+  it('renders an empty Uint8Array alongside a long Flight row during SSR', async () => {
+    const $ = await next.render$('/empty-binary')
+    expect($('#empty-binary-result').text()).toBe('0 bytes, 40 entries')
+  })
 })
