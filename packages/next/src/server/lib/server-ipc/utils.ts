@@ -14,6 +14,9 @@ export const actionsForbiddenHeaders = [
   ...ipcForbiddenHeaders,
   'content-length',
   'set-cookie',
+  'cache-control',
+  'cdn-cache-control',
+  'surrogate-control',
 ]
 
 export const filterReqHeaders = (
