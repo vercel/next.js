@@ -9,8 +9,7 @@ if (!process.env.NEXT_PRIVATE_START_TIME) {
 
 import '../server/lib/cpu-profile'
 import { saveCpuProfile } from '../server/lib/cpu-profile'
-import { startServer } from '../server/lib/start-server'
-import { isSwitchyardEnabled, startSwitchyard } from '../server/lib/switchyard'
+import { isSwitchyardEnabled } from '../server/lib/switchyard-env'
 import {
   getParsedDebugAddress,
   formatDebugAddress,
@@ -87,8 +86,11 @@ const nextStart = async (options: NextStartOptions, directory?: string) => {
 
   const start =
     options.experimentalNewServer || isSwitchyardEnabled()
-      ? startSwitchyard
-      : startServer
+      ? (await import('../server/lib/switchyard.js')).startSwitchyard
+      : process.env.NODE_ENV === 'production'
+        ? (await import('next/dist/compiled/next-start/start-server.js'))
+            .default.startServer
+        : (await import('../server/lib/start-server.js')).startServer
   await start({
     dir,
     isDev: false,
