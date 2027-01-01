@@ -1,6 +1,7 @@
 'use client'
 
-import React, { startTransition, type JSX } from 'react'
+import type React from 'react'
+import { Component, startTransition, type JSX } from 'react'
 import { useUntrackedPathname } from './navigation-untracked'
 import { isNextRouterError } from './is-next-router-error'
 import { handleHardNavError } from './nav-failure-handler'
@@ -39,7 +40,7 @@ interface ErrorBoundaryHandlerState {
   previousPathname: string | null
 }
 
-export class ErrorBoundaryHandler extends React.Component<
+export class ErrorBoundaryHandler extends Component<
   ErrorBoundaryHandlerProps,
   ErrorBoundaryHandlerState
 > {

@@ -691,18 +691,13 @@ function createNS(raw) {
         return Object.create(null);
     }
 }
-// Initialized only by the federation-enabled browser runtime. Keep provenance
-// out of the namespace itself so normal import() results are unchanged.
-var federationCommonJsValues;
 function esmImport(id) {
     var module = getOrInstantiateModuleFromParent(id, this.m);
     // any ES module has to have `module.namespaceObject` defined.
     if (module.namespaceObject) return module.namespaceObject;
     // only ESM can be an async module, so we don't need to worry about exports being a promise here.
     var raw = module.exports;
-    var namespace = interopEsm(raw, createNS(raw), raw && raw.__esModule);
-    federationCommonJsValues === null || federationCommonJsValues === void 0 ? void 0 : federationCommonJsValues.set(namespace, raw);
-    return module.namespaceObject = namespace;
+    return module.namespaceObject = interopEsm(raw, createNS(raw), raw && raw.__esModule);
 }
 contextPrototype.i = esmImport;
 function asyncLoader(moduleId) {
@@ -2062,10 +2057,8 @@ var BACKEND;
     /**
    * Handles a failed chunk load: retries the load once after a short delay.
    */ function onChunkLoadError(sourceType, chunkUrl, resolver, error, reload) {
-        if (resolver.registered || chunkResolvers.get(chunkUrl) !== resolver) {
-            return;
-        }
-        if (!isRetryableChunkLoadError(error) || resolver.retryAttempts >= CHUNK_LOAD_RETRY_MAX_ATTEMPTS) {
+        if (resolver.registered) return;
+        if (chunkResolvers.get(chunkUrl) !== resolver || !isRetryableChunkLoadError(error) || resolver.retryAttempts >= CHUNK_LOAD_RETRY_MAX_ATTEMPTS) {
             rejectChunkResolver(chunkUrl, resolver, error);
             return;
         }

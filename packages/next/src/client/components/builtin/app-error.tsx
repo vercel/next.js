@@ -1,4 +1,3 @@
-import React from 'react'
 import { errorStyles, errorThemeCss, WarningIcon } from './error-styles'
 
 // This is the static 500.html page for App Router apps.

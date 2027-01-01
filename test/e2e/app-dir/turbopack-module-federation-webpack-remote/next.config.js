@@ -20,6 +20,7 @@ const nextConfig = {
         },
       ],
       shared: [
+        'react',
         { 'shared-value': '^1.0.0' },
         'alias-share',
         'federation-shared-class',

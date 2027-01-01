@@ -290,7 +290,7 @@ fn next_owned_ignores(
 ) -> Vec<RcStr> {
     let mut globs = vec![
         rcstr!("**/node_modules/react{,-dom,-server-dom-turbopack}/**/*.development.js"),
-        rcstr!("**/*.d.ts"),
+        rcstr!("**/*.d.{ts,cts,mts}"),
         rcstr!("**/*.map"),
         rcstr!("**/next/dist/pages/**/*"),
         rcstr!("**/next/dist/compiled/next-server/**/*.dev.js"),

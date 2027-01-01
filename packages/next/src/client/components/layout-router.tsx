@@ -12,18 +12,20 @@ import type {
 import type { ErrorComponent } from './error-boundary'
 import type { ScrollHandlerRef } from './router-reducer/router-reducer-types'
 
-import React, {
+import type React from 'react'
+import {
   Activity,
-  Fragment,
   useContext,
   use,
   Suspense,
   useDeferredValue,
   useLayoutEffect,
+  useRef,
   type FragmentInstance,
   type JSX,
   type ActivityProps,
 } from 'react'
+import { Fragment } from 'react/jsx-runtime'
 import {
   LayoutRouterContext,
   GlobalLayoutRouterContext,
@@ -182,7 +184,7 @@ interface ScrollHandlerProps {
  * Does not focus the first host descendant.
  */
 function InnerScrollHandler(props: ScrollHandlerProps) {
-  const childrenRef = React.useRef<FragmentInstance>(null)
+  const childrenRef = useRef<FragmentInstance>(null)
 
   useLayoutEffect(
     () => {
