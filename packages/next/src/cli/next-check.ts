@@ -307,14 +307,6 @@ export async function nextCheck(
           (process.platform === 'win32'
             ? `"${directory}"`
             : shellArg(directory)),
-        ...(options.width ?? []).map((width) => `--width ${width}`),
-        options.from && `--from ${shellArg(options.from)}`,
-        // Named without their values: the output of a check is kept in logs.
-        ...(options.cookie ?? []).map(
-          (cookie) =>
-            `--cookie "${cookie.slice(0, cookie.indexOf('='))}=<value>"`
-        ),
-        options.url && `--url ${shellArg(options.url)}`,
         // The rest is about pages, which lint does not open.
         ...(check === 'lint'
           ? []
