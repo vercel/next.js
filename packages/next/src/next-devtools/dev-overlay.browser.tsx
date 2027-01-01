@@ -30,8 +30,6 @@ import {
   ACTION_CACHE_INDICATOR,
   ACTION_INSTANT_NAVS_TOGGLE,
   ACTION_REQUEST_INSIGHTS_SNAPSHOT,
-  isValidRequestInsightsSnapshot,
-  updateRequestInsights,
   ACTION_VULNERABILITY_INSIGHT,
 } from './dev-overlay/shared'
 
@@ -63,8 +61,12 @@ import { EventQueue } from './dev-overlay/event-queue'
 import type {
   RequestInsightDelta,
   RequestInsightWindowDelta,
-  RequestInsightsSnapshot,
 } from './shared/request-insights'
+import {
+  applyRequestInsightsUpdate,
+  isValidRequestInsightsSnapshot,
+  type LiveRequestInsightsSnapshot,
+} from '../shared/lib/request-insights-live'
 
 export interface Dispatcher {
   onBuildOk(): void
@@ -95,10 +97,11 @@ export interface Dispatcher {
   ): void
   instantNavsToggle(): void
   onRequestInsightsSnapshot(
-    snapshot: RequestInsightsSnapshot,
+    snapshot: LiveRequestInsightsSnapshot,
     requireWindow?: boolean
   ): boolean
   onRequestInsightsUpdate(
+    mode: 'legacy' | 'window',
     insight: RequestInsightDelta | RequestInsightWindowDelta
   ): boolean
 }
@@ -208,9 +211,8 @@ function createQueuable<Args extends any[]>(
 
 // Fold HMR updates in socket order, not against React's potentially lagging
 // state. Keep only the latest view if the overlay hasn't mounted yet.
-let requestInsights: RequestInsightsSnapshot['requests'] = []
+let requestInsights: LiveRequestInsightsSnapshot['requests'] = []
 let requestInsightsPublishQueued = false
-let waitingForRequestInsightsSnapshot = false
 
 function publishRequestInsights() {
   if (requestInsightsPublishQueued) return
@@ -340,25 +342,18 @@ export const dispatcher: Dispatcher = {
     dispatch({ type: ACTION_INSTANT_NAVS_TOGGLE })
   }),
   onRequestInsightsSnapshot(snapshot, requireWindow) {
-    if (!isValidRequestInsightsSnapshot(snapshot, requireWindow)) {
-      waitingForRequestInsightsSnapshot = true
-      return false
-    }
-    waitingForRequestInsightsSnapshot = false
+    if (!isValidRequestInsightsSnapshot(snapshot, requireWindow)) return false
     requestInsights = snapshot.requests
     publishRequestInsights()
     return true
   },
-  onRequestInsightsUpdate(insight) {
-    if (waitingForRequestInsightsSnapshot) return false
-    const requests = updateRequestInsights(requestInsights, insight)
-    if (!requests) {
-      waitingForRequestInsightsSnapshot = true
-      return false
+  onRequestInsightsUpdate(mode, insight) {
+    const result = applyRequestInsightsUpdate(requestInsights, mode, insight)
+    if (result.kind === 'applied') {
+      requestInsights = result.requests
+      publishRequestInsights()
     }
-    requestInsights = requests
-    publishRequestInsights()
-    return true
+    return result.kind !== 'gap'
   },
 }
 

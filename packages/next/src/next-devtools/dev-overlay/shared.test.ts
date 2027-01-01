@@ -10,17 +10,42 @@ import {
 } from '../../server/app-render/blocking-route-messages'
 import {
   getInstantErrorRoute,
-  isValidRequestInsightsSnapshot,
   mergeErrorEvent,
   routeTemplateMatchesPath,
-  updateRequestInsights,
 } from './shared'
 import {
+  applyRequestInsightsUpdate,
   createRequestInsightDelta,
+  isValidRequestInsightsSnapshot,
+  type LiveRequestInsight,
+} from '../../shared/lib/request-insights-live'
+import {
   MAX_LIVE_COMPLETED_REQUEST_INSIGHTS,
   type RequestInsight,
+  type RequestInsightDelta,
+  type RequestInsightWindowDelta,
 } from '../shared/request-insights'
 import type { RuntimeErrorEvent } from './container/runtime-error/render-error'
+
+function updateRequestInsights(
+  requests: LiveRequestInsight[],
+  update: RequestInsight | RequestInsightDelta | RequestInsightWindowDelta
+) {
+  const delta =
+    'spanOffset' in update
+      ? update
+      : { ...update, spanOffset: 0, fetchOffset: 0 }
+  const result = applyRequestInsightsUpdate(
+    requests,
+    'spanWindowStart' in delta ? 'window' : 'legacy',
+    delta
+  )
+  return result.kind === 'applied'
+    ? result.requests
+    : result.kind === 'stale'
+      ? requests
+      : null
+}
 
 const STATIC_ROUTE = '/example'
 const DYNAMIC_ROUTE_TEMPLATE = '/posts/[slug]'

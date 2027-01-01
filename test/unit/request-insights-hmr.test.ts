@@ -9,6 +9,7 @@ import {
 } from 'next/dist/server/dev/hot-reloader-types'
 import { isRequestInsightsHmrAllowed } from 'next/dist/server/lib/router-utils/block-cross-site-dev'
 import type { RequestInsightDelta } from 'next/dist/shared/lib/request-insights'
+import { createRequestInsightsConnection } from 'next/dist/client/dev/hot-reloader/app/request-insights-connection'
 
 describe('Request Insights HMR eligibility', () => {
   const hmrPath = '/dev/_next/hmr'
@@ -74,6 +75,27 @@ describe('Request Insights HMR message filtering', () => {
     spans: [],
     fetches: [],
   }
+
+  it('ignores unsolicited and duplicate recovery snapshots', () => {
+    const dispatch = {
+      onRequestInsightsSnapshot: jest.fn(() => true),
+      onRequestInsightsUpdate: jest.fn(() => false),
+    }
+    const request = jest.fn(() => true)
+    const socket = createRequestInsightsConnection(dispatch, request)
+    const snapshot = { requests: [{ ...insight, spanWindowStart: 0 }] }
+    socket.sync(snapshot, true)
+    dispatch.onRequestInsightsSnapshot.mockClear()
+
+    socket.recover(snapshot)
+    expect(dispatch.onRequestInsightsSnapshot).not.toHaveBeenCalled()
+
+    socket.update('legacy', insight)
+    expect(request).toHaveBeenCalledTimes(1)
+    socket.recover(snapshot)
+    socket.recover(snapshot)
+    expect(dispatch.onRequestInsightsSnapshot).toHaveBeenCalledTimes(1)
+  })
 
   it('keeps ordinary SYNC fields and does not mutate the shared snapshot', () => {
     const ordinarySync: SyncMessage = {

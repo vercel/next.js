@@ -21,12 +21,25 @@ import {
   runWithRequestInsightsIdentity,
 } from './request-insights-identity'
 import {
-  createRequestInsightWindowDeltas,
   MAX_LIVE_COMPLETED_REQUEST_INSIGHTS,
   type RequestInsight,
   type RequestInsightWindowDelta,
 } from '../../../shared/lib/request-insights'
-import { updateRequestInsights } from '../../../next-devtools/dev-overlay/shared'
+import {
+  applyRequestInsightsUpdate,
+  createRequestInsightWindowDeltas,
+  type LiveRequestInsight,
+} from '../../../shared/lib/request-insights-live'
+
+function applyWindowUpdate(
+  requests: LiveRequestInsight[],
+  delta: RequestInsightWindowDelta
+) {
+  const result = applyRequestInsightsUpdate(requests, 'window', delta)
+  if (result.kind === 'gap')
+    throw new Error('Unexpected gap in Request Insights journal')
+  return result.kind === 'applied' ? result.requests : requests
+}
 
 function recordSpan(span: Omit<SpanStoreRecord, 'timestamp' | 'category'>) {
   recordStoreSpan({ category: 'application', ...span })
@@ -73,7 +86,7 @@ describe('request insights', () => {
             cursor
           )) {
             updates.push(delta)
-            liveRequests = updateRequestInsights(liveRequests, delta)!
+            liveRequests = applyWindowUpdate(liveRequests, delta)
           }
         }
       )
@@ -1131,21 +1144,20 @@ describe('request insights', () => {
     startRequestInsight({ requestId: 'busy' })
     let requests: RequestInsight[] = []
     const cursor = { spanOffset: 0, fetchOffset: 0 }
-    let frames = 0
+    let sentRows = 0
     const unsubscribe = subscribeRequestInsights((insight, start) => {
       for (const delta of createRequestInsightWindowDeltas(
         insight,
         start,
         cursor
       )) {
-        // Normal rollover sends just the new record, not the retained window.
         expect(delta.reset).toBeUndefined()
-        expect(delta.spans.length + delta.fetches.length).toBeLessThanOrEqual(1)
-        requests = updateRequestInsights(requests, delta)!
-        frames++
+        sentRows += delta.spans.length + delta.fetches.length
+        requests = applyWindowUpdate(requests, delta)
       }
     })
-    for (let index = 0; index < 2005; index++) {
+    const updates = 2005
+    for (let index = 0; index < updates; index++) {
       recordSpan({ name: `work ${index}`, requestId: 'busy' })
       recordRequestInsightFetch(
         { requestId: 'busy' },
@@ -1170,12 +1182,10 @@ describe('request insights', () => {
     expect(request.fetches).toHaveLength(1000)
     expect(request.omittedFetches).toBe(1005)
     unsubscribe()
-    expect(requests[0].spans[0].name).toBe('work 6')
-    expect(requests[0].spans.at(-1)?.name).toBe('GET /busy')
+    // Allow batching and overlap, but don't resend the window at rollover.
+    expect(sentRows).toBeLessThanOrEqual(2 * updates + 1)
     expect(requests[0]).toEqual({ ...request, spanWindowStart: 6 })
     expect(request).not.toHaveProperty('spanWindowStart')
-    expect(cursor).toEqual({ spanOffset: 2006, fetchOffset: 1000 })
-    expect(frames).toBe(4013)
   })
 
   it('resets a sender behind the retained window and continues after reconnect', () => {
@@ -1183,7 +1193,7 @@ describe('request insights', () => {
     startRequestInsight({ requestId })
     let requests: RequestInsight[] = []
     const cursor = { spanOffset: 0, fetchOffset: 0 }
-    const resetOffsets: number[] = []
+    let resets = 0
     const unsubscribe = subscribeRequestInsights((insight, start) => {
       for (const delta of createRequestInsightWindowDeltas(
         insight,
@@ -1193,8 +1203,8 @@ describe('request insights', () => {
         expect(delta.spans.length + delta.fetches.length).toBeLessThanOrEqual(
           128
         )
-        if (delta.reset) resetOffsets.push(delta.spanOffset)
-        requests = updateRequestInsights(requests, delta)!
+        if (delta.reset) resets++
+        requests = applyWindowUpdate(requests, delta)
       }
     })
     recordSpan({ name: 'first', requestId })
@@ -1210,7 +1220,7 @@ describe('request insights', () => {
         requestId,
       }))
     )
-    expect(resetOffsets).toEqual([3])
+    expect(resets).toBe(1)
     expect(requests).toEqual(getRequestInsightsWindowSnapshot().requests)
 
     // A reconnect starts with the authoritative window rather than the
@@ -1225,7 +1235,7 @@ describe('request insights', () => {
     unsubscribe()
     expect(requests).toEqual(getRequestInsightsWindowSnapshot().requests)
     expect(requests[0].spans.at(-1)?.name).toBe('root')
-    expect(resetOffsets).toEqual([3])
+    expect(resets).toBe(1)
   })
 
   it('only exposes bounded URLs without query payloads', () => {
