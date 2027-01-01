@@ -6,7 +6,7 @@ const DOMAttributeNames: Record<string, string> = {
   noModule: 'noModule',
 }
 
-const ignoreProps = [
+const ignoreProps = new Set([
   'onLoad',
   'onReady',
   'dangerouslySetInnerHTML',
@@ -14,27 +14,19 @@ const ignoreProps = [
   'onError',
   'strategy',
   'stylesheets',
-]
-
-function isBooleanScriptAttribute(
-  attr: string
-): attr is 'async' | 'defer' | 'noModule' {
-  return ['async', 'defer', 'noModule'].includes(attr)
-}
+])
 
 export function setAttributesFromProps(el: HTMLElement, props: object) {
+  const isScript = el.tagName === 'SCRIPT'
   for (const [p, value] of Object.entries(props)) {
-    if (!props.hasOwnProperty(p)) continue
-    if (ignoreProps.includes(p)) continue
-
     // we don't render undefined props to the DOM
-    if (value === undefined) {
-      continue
-    }
+    if (value === undefined || ignoreProps.has(p)) continue
 
     const attr = DOMAttributeNames[p] || p.toLowerCase()
+    const isBoolScript =
+      isScript && (attr === 'async' || attr === 'defer' || attr === 'noModule')
 
-    if (el.tagName === 'SCRIPT' && isBooleanScriptAttribute(attr)) {
+    if (isBoolScript) {
       // Correctly assign boolean script attributes
       // https://github.com/vercel/next.js/pull/20748
       ;(el as HTMLScriptElement)[attr] = !!value
@@ -44,12 +36,7 @@ export function setAttributesFromProps(el: HTMLElement, props: object) {
 
     // Remove falsy non-zero boolean attributes so they are correctly interpreted
     // (e.g. if we set them to false, this coerces to the string "false", which the browser interprets as true)
-    if (
-      value === false ||
-      (el.tagName === 'SCRIPT' &&
-        isBooleanScriptAttribute(attr) &&
-        (!value || value === 'false'))
-    ) {
+    if (value === false || (isBoolScript && (!value || value === 'false'))) {
       // Call setAttribute before, as we need to set and unset the attribute to override force async:
       // https://html.spec.whatwg.org/multipage/scripting.html#script-force-async
       el.setAttribute(attr, '')

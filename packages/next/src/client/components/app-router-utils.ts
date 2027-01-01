@@ -1,4 +1,4 @@
-import { isBot } from '../../shared/lib/router/utils/is-bot'
+import { isBotClient } from '../../shared/lib/router/utils/is-bot'
 import { addBasePath } from '../add-base-path'
 
 export function isExternalURL(url: URL) {
@@ -14,14 +14,14 @@ export function isExternalURL(url: URL) {
  */
 export function createPrefetchURL(href: string): URL | null {
   // Don't prefetch for bots as they don't navigate.
-  if (isBot(window.navigator.userAgent)) {
+  if (isBotClient(window.navigator.userAgent)) {
     return null
   }
 
   let url: URL
   try {
     url = new URL(addBasePath(href), window.location.href)
-  } catch (_) {
+  } catch {
     // TODO: Does this need to throw or can we just console.error instead? Does
     // anyone rely on this throwing? (Seems unlikely.)
     throw new Error(
@@ -29,13 +29,9 @@ export function createPrefetchURL(href: string): URL | null {
     )
   }
 
-  // Don't prefetch during development (improves compilation performance)
-  if (process.env.NODE_ENV === 'development') {
-    return null
-  }
-
+  // Don't prefetch during development (improves compilation performance).
   // External urls can't be prefetched in the same way.
-  if (isExternalURL(url)) {
+  if (process.env.NODE_ENV === 'development' || isExternalURL(url)) {
     return null
   }
 
