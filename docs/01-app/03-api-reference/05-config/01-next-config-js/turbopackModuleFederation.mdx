@@ -163,3 +163,9 @@ If a matching script is already loading in the page, Turbopack watches it instea
 ## Refresh a remote during development
 
 Rebuild and serve the remote, then reload the host page to see the new code. Updates to an independently built remote are not propagated to the host through Fast Refresh or hot module replacement.
+
+## Rspack interoperability
+
+The classic global-container setup is also tested with Rspack 2. A Next.js Turbopack host can consume JavaScript and React exposes from a Rspack script remote and use shared packages. The interoperability tests also cover classic workers with a worker-compatible remote build. In the other direction, a Rspack host using the enhanced Module Federation plugin can consume a script expose served by a Next.js Turbopack producer.
+
+These cases use `globalName@url` script entries. They do not require an enhanced runtime configuration on the Turbopack side.
