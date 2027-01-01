@@ -1466,7 +1466,11 @@ export function createAppPageEntrypoint({
               // We use the response cache here to handle the revalidation and
               // management of the fallback shell.
               const fallbackResponse = await routeModule.handleResponse({
-                cacheKey,
+                // In dev, the shell carries the ID by which its document gets
+                // debug data. Two documents that were opened at the same time
+                // and shared a render would share the ID, and only one of them
+                // would ever finish loading.
+                cacheKey: routeModule.isDev ? null : cacheKey,
                 req,
                 nextConfig,
                 routeKind: RouteKind.APP_PAGE,
