@@ -426,4 +426,47 @@ describe('parseResumeDataCache', () => {
     expect(secondFetch.data.headers['x-origin']).toBe('initial')
     expect(secondFetch.tags).toEqual(['fetch-tag'])
   })
+
+  it('rejects invalid base64 entries and distinguishes unpaired surrogates in uncompressed cache keys', () => {
+    const invalidPersisted = JSON.stringify({
+      store: {
+        cache: {
+          bad: {
+            entry: {
+              value: '!!!not-base64!!!',
+              tags: [],
+              stale: 300,
+              timestamp: 0,
+              expire: 600,
+              revalidate: 60,
+            },
+          },
+        },
+        fetch: {},
+        encryptedBoundArgs: {},
+      },
+    })
+    expect(() =>
+      createRenderResumeDataCache(invalidPersisted, undefined, true)
+    ).toThrow()
+
+    const persistedA = JSON.stringify({
+      store: {
+        cache: {},
+        fetch: {},
+        encryptedBoundArgs: { k: 'a\uD800b' },
+      },
+    })
+    const persistedB = JSON.stringify({
+      store: {
+        cache: {},
+        fetch: {},
+        encryptedBoundArgs: { k: 'a\uD801b' },
+      },
+    })
+    const parsedA = createRenderResumeDataCache(persistedA, undefined, true)
+    const parsedB = createRenderResumeDataCache(persistedB, undefined, true)
+    expect(parsedA.encryptedBoundArgs.get('k')).toBe('a\uD800b')
+    expect(parsedB.encryptedBoundArgs.get('k')).toBe('a\uD801b')
+  })
 })

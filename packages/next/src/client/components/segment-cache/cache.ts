@@ -3947,7 +3947,7 @@ export async function bufferAndWriteNavigationResponse(
   let isPartial: boolean
   let defaultVaryParams: VaryParams | null = null
   if (response.p != null) {
-    const stripped = await stripIsPartialByte(response.p)
+    const stripped = await stripIsPartialByte(response.p, true)
     if (process.env.__NEXT_CACHE_COMPONENTS && stripped.reuseMainShell) {
       if (responseChunks === null) {
         return

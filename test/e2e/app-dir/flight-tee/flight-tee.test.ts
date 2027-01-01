@@ -1,5 +1,5 @@
 import { nextTestSetup } from 'e2e-utils'
-import { retry } from 'next-test-utils'
+import { gate, retry } from 'next-test-utils'
 
 const EXPECTED_LONG_TEXT =
   'flight-tee-é中文😀</script><script>globalThis.__teeInjected=1</script>'.repeat(
@@ -98,18 +98,21 @@ describe('experimental.flightTee', () => {
 
   if (!isNextDeploy) {
     it('executes createTee and createFromTee on Turbopack and falls back on Webpack', async () => {
-      const beforeRes = await next.fetch('/api/probe')
-      expect(beforeRes.status).toBe(200)
-      const before = await beforeRes.json()
-      expect(before).not.toBeNull()
+      const readProbe = async () => {
+        const res = await next.fetch('/api/probe')
+        expect(res.status).toBe(200)
+        const data = await res.json()
+        expect(data).not.toBeNull()
+        return data
+      }
+
+      const before = await readProbe()
 
       const htmlRes = await next.fetch('/')
       expect(htmlRes.status).toBe(200)
+      await htmlRes.text()
 
-      const afterRes = await next.fetch('/api/probe')
-      expect(afterRes.status).toBe(200)
-      const after = await afterRes.json()
-      expect(after).not.toBeNull()
+      const after = await readProbe()
 
       const createTeeDelta = after.createTeeCalls - before.createTeeCalls
       const createFromTeeDelta =
@@ -119,7 +122,7 @@ describe('experimental.flightTee', () => {
       // and a dynamic Suspense hole, so it resumes a full-prelude PPR shell
       // where `canUseFlightTee` intentionally falls back to stream parsing.
       const isFullPreludePpr =
-        isNextStart && process.env.__NEXT_CACHE_COMPONENTS === 'true'
+        isNextStart && (await gate((c) => c.cacheComponents))
 
       if (isTurbopack && !isFullPreludePpr) {
         expect(createTeeDelta).toBeGreaterThan(0)

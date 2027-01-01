@@ -140,7 +140,13 @@ function nextServerDataCallback(seg: FlightSegment): void {
       initialServerDataBuffer.push(decodedChunk)
     }
   }
-  if (process.env.__NEXT_CACHE_COMPONENTS && seg[0] === 4) {
+  if (
+    process.env.__NEXT_CACHE_COMPONENTS &&
+    !instantTestStaticFetch &&
+    // @ts-expect-error
+    !window.__NEXT_CLIENT_RESUME &&
+    seg[0] === 4
+  ) {
     if (seg.length === 1) {
       initialRuntimePrefetchStream = new ReadableStream<Uint8Array>({
         start(controller) {
@@ -525,7 +531,12 @@ export async function hydrate(
     initialRSCPayloadChunks,
     location: window.location,
   }
-  if (process.env.__NEXT_CACHE_COMPONENTS) {
+  if (
+    process.env.__NEXT_CACHE_COMPONENTS &&
+    !instantTestStaticFetch &&
+    // @ts-expect-error
+    !window.__NEXT_CLIENT_RESUME
+  ) {
     initialRouterStateParams.initialRuntimePrefetchStream =
       initialRuntimePrefetchStream
     initialRuntimePrefetchStream = undefined

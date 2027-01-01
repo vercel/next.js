@@ -95,6 +95,34 @@ export type ParsedUseCacheEntry = {
   readRootParamNames: ReadonlyArray<string> | undefined
 }
 
+const uint8ArrayFromBase64 = (
+  Uint8Array as Uint8ArrayConstructor & {
+    fromBase64?: (string: string) => Uint8Array<ArrayBuffer>
+  }
+).fromBase64
+
+const NON_STRICT_BASE64_RE = /[^A-Za-z0-9+/]/
+
+function isStrictCanonicalBase64(value: string): boolean {
+  const len = value.length
+  if ((len & 3) !== 0) {
+    return false
+  }
+  if (len === 0) {
+    return true
+  }
+  let bodyEnd = len
+  if (value.charCodeAt(len - 1) === 61) {
+    bodyEnd = len - 1
+    if (value.charCodeAt(len - 2) === 61) {
+      bodyEnd = len - 2
+    }
+  }
+  return !NON_STRICT_BASE64_RE.test(
+    bodyEnd === len ? value : value.slice(0, bodyEnd)
+  )
+}
+
 /**
  * Decodes serialized cache entries into reusable parsed entries backed by
  * immutable byte buffers.
@@ -109,12 +137,18 @@ export function parseUseCacheCacheStoreEntries(
     key,
     { entry, hasExplicitRevalidate, hasExplicitExpire, readRootParamNames },
   ] of entries) {
-    // Use native Buffer base64 decoding on Node.js to avoid JS char-by-char
-    // string copying on every PPR resume. Copy into an exact-sized standalone
-    // Uint8Array when Node allocated from its shared slab pool so small cached
-    // RDC entries do not pin full pool slabs in the LRU.
+    // Use native base64 decoding to avoid JS char-by-char string copying on
+    // every PPR resume while preserving strict validation matching `atob()`.
+    // When decoding via Node's `Buffer.from`, copy into an exact-sized
+    // standalone Uint8Array if Node allocated from its shared slab pool so
+    // small cached RDC entries do not pin full pool slabs in the LRU.
     let bytes: Uint8Array
-    if (process.env.NEXT_RUNTIME === 'edge') {
+    if (uint8ArrayFromBase64 !== undefined) {
+      bytes = uint8ArrayFromBase64(entry.value)
+    } else if (
+      process.env.NEXT_RUNTIME === 'edge' ||
+      !isStrictCanonicalBase64(entry.value)
+    ) {
       bytes = stringToUint8Array(atob(entry.value))
     } else {
       const decoded = Buffer.from(entry.value, 'base64')

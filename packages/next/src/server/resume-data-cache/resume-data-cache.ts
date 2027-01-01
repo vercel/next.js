@@ -333,7 +333,7 @@ export function createRenderResumeDataCache(
       require('node:crypto') as typeof import('node:crypto')
     const cacheKey = createHash('sha256')
       .update(disableResumeDataCacheCompression ? '0:' : '1:')
-      .update(resumeDataCacheOrPersistedCache)
+      .update(resumeDataCacheOrPersistedCache, 'utf16le')
       .digest('base64')
     const cached = parsedResumeDataCache.get(cacheKey)
     if (cached !== undefined) {

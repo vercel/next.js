@@ -1477,6 +1477,11 @@ export interface ExperimentalConfig {
    * channel for Turbopack Node.js renders, so enabling it opts the `app`
    * directory into `react@experimental`. Webpack and Edge renders fall back to
    * reading from the Flight stream.
+   *
+   * Known upstream React limitation: outlined string chunks (`length >= 1024`)
+   * containing unpaired UTF-16 surrogates are passed through to SSR without
+   * `toWellFormed()` normalization, whereas the wire stream replaces lone
+   * surrogates with U+FFFD.
    */
   flightTee?: boolean
 

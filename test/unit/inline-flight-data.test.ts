@@ -3,6 +3,7 @@ import { PassThrough, Readable } from 'node:stream'
 import { runInNewContext } from 'node:vm'
 import { load } from 'cheerio'
 import {
+  chainStreams,
   continueDynamicHTMLResumeNode,
   continueFizzStream,
   createNodeInlinedDataStream,
@@ -814,5 +815,105 @@ describe('Node HTML streaming pipelines', () => {
     })
 
     await expect(collect(out)).rejects.toThrow(/Premature close/)
+  })
+
+  it('propagates early-disconnect cancellation of inline runtime prefetch through chainStreams, continueFizzStream, and continueDynamicHTMLResumeNode', async () => {
+    const makeTrackedInlinedStream = () => {
+      let cancelled = false
+      const flightSource = new PassThrough({ objectMode: true })
+      const inlined = createNodeInlinedDataStream(
+        flightSource,
+        undefined,
+        null,
+        false,
+        {
+          promise: new Promise<null>(() => {}),
+          cancel: () => {
+            cancelled = true
+          },
+        }
+      ) as Readable
+      return {
+        flightSource,
+        inlined,
+        isCancelled: () => cancelled,
+      }
+    }
+
+    // 1. chainStreams (including when destroyed before the second stream starts piping).
+    {
+      const bootstrap = new PassThrough()
+      const { flightSource, inlined, isCancelled } = makeTrackedInlinedStream()
+      const chained = chainStreams(bootstrap, inlined) as Readable
+      chained.destroy()
+      await new Promise((resolve) => setImmediate(resolve))
+      expect(isCancelled()).toBe(true)
+      bootstrap.destroy()
+      flightSource.destroy()
+    }
+
+    // 2. continueFizzStream fused path (validateRootLayout: false).
+    {
+      const renderStream = new PassThrough()
+      const { flightSource, inlined, isCancelled } = makeTrackedInlinedStream()
+      const wrapped = chainStreams(
+        Readable.from([Buffer.from('<script>/*boot*/</script>')]),
+        inlined
+      )
+      const out = await continueFizzStream(renderStream, {
+        inlinedDataStream: wrapped,
+        waitForAllReady: false,
+        deploymentId: undefined,
+        getServerInsertedHTML: async () => '',
+        getServerInsertedMetadata: async () => '',
+        validateRootLayout: false,
+      })
+      out.destroy()
+      await new Promise((resolve) => setImmediate(resolve))
+      expect(isCancelled()).toBe(true)
+      renderStream.destroy()
+      flightSource.destroy()
+    }
+
+    // 3. continueFizzStream fallback path (validateRootLayout: true).
+    {
+      const renderStream = new PassThrough()
+      const { flightSource, inlined, isCancelled } = makeTrackedInlinedStream()
+      const out = await continueFizzStream(renderStream, {
+        inlinedDataStream: inlined,
+        waitForAllReady: false,
+        deploymentId: undefined,
+        getServerInsertedHTML: async () => '',
+        getServerInsertedMetadata: async () => '',
+        validateRootLayout: true,
+      })
+      out.destroy()
+      await new Promise((resolve) => setImmediate(resolve))
+      expect(isCancelled()).toBe(true)
+      renderStream.destroy()
+      flightSource.destroy()
+    }
+
+    // 4. continueDynamicHTMLResumeNode (both delayDataUntilFirstHtmlChunk modes).
+    for (const delayDataUntilFirstHtmlChunk of [true, false]) {
+      const renderStream = new PassThrough()
+      const { flightSource, inlined, isCancelled } = makeTrackedInlinedStream()
+      const wrapped = chainStreams(
+        Readable.from([Buffer.from('<script>/*boot*/</script>')]),
+        inlined
+      )
+      const out = (await continueDynamicHTMLResumeNode(renderStream, {
+        delayDataUntilFirstHtmlChunk,
+        inlinedDataStream: wrapped,
+        deploymentId: undefined,
+        getServerInsertedHTML: async () => '',
+        getServerInsertedMetadata: async () => '',
+      })) as Readable
+      out.destroy()
+      await new Promise((resolve) => setImmediate(resolve))
+      expect(isCancelled()).toBe(true)
+      renderStream.destroy()
+      flightSource.destroy()
+    }
   })
 })

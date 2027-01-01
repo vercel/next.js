@@ -241,8 +241,9 @@ function createFlightDataInjectionTransform(
     if (delayDataUntilFirstHtmlChunk && typeof dataStream.on === 'function') {
       // Buffer the inlined data stream until we've left the current Task so
       // it's inserted after flushing the shell.
-      return atLeastOneTask().then(() =>
-        drainNodeReadable(
+      return atLeastOneTask().then(() => {
+        if (target.destroyed) return
+        return drainNodeReadable(
           dataStream,
           target,
           (stream, chunk) => {
@@ -252,19 +253,22 @@ function createFlightDataInjectionTransform(
             donePulling = true
           }
         )
-      )
+      })
     }
 
     return (async () => {
       if (delayDataUntilFirstHtmlChunk) {
         await atLeastOneTask()
       }
+      if (target.destroyed) {
+        return
+      }
 
       try {
         const iterator = dataStream[Symbol.asyncIterator]()
         while (true) {
           const { done, value } = await iterator.next()
-          if (done) {
+          if (done || target.destroyed) {
             donePulling = true
             return
           }
@@ -274,10 +278,15 @@ function createFlightDataInjectionTransform(
           if (!delayDataUntilFirstHtmlChunk && !htmlStreamFinished) {
             await atLeastOneTask()
           }
+          if (target.destroyed) {
+            return
+          }
           target.push(value)
         }
       } catch (err) {
-        target.destroy(err as Error)
+        if (!target.destroyed) {
+          target.destroy(err as Error)
+        }
       }
     })()
   }
@@ -301,6 +310,16 @@ function createFlightDataInjectionTransform(
         (err) => callback(err as Error)
       )
     },
+  })
+
+  nodeTransform.once('close', () => {
+    if (
+      !nodeTransform.writableEnded &&
+      !dataStream.destroyed &&
+      !dataStream.readableEnded
+    ) {
+      dataStream.destroy()
+    }
   })
 
   if (!delayDataUntilFirstHtmlChunk) {
@@ -956,8 +975,9 @@ export async function continueFizzStream(
       if (mergePromise || !flightSource || stream.destroyed) {
         return mergePromise
       }
-      mergePromise = atLeastOneTask().then(() =>
-        typeof flightSource.on === 'function'
+      mergePromise = atLeastOneTask().then(() => {
+        if (stream.destroyed) return
+        return typeof flightSource.on === 'function'
           ? drainNodeReadable(
               flightSource,
               stream,
@@ -971,17 +991,19 @@ export async function continueFizzStream(
                 const iterator = flightSource[Symbol.asyncIterator]()
                 while (true) {
                   const { done, value } = await iterator.next()
-                  if (done) {
+                  if (done || stream.destroyed) {
                     flightEnded = true
                     return
                   }
                   pushDeferredBodyClose(stream, value)
                 }
               } catch (err) {
-                stream.destroy(err as Error)
+                if (!stream.destroyed) {
+                  stream.destroy(err as Error)
+                }
               }
             })()
-      )
+      })
       return mergePromise
     }
 
@@ -1149,6 +1171,20 @@ export async function continueFizzStream(
     const headInsertion = createHeadInsertionTransform(getServerInsertedHTML)
     fused.on('error', (err) => headInsertion.destroy(err))
     fused.pipe(headInsertion)
+    headInsertion.once('close', () => {
+      if (!headInsertion.writableEnded) {
+        if (!fused.destroyed) {
+          fused.destroy()
+        }
+        if (
+          flightSource &&
+          !flightSource.destroyed &&
+          !flightSource.readableEnded
+        ) {
+          flightSource.destroy()
+        }
+      }
+    })
     return headInsertion
   }
 
@@ -1178,8 +1214,9 @@ export async function continueFizzStream(
   }
 
   // Flight data injection – interleaves RSC data chunks with the HTML stream
+  let flightInjection: Transform | null = null
   if (inlinedDataStream) {
-    const flightInjection = createFlightDataInjectionTransform(
+    flightInjection = createFlightDataInjectionTransform(
       webToReadable(inlinedDataStream),
       true
     )
@@ -1202,6 +1239,15 @@ export async function continueFizzStream(
   const headInsertion = createHeadInsertionTransform(getServerInsertedHTML)
   source.pipe(headInsertion)
   source = headInsertion
+
+  if (flightInjection) {
+    const injection = flightInjection
+    headInsertion.once('close', () => {
+      if (!headInsertion.writableEnded && !injection.destroyed) {
+        injection.destroy()
+      }
+    })
+  }
 
   return source
 }
@@ -1371,32 +1417,46 @@ export async function continueDynamicHTMLResumeNode(
       return mergePromise
     }
     if (delayDataUntilFirstHtmlChunk && typeof flightSource.on === 'function') {
-      mergePromise = atLeastOneTask().then(() =>
-        drainNodeReadable(flightSource, stream, pushDeferredBodyClose, () => {
-          flightEnded = true
-        })
-      )
+      mergePromise = atLeastOneTask().then(() => {
+        if (stream.destroyed) return
+        return drainNodeReadable(
+          flightSource,
+          stream,
+          pushDeferredBodyClose,
+          () => {
+            flightEnded = true
+          }
+        )
+      })
       return mergePromise
     }
     mergePromise = (async () => {
       if (delayDataUntilFirstHtmlChunk) {
         await atLeastOneTask()
       }
+      if (stream.destroyed) {
+        return
+      }
       try {
         const iterator = flightSource[Symbol.asyncIterator]()
         while (true) {
           const { done, value } = await iterator.next()
-          if (done) {
+          if (done || stream.destroyed) {
             flightEnded = true
             return
           }
           if (!delayDataUntilFirstHtmlChunk && !htmlStreamFinished) {
             await atLeastOneTask()
           }
+          if (stream.destroyed) {
+            return
+          }
           pushDeferredBodyClose(stream, value)
         }
       } catch (err) {
-        stream.destroy(err as Error)
+        if (!stream.destroyed) {
+          stream.destroy(err as Error)
+        }
       }
     })()
     return mergePromise
@@ -1499,6 +1559,15 @@ export async function continueDynamicHTMLResumeNode(
   if (!delayDataUntilFirstHtmlChunk) {
     startFlightMerge(stage3)
   }
+  stage3.once('close', () => {
+    if (
+      !stage3.writableEnded &&
+      !flightSource.destroyed &&
+      !flightSource.readableEnded
+    ) {
+      flightSource.destroy()
+    }
+  })
   headInsertion.on('error', (err) => stage3.destroy(err))
   headInsertion.pipe(stage3)
   return stage3
@@ -1537,17 +1606,47 @@ export function chainStreams(...streams: AnyStream[]): AnyStream {
 
   const out = new PassThrough()
   let i = 0
+  let current: Readable | null = null
 
   function pipeNext() {
+    if (out.destroyed) {
+      return
+    }
     if (i >= streams.length) {
+      current = null
       out.end()
       return
     }
-    const current = webToReadable(streams[i++])
-    current.pipe(out, { end: false })
-    current.on('end', pipeNext)
-    current.on('error', (err) => out.destroy(err))
+    const next = webToReadable(streams[i++])
+    current = next
+    next.pipe(out, { end: false })
+    next.once('end', pipeNext)
+    next.once('error', (err) => out.destroy(err))
   }
+
+  out.once('close', () => {
+    if (out.writableEnded) {
+      return
+    }
+    if (current) {
+      current.removeListener('end', pipeNext)
+      current.unpipe(out)
+      if (!current.destroyed && !current.readableEnded) {
+        current.destroy()
+      }
+      current = null
+    }
+    while (i < streams.length) {
+      const remaining = streams[i++]
+      if (remaining instanceof Readable) {
+        if (!remaining.destroyed && !remaining.readableEnded) {
+          remaining.destroy()
+        }
+      } else {
+        void remaining.cancel().catch(() => {})
+      }
+    }
+  })
 
   pipeNext()
   return out

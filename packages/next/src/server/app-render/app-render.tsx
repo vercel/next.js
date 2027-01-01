@@ -4349,7 +4349,6 @@ async function renderToStream(
             // in the static prelude.
             const runtimePrefetch = inlineRuntimePrefetch
             inlineRuntimePrefetch = undefined
-            cancelInlineRuntimePrefetch = undefined
             const inlinedDataStream = withTurbopackBootstrap(
               createNodeInlinedDataStream(
                 reactServerResult.consume(),
@@ -4364,10 +4363,12 @@ async function renderToStream(
 
             // There's no async HTML rendering in this path.
             finishHtmlRender()
-            return chainStreams(
+            const responseStream = chainStreams(
               inlinedDataStream,
               createDocumentClosingStream()
             )
+            cancelInlineRuntimePrefetch = undefined
+            return responseStream
           } else if (postponedState) {
             // We assume we have dynamic HTML requiring a resume render to complete
             const { postponed, preludeState } =
@@ -4410,25 +4411,40 @@ async function renderToStream(
 
             const runtimePrefetch = inlineRuntimePrefetch
             inlineRuntimePrefetch = undefined
-            cancelInlineRuntimePrefetch = undefined
-            return await continueDynamicHTMLResumeNode(htmlStream, {
-              delayDataUntilFirstHtmlChunk:
-                preludeState === DynamicHTMLPreludeState.Empty,
-              inlinedDataStream: withTurbopackBootstrap(
-                createNodeInlinedDataStream(
-                  reactServerResult.consume(),
-                  nonce,
-                  formState,
-                  externalBrowserRuntime,
-                  runtimePrefetch
-                ),
-                turbopackBootstrap,
-                nonce
+            const inlinedDataStream = withTurbopackBootstrap(
+              createNodeInlinedDataStream(
+                reactServerResult.consume(),
+                nonce,
+                formState,
+                externalBrowserRuntime,
+                runtimePrefetch
               ),
-              getServerInsertedHTML,
-              getServerInsertedMetadata,
-              deploymentId: ctx.sharedContext.deploymentId,
-            })
+              turbopackBootstrap,
+              nonce
+            )
+            try {
+              const responseStream = await continueDynamicHTMLResumeNode(
+                htmlStream,
+                {
+                  delayDataUntilFirstHtmlChunk:
+                    preludeState === DynamicHTMLPreludeState.Empty,
+                  inlinedDataStream,
+                  getServerInsertedHTML,
+                  getServerInsertedMetadata,
+                  deploymentId: ctx.sharedContext.deploymentId,
+                }
+              )
+              cancelInlineRuntimePrefetch = undefined
+              return responseStream
+            } catch (continueErr) {
+              if (
+                'destroy' in inlinedDataStream &&
+                typeof inlinedDataStream.destroy === 'function'
+              ) {
+                inlinedDataStream.destroy()
+              }
+              throw continueErr
+            }
           }
         }
 
@@ -4485,26 +4501,38 @@ async function renderToStream(
 
         const runtimePrefetch = inlineRuntimePrefetch
         inlineRuntimePrefetch = undefined
-        cancelInlineRuntimePrefetch = undefined
-        return await continueFizzStream(htmlStream, {
-          inlinedDataStream: withTurbopackBootstrap(
-            createNodeInlinedDataStream(
-              reactServerResult.consume(),
-              nonce,
-              formState,
-              externalBrowserRuntime,
-              runtimePrefetch
-            ),
-            externalBrowserRuntime ? turbopackBootstrap : undefined,
-            nonce
+        const inlinedDataStream = withTurbopackBootstrap(
+          createNodeInlinedDataStream(
+            reactServerResult.consume(),
+            nonce,
+            formState,
+            externalBrowserRuntime,
+            runtimePrefetch
           ),
-          waitForAllReady,
-          allReady,
-          deploymentId: ctx.sharedContext.deploymentId,
-          getServerInsertedHTML,
-          getServerInsertedMetadata,
-          validateRootLayout: !!process.env.__NEXT_DEV_SERVER,
-        })
+          externalBrowserRuntime ? turbopackBootstrap : undefined,
+          nonce
+        )
+        try {
+          const responseStream = await continueFizzStream(htmlStream, {
+            inlinedDataStream,
+            waitForAllReady,
+            allReady,
+            deploymentId: ctx.sharedContext.deploymentId,
+            getServerInsertedHTML,
+            getServerInsertedMetadata,
+            validateRootLayout: !!process.env.__NEXT_DEV_SERVER,
+          })
+          cancelInlineRuntimePrefetch = undefined
+          return responseStream
+        } catch (continueErr) {
+          if (
+            'destroy' in inlinedDataStream &&
+            typeof inlinedDataStream.destroy === 'function'
+          ) {
+            inlinedDataStream.destroy()
+          }
+          throw continueErr
+        }
       } else {
         // MARK: webStreams HTML
         // If provided, the postpone state should be parsed as JSON so it can be

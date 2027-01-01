@@ -307,4 +307,85 @@ describe('cached navigations - global partialPrefetching', () => {
       'Dynamic content'
     )
   })
+
+  it('does not reuse the static shell on initial HTML load when a route calls uncached fetch() options', async () => {
+    const htmlRes = await next.fetch('/uncached-fetch')
+    expect(htmlRes.status).toBe(200)
+    const html = await htmlRes.text()
+    expect(html).not.toContain('self.__next_f.push([4,2])')
+
+    let page: Playwright.Page
+    const browser = await next.browser('/uncached-fetch', {
+      beforePageLoad(p: Playwright.Page) {
+        page = p
+      },
+    })
+    const act = createRouterAct(page)
+
+    await retry(async () => {
+      expect(await browser.elementById('cached-content').text()).toBe(
+        'Cached content'
+      )
+      expect(await browser.elementById('no-store-boundary').text()).toBe(
+        'dynamic-no-store'
+      )
+      expect(await browser.elementById('no-cache-boundary').text()).toBe(
+        'dynamic-no-cache'
+      )
+      expect(await browser.elementById('revalidate-zero-boundary').text()).toBe(
+        'dynamic-revalidate-zero'
+      )
+      expect(
+        await browser.elementById('request-no-store-boundary').text()
+      ).toBe('dynamic-request-no-store')
+    })
+
+    // Navigate away to the index page.
+    await act(() => browser.elementByCss('a[href="/"]').click())
+    expect(await browser.elementByCss('h1').text()).toBe('Home')
+
+    // Navigate back to /uncached-fetch with the dynamic request blocked.
+    // All four uncached fetch boundaries must show their Suspense fallbacks
+    // rather than stale dynamic responses captured into the cached shell.
+    await act(async () => {
+      await act(
+        async () => {
+          await browser.elementByCss('a[href="/uncached-fetch"]').click()
+        },
+        {
+          includes: 'dynamic-no-store',
+          block: true,
+        }
+      )
+
+      expect(await browser.elementById('cached-content').text()).toBe(
+        'Cached content'
+      )
+      expect(await browser.elementById('no-store-boundary').text()).toBe(
+        'Loading no-store...'
+      )
+      expect(await browser.elementById('no-cache-boundary').text()).toBe(
+        'Loading no-cache...'
+      )
+      expect(await browser.elementById('revalidate-zero-boundary').text()).toBe(
+        'Loading revalidate-zero...'
+      )
+      expect(
+        await browser.elementById('request-no-store-boundary').text()
+      ).toBe('Loading request-no-store...')
+    })
+
+    expect(await browser.elementById('no-store-boundary').text()).toBe(
+      'dynamic-no-store'
+    )
+    expect(await browser.elementById('no-cache-boundary').text()).toBe(
+      'dynamic-no-cache'
+    )
+    expect(await browser.elementById('revalidate-zero-boundary').text()).toBe(
+      'dynamic-revalidate-zero'
+    )
+    expect(await browser.elementById('request-no-store-boundary').text()).toBe(
+      'dynamic-request-no-store'
+    )
+  })
 })

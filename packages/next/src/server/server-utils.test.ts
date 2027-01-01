@@ -443,5 +443,17 @@ describe('handleRewrites', () => {
     expect(rewrittenParsedUrl.query.__proto__).toBe('polluted')
     expect(rewrittenParsedUrl.query.tags).toEqual(['a', 'b'])
     expect(rewrittenParsedUrl.query.tags).not.toBe(nullProtoQuery.tags)
+
+    // Nullish query objects at runtime must not throw TypeError.
+    for (const nullishQuery of [null, undefined]) {
+      const result = handleRewrites(
+        { headers: {} } as Parameters<typeof handleRewrites>[0],
+        {
+          ...unmatchedParsedUrl,
+          query: nullishQuery as unknown as typeof unmatchedParsedUrl.query,
+        }
+      )
+      expect(result.rewrittenParsedUrl.query).toEqual({})
+    }
   })
 })

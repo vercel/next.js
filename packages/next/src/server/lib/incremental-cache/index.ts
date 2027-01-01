@@ -616,6 +616,13 @@ export class IncrementalCache implements IncrementalCacheType {
         }
       }
 
+      if (workUnitStore) {
+        // Reaching here means the fetch was not satisfied from the persisted
+        // RDC (cold entry, tag invalidation, or no RDC), so static-shell reuse
+        // must not assume this fetch matches the build-time shell.
+        markAccessedRuntimePrefetchData(workUnitStore)
+      }
+
       if (isOnDemandRevalidate) {
         // On-demand revalidation reuses the current render's RDC, but
         // recomputes persisted data even when its revalidate interval has not

@@ -560,7 +560,8 @@ function decodeNavigationResponse<T>(
  * and `isPartial` is determined by whether Cache Components is enabled.
  */
 export async function stripIsPartialByte(
-  stream: ReadableStream<Uint8Array>
+  stream: ReadableStream<Uint8Array>,
+  allowShellReuse?: boolean
 ): Promise<{
   stream: ReadableStream<Uint8Array>
   isPartial: boolean
@@ -583,7 +584,11 @@ export async function stripIsPartialByte(
   }
 
   const firstByte = value[0]
-  if (process.env.__NEXT_CACHE_COMPONENTS && firstByte === 0x3d) {
+  if (
+    process.env.__NEXT_CACHE_COMPONENTS &&
+    allowShellReuse &&
+    firstByte === 0x3d
+  ) {
     // '=' sentinel from inline `[4, 2]`: the runtime prefetch equals the main
     // response's static shell prefix (no separate runtime prefetch bytes sent).
     reader.releaseLock()

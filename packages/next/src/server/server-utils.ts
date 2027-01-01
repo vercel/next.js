@@ -398,21 +398,25 @@ export function getServerUtils({
     // cast this to a mutable type so we can mutate it within this scope.
     const sourceQuery = parsedUrl.query
     const clonedQuery: ParsedUrlQuery =
-      Object.getPrototypeOf(sourceQuery) === null ? Object.create(null) : {}
-    for (const key of Object.keys(sourceQuery)) {
-      const value = sourceQuery[key]
-      const clonedValue = Array.isArray(value)
-        ? value.slice()
-        : (value as string | undefined)
-      if (key === '__proto__') {
-        Object.defineProperty(clonedQuery, key, {
-          value: clonedValue,
-          writable: true,
-          enumerable: true,
-          configurable: true,
-        })
-      } else {
-        clonedQuery[key] = clonedValue
+      sourceQuery != null && Object.getPrototypeOf(sourceQuery) === null
+        ? Object.create(null)
+        : {}
+    if (sourceQuery != null) {
+      for (const key of Object.keys(sourceQuery)) {
+        const value = sourceQuery[key]
+        const clonedValue = Array.isArray(value)
+          ? value.slice()
+          : (value as string | undefined)
+        if (key === '__proto__') {
+          Object.defineProperty(clonedQuery, key, {
+            value: clonedValue,
+            writable: true,
+            enumerable: true,
+            configurable: true,
+          })
+        } else {
+          clonedQuery[key] = clonedValue
+        }
       }
     }
     const rewrittenParsedUrl = {

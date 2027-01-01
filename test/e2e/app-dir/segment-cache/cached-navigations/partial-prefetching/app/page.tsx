@@ -40,6 +40,11 @@ export default function Home() {
             /shell-reuse
           </Link>
         </li>
+        <li>
+          <Link href="/uncached-fetch" prefetch={false}>
+            /uncached-fetch
+          </Link>
+        </li>
       </ul>
     </main>
   )
