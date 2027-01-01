@@ -13,9 +13,11 @@ import {
 } from './start-server'
 import { findSwitchyardBinary } from './switchyard-binary'
 import type { SwitchyardRouteTable } from './switchyard-route-table'
-import { SWITCHYARD_ENV, SWITCHYARD_TOKEN_ENV } from './switchyard-env'
+import { SWITCHYARD_TOKEN_ENV } from './switchyard-env'
 import { formatHostname } from './format-hostname'
 import { printAndExit } from './utils'
+
+export { isSwitchyardEnabled } from './switchyard-env'
 
 // DEBUG=next:switchyard shows what Node tells Switchyard: whether it may
 // route route.go requests directly (or why not), and each worker.
@@ -31,10 +33,6 @@ const debug = setupDebug('next:switchyard')
  * Node is the parent. Switchyard exits when Node closes its stdin, and Node
  * exits 1 if Switchyard dies.
  */
-export function isSwitchyardEnabled(): boolean {
-  return process.env[SWITCHYARD_ENV] === '1'
-}
-
 export async function startSwitchyard(
   options: StartServerOptions,
   standaloneDir?: string
