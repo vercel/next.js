@@ -144,6 +144,20 @@ let cachedInstallProcessErrorHandlers:
   | typeof import('../node-environment-extensions/process-error-handlers').installProcessErrorHandlers
   | undefined
 let cachedNodeFs: typeof import('../lib/node-fs-methods').nodeFs | undefined
+let cachedNodePath: typeof import('node:path') | undefined
+
+function installNodeProcessErrorHandlers(removeListeners: boolean): void {
+  if (process.env.NEXT_RUNTIME === 'edge') {
+    return
+  } else {
+    if (!cachedInstallProcessErrorHandlers) {
+      cachedInstallProcessErrorHandlers = (
+        require('../node-environment-extensions/process-error-handlers') as typeof import('../node-environment-extensions/process-error-handlers')
+      ).installProcessErrorHandlers
+    }
+    cachedInstallProcessErrorHandlers(removeListeners)
+  }
+}
 
 const NO_ON_DEMAND_REVALIDATE = Object.freeze({
   isOnDemandRevalidate: false,
@@ -339,14 +353,22 @@ export abstract class RouteModule<
   public incrementCache?: IncrementalCache
   public responseCache?: ResponseCache
 
-  private cachedDefaultProjectDir?: { cwd: string; rel: string; value: string }
+  private cachedProjectPaths?: {
+    cwd: string
+    rel: string
+    absoluteDistDir: string | undefined
+    absoluteProjectDir: string
+    resolvedDistDir: string | undefined
+  }
   private cachedCustomCacheHandler?: {
     spec: string | undefined
     handler: any
   }
   private customCacheHandlersReady = false
   private cachedManifests?: {
-    key: string
+    srcPage: string
+    projectDir: string | undefined
+    distDir: string
     value: ReturnType<RouteModule['loadManifests']>
   }
   private cachedServerUtils?: {
@@ -362,6 +384,14 @@ export abstract class RouteModule<
     pageIsDynamic: boolean
     normalizedSrcPage: string
     staticResolvedPathname: string
+    staticParsedUrl: UrlWithParsedQuery | null
+  }
+  private cachedStaticAppRoutePrepare?: {
+    manifests: ReturnType<RouteModule['loadManifests']>
+    nextConfig: DeepReadonly<NextConfigRuntime>
+    routerServerContext: RouterServerContext[string] | undefined
+    srcPage: string
+    result: NonNullable<ReturnType<RouteModule['prepareSync']>>
   }
 
   constructor({
@@ -473,11 +503,16 @@ export abstract class RouteModule<
     interceptionRoutePatterns: RegExp[]
     previewProps: __ApiPreviewProps
   } {
-    const cacheKey = !this.isDev
-      ? `${srcPage}\0${projectDir ?? ''}\0${this.distDir}`
-      : undefined
-    if (cacheKey !== undefined && this.cachedManifests?.key === cacheKey) {
-      return this.cachedManifests.value
+    if (!this.isDev) {
+      const cached = this.cachedManifests
+      if (
+        cached !== undefined &&
+        cached.srcPage === srcPage &&
+        cached.projectDir === projectDir &&
+        cached.distDir === this.distDir
+      ) {
+        return cached.value
+      }
     }
 
     let result
@@ -731,8 +766,13 @@ export abstract class RouteModule<
       }
     }
 
-    if (cacheKey !== undefined) {
-      this.cachedManifests = { key: cacheKey, value: result }
+    if (!this.isDev) {
+      this.cachedManifests = {
+        srcPage,
+        projectDir,
+        distDir: this.distDir,
+        value: result,
+      }
     }
 
     return result
@@ -799,6 +839,60 @@ export abstract class RouteModule<
     return true
   }
 
+  private resolveProjectDirNode(
+    req: IncomingMessage | BaseNextRequest,
+    updateDistDir: boolean
+  ): string {
+    if (process.env.NEXT_RUNTIME === 'edge') {
+      return ''
+    } else {
+      const meta = (req as NextIncomingMessage)[NEXT_REQUEST_META]
+      const rel = meta?.relativeProjectDir || this.relativeProjectDir
+      const absoluteDistDir = updateDistDir ? meta?.distDir : undefined
+      const cwd = process.cwd()
+      const cached = this.cachedProjectPaths
+      if (
+        cached &&
+        cached.cwd === cwd &&
+        cached.rel === rel &&
+        (!updateDistDir || cached.absoluteDistDir === absoluteDistDir)
+      ) {
+        if (
+          updateDistDir &&
+          cached.resolvedDistDir !== undefined &&
+          this.distDir !== cached.resolvedDistDir
+        ) {
+          this.distDir = cached.resolvedDistDir
+        }
+        return cached.absoluteProjectDir
+      }
+
+      if (!cachedNodePath) {
+        cachedNodePath = require('node:path') as typeof import('node:path')
+      }
+      const absoluteProjectDir = cachedNodePath.join(
+        /* turbopackIgnore: true */ cwd,
+        rel
+      )
+      let resolvedDistDir: string | undefined
+      if (absoluteDistDir) {
+        resolvedDistDir = cachedNodePath.relative(
+          absoluteProjectDir,
+          absoluteDistDir
+        )
+        this.distDir = resolvedDistDir
+      }
+      this.cachedProjectPaths = {
+        cwd,
+        rel,
+        absoluteDistDir,
+        absoluteProjectDir,
+        resolvedDistDir,
+      }
+      return absoluteProjectDir
+    }
+  }
+
   /** @internal */
   public createIncrementalCacheSync(
     req: IncomingMessage | BaseNextRequest,
@@ -817,20 +911,7 @@ export abstract class RouteModule<
         this.cachedCustomCacheHandler?.spec === nextConfig.cacheHandler
           ? this.cachedCustomCacheHandler.handler
           : undefined
-      const relOverride = getRequestMeta(req, 'relativeProjectDir')
-      let projectDir: string
-      const rel = relOverride || this.relativeProjectDir
-      const cwd = process.cwd()
-      if (
-        this.cachedDefaultProjectDir?.cwd === cwd &&
-        this.cachedDefaultProjectDir.rel === rel
-      ) {
-        projectDir = this.cachedDefaultProjectDir.value
-      } else {
-        const { join } = require('node:path') as typeof import('node:path')
-        projectDir = join(/* turbopackIgnore: true */ cwd, rel)
-        this.cachedDefaultProjectDir = { cwd, rel, value: projectDir }
-      }
+      const projectDir = this.resolveProjectDirNode(req, false)
 
       if (!cachedNodeFs) {
         cachedNodeFs = (
@@ -1096,35 +1177,12 @@ export abstract class RouteModule<
   } {
     let absoluteProjectDir: string | undefined
     if (process.env.NEXT_RUNTIME !== 'edge') {
-      const relativeProjectDirOverride = getRequestMeta(
-        req,
-        'relativeProjectDir'
-      )
-      const absoluteDistDir = getRequestMeta(req, 'distDir')
-      if (!absoluteDistDir) {
-        const rel = relativeProjectDirOverride || this.relativeProjectDir
-        const cwd = process.cwd()
-        if (
-          this.cachedDefaultProjectDir?.cwd === cwd &&
-          this.cachedDefaultProjectDir.rel === rel
-        ) {
-          absoluteProjectDir = this.cachedDefaultProjectDir.value
-        } else {
-          const { join } = require('node:path') as typeof import('node:path')
-          absoluteProjectDir = join(/* turbopackIgnore: true */ cwd, rel)
-          this.cachedDefaultProjectDir = { cwd, rel, value: absoluteProjectDir }
-        }
-      } else {
-        const { join, relative } =
-          require('node:path') as typeof import('node:path')
-        absoluteProjectDir = join(
-          /* turbopackIgnore: true */ process.cwd(),
-          relativeProjectDirOverride || this.relativeProjectDir
-        )
-        this.distDir = relative(absoluteProjectDir, absoluteDistDir)
-      }
+      absoluteProjectDir = this.resolveProjectDirNode(req, true)
     }
-    return { absoluteProjectDir, instrumentation: undefined }
+    return {
+      absoluteProjectDir,
+      instrumentation: undefined,
+    }
   }
 
   /** @internal */
@@ -1159,41 +1217,7 @@ export abstract class RouteModule<
       : undefined
 
     if (process.env.NEXT_RUNTIME !== 'edge') {
-      const relativeProjectDirOverride = getRequestMeta(
-        req,
-        'relativeProjectDir'
-      )
-      const absoluteDistDir = getRequestMeta(req, 'distDir')
-
-      if (!absoluteDistDir) {
-        const rel = relativeProjectDirOverride || this.relativeProjectDir
-        const cwd = process.cwd()
-        if (
-          this.cachedDefaultProjectDir?.cwd === cwd &&
-          this.cachedDefaultProjectDir.rel === rel
-        ) {
-          absoluteProjectDir = this.cachedDefaultProjectDir.value
-        } else {
-          const { join } = require('node:path') as typeof import('node:path')
-          absoluteProjectDir = join(
-            /* turbopackIgnore: true */
-            cwd,
-            rel
-          )
-          this.cachedDefaultProjectDir = { cwd, rel, value: absoluteProjectDir }
-        }
-      } else {
-        const { join, relative } =
-          require('node:path') as typeof import('node:path')
-
-        absoluteProjectDir = join(
-          /* turbopackIgnore: true */
-          process.cwd(),
-          relativeProjectDirOverride || this.relativeProjectDir
-        )
-
-        this.distDir = relative(absoluteProjectDir, absoluteDistDir)
-      }
+      absoluteProjectDir = this.resolveProjectDirNode(req, true)
 
       if (!isInstrumentationRegistered) {
         const {
@@ -1325,13 +1349,12 @@ export abstract class RouteModule<
     const nextConfig =
       routerServerContext?.nextConfig || serverFilesManifest?.config
 
-    // Injected in base-server.ts
-    const protocol = req.headers['x-forwarded-proto']?.includes('https')
-      ? 'https'
-      : 'http'
-
     // When there are hostname and port we build an absolute URL
     if (!getRequestMeta(req, 'initURL')) {
+      // Injected in base-server.ts
+      const protocol = req.headers['x-forwarded-proto']?.includes('https')
+        ? 'https'
+        : 'http'
       const initUrl = serverFilesManifest?.config.experimental.trustHostHeader
         ? `${protocol}://${req.headers.host || 'localhost'}${req.url}`
         : `${protocol}://${routerServerContext?.hostname || 'localhost'}${req.url}`
@@ -1344,36 +1367,6 @@ export abstract class RouteModule<
       req.url = removePathPrefix(req.url || '/', basePath)
     }
 
-    const rawUrl = req.url || '/'
-    const simpleParsed = tryParseSimpleRelativeUrl(rawUrl)
-    const parsedUrl = simpleParsed ?? parseReqUrl(rawUrl)
-    // if we couldn't parse the URL we can't continue
-    if (!parsedUrl) {
-      addRequestMeta(req, 'initQuery', {})
-      return
-    }
-    const hasInitialQuery = simpleParsed
-      ? Boolean(simpleParsed.search && simpleParsed.search.length > 1)
-      : Object.keys(parsedUrl.query).length > 0
-    addRequestMeta(
-      req,
-      'initQuery',
-      hasInitialQuery ? { ...parsedUrl.query } : {}
-    )
-    let isNextDataRequest = false
-
-    const parsedPathname = parsedUrl.pathname || '/'
-    if (
-      parsedPathname.charCodeAt(1) === 95 /* '_' */ &&
-      pathHasPrefix(parsedPathname, '/_next/data')
-    ) {
-      isNextDataRequest = true
-      parsedUrl.pathname = normalizeDataPath(parsedPathname)
-    }
-    this.normalizeUrl(req, parsedUrl)
-    let originalPathname = parsedUrl.pathname || '/'
-    const originalQuery = hasInitialQuery ? { ...parsedUrl.query } : {}
-
     let pageMeta = this.cachedStaticPageMeta
     if (!pageMeta || pageMeta.srcPage !== srcPage) {
       const normalized = normalizeAppPath(srcPage)
@@ -1384,8 +1377,149 @@ export abstract class RouteModule<
         pageIsDynamic: dyn,
         normalizedSrcPage: normalized,
         staticResolvedPathname: staticResolved,
+        staticParsedUrl:
+          !dyn && staticResolved
+            ? tryParseSimpleRelativeUrl(staticResolved)
+            : null,
       }
     }
+
+    const rawUrl = req.url || '/'
+    const isExactStaticPath =
+      this.definition.kind === RouteKind.APP_ROUTE &&
+      !pageMeta.pageIsDynamic &&
+      pageMeta.staticParsedUrl !== null &&
+      rawUrl === pageMeta.staticResolvedPathname &&
+      !(
+        rewrites.beforeFiles?.length ||
+        rewrites.afterFiles?.length ||
+        rewrites.fallback?.length
+      )
+
+    // Fast path for warm, static, clean production App Route requests with no
+    // basePath, rewrites, cookies, query string, or dynamic params.
+    if (
+      isExactStaticPath &&
+      !this.isDev &&
+      !basePath &&
+      nextConfig &&
+      !nextConfig.experimental?.runtimeServerDeploymentId &&
+      !req.headers['x-prerender-revalidate'] &&
+      !req.headers.cookie &&
+      !(SYMBOL_PREVIEW_DATA in req) &&
+      !req.headers['x-nextjs-data'] &&
+      !getRequestMeta(req, 'params') &&
+      !getRequestMeta(req, 'query') &&
+      !getRequestMeta(req, 'locale') &&
+      !getRequestMeta(req, 'defaultLocale')
+    ) {
+      installNodeProcessErrorHandlers(
+        Boolean(
+          nextConfig.experimental.removeUncaughtErrorAndRejectionListeners
+        )
+      )
+      addRequestMeta(req, 'initQuery', {})
+      const cached = this.cachedStaticAppRoutePrepare
+      if (
+        cached !== undefined &&
+        cached.manifests === manifests &&
+        cached.nextConfig === nextConfig &&
+        cached.routerServerContext === routerServerContext &&
+        cached.srcPage === srcPage
+      ) {
+        return cached.result
+      }
+      const deploymentId = nextConfig.deploymentId || ''
+      const encodedResolvedPathname =
+        pageMeta.normalizedSrcPage === '/index'
+          ? '/'
+          : pageMeta.normalizedSrcPage
+      const staticResult: NonNullable<ReturnType<RouteModule['prepareSync']>> =
+        {
+          query: {},
+          originalQuery: {},
+          originalPathname: pageMeta.staticResolvedPathname,
+          params: undefined,
+          parsedUrl: pageMeta.staticParsedUrl!,
+          locale: i18n?.defaultLocale,
+          isNextDataRequest: false,
+          locales: i18n?.locales,
+          defaultLocale: i18n?.defaultLocale,
+          isDraftMode: false,
+          previewData: false,
+          pageIsDynamic: false,
+          resolvedPathname: pageMeta.staticResolvedPathname,
+          encodedResolvedPathname,
+          isOnDemandRevalidate: false,
+          revalidateOnlyGenerated: false,
+          buildId: manifests.buildId,
+          buildManifest: manifests.buildManifest,
+          fallbackBuildManifest: manifests.fallbackBuildManifest,
+          routesManifest: manifests.routesManifest,
+          nextFontManifest: manifests.nextFontManifest,
+          prerenderManifest: manifests.prerenderManifest,
+          serverFilesManifest: manifests.serverFilesManifest,
+          reactLoadableManifest: manifests.reactLoadableManifest,
+          subresourceIntegrityManifest: manifests.subresourceIntegrityManifest,
+          clientReferenceManifest: manifests.clientReferenceManifest,
+          serverActionsManifest: manifests.serverActionsManifest,
+          dynamicCssManifest: manifests.dynamicCssManifest,
+          prefetchHintsManifest: manifests.prefetchHintsManifest,
+          interceptionRoutePatterns: manifests.interceptionRoutePatterns,
+          previewProps: manifests.previewProps,
+          nextConfig:
+            nextConfig satisfies DeepReadonly<NextConfigRuntime> as NextConfigRuntime,
+          routerServerContext,
+          deploymentId,
+          clientAssetToken: nextConfig.supportsImmutableAssets
+            ? ''
+            : deploymentId,
+        }
+      this.cachedStaticAppRoutePrepare = {
+        manifests,
+        nextConfig,
+        routerServerContext,
+        srcPage,
+        result: staticResult,
+      }
+      return staticResult
+    }
+    const simpleParsed = isExactStaticPath
+      ? pageMeta.staticParsedUrl
+      : tryParseSimpleRelativeUrl(rawUrl)
+    const parsedUrl = simpleParsed ?? parseReqUrl(rawUrl)
+    // if we couldn't parse the URL we can't continue
+    if (!parsedUrl) {
+      addRequestMeta(req, 'initQuery', {})
+      return
+    }
+    const hasInitialQuery = isExactStaticPath
+      ? false
+      : simpleParsed
+        ? Boolean(simpleParsed.search && simpleParsed.search.length > 1)
+        : Object.keys(parsedUrl.query).length > 0
+    addRequestMeta(
+      req,
+      'initQuery',
+      hasInitialQuery ? { ...parsedUrl.query } : {}
+    )
+    let isNextDataRequest = false
+
+    const parsedPathname = parsedUrl.pathname || '/'
+    if (
+      !isExactStaticPath &&
+      parsedPathname.charCodeAt(1) === 95 /* '_' */ &&
+      pathHasPrefix(parsedPathname, '/_next/data')
+    ) {
+      isNextDataRequest = true
+      parsedUrl.pathname = normalizeDataPath(parsedPathname)
+    }
+    if (!isExactStaticPath) {
+      this.normalizeUrl(req, parsedUrl)
+    }
+    let originalPathname = parsedUrl.pathname || '/'
+    const originalQuery = hasInitialQuery ? { ...parsedUrl.query } : {}
+
     const pageIsDynamic = pageMeta.pageIsDynamic
     const normalizedSrcPage = pageMeta.normalizedSrcPage
 
@@ -1754,17 +1888,9 @@ export abstract class RouteModule<
       throw new Error("Invariant: nextConfig couldn't be loaded")
     }
 
-    if (process.env.NEXT_RUNTIME !== 'edge') {
-      const removeListeners = Boolean(
-        nextConfig.experimental.removeUncaughtErrorAndRejectionListeners
-      )
-      if (!cachedInstallProcessErrorHandlers) {
-        cachedInstallProcessErrorHandlers = (
-          require('../node-environment-extensions/process-error-handlers') as typeof import('../node-environment-extensions/process-error-handlers')
-        ).installProcessErrorHandlers
-      }
-      cachedInstallProcessErrorHandlers(removeListeners)
-    }
+    installNodeProcessErrorHandlers(
+      Boolean(nextConfig.experimental.removeUncaughtErrorAndRejectionListeners)
+    )
 
     let resolvedPathname: string
     let encodedResolvedPathname: string

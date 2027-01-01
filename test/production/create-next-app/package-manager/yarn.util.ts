@@ -25,6 +25,8 @@ export function runYarnTest(
       ...options.env,
       // Yarn Classic's global tarball cache is shared by concurrent installs.
       YARN_CACHE_FOLDER: join(options.cwd, '.yarn-cache'),
+      // Give Yarn Classic extra network headroom on loaded CI runners.
+      YARN_NETWORK_TIMEOUT: '120000',
     },
   })
 }

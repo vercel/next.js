@@ -21,12 +21,16 @@ export class ResponseAborted extends Error {
  * If the `close` event is fired before the `finish` event, then we'll send the
  * `abort` signal.
  */
-export function createAbortController(response: Writable): AbortController {
+export function createAbortController(
+  response: Writable,
+  onCloseListenerRegistered?: () => void
+): AbortController {
   const controller = new AbortController()
 
   // If `finish` fires first, then `res.end()` has been called and the close is
   // just us finishing the stream on our side. If `close` fires first, then we
   // know the client disconnected before we finished.
+  onCloseListenerRegistered?.()
   response.once('close', () => {
     if (response.writableFinished) return
 
@@ -44,13 +48,16 @@ export function createAbortController(response: Writable): AbortController {
  * the `abort` event will not fire if to data has been fully read (because that
  * will "close" the readable stream and nothing fires after that).
  */
-export function signalFromNodeResponse(response: Writable): AbortSignal {
+export function signalFromNodeResponse(
+  response: Writable,
+  onCloseListenerRegistered?: () => void
+): AbortSignal {
   const { errored, destroyed, closed, writableFinished } = response
   if (errored || destroyed || (closed && !writableFinished)) {
     return AbortSignal.abort(errored ?? new ResponseAborted())
   }
 
-  const { signal } = createAbortController(response)
+  const { signal } = createAbortController(response, onCloseListenerRegistered)
   return signal
 }
 
@@ -76,7 +83,16 @@ function isSimpleRelativeRequestUrl(reqUrl: string): boolean {
   return true
 }
 
+let lastSimpleOrigin = ''
+let lastSimpleOriginSlash = ''
+
 function extractSimpleHttpOrigin(base: string): string | null {
+  if (
+    lastSimpleOriginSlash.length > 0 &&
+    base.startsWith(lastSimpleOriginSlash)
+  ) {
+    return lastSimpleOrigin
+  }
   let schemeLen: number
   let defaultPort: string
   if (base.startsWith('http://')) {
@@ -110,6 +126,10 @@ function extractSimpleHttpOrigin(base: string): string | null {
   if (end === schemeLen) return null
   const origin = base.slice(0, end)
   if (origin.endsWith(defaultPort)) return null
+  if (end < base.length) {
+    lastSimpleOrigin = origin
+    lastSimpleOriginSlash = `${origin}/`
+  }
   return origin
 }
 
@@ -139,7 +159,8 @@ export class NextRequestAdapter {
 
   public static fromNodeNextRequestLazy(
     request: NodeNextRequest,
-    response: Writable
+    response: Writable,
+    onCloseListenerRegistered?: () => void
   ): NextRequest {
     const reqUrl = request.url
     let url: string
@@ -155,14 +176,22 @@ export class NextRequestAdapter {
         const origin = isSimpleRelativeRequestUrl(reqUrl)
           ? extractSimpleHttpOrigin(base)
           : null
-        url = origin ? `${origin}${reqUrl}` : new URL(reqUrl, base).href
+        url = origin
+          ? base.length === origin.length + reqUrl.length &&
+            base.endsWith(reqUrl)
+            ? base
+            : `${origin}${reqUrl}`
+          : new URL(reqUrl, base).href
       }
     }
 
     const method = request.method
-    const upperMethod = method.toUpperCase()
     const body =
-      upperMethod !== 'GET' && upperMethod !== 'HEAD' && request.body
+      method !== 'GET' &&
+      method !== 'HEAD' &&
+      method.toUpperCase() !== 'GET' &&
+      method.toUpperCase() !== 'HEAD' &&
+      request.body
         ? (request.body as unknown as IncomingMessage | ReadableStream)
         : null
 
@@ -170,7 +199,7 @@ export class NextRequestAdapter {
       request.originalRequest,
       body,
       url,
-      () => signalFromNodeResponse(response),
+      () => signalFromNodeResponse(response, onCloseListenerRegistered),
       method
     )
   }

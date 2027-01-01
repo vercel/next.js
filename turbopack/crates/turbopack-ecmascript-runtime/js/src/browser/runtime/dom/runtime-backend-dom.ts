@@ -268,10 +268,9 @@ const chunkResolvers: Map<ChunkUrl, ChunkResolver> = new Map()
     error?: Error,
     reload?: () => void
   ) {
-    if (resolver.registered || chunkResolvers.get(chunkUrl) !== resolver) {
-      return
-    }
+    if (resolver.registered) return
     if (
+      chunkResolvers.get(chunkUrl) !== resolver ||
       !isRetryableChunkLoadError(error) ||
       resolver.retryAttempts >= CHUNK_LOAD_RETRY_MAX_ATTEMPTS
     ) {

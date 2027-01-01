@@ -59,5 +59,8 @@ export function getServerActionRequestMetadata(
 export function getIsPossibleServerAction(
   req: IncomingMessage | BaseNextRequest | NextRequest
 ): boolean {
+  if (req.method !== 'POST') {
+    return false
+  }
   return getServerActionRequestMetadata(req).isPossibleServerAction
 }
