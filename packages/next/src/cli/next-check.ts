@@ -150,6 +150,8 @@ type RouteResult = {
   warnings?: string[]
   /** What moved while the page loaded. Absent when that was not checked. */
   layout?: Moved[]
+  /** Set when what moved is on a page of a route with params. */
+  layoutHasParams?: true
   /** The window widths at which the page had not finished loading. */
   layoutUnsettled?: number[]
   /** Set when the page showed an error instead of its content. */
@@ -322,7 +324,8 @@ export async function nextCheck(
       only,
       options.width ?? LAYOUT_WIDTHS,
       command,
-      options.cookie !== undefined
+      options.cookie !== undefined,
+      config.app.cacheComponents
     )
   }
   process.exit(result.ok ? 0 : 1)
@@ -801,6 +804,16 @@ async function checkRoutes(
       if (seen.has(visit) && !visit.result.layoutFailed)
         visit.result.layout?.push(...seen.get(visit)!)
       else delete visit.result.layout
+    }
+    for (const result of toOpen) {
+      if (!result.layout?.length) continue
+      const route =
+        result.servedBy ??
+        routeServing(
+          pathnameOf(unlocalized(result.path ?? result.route)),
+          appRoutes
+        )
+      if (route?.includes('[')) result.layoutHasParams = true
     }
     for (const { layoutUnsettled } of toOpen)
       layoutUnsettled?.sort((a, b) => widths.indexOf(a) - widths.indexOf(b))
@@ -2004,7 +2017,8 @@ function printResult(
   /** A command to run next, for one check or for all of them. */
   command: (check: CheckName | undefined, paths: string[]) => string,
   /** Whether the paths were opened with cookies. */
-  withCookies: boolean
+  withCookies: boolean,
+  cacheComponents: boolean
 ) {
   const print = (text: string, indent = 0) =>
     console.log(
@@ -2155,6 +2169,17 @@ function printResult(
       }
       if (moved.length > 0 && unfinished) print(unfinished, 4)
       if (moved.length > 0) {
+        // The load was held at what is prerendered, so this is not an effect
+        // of the dev server. Without Cache Components a static page can stream
+        // in development only.
+        if (cacheComponents) {
+          print(
+            r.layoutHasParams
+              ? 'This happens in production too, at least on the first visit to a URL that was not built ahead.'
+              : 'This happens in production too.',
+            4
+          )
+        }
         const fallbacks = r.layout.some(({ causes }) =>
           causes.some(({ fallback }) => fallback !== undefined)
         )
