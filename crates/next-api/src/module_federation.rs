@@ -51,8 +51,15 @@ impl ModuleFederationEndpoint {
             .next_config()
             .turbopack_module_federation(project_path.clone())
             .await?;
-        let source: Vc<Box<dyn Source>> =
-            *module_federation_container_source(project_path, &config).await?;
+        let source: Vc<Box<dyn Source>> = *module_federation_container_source(
+            project_path,
+            &config,
+            self.app_project
+                .federation_provider_resolve_options()
+                .to_resolved()
+                .await?,
+        )
+        .await?;
         Ok(self
             .app_project
             .federation_expose_module_context()

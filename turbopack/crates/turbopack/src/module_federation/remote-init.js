@@ -14,7 +14,7 @@ export function requireEagerProvider(wrapper, key) {
   )
 }
 
-export function createRemoteGetter(
+export function createRemoteLoader(
   federation,
   shareScope,
   remoteKey,
@@ -64,7 +64,20 @@ export function createRemoteGetter(
     return promise
   }
 
-  return async function get(request, fullRequest) {
+  async function initializeAll() {
+    const containers = []
+    const failures = []
+    for (let index = 0; index < candidates.length; index++) {
+      try {
+        containers.push(await initializeCandidate(index))
+      } catch (error) {
+        failures.push(error)
+      }
+    }
+    return { containers, failures }
+  }
+
+  async function get(request, fullRequest) {
     const failures = []
     for (let index = 0; index < candidates.length; index++) {
       const [globalName, url] = candidates[index]
@@ -88,4 +101,6 @@ export function createRemoteGetter(
       { cause: failures }
     )
   }
+
+  return { get, initializeAll }
 }

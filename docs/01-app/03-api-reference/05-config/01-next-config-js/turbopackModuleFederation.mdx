@@ -50,7 +50,7 @@ module.exports = {
 
 In development and production, the producer serves the entry at `/_next/static/<filename>`. If you omit `filename`, it defaults to `<name>.js`. Set the host's remote to `catalog@https://catalog.example.com/_next/static/remoteEntry.js`, then import `catalog/Product` using the browser-only pattern below.
 
-A producer can provide shared packages to the applications that consume its exposes. Shared packages require at least one remote to consume or one module to expose.
+A producer can also provide shared packages to the applications that consume its exposes.
 
 ### Lazy exposes and cross-origin hosting
 
@@ -109,17 +109,17 @@ export default function ProductPage() {
 
 </PagesOnly>
 
-## Provide shared packages
+## Share dependencies
 
 Use `shared` to offer local dependencies to compatible remotes. Each entry supports `import` (an override request or `false` to omit the provider), `shareKey`, `shareScope`, `version`, and `eager`. The top-level `shareScope` defaults to `'default'`. A provider is registered only for remotes with a matching scope. Turbopack infers a version from the resolved package when `version` is omitted; use `version` to override it.
 
-For example, `shared: { react: '^19.0.0' }` offers the resolved `react` package. The range does not enforce a version on the host. The consuming remote applies its own version requirements. Host-side shared dependency consumption and options such as `requiredVersion`, `singleton`, and `strictVersion` are not supported by this configuration.
+For example, `shared: { 'date-utils': { version: '1.2.0' } }` offers the resolved `date-utils` package as version `1.2.0`. The consuming application applies its own version requirements.
 
 With `eager: true`, a provider that evaluates synchronously can supply a synchronous factory to a remote. Use `eager: false` (the default) if the provider uses top-level `await` or depends on a module that does.
 
 ### Share React with a webpack remote
 
-Add `shared: ['react']` to the Next.js federation configuration to offer the host's React. In the webpack remote's `ModuleFederationPlugin`, configure `react` as a singleton consumer:
+For example, to offer React without also intercepting the host's ordinary imports, register it under a separate request with the same share key: `shared: { 'host-react': { import: 'react', shareKey: 'react' } }`. In the webpack remote's `ModuleFederationPlugin`, configure `react` as a singleton consumer:
 
 ```js
 shared: {
@@ -128,6 +128,25 @@ shared: {
 ```
 
 `import: false` prevents the remote from bundling a fallback copy, so it must use the host's React to render exposed components. `requiredVersion: false` is appropriate only when the remote is compatible with every React version your hosts provide. Otherwise, configure a compatible version range instead.
+
+### Consume a shared dependency
+
+A browser import matching a `shared` entry can also consume a dependency. The import is matched by the entry's request, while `shareKey` is the name used to look it up in the share scope. Both sides must use the same share key and scope. To consume a shared dependency under a different import name, configure an alias:
+
+```js
+shared: {
+  'catalog-formatting': {
+    shareKey: 'formatting',
+    shareScope: 'default',
+    import: false,
+    requiredVersion: '1.2.0',
+    singleton: true,
+    strictVersion: true,
+  },
+}
+```
+
+A non-eager consumer initializes the configured remotes in its scope before selecting a version. It normally picks the highest matching version. With `singleton: true`, it picks the highest registered version for that key, then checks the requirement if `strictVersion: true`. If it cannot use a registered version, it loads the configured local `import` (the request by default). Set `import: false` to disable that fallback and fail if there is no usable provider. An application can also use a local shared fallback without configuring any remotes or exposes.
 
 ## External scripts and fallback
 

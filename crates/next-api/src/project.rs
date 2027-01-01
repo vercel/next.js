@@ -2019,7 +2019,7 @@ impl Project {
             external_browser_runtime: self.next_config().enable_external_browser_runtime(),
             support_module_federation: self
                 .next_config()
-                .turbopack_module_federation_has_remotes(self.project_path().owned().await?),
+                .turbopack_client_uses_module_federation(self.project_path().owned().await?),
             per_page_module_graph: self.per_page_module_graph(),
             lazy_dynamic_imports: self
                 .next_config()
