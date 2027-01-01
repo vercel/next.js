@@ -37,10 +37,17 @@ import { RSC_HEADER } from './app-router-headers'
 import { dispatchOfflineChange } from './use-offline'
 
 export type OfflineState = {
-  promise: Promise<void>
-  resolve: () => void
+  promise: Promise<boolean>
+  resolve: (wasConfirmedOffline: boolean) => void
   timeoutHandle: ReturnType<typeof setTimeout> | null
   backoffStep: number
+  /**
+   * True once connectivity loss has been observed via a failed HEAD probe, a
+   * browser `offline` event, or `navigator.onLine === false`. Stays false when
+   * the initial HEAD check succeeds immediately (e.g. a CORS-blocked request
+   * while online).
+   */
+  confirmedOffline: boolean
 }
 
 let offlineState: OfflineState | null = null
@@ -60,7 +67,9 @@ export function checkOfflineError(err: unknown): boolean {
       return false
     }
   }
-  notifyOffline()
+  const confirmedOffline =
+    typeof navigator !== 'undefined' && navigator.onLine === false
+  notifyOffline(confirmedOffline)
   return true
 }
 
@@ -77,12 +86,15 @@ export function getOffline(): OfflineState | null {
  * Enters the offline state if not already in it, and starts the
  * connectivity polling loop.
  */
-function notifyOffline(): OfflineState {
+function notifyOffline(confirmedOffline: boolean = false): OfflineState {
   if (offlineState !== null) {
+    if (confirmedOffline) {
+      offlineState.confirmedOffline = true
+    }
     return offlineState
   }
-  let resolve: () => void
-  const promise = new Promise<void>((r) => {
+  let resolve: (wasConfirmedOffline: boolean) => void
+  const promise = new Promise<boolean>((r) => {
     resolve = r
   })
   offlineState = {
@@ -90,6 +102,7 @@ function notifyOffline(): OfflineState {
     resolve: resolve!,
     timeoutHandle: null,
     backoffStep: 0,
+    confirmedOffline,
   }
   dispatchOfflineChange(true)
   checkConnectivity(offlineState)
@@ -108,11 +121,13 @@ export function notifyOnline(): void {
   if (offlineState.timeoutHandle !== null) {
     clearTimeout(offlineState.timeoutHandle)
   }
-  const resolve = offlineState.resolve
+  const { resolve, confirmedOffline } = offlineState
   offlineState = null
-  resolve()
+  resolve(confirmedOffline)
   dispatchOfflineChange(false)
-  pingPrefetchScheduler()
+  if (confirmedOffline) {
+    pingPrefetchScheduler()
+  }
 }
 
 /**
@@ -154,6 +169,7 @@ async function checkConnectivity(state: OfflineState): Promise<void> {
       return
     }
     // Network error — still offline. Schedule the next check with backoff.
+    state.confirmedOffline = true
     const delay =
       state.backoffStep === 0
         ? 500
@@ -174,6 +190,10 @@ export function waitForConnection(state: OfflineState) {
   return state.promise
 }
 
+function onOfflineEvent() {
+  notifyOffline(true)
+}
+
 function pingOfflineState() {
   if (offlineState !== null) {
     checkConnectivity(offlineState)
@@ -182,6 +202,6 @@ function pingOfflineState() {
 
 // Set up browser event listeners for proactive offline detection.
 if (typeof window !== 'undefined') {
-  window.addEventListener('offline', notifyOffline)
+  window.addEventListener('offline', onOfflineEvent)
   window.addEventListener('online', pingOfflineState)
 }
