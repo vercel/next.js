@@ -1,6 +1,7 @@
 import { DYNAMIC_STALETIME_MS } from '../router-reducer/reducers/navigate-reducer'
 import type { CacheNode } from '../../../shared/lib/app-router-types'
 import type { VaryParams } from '../../../shared/lib/segment-cache/vary-params-decoding'
+import type { SegmentRequestKey } from '../../../shared/lib/segment-cache/segment-value-encoding'
 import type { VaryPath } from './vary-path'
 
 /**
@@ -65,8 +66,26 @@ const bfcacheMap: CacheMap<BFCacheEntry> = createCacheMap()
 
 let currentBfCacheVersion = 0
 
+// The version of each segment's BFCache entries, keyed by the segment's
+// request key (the head of its vary path — see vary-path.ts). An entry is
+// stamped with its request key's version when written, and a read treats
+// the entry as expired when its version is older than the key's current
+// version. This lets a refresh invalidate only the entries of the route
+// being refreshed, instead of every route's entries: `router.refresh()`
+// is documented to clear the Client Cache for the current route only.
+// The global version above is retained as an epoch for prepared
+// navigations (see getBFCacheVersion); it is bumped by every invalidation,
+// scoped or not.
+const bfCacheVersionsByRequestKey = new Map<SegmentRequestKey, number>()
+
 export function getBFCacheVersion(): number {
   return currentBfCacheVersion
+}
+
+function getBFCacheVersionForRequestKey(
+  requestKey: SegmentRequestKey
+): number {
+  return bfCacheVersionsByRequestKey.get(requestKey) ?? 0
 }
 
 export function invalidateBfCache(): void {
@@ -74,6 +93,41 @@ export function invalidateBfCache(): void {
     return
   }
   currentBfCacheVersion++
+  // Invalidate every entry, regardless of request key.
+  for (const requestKey of bfCacheVersionsByRequestKey.keys()) {
+    bfCacheVersionsByRequestKey.set(
+      requestKey,
+      getBFCacheVersionForRequestKey(requestKey) + 1
+    )
+  }
+}
+
+/**
+ * Invalidates the BFCache entries of the given vary paths — i.e. the
+ * segments of the route being refreshed. Entries for other routes are left
+ * untouched, so navigating to them afterwards can still be served from the
+ * client cache until their stale time elapses.
+ *
+ * The request key (the head of a vary path) identifies a segment, so this
+ * invalidates every entry of that segment, including entries stored under
+ * fallback keypaths. Note that dynamic segments share a request key across
+ * param values, so refreshing one param value also invalidates the entries
+ * of the other values of the same segment.
+ */
+export function invalidateBFCacheEntries(
+  varyPaths: Iterable<VaryPath>
+): void {
+  if (typeof window === 'undefined') {
+    return
+  }
+  currentBfCacheVersion++
+  for (const varyPath of varyPaths) {
+    const requestKey = varyPath.value
+    bfCacheVersionsByRequestKey.set(
+      requestKey,
+      getBFCacheVersionForRequestKey(requestKey) + 1
+    )
+  }
 }
 
 export function writeToBFCache(
@@ -108,10 +162,17 @@ export function writeToBFCache(
     // only relevant when staleTimes.dynamic is enabled or unstable_dynamicStaleTime
     // is exported by a page.
     staleAt: dynamicStaleAt,
-    version: currentBfCacheVersion,
+    // Stamp the version of this segment's request key, so that only an
+    // invalidation of this segment (or a global one) expires the entry.
+    version: getBFCacheVersionForRequestKey(varyPath.value),
     status: EntryStatus.Fulfilled,
   }
   const isRevalidation = false
+  // Record the request key so that a later global invalidation
+  // (invalidateBfCache) can bump its version too.
+  if (!bfCacheVersionsByRequestKey.has(varyPath.value)) {
+    bfCacheVersionsByRequestKey.set(varyPath.value, 0)
+  }
   setInCacheMap(bfcacheMap, varyPath, entry, isRevalidation)
 }
 
@@ -145,7 +206,7 @@ export function updateBFCacheEntryFromDynamicResponse(
   // Read with staleness bypass (-1) so we can update even stale entries
   const entry = getFromCacheMap(
     -1,
-    currentBfCacheVersion,
+    getBFCacheVersionForRequestKey(varyPath.value),
     bfcacheMap,
     varyPath,
     isRevalidation,
@@ -167,7 +228,7 @@ export function readFromBFCache(varyPath: VaryPath): BFCacheEntry | null {
     // might be. Pass -1 instead of the actual current time to bypass
     // staleness checks.
     -1,
-    currentBfCacheVersion,
+    getBFCacheVersionForRequestKey(varyPath.value),
     bfcacheMap,
     varyPath,
     isRevalidation,
@@ -199,7 +260,7 @@ export function readFromBFCacheDuringRegularNavigation(
   const isRevalidation = false
   return getFromCacheMap(
     now,
-    currentBfCacheVersion,
+    getBFCacheVersionForRequestKey(varyPath.value),
     bfcacheMap,
     varyPath,
     isRevalidation,
